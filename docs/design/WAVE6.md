@@ -10,7 +10,7 @@ The owner decided on 2026-12-15 that wave 6 builds:
 4. icon and subtitle slots on form rows (§7);
 5. the design system in TypeScript, WS-8 Phase D, moved here from wave 5 (§8).
 
-§1 holds the rules and findings that apply to all of them, §2 the shared protocol, §9 the phases, §10 the decisions taken on 2026-12-16.
+§1 holds the rules and findings that apply to all of them, §2 the shared protocol, §9 the phases, §10 the decisions taken on 2026-12-16. To implement a phase, read §1.3, §2, the section of its widget and the phase itself. Appendices A and B hold traces and test vectors for §2.
 
 **How this was done.** By reading: the design documents, `docs/COMPONENTS.md`, `docs/WIDGETS.md`, `docs/BACKEND_CONTRACT.md`, `docs/BINDINGS.md`, `docs/TYPESCRIPT.md`, `docs/TESTING.md`, `protocol.rs` on PR #87's branch, `components/content/**`, `controls/mod.rs`, `tree/composite/**`, the JS package and its schema, and the wave 5 plan. Nothing was built or run.
 
@@ -39,7 +39,7 @@ So wave 6 adds a native kind, `CellGrid`, that each backend draws in one custom 
 | Widget | AppKit | GTK | Win32 | Without the capability |
 |---|---|---|---|---|
 | List, Table | `NSTableView` | `GtkListView`, `GtkColumnView` | drawn by the backend in one window | today's composed `List`; a composed, non-virtual table |
-| Date picker | `NSDatePicker` | drawn field, `GtkCalendar` in a popover | drawn | drawn (core, themed tier) |
+| Date picker | `NSDatePicker` | drawn; `GtkCalendar` for a plain calendar in the page | drawn | drawn (core, themed tier) |
 | Colour picker | `NSColorWell` with the system panel | `GtkColorDialogButton` | drawn | drawn (core, themed tier) |
 | Cell grid | drawn, one `NSView` | drawn, one `GtkWidget` | drawn, one window | read-only text, one label per line |
 
@@ -47,98 +47,181 @@ Why Windows is drawn: `SysListView32`, `SysDateTimePick32`, `SysMonthCal32` and 
 
 ### 1.3 Rules for every wave 6 widget
 
-1. **Defaults and overrides.** Each widget's section has a table of both. A behaviour with no override gives its reason there.
+1. **Defaults and overrides.** Each widget's section has a table of both. A behaviour with no override gives its reason there. An override that a native control cannot honour selects the drawn control, and the section lists each case.
 2. **Leading and trailing.** APIs and props say leading and trailing. The toolkit has no right-to-left layout yet, so a wave 6 native kind sets its own direction to left to right explicitly (`userInterfaceLayoutDirection`, `gtk_widget_set_direction`) from one constant per backend, `LAYOUT_DIRECTION`. Otherwise a table would mirror inside a form that does not. Text inside a cell still uses the platform's bidirectional text. When the toolkit gains right-to-left layout, that constant is the only thing to change.
 3. **Text scaling.** No height or width is a number of points. Row heights, calendar days and grid cells come from measured font metrics and `LayoutMetrics`. Each widget has a headless test at 200% body font asserting `no_clipped_text` (a test `PlatformMetrics` with a 26pt body font, as existing tests do). `Environment::text_scale` is still only reported; wave 6 does not change that.
 4. **Colours.** Only tokens. This document gives no colour value: `design-kit/state-contrast` is changing hovered, pressed and selected colours, and wave 6 reads whatever it lands. New styles are listed per widget. `Theme::contrast_issues` must stay empty with them.
 5. **Focus ring, disabled, Return and Escape** follow the contract's existing rules. A widget that claims a key says so in its keyboard table.
 6. **Capability checks.** A widget falls back without a warning the app must handle, and the fallback is tested headless with the flag off.
 7. **Gallery and scenes.** Each widget phase adds its own gallery page or group and its scenes, in light and dark.
-8. **Measuring speed.** Deterministic counts gate in CI: widgets, mutations, bytes and closure calls, read from `HeadlessUi` after a scripted run. Times are measured with criterion (`crates/aluminium-testkit/benches/`), compared by the existing `bench-check.sh` rule, and reported in the PR from a release build on an M-series Mac. Native frame times come from a new driver hook, `frame_times()` (§2.6); they are reported in CI and never gate there.
+8. **Measuring speed.** Deterministic counts gate in CI: widgets, mutations, bytes and closure calls, read from `HeadlessUi` after a scripted run. The other numbers are targets, reported in the PR from a release build on an M-series Mac. The words mean:
+   - **core time**: a criterion median (`crates/aluminium-testkit/benches/`). CI gates it only against the base branch, by `bench-compare.sh`'s rule: it fails above +50%;
+   - **render duration**: UI-thread CPU time from the start to the end of one frame's work, the core's included. p95 over the run;
+   - **presentation interval**: the time between two frames on screen. At 60 Hz a perfect one is 16.7 ms, so it has no target of its own;
+   - **dropped frames**: the share of intervals longer than 1.5 refresh periods;
+   - **bytes**: the encoded size of one message in the compact wire encoding;
+   - **memory**: live heap bytes allocated by the core since before the mount, by a counting allocator.
+
+   Render duration and dropped frames come from the driver's `frame_times()` (§2.6). CI reports them and never gates on them. Each table of targets names its fixture.
 
 ---
 
-## 2. Shared protocol (phase W6-A)
+## 2. Shared protocol (phases W6-A1 and W6-A2)
 
-Everything that crosses a wire lands in one PR with one version bump: the next free `PROTOCOL_VERSION`, which is 13 if nothing in 5b takes it. Later phases implement it and add nothing to the encoding. If a later phase finds a mistake in it, the fix goes to the coordinator, who batches such fixes into one more bump before the backends of that widget merge.
+Everything that crosses a wire lands in one PR (W6-A1) with one version bump: the next free `PROTOCOL_VERSION`, which is 13 if nothing in 5b takes it. W6-A2 and the widget phases implement it and add nothing to the encoding. If a later phase finds a mistake in it, the fix goes to the coordinator, who batches such fixes into one more bump before the backends of that widget merge.
 
-All types are `#[non_exhaustive]`, derive `serde` under `wire`, and are appended after existing variants.
+All types are `#[non_exhaustive]`, derive `serde` under `wire`, and are appended after existing variants. Worked traces and test vectors are in appendices A and B. They are part of the contract.
 
 ### 2.1 Table
 
+#### Identity and position
+
 ```rust
-pub struct RowId(pub u64);          // allocated by the core per key, never reused
+pub struct RowId(pub u64);          // one per key, allocated by the core, never reused
 pub struct ColumnId(pub u32);
 pub struct RowRange { pub first: u32, pub count: u32 }
+pub struct RowRef { pub index: u32, pub id: Option<RowId> }   // id: None only for a row the backend does not hold
+pub struct CellKey { pub table: WidgetId, pub row: RowId, pub column: ColumnId, pub mount: u32 }
+```
 
+- **An id lasts as long as its key is in the model.** A move, a sort, a filter that keeps the key and a reset that keeps the key all keep the id. A key that is removed and added again later gets a new id. Keys are compared within one update, so the core never sends a kept key as a removal and an insertion.
+- **A position means nothing without a revision.** The model starts at revision 0 with no rows. Each `EditRows` raises it by one. Events that carry positions carry the revision the backend had then. A mutation's positions refer to the revision reached at that point of its batch.
+- **Late events.** The core acts on a row by its `id`. An id that is gone makes the event a no-op. A position without an id is mapped through the edits made since its revision; the core keeps the last 8 edits. A `Reset` cannot be mapped through. Then a selection of one row is taken from the lead's id, and any other positional event is dropped and the core's selection sent again.
+
+#### Messages
+
+```rust
 WidgetKind::Table
-NativeParent::TableCell { table: WidgetId, row: RowId, column: ColumnId }
+NativeParent::TableCell(CellKey)
 
 Prop::TableModel(TableModel)        // everything but the rows; resent whole on a change
 Prop::TableLook(Option<TableLook>)  // None: the platform's own look
+Prop::TableActivates(bool)          // Return would activate something now (see Return, below)
 
 pub struct TableModel {
+    pub semantics: TableSemantics,          // List | Table: which control assistive technology sees
     pub columns: Vec<TableColumnSpec>,      // never empty; a list has one
     pub header: bool,
+    pub reorderable_columns: bool,          // all or none: GTK has one switch
     pub selection: TableSelection,          // None | Single | Multiple
     pub activation: RowActivation,          // DoubleClick | SingleClick (resolved by the core)
     pub style: TableStyle,                  // Plain | Sidebar | Pane
     pub separators: RowSeparators,          // None | Lines | Alternating (resolved)
-    pub row_height: f32,                    // the height of a row with no height of its own
+    pub row_height: f32,                    // the estimate, for a row whose height is not known
     pub row_gap: f32,
     pub sort: Option<TableSort>,            // { column: ColumnId, direction: Ascending | Descending }
 }
 pub struct TableColumnSpec {
     pub id: ColumnId, pub title: String,
     pub width: f32, pub min: f32, pub max: Option<f32>,
-    pub align: TextAlign, pub resizable: bool, pub reorderable: bool, pub sortable: bool,
+    pub align: TextAlign, pub resizable: bool, pub sortable: bool,
 }
 pub struct TableRow {
     pub id: RowId, pub index: u32,
-    pub height: Option<f32>, pub enabled: bool,
+    pub height: f32,                        // exact, from the core
+    pub enabled: bool,
     pub cells: Vec<TableCell>,              // one per column, in column order
     pub label: String, pub help: String, pub identifier: String,   // accessibility
 }
 pub struct TableCell {
     pub text: String, pub detail: String,   // title and second line; empty for none
-    pub text_lines: u8, pub detail_lines: u8,   // at least 1; cut with an end ellipsis
+    pub text_lines: u8, pub detail_lines: u8,   // at least 1
+    pub truncation: Truncation, pub detail_truncation: Truncation,  // resolved: None | End | Middle
     pub icon: Option<TableIcon>,            // Icon(Icon) | Symbol(String)
     pub digits: bool,                       // tabular digits
     pub tone: CellTone,                     // Primary | Secondary
-    pub hosted: Option<HostedCell>,         // { width, height, placement: Trailing | Fill }
+    pub hosted: Option<HostedCell>,         // { mount: u32, width, height, placement: Trailing | Fill }
 }
 
-Mutation::SpliceRows { id, at: u32, removed: u32, inserted: u32 }
-Mutation::MoveRows   { id, from: u32, count: u32, to: u32 }   // `to` counts after removal
-Mutation::PutRows    { id, rows: Vec<TableRow> }              // supply or replace row content
+Mutation::EditRows { id, revision: u64, edit: RowEdit, anchor: AnchorRule }
+pub enum RowEdit {
+    Splice { at: u32, removed: u32, inserted: u32 },
+    Move { from: u32, count: u32, to: u32 },            // `to` counts after removal
+    Reset { count: u32, held: Vec<(RowId, u32)> },      // the new index of every held row that stays
+}
+pub enum AnchorRule { KeepTop, KeepRow(RowId), KeepOffset, Start, StartIfAtStart }
+Mutation::PutRows     { id, rows: Vec<TableRow> }     // supply or replace row content
 Mutation::ReleaseRows { id, rows: Vec<RowId> }
-Mutation::SelectRows { id, ranges: Vec<RowRange>, lead: Option<u32> }   // never echoed
+Mutation::ForgetRowHeights { id }                     // every height is an estimate again
+Mutation::SelectRows  { id, ranges: Vec<RowRange>, lead: Option<u32> }   // never echoed
 Mutation::ScrollToRow { id, index: u32, align: RowAlign }     // Nearest | Start | Center | End
 
-Event::RowsVisible  { id, first: u32, count: u32 }
-Event::RowWanted    { id, index: u32 }
-Event::RowSelectionChanged { id, ranges: Vec<RowRange>, lead: Option<u32> }
-Event::RowsActivated { id, index: u32 }
-Event::RowMenuRequested { id, index: Option<u32>, x: f32, y: f32 }
+Event::RowsVisible  { id, revision: u64, rows: RowRange }
+Event::RowWanted    { id, revision: u64, index: u32 }
+Event::RowSelectionChanged { id, revision: u64, ranges: Vec<RowRange>, lead: Option<RowRef> }
+Event::RowSelectIntent { id, intent: SelectIntent }   // All | Move { step: RowStep, extend: bool } | ToggleLead
+                                                      // RowStep: Up | Down | PageUp(u32) | PageDown(u32) | Home | End
+Event::RowsActivated { id, revision: u64, row: Option<RowRef> }     // None: Return, on the selection
+Event::RowMenuRequested { id, revision: u64, row: Option<RowRef>, x: f32, y: f32 }
+Event::RowHeld { id, row: RowId, held: bool }         // a native interaction the core cannot see
 Event::TableTypeSelect { id, text: String }
 Event::ColumnResized { id, column: ColumnId, width: f32 }
 Event::ColumnMoved   { id, column: ColumnId, to: u32 }
-Event::SortRequested { id, column: ColumnId }
+Event::SortRequested { id, column: ColumnId }         // the core picks the direction
 ```
 
 `TableLook` carries resolved `ColorValue`s, radii and border widths for: background, header, row, hovered row, selected row, selected row without focus, disabled row, separator, alternate row, and the title and detail colour in each row state. The core sends it whenever the theme in scope is not the platform's own preset, and always on Win32.
 
-**Contract.**
+The backend holds the row count, the rows it was given, and their heights. A `Splice` or `Move` shifts the positions of what it holds and of its selection; removed rows leave the selection silently. After a `Reset` it keeps exactly the rows in `held`, and the core always sends `SelectRows` and the missing rows of the last reported range in the same batch. The headless reference defines the shifts.
 
-- A table starts with no rows. `SpliceRows` tells it how many there are. The backend never holds more than the count, and the content of rows it has been given.
-- After the first `SetFrame`, a scroll, a resize or a change of the row count, the backend sends `RowsVisible` with the rows in its viewport, **before it draws the next frame**. The core answers in the same call with `PutRows` for what is missing and `ReleaseRows` for what is no longer kept. `RowsVisible` is not sent when the range is unchanged.
-- Events are never sent while a batch is being applied (the existing rule). A request the platform makes at that moment is answered with an empty row and asked for again when the batch ends, still before drawing.
-- When the platform needs a row outside the last range (an accessibility client, a fast fling), the backend sends `RowWanted` and uses the answer.
-- The core may send `PutRows` for rows the backend did not ask for, up to every row of the table (`BuildRows::All`, §3.3). The backend holds them until `ReleaseRows`.
-- Row indexes in later messages count after earlier splices and moves in the same batch. The backend shifts the indexes of rows it holds and its selection by the same rule; the headless reference defines it. Removed rows leave the selection silently.
-- Widgets under `TableCell` are ordinary core widgets with frames relative to the cell's content box. `ReleaseRows` follows their `Destroy`. `Create` for a cell comes after the row's `PutRows` in the batch.
-- Row offsets can pass 16 million points, where `f32` loses whole points. Backends compute them in `f64`. The protocol sends indexes, never offsets.
-- An out-of-range index, an empty column list, or a cell count that differs from the column count is a core bug: the headless reference panics; native backends log once and ignore it.
+#### Row requests
+
+A native callback cannot ask the core. It may run while a batch is applied, while a borrow is held, or inside a query during which the platform forbids a model change. `handle_event` can also drain work the app posted, so its reply may edit or destroy the table. So a request has two stages.
+
+1. **In the callback** (data source, `bind`, measurement, paint): read the cache. For a row that is not there, show a placeholder and record a miss. Nothing else: no event, no model change, no height change.
+2. **In the row step**, run by the backend's outer dispatcher while no batch is applied and no core or native-state borrow is held:
+   1. Work out the visible range, and gather the misses into it. Each miss outside it becomes a `RowWanted`.
+   2. Send `RowsVisible` if the range **or the revision** differs from the last one sent.
+   3. Apply the reply like any batch.
+   4. Look the table up again by id. If it is gone, stop.
+   5. Refresh the native cells of the rows that arrived, and restore the anchor (below).
+   6. If the revision or the visible range changed, go to 1. After 3 rounds, stop, draw, and continue in the next frame.
+
+The core answers `RowsVisible` with `PutRows` for what is missing and `ReleaseRows` for what it no longer keeps. With an edit, it also fills the holes in the last reported range in the same batch, so the common case needs no extra exchange. It may send rows nobody asked for, up to all of them (`BuildRows::All`).
+
+| | Where the row step runs | Before the first frame | While scrolling |
+|---|---|---|---|
+| AppKit | at the end of `apply`, once `applying` is false and before new windows are shown; on the clip view's bounds and frame changes when no batch is applied; and in a main run-loop observer (common modes, before waiting) ordered ahead of Core Animation's commit (*confirm* the order) | guaranteed: the window is shown after the step | guaranteed for a scroll or resize, whose notification comes before layout. A view AppKit draws ahead of the viewport may be a placeholder until the observer runs; it is not on screen. A synchronous `display` forced from outside may show one. |
+| GTK | in a handler connected after GTK's own to the frame clock's `layout` signal. GTK binds rows during layout, so the misses are known by then. Content changes request another layout, which the clock repeats before painting. | guaranteed while the clock repeats layout. It gives up after a few rounds (*confirm* 4 in 4.14); then a placeholder is painted | the same |
+| Win32 | in `pump`, when its event queue is empty, and before `show_created_windows`. The control computes its range from its own offset, so it does not wait for a paint | guaranteed: `UpdateWindow` comes after the step | guaranteed unless another window forces a paint during a batch; that paint shows placeholders and invalidates them |
+| Headless | after every batch and input | guaranteed; this is the reference | guaranteed |
+
+**A placeholder** has the row's known or estimated height, its background and its selection, and no text, icon or hosted view. To assistive technology it is a row with its position and no name. It is never another row's content.
+
+An accessibility client's call that arrives as its own message holds no borrow, so it may run the row step in place and answer with the row. One that arrives inside a batch gets the placeholder.
+
+#### Hosted cells
+
+A widget under `TableCell` is an ordinary core widget with a frame relative to the cell's content box. Its native home is a **host**, one per `CellKey`.
+
+- **`mount`** counts up each time the core builds that cell's content anew. A host exists from the first `Create` with its key until the core destroys that content, removes the row or releases it. `Create` comes after the row's `PutRows`; `ReleaseRows` comes after the `Destroy`s.
+- **A host is never a child of a recycled native cell.** Moving a view between parents would end its focus and composition. Hosts live in one layer of the table that scrolls with the rows and is clipped to the rows' area:
+  - AppKit: subviews of the table view itself, above its row views, placed with `frameOfCellAtColumn:row:` (*confirm* that `NSTableView` leaves them alone);
+  - GTK: a layer widget over the list view that takes no pointer input outside its children, placed in the same layout phase from the bound row's bounds;
+  - Win32: child windows of a body window that clips them.
+- **The core pins** a row that holds focus, marked text, a held pointer or a popover's anchor, and does not release it. What only the backend can see (a native slider being dragged, an open native pop-up) it reports with `RowHeld`. A pinned host whose row is out of view stays mapped and is moved outside the clip. It is not hidden, because hiding a focused control drops its focus.
+- **Deletion ends the interaction.** When a pinned row is removed, its composition is cancelled, its pointer released, a popover anchored in it closed, and the table itself takes the focus. No event is sent for the destroyed widget.
+
+#### Scroll anchor and heights
+
+- **The core owns the heights.** It measures text with the measurer and hosted views with its layout, and sends exact heights in `PutRows`. It keeps measured heights by `RowId`, also after release, as exceptions to the estimate.
+- **The backend mirrors them.** It keeps the heights it was given through `ReleaseRows`, shifts them with `Splice` and `Move`, and answers `heightOfRow` from that map and the estimate, without touching a view. A `Reset` keeps the heights of `held` rows only. The others return to the estimate until they are put again.
+- **What invalidates a height.** New content of that row: its next `PutRows`. A change of a column's width when some cell has more than one line, the font, the scale or the row style: one batch of `TableModel`, `ForgetRowHeights` and `PutRows` for the held rows.
+- **The backend owns the anchor**: a row and the distance from the viewport's top edge to that row's top, in `f64`. It is never sent. By default the row is the topmost one in view, even if it is cut. After every edit, height change or width change the backend sets the scroll position so the anchor has not moved. If the anchor's row was removed, the next surviving row below takes its place, or else the one above.
+- **`AnchorRule`** says otherwise for one edit: keep a given row in its place, keep the plain offset, go to the start, or go to the start only if the view was there. It carries the overrides of §3.3.
+- **`ScrollToRow`** to a row that is not held scrolls by the estimate, runs the row step, and aligns once more with the real heights.
+- **Bound.** Real heights can change the visible range, which is why the row step repeats, at most 3 times a frame. Text on screen never moves because a row above it was measured; only the scroll bar changes.
+- Offsets can pass 16 million points, where `f32` loses whole points, so backends compute them in `f64`. The protocol sends indexes, never offsets.
+
+GTK cannot be told the height of a row it has not bound, so there the scroll bar is GTK's own estimate. GTK also keeps its own anchor. The backend compares it with the rule above and corrects it in the same step.
+
+#### Selection, activation and the rest
+
+- **Clicks and drags** are native on AppKit and GTK and reported as `RowSelectionChanged`. The core takes out disabled rows and answers with `SelectRows` if the result differs, in the same step.
+- **Keys** that move or extend the selection, and Select All, are `RowSelectIntent`s on every backend. The core's `SelectionModel` decides, since only it knows whether an unbuilt row is enabled, and answers with `SelectRows` and `ScrollToRow`.
+- **Return.** A focused table claims plain Return only while `TableActivates` is true: there is an `on_activate`, and the selection (or, in a table that does not select, the row last clicked) contains an enabled row. Then it sends `RowsActivated`. Otherwise the key goes on to the default button. The core updates the prop in the batch that changes any of these, so the backend never has to ask.
+- **Sorting** happens in the core only. GTK's sorter on each sortable column orders nothing and is there to make the header clickable; the rows are never wrapped in a sort model. The mark follows `TableModel.sort`.
+- **A core bug** (an index out of range, an empty column list, a wrong cell count, a revision that skips) panics in the headless reference. Native backends log once and ignore the message.
 
 ### 2.2 Date picker
 
@@ -155,22 +238,33 @@ Prop::DateStyle(DateStyle)          // Field | Calendar
 Event::DateChanged { id, value: DateTime }
 ```
 
+These carry what a native control can do. Every other option of §4.2 is an operation of the core or selects the drawn picker, which needs no message. §4.3 lists which.
+
 ### 2.3 Colour picker
 
 ```rust
 WidgetKind::ColorWell
 Prop::WellColor(Rgba)
 Prop::WellAlpha(bool)
+Prop::WellUpdate(ColorUpdate)            // Live | OnCommit
 Event::ColorChanged { id, color: Rgba, committed: bool }
 
 Prop::Gradient(Option<LinearGradient>)   // on Shape: replaces Fill while set
 pub struct LinearGradient { pub from: (f32, f32), pub to: (f32, f32), pub stops: Vec<GradientStop> }
 pub struct GradientStop { pub offset: f32, pub color: Rgba }
+
+Prop::AccessibilityRange(Option<AccessibilityRange>)   // on Surface, with a Slider or SpinButton role
+pub struct AccessibilityRange { pub value: f64, pub min: f64, pub max: f64, pub step: f64, pub text: String }
+Event::AccessibilityAdjusted { id, value: f64 }        // an assistive client set or stepped it
 ```
 
 Gradient points are fractions of the shape's frame, from 0 to 1. Stops are 2 to 16, ascending, interpolated in sRGB without premultiplied alpha. Gradients do not animate.
 
+A `Surface` can be pressed by assistive technology today, but not adjusted. `AccessibilityRange` adds that, for the colour square, the sliders of the colour panel and the date segments: `accessibilityPerformIncrement` and a settable value on AppKit, UIA `RangeValue` on Win32, `GtkAccessibleRange` on GTK (*confirm* for 4.14). Stepping adds or subtracts `step`; the core clamps.
+
 ### 2.4 Cell grid
+
+A patch is the **difference between two viewports**: what the backend shows, and what it should show now. The app's edits are applied in order to the core's own screen (§6.2). When the UI takes the changes, the core compares the result with its copy of the last viewport it delivered. How the app got there is not in the patch.
 
 ```rust
 WidgetKind::CellGrid
@@ -179,29 +273,53 @@ Prop::CellInput(bool)               // takes text and keys; false: read-only
 Prop::OptionAsMeta(bool)
 
 Mutation::UpdateCells { id, patch: CellPatch }
+Mutation::PasteCells { id }         // read the clipboard and answer with CellPaste
+
 pub struct CellPatch {
-    pub size: Option<(u16, u16)>,            // columns, rows
-    pub paints: Vec<(u16, CellPaint)>,       // new or changed entries of the paint table
-    pub scrolls: Vec<CellScroll>,            // { top, bottom, by }, applied first, in order
-    pub runs: Vec<CellRun>,                  // { row: i16, column, columns, text, paint }
-    pub cursor: Option<CellCursor>,          // { row, column, shape, width, blink, visible }
-    pub selection: Option<Vec<CellSpan>>,    // { row, first, count }
-    pub history: Option<CellHistory>,        // { lines: u32, first: f64 } for the scroller
+    pub revision: u64,                       // this viewport
+    pub base: Option<u64>,                   // the one it changes; None: replaces everything
+    pub size: (u16, u16),                    // columns, rows of the viewport
+    pub top_line: u64,                       // the line shown in row 0
+    pub history: CellHistory,                // { first_line: u64, end_line: u64 }, for the scroller
+    pub paints: Vec<(u32, CellPaint)>,       // new or changed entries of the paint table
+    pub shift: Option<CellShift>,            // { top: u16, bottom: u16, by: i16 }: reuse rows
+    pub runs: Vec<CellRun>,
+    pub cursor: CursorPatch,                 // Unchanged | Hidden | At(CellCursor)
+    pub selection: Option<Vec<CellSpan>>,    // None: unchanged; empty: no selection
 }
+pub struct CellRun {
+    pub row: u16, pub column: u16, pub columns: u16,   // the cells it replaces
+    pub text: String, pub shape: RunShape, pub paint: u32,
+}
+pub enum RunShape { Single, Wide, Cluster }
+pub struct CellCursor { pub row: u16, pub column: u16, pub shape: CursorShape, pub wide: bool, pub blink: bool }
+pub struct CellSpan { pub row: u16, pub first: u16, pub count: u16 }
 pub struct CellPaint {
     pub foreground: ColorValue, pub background: Option<ColorValue>,
     pub bold: bool, pub italic: bool, pub underline: Underline, pub strikethrough: bool,
 }
 
 Event::CellText { id, text: String }                        // committed text
-Event::CellComposition { id, text: String, caret: u32 }     // empty text: composition ended
+Event::CellComposition { id, text: String, caret: u32 }     // caret in characters; empty text: ended
 Event::CellPaste { id, text: String }
-Event::CellScrolled { id, first: f64 }                      // in lines from the top of history
+Event::CellScrolled { id, line: f64 }                       // the line at the top edge
+Event::CellSelectRequested { id, start: TextPoint, end: TextPoint }   // from an assistive client; { line: u64, character: u32 }
 Key::Insert
 AccessibilityRole::{Table, Row, Cell, ColumnHeader, Terminal, Calendar, ColorWell}
 ```
 
-Pointer input uses the existing `Prop::PointerEvents` and `Event::Pointer`, which `CellGrid` now also takes. `KeyDown` is sent as for a focusable surface.
+**Coordinates.** `row` and `column` count from 0 at the viewport's top left. The viewport is the rows that fit, plus one for scrolling by pixels. Lines are numbered from the start of the session and never renumbered, so dropping old history moves `first_line` and changes no other number.
+
+**Applying a patch** gives the new viewport in this order: (1) with `base: None`, set the size and clear every cell to a blank in paint 0; (2) take over `paints`; (3) do `shift`; (4) replace the cells of each run; (5) set the cursor and selection. The order is for the applier only. It does not stand for the order of the app's edits.
+
+- **Revisions.** `base` is the previous patch's `revision`. A backend that shows another revision ignores the patch and logs once. A fresh mount and a new size come with `base: None`.
+- **Shift** moves the rows from `top` up to but not including `bottom` up by `by` rows, or down if negative, and leaves blanks in paint 0 behind. It is an optimisation the core uses when it makes the patch smaller. There is at most one.
+- **A run** replaces exactly `columns` cells in one row. `Single`: one character per cell. `Wide`: one character per two cells. `Cluster`: the whole text is one grapheme, in one or two cells. Cells the text does not reach become blanks in the run's paint, so empty text clears. The core does the grapheme segmentation, so no backend needs a width table.
+- **A run never splits a wide character.** If an edit overwrites half of one, the other half becomes a blank, and the run covers both.
+- **Paints.** An id belongs to the delivered viewport, not to the history, which keeps styles. Giving an id a new paint changes every cell that has it after the patch. So the core reuses an id only when no cell that keeps it needs the old paint. Paint 0 is the default text on the default background and always exists.
+- **The viewport moves** when the user scrolls: the backend scrolls to the pixel at once and sends `CellScrolled`. The core answers with a patch for the new `top_line`. The exchange has the two stages and the scheduling points of §2.1. Rows are drawn at the position of their line, so before the answer an uncovered area shows the background, never a wrong line.
+
+Pointer input uses the existing `Prop::PointerEvents` and `Event::Pointer`, which `CellGrid` now also takes. Keys: §6.4.
 
 ### 2.5 Tree ops for the bindings
 
@@ -216,20 +334,31 @@ Op::SetCommandState { command: String, enabled: bool, checked: Option<bool> }
 Op::SetToolbar { window: WindowId, items: Vec<ToolbarItemSpec> }
 Op::SetContextMenu { id: NodeId, entries: Vec<MenuEntrySpec> }
 Op::SetWindowTitle { window, title } · Op::SetWindowAppearance { window, appearance } · Op::FocusWindow { window }
-Op::UpdateCells { id: NodeId, frame: CellFrame }
+Op::UpdateCells { id: NodeId, frame: CellFrame }            // ordered edits, as in Rust (§6.2)
+Op::AttachCell { cell: CellKey, content: NodeId }
 
 AppEvent::Alert { id: u64, button: Option<usize> }
 AppEvent::FileDialog { id: u64, paths: Vec<PathBuf> }
 AppEvent::Dialog { id: u64, action: Option<usize> }
-AppEvent::Command { id: String, window: Option<WindowId> }
+AppEvent::Command { id: String, action: ActionId, window: Option<WindowId> }
+AppEvent::ActionsRetired { actions: Vec<ActionId> }
 AppEvent::ToolbarSearch { window: WindowId, item: String, text: String }
-AppEvent::ToastAction { window: WindowId, id: String }
-NodeEventKind::{Pointer(..), DateChanged(..), ColorChanged { .. }, SortRequested { .. },
-                ColumnsChanged(..), RowsBuilt(..), CellInput(..), CellsResized { columns, rows }}
+AppEvent::ToastAction { window: WindowId, id: String, action: ActionId }
+NodeEventKind::{Pointer(..), DateChanged(..), ColorChanged { .. }, SortRequested { .. }, ColumnsChanged(..),
+                CellsWanted(Vec<CellKey>), CellsReleased(Vec<CellKey>), CellInput(..), CellsResized { columns, rows }}
 NodeKind::CellGrid
 ```
 
 The `*Spec` types are the component props that exist in `components/shell/**` (`CommandProps`, `ToolbarItemProps`, `DialogProps`, `ToastProps`) as plain data, with commands named by id. `MenuEntrySpec` is `Command(id) | Separator | Submenu { title, entries }`. Ids are allocated by the client.
+
+**Invocation tokens.** `ActionId(u64)` names one registered handler, not the command. Every `CommandSpec` and toast action carries one, and the client allocates a new one whenever the handler changes.
+
+- `Command` carries the token of the item **as it was shown**. An open menu is a snapshot in the bindings too ("An open menu is a snapshot" in the contract): replacing or disabling a command while its menu is open changes neither what the item runs nor whether it runs.
+- `ActionsRetired` says that no registration and no open menu can invoke these tokens any more. The client keeps a token's callback until then. A `Command` for a token always comes before its retirement, and each token is retired once.
+- Closing a menu without a choice, or removing what it belongs to, retires the tokens that only it still held. Removal runs nothing.
+- With no menu open, a shortcut uses the registration at the key press. If a replacement is still on its way from the Worker, the old token arrives and its callback is still there.
+
+**Hosted cells from a Worker.** `CellsWanted` lists the keys of cells whose views the client should build. `AttachCell` answers for one. If the key is no longer live, the core disposes the content it was given. Every key in a `CellsWanted` gets exactly one `CellsReleased`, whether it was attached, came too late or never came. On it the client disposes that cell's scope.
 
 `PropType::Records` gains typed fields (`Records(&[FieldSpec { name, ty }])`) so a table column can carry numbers and flags. This changes the schema export, not the encoding.
 
@@ -240,8 +369,10 @@ The `*Spec` types are the component props that exist in `components/shell/**` (`
 | `TextMeasurer::cell_metrics(style, scale) -> CellMetrics` | in-process trait | from `font_metrics` and the advance of `0`, width and height rounded up to whole device pixels |
 | `PlatformMetrics::calendar_locale() -> CalendarLocale` | in-process trait | English, Monday first, `YYYY-MM-DD`, 24-hour |
 | `PlatformMetrics::local_now() -> DateTime` | in-process trait | the host's clock; headless returns 2026-01-15 09:30:00 |
-| `UiCore::cell_text(id, lines) -> Vec<String>` | core query for a backend's accessibility code | — |
-| `BackendTestDriver::{table_rows, table_selection, scroll_table, cells, cell_text, frame_times}` | test driver | `None`, reported as a missing readback |
+| `UiCore::cell_text(id) -> Arc<CellText>` | core query for a backend's accessibility code; never takes the screen's lock (§6.8) | — |
+| `BackendTestDriver::{table_rows, table_selection, scroll_table, cells, cell_text}` | test driver | `None`, reported as a missing readback |
+| `BackendTestDriver::presented(id) -> Vec<PresentedFrame>` | test driver: for each drawn frame, each visible row's id or "placeholder", its position and title; for a grid, its revision | `None` |
+| `BackendTestDriver::frame_times() -> Vec<FrameTime>` | test driver: render duration and presentation time of each frame (§1.3) | `None` |
 
 ### 2.7 Capabilities
 
@@ -254,9 +385,10 @@ The `*Spec` types are the component props that exist in `components/shell/**` (`
 | `color_well` | `WidgetKind::ColorWell` | on | on | off | on |
 | `color_live` | `ColorChanged` while the user drags | on | off | off | on |
 | `shape_gradients` | `Prop::Gradient` | on | on | on | on |
+| `accessibility_range` | `Prop::AccessibilityRange` and its event | on | on | on | on |
 | `cell_grid` | `WidgetKind::CellGrid`, its props, mutations and events | on | on | on | on |
 
-Each flag turns on when its backend phase lands, not in W6-A. The iOS scaffold keeps every flag off.
+Each flag turns on when its backend phase lands, not in W6-A1 or W6-A2. The iOS scaffold keeps every flag off.
 
 ---
 
@@ -268,7 +400,7 @@ Each flag turns on when its backend phase lands, not in W6-A. The iOS scaffold k
 
 **Cells are data; only app views are widgets.** A row's title, subtitle and icon go to the backend as a `TableCell`, so `NSTableCellView`, `GtkLabel` and Win32's DirectWrite draw them natively, with the platform's own selected-text colours. A view the app supplies (an accessory, a `Cell::view`) is a core widget hosted in the cell. A plain row costs no core widget at all, against three today.
 
-**The core answers synchronously.** `RowsVisible` is handled like any event and its batch is applied before the frame is drawn, so rows never appear blank while scrolling. TypeScript apps hand their items to the core as data (§8.3), so they get the same.
+**Rows arrive before the frame.** The backend asks for the rows it is about to show between its own callbacks and the drawing of the frame, and the core answers at once (§2.1, "Row requests"). Where a platform cannot promise that, the frame shows an empty row of the right height, never another row. TypeScript apps hand their items to the core as data (§8.3), so they get the same.
 
 **A `List` builds every row unless the app asks otherwise** (decision W6-2). That is today's composed list, unchanged. `.build_rows(BuildRows::Visible)` moves that one list to the native kind, which builds only the rows on screen and a few around them. The two must look the same (§3.9). The composed list is also what `ListSizing::FitContent` uses, which by definition builds every row, and the fallback without `tables`.
 
@@ -282,6 +414,7 @@ List::new(move || vms.get(), |vm| vm.id, |vm| {
 })
 .label("Virtual machines")
 .build_rows(BuildRows::Visible)
+.row_info(|vm| RowInfo::new(&vm.name).enabled(!vm.locked))   // optional, cheap: see "Rows that are not built"
 .selection(selected)
 
 // A table. It builds only the rows on screen unless told otherwise.
@@ -317,7 +450,24 @@ handle.visible_rows();                              // Memo<Range<usize>>
 
 `RowStore<T>` has `new`, `len`, `get`, `push`, `extend`, `insert`, `remove`, `splice`, `update`, `move_row`, `set_all` and `with`. Each edit is recorded as a splice, a move or a changed row. From another thread an app uses `UiHandle::run_on_ui`, as for any signal.
 
-The closure form still works at any size. It compares keys to find the change: a common prefix and suffix are trimmed first, then the middle is diffed by key.
+The closure form still works at any size. It compares keys to find a change of order: a common prefix and suffix are trimmed first, then the middle is diffed by key. A sort or a large change becomes one `Reset`.
+
+**Same key, new content.** Keys do not show that a value changed. So when the items closure runs again, the row closure runs again for every **built** row, and the rows whose result differs are sent. Rows that are not built need nothing: they are read when they are built. `RowStore::update` marks one row and skips the rest. A signal read inside a row's closure re-runs that row only.
+
+**Rows that are not built.** Select All, Shift ranges, the arrow keys, type-to-select and an assistive client's search need to know whether a row is enabled and what its title is, also for rows nobody has seen.
+
+```rust
+pub struct RowInfo<'a> { pub search: Cow<'a, str>, pub enabled: bool }
+```
+
+| | Where it comes from | Cost |
+|---|---|---|
+| with `.row_info(..)`, on a `List` or a `Table` | that closure. It wins over `ListRow::disabled` and the title, and a built row is drawn disabled by it too. | target: 5 ms for 100,000 rows |
+| a `List` without it | the row closure, run in a scope that is thrown away. Any accessory in the result is never mounted. | the app's closure, once per row asked about: about 100 ms for 100,000 rows with three strings. It shows as a pause at the first Select All. |
+| a `Table` without it | every row is enabled; the search text is the cell of the first text column | that one closure per row |
+| plain data (`from_items`), and TypeScript | the items carry `disabled` and their text | nothing to run |
+
+The answers are worked out when first needed, only as far as needed, and kept by key: one bit for enabled, and no copy of the text. They are dropped when the items closure runs again, when `RowStore` changes that row, or when a signal they read changes. The selection that results is the same either way; `row_info` only makes it faster. In debug builds, a `List` that had to run its row closure for more than 5,000 unbuilt rows at once says so and names `.row_info`.
 
 ```rust
 /// Which rows a list or table builds.
@@ -337,7 +487,8 @@ The props structs are plain data (rule 10): `TableProps { label, columns: Vec<Ta
 
 | Behaviour | Default | Override |
 |---|---|---|
-| Which rows are built | a `List`: every row. A `Table`: the visible rows. | `.build_rows(BuildRows::Visible)` on a `List`, `.build_rows(BuildRows::All)` on a `Table`. `Visible` with `ListSizing::FitContent` builds every row and warns in debug builds: that size needs them all. |
+| Which rows are built | a `List`: every row. A `Table`: the visible rows. | `.build_rows(BuildRows::Visible)` on a `List`, `.build_rows(BuildRows::All)` on a `Table`. The matrix below has every combination. |
+| Enabled state and search text of rows not built | from the row closure (§3.2) | `.row_info(..)` |
 | Warning about a long list | in debug builds, once per list, when a `List` with no `build_rows` first holds more than 500 rows | `.build_rows(BuildRows::All)`: the author has chosen, so nothing is printed |
 | Rows kept beyond the viewport | `Overscan::Automatic`: half a viewport on each side, at least 4 rows | `.overscan(Overscan::Rows(n))` |
 | Row height | `RowHeight::Automatic`: the platform's row height or the row's text lines, whichever is taller; a hosted view taller than that grows its row when it is built | `.row_height(Uniform)`: the first row's height for all. `.row_height(Fixed(Length))` |
@@ -348,15 +499,29 @@ The props structs are plain data (rule 10): `TableProps { label, columns: Vec<Ta
 | Separators | `RowSeparators::Automatic`: on a `List`, none, as today, however its rows are built. On a `Table`, none on macOS and Windows and lines on GNOME | `.separators(None \| Lines \| Alternating)` |
 | Header | shown on a `Table` | `.header(false)` |
 | Column width | `Flexible { min, ideal, max }`, all from content: `min` fits the title and sort mark, flexible columns share the width left | `.width(Fit \| Fixed(Length) \| Flexible { .. })`. `Fit` measures the header and the rows built so far, and only grows. |
-| Column resizing and reordering | resizable; order fixed | `.resizable(false)`, `.reorderable(true)` |
+| Column resizing and reordering | resizable; order fixed | `.resizable(false)` per column; `.reorderable_columns(true)` for the table. GTK has one switch for the view, so there is no switch per column. |
 | Remembering columns | not kept | `.layout(Signal<TableLayout>)`: plain data with widths and order, which the app may store |
 | Sorting | a column with `sort_by` sorts the rows when its header is clicked: ascending, then descending. Ties keep their order. | `.sort_mode(SortMode::App)`: only the signal changes and the app sorts. `.unsortable()` per column. |
 | After a sort or filter | the selection is kept by key, and the lead row stays where it was on screen if it can | `.after_reorder(KeepLead \| KeepOffset \| ScrollToTop)` |
 | Rows added above the viewport | the rows on screen do not move | `.insertion(KeepVisible \| StayAtStart)`. `StayAtStart` follows the top while the list is scrolled to it. |
-| Type-to-select | on; matches titles, in a table the first text column | `.type_select(false)`, `.type_select_text(\|item\| …)` |
+| Type-to-select | on; matches titles, in a table the first text column | `.type_select(false)`; other text with `.row_info(..)` |
 | State of rows scrolled away | with `All`, kept. With `Visible`, dropped, except in a row that holds focus, marked text, a held pointer or an open popover's anchor | `.build_rows(All)`, or keep state outside the row, as the docs already ask |
 
-**The warning.** It names the list, the count and the option:
+**What is built, and how.** `TableProps` has no `sizing`; a table fills its place and scrolls.
+
+| Widget | `build_rows` | Sizing | `tables` | Built as | Debug warning, once per list | Budget |
+|---|---|---|---|---|---|---|
+| `List` | not set | any | any | composed, every row | above 500 rows: names the option | today's: the existing tests |
+| `List` | `All` | any | any | composed, every row | none | today's |
+| `List` | `Visible` | `Fill`, `MaxVisibleRows` | on | native, visible rows | none | §3.8 |
+| `List` | `Visible` | `FitContent` | any | composed, every row | at mount: this size needs every row | today's |
+| `List` | `Visible` | `Fill`, `MaxVisibleRows` | off | composed, every row | above 500 rows: this backend has no native table | today's |
+| `Table` | not set or `Visible` | — | on | native, visible rows | none | §3.8 |
+| `Table` | `All` | — | on | native; the core sends every row and releases none | none | linear in the rows: one `PutRows` at mount, and no `RowsVisible` gets a non-empty answer |
+| `Table` | not set or `Visible` | — | off | composed, every row | above 500 rows: this backend has no native table | linear |
+| `Table` | `All` | — | off | composed, every row | none | linear |
+
+**The long-list warning.** It names the list, the count and the option:
 
 ```text
 aluminium: the list "Virtual machines" builds all of its 2,140 rows, which is slow.
@@ -376,19 +541,21 @@ For a `FitContent` list, where `Visible` cannot work, it also says to use `ListS
 |---|---|---|---|
 | Control | view-based `NSTableView` in an `NSScrollView` | `GtkListView` for one column without a header, else `GtkColumnView`, in a `GtkScrolledWindow` | one child window, class `AluminiumTable`, drawn with Direct2D and DirectWrite |
 | Style | `NSTableView.Style`: `.inset` for `Plain`, `.sourceList` for `Sidebar`, `.fullWidth` for `Pane` (*confirm* each against 5b's captures) | `.rich-list` or `.data-table`; `.navigation-sidebar` for `Sidebar` (*confirm*) | `TableLook` from the Fluent theme: rounded row fill and the accent indicator |
-| Model | the delegate and data source read the row count and held rows | a `GListModel` subclass that reports only its count and item positions | a count and a map of held rows |
-| Row height | `tableView:heightOfRow:`, and `noteHeightOfRowsWithIndexesChanged:` with animation off | the row widget's measured height; GTK estimates the rest (*confirm* the scroll bar stays steady) | a running height index in the backend, in `f64` |
-| When rows are needed | the clip view's bounds change, and `viewForTableColumn:row:` | the factory's `bind`, gathered to one range, and the adjustment's `value-changed` | before painting, after scroll or size |
-| Selection | native, then reported; `selectionDidChange` | `GtkSingleSelection`, `GtkMultiSelection` or `GtkNoSelection` | the shared `rows::SelectionModel` |
-| Header | `NSTableHeaderView`, `indicatorImage` for the sort | `GtkColumnViewColumn` with a custom sorter that only reports | drawn; resize by dragging the edge, double click fits the column |
-| Scrolling | native | native | wheel, touchpad and the overlay indicator, as `Scroll` on Win32 has them |
+| Model | the delegate and data source read the row count and held rows | a `GListModel` subclass that makes a `GObject` per position when asked and gives out the same one while it is referenced. It holds the `RowId` once known. `items_changed` is emitted only when an edit is applied, never from a query; a `Reset` keeps the objects of held rows. | a count and a map of held rows |
+| Editing | `beginUpdates`, `insertRows`, `removeRows`, `moveRow`; `reloadData` after a `Reset` | `items_changed` | the map |
+| Row height | `tableView:heightOfRow:` reads the height map, and `noteHeightOfRowsWithIndexesChanged:` with animation off | the bound row's widget reports the core's height; GTK estimates the rest (*confirm* the scroll bar stays steady) | a running height index, in `f64` |
+| A miss is seen in | `viewForTableColumn:row:` | the factory's `bind`, also for rows just outside the view | the range worked out from the offset |
+| Row step and hosted cells | §2.1 | §2.1 | §2.1 |
+| Selection by click | native, then reported; `selectionDidChange` | `GtkSingleSelection`, `GtkMultiSelection` or `GtkNoSelection` | the shared `rows::SelectionModel` |
+| Header | `NSTableHeaderView`, `indicatorImage` for the sort | `GtkColumnViewColumn` with a sorter that finds all rows equal. A change of the view's sorter is read through `GtkColumnViewSorter`, reported as `SortRequested`, and the mark is set from the core's answer | drawn; resize by dragging the edge, double click fits the column |
+| Scrolling | native | native | wheel and touchpad, and a thin Fluent indicator drawn over the rows. **The indicator is new work**: `Scroll` on Win32 uses `WS_VSCROLL`. W6-F builds it as a small module that the cell grid reuses. |
 | Kit themes | row and cell drawing overridden from `TableLook` (`NSTableRowView` subclass) | CSS classes generated from `TableLook` | `TableLook` |
 
-`rows::SelectionModel` in the core is a pure state machine: clicks with modifiers, arrows, Home, End, Page Up and Down, Select All, ranges and disabled rows. The headless reference, Win32 and the composed list all use it. AppKit and GTK keep their native handling, and a conformance scenario compares the outcome of each input in §3.5 with the reference.
+`rows::SelectionModel` in the core is a pure state machine: clicks with modifiers, arrows, Home, End, Page Up and Down, Select All, ranges and disabled rows. The headless reference, Win32 and the composed list use all of it. AppKit and GTK keep their native clicks and drags, and take the keys from it (§2.1, "Selection, activation and the rest"). A conformance scenario compares the outcome of each input in §3.5 with the reference.
 
-**Where the platform's own keys differ** from §3.5 (AppKit scrolls on Home, End, Page Up and Page Down without moving the selection, *confirm*), the backend follows §3.5, because `List` already documents it and its users' tests rely on it.
+So Home, End, Page Up and Page Down move the selection on every platform, as `List` documents today, also where the native control would only scroll.
 
-**Fallback without `tables`.** `List` mounts the composed list. `Table` mounts a composed grid in a `Scroll`: header buttons, the same cells as labels, no column resizing or reordering. Both build every row, whatever `build_rows` says. Above 500 rows they warn once in debug builds that this backend has no native table, and do not suggest an option that would change nothing.
+**Fallback without `tables`.** `List` mounts the composed list. `Table` mounts a composed grid in a `Scroll`: header buttons, the same cells as labels, no column resizing or reordering. Both build every row; the matrix in §3.3 says when they warn.
 
 ### 3.5 Input
 
@@ -402,6 +569,7 @@ The table in `docs/COMPONENTS.md` ("Selection") stays the rule for lists and now
 | Left, Right | scroll sideways when the columns are wider than the view |
 | Header: Tab to it, Left and Right between columns, Space or Return to sort | Win32 and the composed fallback; AppKit and GTK use their own header keys |
 | Escape | not taken |
+| Return | claimed only when it would activate an enabled row (§2.1) |
 
 - **Focus.** One `FocusChanged` for the table's id, whichever row has the focus inside it. Focus moving into a hosted control reports that widget, as anywhere.
 - **Editing.** There is no in-place editor for text cells in wave 6. `Cell::view` hosts any control; it keeps its row built while it has focus.
@@ -412,12 +580,27 @@ The table in `docs/COMPONENTS.md` ("Selection") stays the rule for lists and now
 
 | | Roles | Rows that are not built |
 |---|---|---|
-| AppKit | `NSTableView`'s own table, row, cell and column; `List` sets the list subrole it has today | `NSTableView` exposes every row and asks for a view on demand, which becomes `RowWanted` (*confirm* VoiceOver's row count and "row 5,000 of 100,000") |
-| Win32 | UIA `DataGrid` (`List` for a list), `DataItem` or `ListItem`, `HeaderItem`; Grid, Table, Selection, Scroll, SelectionItem, ScrollItem | `ItemContainerPattern` finds a row by name or index and `VirtualizedItemPattern.Realize` builds it, through `RowWanted` |
-| GTK | GTK's list, grid, row and cell roles | not in the tree. Built rows carry `POS_IN_SET` and `SET_SIZE`, and tables `ROW_INDEX` and `ROW_COUNT`, so a reader says the position and total (*confirm* Orca reads them). This is GTK's own limit. |
+| AppKit | `NSTableView`'s own table, row, cell and column. A `List` overrides them with `NSAccessibilityListRole` on the list and the `AXListItem` subrole on its rows, as today's composed list has. | `NSTableView` exposes every row and asks for a view on demand, which becomes `RowWanted` |
+| Win32 | `Table`: UIA `DataGrid`, `DataItem`, `HeaderItem`. `List`: `List`, `ListItem`. Patterns: Selection, Scroll, SelectionItem, ScrollItem, ItemContainer, VirtualizedItem; for a `Table` also Grid, Table, GridItem. | `Grid.GetItem(row, column)` for a table, ItemContainer for a list; both lead to `RowWanted` |
+| GTK | GTK's list, grid, row and cell roles | not in the tree. Built rows carry their position and the total. Nothing realises a row that is out of view. This is GTK's own limit. |
 | Headless | `a11y_tree` lists the built rows with ` row=i/n`, then one line `… n more rows` | `HeadlessUi::want_row(id, index)` is the reference for `RowWanted` |
 
-- A row's name is its title, in a table the first text column. Its description is the subtitle and the help. Its hosted views stay accessible on their own.
+`TableModel.semantics` decides between the two sets of roles, so a one-column `Table` without a header is still a table.
+
+**One sequence per platform**, as a native test with a real accessibility client, on 10,000 rows:
+
+| Platform | Steps | Expected |
+|---|---|---|
+| AppKit | read the table's row count; ask for the cell at row 5,000, column 0; read its label | 10,000; the row's title, with no scrolling first |
+| Win32, `Table` | `Grid.RowCount`; `Grid.GetItem(5000, 0)`; read Name | 10,000; the cell's text |
+| Win32, `List` | `FindItemByProperty(null, Name, "Row 5000")`; `VirtualizedItem.Realize`; read Name, PositionInSet, SizeOfSet | the row, in view, with its position and 10,000 |
+| GTK | focus the list; press End, then scroll to row 5,000 through the driver; read the row over AT-SPI | its name, and its position and 10,000 from the row's attributes (*confirm* the attribute names) |
+
+What a screen reader says with this is *confirm* on each platform.
+
+- **ItemContainer** supports the properties Name, AutomationId and SelectionItem.IsSelected, and "any" for the next item. Name is searched through the row metadata of §3.2.
+- **Provider identity** on Win32 is the table, `RowId` and column. A provider outlives its row's release: its next call brings the row back. Once the key has left the model it answers `UIA_E_ELEMENTNOTAVAILABLE`.
+- A row's name is its title, in a table the first text column. Its description is the subtitle and the help. Its hosted views stay accessible on their own, as children of their cell.
 - A change of sort is announced: "Sorted by Name, ascending". Filtering announces nothing; the count is in the tree. Both strings come from `TableStrings`, plain data with English defaults, so apps can localise them.
 - A row kept only because of `RowWanted` is released after 32 newer such rows, or when it leaves the list.
 
@@ -427,32 +610,40 @@ Uses the existing `list`, `list_row`, `sidebar_row` and `divider` styles, `TextR
 
 ### 3.8 Performance and memory
 
-These are for a `Table`, and for a `List` with `BuildRows::Visible`. A list that builds every row keeps the cost its tests pin today.
+These are for tables and lists that build the visible rows (the matrix in §3.3). A composed list keeps the cost its tests pin today. The terms are those of §1.3.
+
+**Fixture**: 4 text columns of 12 ASCII characters, one line each, `u64` keys, all rows enabled, a 600pt viewport.
 
 | Target | Number | How measured |
 |---|---|---|
 | Rows supported | 1,000,000 | a headless test that mounts, jumps to the last row and selects all |
-| Rows built | at most 2 × the visible rows + 8, plus kept rows | count; gates |
-| Mounting 100,000 rows from a closure, 600pt viewport | 30 ms | criterion `rows/mount_100k` |
+| Rows built | at most 2 × the visible rows + 8, plus pinned rows | count; gates |
+| Mounting 100,000 rows from a closure | 30 ms core time | `rows/mount_100k` |
 | Row closure calls on mount | at most the rows built | count; gates |
-| One scroll step of 3 rows, core | 1 ms, p95 | criterion `rows/scroll_step`; mutations at most 1 `PutRows` and 1 `ReleaseRows`, gates |
-| A page jump in 1,000,000 rows, core | 4 ms, p95 | criterion `rows/page_jump_1m` |
-| Frame time while flinging, native, plain rows | 8 ms p95 on an M-series Mac; 16 ms p95 on the CI runners | `frame_times()` over a scripted 5-second scroll; reported |
-| One changed row in a `RowStore` of 100,000 | 0.1 ms; 1 `PutRows` with 1 row, or nothing if it is not built | criterion and count; the count gates |
-| A closure update of 100,000 items, one changed | 10 ms | criterion `rows/closure_update_100k` |
-| Select All on 100,000 rows | 20 ms, 1 range on the wire | criterion and count |
-| Memory beyond the app's items, `u64` keys | 64 bytes a row | a counting allocator in the bench |
+| One scroll step of 3 rows | 1 ms core time; at most 1 `PutRows` and 1 `ReleaseRows` | `rows/scroll_step`; the count gates |
+| A page jump in 1,000,000 rows | 4 ms core time | `rows/page_jump_1m` |
+| A fling through 100,000 rows, native | render duration 8 ms on an M-series Mac and 16 ms on the CI runners; dropped frames under 1% on the Mac; no placeholder frame | `frame_times()` and `presented` over a scripted 5-second scroll; reported, but the placeholder count gates where §2.1 guarantees none |
+| One changed row in a `RowStore` of 100,000 | 0.1 ms core time; 1 `PutRows` with 1 row, or nothing if it is not built | bench and count; the count gates |
+| A closure update of 100,000 items, one changed | 10 ms core time | `rows/closure_update_100k` |
+| Select All on 100,000 enabled rows, with `row_info` | 20 ms core time, 1 range | `rows/select_all`; the range count gates |
+| Select All with every second row disabled | 40 ms core time, 50,000 ranges | `rows/select_all_holes`; the result gates |
+| Memory beyond the app's items | 64 bytes a row | count |
 
 Scroll cost must not depend on the number of rows: `rows/scroll_step` at 1,000 and 1,000,000 rows differs by less than 20%.
 
 ### 3.9 Tests and scenes
 
-- **Headless unit** (`rows/tests/`): splice, move and diff against a reference vector for 10,000 random edits; the selection model against the composed list's existing test inputs; height index with changing heights; kept rows (focus, marked text, held pointer, popover anchor).
+- **Headless unit** (`rows/tests/`): splice, move and diff against a reference vector for 10,000 random edits; the selection model against the composed list's existing test inputs; height index with changing heights; pinned rows (focus, marked text, held pointer, popover anchor).
 - **Headless counts**: the gating rows of §3.8.
-- **Component tests**: every existing `List` test runs twice, as it is and with `BuildRows::Visible`, with no assertion weakened. A test that counts widgets per row states both numbers. The warning: silent at 500 rows, printed once at 501 and not again at 600, silent with either option set, and its `FitContent` wording.
+- **Existing `List` tests** stay as they are, on the composed list. They look for row widgets and count three widgets a row, which a native row does not have.
+- **Shared behaviour**: new cases on selection, activation, keys, disabled rows, type-to-select, menus and the empty slot run on both lists through logical-row operations: `click_row(key)`, `row_state(key)`, `rows_in_view()`. They name rows by key and never a widget. Structural budgets are separate tests for each way of building.
+- **The warnings**: each row of the matrix in §3.3, with the long-list one silent at 500 rows, printed once at 501 and not again at 600.
+- **Rows that are not built**: Select All, Shift-End and an arrow key over disabled rows that were never built, with and without `row_info`, with the same result; a type-to-select hit far out of view; a visible value that changes while every key stays.
+- **The protocol**: every trace of appendix A.
+- **The model**: a one-column `Table` without a header has table roles; Return with no enabled row selected reaches the default button.
 - **The two lists look the same** (`lists-pair`): the gallery's Lists page has a switch, "Build only visible rows", and each of its scenes is captured with it off and on. The pair is compared with the polish gate's tolerance, natively, in light and dark: plain, sidebar and pane styles; one and two lines; icons and accessories; selected with and without focus, hovered and disabled rows. Headless, row frames and text positions are equal. A difference is a bug in the native list, not a baseline to bless.
-- **Conformance scenarios**: `table-scroll`, `table-select`, `table-keys`, `table-sort`, `table-columns`, `table-hosted-focus` (scroll a focused editor away and back; its text and focus survive), `table-disabled`, `table-splice-while-scrolled`.
-- **Accessibility**: a native test per backend that reaches row 5,000 of 10,000 as §3.6 says for it.
+- **Conformance scenarios**: `table-scroll`, `table-select`, `table-keys`, `table-sort`, `table-columns`, `table-hosted-focus` (scroll a focused editor away and back; its text and focus survive), `table-disabled`, `table-splice-while-scrolled`, `table-anchor`, `table-return`.
+- **Accessibility**: the sequence of §3.6 for each backend.
 - **Scenes**, light and dark, with headless layout baselines on three platforms: `gallery.tables` (header, sort mark, number column, selection), `gallery.tables-unfocused`, `gallery.tables-scrolled` (row 5,000), `gallery.tables-narrow` (sideways scroll), `gallery.lists-virtual`, `gallery.tables-empty`, `gallery.tables-kit`. The headless layout dump of a table lists its columns, built rows and cell text.
 
 ### 3.10 Left out of wave 6
@@ -503,13 +694,29 @@ The three builders share `DatePickerProps { value, parts, style, min, max, disab
 | | AppKit | GTK | Win32 |
 |---|---|---|---|
 | Field | `NSDatePicker`, text field with stepper, `presentsCalendarOverlay` on (*confirm*: it opens from the field on macOS 14 and later) | drawn field (§4.4) | drawn field |
-| Calendar | `NSDatePicker`, clock-and-calendar style | `GtkCalendar` when the picker has no range and no unavailable days; the drawn calendar otherwise, because `GtkCalendar` cannot show a day as unavailable (*confirm* for 4.14) | drawn calendar, `CalendarView` manner |
+| Calendar | `NSDatePicker`, clock-and-calendar style | `GtkCalendar` in the page, unless an option below rules it out: it cannot show a day as unavailable (*confirm* for 4.14) or start the week on a given day | drawn calendar, `CalendarView` manner |
 | Pinned | Gregorian calendar, UTC, the user's locale for text | — | — |
-| `disabled_days` | drawn field and calendar: `NSDatePicker` has only a minimum and a maximum | drawn | drawn |
 
-The choice is made when the picker mounts, in the core: native where the flag is on and no prop needs what the control lacks, drawn otherwise. `.control_style(Themed)` and a kit theme draw it everywhere, like any control (`ControlKind::DatePicker`).
+**Native or drawn** is decided once, when the picker mounts, from the options that were set. `.control_style(Themed)` and a kit theme draw it everywhere, like any control (`ControlKind::DatePicker`).
 
-**`DatePicker::optional`** uses the same parts on every platform, since no native field can be empty: while the value is `None`, a bordered button titled with `empty_label`, which sets today (clamped to the range) and focuses the field; while it is `Some`, the picker and a plain `Icon::Close` button named "Clear date" that returns to `None`.
+| Option | AppKit field or calendar | `GtkCalendar` (in the page) | How it works |
+|---|---|---|---|
+| `.range`, `.from`, `.until` | native: `DateLimits` | drawn | |
+| `.disabled_days` | drawn | drawn | `NSDatePicker` has only a minimum and a maximum |
+| `.first_weekday`, `.locale` | drawn | drawn | native controls follow the system only |
+| `.week_numbers(true)` | drawn | drawn | |
+| `.closes_on_choice(..)` | drawn | — | the overlay of `NSDatePicker` is AppKit's own |
+| `.commit(OnEnd)` with a date | drawn field; native calendar in the page | native | in the drawn field the core sees both the focus and the popup. A native field does not say that its overlay closed. |
+| `.commit(OnEnd)`, time only | native | — | the core waits for `FocusChanged(false)` or Return |
+| `.seconds`, `.style` | native: `DateParts`, `DateStyle` | native | |
+| `.style(Calendar)` with a time | the calendar above a time field, two widgets | the same, with a drawn time field | core composition |
+| `optional` | native, behind the button below | native | core composition |
+
+A field's popup calendar is always the drawn one, except in AppKit's native field. `GtkCalendar` also reports a selected day when only the month changes (*confirm*), so it could not tell when to close.
+
+**Changes while it is open.** The app's new value is shown at once and replaces an edit that was not committed yet; the calendar moves to its month and stays open. New limits or unavailable days redraw the days; a focused day that is no longer available keeps the focus and cannot be chosen. Disabling or hiding the picker closes the calendar without a choice. A new system locale changes the texts in place.
+
+**`DatePicker::optional`** uses the same parts on every platform. Win32's native picker has an empty state (`DTS_SHOWNONE`), but it is a check box inside the field, and AppKit and GTK have none. One pattern that says in words what is missing, and that a screen reader reads as a button, serves better. While the value is `None`, it is a bordered button titled with `empty_label`, which sets today (clamped to the range) and focuses the field; while it is `Some`, the picker and a plain `Icon::Close` button named "Clear date" that returns to `None`.
 
 ### 4.4 The drawn field and calendar (`controls/date/**`)
 
@@ -534,7 +741,7 @@ Return in a segment is not taken, so it reaches the default button. Native picke
 
 ### 4.5 Accessibility, theming, right to left, scaling
 
-- The field is a group named by its label, with the whole value as its value ("15 December 2026"). Segments are named "Day", "Month", "Year", "Hour", "Minute", "Second" and "AM or PM", from `CalendarLocale`, so they are translated.
+- The field is a group named by its label, with the whole value as its value ("15 December 2026"). Segments are adjustable through `AccessibilityRange` (§2.3) and named "Day", "Month", "Year", "Hour", "Minute", "Second" and "AM or PM", from `CalendarLocale`, so they are translated.
 - The calendar has the `Calendar` role, its days are `Cell`s named with the full date, and it reports selected, unavailable and "today" in the description. A change of month is announced.
 - AppKit's and GTK's own controls bring their own accessibility. A native test checks the name from `Field` reaches them.
 - Styles: `text_field`, `toolbar_item` for the chevrons, and one new component style, `calendar_day`, with rest, hovered, pressed, selected, focused and disabled states, from `Label`, `TertiaryLabel`, `Accent`, `TextOnAccent` and the same state washes as `list_row`. A day is square: the larger of `min_hit_target` and the widest day number plus `Space::Xs`.
@@ -543,7 +750,7 @@ Return in a segment is not taken, so it reaches the default button. Native picke
 ### 4.6 Performance, tests, scenes
 
 - Opening the drawn calendar: at most 110 widgets (two a day, plus the header) and 5 ms in the core (criterion `controls/calendar_open`). Moving one day repaints two days. Changing the month patches text and creates nothing. Counts gate.
-- **Tests.** `Date` arithmetic against a table of known dates for 1600 to 2400, including leap years. Every key in §4.4. Clamping. Every `CalendarLocale` order, 12-hour time, and weeks that start on Sunday, Monday and Saturday. Fallback choice for each capability set. The accessible tree of the native and the drawn picker name the same control and value.
+- **Tests.** `Date` arithmetic against a table of known dates for 1600 to 2400, including leap years. Every key in §4.4. Clamping. Every `CalendarLocale` order, 12-hour time, and weeks that start on Sunday, Monday and Saturday. The choice between native and drawn for each row of §4.3's table. With `OnEnd`, choosing a day in the popup commits when the popup closes, with the focus back in the field. Each change while open. The accessible tree of the native and the drawn picker name the same control and value.
 - **Conformance**: `date-field-step`, `date-limits`, `date-calendar-choose`, `date-optional`.
 - **Scenes**: `gallery.pickers`, `gallery.pickers-calendar-open`, `gallery.pickers-disabled`, `gallery.pickers-error` (inside a `Field`), `gallery.pickers-kit`. The headless clock is fixed (§2.6). A native picker's scene fixes the value, and the "today" outline is kept out of the picture by choosing a month that is not the current one.
 - **Left out**: date ranges as one value, choosing several days, calendars other than Gregorian, time zones, relative dates ("tomorrow"), and durations.
@@ -570,6 +777,8 @@ Field::new("Accent", move || ColorPicker::new(accent))
 | Style | `Automatic`: a well that opens the platform's panel | `.style(Well \| Inline \| Swatches)` |
 | Alpha | not offered; a chosen colour is opaque | `.alpha(true)` |
 | When the signal changes | `ColorUpdate::Live`: while the user drags | `.update(OnCommit)`: on release, or when the panel closes |
+| Escape in the flyout | `FlyoutEscape::Revert`: closes it and restores the colour from before it opened, as Escape cancels elsewhere | `.escape(FlyoutEscape::Keep)`: closes it and keeps the new colour |
+| A click outside the flyout | closes it and keeps the new colour | none: nothing else tells the user's choice from a cancel, and Escape cancels |
 | Swatches | none in `Well` and `Inline`; `Swatches` without a palette shows 12 evenly spaced hues, black, white and two greys, computed and not per theme | `.palette(..)` |
 | Hex field | shown in the drawn panel | `.hex_field(false)` |
 | Colour space | sRGB, 8 bits a channel: the type is `Rgba`. A colour chosen outside it is converted and clamped. | none in wave 6: `Rgba` is what every prop carries |
@@ -580,9 +789,15 @@ Field::new("Accent", move || ColorPicker::new(accent))
 |---|---|---|---|
 | Well | `NSColorWell`, default style, opening the shared `NSColorPanel` | `GtkColorDialogButton` with a `GtkColorDialog` (4.10) | drawn well and flyout |
 | Alpha | the panel's `showsAlpha`, set when this well becomes active | `with-alpha` | drawn slider |
-| Live updates | yes; `committed` on mouse up (*confirm* how to detect it: the panel has no end event) | no (`color_live` off): the dialog reports once, on Select. `Live` behaves as `OnCommit`. | yes |
+| Live updates | `Live`: the panel is `continuous`. `OnCommit`: it is not, so it reports on release only (*confirm*), and each report is `committed`. See below for the end of a session. | no (`color_live` off): the dialog reports once, on Select. `Live` behaves as `OnCommit`. | yes |
 | Palette | swatches drawn by the core beside the well | the same | inside the flyout |
 | `Inline`, `Swatches` | drawn | drawn | drawn |
+
+**When an override selects the drawn well:** `.hex_field(..)` and `.escape(..)`, when set, on AppKit and GTK, whose panels are the platform's own. Alpha and the update policy are wire props. The palette is drawn by the core beside any well.
+
+**The shared panel on AppKit.** `NSColorPanel` edits one well at a time. A session starts when a well becomes active and ends when another well becomes active, the panel closes, or the well is disabled or hidden. At its end the backend sends `ColorChanged` with `committed: true` and the last colour, if the colour changed and was not committed yet. When A is active and the user clicks B, A commits first, then B starts with its own colour, so A's colour never reaches B. A destroyed well sends nothing.
+
+**Props that change while it is open.** A new colour from the app is shown and becomes what Escape restores. Turning alpha off removes the slider and makes the colour opaque at the next change.
 
 `NSColorPanel` belongs to the app, not to a window. The backend deactivates a well when it is destroyed, disabled or hidden, or its window closes, so the panel never edits a colour that is gone. `AlertBehavior` blocks it as any window of the app (*confirm*: the event filter from PR #87 covers the panel).
 
@@ -592,7 +807,7 @@ Top to bottom: a saturation and brightness square, a hue slider, an alpha slider
 
 - The square is three `Shape`s: the pure hue, a horizontal gradient from white to clear, and a vertical one from clear to black. The hue slider is a seven-stop gradient. This is why `Prop::Gradient` exists (§2.3). It is a general primitive, also open to apps. **Without `shape_gradients`** the square is a 12 × 8 grid of flat swatches and the sliders use the normal slider track.
 - The panel keeps hue and saturation itself, so dragging to black and back returns to the same colour.
-- The flyout opens in a `Popover`. Escape closes it and restores the colour from before it opened; a click outside keeps the new one.
+- The flyout opens in a `Popover`. What Escape and a click outside do is in §5.2.
 
 | Key | Effect |
 |---|---|
@@ -603,15 +818,15 @@ Top to bottom: a saturation and brightness square, a hue slider, an alpha slider
 
 ### 5.5 Accessibility, theming, scaling
 
-- The well has the `ColorWell` role, its label as the name, and as its value a spoken colour: a name from a table of 24 hue, lightness and greyness bands ("dark blue") followed by the hex code. The square is a group of two sliders, "Saturation" and "Brightness", so every screen reader can set it. Swatches are radio buttons with the same spoken names, or the app's (`.palette_named(..)`). Strings come from `ColorStrings`, plain data.
+- The well has the `ColorWell` role, its label as the name, and as its value a spoken colour: a name from a table of 24 hue, lightness and greyness bands ("dark blue") followed by the hex code. The square is a group of two surfaces with the slider role and an `AccessibilityRange` (§2.3), "Saturation" and "Brightness", so a screen reader can set each one. Without `accessibility_range` they are read only, and the hex field sets the colour. Swatches are radio buttons with the same spoken names, or the app's (`.palette_named(..)`). Strings come from `ColorStrings`, plain data.
 - Styles: `text_field` for the hex field and `slider_thumb`. One new style, `swatch`: the radius, the border, and the selected ring. A swatch's border uses `Separator`, so a colour like the background still has an edge; the selected ring uses `FocusRing`'s colour outside the swatch, at 3:1 against the window. No new token.
 - Sliders and the square run from leading to trailing, so they mirror when the toolkit does (§1.3); hex text always reads left to right.
 - The panel is 240pt wide at a 13pt body font and scales with it, from `min_hit_target` multiples.
 
 ### 5.6 Performance, tests, scenes
 
-- A drag step costs at most 6 `SetProp`s and no layout outside the panel; 1 ms p95 in the core (criterion `controls/color_drag`). The count gates.
-- **Tests**: conversion to and from `Rgba` for all 4,096 colours with 4 bits a channel comes back equal; keeping the hue through black and grey; every key; hex parsing; `OnCommit`; Escape; the fallback without gradients; `color_live` off.
+- A drag step costs at most 6 `SetProp`s and no layout outside the panel; 1 ms core time (`controls/color_drag`). The count gates.
+- **Tests**: conversion to and from `Rgba` for all 4,096 colours with 4 bits a channel comes back equal; keeping the hue through black and grey; every key; hex parsing; `OnCommit`; both Escape policies; an assistive client that sets saturation and brightness through the platform's interface, on each backend; on AppKit, switching the active well in the middle of a change; the fallback without gradients; `color_live` off.
 - **Conformance**: `color-well-set`, `color-well-alpha`, `shape-gradient`. Native panels cannot be driven by the conformance scripts, so each native test sets the panel's colour through the platform's API and asserts the event.
 - **Scenes**: in `gallery.pickers`, plus `gallery.pickers-color-open` (drawn), `gallery.pickers-swatches` and `gallery.pickers-color-no-gradient` (headless layout only).
 - **Left out**: an eyedropper in the drawn panel (the AppKit and GTK panels have their own), wide gamut, CMYK and other models, gradients as a value, and recent colours.
@@ -659,9 +874,9 @@ pub enum CellColor { Default, Ansi(Ansi), Indexed(u8), Rgba(Rgba) }
 
 `CellStyle` has a foreground, a background, bold, dim, italic, underline (`None | Single | Double | Curly`), strikethrough, inverse and hidden. The core resolves inverse, dim, hidden and colour indexes into a `CellPaint`, so backends see only final colours.
 
-`CellFrame` also has `resize`, `clear_all`, `clear_history`, `replace_history(lines)` for an emulator that reflows, and `title`. `CellGridHandle` has `size`, `selected_text`, `select_all`, `clear_selection`, `copy`, `scroll_to_end` and `focus`.
+`CellFrame` also has `echo()` (§6.8), `resize` (which drops lost rows from the top into the history), `clear_all`, `clear_history`, `replace_history(lines)` for an emulator that reflows, and `title`. `CellGridHandle` has `size`, `selected_text`, `select_all`, `clear_selection`, `copy`, `scroll_to_end` and `focus`.
 
-**Threads.** The handle owns a screen behind a mutex. `update` locks it, runs the closure on the calling thread and marks what changed. The UI thread takes the changes at most once per frame and sends one `UpdateCells`. Frames the user could never have seen are merged, so a fast writer is never queued and memory does not grow. This differs from `LogSender`, which must deliver every line. Order within one sender is kept; the screen always shows the latest state. If the lock is held when the UI wants it, the UI tries again next frame and never waits.
+**Threads.** The handle owns a screen behind a mutex. `update` locks it, runs the closure on the calling thread and marks what changed. The UI thread takes the changes at most once per frame and sends one `UpdateCells`. Edits apply in order to the handle's screen, and what is sent is the difference to the viewport last delivered (§2.4). Frames the user could never have seen are merged, so a fast writer is never queued and memory does not grow. This differs from `LogSender`, which must deliver every line. Order within one sender is kept; the screen always shows the latest state. If the lock is held when the UI wants it, the UI does not wait: it leaves a flag and tries again next frame. A writer that sees the flag lets the UI go first before it takes the lock again, so the UI never misses two frames in a row for one `update` that returns.
 
 ### 6.3 Defaults and overrides
 
@@ -684,36 +899,55 @@ pub enum CellColor { Default, Ansi(Ansi), Indexed(u8), Rgba(Rgba) }
 | Option on macOS | types the layout's characters | `.option_key(Meta)` |
 | Tab | goes to the program | `.tab_key(MovesFocus)` |
 | Context menu | Copy, Paste, Select All, Clear | `.context_menu(..)`, or `.no_context_menu()` |
-| New output for screen readers | `Announce::Output`: new lines read politely, at most 5 lines a second, "and 120 more lines" for the rest | `.announce(Off)` |
+| New output for screen readers | `Announce::Output`: new lines read politely, at most 5 lines a second, "and 120 more lines" for the rest. Echo of typing: §6.8 | `.announce(Off)`; `frame.echo()` |
 
 **No override, with the reason.** A wide character always takes two cells: the program and the grid must agree on it, by the width table of `unicode-width`, which emulators also use. Ctrl-Tab always leaves the grid, so a keyboard user is never trapped.
 
 ### 6.4 Input
 
-1. While the input method has marked text it gets every key. The marked text is drawn at the cursor, underlined; committed text arrives as `CellInput::Text`.
-2. An interactive, focused grid then takes every key **except** these, which go on to the window's key equivalents and menus ("Keyboard dispatch" in the contract):
-   - shortcuts with Command on macOS;
-   - elsewhere Ctrl-Shift with a letter, and Alt-F4. Ctrl with a letter goes to the program even when a menu command uses it;
-   - the shortcuts the app lists in `.pass_through([..])`;
-   - Ctrl-Tab and Ctrl-Shift-Tab, which move focus;
-   - Shift-Page Up, Shift-Page Down, Shift-Home and Shift-End, which scroll the history.
-3. Return, Escape and Tab belong to the grid. The default and cancel buttons do not fire while it has focus.
-4. A key that produces text arrives as `Text` only. Everything else, and any character with Control, arrives as `Key` only. No press is reported twice.
+**One table, in order.** The first step that takes a key press ends it. The backend does step 1. For the rest it sends `KeyDown`, as for any focusable surface, and the core's claim (`UiCore::key_consumed`) says whether the key goes on to the window. So steps 2 to 7 exist once, in the core.
 
-Copy is ⌘C, or Ctrl-Shift-C. Paste is ⌘V, or Ctrl-Shift-V and Shift-Insert. The backend reads the clipboard only for a paste the user asked for (`CellPaste`); the core has no other way to read it. An app should wrap a paste for its program itself (bracketed paste).
+| Step | Takes | Result |
+|---|---|---|
+| 1. Text system: input method, dead keys, layout | **every** key press from the first one on, whether or not there is marked text, except: ⌘ combinations on macOS; Option combinations with `.option_key(Meta)`; Ctrl combinations that the layout gives no text for | composition: `CellComposition`. Committed text: `CellText`, once. If it did neither, the key goes to step 2. |
+| 2. Focus escape | Ctrl-Tab, Ctrl-Shift-Tab; with `.tab_key(MovesFocus)` also Tab and Shift-Tab | moves the focus |
+| 3. App's own list | shortcuts in `.pass_through([..])` | goes on to the window |
+| 4. Clipboard | macOS: ⌘C, ⌘V, ⌘A. Elsewhere: Ctrl-Shift-C, -V, -A, Ctrl-Insert, Shift-Insert, and Ctrl-C while there is a selection (`.copy_key`) | copy, paste, select all |
+| 5. History | Shift-Page Up, Shift-Page Down, Shift-Home, Shift-End, if the grid has a history | scrolls it |
+| 6. Window shortcuts | macOS: every other ⌘ combination. Elsewhere: every other Ctrl-Shift-letter, and Alt-F4 | goes on to the window's key equivalents and menus |
+| 7. The program | everything else: arrows, Return, Escape, Tab, Backspace, function keys, Ctrl with a letter | `CellInput::Key` |
 
-Read-only grids take focus for scrolling and copying: the arrows, Page Up, Page Down, Home and End scroll, and other keys go on.
+- **Steps 1 and 7 never report the same press.** Text arrives as `Text` only, any other key as `Key` only.
+- **AltGr** is step 1: the layout gives it text, though Windows reports it as Ctrl with Alt.
+- **Two shortcuts for one key.** An app menu with Ctrl-Shift-V does not fire while the grid has focus, since step 4 comes first. With the shortcut in `.pass_through` it does, and the grid does not paste. On macOS ⌘C and ⌘V arrive through the Edit menu's standard actions, once.
+- **Return, Escape and Tab** belong to the program, so the default and cancel buttons do not fire while the grid has focus.
+- **Read-only** (`.mode(ReadOnly)`, or no `on_input`): step 1 is skipped. Steps 2 to 5 hold, without paste. In step 5 the plain arrows, Page Up, Page Down, Home and End scroll too. Every other key goes on to the window.
 
-Selection lives in the core, in history coordinates, so it stays on its text as output scrolls. Writing over selected cells clears it. Dragging past an edge scrolls.
+**Composition.**
+
+| | |
+|---|---|
+| Marked text | drawn at the cursor, underlined, over the cells and not in them |
+| `caret` | the number of characters (Unicode scalar values) before the caret. Backends convert from UTF-16 units or bytes. |
+| Candidate window | below the cell the caret is in: the cursor's cell plus the cells of the marked text before the caret, held inside the grid's edge |
+| Commit | one `CellText`, then one `CellComposition` with empty text. Return that accepts a candidate does nothing else. |
+| Cancel, by Escape or the input method | an empty `CellComposition`. The program does not get the Escape. |
+| The grid loses focus, becomes read-only or is destroyed | the input method is reset and the marked text dropped: nothing is sent to a program the user has left |
+
+How commit arrives once: on AppKit only `insertText:` commits, and a `doCommandBySelector:` continues to step 2 with the original event. On GTK the `commit` signal is the only source of text, also for plain typing. On Win32 a result string is taken from `WM_IME_COMPOSITION` and that message is not passed on, so it does not come again as `WM_CHAR`; plain typing comes from `WM_CHAR`, and a press taken by steps 2 to 7 is not translated.
+
+**Paste.** The core asks with `PasteCells`, for step 4 and for the context menu's Paste, and the backend answers with `CellPaste`. That is the only time the clipboard is read. An app should wrap a paste for its program itself (bracketed paste).
+
+**Selection** lives in the core, by line number, so it stays on its text as output scrolls. Writing over selected cells clears it. Dragging past an edge scrolls.
 
 ### 6.5 Platform mapping
 
 | | AppKit | GTK | Win32 |
 |---|---|---|---|
 | View | one layer-backed `NSView` in an `NSScrollView`, drawing only changed rows with Core Text | a `GtkWidget` with `GtkScrollable`, one cached render node per row | a child window with Direct2D and DirectWrite; a retained bitmap, changed rows only |
-| Scrolling | native, to the pixel; the view draws one extra row | the same | wheel and touchpad to the pixel, overlay indicator |
-| Text and composition | `NSTextInputClient` | `GtkIMMulticontext` with its client window and cursor location | `WM_CHAR` and `WM_IME_*`, candidate window at the cursor |
-| Accessibility | text-area role with "terminal" as its description: value, lines, visible range, selection | `GtkAccessibleText` (4.14) with the terminal role (*confirm*) | UIA `TextPattern`, document type (*confirm* what Narrator reads) |
+| Scrolling | native, to the pixel; the view draws one extra row | the same | wheel and touchpad to the pixel, with the indicator W6-F built for the table |
+| Text and composition | `NSTextInputClient` | `GtkIMMulticontext` with its client widget and cursor location; `filter_keypress` on every press | `WM_CHAR` and `WM_IME_*`, candidate window at the cursor |
+| Accessibility | text-area role with "terminal" as its description: value, lines, visible range, selection | `GtkAccessibleText` with the terminal role, both in 4.14 | UIA `TextPattern`, document type (*confirm* what Narrator reads) |
 
 **All three.** Cells are placed on whole device pixels: the width and height from `cell_metrics` are rounded up at the window's scale and sent again when it changes. Glyphs are positioned per cell, never by the run's own advances. Ligatures are off. A missing glyph uses the platform's font fallback, scaled down if it is wider than its cells. Box drawing and block characters (U+2500 to U+259F) are drawn as geometry, from one core function, `cells::box_glyph(char, size) -> Vec<BoxPart>`, so lines join on every platform at every scale. Everything else is text.
 
@@ -725,35 +959,53 @@ A new component style, `terminal: TerminalStyle { background, foreground, cursor
 
 The ANSI colours are given here as a rule, not as values, because the theme's colour method is changing. Each is solved from its hue against the terminal background in each appearance: at least 4.5:1 for the eight normal colours except the one nearest the background, which is at least 3:1, and the bright ones lighter in dark and darker in light. Presets and kits use the same solver the kit uses for status colours. `contrast_issues` checks the 15.
 
+**What the 4.5:1 rule covers.** The toolkit answers for what it supplies: default text on the default background, the cursor's text, selected text and the palette above all pass. A colour the app or its program gives (`Rgba`, an index, `.palette(..)`) is shown as given, unless `.minimum_contrast` is set. The one ANSI colour nearest the background is at 3:1 because programs use it for dim text on purpose.
+
 Changing the theme resends the paint table and no text.
 
 **Text scaling.** The font size is the body size of the platform, so it follows what the backend reports, and the grid offers fewer cells at 200%. **Right to left.** Columns always run left to right, as programs address them by number. Right-to-left text is shown in the order the program wrote its cells, which is what terminals do.
 
 ### 6.7 Performance and memory
 
+The terms are those of §1.3. **Fixture**: 200 × 60 cells of ASCII in 16 paints, 2,000 paint changes a screen, a 10,000-line history, one style a word.
+
 | Target | Number | How measured |
 |---|---|---|
-| A whole new screen, 200 × 60 with 2,000 paint changes: core | 3 ms, p95 | criterion `cells/full_frame` |
-| The same, drawn natively | 8 ms p95 on an M-series Mac | `frame_times()`, reported |
-| Sustained full-screen redraw | 60 frames a second, 720,000 cells a second | 10-second native run; reported |
-| A writer at 20 million cells a second from another thread | no queue, at most one `UpdateCells` a frame, and a key press handled within 2 frames | headless count for the patches, gates; native time, reported |
-| One typed character | 1 run of 1 cell and 1 cursor; under 40 bytes on the wire | count; gates |
-| A scroll of one line | 1 `CellScroll` and 1 run | count; gates |
-| Scrolling the history one line | at most 1 new row sent | count; gates |
-| Memory | 8 bytes a cell, and blank line ends are not stored; 10,000 lines of 200 columns stay under 18 MB | counting allocator |
+| A whole new screen | 3 ms core time | `cells/full_frame` |
+| The same, drawn natively | render duration 8 ms on an M-series Mac | `frame_times()`; reported |
+| Full-screen redraw for 10 seconds | dropped frames under 1% at 60 Hz | native run; reported |
+| A writer at 20 million cells a second on another thread | at most one `UpdateCells` a frame, never two frames in a row without one, and a key press handled within 2 frames. The screen shows a frame number the writer puts in the corner: it changes at least 25 times a second. | headless for the patches, gates; native, reported |
+| One typed ASCII character | 1 run of 1 cell and 1 cursor; under 64 bytes | count; gates |
+| Output that scrolls by one line of 80 ASCII characters in one paint | 1 shift and 1 run; under 160 bytes | count; gates |
+| Scrolling the history by one line | 1 shift, and runs for 1 row only | count; gates |
+| Memory | 8 bytes a cell, and blank line ends are not stored: under 18 MB for 10,000 lines of 200 columns | counting allocator |
 
 A backend holds only the rows on screen plus one. The history stays in the core.
 
 ### 6.8 Accessibility
 
-- The grid has the `Terminal` role, its label, and as its value the visible lines. Caret position follows the cursor. Select, copy and read-by-line work through the platform's text interface.
-- History is readable by scrolling. On AppKit and UIA the text range covers it, with lines fetched when asked for. That uses a synchronous core query, `UiCore::cell_text(id, lines)`, in the style of `UiCore::return_key()`.
-- Announcements use `Announce` and follow §6.3. Text the user just typed and the program echoed is not announced.
+- The grid has the `Terminal` role, its label, and as its value the visible lines. The caret follows the cursor. Select All and Copy work from the keyboard and the context menu.
+- **The text a client reads is a published snapshot.** Each time the UI takes the writers' changes, it publishes an immutable `CellText`: the history in shared blocks, the screen, the caret and the selection. `UiCore::cell_text` returns the latest one. It never takes the screen's lock, so a client's query does not wait for a writer.
+- **Offsets.** The text is the lines joined with `\n`, without trailing blanks; a wide character is one character. Offsets count characters, and AppKit's are converted to UTF-16 units. A range remembers line numbers, so it stays on its text as output arrives. When its lines leave the history it moves to the first one left.
+- **A client that selects text** sends `CellSelectRequested`. The core owns the selection and answers with a patch.
+- History is readable without scrolling on AppKit and UIA, whose text range covers it, and on GTK through `GtkAccessibleText`.
+- **GTK 4.14 can read the selection but not set it**: `set_selection` came in 4.22. There a client's request to select does nothing, and users select with the pointer or Select All.
+
+| Platform | Sequence for the native test | Expected |
+|---|---|---|
+| AppKit | read the value, the line of the insertion point and the string of that line; set the selected range | the visible text, the cursor's line; the selection changes |
+| Win32 | `TextPattern.DocumentRange`, move to the last line, `GetText`; `Select` | the last line; the selection changes |
+| GTK | the text, the caret offset and the selection over AT-SPI | the same values as `cell_text` |
+
+Each runs while a writer holds the lock for 200 ms, and must answer within 20 ms.
+
+**Announcements** use `Announce` and follow §6.3. A program usually echoes what the user types, and a screen reader has already spoken the key. An emulator hands over cells, not causes, so the grid cannot know which text is an echo. An app that knows calls `frame.echo()`, and that frame's new text is not announced. Otherwise the grid guesses: text that equals what was typed in the last half second and appears at the cursor is taken as an echo. **This is best effort**: an echo that comes later is read out, and output that happens to match is not.
 
 ### 6.9 Tests and scenes
 
-- **Unit**: damage merging against a reference screen for 10,000 random frames, where applying the patches gives the same cells; wide and combining characters at the right edge; every selection mode; copy text; `box_glyph` edges meeting at 1×, 1.25×, 1.5× and 2×.
-- **Conformance**: `cells-type`, `cells-keys` (the claims of §6.4, with a default button and a menu shortcut in the window), `cells-compose`, `cells-select-copy`, `cells-scroll-history`, `cells-resize`, `cells-paste`, `cells-focus-escape`.
+- **Unit**: the vectors of appendix B, through an independent patch applier and through the core's diff; 10,000 random frames, drained at random moments, where applying the patches gives the reference screen's viewport; wide and combining characters at the right edge; every selection mode; copy text; a paint id reused while the history keeps its style; `box_glyph` edges meeting at 1×, 1.25×, 1.5× and 2×.
+- **Conformance**: `cells-type`, `cells-keys` (each step of §6.4's table, with a default button and a menu with Ctrl-Shift-V in the window, with and without `pass_through`), `cells-compose`, `cells-select-copy`, `cells-scroll-history`, `cells-resize`, `cells-paste`, `cells-focus-escape`.
+- **Keys, native**: text with AltGr; a dead key and its letter; a Chinese or Japanese commit with Return; a composition cancelled with Escape; a composition when the focus leaves. Each asserts the exact events.
 - **Threads**: 4 writers and a resizing window for 10 seconds, with no torn line (each writer fills a line with one character).
 - **Scenes**: `gallery.terminal` (the 16 colours, styles, a box-drawn table, wide characters, the block cursor), `gallery.terminal-selection`, `gallery.terminal-unfocused`, `gallery.terminal-kit`. The cursor does not blink in a capture. Headless baselines list each row's text and paints.
 - **Example**: the gallery page replays a recorded session from a file of frames. No shell is started.
@@ -878,17 +1130,19 @@ async function remove() {
 3. **Generated.** `ui.d.ts` and `ui.js` come from the schema (`aluminium_capi::schema`), so a new composite kind appears without hand-written code. Only adapters over closures are written by hand: `List`, `Table`, `CellGrid`, and the functions that are not views. The parity test covers both.
 4. **`showAlert` returns a promise** that resolves once, to the index in `buttons`, or `null`. It resolves `null` when the window closes first. Rust drops its callback there, but a promise that never settles would hold the awaiting function for ever. Omitting `window` uses the window whose handler is running, else shows an app alert, as `show_alert` does.
 5. **Defaults come from the schema**, as `run`'s do now, so they cannot drift from Rust's. `showAlert` without `behavior` blocks.
-6. **Handlers cannot veto**, because the app runs in a Worker on Node and Bun. Enabled and checked state is pushed (`SetCommandState`), never asked for.
+6. **Handlers belong to what was shown.** Each registered handler has a token (§2.5). A menu opened for machine A runs A's handler, even if the command was replaced while the menu was open. The package keeps a handler until `ActionsRetired` names its token. The app sees none of this.
+7. **Handlers cannot veto**, because the app runs in a Worker on Node and Bun. Enabled and checked state is pushed (`SetCommandState`), never asked for.
 
 ### 8.3 Lists, tables and the cell grid
 
-- Items stay JavaScript objects. The package builds each row's record and sends the whole set once, then only splices, through a new `stream` prop `rows` on `List` and `Table` (`{ at, remove, insert }`, `{ from, count, to }`, `{ at, set }`). A stream write is taken in order and never replaced by a later one. The existing `items` prop keeps working.
+- Items stay JavaScript objects. The package builds each row's record and sends the whole set once, then only splices, through a new `stream` prop `rows` on `List` and `Table` (`{ at, remove, insert }`, `{ from, count, to }`, `{ at, set }`, `{ order }`). A stream write is taken in order and never replaced by a later one. The existing `items` prop keeps working.
 - `RowStore` in JS has the Rust store's methods. A closure or signal is compared by key, then by object identity: an unchanged object costs no call to `cell`.
-- Sorting runs in JavaScript and sends a permutation as moves, or a reset when more than half the rows move. The core always sees `SortMode::App`.
-- A cell with a view (`{ view: () => … }`) is built when its row is: the core asks with a `RowsBuilt` node event, and the cell stays empty for the one hop it takes to the Worker. Text cells have no such gap. This is the one place where TypeScript differs from Rust, and the docs say so.
-- `CellGrid` takes frames through `Op::UpdateCells`, merged per animation frame in the package.
+- Sorting runs in JavaScript and sends the new order as one `{ order }`, a list of old indexes. The rows keep their keys, so the selection, the ids and a focused editor survive. The core always sees `SortMode::App`.
+- **Text is sent for every row; views are built only for rows on screen.** The records cost the same whatever `buildRows` says. What `'visible'` saves is native rows, hosted views and core widgets. The records carry `disabled` and the text, so selection and search need no `row_info`.
+- A cell with a view (`{ view: () => … }`) is built when its row is: the core asks with `CellsWanted`, the package answers with `AttachCell`, and the cell stays empty for the one hop it takes to the Worker. `CellsReleased` disposes the cell's scope, also when the answer came too late (§2.5). Text cells have no such gap. This is the one place where TypeScript differs from Rust, and the docs say so.
+- `CellGrid` takes frames through `Op::UpdateCells`: ordered edits, as in Rust, joined per animation frame in the package.
 - **`buildRows: 'all' | 'visible'`** on `ui.List` and `ui.Table`, with Rust's defaults, read from the schema: `'all'` for a list, `'visible'` for a table. `docs/TYPESCRIPT.md` shows it in the first `List` example. The published native library is a release build, where Rust's warning is compiled out, so the package prints the same one itself, with `console.warn` and the TypeScript spelling. It knows the row count and the props. It prints nothing when `NODE_ENV` is `production`.
-- **Target**: 100,000 rows of three text cells in a `Table` are sent and shown in 250 ms on Node (M-series Mac), and one changed row is one op under 200 bytes. The byte count gates.
+- **Target**, for three text cells of 12 ASCII characters and numeric keys: 100,000 rows in a `Table` are sent and shown in 250 ms on Node (M-series Mac), and one changed row is one op under 200 bytes. The byte count gates.
 
 ### 8.4 Not in TypeScript in wave 6
 
@@ -904,19 +1158,23 @@ Two agents at a time. Each row of the table is one slot, and its two phases touc
 
 | Slot | Agent 1 | Size | Agent 2 | Size |
 |---|---|---|---|---|
-| 1 | **W6-A** Shared protocol (WS-1 E) | L | **W6-B** Form-row icon and subtitle (WS-10 C) | S |
-| 2 | **W6-C** Rows core, `List`, `Table` (WS-10 D) | L | **W6-D** Cell grid core (WS-1 F) | L |
-| 3 | **W6-E** Cell grid on AppKit (WS-4 F), the first of the three | L | **W6-F** Table on Win32 (WS-5 F) | L |
-| 4 | **W6-G** Table on AppKit (WS-4 G) | L | **W6-H** Cell grid on GTK (WS-6 F) | M |
-| 5 | **W6-I** Table on GTK (WS-6 G) | L | **W6-J** Cell grid on Win32 (WS-5 G) | L |
-| 6 | **W6-K** Pickers, core and native (WS-2 D) | L | **W6-L1** TypeScript: components, themes, alerts (WS-8 D1) | L |
-| 7 | **W6-M** The wave gate (WS-7 F) | S | **W6-L2** TypeScript: commands, new widgets, examples (WS-8 D2) | L |
+| 1 | **W6-A1** Protocol: types and encoding (WS-1 E) | L | **W6-B** Form-row icon and subtitle (WS-10 C) | S |
+| 2 | **W6-A2** Protocol: reference, ops, routing, harness (WS-1 E) | L | **W6-K1** Drawn date picker (WS-2 D1) | M |
+| 3 | **W6-C** Rows core, `List`, `Table` (WS-10 D) | L | **W6-D** Cell grid core (WS-1 F) | L |
+| 4 | **W6-E** Cell grid on AppKit (WS-4 F), the first of the three | L | **W6-F** Table on Win32 (WS-5 F) | L |
+| 5 | **W6-G** Table on AppKit (WS-4 G) | L | **W6-H** Cell grid on GTK (WS-6 F) | M |
+| 6 | **W6-I** Table on GTK (WS-6 G) | L | **W6-J** Cell grid on Win32 (WS-5 G) | L |
+| 7 | **W6-K2** Gradients, adjustable surfaces and the drawn colour picker (WS-2 D2) | L | **W6-L1** TypeScript: components, themes, alerts (WS-8 D1) | L |
+| 8 | **W6-K3** Native pickers (WS-2 D3) | M | **W6-L2** TypeScript: commands, new widgets, examples (WS-8 D2) | L |
+| 9 | **W6-M** The wave gate (WS-7 F) | S | W6-L2, if it still runs | |
 
-**Why this order.** The protocol is first, so there is one version bump. Appliance waits for the grid on macOS, so W6-E is the first backend phase. Tables come before pickers because they are the larger gap (H16) and the riskier work. Each backend crate has one agent at a time.
+**Why this order.** The protocol is first, so there is one version bump. It is two phases because the reference, the routing and the harness are a session of their own. Appliance waits for the grid on macOS, so W6-E is the first backend phase. Tables come before the native pickers because they are the larger gap (H16) and the riskier work. Each backend crate has one agent at a time.
 
-**What may move.** W6-L1 needs only W6-A, so it can take any free slot after slot 1. W6-K needs only W6-A too. If agents are short, drop from the end: W6-L2, then W6-K. W6-M comes last: it needs every widget phase that is not dropped, but not W6-L2.
+**What may move.** W6-L1 needs only W6-A2, so it can take any free slot after slot 2. W6-K2 touches all three backends, so it never runs beside a backend phase. If agents are short, drop from the end: W6-K3 (the drawn pickers already work everywhere), then W6-K2. W6-M comes after every widget phase that is not dropped. Its visual checks run beside W6-L2.
 
-**Starts when** wave 5 is signed off (`wave5-done`). W6-A and W6-B may start earlier, once PR #87 and 5b's core-layout phase have merged: W6-A touches the alert and window types, W6-B touches `form.rs` and shares the row text rules.
+**The wave ends** with the owner's sign-off, after W6-M **and** W6-L2, since L2 delivers half of decision W6-4. Only the owner can defer L2 and sign off without it.
+
+**Starts when** wave 5 is signed off (`wave5-done`). W6-A1 and W6-B may start earlier, once PR #87 and 5b's core-layout phase have merged: W6-A1 touches the alert and window types, W6-B touches `form.rs` and shares the row text rules.
 
 ### 9.2 Rules for all phases
 
@@ -926,24 +1184,43 @@ Two agents at a time. Each row of the table is one slot, and its two phases touc
 - A phase that turns a capability on adds its row to the contract's capability table, deletes its expected-failure lines, and lists every *confirm* item of its section with the result.
 - A core phase lands with its capability off on the native backends, its fallback working, and its scenarios listed as expected failures with the backend phase as owner.
 - `schema.js`, `wire.d.ts`, the C header and the snapshots are generated. Two phases in one slot may both change them; whoever merges second regenerates them and lists them in the PR.
+- **Edits outside a phase's files** are the ones its "By exception" line names. Each is small and listed in the PR.
+- **Shared lists.** `lib.rs`, `prelude`, the gallery's page list and `gallery.scenes` get one added line or block per phase; whoever merges second resolves it.
 - Each phase updates `docs/WIDGETS.md` or `docs/COMPONENTS.md` and `docs/BACKEND_CONTRACT.md` for what it adds, and reports its §3.8, §4.6, §5.6 or §6.7 numbers.
 
-### 9.3 W6-A — Shared protocol
+### 9.3 W6-A1 and W6-A2 — Shared protocol
 
-**Owns** `protocol.rs`, `backend.rs`, `headless.rs`, `headless/**`, `inspect.rs`, `tree/mod.rs`, `tree/wire.rs`, `tree/wire/**`, `tree/apply.rs`, `tree/events.rs`, `docs/BACKEND_CONTRACT.md`, `docs/BINDINGS.md`. By exception: the regenerated `packages/aluminium-ts/{schema.js,wire.d.ts}` and C header, `metrics.rs` for the two trait methods, and wildcard arms in the backends if the compiler asks.
+**W6-A1, types and encoding. Owns** `protocol.rs`, `backend.rs`, `tree/wire.rs`, `tree/wire/**`, the `Op` and `AppEvent` types in `tree/mod.rs`, the schema generator (`aluminium_capi::schema`), `docs/BACKEND_CONTRACT.md`, `docs/BINDINGS.md`. By exception: the regenerated `packages/aluminium-ts/{schema.js,wire.d.ts}` and C header; `metrics.rs` for the trait methods of §2.6; wildcard arms in the backends if the compiler asks; and `theme/components.rs`, where it declares `table_header`, `terminal`, `calendar_day` and `swatch` with plain defaults.
 
-**Does** all of §2: types, encoding, one version bump, capabilities, validation, contract text. The headless reference handles every new message: rows and their index shifts, `SelectionModel` (in `rows/selection.rs`, created here), the row request order, cell patches, date and colour values. It applies the tree ops of §2.5 to the existing Rust components.
+**Does** every type, prop, mutation, event, op and driver signature of §2, their encoding, the one version bump, the capability flags (all off) and the contract text. Nothing handles the new messages yet: the headless backend refuses them by name.
 
-**Acceptance.**
+The four styles are declared here so that later phases do not meet in `theme/components.rs`. Each phase fills its own in a new file, `theme/{table,terminal,date,swatch}.rs`.
 
-- `PROTOCOL_VERSION` rises once. Golden bytes exist for each new family. A message of the previous version is refused.
-- `coverage.rs` passes: each new variant has a scenario, or a line in `uncovered.txt` naming the phase that removes it.
-- Headless tests for each sentence of §2.1's contract, among them: a splice above, inside and below the held rows and the selection; `RowsVisible` unchanged is not sent; a request during a batch is answered after it.
-- An ops client shows an alert with each `AlertBehavior` and gets one answer, opens a window with `autosave` and `activation`, and runs a command from a toolbar it set.
-- With every new flag off, every existing golden is unchanged but for the version number.
+**Acceptance of W6-A1** is about the wire only.
+
+- `PROTOCOL_VERSION` rises once. Golden bytes exist for each new family, and each vector of appendix B has its patch as golden bytes. A message of the previous version is refused.
+- `coverage.rs` passes: each new variant has a line in `uncovered.txt` naming the phase that removes it.
+- Every existing golden is unchanged but for the version number.
 - `cargo check --target aarch64-apple-ios -p aluminium-mobile` passes.
 
-**Depends on** PR #87.
+**W6-A2, reference, ops, routing and harness. Owns** `headless.rs`, `headless/**`, `inspect.rs`, `tree/apply.rs`, `tree/events.rs`, `runtime/events.rs`, `rows/selection.rs` (new), `cells/patch.rs` (new: the patch and its applier), and the testkit's driver, scenario steps and bench wiring. By exception: one call site in each backend's dispatcher (§2.1) that runs an empty row step, and the `bench` job in `ci.yml`, which gets the groups `rows`, `cells` and `controls`.
+
+**Does**
+
+- The headless reference for every new message: row edits and their shifts, the row step, heights and the anchor, hosts and pinning, `SelectionModel`, cell patches, date and colour values, `AccessibilityRange`.
+- The routing in the core from the new events to the component that owns the widget, behind a trait that W6-C, D and K implement.
+- The ops of §2.5 on the Rust components that exist. `UpdateCells` and `AttachCell` are decoded, checked and routed; they end in a stub that W6-D and W6-C replace.
+- The harness: `presented`, `frame_times`, logical rows, the scenario steps for tables and grids.
+
+**Acceptance of W6-A2.**
+
+- The traces of appendix A pass, driven by a scripted stand-in for the rows core. The patch applier reaches "after" for every vector of appendix B.
+- Headless tests for each sentence of §2.1 that a trace does not cover, among them: a splice above, inside and below the held rows and the selection; `RowsVisible` is not sent when neither range nor revision changed; a row step whose reply edits the table again stops after 3 rounds.
+- The empty row step runs at the named point on each backend: a native test reads the order of step, show and first frame.
+- An ops client shows an alert with each `AlertBehavior` and gets one answer, opens a window with `autosave` and `activation`, and runs a command from a toolbar it set. Replacing and disabling a command while its menu is open still delivers the old token, then retires it. Closing the menu without a choice retires it too.
+- It changes no encoding.
+
+**Depend on** PR #87; W6-A2 also on W6-A1.
 
 ### 9.4 W6-B — Form-row icon and subtitle
 
@@ -957,33 +1234,34 @@ Two agents at a time. Each row of the table is one slot, and its two phases touc
 
 ### 9.5 W6-C — Rows core, `List` and `Table`
 
-**Owns** `rows/**` (new), `components/content/{list.rs,table.rs}` and tests, the `table_header` style in `theme/components.rs`, the `List` and `Table` composite kinds, the fallback table, `benches/rows.rs`, the gallery's Lists page and a new Tables page.
+**Owns** `rows/**` (but for `selection.rs`, which it may extend), `components/content/{list.rs,table.rs}` and tests, `theme/table.rs`, the `List` and `Table` composite kinds, the fallback table, `benches/rows.rs`, the gallery's Lists page and a new Tables page.
 
-**Does** §3 except the backends: `RowStore`, the key index and diff, kept rows, heights, `RowsHandle`, hosted cells, sorting, columns, `BuildRows` and its warning, strings, the `rows` stream prop.
+**Does** §3 except the backends: `RowStore`, the key index, ids, revisions and diff, row metadata, pinned rows, heights, `RowsHandle`, hosted cells, sorting, columns, `BuildRows` and its warning, strings, the `rows` stream prop.
 
 **Acceptance.**
 
 - The gating counts of §3.8, headless, at 1,000, 100,000 and 1,000,000 rows, and the criterion numbers beside their targets.
-- Every existing `List` test passes unchanged, and passes with `BuildRows::Visible`. Differences in counts are listed.
+- Every existing `List` test passes unchanged. The shared behaviour tests of §3.9 pass on both lists.
+- The traces of appendix A pass with the real rows core.
 - 10,000 random edits to a `RowStore` leave the same headless table as a fresh mount.
 - With `tables` off, the Tables page mounts through the fallback and passes the same selection and activation tests.
 - Every row of §3.3 has a test of its default and of its override.
 - A `List` without `build_rows` mounts what it mounts today, so no existing golden moves.
-- The warning's tests of §3.9 pass, and no example or gallery page prints it.
+- Every row of §3.3's matrix has a test, and no example or gallery page prints a warning.
 - The option is easy to find: `docs/COMPONENTS.md` shows `.build_rows(BuildRows::Visible)` in the first example of `List` and says when to use it in the paragraph after, before selection. Its "Size" paragraph, the module documentation of `list.rs` and the rustdoc of `List::new` say the same, in place of "not virtualised".
 - The Lists page has the switch of §3.9, and the headless half of `lists-pair` passes.
 
-**Depends on** W6-A, and 5b's `ListRow` truncation.
+**Depends on** W6-A2, and 5b's `ListRow` truncation.
 
 ### 9.6 W6-D — Cell grid core
 
-**Owns** `cells/**` (new), `view/cells.rs` (new), the `terminal` style and its solver in `theme/**` (by exception, agreed with WS-9), the `CellGrid` composite kind, `benches/cells.rs`, the gallery's Terminal page.
+**Owns** `cells/**` (but for `patch.rs`, which it may extend), `view/cells.rs` (new), `theme/terminal.rs` with the palette solver (by exception, agreed with WS-9), the `CellGrid` composite kind, `benches/cells.rs`, the gallery's Terminal page.
 
-**Does** §6 except the backends: the handle and sender, the screen and history, merging, paints, selection, copy text, the key claims, `box_glyph`, announcements, the fallback.
+**Does** §6 except the backends: the handle and sender, the screen and history, the viewport diff, paints, selection, copy text, the key table of §6.4 from step 2 on, the published text, `box_glyph`, announcements, the fallback.
 
 **Acceptance.** §6.9's unit and thread tests. The gating counts of §6.7. Every row of §6.3 has a test of its default and override. `contrast_issues` is empty for the terminal colours in every preset and built-in kit, light, dark and high contrast. A key press on a focused grid reaches a Default button only in read-only mode.
 
-**Depends on** W6-A. It and W6-C each add one line to `lib.rs`, `prelude` and the gallery's page list; whoever merges second resolves it.
+**Depends on** W6-A2. It shares no file with W6-C but the lists of §9.2.
 
 ### 9.7 W6-E, W6-H, W6-J — Cell grid on AppKit, GTK, Win32
 
@@ -995,41 +1273,48 @@ Two agents at a time. Each row of the table is one slot, and its two phases touc
 
 - The `cells-*` scenarios pass natively, with keys, composition and paste delivered through the platform's real event path.
 - Box-drawn lines have no gap at 1× and 2× (Win32 also 1.25× and 1.5×): a pixel test along the joins.
-- Native test of the accessible text: the visible lines, the caret, and the selection read back through the platform's interface.
+- The accessibility sequence of §6.8 and the native key tests of §6.9.
+- A window moved and scrolled during output shows no wrong line: each presented row is checked against the line it stands for.
 - The frame times of §6.7 are reported. Native captures of the scenes are attached.
 - 10 minutes at full redraw leave memory within 5 MB of the first minute.
 - W6-E also: Appliance runs its console on it and reports. Its findings are fixed or logged before the phase closes.
 
-**Depend on** W6-D. W6-H also needs the `GtkAccessibleText` floor, GTK 4.14 (decision D9).
+**Depend on** W6-D, and W6-J on W6-F's scroll indicator. W6-H also needs the `GtkAccessibleText` floor, GTK 4.14 (decision D9).
 
 ### 9.8 W6-F, W6-G, W6-I — Table on Win32, AppKit, GTK
 
 **Own** new modules `win32/table/**`, `appkit/table/**` and `linux/table/**`, with driver hooks, native tests and the flag.
 
-**Do** §3.4 and the platform row of §3.6. W6-F draws the control: text, icons, header, focus ring, row states from `TableLook`, hosted cells as child windows clipped to the cell area, scrolling, the overlay indicator, and the UIA providers.
+**Do** §3.4 and the platform row of §3.6. W6-F draws the control: text, icons, header, focus ring, row states from `TableLook`, hosted cells as child windows clipped to the cell area, scrolling, the new scroll indicator (§3.4), and the UIA providers.
 
 **Acceptance**, each on its platform:
 
 - The `table-*` scenarios pass natively, and the `lists` scenes with `BuildRows::Visible`.
 - `lists-pair` (§3.9) passes natively on this platform.
-- No blank row: a scripted fling through 100,000 rows reads every drawn frame's visible rows, and each has content.
-- A hosted text field keeps its text, focus and marked text while its row is scrolled out and back.
-- The accessibility test of §3.6 at row 5,000 of 10,000.
+- The traces of appendix A pass natively. `presented` shows no placeholder where §2.1 guarantees none, over a first mount and a scripted fling through 100,000 rows. GTK reports how many it had. No frame ever shows a wrong row.
+- A hosted text field keeps its text, its first responder state and its marked text while its row is out of view and **another row occupies its old cell**. So does a native slider that is being dragged.
+- The accessibility sequence of §3.6.
 - Frame times reported. Scenes captured in light and dark, focused and unfocused.
 - W6-F: a capture of the Win32 table beside the WinUI 3 gallery's list, in light and dark, judged with the rubric of `DESIGN_SYSTEM.md` §9.3, has no zero.
 - Windows and GTK evidence comes from CI's native jobs, as usual.
 
 **Depend on** W6-C.
 
-### 9.9 W6-K — Pickers
+### 9.9 W6-K1, W6-K2, W6-K3 — Pickers
 
-**Owns** `controls/date/**`, `controls/color/**`, the `calendar_day` and `swatch` styles, the two composite kinds, `appkit/pickers.rs`, `linux/pickers.rs`, `Prop::Gradient` in the three backends' shape modules, `calendar_locale` and `local_now` in the three backends' metrics, and the gallery's Pickers page. No other phase works in the backend crates in this slot.
+| | **Owns** | **Does** |
+|---|---|---|
+| **W6-K1** | `controls/date/**`, `theme/date.rs`, the date types' arithmetic, the date composite kind, the gallery's Pickers page (new). By exception: `calendar_locale` and `local_now` in the three backends' metrics | §4 but for the native controls. Every picker is drawn. Segments use `AccessibilityRange`, which has no effect until W6-K2. |
+| **W6-K2** | `Prop::Gradient` in the three backends' shape modules and `AccessibilityRange` in their accessibility modules; `controls/color/**`, `theme/swatch.rs`, the colour composite kind | two PRs: first the two primitives, with their native tests and flags; then the drawn colour picker, §5 but for the native wells |
+| **W6-K3** | `appkit/pickers.rs`, `linux/pickers.rs` | the native field, calendar and wells, their flags, and the choice between native and drawn |
 
-**Does** §4 and §5.
+**Acceptance.**
 
-**Acceptance.** The tests of §4.6 and §5.6. Every row of §4.2 and §5.2 has a test of its default and override. The `date-*`, `color-*` and `shape-gradient` scenarios pass natively on three platforms. Native tests set the system panels' colours and receive events. The calendar follows a system locale changed in the test (`de_DE`, `en_US`, `ar_EG` for a Saturday start, with Latin digits accepted).
+- K1 and K2: the tests of §4.6 and §5.6 that do not need a native picker, on the drawn controls, on three platforms. Every row of §4.2 and §5.2 has a test of its default and override. The calendar follows a system locale changed in the test (`de_DE`, `en_US`, `ar_EG` for a Saturday start, with Latin digits accepted).
+- K2: the `shape-gradient` scenario passes natively. An assistive client sets saturation and brightness on each platform.
+- K3: every row of §4.3's table selects the control it names. The `date-*` and `color-*` scenarios pass on the native controls. Native tests set the system panels' colours and receive events; switching the active well commits the first.
 
-**Depends on** W6-A, and the state colours of `design-kit/state-contrast` on `main`. If it runs long, split off the native pickers as a second PR: the drawn ones work everywhere first.
+**Depend on**: K1 on W6-A1; K2 on W6-A2 and K1 (the gallery page); K1 and K2 on the state colours of `design-kit/state-contrast`; K3 on K1 and K2.
 
 ### 9.10 W6-L1 and W6-L2 — TypeScript
 
@@ -1047,10 +1332,11 @@ Both **own** `packages/**`, `crates/aluminium-js/**`, `crates/alu/**`, `crates/a
 - `showAlert` resolves with the chosen index, with `null` on Escape without a Cancel button, and with `null` when its window closes, on QuickJS, Node and Bun. With `nonBlocking` the window still takes clicks.
 - A window with `autosave` reopens at its frame natively on macOS. Elsewhere the capability is off and the option is accepted.
 - Re-theming from one kit to another creates no widget.
+- L2: a command replaced and one disabled while their menu is open run the handler that was shown, on Node and Bun; after the menu closes the old handlers are gone (counted in the package). A cell's view attached after its row left is disposed.
 - L2: the numbers of §8.3, `buildRows` with both defaults and both values, and the long-list warning: printed once from `console.warn` at 501 rows, silent with `buildRows` set and with `NODE_ENV=production`.
 - All examples pass on QuickJS, Node and Bun, on the three CI platforms.
 
-**Depend on** W6-A. W6-L2 also on W6-L1, W6-C, W6-D and W6-K.
+**Depend on** W6-A2. W6-L2 also on W6-L1, W6-C, W6-D, W6-K1 and W6-K2.
 
 ### 9.11 W6-M — The wave gate
 
@@ -1064,18 +1350,20 @@ Both **own** `packages/**`, `crates/aluminium-js/**`, `crates/alu/**`, `crates/a
 
 It changes no default and re-blesses no existing baseline: lists build every row, as before (decision W6-2). It is size S because the gate, its scripts and its procedure exist from wave 5. A fault it finds in a widget goes to that widget's owner.
 
-**Acceptance.** `lists-pair` passes on three platforms in light and dark. Scenes from before wave 6 have not moved, except where a wave 6 phase changed them with approval. All conformance lists hold no entry owned by wave 6 without a reason the coordinator accepted. Every new scene scores at least 16 of 20 with no zero, on each platform. Ten runs of `main` in a row have no visual failure. Owner sign-off ends the wave (`wave6-done`).
+**Acceptance.** `lists-pair` passes on three platforms in light and dark. Scenes from before wave 6 have not moved, except where a wave 6 phase changed them with approval. All conformance lists hold no entry owned by wave 6 without a reason the coordinator accepted. Every new scene scores at least 16 of 20 with no zero, on each platform. Ten runs of `main` in a row have no visual failure. The owner's sign-off (`wave6-done`) also needs W6-L2, unless the owner defers it (§9.1).
 
-**Depends on** W6-B, W6-E to W6-K, or those of them that are built.
+**Depends on** W6-B, W6-E to W6-J and W6-K1 to W6-K3, or those of them that are built.
 
 ### 9.12 New files and owners
 
 | Area | Owner in wave 6 |
 |---|---|
-| `rows/**`, `components/content/table.rs` | WS-10 |
-| `cells/**`, `view/cells.rs` | WS-1 |
-| `controls/date/**`, `controls/color/**` | WS-2 |
-| `theme/components.rs` | WS-2. W6-C, D and K each add their own style, one at a time by slot |
+| `rows/**`, `components/content/table.rs`, `theme/table.rs` | WS-10; `rows/selection.rs` starts in W6-A2 |
+| `cells/**`, `view/cells.rs`, `theme/terminal.rs` | WS-1; `cells/patch.rs` starts in W6-A2 |
+| `controls/date/**`, `controls/color/**`, `theme/{date,swatch}.rs` | WS-2 |
+| `theme/components.rs` | WS-2. W6-A1 declares the four new styles; no later phase edits it |
+| Event routing, the row step's call sites, the driver's new hooks, the scenario steps, the bench job | W6-A2. A backend phase then owns its own row step |
+| The schema generator | W6-A1, then WS-8 |
 | `appkit/table/**`, `appkit/cell_grid.rs`, `appkit/pickers.rs` | WS-4 |
 | `win32/table/**`, `win32/cell_grid.rs` | WS-5 |
 | `linux/table/**`, `linux/cell_grid.rs`, `linux/pickers.rs` | WS-6 |
@@ -1114,7 +1402,7 @@ Decided on 2026-12-16: W6-1, W6-2 and W6-4 by the owner, W6-3 by the coordinator
 
 | Option | Consequence |
 |---|---|
-| **A. Leave it out of wave 6 and plan drag and drop as the next protocol work (decided)** | Wave 6 stays at 14 phases. Lists cannot be reordered by dragging until then. |
+| **A. Leave it out of wave 6 and plan drag and drop as the next protocol work (decided)** | No phase is added to wave 6 for it. Lists cannot be reordered by dragging until then. |
 | B. Add reordering inside one list now | About one M phase more, spread over three backends, and largely rewritten when real drag and drop arrives. |
 
 ### W6-4. How much of the app shell TypeScript gets
@@ -1140,3 +1428,96 @@ Design choices made here, open to the review.
 - TypeScript's design system is in `ui`, so today's primitives do not change meaning.
 - No wave 6 widget mirrors for right-to-left before the toolkit does.
 - From the B3 audit of fixed defaults, wave 6 takes single-click activation only. Window resizing and title-bar buttons, window placement, popover and dialog dismissal, the standard menu bar and `Slider::step` stay with 5b or a later phase.
+---
+
+## Appendix A. Table traces
+
+`r1` is a `RowId`. "Frame" is what `presented` returns. W6-A2 turns each trace into a headless test; W6-F, G and I run them natively.
+
+**A1. First mount.** 1,000 rows, 10 fit.
+
+1. Batch: `Create` the table, `TableModel`, `EditRows { revision: 1, Splice { at: 0, removed: 0, inserted: 1000 } }`, `SetFrame`. The platform may ask for rows now. It gets placeholders, and misses are recorded.
+2. Row step, before the window is shown: `RowsVisible { revision: 1, rows: 0+10 }`. Reply: `PutRows` for rows 0 to 14 (the overscan is half a viewport).
+3. Frame 1: rows 0 to 9 with content. No placeholder frame.
+
+**A2. A fling.** Rows 0 to 9 are shown, and the next frame is at row 400.
+
+1. The offset changes. Callbacks for 400 to 409 find nothing and record misses.
+2. Row step: `RowsVisible { rows: 400+10 }`. Reply: `PutRows` 395 to 414, `ReleaseRows` for the old ones.
+3. Row 403 turns out 30pt taller than the estimate, so 409 is no longer visible. Round 2: the range is now 400+9, and the reply is empty.
+4. Frame: rows 400 to 408, at the heights of the reply. Row 400 has not moved.
+
+**A3. The reply destroys the table.** While handling `RowsVisible`, the core drains a posted closure that closes the panel with the table in it. The reply contains `Destroy`. After applying it, the row step looks the table up, finds nothing, and stops. It touches no native cell after that, and the next frame has no table.
+
+**A4. A splice inside the same range.** Rows 10 to 19 are shown at revision 2. The app replaces the keys at 12 and 13.
+
+1. Batch: `EditRows { revision: 3, Splice { at: 12, removed: 2, inserted: 2 } }`, `PutRows` for the new rows 12 and 13.
+2. The range is still 10+10, but the revision is not, so the row step sends `RowsVisible { revision: 3, rows: 10+10 }`. The reply is empty.
+3. Frame: the new rows 12 and 13. If step 1 had left a hole, this frame would show a placeholder there and not the old row.
+
+**A5. A move, a reset and a queued click on one row.** Rows A to J have ids `r1` to `r10`, at revision 4. The user double-clicks H, at index 7. `RowsActivated { revision: 4, row: { index: 7, id: r8 } }` waits in the queue, behind a `RowSelectionChanged { revision: 4, ranges: [7+1], lead: { 7, r8 } }`.
+
+1. Before the core handles them, the app inserts X at 0 (revision 5), moves H to 2 (revision 6), and sorts (revision 7: `Reset { count: 11, held: [.., (r8, 5), ..] }`).
+2. The selection event crosses a reset. It names one row, and `r8` is live, so H is selected at index 5.
+3. The activation finds `r8` and calls `on_activate([H])`. Row 7, whatever it is now, is untouched.
+4. Had only the insertion happened, ranges would map 7 to 8. Had H been removed, both events would do nothing.
+
+**A6. A focused editor and a recycled cell.** Row 3 hosts a text field in column 2 that has focus and marked text. The user scrolls to row 500.
+
+1. The core pins row 3: `ReleaseRows` does not name it. The platform recycles row 3's native cell and binds row 503 in it.
+2. The field is in the host layer, so the recycled cell takes nothing from it. The host moves outside the clip.
+3. Frame: row 503 is drawn in the old cell. The field is still first responder, and its marked text is unchanged.
+4. A typed character arrives as `TextEdited` with `composing: true` for the same widget. Scrolling back shows the field in place.
+
+**A7. The anchor.** The viewport's top edge cuts row 20, a 90pt row, 30pt below its top. The anchor is row 20 at −30.
+
+1. Three rows are inserted at 5, with estimates of 24pt: row 20 becomes 23. The offset grows by 72. Row 23 is still at −30.
+2. Row 2 is measured for the first time after the user scrolls up by 4 rows, and is 60pt instead of 24. The anchor is by then another row, and that row does not move.
+3. The table gets narrower, and row 23 wraps to 108pt. `ForgetRowHeights` and `PutRows` arrive together, and its top is still at −30.
+
+## Appendix B. Cell patch vectors
+
+A viewport is written as its rows, with `·` for a blank; `世` takes two cells. Every cell is in paint 0 unless said otherwise. The extra row for scrolling by pixels is left out. Fields not shown are unchanged or empty. The independent patch applier of §6.9 must reach "after" from "before" with the patch alone, and the core's diff must produce a patch that does the same.
+
+**B1. Write, scroll, write.** 4 × 3.
+
+| | |
+|---|---|
+| Before | revision 7, `top_line` 10: `a···` / `b···` / `c···` |
+| The app's frame | `put(2, 0, "A")`, `scroll(0..3, 1)`, `put(2, 0, "B")` |
+| Patch | `revision: 8, base: 7, top_line: 11, shift: { top: 0, bottom: 3, by: 1 }`, runs: row 1, column 0, 1 cell, `"A"`; row 2, column 0, 1 cell, `"B"` |
+| After | `b···` / `A···` / `B···`; the history has gained `a···` |
+
+**B2. A jump into history.** Continues B1. Lines 3 to 5 are `h3··`, `h4··`, `h5··`.
+
+| | |
+|---|---|
+| Event | `CellScrolled { line: 3.0 }` |
+| Patch | `revision: 9, base: 8, top_line: 3`, runs: rows 0, 1, 2, column 0, 2 cells each, `"h3"`, `"h4"`, `"h5"`; `cursor: Hidden` |
+| After | `h3··` / `h4··` / `h5··` |
+| Then | the program writes on its screen, below the viewport: the next patch has only `history` |
+
+**B3. Resize.** Starts from the end of B1, with the size going from 4 × 3 to 5 × 2.
+
+| | |
+|---|---|
+| The app's frame | `resize(5, 2)`, `put(1, 4, "x")`, cursor at (1, 4) |
+| Patch | `revision: 9, base: None, size: (5, 2), top_line: 12`, `paints`: every paint in use; runs: row 0, column 0, 1 cell, `"A"`; row 1, column 0, 1 cell, `"B"`; row 1, column 4, 1 cell, `"x"`; `cursor: At(1, 4)` |
+| After | `A····` / `B···x`. Row `b···` went to the history: a grid that loses rows loses them from the top. |
+
+**B4. Narrow over wide.** One row of 4 cells: `世x·`.
+
+| | |
+|---|---|
+| `put(0, 0, "n")` | run: row 0, column 0, **2** cells, `Single`, `"n"`. After: `n·x·` |
+| `put(0, 1, "m")` instead | run: row 0, column 0, 2 cells, `Single`, `" m"`. After: `·mx·` |
+| `put(0, 2, "界")` instead | run: row 0, column 2, 2 cells, `Wide`, `"界"`. After: `世界` |
+
+**B5. Theme change, and a reused paint id.** One row of 4 cells: `ok··`, with `ok` in paint 1, which is green.
+
+| | |
+|---|---|
+| The theme changes | `paints`: 0 and 1 with their new colours. No runs. After: the same cells, in the new colours. |
+| The row scrolls into history, and `no··` in red replaces it | `paints`: (1, red); run: row 0, column 0, 2 cells, `"no"`, paint 1. No cell that stays used the green. |
+| The user scrolls back to `ok··` | `paints`: (1, green); run: row 0, column 0, 2 cells, `"ok"`, paint 1. The history kept the style, not the id. |
+| Both rows are in view (two rows) | the second style needs its own id: `paints`: (2, red). Redefining 1 here would recolour `ok`, so it is a core bug. |

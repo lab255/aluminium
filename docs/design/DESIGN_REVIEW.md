@@ -1451,7 +1451,7 @@ Dependencies: WS-10 Phase B's API on `main` to start, and its implementation to 
 | **5-0** (first) | W5-B1 (`LogSender`, log wrapping) · W5-B2 (window autosave, focus and activation; an open menu is a snapshot) · W5-B3 (`AlertBehavior`, `WindowActivation`) | Appliance, the first app built on the toolkit |
 | **5a** and **5b** (side by side) | 5a: a trustworthy test harness (WS-7, with driver hooks from WS-4, WS-5 and WS-6) · 5b: widget fixes on AppKit, Win32, GTK and in the core layout, and WS-2 Phase C2 | the polish gate; wave 6 builds on 5b's list and form fixes |
 | **5c** | WS-7 Phase E, the polish gate | wave 6 |
-| **6** | Fourteen phases, two at a time: the virtualised list and table, the date and colour pickers, the terminal cell grid, form-row icon and subtitle, and WS-8 Phase D. See [`WAVE6.md`](WAVE6.md) §9. | — |
+| **6** | Seventeen phases, two at a time: the virtualised list and table, the date and colour pickers, the terminal cell grid, form-row icon and subtitle, and WS-8 Phase D. See [`WAVE6.md`](WAVE6.md) §9. | — |
 
 Rows for waves 3 onwards were re-planned on 2026-12-12 (`DESIGN_SYSTEM.md` §10 explains the changes), and waves 5 and 6 on 2026-12-15 by the owner (see "Wave 5" and "Wave 6" below). The original plan had WS-2 B, the three backend Phase Cs, WS-7 C and WS-8 B in wave 3, and WS-8 C alone in wave 4.
 
