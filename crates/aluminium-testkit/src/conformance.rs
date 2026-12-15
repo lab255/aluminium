@@ -557,6 +557,7 @@ pub fn scenarios() -> Vec<Scenario> {
         tooltips(),
         line_limit(),
         truncation(),
+        list_rows(),
         selectable(),
         ime_commit(),
         ime_tab(),
@@ -1432,6 +1433,59 @@ fn truncation() -> Scenario {
     )
     .expect_field("At the end", Field::Truncation, Some("End"))
     .expect_field("Not truncated", Field::Truncation, Some("None"))
+}
+
+/// List rows whose title and subtitle are far longer than the window: both
+/// keep to one line and end in an ellipsis, and the row's button is whole,
+/// inside the window and pressable with the pointer. A row that asks for
+/// every line of its subtitle still keeps its button.
+fn list_rows() -> Scenario {
+    use aluminium_core::components::{List, ListRow};
+    const LONG: &str = "Copied 1,204 files to the backup drive, skipped 18 that were open in \
+                        another app, and left 3 for you to look at because their names differ \
+                        only in case, which the drive cannot store side by side in one folder";
+    Scenario::new("list-rows", || {
+        App::new().window(
+            Window::new("List rows", || {
+                let pressed = signal("nothing".to_string());
+                Column::new()
+                    .child(Text::dynamic(move || format!("pressed {}", pressed.get())))
+                    .child(List::new(
+                        || vec!["one", "all"],
+                        |id| *id,
+                        move |id| {
+                            let id = *id;
+                            ListRow::new(format!("{id}: {LONG}"))
+                                .subtitle(format!("{id} detail: {LONG}"))
+                                .subtitle_lines(if id == "all" { 0 } else { 1 })
+                                .accessory(
+                                    Button::new(format!("Open {id}"))
+                                        .on_click(move || pressed.set(id.to_string())),
+                                )
+                        },
+                    ))
+                    .into()
+            })
+            .size(420.0, 320.0),
+        )
+    })
+    .expect_field(format!("one: {LONG}").as_str(), Field::LineLimit, Some("1"))
+    .expect_field(
+        format!("one detail: {LONG}").as_str(),
+        Field::Truncation,
+        Some("End"),
+    )
+    .expect_field(
+        format!("all detail: {LONG}").as_str(),
+        Field::LineLimit,
+        Some("0"),
+    )
+    .expect_pointer_in_view("Open one")
+    .expect_pointer_in_view("Open all")
+    .click("Open one")
+    .expect_shown("pressed one")
+    .click("Open all")
+    .expect_shown("pressed all")
 }
 
 /// `Selectable` labels, read back, including after the text changes.
