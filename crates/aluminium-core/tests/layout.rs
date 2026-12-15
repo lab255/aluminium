@@ -747,3 +747,77 @@ fn a_web_view_and_a_log_view_fill_the_space_they_are_given() {
         );
     }
 }
+
+/// Appliance: `.padding()` on a `Text` made its frame bigger but left the
+/// text in the frame's corner, so it looked ignored. The text is inset by
+/// it: the widget's frame is the box less the padding.
+#[test]
+fn padding_on_text_insets_it() {
+    use aluminium_core::Edges;
+    let edges = Edges {
+        left: 20.0,
+        top: 6.0,
+        right: 10.0,
+        bottom: 14.0,
+    };
+    let plain = app(|| {
+        Column::new()
+            .align(Align::Start)
+            .child(Text::new("note"))
+            .child(Text::new("next"))
+            .into()
+    });
+    let frame = |ui: &HeadlessUi, text: &str| ui.widget(ui.find_by_text(text).unwrap()).frame;
+    let natural = frame(&plain, "note");
+    let ui = app(move || {
+        Column::new()
+            .align(Align::Start)
+            .child(Text::new("note").padding(edges))
+            .child(Text::new("next"))
+            .into()
+    });
+    let note = frame(&ui, "note");
+    assert_eq!((note.x, note.y), (20.0, 6.0));
+    assert_eq!((note.width, note.height), (natural.width, natural.height));
+    assert_eq!(frame(&ui, "next").y, 6.0 + natural.height + 14.0);
+
+    // Stretched and wrapping: the text wraps in the width less the
+    // padding, and takes the height that needs.
+    let long = "words that wrap ".repeat(20);
+    let (a, b) = (long.clone(), long.clone());
+    let wrapped = |width: f32, text: String, padding: f32| {
+        let t = text.clone();
+        let ui = HeadlessUi::new(
+            App::new().window(
+                Window::new("t", move || {
+                    Column::new()
+                        .child(Text::new(t.clone()).wrap().padding(padding))
+                        .into()
+                })
+                .size(width, 900.0),
+            ),
+        );
+        frame(&ui, &text)
+    };
+    let inset = wrapped(300.0, a, 30.0);
+    let same = wrapped(240.0, b, 0.0);
+    assert_eq!((inset.x, inset.y), (30.0, 30.0));
+    assert_eq!((inset.width, inset.height), (same.width, same.height));
+}
+
+/// A padded text's first baseline is its text's, so it lines up with the
+/// plain text beside it.
+#[test]
+fn a_padded_texts_baseline_is_its_texts() {
+    let ui = app(|| {
+        Row::new()
+            .align(Align::Baseline)
+            .child(Text::new("padded").padding(9.0))
+            .child(Text::new("plain"))
+            .child(Button::new("Go"))
+            .into()
+    });
+    let y = |text: &str| ui.widget(ui.find_by_text(text).unwrap()).frame.y;
+    assert_eq!(y("padded"), 9.0);
+    assert_eq!(y("plain"), 9.0);
+}

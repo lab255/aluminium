@@ -277,23 +277,38 @@ impl Grid {
     }
 
     /// The gap between rows and between columns: a [`Space`] or points.
-    pub fn spacing(mut self, spacing: impl Into<Length>) -> Self {
-        let spacing = spacing.into();
-        self.props.row_spacing = spacing;
-        self.props.column_spacing = spacing;
+    pub fn gap(mut self, gap: impl Into<Length>) -> Self {
+        let gap = gap.into();
+        self.props.row_spacing = gap;
+        self.props.column_spacing = gap;
         self
     }
 
     /// The gap between rows.
-    pub fn row_spacing(mut self, spacing: impl Into<Length>) -> Self {
-        self.props.row_spacing = spacing.into();
+    pub fn row_gap(mut self, gap: impl Into<Length>) -> Self {
+        self.props.row_spacing = gap.into();
         self
     }
 
     /// The gap between columns.
-    pub fn column_spacing(mut self, spacing: impl Into<Length>) -> Self {
-        self.props.column_spacing = spacing.into();
+    pub fn column_gap(mut self, gap: impl Into<Length>) -> Self {
+        self.props.column_spacing = gap.into();
         self
+    }
+
+    /// Another name for [`gap`](Self::gap).
+    pub fn spacing(self, spacing: impl Into<Length>) -> Self {
+        self.gap(spacing)
+    }
+
+    /// Another name for [`row_gap`](Self::row_gap).
+    pub fn row_spacing(self, spacing: impl Into<Length>) -> Self {
+        self.row_gap(spacing)
+    }
+
+    /// Another name for [`column_gap`](Self::column_gap).
+    pub fn column_spacing(self, spacing: impl Into<Length>) -> Self {
+        self.column_gap(spacing)
     }
 
     /// How cells sit in their row.

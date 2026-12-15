@@ -185,6 +185,15 @@ pub(crate) fn divider_axis(taffy_style: &mut taffy::Style, s: &Style, parent_is_
     }
 }
 
+/// Whether a leaf's padding is space around its widget rather than part of
+/// its frame. A label has no box of its own to draw a padding in (a backend
+/// would draw the text in the corner of a bigger frame), so its frame is
+/// its box less the padding. A control's frame is its bezel, which padding
+/// makes bigger.
+pub(crate) fn pads_content(kind: ElementKind) -> bool {
+    kind == ElementKind::Label
+}
+
 /// Whether `kind` is a view onto content of any size (a page, a log)
 /// rather than a control with a size of its own: it takes the space its
 /// container gives it, and its default size is only its natural size, for
@@ -1218,7 +1227,7 @@ impl SemanticPass<'_, '_> {
                 )
                 .width
             });
-            return measured.max(floor);
+            return (measured + horizontal_padding(style)).max(floor);
         }
         if node.kind == ElementKind::Scroll {
             return floor;
@@ -1787,6 +1796,7 @@ impl SemanticPass<'_, '_> {
             height: fixed(outer.size.height),
         };
         let ctx = self.taffy.get_node_context(node.taffy);
+        let known = without_padding(known, style);
         // Without a measure context the style sizes it; only the height
         // matters to a baseline (the width only to how text wraps, and a
         // node without a context has no text to wrap).
@@ -1930,6 +1940,30 @@ impl SemanticPass<'_, '_> {
     fn leaf_baseline(&self, key: LKey, width: f32, frame_height: f32) -> Option<f32> {
         let node = &self.nodes[key];
         let kind = widget_kind(node.kind)?;
+        if kind == WidgetKind::Label {
+            // The widget is the box less its padding (`pads_content`).
+            let style = self.taffy.style(node.taffy).ok()?;
+            let [left, right, top, bottom] = [
+                style.padding.left,
+                style.padding.right,
+                style.padding.top,
+                style.padding.bottom,
+            ]
+            .map(|p| points(p).unwrap_or(0.0));
+            let inner = self.text_baseline(
+                key,
+                (width - left - right).max(0.0),
+                (frame_height - top - bottom).max(0.0),
+            )?;
+            return Some(top + inner);
+        }
+        self.text_baseline(key, width, frame_height)
+    }
+
+    /// [`Self::leaf_baseline`] from the top of the widget's own frame.
+    fn text_baseline(&self, key: LKey, width: f32, frame_height: f32) -> Option<f32> {
+        let node = &self.nodes[key];
+        let kind = widget_kind(node.kind)?;
         let m = control_metrics(kind, node.style.control_size, self.metrics);
         if m.text_inset.is_none() && !has_text(kind) {
             return None;
@@ -2031,6 +2065,30 @@ fn horizontal_padding(style: &taffy::Style) -> f32 {
     .into_iter()
     .filter_map(points)
     .sum()
+}
+
+/// A leaf's `known` size (its box, as taffy passes it to the measure
+/// function) less its padding and border: the size its content has. The
+/// available space taffy passes is already less them.
+pub(crate) fn without_padding(
+    known: taffy::Size<Option<f32>>,
+    style: &taffy::Style,
+) -> taffy::Size<Option<f32>> {
+    let vertical: f32 = [
+        style.padding.top,
+        style.padding.bottom,
+        style.border.top,
+        style.border.bottom,
+    ]
+    .into_iter()
+    .filter_map(points)
+    .sum();
+    taffy::Size {
+        width: known
+            .width
+            .map(|w| (w - horizontal_padding(style)).max(0.0)),
+        height: known.height.map(|h| (h - vertical).max(0.0)),
+    }
 }
 
 /// Whether a native `kind` draws text, so has a first baseline even when

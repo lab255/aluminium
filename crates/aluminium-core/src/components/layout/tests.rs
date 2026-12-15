@@ -1988,3 +1988,40 @@ fn only_the_shown_page_titles_the_window_and_a_page_gone_releases_it() {
     ui.flush();
     assert_eq!(window_title(&ui), "App", "the pages gone release it");
 }
+
+/// `gap` is the name everywhere; `spacing` is the same setter.
+#[test]
+fn gap_and_spacing_are_one_setter() {
+    use crate::components::content::Group;
+    use crate::components::layout::{Grid, HStack, Page, VStack};
+    use crate::theme::Space;
+    let points = 7.0;
+    assert_eq!(
+        VStack::new().gap(points).props,
+        VStack::new().spacing(points).props
+    );
+    assert_eq!(
+        HStack::new().gap(Space::Xs).props,
+        HStack::new().spacing(Space::Xs).props
+    );
+    assert_eq!(
+        Page::new().gap(points).props,
+        Page::new().spacing(points).props
+    );
+    assert_eq!(
+        Grid::new().gap(points).props,
+        Grid::new().spacing(points).props
+    );
+    assert_eq!(
+        Grid::new().row_gap(points).column_gap(Space::Xs).props,
+        Grid::new()
+            .row_spacing(points)
+            .column_spacing(Space::Xs)
+            .props
+    );
+    assert_eq!(
+        Group::untitled().gap(points).props,
+        Group::untitled().spacing(points).props
+    );
+    assert_ne!(VStack::new().gap(points).props, VStack::new().props);
+}

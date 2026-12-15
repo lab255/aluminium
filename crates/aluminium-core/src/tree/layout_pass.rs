@@ -120,9 +120,9 @@ impl Tree {
                             width: taffy::AvailableSpace::Definite(w),
                             height: taffy::AvailableSpace::Definite(h),
                         },
-                        |known, available, node, ctx, _style| {
+                        |known, available, node, ctx, style| {
                             measure_with_policy(
-                                known,
+                                layout::without_padding(known, style),
                                 available,
                                 ctx.map(|c| &*c),
                                 text_policies.get(&node),
@@ -368,7 +368,23 @@ impl FrameEmitter<'_> {
         let node = &nodes[key];
         let layout = *self.taffy.layout(node.taffy).expect("taffy layout");
         let scale = self.scale;
-        let [x, y] = edges;
+        let insets = [
+            (
+                layout.padding.left + layout.border.left,
+                layout.padding.right + layout.border.right,
+            ),
+            (
+                layout.padding.top + layout.border.top,
+                layout.padding.bottom + layout.border.bottom,
+            ),
+        ];
+        // The widget's own box: the node's, less the padding it has no box
+        // to draw in.
+        let [x, y] = if layout::pads_content(node.kind) {
+            snapping::content_box(&edges, insets, scale)
+        } else {
+            edges
+        };
         let (left, top) = (x.snapped_near, y.snapped_near);
         let subtree_hidden = visibility.subtree_hidden || node.hidden;
 
@@ -380,8 +396,9 @@ impl FrameEmitter<'_> {
                 let frame = Rect::new(
                     left - native.0,
                     top - native.1,
-                    x.snapped_far - left,
-                    y.snapped_far - top,
+                    // Never negative: padding can exceed a squeezed box.
+                    (x.snapped_far - left).max(0.0),
+                    (y.snapped_far - top).max(0.0),
                 );
                 if self.frames.get(&id) != Some(&frame) {
                     let before = self.frames.insert(id, frame);
@@ -467,16 +484,6 @@ impl FrameEmitter<'_> {
             virtual_hidden: node.widget.is_none() && (visibility.virtual_hidden || node.hidden),
             subtree_hidden,
         };
-        let insets = [
-            (
-                layout.padding.left + layout.border.left,
-                layout.padding.right + layout.border.right,
-            ),
-            (
-                layout.padding.top + layout.border.top,
-                layout.padding.bottom + layout.border.bottom,
-            ),
-        ];
         let content = snapping::content_box(&edges, insets, scale);
         let raw: Vec<[(f64, f64); 2]> = node
             .children

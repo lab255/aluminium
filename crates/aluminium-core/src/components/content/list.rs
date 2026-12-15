@@ -286,6 +286,11 @@ impl<K: Eq + Hash + Clone + 'static> List<K> {
         self
     }
 
+    /// Another name for [`gap`](Self::gap).
+    pub fn spacing(self, spacing: impl Into<Length>) -> Self {
+        self.gap(spacing)
+    }
+
     /// The accessible name of the list.
     pub fn label(mut self, label: impl Into<String>) -> Self {
         self.props.label = Some(label.into());
