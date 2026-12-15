@@ -15,6 +15,9 @@
 //! --test native -- radio`.
 
 #[cfg(target_os = "linux")]
+#[path = "native/alert_behavior.rs"]
+mod alert_behavior;
+#[cfg(target_os = "linux")]
 #[path = "native/appliance_e.rs"]
 mod appliance_e;
 #[cfg(target_os = "linux")]
@@ -76,6 +79,7 @@ fn main() {
             review_d::CASES,
             themed_d::CASES,
             appliance_e::CASES,
+            alert_behavior::CASES,
         ]
         .concat(),
     ));

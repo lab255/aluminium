@@ -1977,14 +1977,14 @@ fn status_a_menu_held_open_through_many_rebuilds_runs_the_item_seen() {
 /// Escape closes an alert that has no Cancel-role button and reports no
 /// button: in its window, over the app, and with no window.
 fn alert_escape_without_a_cancel_button_reports_no_button() {
-    use aluminium_core::{AlertButton, AlertOptions, ButtonRole, DialogPresentation};
+    use aluminium_core::{AlertBehavior, AlertButton, AlertOptions, ButtonRole};
     let answers: Rc<RefCell<Vec<Option<usize>>>> = Rc::default();
     let (a, b) = (answers.clone(), answers.clone());
-    let ask = |answers: &Rc<RefCell<Vec<Option<usize>>>>, presentation| {
+    let ask = |answers: &Rc<RefCell<Vec<Option<usize>>>>, behavior| {
         let answers = answers.clone();
         aluminium_core::show_alert(
             AlertOptions::new("Erase?")
-                .presentation(presentation)
+                .behavior(behavior)
                 .button(AlertButton::new("Erase").role(ButtonRole::Destructive)),
             move |button| answers.borrow_mut().push(button),
         );
@@ -1997,17 +1997,17 @@ fn alert_escape_without_a_cancel_button_reports_no_button() {
                     Column::new()
                         .child(
                             Button::new("Sheet")
-                                .on_click(move || ask(&sheet, DialogPresentation::Sheet)),
+                                .on_click(move || ask(&sheet, AlertBehavior::Block)),
                         )
                         .child(
                             Button::new("Modal")
-                                .on_click(move || ask(&modal, DialogPresentation::Modal)),
+                                .on_click(move || ask(&modal, AlertBehavior::BlockApp)),
                         )
                         .into()
                 })
                 .size(640.0, 480.0),
             )
-            .on_start(move |_| ask(&b, DialogPresentation::Sheet)),
+            .on_start(move |_| ask(&b, AlertBehavior::Block)),
     );
     let escape = |driver: &mut GtkTestDriver, n: usize| {
         driver.pump(SETTLE);

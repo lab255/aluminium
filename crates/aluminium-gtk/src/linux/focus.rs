@@ -16,7 +16,9 @@
 
 use super::native::Native;
 use super::{dispatch, Shared, State, WidgetEntry};
-use aluminium_core::protocol::{Event, NativeParent, WidgetId, WidgetKind, WindowId};
+use aluminium_core::protocol::{
+    Event, NativeParent, WidgetId, WidgetKind, WindowActivation, WindowId,
+};
 use gtk4::prelude::*;
 use std::rc::Rc;
 
@@ -43,7 +45,13 @@ pub(super) fn watch(shared: &Rc<Shared>, window: &gtk4::ApplicationWindow) {
     };
     let on_active = on_change.clone();
     window.connect_focus_widget_notify(move |_| on_change());
-    window.connect_is_active_notify(move |_| on_active());
+    let weak = Rc::downgrade(shared);
+    window.connect_is_active_notify(move |window| {
+        if let Some(shared) = weak.upgrade().filter(|_| window.is_active()) {
+            super::alerts::follow_active(&shared, window);
+        }
+        on_active()
+    });
 }
 
 /// Report focus changes until the reported focus agrees with GTK's.
@@ -158,6 +166,36 @@ pub(super) fn bring_to_front(window: &gtk4::ApplicationWindow) {
         #[allow(deprecated)] // `present` takes no time.
         Some(now) => window.present_with_time(now),
         None => window.present(),
+    }
+}
+
+/// Show a window its batch created (`CreateWindow`'s `activation`). What
+/// follows is the window manager's decision, which X11 lets an app ask for:
+/// by a fresh time for `Always`, by the time 0 ("do not focus") for `Never`
+/// unless the app is the active one.
+pub(super) fn show_new(
+    shared: &Shared,
+    window: &gtk4::ApplicationWindow,
+    activation: WindowActivation,
+) {
+    let active = shared
+        .state
+        .borrow()
+        .windows
+        .values()
+        .any(|entry| entry.window.is_active());
+    if activation == WindowActivation::Never && !active {
+        gtk4::prelude::WidgetExt::realize(window);
+        if let Some(surface) = window.surface() {
+            super::xtest::set_user_time(&surface, 0);
+        }
+        // Not `present`, which would ask for the focus.
+        window.set_visible(true);
+        return;
+    }
+    window.present();
+    if activation == WindowActivation::Always {
+        bring_to_front(window);
     }
 }
 

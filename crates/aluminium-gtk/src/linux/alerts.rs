@@ -1,17 +1,22 @@
 //! Alerts ("Alerts" in `docs/BACKEND_CONTRACT.md`): `AdwAlertDialog`
 //! with libadwaita, `GtkAlertDialog` without.
 //!
-//! * **Presentation.** With libadwaita, an `AdwAlertDialog` drawn inside
-//!   its window, which it blocks; a `Modal` one also makes every other
-//!   window insensitive, a `Sheet` blocks only its window (see `sheets`).
-//!   In a window too small to hold it (libadwaita would squeeze it, and
-//!   warn), a `GtkAlertDialog` as without libadwaita.
-//!   Without, a modal `GtkAlertDialog` transient for its window: a `Modal`
-//!   alert blocks every window, sheets included; a `Sheet` only its window.
-//!   An alert with no window (`ShowAppAlert`) is a modal `GtkAlertDialog`
-//!   of its own, with no parent, over every window of the app. A status
-//!   item's menu is drawn by its host, another process, and its clicks
-//!   arrive over D-Bus: no alert holds them up.
+//! * **Presentation.** A window's alert that blocks is, with libadwaita,
+//!   an `AdwAlertDialog` drawn inside its window, which it blocks; a
+//!   `BlockApp` one also makes every other window insensitive, a `Block`
+//!   one blocks only its window (see `sheets`). In a window too small to
+//!   hold it (libadwaita would squeeze it, and warn), a `GtkAlertDialog` as
+//!   without libadwaita. Without, a modal `GtkAlertDialog` transient for
+//!   its window, which blocks the same windows.
+//! * **No window.** A blocking alert with no window (`ShowAppAlert`) is a
+//!   modal `GtkAlertDialog` of its own, with no parent, over every window
+//!   of the app. A status item's menu is drawn by its host, another
+//!   process, and its clicks arrive over D-Bus: no alert holds them up.
+//! * **Notices.** A `NonBlocking` alert is always a `GtkAlertDialog`, not
+//!   modal (libadwaita's would cover the window it is drawn in), transient
+//!   for its window, above which the window manager keeps it. With no
+//!   window it is transient for whichever of the app's windows is active,
+//!   and follows when another becomes so ([`follow_active`]).
 //! * **Buttons.** Shown in GNOME's order: the `Cancel` button first, the
 //!   `Default` button last (drawn emphasised; Return chooses it), the
 //!   others between in their given order. The reported index is always
@@ -24,13 +29,17 @@
 //!   visible.
 //! * **Order.** Alerts are presented after the batch that asked, one at a
 //!   time per window, in the order asked; the next is presented when the
-//!   one before it completes.
+//!   one before it completes. A blocking one does not wait for a notice. A
+//!   notice waits for what blocks its window or the whole app, file panels
+//!   included: GTK would put it under that block.
 //! * **Completion.** Exactly one `AlertCompleted` per alert, unless its
 //!   window closes first: then it is taken down (or dropped from the
 //!   queue) and nothing is reported.
 
 use super::{dispatch, Shared};
-use aluminium_core::protocol::{AlertButton, AlertStyle, ButtonRole, Event, WindowId};
+use aluminium_core::protocol::{
+    AlertBehavior, AlertButton, AlertStyle, ButtonRole, Event, WindowId,
+};
 use gtk4::gio;
 use gtk4::glib;
 use gtk4::prelude::*;
@@ -47,8 +56,13 @@ pub(crate) struct AlertRequest {
     pub title: String,
     pub message: String,
     pub buttons: Vec<AlertButton>,
-    /// `DialogPresentation::Sheet`: modal to its window only.
-    pub sheet: bool,
+    pub behavior: AlertBehavior,
+}
+
+impl AlertRequest {
+    fn blocks(&self) -> bool {
+        self.behavior != AlertBehavior::NonBlocking
+    }
 }
 
 /// The alert on screen in a window.
@@ -90,6 +104,8 @@ impl Alerts {
 
 /// What an alert blocks, and how.
 enum Modality {
+    /// Nothing (`NonBlocking`).
+    None,
     /// `GtkAlertDialog` as a sheet on its window: its window group.
     Sheet(gtk4::Window),
     /// `GtkAlertDialog`, app-modal: GTK's grab.
@@ -106,6 +122,7 @@ impl ShownAlert {
     /// The alert is over: it no longer blocks.
     fn end_modality(&self, shared: &Shared) {
         match &self.modality {
+            Modality::None => {}
             Modality::Sheet(owner) => {
                 let panels: Vec<gtk4::Window> = self.dialog.iter().cloned().collect();
                 super::sheets::end(shared, owner, &panels);
@@ -174,8 +191,11 @@ fn present(shared: &Rc<Shared>, request: AlertRequest) {
         title,
         message,
         buttons,
-        sheet,
+        behavior,
     } = request;
+    let blocks = behavior != AlertBehavior::NonBlocking;
+    // Blocks its window only.
+    let sheet = behavior == AlertBehavior::Block;
     let parent: Option<gtk4::Window> = window.and_then(|window| {
         let state = shared.state.borrow();
         let entry = state.windows.get(&window)?;
@@ -193,7 +213,7 @@ fn present(shared: &Rc<Shared>, request: AlertRequest) {
     let order = screen_order(&buttons);
     let titles: Vec<String> = order.iter().map(|&i| buttons[i].title.clone()).collect();
     #[cfg(feature = "libadwaita")]
-    if let Some(parent) = parent.as_ref().filter(|_| super::adw::enabled()) {
+    if let Some(parent) = parent.as_ref().filter(|_| blocks && super::adw::enabled()) {
         let build = || build_dialog(&title, &message, &buttons, &order, &titles);
         if fits_inside(build, parent) {
             let dialog = build();
@@ -214,8 +234,13 @@ fn present(shared: &Rc<Shared>, request: AlertRequest) {
             return;
         }
     }
+    // A notice with no window belongs over the one the user is in.
+    let parent = match (&parent, blocks) {
+        (None, false) => active_window(shared),
+        _ => parent,
+    };
     let dialog = gtk4::AlertDialog::builder()
-        .modal(true)
+        .modal(blocks)
         .message(title.as_str())
         .build();
     if !message.is_empty() {
@@ -232,12 +257,17 @@ fn present(shared: &Rc<Shared>, request: AlertRequest) {
     dialog.set_cancel_button(position(ButtonRole::Cancel).unwrap_or(-1));
     dialog.set_default_button(position(ButtonRole::Default).unwrap_or(-1));
 
-    // A sheet blocks only its window; a `Modal` alert, every window.
-    let sheet: Option<gtk4::Window> = parent.clone().filter(|_| sheet);
-    match &sheet {
-        Some(owner) => super::sheets::begin(shared, owner),
-        None => super::sheets::begin_modal(shared),
-    }
+    let modality = match parent.clone().filter(|_| sheet) {
+        _ if !blocks => Modality::None,
+        Some(owner) => {
+            super::sheets::begin(shared, &owner);
+            Modality::Sheet(owner)
+        }
+        None => {
+            super::sheets::begin_modal(shared);
+            Modality::AppModal
+        }
+    };
     let cancellable = gio::Cancellable::new();
     let before: Vec<gtk4::Window> = gtk4::Window::list_toplevels()
         .into_iter()
@@ -273,7 +303,7 @@ fn present(shared: &Rc<Shared>, request: AlertRequest) {
             .and_then(|chosen| usize::try_from(chosen).ok())
             .and_then(|position| on_screen.get(position).copied());
         dispatch(&shared, Event::AlertCompleted { id, button });
-        pump_window(&shared, window);
+        pump_all(&shared);
     });
     // GTK built and presented the dialog's window synchronously.
     let dialog_window = gtk4::Window::list_toplevels()
@@ -284,7 +314,7 @@ fn present(shared: &Rc<Shared>, request: AlertRequest) {
         ignore_return(dialog.upcast_ref());
     }
     *keep.borrow_mut() = dialog_window.clone();
-    if let (Some(owner), Some(dialog)) = (&sheet, &dialog_window) {
+    if let (Modality::Sheet(owner), Some(dialog)) = (&modality, &dialog_window) {
         super::sheets::add_panel(shared, owner, dialog);
     }
     shared.alerts.borrow_mut().shown.push(ShownAlert {
@@ -297,10 +327,7 @@ fn present(shared: &Rc<Shared>, request: AlertRequest) {
         dialog: dialog_window,
         #[cfg(feature = "libadwaita")]
         adw_dialog: None,
-        modality: match sheet {
-            Some(owner) => Modality::Sheet(owner),
-            None => Modality::AppModal,
-        },
+        modality,
     });
 }
 
@@ -334,7 +361,6 @@ fn present_adw(
     choose_adw(
         shared,
         id,
-        window,
         parent.upcast_ref(),
         &dialog,
         &order,
@@ -448,7 +474,6 @@ fn fits_inside(build: impl Fn() -> libadwaita::AlertDialog, parent: &gtk4::Windo
 fn choose_adw(
     shared: &Rc<Shared>,
     id: u64,
-    window: Option<WindowId>,
     parent: &gtk4::Widget,
     dialog: &libadwaita::AlertDialog,
     order: &[usize],
@@ -476,30 +501,117 @@ fn choose_adw(
                 .find(|&p| response_id(p) == response.as_str())
                 .map(|p| on_screen[p]);
             dispatch(&shared, Event::AlertCompleted { id, button });
-            pump_window(&shared, window);
+            pump_all(&shared);
         });
 }
 
-/// The one place that presents: `window`'s oldest queued alert, unless
-/// one is on screen there. A completion handler that asks for another
-/// alert while one waits gets it queued behind, never shown alongside.
+/// The one place that presents: the queued alerts of `window` (`None`:
+/// those with no window) whose turn it is. A completion handler that asks
+/// for another alert while one waits gets it queued behind, never shown
+/// alongside.
 fn pump_window(shared: &Rc<Shared>, window: Option<WindowId>) {
-    let queued = {
-        let mut alerts = shared.alerts.borrow_mut();
-        if alerts.shown.iter().any(|a| a.window == window) {
-            return;
-        }
-        let index = alerts.queued.iter().position(|a| a.window == window);
-        index.and_then(|i| alerts.queued.remove(i))
-    };
-    if let Some(request) = queued {
+    while let Some(request) = next(shared, window) {
         present(shared, request);
     }
+}
+
+/// The oldest queued alert of `window` that can show now: a blocking one
+/// when no blocking one is up there, a notice when nothing is, none is
+/// queued before it and nothing blocks the window.
+fn next(shared: &Shared, window: Option<WindowId>) -> Option<AlertRequest> {
+    let blocked = {
+        let state = shared.state.borrow();
+        let entry = window.and_then(|window| state.windows.get(&window));
+        let native = entry.map(|entry| entry.window.clone().upcast::<gtk4::Window>());
+        shared.sheets.borrow().blocks(native.as_ref())
+    };
+    let mut alerts = shared.alerts.borrow_mut();
+    let up = |blocking: bool| {
+        alerts
+            .shown
+            .iter()
+            .any(|a| a.window == window && matches!(a.modality, Modality::None) != blocking)
+    };
+    let (blocking_up, notice_up) = (up(true), up(false));
+    let mut queued = (0..alerts.queued.len()).filter(|&i| alerts.queued[i].window == window);
+    let first = queued.clone().next()?;
+    let blocking = queued.find(|&i| alerts.queued[i].blocks());
+    let index = match blocking {
+        Some(index) if !blocking_up => index,
+        _ if alerts.queued[first].blocks() || blocking_up || notice_up || blocked => return None,
+        _ => first,
+    };
+    alerts.queued.remove(index)
+}
+
+/// Something that blocked has ended: present what waited for it.
+pub(super) fn pump_all(shared: &Rc<Shared>) {
+    let mut windows: Vec<Option<WindowId>> = Vec::new();
+    for alert in &shared.alerts.borrow().queued {
+        if !windows.contains(&alert.window) {
+            windows.push(alert.window);
+        }
+    }
+    for window in windows {
+        pump_window(shared, window);
+    }
+}
+
+/// The app's active window, else any visible one.
+fn active_window(shared: &Shared) -> Option<gtk4::Window> {
+    let state = shared.state.borrow();
+    let mut windows: Vec<(&WindowId, &gtk4::ApplicationWindow)> = state
+        .windows
+        .iter()
+        .map(|(id, entry)| (id, &entry.window))
+        .filter(|(_, window)| window.is_visible())
+        .collect();
+    windows.sort_by_key(|(id, window)| (!window.is_active(), **id));
+    let (_, window) = windows.first()?;
+    Some((*window).clone().upcast())
+}
+
+/// One of the app's windows became active: the notice with no window
+/// belongs over that one now.
+pub(super) fn follow_active(shared: &Shared, window: &gtk4::ApplicationWindow) {
+    for dialog in windowless_notices(shared) {
+        if dialog.transient_for().as_ref() != Some(window.upcast_ref()) {
+            dialog.set_transient_for(Some(window));
+        }
+    }
+}
+
+fn windowless_notices(shared: &Shared) -> Vec<gtk4::Window> {
+    shared
+        .alerts
+        .borrow()
+        .shown
+        .iter()
+        .filter(|a| a.window.is_none() && matches!(a.modality, Modality::None))
+        .filter_map(|a| a.dialog.clone())
+        .collect()
 }
 
 /// `window` closed: take its alert down and drop those queued for it,
 /// reporting nothing.
 pub(super) fn close_window(shared: &Shared, window: WindowId) {
+    // A notice with no window goes over another one first: it would be
+    // destroyed with the one it is transient for.
+    let closing = {
+        let state = shared.state.borrow();
+        let entry = state.windows.get(&window);
+        entry.map(|entry| entry.window.clone().upcast::<gtk4::Window>())
+    };
+    for dialog in windowless_notices(shared) {
+        if closing.is_some() && dialog.transient_for() == closing {
+            let other = {
+                let state = shared.state.borrow();
+                let mut others = state.windows.iter().filter(|(id, _)| **id != window);
+                others.next().map(|(_, entry)| entry.window.clone())
+            };
+            dialog.set_transient_for(other.as_ref());
+        }
+    }
     let shown: Vec<ShownAlert> = {
         let mut alerts = shared.alerts.borrow_mut();
         alerts.queued.retain(|a| a.window != Some(window));

@@ -385,6 +385,13 @@ impl GtkTestDriver {
             .clone()
     }
 
+    /// The `_NET_WM_USER_TIME` of window `id`, which tells an X11 window
+    /// manager whether to focus it when it maps (0: not).
+    pub fn window_user_time(&self, id: WindowId) -> Option<u32> {
+        use gtk4::prelude::*;
+        super::xtest::user_time(&self.window(id)?.surface()?)
+    }
+
     /// The widget that draws alert `id` while it is on screen: libadwaita's
     /// dialog (inside the alert's window), or GTK's dialog window.
     pub fn alert_widget(&self, id: u64) -> Option<gtk4::Widget> {

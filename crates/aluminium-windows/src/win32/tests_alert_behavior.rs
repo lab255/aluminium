@@ -410,7 +410,12 @@ fn a_non_blocking_alert_goes_with_its_window_and_the_session() {
     assert_eq!(logged(), [""; 0]);
     assert!(driver.take_error().is_none());
 
-    ask(&mut driver, TWO, "Other", AlertBehavior::NonBlocking);
+    // Only Two's buttons are left: its "Ask" is the second.
+    NEXT.with(|n| {
+        let options = AlertOptions::new("Other").behavior(AlertBehavior::NonBlocking);
+        *n.borrow_mut() = Some(options);
+    });
+    driver.perform(nth(&driver, WidgetKind::Button, 1), NativeAction::Click);
     let dialog = notice(&mut driver, 0);
     drop(driver);
     assert!(!exists(dialog), "the alert outlived the session");

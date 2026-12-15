@@ -100,10 +100,9 @@ pub use driver_e::LogCounters;
 pub use layout::adw::Sources as LayoutSources;
 
 use aluminium_core::protocol::{
-    AccessibilityRole, Appearance, ButtonRole, ButtonStyle, Capabilities, ControlSize,
-    DialogPresentation, Event, FileDialogResult, FontFamily, Mutation, Prop, Rect, Shortcut, Size,
-    TextMeasurer, TextStyle, Truncation, WidgetId, WidgetKind, WindowAppearance, WindowId,
-    WindowStyle,
+    AccessibilityRole, Appearance, ButtonRole, ButtonStyle, Capabilities, ControlSize, Event,
+    FileDialogResult, FontFamily, Mutation, Prop, Rect, Shortcut, Size, TextMeasurer, TextStyle,
+    Truncation, WidgetId, WidgetKind, WindowActivation, WindowAppearance, WindowId, WindowStyle,
 };
 use aluminium_core::{AluError, UiCore};
 use canvas::Canvas;
@@ -358,6 +357,10 @@ fn capabilities() -> Capabilities {
     caps.windowless_alerts = true;
     // `gtk_window_present`, as far as the desktop lets an app take focus.
     caps.window_focus = true;
+    // On X11 the window manager is told whether a new window wants the
+    // focus. On Wayland the compositor decides alone.
+    caps.window_activation = gtk4::gdk::Display::default()
+        .is_some_and(|display| display.type_().name() == "GdkX11Display");
     // Off: no frame is saved, and GTK 4 cannot place a window.
     caps.window_frame_autosave = false;
     // A sheet is a modal dialog transient for its window, the contract's
@@ -700,7 +703,7 @@ pub(crate) fn dispatch(shared: &Rc<Shared>, event: Event) {
 /// Work that waits for the end of a batch.
 #[derive(Default)]
 struct AfterBatch {
-    to_show: Vec<gtk4::ApplicationWindow>,
+    to_show: Vec<(gtk4::ApplicationWindow, WindowActivation)>,
     /// `Focus` requests, applied in order once everything else is.
     focus: Vec<WidgetId>,
     /// `FocusWindow` requests, applied once the batch's windows show.
@@ -747,9 +750,9 @@ pub(crate) fn apply(shared: &Rc<Shared>, batch: Vec<Mutation>) {
     // GTK's initial focus, given and taken back here, is never reported.
     let quiet = shared.syncing_focus.replace(true);
     let presented = !after.to_show.is_empty();
-    for window in after.to_show {
+    for (window, activation) in after.to_show {
         menu::fit_default_size(shared, &window);
-        window.present();
+        focus::show_new(shared, &window, activation);
         // GTK focuses the first focusable widget of a window it shows.
         // The contract has no such initial focus (the core asks for one
         // with `Focus`, for `.autofocus()`), so take it back before
@@ -788,6 +791,8 @@ pub(crate) fn apply(shared: &Rc<Shared>, batch: Vec<Mutation>) {
     for request in after.alerts {
         alerts::request(shared, request);
     }
+    // A window that closed may have taken a block with it.
+    alerts::pump_all(shared);
     menu::after_batch(shared);
 }
 
@@ -803,6 +808,7 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
             appearance,
             style,
             subtitle,
+            activation,
             ..
         } => {
             let gtk_window = create_window(
@@ -813,7 +819,7 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
                 (min_width, min_height),
                 appearance,
             );
-            after.to_show.push(gtk_window);
+            after.to_show.push((gtk_window, activation));
         }
         Mutation::SetWindowTitle { window, title } => {
             match shared.state.borrow().windows.get(&window) {
@@ -943,7 +949,7 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
             let removed = shared.state.borrow_mut().windows.remove(&window);
             // Opened and closed in one batch: never shown.
             if let Some(entry) = &removed {
-                after.to_show.retain(|w| w != &entry.window);
+                after.to_show.retain(|(w, _)| w != &entry.window);
             }
             match removed {
                 // `destroy()` (not `close()`): `close()` would re-emit
@@ -1005,8 +1011,7 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
             title,
             message,
             buttons,
-            presentation,
-            ..
+            behavior,
         } => after.alerts.push(alerts::AlertRequest {
             id,
             window: Some(window),
@@ -1014,7 +1019,7 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
             title,
             message,
             buttons,
-            sheet: presentation == DialogPresentation::Sheet,
+            behavior,
         }),
         Mutation::ShowAppAlert {
             id,
@@ -1022,7 +1027,7 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
             title,
             message,
             buttons,
-            ..
+            behavior,
         } => after.alerts.push(alerts::AlertRequest {
             id,
             window: None,
@@ -1030,7 +1035,7 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
             title,
             message,
             buttons,
-            sheet: false,
+            behavior,
         }),
         Mutation::FocusWindow { window } => after.focus_windows.push(window),
         Mutation::SetMenuBar { menus } => menu::set_bar(shared, menus),

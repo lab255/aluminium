@@ -45,6 +45,14 @@ struct SheetGroup {
     panels: Vec<gtk4::Window>,
 }
 
+impl Sheets {
+    /// Whether a dialog blocks `window`, or the whole app.
+    pub(crate) fn blocks(&self, window: Option<&gtk4::Window>) -> bool {
+        let sheet = |g: &SheetGroup| Some(&g.owner) == window;
+        self.app_modal > 0 || !self.in_window.is_empty() || self.groups.iter().any(sheet)
+    }
+}
+
 /// Whether `window` is in `group` now (a destroyed window has left it).
 fn member(group: &gtk4::WindowGroup, window: &gtk4::Window) -> bool {
     window.has_group() && &window.group() == group

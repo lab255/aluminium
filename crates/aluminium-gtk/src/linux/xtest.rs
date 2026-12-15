@@ -9,7 +9,7 @@
 //! not installed): the one XTEST request needed, FakeInput, is written
 //! with libX11's own request buffer (`_XGetRequest`).
 
-use std::ffi::{c_char, c_int, c_uint, c_ulong, c_void, CStr, CString};
+use std::ffi::{c_char, c_int, c_long, c_uint, c_ulong, c_void, CStr, CString};
 
 extern "C" {
     fn dlopen(filename: *const c_char, flags: c_int) -> *mut c_void;
@@ -311,6 +311,85 @@ pub(super) fn server_time(surface: &gtk4::gdk::Surface) -> Option<u32> {
         let get: GetTime = symbol(std::ptr::null_mut(), c"gdk_x11_get_server_time")?;
         let ptr: *mut gtk4::gdk::ffi::GdkSurface = surface.to_glib_none().0;
         Some(get(ptr.cast()))
+    }
+}
+
+/// Date the last user interaction with `surface`'s window
+/// (`gdk_x11_surface_set_user_time`: `_NET_WM_USER_TIME`); 0 asks the
+/// window manager not to focus it when it maps. Nothing off X11.
+pub(super) fn set_user_time(surface: &gtk4::gdk::Surface, time: u32) {
+    use gtk4::glib::translate::ToGlibPtr;
+    use gtk4::prelude::*;
+    type SetTime = unsafe extern "C" fn(*mut c_void, u32);
+    if surface.display().type_().name() != "GdkX11Display" {
+        return;
+    }
+    // SAFETY: as in `server_time`.
+    unsafe {
+        let set: Option<SetTime> = symbol(std::ptr::null_mut(), c"gdk_x11_surface_set_user_time");
+        if let Some(set) = set {
+            let ptr: *mut gtk4::gdk::ffi::GdkSurface = surface.to_glib_none().0;
+            set(ptr.cast(), time);
+        }
+    }
+}
+
+/// The time [`set_user_time`] left on `surface`'s window, as the window
+/// manager reads it; `None` without one, or off X11.
+pub(super) fn user_time(surface: &gtk4::gdk::Surface) -> Option<u32> {
+    type Intern = unsafe extern "C" fn(*mut XDisplay, *const c_char, c_int) -> c_ulong;
+    type GetProperty = unsafe extern "C" fn(
+        *mut XDisplay,
+        c_ulong,
+        c_ulong,
+        c_long,
+        c_long,
+        c_int,
+        c_ulong,
+        *mut c_ulong,
+        *mut c_int,
+        *mut c_ulong,
+        *mut c_ulong,
+        *mut *mut c_ulong,
+    ) -> c_int;
+    type Free = unsafe extern "C" fn(*mut c_void) -> c_int;
+    let window = xid(surface)?;
+    let xlib = Xlib::load()?;
+    // SAFETY: documented libX11 signatures, a connection of our own closed
+    // at the end, and a live window of this process; a CARDINAL property
+    // comes back as an array of longs.
+    unsafe {
+        let intern: Intern = symbol(std::ptr::null_mut(), c"XInternAtom")?;
+        let get: GetProperty = symbol(std::ptr::null_mut(), c"XGetWindowProperty")?;
+        let free: Free = symbol(std::ptr::null_mut(), c"XFree")?;
+        let display = (xlib.open_display)(std::ptr::null());
+        if display.is_null() {
+            return None;
+        }
+        let atom = intern(display, c"_NET_WM_USER_TIME".as_ptr(), 0);
+        let (mut kind, mut format, mut items, mut after) = (0, 0, 0, 0);
+        let mut data: *mut c_ulong = std::ptr::null_mut();
+        // 6: XA_CARDINAL.
+        let status = get(
+            display,
+            window,
+            atom,
+            0,
+            1,
+            0,
+            6,
+            &mut kind,
+            &mut format,
+            &mut items,
+            &mut after,
+            &mut data,
+        );
+        let time = (status == 0 && items == 1 && !data.is_null()).then(|| *data as u32);
+        if !data.is_null() {
+            free(data.cast());
+        }
+        (xlib.close_display)(display);
+        time
     }
 }
 
