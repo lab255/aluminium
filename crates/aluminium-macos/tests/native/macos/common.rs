@@ -32,13 +32,18 @@ pub fn driver(app: App) -> MacosTestDriver {
 pub fn make_key(driver: &mut MacosTestDriver, window: WindowId) -> Retained<NSWindow> {
     let mtm = MainThreadMarker::new().expect("main thread");
     let app = NSApplication::sharedApplication(mtm);
-    #[allow(deprecated)]
-    app.activateIgnoringOtherApps(true);
     let native = driver.window(window).expect("window");
-    native.makeKeyAndOrderFront(None);
-    driver.pump(SETTLE);
-    assert!(native.isKeyWindow(), "window {window:?} did not become key");
-    native
+    // Another app on the machine may take the focus just then: try again.
+    for _ in 0..5 {
+        #[allow(deprecated)]
+        app.activateIgnoringOtherApps(true);
+        native.makeKeyAndOrderFront(None);
+        driver.pump(SETTLE);
+        if native.isKeyWindow() {
+            return native;
+        }
+    }
+    panic!("window {window:?} did not become key");
 }
 
 /// The widget whose native snapshot has this text.

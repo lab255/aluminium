@@ -2,22 +2,24 @@
 //! when a window opens.
 
 use std::cell::{Cell, RefCell};
+use std::ptr::NonNull;
 use std::time::Duration;
 
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
 use aluminium_core::{
-    show_alert, ActivationPolicy, AlertBehavior, AlertButton, AlertOptions, ButtonRole, Key,
-    WindowActivation, WindowId,
+    show_alert, , ActivationPolicy, AlertBehavior, AlertButton, AlertOptions,
+    ButtonRole, DialogPresentation, FileDialogOptions, Key, WindowActivation, WindowId,
 };
 use aluminium_macos::MacosTestDriver;
 
+use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{
     NSAccessibility, NSApplication, NSApplicationActivationPolicy, NSFloatingWindowLevel, NSWindow,
 };
-use objc2_foundation::NSPoint;
+use objc2_foundation::{NSPoint, NSRunLoop, NSRunLoopCommonModes, NSTimer};
 
 use super::common::{driver, find_text, make_key, SETTLE};
 
@@ -45,6 +47,10 @@ pub const TESTS: &[(&str, fn())] = &[
     (
         "alert_behavior::an_app_wide_alert_blocks_a_non_blocking_one",
         an_app_wide_alert_blocks_a_non_blocking_one,
+    ),
+    (
+        "alert_behavior::a_modal_file_panel_blocks_a_non_blocking_alert",
+        a_modal_file_panel_blocks_a_non_blocking_alert,
     ),
     (
         "alert_behavior::a_blocking_alert_shows_over_a_non_blocking_one",
@@ -319,9 +325,8 @@ fn non_blocking_with_no_window_leaves_every_window_usable() {
         assert_usable(&mut driver, name);
         let window = native(&driver, id);
         window.setFrameOrigin(panel.frame().origin);
-        window.makeKeyAndOrderFront(None);
-        driver.pump(SETTLE);
-        assert!(window.isKeyWindow(), "{name} takes the keyboard");
+        // It leaves the keyboard to the windows.
+        make_key(&mut driver, WindowId(id));
         assert!(panel.isVisible() && is_above(panel, &window));
     }
     choose(&mut driver, "Log");
@@ -369,6 +374,56 @@ fn an_app_wide_alert_blocks_a_non_blocking_one() {
     driver.press_panel_button(&notice, "OK").expect("there");
     driver.pump(SETTLE);
     assert_eq!(logged(), ["App: Some(0)", "Notice: Some(0)"]);
+}
+
+/// Nor does it take a press while an app-modal file panel runs, not even
+/// one from an assistive app, which AppKit would let through.
+fn a_modal_file_panel_blocks_a_non_blocking_alert() {
+    let mut driver = two_windows();
+    hold(
+        &mut driver,
+        Some("One"),
+        "Notice",
+        AlertBehavior::NonBlocking,
+    );
+    let (_, notice, _) = driver.notices().remove(0);
+    let button = driver.last_alert().expect("the alert").buttons().to_vec();
+    let button = button.into_iter().next().expect("its button");
+    driver.respond_to_next_file_dialog(None).expect("armed");
+    logged();
+    // Fires inside `runModal`, before the armed answer ends the panel.
+    let press = button.clone();
+    let block = RcBlock::new(move |timer: NonNull<NSTimer>| {
+        if NSApplication::sharedApplication(mtm())
+            .modalWindow()
+            .is_some()
+        {
+            // SAFETY: the timer is alive while its block runs.
+            unsafe { timer.as_ref() }.invalidate();
+            press.accessibilityPerformPress();
+            log("pressed");
+        }
+    });
+    // SAFETY: the block is called on this thread's run loop only.
+    let timer = unsafe { NSTimer::timerWithTimeInterval_repeats_block(0.005, true, &block) };
+    // SAFETY: the run loop mode is a constant AppKit provides.
+    unsafe { NSRunLoop::currentRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes) };
+    driver
+        .core()
+        .handle()
+        .run_on_ui(|| {
+            (
+                FileDialogOptions::new("Open").presentation(DialogPresentation::Modal),
+                |_| log("panel done"),
+            )
+        })
+        .expect("the UI accepts work");
+    driver.pump(ANIMATION);
+    assert_eq!(logged(), ["pressed", "panel done"]);
+    assert!(notice.isVisible(), "still up");
+    button.accessibilityPerformPress();
+    driver.pump(SETTLE);
+    assert_eq!(logged(), ["Notice: Some(0)"]);
 }
 
 /// A window's blocking alert does not wait for its `NonBlocking` one, which
