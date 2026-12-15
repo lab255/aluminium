@@ -2025,3 +2025,142 @@ fn gap_and_spacing_are_one_setter() {
     );
     assert_ne!(VStack::new().gap(points).props, VStack::new().props);
 }
+
+/// A row's first and last labels show their text at the stack's edges, as a
+/// label directly in the stack does, and so does a label in a plain
+/// wrapper: the edge that lines up is the visible one, however deep the
+/// control is. Nothing between them moves.
+#[test]
+fn a_label_inside_a_row_or_a_wrapper_meets_the_stacks_edges() {
+    for (name, table) in TABLES {
+        let ui = run(table(), 400.0, 300.0, || {
+            VStack::new()
+                .child(Button::new("edge"))
+                .child(
+                    HStack::new()
+                        .child(Text::new("first"))
+                        .child(crate::view::Spacer::new())
+                        .child(Text::new("last")),
+                )
+                .child(Column::new().child(Column::new().child(Text::new("wrapped"))))
+                .child(
+                    HStack::new()
+                        .child(Button::new("lead"))
+                        .child(crate::view::Spacer::new())
+                        .child(Button::new("trail")),
+                )
+                .into()
+        });
+        let edge = alignment_rect(&ui, "edge");
+        let right = |r: Rect| r.x + r.width;
+        assert_eq!(alignment_rect(&ui, "first").x, edge.x, "{name}");
+        assert_eq!(right(alignment_rect(&ui, "last")), right(edge), "{name}");
+        assert_eq!(alignment_rect(&ui, "wrapped").x, edge.x, "{name}");
+        // Controls whose frames are their visible edges stay put.
+        assert_eq!(alignment_rect(&ui, "lead").x, edge.x, "{name}");
+        assert_eq!(right(alignment_rect(&ui, "trail")), right(edge), "{name}");
+    }
+}
+
+/// A row whose leading label is hidden lines up by what it shows instead,
+/// and by the label again once that is back.
+#[test]
+fn a_rows_edge_follows_what_it_shows() {
+    let shown = crate::reactive::signal(true);
+    let mut ui = run(LayoutMetrics::macos(), 400.0, 300.0, move || {
+        VStack::new()
+            .child(
+                HStack::new()
+                    .child(Text::new("label").hidden(move || !shown.get()))
+                    .child(Button::new("button")),
+            )
+            .into()
+    });
+    assert_eq!(alignment_rect(&ui, "label").x, 0.0);
+    shown.set(false);
+    ui.flush();
+    assert_eq!(alignment_rect(&ui, "button").x, 0.0);
+    shown.set(true);
+    ui.flush();
+    assert_eq!(alignment_rect(&ui, "label").x, 0.0);
+}
+
+/// Labels wrapped in a grid's cells line up with the fields and labels of
+/// the same column, in columns and stacked.
+#[test]
+fn wrapped_labels_line_up_in_a_grid() {
+    for width in [600.0, 120.0] {
+        let ui = run(LayoutMetrics::macos(), width, 300.0, || {
+            Grid::new()
+                .collapse(GridCollapse::Stack)
+                .row([
+                    View::from(Column::new().child(Text::new("Name"))),
+                    TextInput::new().min_width(100.0).test_id("field").into(),
+                ])
+                .row([
+                    View::from(Text::new("Other")),
+                    Column::new().child(Text::new("value")).into(),
+                ])
+                .into()
+        });
+        let field = ui.absolute_frame(ui.find_by_test_id("field").unwrap());
+        assert_eq!(
+            alignment_rect(&ui, "Name").x,
+            alignment_rect(&ui, "Other").x,
+            "{width}"
+        );
+        assert_eq!(alignment_rect(&ui, "value").x, field.x, "{width}");
+    }
+}
+
+/// Lining up labels with the page's edges adds nothing to what the
+/// page scrolls: its content is as wide as it is.
+#[test]
+fn labels_at_a_pages_edges_do_not_make_it_scroll_sideways() {
+    for (name, table) in TABLES {
+        let ui = run(table(), 400.0, 300.0, || {
+            Page::new()
+                .child(Column::new().grow())
+                .child(
+                    HStack::new()
+                        .child(Text::new("first"))
+                        .child(crate::view::Spacer::new())
+                        .child(Text::new("last")),
+                )
+                .child(Column::new().child(Text::new("wrapped")))
+                .into()
+        });
+        let scroll = ui.widget(ui.only(crate::protocol::WidgetKind::Scroll));
+        assert_eq!(scroll.scroll_content.map(|c| c.0), Some(400.0), "{name}");
+    }
+}
+
+/// Content wider than its scroll view counts in full, also the part a
+/// centring column puts out on the left (over its padding there): only a
+/// frame pushed out of its column for its text's sake does not.
+#[test]
+fn content_wider_than_its_scroll_view_counts_with_its_padding() {
+    for (name, table) in TABLES {
+        for (align, width) in [(Align::Start, 332.0), (Align::Center, 316.0)] {
+            let ui = run(table(), 100.0, 300.0, move || {
+                Scroll::new(
+                    Column::new().padding(16.0).align(align).child(
+                        Column::new()
+                            .width(300.0)
+                            .min_width(300.0)
+                            .height(20.0)
+                            .child(Text::new("wide")),
+                    ),
+                )
+                .grow()
+                .into()
+            });
+            let scroll = ui.widget(ui.only(crate::protocol::WidgetKind::Scroll));
+            assert_eq!(
+                scroll.scroll_content.map(|c| c.0),
+                Some(width),
+                "{name} {align:?}"
+            );
+        }
+    }
+}

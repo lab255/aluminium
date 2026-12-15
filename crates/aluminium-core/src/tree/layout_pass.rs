@@ -444,7 +444,7 @@ impl FrameEmitter<'_> {
                     snapped.max(axis.snapped_far) - axis.snapped_near
                 };
                 let content = Size::new(
-                    extent(x, layout.content_size.width, layout.size.width),
+                    extent(x, self.content_width(key), layout.size.width),
                     extent(y, layout.content_size.height, layout.size.height),
                 );
                 if self.scroll_content.get(&id) != Some(&content) {
@@ -533,6 +533,55 @@ impl FrameEmitter<'_> {
             boxes,
         });
         self.remember(key, emitted);
+    }
+
+    /// How wide `key`'s content is: taffy's `content_size`, less the
+    /// frames that stand out of their column so that their text is at its
+    /// edges ([`ControlMetrics::alignment_insets`]). Those are in the space
+    /// beside the column, but taffy adds the padding after them, which made
+    /// every page with a label at its edges 4pt wider than its viewport.
+    ///
+    /// [`ControlMetrics::alignment_insets`]: crate::metrics::ControlMetrics::alignment_insets
+    fn content_width(&self, key: LKey) -> f32 {
+        let layout = self.taffy.layout(self.nodes[key].taffy);
+        let claimed = layout.expect("taffy layout").content_size.width;
+        let (from, to) = self.content_span(key);
+        (to - from).min(claimed)
+    }
+
+    /// Where `key`'s content starts and ends, from its left edge, with its
+    /// padding around what is in the flow. Walks only boxes taffy says
+    /// overflow.
+    fn content_span(&self, key: LKey) -> (f32, f32) {
+        let node = &self.nodes[key];
+        let layout = self.taffy.layout(node.taffy).expect("taffy layout");
+        let own = (0.0, layout.size.width);
+        if layout.content_size.width <= layout.size.width {
+            return own;
+        }
+        if node.children.is_empty() {
+            return (0.0, layout.content_size.width);
+        }
+        let shown = node.children.iter().filter(|&&c| !self.nodes[c].hidden);
+        shown.fold(own, |(from, to), &c| {
+            let child = &self.nodes[c];
+            let at = self.taffy.layout(child.taffy).expect("taffy layout");
+            let style = self.taffy.style(child.taffy).expect("taffy style");
+            let (start, end) = match style.overflow.x {
+                taffy::Overflow::Visible => self.content_span(c),
+                _ => (0.0, at.size.width),
+            };
+            let padding = match child.style.absolute {
+                Some(_) => taffy::Rect::zero(),
+                None => layout.padding,
+            };
+            // A negative margin is a frame standing out of its place.
+            let (left, right) = (at.margin.left.min(0.0), at.margin.right.min(0.0));
+            (
+                from.min(at.location.x + start - left - padding.left),
+                to.max(at.location.x + end + right + padding.right),
+            )
+        })
     }
 
     /// Whether `key`'s subtree would emit nothing: untouched by this

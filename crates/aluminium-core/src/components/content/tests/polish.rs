@@ -263,13 +263,16 @@ pub(super) fn form_columns_align(ui: &HeadlessUi, layout: FormLayout) -> Result<
             };
             edges(&labels, &|id| ui.absolute_frame(id).x - group_of(id).x)?;
             edges(&controls, &|id| {
-                let (f, g) = (ui.absolute_frame(id), group_of(id));
-                (g.x + g.width) - (f.x + f.width)
+                let g = group_of(id);
+                (g.x + g.width) - super::visible_edges(ui, id).1
             })?;
         }
         FormLayout::Stacked => {
-            let label_edge = edges(&labels, &|id| ui.absolute_frame(id).x)?;
-            let control_edge = edges(&controls, &|id| ui.absolute_frame(id).x)?;
+            // Visible edges, as the testkit's check compares them: a
+            // label's text is inside its frame.
+            let visible = |id: WidgetId| super::visible_edges(ui, id).0;
+            let label_edge = edges(&labels, &visible)?;
+            let control_edge = edges(&controls, &visible)?;
             if (label_edge - control_edge).abs() > EPSILON {
                 return Err(format!(
                     "stacked labels at {label_edge}, controls at {control_edge}"

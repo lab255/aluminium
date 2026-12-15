@@ -671,8 +671,10 @@ pub(crate) const SEMANTIC_ROUNDS: usize = 64;
 ///   layout primitives), each control's frame is pushed out by its
 ///   [`ControlMetrics::alignment_insets`] on the cross axis (left and right
 ///   in a column or grid, top and bottom in a row), so the *visible* edges
-///   of a label, a field and a button line up instead of their frames. The
-///   main axis is untouched: gaps stay between frames.
+///   of a label, a field and a button line up instead of their frames. A
+///   layout-only container among the children is pushed out by the insets
+///   of what is at its left and right edges (`SemanticPass::side_insets`).
+///   The main axis is untouched: gaps stay between frames.
 /// - **First baselines.** In a `Row` aligned [`Align::Baseline`] (and each
 ///   row of a grid so aligned), every participating child gets the top
 ///   margin that brings its first baseline to the lowest one in the row.
@@ -1576,13 +1578,14 @@ impl SemanticPass<'_, '_> {
                 let child = &nodes[self.through(c)];
                 let mut m = child.style.margin;
                 if alignment_rects {
-                    let insets = self.alignment_insets(child);
                     match axis {
                         Axis::Column | Axis::Grid => {
-                            m.left -= insets.left;
-                            m.right -= insets.right;
+                            let (left, right) = self.side_insets(c, axis);
+                            m.left -= left;
+                            m.right -= right;
                         }
                         Axis::Row => {
+                            let insets = self.alignment_insets(child);
                             m.top -= insets.top;
                             m.bottom -= insets.bottom;
                         }
@@ -1845,6 +1848,75 @@ impl SemanticPass<'_, '_> {
             self.measurer,
             self.metrics,
         )
+    }
+
+    /// How far the visible left and right edges of `key` are inside its
+    /// frame: a control's [`Self::alignment_insets`], or for a layout-only
+    /// container the insets of what is at its own edges, so a label
+    /// leading a row (or inside a wrapper) lines up as it would alone.
+    ///
+    /// A row's are its first visible child's left and its last one's
+    /// right; a raw column's are what all its visible children share. A
+    /// primitive column or a grid has aligned its children to its frame
+    /// already. A column that packs its children at one side meets only
+    /// that edge. A container of a set width, or one that clamps it, keeps
+    /// its frame, and so does a side with padding or a margin: that space
+    /// is from the frame. In a grid's columns such a space on either side
+    /// keeps the cell to its track (a form's labels, whose column is at
+    /// most a share of the form).
+    fn side_insets(&self, key: LKey, within: Axis) -> (f32, f32) {
+        let nodes = self.nodes;
+        let node = &nodes[self.through(key)];
+        if widget_kind(node.kind).is_some() {
+            let insets = self.alignment_insets(node);
+            return (insets.left, insets.right);
+        }
+        let outer = &nodes[key].style;
+        let sized = |s: &Style| s.width != Dim::Auto || s.max_width != Dim::Auto;
+        if sized(&node.style) || sized(outer) {
+            return (0.0, 0.0);
+        }
+        let mut shown = node
+            .children
+            .iter()
+            .copied()
+            .filter(|&c| !nodes[c].hidden && nodes[c].style.absolute.is_none());
+        let (left, right) = match self.axis(node) {
+            Axis::Row => {
+                let Some(first) = shown.next() else {
+                    return (0.0, 0.0);
+                };
+                let last = shown.next_back().unwrap_or(first);
+                (
+                    self.side_insets(first, Axis::Row).0,
+                    self.side_insets(last, Axis::Row).1,
+                )
+            }
+            Axis::Column if node.style.semantics().is_none_or(|s| !s.alignment_rects) => {
+                let (left, right) = shown
+                    .map(|c| self.side_insets(c, Axis::Column))
+                    .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1)))
+                    .unwrap_or_default();
+                match node.style.align_items {
+                    Some(Align::Start) => (left, 0.0),
+                    Some(Align::End) => (0.0, right),
+                    _ => (left, right),
+                }
+            }
+            _ => (0.0, 0.0),
+        };
+        let spaced = |pad: f32, margin: f32| pad != 0.0 || margin != 0.0;
+        let (pad, margin) = (node.style.padding, outer.margin);
+        match (
+            spaced(pad.left, margin.left),
+            spaced(pad.right, margin.right),
+        ) {
+            (false, false) => (left, right),
+            _ if within == Axis::Grid => (0.0, 0.0),
+            (true, false) => (0.0, right),
+            (false, true) => (left, 0.0),
+            (true, true) => (0.0, 0.0),
+        }
     }
 
     fn alignment_insets(&self, node: &Node) -> Edges {

@@ -151,6 +151,8 @@ pub struct GridItem {
     pub justify: Option<Align>,
     /// Vertical alignment in the row, overriding the grid's.
     pub align: Option<Align>,
+    /// See [`GridItem::sharing`].
+    pub(crate) sharing: bool,
 }
 
 impl GridItem {
@@ -163,7 +165,16 @@ impl GridItem {
             behind: false,
             justify: None,
             align: None,
+            sharing: false,
         }
+    }
+
+    /// Lie in the cell before it, taking no column. Stacked, it follows
+    /// that cell on a row of its own like any other, so an empty one is a
+    /// gap that only a stacked grid has.
+    pub(crate) fn sharing(mut self) -> Self {
+        self.sharing = true;
+        self
     }
 
     /// Span `columns` columns.
@@ -351,7 +362,12 @@ impl From<Grid> for View {
         for (row, items) in rows.into_iter().enumerate() {
             let row = u16::try_from(row).unwrap_or(u16::MAX);
             let mut column = 0u16;
+            let mut before = 0u16;
             for item in items {
+                let next = column;
+                if item.sharing {
+                    column = before;
+                }
                 // A cell behind others is a background: it fills its area
                 // unless told otherwise, rather than taking the column's
                 // alignment or the row's baseline.
@@ -375,7 +391,10 @@ impl From<Grid> for View {
                         s.align_self = Some(align);
                     }
                 }));
-                if !item.behind {
+                if item.sharing {
+                    column = next;
+                } else if !item.behind {
+                    before = column;
                     column = column.saturating_add(item.span);
                 }
             }
