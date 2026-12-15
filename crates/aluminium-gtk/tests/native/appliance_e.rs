@@ -201,6 +201,14 @@ pub const CASES: &[Case] = &[
         status_a_host_that_never_says_closed_still_gets_the_new_menu,
     ),
     (
+        "status_gnomes_host_keeps_the_menu_it_shows",
+        status_gnomes_host_keeps_the_menu_it_shows,
+    ),
+    (
+        "status_a_host_that_asks_before_it_opens_keeps_the_menu_it_shows",
+        status_a_host_that_asks_before_it_opens_keeps_the_menu_it_shows,
+    ),
+    (
         "status_a_menu_held_open_through_many_rebuilds_runs_the_item_seen",
         status_a_menu_held_open_through_many_rebuilds_runs_the_item_seen,
     ),
@@ -1836,6 +1844,71 @@ fn status_a_host_that_never_says_closed_still_gets_the_new_menu() {
     open_and_change(&mut driver, 3);
     menu_event(&mut driver, 0, "opened");
     assert!(entry(&mut driver, "Stage 3").is_some(), "opened again");
+}
+
+/// The calls GNOME's AppIndicator extension makes, in its order
+/// (`dbusMenu.js` `attachToMenu` and `_onMenuOpenStateChanged`): one
+/// `AboutToShow` when it attaches to the menu, long before it opens, then
+/// `opened` and `AboutToShow` for each opening.
+fn status_gnomes_host_keeps_the_menu_it_shows() {
+    opening_sequence(&["opened", "AboutToShow"], true);
+}
+
+/// A host that asks before it opens the menu.
+fn status_a_host_that_asks_before_it_opens_keeps_the_menu_it_shows() {
+    opening_sequence(&["AboutToShow", "opened"], false);
+}
+
+/// Open the menu with the calls `opening`; while it shows, rebuilds change
+/// nothing the host sees and the click runs the entry on screen. The next
+/// opening, with no `closed` in between, shows the newest menu, which is
+/// kept just the same.
+fn opening_sequence(opening: &[&str], attaches: bool) {
+    let _watcher = Watcher::start();
+    let (stage, ready) = (signal(0u32), signal(true));
+    let ran: Rc<RefCell<Vec<String>>> = Rc::default();
+    let mut driver = staged(stage, ready, ran.clone());
+    let about_to_show = |driver: &mut GtkTestDriver| {
+        call_menu(driver, "AboutToShow", (0i32,).to_variant());
+    };
+    let open = |driver: &mut GtkTestDriver| {
+        for call in opening {
+            match *call {
+                "AboutToShow" => about_to_show(driver),
+                event => menu_event(driver, 0, event),
+            }
+        }
+    };
+    let revision = |driver: &mut GtkTestDriver| menu_layout(driver).child_value(0).get::<u32>();
+    if attaches {
+        about_to_show(&mut driver);
+    }
+    // Opened, changed more often than anything is kept for, chosen from.
+    // Then opened and dismissed without a word, and opened again.
+    let mut expected = Vec::new();
+    let mut last = 0;
+    for chosen in [true, false, true, false, false, true] {
+        open(&mut driver);
+        let label = format!("Stage {last}");
+        let seen = entry(&mut driver, &label).expect("this opening shows the newest menu");
+        let before = revision(&mut driver);
+        for _ in 0..40 {
+            last += 1;
+            let n = last;
+            ui_now(&mut driver, move || stage.set(n));
+        }
+        driver.pump(SETTLE);
+        assert_eq!(
+            revision(&mut driver),
+            before,
+            "the layout changed under the pointer ({opening:?}, {label})"
+        );
+        if chosen {
+            menu_event(&mut driver, seen, "clicked");
+            expected.push(label.to_lowercase());
+        }
+        assert_eq!(*ran.borrow(), expected, "{opening:?}");
+    }
 }
 
 /// The displayed command never expires, however many menus the app makes

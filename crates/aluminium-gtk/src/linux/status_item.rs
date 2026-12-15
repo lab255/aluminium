@@ -41,7 +41,9 @@
 //!   events a new layout waits, so the host has no cause to rebuild the
 //!   menu under the pointer. Not every host sends `closed`: the layout is
 //!   also published once an item is chosen, and when the menu is about to
-//!   show (`AboutToShow`) or opens again.
+//!   show (`AboutToShow`) or opens again. `AboutToShow` never ends an
+//!   opening, though: GNOME's host sends it right after `opened`, for the
+//!   same opening (and once when it first attaches to the menu).
 
 use super::Shared;
 use aluminium_core::protocol::{
@@ -660,15 +662,34 @@ fn publish(data: &ItemData, connection: &gio::DBusConnection, menu: Option<Nativ
 }
 
 /// The menu is not on screen (any more): publish the menu that waited for
-/// that, if one did. Returns whether one did.
-fn menu_gone(data: &ItemData, connection: &gio::DBusConnection) -> bool {
+/// that, if one did.
+fn menu_gone(data: &ItemData, connection: &gio::DBusConnection) {
     data.open.set(false);
+    publish_held(data, connection);
+}
+
+/// Publish the menu that waits for the one on screen, if one does. Returns
+/// whether one did.
+fn publish_held(data: &ItemData, connection: &gio::DBusConnection) -> bool {
     let held = data.held.take();
     let waited = held.is_some();
     if let Some(menu) = held {
         publish(data, connection, menu);
     }
     waited
+}
+
+/// `AboutToShow` on the root: the menu opens, or has just opened. What
+/// waited is published, for a host that never said the last opening ended;
+/// right after `opened` nothing waits yet. Either way a menu that was open
+/// counts as open still, so the next change waits. Returns whether the
+/// host must read the menu again.
+fn about_to_show(shared: &Weak<Shared>, data: &ItemData, connection: &gio::DBusConnection) -> bool {
+    let changed = publish_held(data, connection);
+    if let (true, true, Some(shared)) = (changed, data.open.get(), shared.upgrade()) {
+        report_shown(&shared, data);
+    }
+    changed
 }
 
 /// Tell the core which menu is on screen.
@@ -1040,12 +1061,12 @@ fn menu_method(
         }
         "AboutToShow" => {
             let root = params.child_value(0).get::<i32>() == Some(0);
-            let changed = root && menu_gone(data, &invocation.connection());
+            let changed = root && about_to_show(shared, data, &invocation.connection());
             invocation.return_value(Some(&(changed,).to_variant()));
         }
         "AboutToShowGroup" => {
             let ids = params.child_value(0).get::<Vec<i32>>().unwrap_or_default();
-            let changed = ids.contains(&0) && menu_gone(data, &invocation.connection());
+            let changed = ids.contains(&0) && about_to_show(shared, data, &invocation.connection());
             let updated: Vec<i32> = changed.then_some(0).into_iter().collect();
             invocation.return_value(Some(&(updated, Vec::<i32>::new()).to_variant()));
         }
