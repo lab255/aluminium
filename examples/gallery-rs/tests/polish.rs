@@ -213,10 +213,10 @@ const KNOWN: &[Known] = &[
     // WS-7D: the inset check measures a tagged widget against its nearest
     // tagged container's edges, not the grid column, stack cell or
     // centring it sits in: a matrix's second column, a result beside its
-    // button and a banner's trailing button can have neither inset on the
-    // scale.
+    // button, a centred empty state and a banner's trailing button can
+    // have neither inset on the scale.
     Known {
-        pages: &[D::Controls, D::Kit],
+        pages: &[D::Controls, D::Lists, D::Kit],
         assertion: "spacing_on_scale",
         contains: &["is inset"],
     },

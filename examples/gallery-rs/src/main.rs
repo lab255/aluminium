@@ -487,6 +487,27 @@ fn pair(left: impl Fn() -> View + 'static, right: impl Fn() -> View + 'static) -
     .into()
 }
 
+/// [`pair`] in equal halves, whatever the length of the text in each: a
+/// column that grows from its content's width gives a long line the room
+/// of the other.
+fn halves(left: impl Fn() -> View + 'static, right: impl Fn() -> View + 'static) -> View {
+    let breakpoint = use_breakpoint();
+    Dyn::new(move || {
+        let grid = Grid::new().spacing(Space::Group);
+        if breakpoint.get() == Breakpoint::Compact {
+            grid.columns([GridColumn::fill()])
+                .row([left()])
+                .row([right()])
+                .into()
+        } else {
+            grid.columns([GridColumn::fill(), GridColumn::fill()])
+                .row([left(), right()])
+                .into()
+        }
+    })
+    .into()
+}
+
 /// A state matrix: a header row naming the states, then one row per
 /// variant, its name in a leading column. Every cell's view is built by
 /// `cell(variant, state)`; `None` leaves the cell empty. The cells of a
@@ -1259,7 +1280,7 @@ fn lists_page(state: ListsState) -> Vec<View> {
             move || specimen("Single selection", single()).into(),
             move || specimen("Multiple selection", multiple()).into(),
         ),
-        pair(
+        halves(
             move || specimen("Rows with detail", detail()).into(),
             move || specimen("Empty", empty()).into(),
         ),
