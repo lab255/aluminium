@@ -125,7 +125,9 @@ impl Locator {
     /// [`Locator::resolve_click`] says. A toggle on a themed checkbox or
     /// switch (a clickable surface, with its label in a label inside it)
     /// is a click on that surface: the locator may name the surface or its
-    /// label. Any other action, and a toggle on a native checkbox or
+    /// label. A choice in a themed drop-down goes to its surface likewise,
+    /// and each target performs it as a press followed by choosing the item
+    /// from the menu that opens. Any other action, and a toggle on a native checkbox or
     /// switch, goes to [`Locator::resolve`]'s widget unchanged.
     pub fn resolve_action(
         &self,
@@ -151,6 +153,9 @@ impl Locator {
                     },
                 ))
             }
+            // A themed drop-down is found by its label too; the target
+            // turns the choice into a press and a menu item.
+            NativeAction::Select(_) => Ok((self.resolve_click(tree)?, action.clone())),
             other => Ok((self.resolve(tree)?, other.clone())),
         }
     }
@@ -709,6 +714,21 @@ pub struct Scenario {
     /// The capabilities the reference targets declare for this scenario
     /// (see [`Scenario::reference_capabilities`]).
     capabilities: Option<aluminium_core::Capabilities>,
+    /// Whether the windows it captures come to rest.
+    motion: Motion,
+}
+
+/// Whether a window a scenario captures comes to rest
+/// ([`ScenarioTarget::capture`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Motion {
+    /// It does: one that keeps changing cannot be captured, which is a
+    /// failure.
+    #[default]
+    ComesToRest,
+    /// It shows something that never stops (a spinner) and is captured in
+    /// motion ([`Scenario::continuous_motion`]).
+    Continuous,
 }
 
 /// The first window an app creates.
@@ -721,7 +741,16 @@ impl Scenario {
             app: Rc::new(app),
             steps: Vec::new(),
             capabilities: None,
+            motion: Motion::ComesToRest,
         }
+    }
+
+    /// Declare that the windows this scenario captures show something that
+    /// never stops moving, so a capture does not need them at rest
+    /// ([`Motion::Continuous`]).
+    pub fn continuous_motion(mut self) -> Self {
+        self.motion = Motion::Continuous;
+        self
     }
 
     /// Declare more than the headless capabilities on the reference
@@ -1488,9 +1517,15 @@ pub trait ScenarioTarget {
     }
 
     /// Render `window`'s pixels for [`Step::Capture`]. `Err` says why this
-    /// target cannot (the default: it has no pixels).
-    fn capture(&mut self, window: WindowId) -> Result<crate::visual::Image, String> {
-        let _ = window;
+    /// target cannot (the default: it has no pixels). `motion` is the
+    /// scenario's: a window that never comes to rest is an error unless it
+    /// is declared [`Motion::Continuous`].
+    fn capture(
+        &mut self,
+        window: WindowId,
+        motion: Motion,
+    ) -> Result<crate::visual::Image, String> {
+        let _ = (window, motion);
         Err("this target has no pixels to capture".to_string())
     }
 
@@ -2201,7 +2236,7 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
                     Some(_) => {
                         // Capture first (the target settles the window),
                         // then read the layout: both from the same state.
-                        let (image, no_image) = match target.capture(*window) {
+                        let (image, no_image) = match target.capture(*window, scenario.motion) {
                             Ok(image) => (Some(image), None),
                             Err(why) => (None, Some(why)),
                         };

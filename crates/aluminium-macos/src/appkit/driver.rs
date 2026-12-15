@@ -23,7 +23,7 @@ use objc2::{msg_send, MainThreadMarker, Message};
 use objc2_app_kit::{
     NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSControl,
     NSControlSize, NSControlStateValueOn, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType,
-    NSLineBreakMode, NSResponder, NSSearchToolbarItem, NSTextView, NSView, NSWindow,
+    NSLineBreakMode, NSMenu, NSResponder, NSSearchToolbarItem, NSTextView, NSView, NSWindow,
 };
 use objc2_foundation::{
     NSDate, NSDefaultRunLoopMode, NSObjectProtocol, NSRange, NSRunLoop, NSRunLoopCommonModes,
@@ -889,6 +889,14 @@ impl MacosTestDriver {
         self.shared.state.borrow().activations
     }
 
+    /// Focus every toolbar search field in the key window through
+    /// `beginSearchInteraction`, as the backend does for one that is not in
+    /// the window (shown as a search button). No layout tried on macOS 26 or
+    /// 27 shows one so, and a test uses this to run that path.
+    pub fn reveal_toolbar_search_always(on: bool) {
+        super::toolbar::REVEAL_ALWAYS.set(on);
+    }
+
     /// Pretend, on this thread, that AppKit lacks every API newer than the
     /// oldest supported macOS, so the backend takes its fallbacks (the
     /// visual-effect view for `Glass`, the global current appearance, no
@@ -1052,11 +1060,18 @@ impl MacosTestDriver {
             .push_back(super::context_menu::MenuAnswer::Path(response));
     }
 
+    /// Apply mutations as the core sends them, from within a menu's or a
+    /// panel's own loop.
+    pub fn applier(&self) -> impl Fn(Vec<Mutation>) + 'static {
+        let shared = self.shared.clone();
+        move |batch| shared.apply(batch)
+    }
+
     /// Arm the answer to the next context menu the app shows: `act` gives
     /// it itself, as the user would, through events. It runs in the menu's
     /// tracking loop, every 50 ms, until it returns `true` or the menu
     /// closes; the menu stays open until what `act` did closes it.
-    pub fn act_on_next_context_menu(&mut self, act: impl FnMut() -> bool + 'static) {
+    pub fn act_on_next_context_menu(&mut self, act: impl FnMut(&NSMenu) -> bool + 'static) {
         self.shared
             .state
             .borrow_mut()

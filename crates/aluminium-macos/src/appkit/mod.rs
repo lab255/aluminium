@@ -59,7 +59,7 @@ mod image;
 mod keyboard;
 mod log_view;
 mod menu;
-mod menu_choice;
+mod menu_tracking;
 mod metrics;
 mod pointer;
 mod range;

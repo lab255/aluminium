@@ -443,7 +443,7 @@ pub(crate) fn invoke(command: &Command) -> bool {
 }
 
 /// Invoke `command`, which the user chose from a menu that showed it
-/// enabled. It may be disabled by the time the menu reports the choice.
+/// enabled: it runs even if it was disabled since the menu opened.
 fn invoke_chosen(command: &Command) {
     let Some(run) = command.on_invoke.clone() else {
         return;

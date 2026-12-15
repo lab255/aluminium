@@ -73,7 +73,9 @@ pub fn mount_native<D: TestDriverExt>(
     };
     let app = driver.shadow_app(options.app(content));
     let mut layout = mount_app(options, app);
-    layout.installed = driver.installed_layout_metrics();
+    layout.installed = driver
+        .installed_metrics()
+        .map(|m| (m.platform(), m.layout_metrics()));
     // The widgets the shadow has after each resize (resized in lockstep,
     // as below): what the backend must show at that size. A widget the app
     // removes at a size (a responsive layout) is not expected there.
@@ -308,10 +310,8 @@ mod tests {
         fn capabilities(&self) -> Option<Capabilities> {
             self.0.capabilities()
         }
-        fn installed_layout_metrics(
-            &self,
-        ) -> Option<(aluminium_core::Platform, aluminium_core::LayoutMetrics)> {
-            self.0.installed_layout_metrics()
+        fn installed_metrics(&self) -> Option<std::rc::Rc<dyn aluminium_core::PlatformMetrics>> {
+            self.0.installed_metrics()
         }
         fn shadow_app(&self, app: App) -> App {
             pin_native(app)

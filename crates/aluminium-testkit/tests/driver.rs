@@ -4,8 +4,9 @@
 use aluminium_core::inspect::{BackendTestDriver, NativeAction, WidgetSnapshot};
 use aluminium_core::prelude::*;
 use aluminium_core::{Environment, NativeParent, WidgetId, WidgetKind, WindowId};
+use aluminium_testkit::visual::Image;
 use aluminium_testkit::{
-    run, DriverTarget, Expect, HeadlessDriver, HeadlessTarget, Input, Locator, Scenario,
+    run, DriverTarget, Expect, HeadlessDriver, HeadlessTarget, Input, Locator, Motion, Scenario,
     ScenarioTarget, TestDriverExt, WindowAction, WindowReadback,
 };
 use std::time::Duration;
@@ -15,6 +16,16 @@ struct Faulty {
     inner: HeadlessDriver,
     /// Ignore close requests: the native window and its widgets live on.
     ignore_close: bool,
+    /// Discard pointer presses, as a surface whose `mouseUp:` reports
+    /// nothing. `NativeAction::Click` still works: a shortcut past the
+    /// pointer would hide the fault.
+    ignore_presses: bool,
+    /// Dismiss every context menu whatever answer was armed.
+    ignore_answers: bool,
+    /// List the platform's context menus upside down.
+    reverse_menus: bool,
+    /// Ignore the mouse wheel.
+    stuck: bool,
     /// Report every window as unverifiable.
     no_window_readback: bool,
     /// Leave this widget out of the mounted native tree, as a backend that
@@ -25,6 +36,13 @@ struct Faulty {
     shifted: Option<(WidgetId, f32)>,
     /// The pointer presses the driver received, in window coordinates.
     presses: Vec<(f32, f32)>,
+    /// What each capture in turn shows, one shade a frame; the last one
+    /// from then on. Empty: the driver renders nothing.
+    frames: Vec<u8>,
+    /// How many captures were taken.
+    captures: usize,
+    /// Report controls that animate whatever the environment holds.
+    animates: bool,
 }
 
 impl Faulty {
@@ -32,10 +50,17 @@ impl Faulty {
         Faulty {
             inner: HeadlessDriver::new(app),
             ignore_close: false,
+            ignore_presses: false,
+            ignore_answers: false,
+            reverse_menus: false,
+            stuck: false,
             no_window_readback: false,
             unmounted: None,
             shifted: None,
             presses: Vec::new(),
+            frames: Vec::new(),
+            captures: 0,
+            animates: true,
         }
     }
 }
@@ -78,7 +103,39 @@ impl TestDriverExt for Faulty {
         if let Input::PointerDown { x, y, .. } = input {
             self.presses.push((*x, *y));
         }
-        self.inner.input(input)
+        match input {
+            Input::PointerDown { .. } | Input::PointerUp { .. } if self.ignore_presses => Ok(()),
+            Input::RespondToNextContextMenu(_) if self.ignore_answers => {
+                self.inner.input(&Input::RespondToNextContextMenu(None))
+            }
+            _ => self.inner.input(input),
+        }
+    }
+    /// Moves the shifted widget 1000 points a notch.
+    fn wheel(&mut self, _: WindowId, _: (f32, f32), notches: i32) -> Result<(), String> {
+        if let Some((_, dy)) = self.shifted.as_mut().filter(|_| !self.stuck) {
+            *dy += 1000.0 * notches as f32;
+        }
+        Ok(())
+    }
+    fn watch_context_menus(&mut self) -> Result<(), String> {
+        self.inner.watch_context_menus()
+    }
+    fn opened_context_menu(&mut self) -> Result<Option<Vec<String>>, String> {
+        let mut opened = self.inner.opened_context_menu()?;
+        if let Some(items) = opened.as_mut().filter(|_| self.reverse_menus) {
+            items.reverse();
+        }
+        Ok(opened)
+    }
+    fn controls_animate(&self) -> bool {
+        self.animates
+    }
+    fn capture(&mut self, _: WindowId) -> Result<Image, String> {
+        let last = self.frames.len().checked_sub(1).ok_or("no pixels")?;
+        let shade = self.frames[self.captures.min(last)];
+        self.captures += 1;
+        Ok(Image::filled(2, 2, [shade, shade, shade, 255]))
     }
     fn native_tree(&self, windows: &[WindowId]) -> Option<Vec<(WidgetId, Option<NativeParent>)>> {
         let mut tree = self.inner.native_tree(windows)?;
@@ -419,9 +476,9 @@ fn removable(extra: usize) -> App {
     )
 }
 
-/// WS-5D (#51, #53 on Win32): a production driver is not compared with
-/// the reference, and its core numbers widgets differently, so the ids the
-/// reference retires can be live widgets natively. Retirement then comes
+/// WS-5D (#51, #53 on Win32): a driver that is neither compared with the
+/// reference nor held to its ids may number widgets differently, so the ids
+/// the reference retires can be live widgets natively. Retirement then comes
 /// from the driver's own core: the label it destroyed is gone, and the
 /// widgets that share the reference's retired id are not reported.
 #[test]
@@ -431,6 +488,7 @@ fn an_uncompared_driver_retires_by_its_own_cores_ids() {
         .snapshot("removed");
     let mut target = DriverTarget::new(HeadlessDriver::new(removable(2)), scenario.app());
     target.compare = false;
+    target.check_ids = false;
     run(&scenario, &mut target).unwrap_or_else(|e| panic!("{e}"));
     assert!(
         target.driver.snapshot(WidgetId(1)).is_some(),
@@ -442,4 +500,415 @@ fn an_uncompared_driver_retires_by_its_own_cores_ids() {
         "retired by the driver's ids, not the reference's: {:?}",
         target.retired()
     );
+}
+
+/// The same two apps without the opt-out: the reference's ids name other
+/// widgets than the driver's, so the first step fails and says where.
+#[test]
+fn an_uncompared_driver_with_other_ids_than_the_reference_fails() {
+    let scenario = Scenario::new("shifted", || removable(0)).expect_shown("kept");
+    let mut target = DriverTarget::new(HeadlessDriver::new(removable(2)), scenario.app());
+    target.compare = false;
+    let error = run(&scenario, &mut target).expect_err("the ids differ");
+    assert_eq!(error.step, 0);
+    assert!(
+        error.message.contains("their ids name different widgets")
+            && error.message.contains("Window(WindowId(1))"),
+        "{error}"
+    );
+}
+
+/// An app with a widget only Windows has: its sidebar ends in a Settings
+/// button, built before the content.
+fn with_settings() -> App {
+    use aluminium_core::components::shell::{
+        NavigationSplit, Settings, SettingsPane, Sidebar, SidebarItem, SidebarSection,
+    };
+    App::new()
+        .settings(|| {
+            Settings::new().pane(SettingsPane::new("General", Icon::Settings, || {
+                Text::new("General")
+            }))
+        })
+        .window(
+            Window::new("Main", || {
+                let place = signal(Some(0usize));
+                let count = signal(0u32);
+                NavigationSplit::new(
+                    move || {
+                        let section = SidebarSection::untitled().item(SidebarItem::new(0, "Home"));
+                        Sidebar::new(place).section(section)
+                    },
+                    move || {
+                        Column::new()
+                            .child(Button::new("Add").on_click(move || count.update(|n| *n += 1)))
+                            .child(Text::dynamic(move || format!("count {}", count.get())))
+                    },
+                )
+                .into()
+            })
+            .size(900.0, 600.0),
+        )
+}
+
+/// Wave 4's reference kept the core's macOS defaults under a Win32 driver
+/// in production mode, so every id after the Settings button was two off.
+/// It now runs on the platform of the driver's core, whichever that is.
+#[test]
+fn the_reference_runs_on_the_drivers_platform() {
+    use aluminium_core::headless::headless_capabilities;
+    use aluminium_core::Platform;
+    let order_on = |platform| {
+        let driver =
+            HeadlessDriver::on_platform(with_settings(), headless_capabilities(), platform);
+        driver.core_order().expect("an order")
+    };
+    assert_ne!(
+        order_on(Platform::Windows),
+        order_on(Platform::MacOS),
+        "the app has a Windows-only widget"
+    );
+    for platform in [Platform::MacOS, Platform::Windows, Platform::Linux] {
+        let scenario = Scenario::new("settings", with_settings)
+            .click("Add")
+            .expect_shown("count 1");
+        let driver = HeadlessDriver::on_platform(scenario.app(), headless_capabilities(), platform);
+        let mut target = DriverTarget::new(driver, scenario.app());
+        target.compare = false;
+        assert_eq!(
+            target.driver.core_order().expect("an order"),
+            target.shadow.ui.core().document_order(),
+            "{platform:?}"
+        );
+        run(&scenario, &mut target).unwrap_or_else(|e| panic!("{platform:?}: {e}"));
+    }
+}
+
+/// The environment a harness holds the driver in is held in the reference
+/// too, so a view that builds other widgets under it builds them on both.
+#[test]
+fn the_reference_is_held_in_the_drivers_environment() {
+    struct Steady(HeadlessDriver);
+    impl BackendTestDriver for Steady {
+        fn pump(&mut self, max: Duration) {
+            self.0.pump(max);
+        }
+        fn snapshot(&self, id: WidgetId) -> Option<WidgetSnapshot> {
+            self.0.snapshot(id)
+        }
+        fn perform(&mut self, id: WidgetId, action: NativeAction) {
+            self.0.perform(id, action);
+        }
+    }
+    impl TestDriverExt for Steady {
+        fn perform_window(&mut self, window: WindowId, action: &WindowAction) {
+            self.0.perform_window(window, action);
+        }
+        fn window(&self, window: WindowId) -> WindowReadback {
+            self.0.window(window)
+        }
+        fn core_order(&self) -> Option<aluminium_testkit::CoreOrder> {
+            self.0.core_order()
+        }
+        fn held_environment(&self) -> Option<Environment> {
+            let mut steady = Environment::default();
+            steady.reduce_motion = true;
+            Some(steady)
+        }
+    }
+    let mut driver = Steady(HeadlessDriver::new(reduced_motion_probe()));
+    let steady = driver.held_environment().expect("held");
+    driver.0.input(&Input::SimulateEnvironment(steady)).unwrap();
+    let mut target = DriverTarget::new(driver, reduced_motion_probe());
+    target.compare = false;
+    let scenario = Scenario::new("steady", reduced_motion_probe).expect_shown("Dyn");
+    run(&scenario, &mut target).unwrap_or_else(|e| panic!("{e}"));
+}
+
+fn fruit() -> App {
+    use aluminium_core::theme::{ControlStyle, ThemeScope};
+    App::new().window(
+        Window::new("w", || {
+            let choice = signal(0usize);
+            ThemeScope::control_style(
+                ControlStyle::Themed,
+                Column::new()
+                    .child(
+                        Select::new(["Apple", "Banana", "Apple"])
+                            .bind(choice)
+                            .test_id("fruit"),
+                    )
+                    .child(Surface::new().on_click(|| {}).test_id("plain")),
+            )
+            .into()
+        })
+        .size(480.0, 360.0),
+    )
+}
+
+/// A `select` step on a themed drop-down that cannot be performed says why,
+/// the same on both headless targets, and leaves no menu open.
+#[test]
+fn a_choice_a_themed_drop_down_cannot_take_fails() {
+    use aluminium_testkit::RecordingTarget;
+    for (target, index, why) in [
+        ("fruit", 3, "index 3 out of range (3 items)"),
+        ("fruit", 2, "an earlier one is \"Apple\" too"),
+        ("plain", 0, "Surface"),
+    ] {
+        let scenario = Scenario::new("fruit", fruit).select(Locator::test_id(target), index);
+        let mut headless = HeadlessTarget::new(fruit());
+        let error = run(&scenario, &mut headless).expect_err(why);
+        assert!(error.message.contains(why), "{error}");
+        assert!(headless.ui.context_menu.is_none(), "a menu stayed open");
+        let error = run(&scenario, &mut RecordingTarget::new(fruit())).expect_err(why);
+        assert!(error.message.contains(why), "{error}");
+    }
+}
+
+/// The error of choosing item `index` of the drop-down, which shows
+/// "Apple" (item 0), on a driver misbehaving as `fault` says. Uncompared,
+/// as a production capture runs.
+fn choosing(index: usize, fault: impl Fn(&mut Faulty)) -> Result<(), String> {
+    let scenario = Scenario::new("fruit", fruit).select(Locator::test_id("fruit"), index);
+    let mut driver = Faulty::new(fruit());
+    fault(&mut driver);
+    let mut target = DriverTarget::new(driver, fruit());
+    target.compare = false;
+    let result = run(&scenario, &mut target);
+    assert!(
+        target.shadow.ui.context_menu.is_none(),
+        "the reference's menu stayed open"
+    );
+    assert!(target.driver.presses.len() <= 1, "pressed more than once");
+    result.map(drop).map_err(|e| e.message)
+}
+
+/// A menu that opened and from which nothing was chosen: the drop-down's
+/// face does not show the choice, so the step fails instead of passing on
+/// the shadow's word.
+#[test]
+fn a_drop_down_the_platform_did_not_choose_from_fails() {
+    choosing(1, |_| {}).unwrap_or_else(|e| panic!("{e}"));
+    let error = choosing(1, |d| d.ignore_answers = true).expect_err("nothing was chosen");
+    assert!(
+        error.contains("but the platform shows Some(\"Apple\")"),
+        "{error}"
+    );
+}
+
+/// Astra's mutations: a press the platform discards used to pass when the
+/// item asked for was the one already shown (nothing changes either way),
+/// and went unnoticed while the step took the driver's `Click` shortcut.
+#[test]
+fn a_drop_down_whose_press_is_discarded_fails() {
+    choosing(0, |_| {}).unwrap_or_else(|e| panic!("{e}"));
+    for index in [0, 1] {
+        let error = choosing(index, |d| d.ignore_presses = true).expect_err("no menu opened");
+        assert!(error.contains("opened no menu on the platform"), "{error}");
+    }
+}
+
+/// Astra's mutation: a platform menu with its items in another order used
+/// to pass, because the item was chosen by its title alone.
+#[test]
+fn a_drop_down_whose_menu_is_out_of_order_fails() {
+    for index in [0, 1] {
+        let fruit = || {
+            use aluminium_core::theme::{ControlStyle, ThemeScope};
+            App::new().window(Window::new("w", || {
+                let choice = signal(0usize);
+                let select = Select::new(["Apple", "Banana", "Cherry"]).bind(choice);
+                ThemeScope::control_style(ControlStyle::Themed, select.test_id("fruit")).into()
+            }))
+        };
+        let scenario = Scenario::new("fruit", fruit).select(Locator::test_id("fruit"), index);
+        let mut driver = Faulty::new(fruit());
+        driver.reverse_menus = true;
+        let mut target = DriverTarget::new(driver, fruit());
+        target.compare = false;
+        let error = run(&scenario, &mut target).expect_err("reversed");
+        assert!(
+            error
+                .message
+                .contains("lists [\"Cherry\", \"Banana\", \"Apple\"] on the platform"),
+            "{error}"
+        );
+    }
+}
+
+/// The press lands at the centre of where the platform shows the control.
+#[test]
+fn a_drop_down_is_pressed_where_the_platform_shows_it() {
+    let mut driver = Faulty::new(fruit());
+    let mut target = DriverTarget::new(Faulty::new(fruit()), fruit());
+    let id = Locator::test_id("fruit")
+        .resolve(&target.shadow.tree())
+        .expect("the drop-down");
+    driver.shifted = Some((id, 100.0));
+    target.driver = driver;
+    target.compare = false;
+    let (_, shadow) = target.shadow.window_frame(id).expect("placed");
+    let scenario = Scenario::new("fruit", fruit).select(Locator::test_id("fruit"), 1);
+    // The loopback driver hit-tests its real layout, so nothing opens there.
+    run(&scenario, &mut target).expect_err("the press is 100pt below the control");
+    assert_eq!(
+        target.driver.presses,
+        [(
+            shadow.x + shadow.width / 2.0,
+            shadow.y + 100.0 + shadow.height / 2.0
+        )]
+    );
+}
+
+/// A drop-down below the visible part of its scroll view (`theme-rs`'s
+/// density, on Windows) is scrolled to before it is pressed, as a user
+/// must; a press where it is would land on nothing.
+#[test]
+fn a_drop_down_out_of_view_is_scrolled_to() {
+    use aluminium_core::theme::{ControlStyle, ThemeScope};
+    let app = || {
+        App::new().window(
+            Window::new("w", || {
+                let choice = signal(0usize);
+                let select = Select::new(["Apple", "Banana"]).bind(choice);
+                Scroll::new(ThemeScope::control_style(
+                    ControlStyle::Themed,
+                    Column::new().child(select.test_id("fruit")),
+                ))
+                .into()
+            })
+            .size(480.0, 360.0),
+        )
+    };
+    let choose = |stuck| {
+        let mut target = DriverTarget::new(Faulty::new(app()), app());
+        target.compare = false;
+        let id = Locator::test_id("fruit")
+            .resolve(&target.shadow.tree())
+            .expect("the drop-down");
+        target.driver.shifted = Some((id, 2000.0));
+        target.driver.stuck = stuck;
+        let scenario = Scenario::new("fruit", app).select(Locator::test_id("fruit"), 1);
+        let result = run(&scenario, &mut target).map(drop).map_err(|e| e.message);
+        (result, target.driver.presses.len())
+    };
+    assert_eq!(choose(false), (Ok(()), 1));
+    let (result, presses) = choose(true);
+    let error = result.expect_err("it never came into view");
+    assert!(error.contains("the wheel does not bring it in"), "{error}");
+    assert_eq!(presses, 0);
+}
+
+/// Astra's reproduction: a driver with a 14pt body font and a builder that
+/// adds a label for it. The reference kept the default 13pt, so it had one
+/// label where the driver had two, under other ids.
+#[test]
+fn the_reference_builds_with_the_drivers_body_font() {
+    use aluminium_core::headless::headless_capabilities;
+    use aluminium_core::theme::TextRole;
+    use aluminium_core::{DefaultMetrics, PlatformMetrics};
+    struct Body14;
+    impl PlatformMetrics for Body14 {
+        fn control_metrics(
+            &self,
+            kind: WidgetKind,
+            size: aluminium_core::ControlSize,
+        ) -> aluminium_core::ControlMetrics {
+            DefaultMetrics.control_metrics(kind, size)
+        }
+        fn body_font(&self) -> aluminium_core::TextStyle {
+            aluminium_core::TextStyle::new(14.0)
+        }
+        fn system_color(
+            &self,
+            color: aluminium_core::SystemColor,
+            appearance: aluminium_core::Appearance,
+        ) -> aluminium_core::Rgba {
+            DefaultMetrics.system_color(color, appearance)
+        }
+    }
+    let app = || {
+        App::new().window(Window::new("w", || {
+            let large = use_theme().type_style(TextRole::Body).size >= 14.0;
+            let mut column = Column::new();
+            if large {
+                column = column.child(Text::new("large"));
+            }
+            column.child(Text::new("always")).into()
+        }))
+    };
+    let metrics = std::rc::Rc::new(Body14);
+    let driver = HeadlessDriver::with_metrics(app(), headless_capabilities(), metrics);
+    let mut target = DriverTarget::new(driver, app());
+    target.compare = false;
+    let order = target.driver.core_order().expect("an order");
+    assert_eq!(order.iter().map(|(_, ids)| ids.len()).sum::<usize>(), 2);
+    assert_eq!(order, target.shadow.ui.core().document_order());
+    let scenario = Scenario::new("body", app).expect_shown("large");
+    run(&scenario, &mut target).unwrap_or_else(|e| panic!("{e}"));
+}
+
+/// The capture of a driver showing `frames`: its shade, its source and how
+/// many frames were taken.
+fn captured(frames: Vec<u8>) -> (u8, Option<String>, usize) {
+    let mut driver = Faulty::new(labelled());
+    driver.frames = frames;
+    let mut target = DriverTarget::new(driver, labelled());
+    let image = target.capture(WindowId(1), Motion::ComesToRest).unwrap();
+    (image.pixels[0], image.source, target.driver.captures)
+}
+
+/// A control animating past the settle time (AppKit's switch, 0.8 s) is
+/// captured once it is at rest, not in the middle of its slide.
+#[test]
+fn a_capture_waits_for_the_window_to_come_to_rest() {
+    // At rest already: the frames that show it, no more.
+    assert_eq!(captured(vec![9]), (9, None, 5));
+    // Sliding for 40 frames, holding one shade for a moment on the way.
+    let mut slide: Vec<u8> = (0..40).collect();
+    slide.splice(20..20, [20, 20]);
+    slide.push(200);
+    let (shade, source, _) = captured(slide);
+    assert_eq!((shade, source), (200, None));
+    // Where nothing animates, one frame: the wait would cost a slow runner
+    // the seconds after which a toast dismisses itself.
+    let mut driver = Faulty::new(labelled());
+    driver.frames = vec![1, 2, 3];
+    driver.animates = false;
+    let mut target = DriverTarget::new(driver, labelled());
+    let image = target.capture(WindowId(1), Motion::ComesToRest).unwrap();
+    assert_eq!(image.pixels[0], 1);
+    assert_eq!(target.driver.captures, 1);
+}
+
+/// Astra's reproduction: two shades in turn, so that the last frame before
+/// the limit equals the baseline. Such a window has no pixels to compare
+/// (natively the scene is `NOT CAPTURED`, which fails every run), unless
+/// the scene file says that it keeps moving.
+#[test]
+fn a_window_that_never_rests_is_captured_only_where_the_scene_says_so() {
+    let frames = || (0..=255).map(|n| 1 + n % 2).collect::<Vec<u8>>();
+    let capture = |text: &str| {
+        let steps = aluminium_testkit::visual::scenes::parse(text).unwrap();
+        let scenario = aluminium_testkit::visual::scenes::apply(
+            Scenario::new("moving", labelled),
+            &steps[0].1,
+        )
+        .capture("moving");
+        let mut driver = Faulty::new(labelled());
+        driver.frames = frames();
+        let mut target = DriverTarget::new(driver, labelled());
+        let mut report = run(&scenario, &mut target).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(target.driver.captures, 121);
+        report.captures.remove(0)
+    };
+    let undeclared = capture("scene s\n  wait 1\n");
+    assert_eq!(undeclared.image, None);
+    let why = undeclared.no_image.unwrap_or_default();
+    assert!(why.contains("never came to rest"), "{why}");
+
+    let declared = capture("scene s\n  continuous-motion\n  wait 1\n");
+    let image = declared.image.expect("captured in motion");
+    assert_eq!(image.source.as_deref(), Some("(still changing)"));
 }

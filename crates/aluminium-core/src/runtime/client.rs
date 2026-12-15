@@ -252,6 +252,7 @@ impl UiCore {
             | Event::WebViewMessage { .. }
             | Event::StatusItemClicked { .. }
             | Event::StatusMenuShown { .. }
+            | Event::MenuBarShown { .. }
             | Event::Reopen { .. }
             | Event::QuitRequested => false,
         }

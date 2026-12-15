@@ -104,6 +104,9 @@ pub(crate) struct PresentationState {
     /// code and so cannot hold the core borrowed.
     next_menu_item: Rc<Cell<u64>>,
     pub(super) menu_items: HashMap<MenuItemId, RegisteredItem>,
+    /// An item of the bar the user last opened a menu of
+    /// (`Event::MenuBarShown`).
+    shown_bar: Option<MenuItemId>,
     context_menu: Option<ShownContextMenu>,
     next_opening: u64,
     next_alert: u64,
@@ -176,6 +179,7 @@ impl PresentationState {
             environment: self.environment.take(),
             next_menu_item: self.next_menu_item.clone(),
             menu_items: std::mem::take(&mut self.menu_items),
+            shown_bar: self.shown_bar.take(),
             context_menu: self.context_menu.take(),
             next_opening: self.next_opening,
             next_alert: self.next_alert,
@@ -201,8 +205,16 @@ impl PresentationState {
         }
     }
 
-    /// Forget the registered menu items `ids` (a status item's menu that
-    /// is no longer retained).
+    /// The bar with `item` is the one the user sees.
+    pub(crate) fn menu_bar_shown(&mut self, item: MenuItemId) {
+        let of_a_bar = |entry: &RegisteredItem| entry.owner == MenuOwner::Bar;
+        if self.menu_items.get(&item).is_some_and(of_a_bar) {
+            self.shown_bar = Some(item);
+        }
+    }
+
+    /// Forget the registered menu items `ids` (a bar, or a status item's
+    /// menu, that is no longer retained).
     pub(super) fn unregister_items(&mut self, ids: &[MenuItemId]) {
         let removed: Vec<RegisteredItem> = ids
             .iter()
@@ -275,8 +287,10 @@ pub(crate) fn shutdown(state: &mut PresentationState) {
 /// Install the app's menu bar, if it has one: its builder runs in an
 /// effect, so a signal it reads rebuilds the whole bar (new item ids, one
 /// `SetMenuBar`), while each item's reactive enabled and checked state is
-/// its own effect and updates with `SetMenuItemState`. Called by
-/// `UiCore::init` after the windows are built.
+/// its own effect and updates with `SetMenuItemState`. A rebuild drops the
+/// bar it replaces, unless the user was last shown that one
+/// (`MenuBarShown`): its items still run, until another bar is shown.
+/// Called by `UiCore::init` after the windows are built.
 pub(crate) fn install_menu_bar(handle: HostHandle, builder: Rc<dyn Fn() -> MenuBar>) {
     let mut app_scope = None;
     handle(&mut |host| {
@@ -293,14 +307,24 @@ pub(crate) fn install_menu_bar(handle: HostHandle, builder: Rc<dyn Fn() -> MenuB
     // core current, so `ui_handle()` works in the builder every time.
     let context = crate::runtime::core_context();
     run_in_scope(app_scope, || {
-        let current: Rc<RefCell<Option<Scope>>> = Rc::new(RefCell::new(None));
+        // The bars kept: each one's scope and item ids.
+        type Bar = (Scope, Vec<MenuItemId>);
+        let bars: Rc<RefCell<Vec<Bar>>> = Rc::default();
         effect(move || {
-            if let Some(old) = current.borrow_mut().take() {
-                dispose_scope(old);
+            let mut shown = None;
+            handle(&mut |host| shown = host.presentation().shown_bar);
+            let replaced: Vec<_> = bars
+                .borrow_mut()
+                .extract_if(.., |(_, items)| !shown.is_some_and(|s| items.contains(&s)))
+                .collect();
+            for (scope, _) in &replaced {
+                dispose_scope(*scope);
             }
             let mut ids = None;
             handle(&mut |host| {
-                host.presentation().unregister(MenuOwner::Bar);
+                for (_, items) in &replaced {
+                    host.presentation().unregister_items(items);
+                }
                 ids = Some(host.presentation().item_ids());
             });
             let Some(ids) = ids else {
@@ -319,7 +343,8 @@ pub(crate) fn install_menu_bar(handle: HostHandle, builder: Rc<dyn Fn() -> MenuB
                     .collect::<Vec<_>>();
                 (menus, items)
             });
-            *current.borrow_mut() = Some(scope);
+            let item_ids = items.iter().map(|(id, _)| *id).collect();
+            bars.borrow_mut().push((scope, item_ids));
             handle(&mut |host| {
                 host.presentation().menu_items.extend(items.drain(..));
                 host.emit(Mutation::SetMenuBar {
@@ -330,9 +355,11 @@ pub(crate) fn install_menu_bar(handle: HostHandle, builder: Rc<dyn Fn() -> MenuB
     });
 }
 
-/// Answer a `MenuAction`: run the handler of a live item that has one and
-/// has been enabled, in a batch. Choosing a context menu item also closes that menu on
-/// the core's side (after its handler). An item of a context menu whose
+/// Answer a `MenuAction`: run the handler of a live item that has one, in a
+/// batch. The backend reports only an item the open menu showed enabled; it
+/// may be disabled by now, and runs (one never enabled does not). Choosing
+/// a context menu item also closes that menu on the core's side (after its
+/// handler). An item of a context menu whose
 /// widget is gone is stale: the menu is dropped and nothing runs.
 pub(crate) fn menu_action(handle: &HostHandle, item: MenuItemId) {
     let mut run = None;

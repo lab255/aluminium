@@ -117,12 +117,14 @@ pub(crate) use store::{TextOutcome, Tree};
 /// `window_focus`, `window_frame_autosave` and `windowless_alerts` are
 /// new.
 ///
-/// Version 11 (wave 5, phase B3): an alert carries an `AlertBehavior` in
+/// Version 11 (wave 5): `Event::MenuBarShown` is new.
+///
+/// Version 12 (wave 5, phase B3): an alert carries an `AlertBehavior` in
 /// place of a `DialogPresentation` (`AlertOptions`, `Mutation::ShowAlert`),
 /// and `Mutation::ShowAppAlert` ends with one; `WindowOptions` and
 /// `Mutation::CreateWindow` end with a `WindowActivation`; the capability
 /// `window_activation` is new.
-pub const PROTOCOL_VERSION: u32 = 11;
+pub const PROTOCOL_VERSION: u32 = 12;
 
 /// A node, named by the client. Ids are allocated by the client and never
 /// reused. Ids with the top bit set are reserved for the core's own Rust

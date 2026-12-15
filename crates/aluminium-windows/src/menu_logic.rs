@@ -189,23 +189,6 @@ impl CommandIds {
         }
     }
 
-    /// Where the allocation starts.
-    pub(crate) fn first(&self) -> u16 {
-        self.first
-    }
-
-    /// Where a later allocation of `count` ids below `end` starts so that
-    /// it shares none with this one: after it, or from 1 again once the
-    /// space is used up.
-    pub(crate) fn after(&self, count: usize, end: u16) -> u16 {
-        let next = self.next.max(1);
-        if usize::from(next) + count <= usize::from(end) {
-            next
-        } else {
-            1
-        }
-    }
-
     /// The command id for `item`, allocating one; `None` once the 16-bit
     /// space is used up (the item is then shown but cannot be chosen).
     pub(crate) fn allocate(&mut self, item: MenuItemId) -> Option<u16> {
@@ -447,14 +430,6 @@ mod tests {
         assert_eq!(ids.command(MenuItemId(40)), Some(0x8000));
         assert_eq!(ids.item(0x7FFF), None);
         assert_eq!(ids.item(0x8002), None);
-        // A later bar's ids are new, until the space is used up.
-        assert_eq!(CommandIds::default().after(3, 0x8000), 1);
-        let mut bar = CommandIds::starting_at(0x7FFB);
-        assert_eq!(bar.allocate(MenuItemId(1)), Some(0x7FFB));
-        assert_eq!(bar.first(), 0x7FFB);
-        assert_eq!(bar.after(4, 0x8000), 0x7FFC);
-        assert_eq!(bar.after(5, 0x8000), 1);
-        assert_eq!(bar.item(0x7FFC), None);
         let mut full = CommandIds::starting_at(u16::MAX - 1);
         assert!(full.allocate(MenuItemId(1)).is_some());
         assert_eq!(full.allocate(MenuItemId(2)), None);

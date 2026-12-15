@@ -205,6 +205,22 @@ pub const CASES: &[Case] = &[
         status_a_click_on_its_way_runs_the_entry_as_the_user_saw_it,
     ),
     (
+        "status_about_to_show_changes_nothing_in_an_open_menu",
+        status_about_to_show_changes_nothing_in_an_open_menu,
+    ),
+    (
+        "status_a_late_click_leaves_a_newer_opening_alone",
+        status_a_late_click_leaves_a_newer_opening_alone,
+    ),
+    (
+        "status_a_late_click_survives_any_number_of_changes",
+        status_a_late_click_survives_any_number_of_changes,
+    ),
+    (
+        "status_an_open_menu_keeps_its_items_states",
+        status_an_open_menu_keeps_its_items_states,
+    ),
+    (
         "status_a_new_menu_waits_while_the_host_shows_the_old_one",
         status_a_new_menu_waits_while_the_host_shows_the_old_one,
     ),
@@ -1712,16 +1728,55 @@ fn status_a_click_on_its_way_runs_the_entry_as_the_user_saw_it() {
     assert_eq!(*ran.borrow(), [0], "the entry the user saw");
     let new = entry(&mut driver, "Stop").expect("Stop");
     assert_ne!(new, seen, "the new entry has an id of its own");
-    menu_event(&mut driver, 0, "opened");
+    // However long a click takes, it is of the layout its id came from.
     ui_now(&mut driver, move || on.set(false));
+    std::thread::sleep(std::time::Duration::from_millis(2200));
     menu_event(&mut driver, new, "clicked");
-    assert_eq!(*ran.borrow(), [0, 1], "it was enabled when clicked");
+    assert_eq!(*ran.borrow(), [0, 1], "the host showed it enabled");
+    ui_now(&mut driver, move || on.set(true));
+    ui_now(&mut driver, move || on.set(false));
+    let off = entry(&mut driver, "Stop").expect("Stop");
+    menu_event(&mut driver, off, "clicked");
+    assert_eq!(*ran.borrow(), [0, 1], "the host showed it disabled");
     let never = entry(&mut driver, "Never").expect("Never");
     menu_event(&mut driver, never, "clicked");
-    // Long after, the host shows it disabled: a click is no choice.
-    std::thread::sleep(std::time::Duration::from_millis(2100));
-    menu_event(&mut driver, new, "clicked");
-    assert_eq!(*ran.borrow(), [0, 1]);
+}
+
+/// The state of an item changes while the host shows the menu: it shows
+/// when the menu closes, or, with a host that never says so, the next time
+/// it opens. The choice goes by what was on screen.
+fn status_an_open_menu_keeps_its_items_states() {
+    let _watcher = Watcher::start();
+    let on = signal(true);
+    let ran = Rc::new(Cell::new(0));
+    let r = ran.clone();
+    let mut driver = boot(status_app(move || {
+        let r = r.clone();
+        StatusItem::new("Tray").menu(
+            Menu::new("Tray").item(MenuItem::new("Stop", move || r.set(r.get() + 1)).enabled(on)),
+        )
+    }));
+    for (closes, runs) in [("clicked", 1), ("closed", 1), ("opened", 1)] {
+        ui_now(&mut driver, move || on.set(true));
+        let shown = entry(&mut driver, "Stop").expect("Stop");
+        menu_event(&mut driver, 0, "opened");
+        ui_now(&mut driver, move || on.set(false));
+        assert_eq!(
+            entry(&mut driver, "Stop"),
+            Some(shown),
+            "the layout changed"
+        );
+        menu_event(
+            &mut driver,
+            if closes == "clicked" { shown } else { 0 },
+            closes,
+        );
+        assert_eq!(ran.get(), runs);
+        let next = entry(&mut driver, "Stop").expect("Stop");
+        assert_ne!(next, shown, "{closes}: the update was lost");
+        menu_event(&mut driver, next, "clicked");
+        assert_eq!(ran.get(), runs, "{closes}: disabled, and it ran");
+    }
 }
 
 /// A rebuild that only changes the items' states (a poll that refreshes
@@ -1860,8 +1915,8 @@ fn status_a_new_menu_waits_while_the_host_shows_the_old_one() {
 }
 
 /// Not every host sends `closed`. The new menu is published all the same
-/// once an item is chosen, when the menu is about to show, and when it
-/// opens again.
+/// once an item is chosen, and when the menu opens again; not when it is
+/// about to show, which GNOME's host says of a menu that is open.
 fn status_a_host_that_never_says_closed_still_gets_the_new_menu() {
     let _watcher = Watcher::start();
     let (stage, ready) = (signal(0u32), signal(true));
@@ -1881,16 +1936,77 @@ fn status_a_host_that_never_says_closed_still_gets_the_new_menu() {
 
     open_and_change(&mut driver, 2);
     let reply = call_menu(&mut driver, "AboutToShow", (0i32,).to_variant());
-    assert_eq!(
-        reply.child_value(0).get::<bool>(),
-        Some(true),
-        "update needed"
-    );
-    assert!(entry(&mut driver, "Stage 2").is_some(), "about to show");
+    assert_eq!(reply.child_value(0).get::<bool>(), Some(false));
+    assert_eq!(entry(&mut driver, "Stage 2"), None, "it may be open still");
+    menu_event(&mut driver, 0, "opened");
+    assert!(entry(&mut driver, "Stage 2").is_some(), "opened again");
 
     open_and_change(&mut driver, 3);
     menu_event(&mut driver, 0, "opened");
     assert!(entry(&mut driver, "Stage 3").is_some(), "opened again");
+}
+
+/// GNOME's host asks `AboutToShow` just after `opened`: an item enabled in
+/// between stays disabled in this opening.
+fn status_about_to_show_changes_nothing_in_an_open_menu() {
+    let _watcher = Watcher::start();
+    let (stage, ready) = (signal(1u32), signal(false));
+    let ran: Rc<RefCell<Vec<String>>> = Rc::default();
+    let mut driver = staged(stage, ready, ran.clone());
+    let seen = entry(&mut driver, "Stop").expect("Stop");
+    menu_event(&mut driver, 0, "opened");
+    ui_now(&mut driver, move || ready.set(true));
+    call_menu(&mut driver, "AboutToShow", (0i32,).to_variant());
+    call_menu(&mut driver, "AboutToShowGroup", (vec![0i32],).to_variant());
+    assert_eq!(entry(&mut driver, "Stop"), Some(seen), "the layout changed");
+    menu_event(&mut driver, seen, "clicked");
+    assert!(ran.borrow().is_empty(), "it was disabled at opening");
+    menu_event(&mut driver, 0, "closed");
+    let stop = entry(&mut driver, "Stop").expect("Stop");
+    menu_event(&mut driver, stop, "clicked");
+    assert_eq!(*ran.borrow(), ["stop"]);
+}
+
+/// A click that arrives after the menu was opened again is of the earlier
+/// opening: it runs its item, and the menu open now stays as it is.
+fn status_a_late_click_leaves_a_newer_opening_alone() {
+    let _watcher = Watcher::start();
+    let (stage, ready) = (signal(0u32), signal(true));
+    let ran: Rc<RefCell<Vec<String>>> = Rc::default();
+    let mut driver = staged(stage, ready, ran.clone());
+    let late = entry(&mut driver, "Stage 0").expect("Stage 0");
+    menu_event(&mut driver, 0, "opened");
+    menu_event(&mut driver, 0, "closed");
+    ui_now(&mut driver, move || stage.set(1));
+    menu_event(&mut driver, 0, "opened");
+    ui_now(&mut driver, move || stage.set(2));
+    let shown = entry(&mut driver, "Stage 1").expect("the menu on screen");
+    menu_event(&mut driver, late, "clicked");
+    assert_eq!(*ran.borrow(), ["stage 0"]);
+    assert_eq!(entry(&mut driver, "Stage 1"), Some(shown), "still open");
+    menu_event(&mut driver, shown, "clicked");
+    assert_eq!(*ran.borrow(), ["stage 0", "stage 1"]);
+    assert!(entry(&mut driver, "Stage 2").is_some(), "closed now");
+}
+
+/// The click on the menu opened last is run however often the menu changed
+/// since, in its items' state or as a whole.
+fn status_a_late_click_survives_any_number_of_changes() {
+    let _watcher = Watcher::start();
+    let (stage, ready) = (signal(1u32), signal(true));
+    let ran: Rc<RefCell<Vec<String>>> = Rc::default();
+    let mut driver = staged(stage, ready, ran.clone());
+    let seen = entry(&mut driver, "Stop").expect("Stop");
+    menu_event(&mut driver, 0, "opened");
+    menu_event(&mut driver, 0, "closed");
+    for i in 0..41 {
+        ui_now(&mut driver, move || ready.set(i % 2 == 1));
+    }
+    for n in 2..=41 {
+        ui_now(&mut driver, move || stage.set(n));
+    }
+    menu_event(&mut driver, seen, "clicked");
+    assert_eq!(*ran.borrow(), ["stop"]);
 }
 
 /// The calls GNOME's AppIndicator extension makes, in its order
@@ -2187,7 +2303,7 @@ fn status_a_disabled_menu_item_cannot_be_chosen_until_enabled() {
     driver
         .choose_status_menu_item(ITEM, "Later")
         .expect("choose");
-    assert_eq!(later.get(), 1, "enabled in place by SetMenuItemState");
+    assert_eq!(later.get(), 1, "enabled by SetMenuItemState");
 }
 
 fn status_a_rebuilt_item_keeps_its_name_and_a_removed_one_leaves_the_bus() {

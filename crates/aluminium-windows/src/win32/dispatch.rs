@@ -309,14 +309,15 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
             Mutation::FocusWindow { window } => {
                 shared.window_focus_requests.borrow_mut().push(window)
             }
-            Mutation::SetMenuBar { menus, .. } => menus::set_menu_bar(shared, menus),
-            Mutation::SetMenuItemState {
+            update @ Mutation::SetMenuBar { .. } => menus::update_bar(shared, update),
+            update @ Mutation::SetMenuItemState {
                 item,
                 enabled,
                 checked,
                 ..
             } => {
-                menus::set_item_state(shared, item, enabled, checked);
+                menus::update_bar(shared, update);
+                menus::set_pending_item_state(shared, item, enabled, checked);
                 super::tray::set_item_state(shared, item, enabled, checked);
             }
             Mutation::ShowContextMenu {
@@ -692,7 +693,7 @@ pub(super) fn close_window(shared: &Rc<Shared>, id: WindowId) {
     for timer in timer_ids {
         stop_win_timer(shared, timer);
     }
-    menus::window_closed(shared, id);
+    menus::window_closed(shared, id, hwnd);
     super::notices::window_closed(shared, id);
     // SAFETY: hwnd is a live top-level window; the core has already
     // destroyed all widgets parented to it (leaf-first contract).

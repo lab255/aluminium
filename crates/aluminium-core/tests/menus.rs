@@ -212,6 +212,72 @@ fn an_item_disabled_after_the_choice_still_runs_its_handler() {
     assert_eq!(*log.borrow(), ["save"]);
 }
 
+/// The bar the user opened keeps its handlers however often it is rebuilt,
+/// so a choice from it runs the item they saw. Once another bar is shown it
+/// goes, as a bar that was never shown does at once.
+#[test]
+fn the_bar_on_screen_keeps_its_handlers_however_often_it_is_rebuilt() {
+    let log = log();
+    let (l, polls) = (log.clone(), signal(0u32));
+    let mut ui = menu_app(move || {
+        let n = polls.get();
+        MenuBar::new().menu(Menu::new("File").item(MenuItem::new("Run", push(&l, &n.to_string()))))
+    });
+    let run = |ui: &HeadlessUi| ui.menu_item(&["File", "Run"]).unwrap().id;
+    let choose = |ui: &mut HeadlessUi, item| ui.deliver(Event::MenuAction { item, window: None });
+    let seen = run(&ui);
+    ui.deliver(Event::MenuBarShown { item: seen });
+    let mut later = Vec::new();
+    for n in 1..=50 {
+        polls.set(n);
+        ui.flush();
+        later.push(run(&ui));
+    }
+    choose(&mut ui, seen);
+    assert_eq!(*log.borrow(), ["0"], "the command on screen ran");
+    choose(&mut ui, later[10]);
+    assert_eq!(*log.borrow(), ["0"], "a replaced bar nobody saw is gone");
+    let next = later[49];
+    ui.deliver(Event::MenuBarShown { item: next });
+    polls.set(51);
+    ui.flush();
+    choose(&mut ui, seen);
+    assert_eq!(*log.borrow(), ["0"], "the bar shown before is gone");
+    choose(&mut ui, next);
+    assert_eq!(*log.borrow(), ["0", "50"]);
+}
+
+/// An open context menu is a snapshot: it keeps the states it opened with,
+/// and they decide what may be chosen.
+#[test]
+fn an_open_context_menu_keeps_the_state_it_opened_with() {
+    let log = log();
+    let (on, off) = (signal(true), signal(false));
+    let l = log.clone();
+    let mut ui = app(move || {
+        let l = l.clone();
+        Surface::new()
+            .height(20.0)
+            .test_id("s")
+            .context_menu(move || {
+                Menu::new("")
+                    .item(MenuItem::new("On", push(&l, "on")).enabled(on))
+                    .item(MenuItem::new("Off", push(&l, "off")).enabled(off))
+            })
+            .into()
+    });
+    let s = ui.find_by_test_id("s").unwrap();
+    ui.request_context_menu(s, 0.0, 0.0);
+    on.set(false);
+    off.set(true);
+    ui.flush();
+    assert!(ui.choose_context_menu_item(&["Off"]).is_err());
+    ui.choose_context_menu_item(&["On"]).unwrap();
+    assert_eq!(*log.borrow(), ["on"]);
+    ui.request_context_menu(s, 0.0, 0.0);
+    assert!(ui.choose_context_menu_item(&["On"]).is_err());
+}
+
 #[test]
 fn reactive_enabled_and_checked_state_updates_just_the_item() {
     let log = log();
@@ -869,4 +935,46 @@ fn a_menu_bar_is_not_sent_to_a_backend_without_menus() {
     caps.menu_bar = false;
     core.set_capabilities(caps);
     assert!(set_menu_bars(&core.init()).is_empty());
+}
+
+/// A status menu opened by a click stays as it opened, as on screen: the
+/// choice is of its item, with its handler and state. The next opening is
+/// of the newest menu, and a removed item's menu is gone.
+#[test]
+fn an_open_status_menu_is_a_snapshot() {
+    use aluminium_core::inspect::BackendTestDriver;
+    use aluminium_core::protocol::{Mutation, PointerButton};
+    let (n, on) = (signal(0), signal(true));
+    let log = log();
+    let l = log.clone();
+    let mut ui = HeadlessUi::new(App::new().quit_on_last_window_closed(false).status_item(
+        move || {
+            let apply = MenuItem::new("Apply", push(&l, &format!("apply {}", n.get())));
+            StatusItem::new("Tray").menu(Menu::new("").item(apply.enabled(on)))
+        },
+    ));
+    let (id, _) = ui.status_item("Tray").expect("the item");
+    let open = |ui: &mut HeadlessUi| ui.click_status_item(id, PointerButton::Primary).unwrap();
+    open(&mut ui);
+    for i in 1..=40 {
+        n.set(i);
+        ui.flush();
+    }
+    on.set(false);
+    ui.flush();
+    ui.choose_status_menu_item(id, &["Apply"]).unwrap();
+    assert_eq!(*log.borrow(), ["apply 0"]);
+
+    open(&mut ui);
+    on.set(true);
+    ui.flush();
+    let chosen = ui.choose_status_menu_item(id, &["Apply"]);
+    assert!(chosen.is_err(), "it was disabled when the menu opened");
+    ui.choose_status_menu_item(id, &["Apply"]).unwrap();
+    assert_eq!(*log.borrow(), ["apply 0", "apply 40"]);
+
+    open(&mut ui);
+    ui.apply_mutations(vec![Mutation::SetStatusItem { id, item: None }]);
+    assert!(ui.choose_status_menu_item(id, &["Apply"]).is_err());
+    assert_eq!(log.borrow().len(), 2);
 }

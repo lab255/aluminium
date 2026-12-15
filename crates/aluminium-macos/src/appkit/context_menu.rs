@@ -41,7 +41,7 @@ use super::menu::MenuBuilder;
 /// A context menu built and waiting for its batch to finish.
 pub(super) struct PendingMenu {
     id: WidgetId,
-    opening: u64,
+    pub(super) opening: u64,
     menu: Retained<NSMenu>,
     x: f32,
     y: f32,
@@ -83,7 +83,7 @@ pub(super) enum MenuAnswer {
     Hold,
     /// The test answers the menu itself: run this in its tracking loop,
     /// every 50 ms, until it returns `true` or the menu closes.
-    Act(Box<dyn FnMut() -> bool>),
+    Act(Box<dyn FnMut(&NSMenu) -> bool>),
 }
 
 /// A held context menu as it was on screen (see [`MenuAnswer::Hold`]),
@@ -418,7 +418,7 @@ impl Shared {
         let timer = answer.map(|answer| match answer {
             MenuAnswer::Path(path) => answer_context_menu(menu.clone(), path),
             MenuAnswer::Hold => hold_context_menu(Rc::downgrade(self), menu.clone(), window),
-            MenuAnswer::Act(act) => act_on_context_menu(act),
+            MenuAnswer::Act(act) => act_on_context_menu(menu.clone(), act),
         });
         menu.popUpMenuPositioningItem_atLocation_inView(None, view_point(&view, x, y), Some(&view));
         if let Some(timer) = timer {
@@ -429,16 +429,23 @@ impl Shared {
             st.context_tracking = false;
             st.context_shown.take()
         };
-        self.unregister_menu_items(|entry| entry.opening == Some(opening));
-        let Some(shown) = shown else { return };
-        match shown.ending {
-            Ending::Silent => {}
-            Ending::Hidden => self.dispatch(Event::ContextMenuClosed { id, opening }),
-            Ending::Open => match shown.chosen {
-                Some(item) => self.dispatch(Event::MenuAction { item, window }),
-                None => self.dispatch(Event::ContextMenuClosed { id, opening }),
-            },
+        match shown {
+            None
+            | Some(ShownMenu {
+                ending: Ending::Silent,
+                ..
+            }) => {}
+            Some(ShownMenu {
+                ending: Ending::Open,
+                chosen: Some(item),
+                ..
+            }) => self.dispatch(Event::MenuAction { item, window }),
+            Some(_) => self.dispatch(Event::ContextMenuClosed { id, opening }),
         }
+        // The choice is delivered: what waited is in before the next menu
+        // opens.
+        self.release_menu_updates();
+        self.unregister_menu_items(|entry| entry.opening == Some(opening));
     }
 }
 
@@ -467,10 +474,13 @@ fn answer_context_menu(menu: Retained<NSMenu>, path: Option<Vec<String>>) -> Ret
 
 /// A timer that runs `act` in the menu's tracking loop for the test driver
 /// ([`MenuAnswer::Act`]).
-fn act_on_context_menu(act: Box<dyn FnMut() -> bool>) -> Retained<NSTimer> {
+fn act_on_context_menu(
+    menu: Retained<NSMenu>,
+    act: Box<dyn FnMut(&NSMenu) -> bool>,
+) -> Retained<NSTimer> {
     let act = std::cell::RefCell::new(act);
     let step = block2::RcBlock::new(move |timer: NonNull<NSTimer>| {
-        if act.borrow_mut()() {
+        if act.borrow_mut()(&menu) {
             // SAFETY: the timer is alive while its block runs.
             unsafe { timer.as_ref() }.invalidate();
         }

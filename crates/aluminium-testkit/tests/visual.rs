@@ -18,10 +18,13 @@
 //! | `ALUMINIUM_VISUAL` | `native` (needs a display), `headless` (the default: layouts only, compared with `baselines/headless-<os>/`) or `off` |
 //! | `ALUMINIUM_RUNNER_IMAGE` | the native baseline directory's name (CI: the pinned image) |
 //! | `ALUMINIUM_VISUAL_REPORT` | where the report goes (default `target/visual-report`) |
-//! | `ALUMINIUM_VISUAL_GATE` | `1`: exit 1 when a scene fails or has no baseline, or no scene was compared with a baseline (wave 3 is report-only, so CI leaves it unset) |
-//! | `ALUMINIUM_BLESS` | `1`: write every capture as the new baseline |
+//! | `ALUMINIUM_VISUAL_GATE` | `1`: exit 1 when a scene differs or has no baseline, or no scene was compared with one; `0`: report differences only. Unset, headless runs gate and native ones do not |
+//! | `ALUMINIUM_VISUAL_REVISION` | the commit captured, recorded in the report's `manifest.txt` for `tests/visual/bless-headless.sh` (CI sets it) |
+//! | `ALUMINIUM_BLESS` | `1`: write every capture as the new baseline (and, in a full headless run, delete the baselines of no scene) |
 //!
-//! Arguments filter scenes by substring; `--list` lists them; `--tune` runs
+//! Arguments filter scenes by substring; `--list` lists them; `--repeat N`
+//! captures them N times headless and fails unless every run's layouts are
+//! identical; `--tune` runs
 //! the tolerance calibration (an unchanged scene captured ten times must
 //! pass against its first capture; a one-point padding change must fail on
 //! both layout and pixels).
@@ -131,8 +134,8 @@ fn tune_scenes() -> Vec<SceneSpec> {
 }
 
 /// Astra's probe (round 2): a label shown only under reduced motion,
-/// which a native capture holds (`steady_for_capture`) and the headless
-/// shadow does not. The layout recorded must come from the native tree,
+/// which a native capture holds (`steady_for_capture`) and this probe's
+/// shadow does not (`run_native` takes it back to the default). The layout recorded must come from the native tree,
 /// so it has the label.
 fn reduced_motion_probe() -> Scenario {
     use aluminium_core::prelude::*;
@@ -268,6 +271,17 @@ fn run_native(scenario: &Scenario) -> NativeRun {
     let mut target = DriverTarget::new(driver, scenario.app());
     target.settle = NATIVE_SETTLE;
     target.compare = false;
+    if scenario.name == PROBE {
+        // The shadow is held at reduced motion too, so it would show the
+        // probe's label as well. Take it back to the default environment:
+        // the label is then the native side's alone, and only a layout
+        // built from the native tree has it.
+        target.check_ids = false;
+        target
+            .shadow
+            .ui
+            .set_environment(aluminium_core::Environment::default());
+    }
     let result = run(scenario, &mut target);
     drop(target);
     Ok(result.map(|mut report| {
@@ -339,9 +353,16 @@ fn spawn(name: &str, out: &Path) -> Result<(), String> {
                 return if status.success() {
                     Ok(())
                 } else {
-                    let tail: Vec<&str> = stderr.lines().rev().take(15).collect();
-                    let tail: Vec<&str> = tail.into_iter().rev().collect();
-                    Err(format!("exited with {status}:\n{}", tail.join("\n")))
+                    // The reason comes first and the tree after it; a crash
+                    // says why at the end.
+                    let lines: Vec<&str> = stderr.lines().collect();
+                    let shown = if lines.len() > 20 {
+                        let (head, tail) = (&lines[..10], &lines[lines.len() - 10..]);
+                        [head, &["…"], tail].concat()
+                    } else {
+                        lines
+                    };
+                    Err(format!("exited with {status}:\n{}", shown.join("\n")))
                 };
             }
             None if started.elapsed() > CHILD_TIMEOUT => {
@@ -375,11 +396,32 @@ fn target_dir() -> PathBuf {
 }
 
 fn parent() -> i32 {
-    let args: Vec<String> = std::env::args()
+    let mut args: Vec<String> = std::env::args()
         .skip(1)
-        .filter(|a| !a.starts_with("--") || a == "--list" || a == "--tune")
+        .filter(|a| !a.starts_with("--") || ["--list", "--tune", "--repeat"].contains(&a.as_str()))
         .collect();
+    let repeat = match args.iter().position(|a| a == "--repeat") {
+        None => None,
+        Some(at) => match args.get(at + 1).and_then(|n| n.parse::<usize>().ok()) {
+            Some(n) if n >= 2 => {
+                args.drain(at..at + 2);
+                Some(n)
+            }
+            _ => {
+                eprintln!("visual snapshots: --repeat needs a number of runs, 2 or more");
+                return 2;
+            }
+        },
+    };
     let mode = mode();
+    let gate = std::env::var("ALUMINIUM_VISUAL_GATE").ok();
+    let gate = match visual::gates(mode == Mode::Headless, gate.as_deref()) {
+        Ok(gate) => gate,
+        Err(e) => {
+            eprintln!("visual snapshots: {e}");
+            return 2;
+        }
+    };
     let all = match scenes() {
         Ok(all) => all,
         Err(e) => {
@@ -418,20 +460,19 @@ fn parent() -> i32 {
     if args.iter().any(|a| a == "--tune") {
         return tune(&actual);
     }
-    // Every scene name, with and without its appearance: what an
-    // expected-failure entry may name.
-    let names: Vec<String> = all
-        .iter()
-        .flat_map(|s| {
-            let base = s.name.rsplit_once('.').map(|(b, _)| b.to_string());
-            [Some(s.name.clone()), base].into_iter().flatten()
-        })
-        .collect();
+    let every_name: Vec<String> = all.iter().map(|s| s.name.clone()).collect();
     let filters: Vec<&String> = args.iter().filter(|a| !a.starts_with("--")).collect();
     let chosen: Vec<SceneSpec> = all
         .into_iter()
         .filter(|s| filters.is_empty() || filters.iter().any(|f| s.name.contains(f.as_str())))
         .collect();
+    if let Some(runs) = repeat {
+        if mode != Mode::Headless {
+            eprintln!("visual snapshots: --repeat compares headless layouts; natively use --tune");
+            return 2;
+        }
+        return repeated(&chosen, &actual, runs);
+    }
     println!(
         "visual snapshots ({:?}) on {image}: {} scenes",
         mode,
@@ -443,22 +484,46 @@ fn parent() -> i32 {
     let mut results = Vec::new();
     let mut errors = 0;
     // Natively, the scenes this platform cannot capture yet.
-    let (platform, expected) = match (mode, aluminium_testkit::conformance::current_platform()) {
+    let expected = match (mode, aluminium_testkit::conformance::current_platform()) {
         (Mode::Native, Some(platform)) => match visual::expected_failures(platform) {
-            Ok(list) => (platform, list),
+            Ok(list) => list,
             Err(e) => {
                 eprintln!("visual scenes: {e}");
                 return 2;
             }
         },
-        _ => ("", Default::default()),
+        _ => Default::default(),
     };
-    for stale in expected.unknown(&names) {
-        println!(
-            "STALE ENTRY: tests/visual/expected-fail/{platform}.txt lists {stale:?}, \
-             which is no scene"
-        );
+    // Every platform's list, in every run: an entry must not outlive its
+    // scene until that platform's native job next runs.
+    let names = match visual::scenes::names() {
+        Ok(names) => names,
+        Err(e) => {
+            eprintln!("visual scenes: {e}");
+            return 2;
+        }
+    };
+    for problem in visual::list_problems(&names) {
+        println!("EXPECTED-FAILURE LIST: {problem}");
         errors += 1;
+    }
+    // A baseline nothing compares any more would look like coverage.
+    if mode == Mode::Headless && filters.is_empty() {
+        for file in visual::orphans(&baselines, &every_name) {
+            let path = baselines.join(&file);
+            if bless {
+                match std::fs::remove_file(&path) {
+                    Ok(()) => println!("{file}: deleted, the baseline of no scene"),
+                    Err(e) => {
+                        println!("{file}: could not delete: {e}");
+                        errors += 1;
+                    }
+                }
+            } else {
+                println!("{file}: ORPHAN BASELINE: {} is no scene's", path.display());
+                errors += usize::from(gate);
+            }
+        }
     }
     if mode == Mode::Native {
         match native_tree_probe(&actual) {
@@ -498,12 +563,14 @@ fn parent() -> i32 {
             }
         };
         if let Some(entry) = entry {
-            println!(
-                "{}: UNEXPECTED PASS: remove it from tests/visual/expected-fail/{platform}.txt \
-                 (it was listed as: {entry})",
-                spec.name
-            );
-            errors += 1;
+            let outcome = Outcome::UnexpectedPass(entry.to_string());
+            println!("{}: {}: {}", spec.name, outcome.label(), outcome.detail());
+            results.push(visual::SceneResult {
+                capture,
+                baseline: None,
+                outcome,
+            });
+            continue;
         }
         // Natively every scene renders: a capture with no pixels is the
         // driver's capture failing, with its reason, never a scene to
@@ -552,7 +619,18 @@ fn parent() -> i32 {
             &tolerance,
             &results,
         ) {
-            Ok(path) => println!("report: {}", path.display()),
+            Ok(path) => {
+                println!("report: {}", path.display());
+                let revision = std::env::var("ALUMINIUM_VISUAL_REVISION")
+                    .ok()
+                    .filter(|r| !r.trim().is_empty())
+                    .unwrap_or_else(|| "unknown".into());
+                let manifest = visual::manifest(revision.trim(), &every_name, &results);
+                if let Err(e) = std::fs::write(dir.join(visual::MANIFEST), manifest) {
+                    println!("could not write the report's manifest: {e}");
+                    errors += 1;
+                }
+            }
             Err(e) => {
                 println!("could not write the report: {e}");
                 errors += 1;
@@ -561,19 +639,64 @@ fn parent() -> i32 {
     }
     let failed = results.iter().filter(|r| r.outcome.failed()).count();
     let broken = results.iter().filter(|r| r.outcome.broken()).count();
-    let expected = results
+    let listed: Vec<&visual::SceneResult> = results
         .iter()
         .filter(|r| matches!(r.outcome, Outcome::ExpectedFailure { .. }))
-        .count();
+        .collect();
+    for (owner, _) in expected.by_owner() {
+        let scenes: Vec<&str> = listed
+            .iter()
+            .map(|r| r.capture.name.as_str())
+            .filter(|name| {
+                visual::listed(&expected, name).is_some_and(|e| e.owners.iter().any(|o| o == owner))
+            })
+            .collect();
+        if !scenes.is_empty() {
+            println!("expected failures of {owner}: {}", scenes.join(", "));
+        }
+    }
+    let expected = listed.len();
     println!(
         "visual snapshots: {} scenes, {failed} failed, {broken} not captured or blank, \
-         {expected} expected failures (differences are report-only unless \
-         ALUMINIUM_VISUAL_GATE=1)",
-        results.len()
+         {expected} expected failures (differences {})",
+        results.len(),
+        if gate {
+            "fail this run"
+        } else {
+            "are report-only: ALUMINIUM_VISUAL_GATE=1 fails on them"
+        }
     );
-    let gate = std::env::var("ALUMINIUM_VISUAL_GATE").as_deref() == Ok("1");
-    // Differences are report-only unless gating; see `visual::run_fails`.
-    i32::from(visual::run_fails(&results, errors, bless, gate))
+    let fails = visual::run_fails(&results, errors, bless, gate);
+    let differs = |r: &visual::SceneResult| r.outcome.failed() || r.outcome == Outcome::New;
+    if fails && mode == Mode::Headless && results.iter().any(differs) {
+        println!(
+            "If the change is meant, re-bless every platform's baselines and have the diff \
+             approved: docs/TESTING.md, \"Re-blessing the headless baselines\"."
+        );
+    }
+    i32::from(fails)
+}
+
+/// Capture `scenes` headless `runs` times; every run's layouts must be the
+/// first run's, byte for byte ([`visual::repeated`]).
+fn repeated(scenes: &[SceneSpec], actual: &Path, runs: usize) -> i32 {
+    let names: Vec<String> = scenes.iter().map(|s| s.name.clone()).collect();
+    let different = match visual::repeated(&names, actual, runs, spawn) {
+        Ok(different) => different,
+        Err(e) => {
+            println!("{e}");
+            return 1;
+        }
+    };
+    for line in &different {
+        println!("{line}");
+    }
+    println!(
+        "visual repeat: {runs} runs of {} scenes, {} layouts differ from the first run",
+        names.len(),
+        different.len()
+    );
+    i32::from(!different.is_empty() || names.is_empty())
 }
 
 fn first_line(text: &str) -> &str {

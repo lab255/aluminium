@@ -18,12 +18,12 @@ window "Kit Playground"
       text "250°"
       separator
       text "Neutral chroma"
-      slider "Neutral chroma" id="kit.neutral.chroma" value=0.004000000189989805
-      text "0.004"
+      slider "Neutral chroma" id="kit.neutral.chroma" value=0.012000000104308128
+      text "0.012"
       separator
       text "Contrast"
-      slider "Contrast" id="kit.neutral.contrast" value=0.800000011920929
-      text "0.80"
+      slider "Contrast" id="kit.neutral.contrast" value=0.550000011920929
+      text "0.55"
       separator
       text "Danger"
       text-field "Danger" id="kit.status.danger" value="" placeholder="Default"
@@ -38,8 +38,8 @@ window "Kit Playground"
       text-field "Info" id="kit.status.info" value="" placeholder="Default"
       text "Shape"
       text "Radius"
-      slider "Radius" id="kit.radius.base" value=3
-      text "3 pt"
+      slider "Radius" id="kit.radius.base" value=8
+      text "8 pt"
       separator
       text "Corners"
       radio-group "Corners" id="kit.radius.style" selected="Pill" focused
@@ -49,32 +49,32 @@ window "Kit Playground"
       text "1.0"
       separator
       text "Stroke contrast"
-      slider "Stroke contrast" id="kit.stroke.contrast" value=0.800000011920929
-      text "0.80"
+      slider "Stroke contrast" id="kit.stroke.contrast" value=0.5
+      text "0.50"
       separator
       text "Elevation"
-      pop-up-button "Elevation" id="kit.elevation" selected="Flat"
+      pop-up-button "Elevation" id="kit.elevation" selected="Shadow"
       text "Size"
       text "Density"
       pop-up-button "Density" id="kit.density" selected="Compact"
       separator
       text "Control height"
-      slider "Control height" id="kit.control_height" value=26
-      text "26 pt"
+      slider "Control height" id="kit.control_height" value=30
+      text "30 pt"
       separator
       text "Fit hit target"
-      switch "Fit hit target" id="kit.fit_hit_target"
+      switch "Fit hit target" id="kit.fit_hit_target" checked
       separator
       text "Font"
       pop-up-button "Font" id="kit.type_scale.family" selected="System"
       separator
       text "Type base"
-      slider "Type base" id="kit.type_scale.base" value=12
-      text "12 pt"
+      slider "Type base" id="kit.type_scale.base" value=14
+      text "14 pt"
       separator
       text "Type ratio"
-      slider "Type ratio" id="kit.type_scale.ratio" value=1.149999976158142
-      text "1.15"
+      slider "Type ratio" id="kit.type_scale.ratio" value=1.2000000476837158
+      text "1.20"
       separator
       text "Body weight"
       pop-up-button "Body weight" id="kit.type_scale.regular" selected="Regular"
@@ -90,8 +90,8 @@ window "Kit Playground"
       text "2 pt"
       separator
       text "Ring offset"
-      slider "Ring offset" id="kit.focus_ring.offset" value=0
-      text "0 pt"
+      slider "Ring offset" id="kit.focus_ring.offset" value=2
+      text "2 pt"
       separator
       text "Ring colour"
       text-field "Ring colour" id="kit.focus_ring.color" value="" placeholder="From the accent"

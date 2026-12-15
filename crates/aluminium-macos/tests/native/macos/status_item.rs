@@ -79,8 +79,8 @@ pub const TESTS: &[(&str, fn())] = &[
         clipboard_text_goes_to_the_drivers_own_pasteboard,
     ),
     (
-        "status_item::a_status_menu_changed_while_open_is_updated_in_place",
-        a_status_menu_changed_while_open_is_updated_in_place,
+        "status_item::a_status_menu_changed_while_open_stays_and_runs_the_item_seen",
+        a_status_menu_changed_while_open_stays_and_runs_the_item_seen,
     ),
     (
         "status_item::a_new_menu_waits_for_the_open_one_to_close_and_the_click_runs_the_item_seen",
@@ -591,25 +591,22 @@ fn appliance(running: Signal<bool>, ran: Rc<RefCell<Vec<String>>>) -> App {
 }
 
 /// The Appliance repro: the status menu's signal changes while the menu is
-/// open (a poll, here posted from inside the menu's tracking loop), and
-/// the menu's shape stays the same. The open menu's items change in place
-/// (the same `NSMenu`, not replaced under the user), and choosing the item
-/// as it now reads runs its new handler.
-fn a_status_menu_changed_while_open_is_updated_in_place() {
+/// open (a poll, here posted from inside the menu's tracking loop). The
+/// open menu stays as it is, though the new one has the same shape, and
+/// choosing its item runs that item's handler. Closed, it shows the change.
+fn a_status_menu_changed_while_open_stays_and_runs_the_item_seen() {
     let running = signal(false);
     let ran = Rc::new(RefCell::new(Vec::new()));
     let mut driver = driver(appliance(running, ran.clone()));
     let (id, _) = only_item(&driver);
-    let menu = driver.status_item_menu(id).expect("menu");
     let set = driver.core().handle().setter(&running);
-    driver.respond_to_next_status_menu_after(Some(vec!["Stop".into()]), move || set.set(true));
+    driver.respond_to_next_status_menu_after(Some(vec!["Start".into()]), move || set.set(true));
     driver
         .click_status_item(id, PointerButton::Primary)
         .expect("the menu opens");
     driver.pump(SETTLE);
-    assert_eq!(*ran.borrow(), ["Stop"]);
+    assert_eq!(*ran.borrow(), ["Start"]);
     let after = driver.status_item_menu(id).expect("menu");
-    assert!(std::ptr::eq(&*menu, &*after), "the open menu was replaced");
     assert_eq!(after.itemAtIndex(0).unwrap().title().to_string(), "Stop");
 }
 
@@ -901,9 +898,8 @@ fn an_alert_with_no_window_blocks_the_windows_and_the_menu_bar() {
 }
 
 /// The displayed command never expires: the menu stays open through more
-/// rebuilds than the core keeps menus for, each of another shape (they
-/// wait) after one of the same (applied in place, with new ids), and the
-/// item the user sees still runs.
+/// rebuilds than the core keeps menus for, some of the same shape and some
+/// of others, and the item the user sees still runs.
 fn a_menu_held_open_through_many_rebuilds_runs_the_item_seen() {
     const REBUILDS: usize = 50;
     let stage = signal(0usize);
@@ -916,7 +912,7 @@ fn a_menu_held_open_through_many_rebuilds_runs_the_item_seen() {
         let log = log.clone();
         let mut menu =
             Menu::new("").item(MenuItem::new("Restart", move || log.borrow_mut().push(n)));
-        // The first update keeps the shape; the rest alternate two others.
+        // The first updates keep the shape; the rest alternate two others.
         for extra in 0..if n < 2 { 0 } else { 1 + n % 2 } {
             menu = menu.item(MenuItem::new(format!("Extra {extra}"), || {}));
         }
@@ -940,7 +936,7 @@ fn a_menu_held_open_through_many_rebuilds_runs_the_item_seen() {
         .expect("the menu opens");
     driver.pump(SETTLE);
     assert_eq!(builds.get(), REBUILDS + 1, "every update rebuilt the menu");
-    assert_eq!(*ran.borrow(), [1], "the item on screen ran");
+    assert_eq!(*ran.borrow(), [0], "the item on screen ran");
 }
 
 /// A menu that waits for the open one to close takes the state changes

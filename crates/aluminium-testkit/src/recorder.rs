@@ -60,6 +60,8 @@ pub struct MirrorWidget {
     pub test_id: Option<String>,
     /// `Prop::AccessibilityLabel`, to locate a widget by it.
     pub a11y_label: Option<String>,
+    /// `Prop::AccessibilityRole`, to tell a themed drop-down.
+    pub a11y_role: Option<aluminium_core::AccessibilityRole>,
     /// The messages the core posted to a web view's page.
     pub posted_messages: Vec<String>,
     pub key_equivalent: Option<Shortcut>,
@@ -296,6 +298,7 @@ impl Mirror {
                         clickable: false,
                         test_id: None,
                         a11y_label: None,
+                        a11y_role: None,
                         posted_messages: Vec::new(),
                         key_equivalent: None,
                         button_role: ButtonRole::Normal,
@@ -1011,6 +1014,7 @@ fn apply_prop(w: &mut MirrorWidget, prop: &Prop) {
         Prop::Clickable(c) => w.clickable = *c,
         Prop::AccessibilityIdentifier(id) => w.test_id = Some(id.clone()),
         Prop::AccessibilityLabel(label) => w.a11y_label = Some(label.clone()),
+        Prop::AccessibilityRole(role) => w.a11y_role = Some(*role),
         Prop::KeyEquivalent(shortcut) => w.key_equivalent = Some(*shortcut),
         Prop::ButtonRole(role) => w.button_role = *role,
         Prop::Modal(on) => w.modal = *on,
@@ -1231,6 +1235,8 @@ impl RecordingTarget {
         if !item.enabled {
             return Err(format!("menu item {path:?} is disabled"));
         }
+        // As a native bar does when the user opens one of its menus.
+        self.event(Event::MenuBarShown { item: item.id });
         let window = self.key_window();
         self.activate_menu_item(&item, window);
         Ok(())
@@ -1267,6 +1273,33 @@ impl RecordingTarget {
             });
         }
         Ok(())
+    }
+
+    /// `NativeAction::Select` on a themed drop-down, as the headless
+    /// reference performs it: a press, then the menu's item at `index`.
+    fn select_in_drop_down(&mut self, id: WidgetId, index: usize) -> Result<(), String> {
+        let drop_down =
+            self.mirror.widgets.get(&id).is_some_and(|w| {
+                w.a11y_role == Some(aluminium_core::AccessibilityRole::PopUpButton)
+            });
+        if !drop_down {
+            return Err(format!("{id} is a Surface that is not a drop-down"));
+        }
+        self.event(Event::Clicked { id });
+        let path = match &self.mirror.context_menu {
+            Some(shown) if shown.widget == id => {
+                crate::headless::drop_down_item(&shown.menu, index)
+            }
+            _ => Err(format!("a press on {id} opened no menu")),
+        };
+        match path {
+            Ok(path) => self.choose_context_menu_item(&path)?,
+            Err(why) => {
+                self.dismiss_context_menu();
+                return Err(why);
+            }
+        }
+        self.answer_pending()
     }
 
     fn dismiss_context_menu(&mut self) {
@@ -2007,6 +2040,9 @@ impl ScenarioTarget for RecordingTarget {
         use WidgetKind as K;
         let w = self.widget(id)?;
         refuse_if_disabled(id, w.enabled, action)?;
+        if let (NativeAction::Select(index), K::Surface) = (action, w.kind) {
+            return self.select_in_drop_down(id, *index);
+        }
         let wrong_kind =
             |w: &MirrorWidget| Err(format!("{action:?} does not apply to a {:?}", w.kind));
         let event = match action {

@@ -836,11 +836,9 @@ impl HeadlessUi {
                     // An id in neither menu belongs to one replaced since:
                     // ignored, as the contract says.
                     // Batch order: a menu shown earlier in this batch is
-                    // the one on screen when this applies.
-                    let shown = match context_requests.last_mut() {
-                        Some(pending) => Some(&mut pending.menu),
-                        None => self.context_menu.as_mut().map(|c| &mut c.menu),
-                    };
+                    // updated before it opens. One open already is a
+                    // snapshot.
+                    let shown = context_requests.last_mut().map(|c| &mut c.menu);
                     // Status item menus too (WS-1 Phase D).
                     let status = self
                         .chrome

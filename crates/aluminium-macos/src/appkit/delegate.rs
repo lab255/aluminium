@@ -13,7 +13,7 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSApplication, NSApplicationDelegate, NSApplicationTerminateReply, NSControlStateValueOn,
-    NSControlTextEditingDelegate, NSMenuItem, NSMenuItemValidation, NSSecureTextField,
+    NSControlTextEditingDelegate, NSMenu, NSMenuItem, NSMenuItemValidation, NSSecureTextField,
     NSTextDelegate, NSTextField, NSTextFieldDelegate, NSTextView, NSTextViewDelegate, NSView,
     NSWindow, NSWindowDelegate,
 };
@@ -248,20 +248,26 @@ define_class!(
             if shared.state.borrow().applying {
                 return;
             }
-            // From a status menu, the item as the user saw it.
-            if let Some((id, enabled)) = shared.chosen_status_item(sender) {
-                if enabled {
-                    shared.dispatch(Event::MenuAction {
-                        item: id,
-                        window: None,
-                    });
-                }
-                return;
-            }
             match shared.menu_item_id(sender) {
                 Some((id, Some(opening))) => shared.context_item_chosen(id, opening),
                 Some((id, None)) => shared.menu_bar_item_chosen(id),
                 None => {}
+            }
+        }
+
+        // Any menu of the process came on screen, or closed
+        // (`menu_tracking.rs`).
+        #[unsafe(method(aluMenuOpened:))]
+        fn alu_menu_opened(&self, notification: &NSNotification) {
+            if let Some((shared, menu)) = self.tracked_menu(notification) {
+                shared.menu_opened(&menu);
+            }
+        }
+
+        #[unsafe(method(aluMenuClosed:))]
+        fn alu_menu_closed(&self, notification: &NSNotification) {
+            if let Some((shared, menu)) = self.tracked_menu(notification) {
+                shared.menu_closed(&menu);
             }
         }
 
@@ -696,9 +702,14 @@ impl AluDelegate {
         unsafe { msg_send![super(this), init] }
     }
 
-    /// The backend, for work put off.
-    pub(super) fn shared(&self) -> Weak<Shared> {
-        self.ivars().shared.clone()
+    /// The menu a tracking notification is about, and the backend.
+    fn tracked_menu(
+        &self,
+        notification: &NSNotification,
+    ) -> Option<(Rc<Shared>, Retained<NSMenu>)> {
+        let shared = self.ivars().shared.upgrade()?;
+        let menu = notification.object()?.downcast::<NSMenu>().ok()?;
+        Some((shared, menu))
     }
 
     /// Deliver `WindowResized` with the window's current content-area size.

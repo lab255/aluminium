@@ -235,11 +235,10 @@ pub(crate) struct RegisteredItem {
 }
 
 impl RegisteredItem {
-    /// Whether a reported choice of the item runs. The backend checks that
-    /// the item is enabled when the user chooses it, and reports the choice
-    /// a moment later (macOS: half a second); the item may be disabled by
-    /// then. So one that has been enabled runs. One that never was cannot
-    /// have been chosen.
+    /// Whether a reported choice of the item runs. An open menu is a
+    /// snapshot, so the backend decides by the state the menu opened with,
+    /// and the item may be disabled by now. One that was never enabled
+    /// cannot have been chosen from any menu.
     pub fn may_run(&self) -> bool {
         self.was_enabled.get()
     }
