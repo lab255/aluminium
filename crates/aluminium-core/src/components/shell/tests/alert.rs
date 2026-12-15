@@ -483,10 +483,12 @@ fn a_dialog_is_a_modal_surface_where_the_backend_has_them() {
         let app = App::new().window(Window::new("t", move || {
             Column::new()
                 .child(Button::new("Open").on_click(move || {
-                    Dialog::new("Delete the note?", || Text::new("Gone for good.").into())
-                        .action(AlertAction::destructive("Delete"))
-                        .action(AlertAction::cancel())
-                        .show();
+                    Dialog::new("Delete the note?", || {
+                        crate::view::Text::new("Gone for good.")
+                    })
+                    .action(AlertAction::destructive("Delete"))
+                    .action(AlertAction::cancel())
+                    .show();
                 }))
                 .into()
         }));

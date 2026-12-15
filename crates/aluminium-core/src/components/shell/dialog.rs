@@ -12,8 +12,8 @@ use crate::protocol::{
 use crate::style::{Align, Justify};
 use crate::theme::{use_theme, ColorToken, Idiom, Platform, Space, TextRole};
 use crate::view::{
-    show_overlay, Button, Column, ElementBuilder, OverlayHandle, OverlayPlacement, Row, Surface,
-    Text, View,
+    key_surface, show_overlay, Button, Column, Dismissal, ElementBuilder, OverlayHandle,
+    OverlayPlacement, Row, Surface, Text, View,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -376,6 +376,8 @@ pub struct DialogProps {
     pub title: String,
     /// In declaration order; the idiom decides the display order.
     pub actions: Vec<AlertAction>,
+    /// What dismisses it besides its buttons and the app.
+    pub dismissal: Dismissal,
 }
 
 /// A dialog with custom content and actions by role, in the window's
@@ -384,7 +386,8 @@ pub struct DialogProps {
 ///
 /// The actions are ordered as an [`Alert`]'s ([`alert_order`]). The
 /// default action is the window's default button (Return), the cancel
-/// action its cancel button (Escape, and a click outside the panel).
+/// action its cancel button (Escape, and a click outside the panel, unless
+/// [`Dialog::dismissal`] says otherwise).
 /// Choosing any action closes the dialog. On Windows the buttons share the
 /// row's width equally.
 ///
@@ -406,7 +409,7 @@ pub struct Dialog {
     pub content: Slot,
     /// The `action` event: the chosen action's index in
     /// [`DialogProps::actions`] (`None`: dismissed without one, by a click
-    /// outside with no cancel action).
+    /// outside or Escape with no cancel action).
     pub on_action: Option<Rc<dyn Fn(Option<usize>)>>,
 }
 
@@ -431,6 +434,7 @@ impl Dialog {
             props: DialogProps {
                 title: title.into(),
                 actions: Vec::new(),
+                dismissal: Dismissal::default(),
             },
             content: crate::components::content::slot(content),
             on_action: None,
@@ -440,6 +444,14 @@ impl Dialog {
     /// Append an action.
     pub fn action(mut self, action: AlertAction) -> Self {
         self.props.actions.push(action);
+        self
+    }
+
+    /// What dismisses it besides its buttons and the app: a click outside
+    /// and Escape by default, which choose the cancel action. With
+    /// [`Dismissal::Explicit`] the cancel button loses Escape.
+    pub fn dismissal(mut self, dismissal: Dismissal) -> Self {
+        self.props.dismissal = dismissal;
         self
     }
 
@@ -502,6 +514,10 @@ impl Dialog {
         .unwrap_or(false);
         let return_surface =
             default.is_some() && (roles_cap || (modal && surface_roles && !declared_default));
+        // Escape's: what no cancel button in a modal surface has.
+        let dismissal = props.dismissal;
+        let escape_surface =
+            roles_cap || (modal && surface_roles && dismissal.escape() && cancel.is_none());
         let title = props.title.clone();
         let focus = crate::runtime::FocusHandle::default();
         let focus_after = focus.clone();
@@ -518,6 +534,7 @@ impl Dialog {
                 let role = match roles[i].button_role() {
                     // Return and Escape are the role surfaces' below.
                     ButtonRole::Default | ButtonRole::Cancel if roles_cap => ButtonRole::Normal,
+                    ButtonRole::Cancel if !dismissal.escape() => ButtonRole::Normal,
                     role => role,
                 };
                 let mut button = Button::new(props.actions[i].title.clone())
@@ -549,7 +566,9 @@ impl Dialog {
                                     true
                                 }
                                 crate::protocol::Key::Escape => {
-                                    choose_escape(cancel);
+                                    if dismissal.escape() {
+                                        choose_escape(cancel);
+                                    }
                                     true
                                 }
                                 _ => false,
@@ -573,12 +592,19 @@ impl Dialog {
                 .background(ColorToken::Scrim)
                 .focusable(false)
                 .a11y_hidden(true)
-                .on_click(move || choose_outside(cancel));
+                .on_click(move || {
+                    if dismissal.outside() {
+                        choose_outside(cancel);
+                    }
+                });
             scrim.el_mut().style = crate::style::Style {
                 absolute: Some([Some(0.0); 4]), // pinned on all four edges
                 ..crate::style::Style::default()
             };
-            if roles_cap && cancel.is_some() {
+            // One surface has one action: where the click and the key
+            // differ, Escape has a surface of its own.
+            let shared = dismissal.outside() == dismissal.escape();
+            if escape_surface && shared {
                 scrim
                     .el_mut()
                     .push_static_prop(Prop::ButtonRole(ButtonRole::Cancel));
@@ -591,20 +617,15 @@ impl Dialog {
                 .justify(Justify::Center)
                 .align(Align::Center)
                 .child(scrim);
+            if escape_surface && !shared {
+                let choose = choose.clone();
+                column = column.child(key_surface(ButtonRole::Cancel, move || choose(cancel)));
+            }
             if return_surface {
                 let choose_default = choose.clone();
-                let mut default_surface = Surface::new()
-                    .focusable(false)
-                    .a11y_hidden(true)
-                    .on_click(move || choose_default(default));
-                default_surface.el_mut().style = crate::style::Style {
-                    absolute: Some([None; 4]), // out of the layout, no size
-                    ..crate::style::Style::default()
-                };
-                default_surface
-                    .el_mut()
-                    .push_static_prop(Prop::ButtonRole(ButtonRole::Default));
-                column = column.child(default_surface);
+                column = column.child(key_surface(ButtonRole::Default, move || {
+                    choose_default(default)
+                }));
             }
             column.child(panel).into()
         };

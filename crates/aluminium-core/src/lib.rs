@@ -327,7 +327,7 @@ mod chrome_exports {
     pub use crate::theme::ReturnKey;
     pub use crate::view::{
         announce, icon, open_url, set_clipboard_text, show_modal_overlay, show_overlay,
-        use_window_insets, Edge, IconView, LogHandle, LogSender, LogView, OverlayHandle,
+        use_window_insets, Dismissal, Edge, IconView, LogHandle, LogSender, LogView, OverlayHandle,
         OverlayPlacement, Pane, Popover, SafeArea, SplitView, StatusItem, Toolbar, ToolbarItem,
         WebView, WebViewHandle,
     };

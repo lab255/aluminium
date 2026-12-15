@@ -2,10 +2,12 @@
 //! against the headless reference. Each default is checked beside its
 //! override.
 
+use aluminium_core::components::shell::{AlertAction, Dialog};
 use aluminium_core::headless::{headless_capabilities, HeadlessUi};
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::{
-    Event, MenuRole, Mutation, WindowControls, WindowId, WindowPlacement,
+    ButtonRole, Event, Key, MenuRole, Modifiers, Mutation, WindowControls, WindowId,
+    WindowPlacement,
 };
 use aluminium_core::runtime::{on_close_requested, request_quit, CloseDecision, WindowHandle};
 use aluminium_core::UiCore;
@@ -224,4 +226,126 @@ fn a_window_opens_where_the_platform_likes_unless_the_app_says() {
         placed,
         [WindowPlacement::Auto, WindowPlacement::Centered, at]
     );
+}
+
+// ---- dismissal --------------------------------------------------------------
+
+/// How a panel is shown.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Panel {
+    Popover,
+    /// With a cancel action, or only a "Save".
+    Dialog {
+        cancel: bool,
+    },
+}
+
+/// A window whose own Cancel button logs "beneath", with `panel` open over
+/// it, and a field in the panel.
+fn panel_app(panel: Panel, dismissal: Dismissal, modal: bool) -> (HeadlessUi, Signal<Vec<String>>) {
+    let log = signal(Vec::<String>::new());
+    let add = move |entry: &str| log.update(|l| l.push(entry.to_string()));
+    let app = App::new().window(
+        Window::new("w", move || {
+            Column::new()
+                .child(Button::new("Open").on_click(move || {
+                    let content = || TextInput::new().test_id("field");
+                    match panel {
+                        Panel::Popover => {
+                            Popover::new(move || content().into())
+                                .dismissal(dismissal)
+                                .on_dismiss(move || add("dismissed"))
+                                .show();
+                        }
+                        Panel::Dialog { cancel } => {
+                            let mut dialog = Dialog::new("Edit", content)
+                                .action(AlertAction::default("Save"))
+                                .dismissal(dismissal)
+                                .on_action(move |i| add(&format!("{i:?}")));
+                            if cancel {
+                                dialog = dialog.action(AlertAction::cancel());
+                            }
+                            dialog.show();
+                        }
+                    }
+                }))
+                .child(
+                    Button::new("Beneath")
+                        .role(ButtonRole::Cancel)
+                        .on_click(move || add("beneath")),
+                )
+                .into()
+        })
+        .size(500.0, 400.0),
+    );
+    let mut caps = headless_capabilities();
+    caps.modal_surfaces = modal;
+    let mut ui = HeadlessUi::with_capabilities(app, caps);
+    ui.click("Open");
+    assert!(ui.find_by_test_id("field").is_some());
+    (ui, log)
+}
+
+/// Each way to dismiss does so exactly when the app says it may, from the
+/// panel and from a field in it, and never reaches the content beneath.
+#[test]
+fn a_panel_goes_by_the_ways_its_dismissal_names_and_no_other() {
+    let panels = [
+        Panel::Popover,
+        Panel::Dialog { cancel: true },
+        Panel::Dialog { cancel: false },
+    ];
+    for (panel, modal) in panels.into_iter().flat_map(|p| [(p, true), (p, false)]) {
+        for (dismissal, outside, escape) in [
+            (Dismissal::default(), true, true),
+            (Dismissal::OutsideOrEscape, true, true),
+            (Dismissal::EscapeOnly, false, true),
+            (Dismissal::Explicit, false, false),
+        ] {
+            let answer = match panel {
+                Panel::Popover => "dismissed",
+                Panel::Dialog { cancel: true } => "Some(1)",
+                Panel::Dialog { cancel: false } => "None",
+            };
+            let check = |how: &str, goes: bool, act: &dyn Fn(&mut HeadlessUi)| {
+                let name = format!("{panel:?}, modal: {modal}, {dismissal:?}: {how}");
+                let (mut ui, log) = panel_app(panel, dismissal, modal);
+                act(&mut ui);
+                let shown = ui.find_by_test_id("field").is_some();
+                assert_eq!(shown, !goes, "{name}");
+                let want: &[&str] = if goes { &[answer] } else { &[] };
+                assert_eq!(log.get(), want, "{name}");
+                if goes {
+                    // The window's again.
+                    ui.press_key(W, Key::Escape, Modifiers::NONE);
+                    assert_eq!(log.get().last().unwrap(), "beneath", "{name}");
+                }
+            };
+            check("a click outside", outside, &|ui| {
+                let scrim = ui.hit_test(W, 495.0, 395.0).expect("the scrim");
+                ui.click_id(scrim);
+            });
+            check("Escape as it opens", escape, &|ui| {
+                ui.press_key(W, Key::Escape, Modifiers::NONE);
+            });
+            check("Escape in a field", escape, &|ui| {
+                let field = ui.find_by_test_id("field").unwrap();
+                ui.focus(field);
+                ui.press_key(W, Key::Escape, Modifiers::NONE);
+            });
+        }
+    }
+}
+
+/// With every other way off, a dialog's buttons and the app still close it.
+#[test]
+fn an_explicit_dialog_goes_by_its_buttons_and_return() {
+    let panel = Panel::Dialog { cancel: true };
+    let (mut ui, log) = panel_app(panel, Dismissal::Explicit, true);
+    ui.click("Cancel");
+    assert_eq!(log.get(), ["Some(1)"]);
+    let (mut ui, log) = panel_app(panel, Dismissal::Explicit, true);
+    ui.press_key(W, Key::Enter, Modifiers::NONE);
+    assert_eq!(log.get(), ["Some(0)"]);
+    assert_eq!(ui.find_by_test_id("field"), None);
 }

@@ -52,6 +52,52 @@ pub enum Edge {
     Trailing,
 }
 
+/// What dismisses a [`Popover`] or a [`Dialog`] besides the app and the
+/// dialog's own buttons. Whatever is chosen, the content beneath stays
+/// covered: a click outside never reaches it, and neither does Escape
+/// (see [`Capabilities::surface_button_roles`]).
+///
+/// [`Dialog`]: crate::components::shell::Dialog
+/// [`Capabilities::surface_button_roles`]: crate::Capabilities::surface_button_roles
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[non_exhaustive]
+pub enum Dismissal {
+    /// A click outside it, or Escape.
+    #[default]
+    OutsideOrEscape,
+    /// Escape only: a click outside does nothing.
+    EscapeOnly,
+    /// Neither: it stays until the app closes it or the user chooses one
+    /// of a dialog's buttons. Give the user a way out.
+    Explicit,
+}
+
+impl Dismissal {
+    /// Whether a click outside dismisses.
+    pub(crate) fn outside(self) -> bool {
+        self == Self::OutsideOrEscape
+    }
+
+    /// Whether Escape dismisses.
+    pub(crate) fn escape(self) -> bool {
+        self != Self::Explicit
+    }
+}
+
+/// A surface that is not seen, nor found by the pointer, the keyboard's
+/// focus or assistive apps, and runs `action` for the key of `role`:
+/// Return or Escape, from any control in its window or modal surface.
+pub(crate) fn key_surface(role: ButtonRole, action: impl Fn() + 'static) -> Surface {
+    let mut surface = Surface::new()
+        .focusable(false)
+        .a11y_hidden(true)
+        .on_click(action);
+    // Out of the layout, with no size.
+    surface.el_mut().style = absolute([None; 4]);
+    surface.el_mut().push_static_prop(Prop::ButtonRole(role));
+    surface
+}
+
 /// A shown overlay: close it, or ask whether it is still shown.
 #[derive(Clone)]
 pub struct OverlayHandle {
@@ -376,6 +422,7 @@ pub fn show_modal_overlay(
 /// A popover: content in a platform-styled surface next to an anchor
 /// widget, dismissed by a click outside it, by Escape (from anywhere in
 /// it, including a focused text field), or by [`OverlayHandle::close`].
+/// [`Popover::dismissal`] changes the first two.
 ///
 /// ```no_run
 /// use aluminium_core::view::{Button, Popover, Text};
@@ -393,6 +440,7 @@ pub struct Popover {
     content: Rc<dyn Fn() -> View>,
     anchor: Option<FocusHandle>,
     edge: Edge,
+    dismissal: Dismissal,
     on_dismiss: Option<Rc<dyn Fn()>>,
 }
 
@@ -402,6 +450,7 @@ impl Popover {
             content: Rc::new(content),
             anchor: None,
             edge: Edge::Bottom,
+            dismissal: Dismissal::default(),
             on_dismiss: None,
         }
     }
@@ -420,6 +469,13 @@ impl Popover {
         self
     }
 
+    /// What dismisses it besides the app: a click outside and Escape by
+    /// default.
+    pub fn dismissal(mut self, dismissal: Dismissal) -> Self {
+        self.dismissal = dismissal;
+        self
+    }
+
     /// Run `f` once when the popover goes, however it is dismissed.
     pub fn on_dismiss(mut self, f: impl Fn() + 'static) -> Self {
         self.on_dismiss = Some(Rc::new(f));
@@ -432,6 +488,7 @@ impl Popover {
             content,
             anchor,
             edge,
+            dismissal,
             on_dismiss,
         } = self;
         let Some(window) = current_window() else {
@@ -474,7 +531,15 @@ impl Popover {
         let built = Rc::new(Cell::new(false));
         let body: Rc<dyn Fn() -> View> = Rc::new(move || {
             debug_assert!(!built.replace(true), "a popover is built once");
-            let (outside, escape) = (dismiss.clone(), dismiss.clone());
+            let when = |dismisses: bool| {
+                let dismiss = dismiss.clone();
+                move || {
+                    if dismisses {
+                        dismiss();
+                    }
+                }
+            };
+            let (outside, escape) = (when(dismissal.outside()), when(dismissal.escape()));
             // A transparent scrim under the popover catches clicks outside
             // (and, with the role, Escape).
             let mut scrim = Surface::new()
@@ -482,7 +547,12 @@ impl Popover {
                 .focusable(false)
                 .a11y_hidden(true);
             scrim.el_mut().style = fill();
-            if roles {
+            // One surface has one action: where the click and the key
+            // differ, Escape has a surface of its own.
+            let shared = dismissal.outside() == dismissal.escape();
+            let escape_surface =
+                (roles && !shared).then(|| key_surface(ButtonRole::Cancel, escape.clone()));
+            if roles && shared {
                 scrim
                     .el_mut()
                     .push_static_prop(Prop::ButtonRole(ButtonRole::Cancel));
@@ -501,9 +571,11 @@ impl Popover {
                     }
                 })
             };
-            Column::new()
-                .grow()
-                .child(scrim)
+            let mut layer = Column::new().grow().child(scrim);
+            if let Some(surface) = escape_surface {
+                layer = layer.child(surface);
+            }
+            layer
                 .child(place(panel.into(), &placement, window, size))
                 .into()
         });
