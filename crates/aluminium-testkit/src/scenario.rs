@@ -716,6 +716,7 @@ pub struct Scenario {
     capabilities: Option<aluminium_core::Capabilities>,
     /// Whether the windows it captures come to rest.
     motion: Motion,
+    newest_window: bool,
 }
 
 /// Whether a window a scenario captures comes to rest
@@ -742,6 +743,7 @@ impl Scenario {
             steps: Vec::new(),
             capabilities: None,
             motion: Motion::ComesToRest,
+            newest_window: false,
         }
     }
 
@@ -750,6 +752,15 @@ impl Scenario {
     /// ([`Motion::Continuous`]).
     pub fn continuous_motion(mut self) -> Self {
         self.motion = Motion::Continuous;
+        self
+    }
+
+    /// Declare that [`capture`](Self::capture) takes the window opened last
+    /// of those still open, rather than the main window: a Settings window,
+    /// say, which is one on macOS and Windows and a dialog in the main
+    /// window under GNOME.
+    pub fn capture_newest_window(mut self) -> Self {
+        self.newest_window = true;
         self
     }
 
@@ -2226,6 +2237,8 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
             }),
             Step::Capture { name, window } => {
                 let tree = target.tree();
+                let newest = tree.windows.iter().filter(|w| w.open).map(|w| w.id).max();
+                let window = &newest.filter(|_| scenario.newest_window).unwrap_or(*window);
                 match tree.windows.iter().find(|w| w.id == *window) {
                     None => Err(format!("there is no window {} to capture", window.0)),
                     Some(w) if !w.verified => Err(format!(

@@ -760,6 +760,8 @@ shell's alerts are sheets, drawn over the window without the window
 server's shadow; an app-modal alert cannot be held), `resize W H`, `wait MS`,
 `continuous-motion` (no step: the scene never comes to rest; before the first
 `scene` line it declares this of the initial window),
+`capture-newest-window` (no step: the capture is of the window opened last
+and still open, such as a Settings window, not of the main window),
 `expect-shown "text"`, `expect-alert "Title"`, `expect-context-menu
 "Item" …` (a held menu's top-level items, a submenu as `"Title ▸"`),
 `expect-absent L`. `select` chooses from the platform's own

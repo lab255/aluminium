@@ -43,6 +43,7 @@
 //! | `alert N` / `alert dismiss` / `alert hold` | answer the next alert with its button N (from 0, as the app lists them), close it, or leave it up unanswered (so a later `expect-alert` and the capture see it); give it before the step that opens the alert |
 //! | `resize W H` | resize the window's content to W×H points |
 //! | `continuous-motion` | not a step: the scene shows something that never stops (a spinner), so it is captured in motion; without it, a window that does not come to rest is `NOT CAPTURED`. Before the first `scene` line it declares this of the example's initial window |
+//! | `capture-newest-window` | not a step: the capture is of the window opened last and still open, not of the main window (a Settings window, which GNOME shows as a dialog in the main window instead) |
 //! | `wait MS` | let MS milliseconds pass |
 //! | `expect-shown "text"` | fail unless some widget shows exactly this text |
 //! | `expect-alert "Title"` | fail unless the window shows an alert with this title (an alert is no widget: hold it with `alert hold`) |
@@ -101,6 +102,8 @@ pub enum SceneStep {
     Wait(u64),
     /// The scene never comes to rest ([`Scenario::continuous_motion`]).
     ContinuousMotion,
+    /// Capture the window opened last ([`Scenario::capture_newest_window`]).
+    CaptureNewestWindow,
     ExpectShown(String),
     ExpectAlert(String),
     ExpectContextMenu(Vec<String>),
@@ -369,6 +372,7 @@ pub fn apply(mut s: Scenario, steps: &[SceneStep]) -> Scenario {
             ),
             SceneStep::Wait(ms) => s.wait(ms),
             SceneStep::ContinuousMotion => s.continuous_motion(),
+            SceneStep::CaptureNewestWindow => s.capture_newest_window(),
             SceneStep::ExpectShown(text) => s.expect_shown(&text),
             SceneStep::ExpectAlert(title) => s.expect_alert(&title),
             SceneStep::ExpectContextMenu(items) => {
@@ -633,6 +637,10 @@ fn step(verb: &str, args: &[Word]) -> Result<SceneStep, String> {
         "continuous-motion" => {
             none(args)?;
             SceneStep::ContinuousMotion
+        }
+        "capture-newest-window" => {
+            none(args)?;
+            SceneStep::CaptureNewestWindow
         }
         "wait" => match args {
             [ms] => SceneStep::Wait(
@@ -967,6 +975,52 @@ mod tests {
         let error = parse("wait 1\n").unwrap_err();
         assert!(error.contains("before any `scene"), "{error}");
         assert!(parse("scene b\n  continuous-motion 2\n").is_err());
+    }
+
+    /// `capture-newest-window` captures the window the scene opened; without
+    /// it, or once that window is closed, the main one.
+    #[test]
+    fn a_scene_captures_the_window_it_opened() {
+        use crate::{run, HeadlessTarget};
+        use aluminium_core::prelude::*;
+        use aluminium_core::runtime::{open_window, WindowHandle};
+        use std::{cell::RefCell, rc::Rc};
+        fn app() -> App {
+            App::new().window(Window::new("Main", || {
+                Button::new("Open")
+                    .on_click(|| {
+                        let opened: Rc<RefCell<Option<WindowHandle>>> = Rc::default();
+                        let handle = opened.clone();
+                        let window = Window::new("Second", move || {
+                            let handle = handle.clone();
+                            Button::new("Close")
+                                .on_click(move || {
+                                    if let Some(window) = handle.borrow().as_ref() {
+                                        window.close();
+                                    }
+                                })
+                                .into()
+                        });
+                        *opened.borrow_mut() = Some(open_window(window));
+                    })
+                    .into()
+            }))
+        }
+        let layout = |text: &str| {
+            let steps = parse(text).unwrap();
+            let scenario = apply(Scenario::new("s", app), &steps[0].1).capture("s");
+            let report = run(&scenario, &mut HeadlessTarget::new(app())).unwrap();
+            report.captures[0].layout.clone()
+        };
+        let second = layout("scene s\n  capture-newest-window\n  click \"Open\"\n");
+        assert!(second.contains("Second"), "{second}");
+        for text in [
+            "scene s\n  click \"Open\"\n",
+            "scene s\n  capture-newest-window\n  click \"Open\"\n  click \"Close\"\n",
+        ] {
+            let main = layout(text);
+            assert!(main.contains("Main"), "{main}");
+        }
     }
 
     /// `alert hold` leaves the next alert up for `expect-alert` and the
