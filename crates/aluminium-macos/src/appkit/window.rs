@@ -718,7 +718,6 @@ define_class!(
                 shared.handle_key(self, event, &native);
             } else if !shared.context_click(self, event) {
                 shared.route_pointer(self, event);
-                self.reveal_press(event);
                 native();
             }
             shared.event_done();
@@ -803,27 +802,6 @@ impl AluWindow {
             } else if chosen {
                 reveal.superseded = true;
             }
-        }
-    }
-
-    /// A press on the view that has the focus already chooses it, though it
-    /// makes nothing first responder.
-    fn reveal_press(&self, event: &NSEvent) {
-        if event.r#type() != NSEventType::LeftMouseDown || self.ivars().reveal.borrow().is_none() {
-            return;
-        }
-        let hit = self
-            .contentView()
-            .and_then(|content| content.hitTest(event.locationInWindow()));
-        let focused = self
-            .firstResponder()
-            .and_then(|r| r.downcast::<NSView>().ok());
-        let (Some(hit), Some(focused)) = (hit, focused) else {
-            return;
-        };
-        if let Some(reveal) = self.ivars().reveal.borrow_mut().as_mut() {
-            reveal.superseded |=
-                hit.isDescendantOf(&focused) && !focused.isDescendantOf(&reveal.field);
         }
     }
 
