@@ -991,7 +991,9 @@ fn real_popover(size: (i32, i32), margin: i32, over: f32) -> Picture {
     popover.unparent();
     window.destroy();
     let pixels = bytes
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|p| {
             let rest = over * (1.0 - f32::from(p[3]) / 255.0);
             [0, 1, 2].map(|c| f32::from(p[c]) + rest)
