@@ -12,13 +12,15 @@ use gtk4::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 
+/// A label's horizontal padding per side, in pixels: its text area is its
+/// frame less this (as AppKit's label cell pads its text). It is inside the
+/// allocation, so the frame still equals the allocation. [`super::metrics`]
+/// reports it to the core as the label's chrome and alignment insets, so
+/// what lines up is the text.
+pub(super) const LABEL_PADDING_X: u8 = 2;
+
 /// Rules that apply to every Aluminium widget of a kind, whatever its props.
 const BASE_RULES: &str = "\
-/* A label's text area is its frame minus 2px each side: the core measures
-   labels with a 4px chrome inset (AppKit's label cell padding). Padding is
-   inside the allocation, so the frame still equals the allocation. */
-label.alu-label { padding: 0 2px; }
-
 /* The core sizes a button or drop-down at its text plus the measured
    chrome. Themes also give the content a minimum width (Adwaita 16px), so
    for text narrower than that (empty, x or +) GTK's minimum was above the
@@ -147,7 +149,8 @@ impl AppCss {
         if !self.dirty.replace(false) {
             return;
         }
-        let mut sheet = String::from(BASE_RULES);
+        let mut sheet = format!("label.alu-label {{ padding: 0 {LABEL_PADDING_X}px; }}\n");
+        sheet.push_str(BASE_RULES);
         sheet.push_str(&self.theme_rules.borrow());
         for (class, declarations) in self.rules.borrow().iter() {
             // Font properties inherit, but themes set fonts on some inner
