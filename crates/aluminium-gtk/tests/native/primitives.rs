@@ -636,18 +636,21 @@ fn an_open_bar_menu_is_a_snapshot() {
 fn a_bar_choice_is_delivered_before_the_bar_changes() {
     let n = signal(0u32);
     let seen: Rc<RefCell<Vec<String>>> = Rc::default();
-    let bar: Rc<RefCell<Option<gtk4::PopoverMenuBar>>> = Rc::default();
-    let (s, b) = (seen.clone(), bar.clone());
+    let shown: Rc<RefCell<Option<gtk4::ApplicationWindow>>> = Rc::default();
+    let (s, w) = (seen.clone(), shown.clone());
     let mut driver = boot(
         App::new()
             .window(Window::new("Menus", || Text::new("x").into()).size(400.0, 240.0))
             .menu_bar(move || {
-                let (s, b) = (s.clone(), b.clone());
+                let (s, w) = (s.clone(), w.clone());
                 let ran = n.get();
+                // In the menu bar, or in libadwaita's primary menu.
                 let run = move || {
-                    let model = b.borrow().as_ref().and_then(|bar| bar.menu_model());
-                    let title = model.and_then(|m| m.item_attribute_value(0, "label", None));
-                    let title = title.and_then(|t| t.get::<String>()).unwrap_or_default();
+                    let window = w.borrow().clone().expect("the window");
+                    let labels = descendants(window.upcast_ref()).into_iter();
+                    let labels = labels.filter_map(|w| w.downcast::<gtk4::Label>().ok());
+                    let mut titles = labels.map(|l| l.text()).filter(|t| t.starts_with("Menu "));
+                    let title = titles.next().unwrap_or_default();
                     s.borrow_mut().push(format!("{ran} with {title}"));
                 };
                 let title = format!("Menu {ran}");
@@ -655,11 +658,7 @@ fn a_bar_choice_is_delivered_before_the_bar_changes() {
             }),
     );
     let window = driver.window(MAIN).expect("the window");
-    let found = descendants(window.upcast_ref()).into_iter();
-    *bar.borrow_mut() = found.filter_map(|w| w.downcast().ok()).next();
-    if bar.borrow().is_none() {
-        return; // libadwaita's primary menu, which is released the same way
-    }
+    *shown.borrow_mut() = Some(window.clone());
     driver.choose_menu_item(MAIN, &["Menu 0"]).expect("Menu 0");
     driver.pump(SETTLE);
     let popovers = descendants(window.upcast_ref()).into_iter();
