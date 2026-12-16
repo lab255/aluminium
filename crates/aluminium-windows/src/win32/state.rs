@@ -61,6 +61,10 @@ pub(super) struct WindowData {
     /// The subtitle (`CreateWindow`, `SetWindowSubtitle`), drawn after the
     /// title in a custom title band (`chrome.rs`).
     pub(super) subtitle: String,
+    /// What the user may do to the window (`CreateWindow`'s `controls`):
+    /// its style bits, the system menu's Close and the `WM_SYSCOMMAND`s it
+    /// takes (`procs.rs`).
+    pub(super) controls: aluminium_core::protocol::WindowControls,
 }
 
 /// Extra bookkeeping for `Scroll` widgets.

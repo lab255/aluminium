@@ -269,15 +269,17 @@ fn keep_client_size(hwnd: HWND, dpi: u32, width: i32, height: i32) {
             right: width,
             bottom: height,
         };
-        // The window's style does not matter: a window with a menu bar
-        // keeps the standard title bar (`chrome.rs`).
-        let _ = AdjustWindowRectExForDpi(
-            &mut rect,
-            WINDOW_STYLE_TOP_LEVEL,
-            has_menu,
-            WINDOW_EX_STYLE_TOP_LEVEL,
-            dpi,
+        // A window with a menu bar keeps the standard title bar
+        // (`chrome.rs`); its frame is as its controls made it.
+        let style = windows::Win32::UI::WindowsAndMessaging::GetWindowLongPtrW(
+            hwnd,
+            windows::Win32::UI::WindowsAndMessaging::GWL_STYLE,
         );
+        let style = windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(
+            style as u32 & WINDOW_STYLE_TOP_LEVEL.0,
+        );
+        let _ =
+            AdjustWindowRectExForDpi(&mut rect, style, has_menu, WINDOW_EX_STYLE_TOP_LEVEL, dpi);
         let (mut outer_w, mut outer_h) = (rect.right - rect.left, rect.bottom - rect.top);
         let resize = |w: i32, h: i32| {
             let _ = SetWindowPos(
