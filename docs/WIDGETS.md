@@ -130,11 +130,27 @@ the app's windows. `.behavior(…)` chooses otherwise:
 
 Status item menus keep working under all three.
 
+`.suppression(AlertSuppression::new("Don't ask again"))` adds the platform's
+own checkbox, under any behaviour. `show_alert_with_answer` reports it: its
+callback gets an `AlertAnswer { button, suppressed }`. Where the backend has
+no such checkbox (`Capabilities::alert_suppression`) the alert shows without
+it, and `suppressed` is what `checked` was.
+
+`.presentation(…)` chooses how the alert is drawn, and nothing else about
+it: `AlertPresentation::Auto`, the default, is the platform's own alert on
+macOS and GTK and one drawn inside the window on Windows; `Native` and
+`InWindow` ask for either. **Not yet:** no backend draws alerts in the window
+(`Capabilities::in_window_alerts`), so all three are the native alert for
+now, a task dialog on Windows.
+
 ## Menus
 
 `App::menu_bar` gives the app its menu bar. Without one, the platform's
 standard bar is used (on macOS: the app menu with Quit, Edit, Window and
-Help).
+Help). `App::standard_menu_bar(StandardMenuBar::None)` leaves that out, with
+its shortcuts (Command-Q and Command-W; Ctrl+Q and Ctrl+W elsewhere), and
+adds nothing to a bar of the app's own: then give the user another way to
+quit. Editing shortcuts in text fields always work.
 
 ```rust
 App::new()
@@ -670,8 +686,9 @@ Row(Text('Advanced options'), Spacer(), Switch().bind(advanced))
   .gap(8).align('center')
 ```
 
-Nothing measures a switch; its intrinsic size is a fixed 54×24 on every
-platform (the natural `NSSwitch` footprint). When the native control's own
+Nothing measures a native switch; its intrinsic size is a fixed 54×24 on
+every platform (the natural `NSSwitch` footprint). A themed one is as wide
+as the track its design kit draws, at least 24 tall. When the native control's own
 size differs from the frame, the backend may center it at its natural size
 rather than stretch it — AppKit does exactly that, since a stretched
 `NSSwitch` draws distorted.
@@ -691,8 +708,15 @@ Slider::new(min: f64, max: f64)   // horizontal, continuous; note f64
 |---|---|---|
 | `bind(Signal<f64>)` | yes | two-way |
 | `value(f)` | yes | `Fn() -> f64`. TS: `value(() => number)` |
-| `on_change(f)` | — | `Fn(f64)`, fires continuously during drag. TS: `onChange` |
+| `step(f64)` | no | the user can choose only `min`, every `step` from it, and `max`. Default `0.0`: every value. No TS builder yet |
+| `on_change(f)` | — | `Fn(f64)`, fires continuously during drag; with a step, once for each step. TS: `onChange` |
 | `enabled(v)` | either | `bool`, closure or signal |
+
+With a `step`, a drag goes to the nearest step, and an arrow key or an
+assistive app's increment to the next, on a native and on a themed slider
+alike; no tick marks are drawn. A value the app sets is shown as it is. Where
+the backend has no stepped slider (`Capabilities::slider_step`) the values
+are the same, but the thumb may rest between two steps.
 
 No `font_size` — a slider renders no text. Values are `f64`, unlike the
 `f32` used for all layout lengths.
@@ -1268,6 +1292,18 @@ Window::new("Library", || SafeArea::new(content()).into())
   but not for a window a regular app opens later, which may be in the
   background. `Always` and `Never` override that for one window. Backends
   without `Capabilities::window_activation` use `Auto`.
+* `.resizable(…)`, `.minimizable(…)`, `.zoomable(…)` and `.closable(…)`, all
+  `true` by default, say what the user can do to the window, by any means:
+  its edges and buttons, the menus, the keyboard, assistive technology. A
+  window that is not resizable opens at exactly its `size`, and cannot be
+  zoomed either. The app can always close a window itself. They are fixed
+  when the window opens. Backends without `Capabilities::window_controls`
+  leave all four on.
+* `.placement(…)` chooses where the window opens: `WindowPlacement::Auto`,
+  the default, is the platform's choice; `Centered` and `At { x, y }` are
+  measured in the display's work area. A frame saved under the window's
+  `.autosave(…)` name comes first. Backends without
+  `Capabilities::window_placement` use `Auto`.
 * `use_window_insets()` returns a reactive reader of the area the title bar
   covers. `SafeArea::new(child)` pads its child by those insets.
 * A toolbar item's `enabled` can be a signal. Disabled items do nothing.
@@ -1315,6 +1351,12 @@ Button::new("Info").focus_handle(&anchor).on_click(move || {
 * A `Popover` shows its content in a popover surface next to its anchor,
   flipping to the other side when there is no room. A click outside it,
   Escape or `close()` dismisses it, and `on_dismiss` runs once.
+* `.dismissal(…)`, on a `Popover` and a `Dialog`, chooses which of these the
+  user has. `Dismissal::OutsideOrEscape`, the default, is both;
+  `EscapeOnly` keeps it open under a click outside, for one with work in it;
+  `Explicit` leaves neither, so its own buttons, or `close()`, are the only
+  way out: give it one. What does not dismiss it does not reach the content
+  beneath it either.
 * Call both while building a window or handling one of its events.
 
 ## Surface roles and icons
@@ -1350,6 +1392,14 @@ WebView::new("https://example.com")
   page loads in the same view.
 * `page.post_message(text)` calls `window.aluminium.onmessage` in the
   page; the page calls `window.aluminium.postMessage(text)` to send back.
+* `.on_load_failed(|failure| …)` hears of a page that could not be loaded,
+  with a typed `failure.reason` (`HostNotFound`, `Unreachable`, `TimedOut`,
+  `Certificate`, `ProcessEnded`, `EngineUnavailable`, `Other`), its `url`
+  and the engine's own words in `detail`. The page before it stays.
+  `page.reload()` tries again.
+* A page whose process ends (a crash) is loaded again by itself, up to three
+  times in a row; `.max_restarts(n)` chooses how often, `0` never. After that
+  the view is blank and `on_load_failed` runs with `ProcessEnded`.
 * It fills the space it is given, as a `Scroll` does: the width of its
   column, and the height left to it when it grows (`.grow()`). Where
   nothing gives it a height (a page that scrolls) it has its default one.
