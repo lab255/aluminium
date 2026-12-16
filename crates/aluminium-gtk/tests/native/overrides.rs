@@ -238,9 +238,9 @@ fn a_notice_reports_dont_ask_again_as_it_would_have_opened() {
         "answered"
     );
     let got = answers.borrow();
-    // A `GtkAlertDialog` has no check button: the state it opened with.
-    let suppressed = driver.capabilities().alert_suppression;
-    assert_eq!((got[0].button, got[0].suppressed), (Some(0), suppressed));
+    // A `GtkAlertDialog` has no check button, and without libadwaita the
+    // core sends none: either way, the state it would have opened with.
+    assert_eq!((got[0].button, got[0].suppressed), (Some(0), true));
 }
 
 // ---- web views ------------------------------------------------------------
@@ -258,6 +258,16 @@ fn pages() -> PathBuf {
         }
     }
     dir
+}
+
+/// An address nothing listens on: a port just let go. (Not a well-known
+/// one: WebKit refuses restricted ports, such as the discard port, before
+/// trying them.)
+fn closed() -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
+    let port = listener.local_addr().expect("its address").port();
+    drop(listener);
+    format!("http://127.0.0.1:{port}/")
 }
 
 fn page(name: &str) -> String {
@@ -340,11 +350,11 @@ fn a_failed_load_is_reported_once_with_its_reason() {
     let Some(mut w) = Web::open(None) else {
         return;
     };
-    // Nothing listens on the discard port.
-    w.go("http://127.0.0.1:9/");
+    let closed = closed();
+    w.go(&closed);
     let got = w.failures(1);
     assert_eq!(got.len(), 1, "{got:?}");
-    assert_eq!(got[0].url, "http://127.0.0.1:9/");
+    assert_eq!(got[0].url, closed);
     assert!(
         matches!(
             got[0].reason,
@@ -381,13 +391,14 @@ fn a_reload_after_a_failure_tries_the_address_again() {
     let Some(mut w) = Web::open(None) else {
         return;
     };
-    w.go("http://127.0.0.1:9/");
+    let closed = closed();
+    w.go(&closed);
     assert_eq!(w.failures(1).len(), 1);
     w.handle.reload();
     w.driver.flush();
     let got = w.failures(2);
     assert_eq!(got.len(), 2, "the reload failed again: {got:?}");
-    assert_eq!(got[1].url, "http://127.0.0.1:9/");
+    assert_eq!(got[1].url, closed);
 }
 
 fn a_page_whose_process_ends_loads_again_as_often_as_allowed() {

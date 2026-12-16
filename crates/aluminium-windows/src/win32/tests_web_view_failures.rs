@@ -124,12 +124,19 @@ fn a_load_that_fails_is_reported_once_with_its_reason() {
         return;
     }
     let mut web = open(None, false);
-    // Nothing listens on the discard port.
-    web.go("http://127.0.0.1:9/".into());
+    // Nothing listens on a port just let go. (Not a well-known one:
+    // Chromium refuses restricted ports, such as the discard port, as
+    // unsafe before trying them.)
+    let closed = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
+        let port = listener.local_addr().expect("its address").port();
+        format!("http://127.0.0.1:{port}/")
+    };
+    web.go(closed.clone());
     let got = web.failures(1);
     assert_eq!(got.len(), 1, "{got:?}");
-    // WebView2 names a refused connection `UNKNOWN` (status 0) on some
-    // runtimes, which is `Other`: it is reported either way.
+    // WebView2 names some refusals `UNKNOWN` (status 0), which is
+    // `Other`: it is reported either way.
     assert!(
         matches!(
             got[0].reason,
@@ -137,7 +144,7 @@ fn a_load_that_fails_is_reported_once_with_its_reason() {
         ),
         "{got:?}"
     );
-    assert_eq!(got[0].url, "http://127.0.0.1:9/");
+    assert_eq!(got[0].url, closed);
     // `.invalid` never resolves (RFC 2606).
     web.go("https://aluminium.invalid/".into());
     let got = web.failures(2);
