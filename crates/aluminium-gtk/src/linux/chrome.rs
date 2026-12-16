@@ -26,7 +26,7 @@
 use super::{dispatch, Shared};
 use aluminium_core::protocol::{
     Event, NativeToolbar, NativeToolbarItem, ToolbarItemId, ToolbarItemKind, ToolbarPlacement,
-    WindowId, WindowInsets, WindowStyle,
+    WindowControls, WindowId, WindowInsets, WindowStyle,
 };
 use gtk4::gio;
 use gtk4::prelude::*;
@@ -302,6 +302,27 @@ impl Chrome {
 
     pub(crate) fn style(&self) -> WindowStyle {
         self.style
+    }
+
+    /// Leave the title bar's minimise, maximise and close buttons out
+    /// where `controls` turns them off: the desktop's own layout
+    /// (`gtk-decoration-layout`) less those buttons. GTK already drops
+    /// maximise from a window that is not resizable, and close from one
+    /// that is not deletable; this keeps the layout honest for both.
+    pub(crate) fn set_controls(&self, controls: WindowControls) {
+        if controls == WindowControls::ALL {
+            return;
+        }
+        let layout = gtk4::Settings::default()
+            .and_then(|s| s.gtk_decoration_layout())
+            .map(|l| l.to_string())
+            .unwrap_or_else(|| "menu:minimize,maximize,close".to_string());
+        let layout = without_buttons(&layout, controls);
+        match &self.header {
+            Header::Gtk(header) => header.set_decoration_layout(Some(&layout)),
+            #[cfg(feature = "libadwaita")]
+            Header::Adw(header) => header.set_decoration_layout(Some(&layout)),
+        }
     }
 
     /// The header bar.
@@ -753,4 +774,59 @@ pub(crate) fn sync_window_insets(shared: &Rc<Shared>, window: WindowId) {
         entry.chrome.insets.set(Some(insets));
     }
     dispatch(shared, Event::WindowInsetsChanged { window, insets });
+}
+
+/// A `gtk-decoration-layout` string (`"icon:minimize,maximize,close"`)
+/// without the buttons `controls` turns off.
+pub(crate) fn without_buttons(layout: &str, controls: WindowControls) -> String {
+    let controls = controls.effective();
+    let keep = |button: &str| match button {
+        "minimize" => controls.minimizable,
+        "maximize" => controls.zoomable,
+        "close" => controls.closable,
+        _ => true,
+    };
+    layout
+        .split(':')
+        .map(|side| {
+            side.split(',')
+                .filter(|b| !b.is_empty() && keep(b.trim()))
+                .collect::<Vec<_>>()
+                .join(",")
+        })
+        .collect::<Vec<_>>()
+        .join(":")
+}
+
+#[cfg(test)]
+mod controls_tests {
+    use super::*;
+
+    #[test]
+    fn the_layout_loses_what_is_off_and_keeps_its_sides() {
+        let off = |f: fn(&mut WindowControls)| {
+            let mut c = WindowControls::ALL;
+            f(&mut c);
+            c
+        };
+        let all = "icon:minimize,maximize,close";
+        assert_eq!(without_buttons(all, WindowControls::ALL), all);
+        assert_eq!(
+            without_buttons(all, off(|c| c.minimizable = false)),
+            "icon:maximize,close"
+        );
+        assert_eq!(
+            without_buttons(all, off(|c| c.resizable = false)),
+            "icon:minimize,close",
+            "not resizable: no maximise either"
+        );
+        assert_eq!(
+            without_buttons("close,maximize:menu", off(|c| c.closable = false)),
+            "maximize:menu"
+        );
+        assert_eq!(
+            without_buttons("appmenu:close", off(|c| c.zoomable = false)),
+            "appmenu:close"
+        );
+    }
 }

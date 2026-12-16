@@ -42,13 +42,20 @@ impl DriverHooks for GtkTestDriver {
             // WebKit's title notification, a message through the bridge's
             // `window.aluminium.postMessage`.
             Input::WebNavigate { id, url } => {
+                // WebKit shows the new URL as the load starts: wait for the
+                // load to end there, or to fail (a failed load's error page
+                // keeps the address).
+                let failures = self.web_view_failures_reported(*id);
                 run_in_page(self, *id, &format!("location.href = {}", js_string(url)))?;
-                let deadline = Instant::now() + WEB_SETTLE;
-                while self.web_view_url(*id).as_deref() != Some(url.as_str())
+                let deadline = Instant::now() + WEB_LOAD_WAIT;
+                while !(self.web_view_url(*id).as_deref() == Some(url.as_str())
+                    && self.web_view_loading(*id) == Some(false))
+                    && self.web_view_failures_reported(*id) == failures
                     && Instant::now() < deadline
                 {
                     self.pump(Duration::from_millis(20));
                 }
+                self.pump(Duration::from_millis(50));
                 Ok(())
             }
             Input::WebSetPageTitle { id, title } => {
@@ -77,6 +84,10 @@ impl DriverHooks for GtkTestDriver {
 }
 
 /// How long a page event may take to reach the core.
+/// How long a page navigation waits for its load to end or fail: a name
+/// that never resolves can take the resolver's whole timeout.
+const WEB_LOAD_WAIT: Duration = Duration::from_secs(20);
+
 const WEB_SETTLE: Duration = Duration::from_millis(2000);
 
 /// Run `script` in web view `id`'s page, returning once WebKit has.

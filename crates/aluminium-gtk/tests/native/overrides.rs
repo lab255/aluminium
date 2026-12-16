@@ -1,0 +1,506 @@
+//! Phase 5b-5's typed overrides on GTK: window controls, "Don't ask
+//! again" in libadwaita's alert, web view failures, restarts and reload,
+//! the standard bar's Ctrl+Q and Ctrl+W, and a slider's steps.
+
+use crate::harness::{self, Case};
+use aluminium_core::inspect::{BackendTestDriver, NativeAction};
+use aluminium_core::prelude::*;
+use aluminium_core::protocol::{
+    AlertBehavior, Event, Key, Modifiers, WebViewFailure, WebViewFailureReason, WidgetKind,
+};
+use aluminium_core::view::{WebView, WebViewHandle};
+use aluminium_core::{
+    show_alert_with_answer, AlertAnswer, AlertButton, AlertOptions, AlertSuppression, ButtonRole,
+    StandardMenuBar, WidgetId, WindowId,
+};
+use aluminium_gtk::GtkTestDriver;
+use gtk4::prelude::*;
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+pub const CASES: &[Case] = &[
+    (
+        "overrides_window_controls_reach_the_window_and_its_title_bar",
+        window_controls_reach_the_window_and_its_title_bar,
+    ),
+    (
+        "overrides_dont_ask_again_is_a_check_button_in_libadwaitas_alert",
+        dont_ask_again_is_a_check_button_in_libadwaitas_alert,
+    ),
+    (
+        "overrides_a_notice_reports_dont_ask_again_as_it_would_have_opened",
+        a_notice_reports_dont_ask_again_as_it_would_have_opened,
+    ),
+    (
+        "overrides_a_failed_load_is_reported_once_with_its_reason",
+        a_failed_load_is_reported_once_with_its_reason,
+    ),
+    (
+        "overrides_a_reload_after_a_failure_tries_the_address_again",
+        a_reload_after_a_failure_tries_the_address_again,
+    ),
+    (
+        "overrides_a_page_whose_process_ends_loads_again_as_often_as_allowed",
+        a_page_whose_process_ends_loads_again_as_often_as_allowed,
+    ),
+    (
+        "overrides_without_the_standard_bar_ctrl_q_and_ctrl_w_are_the_apps",
+        without_the_standard_bar_ctrl_q_and_ctrl_w_are_the_apps,
+    ),
+    (
+        "overrides_a_stepped_slider_keeps_to_its_steps",
+        a_stepped_slider_keeps_to_its_steps,
+    ),
+];
+
+const W: WindowId = WindowId(1);
+const SETTLE: Duration = Duration::from_millis(300);
+/// How long a page may take to load or fail.
+const WEB: Duration = Duration::from_secs(20);
+
+fn boot(app: App) -> GtkTestDriver {
+    let mut driver = GtkTestDriver::new(app).expect("GTK driver");
+    driver.pump(SETTLE);
+    driver
+}
+
+fn pump_until(
+    driver: &mut GtkTestDriver,
+    max: Duration,
+    mut done: impl FnMut(&GtkTestDriver) -> bool,
+) -> bool {
+    let start = Instant::now();
+    loop {
+        if done(driver) {
+            return true;
+        }
+        if start.elapsed() > max {
+            return false;
+        }
+        driver.pump(Duration::from_millis(20));
+    }
+}
+
+fn only(driver: &GtkTestDriver, kind: WidgetKind) -> WidgetId {
+    let found: Vec<WidgetId> = driver
+        .widgets()
+        .into_iter()
+        .filter(|(_, k)| *k == kind)
+        .map(|(id, _)| id)
+        .collect();
+    assert_eq!(found.len(), 1, "one {kind:?}: {found:?}");
+    found[0]
+}
+
+/// The first descendant of `widget` of type `T`.
+fn find<T: IsA<gtk4::Widget>>(widget: &gtk4::Widget) -> Option<T> {
+    let mut child = widget.first_child();
+    while let Some(c) = child {
+        if let Ok(found) = c.clone().downcast::<T>() {
+            return Some(found);
+        }
+        if let Some(found) = find::<T>(&c) {
+            return Some(found);
+        }
+        child = c.next_sibling();
+    }
+    None
+}
+
+// ---- window controls ----------------------------------------------------
+
+fn window_controls_reach_the_window_and_its_title_bar() {
+    let driver = boot(
+        App::new()
+            .window(Window::new("All", || Text::new("all").into()).size(320.0, 200.0))
+            .window(
+                Window::new("Fixed", || Text::new("fixed").into())
+                    .size(320.0, 200.0)
+                    .resizable(false)
+                    .minimizable(false)
+                    .closable(false),
+            ),
+    );
+    assert!(driver.capabilities().window_controls);
+    let all = driver.window(WindowId(1)).expect("window 1");
+    assert!(all.is_resizable() && all.is_deletable(), "the default");
+    let fixed = driver.window(WindowId(2)).expect("window 2");
+    assert!(!fixed.is_resizable(), "not resizable");
+    assert!(!fixed.is_deletable(), "no close button");
+    let header = driver.header_bar(WindowId(2)).expect("a header bar");
+    let layout = header
+        .property::<Option<String>>("decoration-layout")
+        .expect("a layout of its own");
+    for gone in ["minimize", "maximize", "close"] {
+        assert!(!layout.contains(gone), "{gone} is left out: {layout:?}");
+    }
+    assert!(
+        driver
+            .header_bar(WindowId(1))
+            .expect("a header bar")
+            .property::<Option<String>>("decoration-layout")
+            .is_none(),
+        "the desktop's own layout by default"
+    );
+}
+
+// ---- "Don't ask again" ----------------------------------------------------
+
+type Answers = Rc<RefCell<Vec<AlertAnswer>>>;
+
+fn alert_app(answers: Answers, behavior: AlertBehavior, checked: bool) -> App {
+    App::new().window(
+        Window::new("Suppression", move || {
+            let answers = answers.clone();
+            Column::new()
+                .child(Button::new("Ask").on_click(move || {
+                    let answers = answers.clone();
+                    show_alert_with_answer(
+                        AlertOptions::new("Delete the note?")
+                            .behavior(behavior)
+                            .suppression(AlertSuppression::new("Don't ask again").checked(checked))
+                            .button(AlertButton::new("Delete").role(ButtonRole::Default))
+                            .button(AlertButton::new("Cancel").role(ButtonRole::Cancel)),
+                        move |answer| answers.borrow_mut().push(answer),
+                    );
+                }))
+                .into()
+        })
+        .size(420.0, 460.0),
+    )
+}
+
+/// Ask, and return the alert's id.
+fn ask(driver: &mut GtkTestDriver) -> u64 {
+    let button = only(driver, WidgetKind::Button);
+    driver.perform(button, NativeAction::Click);
+    driver.pump(SETTLE);
+    driver.alerts().first().expect("the alert is up").0
+}
+
+fn dont_ask_again_is_a_check_button_in_libadwaitas_alert() {
+    let answers = Answers::default();
+    let mut driver = boot(alert_app(answers.clone(), AlertBehavior::Block, false));
+    let caps = driver.capabilities();
+    if !GtkTestDriver::uses_libadwaita() {
+        assert!(!caps.alert_suppression, "only libadwaita's alert has room");
+        return;
+    }
+    assert!(caps.alert_suppression);
+    let id = ask(&mut driver);
+    let dialog = driver.alert_widget(id).expect("its widget");
+    let check = find::<gtk4::CheckButton>(&dialog).expect("a check button");
+    assert_eq!(check.label().as_deref(), Some("Don't ask again"));
+    assert!(!check.is_active(), "unchecked as asked");
+    // As the user presses it.
+    check.activate();
+    driver.pump(SETTLE);
+    driver.respond_to_alert(id, Some(1)).expect("Cancel");
+    driver.pump(SETTLE);
+    let got: Vec<AlertAnswer> = answers.borrow_mut().drain(..).collect();
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!((got[0].button, got[0].suppressed), (Some(1), true));
+
+    // Return over the check button chooses the default button and leaves
+    // the box as it is.
+    let id = ask(&mut driver);
+    let dialog = driver.alert_widget(id).expect("its widget");
+    let check = find::<gtk4::CheckButton>(&dialog).expect("a check button");
+    check.grab_focus();
+    driver.pump(SETTLE);
+    if driver.press_alert_key(id, Key::Enter).is_ok() {
+        assert!(
+            pump_until(&mut driver, Duration::from_secs(3), |_| !answers
+                .borrow()
+                .is_empty()),
+            "Return answered"
+        );
+        let got: Vec<AlertAnswer> = answers.borrow_mut().drain(..).collect();
+        assert_eq!((got[0].button, got[0].suppressed), (Some(0), false));
+    } else {
+        eprintln!("  (no injected input here: Return over the check button not checked)");
+        driver.respond_to_alert(id, Some(0)).expect("Delete");
+        driver.pump(SETTLE);
+    }
+}
+
+fn a_notice_reports_dont_ask_again_as_it_would_have_opened() {
+    let answers = Answers::default();
+    let mut driver = boot(alert_app(answers.clone(), AlertBehavior::NonBlocking, true));
+    let id = ask(&mut driver);
+    driver.respond_to_alert(id, Some(0)).expect("Delete");
+    assert!(
+        pump_until(&mut driver, Duration::from_secs(3), |_| !answers
+            .borrow()
+            .is_empty()),
+        "answered"
+    );
+    let got = answers.borrow();
+    // A `GtkAlertDialog` has no check button: the state it opened with.
+    let suppressed = driver.capabilities().alert_suppression;
+    assert_eq!((got[0].button, got[0].suppressed), (Some(0), suppressed));
+}
+
+// ---- web views ------------------------------------------------------------
+
+fn pages() -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("alu-gtk-overrides-{}", std::process::id()));
+    if !dir.exists() {
+        std::fs::create_dir_all(&dir).expect("page dir");
+        for name in ["a", "b"] {
+            std::fs::write(
+                dir.join(format!("{name}.html")),
+                format!("<!doctype html><title>Page {name}</title><p>{name}</p>"),
+            )
+            .expect("page");
+        }
+    }
+    dir
+}
+
+fn page(name: &str) -> String {
+    format!("file://{}/{name}.html", pages().display())
+}
+
+struct Web {
+    driver: GtkTestDriver,
+    web: WidgetId,
+    url: Signal<String>,
+    handle: WebViewHandle,
+    failures: Rc<RefCell<Vec<WebViewFailure>>>,
+}
+
+impl Web {
+    fn open(max_restarts: Option<u32>) -> Option<Web> {
+        let url = Rc::new(RefCell::new(None::<Signal<String>>));
+        let handle = WebViewHandle::new();
+        let failures: Rc<RefCell<Vec<WebViewFailure>>> = Rc::default();
+        let (u, h, f) = (url.clone(), handle.clone(), failures.clone());
+        let app = App::new().window(
+            Window::new("Web", move || {
+                let sig = signal(page("a"));
+                *u.borrow_mut() = Some(sig);
+                let f = f.clone();
+                let mut view = WebView::new(sig)
+                    .on_load_failed(move |failure| f.borrow_mut().push(failure))
+                    .handle(&h);
+                if let Some(max) = max_restarts {
+                    view = view.max_restarts(max);
+                }
+                view.height(300.0).into()
+            })
+            .size(520.0, 400.0),
+        );
+        let driver = boot(app);
+        if !driver.capabilities().web_view {
+            return None;
+        }
+        assert!(driver.capabilities().web_view_failures);
+        let web = only(&driver, WidgetKind::WebView);
+        let url = url.borrow().expect("the url signal");
+        let mut w = Web {
+            driver,
+            web,
+            url,
+            handle,
+            failures,
+        };
+        w.wait_for(&page("a"));
+        Some(w)
+    }
+
+    /// Wait for the view to show `url`, loaded.
+    fn wait_for(&mut self, url: &str) {
+        let web = self.web;
+        assert!(
+            pump_until(&mut self.driver, WEB, |d| d.web_view_url(web).as_deref()
+                == Some(url)
+                && d.web_view_loading(web) == Some(false)),
+            "{url} loads"
+        );
+    }
+
+    fn go(&mut self, url: &str) {
+        self.url.set(url.to_string());
+        self.driver.flush();
+    }
+
+    /// Wait for `n` failures in all, and return them.
+    fn failures(&mut self, n: usize) -> Vec<WebViewFailure> {
+        let failures = self.failures.clone();
+        pump_until(&mut self.driver, WEB, |_| failures.borrow().len() >= n);
+        self.driver.pump(SETTLE);
+        self.failures.borrow().clone()
+    }
+}
+
+fn a_failed_load_is_reported_once_with_its_reason() {
+    let Some(mut w) = Web::open(None) else {
+        return;
+    };
+    // Nothing listens on the discard port.
+    w.go("http://127.0.0.1:9/");
+    let got = w.failures(1);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0].url, "http://127.0.0.1:9/");
+    assert!(
+        matches!(
+            got[0].reason,
+            WebViewFailureReason::Unreachable | WebViewFailureReason::Other
+        ),
+        "{got:?}"
+    );
+    // `.invalid` never resolves (RFC 2606).
+    w.go("https://aluminium.invalid/");
+    let got = w.failures(2);
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert!(
+        matches!(
+            got[1].reason,
+            WebViewFailureReason::HostNotFound
+                | WebViewFailureReason::Unreachable
+                | WebViewFailureReason::Other
+        ),
+        "{got:?}"
+    );
+    // A page that loads is no failure.
+    w.go(&page("b"));
+    w.wait_for(&page("b"));
+    w.driver.pump(SETTLE);
+    assert_eq!(
+        w.failures.borrow().len(),
+        2,
+        "no failure for a page that loads"
+    );
+    assert_eq!(w.driver.web_view_failures_reported(w.web), 2);
+}
+
+fn a_reload_after_a_failure_tries_the_address_again() {
+    let Some(mut w) = Web::open(None) else {
+        return;
+    };
+    w.go("http://127.0.0.1:9/");
+    assert_eq!(w.failures(1).len(), 1);
+    w.handle.reload();
+    w.driver.flush();
+    let got = w.failures(2);
+    assert_eq!(got.len(), 2, "the reload failed again: {got:?}");
+    assert_eq!(got[1].url, "http://127.0.0.1:9/");
+}
+
+fn a_page_whose_process_ends_loads_again_as_often_as_allowed() {
+    for allowed in [0u32, 1] {
+        let Some(mut w) = Web::open(Some(allowed)) else {
+            return;
+        };
+        let web = w.web;
+        for _ in 0..allowed {
+            assert!(w.driver.end_web_process(web));
+            w.driver.pump(SETTLE);
+            w.wait_for(&page("a"));
+            assert!(
+                w.failures.borrow().is_empty(),
+                "allowed {allowed}: loaded again, no failure"
+            );
+        }
+        assert!(w.driver.end_web_process(web));
+        let got = w.failures(1);
+        assert_eq!(got.len(), 1, "allowed {allowed}: {got:?}");
+        assert_eq!(got[0].reason, WebViewFailureReason::ProcessEnded);
+        assert_eq!(got[0].url, page("a"));
+        // A reload starts it again, with the allowance new.
+        w.handle.reload();
+        w.driver.flush();
+        w.wait_for(&page("a"));
+    }
+}
+
+// ---- the standard bar -----------------------------------------------------
+
+fn without_the_standard_bar_ctrl_q_and_ctrl_w_are_the_apps() {
+    let mut driver = boot(
+        App::new()
+            .standard_menu_bar(StandardMenuBar::None)
+            .window(Window::new("One", || Text::new("one").into()).size(240.0, 160.0))
+            .window(Window::new("Two", || Text::new("two").into()).size(240.0, 160.0)),
+    );
+    assert!(driver.capabilities().standard_menu_bar);
+    driver.clear_events();
+    driver.key_press(WindowId(2), Key::Character('w'), Modifiers::CONTROL);
+    driver.key_press(W, Key::Character('q'), Modifiers::CONTROL);
+    driver.pump(SETTLE);
+    assert!(!driver.is_quit(), "Ctrl+Q is not the standard Quit");
+    assert!(
+        driver.window(WindowId(2)).is_some(),
+        "Ctrl+W closed nothing"
+    );
+    let events = driver.events();
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, Event::WindowCloseRequested { .. } | Event::QuitRequested)),
+        "{events:?}"
+    );
+}
+
+// ---- slider steps ---------------------------------------------------------
+
+fn a_stepped_slider_keeps_to_its_steps() {
+    let reported: Rc<RefCell<Vec<f64>>> = Rc::default();
+    let log = reported.clone();
+    let mut driver = boot(
+        App::new().window(
+            Window::new("Steps", move || {
+                let level = signal(0.0);
+                let log = log.clone();
+                Column::new()
+                    .child(
+                        Slider::new(0.0, 100.0)
+                            .step(30.0)
+                            .value(move || level.get())
+                            .on_change(move |v| {
+                                log.borrow_mut().push(v);
+                                level.set(v);
+                            }),
+                    )
+                    .child(Button::new("Between").on_click(move || level.set(45.0)))
+                    .into()
+            })
+            .size(320.0, 160.0),
+        ),
+    );
+    assert!(driver.capabilities().slider_step);
+    let slider = only(&driver, WidgetKind::Slider);
+    let value = |d: &GtkTestDriver| d.snapshot(slider).and_then(|s| s.value);
+    let act = |d: &mut GtkTestDriver, action: NativeAction| {
+        d.perform(slider, action);
+        d.pump(SETTLE);
+    };
+    // A drag goes to the nearest step.
+    act(&mut driver, NativeAction::SetValue(40.0));
+    assert_eq!(value(&driver), Some(30.0));
+    // A key goes one step, up to the end and no further.
+    for expected in [60.0, 90.0, 100.0, 100.0] {
+        act(&mut driver, NativeAction::Step(true));
+        assert_eq!(value(&driver), Some(expected));
+    }
+    act(&mut driver, NativeAction::Step(false));
+    assert_eq!(value(&driver), Some(90.0));
+    assert_eq!(*reported.borrow(), [30.0, 60.0, 90.0, 100.0, 90.0]);
+    reported.borrow_mut().clear();
+    // The app's value is shown as it is; the next key goes to a step.
+    let button = only(&driver, WidgetKind::Button);
+    driver.perform(button, NativeAction::Click);
+    driver.pump(SETTLE);
+    assert_eq!(value(&driver), Some(45.0));
+    act(&mut driver, NativeAction::Step(true));
+    assert_eq!(value(&driver), Some(60.0));
+    // Assistive technology's value goes to the nearest step too.
+    if harness::accessibility_bus_available() {
+        driver.a11y_set_value(slider, 20.0).expect("AT-SPI");
+        driver.pump(SETTLE);
+        assert_eq!(value(&driver), Some(30.0), "20 is nearest 30");
+    }
+}

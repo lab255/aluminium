@@ -104,7 +104,8 @@ pub use layout::adw::Sources as LayoutSources;
 use aluminium_core::protocol::{
     AccessibilityRole, Appearance, ButtonRole, ButtonStyle, Capabilities, ControlSize, Event,
     FileDialogResult, FontFamily, Mutation, Prop, Rect, Shortcut, Size, TextMeasurer, TextStyle,
-    Truncation, WidgetId, WidgetKind, WindowActivation, WindowAppearance, WindowId, WindowStyle,
+    Truncation, WidgetId, WidgetKind, WindowActivation, WindowAppearance, WindowControls, WindowId,
+    WindowStyle,
 };
 use aluminium_core::{AluError, UiCore};
 use canvas::Canvas;
@@ -431,6 +432,20 @@ fn capabilities() -> Capabilities {
     caps.clipboard_write = true;
     caps.open_url = true;
     caps.quit_requests = true;
+    // Phase 5b-5. "Don't ask again" is a check button in an
+    // `AdwAlertDialog` (`alerts.rs`); a `GtkAlertDialog` has no room for
+    // one. Placement stays off: GTK 4 cannot place a window (Wayland
+    // leaves it to the compositor, and GTK 4 dropped `gtk_window_move`).
+    caps.alert_suppression = adw::enabled();
+    // `WebViewLoadFailed` from `load-failed`, restarts after
+    // `web-process-terminated`, `ReloadWebView` (`web_view.rs`).
+    caps.web_view_failures = web_view::AVAILABLE;
+    // `SetStandardMenuBar` (`menu::set_standard`): Ctrl-Q and Ctrl-W.
+    caps.standard_menu_bar = true;
+    // `Prop::Step` on a `GtkScale` (`native::ScaleSteps`).
+    caps.slider_step = true;
+    // `CreateWindow`'s controls (`create_window`, `chrome::set_controls`).
+    caps.window_controls = true;
     caps
 }
 
@@ -841,6 +856,7 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
             style,
             subtitle,
             activation,
+            controls,
             ..
         } => {
             let gtk_window = create_window(
@@ -849,7 +865,7 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
                 (&title, &subtitle, style),
                 (width, height),
                 (min_width, min_height),
-                appearance,
+                (appearance, controls),
             );
             after.to_show.push((gtk_window, activation));
         }
@@ -1046,6 +1062,7 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
             message,
             buttons,
             behavior,
+            suppression,
             ..
         } => after.alerts.push(alerts::AlertRequest {
             id,
@@ -1055,6 +1072,7 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
             message,
             buttons,
             behavior,
+            suppression,
         }),
         Mutation::ShowAppAlert {
             id,
@@ -1063,7 +1081,7 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
             message,
             buttons,
             behavior,
-            ..
+            suppression,
         } => after.alerts.push(alerts::AlertRequest {
             id,
             window: None,
@@ -1072,6 +1090,7 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
             message,
             buttons,
             behavior,
+            suppression,
         }),
         Mutation::FocusWindow { window } => after.focus_windows.push(window),
         update @ Mutation::SetMenuBar { .. } => menu::update_bar(shared, update),
@@ -1100,6 +1119,8 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
             allow,
         } => native::decide_navigation(shared, id, navigation, allow),
         Mutation::PostWebMessage { id, message } => native::post_web_message(shared, id, message),
+        Mutation::ReloadWebView { id } => native::reload_web_view(shared, id),
+        Mutation::SetStandardMenuBar { bar } => menu::set_standard(shared, bar),
         Mutation::AppendText { id, text } => native::append_text(shared, id, &text),
         Mutation::SetStatusItem { id, item } => status_item::set(shared, id, item),
         Mutation::SetClipboardText { text } => services::set_clipboard_text(shared, text),
@@ -1209,7 +1230,7 @@ fn create_window(
     (title, subtitle, style): (&str, &str, WindowStyle),
     (width, height): (f32, f32),
     (min_width, min_height): (f32, f32),
-    appearance: WindowAppearance,
+    (appearance, controls): (WindowAppearance, WindowControls),
 ) -> gtk4::ApplicationWindow {
     debug_assert!(
         !shared.state.borrow().windows.contains_key(&id),
@@ -1234,6 +1255,13 @@ fn create_window(
     let layout = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
     layout.append(&root);
     let window_chrome = chrome::build(&window, &layout, title, subtitle, style);
+    // Phase 5b-5's controls: what is off, GTK does not offer (the title
+    // bar's buttons, the edges, the window manager's menu); a close the
+    // user still asks for (Alt+F4) the core refuses.
+    let controls = controls.effective();
+    window.set_resizable(controls.resizable);
+    window.set_deletable(controls.closable);
+    window_chrome.set_controls(controls);
     let window_menu = menu::WindowMenu::new(&window);
     let weak = Rc::downgrade(shared);
     // The content size asked for, until the first allocation: client-side

@@ -97,6 +97,68 @@ impl GtkTestDriver {
         None
     }
 
+    /// `WebViewLoadFailed`s web view `id` has sent (0 for another widget,
+    /// or without the `webkit` feature).
+    pub fn web_view_failures_reported(&self, id: WidgetId) -> u32 {
+        #[cfg(feature = "webkit")]
+        if let Some(Native::Web(web)) = self
+            .shared
+            .state
+            .borrow()
+            .widgets
+            .get(&id)
+            .map(|e| &e.native)
+        {
+            return web.failures_reported();
+        }
+        let _ = id;
+        0
+    }
+
+    /// End web view `id`'s web process, as a crash would (WebKit reports
+    /// it `TerminatedByApi`). `false` for another widget, or without the
+    /// `webkit` feature.
+    pub fn end_web_process(&mut self, id: WidgetId) -> bool {
+        #[cfg(feature = "webkit")]
+        {
+            let view = match self
+                .shared
+                .state
+                .borrow()
+                .widgets
+                .get(&id)
+                .map(|e| &e.native)
+            {
+                Some(Native::Web(web)) => Some(web.view.clone()),
+                _ => None,
+            };
+            if let Some(view) = view {
+                webkit6::prelude::WebViewExt::terminate_web_process(&view);
+                return true;
+            }
+        }
+        let _ = id;
+        false
+    }
+
+    /// Whether web view `id` is loading a page (`None` for another widget,
+    /// or without the `webkit` feature).
+    pub fn web_view_loading(&self, id: WidgetId) -> Option<bool> {
+        #[cfg(feature = "webkit")]
+        if let Some(Native::Web(web)) = self
+            .shared
+            .state
+            .borrow()
+            .widgets
+            .get(&id)
+            .map(|e| &e.native)
+        {
+            return Some(webkit6::prelude::WebViewExt::is_loading(&web.view));
+        }
+        let _ = id;
+        None
+    }
+
     /// The `GtkWidget` of web view `id` (a `WebKitWebView`).
     pub fn web_view_widget(&self, id: WidgetId) -> Option<gtk4::Widget> {
         #[cfg(feature = "webkit")]

@@ -1457,6 +1457,11 @@ Rules:
   `checked`. It chooses nothing: Return and Escape still do, with the
   checkbox focused too. Requires `alert_suppression`: without it the core
   sends `None`, and the app's setting keeps its value.
+  **Not yet on GTK** where the alert is a `GtkAlertDialog`, which has no
+  room for one: a notice, an alert with no window, one in a window too
+  small for libadwaita's, and every alert without libadwaita (where GTK
+  declares `alert_suppression` off). There the checkbox is not shown and
+  `suppressed` is what it would have opened with.
 * **Completion.** Deliver exactly one
   `Event::AlertCompleted { id, button, suppressed }`
   per `ShowAlert`. `suppressed` is whether the checkbox was checked as the
@@ -1786,6 +1791,13 @@ the user can do to the window. Everything is on by default. Requires
   the window its place only.
 * **AppKit** leaves the style mask's bits out. macOS tiles with "Fill" as a
   resize, so it goes with `resizable`.
+* **Win32** leaves `WS_THICKFRAME`, `WS_MINIMIZEBOX` and `WS_MAXIMIZEBOX`
+  out, greys the system menu's Close, refuses the matching `WM_SYSCOMMAND`s
+  (the title bar, the system menu, Alt+F4, Win+arrow), and draws only the
+  buttons that remain in a custom title band.
+* **GTK** makes the window not resizable or not deletable, and leaves the
+  buttons that are off out of the header bar's decoration layout. A window
+  manager's own shortcut to minimise (on X11) is out of GTK's reach.
 
 ## Window placement
 
@@ -1804,6 +1816,12 @@ is where the window opens. Requires `window_placement`.
 
 A frame restored under the window's `autosave` name wins: the user put the
 window there.
+
+* **Win32** places the frame (DWM's extended frame bounds) in the work area
+  of the active window's monitor, at that monitor's DPI.
+* **GTK** cannot place a window (Wayland leaves it to the compositor, and
+  GTK 4 has no call for it on X11 either), so it declares
+  `window_placement` off and the core sends `Auto`.
 
 ## Toolbars
 
@@ -2035,6 +2053,9 @@ Without it, the core shows the URL as a label.
   is `EngineUnavailable`.
 * `ReloadWebView { id }` loads again what the view is for: the page shown,
   or, after a failure, the address that failed.
+* **GTK** shows WebKit's error page after a failure, for which nothing is
+  reported; a TLS failure is `Certificate`. WebKitGTK says why the web
+  process ended (`detail`).
 * Failures, `MaxRestarts` and `ReloadWebView` require `web_view_failures`.
   Without it the core sends neither, and `WebViewHandle::reload` returns
   `false`.

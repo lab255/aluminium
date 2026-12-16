@@ -139,7 +139,9 @@ pub(super) fn visible_rect(native: &Native, frame: Rect) -> Option<Rect> {
             placed.width = widest;
             insets
         }
-        Native::Scale { wrapper, scale: s } => {
+        Native::Scale {
+            wrapper, scale: s, ..
+        } => {
             placed = wrapper.frame_of(s)?;
             scale(s)?
         }

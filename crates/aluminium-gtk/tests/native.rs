@@ -39,6 +39,9 @@ mod conformance;
 #[path = "native/harness.rs"]
 mod harness;
 #[cfg(target_os = "linux")]
+#[path = "native/overrides.rs"]
+mod overrides;
+#[cfg(target_os = "linux")]
 #[path = "native/phase_d.rs"]
 mod phase_d;
 #[cfg(target_os = "linux")]
@@ -84,6 +87,7 @@ fn main() {
             appliance_e::CASES,
             alert_behavior::CASES,
             visible_edges::CASES,
+            overrides::CASES,
         ]
         .concat(),
     ));

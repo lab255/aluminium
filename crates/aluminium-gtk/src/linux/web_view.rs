@@ -210,14 +210,22 @@ pub(crate) fn without_fragment(url: &str) -> &str {
 mod imp {
     use super::super::{dispatch, Shared};
     use super::{encode_non_ascii, js_string, Loads};
-    use aluminium_core::protocol::{Event, NavigationKind, NavigationRequest, WidgetId};
+    use aluminium_core::protocol::{
+        Event, NavigationKind, NavigationRequest, WebViewFailure, WebViewFailureReason, WidgetId,
+        DEFAULT_WEB_VIEW_RESTARTS,
+    };
     use gtk4::gio;
     use gtk4::glib;
     use gtk4::prelude::*;
     use std::cell::RefCell;
     use std::collections::{HashMap, VecDeque};
     use std::rc::{Rc, Weak};
+    use std::time::{Duration, Instant};
     use webkit6::prelude::*;
+
+    /// How long without the web process ending makes the next end the
+    /// first again.
+    const CALM: Duration = Duration::from_secs(60);
 
     /// The script message handler: `window.webkit.messageHandlers.<it>`.
     const HANDLER: &str = "aluminium";
@@ -263,6 +271,32 @@ mod imp {
         /// What the page's bridge received, in order (test driver only;
         /// see the module docs).
         pub(crate) received: Vec<String>,
+        /// The URL the app set last.
+        url: String,
+        /// The URL of the last load that failed, or of the page whose
+        /// process ended for good, until a page commits: what a reload
+        /// loads.
+        failed: Option<String>,
+        /// A load whose TLS failure was reported: its `load-failed` is
+        /// not reported again.
+        tls_failed: Option<String>,
+        /// `Prop::MaxRestarts`.
+        max_restarts: u32,
+        /// How often in a row the page was loaded again after its web
+        /// process ended, and when last.
+        restarts: u32,
+        last_restart: Option<Instant>,
+        /// `WebViewLoadFailed`s sent (for tests).
+        pub(crate) failures_reported: u32,
+    }
+
+    impl WebState {
+        fn fresh() -> Self {
+            WebState {
+                max_restarts: DEFAULT_WEB_VIEW_RESTARTS,
+                ..WebState::default()
+            }
+        }
     }
 
     pub(crate) struct WebView {
@@ -285,7 +319,7 @@ mod imp {
                 .property("user-content-manager", &manager)
                 .property("accessible-role", gtk4::AccessibleRole::Document)
                 .build();
-            let state = Rc::new(RefCell::new(WebState::default()));
+            let state = Rc::new(RefCell::new(WebState::fresh()));
             if shared.services.borrow().under_test {
                 manager.register_script_message_handler(RECEIVED, None);
                 let st = state.clone();
@@ -311,8 +345,27 @@ mod imp {
             view.connect_load_changed(move |view, event| {
                 load_changed(&weak, &st, id, view, event);
             });
-            let st = state.clone();
+            let (weak, st) = (Rc::downgrade(shared), state.clone());
+            view.connect_load_failed_with_tls_errors(move |_, uri, _, errors| {
+                st.borrow_mut().tls_failed = Some(uri.to_string());
+                let failure = WebViewFailure::new(id, uri, WebViewFailureReason::Certificate)
+                    .detail(format!("TLS errors {errors:?}"));
+                report(&weak, &st, failure);
+                // `load-failed` follows, and WebKit's error page.
+                false
+            });
+            let (weak, st) = (Rc::downgrade(shared), state.clone());
+            view.connect_web_process_terminated(move |view, reason| {
+                process_ended(&weak, &st, id, view, reason);
+            });
+            let (weak, st) = (Rc::downgrade(shared), state.clone());
             view.connect_load_failed(move |_, _, uri, error| {
+                let reason = failure_reason(error);
+                let tls = st.borrow_mut().tls_failed.take().as_deref() == Some(uri);
+                if let (Some(reason), false) = (reason, tls) {
+                    let failure = WebViewFailure::new(id, uri, reason).detail(error.to_string());
+                    report(&weak, &st, failure);
+                }
                 let mut state = st.borrow_mut();
                 if state.loads.failed_drops() && !state.queued.is_empty() {
                     eprintln!(
@@ -350,11 +403,50 @@ mod imp {
         pub(crate) fn load(&self, url: &str) {
             {
                 let mut state = self.state.borrow_mut();
+                state.url = url.to_string();
+                state.restarts = 0;
                 let wanted = normalize(url);
                 state.expected.push_back(wanted.clone());
                 state.loads.request(&wanted);
             }
             self.view.load_uri(url);
+        }
+
+        /// `Prop::MaxRestarts`.
+        pub(crate) fn set_max_restarts(&self, max: u32) {
+            self.state.borrow_mut().max_restarts = max;
+        }
+
+        /// `Mutation::ReloadWebView`: the page shown, or after a failure
+        /// the address that failed (and a view that stayed blank after its
+        /// process ended loads again). The restart count starts again.
+        pub(crate) fn reload(&self) {
+            let failed = {
+                let mut state = self.state.borrow_mut();
+                state.restarts = 0;
+                state.failed.take()
+            };
+            match failed {
+                Some(url) => self.open(&url),
+                None => self.view.reload(),
+            }
+        }
+
+        /// Load `url` as the app's own (not asked about), keeping the app's
+        /// `Url`.
+        fn open(&self, url: &str) {
+            {
+                let mut state = self.state.borrow_mut();
+                let wanted = normalize(url);
+                state.expected.push_back(wanted.clone());
+                state.loads.request(&wanted);
+            }
+            self.view.load_uri(url);
+        }
+
+        /// `WebViewLoadFailed`s sent (for tests).
+        pub(crate) fn failures_reported(&self) -> u32 {
+            self.state.borrow().failures_reported
         }
 
         /// `Mutation::PostWebMessage`.
@@ -493,6 +585,100 @@ mod imp {
     }
 
     /// Dispatch now, or after the batch being applied.
+    /// Send `failure`, remembering its URL for a reload.
+    fn report(shared: &Weak<Shared>, state: &Rc<RefCell<WebState>>, failure: WebViewFailure) {
+        {
+            let mut state = state.borrow_mut();
+            state.failed = Some(failure.url.clone());
+            state.failures_reported += 1;
+        }
+        send(shared, Event::WebViewLoadFailed(failure));
+    }
+
+    /// What a failed load's `error` is to the app; `None` for a load that
+    /// was stopped and has not failed (cancelled, superseded, refused by
+    /// policy, turned into a download).
+    pub(super) fn failure_reason(error: &glib::Error) -> Option<WebViewFailureReason> {
+        use WebViewFailureReason as R;
+        if let Some(e) = error.kind::<webkit6::NetworkError>() {
+            return match e {
+                webkit6::NetworkError::Cancelled => None,
+                webkit6::NetworkError::Transport => Some(R::Unreachable),
+                _ => Some(R::Other),
+            };
+        }
+        if let Some(e) = error.kind::<webkit6::PolicyError>() {
+            return match e {
+                webkit6::PolicyError::FrameLoadInterruptedByPolicyChange
+                | webkit6::PolicyError::CannotShowMimeType => None,
+                _ => Some(R::Other),
+            };
+        }
+        if error.kind::<gio::ResolverError>().is_some() {
+            return Some(R::HostNotFound);
+        }
+        if let Some(e) = error.kind::<gio::IOErrorEnum>() {
+            return Some(match e {
+                gio::IOErrorEnum::Cancelled => return None,
+                gio::IOErrorEnum::TimedOut => R::TimedOut,
+                gio::IOErrorEnum::ConnectionRefused
+                | gio::IOErrorEnum::HostUnreachable
+                | gio::IOErrorEnum::NetworkUnreachable
+                | gio::IOErrorEnum::BrokenPipe
+                | gio::IOErrorEnum::NotConnected => R::Unreachable,
+                _ => R::Other,
+            });
+        }
+        if error.kind::<gio::TlsError>().is_some() {
+            return Some(R::Certificate);
+        }
+        Some(R::Other)
+    }
+
+    /// The view's web process ended: load the page again, as often in a
+    /// row as `Prop::MaxRestarts` allows (a calm minute, a new URL or a
+    /// reload starts the count again); after that the view stays blank and
+    /// reports `ProcessEnded`.
+    fn process_ended(
+        shared: &Weak<Shared>,
+        state: &Rc<RefCell<WebState>>,
+        id: WidgetId,
+        view: &webkit6::WebView,
+        why: webkit6::WebProcessTerminationReason,
+    ) {
+        let url = view
+            .uri()
+            .map(|u| u.to_string())
+            .filter(|u| !u.is_empty())
+            .unwrap_or_else(|| state.borrow().url.clone());
+        let again = {
+            let mut state = state.borrow_mut();
+            if state.last_restart.is_some_and(|at| at.elapsed() > CALM) {
+                state.restarts = 0;
+            }
+            // The page is gone; its messages never reach a later one.
+            state.queued.clear();
+            if state.restarts < state.max_restarts {
+                state.restarts += 1;
+                state.last_restart = Some(Instant::now());
+                let wanted = normalize(&url);
+                state.expected.push_back(wanted.clone());
+                state.loads.request(&wanted);
+                true
+            } else {
+                false
+            }
+        };
+        if again {
+            eprintln!("aluminium-gtk: web view {id}: its web process ended ({why:?}); loading the page again");
+            view.load_uri(&url);
+            return;
+        }
+        let failure = WebViewFailure::new(id, url, WebViewFailureReason::ProcessEnded)
+            .detail(format!("{why:?}"));
+        report(shared, state, failure);
+    }
+
     fn send(shared: &Weak<Shared>, event: Event) {
         let Some(shared) = shared.upgrade() else {
             return;
@@ -520,7 +706,17 @@ mod imp {
             }
             webkit6::LoadEvent::Committed => {
                 let url = view.uri().map(|u| u.to_string()).unwrap_or_default();
-                state.borrow_mut().loads.committed(&normalize(&url));
+                {
+                    let mut state = state.borrow_mut();
+                    state.loads.committed(&normalize(&url));
+                    if state.failed.as_deref() == Some(url.as_str()) {
+                        // WebKit's error page for the load that failed:
+                        // no navigation, and a reload tries the address.
+                        return;
+                    }
+                    // A page came: a reload loads it, not what failed.
+                    state.failed = None;
+                }
                 send(shared, Event::WebViewNavigated { id, url });
             }
             webkit6::LoadEvent::Finished => {

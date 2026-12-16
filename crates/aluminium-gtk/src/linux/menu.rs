@@ -42,7 +42,7 @@ use super::{dispatch, Shared};
 use aluminium_core::backend::HeldMenuUpdates;
 use aluminium_core::protocol::{
     Event, Key, MenuItemId, MenuRole, Modifiers, Mutation, NativeMenu, NativeMenuEntry,
-    NativeMenuItem, Shortcut, WidgetId, WindowId,
+    NativeMenuItem, Shortcut, StandardMenuBar, WidgetId, WindowId,
 };
 use gtk4::gdk;
 use gtk4::gio;
@@ -77,6 +77,14 @@ pub(crate) struct Menus {
     context: Option<Rc<Context>>,
     /// A `ShowContextMenu` of the current batch, shown once it is applied.
     pending: Option<PendingContext>,
+    /// `SetStandardMenuBar`: with `None`, Ctrl-Q and Ctrl-W are the app's.
+    standard: StandardMenuBar,
+}
+
+/// `Mutation::SetStandardMenuBar`: GTK's standard bar is no bar, Ctrl-Q
+/// and Ctrl-W, so `None` gives those two keys to the app.
+pub(super) fn set_standard(shared: &Shared, bar: StandardMenuBar) {
+    shared.menus.borrow_mut().standard = bar;
 }
 
 /// A `ShowContextMenu` waiting for the end of its batch.
@@ -535,9 +543,9 @@ fn find_item_mut(menu: &mut NativeMenu, id: MenuItemId) -> Option<&mut NativeMen
 
 /// Keyboard dispatch's menu step (between key equivalents and button
 /// roles): the first enabled bar item, depth first, whose shortcut matches
-/// exactly is chosen as if clicked. Without an app bar, the standard
-/// shortcuts: Ctrl-Q quits and Ctrl-W closes `window`. `true` when the key
-/// was consumed.
+/// exactly is chosen as if clicked. Without an app bar, and unless the app
+/// turned the standard bar off, the standard shortcuts: Ctrl-Q quits and
+/// Ctrl-W closes `window`. `true` when the key was consumed.
 pub(super) fn shortcut(
     shared: &Rc<Shared>,
     window: WindowId,
@@ -545,7 +553,7 @@ pub(super) fn shortcut(
     modifiers: Modifiers,
 ) -> bool {
     let shortcut = Shortcut::new(key, modifiers);
-    let (has_bar, item) = {
+    let (has_bar, standard, item) = {
         let menus = shared.menus.borrow();
         // Menu order from the model, state from the latest updates.
         let item = menus
@@ -556,14 +564,14 @@ pub(super) fn shortcut(
             .filter_map(|item| menus.bar_items.get(&item.id))
             .find(|item| item.enabled && item.shortcut == Some(shortcut))
             .cloned();
-        (menus.bar.is_some(), item)
+        (menus.bar.is_some(), menus.standard, item)
     };
     if let Some(item) = item {
         // As if clicked.
         activate(shared, &item, Some(window));
         return true;
     }
-    if has_bar {
+    if has_bar || standard == StandardMenuBar::None {
         return false;
     }
     let role = if shortcut == Shortcut::primary('q') {
