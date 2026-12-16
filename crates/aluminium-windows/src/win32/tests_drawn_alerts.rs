@@ -243,7 +243,8 @@ fn ui_automation_reads_a_dialog_with_its_parts_in_order() {
     use windows::Win32::UI::Accessibility::{
         CUIAutomation, IUIAutomation, IUIAutomationInvokePattern, IUIAutomationTogglePattern,
         UIA_ButtonControlTypeId, UIA_CheckBoxControlTypeId, UIA_InvokePatternId,
-        UIA_TextControlTypeId, UIA_TogglePatternId, UIA_WindowControlTypeId,
+        UIA_IsDialogPropertyId, UIA_TextControlTypeId, UIA_TogglePatternId,
+        UIA_WindowControlTypeId,
     };
     let _serial = serial();
     let (mut driver, answers, _) = launch(WindowAppearance::Light);
@@ -259,7 +260,7 @@ fn ui_automation_reads_a_dialog_with_its_parts_in_order() {
     .expect("drawn");
     // SAFETY: COM on this thread (the driver initialized it); calls on
     // live objects.
-    let (kind, name, localized, parts) = unsafe {
+    let (kind, name, localized, dialog, parts) = unsafe {
         let automation: IUIAutomation =
             CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).unwrap();
         let root = automation.ElementFromHandle(popup).unwrap();
@@ -277,12 +278,19 @@ fn ui_automation_reads_a_dialog_with_its_parts_in_order() {
             root.CurrentControlType().unwrap(),
             root.CurrentName().unwrap().to_string(),
             root.CurrentLocalizedControlType().unwrap().to_string(),
+            bool::try_from(
+                &root
+                    .GetCurrentPropertyValue(UIA_IsDialogPropertyId)
+                    .unwrap(),
+            )
+            .unwrap_or(false),
             parts,
         )
     };
     assert_eq!(kind, UIA_WindowControlTypeId);
     assert_eq!(name, "Delete the note?");
     assert_eq!(localized, "dialog");
+    assert!(dialog, "IsDialog: a screen reader announces it");
     let expected = [
         ("Delete the note?", UIA_TextControlTypeId),
         ("It cannot be undone.", UIA_TextControlTypeId),

@@ -58,6 +58,7 @@ mod dialogs;
 mod dispatch;
 mod draw;
 mod drawn_alert;
+mod drawn_alert_uia;
 pub(crate) mod driver;
 mod driver_alerts;
 mod driver_fiber;
