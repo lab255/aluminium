@@ -24,8 +24,9 @@
 //!   `HMENU` until wave 6), with checked and disabled items. Choosing an
 //!   item reports `ToolbarAction`. Like a context menu it opens from the
 //!   loop once the core is idle, and an open menu is a snapshot.
-//! * **Search.** A search item is a borderless `EDIT` inside a drawn
-//!   Fluent text box with a search glyph. Edits report
+//! * **Search.** A search item is a borderless `EDIT` over a drawn Fluent
+//!   text box with a search glyph: a sibling of the bar just after it in
+//!   z-order, whose notifications the window passes on. Edits report
 //!   `ToolbarSearchChanged`; Return reports `ToolbarAction`.
 //!   `SetToolbarSearchText` and `FocusToolbarItem` write and focus it
 //!   (`toolbar_search_control`). When the bar is too narrow the field
@@ -41,8 +42,9 @@
 //!   from the content. Focus stays on "…" after its menu closes, and goes
 //!   back to the search button after an opened search closes on Escape.
 //! * **Accessibility.** `command_bar_uia.rs`: a ToolBar with its items as
-//!   buttons (Invoke, or Toggle for a checked item), separators, the
-//!   search field, and "…" as a button with ExpandCollapse.
+//!   buttons (Invoke, or Toggle for a checked item), separators, a
+//!   collapsed search field's button, and "…" as a button with
+//!   ExpandCollapse. An open search field follows the ToolBar.
 
 use std::collections::VecDeque;
 use std::ffi::c_void;
@@ -295,8 +297,11 @@ pub(super) fn set_toolbar(shared: &Rc<Shared>, window: WindowId, toolbar: Option
                 .and_then(|w| w.bar.take());
             if let Some(mut bar) = bar {
                 bar.release();
-                // SAFETY: the bar window and its children are ours.
+                // SAFETY: the bar window and its search field are ours.
                 unsafe {
+                    if !bar.search.0.is_null() {
+                        let _ = DestroyWindow(bar.search);
+                    }
                     let _ = DestroyWindow(bar.hwnd);
                 }
             }
@@ -440,13 +445,19 @@ fn create(shared: &Rc<Shared>, window: WindowId, hwnd: HWND) -> bool {
 /// Create or destroy the search field's `EDIT` to match the toolbar,
 /// keeping one that stays (and its text, focus and caret).
 fn sync_search(shared: &Rc<Shared>, window: WindowId) {
-    let (bar_hwnd, existing, search) = {
+    // The field is a sibling of the bar, just after it in z-order (so in
+    // Tab and UI Automation order), not its child: UI Automation lists a
+    // window's child windows before its virtual children.
+    let (root, existing, search) = {
         let st = shared.state.borrow();
-        let Some(bar) = st.windows.get(&window.0).and_then(|w| w.bar.as_ref()) else {
+        let Some(w) = st.windows.get(&window.0) else {
+            return;
+        };
+        let Some(bar) = w.bar.as_ref() else {
             return;
         };
         (
-            bar.hwnd,
+            w.hwnd,
             bar.search,
             bar.search_index().map(|i| bar.items[i].clone()),
         )
@@ -475,7 +486,7 @@ fn sync_search(shared: &Rc<Shared>, window: WindowId) {
                     0,
                     0,
                     0,
-                    Some(bar_hwnd),
+                    Some(root),
                     Some(HMENU(SEARCH_ID as *mut c_void)),
                     Some(shared.hinstance),
                     None,
@@ -734,7 +745,8 @@ pub(super) fn relayout(shared: &Rc<Shared>, window: WindowId) {
         );
         let _ = InvalidateRect(Some(bar_hwnd), None, false);
     }
-    place_search(shared, window, edit, font, dpi);
+    place_search(shared, window, edit, font, dpi, top);
+    raise_bars(shared);
     update_tab_stop(shared, window);
     if changed {
         super::command_bar_uia::structure_changed(shared, window);
@@ -797,7 +809,14 @@ fn label_measurer(font: HFONT, dpi: u32) -> impl Fn(&str) -> f32 {
 }
 
 /// Place the search `EDIT` in its field, or hide it while collapsed.
-fn place_search(shared: &Rc<Shared>, window: WindowId, edit: HWND, font: HFONT, dpi: u32) {
+fn place_search(
+    shared: &Rc<Shared>,
+    window: WindowId,
+    edit: HWND,
+    font: HFONT,
+    dpi: u32,
+    top: i32,
+) {
     if edit.0.is_null() {
         return;
     }
@@ -819,7 +838,8 @@ fn place_search(shared: &Rc<Shared>, window: WindowId, edit: HWND, font: HFONT, 
     let line = line_height_px(font).max(1);
     let left = field.left + to_px(SEARCH_INSET, dpi);
     let right = field.right - to_px(SEARCH_GLYPH_ROOM, dpi);
-    let top = field.top + (field.bottom - field.top - line) / 2;
+    // In the window's client area: the bar is `top` pixels down.
+    let top = top + field.top + (field.bottom - field.top - line) / 2;
     // SAFETY: a live EDIT of this thread.
     unsafe {
         let _ = SetWindowPos(
@@ -877,14 +897,14 @@ fn update_tab_stop(shared: &Rc<Shared>, window: WindowId) {
 /// Keep every bar first among its window's children, after a batch
 /// placed widgets.
 pub(super) fn raise_bars(shared: &Shared) {
-    let bars: Vec<HWND> = shared
+    let bars: Vec<(HWND, HWND)> = shared
         .state
         .borrow()
         .windows
         .values()
-        .filter_map(|w| w.bar.as_ref().map(|b| b.hwnd))
+        .filter_map(|w| w.bar.as_ref().map(|b| (b.hwnd, b.search)))
         .collect();
-    for bar in bars {
+    for (bar, search) in bars {
         // SAFETY: live child windows of this thread.
         unsafe {
             let _ = SetWindowPos(
@@ -896,8 +916,47 @@ pub(super) fn raise_bars(shared: &Shared) {
                 0,
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
             );
+            // The search field right after the bar: above it, and next in
+            // Tab and UI Automation order.
+            if !search.0.is_null() {
+                let _ = SetWindowPos(
+                    search,
+                    Some(bar),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+            }
         }
     }
+}
+
+/// The window procedure's messages from a command bar's search field,
+/// which is a child of the window: its notifications and colours go to
+/// the bar. `None` for any other message.
+pub(super) fn search_message(
+    shared: &Shared,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> Option<LRESULT> {
+    if msg != WM_COMMAND && msg != WM_CTLCOLOREDIT {
+        return None;
+    }
+    let from = HWND(lparam.0 as *mut c_void);
+    if from.0.is_null() {
+        return None;
+    }
+    let bar = {
+        let st = shared.state.try_borrow().ok()?;
+        st.windows
+            .values()
+            .find_map(|w| w.bar.as_ref().filter(|b| b.search == from).map(|b| b.hwnd))?
+    };
+    // SAFETY: a message to a live window of this thread.
+    Some(unsafe { SendMessageW(bar, msg, Some(wparam), Some(lparam)) })
 }
 
 /// The window was resized, rescaled or restyled: its bar follows.

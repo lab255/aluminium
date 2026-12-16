@@ -8,8 +8,9 @@
 //!   it is disabled, focused and placed as the bar shows it. A separator
 //!   is a Separator.
 //! * A search field collapsed to its button is a Button that opens it. An
-//!   open search field is its own `EDIT`, a child window of the bar that
-//!   UI Automation finds itself (named for the item).
+//!   open search field is its own `EDIT`, named for the item: a window
+//!   just after the bar's (UI Automation lists a window's child windows
+//!   before its virtual children, so it is not the bar's child).
 //! * "…" is a Button named "See more" with the ExpandCollapse pattern:
 //!   expanded while its menu is open. The menu is the system's.
 //!
@@ -77,10 +78,6 @@ enum Role {
     Separator,
     /// A collapsed search field's button.
     Search,
-    /// An open search field: its `EDIT` window, hosted here so it is in
-    /// its place among the bar's children (its own provider answers for
-    /// it).
-    SearchField,
     Overflow,
 }
 
@@ -93,8 +90,6 @@ struct Element {
     enabled: bool,
     /// Its rectangle on the screen, pixels.
     rect: (i32, i32, i32, i32),
-    /// The window it hosts (an open search field's `EDIT`).
-    host: isize,
 }
 
 /// What the bar reports, read on the UI thread.
@@ -137,7 +132,6 @@ fn snapshot(bar: &CommandBar, dpi: u32) -> Snapshot {
                 },
                 _,
             ) => Role::Search,
-            (Slot::Search { .. }, _) if !bar.search.0.is_null() => Role::SearchField,
             (Slot::Search { .. }, _) => continue,
             (_, Some(ToolbarItemKind::Separator)) => Role::Separator,
             (_, Some(ToolbarItemKind::Button)) => match item.and_then(|i| i.checked) {
@@ -174,11 +168,6 @@ fn snapshot(bar: &CommandBar, dpi: u32) -> Snapshot {
                 r.right - r.left,
                 r.bottom - r.top,
             ),
-            host: if role == Role::SearchField {
-                bar.search.0 as isize
-            } else {
-                0
-            },
         });
     }
     // SAFETY: plain query, on the UI thread (whose focus it is).
@@ -493,10 +482,6 @@ impl IRawElementProviderSimple_Impl for Item_Impl {
     fn GetPropertyValue(&self, property: UIA_PROPERTY_ID) -> Result<VARIANT> {
         let (s, role) = self.read()?;
         let e = &s.elements[self.index];
-        if role == Role::SearchField {
-            // The hosted EDIT's own provider answers.
-            return Ok(VARIANT::default());
-        }
         let separator = role == Role::Separator;
         Ok(match property {
             p if p == UIA_ControlTypePropertyId => VARIANT::from(if separator {
@@ -526,12 +511,7 @@ impl IRawElementProviderSimple_Impl for Item_Impl {
     }
 
     fn HostRawElementProvider(&self) -> Result<IRawElementProviderSimple> {
-        let (s, _) = self.read()?;
-        match s.elements[self.index].host {
-            0 => none(), // not a window of its own
-            // SAFETY: the bar's EDIT, live while the bar keeps this layout.
-            host => unsafe { UiaHostProviderFromHwnd(HWND(host as *mut _)) },
-        }
+        none() // not a window of its own
     }
 }
 
@@ -551,9 +531,6 @@ impl IRawElementProviderFragment_Impl for Item_Impl {
     }
 
     fn GetRuntimeId(&self) -> Result<*mut SAFEARRAY> {
-        if self.read()?.1 == Role::SearchField {
-            return Ok(std::ptr::null_mut()); // the hosted window's
-        }
         let id = [
             UiaAppendRuntimeId as i32,
             (self.generation & 0x7fff_ffff) as i32,

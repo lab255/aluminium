@@ -552,8 +552,9 @@ fn ui_automation_sees_a_toolbar_with_its_items_and_their_states() {
     use windows::Win32::UI::Accessibility::{
         CUIAutomation, ExpandCollapseState_Collapsed, IUIAutomation,
         IUIAutomationExpandCollapsePattern, IUIAutomationInvokePattern, IUIAutomationTogglePattern,
-        ToggleState_On, UIA_ButtonControlTypeId, UIA_ExpandCollapsePatternId, UIA_InvokePatternId,
-        UIA_SeparatorControlTypeId, UIA_TogglePatternId, UIA_ToolBarControlTypeId,
+        ToggleState_On, UIA_ButtonControlTypeId, UIA_EditControlTypeId,
+        UIA_ExpandCollapsePatternId, UIA_InvokePatternId, UIA_SeparatorControlTypeId,
+        UIA_TogglePatternId, UIA_ToolBarControlTypeId,
     };
     let _serial = serial();
     let log = Log::default();
@@ -562,7 +563,7 @@ fn ui_automation_sees_a_toolbar_with_its_items_and_their_states() {
     let bar = driver.toolbar_hwnd(W).unwrap();
     // SAFETY: COM on this thread (the driver initialized it); calls on
     // live objects.
-    let (kinds, names, enabled, toggled, collapsed) = unsafe {
+    let (kinds, names, enabled, toggled, collapsed, after) = unsafe {
         let automation: IUIAutomation =
             CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).unwrap();
         let root = automation.ElementFromHandle(bar).unwrap();
@@ -597,12 +598,19 @@ fn ui_automation_sees_a_toolbar_with_its_items_and_their_states() {
             names.push(name);
             child = walker.GetNextSiblingElement(&e).ok();
         }
-        (kinds, names, enabled, toggled, collapsed)
+        // The open search field comes right after the toolbar.
+        let after = walker.GetNextSiblingElement(&root).ok().map(|e| {
+            (
+                e.CurrentName().unwrap().to_string(),
+                e.CurrentControlType().unwrap(),
+            )
+        });
+        (kinds, names, enabled, toggled, collapsed, after)
     };
     assert_eq!(
-        &names[..5],
-        ["Add", "Delete", "Share", "", "Bold"],
-        "the commands in bar order: {names:?}"
+        names,
+        ["Add", "Delete", "Share", "", "Bold", "See more"],
+        "the commands in bar order"
     );
     assert_eq!(kinds[0], UIA_ButtonControlTypeId);
     assert_eq!(kinds[3], UIA_SeparatorControlTypeId);
@@ -613,9 +621,10 @@ fn ui_automation_sees_a_toolbar_with_its_items_and_their_states() {
         Some(true),
         "\"…\" is an expandable button, collapsed"
     );
-    assert!(
-        names.iter().any(|n| n == "Search"),
-        "the search field is in the bar: {names:?}"
+    assert_eq!(
+        after,
+        Some(("Search".to_string(), UIA_EditControlTypeId)),
+        "the search field follows the toolbar"
     );
     driver.pump(SETTLE);
     assert_eq!(*log.borrow(), ["add"], "Invoke runs the command");

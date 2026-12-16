@@ -804,6 +804,10 @@ pub(super) fn handle_top_level(
     if let Some(result) = super::chrome::handle(shared, hwnd, msg, wparam, lparam) {
         return Some(result);
     }
+    // A command bar's search field reports to its bar.
+    if let Some(result) = super::command_bar::search_message(shared, msg, wparam, lparam) {
+        return Some(result);
+    }
     match msg {
         m if m == dialog_message() => {
             show_pending(shared);
