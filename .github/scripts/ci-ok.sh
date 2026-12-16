@@ -8,7 +8,7 @@
 # `needs`) fails.
 set -uo pipefail
 
-REQUIRED=(check native bench msrv deny typescript)
+REQUIRED=(check native bench msrv deny typescript rebaseline)
 
 if [[ -z ${NEEDS_JSON:-} ]] || ! jq -e 'type == "object"' >/dev/null 2>&1 <<<"$NEEDS_JSON"; then
   echo "::error::NEEDS_JSON is not the needs object"
