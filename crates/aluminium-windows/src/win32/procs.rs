@@ -924,6 +924,10 @@ pub(super) fn handle_top_level(
             None
         }
         WM_ACTIVATE => on_activate(shared, hwnd, wparam),
+        m if m != 0 && m == super::tray::popover_deactivated_message() => {
+            super::tray::on_popover_deactivated(shared, hwnd);
+            Some(LRESULT(0))
+        }
         WM_SETFOCUS => on_set_focus(shared, hwnd),
         WM_GETMINMAXINFO => on_minmax(shared, hwnd, lparam),
         WM_DPICHANGED => on_dpi_changed(shared, hwnd, wparam, lparam),
@@ -954,6 +958,7 @@ fn on_activate(shared: &Rc<Shared>, hwnd: HWND, wparam: WPARAM) -> Option<LRESUL
     let id = shared.state.borrow().window_ids.get(&key(hwnd)).copied()?;
     if loword_w(wparam) == WA_INACTIVE {
         super::pointer::window_deactivated(shared, hwnd);
+        super::tray::window_deactivated(shared, hwnd);
         // SAFETY: plain query.
         let focus = unsafe { GetFocus() };
         if is_live_child(hwnd, focus) {

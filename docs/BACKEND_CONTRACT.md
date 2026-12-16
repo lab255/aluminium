@@ -2243,8 +2243,15 @@ Without it:
   gives 0, 0 leaves it centred in the work area. On Wayland a client cannot
   place a window: it is `Centered`, which is where the compositor puts it.
   Losing key is the window's `is-active` going false.
-* **Win32** is not done yet (phase 5b-7 open item): the window opens where
-  Windows puts a new one, and losing activation does not close it.
+* **Win32** opens a small ordinary window at the icon's rectangle
+  (`Shell_NotifyIconGetRect`): above the icon when it is in the monitor's
+  lower half, below it otherwise, its left edge at the icon's, kept inside
+  the monitor's work area (a taskbar at the left or right puts it beside
+  the taskbar). An icon the shell gives no rectangle for (hidden in the
+  overflow flyout of an older shell, or no notification area) leaves it
+  `Centered` on the primary display. Losing key is `WM_ACTIVATE` with
+  `WA_INACTIVE`; the close request is posted, and goes if the window is
+  not active again by then.
 
 ## Window focus and activation
 

@@ -757,10 +757,15 @@ pub(super) fn create_window(
     // Where the app placed it, once its frame is final. A move to a
     // display of another DPI resizes the window (`WM_DPICHANGED`), so it
     // is kept inside the work area again at the new size.
-    place_window(hwnd, placement, anchor);
+    // A status item's popover goes at its tray icon (`tray.rs`), once.
+    let place = |hwnd| match placement {
+        WindowPlacement::StatusItem { id } => super::tray::place_popover(shared, hwnd, id),
+        _ => place_window(hwnd, placement, anchor),
+    };
+    place(hwnd);
     // SAFETY: hwnd is live.
     if placement != WindowPlacement::Auto && unsafe { GetDpiForWindow(hwnd) } != dpi {
-        place_window(hwnd, placement, anchor);
+        place(hwnd);
     }
     // An accessory app's windows have no taskbar button (`services.rs`).
     super::services::window_created(shared, hwnd);
