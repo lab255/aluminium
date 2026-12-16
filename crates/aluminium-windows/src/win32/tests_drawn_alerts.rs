@@ -48,8 +48,8 @@ thread_local! {
 const RED: Rgba = Rgba::rgb(220, 30, 30);
 const BLUE: Rgba = Rgba::rgb(30, 30, 220);
 
-/// A window with an Ask button (the alert in `NEXT`), a text field and a
-/// block of colour, red until `blue`.
+/// A window with an Ask button (the alert in `NEXT`), a label, a text field
+/// and a block of colour, red until `blue`.
 fn app(answers: Answers, appearance: WindowAppearance, blue: Signal<bool>) -> App {
     App::new().window(
         Window::new("Drawn", move || {
@@ -61,6 +61,7 @@ fn app(answers: Answers, appearance: WindowAppearance, blue: Signal<bool>) -> Ap
                     let options = NEXT.with(|n| n.borrow_mut().take()).expect("an alert");
                     show_alert_with_answer(options, move |a| answers.borrow_mut().push(a));
                 }))
+                .child(Text::new("Your changes are kept until you leave."))
                 .child(TextInput::new().a11y_label("Name"))
                 .child(
                     Surface::new()
@@ -606,14 +607,16 @@ fn the_window_under_a_drawn_alert_shows_at_its_new_scale() {
     let (w, h, shown) = capture(popup);
     let (ow, oh, window) = capture(owner);
     assert_eq!((w, h), (ow, oh), "the dialog covers the window");
-    // The Ask button and the field, above the card and its shadow: their
-    // labels and frames, as drawn now.
+    // The label, the Ask button and the field, above the card and its
+    // shadow, as drawn now. (The label is what went stale: a static
+    // control keeps the font it was given, which was the old DPI's when
+    // the resize inside the DPI change printed the backdrop.)
     let (layout, _) = parts_of(&driver.session().shared, popup).unwrap();
     let above = (layout.card.y - 12).min(h);
     let origin = client_on_screen(owner);
     let mut total = 0;
     let mut wrong = 0;
-    for kind in [WidgetKind::Button, WidgetKind::TextInput] {
+    for kind in [WidgetKind::Label, WidgetKind::Button, WidgetKind::TextInput] {
         let r = screen_rect(driver.hwnd(nth(&driver, kind, 0)).unwrap());
         for y in (r.top - origin.top).max(0)..(r.bottom - origin.top).min(above) {
             for x in (r.left - origin.left).max(0)..(r.right - origin.left).min(w) {
