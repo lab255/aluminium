@@ -124,6 +124,20 @@ pub(super) fn before_dispatch(shared: &Rc<Shared>, root: HWND, msg: &MSG) -> Key
         return KeyRoute::Normal;
     };
     let modifiers = modifiers_now();
+    // The command bar: its buttons, its search field (typed into as a text
+    // input is) and F6 between the bar and the content.
+    let bar = super::command_bar::route_key(shared, root, key, modifiers, || {
+        match focused_key(WidgetKind::TextInput, key, modifiers) {
+            FocusedKey::Consumed => KeyRoute::Normal,
+            FocusedKey::ThenContinue => {
+                KeyRoute::ThenButtons(key, modifiers, root_modal(shared, root))
+            }
+            FocusedKey::Continue => buttons_or_normal(shared, root, key, modifiers),
+        }
+    });
+    if let Some(route) = bar {
+        return route;
+    }
     let behind_modal;
     let focused = {
         let Ok(st) = shared.state.try_borrow() else {

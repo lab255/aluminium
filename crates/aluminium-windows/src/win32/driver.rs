@@ -19,7 +19,7 @@ use aluminium_core::inspect::{
 };
 use aluminium_core::protocol::{
     Appearance, ButtonStyle, ControlSize, CursorKind, Environment, Event, Key, Modifiers,
-    NativeParent, PointerButton, Rect, StatusItemId, TextMeasurer, Truncation, WidgetId,
+    NativeParent, PointerButton, Rect, StatusItemId, TextMeasurer, ToolbarItemId, Truncation, WidgetId,
     WidgetKind, WindowId,
 };
 use aluminium_core::{AluError, App, UiCore};
@@ -133,6 +133,7 @@ impl Win32TestDriver {
         *session.shared.dialog_responses.borrow_mut() = Some(Default::default());
         // Likewise a context menu nobody armed an answer for is dismissed.
         *session.shared.context_responses.borrow_mut() = Some(Default::default());
+        *session.shared.bar_menu_responses.borrow_mut() = Some(Default::default());
         // And an alert nobody armed an answer for is dismissed.
         *session.shared.alert_responses.borrow_mut() = Some(Default::default());
         // Pages report what they receive (`page_messages`). Web views get
@@ -442,7 +443,11 @@ impl Win32TestDriver {
         let dpi = st.windows.get(&w.window.0).map_or(96, |d| d.dpi);
         let window = st.windows.get(&w.window.0)?;
         let (parent, scroll_offset_px) = match w.parent {
-            NativeParent::Window(win) => (st.windows.get(&win.0)?.hwnd, 0),
+            // The window's content starts below its command bar.
+            NativeParent::Window(win) => (
+                st.windows.get(&win.0)?.hwnd,
+                -super::command_bar::content_top_px(&st, win),
+            ),
             NativeParent::SurfaceContent(s) => (st.widgets.get(&s.0)?.hwnd, 0),
             NativeParent::ScrollContent(s) => {
                 let p = st.widgets.get(&s.0)?;
@@ -489,7 +494,7 @@ impl Win32TestDriver {
         let edge = |px: i32| (f64::from(px) / scale) as f32;
         let (left, top) = (edge(corners[0].x), edge(corners[0].y));
         let (origin_x, origin_y) = if in_window {
-            (0.0, 0.0)
+            (0.0, edge(super::command_bar::content_top_px(&st, w.window)))
         } else {
             (edge(corners[2].x), edge(corners[2].y - scroll_offset_px))
         };
@@ -503,7 +508,7 @@ impl Win32TestDriver {
 
     /// Replace an EDIT's text as typing would: select everything, then
     /// replace the selection (undoable, raises `EN_CHANGE` once).
-    fn type_into(&self, hwnd: HWND, text: &str) {
+    pub(super) fn type_into(&self, hwnd: HWND, text: &str) {
         let text_w = wide(text);
         // SAFETY: hwnd is a live EDIT; the string outlives the call.
         unsafe {
@@ -579,7 +584,7 @@ fn mouse_lparam(x: i32, y: i32) -> LPARAM {
 }
 
 /// Make the top-level window holding `hwnd` this thread's active window.
-fn activate_root(hwnd: HWND) {
+pub(super) fn activate_root(hwnd: HWND) {
     // SAFETY: plain window-manager calls on a live window of this thread.
     unsafe {
         let root = GetAncestor(hwnd, GA_ROOT);
@@ -872,6 +877,10 @@ impl BackendTestDriver for Win32TestDriver {
         self.click_status_item_with(id, button)
     }
 
+    fn click_toolbar_item(&mut self, window: WindowId, item: ToolbarItemId) -> DriverResult {
+        self.click_toolbar(window, item)
+    }
+
     fn simulate_quit_request(&mut self) -> DriverResult<bool> {
         Ok(self.quit_request())
     }
@@ -1138,7 +1147,7 @@ impl BackendTestDriver for Win32TestDriver {
 }
 
 /// How long a hook pumps to deliver what it posted.
-const HOOK_SETTLE: Duration = Duration::from_millis(100);
+pub(super) const HOOK_SETTLE: Duration = Duration::from_millis(100);
 
 /// The conformance suite's driver hooks (`aluminium_testkit::native::hooks`).
 /// Each sends its input through the message queue the way Windows
@@ -1174,6 +1183,8 @@ impl Win32TestDriver {
         unsafe {
             let _ = ScreenToClient(root, &mut point);
         }
+        // Window space is the content's: below the command bar.
+        point.y -= super::command_bar::content_top_px(&self.session.shared.state.borrow(), window);
         Ok((window, (point.x as f32 / scale, point.y as f32 / scale)))
     }
 
@@ -1427,9 +1438,11 @@ impl Win32TestDriver {
             .window_hwnd(window)
             .ok_or_else(|| format!("no window {window:?}"))?;
         let scale = self.window_scale(window);
+        // Window space is the content's: below the command bar.
+        let top = super::command_bar::content_top_px(&self.session.shared.state.borrow(), window);
         let mut point = POINT {
             x: (x * scale).round() as i32,
-            y: (y * scale).round() as i32,
+            y: (y * scale).round() as i32 + top,
         };
         // SAFETY: point is valid for reads and writes.
         unsafe {
@@ -1446,6 +1459,20 @@ impl Win32TestDriver {
         modifiers: Modifiers,
     ) -> Result<(), String> {
         let (screen, root) = self.screen_point(window, at)?;
+        self.mouse_at(root, screen, msg, modifiers)
+            .map_err(|()| format!("the point {at:?} is not over {window:?}"))
+    }
+
+    /// Post mouse message `msg` at screen point `screen` to whatever is
+    /// there in top-level window `root` (or has the capture), the cursor
+    /// moved there first; `Err` when the point is not over `root`.
+    pub(super) fn mouse_at(
+        &mut self,
+        root: HWND,
+        screen: POINT,
+        msg: u32,
+        modifiers: Modifiers,
+    ) -> Result<(), ()> {
         activate_root(root);
         self.driving_pointer = true;
         // SAFETY: plain cursor and hit-test calls; posting to a live window
@@ -1471,7 +1498,7 @@ impl Win32TestDriver {
             };
             let ours = GetAncestor(target, GA_ROOT) == root || !capture.0.is_null();
             if target.0.is_null() || !ours {
-                return Err(format!("the point {at:?} is not over {window:?}"));
+                return Err(());
             }
             let mut client = screen;
             let _ = ScreenToClient(target, &mut client);

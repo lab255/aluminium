@@ -52,12 +52,15 @@ mod behind;
 mod capture;
 mod chrome;
 mod comctl;
+mod command_bar;
+mod command_bar_uia;
 mod dialogs;
 mod dispatch;
 mod draw;
 pub(crate) mod driver;
 mod driver_alerts;
 mod driver_fiber;
+pub(crate) mod driver_toolbar;
 pub(crate) mod driver_kinds;
 mod environment;
 mod focus;
@@ -336,6 +339,7 @@ impl Session {
             dialog_responses: RefCell::new(None),
             menus: RefCell::new(Default::default()),
             context_responses: RefCell::new(None),
+            bar_menu_responses: RefCell::new(None),
             alerts: RefCell::new(Default::default()),
             alert_responses: RefCell::new(None),
             environment: Cell::new(Default::default()),
@@ -664,6 +668,12 @@ fn register_classes(hinstance: HINSTANCE) -> Result<(), AluError> {
     register(
         chrome::CAPTION_CLASS,
         chrome::caption_proc,
+        HBRUSH::default(),
+    )?;
+    // The bar paints its whole client area in WM_PAINT and skips erasing.
+    register(
+        command_bar::BAR_CLASS,
+        command_bar::bar_proc,
         HBRUSH::default(),
     )?;
     Ok(())

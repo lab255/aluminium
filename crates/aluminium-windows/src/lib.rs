@@ -77,6 +77,8 @@
 
 mod capabilities;
 #[cfg(any(target_os = "windows", test))]
+mod command_bar_logic;
+#[cfg(any(target_os = "windows", test))]
 mod logic;
 #[cfg(any(target_os = "windows", test))]
 mod menu_logic;
@@ -89,6 +91,8 @@ mod win32;
 pub use win32::driver::Win32TestDriver;
 #[cfg(target_os = "windows")]
 pub use win32::driver_kinds::StatusItemReadback;
+#[cfg(target_os = "windows")]
+pub use win32::driver_toolbar::{ToolbarFocus, ToolbarItemReadback};
 #[cfg(target_os = "windows")]
 pub use win32::log_view::LogStats;
 

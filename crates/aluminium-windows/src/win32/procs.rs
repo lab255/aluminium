@@ -30,7 +30,7 @@ use super::widgets::{
     update_trackbar_pos,
 };
 use super::{DEFAULT_WHEEL_LINES, SLIDER_TICKS, TBM_GETPOS};
-use crate::logic::{to_pt, to_px};
+use crate::logic::to_px;
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -874,19 +874,27 @@ pub(super) fn handle_top_level(
             if wparam.0 as u32 == SIZE_MINIMIZED {
                 return Some(LRESULT(0));
             }
-            let (id, dpi) = {
+            // The content is the client area below the command bar.
+            let (id, (width, height)) = {
                 let st = shared.state.borrow();
                 let id = st.window_ids.get(&key(hwnd)).copied()?;
-                (id, st.windows.get(&id.0).map(|w| w.dpi).unwrap_or(96))
+                let size = super::command_bar::content_size(
+                    &st,
+                    id,
+                    loword_l(lparam),
+                    hiword_l(lparam),
+                );
+                (id, size)
             };
             dispatch_event(
                 shared,
                 Event::WindowResized {
                     window: id,
-                    width: to_pt(loword_l(lparam), dpi),
-                    height: to_pt(hiword_l(lparam), dpi),
+                    width,
+                    height,
                 },
             );
+            super::command_bar::window_changed(shared, id);
             // Maximising or restoring moves a custom title band's frame.
             super::chrome::refresh(shared, hwnd);
             Some(LRESULT(0))
@@ -1275,17 +1283,19 @@ pub(super) fn on_minmax(shared: &Rc<Shared>, hwnd: HWND, lparam: LPARAM) -> Opti
     if lparam.0 == 0 {
         return None;
     }
-    let (min_w, min_h, dpi, style) = {
+    let (min_w, min_h, dpi, style, bar) = {
         let st = shared.state.borrow();
         let id = st.window_ids.get(&key(hwnd)).copied()?;
         let w = st.windows.get(&id.0)?;
-        (w.min_width, w.min_height, w.dpi, w.style)
+        let bar = super::command_bar::content_top_px(&st, id);
+        (w.min_width, w.min_height, w.dpi, w.style, bar)
     };
+    // The command bar is above the content's minimum.
     let mut rect = RECT {
         left: 0,
         top: 0,
         right: to_px(min_w, dpi),
-        bottom: to_px(min_h, dpi),
+        bottom: to_px(min_h, dpi) + bar,
     };
     super::chrome::adjust_window_rect(
         &mut rect,
@@ -1367,6 +1377,7 @@ pub(super) fn on_dpi_changed(
     }
     refresh_window_widgets(shared, id);
     super::chrome::refresh(shared, hwnd);
+    super::command_bar::window_changed(shared, id);
     Some(LRESULT(0))
 }
 
