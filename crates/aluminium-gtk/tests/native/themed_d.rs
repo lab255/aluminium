@@ -422,4 +422,32 @@ fn only_a_silent_group_is_read_in_place() {
             "{what}: {ours}"
         );
     }
+    // A group GTK makes a focus stop (here behind the app's back) is read as
+    // one, focused, with the field inside it: never flattened away.
+    let mut driver = boot(App::new().window(Window::new("Chrome", || {
+        let chrome = Surface::new()
+            .a11y_role(AccessibilityRole::Group)
+            .child(TextInput::new().a11y_label("Inside"));
+        Column::new().padding(12.0).child(chrome).into()
+    })));
+    let group = driver
+        .widgets()
+        .into_iter()
+        .filter(|(_, kind)| *kind == WidgetKind::Surface)
+        .map(|(id, _)| id)
+        .find(|id| {
+            driver
+                .native_widget(*id)
+                .is_some_and(|w| w.accessible_role() == gtk4::AccessibleRole::Group)
+        })
+        .expect("the group");
+    let native = driver.native_widget(group).expect("its widget");
+    native.set_focusable(true);
+    native.grab_focus();
+    driver.pump(SETTLE);
+    let ours = tree(&driver);
+    assert!(
+        ours.contains("\n  group focusable focused\n    text-field \"Inside\""),
+        "{ours}"
+    );
 }

@@ -1138,9 +1138,13 @@ pub(crate) mod atspi {
             // while the widget is in a window, so a surface the app names
             // later could only become a group by leaving the window, which
             // takes the focus and input method from the field inside.
-            // Anything but that silent group prints as it is.
+            // Anything but that silent group prints as it is, and so does a
+            // group the keyboard can reach: whatever the app asked for, a
+            // focus stop is an element.
             if item.presentational
                 && role_name == "group"
+                && !has(states, FOCUSABLE)
+                && !has(states, FOCUSED)
                 && bus.string_property(&control, "Name").is_empty()
                 && bus.string_property(&control, "Description").is_empty()
             {
