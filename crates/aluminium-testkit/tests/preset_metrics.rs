@@ -97,43 +97,25 @@ mod native {
         Height,
         /// A switch's width.
         Width,
+        /// The chrome's width (what a control adds to its text) of a check
+        /// box or radio row, a drop-down and a text or number field: what
+        /// content-fit and clipped-text checks lay out with.
+        ChromeWidth,
     }
 
-    /// The preset differs from the backend here on purpose.
-    const DELIBERATE: &str = "deliberate";
     /// Phase 5c looked at it and left it, for the reason given.
     const KEPT: &str = "kept by phase 5c";
 
     /// The differences known, with their reasons. Phase 5c (coordinator's
-    /// ruling): a check box, radio group or switch is held to WCAG 2.5.8's
-    /// 24 pt (`polish::hit_targets`), not the button height, and the preset
-    /// takes the control's native size; so GNOME's check row (26), radio
-    /// row (35) and switch (46 × 26) now match GTK and have no entry.
+    /// rulings): a preset matches what its backend draws. Check box, radio
+    /// group and switch are held to WCAG 2.5.8's 24 pt
+    /// (`polish::hit_targets`), not the button height, and take the
+    /// control's native size: GNOME's 26 pt check row, 35 pt radio row and
+    /// 46 × 26 switch, Win32's 22 pt rows and 48 × 26 switch. Chrome widths
+    /// are the backend's: GNOME's rows 30, drop-down 42, text field 18,
+    /// spin button 106; Win32's rows 19. None of those has an entry. What
+    /// is left differs on purpose:
     const KNOWN: &[(Preset, WidgetKind, Dim, &str, &str)] = &[
-        // Windows' indicator rows stay at Fluent's 32 pt: the ruling gave
-        // phase 5c the GNOME preset only; the Win32 sizes this run prints
-        // go to the coordinator.
-        (
-            Preset::Windows,
-            WidgetKind::Checkbox,
-            Dim::Height,
-            DELIBERATE,
-            "a row at Fluent's 32 pt hit target (Win32's own size: coordinator's call)",
-        ),
-        (
-            Preset::Windows,
-            WidgetKind::RadioGroup,
-            Dim::Height,
-            DELIBERATE,
-            "a row at Fluent's 32 pt hit target (Win32's own size: coordinator's call)",
-        ),
-        (
-            Preset::Windows,
-            WidgetKind::Switch,
-            Dim::Height,
-            DELIBERATE,
-            "at Fluent's 32 pt hit target (Win32's own size: coordinator's call)",
-        ),
         // The Win32 backend draws Fluent controls at Win32 sizes (24 to
         // 28 pt), below WinUI 3's 32 pt standard the preset models. The
         // preset follows WinUI, the design target; the backend's drawn
@@ -173,12 +155,14 @@ mod native {
             KEPT,
             "Win32 measures 24, Fluent's standard is 32 (the backend moves, WS-5)",
         ),
+        // WinUI's drop-down reserves 32 pt for its chevron; the drawn Win32
+        // select draws 27 and grows to 32 in wave 6 (WS-5).
         (
             Preset::Windows,
-            WidgetKind::Switch,
-            Dim::Width,
+            WidgetKind::Select,
+            Dim::ChromeWidth,
             KEPT,
-            "Win32 measures 48, the preset 40 (with the Windows indicator sizes, coordinator's call)",
+            "Win32 draws 27, WinUI's chevron area is 32 (the drawn select grows, wave 6)",
         ),
         // A progress bar is no hit target: the preset's 12 pt is the
         // core default's frame, GTK draws an 8 pt trough in it.
@@ -210,6 +194,15 @@ mod native {
             Dim::LabelChrome => (kind == WidgetKind::Label).then(|| format!("{}", m.chrome.width)),
             Dim::Height => (kind != WidgetKind::Label).then(|| format!("{}", height(m, body))),
             Dim::Width => (kind == WidgetKind::Switch).then(|| format!("{:?}", m.default_width)),
+            Dim::ChromeWidth => matches!(
+                kind,
+                WidgetKind::Checkbox
+                    | WidgetKind::RadioGroup
+                    | WidgetKind::Select
+                    | WidgetKind::TextInput
+                    | WidgetKind::NumberInput
+            )
+            .then(|| format!("{}", m.chrome.width)),
         }
     }
 
@@ -230,7 +223,13 @@ mod native {
                 row(&n),
                 row(&p)
             );
-            for dim in [Dim::Insets, Dim::LabelChrome, Dim::Height, Dim::Width] {
+            for dim in [
+                Dim::Insets,
+                Dim::LabelChrome,
+                Dim::Height,
+                Dim::Width,
+                Dim::ChromeWidth,
+            ] {
                 let (Some(have), Some(want)) = (
                     value(dim, kind, &n, native_body),
                     value(dim, kind, &p, preset_body),
