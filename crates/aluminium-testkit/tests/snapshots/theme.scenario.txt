@@ -314,7 +314,7 @@ window 1 "Kit Playground" 960x560
       Label #774 "Sync" [0,590 0x0] hidden
       Label #775 "Sync" [12,688 0x0] hidden
       Label #776 "Sync" [12,698 37x20]
-      Surface #777 [533,696 54x24]
+      Surface #777 [539,696 48x24]
         Surface #778 [0,0 48x24]
           Surface #779 [26,2 20x20]
       Surface #780 [0,750 445x32]
@@ -1022,7 +1022,7 @@ window 1 "Kit Playground" 960x560
       Label #774 "Sync" [0,590 0x0] hidden
       Label #775 "Sync" [12,688 0x0] hidden
       Label #776 "Sync" [14,721 39x21]
-      Surface #777 [531,716 54x31]
+      Surface #777 [523,716 62x31]
         Surface #778 [0,0 62x31]
           Surface #779 [33,2 27x27]
       Surface #780 [0,777 429x39]
@@ -1730,7 +1730,7 @@ window 1 "Kit Playground" 960x560
       Label #774 "Sync" [0,590 0x0] hidden
       Label #775 "Sync" [12,688 0x0] hidden
       Label #776 "Sync" [14,721 39x21]
-      Surface #777 [531,716 54x31]
+      Surface #777 [523,716 62x31]
         Surface #778 [0,0 62x31]
           Surface #779 [33,2 27x27]
       Surface #780 [0,777 429x39]
@@ -2438,7 +2438,7 @@ window 1 "Kit Playground" 960x560
       Label #774 "Sync" [0,590 0x0] hidden
       Label #775 "Sync" [12,688 0x0] hidden
       Label #776 "Sync" [12,698 37x20]
-      Surface #777 [533,696 54x24]
+      Surface #777 [539,696 48x24]
         Surface #778 [0,0 48x24]
           Surface #779 [26,2 20x20]
       Surface #780 [0,750 445x32]

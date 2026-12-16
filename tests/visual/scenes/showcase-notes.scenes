@@ -13,11 +13,12 @@ scene compact
   expect-hidden "Library"
   expect-shown "Release notes"
 
-# Delete (the Delete key) asks first; the suppression checkbox makes it an
-# in-window dialog.
+# Delete (the Delete key) asks first, with the platform's own alert, left
+# up for the capture.
 scene delete-alert
+  alert hold
   key Delete
-  expect-shown "Don’t ask again"
+  expect-alert "Delete “Design review”?"
 
 # The Trash starts empty.
 scene empty-folder
@@ -32,8 +33,8 @@ scene sidebar-collapsed
 # Deleted, with the toast that offers to undo it. A capture holds the
 # app's timers, so the toast stays.
 scene delete-toast
+  alert 0
   key Delete
-  click "Delete"
   expect-shown "Note moved to Trash"
   expect-absent "Design review"
 

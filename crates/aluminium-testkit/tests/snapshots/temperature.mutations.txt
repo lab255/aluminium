@@ -1,6 +1,6 @@
 # Mutation stream of temperature-rs: init, then its scenario.
 > init
-CreateWindow { window: WindowId(1), title: "Temperature", width: 440.0, height: 220.0, min_width: 440.0, min_height: 200.0, titlebar_transparent: false, background: Default, movable_by_background: false, appearance: System, style: Plain, subtitle: "", autosave: "", activation: Auto }
+CreateWindow { window: WindowId(1), title: "Temperature", width: 440.0, height: 220.0, min_width: 440.0, min_height: 200.0, titlebar_transparent: false, background: Default, movable_by_background: false, appearance: System, style: Plain, subtitle: "", autosave: "", activation: Auto, controls: WindowControls { resizable: true, minimizable: true, zoomable: true, closable: true }, placement: Auto }
 Create { id: WidgetId(1), kind: Scroll, parent: Window(WindowId(1)), props: [], before: None }
 Create { id: WidgetId(2), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [Backdrop(true), AccessibilityHidden(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), Shadow(None), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(0.0)], before: None }
 Create { id: WidgetId(3), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [Backdrop(true), AccessibilityHidden(true), Background(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), Shadow(None), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(0.0), Hidden(true)], before: None }

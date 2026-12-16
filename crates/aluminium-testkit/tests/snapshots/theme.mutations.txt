@@ -1,6 +1,6 @@
 # Mutation stream of theme-rs: init, then its scenario.
 > init
-CreateWindow { window: WindowId(1), title: "Kit Playground", width: 1100.0, height: 720.0, min_width: 720.0, min_height: 520.0, titlebar_transparent: false, background: Default, movable_by_background: false, appearance: System, style: Plain, subtitle: "", autosave: "", activation: Auto }
+CreateWindow { window: WindowId(1), title: "Kit Playground", width: 1100.0, height: 720.0, min_width: 720.0, min_height: 520.0, titlebar_transparent: false, background: Default, movable_by_background: false, appearance: System, style: Plain, subtitle: "", autosave: "", activation: Auto, controls: WindowControls { resizable: true, minimizable: true, zoomable: true, closable: true }, placement: Auto }
 SetWindowAppearance { window: WindowId(1), appearance: System }
 SetToolbar { window: WindowId(1), toolbar: Some(NativeToolbar { items: [NativeToolbarItem { id: ToolbarItemId(1), title: "", icon: None, placement: Primary, kind: FlexibleSpace, enabled: true, checked: None, tooltip: "" }, NativeToolbarItem { id: ToolbarItemId(2), title: "Copy TOML", icon: Some(Copy), placement: Primary, kind: Button, enabled: true, checked: None, tooltip: "Copy the kit as TOML, readable by DesignKit::from_toml" }, NativeToolbarItem { id: ToolbarItemId(3), title: "Reset", icon: Some(Refresh), placement: Primary, kind: Button, enabled: false, checked: None, tooltip: "Back to the preset this kit started from" }] }) }
 Create { id: WidgetId(1), kind: SplitView, parent: Window(WindowId(1)), props: [SplitAutosave("kit-playground"), SplitPanes([SplitPane { size: 320.0, min: 280.0, max: 420.0, collapsible: true, collapsed: false, role: Content }, SplitPane { size: 280.0, min: 280.0, max: inf, collapsible: false, collapsed: false, role: Content }])], before: None }
@@ -1027,7 +1027,7 @@ SetFrame { id: WidgetId(311), frame: Rect { x: 366.0, y: 61.0, width: 0.0, heigh
 SetFrame { id: WidgetId(312), frame: Rect { x: 366.0, y: 61.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(313), frame: Rect { x: 378.0, y: 159.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(314), frame: Rect { x: 378.0, y: 169.0, width: 37.0, height: 20.0 } }
-SetFrame { id: WidgetId(315), frame: Rect { x: 673.0, y: 167.0, width: 54.0, height: 24.0 } }
+SetFrame { id: WidgetId(315), frame: Rect { x: 679.0, y: 167.0, width: 48.0, height: 24.0 } }
 SetFrame { id: WidgetId(316), frame: Rect { x: 0.0, y: 0.0, width: 48.0, height: 24.0 } }
 SetFrame { id: WidgetId(317), frame: Rect { x: 26.0, y: 2.0, width: 20.0, height: 20.0 } }
 SetFrame { id: WidgetId(318), frame: Rect { x: 366.0, y: 221.0, width: 219.0, height: 32.0 } }
@@ -2059,7 +2059,7 @@ SetFrame { id: WidgetId(773), frame: Rect { x: 0.0, y: 590.0, width: 0.0, height
 SetFrame { id: WidgetId(774), frame: Rect { x: 0.0, y: 590.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(775), frame: Rect { x: 12.0, y: 688.0, width: 0.0, height: 0.0 } }
 SetFrame { id: WidgetId(776), frame: Rect { x: 12.0, y: 698.0, width: 37.0, height: 20.0 } }
-SetFrame { id: WidgetId(777), frame: Rect { x: 533.0, y: 696.0, width: 54.0, height: 24.0 } }
+SetFrame { id: WidgetId(777), frame: Rect { x: 539.0, y: 696.0, width: 48.0, height: 24.0 } }
 SetFrame { id: WidgetId(778), frame: Rect { x: 0.0, y: 0.0, width: 48.0, height: 24.0 } }
 SetFrame { id: WidgetId(779), frame: Rect { x: 26.0, y: 2.0, width: 20.0, height: 20.0 } }
 SetFrame { id: WidgetId(780), frame: Rect { x: 0.0, y: 750.0, width: 445.0, height: 32.0 } }
@@ -2747,7 +2747,7 @@ SetFrame { id: WidgetId(770), frame: Rect { x: 14.0, y: 9.0, width: 57.0, height
 SetFrame { id: WidgetId(771), frame: Rect { x: 76.0, y: 12.0, width: 15.0, height: 15.0 } }
 SetFrame { id: WidgetId(772), frame: Rect { x: 14.0, y: 705.0, width: 585.0, height: 1.0 } }
 SetFrame { id: WidgetId(776), frame: Rect { x: 14.0, y: 721.0, width: 39.0, height: 21.0 } }
-SetFrame { id: WidgetId(777), frame: Rect { x: 531.0, y: 716.0, width: 54.0, height: 31.0 } }
+SetFrame { id: WidgetId(777), frame: Rect { x: 523.0, y: 716.0, width: 62.0, height: 31.0 } }
 SetFrame { id: WidgetId(778), frame: Rect { x: 0.0, y: 0.0, width: 62.0, height: 31.0 } }
 SetProp { id: WidgetId(778), prop: CornerRadius(15.5) }
 SetFrame { id: WidgetId(779), frame: Rect { x: 33.0, y: 2.0, width: 27.0, height: 27.0 } }
@@ -3751,7 +3751,7 @@ SetFrame { id: WidgetId(770), frame: Rect { x: 12.0, y: 5.0, width: 53.0, height
 SetFrame { id: WidgetId(771), frame: Rect { x: 69.0, y: 8.0, width: 14.0, height: 14.0 } }
 SetFrame { id: WidgetId(772), frame: Rect { x: 12.0, y: 685.0, width: 587.0, height: 1.0 } }
 SetFrame { id: WidgetId(776), frame: Rect { x: 12.0, y: 698.0, width: 37.0, height: 20.0 } }
-SetFrame { id: WidgetId(777), frame: Rect { x: 533.0, y: 696.0, width: 54.0, height: 24.0 } }
+SetFrame { id: WidgetId(777), frame: Rect { x: 539.0, y: 696.0, width: 48.0, height: 24.0 } }
 SetFrame { id: WidgetId(778), frame: Rect { x: 0.0, y: 0.0, width: 48.0, height: 24.0 } }
 SetFrame { id: WidgetId(779), frame: Rect { x: 26.0, y: 2.0, width: 20.0, height: 20.0 } }
 SetProp { id: WidgetId(779), prop: CornerRadius(10.0) }

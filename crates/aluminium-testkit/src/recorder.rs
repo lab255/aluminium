@@ -14,14 +14,15 @@
 use crate::headless::{field_of, tab_direction, Armed, FieldValues};
 use crate::scenario::{refuse_if_disabled, Field, Input, ScenarioTarget, WindowAction};
 use crate::tree::{document_positions, state_snapshot, NodeInfo, Tree, WindowInfo};
-use aluminium_core::headless::headless_capabilities;
 use aluminium_core::headless::HEADLESS_TITLEBAR_INSETS;
+use aluminium_core::headless::{headless_capabilities, never_resolves};
 use aluminium_core::inspect::{NativeAction, WidgetSnapshot};
 use aluminium_core::protocol::{
     next_step, snap_to_step, split_pane_offsets_in, split_shown_sizes, NativeStatusItem,
     NativeToolbar, SplitPane, StatusItemId, ToolbarItemId, ToolbarItemKind,
     SPLIT_DIVIDER_THICKNESS,
 };
+use aluminium_core::protocol::{WebViewFailure, WebViewFailureReason};
 use aluminium_core::{
     App, Appearance, ButtonRole, Environment, Event, FileDialogResult, HeuristicMeasurer, Key,
     MenuItemId, MenuRole, Modifiers, Mutation, NativeMenu, NativeMenuEntry, NativeMenuItem,
@@ -1594,7 +1595,13 @@ impl RecordingTarget {
                         .ok_or_else(|| {
                             format!("the core did not decide navigation {navigation}")
                         })?;
-                    if allow {
+                    if allow && never_resolves(url) {
+                        self.event(Event::WebViewLoadFailed(WebViewFailure::new(
+                            *id,
+                            url.as_str(),
+                            WebViewFailureReason::HostNotFound,
+                        )));
+                    } else if allow {
                         self.event(Event::WebViewNavigated {
                             id: *id,
                             url: url.clone(),

@@ -845,7 +845,8 @@ impl Scenario {
         self.act(target, NativeAction::SetValue(value))
     }
 
-    /// Click a number input's up (`true`) or down (`false`) arrow.
+    /// Click a number input's up (`true`) or down (`false`) arrow, or move a
+    /// slider one step, as its keys and assistive technology do.
     pub fn spin(self, target: impl Into<Locator>, up: bool) -> Self {
         self.act(target, NativeAction::Step(up))
     }

@@ -603,3 +603,23 @@ fn steps_are_exact_and_a_bad_step_is_none() {
     assert_eq!(snap_to_step(50.0, 0.0, 10.0, 3.0), 10.0);
     assert_eq!(snap_to_step(-5.0, -10.0, 10.0, 3.0), -4.0);
 }
+
+/// A host under `.invalid` never exists: the reference fails such a load,
+/// as every engine does, and the page before it stays.
+#[test]
+fn a_navigation_to_a_host_that_never_exists_fails() {
+    use aluminium_core::headless::never_resolves;
+    assert!(never_resolves("https://nowhere.invalid/a?b"));
+    assert!(never_resolves("http://invalid:80"));
+    assert!(!never_resolves("https://invalid.example/.invalid"));
+    assert!(!never_resolves("about:blank?x.invalid"));
+    let (mut ui, failures, _) = web_app(None, headless_capabilities());
+    let web = web_of(&ui);
+    let kind = aluminium_core::NavigationKind::LinkActivated;
+    ui.navigate(web, "https://example.com/b", kind, false);
+    ui.navigate(web, "https://nowhere.invalid/", kind, false);
+    let seen = failures.get();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].reason, WebViewFailureReason::HostNotFound);
+    assert_eq!(ui.widgets[&web].chrome.current_url, "https://example.com/b");
+}

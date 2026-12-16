@@ -1,6 +1,6 @@
 # Mutation stream of showcase-settings: init, then its scenario.
 > init
-CreateWindow { window: WindowId(1), title: "General", width: 820.0, height: 600.0, min_width: 420.0, min_height: 480.0, titlebar_transparent: false, background: Default, movable_by_background: false, appearance: System, style: Plain, subtitle: "", autosave: "", activation: Auto }
+CreateWindow { window: WindowId(1), title: "General", width: 820.0, height: 600.0, min_width: 420.0, min_height: 480.0, titlebar_transparent: false, background: Default, movable_by_background: false, appearance: System, style: Plain, subtitle: "", autosave: "", activation: Auto, controls: WindowControls { resizable: true, minimizable: true, zoomable: true, closable: true }, placement: Auto }
 SetWindowAppearance { window: WindowId(1), appearance: System }
 StartTimer { id: 1, ms: 400 }
 SetToolbar { window: WindowId(1), toolbar: Some(NativeToolbar { items: [NativeToolbarItem { id: ToolbarItemId(1), title: "", icon: None, placement: Primary, kind: FlexibleSpace, enabled: true, checked: None, tooltip: "" }, NativeToolbarItem { id: ToolbarItemId(2), title: "", icon: None, placement: Search, kind: Search { placeholder: "Search" }, enabled: true, checked: None, tooltip: "" }] }) }

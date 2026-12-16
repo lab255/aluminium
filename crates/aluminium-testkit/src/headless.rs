@@ -533,10 +533,11 @@ impl ScenarioTarget for HeadlessTarget {
                 K::NumberInput => self.ui.commit_number(id, *value),
                 _ => return expect_kind(w, &[K::Slider, K::NumberInput], action),
             },
-            NativeAction::Step(up) => {
-                expect_kind(w, &[K::NumberInput], action)?;
-                self.ui.spin(id, *up);
-            }
+            NativeAction::Step(up) => match w.kind {
+                K::Slider => self.ui.step_slider(id, *up),
+                K::NumberInput => self.ui.spin(id, *up),
+                _ => return expect_kind(w, &[K::Slider, K::NumberInput], action),
+            },
             NativeAction::Select(index) if self.is_drop_down(id) => {
                 let (path, _) = self.open_drop_down(id, *index)?;
                 self.choose_in_drop_down(&path)?;

@@ -31,7 +31,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 mod chrome;
-pub use chrome::{AppChrome, WidgetChrome, HEADLESS_TITLEBAR_INSETS};
+pub use chrome::{never_resolves, AppChrome, WidgetChrome, HEADLESS_TITLEBAR_INSETS};
 
 /// In-memory stand-in for a native widget.
 #[derive(Debug)]

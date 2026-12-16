@@ -221,6 +221,17 @@ pub(super) fn trim_lines(w: &mut FakeWidget) {
     }
 }
 
+/// Whether `url`'s host is under `.invalid`, the top-level name reserved
+/// for hosts that never exist (RFC 2606): the one load the headless
+/// reference knows to fail in a web engine.
+pub fn never_resolves(url: &str) -> bool {
+    let Some((_, rest)) = url.split_once("://") else {
+        return false;
+    };
+    let host = rest.split(['/', '?', '#', ':']).next().unwrap_or_default();
+    host.rsplit('.').next() == Some("invalid")
+}
+
 impl HeadlessUi {
     /// Apply a Phase D mutation (the `apply` arms for the variants added
     /// by WS-1 Phase D).
@@ -687,7 +698,8 @@ impl HeadlessUi {
     /// The page in a web view navigates to `url` (a link, a form, a
     /// redirect, or a page asking for a new window): headless asks the core
     /// and follows its decision. Returns whether navigation was allowed. An
-    /// allowed navigation in place loads and reports `WebViewNavigated`.
+    /// allowed navigation in place loads and reports `WebViewNavigated`;
+    /// one to a name that [`never_resolves`] fails, as in every engine.
     pub fn navigate(
         &mut self,
         id: WidgetId,
@@ -719,7 +731,9 @@ impl HeadlessUi {
             .unwrap_or_else(|| panic!("the core did not decide navigation {navigation}"));
         // An allowed request for a new window loads in the same view: a web
         // view never opens windows itself.
-        if allow {
+        if allow && never_resolves(url) {
+            self.fail_load(id, url, WebViewFailureReason::HostNotFound);
+        } else if allow {
             self.widgets.get_mut(&id).expect("live").chrome.current_url = url.to_string();
             self.event(Event::WebViewNavigated {
                 id,
