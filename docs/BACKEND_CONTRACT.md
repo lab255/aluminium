@@ -1853,6 +1853,13 @@ place.
 * Clicking an enabled button item reports `ToolbarAction { window, item }`.
   A disabled item reports nothing, and a test driver's action on it does
   nothing.
+* A toolbar's overflow menu is [a snapshot](#an-open-menu-is-a-snapshot):
+  a choice from it reports the item the menu showed, enabled when it
+  opened, whatever `SetToolbarItemState` or `SetToolbar` arrived since.
+  The core runs it as it runs a menu item: if the item was ever enabled,
+  and for the items of the last 32 toolbars a window's toolbar replaced
+  (`RETAINED_TOOLBARS`); older ids, and any once the window has closed,
+  run nothing.
 * Editing a search item reports `ToolbarSearchChanged { window, item, text }`.
 * With `toolbar_search_control`, the core also writes and focuses search
   items. `SetToolbarSearchText { window, item, text }` replaces the field's

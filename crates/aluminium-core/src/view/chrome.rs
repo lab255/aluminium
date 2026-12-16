@@ -260,11 +260,20 @@ impl StatusItem {
 // ---------------------------------------------------------------------------
 // State
 
-/// The core's record of a live toolbar item.
+/// The core's record of a toolbar item: one on the window's toolbar, or
+/// one of a toolbar it replaced, kept for a choice from an overflow menu
+/// that showed it ([`RETAINED_TOOLBARS`]).
 struct ToolbarEntry {
     window: WindowId,
     /// Current `(enabled, checked)`, updated by the item's effect.
     state: Rc<Cell<(bool, Option<bool>)>>,
+    /// Whether the item has been enabled at any time: an open overflow
+    /// menu is a snapshot, so a choice from it runs if the item was
+    /// enabled when the menu opened, as a menu item's does
+    /// (`RegisteredItem::may_run`).
+    was_enabled: Rc<Cell<bool>>,
+    /// The item belongs to a toolbar since replaced.
+    retired: bool,
     on_action: Option<Rc<dyn Fn()>>,
     on_change: Option<Rc<dyn Fn(String)>>,
     /// A search field's text as the backend last has it (reported or
@@ -286,6 +295,9 @@ pub(crate) struct ChromeState {
     pub(crate) insets: Option<Signal<HashMap<WindowId, WindowInsets>>>,
     next_toolbar_item: Rc<Cell<u64>>,
     toolbar_items: HashMap<ToolbarItemId, ToolbarEntry>,
+    /// Each window's replaced toolbars still kept, oldest first: their
+    /// item ids.
+    retired_toolbars: HashMap<WindowId, VecDeque<Vec<ToolbarItemId>>>,
     next_status_item: u64,
     status_items: HashMap<StatusItemId, StatusEntry>,
     /// An item of the menu each status item last showed the user
@@ -309,6 +321,7 @@ impl ChromeState {
             insets: self.insets.take(),
             next_toolbar_item: self.next_toolbar_item.clone(),
             toolbar_items: std::mem::take(&mut self.toolbar_items),
+            retired_toolbars: std::mem::take(&mut self.retired_toolbars),
             next_status_item: self.next_status_item,
             status_items: std::mem::take(&mut self.status_items),
             shown_status_menus: std::mem::take(&mut self.shown_status_menus),
@@ -331,11 +344,38 @@ impl ChromeState {
         self.reopen = reopen;
     }
 
+    /// Every item of `window`'s toolbars, the replaced ones too: the
+    /// window is going.
     fn unregister_toolbar(&mut self, window: WindowId) -> Vec<ToolbarEntry> {
+        self.retired_toolbars.remove(&window);
         self.toolbar_items
             .extract_if(|_, e| e.window == window)
             .map(|(_, e)| e)
             .collect()
+    }
+
+    /// `window`'s toolbar is being replaced: keep its items as a replaced
+    /// toolbar's, and hand back those of the replaced toolbars past
+    /// [`RETAINED_TOOLBARS`].
+    fn retire_toolbar(&mut self, window: WindowId) -> Vec<ToolbarEntry> {
+        let mut ids: Vec<ToolbarItemId> = Vec::new();
+        for (id, entry) in &mut self.toolbar_items {
+            if entry.window == window && !entry.retired {
+                entry.retired = true;
+                ids.push(*id);
+            }
+        }
+        let kept = self.retired_toolbars.entry(window).or_default();
+        if !ids.is_empty() {
+            kept.push_back(ids);
+        }
+        let mut gone = Vec::new();
+        while kept.len() > RETAINED_TOOLBARS {
+            for id in kept.pop_front().unwrap_or_default() {
+                gone.extend(self.toolbar_items.remove(&id));
+            }
+        }
+        gone
     }
 }
 
@@ -478,7 +518,7 @@ pub(crate) fn install_toolbar(
         }
         let mut ids = None;
         handle(&mut |host| {
-            let gone = host.presentation().chrome.unregister_toolbar(window);
+            let gone = host.presentation().chrome.retire_toolbar(window);
             host.presentation().park(gone);
             ids = Some(host.presentation().chrome.next_toolbar_item.clone());
         });
@@ -639,6 +679,7 @@ fn lower_toolbar(
             on_action,
         } = item;
         let state = Rc::new(Cell::new((true, None)));
+        let was_enabled = Rc::new(Cell::new(false));
         let reactive = matches!(enabled, Reactive::Dynamic(_))
             || matches!(checked, Some(Reactive::Dynamic(_)));
         let read = move |e: &Reactive<bool>, c: &Option<Reactive<bool>>| {
@@ -646,11 +687,13 @@ fn lower_toolbar(
         };
         if reactive {
             let state = state.clone();
+            let was_enabled = was_enabled.clone();
             let handle = handle.clone();
             let first = Cell::new(true);
             effect(move || {
                 let now = read(&enabled, &checked);
                 let before = state.replace(now);
+                was_enabled.set(was_enabled.get() || now.0);
                 if !first.replace(false) && before != now {
                     handle(&mut |host| {
                         host.emit(Mutation::SetToolbarItemState {
@@ -664,6 +707,7 @@ fn lower_toolbar(
             });
         } else {
             state.set(read(&enabled, &checked));
+            was_enabled.set(state.get().0);
         }
         let (now_enabled, now_checked) = state.get();
         let mut out = NativeToolbarItem::new(id, title);
@@ -695,6 +739,8 @@ fn lower_toolbar(
             ToolbarEntry {
                 window,
                 state,
+                was_enabled,
+                retired: false,
                 on_action,
                 on_change,
                 search_text,
@@ -704,16 +750,32 @@ fn lower_toolbar(
     native
 }
 
-/// Answer a `ToolbarAction`: run the handler of a live, enabled button.
+/// How many toolbars a window's toolbar replaced keep their items'
+/// handlers: an open overflow menu is a snapshot, which the backend keeps on
+/// screen however the app rebuilds the toolbar meanwhile, and reports a
+/// choice from by the id it showed. The oldest replaced toolbar's items go
+/// once that many newer ones have been sent; the window's closing takes them
+/// all.
+pub(crate) const RETAINED_TOOLBARS: usize = 32;
+
+/// Answer a `ToolbarAction`: run the button's handler, in a window still
+/// open. The backend reports the item a click or an open overflow menu
+/// showed, and an open menu is a snapshot, so the rule is a menu item's:
+/// the item runs if it was ever enabled (a choice from a menu that opened
+/// while it was), though disabled since or on a toolbar since replaced
+/// ([`RETAINED_TOOLBARS`]). One never enabled cannot have been chosen.
 pub(crate) fn toolbar_action(handle: &HostHandle, item: ToolbarItemId) {
     let mut run = None;
     handle(&mut |host| {
         let Some(entry) = host.presentation().chrome.toolbar_items.get(&item) else {
             return;
         };
-        let (window, enabled, handler) =
-            (entry.window, entry.state.get().0, entry.on_action.clone());
-        if enabled && host.window_is_open(window) {
+        let (window, may_run, handler) = (
+            entry.window,
+            entry.was_enabled.get(),
+            entry.on_action.clone(),
+        );
+        if may_run && host.window_is_open(window) {
             run = handler;
         }
     });
@@ -735,7 +797,7 @@ pub(crate) fn toolbar_search(handle: &HostHandle, item: ToolbarItemId, text: Str
             // sent again.
             shown.replace(text.clone());
         }
-        if entry.state.get().0 {
+        if entry.state.get().0 && !entry.retired {
             run = entry.on_change.clone();
         }
     });

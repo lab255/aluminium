@@ -763,9 +763,6 @@ fn the_overflow_reports_the_item_it_showed_after_the_toolbar_is_replaced() {
 /// The core's side of the snapshot: the handler of the item the menu
 /// showed runs, though the app disabled the item while the menu was open.
 #[test]
-#[ignore = "core: `view::chrome::toolbar_action` runs a handler only while the item is \
-            enabled now; an open overflow menu is a snapshot (#84), so it needs the \
-            `was_enabled` rule menu items have (`RegisteredItem::may_run`)"]
 fn an_overflow_item_disabled_while_its_menu_is_open_still_runs() {
     let _serial = serial();
     let (on, log) = (signal(true), Log::default());
@@ -805,10 +802,6 @@ fn an_overflow_item_disabled_while_its_menu_is_open_still_runs() {
 /// The core's side of the snapshot: the handler of the item the menu
 /// showed runs, though the app replaced the toolbar while it was open.
 #[test]
-#[ignore = "core: a replaced toolbar's handlers are dropped at once \
-            (`Presentation::chrome.toolbar_items`); an open overflow menu is a snapshot \
-            (#84), so the core must keep them until the backend says the menu closed \
-            or another was shown, as `MenuBarShown` does for the menu bar"]
 fn an_overflow_item_replaced_while_its_menu_is_open_still_runs() {
     let _serial = serial();
     let (generation, log) = (signal(0u32), Log::default());

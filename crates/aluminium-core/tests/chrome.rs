@@ -246,6 +246,107 @@ fn a_toolbar_action_runs_its_handler_and_a_disabled_item_does_not() {
     assert_eq!(*log.borrow(), ["add", "delete"]);
 }
 
+/// An open overflow menu is a snapshot (#84): an item it showed enabled
+/// runs when chosen, though the app disabled it meanwhile.
+#[test]
+fn a_toolbar_item_disabled_since_its_overflow_menu_opened_still_runs() {
+    let log = log();
+    let on = Rc::new(Cell::new(None));
+    let slot = on.clone();
+    let mut ui = HeadlessUi::new(
+        App::new().window(
+            Window::new("Main", move || {
+                slot.set(Some(signal(true)));
+                Text::new("content").into()
+            })
+            .toolbar({
+                let (log, on) = (log.clone(), on.clone());
+                move || {
+                    let l = log.clone();
+                    Toolbar::new().item(
+                        ToolbarItem::button("Run")
+                            .placement(ToolbarPlacement::Secondary)
+                            .enabled(on.get().unwrap())
+                            .on_action(move || l.borrow_mut().push("run".into())),
+                    )
+                }
+            }),
+        ),
+    );
+    let window = WindowId(1);
+    let run = ui.toolbar_item(window, "Run").unwrap().id;
+    on.get().unwrap().set(false);
+    ui.flush();
+    assert!(!ui.toolbar_item(window, "Run").unwrap().enabled);
+    ui.deliver(Event::ToolbarAction { window, item: run });
+    assert_eq!(*log.borrow(), ["run"]);
+}
+
+/// The same for a toolbar the app replaced while the menu was open: the
+/// handler of the item the menu showed runs, for the last
+/// `RETAINED_TOOLBARS` (32) toolbars; an older one's choice, and any after
+/// the window closed, run nothing.
+#[test]
+fn a_replaced_toolbars_item_still_runs_from_an_open_overflow_menu() {
+    let log = log();
+    let generation = Rc::new(Cell::new(None));
+    let slot = generation.clone();
+    let mut ui = HeadlessUi::new(
+        App::new().window(
+            Window::new("Main", move || {
+                slot.set(Some(signal(0u32)));
+                Text::new("content").into()
+            })
+            .toolbar({
+                let (log, generation) = (log.clone(), generation.clone());
+                move || {
+                    let n = generation.get().unwrap().get();
+                    let l = log.clone();
+                    Toolbar::new().item(
+                        ToolbarItem::button("Run")
+                            .placement(ToolbarPlacement::Secondary)
+                            .on_action(move || l.borrow_mut().push(format!("run {n}"))),
+                    )
+                }
+            }),
+        ),
+    );
+    let window = WindowId(1);
+    let first = ui.toolbar_item(window, "Run").unwrap().id;
+    let generation = generation.get().unwrap();
+    generation.set(1);
+    ui.flush();
+    let second = ui.toolbar_item(window, "Run").unwrap().id;
+    assert_ne!(first, second);
+    ui.deliver(Event::ToolbarAction {
+        window,
+        item: first,
+    });
+    assert_eq!(*log.borrow(), ["run 0"]);
+
+    // 32 more toolbars: the first one has gone, the second is kept.
+    for n in 2..=33 {
+        generation.set(n);
+        ui.flush();
+    }
+    ui.deliver(Event::ToolbarAction {
+        window,
+        item: first,
+    });
+    ui.deliver(Event::ToolbarAction {
+        window,
+        item: second,
+    });
+    assert_eq!(*log.borrow(), ["run 0", "run 1"]);
+
+    ui.deliver(Event::WindowCloseRequested { window });
+    ui.deliver(Event::ToolbarAction {
+        window,
+        item: second,
+    });
+    assert_eq!(*log.borrow(), ["run 0", "run 1"]);
+}
+
 #[test]
 fn a_toolbar_search_field_reports_its_text() {
     let log = log();

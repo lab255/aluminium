@@ -2442,8 +2442,8 @@ fn open_overflow(shared: &Rc<Shared>, window: WindowId) {
     set_overflow_open(shared, window, false);
     // An open menu is a snapshot (#84): the item chosen is the one the
     // menu showed, enabled when it opened, whatever the app has done to
-    // the toolbar since. The core runs its handler (or, while it keeps
-    // only the current toolbar's handlers, drops a stale one).
+    // the toolbar since. The core runs its handler, of a toolbar since
+    // replaced too (`RETAINED_TOOLBARS`).
     let chosen = usize::try_from(command)
         .ok()
         .filter(|c| *c > 0)
