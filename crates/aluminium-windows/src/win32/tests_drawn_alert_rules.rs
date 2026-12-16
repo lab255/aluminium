@@ -11,9 +11,11 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use aluminium_core::inspect::BackendTestDriver;
+use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
-use aluminium_core::protocol::{AlertBehavior, AlertSuppression, WidgetKind, WindowAppearance};
+use aluminium_core::protocol::{
+    AlertBehavior, AlertOptions, AlertSuppression, WidgetKind, WindowAppearance,
+};
 use aluminium_core::show_alert_with_answer;
 
 use super::drawn_alert::{parts_of, PRINTS};
@@ -156,32 +158,28 @@ fn behind_a_drawn_alert_automation_invokes_nothing_in_its_window() {
 fn an_app_wide_alert_blocks_a_notice_on_its_own_window() {
     let _serial = serial();
     let (mut driver, answers, _) = launch(WindowAppearance::Light);
-    let owner = driver.window_hwnd(W).unwrap();
-    let notice = ask(&mut driver, save().behavior(AlertBehavior::NonBlocking)).expect("drawn");
-    // The window in front again, as the user's click on it makes it.
-    // SAFETY: plain calls on a live window of this thread.
-    unsafe {
-        let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetActiveWindow(owner);
-    }
-    driver.pump(SETTLE);
-    let _ = ask(&mut driver, save().behavior(AlertBehavior::BlockApp));
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let count = |driver: &Win32TestDriver| driver.session().shared.alerts.borrow().drawn.len();
-    while count(&driver) < 2 {
-        assert!(
-            Instant::now() < deadline,
-            "the app-wide alert did not open: {} drawn, the click {}, answers {:?}",
-            count(&driver),
-            if NEXT.with(|n| n.borrow().is_some()) {
-                "did not run"
-            } else {
-                "ran"
-            },
-            answers.borrow()
-        );
-        driver.pump(Duration::from_millis(20));
-    }
-    let alert = super::tests_drawn_alerts::drawn(&driver).unwrap();
+    // Both left up unanswered: an answer armed for the second would go to
+    // the notice already up (`hold_next_alert`), and the second would be
+    // dismissed as it opens.
+    driver.leave_unarmed_dialogs_open();
+    let open = |driver: &mut Win32TestDriver, options: AlertOptions, n: usize| {
+        NEXT.with(|next| *next.borrow_mut() = Some(options));
+        driver.perform(nth(driver, WidgetKind::Button, 0), NativeAction::Click);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let count = |driver: &Win32TestDriver| driver.session().shared.alerts.borrow().drawn.len();
+        while count(driver) < n {
+            assert!(
+                Instant::now() < deadline,
+                "alert {n} did not open: {} drawn",
+                count(driver)
+            );
+            driver.pump(Duration::from_millis(20));
+        }
+        driver.pump(SETTLE);
+        super::tests_drawn_alerts::drawn(driver).unwrap()
+    };
+    let notice = open(&mut driver, save().behavior(AlertBehavior::NonBlocking), 1);
+    let alert = open(&mut driver, save().behavior(AlertBehavior::BlockApp), 2);
     assert_ne!(notice, alert);
     assert!(enabled(alert), "the alert works");
     assert!(!enabled(notice), "the notice is behind it");
