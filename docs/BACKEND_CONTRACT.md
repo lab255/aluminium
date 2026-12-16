@@ -1045,7 +1045,7 @@ Common rules for everything below:
 
 ### Model
 
-A menu is plain data: `NativeMenu { title, entries, role }`, whose entries
+A menu is plain data: `NativeMenu { title, entries, role, presentation }`, whose entries
 are `NativeMenuEntry::Item(NativeMenuItem)`, `Submenu(NativeMenu)` or
 `Separator`. An item carries:
 
@@ -1062,6 +1062,34 @@ are `NativeMenuEntry::Item(NativeMenuItem)`, `Submenu(NativeMenu)` or
 `NativeMenu::role` (`SubmenuRole::Window`, `Help`) marks a submenu the
 platform treats specially: AppKit registers it with `setWindowsMenu:` or
 `setHelpMenu:`. Other backends may ignore it.
+
+### How a menu is drawn
+
+`NativeMenu::presentation` (`MenuPresentation`, protocol version 13) says
+whether the platform draws the menu (`Native`: an `NSMenu`, a Win32
+`HMENU`, a GTK `PopoverMenu`) or the backend draws it in the app's theme
+(`Drawn`). The core decides, so a backend never receives `Auto`, and a menu
+and all its submenus have the same value. It covers the bar's menus,
+context menus and status item menus, and `NativeToolbar::overflow` says
+the same for a toolbar's menu of items that do not fit.
+
+The app sets it with `App::menu_presentation`, and overrides it with
+`MenuBar::presentation`, `Menu::presentation` and
+`Toolbar::overflow_presentation`; a menu's own value wins over the bar's,
+the bar's over the app's. `Auto`, the default, is `Drawn` on Windows and
+`Native` on macOS and GTK. `Drawn` needs `Capabilities::drawn_menus`;
+without it the core sends `Native` and warns once if the app asked for
+`Drawn`. A drawn menu keeps every rule of this section: items, shortcuts,
+roles, state, the snapshot rule and what assistive technology hears.
+
+`MenuPresentation` is open-ended: more ways may come (native menus made dark
+through Windows' undocumented calls, say). A tag this build does not know
+decodes as `MenuPresentation::Unknown` rather than being refused, and a
+backend reads it with `MenuPresentation::known()`, which is `Auto` (warning
+once); a backend then treats it as `Native`.
+
+**Not yet:** no backend declares `drawn_menus` and none draws menus, so
+every menu is native, on Windows too. Drawn menus on Windows are wave 6.
 
 ### Roles
 
@@ -2291,11 +2319,12 @@ nothing; the headless reference records each message in
 | `web_view_failures` | `WebViewLoadFailed`, `Prop::MaxRestarts`, `ReloadWebView`. |
 | `standard_menu_bar` | `SetStandardMenuBar`. |
 | `slider_step` | `Prop::Step` on a `Slider`. |
+| `drawn_menus` | `MenuPresentation::Drawn` on menus and a toolbar's `overflow` ([How a menu is drawn](#how-a-menu-is-drawn)). No backend has it yet. |
 | `modal_surfaces` | `Prop::Modal`: key equivalents and button roles stay inside the topmost modal surface (keyboard dispatch). |
 | `borderless_text` | `Prop::Borderless` on `TextInput`, `SecureInput` and `TextArea` (see **Borderless text** above). Without it the editor keeps its frame. |
 
-The headless reference claims all of these except `surface_roles` and
-`icons`. It validates both, but does not claim them, because it draws
+The headless reference claims all of these except `surface_roles`,
+`icons` and `drawn_menus`. It validates all three, but does not claim them, because it draws
 nothing. The wire format is `PROTOCOL_VERSION` 13: version 2 added
 `style` and `subtitle` to `CreateWindow` and `WindowOptions`,
 version 3 (WS-1 Phase D2) added the text-on-accent and selected-text
@@ -2325,8 +2354,9 @@ the typed overrides of fixed behaviours: `CreateWindow`'s and
 `WindowOptions`' `controls` and `placement`, the alerts' `presentation` and
 `suppression`, `AlertCompleted`'s `suppressed`,
 `Mutation::SetStandardMenuBar`, `Mutation::ReloadWebView`,
-`Event::WebViewLoadFailed`, `Prop::MaxRestarts`, and a capability for each
-(the seven before `modal_surfaces` above). A message with any other version is refused
+`Event::WebViewLoadFailed`, `Prop::MaxRestarts`, `NativeMenu`'s
+`presentation` and `NativeToolbar`'s `overflow`, and a capability for each
+(the eight before `modal_surfaces` above). A message with any other version is refused
 with a version error.
 
 ## Window backgrounds

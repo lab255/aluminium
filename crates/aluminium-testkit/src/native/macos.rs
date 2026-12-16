@@ -102,8 +102,15 @@ impl DriverHooks for MacosTestDriver {
                 self.run_in_page(*id, &format!("location.href = {}", js_string(url)))?;
                 let target = url.clone();
                 let id = *id;
-                self.pump_until(WEB_SETTLE, |d| {
-                    d.web_view_url(id).as_deref() == Some(&target)
+                // Until the page has loaded, or its load has failed: WebKit
+                // shows the new URL as soon as the load starts, and a host
+                // that never resolves can take the resolver seconds to
+                // give up on (CI's does).
+                let failed = self.web_view_failures_reported(id);
+                self.pump_until(WEB_LOAD_WAIT, |d| {
+                    (d.web_view_url(id).as_deref() == Some(&target)
+                        && d.web_view_loading(id) == Some(false))
+                        || d.web_view_failures_reported(id) != failed
                 });
                 Ok(())
             }
@@ -135,6 +142,9 @@ impl DriverHooks for MacosTestDriver {
 
 /// How long a page event may take to reach the core.
 const WEB_SETTLE: Duration = Duration::from_millis(2000);
+
+/// How long a navigation may take to arrive or fail.
+const WEB_LOAD_WAIT: Duration = Duration::from_secs(20);
 
 /// `text` as a JavaScript string literal (JSON's escaping is valid
 /// JavaScript).

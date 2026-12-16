@@ -2458,6 +2458,20 @@ impl HeadlessUi {
     /// Check a menu the core sent: every item id is new (ids are never
     /// reused), with no duplicates within the menu.
     fn check_new_menu(&mut self, menu: &NativeMenu) {
+        self.check_menu_presentation(menu.presentation, &menu.title);
+        fn same(menu: &NativeMenu) -> bool {
+            menu.entries.iter().all(|e| match e {
+                crate::protocol::NativeMenuEntry::Submenu(sub) => {
+                    sub.presentation == menu.presentation && same(sub)
+                }
+                _ => true,
+            })
+        }
+        assert!(
+            same(menu),
+            "menu {:?}: a submenu is drawn as its parent is",
+            menu.title
+        );
         for item in menu.items() {
             assert!(
                 self.menu_ids_seen.insert(item.id),
@@ -2471,6 +2485,24 @@ impl HeadlessUi {
                 item.title
             );
         }
+    }
+
+    /// A menu's (or a toolbar overflow's) presentation as the core must
+    /// send it: decided, and `Drawn` only with `drawn_menus`.
+    pub(crate) fn check_menu_presentation(
+        &self,
+        presentation: crate::protocol::MenuPresentation,
+        what: &str,
+    ) {
+        use crate::protocol::MenuPresentation as P;
+        assert!(
+            matches!(presentation, P::Native | P::Drawn),
+            "menu {what:?}: the core decides what {presentation:?} means"
+        );
+        assert!(
+            presentation != P::Drawn || self.core.capabilities().drawn_menus,
+            "menu {what:?} drawn without `drawn_menus`"
+        );
     }
 
     /// The menu bar item reached by `path`: a menu title, then submenu

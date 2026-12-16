@@ -3,8 +3,8 @@
 use crate::backend::Backend;
 use crate::error::AluError;
 use crate::protocol::{
-    ActivationPolicy, StandardMenuBar, WindowActivation, WindowAppearance, WindowBackground,
-    WindowControls, WindowPlacement, WindowStyle,
+    ActivationPolicy, MenuPresentation, StandardMenuBar, WindowActivation, WindowAppearance,
+    WindowBackground, WindowControls, WindowPlacement, WindowStyle,
 };
 use crate::runtime::UiCore;
 use crate::runtime::{UiHandle, WindowHandle};
@@ -235,6 +235,8 @@ pub struct App {
     pub(crate) activation_policy: ActivationPolicy,
     /// Set with [`App::standard_menu_bar`].
     pub(crate) standard_menu_bar: StandardMenuBar,
+    /// Set with [`App::menu_presentation`].
+    pub(crate) menu_presentation: MenuPresentation,
     /// Set with [`App::on_reopen`].
     pub(crate) on_reopen: Option<Rc<dyn Fn(bool)>>,
     /// Name, commands and settings, set with `App::name`, `App::commands`
@@ -369,6 +371,21 @@ impl App {
     /// without it the core warns once and the platform's stay.
     pub fn standard_menu_bar(mut self, bar: StandardMenuBar) -> Self {
         self.standard_menu_bar = bar;
+        self
+    }
+
+    /// How the app's menus are drawn: the menu bar, context menus, status
+    /// item menus and toolbar overflow menus, unless a menu says otherwise
+    /// ([`MenuBar::presentation`], [`Menu::presentation`](crate::Menu::presentation),
+    /// [`Toolbar::overflow_presentation`](crate::Toolbar::overflow_presentation)).
+    /// [`MenuPresentation::Auto`] by default: drawn in the app's theme on
+    /// Windows, native on macOS and GTK.
+    ///
+    /// `Drawn` needs [`Capabilities::drawn_menus`](crate::Capabilities::drawn_menus),
+    /// which no backend has yet; without it menus are native and the core
+    /// warns once.
+    pub fn menu_presentation(mut self, presentation: MenuPresentation) -> Self {
+        self.menu_presentation = presentation;
         self
     }
 

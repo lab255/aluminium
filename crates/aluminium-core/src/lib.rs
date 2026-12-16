@@ -320,9 +320,9 @@ pub mod prelude {
 /// the prelude.
 mod chrome_exports {
     pub use crate::protocol::{
-        ActivationPolicy, FontWeight, Icon, NavigationKind, NavigationRequest, PaneRole,
-        SplitChange, SplitPane, StandardMenuBar, SurfaceRole, ToolbarPlacement, WebViewFailure,
-        WebViewFailureReason, WindowInsets, WindowStyle,
+        ActivationPolicy, FontWeight, Icon, MenuPresentation, NavigationKind, NavigationRequest,
+        PaneRole, SplitChange, SplitPane, StandardMenuBar, SurfaceRole, ToolbarPlacement,
+        WebViewFailure, WebViewFailureReason, WindowInsets, WindowStyle,
     };
     pub use crate::runtime::{request_quit, return_key};
     pub use crate::theme::ReturnKey;

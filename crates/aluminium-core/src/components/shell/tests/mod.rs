@@ -5,6 +5,7 @@
 
 mod alert;
 mod commands;
+mod menus;
 mod navigation;
 mod settings;
 mod status;
@@ -70,6 +71,8 @@ pub(super) enum Caps {
     NoModalSurfaces,
     /// No alerts drawn inside their window: every alert is native.
     NoInWindowAlerts,
+    /// Everything headless supports, and menus drawn by the backend.
+    DrawnMenus,
 }
 
 pub(super) const CAPS: [Caps; 4] = [
@@ -91,6 +94,9 @@ impl Caps {
         }
         if self == Caps::NoInWindowAlerts {
             c.in_window_alerts = false;
+        }
+        if self == Caps::DrawnMenus {
+            c.drawn_menus = true;
         }
         if self == Caps::NoToolbarsOrSplits {
             c.split_views = false;

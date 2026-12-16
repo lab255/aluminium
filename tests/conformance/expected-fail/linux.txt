@@ -26,3 +26,8 @@ scroll-to-visible: step 0 missing-readback scrolled_into_view — the test kit c
 
 # The gallery (WS-11 C1, #54).
 gallery-accessibility: step 0 a11y-mismatch 72a2deaacbc65be5 — the gallery's NavigationSplit is a GtkPaned that GTK's accessible tree reports as a plain group, so `window "Controls": children are [group], expected [split-group]`; the GTK backend should give a split view the split-group role (owner WS-6)
+
+# Phase 5b-5's typed overrides (#94). The GTK part waits for #93 to merge;
+# GTK declares neither `slider_step` nor `web_view_failures` until then.
+slider-steps: step 2 refused — GtkTestDriver has no `Step` for a slider yet (GtkScale's own increment is not tied to `Prop::Step`); phase 5b-5's GTK part, after #93 (owner WS-6)
+web-view-failure: step 2 mismatch #1.text — GTK reports no `WebViewLoadFailed` yet, so a page that never resolves counts no failure; phase 5b-5's GTK part, after #93 (owner WS-6)

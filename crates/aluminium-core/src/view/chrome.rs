@@ -30,6 +30,7 @@ use std::rc::Rc;
 #[derive(Default)]
 pub struct Toolbar {
     pub(crate) items: Vec<ToolbarItem>,
+    overflow: crate::protocol::MenuPresentation,
 }
 
 impl Toolbar {
@@ -40,6 +41,18 @@ impl Toolbar {
     /// Append an item.
     pub fn item(mut self, item: ToolbarItem) -> Self {
         self.items.push(item);
+        self
+    }
+
+    /// How the menu of the items that do not fit is drawn.
+    /// [`MenuPresentation::Auto`](crate::MenuPresentation::Auto) by
+    /// default: as [`App::menu_presentation`](crate::App::menu_presentation)
+    /// says.
+    pub fn overflow_presentation(
+        mut self,
+        presentation: crate::protocol::MenuPresentation,
+    ) -> Self {
+        self.overflow = presentation;
         self
     }
 }
@@ -609,6 +622,7 @@ fn lower_toolbar(
     (entries, texts): (&mut Vec<(ToolbarItemId, ToolbarEntry)>, &mut SearchTexts),
 ) -> NativeToolbar {
     let mut native = NativeToolbar::new(Vec::new());
+    native.overflow = toolbar.overflow;
     for item in toolbar.items {
         ids.set(ids.get() + 1);
         let id = ToolbarItemId(ids.get());

@@ -1196,6 +1196,12 @@ pub struct Capabilities {
     /// move it. Without it the core rounds the values the app gets, and
     /// the thumb may rest between two steps.
     pub slider_step: bool,
+    /// Draws a menu whose `presentation` is [`MenuPresentation::Drawn`]
+    /// (and a toolbar's overflow menu, by its `overflow`) itself, in the
+    /// app's theme. No backend has it yet. Without it the core sends
+    /// `Native` for every menu, and warns once if the app asked for
+    /// `Drawn`.
+    pub drawn_menus: bool,
 }
 
 /// A settable property of a native widget.
@@ -2607,6 +2613,63 @@ pub struct NativeMenu {
     pub title: String,
     pub entries: Vec<NativeMenuEntry>,
     pub role: Option<SubmenuRole>,
+    /// How the menu is drawn: `Native` or `Drawn`, never `Auto`, the same
+    /// for a menu and all its submenus; `Drawn` only with
+    /// [`Capabilities::drawn_menus`]. A backend that reads a value it does
+    /// not know takes it as [`MenuPresentation::known`] says. From protocol
+    /// version 13.
+    pub presentation: MenuPresentation,
+}
+
+/// How a menu is drawn: by the platform, or by Aluminium in the app's
+/// theme. Set for the whole app with
+/// [`App::menu_presentation`](crate::App::menu_presentation), and for one
+/// menu with [`MenuBar::presentation`](crate::MenuBar::presentation),
+/// [`Menu::presentation`](crate::Menu::presentation) or
+/// [`Toolbar::overflow_presentation`](crate::Toolbar::overflow_presentation).
+/// The items, their shortcuts, roles and state and what assistive
+/// technology hears do not depend on it.
+///
+/// No backend draws menus yet ([`Capabilities::drawn_menus`] is off
+/// everywhere), so every menu is native for now; on Windows `Auto` becomes
+/// drawn once a backend can. More ways may be added, so the wire leaves
+/// room: a value this build does not know reads as `Auto`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub enum MenuPresentation {
+    /// As menus look on the platform: drawn on Windows, with
+    /// [`Capabilities::drawn_menus`]; native on macOS and GTK. For one
+    /// menu: as the app says. The default.
+    #[default]
+    Auto,
+    /// Drawn by Aluminium, in the app's theme, on a backend with
+    /// [`Capabilities::drawn_menus`]; native on any other.
+    Drawn,
+    /// The platform's own menu: an `NSMenu`, a Win32 `HMENU`, a GTK
+    /// `PopoverMenu`.
+    Native,
+    /// A value from a newer peer that this build does not know. Never
+    /// sent; read as `Auto` ([`known`](Self::known)). Stays last: new
+    /// variants go before it.
+    #[doc(hidden)]
+    #[cfg_attr(feature = "wire", serde(other))]
+    Unknown,
+}
+
+impl MenuPresentation {
+    /// This value, or `Auto` for one this build does not know, warning
+    /// once (in debug builds) when it is so.
+    pub fn known(self) -> Self {
+        if self != Self::Unknown {
+            return self;
+        }
+        static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) && cfg!(debug_assertions) {
+            eprintln!("aluminium: a menu presentation this build does not know was read as `Auto`");
+        }
+        Self::Auto
+    }
 }
 
 impl NativeMenu {
@@ -3493,11 +3556,18 @@ impl NativeToolbarItem {
 #[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub struct NativeToolbar {
     pub items: Vec<NativeToolbarItem>,
+    /// How the menu of items that do not fit is drawn, as a
+    /// [`NativeMenu::presentation`]: `Native` or `Drawn`, never `Auto`.
+    /// From protocol version 13.
+    pub overflow: MenuPresentation,
 }
 
 impl NativeToolbar {
     pub fn new(items: Vec<NativeToolbarItem>) -> Self {
-        Self { items }
+        Self {
+            items,
+            overflow: MenuPresentation::Auto,
+        }
     }
 }
 

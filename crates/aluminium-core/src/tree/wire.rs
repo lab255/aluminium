@@ -891,6 +891,18 @@ mod tests {
         assert_eq!(tags, want);
     }
 
+    /// A menu presentation from a newer peer is not refused: it reads as
+    /// `Unknown`, which a backend takes as `Auto`.
+    #[test]
+    fn an_unknown_menu_presentation_decodes_and_reads_as_auto() {
+        use crate::protocol::*;
+        let menu: NativeMenu = decode(&[13, 0, 0, 0, 7]).expect("a later presentation");
+        assert_eq!(menu.presentation, MenuPresentation::Unknown);
+        assert_eq!(menu.presentation.known(), MenuPresentation::Auto);
+        let toolbar: NativeToolbar = decode(&[13, 0, 200, 1]).expect("a later presentation");
+        assert_eq!(toolbar.overflow.known(), MenuPresentation::Auto);
+    }
+
     /// Version 13's families: window controls and placement, alert
     /// presentation and suppression, web view failures, the standard menu
     /// bar, and the two props.
@@ -983,6 +995,26 @@ mod tests {
             ),
             // MaxRestarts(66 = 0x42) 300 (varint ac 02).
             (encode(&Prop::MaxRestarts(300)).unwrap(), "0d42ac02"),
+            // A context menu "", no entries, no role, Drawn(1).
+            (
+                encode(&{
+                    let mut menu = NativeMenu::new("");
+                    menu.presentation = MenuPresentation::Drawn;
+                    menu
+                })
+                .unwrap(),
+                "0d00000001",
+            ),
+            // A toolbar: no items, overflow Native(2).
+            (
+                encode(&{
+                    let mut toolbar = NativeToolbar::new(Vec::new());
+                    toolbar.overflow = MenuPresentation::Native;
+                    toolbar
+                })
+                .unwrap(),
+                "0d0002",
+            ),
         ];
         let got: Vec<String> = cases.iter().map(|(bytes, _)| hex(bytes)).collect();
         let want: Vec<&str> = cases.iter().map(|(_, want)| *want).collect();

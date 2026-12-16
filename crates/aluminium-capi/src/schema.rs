@@ -111,6 +111,7 @@ fn trace_roots(tracer: &mut Tracer, samples: &Samples) -> serde_reflection::Resu
         WindowPlacement,
         AlertPresentation,
         StandardMenuBar,
+        MenuPresentation,
         WebViewFailureReason,
         SurfaceRole,
         Icon,

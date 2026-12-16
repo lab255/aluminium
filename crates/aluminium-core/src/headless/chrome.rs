@@ -249,6 +249,7 @@ impl HeadlessUi {
                     "SetToolbar for a window that is not open: {window:?}"
                 );
                 if let Some(toolbar) = &toolbar {
+                    self.check_menu_presentation(toolbar.overflow, "toolbar overflow");
                     for item in &toolbar.items {
                         assert!(
                             self.chrome.toolbar_ids_seen.insert(item.id),

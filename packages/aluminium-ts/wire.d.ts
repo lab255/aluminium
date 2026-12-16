@@ -320,6 +320,12 @@ export type Material =
   | 'Sidebar'
   | 'Popover';
 
+export type MenuPresentation =
+  | 'Auto'
+  | 'Drawn'
+  | 'Native'
+  | 'Unknown';
+
 export type Modifiers = number;
 
 export interface MotionStyle {

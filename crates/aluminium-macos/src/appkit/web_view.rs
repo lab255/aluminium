@@ -124,6 +124,9 @@ pub(super) struct WebView {
     document_ready: bool,
     /// Messages waiting for the page to finish loading, in order.
     queued: Vec<String>,
+    /// How many load failures this view has reported (test driver
+    /// readback: a failed load leaves no other trace a test can wait on).
+    pub(super) failures_reported: u32,
     /// What the page's bridge received, in order (test driver only; see
     /// the module docs).
     pub(super) received: Vec<String>,
@@ -387,6 +390,7 @@ impl WebDelegate {
 
     fn report(&self, failure: Option<WebViewFailure>) {
         if let Some(failure) = failure {
+            self.with_web(|web| web.failures_reported += 1);
             self.dispatch(|_| Event::WebViewLoadFailed(failure));
         }
     }
@@ -499,6 +503,7 @@ pub(super) fn create_web_view(
         loaded: false,
         document_ready: false,
         queued: Vec::new(),
+        failures_reported: 0,
         received: Vec::new(),
         test_driver,
         title: String::new(),

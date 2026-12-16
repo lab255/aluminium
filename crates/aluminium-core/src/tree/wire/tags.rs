@@ -734,6 +734,15 @@ fn index_standard_menu_bar(value: &StandardMenuBar) -> u8 {
     }
 }
 
+fn index_menu_presentation(value: &MenuPresentation) -> u8 {
+    match value {
+        MenuPresentation::Auto => 0,
+        MenuPresentation::Drawn => 1,
+        MenuPresentation::Native => 2,
+        MenuPresentation::Unknown => 3,
+    }
+}
+
 /// `Icon` has too many variants to list twice: its tags must follow
 /// `Icon::ALL`, which a protocol test keeps in declaration order.
 #[test]
@@ -2224,6 +2233,29 @@ fn every_variant_encodes_as_its_declaration_index() {
             tag(value),
             index_web_view_failure_reason(value),
             "WebViewFailureReason tag of {value:?}"
+        );
+    }
+    let samples: Vec<MenuPresentation> = vec![
+        MenuPresentation::Auto,
+        MenuPresentation::Drawn,
+        MenuPresentation::Native,
+        MenuPresentation::Unknown,
+    ];
+    assert_eq!(
+        samples.len(),
+        4,
+        "one sample per variant of MenuPresentation"
+    );
+    for (i, value) in samples.iter().enumerate() {
+        assert_eq!(
+            index_menu_presentation(value) as usize,
+            i,
+            "MenuPresentation samples are in declaration order"
+        );
+        assert_eq!(
+            tag(value),
+            index_menu_presentation(value),
+            "MenuPresentation tag of {value:?}"
         );
     }
     let samples: Vec<StandardMenuBar> = vec![StandardMenuBar::Auto, StandardMenuBar::None];

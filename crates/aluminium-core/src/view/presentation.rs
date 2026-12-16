@@ -340,7 +340,7 @@ pub(crate) fn install_menu_bar(handle: HostHandle, builder: Rc<dyn Fn() -> MenuB
                 };
                 let mut items = Vec::new();
                 let menus = bar
-                    .menus
+                    .into_menus()
                     .into_iter()
                     .map(|m| menu::lower(m, MenuOwner::Bar, &ids, &handle, &mut items))
                     .collect::<Vec<_>>();

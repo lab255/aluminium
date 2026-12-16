@@ -1134,7 +1134,7 @@ The specification in `DESIGN_REVIEW.md` §4 (WS-8, Phase D) stays the base. This
 | "Register the wave 4 shell components as composite kinds" | Partly done. The schema exports 38 composite kinds, with `NavigationSplit`, `Sidebar`, `Tabs` and `StatusBar` among them. Commands, toolbars, alerts, dialogs, toasts and context-menu contents are not views and need ops (§2.5). |
 | "Generated typed wrappers for every composite kind" | Still to do. The JS package has wrappers for the primitives only: nothing in `index.js` creates a composite or sends `SetTheme`. |
 | `designKit` and `theme` on `App` and `ThemeScope` | Still to do. The op exists. |
-| — | `WindowOptions` carries `autosave` (version 10), `activation` (version 12), `controls` and `placement` (version 13), and alerts carry `AlertBehavior` (version 12), `presentation` and `suppression` (version 13). Nor have `Dismissal`, `Slider::step`, `App::standard_menu_bar`, or a web view's `on_load_failed`, `max_restarts` and `reload`. None has a TypeScript API. |
+| — | `WindowOptions` carries `autosave` (version 10), `activation` (version 12), `controls` and `placement` (version 13), and alerts carry `AlertBehavior` (version 12), `presentation` and `suppression` (version 13). Nor have `Dismissal`, `Slider::step`, `App::standard_menu_bar`, `MenuPresentation` (`App::menu_presentation`, `MenuBar::presentation`, `Menu::presentation`, `Toolbar::overflow_presentation`), or a web view's `on_load_failed`, `max_restarts` and `reload`. None has a TypeScript API. |
 | — | Binding gaps from the backlog: `LogView`'s `wrap` and a sender, `ListRow` disabled and test id, `Sidebar` options, `rows_keyed`, `NavigableRow`, `Section.enabled`, `SettingsNavigation`, the `detail` slot. |
 
 ### 8.2 API

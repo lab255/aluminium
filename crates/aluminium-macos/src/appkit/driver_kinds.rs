@@ -372,6 +372,22 @@ impl MacosTestDriver {
             .map(|s| s.to_string())
     }
 
+    /// Whether web view `id` is loading a page, as WebKit reports it.
+    pub fn web_view_loading(&self, id: WidgetId) -> Option<bool> {
+        let view = self.with_web_view(id)?;
+        // SAFETY: a plain property read on the main thread.
+        Some(unsafe { view.isLoading() })
+    }
+
+    /// How many load failures web view `id` has reported.
+    pub fn web_view_failures_reported(&self, id: WidgetId) -> Option<u32> {
+        let st = self.shared.state.borrow();
+        match st.widgets.get(&id).map(|e| &e.widget) {
+            Some(NativeWidget::WebView(web)) => Some(web.failures_reported),
+            _ => None,
+        }
+    }
+
     /// The outermost view of web view `id` (the `WKWebView`).
     fn with_web_view(&self, id: WidgetId) -> Option<Retained<objc2_web_kit::WKWebView>> {
         let st = self.shared.state.borrow();

@@ -159,6 +159,11 @@ pub(crate) struct Tree {
     /// has no `activation_policy` to keep it by: what would activate the app
     /// is lowered in `finish`.
     pub never_activated: bool,
+    /// How the app's menus are drawn when a menu does not say, set from
+    /// `App::menu_presentation` at startup.
+    pub menu_presentation: crate::protocol::MenuPresentation,
+    /// The core has warned that `drawn_menus` is missing.
+    warned_drawn_menus: bool,
     /// Without `slider_step`: each live slider's range and step, which the
     /// backend is not sent and [`Tree::stepped`] applies instead.
     core_stepped: HashMap<WidgetId, (f64, f64, f64)>,
@@ -478,6 +483,8 @@ impl Tree {
             used_windows: HashSet::new(),
             capabilities: crate::protocol::Capabilities::default(),
             never_activated: false,
+            menu_presentation: crate::protocol::MenuPresentation::Auto,
+            warned_drawn_menus: false,
             core_stepped: HashMap::new(),
             retired: HashSet::new(),
             mutations: Vec::new(),
@@ -1549,6 +1556,9 @@ impl Tree {
         if !caps.slider_step {
             mutations.retain_mut(|m| self.keep_step(m));
         }
+        for m in &mut mutations {
+            self.resolve_menus(m);
+        }
         mutations
             .into_iter()
             .filter_map(|m| lower_mutation(&caps, m))
@@ -1557,6 +1567,70 @@ impl Tree {
                 false => Some(m),
             })
             .collect()
+    }
+
+    /// Decide how each menu in `mutation` is drawn: `Native` or `Drawn`,
+    /// never `Auto`, the same for a menu and its submenus. A menu's `Auto`
+    /// takes the app's; the app's `Auto` is `Drawn` on Windows. `Drawn`
+    /// needs `drawn_menus`, and becomes `Native` without it, with one
+    /// warning.
+    fn resolve_menus(&mut self, mutation: &mut Mutation) {
+        use crate::protocol::MenuPresentation as P;
+        let windows = self.metrics.platform() == crate::theme::Platform::Windows;
+        let drawn = self.capabilities.drawn_menus;
+        let app = self.menu_presentation.known();
+        let mut asked_drawn = false;
+        let mut resolve = |own: P| -> P {
+            let wanted = match (own.known(), app) {
+                (P::Auto, P::Auto) if windows => P::Drawn,
+                (P::Auto, P::Auto) => P::Native,
+                (P::Auto, app) => app,
+                (own, _) => own,
+            };
+            match wanted {
+                P::Drawn if drawn => P::Drawn,
+                P::Drawn => {
+                    // Asked for by the app, not by the platform's default.
+                    asked_drawn |= own.known() == P::Drawn || app == P::Drawn;
+                    P::Native
+                }
+                _ => P::Native,
+            }
+        };
+        fn set(menu: &mut crate::protocol::NativeMenu, to: P) {
+            menu.presentation = to;
+            for entry in &mut menu.entries {
+                if let crate::protocol::NativeMenuEntry::Submenu(sub) = entry {
+                    set(sub, to);
+                }
+            }
+        }
+        let mut menu = |menu: &mut crate::protocol::NativeMenu| {
+            let to = resolve(menu.presentation);
+            set(menu, to);
+        };
+        match mutation {
+            Mutation::SetMenuBar { menus: Some(menus) } => menus.iter_mut().for_each(&mut menu),
+            Mutation::ShowContextMenu { menu: m, .. } => menu(m),
+            Mutation::SetStatusItem {
+                item: Some(crate::protocol::NativeStatusItem { menu: Some(m), .. }),
+                ..
+            } => menu(m),
+            Mutation::SetToolbar {
+                toolbar: Some(toolbar),
+                ..
+            } => toolbar.overflow = resolve(toolbar.overflow),
+            _ => {}
+        }
+        if asked_drawn && !self.warned_drawn_menus {
+            self.warned_drawn_menus = true;
+            if cfg!(debug_assertions) {
+                eprintln!(
+                    "aluminium: a drawn menu needs `Capabilities::drawn_menus`, which this \
+                     backend does not declare; the menu is native"
+                );
+            }
+        }
     }
 
     /// Without `slider_step`: take a slider's `Step` out of `mutation` and

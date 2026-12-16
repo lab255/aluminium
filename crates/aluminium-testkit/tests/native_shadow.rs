@@ -530,8 +530,9 @@ mod native {
                 )
             })
             // The alert is GTK's own since phase 5b-5: its destructive
-            // button is answered there, not found in the window.
-            .respond_to_next_alert(AlertResponse::Button(0))
+            // button is answered there, not found in the window. GNOME
+            // sends Cancel first (`alert_order`), so Delete is button 1.
+            .respond_to_next_alert(AlertResponse::Button(1))
             .click("Delete")
             .expect_shown("deleted");
             run_production(&scenario)

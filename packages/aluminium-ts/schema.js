@@ -3424,6 +3424,22 @@ export const schema = {
         }
       }
     },
+    "MenuPresentation": {
+      "ENUM": {
+        "0": {
+          "Auto": "UNIT"
+        },
+        "1": {
+          "Drawn": "UNIT"
+        },
+        "2": {
+          "Native": "UNIT"
+        },
+        "3": {
+          "Unknown": "UNIT"
+        }
+      }
+    },
     "Modifiers": {
       "NEWTYPESTRUCT": "U8"
     },

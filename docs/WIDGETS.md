@@ -152,6 +152,17 @@ its shortcuts (Command-Q and Command-W; Ctrl+Q and Ctrl+W elsewhere), and
 adds nothing to a bar of the app's own: then give the user another way to
 quit. Editing shortcuts in text fields always work.
 
+`App::menu_presentation(…)` chooses how the app's menus are drawn: the menu
+bar, context menus, status item menus and a toolbar's overflow menu.
+`MenuPresentation::Auto`, the default, is the platform's own menus on macOS
+and GTK and menus drawn in the app's theme on Windows; `Native` and `Drawn`
+ask for either. `MenuBar::presentation`, `Menu::presentation` and
+`Toolbar::overflow_presentation` override it for one bar, one menu (with its
+submenus) or one toolbar. Only the looks change: items, shortcuts and what
+assistive technology hears stay the same. **Not yet:** no backend draws
+menus (`Capabilities::drawn_menus`), so every menu is native for now, on
+Windows too.
+
 ```rust
 App::new()
     .window(Window::new("Editor", editor))

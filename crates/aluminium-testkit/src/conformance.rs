@@ -2380,27 +2380,28 @@ fn web_view_failure() -> Scenario {
 /// the slider's own increment is one step, up to the end of the range.
 fn slider_steps() -> Scenario {
     let slider = || Locator::nth(WidgetKind::Slider, 0);
+    let level = || Locator::test_id("level");
     Scenario::new("slider-steps", || {
         window("Steps", || {
             let level = signal(0.0);
             Column::new()
                 .padding(16.0)
                 .gap(8.0)
-                .child(Text::dynamic(move || format!("level {}", level.get())))
+                .child(Text::dynamic(move || format!("level {}", level.get())).test_id("level"))
                 .child(Slider::new(0.0, 100.0).step(30.0).bind(level))
                 .into()
         })
     })
     .set_value(slider(), 40.0)
-    .expect_shown("level 30")
+    .expect_text(level(), "level 30")
     .spin(slider(), true)
-    .expect_shown("level 60")
+    .expect_text(level(), "level 60")
     .set_value(slider(), 88.0)
-    .expect_shown("level 90")
+    .expect_text(level(), "level 90")
     .spin(slider(), true)
-    .expect_shown("level 100")
+    .expect_text(level(), "level 100")
     .spin(slider(), false)
-    .expect_shown("level 90")
+    .expect_text(level(), "level 90")
 }
 
 /// `SetStandardMenuBar`: without the platform's standard menu bar, the
