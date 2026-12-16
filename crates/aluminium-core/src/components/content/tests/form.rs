@@ -1828,14 +1828,15 @@ fn a_long_label_wraps_inside_its_share() {
 fn a_grouped_rows_label_text_starts_at_the_row_inset() {
     for (name, theme) in IDIOMS {
         let t = theme();
-        let ui =
-            run(theme(), 560.0, 400.0, move || {
-                Page::new()
-                    .child(Form::new().style(FormStyle::Grouped).section(
-                        Section::untitled().field(Field::new("Name", TextInput::new)),
-                    ))
-                    .into()
-            });
+        let ui = run(theme(), 560.0, 400.0, move || {
+            Page::new()
+                .child(
+                    Form::new()
+                        .style(FormStyle::Grouped)
+                        .section(Section::untitled().field(Field::new("Name", TextInput::new))),
+                )
+                .into()
+        });
         let group = ui.absolute_frame(group_surfaces(&ui)[0]);
         let label = text_edges(&ui, "Name");
         assert_eq!(
@@ -2048,11 +2049,13 @@ fn a_groups_title_content_and_label_column_meet_their_edges_by_their_text() {
         let t = theme();
         let ui = run(theme(), 560.0, 560.0, move || {
             Page::new()
-                .child(Group::new("Title").child(Text::new("inside")).child(
-                    Form::new().style(FormStyle::Columns).section(
-                        Section::untitled().field(Field::new("Name", TextInput::new)),
+                .child(
+                    Group::new("Title").child(Text::new("inside")).child(
+                        Form::new()
+                            .style(FormStyle::Columns)
+                            .section(Section::untitled().field(Field::new("Name", TextInput::new))),
                     ),
-                ))
+                )
                 .into()
         });
         let card = ui.absolute_frame(tagged(&ui, tags::GROUP)[0]);
