@@ -548,7 +548,7 @@ impl TestDriverExt for NativeDriver {
     }
 
     /// Whether any of the widget shows through every scroll view around
-    /// it ([`shown_through_scroll_views`]).
+    /// it (`shown_through_scroll_views`).
     fn scrolled_into_view(&self, id: WidgetId) -> Option<bool> {
         shown_through_scroll_views(&self.driver.native_widget(id)?)
     }
