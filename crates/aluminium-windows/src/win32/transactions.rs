@@ -449,9 +449,13 @@ pub(super) fn tick(shared: &Rc<Shared>) {
                 let mut st = shared.state.borrow_mut();
                 if let Some(w) = st.widgets.get_mut(&id) {
                     w.presented = (!done).then_some(frame);
+                    let parent = w.parent;
                     if !st.pending_frames.contains(&widget) {
                         st.pending_frames.push(widget);
                     }
+                    // What it overlaps, and what it covers, change.
+                    super::order::touch(&mut st, parent);
+                    super::behind::changed(&mut st, Some(widget));
                 }
             }
             _ => {
@@ -462,6 +466,9 @@ pub(super) fn tick(shared: &Rc<Shared>) {
                 };
                 if let Some(prop) = prop {
                     if shared.state.borrow().widgets.contains_key(&id) {
+                        // A step changes the look of what snapshots show, as
+                        // a batch's change does.
+                        super::behind::changed(&mut shared.state.borrow_mut(), Some(widget));
                         apply_prop(shared, widget, prop);
                     }
                 }
@@ -476,6 +483,9 @@ pub(super) fn tick(shared: &Rc<Shared>) {
         }
     }
     flush_frames(shared);
+    super::order::stack_overlaps(shared);
+    super::behind::refresh(shared);
+    super::images::refresh_changed(shared);
     let stop_timer = {
         let mut t = shared.transactions.borrow_mut();
         let stop = t.timer && t.animations.is_empty();
@@ -491,6 +501,25 @@ pub(super) fn tick(shared: &Rc<Shared>) {
             let _ = KillTimer(Some(hwnd), ANIMATION_TIMER);
         }
     }
+}
+
+/// The ground widget `id`'s frame animation covers: the union of where
+/// it starts and where it ends, `None` when its frame is not animating.
+pub(super) fn frame_sweep(shared: &Shared, id: WidgetId) -> Option<Rect> {
+    let t = shared.transactions.try_borrow().ok()?;
+    let a = t.animations.get(&(id.0, Channel::Frame))?;
+    let (Value::Frame(from), Value::Frame(to)) = (a.from, a.to) else {
+        return None;
+    };
+    let (left, top) = (from.x.min(to.x), from.y.min(to.y));
+    let right = (from.x + from.width).max(to.x + to.width);
+    let bottom = (from.y + from.height).max(to.y + to.height);
+    Some(Rect {
+        x: left,
+        y: top,
+        width: right - left,
+        height: bottom - top,
+    })
 }
 
 /// For tests: the channels still animating, and whether the timer runs.

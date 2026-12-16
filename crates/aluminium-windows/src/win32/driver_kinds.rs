@@ -249,17 +249,23 @@ impl Win32TestDriver {
         super::web_view::is_idle(self.shared(), id)
     }
 
+    /// The longest a web view takes to show its first page, giving up
+    /// included: every start WebView2 may need, each missing its
+    /// deadlines, then the page's load. A wait this long ends because the
+    /// page loaded or the view gave up and said why.
+    pub const WEB_PAGE_WAIT: Duration = super::web_view::PAGE_WITHIN;
+
     /// Wait until web view `id` has loaded its page; an error says how far
     /// it had come, and what WebView2 refused, which ends the wait early.
     pub fn wait_for_web_page(&mut self, id: WidgetId, timeout: Duration) -> Result<(), String> {
         let start = Instant::now();
         self.pump_until(timeout, |driver| {
-            driver.web_view_idle(id) || super::web_view::refusal(driver.shared()).is_some()
+            driver.web_view_idle(id) || super::web_view::refusal(driver.shared(), id).is_some()
         });
         if self.web_view_idle(id) {
             return Ok(());
         }
-        let refused = super::web_view::refusal(self.shared())
+        let refused = super::web_view::refusal(self.shared(), id)
             .map(|what| format!(" ({what})"))
             .unwrap_or_default();
         Err(format!(

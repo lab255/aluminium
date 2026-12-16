@@ -1,5 +1,5 @@
-//! [`Win32TestDriver`] and the alerts it leaves up: the pump that returns
-//! under one ([`super::driver_fiber`]), and reading back what is on screen.
+//! [`Win32TestDriver`] and the alerts and context menus it leaves up: the
+//! pump that returns under one ([`super::driver_fiber`]), and reading back what is on screen.
 
 use std::time::{Duration, Instant};
 
@@ -8,6 +8,7 @@ use aluminium_core::protocol::WindowId;
 use super::alerts::{self, ArmedAlert};
 use super::driver::{pump_loop, Win32TestDriver};
 use super::driver_fiber::PumpFiber;
+use super::menus::{self, ArmedMenu};
 
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::DestroyWindow;
@@ -45,6 +46,34 @@ impl Win32TestDriver {
         alerts::dialogs_of(&self.session().shared, window)
     }
 
+    /// Arm the next context menu to stay up, so a test can read it back
+    /// ([`held_context_menu_items`](Self::held_context_menu_items)) and
+    /// capture it. It is the real menu, in its own modal loop. The next
+    /// answer armed while it is up
+    /// ([`respond_to_next_context_menu`](Self::respond_to_next_context_menu))
+    /// goes to it; unanswered, it ends with its widget or the driver,
+    /// unreported.
+    pub fn hold_next_context_menu(&mut self) {
+        self.session()
+            .shared
+            .context_responses
+            .borrow_mut()
+            .get_or_insert_with(Default::default)
+            .push_back(ArmedMenu::Hold);
+    }
+
+    /// The window of the context menu held over `window`.
+    pub fn held_context_menu(&self, window: WindowId) -> Option<HWND> {
+        menus::held_popup(&self.session().shared, window)
+    }
+
+    /// The items the context menu held over `window` shows, from the menu
+    /// itself: separators left out, a submenu's title followed by ` ▸`.
+    pub fn held_context_menu_items(&self, window: WindowId) -> Option<Vec<String>> {
+        self.held_context_menu(window)
+            .map(super::driver::popup_menu_items)
+    }
+
     pub(super) fn arm_alert(&mut self, armed: ArmedAlert) {
         let shared = &self.session().shared;
         shared
@@ -73,11 +102,14 @@ impl Win32TestDriver {
         let shared = self.session().shared.clone();
         let deadline = Instant::now() + max;
         alerts::offer_answers(&shared);
+        if self.fiber.is_some() {
+            menus::resume_held(&shared);
+        }
         loop {
             let under_an_alert = self.fiber.is_some();
             if !under_an_alert {
                 let (of_fiber, driving) = (shared.clone(), self.driving_pointer);
-                self.fiber = alerts::may_hold(&shared)
+                self.fiber = (alerts::may_hold(&shared) || menus::may_hold(&shared))
                     .then(|| PumpFiber::new(move || pump_loop(&of_fiber, driving, deadline)))
                     .flatten();
             }
@@ -85,7 +117,7 @@ impl Win32TestDriver {
                 return pump_loop(&shared, self.driving_pointer, deadline);
             };
             match fiber.resume() {
-                Ok(false) => return, // an alert is up and waits
+                Ok(false) => return, // an alert or a menu is up and waits
                 Ok(true) => self.fiber = None,
                 Err(panic) => {
                     self.fiber = None;
@@ -110,6 +142,7 @@ impl Drop for Win32TestDriver {
         };
         let shared = self.session().shared.clone();
         shared.quit.set(true); // no further alert opens
+        menus::end_held(&shared);
         super::close_open_windows(&shared);
         let dialog = shared.alerts.borrow().dialog;
         if let Some(dialog) = dialog {
@@ -122,7 +155,7 @@ impl Drop for Win32TestDriver {
         // Its modal loop ends once it runs again. (Were it not to, the fiber
         // is left behind, not deleted under live frames.)
         if !matches!(fiber.resume(), Ok(true)) {
-            eprintln!("aluminium: an alert outlived its test driver");
+            eprintln!("aluminium: an alert or a menu outlived its test driver");
         }
     }
 }

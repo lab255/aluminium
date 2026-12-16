@@ -44,6 +44,35 @@ struct Move {
     hwnd: HWND,
     parent: HWND,
     rect: (i32, i32, i32, i32),
+    /// Where the window was, in its parent's pixels.
+    was: Option<(i32, i32, i32, i32)>,
+}
+
+/// Where `hwnd` is in `parent`'s client pixels.
+fn rect_in_parent(hwnd: HWND, parent: HWND) -> Option<(i32, i32, i32, i32)> {
+    let mut r = windows::Win32::Foundation::RECT::default();
+    // SAFETY: plain queries on live windows; the points are valid for
+    // writes.
+    unsafe {
+        windows::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut r).ok()?;
+        let mut corners = [
+            windows::Win32::Foundation::POINT {
+                x: r.left,
+                y: r.top,
+            },
+            windows::Win32::Foundation::POINT {
+                x: r.right,
+                y: r.bottom,
+            },
+        ];
+        windows::Win32::Graphics::Gdi::MapWindowPoints(None, Some(parent), &mut corners);
+        Some((
+            corners[0].x,
+            corners[0].y,
+            corners[1].x - corners[0].x,
+            corners[1].y - corners[0].y,
+        ))
+    }
 }
 
 /// Move every widget whose frame changed since the last flush. Siblings
@@ -89,6 +118,7 @@ pub(super) fn flush_frames(shared: &Rc<Shared>) {
                 Some(Move {
                     id,
                     hwnd: w.hwnd,
+                    was: w.backdrop.then(|| rect_in_parent(w.hwnd, parent)).flatten(),
                     parent,
                     rect: (
                         to_px(frame.x, dpi),
@@ -112,7 +142,7 @@ pub(super) fn flush_frames(shared: &Rc<Shared>) {
         defer_moves(&group);
     }
     for m in &moves {
-        after_move(shared, m.id, m.hwnd);
+        after_move(shared, m.id, m.hwnd, m.was);
     }
 }
 
@@ -148,12 +178,25 @@ fn defer_moves(group: &[&Move]) {
 }
 
 /// Kind-specific work after a widget's native window moved.
-fn after_move(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND) {
+fn after_move(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, was: Option<(i32, i32, i32, i32)>) {
     super::draw::shadow_changed(&shared.state.borrow(), id.0);
+    {
+        let mut st = shared.state.borrow_mut();
+        super::behind::changed(&mut st, Some(id));
+    }
     let Some(kind) = shared.state.borrow().widgets.get(&id.0).map(|w| w.kind) else {
         return;
     };
     match kind {
+        // It paints what is behind it, which is another part now. Windows
+        // would move the old picture along.
+        WidgetKind::Surface | WidgetKind::Shape => {
+            // SAFETY: hwnd is a live window of this thread.
+            unsafe {
+                let _ = windows::Win32::Graphics::Gdi::InvalidateRect(Some(hwnd), None, false);
+            }
+            super::behind::repaint_over(&shared.state.borrow(), id, was);
+        }
         WidgetKind::Scroll => update_scroll_metrics(shared, id),
         // Re-render only when the frame's pixel size actually changed (a
         // pure move keeps the bitmap).
@@ -298,6 +341,10 @@ pub(super) fn scroll_to(shared: &Rc<Shared>, id: WidgetId, target_px: i32) {
         if let Some(sc) = st.widgets.get_mut(&id.0).and_then(|w| w.scroll.as_mut()) {
             sc.offset_px = new;
         }
+    }
+    super::behind::changed(&mut shared.state.borrow_mut(), Some(id));
+    if !shared.dispatching.get() {
+        super::behind::refresh(shared); // the wheel or the bar: no batch
     }
     let si = SCROLLINFO {
         cbSize: std::mem::size_of::<SCROLLINFO>() as u32,
