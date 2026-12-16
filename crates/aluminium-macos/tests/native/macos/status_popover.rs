@@ -16,7 +16,7 @@ use aluminium_macos::MacosTestDriver;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::MainThreadMarker;
-use objc2_app_kit::{NSAccessibility, NSWindow, NSWindowStyleMask};
+use objc2_app_kit::{NSAccessibility, NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask};
 use objc2_foundation::NSRect;
 
 use super::common::{driver, SETTLE};
@@ -41,6 +41,10 @@ pub const TESTS: &[(&str, fn())] = &[
     (
         "status_popover::a_popover_opened_from_another_app_keeps_the_keyboard",
         a_popover_opened_from_another_app_keeps_the_keyboard,
+    ),
+    (
+        "status_popover::a_second_panel_from_the_item_keeps_its_link",
+        a_second_panel_from_the_item_keeps_its_link,
     ),
 ];
 
@@ -215,6 +219,12 @@ fn a_status_items_popover_is_a_dialog_panel_hanging_from_the_item() {
     assert!(panel.hasShadow());
     assert!(panel.isExcludedFromWindowsMenu());
     assert_eq!(panel.level(), 101, "the pop-up menu level");
+    // Full-screen spaces: auxiliary, and only that (NSWindow.h allows one
+    // of the full-screen behaviours).
+    let behavior = panel.collectionBehavior();
+    assert!(behavior.contains(NSWindowCollectionBehavior::FullScreenAuxiliary));
+    assert!(!behavior.contains(NSWindowCollectionBehavior::FullScreenNone));
+    assert!(!behavior.contains(NSWindowCollectionBehavior::FullScreenPrimary));
     // Assistive apps: a dialog of the app, named, reached from the item.
     assert_eq!(
         panel
@@ -393,4 +403,48 @@ fn a_popover_opened_from_another_app_keeps_the_keyboard() {
     assert!(driver.window(PANEL).is_none());
     await_previous_app(&mut driver);
     assert!(!app.isActive(), "Finder has the keyboard back");
+}
+
+/// #96's review: clicking the item again while its panel is open opens a
+/// new panel, and the first closes as it loses key. The item's button
+/// links to the new panel: closing the first does not clear its link.
+fn a_second_panel_from_the_item_keeps_its_link() {
+    let (mut driver, item, shown) = popover_app(Dismissal::OutsideOrEscape);
+    let first = open(&mut driver, item, &shown);
+    driver
+        .click_status_item(item, PointerButton::Primary)
+        .expect("the item takes the click");
+    const SECOND: WindowId = WindowId(3);
+    let key = driver.pump_until(Duration::from_secs(5), |d| {
+        d.window(SECOND).is_some_and(|w| w.isKeyWindow()) && d.window(PANEL).is_none()
+    });
+    assert!(key, "the second panel is key and the first closed");
+    assert!(!first.isVisible());
+    let second = driver.window(SECOND).expect("the second panel");
+    let button = driver
+        .status_item(item)
+        .and_then(|i| i.button(mtm()))
+        .expect("the item's button");
+    let linked = button
+        .accessibilityLinkedUIElements()
+        .expect("the button links to the open panel");
+    let second_ptr = Retained::as_ptr(&second).cast::<AnyObject>();
+    assert!(
+        linked
+            .iter()
+            .any(|e| std::ptr::eq(Retained::as_ptr(&e), second_ptr)),
+        "to the second panel"
+    );
+    driver
+        .key_press(SECOND, Key::Escape, Modifiers::NONE)
+        .expect("Escape");
+    driver.pump(SETTLE);
+    assert!(driver.window(SECOND).is_none());
+    await_previous_app(&mut driver);
+    assert!(
+        button
+            .accessibilityLinkedUIElements()
+            .is_none_or(|l| l.is_empty()),
+        "the link goes with the panel"
+    );
 }

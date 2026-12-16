@@ -35,7 +35,7 @@ use objc2::rc::Retained;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{
     NSAccessibility, NSAccessibilityDialogSubrole, NSColor, NSRunningApplication, NSScreen,
-    NSWindow, NSWindowCollectionBehavior, NSWorkspace,
+    NSWindow, NSWindowCollectionBehavior,
 };
 use objc2_core_foundation::{kCFRunLoopCommonModes, CFRunLoop};
 use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize};
@@ -64,8 +64,7 @@ pub(super) fn style(window: &NSWindow, title: &str) {
         NSWindowCollectionBehavior::MoveToActiveSpace
             | NSWindowCollectionBehavior::FullScreenAuxiliary
             | NSWindowCollectionBehavior::Transient
-            | NSWindowCollectionBehavior::IgnoresCycle
-            | NSWindowCollectionBehavior::FullScreenNone,
+            | NSWindowCollectionBehavior::IgnoresCycle,
     );
     window.setExcludedFromWindowsMenu(true);
     // SAFETY: a constant string of AppKit's.
@@ -161,8 +160,9 @@ impl Shared {
         }
     }
 
-    /// As popover `id` shows: remember the frontmost app and link the
-    /// item's button to the panel for assistive apps.
+    /// As popover `id` shows: link the item's button to the panel for
+    /// assistive apps. (The app the user was in was taken as the window
+    /// was made, before showing it activated this one.)
     pub(super) fn status_popover_showing(&self, id: WindowId) {
         let mtm = self.state.borrow().mtm;
         let found = {
@@ -176,19 +176,6 @@ impl Shared {
         let Some((item, window)) = found else {
             return;
         };
-        let current = NSRunningApplication::currentApplication();
-        let previous = NSWorkspace::sharedWorkspace()
-            .frontmostApplication()
-            .filter(|app| app.processIdentifier() != current.processIdentifier());
-        if let Some(popover) = self
-            .state
-            .borrow_mut()
-            .windows
-            .get_mut(&id)
-            .and_then(|e| e.status_popover.as_mut())
-        {
-            popover.previous = previous;
-        }
         if let Some(button) = self.status_item(item).and_then(|item| item.button(mtm)) {
             let window: Retained<objc2::runtime::AnyObject> =
                 Retained::into_super(Retained::into_super(Retained::into_super(window)));
@@ -248,8 +235,20 @@ impl Shared {
             .status_item(popover.item)
             .and_then(|item| item.button(mtm))
         {
-            // SAFETY: clearing the linked elements.
-            unsafe { button.setAccessibilityLinkedUIElements(None) };
+            // Only this panel's link: a newer panel from the same item may
+            // have replaced it already.
+            let this = (window as *const NSWindow).cast::<objc2::runtime::AnyObject>();
+            let ours = button
+                .accessibilityLinkedUIElements()
+                .is_some_and(|linked| {
+                    linked
+                        .iter()
+                        .any(|e| std::ptr::eq(Retained::as_ptr(&e), this))
+                });
+            if ours {
+                // SAFETY: clearing the linked elements.
+                unsafe { button.setAccessibilityLinkedUIElements(None) };
+            }
         }
         if window.isKeyWindow() {
             if let Some(previous) = popover.previous {
