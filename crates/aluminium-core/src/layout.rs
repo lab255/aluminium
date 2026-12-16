@@ -1570,6 +1570,16 @@ impl SemanticPass<'_, '_> {
         let parent = &nodes[key];
         let axis = self.axis(parent);
         let alignment_rects = parent.style.semantics().is_some_and(|s| s.alignment_rects);
+        // A row's first and last children in its flow: the row's own edges
+        // are its parent's to align; every gap between them is measured
+        // between visible edges.
+        let in_flow: Vec<LKey> = parent
+            .children
+            .iter()
+            .copied()
+            .filter(|&c| !nodes[c].hidden && nodes[c].style.absolute.is_none())
+            .collect();
+        let (first, last) = (in_flow.first().copied(), in_flow.last().copied());
         parent
             .children
             .iter()
@@ -1590,6 +1600,18 @@ impl SemanticPass<'_, '_> {
                             let insets = self.alignment_insets(child);
                             m.top -= insets.top;
                             m.bottom -= insets.bottom;
+                            // Between siblings, the gap runs from one's
+                            // visible edge to the next's (Auto Layout's
+                            // rule): each gives its text inset on that side.
+                            if in_flow.contains(&c) {
+                                let (left, right) = self.side_insets(c, Axis::Row);
+                                if Some(c) != first {
+                                    m.left -= left;
+                                }
+                                if Some(c) != last {
+                                    m.right -= right;
+                                }
+                            }
                         }
                     }
                 }

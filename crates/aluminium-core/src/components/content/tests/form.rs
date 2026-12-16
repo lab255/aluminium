@@ -133,8 +133,10 @@ fn grouped_rows_use_the_row_insets_and_row_height() {
         let cards = theme.idiom.platform == crate::theme::Platform::Windows;
         let ui = reference_ui(theme, FormContext::Page, Settings::new());
         let group = ui.absolute_frame(group_surfaces(&ui)[0]);
+        // The label's text, not its frame, at the row inset.
         let label = frame_of(&ui, "Name");
-        assert_eq!(label.x - group.x, layout.row_inset_horizontal, "{name}");
+        let text = text_edges(&ui, "Name").0;
+        assert_eq!(text - group.x, layout.row_inset_horizontal, "{name}");
         // The line's top: the label centres on its control, so whichever
         // of the two is taller.
         let input = ui.absolute_frame(ui.only(WidgetKind::TextInput));
@@ -437,9 +439,9 @@ fn a_theme_change_that_keeps_the_presenter_moves_frames_only() {
     let mut after: Vec<_> = ui.widgets.keys().copied().collect();
     after.sort();
     assert_eq!(before, after, "no widget created or destroyed");
-    let label = frame_of(&ui, "Name");
+    let text = text_edges(&ui, "Name").0;
     let group = ui.absolute_frame(group_surfaces(&ui)[0]);
-    assert_eq!(label.x - group.x, windows().layout.row_inset_horizontal);
+    assert_eq!(text - group.x, windows().layout.row_inset_horizontal);
 }
 
 #[test]
@@ -1260,8 +1262,9 @@ fn a_checkbox_row_aligns_to_the_control_column() {
                     assert_eq!(checkbox.x, label, "{what}: at the leading edge");
                 }
                 _ => {
-                    let label = frame_of(&ui, "Name");
-                    assert_eq!(checkbox.x, label.x, "{what}: at the leading edge");
+                    // The label's text, not its frame.
+                    let label = text_edges(&ui, "Name").0;
+                    assert_eq!(checkbox.x, label, "{what}: at the leading edge");
                 }
             }
             assert!(checkbox.y >= input.y + input.height, "{what}: below");
@@ -1281,18 +1284,21 @@ fn a_grouped_sections_footer_sits_inside_the_group_inset() {
                     .child(reference(s, FormContext::Page).style(style))
                     .into()
             });
-            let footer = ui.absolute_frame(tagged(&ui, tags::FORM_SECTION_FOOTER)[0]);
-            let label = frame_of(&ui, "Name");
+            let footer_id = tagged(&ui, tags::FORM_SECTION_FOOTER)[0];
+            let footer = ui.absolute_frame(footer_id);
+            // Text edges, not frames.
+            let (footer_start, footer_end) = super::visible_edges(&ui, footer_id);
+            let label = text_edges(&ui, "Name").0;
             if style == FormStyle::Grouped {
                 let group = ui.absolute_frame(group_surfaces(&ui)[0]);
                 assert_eq!(
-                    footer.x - group.x,
+                    footer_start - group.x,
                     inset,
                     "{name}: the footer starts at the row inset"
                 );
-                assert_eq!(footer.x, label.x, "{name}: with the rows' text");
+                assert_eq!(footer_start, label, "{name}: with the rows' text");
                 assert!(
-                    footer.x + footer.width <= group.x + group.width - inset + 0.01,
+                    footer_end <= group.x + group.width - inset + 0.01,
                     "{name}: and wraps inside the trailing inset"
                 );
             } else {
@@ -1327,13 +1333,16 @@ fn a_long_grouped_footer_wraps_inside_the_trailing_inset() {
                 )
                 .into()
         });
-        let footer = ui.absolute_frame(tagged(&ui, tags::FORM_SECTION_FOOTER)[0]);
+        let footer_id = tagged(&ui, tags::FORM_SECTION_FOOTER)[0];
+        let footer = ui.absolute_frame(footer_id);
+        // Its text, not its frame.
+        let (start, end) = super::visible_edges(&ui, footer_id);
         let group = ui.absolute_frame(group_surfaces(&ui)[0]);
         let line = frame_of(&ui, "Open at login").height;
         assert!(footer.height > line * 1.5, "{name}: it wraps");
-        assert_eq!(footer.x - group.x, inset, "{name}: the leading inset");
+        assert_eq!(start - group.x, inset, "{name}: the leading inset");
         assert!(
-            footer.x + footer.width <= group.x + group.width - inset + 0.01,
+            end <= group.x + group.width - inset + 0.01,
             "{name}: inside the trailing inset: footer {footer:?}, group {group:?}"
         );
     }
@@ -1808,6 +1817,32 @@ fn a_long_label_wraps_inside_its_share() {
         );
         no_clipped_text(&ui).unwrap_or_else(|e| panic!("{name}: {e}"));
         form_columns_align(&ui, FormLayout::Columns).unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
+}
+
+/// A grouped row's label starts its text at the row inset, where a
+/// grouped list's text does (it sat 2 pt further in on macOS and GNOME),
+/// and the row's trailing control ends at the inset (part A: rows space
+/// visible edges).
+#[test]
+fn a_grouped_rows_label_text_starts_at_the_row_inset() {
+    for (name, theme) in IDIOMS {
+        let t = theme();
+        let ui =
+            run(theme(), 560.0, 400.0, move || {
+                Page::new()
+                    .child(Form::new().style(FormStyle::Grouped).section(
+                        Section::untitled().field(Field::new("Name", || TextInput::new())),
+                    ))
+                    .into()
+            });
+        let group = ui.absolute_frame(group_surfaces(&ui)[0]);
+        let label = text_edges(&ui, "Name");
+        assert_eq!(
+            label.0 - group.x,
+            t.layout.row_inset_horizontal,
+            "{name}: the label's text at the row inset"
+        );
     }
 }
 

@@ -813,7 +813,9 @@ fn present_section(mut grid: Grid, section: &Section, p: Presentation, first: bo
                     .wrap(),
                 tags::FORM_SECTION_FOOTER,
             ));
-        grid = grid.row([GridItem::new(
+        // A row by visible edges: the footer's text, not its frame, meets
+        // the row inset.
+        grid = grid.row([GridItem::new(aligning_visible_edges(
             Row::new()
                 .margin(edge(zero, Space::SectionHeader.into(), zero, zero))
                 .child(inset_spacer(
@@ -824,8 +826,9 @@ fn present_section(mut grid: Grid, section: &Section, p: Presentation, first: bo
                 .child(inset_spacer(
                     edge(zero, zero, Space::RowInsetHorizontal.into(), zero),
                     grouped,
-                )),
-        )
+                ))
+                .into(),
+        ))
         .span(FORM_COLUMNS)
         .justify(Align::Stretch)]);
     }
@@ -1487,6 +1490,9 @@ fn present_line(line: Line<'_>, control: View, p: Presentation, last: Last) -> R
         .child(Dyn::new(move || {
             Column::new().min_height(p.row_height.get()).into()
         }));
+    // By its visible edges, so a grouped row's label (and a stacked one,
+    // and the help under it) starts its text at the row inset or the
+    // control's edge, not its frame.
     let body = Column::new()
         .grow()
         .child(inset_spacer(
@@ -1501,6 +1507,7 @@ fn present_line(line: Line<'_>, control: View, p: Presentation, last: Last) -> R
             grouped,
         ))
         .child(control_floor_strut(p));
+    let body = aligning_visible_edges(body.into());
     let field = Row::new()
         .align(Align::Center)
         .child(inset_spacer(

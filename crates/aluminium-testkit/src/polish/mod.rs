@@ -288,9 +288,7 @@ fn on_scale(gap: f32, values: &[f32]) -> bool {
 /// value of the theme's spacing ([`on_scale_values`]). Gaps and insets are
 /// measured between visible edges ([`Node::alignment_rect`]): a label's
 /// frame stands out of its column by its text inset, so its text, not its
-/// frame, is where the gap starts. A gap between frames side by side in a
-/// row also passes when the frames' gap is on the scale (rows space
-/// frames).
+/// frame, is where the gap starts, as the layout primitives space it.
 ///
 /// Adjacent is defined the way a stack lays things out. The tagged frames
 /// of one native parent are grouped into **rows**: frames whose vertical
@@ -374,24 +372,8 @@ pub fn spacing_on_scale(layout: &Layout) -> Vec<Violation> {
             let columns = bands(&members, Node::alignment_rect, horizontal);
             for pair in columns.windows(2) {
                 let gap = pair[1].start - pair[0].end;
-                // Rows space their children's frames: the frames' gap on
-                // the scale is the row's token, whatever the text insets.
-                let framed = pair[1]
-                    .nodes
-                    .iter()
-                    .map(|i| layout.node(*i).frame.x)
-                    .fold(f32::MAX, f32::min)
-                    - pair[0]
-                        .nodes
-                        .iter()
-                        .map(|i| {
-                            let f = layout.node(*i).frame;
-                            f.x + f.width
-                        })
-                        .fold(f32::MIN, f32::max);
                 if gap > EPSILON
                     && !on_scale(gap, &values)
-                    && !on_scale(framed, &values)
                     && !interrupted(
                         &group,
                         pair[0].end,
