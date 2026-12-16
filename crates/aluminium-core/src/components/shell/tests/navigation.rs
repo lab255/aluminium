@@ -1213,6 +1213,62 @@ fn a_pane_width_settles_in_the_batch_that_changes_it() {
     assert_eq!(builds.get_untracked(), before, "nothing was left to settle");
 }
 
+/// Phase 5b-7: only settled frames leave the core. A resize lays the pane
+/// out at the new width, the content reads it and changes, and the pane is
+/// laid out again; the frames of the first pass are not the batch's. Each
+/// widget gets at most one frame, its settled one.
+#[test]
+fn a_batch_that_settles_a_pane_width_sends_each_widget_its_settled_frame_only() {
+    use crate::components::shell::use_pane_width;
+    use crate::protocol::{Event, Mutation, Rect, WidgetId};
+    use crate::view::{Row, Surface};
+    let app = App::new().window(
+        Window::new("t", move || {
+            NavigationSplit::new(
+                || Text::new("sidebar"),
+                move || {
+                    let width = use_pane_width();
+                    Dyn::new(move || {
+                        // Narrow panes give the side column less.
+                        let side = if width.get() < 700.0 { 100.0 } else { 300.0 };
+                        Row::new()
+                            .child(Column::new().min_width(side).child(Text::new("side")))
+                            .child(Surface::new().grow().test_id("probe"))
+                            .into()
+                    })
+                },
+            )
+            .into()
+        })
+        .size(1100.0, 500.0),
+    );
+    let mut ui = mount(app, Platform::MacOS, Caps::Full);
+    let probe = ui.find_by_test_id("probe").expect("probe");
+    let batch = ui.core().handle_event(Event::WindowResized {
+        window: WindowId(1),
+        width: 800.0,
+        height: 500.0,
+    });
+    let mut frames: std::collections::HashMap<WidgetId, Vec<Rect>> = Default::default();
+    for m in &batch {
+        if let Mutation::SetFrame { id, frame } = m {
+            frames.entry(*id).or_default().push(*frame);
+        }
+    }
+    ui.apply_mutations(batch);
+    let probe = ui.find_by_test_id("probe").unwrap_or(probe);
+    let twice: Vec<_> = frames.iter().filter(|(_, f)| f.len() > 1).collect();
+    assert!(twice.is_empty(), "widgets framed more than once: {twice:?}");
+    assert_eq!(
+        frames.get(&probe).and_then(|f| f.last()),
+        Some(&ui.widgets[&probe].frame),
+        "the probe's one frame is its settled one"
+    );
+    // Nothing left: the next flush sends no frame.
+    let again = ui.core().flush();
+    assert!(!again.iter().any(|m| matches!(m, Mutation::SetFrame { .. })));
+}
+
 /// Content that changes its own pane's width by what it reads never
 /// settles: the core lays it out a bounded number of times and stops, and
 /// later calls that change nothing do not start again.

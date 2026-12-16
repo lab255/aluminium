@@ -1607,6 +1607,7 @@ impl Tree {
     }
 
     /// Relayout if needed, append focus requests, and drain the batch.
+    /// Only settled frames leave: see [`settled_frames_only`].
     pub(crate) fn finish(&mut self) -> Vec<Mutation> {
         self.relayout_if_dirty();
         // Focus requests go last, after the frames that place their targets.
@@ -1620,6 +1621,7 @@ impl Tree {
         let caps = self.capabilities;
         let never_activated = self.never_activated;
         let mut mutations = std::mem::take(&mut self.mutations);
+        settled_frames_only(&mut mutations);
         if !caps.slider_step {
             mutations.retain_mut(|m| self.keep_step(m));
         }
@@ -1872,4 +1874,32 @@ pub(crate) fn clamp_radius(prop: Prop, frame: Option<&crate::protocol::Rect>) ->
         )),
         prop => prop,
     }
+}
+
+/// Keep each widget's last `SetFrame` of a batch, where it stands, and drop
+/// its earlier ones: a batch laid out more than once (a pane laid out again
+/// for the width it published, `UiCore::settle_widths`) sends a backend the
+/// settled frames only. The last one comes after the widget's `Create` and
+/// any move to another parent, as every one did.
+fn settled_frames_only(mutations: &mut Vec<Mutation>) {
+    let mut last: HashMap<WidgetId, usize> = HashMap::new();
+    let mut frames = 0;
+    for (i, m) in mutations.iter().enumerate() {
+        if let Mutation::SetFrame { id, .. } = m {
+            last.insert(*id, i);
+            frames += 1;
+        }
+    }
+    if frames == last.len() {
+        return;
+    }
+    let mut i = 0;
+    mutations.retain(|m| {
+        let keep = match m {
+            Mutation::SetFrame { id, .. } => last.get(id) == Some(&i),
+            _ => true,
+        };
+        i += 1;
+        keep
+    });
 }
