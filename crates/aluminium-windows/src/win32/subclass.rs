@@ -30,17 +30,24 @@ use super::procs::{guarded, panicked, usable};
 use super::state::Shared;
 use super::widgets::{commit_number_edit, get_window_text};
 
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    ClientToScreen, FillRect, GetDC, GetSysColorBrush, GetTextMetricsW, GetWindowDC, ReleaseDC,
+    SelectObject, COLOR_WINDOW, HBRUSH, HGDIOBJ, TEXTMETRICW,
+};
 use windows::Win32::UI::Controls::{EM_REPLACESEL, EM_UNDO};
 use windows::Win32::UI::Input::Ime::{GCS_COMPSTR, GCS_RESULTSTR};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, VK_CONTROL, VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN, VK_SHIFT,
+    GetKeyState, IsWindowEnabled, VK_CONTROL, VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::Shell::SUBCLASSPROC;
 use windows::Win32::UI::WindowsAndMessaging::{
-    DLGC_WANTMESSAGE, MSG, WM_CHAR, WM_CLEAR, WM_CUT, WM_GETDLGCODE, WM_IME_COMPOSITION,
-    WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_NCDESTROY, WM_PASTE, WM_SETTEXT,
-    WM_UNDO,
+    GetClientRect, GetParent, GetWindowLongPtrW, GetWindowRect, SendMessageW, SetWindowPos,
+    DLGC_WANTMESSAGE, ES_MULTILINE, GWL_STYLE, HTBORDER, HTCLIENT, HTNOWHERE, MSG,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WM_CHAR, WM_CLEAR,
+    WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_CUT, WM_GETDLGCODE, WM_GETFONT, WM_IME_COMPOSITION,
+    WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_NCCALCSIZE, WM_NCDESTROY,
+    WM_NCHITTEST, WM_NCPAINT, WM_PASTE, WM_SETFONT, WM_SETTEXT, WM_UNDO,
 };
 
 /// Whether widget `id`'s input method has marked text.
@@ -151,6 +158,15 @@ unsafe fn edit_subclass(
             {
                 LRESULT(0)
             }
+            // An editor without a frame is as tall as its field: its one line
+            // of text goes in the middle, which an EDIT cannot do, so the
+            // client area is that line and the rest is painted as a margin.
+            WM_NCCALCSIZE | WM_NCPAINT | WM_NCHITTEST | WM_SETFONT if centres_its_line(hwnd) => {
+                // SAFETY: standard forwarding along the subclass chain.
+                let result = unsafe { comctl.def_subclass_proc(hwnd, msg, wparam, lparam) };
+                // SAFETY: these messages' own parameters.
+                unsafe { centre_line(hwnd, msg, lparam, result) }
+            }
             WM_GETDLGCODE if enter.is_some() => {
                 // SAFETY: standard forwarding along the subclass chain.
                 let code = unsafe { comctl.def_subclass_proc(hwnd, msg, wparam, lparam) };
@@ -213,6 +229,115 @@ unsafe fn edit_subclass(
             _ => unsafe { comctl.def_subclass_proc(hwnd, msg, wparam, lparam) },
         }
     })
+}
+
+/// Whether `edit` is a single-line editor without a frame.
+fn centres_its_line(edit: HWND) -> bool {
+    // SAFETY: a plain query on a live window.
+    let style = unsafe { GetWindowLongPtrW(edit, GWL_STYLE) };
+    style & ES_MULTILINE as isize == 0 && super::procs::frameless(edit)
+}
+
+/// The height of a line of `edit`'s text, pixels.
+fn line_height(edit: HWND) -> Option<i32> {
+    // SAFETY: the DC is released and its font restored; tm is valid for
+    // writes.
+    unsafe {
+        let font = SendMessageW(edit, WM_GETFONT, None, None).0;
+        let hdc = GetDC(Some(edit));
+        let old = (font != 0).then(|| SelectObject(hdc, HGDIOBJ(font as *mut _)));
+        let mut tm = TEXTMETRICW::default();
+        let ok = GetTextMetricsW(hdc, &mut tm).as_bool();
+        if let Some(old) = old {
+            SelectObject(hdc, old);
+        }
+        ReleaseDC(Some(edit), hdc);
+        ok.then_some(tm.tmHeight)
+    }
+}
+
+/// What `msg` does for an editor that centres its line, after the EDIT
+/// handled it with `result`.
+///
+/// # Safety
+/// `lparam` must be `msg`'s own.
+unsafe fn centre_line(hwnd: HWND, msg: u32, lparam: LPARAM, result: LRESULT) -> LRESULT {
+    match msg {
+        WM_NCCALCSIZE => {
+            // Either form of the message starts with the proposed client
+            // rectangle.
+            // SAFETY: lparam points at it for the duration of the message.
+            let rect = unsafe { &mut *(lparam.0 as *mut RECT) };
+            let height = rect.bottom - rect.top;
+            if let Some(line) = line_height(hwnd).filter(|line| *line < height) {
+                rect.top += (height - line) / 2;
+                rect.bottom = rect.top + line;
+            }
+            result
+        }
+        WM_NCPAINT => {
+            // SAFETY: the DC is released; the brush is the parent's (or the
+            // system's), used only here.
+            unsafe {
+                let (mut window, mut client) = (RECT::default(), RECT::default());
+                let _ = GetWindowRect(hwnd, &mut window);
+                let _ = GetClientRect(hwnd, &mut client);
+                let mut top = POINT::default();
+                let _ = ClientToScreen(hwnd, &mut top);
+                let hdc = GetWindowDC(Some(hwnd));
+                let ask = if IsWindowEnabled(hwnd).as_bool() {
+                    WM_CTLCOLOREDIT
+                } else {
+                    WM_CTLCOLORSTATIC
+                };
+                let answer = SendMessageW(
+                    GetParent(hwnd).unwrap_or_default(),
+                    ask,
+                    Some(WPARAM(hdc.0 as usize)),
+                    Some(LPARAM(hwnd.0 as isize)),
+                );
+                let brush = if answer.0 != 0 {
+                    HBRUSH(answer.0 as *mut _)
+                } else {
+                    GetSysColorBrush(COLOR_WINDOW)
+                };
+                let (width, height) = (window.right - window.left, window.bottom - window.top);
+                let above = top.y - window.top;
+                for (from, to) in [(0, above), (above + client.bottom, height)] {
+                    let band = RECT {
+                        left: 0,
+                        top: from,
+                        right: width,
+                        bottom: to,
+                    };
+                    FillRect(hdc, &band, brush);
+                }
+                ReleaseDC(Some(hwnd), hdc);
+            }
+            result
+        }
+        // The margins are the editor too: a click there places the caret.
+        WM_NCHITTEST if result.0 == HTNOWHERE as isize || result.0 == HTBORDER as isize => {
+            LRESULT(HTCLIENT as isize)
+        }
+        WM_SETFONT => {
+            // SAFETY: a live window; only its client area is worked out
+            // again.
+            unsafe {
+                let _ = SetWindowPos(
+                    hwnd,
+                    None,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+            result
+        }
+        _ => result,
+    }
 }
 
 /// Record that widget `id`'s input method started (or stopped) composing.

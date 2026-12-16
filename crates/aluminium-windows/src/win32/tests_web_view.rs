@@ -23,7 +23,10 @@ use aluminium_core::protocol::{
 use super::driver::Win32TestDriver;
 use super::tests::{native, nth, serial, start};
 
-const WAIT: Duration = Duration::from_secs(20);
+/// The backend's own worst case for a page (every start missing its
+/// deadlines, then the load): a wait this long ends because the page
+/// loaded or the view gave up and said why.
+const WAIT: Duration = Win32TestDriver::WEB_PAGE_WAIT;
 
 /// Whether the tests can run: the runtime is installed. Without it the
 /// capability must be off, and on CI its absence is a failure.
@@ -316,6 +319,104 @@ fn a_wait_for_a_page_that_runs_out_says_how_far_it_had_come() {
         "{error}"
     );
     assert_eq!(driver.wait_for_web_page(id, WAIT), Ok(()));
+}
+
+/// The processes of `name` this process started, as the system lists them.
+fn children(name: &str) -> Vec<u32> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+    let mut found = Vec::new();
+    // SAFETY: the snapshot is closed below; the entry is valid for writes
+    // and says its size.
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).expect("a process list");
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut more = Process32FirstW(snapshot, &mut entry).is_ok();
+        while more {
+            let len = entry.szExeFile.iter().position(|c| *c == 0).unwrap_or(0);
+            let exe = String::from_utf16_lossy(&entry.szExeFile[..len]);
+            if entry.th32ParentProcessID == std::process::id() && exe.eq_ignore_ascii_case(name) {
+                found.push(entry.th32ProcessID);
+            }
+            more = Process32NextW(snapshot, &mut entry).is_ok();
+        }
+        let _ = CloseHandle(snapshot);
+    }
+    found
+}
+
+/// End the browser processes this process started, as a crash does.
+fn end_browser() -> usize {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
+    let browsers = children("msedgewebview2.exe");
+    for id in &browsers {
+        // SAFETY: a process this one started; the handle is closed.
+        unsafe {
+            if let Ok(process) = OpenProcess(PROCESS_TERMINATE, false, *id) {
+                let _ = TerminateProcess(process, 1);
+                let _ = CloseHandle(process);
+            }
+        }
+    }
+    browsers.len()
+}
+
+/// WebView2 refuses the controller when its browser exits while it makes
+/// one; the view starts again and loads its page.
+#[test]
+fn a_browser_that_dies_while_the_view_is_made_is_started_again() {
+    let _serial = serial();
+    if !runtime() {
+        return;
+    }
+    // An earlier test's browser may still be exiting.
+    let quiet = std::time::Instant::now() + WAIT;
+    while !children("msedgewebview2.exe").is_empty() && std::time::Instant::now() < quiet {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let window = Window::new("Web", || WebView::new(|| "about:blank".to_string()).into());
+    let app = native(App::new().window(window.size(320.0, 240.0)));
+    let mut driver = Win32TestDriver::new(app).expect("start the Win32 backend");
+    let id = nth(&driver, WidgetKind::WebView, 0);
+    // WebView2 replaces a browser that dies at once by itself: end each one
+    // until it gives up on the controller.
+    let refused = driver.pump_until(WAIT, |d| {
+        if super::web_view::restarts(&d.session().shared, id) > 0 {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(60));
+        end_browser();
+        false
+    });
+    assert!(refused, "WebView2 never refused the controller");
+    assert_eq!(driver.wait_for_web_page(id, WAIT), Ok(()));
+}
+
+/// A page whose browser exits comes back at the URL it had gone to.
+#[test]
+fn a_browser_that_dies_under_a_page_brings_the_page_back() {
+    let _serial = serial();
+    if !runtime() {
+        return;
+    }
+    let mut p = open(Some(Rc::new(|_| true)));
+    p.click_until("same", |p| p.url().ends_with("b.html"));
+    p.wait_loaded("b.html");
+    assert!(end_browser() > 0, "no browser process");
+    let id = p.id;
+    let again = p.driver.pump_until(WAIT, |d| {
+        super::web_view::restarts(&d.session().shared, id) > 0
+    });
+    assert!(again, "the view did not notice");
+    p.wait_loaded("b.html");
+    assert_eq!(p.js("typeof window.aluminium.postMessage"), "function");
 }
 
 #[test]
@@ -852,4 +953,250 @@ fn a_page_without_a_title_reports_no_title_change() {
         "titles: {:?}",
         p.seen.titles.borrow()
     );
+}
+
+/// The ways a start can go wrong, held back or refused by the backend's
+/// test hooks: deadlines, late answers and giving up.
+mod starts {
+    use super::super::web_view::{self, test_hooks};
+    use super::*;
+
+    /// Two web views (the second shown when `second` turns true) at
+    /// `a.html` and `b.html` of a fresh directory, and a "Run" button.
+    struct Two {
+        driver: Win32TestDriver,
+        action: Action,
+        messages: Rc<RefCell<Vec<String>>>,
+        first_url: Signal<String>,
+        second: Signal<bool>,
+        handle: WebViewHandle,
+        dir: PathBuf,
+    }
+
+    impl Drop for Two {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn two(second_at_once: bool) -> Two {
+        let dir = pages();
+        let first_url = signal(file_url(&dir, "a.html"));
+        let second = signal(second_at_once);
+        let b = file_url(&dir, "b.html");
+        let action: Action = Rc::default();
+        let messages: Rc<RefCell<Vec<String>>> = Rc::default();
+        let handle = WebViewHandle::new();
+        let (a, m, h) = (action.clone(), messages.clone(), handle.clone());
+        let app = App::new().window(
+            Window::new("Web", move || {
+                let (a, m, b) = (a.clone(), m.clone(), b.clone());
+                Column::new()
+                    .child(Button::new("Run").on_click(move || {
+                        if let Some(f) = a.borrow_mut().as_mut() {
+                            f();
+                        }
+                    }))
+                    .child(
+                        WebView::new(move || first_url.get())
+                            .handle(&h)
+                            .on_message(move |text| m.borrow_mut().push(text))
+                            .height(120.0),
+                    )
+                    .child(Dyn::new(move || {
+                        if second.get() {
+                            let b = b.clone();
+                            WebView::new(move || b.clone()).height(120.0).into()
+                        } else {
+                            Text::new("no second view").into()
+                        }
+                    }))
+                    .into()
+            })
+            .size(480.0, 360.0),
+        );
+        let driver = Win32TestDriver::new(native(app)).expect("start the Win32 backend");
+        Two {
+            driver,
+            action,
+            messages,
+            first_url,
+            second,
+            handle,
+            dir,
+        }
+    }
+
+    impl Two {
+        fn view(&self, n: usize) -> WidgetId {
+            nth(&self.driver, WidgetKind::WebView, n)
+        }
+
+        fn restarts(&self, id: WidgetId) -> u32 {
+            web_view::restarts(&self.driver.session().shared, id)
+        }
+
+        fn page_object(&self, id: WidgetId) -> Option<usize> {
+            use windows::core::Interface;
+            web_view::webview(&self.driver.session().shared, id).map(|w| w.as_raw() as usize)
+        }
+
+        fn run(&mut self, f: impl FnMut() + 'static) {
+            *self.action.borrow_mut() = Some(Box::new(f));
+            let button = nth(&self.driver, WidgetKind::Button, 0);
+            self.driver.perform(button, NativeAction::Click);
+            self.driver.pump(Duration::from_millis(50));
+        }
+
+        /// Pump until `done`, at most `time`.
+        fn until(&mut self, time: Duration, done: impl FnMut(&Win32TestDriver) -> bool) -> bool {
+            self.driver.pump_until(time, done)
+        }
+    }
+
+    /// The time a held-back start has before it fails.
+    const SHORT: Duration = Duration::from_secs(2);
+
+    /// A step WebView2 never answers in time is a failed start: the view
+    /// starts again, and the late answer, when it comes, is dropped.
+    #[test]
+    fn a_controller_that_comes_too_late_is_a_failed_start_and_is_dropped() {
+        let _serial = serial();
+        if !runtime() {
+            return;
+        }
+        test_hooks::withhold(0, 1, SHORT);
+        let mut t = two(false);
+        let id = t.view(0);
+        assert!(
+            t.until(SHORT * 4, |d| web_view::restarts(&d.session().shared, id)
+                > 0),
+            "the missed deadline did not start the view again"
+        );
+        assert_eq!(t.driver.wait_for_web_page(id, WAIT), Ok(()));
+        assert_eq!(t.restarts(id), 1);
+        let page = t.page_object(id);
+        assert_eq!(test_hooks::deliver_held(), 1, "the late answer");
+        t.driver.pump(Duration::from_millis(500));
+        assert_eq!(
+            t.page_object(id),
+            page,
+            "the late controller replaced the page"
+        );
+        assert_eq!(t.restarts(id), 1);
+        assert!(t.driver.web_view_idle(id));
+        assert_eq!(t.driver.evaluate_js(id, "1 + 1", WAIT), Ok("2".into()));
+    }
+
+    /// The same for the environment, which both views wait for: each has
+    /// failed a start, and the late environment starts neither again.
+    #[test]
+    fn an_environment_that_comes_too_late_is_a_failed_start_and_is_dropped() {
+        let _serial = serial();
+        if !runtime() {
+            return;
+        }
+        test_hooks::withhold(1, 0, SHORT);
+        let mut t = two(true);
+        let (a, b) = (t.view(0), t.view(1));
+        let restarted = |d: &Win32TestDriver| {
+            let shared = &d.session().shared;
+            web_view::restarts(shared, a) > 0 && web_view::restarts(shared, b) > 0
+        };
+        assert!(
+            t.until(SHORT * 4, restarted),
+            "the missed deadline did not start the views again"
+        );
+        assert_eq!(t.driver.wait_for_web_page(a, WAIT), Ok(()));
+        assert_eq!(t.driver.wait_for_web_page(b, WAIT), Ok(()));
+        let pages = (t.page_object(a), t.page_object(b));
+        assert_eq!(test_hooks::deliver_held(), 1, "the late answer");
+        t.driver.pump(Duration::from_secs(1));
+        assert_eq!((t.page_object(a), t.page_object(b)), pages);
+        assert_eq!((t.restarts(a), t.restarts(b)), (1, 1));
+        assert!(t.driver.web_view_idle(a) && t.driver.web_view_idle(b));
+    }
+
+    /// A pause timer that outlives its pause (the view has its page by
+    /// then) starts nothing: only a view that is pausing starts again.
+    #[test]
+    fn a_stale_timer_does_not_start_a_ready_view_again() {
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_TIMER};
+        let _serial = serial();
+        if !runtime() {
+            return;
+        }
+        let mut t = two(false);
+        let id = t.view(0);
+        assert_eq!(t.driver.wait_for_web_page(id, WAIT), Ok(()));
+        let page = t.page_object(id);
+        let host = t.driver.hwnd(id).expect("host");
+        for timer in [1usize, 2] {
+            // SAFETY: posting to a live window of this thread.
+            unsafe { PostMessageW(Some(host), WM_TIMER, WPARAM(timer), LPARAM(0)) }.unwrap();
+        }
+        t.driver.pump(Duration::from_secs(3));
+        assert_eq!(t.page_object(id), page, "a stale timer replaced the page");
+        assert_eq!(t.restarts(id), 0);
+        assert!(t.driver.web_view_idle(id));
+    }
+
+    /// A view that gave up holds no messages, is not woken by another
+    /// view's environment, and starts again, with a new allowance, for a
+    /// new URL; the messages from before are gone.
+    #[test]
+    fn a_view_that_gave_up_waits_for_a_new_url() {
+        let _serial = serial();
+        if !runtime() {
+            return;
+        }
+        test_hooks::refuse(web_view::RETRIES + 1);
+        let mut t = two(false);
+        let a = t.view(0);
+        let gave_up = |d: &Win32TestDriver| web_view::gave_up(&d.session().shared, a);
+        assert!(t.until(WAIT, gave_up), "the view did not give up");
+        assert_eq!(t.restarts(a), web_view::RETRIES);
+        let handle = t.handle.clone();
+        t.run(move || {
+            handle.post_message("while blank");
+        });
+        assert_eq!(web_view::queued(&t.driver.session().shared, a), 0, "held");
+
+        // Another view's environment does not wake it.
+        let second = t.second;
+        t.driver.core().handle().setter(&second).set(true);
+        t.driver.pump(Duration::from_millis(100));
+        let b = t.view(1);
+        assert_eq!(t.driver.wait_for_web_page(b, WAIT), Ok(()));
+        t.driver.pump(Duration::from_secs(1));
+        assert!(gave_up(&t.driver), "another view's environment woke it");
+        assert_eq!(t.page_object(a), None);
+
+        // A new URL starts it again.
+        let c = file_url(&t.dir, "c.html");
+        let first_url = t.first_url;
+        t.driver.core().handle().setter(&first_url).set(c);
+        assert!(
+            t.until(Duration::from_secs(5), |d| !gave_up(d)),
+            "the new URL did not start it"
+        );
+        assert_eq!(t.driver.wait_for_web_page(a, WAIT), Ok(()));
+        assert!(t
+            .driver
+            .web_view_url(a)
+            .is_some_and(|u| u.ends_with("c.html")));
+        let handle = t.handle.clone();
+        t.run(move || {
+            handle.post_message("now");
+        });
+        let messages = t.messages.clone();
+        assert!(t.until(WAIT, |_| !messages.borrow().is_empty()));
+        t.driver.pump(Duration::from_millis(300));
+        assert_eq!(
+            *t.messages.borrow(),
+            ["c:now"],
+            "a message from before came"
+        );
+    }
 }

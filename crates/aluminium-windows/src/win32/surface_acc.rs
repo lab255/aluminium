@@ -13,7 +13,7 @@
 //! The action is posted, not run, because Invoke must return before the
 //! application handles it.
 
-use std::rc::{Rc, Weak};
+use std::rc::Rc;
 use std::sync::OnceLock;
 
 use super::state::Shared;
@@ -68,7 +68,7 @@ pub(super) fn get_object(
     let outer: IAccessible = PressableSurface {
         hwnd: hwnd.0 as isize,
         inner,
-        shared: Rc::downgrade(shared),
+        session: super::ui_thread::session_ref(shared),
     }
     .into();
     // SAFETY: the documented way to hand a server object to oleacc.
@@ -85,7 +85,9 @@ fn is_self(child: &VARIANT) -> bool {
 struct PressableSurface {
     hwnd: isize,
     inner: IAccessible,
-    shared: Weak<Shared>,
+    /// Read on the UI thread (`ui_thread.rs`), whichever thread COM calls
+    /// on.
+    session: super::ui_thread::SessionRef,
 }
 
 impl PressableSurface {
@@ -93,18 +95,19 @@ impl PressableSurface {
     /// disabled and checked state, `AccessibilitySelected`), read live, so
     /// it does not depend on the window's annotations.
     fn own_state(&self) -> u32 {
-        let Some(shared) = self.shared.upgrade() else {
-            return 0;
-        };
-        let Ok(st) = shared.state.try_borrow() else {
-            return 0;
-        };
-        st.widget_ids
-            .get(&key(HWND(self.hwnd as *mut _)))
-            .and_then(|id| st.widgets.get(&id.0))
-            .map_or(0, |w| {
-                super::a11y::annotated_state(w.kind, &w.a11y, w.a11y.role)
-            })
+        let hwnd = self.hwnd;
+        super::ui_thread::on_ui(self.session, HWND(hwnd as *mut _), move |shared| {
+            let Ok(st) = shared.state.try_borrow() else {
+                return 0;
+            };
+            st.widget_ids
+                .get(&key(HWND(hwnd as *mut _)))
+                .and_then(|id| st.widgets.get(&id.0))
+                .map_or(0, |w| {
+                    super::a11y::annotated_state(w.kind, &w.a11y, w.a11y.role)
+                })
+        })
+        .unwrap_or(0)
     }
 }
 

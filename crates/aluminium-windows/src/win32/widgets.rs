@@ -37,7 +37,7 @@ use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateSolidBrush, DeleteDC, DeleteObject, InvalidateRect, RedrawWindow,
-    HBITMAP, HBRUSH, HFONT, RDW_ALLCHILDREN, RDW_ERASE, RDW_INVALIDATE,
+    HBITMAP, HBRUSH, HFONT, RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE,
 };
 use windows::Win32::System::SystemServices::{
     SS_BITMAP, SS_ETCHEDHORZ, SS_ETCHEDVERT, SS_REALSIZECONTROL, SS_TYPEMASK,
@@ -203,12 +203,9 @@ pub(super) fn create_widget(
     // nor does a borderless one (`Prop::Borderless`, decided at creation as
     // `WS_BORDER` is: see `in_field_chrome`).
     let borderless = props.iter().any(|p| matches!(p, Prop::Borderless(true)));
-    let style =
-        if is_editor(kind) && (borderless || in_field_chrome(&shared.state.borrow(), parent)) {
-            style & !WS_BORDER
-        } else {
-            style
-        };
+    let frameless =
+        is_editor(kind) && (borderless || in_field_chrome(&shared.state.borrow(), parent));
+    let style = if frameless { style & !WS_BORDER } else { style };
 
     // Scroll and radio-group containers use our own classes and need the
     // shared state pointer (same WM_NCCREATE/WM_NCDESTROY protocol as
@@ -237,7 +234,9 @@ pub(super) fn create_widget(
             ex_style,
             class,
             PCWSTR::null(),
-            style,
+            // Whatever lies over a control stays visible when the control
+            // repaints.
+            style | WS_CLIPSIBLINGS,
             0,
             0,
             0,
@@ -258,6 +257,9 @@ pub(super) fn create_widget(
             )));
         }
     };
+    if frameless {
+        super::procs::set_frameless(hwnd);
+    }
 
     {
         let mut st = shared.state.borrow_mut();
@@ -289,6 +291,7 @@ pub(super) fn create_widget(
                     fit: ImageFit::default(),
                     hbitmap: HBITMAP::default(),
                     size_px: (0, 0),
+                    behind: None,
                 }),
                 radio: (kind == WidgetKind::RadioGroup).then(|| RadioData {
                     items: Vec::new(),
@@ -436,7 +439,10 @@ pub(super) fn create_widget(
                     WINDOW_EX_STYLE(0),
                     UPDOWN_CLASSW,
                     PCWSTR::null(),
-                    WS_CHILD | WS_VISIBLE | WINDOW_STYLE(UDS_ALIGNRIGHT | UDS_ARROWKEYS),
+                    WS_CHILD
+                        | WS_VISIBLE
+                        | WS_CLIPSIBLINGS
+                        | WINDOW_STYLE(UDS_ALIGNRIGHT | UDS_ARROWKEYS),
                     0,
                     0,
                     0,
@@ -777,7 +783,7 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                 }
             }
         }
-        Prop::Wrap(wrap) if kind == K::LogView => super::log_view::set_wrap(wrap),
+        Prop::Wrap(wrap) if kind == K::LogView => super::log_view::set_wrap(shared, id, wrap),
         Prop::Wrap(wrap) => {
             if kind == K::Label {
                 if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
@@ -977,7 +983,9 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                 if let Some(w) = st.widgets.get_mut(&id.0) {
                     if w.shadow != shadow {
                         w.shadow = shadow;
-                        super::draw::invalidate_shadow(w.hwnd);
+                        let parent = w.parent;
+                        super::behind::set_shadowed(&mut st, parent, id, shadow.is_some());
+                        super::draw::repaint_shadow(&st, id.0);
                     }
                 }
             }
@@ -1057,6 +1065,7 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
         Prop::Hidden(hidden) => {
             set_hidden(shared, id, hidden);
             super::draw::shadow_changed(&shared.state.borrow(), id.0);
+            super::behind::repaint_over(&shared.state.borrow(), id, None);
             hover_prop_changed(shared, id);
             if hidden {
                 super::menus::widget_hidden(shared);
@@ -1240,15 +1249,11 @@ pub(super) fn composite(top: Rgba, under: Rgba) -> Rgba {
     )
 }
 
-/// Recompute a Surface's opaque paint colour and brush, then its child
-/// surfaces' (which composite over it), and repaint the surface with the
-/// controls inside it, whose backgrounds come from the brush.
-///
-/// GDI child windows cannot blend with what is behind them, so a
-/// translucent background is composited over the parent's colour once,
-/// here: a 5% black tint paints as a slightly darker window face rather
-/// than opaque black. Real alpha (over images or other content) is not
-/// supported, and `Capabilities::surface_alpha` stays false.
+/// Recompute a Surface's colour over its parents' and a brush of it, then
+/// its child surfaces' (which composite over it), and repaint the surface
+/// with the controls inside it. Controls on a plain surface take the brush;
+/// what surfaces and controls paint otherwise comes from `behind.rs`, which
+/// also knows the siblings and content behind them.
 pub(super) fn refresh_surface_fill(shared: &Rc<Shared>, id: WidgetId) {
     let (hwnd, old_brush, children) = {
         let mut st = shared.state.borrow_mut();
@@ -1293,9 +1298,10 @@ pub(super) fn refresh_surface_fill(shared: &Rc<Shared>, id: WidgetId) {
             Some(hwnd),
             None,
             None,
-            RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN,
+            RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN,
         );
     }
+    super::behind::repaint_over(&shared.state.borrow(), id, None);
     for child in children {
         refresh_surface_fill(shared, child);
     }
@@ -1475,8 +1481,10 @@ pub(super) fn update_label_style(shared: &Rc<Shared>, id: WidgetId) {
         )
     };
     let visible = if hidden { WINDOW_STYLE(0) } else { WS_VISIBLE };
-    let style =
-        WS_CHILD | visible | WINDOW_STYLE(static_style_bits(align, wrap, truncation, lines));
+    let style = WS_CHILD
+        | WS_CLIPSIBLINGS
+        | visible
+        | WINDOW_STYLE(static_style_bits(align, wrap, truncation, lines));
     // SAFETY: hwnd is a live STATIC control; SS_* bits may be swapped after
     // creation, followed by a repaint.
     unsafe {
@@ -1703,7 +1711,7 @@ pub(super) fn apply_radio_items(shared: &Rc<Shared>, id: WidgetId, items: Vec<St
 
 /// Give a widget's windows (radio rows and up-down included) the control
 /// themes of its window's appearance (`appearance.rs`).
-fn theme_for_window(shared: &Shared, id: WidgetId) {
+pub(super) fn theme_for_window(shared: &Shared, id: WidgetId) {
     let (hwnd, updown, dark) = {
         let st = shared.state.borrow();
         let Some(w) = st.widgets.get(&id.0) else {
@@ -1936,7 +1944,8 @@ pub(super) fn destroy_widget(shared: &Rc<Shared>, id: WidgetId) {
                 if w.backdrop {
                     super::order::forget_backdrop(&mut st, w.parent, id);
                 }
-                super::order::forget_top(&mut st, w.parent, id);
+                super::order::forget(&mut st, w.parent, id);
+                super::behind::set_shadowed(&mut st, w.parent, id, false);
                 let updown = w.number.as_ref().map(|n| n.updown);
                 if let Some(u) = updown {
                     st.widget_ids.remove(&key(u));

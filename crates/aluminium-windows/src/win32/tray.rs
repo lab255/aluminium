@@ -341,7 +341,7 @@ fn render_icon(shared: &Shared, icon: Icon) -> HICON {
             shared,
             hdc,
             &rect,
-            Rgba::new(0, 0, 0, 0),
+            None,
             Some(&path),
             None,
             Some((ink, stroke, LineCap::Round, LineJoin::Round)),

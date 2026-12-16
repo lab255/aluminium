@@ -6,7 +6,6 @@ use std::time::SystemTime;
 
 use aluminium_core::protocol::{ImageFit, Rgba, WidgetId};
 
-use super::appearance::Palette;
 use super::state::Shared;
 use super::util::{session_com, wide};
 use crate::logic::to_px;
@@ -127,10 +126,10 @@ pub(super) fn refresh_image(shared: &Rc<Shared>, id: WidgetId, force: bool) {
         };
         let dpi = st.windows.get(&w.window.0).map(|d| d.dpi).unwrap_or(96);
         let (w_px, h_px) = (to_px(w.frame.width, dpi), to_px(w.frame.height, dpi));
-        if !force && (w_px, h_px) == img.size_px {
+        let bg = super::behind::color_behind(&st, id);
+        if !force && (w_px, h_px) == img.size_px && img.behind == Some(bg) {
             return;
         }
-        let bg = Palette::of(&st, w.window).face();
         (w.hwnd, img.source.clone(), img.fit, w_px, h_px, bg)
     };
     let hbitmap = if !source.is_empty() && w_px > 0 && h_px > 0 {
@@ -147,6 +146,7 @@ pub(super) fn refresh_image(shared: &Rc<Shared>, id: WidgetId, force: bool) {
             return;
         };
         img.size_px = (w_px, h_px);
+        img.behind = Some(bg);
         std::mem::replace(&mut img.hbitmap, hbitmap)
     };
     // SAFETY: STM_SETIMAGE swaps the displayed bitmap and raises no
@@ -168,6 +168,23 @@ pub(super) fn refresh_image(shared: &Rc<Shared>, id: WidgetId, force: bool) {
         if !old.0.is_null() && old != prev && old != hbitmap {
             let _ = DeleteObject(old.into());
         }
+    }
+}
+
+/// Every image whose size or background changed since it was rendered
+/// renders again (after a batch or an animation step: a card under a
+/// transparent image may have changed colour).
+pub(super) fn refresh_changed(shared: &Rc<Shared>) {
+    let images: Vec<WidgetId> = {
+        let st = shared.state.borrow();
+        st.widgets
+            .iter()
+            .filter(|(_, w)| w.image.as_ref().is_some_and(|i| !i.source.is_empty()))
+            .map(|(id, _)| WidgetId(*id))
+            .collect()
+    };
+    for id in images {
+        refresh_image(shared, id, false);
     }
 }
 

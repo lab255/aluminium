@@ -18,6 +18,7 @@
 //!   translates `Mutation`s to Win32 calls.
 //! * `widgets` — widget creation, props and destruction.
 //! * `frames` — frames and scrolling.
+//! * `behind` — what lies behind a child window, so it can paint it.
 //! * `images` — WIC decoding for `Image`.
 //! * `text` — fonts and the text measurer.
 //! * `procs` and `subclass` — window procedures and `EDIT` subclasses.
@@ -47,6 +48,7 @@ mod a11y;
 mod alerts;
 mod appearance;
 mod appliance;
+mod behind;
 mod capture;
 mod chrome;
 mod comctl;
@@ -71,6 +73,7 @@ mod notices;
 mod order;
 mod pointer;
 mod procs;
+mod radio_paint;
 mod services;
 mod state;
 mod subclass;
@@ -86,6 +89,8 @@ mod tests_alerts;
 mod tests_appearance;
 #[cfg(test)]
 mod tests_chrome;
+#[cfg(test)]
+mod tests_drawing;
 #[cfg(test)]
 mod tests_hooks;
 #[cfg(test)]
@@ -110,7 +115,9 @@ mod text;
 mod tooltip;
 mod transactions;
 mod tray;
+mod ui_thread;
 mod uia;
+mod uia_choice;
 mod uia_provider;
 mod util;
 mod web_view;
@@ -287,6 +294,7 @@ impl Session {
                 backdrops: HashMap::new(),
                 reveal: Vec::new(),
                 lifted: Default::default(),
+                cuts: Default::default(),
                 top_order: Default::default(),
                 restack: Default::default(),
                 stack_passes: 0,
@@ -297,8 +305,12 @@ impl Session {
                 // SAFETY: as above.
                 dark_face_brush: unsafe { CreateSolidBrush(colorref(appearance::DARK_FACE)) },
                 dark_control_brush: unsafe { CreateSolidBrush(colorref(appearance::DARK_CONTROL)) },
+                brushes: Default::default(),
+                shadowed: HashMap::new(),
+                snapshots: Default::default(),
             }),
             suppress: Cell::new(0),
+            printing: Cell::new(false),
             dispatching: Cell::new(false),
             pending: RefCell::new(VecDeque::new()),
             pending_show: RefCell::new(Vec::new()),
@@ -492,6 +504,7 @@ fn release_leftovers(shared: &Rc<Shared>) {
     // tray icons, which would otherwise outlive the process in the
     // notification area until the pointer passes over them.
     web_view::release_all(shared);
+    behind::release_all(shared);
     tray::remove_all(shared);
     // The session's COM interfaces (decoded images the core never
     // destroyed included: a vetoed close, a panicking cleanup), then the
