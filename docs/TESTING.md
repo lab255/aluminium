@@ -561,6 +561,7 @@ it does nothing.
 | `hold_timers(held)`: no `Event::Tick` reaches the core while held; ticks due meanwhile are dropped, and the native timers keep their schedule | yes | yes | yes |
 | typing in the toolbar's search field | `type_in_toolbar_search` | `type_in_toolbar_search` | not needed: the core composes the toolbar, and the step types into its `TextInput` |
 | leave an alert up (`alert hold`) | `hold_next_alert`, sheets only | the dialog is not answered | `hold_next_alert`: the pump runs on a fiber, so it returns while the task dialog's own modal loop is suspended (`driver_fiber.rs`); a `NonBlocking` alert has its own thread, and the pump waits until it is up |
+| leave a context menu up (`hold_next_context_menu`) | yes: the capture is the picture AppKit drew of it | yes: the popover stays | yes: the menu's own modal loop is suspended as the alert's is, and `held_context_menu_items` reads the menu itself |
 
 `HeadlessDriver` in `src/driver.rs` is the minimal loopback implementation.
 `tests/examples.rs` runs every example scenario through it, and

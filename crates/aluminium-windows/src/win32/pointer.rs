@@ -10,7 +10,10 @@
 //!   and leaving its bounds `hovered: false`. Moving onto a control inside
 //!   the surface is still inside: Windows sends the surface `WM_MOUSELEAVE`
 //!   then, so the surface polls the cursor position on a short timer until
-//!   the pointer really leaves its rectangle. A surface that becomes hidden
+//!   the pointer really leaves its rectangle, or another widget of the
+//!   window covers the spot under it (a sibling raised over the surface,
+//!   an overlay): that widget has the pointer then, as the core's hit test
+//!   gives it. A surface that becomes hidden
 //!   or loses `Hoverable` while hovered reports `false`, so a hover never
 //!   outlives what the app can see (the contract does not specify this
 //!   case).
@@ -58,11 +61,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetAncestor, GetClientRect, GetCursorPos, GetMessageTime, GetParent, GetSystemMetrics,
-    GetWindowRect, IsWindowVisible, KillTimer, LoadCursorW, SetCursor, SetTimer, GA_ROOT,
-    HTTRANSPARENT, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM, IDC_NO, IDC_SIZEALL, IDC_SIZENS,
-    IDC_SIZEWE, SM_CXDOUBLECLK, SM_CYDOUBLECLK, WM_CAPTURECHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST, WM_RBUTTONDOWN, WM_RBUTTONUP,
-    WM_TIMER,
+    GetWindow, GetWindowRect, IsChild, IsWindowVisible, KillTimer, LoadCursorW, SetCursor,
+    SetTimer, GA_ROOT, GW_OWNER, HTTRANSPARENT, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM, IDC_NO,
+    IDC_SIZEALL, IDC_SIZENS, IDC_SIZEWE, SM_CXDOUBLECLK, SM_CYDOUBLECLK, WM_CAPTURECHANGED,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST,
+    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_TIMER,
 };
 
 /// Timer id (per surface window) of the hover-leave poll.
@@ -145,7 +148,7 @@ pub(super) fn surface_message(
         }
         WM_MOUSELEAVE => {
             if is_hovered(shared, id) {
-                if cursor_inside(hwnd) {
+                if cursor_within(hwnd) {
                     // Onto a control inside the surface: poll until the
                     // pointer leaves the surface's rectangle.
                     // SAFETY: hwnd is live; the timer dies with it.
@@ -161,7 +164,7 @@ pub(super) fn surface_message(
         WM_TIMER if wparam.0 == HOVER_POLL_TIMER => {
             if !is_hovered(shared, id) {
                 stop_poll(hwnd);
-            } else if !cursor_inside(hwnd) {
+            } else if !cursor_within(hwnd) {
                 end_hover(shared, id, hwnd);
             } else if cursor_on_self(hwnd) {
                 // Back on the surface itself: WM_MOUSELEAVE tracks it again.
@@ -255,6 +258,29 @@ fn cursor_inside(hwnd: HWND) -> bool {
         && point.x < rect.right
         && point.y >= rect.top
         && point.y < rect.bottom
+}
+
+/// The pointer is over `hwnd` or what lies inside it: in its rectangle,
+/// and not on another window that covers that spot (a sibling raised over
+/// it, an overlay, another app's window), which has the pointer instead.
+/// The window's own popups (a tooltip) do not count.
+fn cursor_within(hwnd: HWND) -> bool {
+    if !cursor_inside(hwnd) {
+        return false;
+    }
+    let mut point = POINT::default();
+    // SAFETY: plain queries; any handle is accepted.
+    unsafe {
+        if GetCursorPos(&mut point).is_err() {
+            return true;
+        }
+        let under = windows::Win32::UI::WindowsAndMessaging::WindowFromPoint(point);
+        let root = GetAncestor(hwnd, GA_ROOT);
+        let theirs = GetAncestor(under, GA_ROOT);
+        let own_popup =
+            theirs != root && GetWindow(theirs, GW_OWNER).is_ok_and(|owner| owner == root);
+        under == hwnd || IsChild(hwnd, under).as_bool() || own_popup
+    }
 }
 
 /// The window under the cursor is `hwnd` itself (not a control inside it).

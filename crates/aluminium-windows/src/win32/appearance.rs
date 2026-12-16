@@ -27,9 +27,8 @@
 //!   colour, edits the dark control colour, and labels without a colour
 //!   draw light text (`WM_CTLCOLOR*`).
 //!
-//! Check box and radio labels keep the theme's text colour, which some
-//! Windows versions draw dark on dark (a known limit of the visual-styles
-//! check box; unverified visually).
+//! A check box's label is light with its dark theme; a radio button's is
+//! not, so the group draws its rows itself (`radio_paint.rs`).
 //!
 //! **High contrast** paints with the system colours (`GetSysColor`)
 //! everywhere and turns the dark title bar and dark themes off.
@@ -542,6 +541,10 @@ fn restyle(shared: &Rc<Shared>, window: WindowId, hwnd: HWND, palette: Palette) 
             None,
             RDW_ERASE | RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN,
         );
+    }
+    super::behind::changed(&mut shared.state.borrow_mut(), None);
+    if !shared.dispatching.get() {
+        super::behind::refresh(shared);
     }
 }
 

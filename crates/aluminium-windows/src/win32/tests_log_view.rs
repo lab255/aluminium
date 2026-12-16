@@ -12,17 +12,21 @@ use std::time::{Duration, Instant};
 
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
-use aluminium_core::protocol::{Event, WidgetId, WidgetKind};
+use aluminium_core::protocol::{Event, Mutation, Prop, WidgetId, WidgetKind};
 
 use super::driver::Win32TestDriver;
 use super::tests::{nth, serial, start};
 
-use windows::Win32::Foundation::{LPARAM, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Gdi::{GetObjectW, HGDIOBJ, LOGFONTW};
-use windows::Win32::UI::Controls::{EM_GETFIRSTVISIBLELINE, EM_LINEINDEX, EM_POSFROMCHAR};
+use windows::Win32::UI::Controls::{
+    EM_GETFIRSTVISIBLELINE, EM_GETSEL, EM_LINEINDEX, EM_POSFROMCHAR, EM_SETSEL,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetScrollInfo, GetWindowLongW, SendMessageW, ES_AUTOHSCROLL, ES_MULTILINE, ES_READONLY,
-    GWL_STYLE, SB_HORZ, SB_LINERIGHT, SCROLLINFO, SIF_POS, WM_GETFONT, WM_HSCROLL, WS_HSCROLL,
+    GetScrollInfo, GetWindowLongW, IsWindow, SendMessageW, ES_AUTOHSCROLL, ES_MULTILINE,
+    ES_READONLY, GWL_STYLE, SB_HORZ, SB_LINERIGHT, SCROLLINFO, SIF_POS, WM_GETFONT, WM_HSCROLL,
+    WS_HSCROLL,
 };
 
 type Action = Rc<RefCell<Option<Box<dyn FnMut()>>>>;
@@ -360,6 +364,82 @@ fn by_default_a_long_line_wraps_at_the_views_width() {
     assert!(lines > 2, "the long line wraps onto {lines} lines");
 }
 
+/// Wrapping can change once the log exists: its text, selection, place,
+/// focus, font and accessible name stay, appending goes on, and nothing of
+/// the old control is left.
+#[test]
+fn wrapping_can_change_after_creation() {
+    let _serial = serial();
+    let (mut driver, action, log, id) = setup(|h| LogView::new(h).max_lines(100));
+    append(&mut driver, &action, &log, numbered(0, 60) + &long_line());
+    let set = |driver: &Win32TestDriver, prop: Prop| {
+        super::dispatch::apply_batch(
+            &driver.session().shared,
+            vec![Mutation::SetProp { id, prop }],
+        )
+        .expect("apply");
+    };
+    set(&driver, Prop::AccessibilityLabel("Build log".into()));
+    let select = |hwnd: HWND, start: usize, end: isize| {
+        // SAFETY: a plain EDIT message to a live control.
+        unsafe { SendMessageW(hwnd, EM_SETSEL, Some(WPARAM(start)), Some(LPARAM(end))) };
+    };
+    // SAFETY: a plain EDIT query: the selection in two words.
+    let selected = |hwnd: HWND| unsafe { SendMessageW(hwnd, EM_GETSEL, None, None) }.0;
+    let (text, font) = (driver.log_text(id).unwrap(), face(&driver, id));
+    let old = driver.hwnd(id).unwrap();
+    driver.perform(id, NativeAction::Focus);
+    driver.pump(Duration::from_millis(60));
+    select(old, 2, 9);
+    let selection = selected(old);
+    driver.take_events();
+
+    set(&driver, Prop::Wrap(false));
+    driver.pump(Duration::from_millis(60));
+    let new = driver.hwnd(id).unwrap();
+    let (style, lines) = layout(&driver, id);
+    assert_ne!(style & WS_HSCROLL.0, 0, "a horizontal scroll bar");
+    assert_ne!(style & ES_AUTOHSCROLL as u32, 0, "no word wrap");
+    assert_eq!(lines, 62, "one line each");
+    assert_eq!(driver.log_text(id).unwrap(), text);
+    assert_eq!(face(&driver, id), font);
+    assert_eq!(selected(new), selection, "the selection");
+    assert_eq!(driver.log_at_end(id), Some(true), "still at the end");
+    // SAFETY: plain queries; any handle is accepted.
+    unsafe {
+        assert!(!IsWindow(Some(old)).as_bool(), "the old control is left");
+        assert_eq!(GetFocus(), new, "the focus");
+    }
+    let events = driver.take_events();
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, Event::FocusChanged { .. })),
+        "{events:?}"
+    );
+    let tree = driver.a11y_tree().expect("UI Automation dump");
+    assert!(tree.contains("log \"Build log\""), "{tree}");
+
+    // Where the user reads stays, and is not pulled to the end.
+    driver.log_scroll_wheel(id, 10).unwrap();
+    let top = driver.log_top_line(id);
+    assert_eq!(driver.log_at_end(id), Some(false));
+    set(&driver, Prop::Wrap(true));
+    driver.pump(Duration::from_millis(60));
+    let (style, lines) = layout(&driver, id);
+    assert_eq!(style & ES_AUTOHSCROLL as u32, 0, "word wrap");
+    assert!(lines > 62, "the long line wraps");
+    assert_eq!(driver.log_top_line(id), top, "the reader's place");
+    append(&mut driver, &action, &log, numbered(100, 103));
+    assert_eq!(driver.log_text(id).unwrap(), text + &numbered(100, 103));
+    assert_eq!(driver.log_at_end(id), Some(false), "not pulled down");
+    // The same value again changes nothing.
+    let same = driver.hwnd(id).unwrap();
+    set(&driver, Prop::Wrap(true));
+    assert_eq!(driver.hwnd(id), Some(same));
+    assert!(driver.take_error().is_none());
+}
+
 /// Where the log is scrolled sideways: its scroll bar's position, and the
 /// x the control draws its top line's first character at (the bar alone
 /// could be stale: the backend edits with redraw off).
@@ -486,4 +566,67 @@ fn a_log_mounted_in_an_open_window_follows_its_held_text() {
         assert_eq!(lines, 120);
         assert_eq!(at_end, Some(true), "and follows (wrap {wrap}): {top:?}");
     }
+}
+
+/// A reader part way through a long wrapped line keeps their place when
+/// wrapping goes off: the character at the top left of the view is still
+/// there, scrolled sideways to the left edge, and back the other way.
+#[test]
+fn changing_wrapping_keeps_the_reader_part_way_through_a_long_line() {
+    use windows::Win32::UI::Controls::{EM_LINEFROMCHAR, EM_LINESCROLL};
+    let _serial = serial();
+    let (mut driver, action, log, id) = setup(|h| LogView::new(h).max_lines(200));
+    let before = numbered(0, 40);
+    append(
+        &mut driver,
+        &action,
+        &log,
+        before.clone() + &long_line() + &numbered(40, 100),
+    );
+    let set = |driver: &Win32TestDriver, prop: Prop| {
+        super::dispatch::apply_batch(
+            &driver.session().shared,
+            vec![Mutation::SetProp { id, prop }],
+        )
+        .expect("apply");
+    };
+    let send = |hwnd: HWND, msg: u32, w: usize, l: isize| {
+        // SAFETY: plain EDIT messages to a live control.
+        unsafe { SendMessageW(hwnd, msg, Some(WPARAM(w)), Some(LPARAM(l))) }.0
+    };
+    // Paused, with the third row of the long line at the top.
+    driver.log_scroll_wheel(id, 10).unwrap();
+    assert_eq!(driver.log_at_end(id), Some(false));
+    let hwnd = driver.hwnd(id).unwrap();
+    // Each short line is one row (the control ends lines with CR LF).
+    let long_start = send(hwnd, EM_LINEINDEX, 40, 0) as usize;
+    assert!(long_start > before.len(), "{long_start}");
+    let row = send(hwnd, EM_LINEFROMCHAR, long_start, 0) + 2;
+    let first = send(hwnd, EM_GETFIRSTVISIBLELINE, 0, 0);
+    send(hwnd, EM_LINESCROLL, 0, row - first);
+    assert_eq!(send(hwnd, EM_GETFIRSTVISIBLELINE, 0, 0), row);
+    let top = send(hwnd, EM_LINEINDEX, row as usize, 0) as usize;
+    assert!(top > long_start + 20, "part way through the line: {top}");
+
+    set(&driver, Prop::Wrap(false));
+    driver.pump(Duration::from_millis(60));
+    let new = driver.hwnd(id).unwrap();
+    assert_ne!(new, hwnd, "a new control");
+    assert_eq!(send(new, EM_GETFIRSTVISIBLELINE, 0, 0), 40, "the long line");
+    let x = send(new, EM_POSFROMCHAR, top, 0) as i16;
+    assert!(
+        (0..24).contains(&x),
+        "the character the reader was at is at the left: x = {x}"
+    );
+
+    set(&driver, Prop::Wrap(true));
+    driver.pump(Duration::from_millis(60));
+    let back = driver.hwnd(id).unwrap();
+    let row = send(back, EM_LINEFROMCHAR, top, 0);
+    assert_eq!(
+        send(back, EM_GETFIRSTVISIBLELINE, 0, 0),
+        row,
+        "the row holding that character is at the top again"
+    );
+    assert!(driver.take_error().is_none());
 }

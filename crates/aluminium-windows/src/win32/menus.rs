@@ -130,8 +130,22 @@ struct PendingContext {
     opening: u64,
 }
 
+/// A test driver's armed answer to the next context menu.
+pub(super) enum ArmedMenu {
+    /// Choose the item at this path, or dismiss the menu for `None`.
+    Answer(Option<Vec<String>>),
+    /// Leave it up, until an answer is armed ([`hold_idle`]).
+    Hold,
+}
+
 struct ShowingContext {
     id: WidgetId,
+    /// The window the widget is in.
+    window: WindowId,
+    /// A test driver's menu left up: its loop is left when it is idle.
+    held: bool,
+    /// The menu's own window, once its loop was idle.
+    popup: Option<HWND>,
     opening: u64,
     menu: NativeMenu,
     commands: CommandIds,
@@ -939,17 +953,31 @@ fn open(shared: &Rc<Shared>, pending: PendingContext) {
         x: rect.left + (x * scale).round() as i32,
         y: rect.top + (y * scale).round() as i32,
     };
+    let armed = shared
+        .context_responses
+        .borrow_mut()
+        .as_mut()
+        .map(|armed| armed.pop_front());
+    // Only a loop the test can leave holds a menu; in another one it is
+    // dismissed.
+    let held = matches!(armed, Some(Some(ArmedMenu::Hold))) && super::driver_fiber::can_yield();
     shared.menus.borrow_mut().showing = Some(ShowingContext {
+        window,
+        held,
+        popup: None,
         id,
         opening,
         menu,
         commands,
         end: None,
     });
-    if let Some(answer) = shared.context_responses.borrow_mut().as_mut() {
+    if let Some(armed) = armed.filter(|_| !held) {
         // A test driver answers from another thread while the menu runs
         // its modal loop on this one.
-        let response = answer.pop_front().flatten();
+        let response = match armed {
+            Some(ArmedMenu::Answer(path)) => path,
+            Some(ArmedMenu::Hold) | None => None,
+        };
         super::driver::answer_context_menu(response);
     }
     // SAFETY: the menu loop runs on this thread; `root` owns the popup.
@@ -1011,6 +1039,74 @@ fn open(shared: &Rc<Shared>, pending: PendingContext) {
     }
     if shared.menus.borrow().pending.is_some() {
         post_context(shared);
+    }
+}
+
+/// Whether an armed answer leaves the next context menu up.
+pub(super) fn may_hold(shared: &Shared) -> bool {
+    let armed = shared.context_responses.borrow();
+    armed.iter().flatten().any(|a| matches!(a, ArmedMenu::Hold))
+}
+
+/// `WM_ENTERIDLE` from a menu (`popup` is its window): its loop has
+/// nothing to do, so a held one goes back to the test.
+pub(super) fn hold_idle(shared: &Shared, popup: HWND) {
+    let held = match shared.menus.borrow_mut().showing.as_mut() {
+        Some(s) if s.held => {
+            s.popup.get_or_insert(popup);
+            true
+        }
+        _ => false,
+    };
+    if held {
+        super::driver_fiber::yield_to_test();
+    }
+}
+
+/// The test is about to pump again: the held menu's loop gets a message to
+/// go on with, and the next armed answer.
+pub(super) fn resume_held(shared: &Shared) {
+    let popup = match shared.menus.borrow().showing.as_ref() {
+        Some(s) if s.held => s.popup,
+        _ => return,
+    };
+    let answer = {
+        let mut armed = shared.context_responses.borrow_mut();
+        let armed = armed.get_or_insert_with(Default::default);
+        match armed.front() {
+            Some(ArmedMenu::Answer(_)) => armed.pop_front(),
+            _ => None,
+        }
+    };
+    if let Some(ArmedMenu::Answer(path)) = answer {
+        if let Some(s) = shared.menus.borrow_mut().showing.as_mut() {
+            s.held = false;
+        }
+        super::driver::answer_context_menu(path);
+    }
+    // SAFETY: a post, which accepts any handle.
+    unsafe {
+        let _ = PostMessageW(popup, WM_NULL, WPARAM(0), LPARAM(0));
+    }
+}
+
+/// The window of the context menu held over `window`.
+pub(super) fn held_popup(shared: &Shared, window: WindowId) -> Option<HWND> {
+    let state = shared.menus.borrow();
+    let showing = state.showing.as_ref()?;
+    showing
+        .popup
+        .filter(|_| showing.held && showing.window == window)
+}
+
+/// Take the held menu down, unreported (the session ends).
+pub(super) fn end_held(shared: &Shared) {
+    if let Some(s) = shared.menus.borrow_mut().showing.as_mut() {
+        s.end.get_or_insert(ContextEnd::Silent);
+        // SAFETY: ends this thread's menu loop, once it runs again.
+        unsafe {
+            let _ = EndMenu();
+        }
     }
 }
 

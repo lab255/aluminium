@@ -83,6 +83,9 @@ pub(super) struct ImageData {
     /// Pixel size `hbitmap` was rendered at; a SetFrame that changes it
     /// (including via a DPI switch) triggers a re-render.
     pub(super) size_px: (i32, i32),
+    /// The colour `hbitmap` was composed over: what lies behind changing
+    /// (a card's fill) triggers a re-render too.
+    pub(super) behind: Option<aluminium_core::protocol::Rgba>,
 }
 
 /// Extra bookkeeping for `RadioGroup` widgets.
@@ -305,16 +308,20 @@ pub(super) struct State {
     /// `ScrollToVisible` requests of the batch being applied, revealed
     /// once its frames are flushed (`frames::scroll_to_visible`).
     pub(super) reveal: Vec<WidgetId>,
-    /// Top-level widgets lifted above the earlier siblings they overlap
+    /// Widgets that overlap earlier siblings, and so paint over them
     /// (`order::stack_overlaps`).
     pub(super) lifted: std::collections::HashSet<u64>,
-    /// Each window's top-level widgets in document (core) order, kept by
-    /// `order::place`; their z-order may differ once overlaps are lifted.
-    pub(super) top_order: HashMap<u32, Vec<WidgetId>>,
-    /// Windows whose top-level geometry, visibility or order changed since
+    /// The parts of their windows that widgets leave to lifted siblings
+    /// after them (their window regions' holes, in their own pixels).
+    pub(super) cuts: HashMap<u64, Vec<(i32, i32, i32, i32)>>,
+    /// The widgets under each native parent in document (core) order, kept
+    /// by `order::place`; their z-order may differ once overlaps are
+    /// lifted.
+    pub(super) top_order: HashMap<NativeParent, Vec<WidgetId>>,
+    /// Native parents whose children's geometry, visibility or order changed since
     /// overlaps were last stacked (`order::stack_overlaps`).
-    pub(super) restack: std::collections::HashSet<u32>,
-    /// How many times a window's overlaps were recomputed (for tests).
+    pub(super) restack: std::collections::HashSet<NativeParent>,
+    /// How many times a parent's overlaps were recomputed (for tests).
     pub(super) stack_passes: u64,
     /// Requests the backend refused, with the reason, each logged once
     /// (`chrome::note`).
@@ -326,10 +333,23 @@ pub(super) struct State {
     pub(super) light_face_brush: HBRUSH,
     pub(super) dark_face_brush: HBRUSH,
     pub(super) dark_control_brush: HBRUSH,
+    /// Brushes of other colours controls lie on, by `COLORREF`
+    /// (`behind::brush_behind`). Owned.
+    pub(super) brushes: std::cell::RefCell<HashMap<u32, HBRUSH>>,
+    /// The surfaces with a shadow under each native parent.
+    pub(super) shadowed: HashMap<NativeParent, BTreeSet<u64>>,
+    /// What the surfaces shown over other content cover (`behind.rs`).
+    pub(super) snapshots: super::behind::Snapshots,
 }
 
 impl Drop for State {
     fn drop(&mut self) {
+        for (_, brush) in self.brushes.borrow_mut().drain() {
+            // SAFETY: as below.
+            unsafe {
+                let _ = DeleteObject(brush.into());
+            }
+        }
         for brush in [
             self.light_face_brush,
             self.dark_face_brush,
@@ -368,6 +388,8 @@ pub(super) struct Shared {
     /// Non-zero while a programmatic `SetWindowTextW` is in flight, so the
     /// synchronous `EN_CHANGE` echo is not reported back to the core.
     pub(super) suppress: Cell<u32>,
+    /// Windows are being printed into a snapshot (`behind.rs`).
+    pub(super) printing: Cell<bool>,
     /// True while an event is being handled / a batch applied; events raised
     /// re-entrantly during that time are queued in `pending`.
     pub(super) dispatching: Cell<bool>,
@@ -438,9 +460,8 @@ pub(super) struct Shared {
     /// The menu bar and context menus (`menus.rs`).
     pub(super) menus: RefCell<super::menus::MenuState>,
     /// Test driver sessions only: the answers armed for the next context
-    /// menus, in order: the path of the item to choose, or `None` to
-    /// dismiss. A menu that opens with none armed is dismissed.
-    pub(super) context_responses: RefCell<Option<VecDeque<Option<Vec<String>>>>>,
+    /// menus, in order. A menu that opens with none armed is dismissed.
+    pub(super) context_responses: RefCell<Option<VecDeque<super::menus::ArmedMenu>>>,
     /// Alerts waiting or on screen (`alerts.rs`).
     pub(super) alerts: RefCell<super::alerts::AlertState>,
     /// Test driver sessions only: the buttons armed for the next alerts,

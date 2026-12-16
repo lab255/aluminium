@@ -137,6 +137,7 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
         if !shared.state.borrow_mut().skipped.admit(&mutation) {
             continue;
         }
+        note_change(shared, &mutation);
         match mutation {
             Mutation::CreateWindow {
                 window,
@@ -355,6 +356,10 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
     }
     flush_frames(shared);
     super::order::stack_overlaps(shared);
+    // Once everything else is in place: what overlays cover, and what
+    // images are composed over.
+    super::behind::refresh(shared);
+    super::images::refresh_changed(shared);
     // A modal surface shown or hidden moves the default emphasis.
     super::keyboard::sync_default_emphasis(shared);
     super::chrome::raise_captions(shared);
@@ -370,6 +375,29 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
         apply_focus_request(shared);
     }
     Ok(())
+}
+
+/// `mutation` may change what an overlay covers (`behind.rs`).
+fn note_change(shared: &Shared, mutation: &Mutation) {
+    use aluminium_core::protocol::NativeParent as P;
+    let mut st = shared.state.borrow_mut();
+    match mutation {
+        Mutation::SetProp { id, .. }
+        | Mutation::SetFrame { id, .. }
+        | Mutation::SetScrollContentSize { id, .. }
+        | Mutation::Reorder { id, .. }
+        | Mutation::ScrollToVisible { id }
+        | Mutation::AppendText { id, .. }
+        | Mutation::Destroy { id } => super::behind::changed(&mut st, Some(*id)),
+        Mutation::Create {
+            parent: P::SurfaceContent(p) | P::ScrollContent(p),
+            ..
+        } => super::behind::changed(&mut st, Some(*p)),
+        Mutation::Create { .. } | Mutation::SetWindowAppearance { .. } => {
+            super::behind::changed(&mut st, None)
+        }
+        _ => {}
+    }
 }
 
 /// How a new window looks: `CreateWindow`'s background, appearance and
@@ -674,7 +702,10 @@ pub(super) fn close_window(shared: &Rc<Shared>, id: WindowId) {
             Some(w) => {
                 st.window_ids.remove(&key(w.hwnd));
                 st.closed_windows.insert(id.0);
-                st.top_order.remove(&id.0);
+                st.top_order
+                    .remove(&aluminium_core::protocol::NativeParent::Window(id));
+                st.shadowed
+                    .remove(&aluminium_core::protocol::NativeParent::Window(id));
                 w.hwnd
             }
             None => {

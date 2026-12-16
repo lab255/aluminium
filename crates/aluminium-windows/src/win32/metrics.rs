@@ -396,11 +396,8 @@ impl Drop for Sampler {
     }
 }
 
-/// A Fluent toggle switch's size: its track and the focus visual's room.
+/// A Fluent toggle switch's size, the focus visual's room included.
 fn fluent_switch() -> Size {
-    use super::draw::{TOGGLE_MARGIN, TOGGLE_TRACK};
-    Size::new(
-        TOGGLE_TRACK.0 + 2.0 * TOGGLE_MARGIN,
-        TOGGLE_TRACK.1 + 2.0 * TOGGLE_MARGIN,
-    )
+    use super::draw::{TOGGLE_MARGIN, TOGGLE_TRACK, TOGGLE_WIDTH};
+    Size::new(TOGGLE_WIDTH, TOGGLE_TRACK.1 + 2.0 * TOGGLE_MARGIN)
 }
