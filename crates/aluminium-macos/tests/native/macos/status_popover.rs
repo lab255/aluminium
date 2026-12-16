@@ -115,13 +115,7 @@ fn popover_app(dismissal: Dismissal) -> (MacosTestDriver, StatusItemId, Shown) {
                     })
             }),
     );
-    // The host window takes key as the app launches, which can land after
-    // the first click: then it takes key from the panel, which closes it.
-    // Let the launch settle first (not asserted: an accessory app's window
-    // may not take key at all).
-    driver.pump_until(Duration::from_secs(3), |d| {
-        d.window(HOST).is_some_and(|w| w.isKeyWindow())
-    });
+    settle_activation(&mut driver);
     let ids = driver.status_item_ids();
     assert_eq!(ids.len(), 1, "one status item: {ids:?}");
     (
@@ -133,6 +127,28 @@ fn popover_app(dismissal: Dismissal) -> (MacosTestDriver, StatusItemId, Shown) {
             dismissals,
         },
     )
+}
+
+/// Start from an app that is active with its host window key, and stays
+/// so. Activation is asynchronous: the launch's, and the system's after a
+/// previous test's panel closed, can land after the first click (on CI's
+/// runner the app was seen to deactivate just as the panel showed, with no
+/// other app taking the front), and a panel that loses key closes.
+fn settle_activation(driver: &mut MacosTestDriver) {
+    let app = objc2_app_kit::NSApplication::sharedApplication(mtm());
+    for _ in 0..3 {
+        #[allow(deprecated)]
+        app.activateIgnoringOtherApps(true);
+        driver.pump_until(Duration::from_secs(5), |d| {
+            app.isActive() && d.window(HOST).is_some_and(|w| w.isKeyWindow())
+        });
+        let lost = driver.pump_until(Duration::from_secs(1), |d| {
+            !app.isActive() || !d.window(HOST).is_some_and(|w| w.isKeyWindow())
+        });
+        if !lost {
+            return;
+        }
+    }
 }
 
 /// Click the item and wait for its panel to be key.
