@@ -2091,3 +2091,23 @@ impl UiProbe {
         false
     }
 }
+
+/// Run each of these alert tests again with the task dialog, as when the
+/// core sends `AlertPresentation::Native`: by default (`Auto`) an alert
+/// with a window is drawn inside it (`drawn_alert.rs`), and both must keep
+/// the same rules.
+macro_rules! with_task_dialogs_too {
+    ($($name:ident),* $(,)?) => {
+        /// The same tests with the task dialog (`AlertPresentation::Native`).
+        mod task_dialog {
+            $(
+                #[test]
+                fn $name() {
+                    let _native = super::super::drawn_alert::TaskDialogs::on();
+                    super::$name();
+                }
+            )*
+        }
+    };
+}
+pub(super) use with_task_dialogs_too;

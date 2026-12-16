@@ -180,7 +180,7 @@ impl Win32TestDriver {
             .ok_or_else(|| format!("no window {window:?}"))?;
         for msg in [WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP] {
             self.mouse_at(root, point, msg, Modifiers::NONE)
-                .map_err(|()| format!("{slot:?} of {window:?}'s command bar is covered"))?;
+                .map_err(|why| format!("{slot:?} of {window:?}'s command bar is covered: {why}"))?;
         }
         Ok(())
     }

@@ -1,5 +1,7 @@
 //! Alerts: `ShowAlert` as a task dialog (`TaskDialogIndirect`, comctl32
-//! 6.0), the native Windows alert.
+//! 6.0), the native Windows alert, or drawn inside its window
+//! (`AlertPresentation::InWindow`, `drawn_alert.rs`), which keeps every
+//! rule below but runs without a modal loop.
 //!
 //! * **Ordering.** A request is queued while its batch applies and a
 //!   private message opens it from the loop once the core is idle, as for
@@ -73,7 +75,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 /// The first custom button id; button `i` as sent is `FIRST_BUTTON + i`.
-const FIRST_BUTTON: i32 = 100;
+pub(super) const FIRST_BUTTON: i32 = 100;
 
 /// A `ShowAlert` waiting for the loop.
 pub(super) struct PendingAlert {
@@ -88,6 +90,9 @@ pub(super) struct PendingAlert {
     /// The "Don't ask again" checkbox: the task dialog's verification
     /// checkbox.
     pub(super) suppression: Option<AlertSuppression>,
+    /// Drawn inside its window (`AlertPresentation::InWindow`) rather than
+    /// as a task dialog.
+    pub(super) in_window: bool,
 }
 
 impl PendingAlert {
@@ -111,6 +116,9 @@ pub(super) struct AlertState {
     blocks: Vec<Vec<HWND>>,
     /// The `NonBlocking` alerts on screen.
     pub(super) notices: Vec<notices::Notice>,
+    /// The alerts drawn inside their windows on screen (`drawn_alert.rs`),
+    /// oldest first: at most one that blocks, and notices.
+    pub(super) drawn: Vec<super::drawn_alert::Drawn>,
     /// Threads of notices taken down, as far as they still run.
     pub(super) closing: Vec<std::thread::JoinHandle<()>>,
     /// A test driver's alerts on screen, oldest first.
@@ -209,6 +217,15 @@ pub(super) fn show_pending(shared: &Rc<Shared>) {
             None => None,
         };
         shared.alerts.borrow_mut().showing = Some(alert.window);
+        // Drawn inside its window: no modal loop; its answer continues the
+        // queue (`drawn_closed`).
+        let alert = match owner.filter(|_| alert.in_window) {
+            Some(owner) => match super::drawn_alert::open(shared, alert, owner) {
+                Ok(()) => return,
+                Err(alert) => *alert, // no dialog: the task dialog instead
+            },
+            None => alert,
+        };
         let (button, suppressed) = show(shared, &alert, owner);
         {
             let mut alerts = shared.alerts.borrow_mut();
@@ -253,6 +270,7 @@ fn show_notices(shared: &Rc<Shared>) {
                     && alerts.showing != Some(alert.window)
                     && !pending.iter().take(index).any(|a| a.window == alert.window)
                     && !alerts.notices.iter().any(|n| n.window() == alert.window)
+                    && !alerts.drawn.iter().any(|d| Some(d.window) == alert.window)
             });
             index.and_then(|index| alerts.pending.remove(index))
         };
@@ -262,6 +280,13 @@ fn show_notices(shared: &Rc<Shared>) {
             Some(window) => {
                 // Its window closed first: nothing to report.
                 if let Some(owner) = owner_of(shared, window) {
+                    let alert = match alert.in_window {
+                        true => match super::drawn_alert::open(shared, alert, owner) {
+                            Ok(()) => continue,
+                            Err(alert) => *alert,
+                        },
+                        false => alert,
+                    };
                     notices::show(shared, alert, Some(owner));
                 }
             }
@@ -271,6 +296,33 @@ fn show_notices(shared: &Rc<Shared>) {
 
 fn owner_of(shared: &Shared, window: WindowId) -> Option<HWND> {
     shared.state.borrow().windows.get(&window.0).map(|w| w.hwnd)
+}
+
+/// Drawn alert `id` of `window` closed (`drawn_alert.rs`): report `answer`
+/// unless the window closed first, and go on with the queue.
+pub(super) fn drawn_closed(
+    shared: &Rc<Shared>,
+    id: u64,
+    window: WindowId,
+    blocking: bool,
+    answer: Option<(Option<usize>, bool)>,
+) {
+    if blocking {
+        shared.alerts.borrow_mut().showing = None;
+    }
+    if let Some((button, suppressed)) = answer {
+        if owner_of(shared, window).is_some() {
+            dispatch_event(
+                shared,
+                Event::AlertCompleted {
+                    id,
+                    button,
+                    suppressed,
+                },
+            );
+        }
+    }
+    post(shared);
 }
 
 /// The buttons in Windows order (the `Cancel` button last), as indexes
@@ -397,6 +449,11 @@ impl Answering {
         }
     }
 
+    /// A test driver answers it: a drawn alert ticks for its answers.
+    pub(super) fn has_standing(&self) -> bool {
+        self.standing.is_some()
+    }
+
     /// A test driver leaves it up for a later answer.
     pub(super) fn holds(&self) -> bool {
         self.next.get() == Some(Answer::Hold)
@@ -512,8 +569,11 @@ pub(super) fn dialogs_of(shared: &Shared, window: WindowId) -> Vec<HWND> {
         .filter(|_| alerts.showing == Some(Some(window)));
     let notices = alerts.notices.iter().rev();
     let notices = notices.filter(|n| n.window() == Some(window));
+    let drawn = alerts.drawn.iter().rev();
+    let drawn = drawn.filter(|d| d.window == window && !d.blocking);
     blocking
         .into_iter()
+        .chain(drawn.map(|d| d.popup))
         .chain(notices.filter_map(|n| n.shown_dialog()))
         .collect()
 }
@@ -778,7 +838,7 @@ fn show(shared: &Rc<Shared>, alert: &PendingAlert, owner: Option<HWND>) -> (Opti
     };
     let blocks_app = owner.is_none() || alert.behavior == AlertBehavior::BlockApp;
     if blocks_app {
-        begin_app_block(shared, owner);
+        begin_app_block(shared, owner, None);
     }
     // Nothing owns an app alert, so Windows would activate another app's
     // window when it closes over the app's disabled ones: the app's window
@@ -833,9 +893,10 @@ fn show(shared: &Rc<Shared>, alert: &PendingAlert, owner: Option<HWND>) -> (Opti
 }
 
 /// Block the whole app but `owner`, which the dialog about to open disables
-/// itself. Ends with [`end_app_block`]; blocks nest.
-pub(super) fn begin_app_block(shared: &Shared, owner: Option<HWND>) {
-    let disabled = disable_other_windows(shared, owner);
+/// itself, and `dialog`, the drawn alert that blocks (a task dialog is not
+/// open yet). Ends with [`end_app_block`]; blocks nest.
+pub(super) fn begin_app_block(shared: &Shared, owner: Option<HWND>, dialog: Option<HWND>) {
+    let disabled = disable_other_windows(shared, owner, dialog);
     shared.alerts.borrow_mut().blocks.push(disabled);
     notices::set_blocked(shared, true);
 }
@@ -876,8 +937,9 @@ pub(super) fn window_shown(shared: &Shared, hwnd: HWND) {
 
 /// The app quits: no window owns an app alert, so nothing else would
 /// close it and end its loop. The `NonBlocking` alerts go too.
-pub(super) fn close_app_alert(shared: &Shared) {
+pub(super) fn close_app_alert(shared: &Rc<Shared>) {
     notices::take_all_down(shared);
+    super::drawn_alert::take_all_down(shared);
     let dialog = {
         let alerts = shared.alerts.borrow();
         alerts.dialog.filter(|_| alerts.app_alert)
@@ -1012,8 +1074,8 @@ unsafe extern "system" fn dialog_filter(code: i32, wparam: WPARAM, lparam: LPARA
 /// For app-modal native UI (alerts, file dialogs) owned by `owner`:
 /// disable the app's other enabled windows (all of them with no owner),
 /// and return them for [`enable_again`].
-fn disable_other_windows(shared: &Shared, owner: Option<HWND>) -> Vec<HWND> {
-    let others: Vec<HWND> = shared
+fn disable_other_windows(shared: &Shared, owner: Option<HWND>, exempt: Option<HWND>) -> Vec<HWND> {
+    let mut others: Vec<HWND> = shared
         .state
         .borrow()
         .windows
@@ -1021,6 +1083,18 @@ fn disable_other_windows(shared: &Shared, owner: Option<HWND>) -> Vec<HWND> {
         .map(|w| w.hwnd)
         .filter(|h| Some(*h) != owner)
         .collect();
+    // Every drawn alert but the one that blocks, `exempt`: a notice up on
+    // `owner` itself is behind the block too. Their buttons refuse what
+    // reaches them while disabled.
+    others.extend(
+        shared
+            .alerts
+            .borrow()
+            .drawn
+            .iter()
+            .filter(|d| Some(d.popup) != exempt)
+            .map(|d| d.popup),
+    );
     others
         .into_iter()
         // SAFETY: plain calls on live windows of this thread.

@@ -32,11 +32,18 @@ impl Win32TestDriver {
 
     /// The titles of the alerts on screen for `window`, front first, as the
     /// task dialogs show them (their main instruction, read through UI
-    /// Automation).
+    /// Automation), or as an alert drawn inside its window does (its title,
+    /// which is also its dialog's name).
     pub fn alert_titles(&self, window: WindowId) -> Vec<String> {
-        let read = |dialog| match super::uia::main_instruction(dialog) {
-            Ok(title) => title,
-            Err(why) => format!("(cannot read the alert: {why})"),
+        let shared = self.session().shared.clone();
+        let read = |dialog| {
+            if let Some(title) = super::drawn_alert::title_of(&shared, dialog) {
+                return title;
+            }
+            match super::uia::main_instruction(dialog) {
+                Ok(title) => title,
+                Err(why) => format!("(cannot read the alert: {why})"),
+            }
         };
         self.alert_dialogs(window).into_iter().map(read).collect()
     }
@@ -44,6 +51,18 @@ impl Win32TestDriver {
     /// The task dialogs of the alerts on screen for `window`, front first.
     pub fn alert_dialogs(&self, window: WindowId) -> Vec<HWND> {
         alerts::dialogs_of(&self.session().shared, window)
+    }
+
+    /// Drawn alert `dialog` (one of [`alert_dialogs`](Self::alert_dialogs))
+    /// as it shows, rendered into memory by its own painting, wherever it
+    /// is on screen; `None` for a task dialog, which only Windows draws.
+    /// Its client area: the window's client area for a blocking alert, the
+    /// card alone otherwise.
+    pub fn drawn_alert_image(
+        &self,
+        dialog: HWND,
+    ) -> Option<aluminium_core::inspect::WindowCapture> {
+        super::drawn_alert::render(&self.session().shared, dialog)
     }
 
     /// Arm the next context menu to stay up, so a test can read it back
@@ -102,6 +121,7 @@ impl Win32TestDriver {
         let shared = self.session().shared.clone();
         let deadline = Instant::now() + max;
         alerts::offer_answers(&shared);
+        super::drawn_alert::answer_now(&shared);
         if self.fiber.is_some() {
             menus::resume_held(&shared);
         }

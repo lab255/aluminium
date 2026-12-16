@@ -183,6 +183,15 @@ jobs:
         if: ${{ !cancelled() }}
         run: cargo build --workspace --bins --locked
 
+      # The hosted Windows runner leaves windows of its own on the desktop
+      # (a Windows Terminal on windows-2025 as of December 2026), which
+      # can cover the native tests' windows. Log every visible top-level
+      # window, then minimise all but the shell's.
+      - name: Minimise the runner's own windows (Windows)
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        shell: pwsh
+        run: .github/scripts/minimise-runner-windows.ps1
+
       # Includes aluminium-testkit: golden mutation streams and layout
       # snapshots for every example, the scenario runners, and the
       # reconciler oracle (1,000 cases, compared strictly; its time is in
@@ -438,6 +447,15 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libgtk-4-1 libadwaita-1-0 libwebkitgtk-6.0-4 xvfb at-spi2-core dbus fonts-cantarell
+
+      # The hosted Windows runner leaves windows of its own on the desktop
+      # (a Windows Terminal on windows-2025 as of December 2026), which
+      # can cover the native tests' windows. Log every visible top-level
+      # window, then minimise all but the shell's.
+      - name: Minimise the runner's own windows (Windows)
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        shell: pwsh
+        run: .github/scripts/minimise-runner-windows.ps1
 
       - name: Run every example natively until its smoke timer quits it
         shell: bash

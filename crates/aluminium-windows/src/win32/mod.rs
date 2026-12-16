@@ -57,9 +57,12 @@ mod command_bar_uia;
 mod dialogs;
 mod dispatch;
 mod draw;
+mod drawn_alert;
+mod drawn_alert_uia;
 pub(crate) mod driver;
 mod driver_alerts;
 mod driver_fiber;
+mod driver_front;
 pub(crate) mod driver_kinds;
 pub(crate) mod driver_toolbar;
 mod environment;
@@ -101,6 +104,10 @@ mod tests_command_bar_input;
 #[cfg(test)]
 mod tests_drawing;
 #[cfg(test)]
+mod tests_drawn_alert_rules;
+#[cfg(test)]
+mod tests_drawn_alerts;
+#[cfg(test)]
 mod tests_hooks;
 #[cfg(test)]
 mod tests_interaction;
@@ -110,6 +117,8 @@ mod tests_lifecycle;
 mod tests_log_view;
 #[cfg(test)]
 mod tests_menus;
+#[cfg(test)]
+mod tests_pointer_cover;
 #[cfg(test)]
 mod tests_primitives;
 #[cfg(test)]
@@ -582,6 +591,23 @@ fn release_leftovers(shared: &Rc<Shared>) {
 /// dispatched as usual. Focus changes are reported afterwards. A panic caught in any window procedure becomes the
 /// session's error and stops the loop.
 fn process_message(shared: &Rc<Shared>, msg: &MSG) {
+    // An alert drawn inside its window is a dialog of its own, with no
+    // modal loop: its keys go through the dialog manager here.
+    if let Some(popup) = drawn_alert::popup_of(shared, msg) {
+        use windows::Win32::UI::WindowsAndMessaging::{WM_KEYFIRST, WM_KEYLAST};
+        if !((WM_KEYFIRST..=WM_KEYLAST).contains(&msg.message)
+            && drawn_alert::route_key(shared, popup, msg))
+        {
+            // SAFETY: msg came from GetMessageW/PeekMessageW on this thread.
+            unsafe {
+                let _ = TranslateMessage(msg);
+                DispatchMessageW(msg);
+            }
+        }
+        pump(shared);
+        absorb_panic(shared);
+        return;
+    }
     let dialog = (!msg.hwnd.0.is_null())
         .then(|| {
             // SAFETY: plain window-manager query.

@@ -102,6 +102,9 @@ pub(crate) fn declared(alerts: bool, surface_opacity: bool, web_view: bool) -> C
     c.window_placement = true;
     // The task dialog's verification checkbox (`alerts.rs`).
     c.alert_suppression = alerts;
+    // Phase 5b-6: an alert with a window is drawn inside it, the default
+    // on Windows (`drawn_alert.rs`); the task dialog stays for `Native`.
+    c.in_window_alerts = alerts;
     // `WebViewLoadFailed`, `MaxRestarts` and `ReloadWebView` (`web_view.rs`).
     c.web_view_failures = web_view;
     // `SetStandardMenuBar` (`menus::set_standard`): Ctrl-Q and Ctrl-W.
