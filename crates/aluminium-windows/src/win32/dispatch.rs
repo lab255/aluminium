@@ -352,6 +352,7 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
                 navigation,
                 allow,
             } => super::web_view::decide(shared, id, navigation, allow),
+            Mutation::ReloadWebView { id } => super::web_view::reload(shared, id),
             Mutation::PostWebMessage { id, message } => {
                 super::web_view::post_message(shared, id, message)
             }

@@ -114,6 +114,8 @@ mod tests_type;
 #[cfg(test)]
 mod tests_web_view;
 #[cfg(test)]
+mod tests_web_view_failures;
+#[cfg(test)]
 mod tests_window_controls;
 mod text;
 mod tooltip;

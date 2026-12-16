@@ -1183,6 +1183,9 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
         Prop::ButtonStyle(_) | Prop::ControlSize(_) | Prop::Selectable(_) => {}
         // WS-5E's kinds (`web_view.rs`, `log_view.rs`).
         Prop::Url(url) if kind == K::WebView => super::web_view::set_url(shared, id, url),
+        Prop::MaxRestarts(max) if kind == K::WebView => {
+            super::web_view::set_max_restarts(shared, id, max)
+        }
         Prop::MaxLines(max) if kind == K::LogView => {
             super::log_view::set_max_lines(shared, id, max)
         }
