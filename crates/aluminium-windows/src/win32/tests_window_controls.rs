@@ -399,11 +399,17 @@ fn zoom_and_minimise_off_are_off_by_every_route() {
         unsafe {
             let _ = ClientToScreen(hwnd, &mut origin);
         }
-        // Left of the centre, clear of the caption buttons; just above
-        // the client area, inside the caption.
+        // Left of the centre, clear of the caption buttons, and above the
+        // client area and the menu bar: the first caption pixel going up,
+        // then a few more.
+        let x = frame.left + (frame.right - frame.left) / 3;
+        let first = (frame.top..origin.y)
+            .rev()
+            .find(|&y| hit(hwnd, POINT { x, y }) == HTCAPTION)
+            .expect("a caption above the client area");
         let at = POINT {
-            x: frame.left + (frame.right - frame.left) / 3,
-            y: origin.y - 10,
+            x,
+            y: (first - 6).max(frame.top + 1),
         };
         assert_eq!(hit(hwnd, at), HTCAPTION, "the title bar is there");
         let lparam = ((at.y as u16 as isize) << 16) | (at.x as u16 as isize);
