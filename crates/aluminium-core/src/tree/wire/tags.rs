@@ -1315,7 +1315,7 @@ fn every_variant_encodes_as_its_declaration_index() {
             open: true,
         },
     ];
-    assert_eq!(samples.len(), 39, "one sample per variant of Event");
+    assert_eq!(samples.len(), 40, "one sample per variant of Event");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_event(value) as usize,
