@@ -552,7 +552,7 @@ impl Popover {
     }
 
     /// The size of a status item's popover, which is a window of its own
-    /// ([`Popover::show`]); [`STATUS_POPOVER_SIZE`] by default. A popover
+    /// ([`Popover::show`]); 320 by 240 points by default. A popover
     /// in a window sizes itself to its content and ignores this.
     pub fn size(mut self, width: f32, height: f32) -> Self {
         self.size = (width, height);

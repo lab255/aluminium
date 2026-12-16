@@ -103,6 +103,14 @@ fn open(driver: &mut MacosTestDriver, item: StatusItemId) -> Retained<NSWindow> 
     panel
 }
 
+/// After Escape closed a panel that had the keyboard: the app frontmost
+/// before is activated again, which the system does a little later. Wait
+/// for it, so it does not take the keyboard from the next test's panel.
+fn await_previous_app(driver: &mut MacosTestDriver) {
+    let app = objc2_app_kit::NSApplication::sharedApplication(mtm());
+    driver.pump_until(Duration::from_secs(1), |_| !app.isActive());
+}
+
 /// The item's button on screen, while it is shown.
 fn button_frame(driver: &MacosTestDriver, item: StatusItemId) -> Option<NSRect> {
     let item = driver.status_item(item)?;
@@ -121,6 +129,9 @@ fn button_frame(driver: &MacosTestDriver, item: StatusItemId) -> Option<NSRect> 
 
 fn a_status_items_popover_is_a_dialog_panel_hanging_from_the_item() {
     let (mut driver, item, shown) = popover_app(Dismissal::OutsideOrEscape);
+    // Where the item is as the panel opens: the system may place a test
+    // process's item only later, and the panel is placed once.
+    let before = button_frame(&driver, item);
     let panel = open(&mut driver, item);
     assert!(
         !panel.styleMask().contains(NSWindowStyleMask::Titled),
@@ -158,34 +169,29 @@ fn a_status_items_popover_is_a_dialog_panel_hanging_from_the_item() {
         "the item's button links to the panel"
     );
     // Where: under the item, its leading edge at the button's (inside the
-    // work area); centred when the button is not on screen.
+    // work area); centred when the button was not on screen as it opened.
     let frame = panel.frame();
-    match button_frame(&driver, item) {
-        Some(button) => {
-            let gap = button.origin.y - (frame.origin.y + frame.size.height);
-            assert!((gap - 4.0).abs() < 1.0, "4 pt below the item: {gap}");
-            let area = panel.screen().expect("on a display").visibleFrame();
-            let lead = button
-                .origin
-                .x
-                .min(area.origin.x + area.size.width - frame.size.width);
-            assert!(
-                (frame.origin.x - lead).abs() < 1.0,
-                "leading edge at the item's: {} vs {lead}",
-                frame.origin.x
-            );
-        }
-        None => {
-            // Not placed (a test process's item): centred, as AppKit
-            // centres, a little above the middle of the work area.
-            let area = panel.screen().expect("on a display").visibleFrame();
-            let middle = area.origin.x + (area.size.width - frame.size.width) / 2.0;
-            assert!(
-                (frame.origin.x - middle).abs() < 1.0,
-                "centred: {} vs {middle}",
-                frame.origin.x
-            );
-        }
+    let area = panel.screen().expect("on a display").visibleFrame();
+    let hangs = |button: NSRect| {
+        let gap = button.origin.y - (frame.origin.y + frame.size.height);
+        let lead = button
+            .origin
+            .x
+            .min(area.origin.x + area.size.width - frame.size.width);
+        (gap - 4.0).abs() < 1.0 && (frame.origin.x - lead).abs() < 1.0
+    };
+    // Centred as AppKit centres: a little above the middle of the work
+    // area.
+    let middle = area.origin.x + (area.size.width - frame.size.width) / 2.0;
+    let centred = (frame.origin.x - middle).abs() < 1.0;
+    let after = button_frame(&driver, item);
+    match (before, after) {
+        (Some(_), Some(button)) => assert!(hangs(button), "4 pt below {button:?}: {frame:?}"),
+        (None, Some(button)) => assert!(
+            centred || hangs(button),
+            "placed while opening: under {button:?} or centred: {frame:?}"
+        ),
+        (_, None) => assert!(centred, "centred: {frame:?} vs x {middle}"),
     }
     assert!(shown.handle.borrow().as_ref().unwrap().is_open());
     // Escape closes it, once.
@@ -194,6 +200,7 @@ fn a_status_items_popover_is_a_dialog_panel_hanging_from_the_item() {
         .expect("Escape");
     driver.pump(SETTLE);
     assert!(driver.window(PANEL).is_none(), "Escape closed it");
+    await_previous_app(&mut driver);
     assert_eq!(shown.dismissed.get(), 1);
     assert!(
         button
@@ -231,6 +238,7 @@ fn a_popover_that_escape_only_dismisses_stays_when_it_loses_key() {
         .expect("Escape");
     driver.pump(SETTLE);
     assert!(driver.window(PANEL).is_none(), "Escape closes it");
+    await_previous_app(&mut driver);
     assert_eq!(shown.dismissed.get(), 1);
 }
 
