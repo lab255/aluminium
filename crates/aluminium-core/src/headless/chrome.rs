@@ -526,6 +526,10 @@ impl HeadlessUi {
                 let offsets = split_pane_offsets_in(&w.chrome.split_panes, w.frame.width);
                 (offsets.get(pane as usize).copied().unwrap_or(0.0), 0.0)
             }
+            NativeParent::ScrollContent(scroll) => {
+                let (x, y) = self.scroll_offset(scroll);
+                (-x, -y)
+            }
             _ => (0.0, 0.0),
         }
     }

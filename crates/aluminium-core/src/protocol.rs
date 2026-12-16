@@ -2348,6 +2348,24 @@ pub trait TextMeasurer {
     }
 }
 
+/// What the core asks a backend about its native widgets while it handles
+/// an event, synchronously and outside the wire (like [`TextMeasurer`]).
+/// Installed with [`UiCore::set_native_geometry`](crate::UiCore::set_native_geometry);
+/// without one, every answer is `None` and the core uses its own layout.
+///
+/// The core calls it only from inside `handle_event` or `flush`, so a
+/// backend must not hold a borrow of its own state across those calls
+/// (the backends here release theirs before dispatching).
+pub trait NativeGeometry {
+    /// How far the `Scroll` widget `scroll` is scrolled: the point of its
+    /// content at the viewport's top-left corner, in logical points (`x`
+    /// to the right, `y` down). `None` when the widget is unknown or not a
+    /// scroll view, which the core takes as `(0, 0)`. The core subtracts
+    /// it from the frames of what is inside, so an overlay anchored to a
+    /// widget in a scrolled view opens at the widget's on-screen box.
+    fn scroll_offset(&self, scroll: WidgetId) -> Option<(f32, f32)>;
+}
+
 /// Character-metrics approximation used by the headless backend and as a
 /// fallback. Not pixel-accurate, but stable and monotonic, which is all the
 /// layout tests need.

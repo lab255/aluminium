@@ -596,6 +596,8 @@ impl Shared {
         self.core
             .set_measurer(MeasurerHandle(self.layout_measurer.clone()));
         self.core.set_metrics(self.metrics.clone());
+        self.core
+            .set_native_geometry(scroll::GtkGeometry(Rc::downgrade(self)));
         // Work posted through a `UiHandle` from any thread wakes the loop.
         self.waker_id.set(waker::install(self));
         let mut handlers = Vec::new();

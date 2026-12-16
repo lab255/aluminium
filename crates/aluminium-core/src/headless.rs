@@ -18,10 +18,11 @@ use crate::protocol::{
     AnimationCurve, Appearance, ButtonRole, ButtonStyle, Capabilities, ControlSize, CornerRadii,
     CursorKind, Environment, Event, FileDialogKind, FileDialogOptions, FileDialogResult,
     FontFamily, HeuristicMeasurer, ImageFit, Key, Material, MenuItemId, MenuRole, Modifiers,
-    Mutation, NativeMenu, NativeMenuEntry, NativeMenuItem, NativeParent, PointerButton,
-    PointerEvent, PointerMask, PointerPhase, Prop, Rect, Rgba, Shadow, ShapePath, Shortcut, Stroke,
-    TextAlign, TextEdit, TextMeasurer, Truncation, WidgetId, WidgetKind, WindowActivation,
-    WindowAppearance, WindowBackground, WindowControls, WindowId, WindowPlacement,
+    Mutation, NativeGeometry, NativeMenu, NativeMenuEntry, NativeMenuItem, NativeParent,
+    PointerButton, PointerEvent, PointerMask, PointerPhase, Prop, Rect, Rgba, Shadow, ShapePath,
+    Shortcut, Stroke, TextAlign, TextEdit, TextMeasurer, Truncation, WidgetId, WidgetKind,
+    WindowActivation, WindowAppearance, WindowBackground, WindowControls, WindowId,
+    WindowPlacement,
 };
 use crate::protocol::{NativeToolbar, WindowInsets, WindowStyle};
 use crate::runtime::{PanicPolicy, UiCore};
@@ -444,6 +445,20 @@ pub struct HeadlessUi {
     /// Status items, the clipboard, opened URLs and navigation decisions
     /// (WS-1 Phase D).
     pub chrome: AppChrome,
+    /// How far each scroll view is scrolled ([`HeadlessUi::scroll_to`]),
+    /// shared with the core as its [`NativeGeometry`].
+    scroll_offsets: ScrollOffsets,
+}
+
+type ScrollOffsets = std::rc::Rc<std::cell::RefCell<HashMap<WidgetId, (f32, f32)>>>;
+
+/// The headless answers to the core's [`NativeGeometry`] questions.
+struct HeadlessGeometry(ScrollOffsets);
+
+impl NativeGeometry for HeadlessGeometry {
+    fn scroll_offset(&self, scroll: WidgetId) -> Option<(f32, f32)> {
+        self.0.borrow().get(&scroll).copied()
+    }
 }
 
 /// What the headless reference implements: the behaviour it models and
@@ -607,6 +622,8 @@ impl HeadlessUi {
         }
         core.set_capabilities(capabilities);
         core.set_panic_policy(PanicPolicy::Unwind);
+        let scroll_offsets = ScrollOffsets::default();
+        core.set_native_geometry(HeadlessGeometry(scroll_offsets.clone()));
         HeadlessUi {
             core,
             widgets: HashMap::new(),
@@ -630,6 +647,7 @@ impl HeadlessUi {
             press_target: None,
             buttons_down: Vec::new(),
             chrome: AppChrome::default(),
+            scroll_offsets,
         }
     }
 
@@ -1048,6 +1066,7 @@ impl HeadlessUi {
                         .remove(&id)
                         .unwrap_or_else(|| panic!("Destroy for unknown widget {id}"));
                     self.remove_child(removed.parent, id);
+                    self.scroll_offsets.borrow_mut().remove(&id);
                     // A composing input's pre-composition text goes with it.
                     self.composition_base.remove(&id);
                     if self.focused == Some(id) {
@@ -2854,8 +2873,36 @@ impl HeadlessUi {
         std::mem::take(&mut self.animations)
     }
 
-    /// A widget's frame in its window's content coordinates (scroll views
-    /// are taken as scrolled to the top).
+    /// Scroll the `Scroll` widget `scroll` so the point `(x, y)` of its
+    /// content is at its viewport's top-left corner, as the user would
+    /// (clamped to the content, which reports nothing to the core: native
+    /// scroll views do not either). The core reads it back through
+    /// [`NativeGeometry::scroll_offset`]; [`HeadlessUi::absolute_frame`] and
+    /// hit testing follow it.
+    pub fn scroll_to(&mut self, scroll: WidgetId, x: f32, y: f32) {
+        let w = self
+            .widgets
+            .get(&scroll)
+            .unwrap_or_else(|| panic!("scroll_to for unknown widget {scroll}"));
+        assert_eq!(w.kind, WidgetKind::Scroll, "scroll_to on a {:?}", w.kind);
+        let (cw, ch) = w.scroll_content.unwrap_or((0.0, 0.0));
+        let x = x.clamp(0.0, (cw - w.frame.width).max(0.0));
+        let y = y.clamp(0.0, (ch - w.frame.height).max(0.0));
+        self.scroll_offsets.borrow_mut().insert(scroll, (x, y));
+    }
+
+    /// How far `scroll` is scrolled ([`HeadlessUi::scroll_to`]); `(0, 0)`
+    /// until it is.
+    pub fn scroll_offset(&self, scroll: WidgetId) -> (f32, f32) {
+        self.scroll_offsets
+            .borrow()
+            .get(&scroll)
+            .copied()
+            .unwrap_or((0.0, 0.0))
+    }
+
+    /// A widget's frame in its window's content coordinates, less the
+    /// offset of every scroll view it is in ([`HeadlessUi::scroll_to`]).
     pub fn absolute_frame(&self, id: WidgetId) -> Rect {
         let w = &self.widgets[&id];
         let mut frame = w.frame;

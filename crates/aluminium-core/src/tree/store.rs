@@ -5,8 +5,8 @@ use super::{EventMask, NodeId, OpError};
 use crate::layout::{self, MeasureCtx};
 use crate::metrics::{DefaultMetrics, PlatformMetrics};
 use crate::protocol::{
-    FontFamily, FontWeight, HeuristicMeasurer, Mutation, NativeParent, Prop, Rect, Size,
-    TextMeasurer, Truncation, WidgetId, WidgetKind, WindowId,
+    FontFamily, FontWeight, HeuristicMeasurer, Mutation, NativeGeometry, NativeParent, Prop, Rect,
+    Size, TextMeasurer, Truncation, WidgetId, WidgetKind, WindowId,
 };
 use crate::style::Style;
 use crate::view::ElementKind;
@@ -179,6 +179,8 @@ pub(crate) struct Tree {
     /// How many times the windows were laid out.
     pub layouts: u64,
     pub measurer: Rc<dyn TextMeasurer>,
+    /// The backend's answers about its native widgets (scroll offsets).
+    pub geometry: Option<Rc<dyn NativeGeometry>>,
     pub metrics: Rc<dyn PlatformMetrics>,
     pub next_widget: u64,
     pub next_timer: u64,
@@ -503,6 +505,7 @@ impl Tree {
             layout_dirty: false,
             layouts: 0,
             measurer: Rc::new(HeuristicMeasurer),
+            geometry: None,
             metrics: Rc::new(DefaultMetrics),
             next_widget: 1,
             next_timer: 1,
@@ -530,16 +533,32 @@ impl Tree {
     }
 
     /// A live widget's box in its window's coordinates, from the last
-    /// layout (scroll offsets are not applied). For anchoring overlays.
+    /// layout, less the offset of every scroll view it is in as the backend
+    /// reports it ([`NativeGeometry`]): where it is on screen. For
+    /// anchoring overlays.
     pub(crate) fn window_rect(&self, widget: WidgetId) -> Option<crate::protocol::Rect> {
         let mut key = *self.widget_lookup.get(&widget)?;
         let size = self.taffy.layout(self.nodes.get(key)?.taffy).ok()?.size;
         let (mut x, mut y) = (0.0, 0.0);
+        let mut first = true;
         loop {
             let node = self.nodes.get(key)?;
             let location = self.taffy.layout(node.taffy).ok()?.location;
             x += location.x;
             y += location.y;
+            // What is inside a scroll view moves up and left as it scrolls;
+            // the scroll view itself does not.
+            if !first && node.kind == ElementKind::Scroll {
+                let offset = node
+                    .widget
+                    .zip(self.geometry.as_ref())
+                    .and_then(|(w, g)| g.scroll_offset(w));
+                if let Some((ox, oy)) = offset {
+                    x -= ox;
+                    y -= oy;
+                }
+            }
+            first = false;
             match node.parent {
                 Some(parent) => key = parent,
                 None => break,

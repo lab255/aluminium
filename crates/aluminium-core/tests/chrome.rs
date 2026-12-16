@@ -1858,6 +1858,53 @@ fn a_wide_popover_near_the_window_edge_stays_inside_it() {
     );
 }
 
+/// #93's review: in a 300 pt window, a button 600 pt down a scroll view
+/// scrolled by 560 pt is on screen at y = 40; its popover opened at the
+/// button's layout position (y = 554 and below), outside the window.
+#[test]
+fn a_popover_anchored_in_a_scrolled_view_opens_at_the_anchor_on_screen() {
+    let mut ui = HeadlessUi::new(
+        App::new().window(
+            Window::new("Scrolled", move || {
+                let anchor = FocusHandle::new();
+                let a = anchor.clone();
+                Scroll::new(
+                    Column::new()
+                        .child(Spacer::fixed(600.0))
+                        .child(
+                            Button::new("Deep")
+                                .focus_handle(&anchor)
+                                .test_id("anchor")
+                                .on_click(move || {
+                                    aluminium_core::Popover::new(|| {
+                                        Text::new("Details").test_id("details").into()
+                                    })
+                                    .anchor(&a)
+                                    .show();
+                                }),
+                        )
+                        .child(Spacer::fixed(600.0)),
+                )
+                .test_id("scroll")
+                .into()
+            })
+            .size(400.0, 300.0),
+        ),
+    );
+    let scroll = ui.find_by_test_id("scroll").unwrap();
+    let anchor = ui.find_by_test_id("anchor").unwrap();
+    ui.scroll_to(scroll, 0.0, 560.0);
+    let a = ui.absolute_frame(anchor);
+    assert_eq!(a.y, 40.0, "the anchor is near the top of the window");
+    ui.click("Deep");
+    let d = ui.absolute_frame(ui.find_by_test_id("details").expect("shown"));
+    assert!(
+        d.y >= a.y + a.height + aluminium_core::view::POPOVER_GAP && d.y + d.height <= 300.0,
+        "{d:?} just below the anchor on screen {a:?}, inside the window"
+    );
+    assert!(d.y < 150.0, "{d:?} not at the anchor's unscrolled place");
+}
+
 #[test]
 fn an_open_popover_follows_its_anchor_when_the_window_resizes() {
     let built = Rc::new(Cell::new(0));

@@ -552,6 +552,9 @@ impl Shared {
             wake_key: Cell::new(0),
             services: RefCell::new(super::services::Services::new(options.test_driver)),
         });
+        shared
+            .core
+            .set_native_geometry(super::container::MacGeometry(Rc::downgrade(&shared)));
         let delegate = AluDelegate::new(mtm, Rc::downgrade(&shared));
         shared.state.borrow_mut().delegate = Some(delegate.clone());
         // Route `terminate:` (Dock Quit, logout, quit Apple events) through

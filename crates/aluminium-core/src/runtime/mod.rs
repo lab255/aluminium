@@ -425,6 +425,14 @@ impl UiCore {
         inner.tree.refresh_metrics();
     }
 
+    /// Install the backend's answers about its native widgets (how far
+    /// each scroll view is scrolled), so an overlay anchored inside a
+    /// scrolled view opens at the anchor's on-screen box. Without it the
+    /// core takes every scroll view as scrolled to the top.
+    pub fn set_native_geometry(&self, geometry: impl crate::protocol::NativeGeometry + 'static) {
+        self.inner.borrow_mut().tree.geometry = Some(Rc::new(geometry));
+    }
+
     /// Install the backend's platform metrics (control sizes, body font,
     /// system colours). Until a backend calls this, layout uses
     /// [`DefaultMetrics`](crate::metrics::DefaultMetrics). Nodes that exist

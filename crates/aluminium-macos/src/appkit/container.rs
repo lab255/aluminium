@@ -4,6 +4,8 @@
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSBox, NSBoxType, NSScrollView, NSTitlePosition, NSView};
 
+use aluminium_core::protocol::{NativeGeometry, WidgetId};
+
 use super::widget::NativeWidget;
 use super::window::FlippedView;
 
@@ -17,6 +19,25 @@ pub(super) fn create_scroll(mtm: MainThreadMarker) -> NativeWidget {
     let content = FlippedView::new(mtm);
     scroll.setDocumentView(Some(&content));
     NativeWidget::Scroll { scroll, content }
+}
+
+/// The core's questions about native widgets ([`NativeGeometry`]).
+pub(super) struct MacGeometry(pub(super) std::rc::Weak<super::app::Shared>);
+
+impl NativeGeometry for MacGeometry {
+    /// The clip view's bounds origin: the document view is flipped, so
+    /// its `y` grows down from the content's top, as the core's does.
+    fn scroll_offset(&self, scroll: WidgetId) -> Option<(f32, f32)> {
+        let shared = self.0.upgrade()?;
+        let st = shared.state.try_borrow().ok()?;
+        match &st.widgets.get(&scroll)?.widget {
+            NativeWidget::Scroll { scroll, .. } => {
+                let origin = scroll.contentView().bounds().origin;
+                Some((origin.x as f32, origin.y as f32))
+            }
+            _ => None,
+        }
+    }
 }
 
 pub(super) fn create_divider(mtm: MainThreadMarker) -> NativeWidget {
