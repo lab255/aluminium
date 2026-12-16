@@ -2375,14 +2375,16 @@ fn web_view_failure() -> Scenario {
     .web_navigate(web(), "https://aluminium.invalid/")
     .expect_web_failures(web(), 1)
     .expect_shown(&format!("failed 1 at {PAGE}"))
-    // A reload loads the failed address again, which fails again.
-    .click("Reload")
+    // A reload loads the failed address again, which fails again: a real
+    // engine reports it later, so the click's step waits for it before
+    // its tree is compared with the reference's.
+    .click_awaiting_web_failures("Reload", web(), 2)
     .expect_web_failures(web(), 2)
     .expect_shown(&format!("failed 2 at {PAGE}"))
     .web_navigate(web(), SECOND_PAGE)
     .expect_shown(&format!("failed 2 at {SECOND_PAGE}"))
-    // A page that loaded reloads with no failure.
-    .click("Reload")
+    // A page that loaded reloads with no failure (the count stays).
+    .click_awaiting_web_failures("Reload", web(), 2)
     .expect_web_failures(web(), 2)
     .expect_shown(&format!("failed 2 at {SECOND_PAGE}"))
 }
