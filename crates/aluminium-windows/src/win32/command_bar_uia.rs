@@ -242,9 +242,10 @@ impl BarRef {
             let Some((slot, enabled, open)) = found else {
                 return Err(gone());
             };
-            // Behind a modal surface the bar takes nothing, as a click.
+            // Behind a modal surface the bar takes nothing, as a click; with
+            // the state borrowed it cannot tell, and takes nothing either.
             let behind_modal =
-                with_bar_window_of(shared, hwnd, |window| blocked(shared, window)).unwrap_or(false);
+                with_bar_window_of(shared, hwnd, |window| blocked(shared, window)).unwrap_or(true);
             if !enabled || behind_modal {
                 return Err(windows::core::HRESULT(UIA_E_ELEMENTNOTENABLED as i32).into());
             }
