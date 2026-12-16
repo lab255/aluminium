@@ -336,11 +336,18 @@ impl<'a> Lab<'a> {
             }
             WidgetKind::RadioGroup => {
                 let sample = "Mg";
-                let m = self.measure(check(sample, DEFAULT_FONT_SIZE, true).upcast_ref(), size);
+                // A row as mounted: the size class on the group around it,
+                // which the rules for the radio's size expect (on the row
+                // itself they would not apply).
+                let row = |font: f32| {
+                    let row = check(sample, font, true);
+                    self.measure_in(&wrap(&row), size, row.upcast_ref())
+                };
+                let m = row(DEFAULT_FONT_SIZE);
                 let chrome_h = SAMPLE_FONTS
                     .iter()
                     .map(|&font| {
-                        let row = self.measure(check(sample, font, true).upcast_ref(), size);
+                        let row = row(font);
                         row.min_h - self.line(font)
                     })
                     .fold(0.0f32, f32::max);

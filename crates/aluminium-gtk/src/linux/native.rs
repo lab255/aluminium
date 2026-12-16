@@ -612,8 +612,12 @@ pub(super) fn frame_changed(shared: &Shared, entry: &WidgetEntry, frame: Rect) {
 /// Place a radio group's rows per contract (finding M2): row `i` starts at
 /// `i × (row_h + RADIO_ROW_GAP)`, where `row_h` is the row height the core
 /// measured the group with (the text line plus the per-row chrome from the
-/// platform metrics). Each check button sits at its natural size, centred
-/// in its row on an integer offset and left-aligned. Rows are top-aligned:
+/// platform metrics). Each check button sits at its natural height, centred
+/// in its row on an integer offset, and left-aligned. It is at least as wide
+/// as the core measured it (its text plus the row chrome): a size class
+/// changes how wide the radio is only once GTK next updates styles, and a
+/// row measured before then would be too narrow for its text (right to
+/// left, the text would run out past its leading edge). Rows are top-aligned:
 /// slack in a taller frame stays at the bottom.
 pub(super) fn place_radio_rows(shared: &Shared, entry: &WidgetEntry) {
     use aluminium_core::metrics::PlatformMetrics;
@@ -624,21 +628,23 @@ pub(super) fn place_radio_rows(shared: &Shared, entry: &WidgetEntry) {
         .layout_measurer
         .measure("", &entry.font.text_style(), None)
         .height;
-    let chrome_h = shared
+    let chrome = shared
         .metrics
         .control_metrics(WidgetKind::RadioGroup, entry.state.control_size)
-        .chrome
-        .height;
-    let row_h = line_h + chrome_h;
-    for (index, (row, _)) in rows.iter().enumerate() {
-        let (_, width, _, _) = row.measure(gtk4::Orientation::Horizontal, -1);
+        .chrome;
+    let row_h = line_h + chrome.height;
+    let style = entry.font.text_style();
+    for (index, (row, label)) in rows.iter().enumerate() {
+        let (_, natural, _, _) = row.measure(gtk4::Orientation::Horizontal, -1);
+        let text = shared
+            .layout_measurer
+            .measure(&label.text(), &style, None)
+            .width;
+        let width = (natural as f32).max((text + chrome.width).ceil());
         let (_, height, _, _) = row.measure(gtk4::Orientation::Vertical, -1);
         let top = index as f32 * (row_h + RADIO_ROW_GAP);
         let offset = ((row_h - height as f32) / 2.0).round();
-        canvas.set_frame(
-            row,
-            Rect::new(0.0, top + offset, width as f32, height as f32),
-        );
+        canvas.set_frame(row, Rect::new(0.0, top + offset, width, height as f32));
     }
 }
 

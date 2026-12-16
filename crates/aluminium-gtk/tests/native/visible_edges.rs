@@ -1,6 +1,7 @@
 //! A control's visible edge, not its frame, lines up
 //! with the text above it, and the reported insets are where GTK paints.
-//! Run at scale 1 by `native.rs` and at scale 2 by `native_hidpi.rs`.
+//! Run at scale 1 by `native.rs` and at scale 2 by `native_hidpi.rs`, left to
+//! right and right to left.
 
 use crate::harness::Case;
 use aluminium_core::inspect::BackendTestDriver;
@@ -66,22 +67,30 @@ fn ink(capture: &Capture, frame: Rect, scale: f32) -> Option<(f32, f32)> {
 
 fn every_controls_visible_edge_lines_up_with_the_text_above_it() {
     let mut problems = Vec::new();
-    for size in [ControlSize::Small, ControlSize::Regular, ControlSize::Large] {
-        // The knob at one end of its travel, then at the other.
-        for (appearance, value) in [(Appearance::Light, 0.0), (Appearance::Dark, 1.0)] {
-            for half in [0, 1] {
-                let app = app(size, value, half);
-                let mut driver = GtkTestDriver::new(app).expect("GTK driver");
-                driver.simulate_system_appearance(Some(appearance));
-                driver.pump(SETTLE);
-                check(&driver, &format!("{size:?} {appearance:?}"), &mut problems);
+    // Right to left too: GTK mirrors each control inside its frame (the
+    // core lays the column out the same way).
+    for direction in [gtk4::TextDirection::Ltr, gtk4::TextDirection::Rtl] {
+        gtk4::Widget::set_default_direction(direction);
+        for size in [ControlSize::Small, ControlSize::Regular, ControlSize::Large] {
+            // The knob at one end of its travel, then at the other.
+            for (appearance, value) in [(Appearance::Light, 0.0), (Appearance::Dark, 1.0)] {
+                for half in [0, 1] {
+                    let app = app(size, value, half);
+                    let mut driver = GtkTestDriver::new(app).expect("GTK driver");
+                    driver.simulate_system_appearance(Some(appearance));
+                    driver.pump(SETTLE);
+                    let what = format!("{direction:?} {size:?} {appearance:?}");
+                    let rtl = direction == gtk4::TextDirection::Rtl;
+                    check(&driver, &what, rtl, &mut problems);
+                }
             }
         }
     }
+    gtk4::Widget::set_default_direction(gtk4::TextDirection::Ltr);
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
-fn check(driver: &GtkTestDriver, what: &str, problems: &mut Vec<String>) {
+fn check(driver: &GtkTestDriver, what: &str, rtl: bool, problems: &mut Vec<String>) {
     let scale = driver.scale(MAIN).expect("a scale");
     let capture = driver.capture(MAIN).expect("a capture");
     let widgets: Vec<(WidgetId, WidgetKind)> = driver.widgets();
@@ -100,8 +109,12 @@ fn check(driver: &GtkTestDriver, what: &str, problems: &mut Vec<String>) {
                 visible.x
             ));
         }
-        // A slider reaches each edge with its knob at that end.
-        let knob = |end: f64| kind != WidgetKind::Slider || snapshot.value == Some(end);
+        // A slider reaches each edge with its knob at that end (the far
+        // end right to left).
+        let knob = |end: f64| {
+            let end = if rtl { 1.0 - end } else { end };
+            kind != WidgetKind::Slider || snapshot.value == Some(end)
+        };
         // Glyphs have side bearings, and edges are anti-aliased.
         if knob(0.0) && (left - PADDING).abs() > 1.5 {
             problems.push(format!(
