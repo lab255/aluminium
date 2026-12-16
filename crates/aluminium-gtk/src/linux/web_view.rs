@@ -697,7 +697,11 @@ mod imp {
         let again = {
             let mut state = state.borrow_mut();
             let calm = CALM_NOW.with(std::cell::Cell::get);
-            if state.loaded_at.take().is_some_and(|at| at.elapsed() >= calm) {
+            if state
+                .loaded_at
+                .take()
+                .is_some_and(|at| at.elapsed() >= calm)
+            {
                 state.restarts = 0;
             }
             // The page is gone; its messages never reach a later one.

@@ -522,7 +522,12 @@ impl GtkTestDriver {
 
     /// Move the real pointer to `(x, y)` in `widget`'s coordinates: a GTK
     /// widget the core has no id for (a window's header bar).
-    pub fn pointer_move_over(&mut self, widget: &gtk4::Widget, x: f32, y: f32) -> Result<(), String> {
+    pub fn pointer_move_over(
+        &mut self,
+        widget: &gtk4::Widget,
+        x: f32,
+        y: f32,
+    ) -> Result<(), String> {
         let pointer = real_pointer(widget).ok_or("the display takes no injected input")?;
         move_pointer_to_point(&pointer, widget, (x, y));
         deliver(&widget.display());

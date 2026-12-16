@@ -255,3 +255,91 @@ fn a_stepped_slider_drag_goes_to_the_nearest_step() {
     assert_eq!(s.value(), 60.0);
     assert_eq!(s.reported(), [30.0, 60.0], "one report per step reached");
 }
+
+/// The brief's dismissal matrix, with the input the user has: a click on
+/// the window's empty corner and Escape from the panel's field each close
+/// a popover and a dialog exactly when its `Dismissal` says so, and never
+/// reach what is beneath (the window's own Cancel button).
+#[test]
+fn a_panel_goes_only_by_the_ways_its_dismissal_names() {
+    use aluminium_core::components::shell::{AlertAction, Dialog};
+    let _serial = serial();
+    let panel_app = |dialog: bool, dismissal: Dismissal| {
+        let log: Rc<RefCell<Vec<String>>> = Rc::default();
+        let shared = log.clone();
+        let app = App::new().window(
+            Window::new("Panels", move || {
+                let (panel, beneath) = (shared.clone(), shared.clone());
+                Column::new()
+                    .child(Button::new("Open").on_click(move || {
+                        let log = panel.clone();
+                        if dialog {
+                            Dialog::new("Edit", TextInput::new)
+                                .action(AlertAction::default("Save"))
+                                .action(AlertAction::cancel())
+                                .dismissal(dismissal)
+                                .on_action(move |i| log.borrow_mut().push(format!("{i:?}")))
+                                .show();
+                        } else {
+                            Popover::new(|| TextInput::new().into())
+                                .dismissal(dismissal)
+                                .on_dismiss(move || log.borrow_mut().push("dismissed".into()))
+                                .show();
+                        }
+                    }))
+                    .child(
+                        Button::new("Beneath")
+                            .role(ButtonRole::Cancel)
+                            .on_click(move || beneath.borrow_mut().push("beneath".into())),
+                    )
+                    .into()
+            })
+            .size(500.0, 400.0),
+        );
+        let mut driver = start(app);
+        let open = nth(&driver, WidgetKind::Button, 0);
+        driver.perform(open, NativeAction::Click);
+        driver.pump(SETTLE);
+        (driver, log)
+    };
+    let field = |driver: &Win32TestDriver| {
+        driver
+            .widgets()
+            .into_iter()
+            .find(|&id| driver.snapshot(id).map(|s| s.kind) == Some(WidgetKind::TextInput))
+    };
+    for dialog in [false, true] {
+        for (dismissal, outside, escape) in [
+            (Dismissal::default(), true, true),
+            (Dismissal::EscapeOnly, false, true),
+            (Dismissal::Explicit, false, false),
+        ] {
+            let answer = if dialog { "Some(1)" } else { "dismissed" };
+            for (how, goes) in [("outside", outside), ("Escape", escape)] {
+                let name = format!("dialog: {dialog}, {dismissal:?}: {how}");
+                let (mut driver, log) = panel_app(dialog, dismissal);
+                assert!(field(&driver).is_some(), "{name}: the panel did not open");
+                let w = WindowId(1);
+                if how == "outside" {
+                    let at = (480.0, 380.0);
+                    driver.pointer_move(w, at, Modifiers::NONE).unwrap();
+                    driver
+                        .pointer_down(w, at, PointerButton::Primary, Modifiers::NONE)
+                        .unwrap();
+                    driver
+                        .pointer_up(w, at, PointerButton::Primary, Modifiers::NONE)
+                        .unwrap();
+                } else {
+                    let id = field(&driver).unwrap();
+                    driver.perform(id, NativeAction::Focus);
+                    driver.pump(SETTLE);
+                    driver.key_press(w, Key::Escape, Modifiers::NONE).unwrap();
+                }
+                driver.pump(SETTLE);
+                assert_eq!(field(&driver).is_none(), goes, "{name}");
+                let want: &[&str] = if goes { &[answer] } else { &[] };
+                assert_eq!(*log.borrow(), want, "{name}");
+            }
+        }
+    }
+}

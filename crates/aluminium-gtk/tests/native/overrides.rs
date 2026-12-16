@@ -204,11 +204,12 @@ fn zoom_and_minimise_off_are_off_by_every_route() {
         driver.pump(SETTLE);
         Ok(())
     };
-    let asked = |driver: &mut GtkTestDriver, window: WindowId, input: &dyn Fn(&mut GtkTestDriver)| {
-        driver.window(window).expect("the window").present();
-        driver.pump(SETTLE);
-        driver.window_manager_requests(window, |d| input(d))
-    };
+    let asked =
+        |driver: &mut GtkTestDriver, window: WindowId, input: &dyn Fn(&mut GtkTestDriver)| {
+            driver.window(window).expect("the window").present();
+            driver.pump(SETTLE);
+            driver.window_manager_requests(window, |d| input(d))
+        };
     let title_bar = |d: &mut GtkTestDriver, w: WindowId| {
         if let Err(e) = double_click(d, w) {
             panic!("no title-bar double-click: {e}");
@@ -224,7 +225,11 @@ fn zoom_and_minimise_off_are_off_by_every_route() {
             return;
         }
     };
-    assert_eq!(got, [WmRequest::Maximize], "a double-click maximises a window that may");
+    assert_eq!(
+        got,
+        [WmRequest::Maximize],
+        "a double-click maximises a window that may"
+    );
     let got = asked(&mut driver, all, &|d| {
         d.key_press(all, Key::Character('j'), Modifiers::PRIMARY);
         d.pump(SETTLE);
@@ -770,10 +775,7 @@ fn without_the_standard_bar_ctrl_q_and_ctrl_w_are_the_apps() {
 
 /// A window with a Cancel button of its own and, once opened, a popover or
 /// a dialog with a field; the driver and what was called.
-fn panel_app(
-    dialog: bool,
-    dismissal: Dismissal,
-) -> (GtkTestDriver, Rc<RefCell<Vec<String>>>) {
+fn panel_app(dialog: bool, dismissal: Dismissal) -> (GtkTestDriver, Rc<RefCell<Vec<String>>>) {
     use aluminium_core::components::shell::{AlertAction, Dialog};
     let log: Rc<RefCell<Vec<String>>> = Rc::default();
     let shared = log.clone();
@@ -833,7 +835,6 @@ fn panel_field(driver: &GtkTestDriver) -> Option<WidgetId> {
 /// and a dialog exactly when its `Dismissal` says so, and never reach what
 /// is beneath (the window's own Cancel button).
 fn a_panel_goes_only_by_the_ways_its_dismissal_names() {
-
     for dialog in [false, true] {
         for (dismissal, outside, escape) in [
             (Dismissal::default(), true, true),

@@ -606,7 +606,11 @@ mod tests {
         assert_eq!(creation_scale(144, 96), (96, None), "150% to 100%");
         assert_eq!(creation_scale(96, 144), (144, None), "100% to 150%");
         assert_eq!(creation_scale(120, 144), (144, None), "125% to 150%");
-        assert_eq!(creation_scale(144, 144), (144, Some(1.5)), "stayed: reported");
+        assert_eq!(
+            creation_scale(144, 144),
+            (144, Some(1.5)),
+            "stayed: reported"
+        );
         assert_eq!(creation_scale(96, 96), (96, None), "1: nothing to report");
     }
 

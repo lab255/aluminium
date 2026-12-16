@@ -281,7 +281,11 @@ fn a_reload_and_a_restart_are_never_put_to_the_apps_policy() {
     assert!(again, "not started again");
     assert_eq!(web.driver.wait_for_web_page(id, WAIT), Ok(()));
     web.wait_at("a.html");
-    assert_eq!(refused(&web), 0, "the browser's restart was put to the policy");
+    assert_eq!(
+        refused(&web),
+        0,
+        "the browser's restart was put to the policy"
+    );
     assert!(
         web.failures.borrow().is_empty(),
         "{:?}",

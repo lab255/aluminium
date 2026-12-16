@@ -98,9 +98,9 @@ pub use driver::GtkTestDriver;
 pub use driver_c::{Capture, ShapeColors, SurfacePaint};
 pub use driver_d::SplitFrames;
 pub use driver_e::LogCounters;
-pub use xtest::WmRequest;
 #[cfg(feature = "libadwaita")]
 pub use layout::adw::Sources as LayoutSources;
+pub use xtest::WmRequest;
 
 use aluminium_core::protocol::{
     AccessibilityRole, Appearance, ButtonRole, ButtonStyle, Capabilities, ControlSize, Event,
