@@ -337,7 +337,7 @@ impl UiCore {
     /// window go. Nobody is asked: neither its `on_close_requested` nor
     /// [`WindowControls::closable`](crate::protocol::WindowControls::closable)
     /// keeps it. Returns nothing for a window that is not open. For a
-    /// user's close, send [`Event::WindowCloseRequested`].
+    /// user's close, send [`Event::WindowCloseRequested`](crate::Event::WindowCloseRequested).
     pub fn take_down_window(&self, window: WindowId) -> Vec<Mutation> {
         self.contain(|| {
             if !self.inner.borrow().running() {
