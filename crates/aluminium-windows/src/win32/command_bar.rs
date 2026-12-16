@@ -23,28 +23,45 @@
 //!   in the menu the "…" button opens: a native popup menu (menus stay
 //!   `HMENU` until wave 6), with checked and disabled items. Choosing an
 //!   item reports `ToolbarAction`. Like a context menu it opens from the
-//!   loop once the core is idle, and an open menu is a snapshot.
-//! * **Search.** A search item is a borderless `EDIT` over a drawn Fluent
-//!   text box with a search glyph: a sibling of the bar just after it in
-//!   z-order, whose notifications the window passes on. Edits report
-//!   `ToolbarSearchChanged`; Return reports `ToolbarAction`.
-//!   `SetToolbarSearchText` and `FocusToolbarItem` write and focus it
-//!   (`toolbar_search_control`). When the bar is too narrow the field
-//!   collapses to a search button, which opens it over the bar; it closes
-//!   again when it loses focus empty, or on Escape.
-//! * **Keyboard.** The bar is one tab stop and the search field another,
-//!   in that order, before the content. Left, Right, Home and End move
-//!   among the enabled buttons, with no wrapping; Space presses the
-//!   focused one, and so does Return where the focused control owns it
-//!   (`ReturnKey::FocusedControl`, Windows' default); Down on "…" opens
-//!   the overflow. F6 moves between the bar and the content, returning to
-//!   the control that had focus. Clicking an item does not take focus
-//!   from the content. Focus stays on "…" after its menu closes, and goes
-//!   back to the search button after an opened search closes on Escape.
+//!   loop once the core is idle, and an open menu is a snapshot (#84): the
+//!   item reported is the one it showed, whatever the app did meanwhile.
+//! * **Search.** Each search item has its own field: a borderless `EDIT`
+//!   over a drawn Fluent text box with a search glyph, a sibling of the
+//!   bar just after it in z-order (so after it in Tab and UI Automation
+//!   order), shown through a hole in the bar's window region. A field
+//!   belongs to its item: a replacement toolbar's search item gets a new,
+//!   empty one. Edits report `ToolbarSearchChanged`; Return reports
+//!   `ToolbarAction`. `SetToolbarSearchText` and `FocusToolbarItem` write
+//!   and focus it (`toolbar_search_control`). While an input method
+//!   composes in it, its keys (Return and Escape too) are the input
+//!   method's, nothing provisional is reported, and a write from the app
+//!   waits for the end (a cancel shows it, a commit keeps the user's
+//!   text). When the bar is too narrow the fields collapse to search
+//!   buttons; one opens over the bar, and closes again when it loses focus
+//!   empty, or on Escape. A focused field that collapses hands the focus
+//!   to its button.
+//! * **Keyboard.** The bar is one tab stop (while it has something to
+//!   reach) and each open search field another, in that order, before the
+//!   content. Left, Right, Home and End move among the enabled buttons,
+//!   with no wrapping; Space presses the focused one, and so does Return
+//!   where the focused control owns it (`ReturnKey::FocusedControl`,
+//!   Windows' default); Down on "…" opens the overflow. F6 moves between
+//!   the bar and the content, returning to the control that had focus.
+//!   Clicking an item does not take focus from the content. Focus stays on
+//!   "…" after its menu closes, goes back to the search button after an
+//!   opened search closes on Escape, and moves on from an item the app
+//!   disables.
+//! * **Pointer.** An item lights up under the pointer and runs when a
+//!   press on it is released on it (anywhere outside its rectangle, it
+//!   does nothing). Icon-only commands, "…" and a collapsed search show
+//!   their names as tooltips; an item's own tooltip wins.
+//! * **Behind a modal surface** (`keyboard::topmost_modal`) the bar is as
+//!   the content there: no keys, no F6 into it, no clicks, no UI
+//!   Automation actions ([`blocked`], asked by every way in).
 //! * **Accessibility.** `command_bar_uia.rs`: a ToolBar with its items as
 //!   buttons (Invoke, or Toggle for a checked item), separators, a
 //!   collapsed search field's button, and "…" as a button with
-//!   ExpandCollapse. An open search field follows the ToolBar.
+//!   ExpandCollapse. The open search fields follow the ToolBar.
 
 use std::collections::VecDeque;
 use std::ffi::c_void;
@@ -62,7 +79,7 @@ use super::dispatch::dispatch_event;
 use super::draw::Mark;
 use super::keyboard::KeyRoute;
 use super::state::{Shared, State};
-use super::util::{colorref, hiword_w, loword_w, signed_x, wide};
+use super::util::{colorref, hiword_w, loword_w, signed_x, signed_y, wide};
 use super::widgets::composite;
 use crate::command_bar_logic::{
     self as logic, BarLayout, Look, MenuEntry, Move, Slot, BAR_HEIGHT, BUTTON_HEIGHT,
@@ -70,17 +87,21 @@ use crate::command_bar_logic::{
 };
 use crate::logic::{to_pt, to_px};
 
-use windows::core::{w, PCWSTR};
+use windows::core::{w, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, ClientToScreen, CreateCompatibleDC, CreateSolidBrush, DeleteDC, DeleteObject,
-    DrawTextW, EndPaint, FillRect, GetTextExtentPoint32W, InvalidateRect, SelectObject, SetBkColor,
-    SetBkMode, SetTextColor, COLOR_BTNFACE, COLOR_BTNTEXT, COLOR_GRAYTEXT, COLOR_HIGHLIGHT,
-    COLOR_HIGHLIGHTTEXT, COLOR_WINDOW, COLOR_WINDOWTEXT, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE,
-    DT_VCENTER, HBRUSH, HDC, HFONT, PAINTSTRUCT, TRANSPARENT,
+    BeginPaint, ClientToScreen, CombineRgn, CreateCompatibleDC, CreateRectRgn, CreateSolidBrush,
+    DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, GetTextExtentPoint32W, InvalidateRect,
+    SelectObject, SetBkColor, SetBkMode, SetTextColor, SetWindowRgn, COLOR_BTNFACE, COLOR_BTNTEXT,
+    COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, COLOR_WINDOW, COLOR_WINDOWTEXT, DT_LEFT,
+    DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, HBRUSH, HDC, HFONT, PAINTSTRUCT, RGN_DIFF, TRANSPARENT,
 };
-use windows::Win32::UI::Controls::{EM_SETCUEBANNER, EM_SETSEL, WM_MOUSELEAVE};
+use windows::Win32::UI::Controls::{
+    EM_SETCUEBANNER, EM_SETSEL, TOOLTIPS_CLASSW, TTF_SUBCLASS, TTM_ADDTOOLW, TTM_DELTOOLW,
+    TTM_GETTEXTW, TTS_ALWAYSTIP, TTS_NOPREFIX, TTTOOLINFOW, WM_MOUSELEAVE,
+};
+use windows::Win32::UI::Input::Ime::GCS_RESULTSTR;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     EnableWindow, GetCapture, GetFocus, IsWindowEnabled, ReleaseCapture, SetCapture, SetFocus,
     TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
@@ -96,6 +117,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_GETDLGCODE, WM_GETOBJECT, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
     WM_MOUSEMOVE, WM_NULL, WM_PAINT, WM_PRINTCLIENT, WM_SETFOCUS, WM_SETFONT, WS_CHILD,
     WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_TABSTOP, WS_VISIBLE,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CW_USEDEFAULT, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION,
+    WM_MBUTTONDOWN, WM_NCDESTROY, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WS_EX_TOPMOST, WS_POPUP,
 };
 
 /// The bar's window class.
@@ -130,10 +155,16 @@ pub(super) struct CommandBar {
     /// The pointer is over this slot, and pressed it.
     pub(super) hover: Option<Slot>,
     pub(super) pressed: Option<Slot>,
-    /// The search field's `EDIT`, null when the toolbar has no search item.
-    pub(super) search: HWND,
+    /// The search items' fields, in toolbar order: each keeps its `EDIT`
+    /// (and its text, focus and caret) for as long as its item is in the
+    /// toolbar.
+    pub(super) searches: Vec<SearchField>,
     /// A collapsed search field the user opened over the bar.
-    pub(super) expanded: bool,
+    pub(super) expanded: Option<ToolbarItemId>,
+    /// The bar's tooltip control (one tool per slot), and how many tools
+    /// it has.
+    tooltip: HWND,
+    tools: usize,
     /// The overflow menu is on screen.
     pub(super) overflow_open: bool,
     /// The content's focus before the bar took it, for F6.
@@ -144,19 +175,66 @@ pub(super) struct CommandBar {
     /// The label font, for painting and the `EDIT`, at `font_dpi`.
     font: HFONT,
     font_dpi: u32,
-    /// The search field's background brush, owned, and its colour.
-    edit_brush: HBRUSH,
-    edit_color: Option<Rgba>,
+    /// The search fields' background brushes, owned, by colour.
+    edit_brushes: Vec<(Rgba, HBRUSH)>,
     /// The bar's size in pixels as last placed.
     pub(super) size_px: (i32, i32),
 }
 
+/// One search item's field: a borderless `EDIT`, a sibling of the bar.
+pub(super) struct SearchField {
+    pub(super) item: ToolbarItemId,
+    pub(super) edit: HWND,
+    /// The input method has marked text in it (between
+    /// `WM_IME_STARTCOMPOSITION` and its end).
+    pub(super) composing: bool,
+    /// The input method delivered a result string in this composition.
+    ime_result: bool,
+    /// What the app wrote while it was composing, written when the
+    /// composition is cancelled (a commit's text wins).
+    pending: Option<String>,
+}
+
 impl CommandBar {
-    /// The search item's index, if the toolbar has one.
-    pub(super) fn search_index(&self) -> Option<usize> {
-        self.items
-            .iter()
-            .position(|i| matches!(i.kind, ToolbarItemKind::Search { .. }))
+    /// The field of search item `item`.
+    pub(super) fn field(&self, item: ToolbarItemId) -> Option<&SearchField> {
+        self.searches.iter().find(|f| f.item == item)
+    }
+
+    fn field_mut(&mut self, item: ToolbarItemId) -> Option<&mut SearchField> {
+        self.searches.iter_mut().find(|f| f.item == item)
+    }
+
+    /// The field whose `EDIT` is `edit`.
+    pub(super) fn field_of_edit(&self, edit: HWND) -> Option<&SearchField> {
+        if edit.0.is_null() {
+            return None;
+        }
+        self.searches.iter().find(|f| f.edit == edit)
+    }
+
+    /// Whether `hwnd` is the bar or one of its fields.
+    pub(super) fn contains(&self, hwnd: HWND) -> bool {
+        !hwnd.0.is_null() && (hwnd == self.hwnd || self.field_of_edit(hwnd).is_some())
+    }
+
+    /// The search fields the keyboard can type into, leading to trailing:
+    /// shown open in the bar and enabled. Each is a tab stop after the
+    /// bar's buttons.
+    pub(super) fn open_fields(&self) -> Vec<HWND> {
+        self.layout
+            .search_fields()
+            .filter_map(|p| p.slot.item())
+            .filter_map(|i| self.items.get(i))
+            .filter(|it| it.enabled)
+            .filter_map(|it| self.field(it.id))
+            .map(|f| f.edit)
+            .collect()
+    }
+
+    /// The toolbar index of the opened search item, if one is open.
+    fn expanded_index(&self) -> Option<usize> {
+        self.expanded.and_then(|id| self.index_of(id))
     }
 
     pub(super) fn index_of(&self, item: ToolbarItemId) -> Option<usize> {
@@ -188,12 +266,11 @@ impl CommandBar {
             if !self.font.0.is_null() {
                 let _ = DeleteObject(self.font.into());
             }
-            if !self.edit_brush.0.is_null() {
-                let _ = DeleteObject(self.edit_brush.into());
+            for (_, brush) in self.edit_brushes.drain(..) {
+                let _ = DeleteObject(brush.into());
             }
         }
         self.font = HFONT::default();
-        self.edit_brush = HBRUSH::default();
     }
 }
 
@@ -297,10 +374,14 @@ pub(super) fn set_toolbar(shared: &Rc<Shared>, window: WindowId, toolbar: Option
                 .and_then(|w| w.bar.take());
             if let Some(mut bar) = bar {
                 bar.release();
-                // SAFETY: the bar window and its search field are ours.
+                // SAFETY: the bar window, its search fields and its tooltip
+                // control are ours.
                 unsafe {
-                    if !bar.search.0.is_null() {
-                        let _ = DestroyWindow(bar.search);
+                    for field in &bar.searches {
+                        let _ = DestroyWindow(field.edit);
+                    }
+                    if !bar.tooltip.0.is_null() {
+                        let _ = DestroyWindow(bar.tooltip);
                     }
                     let _ = DestroyWindow(bar.hwnd);
                 }
@@ -320,7 +401,10 @@ pub(super) fn set_toolbar(shared: &Rc<Shared>, window: WindowId, toolbar: Option
                 bar.generation = bar.generation.wrapping_add(1);
                 bar.hover = None;
                 bar.pressed = None;
-                bar.expanded = false;
+                // An opened search stays open while its item is there.
+                if bar.expanded.is_some_and(|id| bar.index_of(id).is_none()) {
+                    bar.expanded = None;
+                }
             }
             sync_search(shared, window);
             if !had {
@@ -427,109 +511,158 @@ fn create(shared: &Rc<Shared>, window: WindowId, hwnd: HWND) -> bool {
             focus: None,
             hover: None,
             pressed: None,
-            search: HWND::default(),
-            expanded: false,
+            searches: Vec::new(),
+            expanded: None,
+            tooltip: create_tooltip(shared, hwnd),
+            tools: 0,
             overflow_open: false,
             back_to: HWND::default(),
             generation: 0,
             font: HFONT::default(),
             font_dpi: 0,
-            edit_brush: HBRUSH::default(),
-            edit_color: None,
+            edit_brushes: Vec::new(),
             size_px: (0, 0),
         });
     }
     true
 }
 
-/// Create or destroy the search field's `EDIT` to match the toolbar,
-/// keeping one that stays (and its text, focus and caret).
+/// Create or destroy the search fields' `EDIT`s to match the toolbar: a
+/// search item keeps its field (its text, focus and caret) for as long as
+/// it is in the toolbar, and a new item (a replacement's included) gets a
+/// new, empty one.
 fn sync_search(shared: &Rc<Shared>, window: WindowId) {
-    // The field is a sibling of the bar, just after it in z-order (so in
-    // Tab and UI Automation order), not its child: UI Automation lists a
-    // window's child windows before its virtual children.
-    let (root, existing, search) = {
-        let st = shared.state.borrow();
-        let Some(w) = st.windows.get(&window.0) else {
+    // The fields are siblings of the bar, just after it in z-order (so in
+    // Tab and UI Automation order), not its children: UI Automation lists
+    // a window's child windows before its virtual children.
+    let (root, wanted, gone) = {
+        let mut st = shared.state.borrow_mut();
+        let Some(w) = st.windows.get_mut(&window.0) else {
             return;
         };
-        let Some(bar) = w.bar.as_ref() else {
+        let root = w.hwnd;
+        let Some(bar) = w.bar.as_mut() else {
             return;
         };
-        (
-            w.hwnd,
-            bar.search,
-            bar.search_index().map(|i| bar.items[i].clone()),
-        )
+        let wanted: Vec<NativeToolbarItem> = bar
+            .items
+            .iter()
+            .filter(|i| matches!(i.kind, ToolbarItemKind::Search { .. }))
+            .cloned()
+            .collect();
+        let (kept, gone): (Vec<SearchField>, Vec<SearchField>) = std::mem::take(&mut bar.searches)
+            .into_iter()
+            .partition(|f| wanted.iter().any(|i| i.id == f.item));
+        bar.searches = kept;
+        (root, wanted, gone)
     };
-    let edit = match (search, existing.0.is_null()) {
-        (None, true) => return,
-        (None, false) => {
-            // SAFETY: our child window.
-            unsafe {
-                let _ = DestroyWindow(existing);
-            }
-            if let Some(bar) = bar_mut(&mut shared.state.borrow_mut(), window) {
-                bar.search = HWND::default();
-            }
-            return;
-        }
-        (Some(item), true) => {
-            // SAFETY: a stock EDIT as a child of the live bar window.
-            let created = unsafe {
-                CreateWindowExW(
-                    WINDOW_EX_STYLE(0),
-                    w!("EDIT"),
-                    PCWSTR::null(),
-                    WS_CHILD | WS_CLIPSIBLINGS | WINDOW_STYLE(ES_AUTOHSCROLL as u32),
-                    0,
-                    0,
-                    0,
-                    0,
-                    Some(root),
-                    Some(HMENU(SEARCH_ID as *mut c_void)),
-                    Some(shared.hinstance),
-                    None,
-                )
-            };
-            let Ok(edit) = created else {
-                return;
-            };
-            if let Some(bar) = bar_mut(&mut shared.state.borrow_mut(), window) {
-                bar.search = edit;
-            }
-            (edit, item)
-        }
-        (Some(item), false) => (existing, item),
-    };
-    let (edit, item) = edit;
-    if let ToolbarItemKind::Search { placeholder } = &item.kind {
-        let cue = wide(placeholder);
-        // SAFETY: a live EDIT; the text outlives the call. TRUE: the
-        // placeholder shows while the field is focused and empty, as
-        // WinUI's does.
+    for field in gone {
+        // SAFETY: our child window.
         unsafe {
-            SendMessageW(
-                edit,
-                EM_SETCUEBANNER,
-                Some(WPARAM(1)),
-                Some(LPARAM(cue.as_ptr() as isize)),
-            );
+            let _ = DestroyWindow(field.edit);
         }
     }
-    let name = if item.title.is_empty() {
-        match &item.kind {
-            ToolbarItemKind::Search { placeholder } => placeholder.clone(),
-            _ => String::new(),
+    for item in &wanted {
+        let existing = bar_of(&shared.state.borrow(), window)
+            .and_then(|bar| bar.field(item.id))
+            .map(|f| f.edit);
+        let edit = match existing {
+            Some(edit) => edit,
+            None => {
+                let Some(edit) = create_field(shared, root) else {
+                    continue;
+                };
+                let font = bar_of(&shared.state.borrow(), window).map(|bar| bar.font);
+                if let Some(font) = font.filter(|f| !f.0.is_null()) {
+                    // SAFETY: a live EDIT; the font outlives it.
+                    unsafe {
+                        SendMessageW(
+                            edit,
+                            WM_SETFONT,
+                            Some(WPARAM(font.0 as usize)),
+                            Some(LPARAM(0)),
+                        );
+                    }
+                }
+                if let Some(bar) = bar_mut(&mut shared.state.borrow_mut(), window) {
+                    bar.searches.push(SearchField {
+                        item: item.id,
+                        edit,
+                        composing: false,
+                        ime_result: false,
+                        pending: None,
+                    });
+                }
+                edit
+            }
+        };
+        if let ToolbarItemKind::Search { placeholder } = &item.kind {
+            let cue = wide(placeholder);
+            // SAFETY: a live EDIT; the text outlives the call. TRUE: the
+            // placeholder shows while the field is focused and empty, as
+            // WinUI's does.
+            unsafe {
+                SendMessageW(
+                    edit,
+                    EM_SETCUEBANNER,
+                    Some(WPARAM(1)),
+                    Some(LPARAM(cue.as_ptr() as isize)),
+                );
+            }
         }
-    } else {
-        item.title.clone()
-    };
-    super::a11y::name_window(shared, edit, &name);
-    // SAFETY: a live EDIT of this thread.
+        let name = if item.title.is_empty() {
+            match &item.kind {
+                ToolbarItemKind::Search { placeholder } => placeholder.clone(),
+                _ => String::new(),
+            }
+        } else {
+            item.title.clone()
+        };
+        super::a11y::name_window(shared, edit, &name);
+        // SAFETY: a live EDIT of this thread.
+        unsafe {
+            let _ = EnableWindow(edit, item.enabled);
+        }
+    }
+    // Toolbar order.
+    if let Some(bar) = bar_mut(&mut shared.state.borrow_mut(), window) {
+        let order: Vec<ToolbarItemId> = wanted.iter().map(|i| i.id).collect();
+        bar.searches
+            .sort_by_key(|f| order.iter().position(|id| *id == f.item));
+    }
+}
+
+/// A search field's `EDIT`, hidden, as a child of window `root`, with the
+/// subclass that tracks its input method and keeps the pointer from it
+/// behind a modal surface.
+fn create_field(shared: &Rc<Shared>, root: HWND) -> Option<HWND> {
+    // SAFETY: a stock EDIT as a child of the live window.
+    let edit = unsafe {
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            w!("EDIT"),
+            PCWSTR::null(),
+            WS_CHILD | WS_CLIPSIBLINGS | WINDOW_STYLE(ES_AUTOHSCROLL as u32),
+            0,
+            0,
+            0,
+            0,
+            Some(root),
+            Some(HMENU(SEARCH_ID as *mut c_void)),
+            Some(shared.hinstance),
+            None,
+        )
+    }
+    .ok()?;
+    let raw = Rc::into_raw(shared.clone());
+    // SAFETY: the subclass releases `raw` on WM_NCDESTROY; if installing
+    // it fails, it is released here.
     unsafe {
-        let _ = EnableWindow(edit, item.enabled);
+        if !super::comctl::comctl32().set_window_subclass(edit, Some(field_proc), 0, raw as usize) {
+            drop(Rc::from_raw(raw));
+        }
     }
+    Some(edit)
 }
 
 fn bar_mut(st: &mut State, window: WindowId) -> Option<&mut CommandBar> {
@@ -548,7 +681,7 @@ pub(super) fn set_item_state(
     enabled: bool,
     checked: Option<bool>,
 ) {
-    let (bar_hwnd, edit) = {
+    let (bar_hwnd, edit, changed, moved) = {
         let mut st = shared.state.borrow_mut();
         let Some(bar) = bar_mut(&mut st, window) else {
             return;
@@ -557,18 +690,29 @@ pub(super) fn set_item_state(
             return; // a toolbar replaced since
         };
         let it = &mut bar.items[index];
+        let changed = (it.enabled != enabled, it.checked != checked);
         it.enabled = enabled;
         it.checked = checked;
-        let search = matches!(it.kind, ToolbarItemKind::Search { .. });
-        // The keyboard cannot stay on a disabled item.
+        let edit = bar.field(item).map(|f| f.edit);
+        // The keyboard cannot stay on a disabled item: it moves to the
+        // next one along (else the one before).
         let order = bar.layout.focus_order(&bar.items);
-        if bar.focus.is_some_and(|f| !order.contains(&f)) {
-            bar.focus = logic::step(&order, None, Move::First);
+        let before = bar.focus;
+        if let Some(f) = bar.focus.filter(|f| !order.contains(f)) {
+            let at = bar.layout.placed.iter().position(|p| p.slot == f);
+            bar.focus = at
+                .and_then(|at| {
+                    bar.layout.placed[at..]
+                        .iter()
+                        .chain(bar.layout.placed[..at].iter().rev())
+                        .map(|p| p.slot)
+                        .find(|s| order.contains(s))
+                })
+                .or_else(|| logic::step(&order, None, Move::First));
         }
-        bar.generation = bar.generation.wrapping_add(0);
-        (bar.hwnd, search.then_some(bar.search))
+        (bar.hwnd, edit, changed, bar.focus != before)
     };
-    if let Some(edit) = edit.filter(|e| !e.0.is_null()) {
+    if let Some(edit) = edit {
         // SAFETY: a live EDIT of this thread.
         unsafe {
             let _ = EnableWindow(edit, enabled);
@@ -578,11 +722,18 @@ pub(super) fn set_item_state(
     unsafe {
         let _ = InvalidateRect(Some(bar_hwnd), None, false);
     }
-    super::command_bar_uia::state_changed(shared, window, item);
+    // Whether the bar is a tab stop follows what the keyboard can reach.
+    update_tab_stop(shared, window);
+    super::command_bar_uia::state_changed(shared, window, item, changed.0, changed.1);
+    if moved {
+        super::command_bar_uia::focus_changed(shared, window);
+    }
 }
 
-/// `SetToolbarSearchText`: the search field shows `text`, not reported
-/// back, the caret at its end.
+/// `SetToolbarSearchText`: search item `item`'s field shows `text`, not
+/// reported back, the caret at its end. While the input method is
+/// composing in it the write waits: a cancelled composition then shows
+/// it, a committed one keeps the user's text (as a text input does).
 pub(super) fn set_search_text(
     shared: &Rc<Shared>,
     window: WindowId,
@@ -590,18 +741,22 @@ pub(super) fn set_search_text(
     text: &str,
 ) {
     let edit = {
-        let st = shared.state.borrow();
-        let Some(bar) = bar_of(&st, window) else {
+        let mut st = shared.state.borrow_mut();
+        let Some(field) = bar_mut(&mut st, window).and_then(|bar| bar.field_mut(item)) else {
             return;
         };
-        if bar.search_index() != bar.index_of(item) || bar.index_of(item).is_none() {
+        if field.composing {
+            field.pending = Some(text.to_owned());
             return;
         }
-        bar.search
+        field.edit
     };
-    if edit.0.is_null() {
-        return;
-    }
+    write_field(shared, edit, text);
+}
+
+/// Write `text` into a search field without reporting it, the caret at
+/// its end.
+fn write_field(shared: &Rc<Shared>, edit: HWND, text: &str) {
     super::widgets::set_text(shared, edit, text);
     let len = text.encode_utf16().count();
     // SAFETY: EM_SETSEL raises no EN_CHANGE.
@@ -615,9 +770,9 @@ pub(super) fn set_search_text(
     }
 }
 
-/// `FocusToolbarItem`: the search field takes the keyboard focus, opened
-/// first if it is collapsed. The window is not activated: an inactive
-/// window gets the focus when it is next activated.
+/// `FocusToolbarItem`: search item `item`'s field takes the keyboard
+/// focus, opened first if it is collapsed. The window is not activated: an
+/// inactive window gets the focus when it is next activated.
 pub(super) fn focus_item(shared: &Rc<Shared>, window: WindowId, item: ToolbarItemId) {
     let (root, edit, collapsed) = {
         let st = shared.state.borrow();
@@ -627,10 +782,7 @@ pub(super) fn focus_item(shared: &Rc<Shared>, window: WindowId, item: ToolbarIte
         let Some(bar) = w.bar.as_ref() else {
             return;
         };
-        let Some(index) = bar
-            .index_of(item)
-            .filter(|i| Some(*i) == bar.search_index())
-        else {
+        let (Some(index), Some(field)) = (bar.index_of(item), bar.field(item)) else {
             return;
         };
         let collapsed = bar.layout.slot_of(index)
@@ -638,14 +790,11 @@ pub(super) fn focus_item(shared: &Rc<Shared>, window: WindowId, item: ToolbarIte
                 index,
                 collapsed: true,
             });
-        (w.hwnd, bar.search, collapsed)
+        (w.hwnd, field.edit, collapsed)
     };
-    if edit.0.is_null() {
-        return;
-    }
     if collapsed {
         if let Some(bar) = bar_mut(&mut shared.state.borrow_mut(), window) {
-            bar.expanded = true;
+            bar.expanded = Some(item);
         }
         relayout(shared, window);
     }
@@ -681,31 +830,19 @@ pub(super) fn relayout(shared: &Rc<Shared>, window: WindowId) {
     let width_px = client.right - client.left;
     let height_px = bar_px(dpi);
     ensure_font(shared, window, dpi);
-    let (bar_hwnd, edit, items, expanded, font) = {
+    let (bar_hwnd, items, expanded, font) = {
         let st = shared.state.borrow();
         let Some(bar) = bar_of(&st, window) else {
             return;
         };
-        (
-            bar.hwnd,
-            bar.search,
-            bar.items.clone(),
-            bar.expanded,
-            bar.font,
-        )
+        (bar.hwnd, bar.items.clone(), bar.expanded_index(), bar.font)
     };
     let measure = label_measurer(font, dpi);
     let layout = logic::layout(
         &items,
         to_pt(width_px, dpi),
         &|label: &str| measure(label),
-        expanded
-            .then(|| {
-                items
-                    .iter()
-                    .position(|i| matches!(i.kind, ToolbarItemKind::Search { .. }))
-            })
-            .flatten(),
+        expanded,
     );
     let changed = {
         let mut st = shared.state.borrow_mut();
@@ -745,9 +882,42 @@ pub(super) fn relayout(shared: &Rc<Shared>, window: WindowId) {
         );
         let _ = InvalidateRect(Some(bar_hwnd), None, false);
     }
-    place_search(shared, window, edit, font, dpi, top);
+    // A field about to be hidden that has the focus hands it to its
+    // search button, so the keyboard is not left nowhere.
+    // SAFETY: plain query.
+    let focus = unsafe { GetFocus() };
+    let hidden_focus = {
+        let mut st = shared.state.borrow_mut();
+        bar_mut(&mut st, window).and_then(|bar| {
+            let field = bar.field_of_edit(focus)?;
+            let index = bar.index_of(field.item)?;
+            let shown = bar.layout.slot_of(index)
+                == Some(Slot::Search {
+                    index,
+                    collapsed: false,
+                });
+            if shown {
+                return None;
+            }
+            let order = bar.layout.focus_order(&bar.items);
+            bar.focus = order
+                .iter()
+                .copied()
+                .find(|s| s.item() == Some(index))
+                .or_else(|| logic::step(&order, None, Move::Last));
+            Some(bar.hwnd)
+        })
+    };
+    if let Some(bar_hwnd) = hidden_focus {
+        // SAFETY: a live child window of this thread.
+        unsafe {
+            let _ = SetFocus(Some(bar_hwnd));
+        }
+    }
+    place_fields(shared, window, font, dpi, top);
     raise_bars(shared);
     update_tab_stop(shared, window);
+    update_tools(shared, window);
     if changed {
         super::command_bar_uia::structure_changed(shared, window);
     }
@@ -774,11 +944,11 @@ fn ensure_font(shared: &Rc<Shared>, window: WindowId, dpi: u32) {
     }
     bar.font = super::text::create_font(&face, size, 400, dpi);
     bar.font_dpi = dpi;
-    if !bar.search.0.is_null() {
+    for field in &bar.searches {
         // SAFETY: a live EDIT; the font outlives it (released with the bar).
         unsafe {
             SendMessageW(
-                bar.search,
+                field.edit,
                 WM_SETFONT,
                 Some(WPARAM(bar.font.0 as usize)),
                 Some(LPARAM(1)),
@@ -808,50 +978,90 @@ fn label_measurer(font: HFONT, dpi: u32) -> impl Fn(&str) -> f32 {
     }
 }
 
-/// Place the search `EDIT` in its field, or hide it while collapsed.
-fn place_search(
-    shared: &Rc<Shared>,
-    window: WindowId,
-    edit: HWND,
-    font: HFONT,
-    dpi: u32,
-    top: i32,
-) {
-    if edit.0.is_null() {
-        return;
-    }
-    let field = {
+/// Place each search field's `EDIT` in its box, or hide it while its
+/// field is collapsed or in the overflow, and cut the bar's window region
+/// round the shown ones: the bar is above them in z-order (first in Tab
+/// and UI Automation order), so without the holes it would cover them and
+/// take their clicks.
+fn place_fields(shared: &Rc<Shared>, window: WindowId, font: HFONT, dpi: u32, top: i32) {
+    let (bar_hwnd, size, fields) = {
         let st = shared.state.borrow();
-        bar_of(&st, window).and_then(|bar| {
-            bar.layout
-                .search_field()
-                .map(|f| bar.rect_px(f.x, f.width, SEARCH_HEIGHT, dpi))
-        })
-    };
-    let Some(field) = field else {
-        // SAFETY: a live EDIT of this thread.
-        unsafe {
-            let _ = ShowWindow(edit, SW_HIDE);
-        }
-        return;
+        let Some(bar) = bar_of(&st, window) else {
+            return;
+        };
+        let fields: Vec<(HWND, Option<RECT>)> = bar
+            .searches
+            .iter()
+            .map(|f| {
+                let rect = bar.index_of(f.item).and_then(|index| {
+                    let slot = Slot::Search {
+                        index,
+                        collapsed: false,
+                    };
+                    let p = bar.layout.find(slot)?;
+                    Some(bar.rect_px(p.x, p.width, SEARCH_HEIGHT, dpi))
+                });
+                (f.edit, rect)
+            })
+            .collect();
+        (bar.hwnd, bar.size_px, fields)
     };
     let line = line_height_px(font).max(1);
-    let left = field.left + to_px(SEARCH_INSET, dpi);
-    let right = field.right - to_px(SEARCH_GLYPH_ROOM, dpi);
-    // In the window's client area: the bar is `top` pixels down.
-    let top = top + field.top + (field.bottom - field.top - line) / 2;
-    // SAFETY: a live EDIT of this thread.
-    unsafe {
-        let _ = SetWindowPos(
-            edit,
-            None,
+    let mut holes: Vec<RECT> = Vec::new();
+    for (edit, field) in fields {
+        let Some(field) = field else {
+            // SAFETY: a live EDIT of this thread.
+            unsafe {
+                let _ = ShowWindow(edit, SW_HIDE);
+            }
+            continue;
+        };
+        let left = field.left + to_px(SEARCH_INSET, dpi);
+        let right = (field.right - to_px(SEARCH_GLYPH_ROOM, dpi)).max(left);
+        let y = field.top + (field.bottom - field.top - line) / 2;
+        holes.push(RECT {
             left,
-            top,
-            (right - left).max(0),
-            line,
-            SWP_NOZORDER | SWP_NOACTIVATE,
-        );
-        let _ = ShowWindow(edit, SW_SHOWNA);
+            top: y,
+            right,
+            bottom: y + line,
+        });
+        // In the window's client area: the bar is `top` pixels down.
+        // SAFETY: a live EDIT of this thread.
+        unsafe {
+            let _ = SetWindowPos(
+                edit,
+                None,
+                left,
+                top + y,
+                right - left,
+                line,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+            let _ = ShowWindow(edit, SW_SHOWNA);
+        }
+    }
+    set_bar_region(bar_hwnd, size, &holes);
+}
+
+/// The bar's window region: all of it but `holes` (bar pixels); no region
+/// without holes.
+fn set_bar_region(bar: HWND, size: (i32, i32), holes: &[RECT]) {
+    // SAFETY: GDI regions owned here until SetWindowRgn takes the result
+    // (the system then owns it); the bar is a live window of this thread.
+    unsafe {
+        if holes.is_empty() {
+            let _ = SetWindowRgn(bar, None, true);
+            return;
+        }
+        let region = CreateRectRgn(0, 0, size.0, size.1);
+        for h in holes {
+            let hole = CreateRectRgn(h.left, h.top, h.right, h.bottom);
+            CombineRgn(Some(region), Some(region), Some(hole), RGN_DIFF);
+            let _ = DeleteObject(hole.into());
+        }
+        if SetWindowRgn(bar, Some(region), true) == 0 {
+            let _ = DeleteObject(region.into());
+        }
     }
 }
 
@@ -873,11 +1083,9 @@ fn update_tab_stop(shared: &Rc<Shared>, window: WindowId) {
         let Some(bar) = bar_of(&st, window) else {
             return;
         };
-        let field = bar.layout.search_field().is_some()
-            && bar.search_index().is_some_and(|i| bar.items[i].enabled);
         (
             bar.hwnd,
-            !bar.layout.focus_order(&bar.items).is_empty() || field,
+            !bar.layout.focus_order(&bar.items).is_empty() || !bar.open_fields().is_empty(),
         )
     };
     // SAFETY: plain style change on a live child window.
@@ -897,14 +1105,18 @@ fn update_tab_stop(shared: &Rc<Shared>, window: WindowId) {
 /// Keep every bar first among its window's children, after a batch
 /// placed widgets.
 pub(super) fn raise_bars(shared: &Shared) {
-    let bars: Vec<(HWND, HWND)> = shared
+    let bars: Vec<(HWND, Vec<HWND>)> = shared
         .state
         .borrow()
         .windows
         .values()
-        .filter_map(|w| w.bar.as_ref().map(|b| (b.hwnd, b.search)))
+        .filter_map(|w| {
+            w.bar
+                .as_ref()
+                .map(|b| (b.hwnd, b.searches.iter().map(|f| f.edit).collect()))
+        })
         .collect();
-    for (bar, search) in bars {
+    for (bar, fields) in bars {
         // SAFETY: live child windows of this thread.
         unsafe {
             let _ = SetWindowPos(
@@ -916,18 +1128,21 @@ pub(super) fn raise_bars(shared: &Shared) {
                 0,
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
             );
-            // The search field right after the bar: above it, and next in
-            // Tab and UI Automation order.
-            if !search.0.is_null() {
+            // The search fields right after the bar, in toolbar order:
+            // next in Tab and UI Automation order. The bar's region has a
+            // hole where each is shown, so they are seen and clicked.
+            let mut after = bar;
+            for field in fields {
                 let _ = SetWindowPos(
-                    search,
-                    Some(bar),
+                    field,
+                    Some(after),
                     0,
                     0,
                     0,
                     0,
                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
                 );
+                after = field;
             }
         }
     }
@@ -951,12 +1166,160 @@ pub(super) fn search_message(
     }
     let bar = {
         let st = shared.state.try_borrow().ok()?;
-        st.windows
-            .values()
-            .find_map(|w| w.bar.as_ref().filter(|b| b.search == from).map(|b| b.hwnd))?
+        st.windows.values().find_map(|w| {
+            w.bar
+                .as_ref()
+                .filter(|b| b.field_of_edit(from).is_some())
+                .map(|b| b.hwnd)
+        })?
     };
     // SAFETY: a message to a live window of this thread.
     Some(unsafe { SendMessageW(bar, msg, Some(wparam), Some(lparam)) })
+}
+
+// ---------------------------------------------------------------------------
+// Tooltips
+
+/// The bar's tooltip control, owned by window `root` (destroyed with it,
+/// or with the bar).
+fn create_tooltip(shared: &Shared, root: HWND) -> HWND {
+    // SAFETY: the stock comctl32 class, owned by a live window.
+    unsafe {
+        CreateWindowExW(
+            WS_EX_TOPMOST,
+            TOOLTIPS_CLASSW,
+            PCWSTR::null(),
+            WS_POPUP | WINDOW_STYLE(TTS_ALWAYSTIP | TTS_NOPREFIX),
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            Some(root),
+            None,
+            Some(shared.hinstance),
+            None,
+        )
+    }
+    .unwrap_or_default()
+}
+
+/// What slot `slot`'s tooltip says: the item's tooltip, else for a
+/// command shown as its icon alone its title (WinUI's `AppBarButton`
+/// shows its label as the tooltip when the label is hidden). A labelled
+/// command without a tooltip has none.
+pub(super) fn tip_text(bar: &CommandBar, slot: Slot) -> Option<String> {
+    let item = match slot {
+        Slot::Overflow => return Some(OVERFLOW_NAME.to_owned()),
+        Slot::Search {
+            collapsed: false, ..
+        } => return None,
+        s => bar.items.get(s.item()?)?,
+    };
+    if !item.tooltip.is_empty() {
+        return Some(item.tooltip.clone());
+    }
+    let icon_only = match slot {
+        Slot::Search { .. } => true,
+        _ => item.kind == ToolbarItemKind::Button && logic::look(item) == Look::IconOnly,
+    };
+    let title = match &item.kind {
+        ToolbarItemKind::Search { placeholder } if item.title.is_empty() => placeholder.clone(),
+        _ => item.title.clone(),
+    };
+    (icon_only && !title.is_empty()).then_some(title)
+}
+
+fn tool_info(bar: HWND, id: usize, rect: RECT, text: &mut [u16]) -> TTTOOLINFOW {
+    TTTOOLINFOW {
+        cbSize: std::mem::size_of::<TTTOOLINFOW>() as u32,
+        uFlags: TTF_SUBCLASS,
+        hwnd: bar,
+        uId: id,
+        rect,
+        lpszText: PWSTR(text.as_mut_ptr()),
+        ..Default::default()
+    }
+}
+
+/// One tool per placed slot with something to say, its id the slot's
+/// place plus one; the old layout's tools go.
+fn update_tools(shared: &Shared, window: WindowId) {
+    let (tip, bar_hwnd, old, tools) = {
+        let st = shared.state.borrow();
+        let Some(w) = st.windows.get(&window.0) else {
+            return;
+        };
+        let Some(bar) = w.bar.as_ref() else {
+            return;
+        };
+        let tools: Vec<(usize, RECT, String)> = bar
+            .layout
+            .placed
+            .iter()
+            .enumerate()
+            .filter_map(|(k, p)| {
+                let text = tip_text(bar, p.slot)?;
+                Some((k + 1, bar.slot_rect(p.slot, w.dpi)?, text))
+            })
+            .collect();
+        (bar.tooltip, bar.hwnd, bar.tools, tools)
+    };
+    if tip.0.is_null() {
+        return;
+    }
+    // SAFETY: a live tooltip control; each `info` and its text outlive the
+    // call (the control copies the text).
+    unsafe {
+        for id in 1..=old {
+            let mut none = [0u16; 1];
+            let mut info = tool_info(bar_hwnd, id, RECT::default(), &mut none);
+            SendMessageW(
+                tip,
+                TTM_DELTOOLW,
+                None,
+                Some(LPARAM(&mut info as *mut _ as isize)),
+            );
+        }
+        for (id, rect, text) in &tools {
+            let mut buf = wide(text);
+            let mut info = tool_info(bar_hwnd, *id, *rect, &mut buf);
+            SendMessageW(
+                tip,
+                TTM_ADDTOOLW,
+                None,
+                Some(LPARAM(&mut info as *mut _ as isize)),
+            );
+        }
+    }
+    let count = tools.last().map_or(0, |t| t.0);
+    if let Some(bar) = bar_mut(&mut shared.state.borrow_mut(), window) {
+        bar.tools = count;
+    }
+}
+
+/// The text window `window`'s tooltip control holds for bar slot `slot`,
+/// read back from the control (`TTM_GETTEXTW`); `None` without a tool.
+pub(super) fn tool_text(shared: &Shared, window: WindowId, slot: Slot) -> Option<String> {
+    let (tip, bar_hwnd, id) = {
+        let st = shared.state.borrow();
+        let bar = bar_of(&st, window)?;
+        let k = bar.layout.placed.iter().position(|p| p.slot == slot)?;
+        (bar.tooltip, bar.hwnd, k + 1)
+    };
+    let mut buf = vec![0u16; 1024];
+    let mut info = tool_info(bar_hwnd, id, RECT::default(), &mut buf);
+    // SAFETY: a live tooltip control; `info` points at a buffer of the
+    // size passed in wParam, which outlives the call.
+    unsafe {
+        SendMessageW(
+            tip,
+            TTM_GETTEXTW,
+            Some(WPARAM(1024)),
+            Some(LPARAM(&mut info as *mut _ as isize)),
+        );
+    }
+    let len = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
+    (len > 0).then(|| String::from_utf16_lossy(&buf[..len]))
 }
 
 /// The window was resized, rescaled or restyled: its bar follows.
@@ -1102,7 +1465,7 @@ struct BarPaint {
     font: HFONT,
     slots: Vec<SlotPaint>,
     separators: Vec<RECT>,
-    field: Option<Field>,
+    fields: Vec<Field>,
     focus: Option<RECT>,
 }
 
@@ -1115,11 +1478,11 @@ fn read_paint(shared: &Shared, bar_hwnd: HWND) -> Option<BarPaint> {
     let palette = w.palette;
     let c = colors(palette);
     // SAFETY: plain queries.
-    let has_focus = unsafe { GetFocus() } == bar_hwnd;
-    let edit_focused = !bar.search.0.is_null() && unsafe { GetFocus() } == bar.search;
+    let focus_now = unsafe { GetFocus() };
+    let has_focus = focus_now == bar_hwnd;
     let mut slots = Vec::new();
     let mut separators = Vec::new();
-    let mut field = None;
+    let mut fields = Vec::new();
     for placed in &bar.layout.placed {
         match placed.slot {
             Slot::Item(i) => {
@@ -1168,11 +1531,12 @@ fn read_paint(shared: &Shared, bar_hwnd: HWND) -> Option<BarPaint> {
                 collapsed: false,
             } => {
                 let r = bar.rect_px(placed.x, placed.width, SEARCH_HEIGHT, dpi);
-                field = Some(Field {
+                let item = &bar.items[index];
+                fields.push(Field {
                     rect: r,
-                    focused: edit_focused,
+                    focused: bar.field(item.id).is_some_and(|f| f.edit == focus_now),
                     hovered: bar.hover == Some(placed.slot),
-                    enabled: bar.items[index].enabled,
+                    enabled: item.enabled,
                 });
             }
             Slot::Overflow => {
@@ -1202,7 +1566,7 @@ fn read_paint(shared: &Shared, bar_hwnd: HWND) -> Option<BarPaint> {
         font: bar.font,
         slots,
         separators,
-        field,
+        fields,
         focus,
     })
 }
@@ -1354,12 +1718,12 @@ fn paint_into(shared: &Shared, dc: HDC, all: &RECT, p: &BarPaint) {
             ));
         }
     }
-    if let Some(Field {
+    for &Field {
         rect: r,
         focused,
         hovered,
         enabled,
-    }) = p.field
+    } in &p.fields
     {
         let c = &p.colors;
         let fill = if !enabled {
@@ -1472,7 +1836,7 @@ fn bar_message(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> Option<LRESULT> {
-    let (window, root) = window_of_bar(&shared.state.borrow(), hwnd)?;
+    let (window, _) = window_of_bar(&shared.state.borrow(), hwnd)?;
     match msg {
         WM_ERASEBKGND => Some(LRESULT(1)),
         WM_PAINT => {
@@ -1493,7 +1857,8 @@ fn bar_message(
         WM_GETDLGCODE => Some(LRESULT(DLGC_WANTARROWS)),
         WM_GETOBJECT => super::command_bar_uia::get_object(shared, hwnd, wparam, lparam),
         WM_MOUSEMOVE => {
-            let slot = slot_at(shared, window, signed_x(lparam));
+            // Behind a modal surface nothing in the bar lights up.
+            let slot = slot_at(shared, window, lparam).filter(|_| !blocked(shared, window));
             let changed = set_pointer(shared, window, |bar| {
                 let before = bar.hover;
                 bar.hover = slot;
@@ -1522,7 +1887,9 @@ fn bar_message(
             Some(LRESULT(0))
         }
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
-            let slot = slot_at(shared, window, signed_x(lparam));
+            // Behind a modal surface the bar takes no clicks, as the
+            // content behind it does not.
+            let slot = slot_at(shared, window, lparam).filter(|_| !blocked(shared, window));
             if let Some(slot) = slot.filter(|s| slot_enabled(shared, window, *s)) {
                 set_pointer(shared, window, |bar| {
                     bar.hover = Some(slot);
@@ -1544,7 +1911,9 @@ fn bar_message(
                 .get(&window.0)
                 .and_then(|w| w.bar.as_ref())
                 .and_then(|b| b.pressed);
-            let slot = slot_at(shared, window, signed_x(lparam));
+            // Released off the pressed command (anywhere outside its
+            // rectangle, above or below the bar too), it does nothing.
+            let slot = slot_at(shared, window, lparam);
             set_pointer(shared, window, |bar| {
                 bar.pressed = None;
                 bar.hover = slot;
@@ -1566,7 +1935,7 @@ fn bar_message(
             Some(LRESULT(0))
         }
         WM_SETFOCUS => {
-            on_focus(shared, window, root, HWND(wparam.0 as *mut c_void));
+            on_focus(shared, window, HWND(wparam.0 as *mut c_void));
             Some(LRESULT(0))
         }
         WM_KILLFOCUS => {
@@ -1577,28 +1946,26 @@ fn bar_message(
             Some(LRESULT(0))
         }
         WM_COMMAND if loword_w(wparam) as usize == SEARCH_ID => {
+            let edit = HWND(lparam.0 as *mut c_void);
             match hiword_w(wparam) {
-                EN_CHANGE => search_changed(shared, window),
+                EN_CHANGE => search_changed(shared, window, edit),
                 EN_SETFOCUS => {
-                    let previous = shared
-                        .state
-                        .borrow()
-                        .windows
-                        .get(&window.0)
-                        .map(|w| w.last_focus)
-                        .unwrap_or_default();
-                    let _ = previous;
                     // SAFETY: plain invalidation of a live window.
                     unsafe {
                         let _ = InvalidateRect(Some(hwnd), None, false);
                     }
                 }
-                EN_KILLFOCUS => search_left(shared, window),
+                EN_KILLFOCUS => search_left(shared, window, edit),
                 _ => {}
             }
             Some(LRESULT(0))
         }
-        WM_CTLCOLOREDIT => Some(edit_colors(shared, window, HDC(wparam.0 as *mut c_void))),
+        WM_CTLCOLOREDIT => Some(edit_colors(
+            shared,
+            window,
+            HDC(wparam.0 as *mut c_void),
+            HWND(lparam.0 as *mut c_void),
+        )),
         m if m == overflow_message() => {
             open_overflow(shared, window);
             Some(LRESULT(0))
@@ -1618,12 +1985,27 @@ fn bar_message(
     }
 }
 
-/// The slot under bar point `x` (pixels), if any.
-fn slot_at(shared: &Shared, window: WindowId, x: i32) -> Option<Slot> {
+/// The slot under the bar point in a mouse message's `lparam` (pixels,
+/// signed: a captured pointer may be outside the bar), if any: one whose
+/// whole rectangle holds the point, across and up and down.
+fn slot_at(shared: &Shared, window: WindowId, lparam: LPARAM) -> Option<Slot> {
+    let (x, y) = (signed_x(lparam), signed_y(lparam));
     let st = shared.state.borrow();
     let w = st.windows.get(&window.0)?;
     let bar = w.bar.as_ref()?;
-    bar.layout.slot_at(to_pt(x, w.dpi), &bar.items)
+    let slot = bar.layout.slot_at(to_pt(x, w.dpi), &bar.items)?;
+    let r = bar.slot_rect(slot, w.dpi)?;
+    (x >= r.left && x < r.right && y >= r.top && y < r.bottom).then_some(slot)
+}
+
+/// Whether a modal surface in window `window` keeps the bar from input:
+/// the same test the content behind it gets (`keyboard::topmost_modal`).
+/// Keyboard, pointer and UI Automation activation all ask it.
+pub(super) fn blocked(shared: &Shared, window: WindowId) -> bool {
+    shared
+        .state
+        .try_borrow()
+        .is_ok_and(|st| super::keyboard::topmost_modal(&st, window).is_some())
 }
 
 fn slot_enabled(shared: &Shared, window: WindowId, slot: Slot) -> bool {
@@ -1662,35 +2044,39 @@ fn set_pointer(
 
 /// The bar took the keyboard focus from `previous`: remember where in the
 /// content it came from, and give it to the right part of the bar.
-fn on_focus(shared: &Rc<Shared>, window: WindowId, root: HWND, previous: HWND) {
+fn on_focus(shared: &Rc<Shared>, window: WindowId, previous: HWND) {
     // SAFETY: plain query.
     let shift = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(0x10) < 0 };
-    let (bar_hwnd, edit, has_items, field) = {
+    let (bar_hwnd, from_bar, has_items, last_field) = {
         let mut st = shared.state.borrow_mut();
         let Some(bar) = bar_mut(&mut st, window) else {
             return;
         };
-        if !previous.0.is_null() && previous != bar.hwnd && previous != bar.search {
+        let from_bar = bar.contains(previous);
+        if !previous.0.is_null() && !from_bar {
             bar.back_to = previous;
         }
         let order = bar.layout.focus_order(&bar.items);
-        let field = bar.layout.search_field().is_some()
-            && bar.search_index().is_some_and(|i| bar.items[i].enabled);
         if bar.focus.is_none_or(|f| !order.contains(&f)) {
             // Into the bar from before it, the first item; from after it
             // (Shift+Tab), the last.
             bar.focus = logic::step(&order, None, if shift { Move::Last } else { Move::First });
         }
-        (bar.hwnd, bar.search, !order.is_empty(), field)
+        (
+            bar.hwnd,
+            from_bar,
+            !order.is_empty(),
+            bar.open_fields().last().copied(),
+        )
     };
-    let _ = root;
-    // The search field is the bar's last stop: Shift+Tab from the content
-    // lands in it, and a bar with nothing else hands the focus straight on.
-    let backwards_in = shift && !previous.0.is_null() && !is_in_bar(bar_hwnd, edit, previous);
-    if field && (!has_items || backwards_in) {
+    // The search fields are the bar's last stops: Shift+Tab from the
+    // content lands in the last, and a bar with nothing else hands the
+    // focus straight on.
+    let backwards_in = shift && !previous.0.is_null() && !from_bar;
+    if let Some(field) = last_field.filter(|_| !has_items || backwards_in) {
         // SAFETY: a live EDIT of this thread.
         unsafe {
-            let _ = SetFocus(Some(edit));
+            let _ = SetFocus(Some(field));
         }
         return;
     }
@@ -1701,43 +2087,47 @@ fn on_focus(shared: &Rc<Shared>, window: WindowId, root: HWND, previous: HWND) {
     super::command_bar_uia::focus_changed(shared, window);
 }
 
-fn is_in_bar(bar: HWND, edit: HWND, hwnd: HWND) -> bool {
-    hwnd == bar || (!edit.0.is_null() && hwnd == edit)
-}
-
-/// The search field's text changed: report it, unless the app wrote it.
-fn search_changed(shared: &Rc<Shared>, window: WindowId) {
+/// A search field's text changed: report it, unless the app wrote it or
+/// the input method is composing in it (the text is reported once the
+/// composition ends).
+fn search_changed(shared: &Rc<Shared>, window: WindowId, edit: HWND) {
     if shared.suppress.get() > 0 {
         return;
     }
-    let (edit, item) = {
+    let item = {
         let st = shared.state.borrow();
         let Some(bar) = bar_of(&st, window) else {
             return;
         };
-        let Some(index) = bar.search_index() else {
+        let Some(field) = bar.field_of_edit(edit).filter(|f| !f.composing) else {
             return;
         };
-        if !bar.items[index].enabled {
+        let enabled = bar
+            .index_of(field.item)
+            .is_some_and(|i| bar.items[i].enabled);
+        if !enabled {
             return;
         }
-        (bar.search, bar.items[index].id)
+        field.item
     };
     let text = super::widgets::get_window_text(edit);
     dispatch_event(shared, Event::ToolbarSearchChanged { window, item, text });
 }
 
-/// The search field lost the focus: an opened search closes when it is
+/// A search field lost the focus: an opened search closes when it is
 /// empty.
-fn search_left(shared: &Rc<Shared>, window: WindowId) {
-    let (bar_hwnd, edit, expanded) = {
+fn search_left(shared: &Rc<Shared>, window: WindowId, edit: HWND) {
+    let (bar_hwnd, opened) = {
         let st = shared.state.borrow();
         let Some(bar) = bar_of(&st, window) else {
             return;
         };
-        (bar.hwnd, bar.search, bar.expanded)
+        let opened = bar
+            .field_of_edit(edit)
+            .is_some_and(|f| bar.expanded == Some(f.item));
+        (bar.hwnd, opened)
     };
-    if expanded && super::widgets::get_window_text(edit).is_empty() {
+    if opened && super::widgets::get_window_text(edit).is_empty() {
         close_search(shared, window, false);
     }
     // SAFETY: plain invalidation of a live window.
@@ -1753,34 +2143,37 @@ fn close_search(shared: &Rc<Shared>, window: WindowId, refocus: bool) {
         let Some(bar) = bar_mut(&mut st, window) else {
             return;
         };
-        if !bar.expanded {
+        let Some(index) = bar.expanded_index() else {
             return;
-        }
-        bar.expanded = false;
-        bar.search_index()
+        };
+        bar.expanded = None;
+        index
     };
-    relayout(shared, window);
     if refocus {
-        let bar_hwnd = {
-            let mut st = shared.state.borrow_mut();
-            let Some(bar) = bar_mut(&mut st, window) else {
-                return;
-            };
-            bar.focus = index.map(|index| Slot::Search {
+        // Before the layout hides the field, so its focus goes to the
+        // button, not to wherever the hiding would leave it.
+        if let Some(bar) = bar_mut(&mut shared.state.borrow_mut(), window) {
+            bar.focus = Some(Slot::Search {
                 index,
                 collapsed: true,
             });
-            bar.hwnd
-        };
-        // SAFETY: a live child window of this thread.
-        unsafe {
-            let _ = SetFocus(Some(bar_hwnd));
+        }
+    }
+    relayout(shared, window);
+    if refocus {
+        let bar_hwnd = bar_of(&shared.state.borrow(), window).map(|b| b.hwnd);
+        if let Some(bar_hwnd) = bar_hwnd {
+            // SAFETY: a live child window of this thread.
+            unsafe {
+                let _ = SetFocus(Some(bar_hwnd));
+            }
         }
     }
 }
 
-/// The search field's colours (`WM_CTLCOLOREDIT`): its text on its fill.
-fn edit_colors(shared: &Shared, window: WindowId, hdc: HDC) -> LRESULT {
+/// A search field's colours (`WM_CTLCOLOREDIT` from `edit`): its text on
+/// its fill.
+fn edit_colors(shared: &Shared, window: WindowId, hdc: HDC, edit: HWND) -> LRESULT {
     let mut st = shared.state.borrow_mut();
     let Some(w) = st.windows.get_mut(&window.0) else {
         return LRESULT(0);
@@ -1790,10 +2183,8 @@ fn edit_colors(shared: &Shared, window: WindowId, hdc: HDC) -> LRESULT {
         return LRESULT(0);
     };
     let c = colors(palette);
-    // SAFETY: plain query.
-    let focused = !bar.search.0.is_null() && unsafe { GetFocus() } == bar.search;
-    // SAFETY: plain query on a live EDIT.
-    let enabled = unsafe { IsWindowEnabled(bar.search) }.as_bool();
+    // SAFETY: plain queries on a live EDIT.
+    let (focused, enabled) = unsafe { (GetFocus() == edit, IsWindowEnabled(edit).as_bool()) };
     let fill = if !enabled {
         c.face
     } else if focused {
@@ -1801,22 +2192,21 @@ fn edit_colors(shared: &Shared, window: WindowId, hdc: HDC) -> LRESULT {
     } else {
         c.field
     };
-    if bar.edit_color != Some(fill) {
-        // SAFETY: the old brush is ours and no longer selected anywhere.
-        unsafe {
-            if !bar.edit_brush.0.is_null() {
-                let _ = DeleteObject(bar.edit_brush.into());
-            }
-            bar.edit_brush = CreateSolidBrush(colorref(fill));
+    let brush = match bar.edit_brushes.iter().find(|(color, _)| *color == fill) {
+        Some((_, brush)) => *brush,
+        None => {
+            // SAFETY: a brush owned by the bar until it is released.
+            let brush = unsafe { CreateSolidBrush(colorref(fill)) };
+            bar.edit_brushes.push((fill, brush));
+            brush
         }
-        bar.edit_color = Some(fill);
-    }
+    };
     // SAFETY: the DC this message hands over.
     unsafe {
         SetTextColor(hdc, colorref(if enabled { c.text } else { c.disabled }));
         SetBkColor(hdc, COLORREF(colorref(fill).0));
     }
-    LRESULT(bar.edit_brush.0 as isize)
+    LRESULT(brush.0 as isize)
 }
 
 // ---------------------------------------------------------------------------
@@ -1826,6 +2216,11 @@ fn edit_colors(shared: &Shared, window: WindowId, hdc: HDC) -> LRESULT {
 /// keyboard (`keyboard`: the overflow menu then opens with its first item
 /// selected, as a menu opened from the keyboard does).
 pub(super) fn activate(shared: &Rc<Shared>, window: WindowId, slot: Slot, keyboard: bool) {
+    // One test for every way in (pointer, keyboard, UI Automation): not
+    // behind a modal surface.
+    if blocked(shared, window) {
+        return;
+    }
     let item = {
         let st = shared.state.borrow();
         let Some(bar) = bar_of(&st, window) else {
@@ -1844,8 +2239,8 @@ pub(super) fn activate(shared: &Rc<Shared>, window: WindowId, slot: Slot, keyboa
         Slot::Search {
             collapsed: true, ..
         } => {
-            if item.is_some_and(|i| i.enabled) {
-                open_search(shared, window);
+            if let Some(item) = item.filter(|i| i.enabled) {
+                open_search(shared, window, item.id);
             }
         }
         Slot::Search { .. } => {}
@@ -1863,22 +2258,23 @@ pub(super) fn activate(shared: &Rc<Shared>, window: WindowId, slot: Slot, keyboa
     }
 }
 
-/// Open a collapsed search over the bar and focus its field.
-fn open_search(shared: &Rc<Shared>, window: WindowId) {
+/// Open collapsed search item `item` over the bar and focus its field.
+fn open_search(shared: &Rc<Shared>, window: WindowId, item: ToolbarItemId) {
     let edit = {
         let mut st = shared.state.borrow_mut();
         let Some(bar) = bar_mut(&mut st, window) else {
             return;
         };
-        bar.expanded = true;
-        bar.search
+        let Some(edit) = bar.field(item).map(|f| f.edit) else {
+            return;
+        };
+        bar.expanded = Some(item);
+        edit
     };
     relayout(shared, window);
-    if !edit.0.is_null() {
-        // SAFETY: a live EDIT of this thread.
-        unsafe {
-            let _ = SetFocus(Some(edit));
-        }
+    // SAFETY: a live EDIT of this thread.
+    unsafe {
+        let _ = SetFocus(Some(edit));
     }
 }
 
@@ -1892,15 +2288,19 @@ fn post_overflow(shared: &Shared, window: WindowId) {
     }
 }
 
-/// The test driver's answer for the next overflow menu: the title of the
-/// item to choose, or `None` to dismiss it.
-pub(super) type ArmedOverflow = Option<String>;
+/// The test driver's answer for the next overflow menu: the item to
+/// choose, or `None` to dismiss it.
+pub(super) type ArmedOverflow = Option<ToolbarItemId>;
 
 /// Show the overflow menu (`TrackPopupMenuEx`, modal) under the "…"
 /// button, and report the item chosen from it.
 fn open_overflow(shared: &Rc<Shared>, window: WindowId) {
     if shared.dispatching.get() {
         post_overflow(shared, window);
+        return;
+    }
+    // Opened from the loop: a modal surface may have come since.
+    if blocked(shared, window) {
         return;
     }
     let found = {
@@ -1965,7 +2365,13 @@ fn open_overflow(shared: &Rc<Shared>, window: WindowId) {
         .as_mut()
         .map(|armed| armed.pop_front().flatten());
     if let Some(answer) = armed {
-        super::driver::answer_context_menu(answer.map(|title| vec![title]));
+        // By the item's command, so items with the same title are told
+        // apart; an item not in this menu dismisses it.
+        let command = answer.map(|id| {
+            let command = items.iter().position(|i| i.id == id).map_or(0, |i| i + 1);
+            vec![super::driver::MenuPick::Command(command as u32)]
+        });
+        super::driver::answer_popup(command);
     }
     set_overflow_open(shared, window, true);
     // SAFETY: the menu loop runs on this thread; `root` owns the popup.
@@ -1987,25 +2393,23 @@ fn open_overflow(shared: &Rc<Shared>, window: WindowId) {
         command.0
     };
     set_overflow_open(shared, window, false);
-    // The item chosen, from the menu as it was shown, if it is still in
-    // the bar's toolbar (a replaced toolbar's ids are stale).
+    // An open menu is a snapshot (#84): the item chosen is the one the
+    // menu showed, enabled when it opened, whatever the app has done to
+    // the toolbar since. The core runs its handler (or, while it keeps
+    // only the current toolbar's handlers, drops a stale one).
     let chosen = usize::try_from(command)
         .ok()
         .filter(|c| *c > 0)
         .and_then(|c| items.get(c - 1))
         .filter(|item| item.enabled);
     if let Some(item) = chosen {
-        let current = bar_of(&shared.state.borrow(), window)
-            .is_some_and(|bar| bar.index_of(item.id).is_some());
-        if current {
-            dispatch_event(
-                shared,
-                Event::ToolbarAction {
-                    window,
-                    item: item.id,
-                },
-            );
-        }
+        dispatch_event(
+            shared,
+            Event::ToolbarAction {
+                window,
+                item: item.id,
+            },
+        );
     }
 }
 
@@ -2023,10 +2427,12 @@ fn set_overflow_open(shared: &Rc<Shared>, window: WindowId, open: bool) {
 // ---------------------------------------------------------------------------
 // The keyboard
 
-/// What keyboard dispatch does with a key while the bar, its search field
+/// What keyboard dispatch does with a key while the bar, a search field
 /// or (for F6) anything in window `root` has the focus; `None` leaves the
-/// key to the rest of dispatch. `focus_text` is how a key in the search
-/// field continues, as a focused text input's would.
+/// key to the rest of dispatch. `focus_text` is how a key in a search
+/// field continues, as a focused text input's would. Behind a modal
+/// surface the bar is as the content there: its keys go nowhere (Tab
+/// still moves the focus) and F6 does not reach it.
 pub(super) fn route_key(
     shared: &Rc<Shared>,
     root: HWND,
@@ -2034,14 +2440,24 @@ pub(super) fn route_key(
     modifiers: Modifiers,
     focus_text: impl FnOnce() -> KeyRoute,
 ) -> Option<KeyRoute> {
-    let (window, bar_hwnd, edit) = {
+    let (window, bar_hwnd, in_field) = {
         let st = shared.state.try_borrow().ok()?;
         let window = *st.window_ids.get(&super::util::key(root))?;
         let bar = bar_of(&st, window)?;
-        (window, bar.hwnd, bar.search)
+        // SAFETY: plain query.
+        let focus = unsafe { GetFocus() };
+        (window, bar.hwnd, bar.field_of_edit(focus).map(|f| f.edit))
     };
     // SAFETY: plain query.
     let focus = unsafe { GetFocus() };
+    let in_bar = focus == bar_hwnd || in_field.is_some();
+    if blocked(shared, window) {
+        return in_bar.then_some(if key == Key::Tab {
+            KeyRoute::Normal
+        } else {
+            KeyRoute::Consumed
+        });
+    }
     let plain = modifiers.is_empty();
     if key == Key::F(6) && (plain || modifiers == Modifiers::SHIFT) {
         f6(shared, window, root, focus);
@@ -2050,10 +2466,23 @@ pub(super) fn route_key(
     if focus == bar_hwnd {
         return bar_key(shared, window, root, key, modifiers);
     }
-    if !edit.0.is_null() && focus == edit {
-        return Some(search_key(shared, window, root, key, modifiers, focus_text));
+    if let Some(edit) = in_field {
+        return Some(search_key(
+            shared, window, root, edit, key, modifiers, focus_text,
+        ));
     }
     None
+}
+
+/// Whether `hwnd` is a search field whose input method is composing: its
+/// keys then belong to the input method (Return and Escape included).
+pub(super) fn composing_field(st: &State, hwnd: HWND) -> bool {
+    st.windows.values().any(|w| {
+        w.bar
+            .as_ref()
+            .and_then(|b| b.field_of_edit(hwnd))
+            .is_some_and(|f| f.composing)
+    })
 }
 
 /// A key while the bar's buttons have the focus.
@@ -2088,16 +2517,11 @@ fn bar_key(
         }
     }
     match key {
-        // Into the search field, the bar's second stop.
+        // Into the first search field, the bar's next stop.
         Key::Tab if plain => {
-            let edit = {
-                let st = shared.state.borrow();
-                bar_of(&st, window).and_then(|bar| {
-                    let enabled = bar.search_index().is_some_and(|i| bar.items[i].enabled);
-                    (bar.layout.search_field().is_some() && enabled).then_some(bar.search)
-                })
-            };
-            match edit {
+            let first = bar_of(&shared.state.borrow(), window)
+                .and_then(|bar| bar.open_fields().first().copied());
+            match first {
                 Some(edit) => {
                     // SAFETY: a live EDIT of this thread.
                     unsafe {
@@ -2116,49 +2540,69 @@ fn bar_key(
     }
 }
 
-/// A key while the search field has the focus.
+/// A key while search field `edit` has the focus.
 fn search_key(
     shared: &Rc<Shared>,
     window: WindowId,
     root: HWND,
+    edit: HWND,
     key: Key,
     modifiers: Modifiers,
     focus_text: impl FnOnce() -> KeyRoute,
 ) -> KeyRoute {
     let plain = modifiers.is_empty();
+    let (item, opened, fields, has_items, bar_hwnd) = {
+        let st = shared.state.borrow();
+        let Some(bar) = bar_of(&st, window) else {
+            return KeyRoute::Consumed;
+        };
+        let Some(field) = bar.field_of_edit(edit) else {
+            return KeyRoute::Consumed;
+        };
+        let enabled = bar
+            .index_of(field.item)
+            .is_some_and(|i| bar.items[i].enabled);
+        (
+            enabled.then_some(field.item),
+            bar.expanded == Some(field.item),
+            bar.open_fields(),
+            !bar.layout.focus_order(&bar.items).is_empty(),
+            bar.hwnd,
+        )
+    };
+    let at = fields.iter().position(|f| *f == edit);
     match key {
         // Return submits the search, whoever owns Return otherwise.
         Key::Enter if plain => {
-            let item = {
-                let st = shared.state.borrow();
-                bar_of(&st, window).and_then(|bar| {
-                    bar.search_index()
-                        .map(|i| &bar.items[i])
-                        .filter(|i| i.enabled)
-                        .map(|i| i.id)
-                })
-            };
             if let Some(item) = item {
                 dispatch_event(shared, Event::ToolbarAction { window, item });
             }
             KeyRoute::Consumed
         }
-        Key::Escape
-            if plain && bar_of(&shared.state.borrow(), window).is_some_and(|b| b.expanded) =>
-        {
+        Key::Escape if plain && opened => {
             close_search(shared, window, true);
             KeyRoute::Consumed
         }
-        Key::Tab if plain => tab_out(shared, window, root, false),
-        Key::Tab if modifiers == Modifiers::SHIFT => {
-            let (bar_hwnd, has_items) = {
-                let st = shared.state.borrow();
-                match bar_of(&st, window) {
-                    Some(bar) => (bar.hwnd, !bar.layout.focus_order(&bar.items).is_empty()),
-                    None => return KeyRoute::Consumed,
+        // On to the next field, else out of the bar.
+        Key::Tab if plain => match at.and_then(|at| fields.get(at + 1)) {
+            Some(next) => {
+                // SAFETY: a live EDIT of this thread.
+                unsafe {
+                    let _ = SetFocus(Some(*next));
                 }
-            };
-            if has_items {
+                KeyRoute::Consumed
+            }
+            None => tab_out(shared, window, root, false),
+        },
+        // Back to the field before, else to the bar's buttons, else out.
+        Key::Tab if modifiers == Modifiers::SHIFT => {
+            if let Some(previous) = at.filter(|at| *at > 0).map(|at| fields[at - 1]) {
+                // SAFETY: a live EDIT of this thread.
+                unsafe {
+                    let _ = SetFocus(Some(previous));
+                }
+                KeyRoute::Consumed
+            } else if has_items {
                 if let Some(bar) = bar_mut(&mut shared.state.borrow_mut(), window) {
                     let order = bar.layout.focus_order(&bar.items);
                     bar.focus = logic::step(&order, None, Move::Last);
@@ -2210,25 +2654,23 @@ fn move_focus(shared: &Rc<Shared>, window: WindowId, step: Move) {
 
 /// F6: from the content to the bar, from the bar back to the content.
 fn f6(shared: &Rc<Shared>, window: WindowId, root: HWND, focus: HWND) {
-    let (bar_hwnd, edit, back_to, has_items, field) = {
+    let (bar_hwnd, in_bar, back_to, has_items, first_field) = {
         let st = shared.state.borrow();
         let Some(bar) = bar_of(&st, window) else {
             return;
         };
-        let field = bar.layout.search_field().is_some()
-            && bar.search_index().is_some_and(|i| bar.items[i].enabled);
         (
             bar.hwnd,
-            bar.search,
+            bar.contains(focus),
             bar.back_to,
             !bar.layout.focus_order(&bar.items).is_empty(),
-            field,
+            bar.open_fields().first().copied(),
         )
     };
     // SAFETY: plain queries and focus changes on live windows of this
     // thread.
     unsafe {
-        if is_in_bar(bar_hwnd, edit, focus) {
+        if in_bar {
             let usable = !back_to.0.is_null()
                 && GetAncestor(back_to, GA_ROOT) == root
                 && IsWindowVisible(back_to).as_bool()
@@ -2251,14 +2693,137 @@ fn f6(shared: &Rc<Shared>, window: WindowId, root: HWND, focus: HWND) {
             }
         } else if has_items {
             let _ = SetFocus(Some(bar_hwnd));
-        } else if field {
+        } else if let Some(field) = first_field {
             if let Some(bar) = bar_mut(&mut shared.state.borrow_mut(), window) {
                 if focus != root && !focus.0.is_null() {
                     bar.back_to = focus;
                 }
             }
-            let _ = SetFocus(Some(edit));
+            let _ = SetFocus(Some(field));
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The search fields' subclass
+
+/// Subclass on a search field's `EDIT` (`dwrefdata`: a raw `Rc<Shared>`,
+/// released on `WM_NCDESTROY`): tracks the input method's composition and
+/// keeps the pointer from the field while a modal surface blocks the bar.
+unsafe extern "system" fn field_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    dwrefdata: usize,
+) -> LRESULT {
+    let comctl = super::comctl::comctl32();
+    if msg == WM_NCDESTROY {
+        return super::procs::guarded(None, || {
+            // SAFETY: uninstall ourselves and release the Rc taken at
+            // install time, then let the chain see WM_NCDESTROY.
+            unsafe {
+                comctl.remove_window_subclass(hwnd, Some(field_proc), 0);
+                if dwrefdata != 0 {
+                    drop(Rc::from_raw(dwrefdata as *const Shared));
+                }
+                comctl.def_subclass_proc(hwnd, msg, wparam, lparam)
+            }
+        });
+    }
+    let shared = (dwrefdata != 0).then(|| {
+        let ptr = dwrefdata as *const Shared;
+        // SAFETY: from Rc::into_raw at install time, released only on
+        // WM_NCDESTROY above; the count is bumped so the Rc outlives
+        // anything this message does.
+        unsafe {
+            Rc::increment_strong_count(ptr);
+            Rc::from_raw(ptr)
+        }
+    });
+    super::procs::guarded(shared.as_deref(), || {
+        // SAFETY: standard forwarding along the subclass chain.
+        let forward = || unsafe { comctl.def_subclass_proc(hwnd, msg, wparam, lparam) };
+        let Some(shared) = shared.as_ref().filter(|s| !super::procs::panicked(s)) else {
+            return forward();
+        };
+        let window = {
+            let st = shared.state.borrow();
+            st.windows
+                .iter()
+                .find(|(_, w)| {
+                    w.bar
+                        .as_ref()
+                        .is_some_and(|b| b.field_of_edit(hwnd).is_some())
+                })
+                .map(|(id, _)| WindowId(*id))
+        };
+        let Some(window) = window else {
+            return forward();
+        };
+        match msg {
+            // Behind a modal surface a click does not reach the field.
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN | WM_RBUTTONDBLCLK
+            | WM_MBUTTONDOWN
+                if blocked(shared, window) =>
+            {
+                LRESULT(0)
+            }
+            WM_IME_STARTCOMPOSITION => {
+                set_field_ime(shared, window, hwnd, |f| {
+                    f.composing = true;
+                    f.ime_result = false;
+                });
+                forward()
+            }
+            WM_IME_COMPOSITION => {
+                if lparam.0 as u32 & GCS_RESULTSTR.0 != 0 {
+                    set_field_ime(shared, window, hwnd, |f| f.ime_result = true);
+                }
+                forward()
+            }
+            WM_IME_ENDCOMPOSITION => {
+                // The EDIT finishes the composition first (a commit's
+                // result string is in it afterwards).
+                let result = forward();
+                end_field_composition(shared, window, hwnd);
+                result
+            }
+            _ => forward(),
+        }
+    })
+}
+
+fn set_field_ime(
+    shared: &Shared,
+    window: WindowId,
+    edit: HWND,
+    change: impl FnOnce(&mut SearchField),
+) {
+    let mut st = shared.state.borrow_mut();
+    if let Some(field) =
+        bar_mut(&mut st, window).and_then(|bar| bar.searches.iter_mut().find(|f| f.edit == edit))
+    {
+        change(field);
+    }
+}
+
+/// A search field's composition ended. Cancelled with a write from the
+/// app waiting, the field shows that write; otherwise (committed, or no
+/// write) the text the field now has is reported, once.
+fn end_field_composition(shared: &Rc<Shared>, window: WindowId, edit: HWND) {
+    let mut ended = None;
+    set_field_ime(shared, window, edit, |f| {
+        if std::mem::replace(&mut f.composing, false) {
+            let committed = std::mem::replace(&mut f.ime_result, false);
+            ended = Some((f.pending.take(), committed));
+        }
+    });
+    match ended {
+        None => {}
+        Some((Some(text), false)) => write_field(shared, edit, &text),
+        Some(_) => search_changed(shared, window, edit),
     }
 }
 
@@ -2285,17 +2850,18 @@ pub(super) fn slot_screen_centre(shared: &Shared, window: WindowId, slot: Slot) 
     Some(p)
 }
 
-/// The keyboard is in the bar's buttons (not its search field).
+/// The keyboard is in the bar's buttons (not a search field).
 pub(super) fn bar_has_focus(shared: &Shared, window: WindowId) -> bool {
     // SAFETY: plain query.
     let focus = unsafe { GetFocus() };
     bar_of(&shared.state.borrow(), window).is_some_and(|b| b.hwnd == focus)
 }
 
-/// Whether window `window` has a bar whose search field has the focus.
-pub(super) fn search_has_focus(shared: &Shared, window: WindowId) -> bool {
+/// The search item whose field has the focus in window `window`'s bar.
+pub(super) fn focused_field(shared: &Shared, window: WindowId) -> Option<ToolbarItemId> {
     // SAFETY: plain query.
     let focus = unsafe { GetFocus() };
     bar_of(&shared.state.borrow(), window)
-        .is_some_and(|b| !b.search.0.is_null() && b.search == focus)
+        .and_then(|b| b.field_of_edit(focus))
+        .map(|f| f.item)
 }

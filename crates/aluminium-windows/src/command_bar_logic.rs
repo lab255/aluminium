@@ -147,9 +147,9 @@ impl BarLayout {
         self.overflow.contains(&MenuEntry::Item(index))
     }
 
-    /// The search field, if one is shown expanded in the bar.
-    pub(crate) fn search_field(&self) -> Option<&Placed> {
-        self.placed.iter().find(|p| {
+    /// The search fields shown open in the bar, leading to trailing.
+    pub(crate) fn search_fields(&self) -> impl Iterator<Item = &Placed> {
+        self.placed.iter().filter(|p| {
             matches!(
                 p.slot,
                 Slot::Search {
@@ -659,7 +659,7 @@ mod tests {
         let l = layout(&items, 800.0, &ten, None);
         assert!(l.find(Slot::Overflow).is_none());
         assert!(l.overflow.is_empty());
-        let field = l.search_field().unwrap();
+        let field = l.search_fields().next().unwrap();
         assert_eq!(field.x + field.width, 800.0 - BAR_PADDING);
     }
 
@@ -692,14 +692,17 @@ mod tests {
         ];
         // 40 + 4 + 78 + 4 + 108 + 4 + 240 = 478, plus padding.
         let full = layout(&items, 494.0, &ten, None);
-        assert_eq!(full.search_field().unwrap().width, SEARCH_WIDTH);
+        assert_eq!(full.search_fields().next().unwrap().width, SEARCH_WIDTH);
         assert!(full.overflow.is_empty());
 
         let shrunk = layout(&items, 454.0, &ten, None);
-        assert_eq!(shrunk.search_field().unwrap().width, SEARCH_WIDTH - 40.0);
+        assert_eq!(
+            shrunk.search_fields().next().unwrap().width,
+            SEARCH_WIDTH - 40.0
+        );
 
         let collapsed = layout(&items, 300.0, &ten, None);
-        assert!(collapsed.search_field().is_none());
+        assert!(collapsed.search_fields().next().is_none());
         assert!(collapsed
             .find(Slot::Search {
                 index: 3,
@@ -843,6 +846,36 @@ mod tests {
         let sep = l.find(Slot::Item(1)).unwrap();
         assert_eq!(l.slot_at(sep.x + 4.0, &items), None);
         assert_eq!(l.slot_at(790.0, &items), None);
+    }
+
+    /// Two search items: each has its own field, in toolbar order, and
+    /// they collapse together.
+    #[test]
+    fn two_search_items_each_have_a_field() {
+        let mut second = search(3);
+        second.title = "Places".into();
+        let items = vec![button(1, "Add", Primary, true), search(2), second];
+        let l = layout(&items, 640.0, &ten, None);
+        let fields: Vec<Slot> = l.search_fields().map(|p| p.slot).collect();
+        assert_eq!(
+            fields,
+            [
+                Slot::Search {
+                    index: 1,
+                    collapsed: false
+                },
+                Slot::Search {
+                    index: 2,
+                    collapsed: false
+                }
+            ]
+        );
+        let narrow = layout(&items, 200.0, &ten, None);
+        assert_eq!(narrow.search_fields().count(), 0);
+        assert!(narrow.focus_order(&items).contains(&Slot::Search {
+            index: 2,
+            collapsed: true
+        }));
     }
 
     /// An opened search covers the bar.

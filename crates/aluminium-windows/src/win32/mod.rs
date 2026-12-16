@@ -95,6 +95,8 @@ mod tests_chrome;
 #[cfg(test)]
 mod tests_command_bar;
 #[cfg(test)]
+mod tests_command_bar_input;
+#[cfg(test)]
 mod tests_drawing;
 #[cfg(test)]
 mod tests_hooks;

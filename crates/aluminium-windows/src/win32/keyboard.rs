@@ -107,6 +107,8 @@ fn composing_focus(shared: &Shared) -> bool {
     focus_owner(&st, focus)
         .and_then(|id| st.widgets.get(&id.0))
         .is_some_and(|w| w.composing)
+        // A command bar's search field (`command_bar.rs`).
+        || super::command_bar::composing_field(&st, focus)
 }
 
 /// Route a key message of window `root` before the dialog manager.

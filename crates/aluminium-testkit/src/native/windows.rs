@@ -13,8 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClientRect, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, IsWindow, IsWindowVisible,
-    PostMessageW, SetWindowPos, SC_CLOSE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, WM_SYSCOMMAND,
+    GetWindowRect, IsWindow, IsWindowVisible, PostMessageW, SC_CLOSE, WM_SYSCOMMAND,
 };
 
 /// The adapters from the test kit's inputs to the methods
@@ -547,9 +546,9 @@ impl TestDriverExt for NativeDriver {
         )
     }
 
-    /// Resize the outer window so the client area gets the requested size
-    /// (`SetWindowPos`, which sends `WM_SIZE` as a user's drag does), and
-    /// close with the system menu's Close command (`WM_SYSCOMMAND` /
+    /// Resize the window through the backend (`SetWindowPos`, which sends
+    /// `WM_SIZE` as a user's drag does) so the content gets the requested
+    /// size, and close with the system menu's Close command (`WM_SYSCOMMAND` /
     /// `SC_CLOSE`), which is what the close button sends.
     fn perform_window(&mut self, window: WindowId, action: &WindowAction) {
         let Some(hwnd) = self.hwnd(window) else {
@@ -557,31 +556,9 @@ impl TestDriverExt for NativeDriver {
         };
         match action {
             WindowAction::Resize { width, height } => {
-                // The scale the backend works at (a simulated one included), not
-                // the monitor's.
-                let scale = self.driver.window_scale(window);
-                // The content is below the command bar (phase 5b-6).
-                let bar = self.driver.content_top(window);
-                let (mut outer, mut client) = (RECT::default(), RECT::default());
-                // SAFETY: plain queries and a resize on a live window of
-                // this thread.
-                unsafe {
-                    let _ = GetWindowRect(hwnd, &mut outer);
-                    let _ = GetClientRect(hwnd, &mut client);
-                    let extra_w = (outer.right - outer.left) - (client.right - client.left);
-                    let extra_h = (outer.bottom - outer.top) - (client.bottom - client.top);
-                    let w = (width * scale).round() as i32 + extra_w;
-                    let h = ((height + bar) * scale).round() as i32 + extra_h;
-                    let _ = SetWindowPos(
-                        hwnd,
-                        None,
-                        0,
-                        0,
-                        w,
-                        h,
-                        SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
-                    );
-                }
+                // The backend sizes the content (a command bar comes on
+                // top) at the scale it works at, a simulated one included.
+                let _ = self.driver.resize_window(window, *width, *height);
             }
             WindowAction::RequestClose => {
                 // SAFETY: posting to a live window of this thread.
@@ -598,34 +575,29 @@ impl TestDriverExt for NativeDriver {
     }
 
     fn window(&self, window: WindowId) -> WindowReadback {
-        let Some(hwnd) = self.hwnd(window) else {
+        if self.hwnd(window).is_none() {
             return WindowReadback::Native {
                 title: String::new(),
                 width: 0.0,
                 height: 0.0,
                 open: false,
             };
-        };
-        let scale = self.driver.window_scale(window);
-        let mut client = RECT::default();
-        // SAFETY: plain queries on a live window; the buffer is valid for
-        // its length.
-        let (title, open) = unsafe {
-            let _ = GetClientRect(hwnd, &mut client);
-            let len = GetWindowTextLengthW(hwnd).max(0) as usize;
-            let mut buffer = vec![0u16; len + 1];
-            let copied = GetWindowTextW(hwnd, &mut buffer).max(0) as usize;
-            (
-                String::from_utf16_lossy(&buffer[..copied]),
-                IsWindowVisible(hwnd).as_bool(),
-            )
-        };
-        // The content is below the command bar (phase 5b-6).
-        WindowReadback::Native {
-            title,
-            width: (client.right - client.left) as f32 / scale,
-            height: (client.bottom - client.top) as f32 / scale - self.driver.content_top(window),
-            open,
+        }
+        // The backend's readback: the content's size (without a command
+        // bar above it).
+        match self.driver.window_snapshot(window) {
+            Some(snapshot) => WindowReadback::Native {
+                title: snapshot.title,
+                width: snapshot.width,
+                height: snapshot.height,
+                open: snapshot.open,
+            },
+            None => WindowReadback::Native {
+                title: String::new(),
+                width: 0.0,
+                height: 0.0,
+                open: false,
+            },
         }
     }
 

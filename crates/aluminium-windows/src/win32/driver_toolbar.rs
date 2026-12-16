@@ -10,9 +10,12 @@ use super::driver::{Win32TestDriver, HOOK_SETTLE};
 use crate::command_bar_logic::Slot;
 use crate::logic::to_pt;
 
-use windows::Win32::Foundation::HWND;
-use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
-use windows::Win32::UI::WindowsAndMessaging::{WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE};
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::UI::Input::Ime::GCS_RESULTSTR;
+use windows::Win32::UI::WindowsAndMessaging::{
+    PostMessageW, SendMessageW, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+};
 
 /// One toolbar item as window `window`'s command bar shows it
 /// ([`Win32TestDriver::toolbar_items`]).
@@ -102,11 +105,8 @@ impl Win32TestDriver {
     /// anything there has it.
     pub fn toolbar_focus(&self, window: WindowId) -> Option<ToolbarFocus> {
         let shared = &self.session().shared;
-        if command_bar::search_has_focus(shared, window) {
-            return self.with_bar(window, |bar, _| {
-                bar.search_index()
-                    .map(|i| ToolbarFocus::SearchField(bar.items[i].id))
-            })?;
+        if let Some(item) = command_bar::focused_field(shared, window) {
+            return Some(ToolbarFocus::SearchField(item));
         }
         if !command_bar::bar_has_focus(shared, window) {
             return None;
@@ -120,11 +120,26 @@ impl Win32TestDriver {
         })?
     }
 
-    /// The search field's text in window `window`'s command bar, read
-    /// from the field.
-    pub fn toolbar_search_text(&self, window: WindowId) -> Option<String> {
-        let edit = self.with_bar(window, |bar, _| bar.search)?;
-        (!edit.0.is_null()).then(|| super::widgets::get_window_text(edit))
+    /// Search item `item`'s text in window `window`'s command bar, read
+    /// from its field.
+    pub fn toolbar_search_text(&self, window: WindowId, item: ToolbarItemId) -> Option<String> {
+        let edit = self
+            .with_bar(window, |bar, _| bar.field(item).map(|f| f.edit))
+            .flatten()?;
+        Some(super::widgets::get_window_text(edit))
+    }
+
+    /// The tooltip window `window`'s command bar shows over item `item`
+    /// (`None` for "…"), read back from its tooltip control; `None` when
+    /// it has none or is not on the bar.
+    pub fn toolbar_tooltip(&self, window: WindowId, item: Option<ToolbarItemId>) -> Option<String> {
+        let slot = match item {
+            None => Slot::Overflow,
+            Some(item) => self
+                .with_bar(window, |bar, _| bar.layout.slot_of(bar.index_of(item)?))
+                .flatten()?,
+        };
+        command_bar::tool_text(&self.session().shared, window, slot)
     }
 
     /// Window `window`'s command bar window.
@@ -141,21 +156,22 @@ impl Win32TestDriver {
         to_pt(command_bar::content_top_px(&st, window), dpi)
     }
 
-    /// Arm the next overflow menu of a command bar to choose the item
-    /// titled `title` (`None` dismisses it), through the menu's own
-    /// keyboard handling.
-    pub fn respond_to_next_toolbar_overflow(&mut self, title: Option<&str>) {
+    /// Arm the next overflow menu of a command bar to choose item `item`
+    /// (`None` dismisses it), through the menu's own keyboard handling.
+    /// The row is found by the item's command, so items with the same
+    /// title are told apart.
+    pub fn respond_to_next_toolbar_overflow(&mut self, item: Option<ToolbarItemId>) {
         self.session()
             .shared
             .bar_menu_responses
             .borrow_mut()
             .get_or_insert_with(Default::default)
-            .push_back(title.map(str::to_owned));
+            .push_back(item);
     }
 
     /// Click the centre of slot `slot` of window `window`'s bar with the
     /// mouse: move there, press, release.
-    fn click_slot(&mut self, window: WindowId, slot: Slot) -> Result<(), String> {
+    pub(super) fn click_slot(&mut self, window: WindowId, slot: Slot) -> Result<(), String> {
         let shared = self.session().shared.clone();
         let point = command_bar::slot_screen_centre(&shared, window, slot)
             .ok_or_else(|| format!("{slot:?} is not on the command bar of {window:?}"))?;
@@ -178,28 +194,26 @@ impl Win32TestDriver {
                 let index = bar.index_of(item)?;
                 let it = &bar.items[index];
                 Some((
-                    index,
                     it.enabled,
-                    it.title.clone(),
                     matches!(it.kind, ToolbarItemKind::Search { .. }),
                     bar.layout.slot_of(index),
                     bar.layout.in_overflow(index),
                 ))
             })
             .flatten();
-        let Some((_, enabled, title, search, slot, in_overflow)) = found else {
+        let Some((enabled, search, slot, in_overflow)) = found else {
             return Err(format!("{window:?} has no toolbar item {item:?}"));
         };
         if !enabled {
             return Ok(()); // disabled controls ignore driver actions
         }
         if search {
-            return self.submit_search(window);
+            return self.submit_search(window, item);
         }
         match (slot, in_overflow) {
             (Some(slot), _) => self.click_slot(window, slot),
             (None, true) => {
-                self.respond_to_next_toolbar_overflow(Some(&title));
+                self.respond_to_next_toolbar_overflow(Some(item));
                 self.click_slot(window, Slot::Overflow)?;
                 self.pump(HOOK_SETTLE);
                 Ok(())
@@ -208,49 +222,108 @@ impl Win32TestDriver {
         }
     }
 
-    /// Focus the search field (opened first if it is collapsed), as a
-    /// click on it would.
-    fn focus_search(&mut self, window: WindowId) -> Result<HWND, String> {
+    /// Focus search item `item`'s field with a click on it (on its
+    /// search button first, if it is collapsed), as the user would.
+    pub(super) fn focus_search(
+        &mut self,
+        window: WindowId,
+        item: ToolbarItemId,
+    ) -> Result<HWND, String> {
         let shared = self.session().shared.clone();
-        let (edit, item, collapsed) = self
+        let (edit, index, collapsed) = self
             .with_bar(window, |bar, _| {
-                let index = bar.search_index()?;
+                let index = bar.index_of(item)?;
                 let collapsed = bar.layout.slot_of(index)
                     == Some(Slot::Search {
                         index,
                         collapsed: true,
                     });
-                Some((bar.search, bar.items[index].id, collapsed))
+                Some((bar.field(item)?.edit, index, collapsed))
             })
             .flatten()
-            .ok_or_else(|| format!("{window:?}'s toolbar has no search field"))?;
-        if collapsed {
-            self.click_slot(
-                window,
-                Slot::Search {
-                    index: self
-                        .with_bar(window, |bar, _| bar.index_of(item))
-                        .flatten()
-                        .unwrap_or_default(),
-                    collapsed: true,
-                },
-            )?;
-        } else if !command_bar::search_has_focus(&shared, window) {
-            if let Some(root) = self.window_hwnd(window) {
-                super::driver::activate_root(root);
-            }
-            // SAFETY: a live EDIT of this thread.
-            unsafe {
-                let _ = SetFocus(Some(edit));
-            }
-            self.pump(HOOK_SETTLE);
+            .ok_or_else(|| format!("{item:?} is not a search item of {window:?}'s toolbar"))?;
+        if command_bar::focused_field(&shared, window) == Some(item) {
+            return Ok(edit);
+        }
+        self.click_slot(window, Slot::Search { index, collapsed })?;
+        self.pump(HOOK_SETTLE);
+        if command_bar::focused_field(&shared, window) != Some(item) {
+            return Err(format!(
+                "a click on search item {item:?} of {window:?} did not focus its field"
+            ));
         }
         Ok(edit)
     }
 
-    fn submit_search(&mut self, window: WindowId) -> DriverResult {
-        self.focus_search(window)?;
+    fn submit_search(&mut self, window: WindowId, item: ToolbarItemId) -> DriverResult {
+        self.focus_search(window, item)?;
         self.key_press(window, Key::Enter, Modifiers::NONE)
+    }
+
+    /// The input method starts composing in search item `item`'s field
+    /// (focused first) and its provisional text becomes `text`.
+    pub fn compose_in_toolbar_search(
+        &mut self,
+        window: WindowId,
+        item: ToolbarItemId,
+        text: &str,
+    ) -> Result<(), String> {
+        let edit = self.focus_search(window, item)?;
+        let composing = self
+            .with_bar(window, |bar, _| {
+                bar.field(item).is_some_and(|f| f.composing)
+            })
+            .unwrap_or(false);
+        if !composing {
+            // SAFETY: posting to a live control of this thread.
+            unsafe {
+                let _ = PostMessageW(Some(edit), WM_IME_STARTCOMPOSITION, WPARAM(0), LPARAM(0));
+            }
+            self.pump(HOOK_SETTLE);
+        }
+        self.type_into(edit, text);
+        self.pump(HOOK_SETTLE);
+        Ok(())
+    }
+
+    /// The composition in search item `item`'s field ends: committed as
+    /// `text`, or (`None`) cancelled, which takes the provisional text
+    /// out again (`before` is what the field had before).
+    pub fn end_toolbar_composition(
+        &mut self,
+        window: WindowId,
+        item: ToolbarItemId,
+        committed: Option<&str>,
+        before: &str,
+    ) -> Result<(), String> {
+        let edit = self
+            .with_bar(window, |bar, _| bar.field(item).map(|f| f.edit))
+            .flatten()
+            .ok_or_else(|| format!("{item:?} is not a search item of {window:?}'s toolbar"))?;
+        let flags = if committed.is_some() {
+            GCS_RESULTSTR.0 as isize
+        } else {
+            0
+        };
+        // SAFETY: a message to a live control of this thread.
+        unsafe {
+            SendMessageW(
+                edit,
+                WM_IME_COMPOSITION,
+                Some(WPARAM(0)),
+                Some(LPARAM(flags)),
+            );
+        }
+        let text = committed.unwrap_or(before);
+        if super::widgets::get_window_text(edit) != text {
+            self.type_into(edit, text);
+        }
+        // SAFETY: posting to a live control of this thread.
+        unsafe {
+            let _ = PostMessageW(Some(edit), WM_IME_ENDCOMPOSITION, WPARAM(0), LPARAM(0));
+        }
+        self.pump(HOOK_SETTLE);
+        Ok(())
     }
 
     /// `type_in_toolbar_search`: type `text` into search item `item` of
@@ -274,7 +347,7 @@ impl Win32TestDriver {
         if !enabled {
             return Ok(()); // disabled controls ignore driver actions
         }
-        let edit = self.focus_search(window)?;
+        let edit = self.focus_search(window, item)?;
         self.type_into(edit, text);
         self.pump(HOOK_SETTLE);
         Ok(())

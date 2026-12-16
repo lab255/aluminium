@@ -688,10 +688,16 @@ impl BackendTestDriver for Win32TestDriver {
             IsWindowVisible(hwnd).as_bool()
         };
         let insets = super::chrome::insets(&self.session.shared, window);
+        // The content's size: under a standard title bar the command bar
+        // is above the content, not in it.
+        let bar = {
+            let st = self.session.shared.state.borrow();
+            super::command_bar::content_top_px(&st, window)
+        };
         let mut snapshot = WindowSnapshot::new(
             get_window_text(hwnd),
             (client.right - client.left) as f32 / scale,
-            (client.bottom - client.top) as f32 / scale,
+            (client.bottom - client.top - bar).max(0) as f32 / scale,
         );
         snapshot.open = open;
         snapshot.scale = scale;
@@ -704,6 +710,11 @@ impl BackendTestDriver for Win32TestDriver {
             .window_hwnd(window)
             .ok_or_else(|| format!("no window {}", window.0))?;
         let scale = self.window_scale(window);
+        // `height` is the content's: a command bar above it comes on top.
+        let bar = {
+            let st = self.session.shared.state.borrow();
+            super::command_bar::content_top_px(&st, window)
+        };
         let (mut outer, mut client) = (RECT::default(), RECT::default());
         // SAFETY: plain queries and a resize of a live window of this
         // thread; SetWindowPos sends WM_SIZE as a user's drag does.
@@ -718,7 +729,7 @@ impl BackendTestDriver for Win32TestDriver {
                 0,
                 0,
                 (width * scale).round() as i32 + extra_w,
-                (height * scale).round() as i32 + extra_h,
+                (height * scale).round() as i32 + bar + extra_h,
                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
             )
             .map_err(|e| e.to_string())?;
@@ -1852,6 +1863,18 @@ const MN_GETHMENU: u32 = 0x01E1;
 /// drive it. An item that cannot be reached (a disabled one, which the
 /// keyboard skips) dismisses the menu instead, so the loop always ends.
 pub(super) fn answer_context_menu(path: Option<Vec<String>>) {
+    answer_popup(path.map(|p| p.into_iter().map(MenuPick::Title).collect()));
+}
+
+/// One step of a path through a popup menu: an item by its title, or by
+/// its command id (which tells apart items with the same title).
+pub(super) enum MenuPick {
+    Title(String),
+    Command(u32),
+}
+
+/// As [`answer_context_menu`], each step by title or command id.
+pub(super) fn answer_popup(path: Option<Vec<MenuPick>>) {
     #[cfg(test)]
     let before = BEFORE_MENU_ANSWER.with(|b| b.borrow_mut().take());
     std::thread::spawn(move || {
@@ -1915,10 +1938,11 @@ pub(super) fn popup_menu_items(popup: HWND) -> Vec<String> {
     }
 }
 
-fn answer_menu(path: Option<&[String]>, timeout: Duration) -> bool {
+fn answer_menu(path: Option<&[MenuPick]>, timeout: Duration) -> bool {
     use windows::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_RIGHT};
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetMenuItemCount, GetMenuState, GetMenuStringW, GetSubMenu, HMENU, MF_BYPOSITION, MF_HILITE,
+        GetMenuItemCount, GetMenuItemID, GetMenuState, GetMenuStringW, GetSubMenu, HMENU,
+        MF_BYPOSITION, MF_HILITE,
     };
     let deadline = Instant::now() + timeout;
     let menu_of = |hwnd: HWND| {
@@ -1955,14 +1979,17 @@ fn answer_menu(path: Option<&[String]>, timeout: Duration) -> bool {
         return true;
     };
     let mut hmenu = menu_of(window);
-    for (level, title) in path.iter().enumerate() {
+    for (level, pick) in path.iter().enumerate() {
         // SAFETY: menu queries on a live menu of this process.
         let count = unsafe { GetMenuItemCount(Some(hmenu)) }.max(0) as u32;
-        let position = (0..count).find(|&i| {
-            let mut buf = [0u16; 256];
-            let len = unsafe { GetMenuStringW(hmenu, i, Some(&mut buf), MF_BYPOSITION) }.max(0);
-            crate::menu_logic::title_of_label(&String::from_utf16_lossy(&buf[..len as usize]))
-                == *title
+        let position = (0..count).find(|&i| match pick {
+            MenuPick::Title(title) => {
+                let mut buf = [0u16; 256];
+                let len = unsafe { GetMenuStringW(hmenu, i, Some(&mut buf), MF_BYPOSITION) }.max(0);
+                crate::menu_logic::title_of_label(&String::from_utf16_lossy(&buf[..len as usize]))
+                    == *title
+            }
+            MenuPick::Command(command) => (unsafe { GetMenuItemID(hmenu, i as i32) }) == *command,
         });
         let Some(position) = position else {
             escape(window);

@@ -11,6 +11,10 @@
 //!   open search field is its own `EDIT`, named for the item: a window
 //!   just after the bar's (UI Automation lists a window's child windows
 //!   before its virtual children, so it is not the bar's child).
+//! * Focus goes only where the keyboard goes (not to a disabled item or a
+//!   separator), and nothing is invoked or focused behind a modal
+//!   surface. Events say what changed: IsEnabled, ToggleState, the
+//!   overflow's ExpandCollapseState, and focus moves within the bar.
 //! * "…" is a Button named "See more" with the ExpandCollapse pattern:
 //!   expanded while its menu is open. The menu is the system's.
 //!
@@ -23,7 +27,7 @@ use std::rc::Rc;
 
 use aluminium_core::protocol::{ToolbarItemId, ToolbarItemKind, WindowId};
 
-use super::command_bar::{window_of_bar, CommandBar, OVERFLOW_NAME};
+use super::command_bar::{blocked, window_of_bar, CommandBar, OVERFLOW_NAME};
 use super::state::Shared;
 use super::ui_thread::{on_ui, session_ref, SessionRef};
 use super::uia_provider::text;
@@ -32,6 +36,7 @@ use crate::command_bar_logic::Slot;
 use windows::core::{implement, IUnknown, IUnknownImpl, Interface, Result};
 use windows::Win32::Foundation::{E_FAIL, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
+use windows::Win32::Graphics::Gdi::InvalidateRect;
 use windows::Win32::System::Com::SAFEARRAY;
 use windows::Win32::System::Ole::{SafeArrayCreateVector, SafeArrayPutElement};
 use windows::Win32::System::Variant::{VARIANT, VT_I4};
@@ -237,7 +242,10 @@ impl BarRef {
             let Some((slot, enabled, open)) = found else {
                 return Err(gone());
             };
-            if !enabled {
+            // Behind a modal surface the bar takes nothing, as a click.
+            let behind_modal =
+                with_bar_window_of(shared, hwnd, |window| blocked(shared, window)).unwrap_or(false);
+            if !enabled || behind_modal {
                 return Err(windows::core::HRESULT(UIA_E_ELEMENTNOTENABLED as i32).into());
             }
             match act {
@@ -273,38 +281,83 @@ impl BarRef {
         .ok_or_else(gone)?
     }
 
+    /// Give the bar the keyboard focus, on the element at `index` of
+    /// layout `generation` if one is named. A disabled element, a
+    /// separator, and anything behind a modal surface refuse it, as they
+    /// refuse the keyboard.
     fn focus(&self, index: Option<(usize, u32)>) -> Result<()> {
         let hwnd = self.hwnd;
         on_ui(self.session, self.hwnd(), move |shared| {
             let hwnd = HWND(hwnd as *mut _);
-            if let Some((index, generation)) = index {
-                let slot = with_bar(shared, hwnd, |bar, dpi| {
-                    let s = snapshot(bar, dpi);
-                    (s.generation == generation)
-                        .then(|| s.elements.get(index).map(|e| e.slot))
-                        .flatten()
-                })
-                .flatten();
-                let Some(slot) = slot else {
-                    return false;
-                };
-                if let Ok(mut st) = shared.state.try_borrow_mut() {
-                    if let Some((window, _)) = window_of_bar(&st, hwnd) {
-                        if let Some(bar) =
-                            st.windows.get_mut(&window.0).and_then(|w| w.bar.as_mut())
-                        {
-                            bar.focus = Some(slot);
-                        }
-                    }
-                }
+            let Some(window) = with_bar_window_of(shared, hwnd, |window| window) else {
+                return Err(gone());
+            };
+            if blocked(shared, window) {
+                return Err(E_FAIL.into());
             }
-            // SAFETY: a live window of this thread.
-            unsafe { SetFocus(Some(hwnd)) }.is_ok()
+            let Some((index, generation)) = index else {
+                // SAFETY: a live window of this thread.
+                return unsafe { SetFocus(Some(hwnd)) }
+                    .map(|_| ())
+                    .map_err(|_| E_FAIL.into());
+            };
+            let slot = with_bar(shared, hwnd, |bar, dpi| {
+                let s = snapshot(bar, dpi);
+                if s.generation != generation {
+                    return Err(gone());
+                }
+                let e = s.elements.get(index).ok_or_else(gone)?;
+                let focusable = crate::command_bar_logic::focusable(e.slot, &bar.items);
+                if !focusable {
+                    return Err(windows::core::Error::from(E_FAIL));
+                }
+                Ok(e.slot)
+            })
+            .ok_or_else(gone)??;
+            let had_focus = {
+                let mut st = shared.state.borrow_mut();
+                let Some(bar) = st.windows.get_mut(&window.0).and_then(|w| w.bar.as_mut()) else {
+                    return Err(gone());
+                };
+                let had = bar.focus;
+                bar.focus = Some(slot);
+                // SAFETY: plain query.
+                (unsafe { GetFocus() } == hwnd).then_some(had)
+            };
+            match had_focus {
+                // Already in the bar: no WM_SETFOCUS will come, so the
+                // move is drawn and announced here.
+                Some(had) => {
+                    if had != Some(slot) {
+                        // SAFETY: plain invalidation of a live window.
+                        unsafe {
+                            let _ = InvalidateRect(Some(hwnd), None, false);
+                        }
+                        focus_changed(shared, window);
+                    }
+                    Ok(())
+                }
+                // SAFETY: a live window of this thread.
+                None => unsafe { SetFocus(Some(hwnd)) }
+                    .map(|_| ())
+                    .map_err(|_| E_FAIL.into()),
+            }
         })
-        .unwrap_or(false)
-        .then_some(())
-        .ok_or_else(|| E_FAIL.into())
+        .ok_or_else(gone)?
     }
+}
+
+/// `work` with the window whose bar window is `hwnd`, on the UI thread.
+fn with_bar_window_of<T>(
+    shared: &Shared,
+    hwnd: HWND,
+    work: impl FnOnce(WindowId) -> T,
+) -> Option<T> {
+    let window = {
+        let st = shared.state.try_borrow().ok()?;
+        window_of_bar(&st, hwnd)?.0
+    };
+    Some(work(window))
 }
 
 #[derive(Clone, Copy)]
@@ -653,6 +706,51 @@ fn listening() -> bool {
     unsafe { UiaClientsAreListening() }.as_bool()
 }
 
+// The events raised, for this crate's tests: the element's name and what
+// was raised ("IsEnabled", "ToggleState", "ExpandCollapseState", "Focus").
+// Recorded whether or not a client listens.
+#[cfg(test)]
+thread_local! {
+    static RAISED: std::cell::RefCell<Vec<(String, &'static str)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// For this crate's tests: take the events raised so far.
+#[cfg(test)]
+pub(super) fn take_raised() -> Vec<(String, &'static str)> {
+    RAISED.with(|r| std::mem::take(&mut *r.borrow_mut()))
+}
+
+#[cfg(test)]
+fn record(name: &str, what: &'static str) {
+    RAISED.with(|r| r.borrow_mut().push((name.to_owned(), what)));
+}
+
+#[cfg(not(test))]
+fn record(_: &str, _: &'static str) {}
+
+/// Whether events are worth working out: a client listens (or a test
+/// records them).
+fn wanted() -> bool {
+    cfg!(test) || listening()
+}
+
+/// Raise property `property`'s change on `provider` (element `name`).
+fn raise_property(
+    provider: &IRawElementProviderSimple,
+    name: &str,
+    what: &'static str,
+    property: UIA_PROPERTY_ID,
+    old: &VARIANT,
+    new: &VARIANT,
+) {
+    record(name, what);
+    if listening() {
+        // SAFETY: a provider of this thread; the variants outlive the call.
+        let _ = unsafe { UiaRaiseAutomationPropertyChangedEvent(provider, property, old, new) };
+    }
+}
+
 fn bar_hwnd(shared: &Shared, window: WindowId) -> Option<HWND> {
     let st = shared.state.try_borrow().ok()?;
     st.windows.get(&window.0)?.bar.as_ref().map(|b| b.hwnd)
@@ -693,9 +791,16 @@ fn element_for(
     Some((item, s, index))
 }
 
-/// Item `item`'s enabled or checked state changed.
-pub(super) fn state_changed(shared: &Rc<Shared>, window: WindowId, item: ToolbarItemId) {
-    if !listening() {
+/// Item `item`'s state changed: its enabled state (`enabled`) and or its
+/// checked state (`checked`). Only what changed is raised.
+pub(super) fn state_changed(
+    shared: &Rc<Shared>,
+    window: WindowId,
+    item: ToolbarItemId,
+    enabled: bool,
+    checked: bool,
+) {
+    if !wanted() || !(enabled || checked) {
         return;
     }
     let index = with_bar_window(shared, window, |bar| bar.index_of(item)).flatten();
@@ -708,22 +813,25 @@ pub(super) fn state_changed(shared: &Rc<Shared>, window: WindowId, item: Toolbar
         return; // in the overflow: the menu is made when it opens
     };
     let e = &s.elements[at];
-    // SAFETY: a provider of this thread; the variants outlive the calls.
-    unsafe {
-        let _ = UiaRaiseAutomationPropertyChangedEvent(
+    if enabled {
+        raise_property(
             &provider,
+            &e.name,
+            "IsEnabled",
             UIA_IsEnabledPropertyId,
-            &VARIANT::default(),
+            &VARIANT::from(!e.enabled),
             &VARIANT::from(e.enabled),
         );
-        if let Role::Toggle(on) = e.role {
-            let _ = UiaRaiseAutomationPropertyChangedEvent(
-                &provider,
-                UIA_ToggleToggleStatePropertyId,
-                &VARIANT::default(),
-                &VARIANT::from(toggle_state(on).0),
-            );
-        }
+    }
+    if let (true, Role::Toggle(on)) = (checked, e.role) {
+        raise_property(
+            &provider,
+            &e.name,
+            "ToggleState",
+            UIA_ToggleToggleStatePropertyId,
+            &VARIANT::from(toggle_state(!on).0),
+            &VARIANT::from(toggle_state(on).0),
+        );
     }
 }
 
@@ -738,32 +846,35 @@ fn with_bar_window<T>(
 
 /// The keyboard moved within the bar (or into it).
 pub(super) fn focus_changed(shared: &Rc<Shared>, window: WindowId) {
-    if !listening() {
+    if !wanted() {
         return;
     }
-    if let Some((provider, _, _)) = element_for(shared, window, |s| s.focused) {
-        // SAFETY: a provider of this thread.
-        let _ = unsafe { UiaRaiseAutomationEvent(&provider, UIA_AutomationFocusChangedEventId) };
+    if let Some((provider, s, at)) = element_for(shared, window, |s| s.focused) {
+        record(&s.elements[at].name, "Focus");
+        if listening() {
+            // SAFETY: a provider of this thread.
+            let _ =
+                unsafe { UiaRaiseAutomationEvent(&provider, UIA_AutomationFocusChangedEventId) };
+        }
     }
 }
 
 /// The overflow menu opened or closed.
 pub(super) fn overflow_changed(shared: &Rc<Shared>, window: WindowId, open: bool) {
-    if !listening() {
+    if !wanted() {
         return;
     }
-    let Some((provider, _, _)) = element_for(shared, window, |s| {
+    let Some((provider, s, at)) = element_for(shared, window, |s| {
         s.elements.iter().position(|e| e.role == Role::Overflow)
     }) else {
         return;
     };
-    // SAFETY: a provider of this thread; the variants outlive the call.
-    unsafe {
-        let _ = UiaRaiseAutomationPropertyChangedEvent(
-            &provider,
-            UIA_ExpandCollapseExpandCollapseStatePropertyId,
-            &VARIANT::from(expand_state(!open).0),
-            &VARIANT::from(expand_state(open).0),
-        );
-    }
+    raise_property(
+        &provider,
+        &s.elements[at].name,
+        "ExpandCollapseState",
+        UIA_ExpandCollapseExpandCollapseStatePropertyId,
+        &VARIANT::from(expand_state(!open).0),
+        &VARIANT::from(expand_state(open).0),
+    );
 }

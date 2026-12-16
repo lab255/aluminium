@@ -18,14 +18,14 @@ use super::tests::{nth, screen_rect, serial, start, SETTLE};
 use windows::Win32::Foundation::RECT;
 use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, IsWindowVisible};
 
-type Log = Rc<RefCell<Vec<String>>>;
+pub(super) type Log = Rc<RefCell<Vec<String>>>;
 
-const W: WindowId = WindowId(1);
+pub(super) const W: WindowId = WindowId(1);
 
 /// A window with a toolbar: Add, Delete (enabled by `can_delete`), Share
 /// (no icon: a label), a separator, Bold (checked by `bold`), More
 /// (secondary: always in "…"), and a search field.
-fn bar_app(log: Log, can_delete: Signal<bool>, bold: Signal<bool>, width: f32) -> App {
+pub(super) fn bar_app(log: Log, can_delete: Signal<bool>, bold: Signal<bool>, width: f32) -> App {
     App::new().window(
         Window::new("Bar", move || {
             Column::new()
@@ -87,18 +87,18 @@ fn bar_app(log: Log, can_delete: Signal<bool>, bold: Signal<bool>, width: f32) -
     )
 }
 
-fn items(driver: &Win32TestDriver) -> Vec<ToolbarItemReadback> {
+pub(super) fn items(driver: &Win32TestDriver) -> Vec<ToolbarItemReadback> {
     driver.toolbar_items(W)
 }
 
-fn item(driver: &Win32TestDriver, title: &str) -> ToolbarItemReadback {
+pub(super) fn item(driver: &Win32TestDriver, title: &str) -> ToolbarItemReadback {
     items(driver)
         .into_iter()
         .find(|i| i.title == title)
         .unwrap_or_else(|| panic!("no toolbar item {title:?}"))
 }
 
-fn search_id(driver: &Win32TestDriver) -> ToolbarItemId {
+pub(super) fn search_id(driver: &Win32TestDriver) -> ToolbarItemId {
     items(driver)
         .into_iter()
         .find(|i| i.search)
@@ -106,7 +106,7 @@ fn search_id(driver: &Win32TestDriver) -> ToolbarItemId {
         .expect("a search item")
 }
 
-fn actions(driver: &mut Win32TestDriver) -> Vec<ToolbarItemId> {
+pub(super) fn actions(driver: &mut Win32TestDriver) -> Vec<ToolbarItemId> {
     driver
         .take_events()
         .into_iter()
@@ -313,7 +313,10 @@ fn the_search_field_reports_typing_and_return() {
     driver.type_in_toolbar_search(W, search, "abc").unwrap();
     driver.pump(SETTLE);
     assert_eq!(*log.borrow(), ["search abc"]);
-    assert_eq!(driver.toolbar_search_text(W).as_deref(), Some("abc"));
+    assert_eq!(
+        driver.toolbar_search_text(W, search).as_deref(),
+        Some("abc")
+    );
     assert_eq!(
         driver.toolbar_focus(W),
         Some(ToolbarFocus::SearchField(search))
@@ -355,7 +358,11 @@ fn the_app_writes_and_focuses_the_search_field() {
     );
     driver.core().handle().setter(&query).set("hello".into());
     driver.pump(SETTLE);
-    assert_eq!(driver.toolbar_search_text(W).as_deref(), Some("hello"));
+    let search = items(&driver)[0].id;
+    assert_eq!(
+        driver.toolbar_search_text(W, search).as_deref(),
+        Some("hello")
+    );
     assert!(
         changes.borrow().is_empty(),
         "the app's own text is not reported back"
@@ -367,7 +374,6 @@ fn the_app_writes_and_focuses_the_search_field() {
     let find = nth(&driver, WidgetKind::Button, 0);
     driver.perform(find, NativeAction::Click);
     driver.pump(SETTLE);
-    let search = items(&driver)[0].id;
     assert_eq!(
         driver.toolbar_focus(W),
         Some(ToolbarFocus::SearchField(search))
@@ -451,7 +457,7 @@ fn focus_comes_back_to_the_overflow_button_after_its_menu_closes() {
     assert_eq!(driver.toolbar_focus(W), Some(ToolbarFocus::Overflow));
     // Down opens the menu; choosing from it runs the item, and the
     // keyboard is back on "…".
-    driver.respond_to_next_toolbar_overflow(Some("More"));
+    driver.respond_to_next_toolbar_overflow(Some(item(&driver, "More").id));
     driver
         .key_press(W, Key::ArrowDown, Modifiers::NONE)
         .unwrap();
@@ -508,8 +514,13 @@ fn a_collapsed_search_opens_over_the_bar_and_escape_returns_to_its_button() {
     );
 }
 
+/// An emptied toolbar keeps an empty bar; `SetToolbar(None)` takes the
+/// bar, its search field and its tooltips away, and the window shrinks so
+/// the content keeps its size.
 #[test]
 fn removing_the_toolbar_takes_the_bar_away_and_the_content_keeps_its_size() {
+    use aluminium_core::protocol::Mutation;
+    use windows::Win32::UI::WindowsAndMessaging::IsWindow;
     let _serial = serial();
     let shown = signal(true);
     let mut driver = start(
@@ -518,7 +529,9 @@ fn removing_the_toolbar_takes_the_bar_away_and_the_content_keeps_its_size() {
                 .size(400.0, 200.0)
                 .toolbar(move || {
                     if shown.get() {
-                        Toolbar::new().item(ToolbarItem::button("Go").icon(Icon::Add))
+                        Toolbar::new()
+                            .item(ToolbarItem::button("Go").icon(Icon::Add))
+                            .item(ToolbarItem::search("Find"))
                     } else {
                         Toolbar::new()
                     }
@@ -533,15 +546,344 @@ fn removing_the_toolbar_takes_the_bar_away_and_the_content_keeps_its_size() {
         r.bottom
     };
     assert_eq!(client(&driver), ((200.0 + 48.0) * scale).round() as i32);
+    // Emptied by the app: the core sends an empty toolbar.
     driver.core().handle().setter(&shown).set(false);
     driver.pump(SETTLE);
-    if driver.toolbar_hwnd(W).is_none() {
-        assert_eq!(client(&driver), (200.0 * scale).round() as i32);
-        assert_eq!(driver.content_top(W), 0.0);
-    } else {
-        // An empty toolbar still has its (empty) bar.
-        assert!(items(&driver).is_empty());
+    assert!(items(&driver).is_empty());
+    assert!(driver.toolbar_hwnd(W).is_some(), "an empty bar stays");
+    driver.core().handle().setter(&shown).set(true);
+    driver.pump(SETTLE);
+    let search = search_id(&driver);
+    let bar = driver.toolbar_hwnd(W).unwrap();
+    let edit = driver.focus_search(W, search).expect("the search field");
+    // Taken away.
+    super::dispatch::apply_batch(
+        &driver.session().shared,
+        vec![Mutation::SetToolbar {
+            window: W,
+            toolbar: None,
+        }],
+    )
+    .expect("apply");
+    driver.pump(SETTLE);
+    assert!(driver.toolbar_hwnd(W).is_none(), "no bar");
+    // SAFETY: plain queries.
+    unsafe {
+        assert!(!IsWindow(Some(bar)).as_bool(), "the bar window is gone");
+        assert!(!IsWindow(Some(edit)).as_bool(), "its search field is gone");
     }
+    assert_eq!(client(&driver), (200.0 * scale).round() as i32);
+    assert_eq!(driver.content_top(W), 0.0);
+    let snapshot = driver.window_snapshot(W).unwrap();
+    assert_eq!((snapshot.width, snapshot.height), (400.0, 200.0));
+    assert!(driver.take_error().is_none());
+}
+
+/// The driver sizes and reads back the content, below the bar.
+#[test]
+fn the_driver_sizes_and_reads_back_the_content_below_the_bar() {
+    let _serial = serial();
+    let mut driver = start(bar_app(Log::default(), signal(false), signal(false), 640.0));
+    let s = driver.window_snapshot(W).unwrap();
+    assert_eq!((s.width, s.height), (640.0, 260.0));
+    driver.resize_window(W, 500.0, 300.0).unwrap();
+    driver.pump(SETTLE);
+    let s = driver.window_snapshot(W).unwrap();
+    assert_eq!((s.width, s.height), (500.0, 300.0));
+    let mut client = RECT::default();
+    // SAFETY: rect is valid for writes.
+    unsafe { GetClientRect(driver.window_hwnd(W).unwrap(), &mut client) }.unwrap();
+    let scale = driver.window_scale(W);
+    assert_eq!(client.bottom, ((300.0 + 48.0) * scale).round() as i32);
+}
+
+/// The overflow menu shows checked and disabled items as such: read from
+/// the real menu while it is open.
+#[test]
+fn the_overflow_menu_shows_checked_and_disabled_items() {
+    use std::sync::{Arc, Mutex};
+    let _serial = serial();
+    let mut driver = start(bar_app(Log::default(), signal(false), signal(true), 300.0));
+    let (bold, delete) = (item(&driver, "Bold"), item(&driver, "Delete"));
+    assert!(
+        bold.in_overflow && delete.in_overflow,
+        "{bold:?} {delete:?}"
+    );
+    let rows = Arc::new(Mutex::new(Vec::new()));
+    let seen = rows.clone();
+    super::driver::before_next_menu_answer(move || {
+        seen.lock().unwrap().extend(open_menu_rows());
+    });
+    driver.respond_to_next_toolbar_overflow(None);
+    driver
+        .click_slot(W, crate::command_bar_logic::Slot::Overflow)
+        .unwrap();
+    driver.pump(SETTLE * 4);
+    let rows = rows.lock().unwrap().clone();
+    let row = |t: &str| {
+        rows.iter()
+            .find(|r| r.0 == t)
+            .unwrap_or_else(|| panic!("no row {t:?} in {rows:?}"))
+            .clone()
+    };
+    assert_eq!(row("Bold"), ("Bold".to_string(), true, false), "checked");
+    assert_eq!(
+        row("Delete"),
+        ("Delete".to_string(), false, true),
+        "disabled"
+    );
+    assert_eq!(row("More"), ("More".to_string(), false, false), "neither");
+}
+
+/// The rows of the popup menu on screen: title, checked, greyed.
+fn open_menu_rows() -> Vec<(String, bool, bool)> {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetMenuItemCount, GetMenuState, GetMenuStringW, HMENU, MF_BYPOSITION, MF_CHECKED,
+        MF_GRAYED, MF_SEPARATOR, MN_GETHMENU,
+    };
+    let Some(popup) = super::driver::popup_menus().first().copied() else {
+        return Vec::new();
+    };
+    // SAFETY: queries on a live menu of this process (the menu loop
+    // answers MN_GETHMENU); the buffer is valid for writes.
+    unsafe {
+        let menu = HMENU(
+            windows::Win32::UI::WindowsAndMessaging::SendMessageW(popup, MN_GETHMENU, None, None).0
+                as *mut _,
+        );
+        let mut rows = Vec::new();
+        for i in 0..GetMenuItemCount(Some(menu)).max(0) as u32 {
+            let state = GetMenuState(menu, i, MF_BYPOSITION);
+            if state & MF_SEPARATOR.0 != 0 {
+                continue;
+            }
+            let mut buf = [0u16; 256];
+            let len = GetMenuStringW(menu, i, Some(&mut buf), MF_BYPOSITION).max(0) as usize;
+            rows.push((
+                String::from_utf16_lossy(&buf[..len]),
+                state & MF_CHECKED.0 != 0,
+                state & MF_GRAYED.0 != 0,
+            ));
+        }
+        rows
+    }
+}
+
+/// Automation picks an overflow row by its item, not its title: of two
+/// "Open" commands, the second runs.
+#[test]
+fn automation_chooses_overflow_items_by_id_not_title() {
+    let _serial = serial();
+    let log = Log::default();
+    let (a, b) = (log.clone(), log.clone());
+    let mut driver = start(
+        App::new().window(
+            Window::new("Twins", || Text::new("x").into())
+                .size(400.0, 200.0)
+                .toolbar(move || {
+                    let (a, b) = (a.clone(), b.clone());
+                    Toolbar::new()
+                        .item(
+                            ToolbarItem::button("Open")
+                                .placement(ToolbarPlacement::Secondary)
+                                .on_action(move || a.borrow_mut().push("first".into())),
+                        )
+                        .item(
+                            ToolbarItem::button("Open")
+                                .placement(ToolbarPlacement::Secondary)
+                                .on_action(move || b.borrow_mut().push("second".into())),
+                        )
+                }),
+        ),
+    );
+    let second = items(&driver)[1].id;
+    driver.click_toolbar_item(W, second).unwrap();
+    driver.pump(SETTLE);
+    assert_eq!(*log.borrow(), ["second"]);
+}
+
+/// An open overflow menu is a snapshot (#84): the item chosen is the one
+/// the menu showed, reported by the backend even after the app replaced
+/// the toolbar while the menu was open.
+#[test]
+fn the_overflow_reports_the_item_it_showed_after_the_toolbar_is_replaced() {
+    let _serial = serial();
+    let (generation, log) = (signal(0u32), Log::default());
+    let l = log.clone();
+    let mut driver = start(
+        App::new().window(
+            Window::new("Snap", || Text::new("x").into())
+                .size(400.0, 200.0)
+                .toolbar(move || {
+                    let n = generation.get();
+                    let l = l.clone();
+                    Toolbar::new().item(
+                        ToolbarItem::button(format!("Run {n}"))
+                            .placement(ToolbarPlacement::Secondary)
+                            .on_action(move || l.borrow_mut().push(format!("run {n}"))),
+                    )
+                }),
+        ),
+    );
+    let shown = items(&driver)[0].id;
+    let (set, probe) = (
+        driver.core().handle().setter(&generation),
+        super::tests::UiProbe::new(&driver),
+    );
+    super::driver::before_next_menu_answer(move || {
+        set.set(1);
+        // Answered once the new toolbar is in.
+        probe.ask(|_| ());
+    });
+    driver.take_events();
+    driver.respond_to_next_toolbar_overflow(Some(shown));
+    driver
+        .click_slot(W, crate::command_bar_logic::Slot::Overflow)
+        .unwrap();
+    driver.pump(SETTLE * 4);
+    assert_ne!(items(&driver)[0].id, shown, "the toolbar was replaced");
+    assert_eq!(actions(&mut driver), [shown], "the item the menu showed");
+}
+
+/// The core's side of the snapshot: the handler of the item the menu
+/// showed runs, though the app disabled the item while the menu was open.
+#[test]
+#[ignore = "core: `view::chrome::toolbar_action` runs a handler only while the item is \
+            enabled now; an open overflow menu is a snapshot (#84), so it needs the \
+            `was_enabled` rule menu items have (`RegisteredItem::may_run`)"]
+fn an_overflow_item_disabled_while_its_menu_is_open_still_runs() {
+    let _serial = serial();
+    let (on, log) = (signal(true), Log::default());
+    let l = log.clone();
+    let mut driver = start(
+        App::new().window(
+            Window::new("Snap", || Text::new("x").into())
+                .size(400.0, 200.0)
+                .toolbar(move || {
+                    let l = l.clone();
+                    Toolbar::new().item(
+                        ToolbarItem::button("Run")
+                            .placement(ToolbarPlacement::Secondary)
+                            .enabled(on)
+                            .on_action(move || l.borrow_mut().push("run".into())),
+                    )
+                }),
+        ),
+    );
+    let run = items(&driver)[0].id;
+    let (set, probe) = (
+        driver.core().handle().setter(&on),
+        super::tests::UiProbe::new(&driver),
+    );
+    super::driver::before_next_menu_answer(move || {
+        set.set(false);
+        probe.ask(|_| ());
+    });
+    driver.respond_to_next_toolbar_overflow(Some(run));
+    driver
+        .click_slot(W, crate::command_bar_logic::Slot::Overflow)
+        .unwrap();
+    driver.pump(SETTLE * 4);
+    assert_eq!(*log.borrow(), ["run"]);
+}
+
+/// The core's side of the snapshot: the handler of the item the menu
+/// showed runs, though the app replaced the toolbar while it was open.
+#[test]
+#[ignore = "core: a replaced toolbar's handlers are dropped at once \
+            (`Presentation::chrome.toolbar_items`); an open overflow menu is a snapshot \
+            (#84), so the core must keep them until the backend says the menu closed \
+            or another was shown, as `MenuBarShown` does for the menu bar"]
+fn an_overflow_item_replaced_while_its_menu_is_open_still_runs() {
+    let _serial = serial();
+    let (generation, log) = (signal(0u32), Log::default());
+    let l = log.clone();
+    let mut driver = start(
+        App::new().window(
+            Window::new("Snap", || Text::new("x").into())
+                .size(400.0, 200.0)
+                .toolbar(move || {
+                    let n = generation.get();
+                    let l = l.clone();
+                    Toolbar::new().item(
+                        ToolbarItem::button("Run")
+                            .placement(ToolbarPlacement::Secondary)
+                            .on_action(move || l.borrow_mut().push(format!("run {n}"))),
+                    )
+                }),
+        ),
+    );
+    let shown = items(&driver)[0].id;
+    let (set, probe) = (
+        driver.core().handle().setter(&generation),
+        super::tests::UiProbe::new(&driver),
+    );
+    super::driver::before_next_menu_answer(move || {
+        set.set(1);
+        probe.ask(|_| ());
+    });
+    driver.respond_to_next_toolbar_overflow(Some(shown));
+    driver
+        .click_slot(W, crate::command_bar_logic::Slot::Overflow)
+        .unwrap();
+    driver.pump(SETTLE * 4);
+    assert_eq!(*log.borrow(), ["run 0"]);
+}
+
+/// Icon-only commands, "…" and a collapsed search show their names as
+/// tooltips; an item's own tooltip wins; a labelled command without one
+/// has none.
+#[test]
+fn icon_only_commands_and_overflow_have_tooltips() {
+    let _serial = serial();
+    let driver = start(
+        App::new().window(
+            Window::new("Tips", || Text::new("x").into())
+                // Too narrow for the search field: it collapses.
+                .size(360.0, 200.0)
+                .toolbar(|| {
+                    Toolbar::new()
+                        .item(
+                            ToolbarItem::button("Back")
+                                .icon(Icon::Add)
+                                .placement(ToolbarPlacement::Navigation),
+                        )
+                        .item(
+                            ToolbarItem::button("Add")
+                                .icon(Icon::Add)
+                                .tooltip("Add an item"),
+                        )
+                        .item(ToolbarItem::button("Share"))
+                        .item(ToolbarItem::button("More").placement(ToolbarPlacement::Secondary))
+                        .item(ToolbarItem::search("Find"))
+                }),
+        ),
+    );
+    let id = |t: &str| item(&driver, t).id;
+    assert_eq!(
+        driver.toolbar_tooltip(W, Some(id("Back"))).as_deref(),
+        Some("Back"),
+        "an icon-only command's tooltip is its name"
+    );
+    assert_eq!(
+        driver.toolbar_tooltip(W, Some(id("Add"))).as_deref(),
+        Some("Add an item")
+    );
+    assert_eq!(driver.toolbar_tooltip(W, Some(id("Share"))), None);
+    assert_eq!(driver.toolbar_tooltip(W, None).as_deref(), Some("See more"));
+    let find = search_id(&driver);
+    assert!(
+        items(&driver)
+            .iter()
+            .find(|i| i.id == find)
+            .and_then(|i| i.rect)
+            .is_some_and(|r| r.2 <= 40.0),
+        "the search is collapsed to its button"
+    );
+    assert_eq!(
+        driver.toolbar_tooltip(W, Some(find)).as_deref(),
+        Some("Find")
+    );
 }
 
 /// UI Automation, as a screen reader reads it: the bar is a ToolBar whose
@@ -628,4 +970,120 @@ fn ui_automation_sees_a_toolbar_with_its_items_and_their_states() {
     );
     driver.pump(SETTLE);
     assert_eq!(*log.borrow(), ["add"], "Invoke runs the command");
+}
+
+/// UI Automation hears each change, and only what changed: enabling,
+/// checking (no IsEnabled with it), "…" expanding and collapsing, and the
+/// keyboard moving off an item the app disabled.
+#[test]
+fn ui_automation_hears_state_expand_and_focus_changes() {
+    use super::command_bar_uia::take_raised;
+    let _serial = serial();
+    let (can_delete, bold) = (signal(false), signal(false));
+    let mut driver = start(bar_app(Log::default(), can_delete, bold, 640.0));
+    let h = driver.core().handle();
+    let of_kind = |raised: &[(String, &'static str)], what: &str| -> Vec<String> {
+        raised
+            .iter()
+            .filter(|r| r.1 == what)
+            .map(|r| r.0.clone())
+            .collect()
+    };
+    take_raised();
+    h.setter(&can_delete).set(true);
+    driver.pump(SETTLE);
+    assert_eq!(take_raised(), [("Delete".to_string(), "IsEnabled")]);
+    h.setter(&bold).set(true);
+    driver.pump(SETTLE);
+    assert_eq!(
+        take_raised(),
+        [("Bold".to_string(), "ToggleState")],
+        "a checked-only change raises no IsEnabled"
+    );
+    // "…" opens and closes.
+    driver.respond_to_next_toolbar_overflow(None);
+    driver
+        .click_slot(W, crate::command_bar_logic::Slot::Overflow)
+        .unwrap();
+    driver.pump(SETTLE * 4);
+    assert_eq!(
+        of_kind(&take_raised(), "ExpandCollapseState"),
+        ["See more", "See more"]
+    );
+    // The keyboard on Delete; the app disables it: the focus moves on to
+    // Share, and says so.
+    let input = nth(&driver, WidgetKind::TextInput, 0);
+    driver.perform(input, NativeAction::Focus);
+    driver.pump(SETTLE);
+    driver.key_press(W, Key::F(6), Modifiers::NONE).unwrap();
+    driver
+        .key_press(W, Key::ArrowRight, Modifiers::NONE)
+        .unwrap();
+    assert_eq!(
+        driver.toolbar_focus(W),
+        Some(ToolbarFocus::Item(item(&driver, "Delete").id))
+    );
+    assert_eq!(of_kind(&take_raised(), "Focus"), ["Add", "Delete"]);
+    h.setter(&can_delete).set(false);
+    driver.pump(SETTLE);
+    assert_eq!(
+        driver.toolbar_focus(W),
+        Some(ToolbarFocus::Item(item(&driver, "Share").id))
+    );
+    let raised = take_raised();
+    assert_eq!(of_kind(&raised, "IsEnabled"), ["Delete"]);
+    assert_eq!(of_kind(&raised, "Focus"), ["Share"], "{raised:?}");
+}
+
+/// UI Automation's SetFocus: a disabled item and a separator refuse it;
+/// an item takes it, and moving it within a focused bar is drawn and
+/// announced.
+#[test]
+fn ui_automation_focus_refuses_what_the_keyboard_cannot_reach() {
+    use super::command_bar_uia::take_raised;
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+    use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation, IUIAutomationElement};
+    let _serial = serial();
+    let mut driver = start(bar_app(Log::default(), signal(false), signal(false), 640.0));
+    driver.a11y_tree().expect("UI Automation dump");
+    let bar = driver.toolbar_hwnd(W).unwrap();
+    // SAFETY: COM on this thread (the driver initialized it).
+    let children: Vec<IUIAutomationElement> = unsafe {
+        let automation: IUIAutomation =
+            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).unwrap();
+        let root = automation.ElementFromHandle(bar).unwrap();
+        let walker = automation.RawViewWalker().unwrap();
+        let mut out = Vec::new();
+        let mut child = walker.GetFirstChildElement(&root).ok();
+        while let Some(e) = child {
+            child = walker.GetNextSiblingElement(&e).ok();
+            out.push(e);
+        }
+        out
+    };
+    // Add, Delete (disabled), Share, separator, Bold, See more.
+    assert_eq!(children.len(), 6);
+    // SAFETY: calls on live elements.
+    unsafe {
+        assert!(children[1].SetFocus().is_err(), "disabled Delete");
+        assert!(children[3].SetFocus().is_err(), "the separator");
+    }
+    driver.pump(SETTLE);
+    assert_eq!(driver.toolbar_focus(W), None);
+    // SAFETY: as above.
+    unsafe { children[2].SetFocus() }.expect("Share takes the focus");
+    driver.pump(SETTLE);
+    assert_eq!(
+        driver.toolbar_focus(W),
+        Some(ToolbarFocus::Item(item(&driver, "Share").id))
+    );
+    take_raised();
+    // SAFETY: as above.
+    unsafe { children[4].SetFocus() }.expect("Bold takes the focus");
+    driver.pump(SETTLE);
+    assert_eq!(
+        driver.toolbar_focus(W),
+        Some(ToolbarFocus::Item(item(&driver, "Bold").id))
+    );
+    assert_eq!(take_raised(), [("Bold".to_string(), "Focus")]);
 }
