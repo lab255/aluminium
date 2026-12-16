@@ -673,7 +673,7 @@ mod tests {
                     Op::RemoveNode { id: NodeId(300) },
                 ])
                 .unwrap(),
-                "0d030001030301020004ac02",
+                "0e030001030301020004ac02",
             ),
             // SetProp(1) id 2, Prop::Text(0) "hi"; Listen(5) mask 1.
             (
@@ -688,7 +688,7 @@ mod tests {
                     },
                 ])
                 .unwrap(),
-                "0d02010200026869050201",
+                "0e02010200026869050201",
             ),
             // SetText(10) id 7 "a" seq 3.
             (
@@ -698,7 +698,7 @@ mod tests {
                     seq: 3,
                 })
                 .unwrap(),
-                "0d0a07016103",
+                "0e0a07016103",
             ),
             // AppEvent::Node(0) id 3 seq 0 Clicked(0); Timer(2) 9.
             (
@@ -711,7 +711,7 @@ mod tests {
                     AppEvent::Timer { id: 9 },
                 ])
                 .unwrap(),
-                "0d02000300000209",
+                "0e02000300000209",
             ),
             // AppEvent::Rejected(3), OpError::UnknownNode(0) 4.
             (
@@ -719,16 +719,16 @@ mod tests {
                     error: OpError::UnknownNode(NodeId(4)),
                 })
                 .unwrap(),
-                "0d030004",
+                "0e030004",
             ),
             // Mutation::Destroy(6) 5; Event::Clicked(2) 5.
             (
                 encode(&Mutation::Destroy { id: WidgetId(5) }).unwrap(),
-                "0d0605",
+                "0e0605",
             ),
             (
                 encode(&Event::Clicked { id: WidgetId(5) }).unwrap(),
-                "0d0205",
+                "0e0205",
             ),
         ];
         for (bytes, want) in cases {
@@ -750,7 +750,7 @@ mod tests {
                     kind: NodeKind::Composite(button),
                 })
                 .unwrap(),
-                "0d00011491b5a09c03",
+                "0e00011491b5a09c03",
             ),
             // SetCompositeProp(12) id 1 "label" Value::Text(4) "Go";
             // InsertSlotChild(13) 1 "control" 2 None; SetTheme(14)
@@ -774,7 +774,7 @@ mod tests {
                     },
                 ])
                 .unwrap(),
-                "0d030c01056c6162656c0402476f0d0107636f6e74726f6c02000e02010201",
+                "0e030c01056c6162656c0402476f0d0107636f6e74726f6c02000e02010201",
             ),
             // Value::Color(5) Token(1) "Accent"; Value::Length(6)
             // Space(1) "Control" 2.0.
@@ -784,7 +784,7 @@ mod tests {
                     Value::Length(LengthSpec::Space("Control".into(), 2.0)),
                 ])
                 .unwrap(),
-                "0d02050106416363656e74060107436f6e74726f6c00000040",
+                "0e02050106416363656e74060107436f6e74726f6c00000040",
             ),
             // AppEvent::Node(0) id 1 seq 0 Invoked(9).
             (
@@ -794,7 +794,7 @@ mod tests {
                     kind: NodeEventKind::Invoked,
                 })
                 .unwrap(),
-                "0d00010009",
+                "0e00010009",
             ),
         ];
         for (bytes, want) in cases {
@@ -859,7 +859,7 @@ mod tests {
         // semantics, all None.
         assert_eq!(
             hex(&encode(&full_style()).unwrap()),
-            "0d0100002041020000484200010000803f020000c84201000000400000803f\
+            "0e0100002041020000484200010000803f020000c84201000000400000803f\
              00000000020000c8410000803f0000004000004040000080400000a0400000\
              c0400000e04000000041000010410103010501010100005041010101ff0080\
              ff01010000000000"
@@ -883,7 +883,7 @@ mod tests {
         let want: Vec<String> = (0..6)
             .map(|tag| {
                 format!(
-                    "0d000000000000000000000000803f00000000000000000000000000000000\
+                    "0e000000000000000000000000803f00000000000000000000000000000000\
                      0000000000000000000000000000000000000000000001{tag:02x}000000000000000100000000"
                 )
             })
@@ -896,10 +896,12 @@ mod tests {
     #[test]
     fn an_unknown_menu_presentation_decodes_and_reads_as_auto() {
         use crate::protocol::*;
-        let menu: NativeMenu = decode(&[13, 0, 0, 0, 7]).expect("a later presentation");
+        let menu: NativeMenu =
+            decode(&[PROTOCOL_VERSION as u8, 0, 0, 0, 7]).expect("a later presentation");
         assert_eq!(menu.presentation, MenuPresentation::Unknown);
         assert_eq!(menu.presentation.known(), MenuPresentation::Auto);
-        let toolbar: NativeToolbar = decode(&[13, 0, 200, 1]).expect("a later presentation");
+        let toolbar: NativeToolbar =
+            decode(&[PROTOCOL_VERSION as u8, 0, 200, 1]).expect("a later presentation");
         assert_eq!(toolbar.overflow.known(), MenuPresentation::Auto);
     }
 
@@ -913,13 +915,13 @@ mod tests {
             // Four bools: resizable, minimizable, zoomable, closable.
             (
                 encode(&WindowControls::ALL.resizable(false).closable(false)).unwrap(),
-                "0d00010100",
+                "0e00010100",
             ),
-            (encode(&WindowPlacement::Centered).unwrap(), "0d01"),
+            (encode(&WindowPlacement::Centered).unwrap(), "0e01"),
             // At(2), then x 1.0 and y -2.0 as f32.
             (
                 encode(&WindowPlacement::At { x: 1.0, y: -2.0 }).unwrap(),
-                "0d020000803f000000c0",
+                "0e020000803f000000c0",
             ),
             // ShowAlert: id 1, window 2, style 0, "a", "", no buttons,
             // Block(0), InWindow(2), Some "b" checked.
@@ -936,7 +938,7 @@ mod tests {
                     suppression: Some(AlertSuppression::new("b").checked(true)),
                 })
                 .unwrap(),
-                "0d1301020001610000000201016201",
+                "0e1301020001610000000201016201",
             ),
             // ShowAppAlert(37 = 0x25): the same, with no window nor
             // presentation.
@@ -951,7 +953,7 @@ mod tests {
                     suppression: Some(AlertSuppression::new("b")),
                 })
                 .unwrap(),
-                "0d250100016100000001016200",
+                "0e250100016100000001016200",
             ),
             // AlertCompleted(20 = 0x14): id 1, button Some(0), suppressed.
             (
@@ -961,7 +963,7 @@ mod tests {
                     suppressed: true,
                 })
                 .unwrap(),
-                "0d1401010001",
+                "0e1401010001",
             ),
             // ReloadWebView(38 = 0x26) 5; SetStandardMenuBar(39) None(1).
             (
@@ -972,7 +974,7 @@ mod tests {
                     },
                 ])
                 .unwrap(),
-                "0d0226052701",
+                "0e0226052701",
             ),
             // WebViewLoadFailed(38): widget 5, "u", ProcessEnded(4), "d".
             (
@@ -981,7 +983,7 @@ mod tests {
                         .detail("d"),
                 ))
                 .unwrap(),
-                "0d26050175040164",
+                "0e26050175040164",
             ),
             // NodeEventKind::LoadFailed(17 = 0x11): "u", Certificate(3), "".
             (
@@ -991,10 +993,10 @@ mod tests {
                     detail: String::new(),
                 })
                 .unwrap(),
-                "0d1101750300",
+                "0e1101750300",
             ),
             // MaxRestarts(66 = 0x42) 300 (varint ac 02).
-            (encode(&Prop::MaxRestarts(300)).unwrap(), "0d42ac02"),
+            (encode(&Prop::MaxRestarts(300)).unwrap(), "0e42ac02"),
             // A context menu "", no entries, no role, Drawn(1).
             (
                 encode(&{
@@ -1003,7 +1005,7 @@ mod tests {
                     menu
                 })
                 .unwrap(),
-                "0d00000001",
+                "0e00000001",
             ),
             // A toolbar: no items, overflow Native(2).
             (
@@ -1013,7 +1015,7 @@ mod tests {
                     toolbar
                 })
                 .unwrap(),
-                "0d0002",
+                "0e0002",
             ),
         ];
         let got: Vec<String> = cases.iter().map(|(bytes, _)| hex(bytes)).collect();
@@ -1037,12 +1039,56 @@ mod tests {
         // AlertCompleted as version 12 had it: id 1, button Some(0).
         let old = [12, 0x14, 1, 1, 0];
         assert_eq!(decode::<Event>(&old), Err(refused));
-        // Even under the new version's number its bytes are not misread.
-        let old = [13, 0x14, 1, 1, 0];
+        // Even under the current version's number its bytes are not
+        // misread.
+        let old = [PROTOCOL_VERSION as u8, 0x14, 1, 1, 0];
         assert!(matches!(
             decode::<Event>(&old),
             Err(WireError::Malformed(_))
         ));
+    }
+
+    /// Version 14's addition: a window hanging from a status item.
+    #[test]
+    fn status_item_popover_golden_bytes() {
+        use crate::protocol::*;
+        // StatusItem(3), then the item's id 5 as a varint.
+        assert_eq!(
+            hex(&encode(&WindowPlacement::StatusItem {
+                id: StatusItemId(5)
+            })
+            .unwrap()),
+            "0e0305"
+        );
+        let mut options = WindowOptions::new("");
+        options.placement = WindowPlacement::StatusItem {
+            id: StatusItemId(300),
+        };
+        let bytes = encode(&options).unwrap();
+        assert_eq!(
+            hex(&bytes[bytes.len() - 3..]),
+            "03ac02",
+            "the window's options end with the placement"
+        );
+        assert_eq!(decode::<WindowOptions>(&bytes).unwrap(), options);
+    }
+
+    /// A message of version 13, which had no status item placement, is
+    /// refused by its version, in both directions.
+    #[test]
+    fn a_version_13_message_is_refused() {
+        let refused = WireError::Version { found: 13 };
+        let open = Op::OpenWindow {
+            window: WindowId(1),
+            options: WindowOptions::new("Old client"),
+            root: NodeId(1),
+        };
+        let mut old = encode(&vec![open]).unwrap();
+        old[0] = 13;
+        assert_eq!(decode::<Vec<Op>>(&old), Err(refused.clone()));
+        let mut old = encode(&Event::Clicked { id: WidgetId(5) }).unwrap();
+        old[0] = 13;
+        assert_eq!(decode::<Event>(&old), Err(refused));
     }
 
     /// The format is unreleased, so `TextEdit::cancelled` did not bump

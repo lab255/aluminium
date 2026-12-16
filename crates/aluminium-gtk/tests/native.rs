@@ -57,6 +57,9 @@ mod review_c;
 #[path = "native/review_d.rs"]
 mod review_d;
 #[cfg(target_os = "linux")]
+#[path = "native/status_popover.rs"]
+mod status_popover;
+#[cfg(target_os = "linux")]
 #[path = "native/themed_d.rs"]
 mod themed_d;
 #[cfg(target_os = "linux")]
@@ -88,6 +91,7 @@ fn main() {
             alert_behavior::CASES,
             visible_edges::CASES,
             overrides::CASES,
+            status_popover::CASES,
         ]
         .concat(),
     ));

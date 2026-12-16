@@ -261,6 +261,19 @@ pub enum WindowPlacement {
     /// A window that would leave the work area, even in part, is moved back
     /// just inside it.
     At { x: f32, y: f32 },
+    /// Hanging from status item `id`, as its popover: below the item in a
+    /// menu bar or a tray at the top of the display, above it in a taskbar
+    /// at the bottom, its leading edge at the item's, kept inside the work
+    /// area. A window placed so is transient: the backend sends
+    /// `WindowCloseRequested` when it stops being the key (active) window,
+    /// even when it is not closable, and the core decides. Where the item
+    /// cannot be found (it is hidden, or the platform does not say where
+    /// it is) the window is `Centered`. Needs only
+    /// [`Capabilities::status_items`], not `window_placement`; with
+    /// [`Capabilities::status_item_popover`] the window is shown as the
+    /// item's popover. See "Status item popovers" in
+    /// `docs/BACKEND_CONTRACT.md`. Added in version 14.
+    StatusItem { id: StatusItemId },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -1204,6 +1217,15 @@ pub struct Capabilities {
     /// `Native` for every menu, and warns once if the app asked for
     /// `Drawn`.
     pub drawn_menus: bool,
+    /// Shows a window placed at [`WindowPlacement::StatusItem`] as the
+    /// status item's popover: no title bar, the platform's popover
+    /// material and corners, attached under the item, out of the window
+    /// list and the window cycle, announced as a dialog of the app that
+    /// assistive apps reach from the item. Closing it gives the keyboard
+    /// back to the app that had it before. Without it such a window is a
+    /// small ordinary one near the item. See "Status item popovers" in
+    /// `docs/BACKEND_CONTRACT.md`.
+    pub status_item_popover: bool,
 }
 
 /// A settable property of a native widget.

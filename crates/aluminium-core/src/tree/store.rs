@@ -90,6 +90,9 @@ pub(crate) struct TreeWindow {
     /// The user may close it (`WindowControls::closable`). A request to
     /// close one that is not goes no further than the core.
     pub closable: bool,
+    /// A status item's popover (`WindowPlacement::StatusItem`): it does
+    /// not keep the app running, nor does closing it quit the app.
+    pub transient: bool,
 }
 
 /// IME state of one composing text input, from `TextEdit::composing`.
@@ -441,7 +444,12 @@ fn lower_mutation(caps: &crate::protocol::Capabilities, mutation: Mutation) -> O
             if !caps.window_controls {
                 controls = crate::protocol::WindowControls::ALL;
             }
-            if !caps.window_placement {
+            // A status item's popover needs only the item.
+            let status = matches!(
+                placement,
+                crate::protocol::WindowPlacement::StatusItem { .. }
+            );
+            if (status && !caps.status_items) || (!status && !caps.window_placement) {
                 placement = crate::protocol::WindowPlacement::Auto;
             }
             Mutation::CreateWindow {
@@ -565,6 +573,12 @@ impl Tree {
             }
         }
         Some(crate::protocol::Rect::new(x, y, size.width, size.height))
+    }
+
+    /// Whether no window is open but status items' popovers: the app's
+    /// last window has closed.
+    pub(crate) fn no_lasting_windows(&self) -> bool {
+        self.windows.iter().all(|w| w.transient)
     }
 
     /// Whether the live widget `widget` is `ancestor` or inside it.
@@ -1562,6 +1576,10 @@ impl Tree {
             scale: 1.0,
             client,
             closable: controls.closable,
+            transient: matches!(
+                options.placement,
+                crate::protocol::WindowPlacement::StatusItem { .. }
+            ),
         });
         self.attach(root, NativeParent::Window(window), window);
         self.layout_dirty = true;
@@ -1611,7 +1629,8 @@ impl Tree {
         if !caps.window_placement && !self.warned_placement {
             let placed = mutations.iter().any(|m| {
                 matches!(m, Mutation::CreateWindow { placement, .. }
-                    if *placement != crate::protocol::WindowPlacement::Auto)
+                    if !matches!(placement, crate::protocol::WindowPlacement::Auto
+                        | crate::protocol::WindowPlacement::StatusItem { .. }))
             });
             if placed {
                 self.warned_placement = true;

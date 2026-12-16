@@ -1823,6 +1823,9 @@ is where the window opens. Requires `window_placement`.
 * `At { x, y }` puts the frame's top-left corner, title bar included, that
   far from the work area's. A window that would leave the work area, even
   in part, is moved back just inside it.
+* `StatusItem { id }` hangs the window from a status item, as its popover:
+  see [Status item popovers](#status-item-popovers). It needs
+  `status_items`, not `window_placement`.
 * **Which display**, for `Centered` and `At`, on every backend: the one
   holding the app's key window as the window opens; with none, the primary
   display (on macOS the one with the menu bar).
@@ -2175,6 +2178,67 @@ nothing changes below the seam, but the waker must work (see
   app being launched again while it runs (AppKit
   `applicationShouldHandleReopen:hasVisibleWindows:`). Requires `reopen`.
 
+## Status item popovers
+
+A `Popover` shown from a status item's click handler, which has no window,
+is the item's popover: a window of its own. The core sends `CreateWindow`
+with `placement: WindowPlacement::StatusItem { id }`, the popover's size
+(`Popover::size`, 320 by 240 by default), no resize, minimise or zoom, the
+item's tooltip (else its title) as the title, `activation: Always`, and
+`closable` only when a click outside dismisses it (`Dismissal::OutsideOrEscape`,
+the default). The core fills the window with the content, in a
+`SurfaceRole::Popover` surface when the backend has `status_item_popover`.
+The placement needs `status_items`, not `window_placement`: GTK, which
+places no other window, places this one.
+
+Every backend, with or without `status_item_popover`:
+
+* **Where.** Below the item in a menu bar or a tray at the top of the
+  display, above it in a taskbar or panel at the bottom, its leading edge at
+  the item's, kept inside the work area. Where the item cannot be found (it
+  is hidden, never placed for want of room, or the platform does not say),
+  `Centered`.
+* **Losing key.** When the window stops being the key (active) window, the
+  backend sends `WindowCloseRequested` once the current work is done, even
+  though the window may not be closable. The core closes it if the
+  popover's dismissal takes a click outside, and otherwise refuses, as for
+  any window that is not closable. Escape is the core's, through the
+  surfaces' Cancel role or the panel's key handler, as for an in-window
+  popover; `Dismissal::Explicit` leaves only the app to close it.
+* **The item moves or goes away while it is open** (a display change, the
+  item removed, the menu bar hidden in full screen): the window stays where
+  it opened, open and dismissed as before. It is placed once.
+* **Quitting.** Closing it is not the app's last window closing, and it
+  does not keep the app running: the core counts it out of
+  `quit_on_last_window_closed`.
+
+With `status_item_popover` (AppKit):
+
+* **The panel.** Borderless, a clear background and the window's shadow,
+  at the pop-up menu level, joining the active space and full-screen
+  spaces, out of the Window menu and the Cmd-` cycle. It can become key but
+  not main.
+* **The keyboard.** Showing it activates the app. The app that was
+  frontmost before is remembered and activated again when the panel closes
+  while it still has key (Escape, the app closing it), as a menu-bar
+  popover gives the keyboard back. A panel closed because it lost key
+  leaves the keyboard where the user put it.
+* **Accessibility.** The panel is a dialog (`AXDialog`) named with its
+  title, and the item's button lists it in `AXLinkedUIElements`, so
+  VoiceOver reaches it from the item; the link goes when the panel closes.
+
+Without it:
+
+* **GTK** opens a small ordinary window (a close button when `closable`).
+  On X11 the tray host says where the user clicked (`Activate`'s `x, y`):
+  the window's top-left corner goes there, its bottom-left for a click in
+  the lower half of the monitor, kept inside the work area; a host that
+  gives 0, 0 leaves it centred in the work area. On Wayland a client cannot
+  place a window: it is `Centered`, which is where the compositor puts it.
+  Losing key is the window's `is-active` going false.
+* **Win32** is not done yet (phase 5b-7 open item): the window opens where
+  Windows puts a new one, and losing activation does not close it.
+
 ## Window focus and activation
 
 `FocusWindow { window }`, from `WindowHandle::focus()`, brings a window to
@@ -2360,13 +2424,14 @@ nothing; the headless reference records each message in
 | `web_view_failures` | `WebViewLoadFailed`, `Prop::MaxRestarts`, `ReloadWebView`. |
 | `standard_menu_bar` | `SetStandardMenuBar`. |
 | `slider_step` | `Prop::Step` on a `Slider`. |
+| `status_item_popover` | A window placed at `WindowPlacement::StatusItem` is shown as the item's popover panel ([Status item popovers](#status-item-popovers)). Without it, a small ordinary window near the item. |
 | `drawn_menus` | `MenuPresentation::Drawn` on menus and a toolbar's `overflow` ([How a menu is drawn](#how-a-menu-is-drawn)). No backend has it yet. |
 | `modal_surfaces` | `Prop::Modal`: key equivalents and button roles stay inside the topmost modal surface (keyboard dispatch). |
 | `borderless_text` | `Prop::Borderless` on `TextInput`, `SecureInput` and `TextArea` (see **Borderless text** above). Without it the editor keeps its frame. |
 
 The headless reference claims all of these except `surface_roles`,
 `icons` and `drawn_menus`. It validates all three, but does not claim them, because it draws
-nothing. The wire format is `PROTOCOL_VERSION` 13: version 2 added
+nothing. The wire format is `PROTOCOL_VERSION` 14: version 2 added
 `style` and `subtitle` to `CreateWindow` and `WindowOptions`,
 version 3 (WS-1 Phase D2) added the text-on-accent and selected-text
 colours, the `RadioButton` and `Status` roles, `Prop::Modal` and
@@ -2397,7 +2462,9 @@ the typed overrides of fixed behaviours: `CreateWindow`'s and
 `Mutation::SetStandardMenuBar`, `Mutation::ReloadWebView`,
 `Event::WebViewLoadFailed`, `Prop::MaxRestarts`, `NativeMenu`'s
 `presentation` and `NativeToolbar`'s `overflow`, and a capability for each
-(the eight before `modal_surfaces` above). A message with any other version is refused
+(the eight before `modal_surfaces` above), and version 14 (wave 5, phase
+5b-7) added `WindowPlacement::StatusItem` and the `status_item_popover`
+capability. A message with any other version is refused
 with a version error.
 
 ## Window backgrounds

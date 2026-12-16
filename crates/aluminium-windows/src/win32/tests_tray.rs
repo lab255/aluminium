@@ -1245,28 +1245,28 @@ fn an_open_popover_follows_its_anchor_when_the_window_resizes() {
     );
 }
 
-/// A status item's handler has no window: `Popover::show()` there shows
-/// nothing (logged), and the app runs on.
+/// A status item's handler has no window: `Popover::show()` there opens
+/// the item's popover as a small window of its own (phase 5b-7), and the
+/// app runs on. (Until Win32 places it under the tray icon, it opens where
+/// Windows puts a new window.)
 #[test]
-fn a_popover_shown_from_a_status_item_click_is_a_no_op() {
+fn a_popover_shown_from_a_status_item_click_opens_its_own_window() {
     let _serial = serial();
-    let shown = Rc::new(Cell::new(false));
+    let shown = Rc::new(Cell::new(None::<bool>));
     let s = shown.clone();
     let mut driver = start(app_with(move || {
         let s = s.clone();
         StatusItem::new("Pop").on_click(move |_| {
-            Popover::new(|| Text::new("Details").into()).show();
-            s.set(true);
+            let handle = Popover::new(|| Text::new("Details").into()).show();
+            s.set(Some(handle.is_open()));
         })
     }));
-    let before = driver.widgets().len();
     driver
         .click_status_item(only_item(&driver), PointerButton::Primary)
         .unwrap();
     driver.pump(SETTLE);
-    assert!(shown.get(), "the handler ran to its end");
-    assert!(details(&driver).is_none());
-    assert_eq!(driver.widgets().len(), before);
+    assert_eq!(shown.get(), Some(true), "an open handle");
+    assert!(details(&driver).is_some(), "its content is shown");
     assert!(!driver.is_stopped());
     assert!(
         driver.take_error().is_none(),
@@ -1299,8 +1299,8 @@ fn signal_high_water() -> usize {
         .expect("signal keys")
 }
 
-/// 100 windowless `Popover::show()` calls from a status item's handler
-/// leave no signal behind (the no-op's closed handle owns none).
+/// 100 `Popover::show()` calls from a status item's handler, each closed
+/// at once, leave no signal behind: each window's scope goes with it.
 #[test]
 fn a_hundred_windowless_popovers_leave_no_live_signal() {
     let _serial = serial();

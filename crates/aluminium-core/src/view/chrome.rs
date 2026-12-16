@@ -274,6 +274,8 @@ struct ToolbarEntry {
 
 struct StatusEntry {
     on_click: Option<Rc<dyn Fn(PointerButton)>>,
+    /// Its tooltip, or else its title: the name of its popover's window.
+    name: String,
 }
 
 /// Chrome state kept in [`PresentationState`](super::presentation::PresentationState).
@@ -1107,6 +1109,11 @@ pub(crate) fn install_status_items(
                         id,
                         StatusEntry {
                             on_click: on_click.take().flatten(),
+                            name: if native.tooltip.is_empty() {
+                                native.title.clone()
+                            } else {
+                                native.tooltip.clone()
+                            },
                         },
                     );
                     state.park(old);
@@ -1135,8 +1142,34 @@ pub(crate) fn status_item_clicked(handle: &HostHandle, id: StatusItemId, button:
             .and_then(|e| e.on_click.clone());
     });
     if let Some(handler) = run {
+        let previous = CLICKED_STATUS_ITEM.with(|slot| slot.replace(Some(id)));
         batch(|| handler(button));
+        CLICKED_STATUS_ITEM.with(|slot| slot.set(previous));
     }
+}
+
+thread_local! {
+    /// The status item whose click handler is running, for a
+    /// [`Popover`](super::Popover) shown from it.
+    static CLICKED_STATUS_ITEM: std::cell::Cell<Option<StatusItemId>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// The status item whose click handler is running, if one is.
+pub(crate) fn clicked_status_item() -> Option<StatusItemId> {
+    CLICKED_STATUS_ITEM.with(|slot| slot.get())
+}
+
+/// The title a status item's popover window carries, for assistive apps:
+/// the item's tooltip, or else its title.
+pub(crate) fn status_item_title(id: StatusItemId) -> String {
+    let mut title = String::new();
+    crate::runtime::with_current_host(|host, _, _| {
+        if let Some(entry) = host.presentation().chrome.status_items.get(&id) {
+            title = entry.name.clone();
+        }
+    });
+    title
 }
 
 /// Answer a `Reopen`.

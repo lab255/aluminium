@@ -125,6 +125,16 @@ pub struct OverlayHandle {
     on_close: Option<Rc<dyn Fn()>>,
     /// A popover's anchor and where focus goes when it closes.
     focus: Option<(Option<FocusHandle>, FocusOnClose)>,
+    /// A status item's popover: its own window, not the overlay layer.
+    window: Option<Rc<StatusPopover>>,
+}
+
+/// A status item's popover window, as its handle sees it.
+#[derive(Default)]
+struct StatusPopover {
+    window: RefCell<Option<crate::runtime::WindowHandle>>,
+    /// Closed by the handle, by the user or by the window going.
+    closed: Cell<bool>,
 }
 
 impl OverlayHandle {
@@ -132,6 +142,18 @@ impl OverlayHandle {
     /// focus back ([`FocusOnClose`]) and runs its `on_dismiss`, once. Does
     /// nothing once closed.
     pub fn close(&self) {
+        if let Some(popover) = &self.window {
+            if !popover.closed.replace(true) {
+                let window = popover.window.borrow().clone();
+                if let Some(window) = window {
+                    window.close();
+                }
+                if let Some(f) = &self.on_close {
+                    crate::reactive::batch(|| f());
+                }
+            }
+            return;
+        }
         let refocus = self.mount.holds_focus();
         if self.mount.close() {
             if refocus {
@@ -150,7 +172,10 @@ impl OverlayHandle {
 
     /// Whether the overlay is still shown.
     pub fn is_open(&self) -> bool {
-        self.mount.is_open()
+        match &self.window {
+            Some(popover) => !popover.closed.get(),
+            None => self.mount.is_open(),
+        }
     }
 }
 
@@ -395,6 +420,7 @@ pub fn show_overlay(
         mount,
         on_close: None,
         focus: None,
+        window: None,
     }
 }
 
@@ -450,6 +476,7 @@ pub fn show_modal_overlay(
         mount,
         on_close: None,
         focus: None,
+        window: None,
     }
 }
 
@@ -477,7 +504,11 @@ pub struct Popover {
     dismissal: Dismissal,
     on_dismiss: Option<Rc<dyn Fn()>>,
     focus_on_close: FocusOnClose,
+    size: (f32, f32),
 }
+
+/// The size of a status item's popover unless [`Popover::size`] says.
+pub const STATUS_POPOVER_SIZE: (f32, f32) = (320.0, 240.0);
 
 impl Popover {
     pub fn new(content: impl Fn() -> View + 'static) -> Self {
@@ -488,6 +519,7 @@ impl Popover {
             dismissal: Dismissal::default(),
             on_dismiss: None,
             focus_on_close: FocusOnClose::default(),
+            size: STATUS_POPOVER_SIZE,
         }
     }
 
@@ -519,6 +551,14 @@ impl Popover {
         self
     }
 
+    /// The size of a status item's popover, which is a window of its own
+    /// ([`Popover::show`]); [`STATUS_POPOVER_SIZE`] by default. A popover
+    /// in a window sizes itself to its content and ignores this.
+    pub fn size(mut self, width: f32, height: f32) -> Self {
+        self.size = (width, height);
+        self
+    }
+
     /// Run `f` once when the popover goes, however it is dismissed.
     pub fn on_dismiss(mut self, f: impl Fn() + 'static) -> Self {
         self.on_dismiss = Some(Rc::new(f));
@@ -526,6 +566,21 @@ impl Popover {
     }
 
     /// Show it on the current window's overlay layer.
+    ///
+    /// From a status item's click handler, which has no window, it is the
+    /// item's popover: a window of its own, of [`Popover::size`], hanging
+    /// from the item ([`WindowPlacement::StatusItem`]). On a backend with
+    /// [`Capabilities::status_item_popover`] (macOS) that window is a
+    /// popover panel; elsewhere it is a small window near the item, with a
+    /// close button when a click outside dismisses it. Either way it is
+    /// dismissed as [`Popover::dismissal`] says, a click outside being the
+    /// window losing the keyboard (a click in another window or app). When
+    /// it closes, the keyboard goes back to the app that had it before;
+    /// [`Popover::focus_on_close`] and the anchor do not apply. If the
+    /// item moves or goes away while it is open, it stays where it opened.
+    ///
+    /// [`WindowPlacement::StatusItem`]: crate::protocol::WindowPlacement::StatusItem
+    /// [`Capabilities::status_item_popover`]: crate::Capabilities::status_item_popover
     pub fn show(self) -> OverlayHandle {
         let Popover {
             content,
@@ -534,20 +589,25 @@ impl Popover {
             dismissal,
             on_dismiss,
             focus_on_close,
+            size: window_size,
         } = self;
         let anchor_focus = anchor.clone();
         let Some(window) = current_window() else {
-            // A status item's handler, say, has no window to show it in.
-            // A popover anchored to a status item needs its own
-            // presentation (not yet in the protocol): show nothing.
+            if let Some(item) = super::chrome::clicked_status_item() {
+                return show_on_status_item(item, content, dismissal, on_dismiss, window_size);
+            }
+            // Outside any window and any status item's handler there is
+            // nowhere to show it.
             eprintln!(
-                "aluminium: Popover::show() outside a window's build or events shows nothing \
-                 (popovers live in a window's overlay layer)"
+                "aluminium: Popover::show() outside a window's build or events, and outside a \
+                 status item's click handler, shows nothing (popovers live in a window's \
+                 overlay layer)"
             );
             return OverlayHandle {
                 mount: OverlayMount::closed(),
                 on_close: None,
                 focus: None,
+                window: None,
             };
         };
         let size = window_size_signal(window);
@@ -630,10 +690,98 @@ impl Popover {
             mount,
             on_close: on_dismiss,
             focus: Some((anchor_focus, focus_on_close)),
+            window: None,
         };
         *slot.borrow_mut() = Some(handle.clone());
         handle
     }
+}
+
+/// A status item's popover: `content` in a window of its own hanging from
+/// item `id` (see [`Popover::show`]).
+fn show_on_status_item(
+    id: crate::protocol::StatusItemId,
+    content: Rc<dyn Fn() -> View>,
+    dismissal: Dismissal,
+    on_dismiss: Option<Rc<dyn Fn()>>,
+    (width, height): (f32, f32),
+) -> OverlayHandle {
+    let (popover, roles) = crate::runtime::with_current_host(|host, _, _| {
+        let caps = host.capabilities();
+        (caps.status_item_popover, caps.surface_button_roles)
+    })
+    .unwrap_or((false, false));
+    let state = Rc::new(StatusPopover::default());
+    // The handle is known only after opening; the views reach it here.
+    let slot: Rc<RefCell<Option<OverlayHandle>>> = Rc::default();
+    let builder = {
+        let (state, slot, on_dismiss) = (state.clone(), slot.clone(), on_dismiss.clone());
+        move || -> View {
+            // Closed by the user (the window lost the keyboard, its close
+            // button) or by the app's quitting: the handle hears of it.
+            let (state, on_dismiss) = (state.clone(), on_dismiss.clone());
+            crate::reactive::on_cleanup(move || {
+                if !state.closed.replace(true) {
+                    if let Some(f) = on_dismiss {
+                        crate::reactive::batch(|| f());
+                    }
+                }
+            });
+            let escape = {
+                let slot = slot.clone();
+                move || {
+                    let handle = slot.borrow().clone();
+                    if let Some(handle) = handle {
+                        handle.close();
+                    }
+                }
+            };
+            let mut panel = Surface::new().padding(12.0).autofocus().child(content());
+            panel.el_mut().style.flex_grow = 1.0;
+            if popover {
+                panel = panel.role(SurfaceRole::Popover);
+            }
+            let mut layer = Column::new().grow();
+            if roles {
+                panel = panel.focusable(true);
+                if dismissal.escape() {
+                    layer = layer.child(key_surface(ButtonRole::Cancel, escape));
+                }
+            } else if dismissal.escape() {
+                panel = panel.on_key_down(move |key, _| {
+                    if key == Key::Escape {
+                        escape();
+                    }
+                });
+            }
+            layer.child(panel).into()
+        }
+    };
+    let window = crate::app::Window::new(super::chrome::status_item_title(id), builder)
+        .size(width, height)
+        .resizable(false)
+        .minimizable(false)
+        .zoomable(false)
+        // A click outside is the window losing the keyboard, which the
+        // backend asks as a close: refused unless it dismisses.
+        .closable(dismissal.outside())
+        .activation(crate::protocol::WindowActivation::Always)
+        .placement(crate::protocol::WindowPlacement::StatusItem { id });
+    let handle = OverlayHandle {
+        mount: OverlayMount::closed(),
+        on_close: on_dismiss,
+        focus: None,
+        window: Some(state.clone()),
+    };
+    match crate::runtime::try_open_window(window) {
+        Ok(window) => *state.window.borrow_mut() = Some(window),
+        Err(error) => {
+            eprintln!("aluminium: a status item's popover did not open: {error}");
+            state.closed.set(true);
+        }
+    }
+    *slot.borrow_mut() = Some(handle.clone());
+    handle
 }
 
 #[cfg(test)]

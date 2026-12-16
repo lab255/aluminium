@@ -536,6 +536,9 @@ pub fn headless_capabilities() -> Capabilities {
         web_view_failures: true,
         standard_menu_bar: true,
         slider_step: true,
+        // Wave 5 phase 5b-7: recorded (`FakeWindow::placement`) and
+        // modelled (`HeadlessUi::resign_key`).
+        status_item_popover: true,
         // WS-9 Phase D: recorded on the `FakeWindow`.
         window_background_updates: true,
         ..Capabilities::default()
@@ -1578,6 +1581,20 @@ impl HeadlessUi {
             return;
         }
         self.event(Event::WindowCloseRequested { window });
+    }
+
+    /// Simulate the window losing the keyboard to another window or app.
+    /// A status item's popover ([`WindowPlacement::StatusItem`]) is then
+    /// asked to close, closable or not, as a backend asks; other windows
+    /// hear nothing.
+    pub fn resign_key(&mut self, window: WindowId) {
+        let popover = self
+            .windows
+            .get(&window)
+            .is_some_and(|w| w.open && matches!(w.placement, WindowPlacement::StatusItem { .. }));
+        if popover {
+            self.event(Event::WindowCloseRequested { window });
+        }
     }
 
     /// Simulate the user minimising the window. Returns whether it did: not

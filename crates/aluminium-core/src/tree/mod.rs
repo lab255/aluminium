@@ -136,7 +136,10 @@ pub(crate) use store::{TextOutcome, Tree};
 /// applies to a slider, and so are the capabilities `window_controls`,
 /// `window_placement`, `in_window_alerts`, `alert_suppression`,
 /// `web_view_failures`, `standard_menu_bar` and `slider_step`.
-pub const PROTOCOL_VERSION: u32 = 13;
+///
+/// Version 14 (wave 5, phase 5b-7): `WindowPlacement::StatusItem` and the
+/// capability `status_item_popover` are new.
+pub const PROTOCOL_VERSION: u32 = 14;
 
 /// A node, named by the client. Ids are allocated by the client and never
 /// reused. Ids with the top bit set are reserved for the core's own Rust

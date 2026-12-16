@@ -984,33 +984,177 @@ fn a_status_item_with_a_menu_opens_it_instead_of_reporting_a_click() {
     assert_eq!(*events.borrow(), ["plain Primary", "plain Secondary"]);
 }
 
-#[test]
-fn a_popover_shown_from_a_windowless_status_item_is_a_no_op() {
-    use aluminium_core::inspect::BackendTestDriver;
-    use aluminium_core::{ActivationPolicy, PointerButton, StatusItem};
-    let shown: Rc<RefCell<Option<bool>>> = Rc::default();
-    let s = shown.clone();
-    let mut ui = HeadlessUi::new(
+/// An accessory app with no window and one status item, "Appliance",
+/// whose click shows a popover dismissed as `dismissal` says. The handle
+/// and how many times `on_dismiss` ran are returned for the test to read.
+#[allow(clippy::type_complexity)]
+fn status_popover_app(
+    caps: aluminium_core::Capabilities,
+    dismissal: aluminium_core::Dismissal,
+) -> (
+    HeadlessUi,
+    aluminium_core::protocol::StatusItemId,
+    Rc<RefCell<Option<aluminium_core::OverlayHandle>>>,
+    Rc<Cell<u32>>,
+) {
+    use aluminium_core::{ActivationPolicy, StatusItem};
+    let handle: Rc<RefCell<Option<aluminium_core::OverlayHandle>>> = Rc::default();
+    let dismissed = Rc::new(Cell::new(0));
+    let (h, d) = (handle.clone(), dismissed.clone());
+    let core = UiCore::new(
         App::new()
             .activation_policy(ActivationPolicy::Accessory)
             .status_item(move || {
-                let s = s.clone();
-                StatusItem::new("Appliance").on_click(move |_| {
-                    let handle =
-                        aluminium_core::Popover::new(|| Text::new("Details").into()).show();
-                    *s.borrow_mut() = Some(handle.is_open());
-                    handle.close();
-                })
+                let (h, d) = (h.clone(), d.clone());
+                StatusItem::new("Appliance")
+                    .tooltip("Appliance status")
+                    .on_click(move |_| {
+                        let (d, slot) = (d.clone(), h.clone());
+                        let shown = aluminium_core::Popover::new(move || {
+                            let slot = slot.clone();
+                            aluminium_core::view::Column::new()
+                                .child(Text::new("Details"))
+                                .child(TextInput::new().test_id("note"))
+                                .child(Button::new("Done").on_click(move || {
+                                    let shown = slot.borrow().clone();
+                                    if let Some(shown) = shown {
+                                        shown.close();
+                                    }
+                                }))
+                                .into()
+                        })
+                        .dismissal(dismissal)
+                        .size(280.0, 160.0)
+                        .on_dismiss(move || d.set(d.get() + 1))
+                        .show();
+                        *h.borrow_mut() = Some(shown);
+                    })
             }),
     );
+    core.set_measurer(aluminium_core::HeuristicMeasurer);
+    let mut ui = HeadlessUi::from_core(core, caps);
+    let batch = ui.core().init();
+    ui.apply_mutations(batch);
     let (id, _) = ui.status_item("Appliance").unwrap();
+    (ui, id, handle, dismissed)
+}
+
+/// The one open window, the status item's popover.
+fn popover_window(ui: &HeadlessUi) -> WindowId {
+    let open: Vec<WindowId> = ui
+        .windows
+        .iter()
+        .filter(|(_, w)| w.open)
+        .map(|(id, _)| *id)
+        .collect();
+    assert_eq!(open.len(), 1, "one window open: {open:?}");
+    open[0]
+}
+
+#[test]
+fn a_popover_shown_from_a_status_item_hangs_from_it_in_a_window_of_its_own() {
+    use aluminium_core::inspect::BackendTestDriver;
+    use aluminium_core::protocol::{WindowActivation, WindowPlacement};
+    use aluminium_core::{Dismissal, PointerButton};
+    let (mut ui, id, handle, dismissed) =
+        status_popover_app(headless_capabilities(), Dismissal::OutsideOrEscape);
     BackendTestDriver::click_status_item(&mut ui, id, PointerButton::Primary).unwrap();
-    assert_eq!(
-        *shown.borrow(),
-        Some(false),
-        "the handler ran on, holding a closed handle"
+    let window = popover_window(&ui);
+    let w = &ui.windows[&window];
+    assert_eq!(w.placement, WindowPlacement::StatusItem { id });
+    assert_eq!((w.width, w.height), (280.0, 160.0), "Popover::size");
+    assert_eq!(w.title, "Appliance status", "named by the item's tooltip");
+    assert_eq!(w.activation, WindowActivation::Always);
+    assert!(!w.controls.resizable && !w.controls.minimizable && !w.controls.zoomable);
+    assert!(w.controls.closable, "a click outside dismisses: closable");
+    assert!(ui.find_by_text("Details").is_some());
+    assert!(handle.borrow().as_ref().unwrap().is_open());
+    assert_eq!(dismissed.get(), 0);
+}
+
+#[test]
+fn a_status_items_popover_closes_when_it_loses_the_keyboard_and_the_app_runs_on() {
+    use aluminium_core::inspect::BackendTestDriver;
+    use aluminium_core::{Dismissal, PointerButton};
+    let (mut ui, id, handle, dismissed) =
+        status_popover_app(headless_capabilities(), Dismissal::OutsideOrEscape);
+    BackendTestDriver::click_status_item(&mut ui, id, PointerButton::Primary).unwrap();
+    let window = popover_window(&ui);
+    ui.resign_key(window);
+    assert!(!ui.windows[&window].open, "a click outside closed it");
+    assert!(!handle.borrow().as_ref().unwrap().is_open());
+    assert_eq!(dismissed.get(), 1, "on_dismiss ran once");
+    assert!(
+        !ui.is_quit(),
+        "a popover's window closing is not the app's last window closing"
     );
+    // Again, and this time Escape from the text field in it.
+    BackendTestDriver::click_status_item(&mut ui, id, PointerButton::Primary).unwrap();
+    let window = popover_window(&ui);
+    let note = ui.find_by_test_id("note").unwrap();
+    ui.focus(note);
+    ui.press_key(window, Key::Escape, Modifiers::NONE);
+    assert!(!ui.windows[&window].open, "Escape closed it");
+    assert_eq!(dismissed.get(), 2);
     assert!(!ui.is_quit());
+}
+
+#[test]
+fn a_status_items_popover_is_dismissed_only_as_its_dismissal_says() {
+    use aluminium_core::inspect::BackendTestDriver;
+    use aluminium_core::{Dismissal, PointerButton};
+    // Escape only: losing the keyboard leaves it open (and the user has no
+    // close button to reach for), Escape closes it.
+    let (mut ui, id, _, dismissed) =
+        status_popover_app(headless_capabilities(), Dismissal::EscapeOnly);
+    BackendTestDriver::click_status_item(&mut ui, id, PointerButton::Primary).unwrap();
+    let window = popover_window(&ui);
+    assert!(!ui.windows[&window].controls.closable);
+    ui.resign_key(window);
+    assert!(ui.windows[&window].open, "a click outside does not dismiss");
+    ui.press_key(window, Key::Escape, Modifiers::NONE);
+    assert!(!ui.windows[&window].open, "Escape does");
+    assert_eq!(dismissed.get(), 1);
+    // Explicit: neither; the app closes it.
+    let (mut ui, id, handle, dismissed) =
+        status_popover_app(headless_capabilities(), Dismissal::Explicit);
+    BackendTestDriver::click_status_item(&mut ui, id, PointerButton::Primary).unwrap();
+    let window = popover_window(&ui);
+    ui.resign_key(window);
+    ui.press_key(window, Key::Escape, Modifiers::NONE);
+    assert!(
+        ui.windows[&window].open,
+        "neither a click outside nor Escape"
+    );
+    ui.click("Done");
+    assert!(!ui.windows[&window].open, "the app closed it");
+    assert!(!handle.borrow().as_ref().unwrap().is_open());
+    assert_eq!(dismissed.get(), 1, "once, however it went");
+    assert!(!ui.is_quit());
+}
+
+#[test]
+fn a_status_items_popover_is_a_popover_panel_only_where_the_backend_has_one() {
+    use aluminium_core::inspect::BackendTestDriver;
+    use aluminium_core::protocol::SurfaceRole;
+    use aluminium_core::{Dismissal, PointerButton};
+    let role = |popover: bool| {
+        let mut caps = headless_capabilities();
+        caps.surface_roles = true;
+        caps.status_item_popover = popover;
+        let (mut ui, id, ..) = status_popover_app(caps, Dismissal::OutsideOrEscape);
+        BackendTestDriver::click_status_item(&mut ui, id, PointerButton::Primary).unwrap();
+        let window = popover_window(&ui);
+        let roles: Vec<SurfaceRole> = ui
+            .widgets
+            .iter()
+            .filter(|(id, _)| ui.window_of(**id) == window)
+            .filter_map(|(_, w)| w.chrome.surface_role)
+            .collect();
+        roles
+    };
+    assert_eq!(role(true), vec![SurfaceRole::Popover]);
+    assert_eq!(role(false), Vec::new(), "a small ordinary window");
 }
 
 #[test]

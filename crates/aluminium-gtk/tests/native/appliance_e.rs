@@ -271,8 +271,8 @@ pub const CASES: &[Case] = &[
         status_a_rebuilt_item_keeps_its_name_and_a_removed_one_leaves_the_bus,
     ),
     (
-        "status_a_windowless_popover_from_a_status_item_is_a_no_op",
-        status_a_windowless_popover_from_a_status_item_is_a_no_op,
+        "status_a_windowless_popover_from_a_status_item_opens_its_own_window",
+        status_a_windowless_popover_from_a_status_item_opens_its_own_window,
     ),
     (
         "status_a_status_item_app_stays_running_and_quits_from_its_menu",
@@ -2366,11 +2366,11 @@ fn status_a_rebuilt_item_keeps_its_name_and_a_removed_one_leaves_the_bus() {
     assert!(!name_has_owner(&name), "the item left the bus with the app");
 }
 
-/// The windowless popover stays a logged no-op (the overlay contract
-/// needs a window to draw in): showing one from a status item's click
-/// returns a closed handle and nothing breaks. No companion window is
-/// shown, and this does not test one.
-fn status_a_windowless_popover_from_a_status_item_is_a_no_op() {
+/// A popover shown from a status item's click, which has no window, is
+/// the item's own small window (phase 5b-7; `status_popover.rs` tests its
+/// placement and dismissal): the handle is open, the window shows the
+/// content, and the app runs on.
+fn status_a_windowless_popover_from_a_status_item_opens_its_own_window() {
     let _watcher = Watcher::start();
     let shown = Rc::new(Cell::new(None::<bool>));
     let s = shown.clone();
@@ -2388,7 +2388,11 @@ fn status_a_windowless_popover_from_a_status_item_is_a_no_op() {
     driver
         .click_status_item(ITEM, PointerButton::Primary)
         .expect("click");
-    assert_eq!(shown.get(), Some(false), "a closed handle, no panic");
+    driver.pump(SETTLE);
+    assert_eq!(shown.get(), Some(true), "an open handle");
+    let window = driver.window(WindowId(1)).expect("the popover's window");
+    assert_eq!(window.title().as_deref(), Some("Appliance"));
+    assert!(find_text(&driver, "Details").is_some(), "its content");
     assert!(!driver.is_quit());
 }
 

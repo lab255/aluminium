@@ -1,0 +1,273 @@
+//! A status item's popover (`WindowPlacement::StatusItem`,
+//! `status_item_popover`): a borderless panel under the item, closed when
+//! it loses key as its dismissal says, announced as a dialog the item
+//! links to. See "Status item popovers" in `docs/BACKEND_CONTRACT.md`.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::time::Duration;
+
+use aluminium_core::inspect::BackendTestDriver;
+use aluminium_core::prelude::*;
+use aluminium_core::protocol::{Mutation, StatusItemId};
+use aluminium_core::{Dismissal, Key, Modifiers, OverlayHandle, Popover, WindowId};
+use aluminium_macos::MacosTestDriver;
+
+use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
+use objc2::MainThreadMarker;
+use objc2_app_kit::{NSAccessibility, NSWindow, NSWindowStyleMask};
+use objc2_foundation::NSRect;
+
+use super::common::{driver, SETTLE};
+
+pub const TESTS: &[(&str, fn())] = &[
+    (
+        "status_popover::a_status_items_popover_is_a_dialog_panel_hanging_from_the_item",
+        a_status_items_popover_is_a_dialog_panel_hanging_from_the_item,
+    ),
+    (
+        "status_popover::a_status_items_popover_closes_when_another_window_takes_key",
+        a_status_items_popover_closes_when_another_window_takes_key,
+    ),
+    (
+        "status_popover::a_popover_that_escape_only_dismisses_stays_when_it_loses_key",
+        a_popover_that_escape_only_dismisses_stays_when_it_loses_key,
+    ),
+    (
+        "status_popover::a_popover_stays_where_it_opened_when_its_item_goes_away",
+        a_popover_stays_where_it_opened_when_its_item_goes_away,
+    ),
+];
+
+fn mtm() -> MainThreadMarker {
+    MainThreadMarker::new().expect("main thread")
+}
+
+/// The popover's window: the first the app opens.
+const PANEL: WindowId = WindowId(2);
+/// The app's own window, opened at launch.
+const HOST: WindowId = WindowId(1);
+
+struct Shown {
+    handle: Rc<RefCell<Option<OverlayHandle>>>,
+    dismissed: Rc<Cell<u32>>,
+}
+
+/// An accessory app with a small host window and one status item whose
+/// click shows a popover with a text field, dismissed as `dismissal` says.
+fn popover_app(dismissal: Dismissal) -> (MacosTestDriver, StatusItemId, Shown) {
+    let handle: Rc<RefCell<Option<OverlayHandle>>> = Rc::default();
+    let dismissed = Rc::new(Cell::new(0));
+    let (h, d) = (handle.clone(), dismissed.clone());
+    let driver = driver(
+        App::new()
+            .activation_policy(aluminium_core::ActivationPolicy::Accessory)
+            .quit_on_last_window_closed(false)
+            .window(Window::new("Host", || Text::new("host").into()).size(240.0, 80.0))
+            .status_item(move || {
+                let (h, d) = (h.clone(), d.clone());
+                StatusItem::new("Panel")
+                    .tooltip("Panel status")
+                    .on_click(move |_| {
+                        let d = d.clone();
+                        let shown = Popover::new(|| {
+                            Column::new()
+                                .child(Text::new("Details"))
+                                .child(TextInput::new().a11y_label("Note"))
+                                .into()
+                        })
+                        .dismissal(dismissal)
+                        .size(240.0, 120.0)
+                        .on_dismiss(move || d.set(d.get() + 1))
+                        .show();
+                        *h.borrow_mut() = Some(shown);
+                    })
+            }),
+    );
+    let ids = driver.status_item_ids();
+    assert_eq!(ids.len(), 1, "one status item: {ids:?}");
+    (driver, ids[0], Shown { handle, dismissed })
+}
+
+/// Click the item and wait for its panel to be key.
+fn open(driver: &mut MacosTestDriver, item: StatusItemId) -> Retained<NSWindow> {
+    driver
+        .click_status_item(item, PointerButton::Primary)
+        .expect("the item takes the click");
+    let key = driver.pump_until(Duration::from_secs(5), |d| {
+        d.window(PANEL).is_some_and(|w| w.isKeyWindow())
+    });
+    let panel = driver.window(PANEL).expect("the popover's window opened");
+    assert!(key, "the panel is key");
+    panel
+}
+
+/// The item's button on screen, while it is shown.
+fn button_frame(driver: &MacosTestDriver, item: StatusItemId) -> Option<NSRect> {
+    let item = driver.status_item(item)?;
+    let button = item.button(mtm())?;
+    let window = button.window()?;
+    let rect = window.convertRectToScreen(button.convertRect_toView(button.bounds(), None));
+    let display = window.screen()?.frame();
+    // An item the system never placed (as in a test process) has its
+    // button off the display's edge.
+    let on = rect.origin.y >= display.origin.y
+        && rect.origin.y + rect.size.height <= display.origin.y + display.size.height
+        && rect.origin.x >= display.origin.x
+        && rect.origin.x + rect.size.width <= display.origin.x + display.size.width;
+    (window.isVisible() && on).then_some(rect)
+}
+
+fn a_status_items_popover_is_a_dialog_panel_hanging_from_the_item() {
+    let (mut driver, item, shown) = popover_app(Dismissal::OutsideOrEscape);
+    let panel = open(&mut driver, item);
+    assert!(
+        !panel.styleMask().contains(NSWindowStyleMask::Titled),
+        "no title bar"
+    );
+    assert!(!panel.isOpaque(), "the popover surface paints the panel");
+    assert!(panel.hasShadow());
+    assert!(panel.isExcludedFromWindowsMenu());
+    assert_eq!(panel.level(), 101, "the pop-up menu level");
+    // Assistive apps: a dialog of the app, named, reached from the item.
+    assert_eq!(
+        panel
+            .accessibilitySubrole()
+            .map(|s| s.to_string())
+            .as_deref(),
+        Some("AXDialog")
+    );
+    assert_eq!(
+        panel.accessibilityTitle().map(|s| s.to_string()).as_deref(),
+        Some("Panel status"),
+        "named by the item's tooltip"
+    );
+    let button = driver
+        .status_item(item)
+        .and_then(|i| i.button(mtm()))
+        .expect("the item's button");
+    let linked = button
+        .accessibilityLinkedUIElements()
+        .expect("linked elements");
+    let panel_ptr = Retained::as_ptr(&panel).cast::<AnyObject>();
+    assert!(
+        linked
+            .iter()
+            .any(|e| std::ptr::eq(Retained::as_ptr(&e), panel_ptr)),
+        "the item's button links to the panel"
+    );
+    // Where: under the item, its leading edge at the button's (inside the
+    // work area); centred when the button is not on screen.
+    let frame = panel.frame();
+    match button_frame(&driver, item) {
+        Some(button) => {
+            let gap = button.origin.y - (frame.origin.y + frame.size.height);
+            assert!((gap - 4.0).abs() < 1.0, "4 pt below the item: {gap}");
+            let area = panel.screen().expect("on a display").visibleFrame();
+            let lead = button
+                .origin
+                .x
+                .min(area.origin.x + area.size.width - frame.size.width);
+            assert!(
+                (frame.origin.x - lead).abs() < 1.0,
+                "leading edge at the item's: {} vs {lead}",
+                frame.origin.x
+            );
+        }
+        None => {
+            // Not placed (a test process's item): centred, as AppKit
+            // centres, a little above the middle of the work area.
+            let area = panel.screen().expect("on a display").visibleFrame();
+            let middle = area.origin.x + (area.size.width - frame.size.width) / 2.0;
+            assert!(
+                (frame.origin.x - middle).abs() < 1.0,
+                "centred: {} vs {middle}",
+                frame.origin.x
+            );
+        }
+    }
+    assert!(shown.handle.borrow().as_ref().unwrap().is_open());
+    // Escape closes it, once.
+    driver
+        .key_press(PANEL, Key::Escape, Modifiers::NONE)
+        .expect("Escape");
+    driver.pump(SETTLE);
+    assert!(driver.window(PANEL).is_none(), "Escape closed it");
+    assert_eq!(shown.dismissed.get(), 1);
+    assert!(
+        button
+            .accessibilityLinkedUIElements()
+            .is_none_or(|l| l.is_empty()),
+        "the link goes with the panel"
+    );
+}
+
+fn a_status_items_popover_closes_when_another_window_takes_key() {
+    let (mut driver, item, shown) = popover_app(Dismissal::OutsideOrEscape);
+    let _panel = open(&mut driver, item);
+    let host = driver.window(HOST).expect("the host window");
+    host.makeKeyAndOrderFront(None);
+    let closed = driver.pump_until(Duration::from_secs(5), |d| d.window(PANEL).is_none());
+    assert!(closed, "losing key closed it");
+    assert_eq!(shown.dismissed.get(), 1, "on_dismiss ran once");
+    assert!(!shown.handle.borrow().as_ref().unwrap().is_open());
+    assert!(host.isKeyWindow(), "the window the user went to keeps key");
+}
+
+fn a_popover_that_escape_only_dismisses_stays_when_it_loses_key() {
+    let (mut driver, item, shown) = popover_app(Dismissal::EscapeOnly);
+    let panel = open(&mut driver, item);
+    let host = driver.window(HOST).expect("the host window");
+    host.makeKeyAndOrderFront(None);
+    driver.run_for(Duration::from_millis(300));
+    assert!(driver.window(PANEL).is_some(), "still open");
+    assert!(panel.isVisible());
+    assert_eq!(shown.dismissed.get(), 0);
+    panel.makeKeyAndOrderFront(None);
+    driver.pump(SETTLE);
+    driver
+        .key_press(PANEL, Key::Escape, Modifiers::NONE)
+        .expect("Escape");
+    driver.pump(SETTLE);
+    assert!(driver.window(PANEL).is_none(), "Escape closes it");
+    assert_eq!(shown.dismissed.get(), 1);
+}
+
+fn a_popover_stays_where_it_opened_when_its_item_goes_away() {
+    let (mut driver, item, shown) = popover_app(Dismissal::OutsideOrEscape);
+    let panel = open(&mut driver, item);
+    let before = panel.frame();
+    driver.apply(vec![Mutation::SetStatusItem {
+        id: item,
+        item: None,
+    }]);
+    driver.run_for(Duration::from_millis(300));
+    assert!(driver.status_item(item).is_none(), "the item is gone");
+    assert!(driver.window(PANEL).is_some(), "the panel stays open");
+    assert!(panel.isKeyWindow(), "and keeps the keyboard");
+    let after = panel.frame();
+    assert_eq!(
+        (
+            after.origin.x,
+            after.origin.y,
+            after.size.width,
+            after.size.height
+        ),
+        (
+            before.origin.x,
+            before.origin.y,
+            before.size.width,
+            before.size.height
+        ),
+        "where it opened"
+    );
+    assert_eq!(shown.dismissed.get(), 0);
+    // It is still dismissed as before.
+    driver
+        .key_press(PANEL, Key::Escape, Modifiers::NONE)
+        .expect("Escape");
+    driver.pump(SETTLE);
+    assert!(driver.window(PANEL).is_none());
+    assert_eq!(shown.dismissed.get(), 1);
+}
