@@ -99,5 +99,7 @@ pub(crate) fn declared(alerts: bool, surface_opacity: bool, web_view: bool) -> C
     // `chrome.rs`) and placement (`dispatch::place_window`).
     c.window_controls = true;
     c.window_placement = true;
+    // The task dialog's verification checkbox (`alerts.rs`).
+    c.alert_suppression = alerts;
     c
 }

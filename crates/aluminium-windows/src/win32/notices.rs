@@ -81,6 +81,8 @@ struct LinkState {
     /// The dialog is gone; `button` is what it reported.
     done: bool,
     button: Option<usize>,
+    /// The "Don't ask again" checkbox as it closed.
+    suppressed: bool,
 }
 
 impl Link {
@@ -144,13 +146,14 @@ pub(super) fn show(shared: &Rc<Shared>, alert: PendingAlert, owner: Option<HWND>
     let hinstance = shared.hinstance.0 as isize;
     let of_thread = link.clone();
     let run = move || {
-        let button = run(
+        let (button, suppressed) = run(
             &content, &of_thread, hinstance, owner, quiet, prohibited, answering,
         );
         {
             let mut state = of_thread.lock();
             state.dialog = 0;
             state.button = button;
+            state.suppressed = suppressed;
             state.done = true;
         }
         // SAFETY: a post, which accepts any handle.
@@ -175,7 +178,7 @@ pub(super) fn show(shared: &Rc<Shared>, alert: PendingAlert, owner: Option<HWND>
             Event::AlertCompleted {
                 id: alert.id,
                 button: None,
-                suppressed: false,
+                suppressed: alert.unshown_suppressed(),
             },
         ),
     }
@@ -195,7 +198,7 @@ pub(super) fn report(shared: &Rc<Shared>) {
             Event::AlertCompleted {
                 id: notice.id,
                 button: notice.link.get().button,
-                suppressed: false,
+                suppressed: notice.link.get().suppressed,
             },
         );
     }
@@ -299,12 +302,14 @@ fn run(
     quiet: bool,
     prohibited: bool,
     answering: Answering,
-) -> Option<usize> {
+) -> (Option<usize>, bool) {
     if link.get().cancelled {
-        return None;
+        return (None, content.suppressed(None));
     }
     // Activation contexts are per thread: this one needs comctl32 6.0 too.
-    let _styles = VisualStyles::activate().ok()?;
+    let Ok(_styles) = VisualStyles::activate() else {
+        return (None, content.suppressed(None));
+    };
     let _keys = content
         .no_default()
         .then(|| DialogKeys::install(None, true));
@@ -325,10 +330,12 @@ fn run(
         callback,
         &data as *const CallbackData as isize,
     );
+    let suppressed = content.suppressed(pressed.map(|(_, verified)| verified));
     if data.answering.gave_up() {
-        return None;
+        return (None, suppressed);
     }
-    pressed.and_then(|pressed| content.reported(pressed))
+    let button = pressed.and_then(|(pressed, _)| content.reported(pressed));
+    (button, suppressed)
 }
 
 unsafe extern "system" fn callback(

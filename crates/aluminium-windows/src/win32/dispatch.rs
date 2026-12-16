@@ -283,6 +283,7 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
                 message,
                 buttons,
                 behavior,
+                suppression,
                 ..
             } => super::alerts::request(
                 shared,
@@ -294,6 +295,7 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
                     message,
                     buttons,
                     behavior,
+                    suppression,
                 },
             ),
             Mutation::ShowAppAlert {
@@ -303,6 +305,7 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
                 message,
                 buttons,
                 behavior,
+                suppression,
                 ..
             } => super::alerts::request(
                 shared,
@@ -314,6 +317,7 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
                     message,
                     buttons,
                     behavior,
+                    suppression,
                 },
             ),
             Mutation::FocusWindow { window } => {

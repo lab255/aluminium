@@ -84,6 +84,8 @@ mod tests;
 #[cfg(test)]
 mod tests_alert_behavior;
 #[cfg(test)]
+mod tests_alert_suppression;
+#[cfg(test)]
 mod tests_alerts;
 #[cfg(test)]
 mod tests_appearance;
