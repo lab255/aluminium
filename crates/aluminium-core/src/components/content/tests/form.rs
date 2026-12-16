@@ -1832,7 +1832,7 @@ fn a_grouped_rows_label_text_starts_at_the_row_inset() {
             run(theme(), 560.0, 400.0, move || {
                 Page::new()
                     .child(Form::new().style(FormStyle::Grouped).section(
-                        Section::untitled().field(Field::new("Name", || TextInput::new())),
+                        Section::untitled().field(Field::new("Name", TextInput::new)),
                     ))
                     .into()
             });
@@ -2050,7 +2050,7 @@ fn a_groups_title_content_and_label_column_meet_their_edges_by_their_text() {
             Page::new()
                 .child(Group::new("Title").child(Text::new("inside")).child(
                     Form::new().style(FormStyle::Columns).section(
-                        Section::untitled().field(Field::new("Name", || TextInput::new())),
+                        Section::untitled().field(Field::new("Name", TextInput::new)),
                     ),
                 ))
                 .into()
