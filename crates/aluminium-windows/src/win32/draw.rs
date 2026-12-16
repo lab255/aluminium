@@ -1083,7 +1083,12 @@ pub(super) fn paint_marks(shared: &Shared, hdc: HDC, rect: &RECT, marks: &[Mark]
                         let (w, h) = (inset.right - inset.left, inset.bottom - inset.top);
                         let r = fit_radii([(radius - half).max(0.0); 4], w, h);
                         let brush = target.CreateSolidColorBrush(&color(*c, 1.0), None)?;
-                        target.DrawGeometry(&rounded_path(factory, inset, r)?, &brush, *width, None);
+                        target.DrawGeometry(
+                            &rounded_path(factory, inset, r)?,
+                            &brush,
+                            *width,
+                            None,
+                        );
                     }
                     Mark::Line {
                         from,

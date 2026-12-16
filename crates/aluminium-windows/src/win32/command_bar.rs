@@ -73,28 +73,27 @@ use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, S
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, ClientToScreen, CreateCompatibleDC, CreateSolidBrush, DeleteDC, DeleteObject,
-    DrawTextW, EndPaint, FillRect, GetTextExtentPoint32W, InvalidateRect, SelectObject,
-    SetBkColor, SetBkMode, SetTextColor, COLOR_BTNFACE, COLOR_BTNTEXT, COLOR_GRAYTEXT,
-    COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, COLOR_WINDOW, COLOR_WINDOWTEXT, DT_LEFT, DT_NOPREFIX,
-    DT_SINGLELINE, DT_VCENTER, HBRUSH, HDC, HFONT, PAINTSTRUCT, TRANSPARENT,
+    DrawTextW, EndPaint, FillRect, GetTextExtentPoint32W, InvalidateRect, SelectObject, SetBkColor,
+    SetBkMode, SetTextColor, COLOR_BTNFACE, COLOR_BTNTEXT, COLOR_GRAYTEXT, COLOR_HIGHLIGHT,
+    COLOR_HIGHLIGHTTEXT, COLOR_WINDOW, COLOR_WINDOWTEXT, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE,
+    DT_VCENTER, HBRUSH, HDC, HFONT, PAINTSTRUCT, TRANSPARENT,
 };
 use windows::Win32::UI::Controls::{EM_SETCUEBANNER, EM_SETSEL, WM_MOUSELEAVE};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    EnableWindow, GetCapture, GetFocus, IsWindowEnabled, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent,
-    TME_LEAVE, TRACKMOUSEEVENT,
+    EnableWindow, GetCapture, GetFocus, IsWindowEnabled, ReleaseCapture, SetCapture, SetFocus,
+    TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DestroyMenu, DestroyWindow, GetAncestor,
-    GetClientRect, GetNextDlgTabItem, GetWindowLongW, GetWindowRect,
-    IsWindowVisible, IsZoomed, PostMessageW, RegisterWindowMessageW, SendMessageW,
-    SetForegroundWindow, SetWindowLongW, SetWindowPos, ShowWindow, TrackPopupMenuEx,
-    ES_AUTOHSCROLL, GA_ROOT, GWL_STYLE, HMENU, HWND_TOP, MF_CHECKED, MF_GRAYED, MF_SEPARATOR,
-    MF_STRING, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE,
-    SW_SHOWNA, TPM_RETURNCMD, TPM_RIGHTALIGN, TPM_TOPALIGN, WINDOW_EX_STYLE, WINDOW_STYLE,
-    WM_CAPTURECHANGED, WM_COMMAND, WM_ERASEBKGND, WM_GETDLGCODE, WM_GETOBJECT,
-    WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_NULL, WM_PAINT, WM_PRINTCLIENT, WM_SETFOCUS, WM_SETFONT, WS_CHILD, WS_CLIPCHILDREN,
-    WS_CLIPSIBLINGS, WS_TABSTOP, WS_VISIBLE,
+    GetClientRect, GetNextDlgTabItem, GetWindowLongW, GetWindowRect, IsWindowVisible, IsZoomed,
+    PostMessageW, RegisterWindowMessageW, SendMessageW, SetForegroundWindow, SetWindowLongW,
+    SetWindowPos, ShowWindow, TrackPopupMenuEx, ES_AUTOHSCROLL, GA_ROOT, GWL_STYLE, HMENU,
+    HWND_TOP, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNA, TPM_RETURNCMD, TPM_RIGHTALIGN,
+    TPM_TOPALIGN, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CAPTURECHANGED, WM_COMMAND, WM_ERASEBKGND,
+    WM_GETDLGCODE, WM_GETOBJECT, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_NULL, WM_PAINT, WM_PRINTCLIENT, WM_SETFOCUS, WM_SETFONT, WS_CHILD,
+    WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_TABSTOP, WS_VISIBLE,
 };
 
 /// The bar's window class.
@@ -573,7 +572,12 @@ pub(super) fn set_item_state(
 
 /// `SetToolbarSearchText`: the search field shows `text`, not reported
 /// back, the caret at its end.
-pub(super) fn set_search_text(shared: &Rc<Shared>, window: WindowId, item: ToolbarItemId, text: &str) {
+pub(super) fn set_search_text(
+    shared: &Rc<Shared>,
+    window: WindowId,
+    item: ToolbarItemId,
+    text: &str,
+) {
     let edit = {
         let st = shared.state.borrow();
         let Some(bar) = bar_of(&st, window) else {
@@ -612,7 +616,10 @@ pub(super) fn focus_item(shared: &Rc<Shared>, window: WindowId, item: ToolbarIte
         let Some(bar) = w.bar.as_ref() else {
             return;
         };
-        let Some(index) = bar.index_of(item).filter(|i| Some(*i) == bar.search_index()) else {
+        let Some(index) = bar
+            .index_of(item)
+            .filter(|i| Some(*i) == bar.search_index())
+        else {
             return;
         };
         let collapsed = bar.layout.slot_of(index)
@@ -681,7 +688,13 @@ pub(super) fn relayout(shared: &Rc<Shared>, window: WindowId) {
         &items,
         to_pt(width_px, dpi),
         &|label: &str| measure(label),
-        expanded.then(|| items.iter().position(|i| matches!(i.kind, ToolbarItemKind::Search { .. }))).flatten(),
+        expanded
+            .then(|| {
+                items
+                    .iter()
+                    .position(|i| matches!(i.kind, ToolbarItemKind::Search { .. }))
+            })
+            .flatten(),
     );
     let changed = {
         let mut st = shared.state.borrow_mut();
@@ -841,9 +854,7 @@ fn update_tab_stop(shared: &Rc<Shared>, window: WindowId) {
             return;
         };
         let field = bar.layout.search_field().is_some()
-            && bar
-                .search_index()
-                .is_some_and(|i| bar.items[i].enabled);
+            && bar.search_index().is_some_and(|i| bar.items[i].enabled);
         (
             bar.hwnd,
             !bar.layout.focus_order(&bar.items).is_empty() || field,
@@ -1533,6 +1544,17 @@ fn bar_message(
             open_overflow(shared, window);
             Some(LRESULT(0))
         }
+        // UI Automation invoked an element of this layout (`wparam` is its
+        // index among the placed slots, `lparam` the layout's generation).
+        m if m == super::command_bar_uia::invoke_message() => {
+            let slot = bar_of(&shared.state.borrow(), window)
+                .filter(|bar| bar.generation == lparam.0 as u32)
+                .and_then(|bar| bar.layout.placed.get(wparam.0).map(|p| p.slot));
+            if let Some(slot) = slot {
+                activate(shared, window, slot, false);
+            }
+            Some(LRESULT(0))
+        }
         _ => None,
     }
 }
@@ -1583,9 +1605,7 @@ fn set_pointer(
 /// content it came from, and give it to the right part of the bar.
 fn on_focus(shared: &Rc<Shared>, window: WindowId, root: HWND, previous: HWND) {
     // SAFETY: plain query.
-    let shift = unsafe {
-        windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(0x10) < 0
-    };
+    let shift = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(0x10) < 0 };
     let (bar_hwnd, edit, has_items, field) = {
         let mut st = shared.state.borrow_mut();
         let Some(bar) = bar_mut(&mut st, window) else {
@@ -1645,14 +1665,7 @@ fn search_changed(shared: &Rc<Shared>, window: WindowId) {
         (bar.search, bar.items[index].id)
     };
     let text = super::widgets::get_window_text(edit);
-    dispatch_event(
-        shared,
-        Event::ToolbarSearchChanged {
-            window,
-            item,
-            text,
-        },
-    );
+    dispatch_event(shared, Event::ToolbarSearchChanged { window, item, text });
 }
 
 /// The search field lost the focus: an opened search closes when it is
@@ -2071,7 +2084,9 @@ fn search_key(
             }
             KeyRoute::Consumed
         }
-        Key::Escape if plain && bar_of(&shared.state.borrow(), window).is_some_and(|b| b.expanded) => {
+        Key::Escape
+            if plain && bar_of(&shared.state.borrow(), window).is_some_and(|b| b.expanded) =>
+        {
             close_search(shared, window, true);
             KeyRoute::Consumed
         }
@@ -2222,5 +2237,6 @@ pub(super) fn bar_has_focus(shared: &Shared, window: WindowId) -> bool {
 pub(super) fn search_has_focus(shared: &Shared, window: WindowId) -> bool {
     // SAFETY: plain query.
     let focus = unsafe { GetFocus() };
-    bar_of(&shared.state.borrow(), window).is_some_and(|b| !b.search.0.is_null() && b.search == focus)
+    bar_of(&shared.state.borrow(), window)
+        .is_some_and(|b| !b.search.0.is_null() && b.search == focus)
 }

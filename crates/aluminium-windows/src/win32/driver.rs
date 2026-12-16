@@ -19,8 +19,8 @@ use aluminium_core::inspect::{
 };
 use aluminium_core::protocol::{
     Appearance, ButtonStyle, ControlSize, CursorKind, Environment, Event, Key, Modifiers,
-    NativeParent, PointerButton, Rect, StatusItemId, TextMeasurer, ToolbarItemId, Truncation, WidgetId,
-    WidgetKind, WindowId,
+    NativeParent, PointerButton, Rect, StatusItemId, TextMeasurer, ToolbarItemId, Truncation,
+    WidgetId, WidgetKind, WindowId,
 };
 use aluminium_core::{AluError, App, UiCore};
 

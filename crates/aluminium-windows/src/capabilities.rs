@@ -67,9 +67,10 @@ pub(crate) fn declared(alerts: bool, surface_opacity: bool, web_view: bool) -> C
     c.modal_surfaces = true;
     // `Prop::Borderless`: an EDIT created without `WS_BORDER` (`widgets.rs`).
     c.borderless_text = true;
-    // Off, so the core composes them: Win32 has no native toolbar or
-    // navigation pane worth using (DESIGN_REVIEW WS-5 Phase D).
-    c.toolbars = false;
+    // The toolbar is drawn as a Fluent command bar (`command_bar.rs`,
+    // phase 5b-6), with a two-way search field.
+    c.toolbars = true;
+    c.toolbar_search_control = true;
     // The Appliance kinds (WS-5 Phase E): WebView2 when the runtime is
     // there (`web_view.rs`), a read-only EDIT log (`log_view.rs`), tray
     // icons (`tray.rs`), the clipboard, `ShellExecuteW` and an owned

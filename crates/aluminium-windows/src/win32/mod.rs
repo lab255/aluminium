@@ -60,8 +60,8 @@ mod draw;
 pub(crate) mod driver;
 mod driver_alerts;
 mod driver_fiber;
-pub(crate) mod driver_toolbar;
 pub(crate) mod driver_kinds;
+pub(crate) mod driver_toolbar;
 mod environment;
 mod focus;
 mod frames;
@@ -92,6 +92,8 @@ mod tests_alerts;
 mod tests_appearance;
 #[cfg(test)]
 mod tests_chrome;
+#[cfg(test)]
+mod tests_command_bar;
 #[cfg(test)]
 mod tests_drawing;
 #[cfg(test)]

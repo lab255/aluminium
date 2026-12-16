@@ -155,7 +155,14 @@ mod capability_tests {
     fn the_declared_capabilities_include_phase_d() {
         let c = super::WindowsBackend::capabilities();
         assert!(c.window_insets && c.font_weights && c.line_height && c.surface_button_roles);
-        assert!(!c.toolbars);
+    }
+
+    /// Phase 5b-6: the toolbar is the backend's own command bar, so the
+    /// core no longer composes it from widgets on Windows.
+    #[test]
+    fn the_toolbar_is_a_native_command_bar() {
+        let c = super::WindowsBackend::capabilities();
+        assert!(c.toolbars && c.toolbar_search_control);
     }
 
     /// WS-5D3, after WS-2C (#47): themed surfaces take a shortcut and

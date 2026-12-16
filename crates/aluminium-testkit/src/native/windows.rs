@@ -560,6 +560,8 @@ impl TestDriverExt for NativeDriver {
                 // The scale the backend works at (a simulated one included), not
                 // the monitor's.
                 let scale = self.driver.window_scale(window);
+                // The content is below the command bar (phase 5b-6).
+                let bar = self.driver.content_top(window);
                 let (mut outer, mut client) = (RECT::default(), RECT::default());
                 // SAFETY: plain queries and a resize on a live window of
                 // this thread.
@@ -569,7 +571,7 @@ impl TestDriverExt for NativeDriver {
                     let extra_w = (outer.right - outer.left) - (client.right - client.left);
                     let extra_h = (outer.bottom - outer.top) - (client.bottom - client.top);
                     let w = (width * scale).round() as i32 + extra_w;
-                    let h = (height * scale).round() as i32 + extra_h;
+                    let h = ((height + bar) * scale).round() as i32 + extra_h;
                     let _ = SetWindowPos(
                         hwnd,
                         None,
@@ -618,10 +620,11 @@ impl TestDriverExt for NativeDriver {
                 IsWindowVisible(hwnd).as_bool(),
             )
         };
+        // The content is below the command bar (phase 5b-6).
         WindowReadback::Native {
             title,
             width: (client.right - client.left) as f32 / scale,
-            height: (client.bottom - client.top) as f32 / scale,
+            height: (client.bottom - client.top) as f32 / scale - self.driver.content_top(window),
             open,
         }
     }

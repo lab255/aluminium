@@ -878,12 +878,8 @@ pub(super) fn handle_top_level(
             let (id, (width, height)) = {
                 let st = shared.state.borrow();
                 let id = st.window_ids.get(&key(hwnd)).copied()?;
-                let size = super::command_bar::content_size(
-                    &st,
-                    id,
-                    loword_l(lparam),
-                    hiword_l(lparam),
-                );
+                let size =
+                    super::command_bar::content_size(&st, id, loword_l(lparam), hiword_l(lparam));
                 (id, size)
             };
             dispatch_event(

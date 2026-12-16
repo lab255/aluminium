@@ -26,6 +26,9 @@
 //!   lists the moved commands first, in bar order, then the secondary ones,
 //!   with a separator between the two groups.
 
+// Off Windows only the unit tests use it.
+#![cfg_attr(not(target_os = "windows"), allow(dead_code))]
+
 use aluminium_core::protocol::{NativeToolbarItem, ToolbarItemKind, ToolbarPlacement};
 
 /// The bar's height: WinUI's command bar with labels to the right.
@@ -409,8 +412,7 @@ pub(crate) fn layout(
     };
     let run_width = |run: &[usize]| -> f32 {
         let solid: Vec<&usize> = run.iter().filter(|i| !is_space(**i)).collect();
-        solid.iter().map(|i| w[**i]).sum::<f32>()
-            + ITEM_GAP * solid.len().saturating_sub(1) as f32
+        solid.iter().map(|i| w[**i]).sum::<f32>() + ITEM_GAP * solid.len().saturating_sub(1) as f32
     };
 
     // The trailing zone, right-aligned, the "…" button last.

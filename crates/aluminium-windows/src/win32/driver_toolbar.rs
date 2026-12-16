@@ -27,6 +27,8 @@ pub struct ToolbarItemReadback {
     /// Where it is on the bar, in points from the bar's top-left corner:
     /// x, y, width, height. `None` when it is not on the bar.
     pub rect: Option<(f32, f32, f32, f32)>,
+    /// A search field.
+    pub search: bool,
     /// Shown with its label (else icon only).
     pub labelled: bool,
     pub enabled: bool,
@@ -79,6 +81,7 @@ impl Win32TestDriver {
                         on_bar: slot.is_some(),
                         in_overflow: bar.layout.in_overflow(i),
                         rect,
+                        search: matches!(item.kind, ToolbarItemKind::Search { .. }),
                         labelled,
                         enabled: item.enabled,
                         checked: item.checked,
@@ -222,13 +225,16 @@ impl Win32TestDriver {
             .flatten()
             .ok_or_else(|| format!("{window:?}'s toolbar has no search field"))?;
         if collapsed {
-            self.click_slot(window, Slot::Search {
-                index: self
-                    .with_bar(window, |bar, _| bar.index_of(item))
-                    .flatten()
-                    .unwrap_or_default(),
-                collapsed: true,
-            })?;
+            self.click_slot(
+                window,
+                Slot::Search {
+                    index: self
+                        .with_bar(window, |bar, _| bar.index_of(item))
+                        .flatten()
+                        .unwrap_or_default(),
+                    collapsed: true,
+                },
+            )?;
         } else if !command_bar::search_has_focus(&shared, window) {
             if let Some(root) = self.window_hwnd(window) {
                 super::driver::activate_root(root);
