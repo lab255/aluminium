@@ -88,6 +88,8 @@ pub struct AppChrome {
     toolbar_ids_seen: HashSet<ToolbarItemId>,
     /// Widgets the core asked to scroll into view, in order.
     pub scrolled_into_view: Vec<WidgetId>,
+    /// Those of them still to scroll to, once the batch is applied.
+    pub(super) pending_scrolls: Vec<WidgetId>,
     /// Windows the core asked to bring to the front and focus
     /// (`FocusWindow`), in order.
     pub focus_requests: Vec<WindowId>,
@@ -409,6 +411,7 @@ impl HeadlessUi {
                     "ScrollToVisible for unknown widget {id}"
                 );
                 self.chrome.scrolled_into_view.push(id);
+                self.chrome.pending_scrolls.push(id);
             }
             Mutation::OpenUrl { url } => {
                 assert!(!url.is_empty(), "OpenUrl without a URL");
@@ -433,6 +436,9 @@ impl HeadlessUi {
     /// Report the insets queued while applying a batch, then answer any
     /// menu or dialog on screen that a driver armed an answer for.
     pub(super) fn report_insets(&mut self) {
+        for id in std::mem::take(&mut self.chrome.pending_scrolls) {
+            self.scroll_now(id);
+        }
         for (window, insets) in std::mem::take(&mut self.chrome.inset_reports) {
             self.event(Event::WindowInsetsChanged { window, insets });
         }
@@ -531,6 +537,47 @@ impl HeadlessUi {
                 (-x, -y)
             }
             _ => (0.0, 0.0),
+        }
+    }
+
+    /// `ScrollToVisible`, as the native backends do it: every scroll view
+    /// containing `id`, innermost first, scrolls the least distance
+    /// (vertically: scroll views scroll only that way) that shows the
+    /// widget's frame; one taller than the view shows its top.
+    fn scroll_now(&mut self, id: WidgetId) {
+        let Some(w) = self.widgets.get(&id) else {
+            return;
+        };
+        let mut rect = w.frame;
+        let mut parent = w.parent;
+        while let Some(container) = parent.container() {
+            let Some(cw) = self.widgets.get(&container) else {
+                return;
+            };
+            let (cframe, cparent) = (cw.frame, cw.parent);
+            let (ox, oy) = if let NativeParent::ScrollContent(scroll) = parent {
+                let (x, value) = self.scroll_offset(scroll);
+                let page = cframe.height;
+                let content = cw.scroll_content.map_or(page, |(_, h)| h);
+                let end = rect.y + rect.height;
+                let to = if rect.y < value {
+                    rect.y
+                } else if end > value + page {
+                    (end - page).min(rect.y)
+                } else {
+                    value
+                };
+                let to = to.clamp(0.0, (content - page).max(0.0));
+                if to != value {
+                    self.scroll_offsets.borrow_mut().insert(scroll, (x, to));
+                }
+                (-x, -to)
+            } else {
+                self.content_origin(parent)
+            };
+            rect.x += cframe.x + ox;
+            rect.y += cframe.y + oy;
+            parent = cparent;
         }
     }
 

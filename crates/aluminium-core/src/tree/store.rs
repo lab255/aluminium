@@ -567,6 +567,25 @@ impl Tree {
         Some(crate::protocol::Rect::new(x, y, size.width, size.height))
     }
 
+    /// Whether the live widget `widget` is `ancestor` or inside it.
+    pub(crate) fn widget_within(&self, widget: WidgetId, ancestor: NodeId) -> bool {
+        let (Some(mut key), Some(&target)) = (
+            self.widget_lookup.get(&widget).copied(),
+            self.ids.get(&ancestor),
+        ) else {
+            return false;
+        };
+        loop {
+            if key == target {
+                return true;
+            }
+            match self.nodes.get(key).and_then(|n| n.parent) {
+                Some(parent) => key = parent,
+                None => return false,
+            }
+        }
+    }
+
     pub(crate) fn node_of(&self, widget: WidgetId) -> Option<NodeId> {
         self.widget_lookup.get(&widget).map(|k| self.nodes[*k].id)
     }

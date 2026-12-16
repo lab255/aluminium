@@ -84,6 +84,26 @@ impl Dismissal {
     }
 }
 
+/// Where keyboard focus goes when a [`Popover`] closes, however it closes,
+/// if focus was still in it (or nowhere). Focus the app moved elsewhere
+/// before the popover closed (a request in the same handler, or a widget
+/// outside it) stays there, and a request from `on_dismiss` comes after
+/// this one, so it wins.
+#[derive(Clone, Default)]
+#[non_exhaustive]
+pub enum FocusOnClose {
+    /// Back to the anchor, as a platform's own popover does; without an
+    /// anchor, to the widget that had focus when the popover was shown.
+    /// The default.
+    #[default]
+    Anchor,
+    /// To this widget.
+    To(FocusHandle),
+    /// Nowhere: focus stays where closing the popover leaves it (on no
+    /// widget, as its widgets are gone).
+    Leave,
+}
+
 /// A surface that is not seen, nor found by the pointer, the keyboard's
 /// focus or assistive apps, and runs `action` for the key of `role`:
 /// Return or Escape, from any control in its window or modal surface.
@@ -103,13 +123,25 @@ pub(crate) fn key_surface(role: ButtonRole, action: impl Fn() + 'static) -> Surf
 pub struct OverlayHandle {
     mount: OverlayMount,
     on_close: Option<Rc<dyn Fn()>>,
+    /// A popover's anchor and where focus goes when it closes.
+    focus: Option<(Option<FocusHandle>, FocusOnClose)>,
 }
 
 impl OverlayHandle {
-    /// Take the overlay down (its widgets are destroyed). Runs the
-    /// popover's `on_dismiss`, once. Does nothing once closed.
+    /// Take the overlay down (its widgets are destroyed). A popover gives
+    /// focus back ([`FocusOnClose`]) and runs its `on_dismiss`, once. Does
+    /// nothing once closed.
     pub fn close(&self) {
+        let refocus = self.mount.holds_focus();
         if self.mount.close() {
+            if refocus {
+                match &self.focus {
+                    Some((Some(anchor), FocusOnClose::Anchor)) => anchor.focus(),
+                    Some((None, FocusOnClose::Anchor)) => self.mount.refocus_opener(),
+                    Some((_, FocusOnClose::To(target))) => target.focus(),
+                    Some((_, FocusOnClose::Leave)) | None => {}
+                }
+            }
             if let Some(f) = &self.on_close {
                 crate::reactive::batch(|| f());
             }
@@ -362,6 +394,7 @@ pub fn show_overlay(
     OverlayHandle {
         mount,
         on_close: None,
+        focus: None,
     }
 }
 
@@ -416,6 +449,7 @@ pub fn show_modal_overlay(
     OverlayHandle {
         mount,
         on_close: None,
+        focus: None,
     }
 }
 
@@ -442,6 +476,7 @@ pub struct Popover {
     edge: Edge,
     dismissal: Dismissal,
     on_dismiss: Option<Rc<dyn Fn()>>,
+    focus_on_close: FocusOnClose,
 }
 
 impl Popover {
@@ -452,6 +487,7 @@ impl Popover {
             edge: Edge::Bottom,
             dismissal: Dismissal::default(),
             on_dismiss: None,
+            focus_on_close: FocusOnClose::default(),
         }
     }
 
@@ -476,6 +512,13 @@ impl Popover {
         self
     }
 
+    /// Where focus goes when it closes: back to the anchor by default
+    /// ([`FocusOnClose`]).
+    pub fn focus_on_close(mut self, focus: FocusOnClose) -> Self {
+        self.focus_on_close = focus;
+        self
+    }
+
     /// Run `f` once when the popover goes, however it is dismissed.
     pub fn on_dismiss(mut self, f: impl Fn() + 'static) -> Self {
         self.on_dismiss = Some(Rc::new(f));
@@ -490,7 +533,9 @@ impl Popover {
             edge,
             dismissal,
             on_dismiss,
+            focus_on_close,
         } = self;
+        let anchor_focus = anchor.clone();
         let Some(window) = current_window() else {
             // A status item's handler, say, has no window to show it in.
             // A popover anchored to a status item needs its own
@@ -502,6 +547,7 @@ impl Popover {
             return OverlayHandle {
                 mount: OverlayMount::closed(),
                 on_close: None,
+                focus: None,
             };
         };
         let size = window_size_signal(window);
@@ -583,6 +629,7 @@ impl Popover {
         let handle = OverlayHandle {
             mount,
             on_close: on_dismiss,
+            focus: Some((anchor_focus, focus_on_close)),
         };
         *slot.borrow_mut() = Some(handle.clone());
         handle

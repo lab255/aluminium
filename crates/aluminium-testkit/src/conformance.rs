@@ -610,6 +610,9 @@ pub fn scenarios() -> Vec<Scenario> {
         themed_select(),
         window_focus(),
         app_alert(),
+        // Phase 5b-7: popovers.
+        popover_in_scroll(),
+        popover_focus_return(),
     ]
     .into_iter()
     .chain(
@@ -2683,6 +2686,66 @@ fn scroll_to_visible() -> Scenario {
     .click("Jump")
     // The far button is revealed, not just asked about.
     .expect_scrolled_into_view("far", true)
+}
+
+/// A popover anchored to a button far down a scrolled view opens at the
+/// button on screen: the core reads the native scroll offset
+/// (`NativeGeometry`), so the panel's frames match the reference's, which
+/// scrolled the same way.
+fn popover_in_scroll() -> Scenario {
+    Scenario::new("popover-in-scroll", || {
+        window("Scroll", || {
+            let handle = FocusHandle::new();
+            let (h, anchor) = (handle.clone(), handle.clone());
+            Scroll::new(
+                Column::new()
+                    .padding(16.0)
+                    .child(Button::new("Jump").on_click(move || h.scroll_to_visible()))
+                    .child(Spacer::fixed(2000.0))
+                    .child(Button::new("far").focus_handle(&handle).on_click(move || {
+                        aluminium_core::Popover::new(|| {
+                            Text::new("Details").test_id("details").into()
+                        })
+                        .anchor(&anchor)
+                        .show();
+                    })),
+            )
+            .into()
+        })
+    })
+    .click("Jump")
+    .expect_scrolled_into_view("far", true)
+    .click("far")
+    .expect_shown("Details")
+}
+
+/// A popover gives focus back to its anchor when it closes (phase 5b-7):
+/// a field with a popover of its own, dismissed with Escape from a field
+/// inside it.
+fn popover_focus_return() -> Scenario {
+    Scenario::new("popover-focus-return", || {
+        window("Popover focus", || {
+            let handle = FocusHandle::new();
+            let anchor = handle.clone();
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(TextInput::new().placeholder("Query").focus_handle(&handle))
+                .child(Button::new("Suggest").on_click(move || {
+                    aluminium_core::Popover::new(|| {
+                        TextInput::new().placeholder("Filter").autofocus().into()
+                    })
+                    .anchor(&anchor)
+                    .show();
+                }))
+                .into()
+        })
+    })
+    .click("Suggest")
+    .expect_focused(Locator::placeholder("Filter"), true)
+    .key(Key::Escape)
+    .expect_absent(Locator::placeholder("Filter"))
+    .expect_focused(Locator::placeholder("Query"), true)
 }
 
 /// `AccessibilitySelected` and `AccessibilityRequired`, in the platform

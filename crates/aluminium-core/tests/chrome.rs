@@ -739,6 +739,13 @@ fn a_focus_handle_scrolls_its_widget_into_view() {
     ui.click("Jump");
     let far = ui.find_by_text("far").unwrap();
     assert_eq!(ui.chrome.scrolled_into_view, [far]);
+    // And the reference scrolled, the least distance: "far" ends at the
+    // viewport's bottom.
+    let scroll = ui.widgets[&far].parent.container().unwrap();
+    let f = ui.absolute_frame(far);
+    let viewport = ui.absolute_frame(scroll);
+    assert!(ui.scroll_offset(scroll).1 > 0.0);
+    assert_eq!(f.y + f.height, viewport.y + viewport.height);
 }
 
 // ---- web views and log views -------------------------------------------------
@@ -1856,6 +1863,114 @@ fn a_wide_popover_near_the_window_edge_stays_inside_it() {
         f.x >= 0.0 && f.x + f.width <= 400.0,
         "{f:?} leaves the 400-point window"
     );
+}
+
+/// A popover anchored to "Info", with a field outside it ("other") and,
+/// inside, buttons that focus that field and close, or just close.
+fn focus_popover_app(
+    focus_on_close: Option<aluminium_core::FocusOnClose>,
+    anchored: bool,
+) -> HeadlessUi {
+    HeadlessUi::new(
+        App::new().window(
+            Window::new("Popover", move || {
+                let anchor = FocusHandle::new();
+                let other = FocusHandle::new();
+                let (a, o) = (anchor.clone(), other.clone());
+                let focus_on_close = focus_on_close.clone();
+                let button = Button::new("Info")
+                    .focus_handle(&anchor)
+                    .test_id("anchor")
+                    .on_click(move || {
+                        let slot: Rc<RefCell<Option<aluminium_core::OverlayHandle>>> =
+                            Rc::default();
+                        let (s1, s2, o) = (slot.clone(), slot.clone(), o.clone());
+                        let mut popover = aluminium_core::Popover::new(move || {
+                            let (s1, s2, o) = (s1.clone(), s2.clone(), o.clone());
+                            Column::new()
+                                .child(TextInput::new().test_id("inside").autofocus())
+                                .child(Button::new("Elsewhere").on_click(move || {
+                                    o.focus();
+                                    s1.borrow().as_ref().unwrap().close();
+                                }))
+                                .child(Button::new("Done").on_click(move || {
+                                    s2.borrow().as_ref().unwrap().close();
+                                }))
+                                .into()
+                        });
+                        if anchored {
+                            popover = popover.anchor(&a);
+                        }
+                        if let Some(f) = focus_on_close.clone() {
+                            popover = popover.focus_on_close(f);
+                        }
+                        *slot.borrow_mut() = Some(popover.show());
+                    });
+                Column::new()
+                    .child(TextInput::new().focus_handle(&other).test_id("other"))
+                    .child(button)
+                    .into()
+            })
+            .size(400.0, 300.0),
+        ),
+    )
+}
+
+#[test]
+fn closing_a_popover_gives_focus_back_to_its_anchor() {
+    let window = WindowId(1);
+    // Escape, a click outside, and the app closing it from a button inside.
+    for how in ["escape", "outside", "app"] {
+        let mut ui = focus_popover_app(None, true);
+        let anchor = ui.find_by_test_id("anchor").unwrap();
+        ui.click("Info");
+        let inside = ui.find_by_test_id("inside").unwrap();
+        assert_eq!(ui.focused(), Some(inside), "{how}: the popover took focus");
+        match how {
+            "escape" => {
+                ui.press_key(window, Key::Escape, Modifiers::NONE);
+            }
+            "outside" => {
+                let scrim = ui.hit_test(window, 390.0, 290.0).unwrap();
+                ui.click_id(scrim);
+            }
+            _ => ui.click("Done"),
+        }
+        assert_eq!(ui.find_by_test_id("inside"), None, "{how}: closed");
+        assert_eq!(
+            ui.focused(),
+            Some(anchor),
+            "{how}: focus is back on the anchor"
+        );
+    }
+}
+
+#[test]
+fn focus_moved_on_purpose_stays_where_it_was_moved_when_a_popover_closes() {
+    let mut ui = focus_popover_app(None, true);
+    ui.click("Info");
+    ui.click("Elsewhere");
+    assert_eq!(ui.find_by_test_id("inside"), None);
+    assert_eq!(ui.focused(), ui.find_by_test_id("other"));
+}
+
+#[test]
+fn a_popover_closes_with_focus_where_its_override_says() {
+    use aluminium_core::FocusOnClose;
+    let window = WindowId(1);
+    let mut ui = focus_popover_app(Some(FocusOnClose::Leave), true);
+    ui.click("Info");
+    ui.press_key(window, Key::Escape, Modifiers::NONE);
+    assert_eq!(ui.focused(), None, "Leave: on nothing");
+
+    // Without an anchor: back to what had focus when it opened.
+    let mut ui = focus_popover_app(None, false);
+    let other = ui.find_by_test_id("other").unwrap();
+    ui.focus(other);
+    ui.click("Info");
+    assert_ne!(ui.focused(), Some(other));
+    ui.press_key(window, Key::Escape, Modifiers::NONE);
+    assert_eq!(ui.focused(), Some(other), "the opener");
 }
 
 /// #93's review: in a 300 pt window, a button 600 pt down a scroll view
