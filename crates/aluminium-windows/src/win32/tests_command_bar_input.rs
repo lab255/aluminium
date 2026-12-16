@@ -503,3 +503,33 @@ fn a_composition_in_the_search_field_owns_its_keys_and_holds_app_writes() {
     driver.key_press(W, Key::Enter, Modifiers::NONE).unwrap();
     assert_eq!(actions(&mut driver), [search]);
 }
+
+/// The modal check fails closed: re-entered while the backend has its
+/// state borrowed (a message sent to the bar while the state changes),
+/// the bar cannot see whether a modal covers the window, so it takes
+/// nothing. Before, it reported "not blocked" and went on to run the
+/// command. Once the borrow ends, the same activation runs.
+#[test]
+fn the_bar_takes_nothing_when_it_cannot_check_for_a_modal() {
+    let _serial = serial();
+    let log = Log::default();
+    let mut driver = start(bar_app(log.clone(), signal(false), signal(false), 640.0));
+    let shared = driver.session().shared.clone();
+    driver.take_events();
+    {
+        let _held = shared.state.borrow_mut();
+        assert!(
+            super::command_bar::blocked(&shared, W),
+            "an unreadable state counts as blocked"
+        );
+        // Re-entrant activation, as from a message sent during a change.
+        super::command_bar::activate(&shared, W, Slot::Item(0), false);
+    }
+    driver.pump(SETTLE);
+    assert!(log.borrow().is_empty(), "ran: {:?}", log.borrow());
+    assert!(actions(&mut driver).is_empty());
+    assert!(!super::command_bar::blocked(&shared, W));
+    super::command_bar::activate(&shared, W, Slot::Item(0), false);
+    driver.pump(SETTLE);
+    assert_eq!(*log.borrow(), ["add"]);
+}

@@ -454,3 +454,17 @@ fn return_on_delete_then_keep_presses_nothing() {
     );
     assert!(driver.alert_dialog().is_none());
 }
+
+super::tests::with_task_dialogs_too!(
+    buttons_are_shown_in_windows_order_and_reported_as_sent,
+    an_alert_reports_the_pressed_button_once,
+    dismissing_chooses_the_cancel_button_or_reports_none,
+    alerts_from_one_handler_show_one_at_a_time_in_request_order,
+    an_alert_whose_window_closed_first_never_opens_or_reports,
+    a_modal_alert_completes_and_enables_the_other_windows_again,
+    a_window_opened_under_a_modal_alert_is_disabled_until_it_closes,
+    escape_without_a_cancel_button_closes_the_alert_with_no_button,
+    on_a_destructive_alert_without_a_default_return_does_nothing_and_escape_cancels,
+    return_on_a_destructive_only_alert_presses_nothing,
+    return_on_delete_then_keep_presses_nothing,
+);

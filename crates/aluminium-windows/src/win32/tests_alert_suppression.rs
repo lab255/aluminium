@@ -129,3 +129,8 @@ fn the_checkbox_opens_checked_and_is_reported_on_escape() {
     let still = ask(AlertBehavior::Block, true, 1, Some(1));
     assert!(still.suppressed);
 }
+
+super::tests::with_task_dialogs_too!(
+    the_checkbox_is_reported_with_the_button_under_every_behavior,
+    the_checkbox_opens_checked_and_is_reported_on_escape,
+);

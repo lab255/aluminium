@@ -1420,16 +1420,26 @@ Rules:
     page, which other processes draw, does not pass through the app and is
     not refused. A `NonBlocking` alert is a child window of its window, or
     floats.
-  * **Win32.** A task dialog owned by its window, which it disables.
-    `BlockApp` disables the others as well. Its loop would not run the
-    contract's key dispatch for the windows left usable, so the backend
-    routes their keys itself. Windows keeps the pointer, the keyboard and UI
-    Automation from a disabled window, but not what arrives by message
-    (MSAA's default action, a text set): the backend refuses that. Scrolling
-    by message is not refused, nor is anything inside a web page. A
-    `NonBlocking` one runs on a thread of its
-    own: owned by its window, which stays enabled, or with none topmost
-    while the app is in the foreground.
+  * **Win32.** An alert with a window is drawn inside it by default
+    (`InWindow`, below): a dialog of the backend's own, owned by the window,
+    with no loop of its own. `Block` covers the window's client area and
+    disables the window; `BlockApp` disables the app's other windows as
+    well, and every other drawn alert, a notice up on the same window
+    included. `Native`, and an alert with no window, is a task dialog owned
+    by its window, which it disables, with `BlockApp` disabling the others
+    too; its loop would not run the contract's key dispatch for the windows
+    left usable, so the backend routes their keys itself. Either way
+    Windows keeps the pointer, the keyboard and UI Automation from a
+    disabled window, but not what arrives by message (MSAA's default
+    action, a text set) or through a pattern a client already holds (the
+    toolbar's commands, its overflow button): the backend refuses those,
+    in the content, the toolbar and its overflow menu, while the window is
+    disabled. Scrolling by message is not refused, nor is anything inside
+    a web page. A `NonBlocking` alert drawn inside its window is the card
+    alone, over the window, which stays enabled, on the app's thread. A
+    `NonBlocking` task dialog runs on a thread of its own: owned by its
+    window, which stays enabled, or with none topmost while the app is in
+    the foreground.
   * **GTK.** With libadwaita a blocking alert with a window is drawn inside
     it, otherwise it is a modal dialog transient for it. `BlockApp` also
     makes the other windows insensitive, or is modal for all of them. The
@@ -1448,8 +1458,16 @@ Rules:
   elsewhere. The choice changes the looks and nothing else: behaviour, keys,
   button order and accessibility are the rules here either way.
   `ShowAppAlert` has no window to be drawn in and is always native.
-  **Not yet:** no backend declares `in_window_alerts`, so `Auto` is a task
-  dialog on Windows, and `InWindow` is native everywhere.
+  **Win32** declares it: an alert with a window is drawn inside it
+  (`drawn_alert.rs`), and `Native` is the task dialog. The drawn alert
+  takes the window's palette (light, dark or high contrast, with the
+  system's colours there) and the system's accent; the app's theme colours
+  do not reach `ShowAlert` yet, so it does not follow them. It announces
+  itself to UI Automation as a dialog (WindowOpened as it opens). In a
+  window too short for it, its buttons stay in view along the window's
+  bottom and the rest scrolls, by the keyboard (Page Up, Page Down, Home,
+  End), the wheel, and the focus moving to the checkbox. GTK and AppKit do
+  not declare it, and `InWindow` is native there.
 * **"Don't ask again"** (`suppression: Option<AlertSuppression { title,
   checked }>`). A checkbox of the platform's own in the alert (AppKit's
   `suppressionButton`, a task dialog's verification box, a check button in
