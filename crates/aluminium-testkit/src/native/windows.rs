@@ -502,6 +502,12 @@ impl TestDriverExt for NativeDriver {
         Some(self.driver.core().metrics())
     }
 
+    /// Whether any of the widget shows through every scroll view around
+    /// it (the driver's `scrolled_into_view`).
+    fn scrolled_into_view(&self, id: WidgetId) -> Option<bool> {
+        self.driver.scrolled_into_view(id)
+    }
+
     /// Win32 maps the widget's rectangle into its window's client area
     /// (`MapWindowPoints`, the driver's `window_frame`), which counts a
     /// scroll view's offset and where a split view put its panes.

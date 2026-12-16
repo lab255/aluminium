@@ -436,6 +436,41 @@ impl Win32TestDriver {
         self.placed_frame(id, true)
     }
 
+    /// Whether any of the widget shows through every scroll view around
+    /// it: its window rectangle, cut to each enclosing scroll view's
+    /// viewport in turn (`GetWindowRect`, so the scroll offset Win32 moved
+    /// the content by is counted), is not empty. `None`: not a widget.
+    pub fn scrolled_into_view(&self, id: WidgetId) -> Option<bool> {
+        let st = self.session.shared.state.borrow();
+        let w = st.widgets.get(&id.0)?;
+        let mut shown = screen_rect(w.hwnd)?;
+        let mut parent = w.parent;
+        loop {
+            let above = match parent {
+                NativeParent::ScrollContent(s) => {
+                    let scroll = st.widgets.get(&s.0)?;
+                    let view = screen_rect(scroll.hwnd)?;
+                    shown = RECT {
+                        left: shown.left.max(view.left),
+                        top: shown.top.max(view.top),
+                        right: shown.right.min(view.right),
+                        bottom: shown.bottom.min(view.bottom),
+                    };
+                    if shown.right <= shown.left || shown.bottom <= shown.top {
+                        return Some(false);
+                    }
+                    scroll
+                }
+                NativeParent::SurfaceContent(s) | NativeParent::SplitPane { split: s, .. } => {
+                    st.widgets.get(&s.0)?
+                }
+                // The window, which does not scroll.
+                _ => return Some(true),
+            };
+            parent = above.parent;
+        }
+    }
+
     /// [`Self::native_frame`], or with `in_window` [`Self::window_frame`].
     fn placed_frame(&self, id: WidgetId, in_window: bool) -> Option<Rect> {
         let st = self.session.shared.state.borrow();

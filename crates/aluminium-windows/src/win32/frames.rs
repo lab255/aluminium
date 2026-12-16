@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use aluminium_core::protocol::{NativeParent, Rect, Size, WidgetId, WidgetKind};
+use aluminium_core::protocol::{NativeGeometry, NativeParent, Rect, Size, WidgetId, WidgetKind};
 
 use super::images::refresh_image;
 use super::state::Shared;
@@ -18,6 +18,23 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetWindowPos, SB_VERT, SCROLLINFO, SIF_PAGE, SIF_POS, SIF_RANGE, SWP_NOACTIVATE, SWP_NOZORDER,
     SW_ERASE, SW_INVALIDATE, SW_SCROLLCHILDREN,
 };
+
+/// The core's questions about native widgets ([`NativeGeometry`]).
+pub(super) struct Win32Geometry(pub(super) std::rc::Weak<Shared>);
+
+impl NativeGeometry for Win32Geometry {
+    /// A scroll view's offset: Win32 scrolls only vertically, by
+    /// `ScrollData::offset_px` device pixels, converted at its window's DPI
+    /// to logical points (`y` down, as the core's).
+    fn scroll_offset(&self, scroll: WidgetId) -> Option<(f32, f32)> {
+        let shared = self.0.upgrade()?;
+        let st = shared.state.try_borrow().ok()?;
+        let w = st.widgets.get(&scroll.0)?;
+        let offset_px = w.scroll.as_ref()?.offset_px;
+        let dpi = st.windows.get(&w.window.0).map_or(96, |d| d.dpi);
+        Some((0.0, to_pt(offset_px, dpi)))
+    }
+}
 
 /// Record a widget's frame (logical points). The native window moves when
 /// the batch ends, in [`flush_frames`], together with every other frame the
