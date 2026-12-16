@@ -504,6 +504,16 @@ pub enum Step {
     /// ([`ScenarioTarget::web_failures`]). A real web engine reports a
     /// failure when its load gives up, so this waits for it.
     ExpectWebFailures { target: Locator, count: u32 },
+    /// Click `target`, then wait for the web view `web` to have reported
+    /// `count` load failures in all before the step ends (and its native
+    /// tree is compared with the reference's): for a click that makes a
+    /// real web engine fail later, as a reload of a failed address does.
+    /// The step fails if it has not by then.
+    ClickAwaitingWebFailures {
+        target: Locator,
+        web: Locator,
+        count: u32,
+    },
     /// `window` shows an alert titled `title` (an alert is not a widget,
     /// so [`Step::Expect`] cannot find it): give
     /// [`AlertResponse::Hold`] before the step that opens it
@@ -709,6 +719,12 @@ impl fmt::Display for Step {
             Step::ExpectWebFailures { target, count } => {
                 write!(f, "expect {target} to have reported {count} load failures")
             }
+            Step::ClickAwaitingWebFailures { target, web, count } => {
+                write!(
+                    f,
+                    "click {target}, then await {count} load failures of {web}"
+                )
+            }
             Step::ExpectAlert { window, title } => {
                 write!(f, "expect an alert {title:?} in window {}", window.0)
             }
@@ -834,6 +850,21 @@ impl Scenario {
 
     pub fn click(self, target: impl Into<Locator>) -> Self {
         self.act(target, NativeAction::Click)
+    }
+
+    /// Click `target` and wait for `web` to have reported `count` load
+    /// failures ([`Step::ClickAwaitingWebFailures`]).
+    pub fn click_awaiting_web_failures(
+        self,
+        target: impl Into<Locator>,
+        web: impl Into<Locator>,
+        count: u32,
+    ) -> Self {
+        self.step(Step::ClickAwaitingWebFailures {
+            target: target.into(),
+            web: web.into(),
+            count,
+        })
     }
 
     pub fn type_text(self, target: impl Into<Locator>, text: impl Into<String>) -> Self {
@@ -1927,6 +1958,25 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
                     .resolve_action(&tree, action)
                     .and_then(|(id, action)| target.perform(id, &action))
             }
+            Step::ClickAwaitingWebFailures {
+                target: locator,
+                web,
+                count,
+            } => (|| {
+                let tree = target.tree();
+                let (id, action) = locator.resolve_action(&tree, &NativeAction::Click)?;
+                target.perform(id, &action)?;
+                let web = web.resolve(&target.tree())?;
+                let have = target.web_failures(web, *count)?;
+                if have == *count {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "expected {web} to have reported {count} load failures after the \
+                         click, but it has {have}"
+                    ))
+                }
+            })(),
             Step::Window { window, action } => target.window_action(*window, action),
             Step::Wait { ms } => {
                 target.wait(*ms);

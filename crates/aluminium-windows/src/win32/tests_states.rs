@@ -92,6 +92,38 @@ fn selected_and_required_reach_ui_automation() {
     assert_eq!(tree, HeadlessUi::new(native(app())).a11y_tree());
 }
 
+/// A list row's subtitle reaches UI Automation in the row's name, which
+/// Narrator reads at once, not as its help text (phase 5b-7); the app can
+/// make it the help instead.
+#[test]
+fn a_list_rows_subtitle_is_in_its_ui_automation_name() {
+    let _serial = serial();
+    let app = || {
+        window(|| {
+            List::new(
+                || vec![1u32, 2, 3],
+                |id| *id,
+                |id| match id {
+                    1 => ListRow::new("vm 1").subtitle("Running"),
+                    2 => ListRow::new("vm 2")
+                        .subtitle("Stopped")
+                        .subtitle_accessibility(SubtitleAccessibility::Description),
+                    _ => ListRow::new("vm 3"),
+                },
+            )
+            .label("Machines")
+            .into()
+        })
+    };
+    let driver = start(app());
+    let tree = driver.a11y_tree().expect("UI Automation dump");
+    let has = |line: &str| tree.lines().any(|l| l.trim() == line);
+    assert!(has(r#"list-item "vm 1, Running""#), "{tree}");
+    assert!(has(r#"list-item "vm 2" help="Stopped""#), "{tree}");
+    assert!(has(r#"list-item "vm 3""#), "{tree}");
+    assert_eq!(tree, HeadlessUi::new(native(app())).a11y_tree());
+}
+
 #[test]
 fn scroll_to_visible_scrolls_the_least_distance_after_the_batch() {
     let _serial = serial();
@@ -972,5 +1004,71 @@ fn a_kept_option_is_gone_once_the_options_change() {
         invalidated,
         "no structure change: {:?}",
         changes.lock().unwrap()
+    );
+}
+
+/// #96's review: Win32 told the core nothing of its scroll offset, so a
+/// popover anchored to a button revealed in a scrolled view opened at the
+/// button's unscrolled layout position, below the window. With the
+/// geometry installed (`frames::Win32Geometry`) it opens beside the button
+/// where Win32 shows it; and the driver reads back whether a widget shows
+/// through its scroll view (`Win32TestDriver::scrolled_into_view`).
+#[test]
+fn a_popover_anchored_in_a_scrolled_view_opens_at_the_anchor_on_screen() {
+    let _serial = serial();
+    let driver_app = App::new().window(
+        Window::new("Scrolled", || {
+            let anchor = FocusHandle::new();
+            let (a, reveal) = (anchor.clone(), anchor.clone());
+            Column::new()
+                .child(Button::new("Reveal").on_click(move || reveal.scroll_to_visible()))
+                .child(
+                    Scroll::new(
+                        Column::new()
+                            .child(Spacer::fixed(600.0))
+                            .child(Button::new("Deep").focus_handle(&anchor).on_click(move || {
+                                Popover::new(|| Text::new("Details").into())
+                                    .anchor(&a)
+                                    .show();
+                            }))
+                            .child(Spacer::fixed(600.0)),
+                    )
+                    .height(240.0),
+                )
+                .into()
+        })
+        .size(400.0, 300.0),
+    );
+    let mut driver = start(driver_app);
+    let button = |driver: &super::driver::Win32TestDriver, text: &str| {
+        (0..3)
+            .map(|n| nth(driver, WidgetKind::Button, n))
+            .find(|id| driver.snapshot(*id).and_then(|s| s.text).as_deref() == Some(text))
+            .unwrap_or_else(|| panic!("no {text:?} button"))
+    };
+    let deep = button(&driver, "Deep");
+    assert_eq!(driver.scrolled_into_view(deep), Some(false), "starts below");
+    driver.perform(button(&driver, "Reveal"), NativeAction::Click);
+    driver.pump(SETTLE);
+    assert_eq!(driver.scrolled_into_view(deep), Some(true), "revealed");
+    let a = driver.window_frame(deep).expect("the anchor's frame");
+    assert!(a.y + a.height <= 300.0, "{a:?} is on screen");
+    driver.perform(deep, NativeAction::Click);
+    driver.pump(SETTLE);
+    let details = (0..4)
+        .map(|n| nth(&driver, WidgetKind::Label, n))
+        .find(|id| driver.snapshot(*id).and_then(|s| s.text).as_deref() == Some("Details"))
+        .expect("the popover opened");
+    let d = driver.window_frame(details).expect("the popover's frame");
+    let gap = aluminium_core::view::POPOVER_GAP;
+    let below = d.y >= a.y + a.height + gap - 1.0;
+    let above = d.y + d.height <= a.y - gap + 1.0;
+    assert!(
+        (below || above) && d.y >= 0.0 && d.y + d.height <= 300.0,
+        "{d:?} beside the anchor on screen {a:?}, inside the window"
+    );
+    assert!(
+        (d.y - (a.y + a.height)).abs() < 120.0 || (a.y - (d.y + d.height)).abs() < 120.0,
+        "{d:?} near the anchor {a:?}, not at its unscrolled place"
     );
 }

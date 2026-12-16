@@ -169,7 +169,9 @@ pub fn settings(fault: Fault) -> impl Fn() -> View + Clone + 'static {
             let mut style = TextStyle::new(role.size);
             style.weight = role.weight;
             style.family = role.family;
-            title.width(measure("Account", &style, None).width + LABEL_CHROME - 1.0)
+            // A point narrower than its text, so it clips under any
+            // preset's label chrome (4 pt on macOS and GNOME, 2 on Windows).
+            title.width(measure("Account", &style, None).width - 1.0)
         } else {
             title
         };

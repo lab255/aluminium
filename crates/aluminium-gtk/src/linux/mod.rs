@@ -88,6 +88,7 @@ mod shape;
 mod sheets;
 mod split;
 mod status_item;
+mod status_popover;
 mod test_im;
 mod waker;
 mod web_view;
@@ -100,6 +101,7 @@ pub use driver_d::SplitFrames;
 pub use driver_e::LogCounters;
 #[cfg(feature = "libadwaita")]
 pub use layout::adw::Sources as LayoutSources;
+pub use status_popover::StatusPopoverPlacement;
 pub use xtest::WmRequest;
 
 use aluminium_core::protocol::{
@@ -215,6 +217,11 @@ pub(crate) struct Shared {
     /// the items shown (`status_item`).
     status_supported: Cell<bool>,
     status_items: RefCell<status_item::StatusItems>,
+    /// Where each status item was last clicked, as the tray host said
+    /// (root-window pixels; 0, 0 when it did not say).
+    status_clicks: RefCell<HashMap<aluminium_core::protocol::StatusItemId, (i32, i32)>>,
+    /// Where each status item's popover window went (`status_popover`).
+    status_popovers: RefCell<HashMap<WindowId, status_popover::StatusPopoverPlacement>>,
 }
 
 impl Drop for Shared {
@@ -575,6 +582,8 @@ impl Shared {
             services: RefCell::new(services::Services::default()),
             status_supported: Cell::new(status_item::supported()),
             status_items: RefCell::new(status_item::StatusItems::default()),
+            status_clicks: RefCell::default(),
+            status_popovers: RefCell::default(),
             menus: RefCell::new(menu::Menus::default()),
             alerts: RefCell::new(alerts::Alerts::default()),
             sheets: RefCell::new(sheets::Sheets::default()),
@@ -596,6 +605,8 @@ impl Shared {
         self.core
             .set_measurer(MeasurerHandle(self.layout_measurer.clone()));
         self.core.set_metrics(self.metrics.clone());
+        self.core
+            .set_native_geometry(scroll::GtkGeometry(Rc::downgrade(self)));
         // Work posted through a `UiHandle` from any thread wakes the loop.
         self.waker_id.set(waker::install(self));
         let mut handlers = Vec::new();
@@ -860,6 +871,7 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
             subtitle,
             activation,
             controls,
+            placement,
             ..
         } => {
             let gtk_window = create_window(
@@ -870,6 +882,10 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
                 (min_width, min_height),
                 (appearance, controls),
             );
+            // GTK places no other window (`window_placement` is off).
+            if let aluminium_core::protocol::WindowPlacement::StatusItem { id } = placement {
+                status_popover::attach(shared, window, &gtk_window, id, (width, height));
+            }
             after.to_show.push((gtk_window, activation));
         }
         Mutation::SetWindowTitle { window, title } => {
@@ -997,6 +1013,7 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
             after
                 .cancelled_dialogs
                 .extend(dialogs::cancel_for_window(shared, window));
+            shared.status_popovers.borrow_mut().remove(&window);
             let removed = shared.state.borrow_mut().windows.remove(&window);
             // Opened and closed in one batch: never shown.
             if let Some(entry) = &removed {

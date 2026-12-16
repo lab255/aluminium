@@ -457,10 +457,14 @@ impl From<ProgressView> for View {
                     .color(ColorToken::SecondaryLabel),
             );
         }
-        Column::new()
-            .gap(Space::Related)
-            .child(heading)
-            .child(bar)
-            .into()
+        // The label's text, not its frame, starts at the bar's edge, and
+        // the value's text ends at its end.
+        crate::components::layout::aligning_visible_edges(
+            Column::new()
+                .gap(Space::Related)
+                .child(heading)
+                .child(bar)
+                .into(),
+        )
     }
 }

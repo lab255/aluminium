@@ -1151,8 +1151,9 @@ pub(super) fn deliver(display: &gtk4::gdk::Display) {
 }
 
 /// Move the X pointer to the centre of `widget`, checking where GDK sees
-/// it: without a window manager a toplevel sits at the root origin, and any
-/// other placement is corrected from GDK's reading.
+/// it: a toplevel is where its X window is (without a window manager, the
+/// root origin unless the backend moved it), and any other placement is
+/// corrected from GDK's reading.
 pub(super) fn move_pointer_to(pointer: &xtest::Pointer, widget: &gtk4::Widget) {
     let centre = (widget.width() as f32 / 2.0, widget.height() as f32 / 2.0);
     move_pointer_to_point(pointer, widget, centre);
@@ -1191,6 +1192,12 @@ pub(super) fn move_pointer_to_point(
         }
     }
     let scale = f64::from(surface.scale_factor());
+    // A toplevel moved off the origin (a status item's popover window,
+    // which goes where the tray was clicked).
+    if let Some((x, y)) = xtest::window_origin(&toplevel) {
+        absolute.0 += f64::from(x) / scale;
+        absolute.1 += f64::from(y) / scale;
+    }
     let device_px = |logical: f64| (logical * scale).round() as i32;
     pointer.move_to(device_px(absolute.0), device_px(absolute.1));
     let mut on_target = false;

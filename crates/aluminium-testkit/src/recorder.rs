@@ -54,6 +54,8 @@ pub struct MirrorWidget {
     pub selected: usize,
     /// `Prop::Hidden` as applied to this widget (see [`Mirror::is_hidden`]).
     pub hidden: bool,
+    /// A scroll view's content size (`SetScrollContentSize`).
+    pub scroll_content: Option<(f32, f32)>,
     /// `Prop::Focusable`, which makes a surface keyboard-focusable.
     pub focusable: bool,
     /// `Prop::Clickable`.
@@ -207,6 +209,22 @@ pub struct Mirror {
     next_navigation: u64,
     /// Widgets the core asked to scroll into view.
     pub scrolled_into_view: Vec<WidgetId>,
+    /// Those of them to scroll to after the batch.
+    pending_scrolls: Vec<WidgetId>,
+    /// How far each scroll view is scrolled, shared with the core as its
+    /// `NativeGeometry`, as the headless reference keeps it.
+    scroll_offsets: ScrollOffsets,
+}
+
+type ScrollOffsets = std::rc::Rc<std::cell::RefCell<HashMap<WidgetId, (f32, f32)>>>;
+
+/// The mirror's answers to the core's `NativeGeometry` questions.
+struct MirrorGeometry(ScrollOffsets);
+
+impl aluminium_core::NativeGeometry for MirrorGeometry {
+    fn scroll_offset(&self, scroll: WidgetId) -> Option<(f32, f32)> {
+        self.0.borrow().get(&scroll).copied()
+    }
 }
 
 /// A context menu on screen, as the headless reference keeps it.
@@ -314,6 +332,7 @@ impl Mirror {
                         items: Vec::new(),
                         selected: 0,
                         hidden: false,
+                        scroll_content: None,
                         focusable: false,
                         clickable: false,
                         test_id: None,
@@ -361,8 +380,10 @@ impl Mirror {
                 Mutation::SetFrame { id, frame } => {
                     self.widget_mut(*id, "SetFrame").frame = Some(*frame);
                 }
-                Mutation::SetScrollContentSize { id, .. } => {
-                    let kind = self.widget_mut(*id, "SetScrollContentSize").kind;
+                Mutation::SetScrollContentSize { id, width, height } => {
+                    let w = self.widget_mut(*id, "SetScrollContentSize");
+                    let kind = w.kind;
+                    w.scroll_content = Some((*width, *height));
                     assert_eq!(
                         kind,
                         WidgetKind::Scroll,
@@ -380,6 +401,7 @@ impl Mirror {
                         inside.is_empty(),
                         "contract: Destroy {id} while children {inside:?} still exist"
                     );
+                    self.scroll_offsets.borrow_mut().remove(id);
                     let gone = self.widgets.remove(id);
                     let gone =
                         gone.unwrap_or_else(|| panic!("contract: Destroy for unknown widget {id}"));
@@ -651,6 +673,7 @@ impl Mirror {
                 Mutation::ScrollToVisible { id } => {
                     self.widget_mut(*id, "ScrollToVisible");
                     self.scrolled_into_view.push(*id);
+                    self.pending_scrolls.push(*id);
                 }
                 // An announcement is spoken, not shown: the mirror checks
                 // the window it names is open. (A toast sends one.)
@@ -720,8 +743,55 @@ impl Mirror {
         std::mem::take(&mut self.closed_menus)
     }
 
-    /// A widget's frame in its window's content coordinates (scroll views
-    /// taken as scrolled to the top), as the headless reference computes it.
+    /// Scroll to the widgets the batch asked for, as the headless
+    /// reference does (`HeadlessUi`'s `ScrollToVisible`).
+    pub fn scroll_pending(&mut self) {
+        for id in std::mem::take(&mut self.pending_scrolls) {
+            let Some(w) = self.widgets.get(&id) else {
+                continue;
+            };
+            let mut rect = w.frame.unwrap_or_default();
+            let mut parent = w.parent;
+            while let Some(container) = crate::tree::container_of(parent) {
+                let Some(cw) = self.widgets.get(&container) else {
+                    break;
+                };
+                let (cframe, cparent) = (cw.frame.unwrap_or_default(), cw.parent);
+                let (ox, oy) = if let NativeParent::ScrollContent(scroll) = parent {
+                    let (x, value) = self.scroll_offset(scroll);
+                    let page = cframe.height;
+                    let content = cw.scroll_content.map_or(page, |(_, h)| h);
+                    let to = aluminium_core::protocol::least_scroll(
+                        value,
+                        page,
+                        rect.y,
+                        rect.height,
+                        content,
+                    );
+                    self.scroll_offsets.borrow_mut().insert(scroll, (x, to));
+                    (-x, -to)
+                } else {
+                    self.content_origin(parent)
+                };
+                rect.x += cframe.x + ox;
+                rect.y += cframe.y + oy;
+                parent = cparent;
+            }
+        }
+    }
+
+    /// How far `scroll` is scrolled; `(0, 0)` until it is.
+    pub fn scroll_offset(&self, scroll: WidgetId) -> (f32, f32) {
+        self.scroll_offsets
+            .borrow()
+            .get(&scroll)
+            .copied()
+            .unwrap_or((0.0, 0.0))
+    }
+
+    /// A widget's frame in its window's content coordinates, less the
+    /// offsets of the scroll views it is in, as the headless reference
+    /// computes it.
     pub fn absolute_frame(&self, id: WidgetId) -> Rect {
         let w = &self.widgets[&id];
         let mut frame = w.frame.unwrap_or_default();
@@ -747,6 +817,10 @@ impl Mirror {
                 let width = w.frame.map_or(0.0, |f| f.width);
                 let offsets = split_pane_offsets_in(&w.split_panes, width);
                 (offsets.get(pane as usize).copied().unwrap_or(0.0), 0.0)
+            }
+            NativeParent::ScrollContent(scroll) => {
+                let (x, y) = self.scroll_offset(scroll);
+                (-x, -y)
             }
             _ => (0.0, 0.0),
         }
@@ -1148,6 +1222,7 @@ impl RecordingTarget {
             window_insets: capabilities.window_insets,
             ..Mirror::default()
         };
+        core.set_native_geometry(MirrorGeometry(mirror.scroll_offsets.clone()));
         let mut target = RecordingTarget {
             core,
             mirror,
@@ -1746,6 +1821,7 @@ impl RecordingTarget {
             }
         }
         let reports = self.mirror.apply(&batch);
+        self.mirror.scroll_pending();
         let focus_requests = self.mirror.take_focus_requests();
         self.mirror
             .assert_document_order(self.core.document_order());
@@ -2069,19 +2145,42 @@ impl RecordingTarget {
         if !self.mirror.windows.get(&window).is_some_and(|w| w.open) {
             return;
         }
-        let buttons: Vec<WidgetId> = self
+        let in_order: Vec<WidgetId> = self
             .widgets_in_order(window)
             .into_iter()
             .filter(|id| {
                 let w = &self.mirror.widgets[id];
-                w.kind == WidgetKind::Button
-                    && w.enabled
+                w.enabled
                     && !self.mirror.is_hidden(*id)
                     && modal.is_none_or(|modal| self.is_inside(*id, modal))
             })
             .collect();
+        let kind = |id: &WidgetId| self.mirror.widgets[id].kind;
+        // Clickable surfaces take key equivalents (themed buttons) and,
+        // with a role, Return or Escape before any button, the topmost
+        // first (a popover's scrim), as in `HeadlessUi::press_key`.
+        let clickable_surface =
+            |id: &WidgetId| kind(id) == WidgetKind::Surface && self.mirror.widgets[id].clickable;
+        let role_surfaces: Vec<WidgetId> = in_order
+            .iter()
+            .rev()
+            .copied()
+            .filter(|id| {
+                clickable_surface(id) && self.mirror.widgets[id].button_role != ButtonRole::Normal
+            })
+            .collect();
+        let equivalents: Vec<WidgetId> = in_order
+            .iter()
+            .copied()
+            .filter(|id| kind(id) == WidgetKind::Button || clickable_surface(id))
+            .collect();
+        let buttons: Vec<WidgetId> = in_order
+            .iter()
+            .copied()
+            .filter(|id| kind(id) == WidgetKind::Button)
+            .collect();
         let shortcut = Shortcut::new(key, modifiers);
-        let by_equivalent = buttons
+        let by_equivalent = equivalents
             .iter()
             .copied()
             .find(|id| self.mirror.widgets[id].key_equivalent == Some(shortcut));
@@ -2091,8 +2190,9 @@ impl RecordingTarget {
                 (Key::Escape, true) => ButtonRole::Cancel,
                 _ => return None,
             };
-            buttons
+            role_surfaces
                 .iter()
+                .chain(&buttons)
                 .copied()
                 .find(|id| self.mirror.widgets[id].button_role == role)
         };

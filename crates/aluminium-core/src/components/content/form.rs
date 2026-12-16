@@ -813,7 +813,9 @@ fn present_section(mut grid: Grid, section: &Section, p: Presentation, first: bo
                     .wrap(),
                 tags::FORM_SECTION_FOOTER,
             ));
-        grid = grid.row([GridItem::new(
+        // A row by visible edges: the footer's text, not its frame, meets
+        // the row inset.
+        grid = grid.row([GridItem::new(aligning_visible_edges(
             Row::new()
                 .margin(edge(zero, Space::SectionHeader.into(), zero, zero))
                 .child(inset_spacer(
@@ -824,8 +826,9 @@ fn present_section(mut grid: Grid, section: &Section, p: Presentation, first: bo
                 .child(inset_spacer(
                     edge(zero, zero, Space::RowInsetHorizontal.into(), zero),
                     grouped,
-                )),
-        )
+                ))
+                .into(),
+        ))
         .span(FORM_COLUMNS)
         .justify(Align::Stretch)]);
     }
@@ -1329,8 +1332,11 @@ fn label_cell(label: &str, p: Presentation, enabled: Option<Gate>) -> View {
         }
     }));
     // Padding, not a margin: taffy takes a justified cell's margin from its
-    // room twice, so the widest label would wrap.
-    cell.padding(edge(zero, zero, Space::Control.into(), zero))
+    // room twice, so the widest label would wrap. The cell aligns its
+    // label by its text: the text meets the column's edge, and ends
+    // `Space::Control` before the control.
+    let cell = cell
+        .padding(edge(zero, zero, Space::Control.into(), zero))
         .align(Align::Start)
         .hidden(move || !columns.get())
         .child(Dyn::new(move || {
@@ -1342,8 +1348,8 @@ fn label_cell(label: &str, p: Presentation, enabled: Option<Gate>) -> View {
             Column::new()
                 .child(label_text_aligned(&label, align, enabled.as_ref()))
                 .into()
-        }))
-        .into()
+        }));
+    aligning_visible_edges(cell.into())
 }
 
 /// The gap under a label the grid stacks above its control: a cell in the
@@ -1484,6 +1490,9 @@ fn present_line(line: Line<'_>, control: View, p: Presentation, last: Last) -> R
         .child(Dyn::new(move || {
             Column::new().min_height(p.row_height.get()).into()
         }));
+    // By its visible edges, so a grouped row's label (and a stacked one,
+    // and the help under it) starts its text at the row inset or the
+    // control's edge, not its frame.
     let body = Column::new()
         .grow()
         .child(inset_spacer(
@@ -1498,6 +1507,7 @@ fn present_line(line: Line<'_>, control: View, p: Presentation, last: Last) -> R
             grouped,
         ))
         .child(control_floor_strut(p));
+    let body = aligning_visible_edges(body.into());
     let field = Row::new()
         .align(Align::Center)
         .child(inset_spacer(

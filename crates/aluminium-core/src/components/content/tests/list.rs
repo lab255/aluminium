@@ -1,7 +1,9 @@
 //! `List` and `ListRow`.
 
 use super::{run, tagged, IDIOMS};
-use crate::components::content::{tags, EmptyState, List, ListRow, TYPEAHEAD_TIMEOUT_MS};
+use crate::components::content::{
+    tags, EmptyState, List, ListRow, SubtitleAccessibility, TYPEAHEAD_TIMEOUT_MS,
+};
 use crate::headless::HeadlessUi;
 use crate::protocol::{Event, Key, Modifiers, Mutation, PointerButton, WidgetId, WidgetKind};
 use crate::reactive::{signal, Signal};
@@ -67,10 +69,18 @@ fn single_list(items: Signal<Vec<Vm>>, selection: Signal<Option<u32>>, log: Shar
         .into()
 }
 
+/// The row titled `title`: its accessible name is the title, followed by
+/// the subtitle where the platform reads it there.
 fn row_widget(ui: &HeadlessUi, title: &str) -> WidgetId {
+    let subtitled = format!("{title}, ");
     tagged(ui, tags::LIST_ROW)
         .into_iter()
-        .find(|id| ui.widgets[id].a11y_label.as_deref() == Some(title))
+        .find(|id| {
+            ui.widgets[id]
+                .a11y_label
+                .as_deref()
+                .is_some_and(|l| l == title || l.starts_with(&subtitled))
+        })
         .unwrap_or_else(|| panic!("no row {title:?}"))
 }
 
@@ -258,14 +268,10 @@ fn the_list_and_its_rows_have_list_roles() {
         lines.contains(&r#"list "Virtual machines" focusable"#),
         "{tree}"
     );
-    assert!(
-        lines.contains(&r#"list-item "vm 1" help="Running""#),
-        "{tree}"
-    );
-    assert!(
-        lines.contains(&r#"list-item "vm 2" help="Stopped""#),
-        "{tree}"
-    );
+    // The reference's keyboard is macOS': the subtitle is read with the
+    // title, in the name.
+    assert!(lines.contains(&r#"list-item "vm 1, Running""#), "{tree}");
+    assert!(lines.contains(&r#"list-item "vm 2, Stopped""#), "{tree}");
     // The row's own texts are folded into it.
     assert!(
         !lines.iter().any(|l| l.starts_with(r#"text "vm 1""#)),
@@ -1812,4 +1818,99 @@ fn a_growing_accessory_does_not_cut_a_title_that_fits() {
     });
     let width = label(&ui, title).0.frame.width;
     assert!(width >= natural, "{width} of {natural}");
+}
+
+/// The headless default metrics, reporting `platform`.
+struct MetricsOf(crate::theme::Platform);
+
+impl crate::metrics::PlatformMetrics for MetricsOf {
+    fn control_metrics(
+        &self,
+        kind: crate::protocol::WidgetKind,
+        size: crate::protocol::ControlSize,
+    ) -> crate::metrics::ControlMetrics {
+        crate::metrics::DefaultMetrics.control_metrics(kind, size)
+    }
+    fn body_font(&self) -> crate::protocol::TextStyle {
+        crate::metrics::DefaultMetrics.body_font()
+    }
+    fn system_color(
+        &self,
+        color: crate::protocol::SystemColor,
+        appearance: crate::protocol::Appearance,
+    ) -> crate::protocol::Rgba {
+        crate::metrics::DefaultMetrics.system_color(color, appearance)
+    }
+    fn platform(&self) -> crate::theme::Platform {
+        self.0
+    }
+}
+
+/// The a11y line of the row titled `vm 1` with `platform` as the
+/// accessibility platform (and another keyboard), its subtitle placed by
+/// `place`.
+fn row_line(platform: crate::theme::Platform, place: Option<SubtitleAccessibility>) -> String {
+    let app = App::new().window(Window::new("Rows", move || {
+        List::new(
+            || vec![1u32],
+            |id| *id,
+            move |_| {
+                let row = ListRow::new("vm 1").subtitle("Running");
+                match place {
+                    Some(place) => row.subtitle_accessibility(place),
+                    None => row,
+                }
+            },
+        )
+        .into()
+    }));
+    let core = UiCore::new(app);
+    core.set_metrics(MetricsOf(platform));
+    // The keyboard emulates another platform: the accessibility platform
+    // is the metrics' (#96's review: GNOME snapshots under macOS keys).
+    core.set_keyboard_platform(if platform == crate::theme::Platform::Linux {
+        crate::theme::Platform::MacOS
+    } else {
+        crate::theme::Platform::Linux
+    });
+    let mut ui = HeadlessUi::from_core(core, crate::headless::headless_capabilities());
+    let batch = ui.core().init();
+    ui.apply_mutations(batch);
+    let tree = ui.a11y_tree();
+    tree.lines()
+        .map(str::trim)
+        .find(|l| l.starts_with("list-item"))
+        .unwrap_or_else(|| panic!("no row in {tree}"))
+        .to_string()
+}
+
+/// A row's subtitle is read with it: in the name on macOS and Windows (not
+/// as help, which VoiceOver reads late and Narrator on request), the
+/// description on Linux (as AdwActionRow's subtitle), unless the app
+/// places it otherwise.
+#[test]
+fn a_rows_subtitle_is_read_with_it_the_platforms_way() {
+    use crate::theme::Platform;
+    assert_eq!(
+        row_line(Platform::MacOS, None),
+        r#"list-item "vm 1, Running""#
+    );
+    assert_eq!(
+        row_line(Platform::Windows, None),
+        r#"list-item "vm 1, Running""#
+    );
+    assert_eq!(
+        row_line(Platform::Linux, None),
+        r#"list-item "vm 1" help="Running""#
+    );
+    let place = |p| row_line(Platform::MacOS, Some(p));
+    assert_eq!(
+        place(SubtitleAccessibility::Description),
+        r#"list-item "vm 1" help="Running""#
+    );
+    assert_eq!(place(SubtitleAccessibility::Hidden), r#"list-item "vm 1""#);
+    assert_eq!(
+        row_line(Platform::Linux, Some(SubtitleAccessibility::Name)),
+        r#"list-item "vm 1, Running""#
+    );
 }

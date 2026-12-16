@@ -5,8 +5,8 @@ use super::{EventMask, NodeId, OpError};
 use crate::layout::{self, MeasureCtx};
 use crate::metrics::{DefaultMetrics, PlatformMetrics};
 use crate::protocol::{
-    FontFamily, FontWeight, HeuristicMeasurer, Mutation, NativeParent, Prop, Rect, Size,
-    TextMeasurer, Truncation, WidgetId, WidgetKind, WindowId,
+    FontFamily, FontWeight, HeuristicMeasurer, Mutation, NativeGeometry, NativeParent, Prop, Rect,
+    Size, TextMeasurer, Truncation, WidgetId, WidgetKind, WindowId,
 };
 use crate::style::Style;
 use crate::view::ElementKind;
@@ -90,6 +90,9 @@ pub(crate) struct TreeWindow {
     /// The user may close it (`WindowControls::closable`). A request to
     /// close one that is not goes no further than the core.
     pub closable: bool,
+    /// A status item's popover (`WindowPlacement::StatusItem`): it does
+    /// not keep the app running, nor does closing it quit the app.
+    pub transient: bool,
 }
 
 /// IME state of one composing text input, from `TextEdit::composing`.
@@ -179,6 +182,8 @@ pub(crate) struct Tree {
     /// How many times the windows were laid out.
     pub layouts: u64,
     pub measurer: Rc<dyn TextMeasurer>,
+    /// The backend's answers about its native widgets (scroll offsets).
+    pub geometry: Option<Rc<dyn NativeGeometry>>,
     pub metrics: Rc<dyn PlatformMetrics>,
     pub next_widget: u64,
     pub next_timer: u64,
@@ -439,7 +444,12 @@ fn lower_mutation(caps: &crate::protocol::Capabilities, mutation: Mutation) -> O
             if !caps.window_controls {
                 controls = crate::protocol::WindowControls::ALL;
             }
-            if !caps.window_placement {
+            // A status item's popover needs only the item.
+            let status = matches!(
+                placement,
+                crate::protocol::WindowPlacement::StatusItem { .. }
+            );
+            if (status && !caps.status_items) || (!status && !caps.window_placement) {
                 placement = crate::protocol::WindowPlacement::Auto;
             }
             Mutation::CreateWindow {
@@ -503,6 +513,7 @@ impl Tree {
             layout_dirty: false,
             layouts: 0,
             measurer: Rc::new(HeuristicMeasurer),
+            geometry: None,
             metrics: Rc::new(DefaultMetrics),
             next_widget: 1,
             next_timer: 1,
@@ -530,22 +541,96 @@ impl Tree {
     }
 
     /// A live widget's box in its window's coordinates, from the last
-    /// layout (scroll offsets are not applied). For anchoring overlays.
+    /// layout, less the offset of every scroll view it is in as the backend
+    /// reports it ([`NativeGeometry`]): where it is on screen. For
+    /// anchoring overlays.
     pub(crate) fn window_rect(&self, widget: WidgetId) -> Option<crate::protocol::Rect> {
         let mut key = *self.widget_lookup.get(&widget)?;
         let size = self.taffy.layout(self.nodes.get(key)?.taffy).ok()?.size;
         let (mut x, mut y) = (0.0, 0.0);
+        let mut first = true;
         loop {
             let node = self.nodes.get(key)?;
             let location = self.taffy.layout(node.taffy).ok()?.location;
             x += location.x;
             y += location.y;
+            // What is inside a scroll view moves up and left as it scrolls;
+            // the scroll view itself does not.
+            if !first && node.kind == ElementKind::Scroll {
+                let offset = node
+                    .widget
+                    .zip(self.geometry.as_ref())
+                    .and_then(|(w, g)| g.scroll_offset(w));
+                if let Some((ox, oy)) = offset {
+                    x -= ox;
+                    y -= oy;
+                }
+            }
+            first = false;
             match node.parent {
                 Some(parent) => key = parent,
                 None => break,
             }
         }
         Some(crate::protocol::Rect::new(x, y, size.width, size.height))
+    }
+
+    /// Whether the live widget `widget` is scrolled out of view: its box
+    /// on screen ([`Self::window_rect`]) misses the box of a scroll view it
+    /// is in, which is that scroll view's visible region. A widget not laid
+    /// out is not.
+    pub(crate) fn scrolled_out(&self, widget: WidgetId) -> bool {
+        let (Some(rect), Some(&start)) =
+            (self.window_rect(widget), self.widget_lookup.get(&widget))
+        else {
+            return false;
+        };
+        let misses = |view: crate::protocol::Rect| {
+            rect.x >= view.x + view.width
+                || rect.x + rect.width <= view.x
+                || rect.y >= view.y + view.height
+                || rect.y + rect.height <= view.y
+        };
+        let mut key = self.nodes.get(start).and_then(|n| n.parent);
+        while let Some(k) = key {
+            let Some(node) = self.nodes.get(k) else {
+                return false;
+            };
+            if node.kind == ElementKind::Scroll {
+                if let Some(view) = node.widget.and_then(|w| self.window_rect(w)) {
+                    if misses(view) {
+                        return true;
+                    }
+                }
+            }
+            key = node.parent;
+        }
+        false
+    }
+
+    /// Whether no window is open but status items' popovers: the app's
+    /// last window has closed.
+    pub(crate) fn no_lasting_windows(&self) -> bool {
+        self.windows.iter().all(|w| w.transient)
+    }
+
+    /// Whether the live widget `widget` is `ancestor` or inside it.
+    pub(crate) fn widget_within(&self, widget: WidgetId, ancestor: NodeId) -> bool {
+        let (Some(mut key), Some(&target)) = (
+            self.widget_lookup.get(&widget).copied(),
+            self.ids.get(&ancestor),
+        ) else {
+            return false;
+        };
+        loop {
+            if key == target {
+                return true;
+            }
+            match self.nodes.get(key).and_then(|n| n.parent) {
+                Some(parent) => key = parent,
+                None => return false,
+            }
+        }
     }
 
     pub(crate) fn node_of(&self, widget: WidgetId) -> Option<NodeId> {
@@ -1524,6 +1609,10 @@ impl Tree {
             scale: 1.0,
             client,
             closable: controls.closable,
+            transient: matches!(
+                options.placement,
+                crate::protocol::WindowPlacement::StatusItem { .. }
+            ),
         });
         self.attach(root, NativeParent::Window(window), window);
         self.layout_dirty = true;
@@ -1551,6 +1640,7 @@ impl Tree {
     }
 
     /// Relayout if needed, append focus requests, and drain the batch.
+    /// Only settled frames leave: see [`settled_frames_only`].
     pub(crate) fn finish(&mut self) -> Vec<Mutation> {
         self.relayout_if_dirty();
         // Focus requests go last, after the frames that place their targets.
@@ -1564,6 +1654,7 @@ impl Tree {
         let caps = self.capabilities;
         let never_activated = self.never_activated;
         let mut mutations = std::mem::take(&mut self.mutations);
+        settled_frames_only(&mut mutations);
         if !caps.slider_step {
             mutations.retain_mut(|m| self.keep_step(m));
         }
@@ -1573,7 +1664,8 @@ impl Tree {
         if !caps.window_placement && !self.warned_placement {
             let placed = mutations.iter().any(|m| {
                 matches!(m, Mutation::CreateWindow { placement, .. }
-                    if *placement != crate::protocol::WindowPlacement::Auto)
+                    if !matches!(placement, crate::protocol::WindowPlacement::Auto
+                        | crate::protocol::WindowPlacement::StatusItem { .. }))
             });
             if placed {
                 self.warned_placement = true;
@@ -1815,4 +1907,32 @@ pub(crate) fn clamp_radius(prop: Prop, frame: Option<&crate::protocol::Rect>) ->
         )),
         prop => prop,
     }
+}
+
+/// Keep each widget's last `SetFrame` of a batch, where it stands, and drop
+/// its earlier ones: a batch laid out more than once (a pane laid out again
+/// for the width it published, `UiCore::settle_widths`) sends a backend the
+/// settled frames only. The last one comes after the widget's `Create` and
+/// any move to another parent, as every one did.
+fn settled_frames_only(mutations: &mut Vec<Mutation>) {
+    let mut last: HashMap<WidgetId, usize> = HashMap::new();
+    let mut frames = 0;
+    for (i, m) in mutations.iter().enumerate() {
+        if let Mutation::SetFrame { id, .. } = m {
+            last.insert(*id, i);
+            frames += 1;
+        }
+    }
+    if frames == last.len() {
+        return;
+    }
+    let mut i = 0;
+    mutations.retain(|m| {
+        let keep = match m {
+            Mutation::SetFrame { id, .. } => last.get(id) == Some(&i),
+            _ => true,
+        };
+        i += 1;
+        keep
+    });
 }

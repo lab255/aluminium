@@ -277,8 +277,8 @@ pub use media::{Divider, Image, ProgressBar};
 pub use menu::{Menu, MenuBar, MenuItem};
 pub(crate) use overlay::key_surface;
 pub use overlay::{
-    show_modal_overlay, show_overlay, Dismissal, Edge, OverlayHandle, OverlayPlacement, Popover,
-    POPOVER_GAP,
+    show_modal_overlay, show_overlay, Dismissal, Edge, FocusOnClose, OverlayHandle,
+    OverlayPlacement, Popover, POPOVER_GAP,
 };
 pub use presentation::Animation;
 pub use primitives::{PathBuilder, Shape};

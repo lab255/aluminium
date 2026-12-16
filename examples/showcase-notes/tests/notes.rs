@@ -48,22 +48,20 @@ fn notes_app() -> (Notes, App) {
 }
 
 /// The titles the note list's rows show, top to bottom, read from the
-/// rendered rows (a note row has a subtitle; a sidebar row has none): each
-/// row's topmost label.
+/// rendered rows: each row's topmost label. A note row has a subtitle,
+/// read in the row's name after the title (macOS, Windows) or as its
+/// description (GNOME); a sidebar row has none, so its name is its title
+/// and it has no description.
 fn list_titles(ui: &HeadlessUi) -> Vec<String> {
     let mut rows: Vec<(f32, WidgetId)> = ui
         .widgets
         .iter()
-        .filter(|(id, w)| {
-            ui.core().polish_tag(**id) == Some("list.row")
-                && w.a11y_help.is_some()
-                && !ui.is_hidden(**id)
-        })
+        .filter(|(id, _)| ui.core().polish_tag(**id) == Some("list.row") && !ui.is_hidden(**id))
         .map(|(id, _)| (ui.absolute_frame(*id).y, *id))
         .collect();
     rows.sort_by(|a, b| a.0.total_cmp(&b.0));
     rows.iter()
-        .map(|(_, row)| {
+        .filter_map(|(_, row)| {
             let r = ui.absolute_frame(*row);
             let inside = |f: aluminium::Rect| {
                 f.x >= r.x - 0.5
@@ -80,11 +78,10 @@ fn list_titles(ui: &HeadlessUi) -> Vec<String> {
                 .map(|(f, t)| (f.y, t))
                 .collect();
             labels.sort_by(|a, b| a.0.total_cmp(&b.0));
-            labels
-                .into_iter()
-                .next()
-                .map(|(_, t)| t)
-                .unwrap_or_default()
+            let title = labels.into_iter().next().map(|(_, t)| t)?;
+            let widget = ui.widget(*row);
+            let name = widget.a11y_label.clone().unwrap_or_default();
+            (name != title || widget.a11y_help.is_some()).then_some(title)
         })
         .collect()
 }
@@ -128,12 +125,16 @@ fn visible(ui: &HeadlessUi, text: &str) -> bool {
 
 /// The list row (a sidebar destination or a note) titled `title`.
 fn row(ui: &HeadlessUi, title: &str) -> WidgetId {
+    // Its name is the title, followed by the subtitle where it has one.
+    let subtitled = format!("{title}, ");
     let mut hits: Vec<(u64, WidgetId)> = ui
         .widgets
         .iter()
         .filter(|(id, w)| {
             ui.core().polish_tag(**id) == Some("list.row")
-                && w.a11y_label.as_deref() == Some(title)
+                && w.a11y_label
+                    .as_deref()
+                    .is_some_and(|l| l == title || l.starts_with(&subtitled))
                 && !ui.is_hidden(**id)
         })
         .map(|(id, w)| (w.order, *id))

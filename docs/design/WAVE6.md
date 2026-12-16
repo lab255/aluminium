@@ -68,7 +68,7 @@ Why Windows is drawn: `SysListView32`, `SysDateTimePick32`, `SysMonthCal32` and 
 
 ## 2. Shared protocol (phases W6-A1 and W6-A2)
 
-Everything that crosses a wire lands in one PR (W6-A1) with one version bump: the next free `PROTOCOL_VERSION`, which is 14: phase 5b-5 took 13. W6-A2 and the widget phases implement it and add nothing to the encoding. If a later phase finds a mistake in it, the fix goes to the coordinator, who batches such fixes into one more bump before the backends of that widget merge.
+Everything that crosses a wire lands in one PR (W6-A1) with one version bump: the next free `PROTOCOL_VERSION`, which is 15: phase 5b-5 took 13 and phase 5b-7 took 14. W6-A2 and the widget phases implement it and add nothing to the encoding. If a later phase finds a mistake in it, the fix goes to the coordinator, who batches such fixes into one more bump before the backends of that widget merge.
 
 All types are `#[non_exhaustive]`, derive `serde` under `wire`, and are appended after existing variants. Worked traces and test vectors are in appendices A and B. They are part of the contract.
 

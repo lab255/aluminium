@@ -186,7 +186,10 @@ stack!(
 stack!(
     /// A horizontal stack with semantic spacing: a [`Row`] whose gap is
     /// [`Space::Control`] unless set, its children's first baselines
-    /// aligned unless set.
+    /// aligned unless set. The gap, the default or one set with
+    /// `spacing`, runs between the children's visible edges (a label's
+    /// text, a field's bezel), not their frames; a raw [`Row`] spaces
+    /// frames.
     ///
     /// ```
     /// use aluminium_core::prelude::*;

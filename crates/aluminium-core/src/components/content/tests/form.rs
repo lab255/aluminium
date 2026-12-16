@@ -133,8 +133,10 @@ fn grouped_rows_use_the_row_insets_and_row_height() {
         let cards = theme.idiom.platform == crate::theme::Platform::Windows;
         let ui = reference_ui(theme, FormContext::Page, Settings::new());
         let group = ui.absolute_frame(group_surfaces(&ui)[0]);
+        // The label's text, not its frame, at the row inset.
         let label = frame_of(&ui, "Name");
-        assert_eq!(label.x - group.x, layout.row_inset_horizontal, "{name}");
+        let text = text_edges(&ui, "Name").0;
+        assert_eq!(text - group.x, layout.row_inset_horizontal, "{name}");
         // The line's top: the label centres on its control, so whichever
         // of the two is taller.
         let input = ui.absolute_frame(ui.only(WidgetKind::TextInput));
@@ -437,9 +439,9 @@ fn a_theme_change_that_keeps_the_presenter_moves_frames_only() {
     let mut after: Vec<_> = ui.widgets.keys().copied().collect();
     after.sort();
     assert_eq!(before, after, "no widget created or destroyed");
-    let label = frame_of(&ui, "Name");
+    let text = text_edges(&ui, "Name").0;
     let group = ui.absolute_frame(group_surfaces(&ui)[0]);
-    assert_eq!(label.x - group.x, windows().layout.row_inset_horizontal);
+    assert_eq!(text - group.x, windows().layout.row_inset_horizontal);
 }
 
 #[test]
@@ -487,7 +489,9 @@ fn a_group_titles_its_content_on_the_group_surface() {
         );
         let first = frame_of(&ui, "Connected");
         let second = frame_of(&ui, "Wi-Fi");
-        assert_eq!(first.x - surface.x, layout.row_inset_horizontal, "{name}");
+        // Its text, not its frame, at the row inset.
+        let text = text_edges(&ui, "Connected").0;
+        assert_eq!(text - surface.x, layout.row_inset_horizontal, "{name}");
         assert_eq!(first.y - surface.y, layout.row_inset_vertical, "{name}");
         assert_eq!(
             second.y - (first.y + first.height),
@@ -785,10 +789,11 @@ fn a_long_label_wraps_and_leaves_its_control_room() {
         }
         form_columns_align(&ui, FormLayout::Columns).unwrap_or_else(|e| panic!("{what}: {e}"));
         let form_width = width - 2.0 * margin;
+        let (start, end) = text_edges(&ui, LONG_LABEL);
         assert!(
-            long.width <= (form_width * LABEL_COLUMN_SHARE).floor() + 0.5,
+            end - start <= (form_width * LABEL_COLUMN_SHARE).floor() + 0.5,
             "{what}: the label column is capped ({})",
-            long.width
+            end - start
         );
         for c in &controls {
             let f = ui.absolute_frame(*c);
@@ -1257,8 +1262,9 @@ fn a_checkbox_row_aligns_to_the_control_column() {
                     assert_eq!(checkbox.x, label, "{what}: at the leading edge");
                 }
                 _ => {
-                    let label = frame_of(&ui, "Name");
-                    assert_eq!(checkbox.x, label.x, "{what}: at the leading edge");
+                    // The label's text, not its frame.
+                    let label = text_edges(&ui, "Name").0;
+                    assert_eq!(checkbox.x, label, "{what}: at the leading edge");
                 }
             }
             assert!(checkbox.y >= input.y + input.height, "{what}: below");
@@ -1278,18 +1284,21 @@ fn a_grouped_sections_footer_sits_inside_the_group_inset() {
                     .child(reference(s, FormContext::Page).style(style))
                     .into()
             });
-            let footer = ui.absolute_frame(tagged(&ui, tags::FORM_SECTION_FOOTER)[0]);
-            let label = frame_of(&ui, "Name");
+            let footer_id = tagged(&ui, tags::FORM_SECTION_FOOTER)[0];
+            let footer = ui.absolute_frame(footer_id);
+            // Text edges, not frames.
+            let (footer_start, footer_end) = super::visible_edges(&ui, footer_id);
+            let label = text_edges(&ui, "Name").0;
             if style == FormStyle::Grouped {
                 let group = ui.absolute_frame(group_surfaces(&ui)[0]);
                 assert_eq!(
-                    footer.x - group.x,
+                    footer_start - group.x,
                     inset,
                     "{name}: the footer starts at the row inset"
                 );
-                assert_eq!(footer.x, label.x, "{name}: with the rows' text");
+                assert_eq!(footer_start, label, "{name}: with the rows' text");
                 assert!(
-                    footer.x + footer.width <= group.x + group.width - inset + 0.01,
+                    footer_end <= group.x + group.width - inset + 0.01,
                     "{name}: and wraps inside the trailing inset"
                 );
             } else {
@@ -1324,13 +1333,16 @@ fn a_long_grouped_footer_wraps_inside_the_trailing_inset() {
                 )
                 .into()
         });
-        let footer = ui.absolute_frame(tagged(&ui, tags::FORM_SECTION_FOOTER)[0]);
+        let footer_id = tagged(&ui, tags::FORM_SECTION_FOOTER)[0];
+        let footer = ui.absolute_frame(footer_id);
+        // Its text, not its frame.
+        let (start, end) = super::visible_edges(&ui, footer_id);
         let group = ui.absolute_frame(group_surfaces(&ui)[0]);
         let line = frame_of(&ui, "Open at login").height;
         assert!(footer.height > line * 1.5, "{name}: it wraps");
-        assert_eq!(footer.x - group.x, inset, "{name}: the leading inset");
+        assert_eq!(start - group.x, inset, "{name}: the leading inset");
         assert!(
-            footer.x + footer.width <= group.x + group.width - inset + 0.01,
+            end <= group.x + group.width - inset + 0.01,
             "{name}: inside the trailing inset: footer {footer:?}, group {group:?}"
         );
     }
@@ -1794,16 +1806,44 @@ fn a_long_label_wraps_inside_its_share() {
             width,
         );
         let controls = tagged(&ui, tags::FORM_CONTROL);
-        let label = frame_of(&ui, LABEL);
+        // Its text (the frame stands out of the column by its insets).
+        let (start, end) = text_edges(&ui, LABEL);
         let share = ((width - 2.0 * margin) * 0.4).floor();
         assert!(!stacked_above(&ui, LABEL, controls[1]), "{name}: stacked");
         assert!(
-            label.width <= share + 0.5,
+            end - start <= share + 0.5,
             "{name}: a {} pt label beside its control (share {share})",
-            label.width
+            end - start
         );
         no_clipped_text(&ui).unwrap_or_else(|e| panic!("{name}: {e}"));
         form_columns_align(&ui, FormLayout::Columns).unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
+}
+
+/// A grouped row's label starts its text at the row inset, where a
+/// grouped list's text does (it sat 2 pt further in on macOS and GNOME),
+/// and the row's trailing control ends at the inset (part A: rows space
+/// visible edges).
+#[test]
+fn a_grouped_rows_label_text_starts_at_the_row_inset() {
+    for (name, theme) in IDIOMS {
+        let t = theme();
+        let ui = run(theme(), 560.0, 400.0, move || {
+            Page::new()
+                .child(
+                    Form::new()
+                        .style(FormStyle::Grouped)
+                        .section(Section::untitled().field(Field::new("Name", TextInput::new))),
+                )
+                .into()
+        });
+        let group = ui.absolute_frame(group_surfaces(&ui)[0]);
+        let label = text_edges(&ui, "Name");
+        assert_eq!(
+            label.0 - group.x,
+            t.layout.row_inset_horizontal,
+            "{name}: the label's text at the row inset"
+        );
     }
 }
 
@@ -1992,6 +2032,54 @@ fn a_label_centres_on_a_row_that_centres() {
         assert!(
             (centre(label) - centre(slider)).abs() <= 1.0,
             "{name}: {label:?} {slider:?}"
+        );
+    }
+}
+
+/// A group's title meets its card's edge, and its content and a label
+/// column's labels its padding's edge, by their text: a label's text is
+/// inside its frame by the text inset, so the frame stands out by as much
+/// (they sat 2 pt inside on macOS and GNOME, phase 5b-7). The label's text
+/// ends `Space::Control` before its control.
+#[test]
+fn a_groups_title_content_and_label_column_meet_their_edges_by_their_text() {
+    use super::visible_edges;
+    use crate::theme::Space;
+    for (name, theme) in IDIOMS {
+        let t = theme();
+        let ui = run(theme(), 560.0, 560.0, move || {
+            Page::new()
+                .child(
+                    Group::new("Title").child(Text::new("inside")).child(
+                        Form::new()
+                            .style(FormStyle::Columns)
+                            .section(Section::untitled().field(Field::new("Name", TextInput::new))),
+                    ),
+                )
+                .into()
+        });
+        let card = ui.absolute_frame(tagged(&ui, tags::GROUP)[0]);
+        let content = ui.absolute_frame(group_surfaces(&ui)[0]).x;
+        let title = visible_edges(&ui, tagged(&ui, tags::GROUP_TITLE)[0]);
+        let inside = visible_edges(&ui, visible_text(&ui, "inside"));
+        let label = visible_edges(&ui, visible_text(&ui, "Name"));
+        let field = ui.absolute_frame(tagged(&ui, tags::FORM_CONTROL)[0]);
+        assert_eq!(
+            title.0, card.x,
+            "{name}: the title's text at the card's edge"
+        );
+        assert_eq!(
+            inside.0, content,
+            "{name}: content text at the padding's edge"
+        );
+        assert_eq!(
+            label.0, content,
+            "{name}: a label's text at the column's edge"
+        );
+        assert_eq!(
+            field.x - label.1,
+            t.space(Space::Control),
+            "{name}: the label's text ends the control gap before the field"
         );
     }
 }

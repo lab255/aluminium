@@ -20,15 +20,15 @@ window 1 "Contacts" 640x440
     Surface #22 [260,20 0x0] hidden
     Label #23 "First name" [260,20 0x0] hidden
     Label #24 "First name" [272,45 0x0] hidden
-    Label #25 "First name" [272,57 80x19]
-    TextInput #26 "John" [444,53 164x24]
+    Label #25 "First name" [270,57 80x19]
+    TextInput #26 "John" [443,53 165x24]
     Divider #27 [272,85 348x1]
     Surface #28 [260,20 0x0] hidden
     Label #29 "Surname" [260,20 0x0] hidden
     Label #30 "Surname" [272,86 0x0] hidden
-    Label #31 "Surname" [272,98 57x19]
-    TextInput #32 "Doe" [444,94 164x24]
-    Label #33 "Used to sort and filter the list." [272,120 336x16]
+    Label #31 "Surname" [270,98 57x19]
+    TextInput #32 "Doe" [443,94 165x24]
+    Label #33 "Used to sort and filter the list." [270,120 340x16]
     Label #34 "Used to sort and filter the list." [260,20 0x0] hidden
     Button #35 "Delete…" [260,393 77x27]
     Button #36 "New" [424,393 47x27]

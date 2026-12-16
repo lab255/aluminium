@@ -261,6 +261,19 @@ pub enum WindowPlacement {
     /// A window that would leave the work area, even in part, is moved back
     /// just inside it.
     At { x: f32, y: f32 },
+    /// Hanging from status item `id`, as its popover: below the item in a
+    /// menu bar or a tray at the top of the display, above it in a taskbar
+    /// at the bottom, its leading edge at the item's, kept inside the work
+    /// area. A window placed so is transient: the backend sends
+    /// `WindowCloseRequested` when it stops being the key (active) window,
+    /// even when it is not closable, and the core decides. Where the item
+    /// cannot be found (it is hidden, or the platform does not say where
+    /// it is) the window is `Centered`. Needs only
+    /// [`Capabilities::status_items`], not `window_placement`; with
+    /// [`Capabilities::status_item_popover`] the window is shown as the
+    /// item's popover. See "Status item popovers" in
+    /// `docs/BACKEND_CONTRACT.md`. Added in version 14.
+    StatusItem { id: StatusItemId },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -1204,6 +1217,15 @@ pub struct Capabilities {
     /// `Native` for every menu, and warns once if the app asked for
     /// `Drawn`.
     pub drawn_menus: bool,
+    /// Shows a window placed at [`WindowPlacement::StatusItem`] as the
+    /// status item's popover: no title bar, the platform's popover
+    /// material and corners, attached under the item, out of the window
+    /// list and the window cycle, announced as a dialog of the app that
+    /// assistive apps reach from the item. Closing it gives the keyboard
+    /// back to the app that had it before. Without it such a window is a
+    /// small ordinary one near the item. See "Status item popovers" in
+    /// `docs/BACKEND_CONTRACT.md`.
+    pub status_item_popover: bool,
 }
 
 /// A settable property of a native widget.
@@ -2159,6 +2181,18 @@ pub enum Event {
     /// another, nor for a page the server answered with an HTTP error: that
     /// is a page.
     WebViewLoadFailed(WebViewFailure),
+    /// A toolbar overflow menu the backend draws itself (a snapshot of the
+    /// toolbar as it opened, as Win32's command bar shows) opened or
+    /// closed. While it is open the core keeps the toolbar it showed, its
+    /// items' handlers and reactive state, however often the app rebuilds
+    /// the toolbar, and runs a `ToolbarAction` for an item it showed
+    /// enabled. The backend reports the item chosen from it before the
+    /// closing. Not sent by a backend whose overflow menu is built from the
+    /// live toolbar (AppKit's), nor one without an overflow menu.
+    ToolbarOverflowShown {
+        window: WindowId,
+        open: bool,
+    },
 }
 
 /// Font parameters that affect text measurement.
@@ -2346,6 +2380,24 @@ pub trait TextMeasurer {
             line_gap: line - glyphs,
         }
     }
+}
+
+/// What the core asks a backend about its native widgets while it handles
+/// an event, synchronously and outside the wire (like [`TextMeasurer`]).
+/// Installed with [`UiCore::set_native_geometry`](crate::UiCore::set_native_geometry);
+/// without one, every answer is `None` and the core uses its own layout.
+///
+/// The core calls it only from inside `handle_event` or `flush`, so a
+/// backend must not hold a borrow of its own state across those calls
+/// (the backends here release theirs before dispatching).
+pub trait NativeGeometry {
+    /// How far the `Scroll` widget `scroll` is scrolled: the point of its
+    /// content at the viewport's top-left corner, in logical points (`x`
+    /// to the right, `y` down). `None` when the widget is unknown or not a
+    /// scroll view, which the core takes as `(0, 0)`. The core subtracts
+    /// it from the frames of what is inside, so an overlay anchored to a
+    /// widget in a scrolled view opens at the widget's on-screen box.
+    fn scroll_offset(&self, scroll: WidgetId) -> Option<(f32, f32)>;
 }
 
 /// Character-metrics approximation used by the headless backend and as a
@@ -3735,6 +3787,23 @@ pub fn split_shown_sizes(panes: &[SplitPane], extent: f32) -> Vec<f32> {
     let used: f32 = fixed.iter().map(|&i| shown[i]).sum();
     shown[last] = (extent - dividers - used).max(panes[last].min);
     shown
+}
+
+/// `ScrollToVisible`'s rule, for one scroll view: the offset that shows
+/// `[start, start + extent]` of the content in a viewport of `page` points
+/// now at `value`, moving the least (none when it is shown already); a
+/// span taller than the viewport shows its start. Clamped to
+/// `[0, content - page]`. Backends and the references share it.
+pub fn least_scroll(value: f32, page: f32, start: f32, extent: f32, content: f32) -> f32 {
+    let end = start + extent;
+    let to = if start < value {
+        start
+    } else if end > value + page {
+        (end - page).min(start)
+    } else {
+        value
+    };
+    to.clamp(0.0, (content - page).max(0.0))
 }
 
 /// [`split_pane_offsets`] for the sizes the panes show in a split view
