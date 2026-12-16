@@ -211,6 +211,7 @@ fn index_event(value: &Event) -> u8 {
         Event::StatusMenuShown { .. } => 36,
         Event::MenuBarShown { .. } => 37,
         Event::WebViewLoadFailed(..) => 38,
+        Event::ToolbarOverflowShown { .. } => 39,
     }
 }
 
@@ -1309,6 +1310,10 @@ fn every_variant_encodes_as_its_declaration_index() {
             "",
             WebViewFailureReason::Other,
         )),
+        Event::ToolbarOverflowShown {
+            window: WindowId(1),
+            open: true,
+        },
     ];
     assert_eq!(samples.len(), 39, "one sample per variant of Event");
     for (i, value) in samples.iter().enumerate() {

@@ -1856,10 +1856,16 @@ place.
 * A toolbar's overflow menu is [a snapshot](#an-open-menu-is-a-snapshot):
   a choice from it reports the item the menu showed, enabled when it
   opened, whatever `SetToolbarItemState` or `SetToolbar` arrived since.
-  The core runs it as it runs a menu item: if the item was ever enabled,
-  and for the items of the last 32 toolbars a window's toolbar replaced
-  (`RETAINED_TOOLBARS`); older ids, and any once the window has closed,
-  run nothing.
+  A backend that draws the menu itself (Win32's command bar) reports
+  `ToolbarOverflowShown { window, open: true }` as it opens and
+  `open: false` once it has closed, after the `ToolbarAction` of the item
+  chosen. Until then the core keeps the toolbar the menu showed (its
+  items' handlers and the reactive state its builder made) however often
+  the app replaces it, and runs a choice of an item the menu showed
+  enabled. Toolbars replaced while it is open were never shown in it:
+  their ids run nothing, nor does any once the menu or the window has
+  closed. AppKit's overflow menu is built from the live toolbar, and it
+  reports only the current toolbar's enabled items, so it sends neither.
 * Editing a search item reports `ToolbarSearchChanged { window, item, text }`.
 * With `toolbar_search_control`, the core also writes and focuses search
   items. `SetToolbarSearchText { window, item, text }` replaces the field's

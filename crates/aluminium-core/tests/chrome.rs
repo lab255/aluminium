@@ -247,7 +247,9 @@ fn a_toolbar_action_runs_its_handler_and_a_disabled_item_does_not() {
 }
 
 /// An open overflow menu is a snapshot (#84): an item it showed enabled
-/// runs when chosen, though the app disabled it meanwhile.
+/// runs when chosen, though the app disabled it meanwhile. Once the menu
+/// has closed, and for an item it showed disabled, the item's state now
+/// decides.
 #[test]
 fn a_toolbar_item_disabled_since_its_overflow_menu_opened_still_runs() {
     let log = log();
@@ -256,36 +258,62 @@ fn a_toolbar_item_disabled_since_its_overflow_menu_opened_still_runs() {
     let mut ui = HeadlessUi::new(
         App::new().window(
             Window::new("Main", move || {
-                slot.set(Some(signal(true)));
+                slot.set(Some((signal(true), signal(false))));
                 Text::new("content").into()
             })
             .toolbar({
                 let (log, on) = (log.clone(), on.clone());
                 move || {
-                    let l = log.clone();
-                    Toolbar::new().item(
-                        ToolbarItem::button("Run")
-                            .placement(ToolbarPlacement::Secondary)
-                            .enabled(on.get().unwrap())
-                            .on_action(move || l.borrow_mut().push("run".into())),
-                    )
+                    let (l, m) = (log.clone(), log.clone());
+                    let (run, other) = on.get().unwrap();
+                    Toolbar::new()
+                        .item(
+                            ToolbarItem::button("Run")
+                                .placement(ToolbarPlacement::Secondary)
+                                .enabled(run)
+                                .on_action(move || l.borrow_mut().push("run".into())),
+                        )
+                        .item(
+                            ToolbarItem::button("Other")
+                                .placement(ToolbarPlacement::Secondary)
+                                .enabled(other)
+                                .on_action(move || m.borrow_mut().push("other".into())),
+                        )
                 }
             }),
         ),
     );
     let window = WindowId(1);
     let run = ui.toolbar_item(window, "Run").unwrap().id;
-    on.get().unwrap().set(false);
+    let other = ui.toolbar_item(window, "Other").unwrap().id;
+    let (run_on, other_on) = on.get().unwrap();
+    ui.deliver(Event::ToolbarOverflowShown { window, open: true });
+    run_on.set(false);
+    other_on.set(true);
     ui.flush();
     assert!(!ui.toolbar_item(window, "Run").unwrap().enabled);
     ui.deliver(Event::ToolbarAction { window, item: run });
-    assert_eq!(*log.borrow(), ["run"]);
+    assert_eq!(*log.borrow(), ["run"], "shown enabled: runs");
+    ui.deliver(Event::ToolbarOverflowShown {
+        window,
+        open: false,
+    });
+    ui.deliver(Event::ToolbarAction { window, item: run });
+    assert_eq!(*log.borrow(), ["run"], "closed: disabled now, nothing");
+    // A click on the item enabled since runs, as ever.
+    ui.deliver(Event::ToolbarAction {
+        window,
+        item: other,
+    });
+    assert_eq!(*log.borrow(), ["run", "other"]);
 }
 
-/// The same for a toolbar the app replaced while the menu was open: the
-/// handler of the item the menu showed runs, for the last
-/// `RETAINED_TOOLBARS` (32) toolbars; an older one's choice, and any after
-/// the window closed, run nothing.
+/// The same for a toolbar the app replaced while the menu was open, however
+/// often: the toolbar the menu showed is kept until it closes, its items'
+/// handlers and the reactive state its builder made (a handler reads a
+/// signal of it). Toolbars built and replaced meanwhile were never shown in
+/// it, and go at once; once the menu closes, so does the one it showed, and
+/// with the window closed nothing runs.
 #[test]
 fn a_replaced_toolbars_item_still_runs_from_an_open_overflow_menu() {
     let log = log();
@@ -301,11 +329,15 @@ fn a_replaced_toolbars_item_still_runs_from_an_open_overflow_menu() {
                 let (log, generation) = (log.clone(), generation.clone());
                 move || {
                     let n = generation.get().unwrap().get();
+                    // State of this toolbar's own, read by its handler.
+                    let mine = signal(n * 10);
                     let l = log.clone();
                     Toolbar::new().item(
                         ToolbarItem::button("Run")
                             .placement(ToolbarPlacement::Secondary)
-                            .on_action(move || l.borrow_mut().push(format!("run {n}"))),
+                            .on_action(move || {
+                                l.borrow_mut().push(format!("run {n} {}", mine.get()))
+                            }),
                     )
                 }
             }),
@@ -314,37 +346,61 @@ fn a_replaced_toolbars_item_still_runs_from_an_open_overflow_menu() {
     let window = WindowId(1);
     let first = ui.toolbar_item(window, "Run").unwrap().id;
     let generation = generation.get().unwrap();
+
+    // Without an open menu a replaced toolbar's item runs nothing.
     generation.set(1);
     ui.flush();
-    let second = ui.toolbar_item(window, "Run").unwrap().id;
-    assert_ne!(first, second);
     ui.deliver(Event::ToolbarAction {
         window,
         item: first,
     });
-    assert_eq!(*log.borrow(), ["run 0"]);
+    assert!(log.borrow().is_empty());
 
-    // 32 more toolbars: the first one has gone, the second is kept.
-    for n in 2..=33 {
+    let shown = ui.toolbar_item(window, "Run").unwrap().id;
+    ui.deliver(Event::ToolbarOverflowShown { window, open: true });
+    let mut between = Vec::new();
+    for n in 2..=41 {
         generation.set(n);
         ui.flush();
+        between.push(ui.toolbar_item(window, "Run").unwrap().id);
     }
+    let last = between.pop().unwrap();
     ui.deliver(Event::ToolbarAction {
         window,
-        item: first,
+        item: shown,
+    });
+    assert_eq!(
+        *log.borrow(),
+        ["run 1 10"],
+        "40 toolbars later, with its state"
+    );
+    for item in &between {
+        ui.deliver(Event::ToolbarAction {
+            window,
+            item: *item,
+        });
+    }
+    assert_eq!(log.borrow().len(), 1, "never shown in the menu: nothing");
+    ui.deliver(Event::ToolbarOverflowShown {
+        window,
+        open: false,
     });
     ui.deliver(Event::ToolbarAction {
         window,
-        item: second,
+        item: shown,
     });
-    assert_eq!(*log.borrow(), ["run 0", "run 1"]);
+    assert_eq!(log.borrow().len(), 1, "the menu closed: gone");
+    ui.deliver(Event::ToolbarAction { window, item: last });
+    assert_eq!(
+        *log.borrow(),
+        ["run 1 10", "run 41 410"],
+        "the toolbar shown"
+    );
 
+    ui.deliver(Event::ToolbarOverflowShown { window, open: true });
     ui.deliver(Event::WindowCloseRequested { window });
-    ui.deliver(Event::ToolbarAction {
-        window,
-        item: second,
-    });
-    assert_eq!(*log.borrow(), ["run 0", "run 1"]);
+    ui.deliver(Event::ToolbarAction { window, item: last });
+    assert_eq!(log.borrow().len(), 2, "the window closed: nothing");
 }
 
 #[test]

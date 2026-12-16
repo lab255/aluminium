@@ -2421,6 +2421,8 @@ fn open_overflow(shared: &Rc<Shared>, window: WindowId) {
         super::driver::answer_popup(command);
     }
     set_overflow_open(shared, window, true);
+    // The core keeps the toolbar this menu shows until it hears it closed.
+    dispatch_event(shared, Event::ToolbarOverflowShown { window, open: true });
     // SAFETY: the menu loop runs on this thread; `root` owns the popup.
     // The owner must be in the foreground for the menu to close when the
     // user clicks elsewhere (TrackPopupMenu's documented requirement), and
@@ -2443,7 +2445,7 @@ fn open_overflow(shared: &Rc<Shared>, window: WindowId) {
     // An open menu is a snapshot (#84): the item chosen is the one the
     // menu showed, enabled when it opened, whatever the app has done to
     // the toolbar since. The core runs its handler, of a toolbar since
-    // replaced too (`RETAINED_TOOLBARS`).
+    // replaced too, if told before the menu's closing.
     let chosen = usize::try_from(command)
         .ok()
         .filter(|c| *c > 0)
@@ -2458,6 +2460,13 @@ fn open_overflow(shared: &Rc<Shared>, window: WindowId) {
             },
         );
     }
+    dispatch_event(
+        shared,
+        Event::ToolbarOverflowShown {
+            window,
+            open: false,
+        },
+    );
 }
 
 fn set_overflow_open(shared: &Rc<Shared>, window: WindowId, open: bool) {

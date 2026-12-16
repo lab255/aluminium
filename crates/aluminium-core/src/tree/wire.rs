@@ -1073,6 +1073,20 @@ mod tests {
         assert_eq!(decode::<WindowOptions>(&bytes).unwrap(), options);
     }
 
+    /// `Event::ToolbarOverflowShown` (39), appended in version 14: the
+    /// window's id as a varint, then the flag.
+    #[test]
+    fn toolbar_overflow_shown_golden_bytes() {
+        use crate::protocol::*;
+        let event = Event::ToolbarOverflowShown {
+            window: WindowId(300),
+            open: true,
+        };
+        let bytes = encode(&event).unwrap();
+        assert_eq!(hex(&bytes), "0e27ac0201");
+        assert_eq!(decode::<Event>(&bytes).unwrap(), event);
+    }
+
     /// A message of version 13, which had no status item placement, is
     /// refused by its version, in both directions.
     #[test]

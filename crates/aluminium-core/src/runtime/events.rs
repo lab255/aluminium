@@ -119,6 +119,7 @@ impl UiCore {
             | Event::WebViewLoadFailed(WebViewFailure { id, .. }) => self.window_of_widget(*id),
             Event::WindowInsetsChanged { window, .. }
             | Event::ToolbarAction { window, .. }
+            | Event::ToolbarOverflowShown { window, .. }
             | Event::ToolbarSearchChanged { window, .. }
             | Event::WindowAppearanceChanged { window, .. }
             | Event::WindowResized { window, .. }
@@ -224,6 +225,14 @@ impl UiCore {
             }
             Event::ToolbarAction { item, .. } => {
                 chrome::toolbar_action(&super::context::host_handle(&self.inner), item);
+                Flow::Finish
+            }
+            Event::ToolbarOverflowShown { window, open } => {
+                chrome::toolbar_overflow_shown(
+                    &super::context::host_handle(&self.inner),
+                    window,
+                    open,
+                );
                 Flow::Finish
             }
             Event::ToolbarSearchChanged { item, text, .. } => {

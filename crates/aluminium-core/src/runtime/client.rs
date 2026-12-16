@@ -255,6 +255,7 @@ impl UiCore {
             // ops vocabulary gains them with WS-3 Phase B.
             Event::WindowInsetsChanged { .. }
             | Event::ToolbarAction { .. }
+            | Event::ToolbarOverflowShown { .. }
             | Event::ToolbarSearchChanged { .. }
             | Event::SplitChanged(_)
             | Event::NavigationRequested(_)

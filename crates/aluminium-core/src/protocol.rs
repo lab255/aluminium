@@ -2181,6 +2181,18 @@ pub enum Event {
     /// another, nor for a page the server answered with an HTTP error: that
     /// is a page.
     WebViewLoadFailed(WebViewFailure),
+    /// A toolbar overflow menu the backend draws itself (a snapshot of the
+    /// toolbar as it opened, as Win32's command bar shows) opened or
+    /// closed. While it is open the core keeps the toolbar it showed, its
+    /// items' handlers and reactive state, however often the app rebuilds
+    /// the toolbar, and runs a `ToolbarAction` for an item it showed
+    /// enabled. The backend reports the item chosen from it before the
+    /// closing. Not sent by a backend whose overflow menu is built from the
+    /// live toolbar (AppKit's), nor one without an overflow menu.
+    ToolbarOverflowShown {
+        window: WindowId,
+        open: bool,
+    },
 }
 
 /// Font parameters that affect text measurement.
