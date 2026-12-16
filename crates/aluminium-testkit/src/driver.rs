@@ -752,7 +752,14 @@ impl<D: TestDriverExt> DriverTarget<D> {
         } else if self.check_ids {
             if let Some(native) = self.driver.core_order() {
                 let reference = self.shadow.ui.core().document_order();
-                tree.problems.extend(id_differences(&native, &reference));
+                let describe = |id: WidgetId| {
+                    self.driver.snapshot(id).map(|w| match w.text {
+                        Some(text) => format!("{:?} {text:?}", w.kind),
+                        None => format!("{:?}", w.kind),
+                    })
+                };
+                tree.problems
+                    .extend(id_differences(&native, &reference, describe));
             }
         }
         tree
@@ -769,8 +776,13 @@ fn core_ids(driver: &impl TestDriverExt) -> Option<BTreeSet<WidgetId>> {
 /// Where the driver's core and the shadow's hold different widgets: one
 /// problem naming the first native parent (in the reference's order) whose
 /// children differ, or none. The ids after the first difference are shifted
-/// too, so listing every parent would only repeat it.
-fn id_differences(native: &CoreOrder, reference: &CoreOrder) -> Option<String> {
+/// too, so listing every parent would only repeat it. The widgets only the
+/// backend has are named by what `describe` says of them natively.
+fn id_differences(
+    native: &CoreOrder,
+    reference: &CoreOrder,
+    describe: impl Fn(WidgetId) -> Option<String>,
+) -> Option<String> {
     let children = |order: &CoreOrder, parent: NativeParent| -> Vec<WidgetId> {
         order
             .iter()
@@ -789,10 +801,23 @@ fn id_differences(native: &CoreOrder, reference: &CoreOrder) -> Option<String> {
                     let ids: Vec<String> = ids.iter().map(ToString::to_string).collect();
                     format!("[{}]", ids.join(", "))
                 };
+                let only: Vec<String> = have
+                    .iter()
+                    .filter(|id| !want.contains(id))
+                    .map(|id| match describe(*id) {
+                        Some(what) => format!("{id} is {what}"),
+                        None => format!("{id} has no native widget"),
+                    })
+                    .collect();
+                let only = if only.is_empty() {
+                    String::new()
+                } else {
+                    format!(" (only the backend's: {})", only.join(", "))
+                };
                 format!(
                     "the reference does not build what the backend's core builds: under \
                      {parent:?} the backend has {}, the reference {}, so their ids name \
-                     different widgets",
+                     different widgets{only}",
                     list(&have),
                     list(&want)
                 )
