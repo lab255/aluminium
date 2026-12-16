@@ -30,6 +30,7 @@ use std::rc::Rc;
 #[derive(Default)]
 pub struct Toolbar {
     pub(crate) items: Vec<ToolbarItem>,
+    overflow: crate::protocol::MenuPresentation,
 }
 
 impl Toolbar {
@@ -40,6 +41,18 @@ impl Toolbar {
     /// Append an item.
     pub fn item(mut self, item: ToolbarItem) -> Self {
         self.items.push(item);
+        self
+    }
+
+    /// How the menu of the items that do not fit is drawn.
+    /// [`MenuPresentation::Auto`](crate::MenuPresentation::Auto) by
+    /// default: as [`App::menu_presentation`](crate::App::menu_presentation)
+    /// says.
+    pub fn overflow_presentation(
+        mut self,
+        presentation: crate::protocol::MenuPresentation,
+    ) -> Self {
+        self.overflow = presentation;
         self
     }
 }
@@ -609,6 +622,7 @@ fn lower_toolbar(
     (entries, texts): (&mut Vec<(ToolbarItemId, ToolbarEntry)>, &mut SearchTexts),
 ) -> NativeToolbar {
     let mut native = NativeToolbar::new(Vec::new());
+    native.overflow = toolbar.overflow;
     for item in toolbar.items {
         ids.set(ids.get() + 1);
         let id = ToolbarItemId(ids.get());
@@ -1159,6 +1173,26 @@ pub(crate) fn init_activation_policy(
         "an accessory activation policy",
     ) {
         host.emit(Mutation::SetActivationPolicy { policy });
+    }
+}
+
+/// Send the app's choice about the platform's own menus at startup when it
+/// is not the default.
+pub(crate) fn init_standard_menu_bar(
+    host: &mut dyn PresentationHost,
+    bar: crate::protocol::StandardMenuBar,
+) {
+    if bar == crate::protocol::StandardMenuBar::Auto {
+        return;
+    }
+    let has = host.capabilities().standard_menu_bar;
+    if require(
+        host,
+        has,
+        "standard_menu_bar",
+        "an app without the platform's menus and shortcuts",
+    ) {
+        host.emit(Mutation::SetStandardMenuBar { bar });
     }
 }
 

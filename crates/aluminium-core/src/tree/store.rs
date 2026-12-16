@@ -87,6 +87,9 @@ pub(crate) struct TreeWindow {
     pub scale: f32,
     /// Opened by the ops client (it hears the window's events).
     pub client: bool,
+    /// The user may close it (`WindowControls::closable`). A request to
+    /// close one that is not goes no further than the core.
+    pub closable: bool,
 }
 
 /// IME state of one composing text input, from `TextEdit::composing`.
@@ -156,6 +159,16 @@ pub(crate) struct Tree {
     /// has no `activation_policy` to keep it by: what would activate the app
     /// is lowered in `finish`.
     pub never_activated: bool,
+    /// How the app's menus are drawn when a menu does not say, set from
+    /// `App::menu_presentation` at startup.
+    pub menu_presentation: crate::protocol::MenuPresentation,
+    /// The core has warned that `drawn_menus` is missing.
+    warned_drawn_menus: bool,
+    /// Whether the warning that `window_placement` is missing was given.
+    warned_placement: bool,
+    /// Without `slider_step`: each live slider's range and step, which the
+    /// backend is not sent and [`Tree::stepped`] applies instead.
+    core_stepped: HashMap<WidgetId, (f64, f64, f64)>,
     /// Client node ids that were removed; ids are never reused.
     pub retired: HashSet<NodeId>,
     pub mutations: Vec<Mutation>,
@@ -339,6 +352,7 @@ fn lower_prop(caps: &crate::protocol::Capabilities, prop: Prop) -> Option<Prop> 
     match prop {
         Prop::FontWeight(weight) if !caps.font_weights => Some(Prop::Bold(weight.is_bold())),
         Prop::LineHeight(_) if !caps.line_height => None,
+        Prop::MaxRestarts(_) if !caps.web_view_failures => None,
         prop => Some(prop),
     }
 }
@@ -359,6 +373,14 @@ fn without_activation(
         _ => {}
     }
     Some(mutation)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How often the missing `window_placement` was warned of on this
+    /// thread.
+    pub(crate) static PLACEMENT_WARNINGS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
 }
 
 /// `mutation` as a backend with `caps` receives it (see [`lower_prop`]);
@@ -401,6 +423,8 @@ fn lower_mutation(caps: &crate::protocol::Capabilities, mutation: Mutation) -> O
             mut subtitle,
             mut autosave,
             mut activation,
+            mut controls,
+            mut placement,
         } => {
             if !caps.window_styles {
                 style = crate::protocol::WindowStyle::Plain;
@@ -411,6 +435,12 @@ fn lower_mutation(caps: &crate::protocol::Capabilities, mutation: Mutation) -> O
             }
             if !caps.window_activation {
                 activation = crate::protocol::WindowActivation::Auto;
+            }
+            if !caps.window_controls {
+                controls = crate::protocol::WindowControls::ALL;
+            }
+            if !caps.window_placement {
+                placement = crate::protocol::WindowPlacement::Auto;
             }
             Mutation::CreateWindow {
                 window,
@@ -427,6 +457,8 @@ fn lower_mutation(caps: &crate::protocol::Capabilities, mutation: Mutation) -> O
                 subtitle,
                 autosave,
                 activation,
+                controls,
+                placement,
             }
         }
         other => other,
@@ -461,6 +493,10 @@ impl Tree {
             used_windows: HashSet::new(),
             capabilities: crate::protocol::Capabilities::default(),
             never_activated: false,
+            menu_presentation: crate::protocol::MenuPresentation::Auto,
+            warned_drawn_menus: false,
+            warned_placement: false,
+            core_stepped: HashMap::new(),
             retired: HashSet::new(),
             mutations: Vec::new(),
             pending_creates: HashMap::new(),
@@ -1452,6 +1488,13 @@ impl Tree {
         client: bool,
     ) {
         self.used_windows.insert(window);
+        let controls = options.controls.effective();
+        // A window of fixed size has that size for its minimum, so no
+        // backend grows it to a minimum the app never thought about.
+        let (min_width, min_height) = match controls.resizable {
+            true => (options.min_width, options.min_height),
+            false => (options.width, options.height),
+        };
         // Lowered for a backend without `window_styles` in `finish`.
         let (style, subtitle) = (options.style, options.subtitle.clone());
         self.mutations.push(Mutation::CreateWindow {
@@ -1459,8 +1502,8 @@ impl Tree {
             title: options.title.clone(),
             width: options.width,
             height: options.height,
-            min_width: options.min_width,
-            min_height: options.min_height,
+            min_width,
+            min_height,
             titlebar_transparent: options.titlebar_transparent,
             background: options.background,
             movable_by_background: options.movable_by_background,
@@ -1469,6 +1512,8 @@ impl Tree {
             subtitle,
             autosave: options.autosave.clone(),
             activation: options.activation,
+            controls,
+            placement: options.placement,
         });
         self.nodes[root].is_root = true;
         self.windows.push(TreeWindow {
@@ -1478,9 +1523,18 @@ impl Tree {
             last_layout_size: None,
             scale: 1.0,
             client,
+            closable: controls.closable,
         });
         self.attach(root, NativeParent::Window(window), window);
         self.layout_dirty = true;
+    }
+
+    /// Whether the user may close `window` (`WindowControls::closable`).
+    pub(crate) fn user_may_close(&self, window: WindowId) -> bool {
+        self.windows
+            .iter()
+            .find(|w| w.id == window)
+            .is_none_or(|w| w.closable)
     }
 
     /// Remove a window and its root (which should have no children left
@@ -1509,7 +1563,31 @@ impl Tree {
         self.pending_creates.clear();
         let caps = self.capabilities;
         let never_activated = self.never_activated;
-        std::mem::take(&mut self.mutations)
+        let mut mutations = std::mem::take(&mut self.mutations);
+        if !caps.slider_step {
+            mutations.retain_mut(|m| self.keep_step(m));
+        }
+        for m in &mut mutations {
+            self.resolve_menus(m);
+        }
+        if !caps.window_placement && !self.warned_placement {
+            let placed = mutations.iter().any(|m| {
+                matches!(m, Mutation::CreateWindow { placement, .. }
+                    if *placement != crate::protocol::WindowPlacement::Auto)
+            });
+            if placed {
+                self.warned_placement = true;
+                #[cfg(test)]
+                PLACEMENT_WARNINGS.with(|w| w.set(w.get() + 1));
+                if cfg!(debug_assertions) {
+                    eprintln!(
+                        "aluminium: a window's placement needs `Capabilities::window_placement`, \
+                         which this backend does not declare; the platform places the window"
+                    );
+                }
+            }
+        }
+        mutations
             .into_iter()
             .filter_map(|m| lower_mutation(&caps, m))
             .filter_map(|m| match never_activated {
@@ -1517,6 +1595,125 @@ impl Tree {
                 false => Some(m),
             })
             .collect()
+    }
+
+    /// Decide how each menu in `mutation` is drawn: `Native` or `Drawn`,
+    /// never `Auto`, the same for a menu and its submenus. A menu's `Auto`
+    /// takes the app's; the app's `Auto` is `Drawn` on Windows. `Drawn`
+    /// needs `drawn_menus`, and becomes `Native` without it, with one
+    /// warning.
+    fn resolve_menus(&mut self, mutation: &mut Mutation) {
+        use crate::protocol::MenuPresentation as P;
+        let windows = self.metrics.platform() == crate::theme::Platform::Windows;
+        let drawn = self.capabilities.drawn_menus;
+        let app = self.menu_presentation.known();
+        let mut asked_drawn = false;
+        let mut resolve = |own: P| -> P {
+            let wanted = match (own.known(), app) {
+                (P::Auto, P::Auto) if windows => P::Drawn,
+                (P::Auto, P::Auto) => P::Native,
+                (P::Auto, app) => app,
+                (own, _) => own,
+            };
+            match wanted {
+                P::Drawn if drawn => P::Drawn,
+                P::Drawn => {
+                    // Asked for by the app, not by the platform's default.
+                    asked_drawn |= own.known() == P::Drawn || app == P::Drawn;
+                    P::Native
+                }
+                _ => P::Native,
+            }
+        };
+        fn set(menu: &mut crate::protocol::NativeMenu, to: P) {
+            menu.presentation = to;
+            for entry in &mut menu.entries {
+                if let crate::protocol::NativeMenuEntry::Submenu(sub) = entry {
+                    set(sub, to);
+                }
+            }
+        }
+        let mut menu = |menu: &mut crate::protocol::NativeMenu| {
+            let to = resolve(menu.presentation);
+            set(menu, to);
+        };
+        match mutation {
+            Mutation::SetMenuBar { menus: Some(menus) } => menus.iter_mut().for_each(&mut menu),
+            Mutation::ShowContextMenu { menu: m, .. } => menu(m),
+            Mutation::SetStatusItem {
+                item: Some(crate::protocol::NativeStatusItem { menu: Some(m), .. }),
+                ..
+            } => menu(m),
+            Mutation::SetToolbar {
+                toolbar: Some(toolbar),
+                ..
+            } => toolbar.overflow = resolve(toolbar.overflow),
+            _ => {}
+        }
+        if asked_drawn && !self.warned_drawn_menus {
+            self.warned_drawn_menus = true;
+            if cfg!(debug_assertions) {
+                eprintln!(
+                    "aluminium: a drawn menu needs `Capabilities::drawn_menus`, which this \
+                     backend does not declare; the menu is native"
+                );
+            }
+        }
+    }
+
+    /// Without `slider_step`: take a slider's `Step` out of `mutation` and
+    /// remember it. Whether anything of the mutation is left to send.
+    fn keep_step(&mut self, mutation: &mut Mutation) -> bool {
+        let apply = |at: &mut (f64, f64, f64), prop: &Prop| match prop {
+            Prop::Range { min, max } => (at.0, at.1) = (*min, *max),
+            Prop::Step(step) => at.2 = *step,
+            _ => {}
+        };
+        match mutation {
+            Mutation::Create {
+                id,
+                kind: WidgetKind::Slider,
+                props,
+                ..
+            } => {
+                let mut at = (0.0, 1.0, 0.0);
+                props.iter().for_each(|p| apply(&mut at, p));
+                props.retain(|p| !matches!(p, Prop::Step(_)));
+                self.core_stepped.insert(*id, at);
+            }
+            Mutation::SetProp { id, prop } => {
+                if let Some(at) = self.core_stepped.get_mut(id) {
+                    apply(at, prop);
+                    return !matches!(prop, Prop::Step(_));
+                }
+            }
+            Mutation::Destroy { id } => {
+                self.core_stepped.remove(id);
+            }
+            _ => {}
+        }
+        true
+    }
+
+    /// The value the app gets for `value` from widget `id`: on a step,
+    /// where the backend cannot keep a slider to its steps. A value off its
+    /// step puts the thumb on the step too, bound to a signal or not.
+    pub(crate) fn stepped(&mut self, id: WidgetId, value: f64) -> f64 {
+        let stepped = self.step_of(id, value);
+        if stepped != value {
+            self.mutations.push(Mutation::SetProp {
+                id,
+                prop: Prop::Value(stepped),
+            });
+        }
+        stepped
+    }
+
+    fn step_of(&self, id: WidgetId, value: f64) -> f64 {
+        match self.core_stepped.get(&id) {
+            Some(&(min, max, step)) => crate::protocol::snap_to_step(value, min, max, step),
+            None => value,
+        }
     }
 
     /// The native widgets of every open window in document order, grouped

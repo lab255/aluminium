@@ -1923,11 +1923,12 @@ export const schema = {
     },
     {
       "builder": "view::WebView",
-      "doc": "A web page. Reports `Navigated`, `TitleChanged` and `Message` (from the page's script). Each write to `postMessage` sends its text to the page (dropped while the page is not shown, as `WebViewHandle::post_message`).",
+      "doc": "A web page. Reports `Navigated`, `TitleChanged`, `LoadFailed` and `Message` (from the page's script). Each write to `postMessage` sends its text to the page (dropped while the page is not shown, as `WebViewHandle::post_message`).",
       "events": [
         "Navigated",
         "TitleChanged",
-        "Message"
+        "Message",
+        "LoadFailed"
       ],
       "name": "WebView",
       "props": [
@@ -2329,10 +2330,17 @@ export const schema = {
       "appearance": "System",
       "autosave": "",
       "background": "Default",
+      "controls": {
+        "closable": true,
+        "minimizable": true,
+        "resizable": true,
+        "zoomable": true
+      },
       "height": 360.0,
       "min_height": 150.0,
       "min_width": 200.0,
       "movable_by_background": false,
+      "placement": "Auto",
       "style": "Plain",
       "subtitle": "",
       "title": "",
@@ -2372,7 +2380,8 @@ export const schema = {
     "SplitChanged",
     "Navigated",
     "TitleChanged",
-    "Message"
+    "Message",
+    "LoadFailed"
   ],
   "nodeIdReserved": "9223372036854775808",
   "nodeKinds": [
@@ -2464,9 +2473,10 @@ export const schema = {
     "Backdrop",
     "Modal",
     "FieldChrome",
-    "Borderless"
+    "Borderless",
+    "MaxRestarts"
   ],
-  "protocolVersion": 12,
+  "protocolVersion": 13,
   "registry": {
     "AccessibilityRole": {
       "ENUM": {
@@ -2544,6 +2554,19 @@ export const schema = {
         },
         "9": {
           "ProgressIndicator": "UNIT"
+        }
+      }
+    },
+    "AlertPresentation": {
+      "ENUM": {
+        "0": {
+          "Auto": "UNIT"
+        },
+        "1": {
+          "Native": "UNIT"
+        },
+        "2": {
+          "InWindow": "UNIT"
         }
       }
     },
@@ -3401,6 +3424,22 @@ export const schema = {
         }
       }
     },
+    "MenuPresentation": {
+      "ENUM": {
+        "0": {
+          "Auto": "UNIT"
+        },
+        "1": {
+          "Drawn": "UNIT"
+        },
+        "2": {
+          "Native": "UNIT"
+        },
+        "3": {
+          "Unknown": "UNIT"
+        }
+      }
+    },
     "Modifiers": {
       "NEWTYPESTRUCT": "U8"
     },
@@ -3483,6 +3522,23 @@ export const schema = {
         "16": {
           "Message": {
             "NEWTYPE": "STR"
+          }
+        },
+        "17": {
+          "LoadFailed": {
+            "STRUCT": [
+              {
+                "url": "STR"
+              },
+              {
+                "reason": {
+                  "TYPENAME": "WebViewFailureReason"
+                }
+              },
+              {
+                "detail": "STR"
+              }
+            ]
           }
         },
         "2": {
@@ -4500,6 +4556,11 @@ export const schema = {
             "NEWTYPE": "BOOL"
           }
         },
+        "66": {
+          "MaxRestarts": {
+            "NEWTYPE": "U32"
+          }
+        },
         "7": {
           "Bold": {
             "NEWTYPE": "BOOL"
@@ -4667,6 +4728,16 @@ export const schema = {
           }
         }
       ]
+    },
+    "StandardMenuBar": {
+      "ENUM": {
+        "0": {
+          "Auto": "UNIT"
+        },
+        "1": {
+          "None": "UNIT"
+        }
+      }
     },
     "StatusColors": {
       "STRUCT": [
@@ -4955,6 +5026,31 @@ export const schema = {
         }
       }
     },
+    "WebViewFailureReason": {
+      "ENUM": {
+        "0": {
+          "HostNotFound": "UNIT"
+        },
+        "1": {
+          "Unreachable": "UNIT"
+        },
+        "2": {
+          "TimedOut": "UNIT"
+        },
+        "3": {
+          "Certificate": "UNIT"
+        },
+        "4": {
+          "ProcessEnded": "UNIT"
+        },
+        "5": {
+          "EngineUnavailable": "UNIT"
+        },
+        "6": {
+          "Other": "UNIT"
+        }
+      }
+    },
     "WidgetId": {
       "NEWTYPESTRUCT": "U64"
     },
@@ -5000,6 +5096,22 @@ export const schema = {
           "Glass": "UNIT"
         }
       }
+    },
+    "WindowControls": {
+      "STRUCT": [
+        {
+          "resizable": "BOOL"
+        },
+        {
+          "minimizable": "BOOL"
+        },
+        {
+          "zoomable": "BOOL"
+        },
+        {
+          "closable": "BOOL"
+        }
+      ]
     },
     "WindowEventKind": {
       "ENUM": {
@@ -5083,8 +5195,40 @@ export const schema = {
           "activation": {
             "TYPENAME": "WindowActivation"
           }
+        },
+        {
+          "controls": {
+            "TYPENAME": "WindowControls"
+          }
+        },
+        {
+          "placement": {
+            "TYPENAME": "WindowPlacement"
+          }
         }
       ]
+    },
+    "WindowPlacement": {
+      "ENUM": {
+        "0": {
+          "Auto": "UNIT"
+        },
+        "1": {
+          "Centered": "UNIT"
+        },
+        "2": {
+          "At": {
+            "STRUCT": [
+              {
+                "x": "F32"
+              },
+              {
+                "y": "F32"
+              }
+            ]
+          }
+        }
+      }
     },
     "WindowStyle": {
       "ENUM": {

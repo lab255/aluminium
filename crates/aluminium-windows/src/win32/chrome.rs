@@ -99,6 +99,46 @@ const GLYPH_PT: f32 = 10.0;
 /// The caption buttons, leading to trailing, as their hit-test codes.
 const BUTTONS: [u32; 3] = [HTMINBUTTON, HTMAXBUTTON, HTCLOSE];
 
+/// The caption buttons window `hwnd` shows, in order, from its style as
+/// Windows reads it for its own caption: with neither a minimise nor a
+/// maximise box only Close, else all three.
+fn shown_buttons(hwnd: HWND) -> &'static [u32] {
+    // SAFETY: plain query on a live window.
+    let style = unsafe {
+        windows::Win32::UI::WindowsAndMessaging::GetWindowLongPtrW(
+            hwnd,
+            windows::Win32::UI::WindowsAndMessaging::GWL_STYLE,
+        )
+    } as u32;
+    let boxes = windows::Win32::UI::WindowsAndMessaging::WS_MINIMIZEBOX.0
+        | windows::Win32::UI::WindowsAndMessaging::WS_MAXIMIZEBOX.0;
+    if style & boxes == 0 {
+        &BUTTONS[2..]
+    } else {
+        &BUTTONS
+    }
+}
+
+/// Whether caption button `hit` of window `hwnd` acts (`CreateWindow`'s
+/// `controls`): a shown button that is off is drawn disabled and inert,
+/// as Windows draws its own.
+fn button_enabled(hwnd: HWND, hit: u32) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging as wm;
+    // SAFETY: plain queries on a live window and its own system menu.
+    unsafe {
+        let style = wm::GetWindowLongPtrW(hwnd, wm::GWL_STYLE) as u32;
+        match hit {
+            HTMINBUTTON => style & wm::WS_MINIMIZEBOX.0 != 0,
+            HTMAXBUTTON => style & wm::WS_MAXIMIZEBOX.0 != 0,
+            _ => {
+                let menu = wm::GetSystemMenu(hwnd, false);
+                let state = wm::GetMenuState(menu, SC_CLOSE, wm::MF_BYCOMMAND);
+                state == u32::MAX || state & wm::MF_GRAYED.0 == 0
+            }
+        }
+    }
+}
+
 /// Whether the window `hwnd` (style `style`) draws its own title band:
 /// `FullSizeContent` without a menu bar.
 fn custom(style: WindowStyle, hwnd: HWND) -> bool {
@@ -175,7 +215,7 @@ fn buttons(hwnd: HWND, dpi: u32) -> RECT {
     }
     let width = button_width(dpi);
     RECT {
-        left: client.right - 3 * width,
+        left: client.right - shown_buttons(hwnd).len() as i32 * width,
         top: 0,
         right: client.right,
         bottom: band_px(hwnd, dpi),
@@ -190,7 +230,10 @@ fn button_width(dpi: u32) -> i32 {
 /// `HTCLOSE`) in client pixels.
 pub(super) fn button_rect(hwnd: HWND, dpi: u32, hit: u32) -> RECT {
     let all = buttons(hwnd, dpi);
-    let i = BUTTONS.iter().position(|&b| b == hit).unwrap_or(0) as i32;
+    let Some(i) = shown_buttons(hwnd).iter().position(|&b| b == hit) else {
+        return RECT::default();
+    };
+    let i = i as i32;
     let width = button_width(dpi);
     RECT {
         left: all.left + i * width,
@@ -201,7 +244,7 @@ pub(super) fn button_rect(hwnd: HWND, dpi: u32, hit: u32) -> RECT {
 
 /// The caption button at client point `(x, y)`, if any.
 fn button_at(hwnd: HWND, dpi: u32, x: i32, y: i32) -> Option<u32> {
-    BUTTONS.into_iter().find(|&hit| {
+    shown_buttons(hwnd).iter().copied().find(|&hit| {
         let r = button_rect(hwnd, dpi, hit);
         x >= r.left && x < r.right && y >= r.top && y < r.bottom
     })
@@ -400,7 +443,7 @@ fn button_message(
             let hit = wparam.0 as u32;
             let pressed = button_state(shared, top).pressed;
             set_button_state(shared, top, dpi, |b| b.pressed = None);
-            if pressed == Some(hit) {
+            if pressed == Some(hit) && button_enabled(top, hit) {
                 // SAFETY: plain query on a live window.
                 let maximised = unsafe { IsZoomed(top) }.as_bool();
                 let command = match hit {
@@ -641,7 +684,17 @@ fn hit_test(hwnd: HWND, dpi: u32, lparam: LPARAM) -> u32 {
     }
     let local_y = y - origin.y;
     let frame = frame_px(dpi);
-    if !maximised && local_y < frame {
+    // SAFETY: plain query on a live window.
+    let sizable = unsafe {
+        windows::Win32::UI::WindowsAndMessaging::GetWindowLongPtrW(
+            hwnd,
+            windows::Win32::UI::WindowsAndMessaging::GWL_STYLE,
+        )
+    } as u32
+        & windows::Win32::UI::WindowsAndMessaging::WS_THICKFRAME.0
+        != 0;
+    // A window of fixed size has no top border to drag: it is the band.
+    if !maximised && sizable && local_y < frame {
         // Corners as wide as the side borders are thick.
         if x < window.left + 2 * frame {
             return HTTOPLEFT;
@@ -788,9 +841,16 @@ fn paint_buttons(
     unsafe {
         let old = (!font.0.is_null()).then(|| SelectObject(hdc, font.into()));
         SetBkMode(hdc, TRANSPARENT);
-        for hit in BUTTONS {
+        for &hit in shown_buttons(hwnd) {
             let mut rect = button_rect(hwnd, dpi, hit);
-            let (fill, color) = button_colors(palette, face, hit, state, glyph);
+            let (fill, color) = if button_enabled(hwnd, hit) {
+                button_colors(palette, face, hit, state, glyph)
+            } else {
+                // Disabled: no hover or press, the glyph at WinUI's
+                // disabled opacity.
+                let faded = Rgba::new(glyph.r, glyph.g, glyph.b, 92);
+                (face, super::widgets::composite(faded, face))
+            };
             let brush = CreateSolidBrush(colorref(fill));
             FillRect(hdc, &rect, brush);
             let _ = DeleteObject(brush.into());

@@ -1481,7 +1481,7 @@ fn an_explicit_themed_theme_keeps_keyboard_buttons_native_where_surfaces_lack_ke
     // AppKit: no surface roles or shortcuts. Win32: roles, no shortcuts.
     for (backend, caps, roles) in [
         ("appkit", super::tests::appkit_like(), Native),
-        ("win32", super::tests::win32(), Themed),
+        ("no keys or state", super::tests::plain_surfaces(), Themed),
     ] {
         let (ok, on_ok) = counter();
         let (cancel, on_cancel) = counter();
@@ -1540,9 +1540,9 @@ fn an_explicit_themed_theme_keeps_keyboard_buttons_native_where_surfaces_lack_ke
     }
 }
 
-/// Review round 2, finding 4 (#47): accessibility beats appearance. On
-/// Win32, whose themed surfaces cannot report a control's state to
-/// assistive technology, `Auto` keeps the checkbox, switch, radio group,
+/// Review round 2, finding 4 (#47): accessibility beats appearance. On a
+/// backend whose themed surfaces cannot report a control's state to
+/// assistive technology (Win32, until it could), `Auto` keeps the checkbox, switch, radio group,
 /// slider, progress bar and select native (a button and a text field are
 /// themed); a theme that names the themed tier still themes them all.
 /// `resolve_tier` says the same.
@@ -1552,7 +1552,7 @@ fn auto_keeps_stateful_controls_native_where_surfaces_cannot_report_state() {
     use crate::protocol::WidgetKind;
     use crate::theme::{ControlStyle, ThemeScope};
     use crate::view::{Checkbox, ProgressBar, RadioGroup, Select, Slider, Switch};
-    let caps = super::tests::win32();
+    let caps = super::tests::plain_surfaces();
     let stateful = [
         ("checkbox", WidgetKind::Checkbox, ControlKind::Checkbox),
         ("switch", WidgetKind::Switch, ControlKind::Switch),
@@ -1748,4 +1748,43 @@ fn a_switch_knob_and_radio_dot_stay_white_on_a_light_accent() {
             .any(|w| w.border_width > 0.0 && w.border_color.is_some()),
         "a white knob with its own border"
     );
+}
+
+/// A themed switch is as wide as its own track, whatever the native
+/// switch's width on the platform and the kit's control height, and is not
+/// squeezed below it; the app's own width wins.
+#[test]
+fn a_themed_switch_is_as_wide_as_its_track() {
+    use crate::theme::kit::DesignKit;
+    use crate::view::{Row, Switch};
+    for height in [24.0, 32.0, 40.0, 56.0] {
+        let theme = DesignKit::aluminium().control_height(height).build();
+        let track = theme.components.switch.rest.resolved_size(&theme);
+        let (track, tall) = (track.0.unwrap(), track.1.unwrap());
+        for platform in [Platform::MacOS, Platform::Windows, Platform::Linux] {
+            let ui = themed_app(platform, theme.clone(), || {
+                Column::new()
+                    .child(Switch::new().a11y_label("Free").test_id("free"))
+                    .child(
+                        Row::new()
+                            .width(30.0)
+                            .child(Switch::new().a11y_label("Tight").test_id("tight"))
+                            .child(Button::new("A button that is wide")),
+                    )
+                    .child(Switch::new().a11y_label("App").width(200.0).test_id("app"))
+                    .into()
+            });
+            let frame = |t: &str| ui.absolute_frame(ui.find_by_test_id(t).unwrap());
+            let name = format!("{platform:?}, control height {height}");
+            for t in ["free", "tight"] {
+                let f = frame(t);
+                assert!(
+                    (f.width - track).abs() < 0.51,
+                    "{name}, {t}: {f:?}, {track}"
+                );
+                assert!(f.height + 0.51 >= tall, "{name}, {t}: {f:?}, {tall}");
+            }
+            assert_eq!(frame("app").width, 200.0, "{name}");
+        }
+    }
 }

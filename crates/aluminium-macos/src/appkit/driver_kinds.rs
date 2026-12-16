@@ -372,6 +372,38 @@ impl MacosTestDriver {
             .map(|s| s.to_string())
     }
 
+    /// Whether web view `id` is loading a page, as WebKit reports it.
+    pub fn web_view_loading(&self, id: WidgetId) -> Option<bool> {
+        let view = self.with_web_view(id)?;
+        // SAFETY: a plain property read on the main thread.
+        Some(unsafe { view.isLoading() })
+    }
+
+    /// How many load failures web view `id` has reported.
+    pub fn web_view_failures_reported(&self, id: WidgetId) -> Option<u32> {
+        let st = self.shared.state.borrow();
+        match st.widgets.get(&id).map(|e| &e.widget) {
+            Some(NativeWidget::WebView(web)) => Some(web.failures_reported),
+            _ => None,
+        }
+    }
+
+    /// Stand `calm` in for the minute a page must have been up, loaded,
+    /// before the next end of its process begins a new row of restarts
+    /// (`None`: the minute again). For tests that cannot wait a minute.
+    pub fn set_web_view_calm(&mut self, calm: Option<Duration>) {
+        super::web_view::set_calm(calm);
+    }
+
+    /// How many navigations of web view `id`'s page the core refused.
+    pub fn web_view_navigations_refused(&self, id: WidgetId) -> Option<u32> {
+        let st = self.shared.state.borrow();
+        match st.widgets.get(&id).map(|e| &e.widget) {
+            Some(NativeWidget::WebView(web)) => Some(web.navigations_refused),
+            _ => None,
+        }
+    }
+
     /// The outermost view of web view `id` (the `WKWebView`).
     fn with_web_view(&self, id: WidgetId) -> Option<Retained<objc2_web_kit::WKWebView>> {
         let st = self.shared.state.borrow();

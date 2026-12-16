@@ -68,7 +68,7 @@ Why Windows is drawn: `SysListView32`, `SysDateTimePick32`, `SysMonthCal32` and 
 
 ## 2. Shared protocol (phases W6-A1 and W6-A2)
 
-Everything that crosses a wire lands in one PR (W6-A1) with one version bump: the next free `PROTOCOL_VERSION`, which is 13 if nothing in 5b takes it. W6-A2 and the widget phases implement it and add nothing to the encoding. If a later phase finds a mistake in it, the fix goes to the coordinator, who batches such fixes into one more bump before the backends of that widget merge.
+Everything that crosses a wire lands in one PR (W6-A1) with one version bump: the next free `PROTOCOL_VERSION`, which is 14: phase 5b-5 took 13. W6-A2 and the widget phases implement it and add nothing to the encoding. If a later phase finds a mistake in it, the fix goes to the coordinator, who batches such fixes into one more bump before the backends of that widget merge.
 
 All types are `#[non_exhaustive]`, derive `serde` under `wire`, and are appended after existing variants. Worked traces and test vectors are in appendices A and B. They are part of the contract.
 
@@ -1134,7 +1134,7 @@ The specification in `DESIGN_REVIEW.md` §4 (WS-8, Phase D) stays the base. This
 | "Register the wave 4 shell components as composite kinds" | Partly done. The schema exports 38 composite kinds, with `NavigationSplit`, `Sidebar`, `Tabs` and `StatusBar` among them. Commands, toolbars, alerts, dialogs, toasts and context-menu contents are not views and need ops (§2.5). |
 | "Generated typed wrappers for every composite kind" | Still to do. The JS package has wrappers for the primitives only: nothing in `index.js` creates a composite or sends `SetTheme`. |
 | `designKit` and `theme` on `App` and `ThemeScope` | Still to do. The op exists. |
-| — | `WindowOptions` carries `autosave` (version 10) and `activation` (version 12), and alerts carry `AlertBehavior` (version 12). None has a TypeScript API. |
+| — | `WindowOptions` carries `autosave` (version 10), `activation` (version 12), `controls` and `placement` (version 13), and alerts carry `AlertBehavior` (version 12), `presentation` and `suppression` (version 13). Nor have `Dismissal`, `Slider::step`, `App::standard_menu_bar`, `MenuPresentation` (`App::menu_presentation`, `MenuBar::presentation`, `Menu::presentation`, `Toolbar::overflow_presentation`), or a web view's `on_load_failed`, `max_restarts` and `reload`. None has a TypeScript API. |
 | — | Binding gaps from the backlog: `LogView`'s `wrap` and a sender, `ListRow` disabled and test id, `Sidebar` options, `rows_keyed`, `NavigableRow`, `Section.enabled`, `SettingsNavigation`, the `detail` slot. |
 
 ### 8.2 API
@@ -1489,7 +1489,7 @@ Design choices made here, open to the review.
 - Form subtitles and help are separate, and labels align when only some rows have icons.
 - TypeScript's design system is in `ui`, so today's primitives do not change meaning.
 - No wave 6 widget mirrors for right-to-left before the toolkit does.
-- From the B3 audit of fixed defaults, wave 6 takes single-click activation only. Window resizing and title-bar buttons, window placement, popover and dialog dismissal, the standard menu bar and `Slider::step` stay with 5b or a later phase.
+- From the B3 audit of fixed defaults, wave 6 takes single-click activation only. Window resizing and title-bar buttons, window placement, popover and dialog dismissal, the standard menu bar and `Slider::step` are phase 5b-5's (protocol version 13); their TypeScript builders are wave 6's.
 ---
 
 ## Appendix A. Table traces

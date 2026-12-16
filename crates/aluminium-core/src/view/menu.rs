@@ -8,8 +8,8 @@
 use super::presentation::HostHandle;
 use super::value::{IntoReactive, Reactive};
 use crate::protocol::{
-    MenuItemId, MenuRole, Mutation, NativeMenu, NativeMenuEntry, NativeMenuItem, Shortcut,
-    SubmenuRole, WidgetId,
+    MenuItemId, MenuPresentation, MenuRole, Mutation, NativeMenu, NativeMenuEntry, NativeMenuItem,
+    Shortcut, SubmenuRole, WidgetId,
 };
 use crate::reactive::effect;
 use std::cell::Cell;
@@ -25,7 +25,8 @@ use std::rc::Rc;
 /// macOS-only roles out.
 #[derive(Default)]
 pub struct MenuBar {
-    pub(crate) menus: Vec<Menu>,
+    menus: Vec<Menu>,
+    presentation: MenuPresentation,
 }
 
 impl MenuBar {
@@ -38,6 +39,30 @@ impl MenuBar {
     pub fn menu(mut self, menu: Menu) -> Self {
         self.menus.push(menu);
         self
+    }
+
+    /// How the bar's menus are drawn, overriding
+    /// [`App::menu_presentation`](crate::App::menu_presentation) for the
+    /// menus that do not say themselves ([`Menu::presentation`]).
+    /// [`MenuPresentation::Auto`] by default: as the app says.
+    pub fn presentation(mut self, presentation: MenuPresentation) -> Self {
+        self.presentation = presentation;
+        self
+    }
+
+    /// The top-level menus, each with the bar's presentation unless it has
+    /// its own.
+    pub(crate) fn into_menus(self) -> Vec<Menu> {
+        let presentation = self.presentation;
+        self.menus
+            .into_iter()
+            .map(|mut menu| {
+                if menu.presentation == MenuPresentation::Auto {
+                    menu.presentation = presentation;
+                }
+                menu
+            })
+            .collect()
     }
 
     /// The standard cross-platform menu bar: File (Close Window, Quit),
@@ -67,6 +92,7 @@ pub struct Menu {
     title: String,
     entries: Vec<Entry>,
     role: Option<SubmenuRole>,
+    presentation: MenuPresentation,
 }
 
 impl Menu {
@@ -75,7 +101,19 @@ impl Menu {
             title: title.into(),
             entries: Vec::new(),
             role: None,
+            presentation: MenuPresentation::Auto,
         }
+    }
+
+    /// How this menu is drawn, with its submenus: the platform's menu or
+    /// one Aluminium draws in the app's theme. Applies to a menu of the
+    /// bar, a context menu and a status item's menu; a submenu is drawn
+    /// as its parent is. [`MenuPresentation::Auto`] by default: as the
+    /// [`MenuBar`] or the app ([`App::menu_presentation`](crate::App::menu_presentation))
+    /// says.
+    pub fn presentation(mut self, presentation: MenuPresentation) -> Self {
+        self.presentation = presentation;
+        self
     }
 
     /// Append an item.
@@ -256,6 +294,7 @@ pub(crate) fn lower(
 ) -> NativeMenu {
     let mut native = NativeMenu::new(menu.title);
     native.role = menu.role;
+    native.presentation = menu.presentation;
     for entry in menu.entries {
         native.entries.push(match entry {
             Entry::Separator => NativeMenuEntry::Separator,

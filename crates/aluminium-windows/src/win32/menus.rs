@@ -58,7 +58,7 @@ use std::sync::OnceLock;
 use aluminium_core::backend::HeldMenuUpdates;
 use aluminium_core::protocol::{
     Event, Key, MenuItemId, MenuRole, Modifiers, Mutation, NativeMenu, NativeMenuEntry,
-    NativeMenuItem, Shortcut, WidgetId, WindowId,
+    NativeMenuItem, Shortcut, StandardMenuBar, WidgetId, WindowId,
 };
 
 use super::dispatch::{dispatch_event, WINDOW_EX_STYLE_TOP_LEVEL, WINDOW_STYLE_TOP_LEVEL};
@@ -77,17 +77,23 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CheckMenuItem, ChildWindowFromPointEx, CreateMenu, CreatePopupMenu, DestroyMenu,
     DrawMenuBar, EnableMenuItem, EndMenu, GetAncestor, GetClientRect, GetMenu, GetParent,
     GetWindowRect, IsWindowVisible, IsZoomed, PostMessageW, RegisterWindowMessageW, SendMessageW,
-    SetForegroundWindow, SetMenu, SetWindowPos, ShowWindow, TrackPopupMenuEx, CWP_SKIPINVISIBLE,
-    GA_ROOT, HMENU, MENU_ITEM_FLAGS, MF_BYCOMMAND, MF_CHECKED, MF_ENABLED, MF_GRAYED, MF_POPUP,
-    MF_SEPARATOR, MF_STRING, MF_UNCHECKED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SW_MAXIMIZE,
-    SW_MINIMIZE, SW_RESTORE, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_CLEAR, WM_COPY, WM_CUT, WM_NULL,
-    WM_PASTE, WM_UNDO,
+    SetForegroundWindow, SetMenu, SetWindowPos, TrackPopupMenuEx, CWP_SKIPINVISIBLE, GA_ROOT,
+    HMENU, MENU_ITEM_FLAGS, MF_BYCOMMAND, MF_CHECKED, MF_ENABLED, MF_GRAYED, MF_POPUP,
+    MF_SEPARATOR, MF_STRING, MF_UNCHECKED, SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_CLEAR, WM_COPY,
+    WM_CUT, WM_NULL, WM_PASTE, WM_SYSCOMMAND, WM_UNDO,
 };
 
 /// The command ids of the bars' items: each bar takes the range the one
 /// before it did not. A command in the queue is at most one bar late, as a
 /// change after that one waits behind it ([`post_release`]).
-const BAR_COMMANDS: [Range<u16>; 2] = [1..0x4000, 0x4000..CONTEXT_FIRST_COMMAND];
+/// The first starts above the dialog manager's own command ids (`IDOK`
+/// 1 to `IDCONTINUE` 11): `IsDialogMessageW` sends `IDCANCEL` for an
+/// Escape that nothing took (and `IDOK` for a Return), which must not
+/// name an item.
+const BAR_COMMANDS: [Range<u16>; 2] = [FIRST_BAR_COMMAND..0x4000, 0x4000..CONTEXT_FIRST_COMMAND];
+/// The first command id of the first bar's range.
+pub(super) const FIRST_BAR_COMMAND: u16 = 0x100;
 /// The first command id of a context menu's items.
 const CONTEXT_FIRST_COMMAND: u16 = 0x8000;
 /// `EM_SETSEL`, for the `SelectAll` role.
@@ -120,6 +126,9 @@ pub(super) struct MenuState {
     pending: Option<PendingContext>,
     /// The context menu on screen.
     showing: Option<ShowingContext>,
+    /// What the platform adds of its own: with `None`, Ctrl-Q and Ctrl-W
+    /// are the app's ([`set_standard`]).
+    standard: StandardMenuBar,
 }
 
 struct PendingContext {
@@ -260,6 +269,7 @@ fn attach(hwnd: HWND, dpi: u32, menu: Option<HMENU>) {
 /// pixels with its current menu bar (which may wrap onto several lines:
 /// one correction measures the real result).
 fn keep_client_size(hwnd: HWND, dpi: u32, width: i32, height: i32) {
+    let (before, _) = super::dispatch::visible_frame(hwnd);
     // SAFETY: plain calls on a live top-level window of this thread.
     unsafe {
         let has_menu = !GetMenu(hwnd).0.is_null();
@@ -269,15 +279,17 @@ fn keep_client_size(hwnd: HWND, dpi: u32, width: i32, height: i32) {
             right: width,
             bottom: height,
         };
-        // The window's style does not matter: a window with a menu bar
-        // keeps the standard title bar (`chrome.rs`).
-        let _ = AdjustWindowRectExForDpi(
-            &mut rect,
-            WINDOW_STYLE_TOP_LEVEL,
-            has_menu,
-            WINDOW_EX_STYLE_TOP_LEVEL,
-            dpi,
+        // A window with a menu bar keeps the standard title bar
+        // (`chrome.rs`); its frame is as its controls made it.
+        let style = windows::Win32::UI::WindowsAndMessaging::GetWindowLongPtrW(
+            hwnd,
+            windows::Win32::UI::WindowsAndMessaging::GWL_STYLE,
         );
+        let style = windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(
+            style as u32 & WINDOW_STYLE_TOP_LEVEL.0,
+        );
+        let _ =
+            AdjustWindowRectExForDpi(&mut rect, style, has_menu, WINDOW_EX_STYLE_TOP_LEVEL, dpi);
         let (mut outer_w, mut outer_h) = (rect.right - rect.left, rect.bottom - rect.top);
         let resize = |w: i32, h: i32| {
             let _ = SetWindowPos(
@@ -299,6 +311,31 @@ fn keep_client_size(hwnd: HWND, dpi: u32, width: i32, height: i32) {
                 outer_h += dh;
                 resize(outer_w, outer_h);
             }
+        }
+    }
+    // Grown (a menu bar attached after the window was placed, at
+    // startup): a window that was inside the work area stays inside it.
+    let (after, work) = super::dispatch::visible_frame(hwnd);
+    let top = crate::logic::grown_top(
+        before.top,
+        before.bottom,
+        after.bottom - after.top,
+        (work.top, work.bottom),
+    );
+    if top != after.top {
+        let mut window = RECT::default();
+        // SAFETY: plain calls on a live top-level window of this thread.
+        unsafe {
+            let _ = GetWindowRect(hwnd, &mut window);
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                window.left,
+                window.top + (top - after.top),
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
         }
     }
 }
@@ -619,11 +656,19 @@ fn perform_role(shared: &Rc<Shared>, role: MenuRole, window: Option<WindowId>) {
                 dispatch_event(shared, Event::WindowCloseRequested { window });
             }
         }
+        // Through `WM_SYSCOMMAND`, as the title bar's buttons and its
+        // double-click are: a control the app turned off refuses there
+        // (`procs`), by this route too.
         MenuRole::Minimize => {
             if let Some(hwnd) = window_hwnd() {
                 // SAFETY: a live top-level window of this thread.
                 unsafe {
-                    let _ = ShowWindow(hwnd, SW_MINIMIZE);
+                    SendMessageW(
+                        hwnd,
+                        WM_SYSCOMMAND,
+                        Some(WPARAM(SC_MINIMIZE as usize)),
+                        Some(LPARAM(0)),
+                    );
                 }
             }
         }
@@ -632,11 +677,16 @@ fn perform_role(shared: &Rc<Shared>, role: MenuRole, window: Option<WindowId>) {
                 // SAFETY: as above.
                 unsafe {
                     let command = if IsZoomed(hwnd).as_bool() {
-                        SW_RESTORE
+                        SC_RESTORE
                     } else {
-                        SW_MAXIMIZE
+                        SC_MAXIMIZE
                     };
-                    let _ = ShowWindow(hwnd, command);
+                    SendMessageW(
+                        hwnd,
+                        WM_SYSCOMMAND,
+                        Some(WPARAM(command as usize)),
+                        Some(LPARAM(0)),
+                    );
                 }
             }
         }
@@ -647,9 +697,16 @@ fn perform_role(shared: &Rc<Shared>, role: MenuRole, window: Option<WindowId>) {
     }
 }
 
+/// `Mutation::SetStandardMenuBar`: the standard bar on Windows is no bar,
+/// Ctrl-Q and Ctrl-W, so `None` gives those two keys to the app.
+pub(super) fn set_standard(shared: &Rc<Shared>, bar: StandardMenuBar) {
+    shared.menus.borrow_mut().standard = bar;
+}
+
 /// The contract's menu-shortcut step of keyboard dispatch, for a key
-/// pressed in window `root`: whether a menu item (or, with no app bar, the
-/// standard Ctrl-Q or Ctrl-W) took it.
+/// pressed in window `root`: whether a menu item (or, with no app bar and
+/// the standard bar not turned off, the standard Ctrl-Q or Ctrl-W) took
+/// it.
 pub(super) fn perform_shortcut(
     shared: &Rc<Shared>,
     root: HWND,
@@ -658,7 +715,10 @@ pub(super) fn perform_shortcut(
 ) -> bool {
     let window = shared.state.borrow().window_ids.get(&key(root)).copied();
     let shortcut = Shortcut::new(key_pressed, modifiers);
-    let bar = shared.menus.borrow().bar.clone();
+    let (bar, standard) = {
+        let menus = shared.menus.borrow();
+        (menus.bar.clone(), menus.standard)
+    };
     match bar {
         Some(bar) => match menu_logic::find_shortcut(&bar, shortcut) {
             Some(item) => {
@@ -668,19 +728,21 @@ pub(super) fn perform_shortcut(
             }
             None => false,
         },
-        None if modifiers == Modifiers::CONTROL => match key_pressed {
-            Key::Character('q') => {
-                quit_explicitly(shared);
-                true
-            }
-            Key::Character('w') => {
-                if let Some(window) = window {
-                    dispatch_event(shared, Event::WindowCloseRequested { window });
+        None if modifiers == Modifiers::CONTROL && standard != StandardMenuBar::None => {
+            match key_pressed {
+                Key::Character('q') => {
+                    quit_explicitly(shared);
+                    true
                 }
-                true
+                Key::Character('w') => {
+                    if let Some(window) = window {
+                        dispatch_event(shared, Event::WindowCloseRequested { window });
+                    }
+                    true
+                }
+                _ => false,
             }
-            _ => false,
-        },
+        }
         None => false,
     }
 }

@@ -251,12 +251,117 @@ fn a_dialog_orders_its_actions_and_answers_return_and_escape() {
     }
 }
 
+/// An alert with a "Don't ask again" checkbox is the same native alert, on
+/// every platform and whatever it blocks, and records the checkbox however
+/// it closes.
 #[test]
-fn an_alert_with_suppression_is_a_dialog_that_records_the_checkbox() {
-    for (platform, caps) in PLATFORMS
-        .into_iter()
-        .flat_map(|(_, p)| [(p, Caps::Full), (p, Caps::NoModalSurfaces)])
-    {
+fn an_alert_with_suppression_is_native_and_records_the_checkbox() {
+    use crate::protocol::AlertBehavior;
+    for (platform, behavior) in PLATFORMS.into_iter().flat_map(|(_, p)| {
+        [
+            AlertBehavior::Block,
+            AlertBehavior::BlockApp,
+            AlertBehavior::NonBlocking,
+        ]
+        .map(|b| (p, b))
+    }) {
+        let name = format!("{platform:?} {behavior:?}");
+        let suppressed = signal(false);
+        let chosen = signal(Vec::<Option<usize>>::new());
+        let app = App::new().window(Window::new("t", move || {
+            Button::new("Delete")
+                .on_click(move || {
+                    Alert::new("Delete the note?")
+                        .message("You can't undo this.")
+                        .action(AlertAction::destructive("Delete"))
+                        .action(AlertAction::cancel())
+                        .behavior(behavior)
+                        .suppression("Don't ask again", suppressed)
+                        .on_choose(move |i| chosen.update(|v| v.push(i)))
+                        .show();
+                })
+                .into()
+        }));
+        let mut ui = mount(app, platform, Caps::Full);
+        ui.click("Delete");
+        assert!(
+            super::tagged(&ui, crate::components::shell::tags::DIALOG).is_empty(),
+            "{name}: no dialog drawn by the core"
+        );
+        let (id, alert) = ui.only_alert();
+        let checkbox = alert.suppression.clone().expect("a checkbox");
+        assert_eq!(checkbox.title, "Don't ask again", "{name}");
+        assert!(!checkbox.checked, "{name}: as the signal");
+        assert_eq!(alert.behavior, behavior, "{name}");
+        let buttons: Vec<&str> = alert.buttons.iter().map(|b| b.title.as_str()).collect();
+        let want: &[&str] = match platform {
+            Platform::Windows => &["Delete", "Cancel"],
+            _ => &["Cancel", "Delete"],
+        };
+        assert_eq!(buttons, want, "{name}");
+        // With no default action Return chooses nothing, as on any alert.
+        assert!(!ui.press_alert_key(id, Key::Enter), "{name}");
+        assert_eq!(chosen.get(), vec![], "{name}: Return does nothing");
+        ui.toggle_alert_suppression(id);
+        assert!(!suppressed.get(), "{name}: written when it closes");
+        ui.press_alert_key(id, Key::Escape);
+        assert_eq!(chosen.get(), vec![Some(1)], "{name}: cancelled");
+        assert!(suppressed.get(), "{name}");
+        // It opens as the signal is, and can be unchecked again.
+        ui.click("Delete");
+        let (id, alert) = ui.only_alert();
+        assert!(alert.suppression.as_ref().is_some_and(|s| s.checked));
+        ui.toggle_alert_suppression(id);
+        ui.press_alert_key(id, Key::Escape);
+        assert!(!suppressed.get(), "{name}");
+    }
+}
+
+/// Return on an alert with a suppression checkbox: its default action, and
+/// with none nothing at all, not the document's default button beneath.
+#[test]
+fn return_on_an_alert_with_suppression_reaches_nothing_beneath() {
+    for default in [false, true] {
+        let log = signal(Vec::<Option<usize>>::new());
+        let app = App::new().window(Window::new("t", move || {
+            Column::new()
+                .child(
+                    Button::new("Document default")
+                        .role(ButtonRole::Default)
+                        .on_click(move || log.update(|l| l.push(None))),
+                )
+                .child(Button::new("Open").on_click(move || {
+                    let action = match default {
+                        true => AlertAction::default("Move"),
+                        false => AlertAction::destructive("Delete"),
+                    };
+                    Alert::new("Sure?")
+                        .action(action)
+                        .action(AlertAction::cancel())
+                        .suppression("Don't ask again", signal(false))
+                        .on_choose(move |i| log.update(|l| l.push(i)))
+                        .show();
+                }))
+                .into()
+        }));
+        let mut ui = mount(app, Platform::MacOS, Caps::Full);
+        ui.click("Open");
+        let (id, _) = ui.only_alert();
+        assert!(ui.alert_blocks_window(W), "the window beneath gets no key");
+        ui.press_alert_key(id, Key::Enter);
+        let want = if default { vec![Some(0)] } else { vec![] };
+        assert_eq!(log.get(), want, "a default action: {default}");
+    }
+}
+
+#[test]
+fn without_the_capability_an_alert_with_suppression_is_a_dialog_that_records_the_checkbox() {
+    for (platform, caps) in PLATFORMS.into_iter().flat_map(|(_, p)| {
+        [
+            (p, Caps::NoSuppression),
+            (p, Caps::NoSuppressionNorModalSurfaces),
+        ]
+    }) {
         let name = format!("{platform:?} {caps:?}");
         let suppressed = signal(false);
         let chosen = signal(Vec::<Option<usize>>::new());
@@ -303,11 +408,12 @@ fn an_alert_with_suppression_is_a_dialog_that_records_the_checkbox() {
     }
 }
 
-/// Return on an alert with a suppression checkbox: its default action, and
-/// with none nothing at all, not the document's default button beneath.
+/// Return on an alert drawn for its suppression checkbox: its default
+/// action, and with none nothing at all, not the document's default button
+/// beneath.
 #[test]
-fn return_on_an_alert_with_suppression_reaches_nothing_beneath() {
-    for (caps, default) in [Caps::Full, Caps::NoModalSurfaces]
+fn return_on_a_drawn_alert_with_suppression_reaches_nothing_beneath() {
+    for (caps, default) in [Caps::NoSuppression, Caps::NoSuppressionNorModalSurfaces]
         .into_iter()
         .flat_map(|c| [(c, false), (c, true)])
     {
@@ -341,7 +447,7 @@ fn return_on_an_alert_with_suppression_reaches_nothing_beneath() {
     }
 }
 
-/// An alert with a suppression checkbox blocks just its window for now:
+/// An alert drawn for its suppression checkbox blocks just its window:
 /// asking for another behaviour warns.
 #[test]
 fn suppression_with_another_behavior_warns() {
@@ -362,7 +468,7 @@ fn suppression_with_another_behavior_warns() {
                 })
                 .into()
         }));
-        let mut ui = mount(app, Platform::MacOS, Caps::Full);
+        let mut ui = mount(app, Platform::MacOS, Caps::NoSuppression);
         let before = BEHAVIOR_WARNINGS.with(|w| w.get());
         ui.click("Open");
         let warned = BEHAVIOR_WARNINGS.with(|w| w.get()) - before;
@@ -388,7 +494,7 @@ fn the_suppression_checkbox_state_goes_with_its_dialog() {
             }))
             .into()
     }));
-    let mut ui = mount(app, Platform::MacOS, Caps::Full);
+    let mut ui = mount(app, Platform::MacOS, Caps::NoSuppression);
     ui.click("Delete");
     let checkbox = crate::components::shell::dialog::LAST_SUPPRESSION
         .with(|l| l.get())
@@ -398,6 +504,49 @@ fn the_suppression_checkbox_state_goes_with_its_dialog() {
     ui.press_key(W, Key::Escape, Modifiers::NONE);
     assert!(suppressed.get(), "written when it closes");
     assert_eq!(checkbox.try_get(), None, "disposed with the dialog");
+}
+
+/// `Auto` is the native alert on macOS and GTK and the in-window one on
+/// Windows; the app can ask for either; and what cannot be drawn in a
+/// window is native.
+#[test]
+fn an_alert_is_drawn_as_the_platform_does_unless_the_app_says() {
+    use crate::protocol::AlertPresentation::{self, Auto, InWindow, Native};
+    let shown = |platform, asked: AlertPresentation, can: bool| {
+        let app = App::new().window(Window::new("t", move || {
+            Button::new("Open")
+                .on_click(move || Alert::new("Sure?").presentation(asked).show())
+                .into()
+        }));
+        let mut ui = mount(
+            app,
+            platform,
+            if can {
+                Caps::Full
+            } else {
+                Caps::NoInWindowAlerts
+            },
+        );
+        ui.click("Open");
+        let (_, alert) = ui.only_alert();
+        alert.presentation
+    };
+    for (_, platform) in PLATFORMS {
+        let auto = match platform {
+            Platform::Windows => InWindow,
+            _ => Native,
+        };
+        assert_eq!(shown(platform, Auto, true), auto, "{platform:?}");
+        assert_eq!(shown(platform, Native, true), Native, "{platform:?}");
+        assert_eq!(shown(platform, InWindow, true), InWindow, "{platform:?}");
+        for asked in [Auto, Native, InWindow] {
+            assert_eq!(
+                shown(platform, asked, false),
+                Native,
+                "{platform:?} {asked:?}"
+            );
+        }
+    }
 }
 
 /// Press Return under an open dialog, with focus on the dialog or in a
@@ -457,11 +606,12 @@ fn a_dialog_is_a_modal_surface_where_the_backend_has_them() {
         let app = App::new().window(Window::new("t", move || {
             Column::new()
                 .child(Button::new("Open").on_click(move || {
-                    Alert::new("Delete the note?")
-                        .action(AlertAction::destructive("Delete"))
-                        .action(AlertAction::cancel())
-                        .suppression("Don't ask again", signal(false))
-                        .show();
+                    Dialog::new("Delete the note?", || {
+                        crate::view::Text::new("Gone for good.")
+                    })
+                    .action(AlertAction::destructive("Delete"))
+                    .action(AlertAction::cancel())
+                    .show();
                 }))
                 .into()
         }));

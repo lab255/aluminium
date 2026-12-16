@@ -259,7 +259,9 @@ impl Tree {
                     });
                 }
             }
-            Event::WindowCloseRequested { window } if client_window(self, *window) => {
+            Event::WindowCloseRequested { window }
+                if client_window(self, *window) && self.user_may_close(*window) =>
+            {
                 out.push(AppEvent::Window {
                     window: *window,
                     kind: WindowEventKind::CloseRequested,

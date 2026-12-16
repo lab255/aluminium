@@ -298,8 +298,8 @@ pub(super) fn windows_like() -> Capabilities {
 }
 
 /// What the Win32 backend declares (`aluminium-windows`'s
-/// `capabilities::declared(true, true)`): `surface_button_roles` since
-/// WS-5D, no `surface_key_equivalents` or `surface_accessibility_state`.
+/// `capabilities::declared(true, true, true)`), kept so by
+/// [`the_win32_fixture_is_what_the_backend_declares`].
 pub(super) fn win32() -> Capabilities {
     Capabilities {
         sibling_order: true,
@@ -338,9 +338,72 @@ pub(super) fn win32() -> Capabilities {
         font_weights: true,
         line_height: true,
         surface_button_roles: true,
+        surface_key_equivalents: true,
+        surface_accessibility_state: true,
         modal_surfaces: true,
+        borderless_text: true,
+        web_view: true,
+        log_view: true,
+        status_items: true,
+        clipboard_write: true,
+        open_url: true,
+        activation_policy: true,
+        quit_requests: true,
+        window_focus: true,
+        windowless_alerts: true,
+        window_activation: true,
+        window_controls: true,
+        window_placement: true,
+        alert_suppression: true,
+        web_view_failures: true,
+        standard_menu_bar: true,
+        slider_step: true,
         ..Capabilities::default()
     }
+}
+
+/// A backend that draws surfaces well but reports neither a themed
+/// control's state from one nor its shortcut, as Win32 was when themed
+/// controls came.
+pub(super) fn plain_surfaces() -> Capabilities {
+    Capabilities {
+        surface_key_equivalents: false,
+        surface_accessibility_state: false,
+        ..win32()
+    }
+}
+
+/// The fixture follows the backend's own declaration, which this crate
+/// cannot build against (it is Windows only): its assignments are read
+/// from the source next door, where there is one (not in a published
+/// crate).
+#[test]
+fn the_win32_fixture_is_what_the_backend_declares() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../aluminium-windows/src/capabilities.rs"
+    );
+    let Ok(source) = std::fs::read_to_string(path) else {
+        return;
+    };
+    let mut declared: Vec<&str> = source
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("c.")?.strip_suffix(';'))
+        .filter_map(|line| line.split_once(" = "))
+        .filter(|(_, value)| *value != "false")
+        .map(|(name, _)| name)
+        .collect();
+    let fixture = format!("{:?}", win32());
+    let mut ours: Vec<&str> = fixture
+        .trim_start_matches("Capabilities {")
+        .trim_end_matches('}')
+        .split(',')
+        .filter_map(|field| field.trim().strip_suffix(": true"))
+        .collect();
+    declared.sort_unstable();
+    ours.sort_unstable();
+    assert!(!declared.is_empty());
+    assert_eq!(ours, declared);
 }
 
 /// What the AppKit backend declares, as far as tiers go: native controls

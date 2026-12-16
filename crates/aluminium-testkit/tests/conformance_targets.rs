@@ -110,6 +110,19 @@ impl<A: ScenarioTarget, B: ScenarioTarget> ScenarioTarget for Lockstep<A, B> {
             ))
         }
     }
+    fn web_failures(&mut self, id: WidgetId, at_least: u32) -> Result<u32, String> {
+        let (a, b) = (
+            self.a.web_failures(id, at_least)?,
+            self.b.web_failures(id, at_least)?,
+        );
+        if a == b {
+            Ok(a)
+        } else {
+            Err(format!(
+                "targets disagree on {id}'s load failures: {a} and {b}"
+            ))
+        }
+    }
     fn context_menu_items(&self, window: WindowId) -> Result<Option<Vec<String>>, String> {
         let (a, b) = (
             self.a.context_menu_items(window)?,

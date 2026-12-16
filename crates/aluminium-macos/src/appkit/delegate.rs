@@ -81,9 +81,9 @@ define_class!(
                         id,
                         value: switch.state() == NSControlStateValueOn,
                     },
-                    NativeWidget::Slider(slider) => Event::ValueChanged {
-                        id,
-                        value: slider.doubleValue(),
+                    NativeWidget::Slider(slider) => match slider.settle() {
+                        Some(value) => Event::ValueChanged { id, value },
+                        None => return, // still on the step it was on
                     },
                     // A text field's action fires on Enter.
                     NativeWidget::TextInput(_) | NativeWidget::SecureInput(_) => Event::Submitted { id },

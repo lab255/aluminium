@@ -520,6 +520,49 @@ impl GtkTestDriver {
         Ok(())
     }
 
+    /// Move the real pointer to `(x, y)` in `widget`'s coordinates: a GTK
+    /// widget the core has no id for (a window's header bar).
+    pub fn pointer_move_over(
+        &mut self,
+        widget: &gtk4::Widget,
+        x: f32,
+        y: f32,
+    ) -> Result<(), String> {
+        let pointer = real_pointer(widget).ok_or("the display takes no injected input")?;
+        move_pointer_to_point(&pointer, widget, (x, y));
+        deliver(&widget.display());
+        Ok(())
+    }
+
+    /// What `window` asked the window manager for (maximise, full screen,
+    /// minimise) while `during` ran, seen on the root window as a window
+    /// manager sees it; an error off X11.
+    pub fn window_manager_requests(
+        &mut self,
+        window: WindowId,
+        during: impl FnOnce(&mut Self),
+    ) -> Result<Vec<super::xtest::WmRequest>, String> {
+        let gtk_window = self.window(window).ok_or("unknown window")?;
+        let display = WidgetExt::display(&gtk_window);
+        if display.type_().name() != "GdkX11Display" {
+            return Err("not X11".into());
+        }
+        let xid = gtk_window
+            .surface()
+            .and_then(|s| super::xtest::xid(&s))
+            .ok_or("not an X11 window")?;
+        let watch = super::xtest::WmWatch::open(&display.name()).ok_or("no X connection")?;
+        watch.drain();
+        during(self);
+        deliver(&display);
+        Ok(watch
+            .drain()
+            .into_iter()
+            .filter(|(w, _)| *w == xid)
+            .map(|(_, r)| r)
+            .collect())
+    }
+
     /// Press (or release) X button `button` (1 primary, 2 middle, 3
     /// secondary) where the real pointer is.
     pub fn pointer_button(&mut self, button: u8, pressed: bool) -> Result<(), String> {

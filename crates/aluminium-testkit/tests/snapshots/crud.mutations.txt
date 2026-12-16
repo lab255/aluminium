@@ -1,6 +1,6 @@
 # Mutation stream of crud-rs: init, then its scenario.
 > init
-CreateWindow { window: WindowId(1), title: "Contacts", width: 640.0, height: 440.0, min_width: 360.0, min_height: 440.0, titlebar_transparent: false, background: Default, movable_by_background: false, appearance: System, style: Plain, subtitle: "", autosave: "", activation: Auto }
+CreateWindow { window: WindowId(1), title: "Contacts", width: 640.0, height: 440.0, min_width: 360.0, min_height: 440.0, titlebar_transparent: false, background: Default, movable_by_background: false, appearance: System, style: Plain, subtitle: "", autosave: "", activation: Auto, controls: WindowControls { resizable: true, minimizable: true, zoomable: true, closable: true }, placement: Auto }
 Create { id: WidgetId(1), kind: Scroll, parent: Window(WindowId(1)), props: [], before: None }
 Create { id: WidgetId(2), kind: TextInput, parent: ScrollContent(WidgetId(1)), props: [Placeholder("Filter by surname"), AccessibilityLabel("Filter by surname"), Text("")], before: None }
 Create { id: WidgetId(3), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [AccessibilityRole(List), AccessibilityLabel("Contacts"), Focusable(true), Background(System(ControlBackground)), Shadow(None), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 15 })), BorderWidth(1.0), CornerRadius(10.0)], before: None }
@@ -20,7 +20,7 @@ Create { id: WidgetId(16), kind: Label, parent: SurfaceContent(WidgetId(3)), pro
 Create { id: WidgetId(17), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("No Contact Selected"), Align(Center), FontSize(17.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
 Create { id: WidgetId(18), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Select a contact to edit it."), Align(Center), Wrap(true), TextColor(Some(System(SecondaryLabel)))], before: None }
 Create { id: WidgetId(19), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("New Contact")], before: None }
-SetMenuBar { menus: Some([NativeMenu { title: "Contacts", entries: [Item(NativeMenuItem { id: MenuItemId(1), title: "About Contacts", shortcut: <role default>, enabled: true, checked: None, role: Some(About), action: false }), Item(NativeMenuItem { id: MenuItemId(2), title: "Quit Contacts", shortcut: <role default>, enabled: true, checked: None, role: Some(Quit), action: false })], role: None }, NativeMenu { title: "File", entries: [Item(NativeMenuItem { id: MenuItemId(3), title: "New Contact", shortcut: Some(Shortcut { key: Character('n'), modifiers: Modifiers(8) }), enabled: true, checked: None, role: None, action: true }), Separator, Item(NativeMenuItem { id: MenuItemId(4), title: "Close Window", shortcut: <role default>, enabled: true, checked: None, role: Some(CloseWindow), action: false })], role: None }, NativeMenu { title: "Edit", entries: [Item(NativeMenuItem { id: MenuItemId(5), title: "Undo", shortcut: <role default>, enabled: true, checked: None, role: Some(Undo), action: false }), Item(NativeMenuItem { id: MenuItemId(6), title: "Redo", shortcut: <role default>, enabled: true, checked: None, role: Some(Redo), action: false }), Separator, Item(NativeMenuItem { id: MenuItemId(7), title: "Cut", shortcut: <role default>, enabled: true, checked: None, role: Some(Cut), action: false }), Item(NativeMenuItem { id: MenuItemId(8), title: "Copy", shortcut: <role default>, enabled: true, checked: None, role: Some(Copy), action: false }), Item(NativeMenuItem { id: MenuItemId(9), title: "Paste", shortcut: <role default>, enabled: true, checked: None, role: Some(Paste), action: false }), Item(NativeMenuItem { id: MenuItemId(10), title: "Delete", shortcut: <role default>, enabled: true, checked: None, role: Some(Delete), action: false }), Item(NativeMenuItem { id: MenuItemId(11), title: "Select All", shortcut: <role default>, enabled: true, checked: None, role: Some(SelectAll), action: false }), Separator, Item(NativeMenuItem { id: MenuItemId(12), title: "Delete Contact…", shortcut: None, enabled: false, checked: None, role: None, action: true })], role: None }, NativeMenu { title: "Window", entries: [Item(NativeMenuItem { id: MenuItemId(13), title: "Minimize", shortcut: <role default>, enabled: true, checked: None, role: Some(Minimize), action: false }), Item(NativeMenuItem { id: MenuItemId(14), title: "Zoom", shortcut: <role default>, enabled: true, checked: None, role: Some(Zoom), action: false }), Separator, Item(NativeMenuItem { id: MenuItemId(15), title: "Bring All to Front", shortcut: <role default>, enabled: true, checked: None, role: Some(BringAllToFront), action: false })], role: Some(Window) }, NativeMenu { title: "Help", entries: [], role: Some(Help) }]) }
+SetMenuBar { menus: Some([NativeMenu { title: "Contacts", entries: [Item(NativeMenuItem { id: MenuItemId(1), title: "About Contacts", shortcut: <role default>, enabled: true, checked: None, role: Some(About), action: false }), Item(NativeMenuItem { id: MenuItemId(2), title: "Quit Contacts", shortcut: <role default>, enabled: true, checked: None, role: Some(Quit), action: false })], role: None, presentation: Native }, NativeMenu { title: "File", entries: [Item(NativeMenuItem { id: MenuItemId(3), title: "New Contact", shortcut: Some(Shortcut { key: Character('n'), modifiers: Modifiers(8) }), enabled: true, checked: None, role: None, action: true }), Separator, Item(NativeMenuItem { id: MenuItemId(4), title: "Close Window", shortcut: <role default>, enabled: true, checked: None, role: Some(CloseWindow), action: false })], role: None, presentation: Native }, NativeMenu { title: "Edit", entries: [Item(NativeMenuItem { id: MenuItemId(5), title: "Undo", shortcut: <role default>, enabled: true, checked: None, role: Some(Undo), action: false }), Item(NativeMenuItem { id: MenuItemId(6), title: "Redo", shortcut: <role default>, enabled: true, checked: None, role: Some(Redo), action: false }), Separator, Item(NativeMenuItem { id: MenuItemId(7), title: "Cut", shortcut: <role default>, enabled: true, checked: None, role: Some(Cut), action: false }), Item(NativeMenuItem { id: MenuItemId(8), title: "Copy", shortcut: <role default>, enabled: true, checked: None, role: Some(Copy), action: false }), Item(NativeMenuItem { id: MenuItemId(9), title: "Paste", shortcut: <role default>, enabled: true, checked: None, role: Some(Paste), action: false }), Item(NativeMenuItem { id: MenuItemId(10), title: "Delete", shortcut: <role default>, enabled: true, checked: None, role: Some(Delete), action: false }), Item(NativeMenuItem { id: MenuItemId(11), title: "Select All", shortcut: <role default>, enabled: true, checked: None, role: Some(SelectAll), action: false }), Separator, Item(NativeMenuItem { id: MenuItemId(12), title: "Delete Contact…", shortcut: None, enabled: false, checked: None, role: None, action: true })], role: None, presentation: Native }, NativeMenu { title: "Window", entries: [Item(NativeMenuItem { id: MenuItemId(13), title: "Minimize", shortcut: <role default>, enabled: true, checked: None, role: Some(Minimize), action: false }), Item(NativeMenuItem { id: MenuItemId(14), title: "Zoom", shortcut: <role default>, enabled: true, checked: None, role: Some(Zoom), action: false }), Separator, Item(NativeMenuItem { id: MenuItemId(15), title: "Bring All to Front", shortcut: <role default>, enabled: true, checked: None, role: Some(BringAllToFront), action: false })], role: Some(Window), presentation: Native }, NativeMenu { title: "Help", entries: [], role: Some(Help), presentation: Native }]) }
 SetFrame { id: WidgetId(1), frame: Rect { x: 0.0, y: 0.0, width: 640.0, height: 440.0 } }
 SetScrollContentSize { id: WidgetId(1), width: 640.0, height: 440.0 }
 SetFrame { id: WidgetId(2), frame: Rect { x: 20.0, y: 20.0, width: 220.0, height: 24.0 } }
@@ -266,10 +266,10 @@ SetFrame { id: WidgetId(76), frame: Rect { x: 550.0, y: 393.0, width: 70.0, heig
 # step 23: answer the next alert Key(Escape)
 # step 24: Click on "Delete…"
 > Clicked { id: WidgetId(73) }
-ShowAlert { id: 1, window: WindowId(1), style: Warning, title: "Delete John Doe?", message: "You can’t undo this action.", buttons: [AlertButton { title: "Delete", role: Destructive }, AlertButton { title: "Cancel", role: Cancel }], behavior: Block }
+ShowAlert { id: 1, window: WindowId(1), style: Warning, title: "Delete John Doe?", message: "You can’t undo this action.", buttons: [AlertButton { title: "Delete", role: Destructive }, AlertButton { title: "Cancel", role: Cancel }], behavior: Block, presentation: Native, suppression: None }
 SetMenuItemState { item: MenuItemId(12), enabled: false, checked: None }
 SetProp { id: WidgetId(73), prop: Enabled(false) }
-> AlertCompleted { id: 1, button: Some(1) }
+> AlertCompleted { id: 1, button: Some(1), suppressed: false }
 SetMenuItemState { item: MenuItemId(12), enabled: true, checked: None }
 SetProp { id: WidgetId(73), prop: Enabled(true) }
 # step 25: expect "John Doe" Text("John Doe")
@@ -277,10 +277,10 @@ SetProp { id: WidgetId(73), prop: Enabled(true) }
 # step 27: answer the next alert Button(0)
 # step 28: Click on "Delete…"
 > Clicked { id: WidgetId(73) }
-ShowAlert { id: 2, window: WindowId(1), style: Warning, title: "Delete John Doe?", message: "You can’t undo this action.", buttons: [AlertButton { title: "Delete", role: Destructive }, AlertButton { title: "Cancel", role: Cancel }], behavior: Block }
+ShowAlert { id: 2, window: WindowId(1), style: Warning, title: "Delete John Doe?", message: "You can’t undo this action.", buttons: [AlertButton { title: "Delete", role: Destructive }, AlertButton { title: "Cancel", role: Cancel }], behavior: Block, presentation: Native, suppression: None }
 SetMenuItemState { item: MenuItemId(12), enabled: false, checked: None }
 SetProp { id: WidgetId(73), prop: Enabled(false) }
-> AlertCompleted { id: 2, button: Some(0) }
+> AlertCompleted { id: 2, button: Some(0), suppressed: false }
 Destroy { id: WidgetId(51) }
 Destroy { id: WidgetId(50) }
 Destroy { id: WidgetId(58) }
@@ -369,13 +369,13 @@ SetFrame { id: WidgetId(98), frame: Rect { x: 550.0, y: 393.0, width: 70.0, heig
 # step 35: answer the next alert Key(Enter)
 # step 36: Click on "Delete…"
 > Clicked { id: WidgetId(95) }
-ShowAlert { id: 3, window: WindowId(1), style: Warning, title: "Delete Emil Hans?", message: "You can’t undo this action.", buttons: [AlertButton { title: "Delete", role: Destructive }, AlertButton { title: "Cancel", role: Cancel }], behavior: Block }
+ShowAlert { id: 3, window: WindowId(1), style: Warning, title: "Delete Emil Hans?", message: "You can’t undo this action.", buttons: [AlertButton { title: "Delete", role: Destructive }, AlertButton { title: "Cancel", role: Cancel }], behavior: Block, presentation: Native, suppression: None }
 SetMenuItemState { item: MenuItemId(12), enabled: false, checked: None }
 SetProp { id: WidgetId(95), prop: Enabled(false) }
 # step 37: expect "Delete…" Enabled(false)
 # step 38: expect "Emil Hans" Text("Emil Hans")
 # step 39: answer the next alert Key(Escape)
-> AlertCompleted { id: 3, button: Some(1) }
+> AlertCompleted { id: 3, button: Some(1), suppressed: false }
 SetMenuItemState { item: MenuItemId(12), enabled: true, checked: None }
 SetProp { id: WidgetId(95), prop: Enabled(true) }
 # step 40: expect "Delete…" Enabled(true)

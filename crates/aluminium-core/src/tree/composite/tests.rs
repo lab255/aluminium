@@ -772,6 +772,7 @@ const KNOWN_EVENTS: &[&str] = &[
     "Navigated",
     "TitleChanged",
     "Message",
+    "LoadFailed",
 ];
 
 /// Builders that are tree-ops primitives already (a `NodeKind` of their

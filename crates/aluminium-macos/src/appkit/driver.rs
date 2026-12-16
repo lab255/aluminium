@@ -12,8 +12,8 @@ use aluminium_core::inspect::{
     WidgetSnapshot, WindowCapture, WindowSnapshot,
 };
 use aluminium_core::protocol::{
-    Appearance, ButtonStyle, ControlSize, CursorKind, Event, Key, Modifiers, Mutation,
-    PointerButton, Rect, TextMeasurer, ToolbarItemId, Truncation, WidgetId, WindowId, WindowInsets,
+    Appearance, ButtonStyle, ControlSize, CursorKind, Key, Modifiers, Mutation, PointerButton,
+    Rect, TextMeasurer, ToolbarItemId, Truncation, WidgetId, WindowId, WindowInsets,
 };
 use aluminium_core::{AluError, App, UiCore};
 
@@ -1415,7 +1415,7 @@ fn clusters(text: &[u16], start: usize, end: usize) -> (usize, usize) {
 }
 
 impl Drop for MacosTestDriver {
-    /// Close every window through the core, as the user closing each one
+    /// Close every window through the core, as the app closing each one
     /// would, while the controller is still alive: the core disposes each
     /// window's reactive scope (running its `on_cleanup`s) and the backend
     /// applies the resulting teardown. Then close natively whatever is left
@@ -1432,7 +1432,10 @@ impl Drop for MacosTestDriver {
                 self.shared.state.borrow().windows.keys().copied().collect();
             open.sort();
             for window in open {
-                self.shared.dispatch(Event::WindowCloseRequested { window });
+                // As the app closes a window: its `on_close_requested` and
+                // `closable` are for the user.
+                let batch = self.shared.core.take_down_window(window);
+                self.shared.apply(batch);
             }
         }
         // An alert with no window belongs to none of them; nor do those
@@ -1580,11 +1583,18 @@ impl BackendTestDriver for MacosTestDriver {
     }
 
     /// `setContentSize:`, after which AppKit sends `windowDidResize:` to
-    /// the backend's delegate.
+    /// the backend's delegate. It stands for the user, who can do nothing to
+    /// a window of fixed size.
     fn resize_window(&mut self, window: WindowId, width: f32, height: f32) -> DriverResult {
         let native = self
             .window(window)
             .ok_or_else(|| format!("no window {}", window.0))?;
+        if !native
+            .styleMask()
+            .contains(objc2_app_kit::NSWindowStyleMask::Resizable)
+        {
+            return Ok(());
+        }
         super::window::set_content_size(
             &native,
             objc2_foundation::NSSize::new(f64::from(width), f64::from(height)),
@@ -1929,6 +1939,12 @@ impl BackendTestDriver for MacosTestDriver {
                 // SAFETY: sending a control's own action to its own target
                 // is what a click does.
                 unsafe { control.sendAction_to(control.action(), control.target().as_deref()) };
+            }
+            (Target::Control(control), NativeAction::Step(up)) => {
+                control
+                    .downcast_ref::<super::range::AluSlider>()
+                    .unwrap_or_else(|| panic!("Step on non-slider {id}"))
+                    .step_by_one(up);
             }
             (Target::Control(control), NativeAction::Select(index)) => {
                 let popup = control

@@ -50,6 +50,7 @@ const EXEMPT_PROPS: &[(&str, &str)] = &[
     ("SplitPanes", "split views are not an ops node kind yet"),
     ("SplitAutosave", "split views are not an ops node kind yet"),
     ("Url", "web views are not an ops node kind yet"),
+    ("MaxRestarts", "web views are not an ops node kind yet"),
     ("MaxLines", "log views are not an ops node kind yet"),
     ("FollowTail", "log views are not an ops node kind yet"),
     // The fallback for a backend without the capability is builder-layer
@@ -124,6 +125,10 @@ const EXEMPT_EVENTS: &[(&str, &str)] = &[
         "WS-8C: onTitleChanged, for composites (WS-3B)",
     ),
     ("Message", "WS-8C: onMessage, for composites (WS-3B)"),
+    (
+        "LoadFailed",
+        "WS-8C: onLoadFailed, for composites (phase 5b-5)",
+    ),
 ];
 
 /// The core's schema without the exempt node kinds and events: what the

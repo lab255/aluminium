@@ -34,16 +34,17 @@ use std::rc::{Rc, Weak};
 
 use super::app_alert::{EventMonitor, PanelAlert};
 use aluminium_core::protocol::{
-    AlertBehavior, AlertButton, AlertStyle, ButtonRole, DialogPresentation, Event, FileDialogKind,
-    FileDialogOptions, FileDialogResult, Key, Modifiers, WindowId,
+    AlertBehavior, AlertButton, AlertStyle, AlertSuppression, ButtonRole, DialogPresentation,
+    Event, FileDialogKind, FileDialogOptions, FileDialogResult, Key, Modifiers, WindowId,
 };
 use block2::{RcBlock, StackBlock};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSAlert, NSAlertFirstButtonReturn, NSAlertStyle, NSApplication, NSButton, NSModalResponse,
-    NSModalResponseAbort, NSModalResponseOK, NSOpenPanel, NSSavePanel, NSWindow,
+    NSAlert, NSAlertFirstButtonReturn, NSAlertStyle, NSApplication, NSButton,
+    NSControlStateValueOff, NSControlStateValueOn, NSModalResponse, NSModalResponseAbort,
+    NSModalResponseOK, NSOpenPanel, NSSavePanel, NSWindow,
 };
 use objc2_foundation::{NSArray, NSRunLoop, NSRunLoopCommonModes, NSString, NSTimer, NSURL};
 
@@ -60,6 +61,7 @@ pub(super) enum DialogRequest {
         message: String,
         buttons: Vec<AlertButton>,
         behavior: AlertBehavior,
+        suppression: Option<AlertSuppression>,
     },
     File {
         id: u64,
@@ -107,7 +109,7 @@ pub(super) struct SheetUp {
     unanswered: Rc<Cell<bool>>,
     host: Retained<NSWindow>,
     answerer: Option<Answerer>,
-    /// An alert's buttons (an app alert over the sheet disables them).
+    /// An alert's buttons and checkbox (an app alert over the sheet disables them).
     pub(super) buttons: Vec<Retained<NSButton>>,
     _escape: Option<EventMonitor>,
 }
@@ -135,14 +137,29 @@ pub(super) enum AlertAnswer {
 
 /// What a dialog's result is reported as.
 enum Outcome {
-    Alert { id: u64, button: Option<usize> },
-    File { id: u64, paths: Vec<PathBuf> },
+    Alert {
+        id: u64,
+        button: Option<usize>,
+        suppressed: bool,
+    },
+    File {
+        id: u64,
+        paths: Vec<PathBuf>,
+    },
 }
 
 impl Outcome {
     fn event(self) -> Event {
         match self {
-            Self::Alert { id, button } => Event::AlertCompleted { id, button },
+            Self::Alert {
+                id,
+                button,
+                suppressed,
+            } => Event::AlertCompleted {
+                id,
+                button,
+                suppressed,
+            },
             Self::File { id, paths } => Event::FileDialogFinished(FileDialogResult::new(id, paths)),
         }
     }
@@ -241,6 +258,25 @@ fn alert_key_equivalent(index: usize, buttons: &[AlertButton]) -> &'static str {
     }
 }
 
+/// Whether the alert's "Don't ask again" checkbox is checked; `false` for
+/// an alert without one.
+pub(super) fn suppression_checked(alert: &NSAlert) -> bool {
+    alert.showsSuppressionButton()
+        && alert
+            .suppressionButton()
+            .is_some_and(|checkbox| checkbox.state() == NSControlStateValueOn)
+}
+
+/// What the user can press in an alert: its buttons and its checkbox, if
+/// it has one.
+pub(super) fn alert_controls(alert: &NSAlert) -> Vec<Retained<NSButton>> {
+    let mut controls = alert.buttons().to_vec();
+    if alert.showsSuppressionButton() {
+        controls.extend(alert.suppressionButton());
+    }
+    controls
+}
+
 fn has_cancel(buttons: &[AlertButton]) -> bool {
     buttons.iter().any(|b| b.role == ButtonRole::Cancel)
 }
@@ -294,6 +330,7 @@ impl Shared {
                     message,
                     buttons,
                     behavior,
+                    suppression,
                 } if !sheet => {
                     let alert = PanelAlert {
                         id,
@@ -302,6 +339,7 @@ impl Shared {
                         title,
                         message,
                         buttons,
+                        suppression,
                     };
                     if behavior == AlertBehavior::NonBlocking {
                         self.present_notice(alert);
@@ -399,21 +437,27 @@ impl Shared {
                 title,
                 message,
                 buttons,
+                suppression,
                 ..
             } => {
                 let (alert, order, answer) =
-                    self.build_alert(mtm, style, &title, &message, &buttons);
+                    self.build_alert(mtm, style, &title, &message, &buttons, suppression.as_ref());
                 let answerer: Answerer = {
                     let (alert, order) = (alert.clone(), order.clone());
                     let cancellable = has_cancel(&buttons);
                     Rc::new(move |answer| native_answer(answer, &alert, &order, cancellable))
                 };
+                let read = alert.clone();
                 let finish = Box::new(move |response: NSModalResponse| {
                     let native = response - NSAlertFirstButtonReturn;
                     let button = usize::try_from(native)
                         .ok()
                         .and_then(|native| order.get(native).copied());
-                    Outcome::Alert { id, button }
+                    Outcome::Alert {
+                        id,
+                        button,
+                        suppressed: suppression_checked(&read),
+                    }
                 });
                 Some(Built {
                     window,
@@ -523,6 +567,7 @@ impl Shared {
         title: &str,
         message: &str,
         buttons: &[AlertButton],
+        suppression: Option<&AlertSuppression>,
     ) -> (Retained<NSAlert>, Vec<usize>, Option<Answer>) {
         let alert = NSAlert::new(mtm);
         alert.setMessageText(&NSString::from_str(title));
@@ -532,6 +577,16 @@ impl Shared {
             AlertStyle::Critical => NSAlertStyle::Critical,
             _ => NSAlertStyle::Informational,
         });
+        if let Some(suppression) = suppression {
+            alert.setShowsSuppressionButton(true);
+            if let Some(checkbox) = alert.suppressionButton() {
+                checkbox.setTitle(&NSString::from_str(&suppression.title));
+                checkbox.setState(match suppression.checked {
+                    true => NSControlStateValueOn,
+                    false => NSControlStateValueOff,
+                });
+            }
+        }
         let order = native_order(buttons);
         for &index in &order {
             let button = &buttons[index];
@@ -739,7 +794,7 @@ impl Shared {
             )
         });
         let buttons = match &built.dialog {
-            Dialog::Alert(alert) => alert.buttons().to_vec(),
+            Dialog::Alert(alert) => alert_controls(alert),
             Dialog::Panel(_) => Vec::new(),
         };
         let escape = built.escapes.then(|| {

@@ -52,7 +52,7 @@ use std::ptr::NonNull;
 use std::rc::{Rc, Weak};
 
 use aluminium_core::protocol::{
-    AlertButton, AlertStyle, ButtonRole, Event, Prop, WidgetId, WindowId,
+    AlertButton, AlertStyle, AlertSuppression, ButtonRole, Event, Prop, WidgetId, WindowId,
 };
 use block2::RcBlock;
 use objc2::rc::Retained;
@@ -72,7 +72,7 @@ use objc2_foundation::{
 
 use super::app::{Shared, State};
 use super::delegate::AluDelegate;
-use super::dialog::{answer_dialog, DialogHost};
+use super::dialog::{alert_controls, answer_dialog, suppression_checked, DialogHost};
 use super::widget::NativeWidget;
 
 /// An alert to present in a panel of its own.
@@ -84,6 +84,7 @@ pub(super) struct PanelAlert {
     pub(super) title: String,
     pub(super) message: String,
     pub(super) buttons: Vec<AlertButton>,
+    pub(super) suppression: Option<AlertSuppression>,
 }
 
 /// Float the notice `panel` while the app is active. While it is not, the
@@ -143,7 +144,7 @@ pub(super) struct AppAlertUp {
     host: Option<Retained<NSWindow>>,
     pub(super) window: Retained<NSWindow>,
     /// Kept alive while it shows (the panel does not retain its alert).
-    _alert: Retained<NSAlert>,
+    alert: Retained<NSAlert>,
     /// The buttons' target (buttons hold it weakly).
     _target: Retained<AppAlertTarget>,
     /// Native button position to index into the buttons as sent.
@@ -151,7 +152,7 @@ pub(super) struct AppAlertUp {
     pub(super) title: String,
     answer: Option<Retained<NSTimer>>,
     _monitor: Option<EventMonitor>,
-    /// The buttons of the alert sheets and notices under it, disabled
+    /// The buttons and checkboxes of the alert sheets and notices under it, disabled
     /// meanwhile.
     sheet_buttons: Vec<Retained<NSButton>>,
     /// The windows' title-bar buttons, disabled meanwhile, and whether each
@@ -334,9 +335,11 @@ impl Shared {
             title,
             message,
             buttons,
+            suppression,
         } = request;
         let mtm = self.state.borrow().mtm;
-        let (alert, order, answer) = self.build_alert(mtm, style, &title, &message, &buttons);
+        let (alert, order, answer) =
+            self.build_alert(mtm, style, &title, &message, &buttons, suppression.as_ref());
         let target = self.retarget(&alert, mtm, id);
         let window = alert.window();
         if let Some(panel) = window.downcast_ref::<NSPanel>() {
@@ -405,10 +408,15 @@ impl Shared {
         };
         let Some(notice) = notice else { return };
         let button = chosen(response, &notice.order);
+        let suppressed = suppression_checked(&notice.alert);
         notice.take_down();
         report_when_idle(
             Rc::downgrade(self),
-            Some(Event::AlertCompleted { id, button }),
+            Some(Event::AlertCompleted {
+                id,
+                button,
+                suppressed,
+            }),
         );
     }
 
@@ -477,9 +485,11 @@ impl Shared {
             title,
             message,
             buttons,
+            suppression,
         } = request;
         let mtm = self.state.borrow().mtm;
-        let (alert, order, answer) = self.build_alert(mtm, style, &title, &message, &buttons);
+        let (alert, order, answer) =
+            self.build_alert(mtm, style, &title, &message, &buttons, suppression.as_ref());
         let target = self.retarget(&alert, mtm, id);
         let window = alert.window();
         window.setLevel(NSModalPanelWindowLevel);
@@ -510,7 +520,7 @@ impl Shared {
             .sheets_up
             .values()
             .flat_map(|up| up.buttons.clone())
-            .chain(st.notices.iter().flat_map(|up| up.alert.buttons().to_vec()))
+            .chain(st.notices.iter().flat_map(|up| alert_controls(&up.alert)))
             .filter(|button| button.isEnabled())
             .collect();
         st.app_alert = Some(AppAlertUp {
@@ -518,7 +528,7 @@ impl Shared {
             owner,
             host,
             window,
-            _alert: alert,
+            alert,
             _target: target,
             order,
             title,
@@ -650,11 +660,16 @@ impl Shared {
             return;
         };
         let button = chosen(response, &up.order);
+        let suppressed = suppression_checked(&up.alert);
         let id = up.id;
         take_down(up);
         report_when_idle(
             Rc::downgrade(self),
-            Some(Event::AlertCompleted { id, button }),
+            Some(Event::AlertCompleted {
+                id,
+                button,
+                suppressed,
+            }),
         );
     }
 
@@ -841,7 +856,7 @@ impl Shared {
 /// until no batch is being applied (`Shared::dispatch` drops events then),
 /// unless the app has quit. With no event, only the hover changes an app
 /// alert kept back.
-fn report_when_idle(shared: Weak<Shared>, event: Option<Event>) {
+pub(super) fn report_when_idle(shared: Weak<Shared>, event: Option<Event>) {
     if let Some(shared) = shared.upgrade() {
         shared.state.borrow_mut().alert_reports += 1;
     }

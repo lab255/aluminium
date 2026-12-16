@@ -77,7 +77,9 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use url::Url;
 
-use aluminium_core::protocol::{Event, NavigationKind, NavigationRequest, WidgetId};
+use aluminium_core::protocol::{
+    Event, NavigationKind, NavigationRequest, WebViewFailure, WebViewFailureReason, WidgetId,
+};
 
 use super::dispatch::dispatch_event;
 use super::procs::{guarded, panicked};
@@ -140,8 +142,9 @@ const RECEIVED_KEY: &str = "\"aluminiumReceived\":";
 const NEW_WINDOW_IDS: u64 = 1 << 63;
 
 /// How often a view starts its browser again before it gives up (for one
-/// URL of the app's).
-pub(super) const RETRIES: u32 = 3;
+/// URL of the app's), until a page has loaded: then the app's
+/// `Prop::MaxRestarts` says, which is this when never applied.
+pub(super) const RETRIES: u32 = aluminium_core::protocol::DEFAULT_WEB_VIEW_RESTARTS;
 
 /// How long a page must have been up, since it loaded, for its next
 /// failure to count as the first again.
@@ -312,6 +315,23 @@ struct View {
     focus_wanted: bool,
     /// What the page API received, in order (test driver only).
     received: Vec<String>,
+    /// How often in a row a page whose process ended is loaded again
+    /// (`Prop::MaxRestarts`).
+    max_restarts: u32,
+    /// A page has loaded in this view: from then on a browser that ends
+    /// lost a page, and `max_restarts` counts.
+    had_page: bool,
+    /// The URL of the navigation under way, for a failure's report.
+    navigating_url: Option<String>,
+    /// The address that failed last, which a reload loads again.
+    failed_url: Option<String>,
+    /// The view gave up on a page whose process ended: its controller is
+    /// hidden, so it shows nothing, until a new URL or a reload.
+    blanked: bool,
+    /// How many failures this view has reported, for the test kit's wait.
+    failures_reported: u32,
+    /// How many navigations the core refused, for the test kit's wait.
+    navigations_refused: u32,
 }
 
 /// A navigation the host started (the app's `Url`), until WebView2
@@ -360,6 +380,23 @@ impl View {
             deferred: HashMap::new(),
             focus_wanted: false,
             received: Vec::new(),
+            max_restarts: RETRIES,
+            had_page: false,
+            navigating_url: None,
+            failed_url: None,
+            blanked: false,
+            failures_reported: 0,
+            navigations_refused: 0,
+        }
+    }
+
+    /// How many starts again it has, in a row: the app's for a page that
+    /// was up, the backend's own while WebView2 has never shown one.
+    fn allowance(&self) -> u32 {
+        if self.had_page {
+            self.max_restarts
+        } else {
+            RETRIES
         }
     }
 
@@ -897,7 +934,7 @@ fn code(result: &windows::core::Result<()>) -> Option<HRESULT> {
 /// unless that cannot help or was tried often enough. Returns whether it
 /// starts again.
 fn restart(shared: &Rc<Shared>, id: WidgetId, why: &str, code: Option<HRESULT>) -> bool {
-    let (controller, host, pause) = {
+    let (controller, host, pause, lost) = {
         let mut web = shared.appliance.web.borrow_mut();
         let Some(v) = web.views.get_mut(&id.0) else {
             return false;
@@ -909,7 +946,8 @@ fn restart(shared: &Rc<Shared>, id: WidgetId, why: &str, code: Option<HRESULT>) 
             v.retries = 0;
         }
         let controller = v.reset();
-        let pause = retry_pause(v.retries, code);
+        let pause = retry_pause(v.retries, code, v.allowance());
+        let mut lost = None;
         match pause {
             Some(_) => {
                 v.retries += 1;
@@ -919,6 +957,15 @@ fn restart(shared: &Rc<Shared>, id: WidgetId, why: &str, code: Option<HRESULT>) 
             None => {
                 v.stage = Stage::Exhausted;
                 v.failed = true;
+                v.failed_url = v.initial_url.clone().or_else(|| v.last_url.clone());
+                // A page that was up lost its process; a view that never
+                // had one has no engine that works.
+                let reason = match v.had_page {
+                    true => WebViewFailureReason::ProcessEnded,
+                    false => WebViewFailureReason::EngineUnavailable,
+                };
+                let url = v.failed_url.clone().unwrap_or_default();
+                lost = Some(WebViewFailure::new(id, url, reason).detail(why));
                 let dropped = std::mem::take(&mut v.queue).len();
                 if dropped > 0 {
                     eprintln!(
@@ -934,7 +981,7 @@ fn restart(shared: &Rc<Shared>, id: WidgetId, why: &str, code: Option<HRESULT>) 
         if matches!(web.env, Env::Ready(_)) {
             web.env = Env::None;
         }
-        (controller, host, pause)
+        (controller, host, pause, lost)
     };
     // SAFETY: a controller of this thread (its browser may be gone), and
     // timers of a live window of this thread.
@@ -952,6 +999,9 @@ fn restart(shared: &Rc<Shared>, id: WidgetId, why: &str, code: Option<HRESULT>) 
         Some(_) => eprintln!("aluminium-windows: {why}; starting WebView2 again"),
         None => trouble(shared, format!("{why}; the web view stays blank")),
     }
+    if let Some(failure) = lost {
+        report_failure(shared, failure);
+    }
     pause.is_some()
 }
 
@@ -962,10 +1012,11 @@ fn fresh_allowance(loaded_at: Option<Instant>, now: Instant) -> bool {
 }
 
 /// The pause before a view that has started its browser again `retries`
-/// times does so once more, after an error `code`; `None`: it gives up.
-fn retry_pause(retries: u32, code: Option<HRESULT>) -> Option<u32> {
+/// times of its `allowance` does so once more; `None`: it gives up.
+fn retry_pause(retries: u32, code: Option<HRESULT>, allowance: u32) -> Option<u32> {
     let helps = code != Some(HRESULT::from_win32(ERROR_INVALID_STATE.0));
-    (helps && retries < RETRIES).then(|| RETRY_MS << retries)
+    // The pause stops growing after a few: an app may allow many.
+    (helps && retries < allowance).then(|| RETRY_MS << retries.min(RETRIES))
 }
 
 /// A timer of web view host `host` ran out.
@@ -1040,6 +1091,133 @@ fn process_failed(
         .is_some_and(|v| v.stage == Stage::Ready && v.attempt == attempt);
     if known && current && kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED {
         restart(shared, id, "a web view's browser process exited", None);
+    } else if known && current && kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED {
+        page_process_ended(shared, id);
+    }
+}
+
+/// The process rendering view `id`'s page ended (WebView2 shows its error
+/// page): load the page again, as often in a row as the app allows; then
+/// leave the view blank and report `ProcessEnded`.
+fn page_process_ended(shared: &Rc<Shared>, id: WidgetId) {
+    let (webview, lost) = {
+        let mut web = shared.appliance.web.borrow_mut();
+        let Some(v) = web.views.get_mut(&id.0) else {
+            return;
+        };
+        let Some(webview) = v.webview.clone() else {
+            return;
+        };
+        if fresh_allowance(v.loaded_at, Instant::now()) {
+            v.retries = 0;
+        }
+        v.has_page = false;
+        if v.retries < v.max_restarts {
+            v.retries += 1;
+            v.restarts += 1;
+            v.loaded_at = None;
+            (webview, None)
+        } else {
+            let url = source(&webview);
+            v.failed = true;
+            v.failed_url = Some(url.clone());
+            v.blanked = true;
+            if let Some(controller) = &v.controller {
+                // SAFETY: a controller of this thread.
+                let _ = unsafe { controller.SetIsVisible(false) };
+            }
+            let failure = WebViewFailure::new(id, url, WebViewFailureReason::ProcessEnded)
+                .detail("the page's render process ended");
+            (webview, Some(failure))
+        }
+    };
+    match lost {
+        Some(failure) => {
+            trouble(
+                shared,
+                "a web view's page process ended; the view stays blank".into(),
+            );
+            report_failure(shared, failure);
+        }
+        None => {
+            eprintln!("aluminium-windows: a web view's page process ended; loading it again");
+            reload_own(shared, id, &webview);
+        }
+    }
+}
+
+/// Reload the page `webview` shows as the host's own load, as `navigate`
+/// starts one: a reload the app asked for and an automatic restart are
+/// never put to the app's navigation policy.
+fn reload_own(shared: &Shared, id: WidgetId, webview: &ICoreWebView2) {
+    let url = source(webview);
+    let request = {
+        let mut web = shared.appliance.web.borrow_mut();
+        let Some(v) = web.views.get_mut(&id.0) else {
+            return;
+        };
+        let request = v.next_request;
+        v.next_request += 1;
+        v.host_requests.push_back(HostRequest {
+            id: request,
+            url: canonical(&url),
+        });
+        v.retarget(Target::NextLoad, Target::Request(request));
+        request
+    };
+    // SAFETY: a web view of this thread.
+    if let Err(e) = unsafe { webview.Reload() } {
+        eprintln!("aluminium-windows: WebView2 could not reload {url:?}: {e}");
+        if let Some(v) = shared.appliance.web.borrow_mut().views.get_mut(&id.0) {
+            v.host_requests.retain(|r| r.id != request);
+            v.drop_waiting(Target::Request(request), "could not start");
+        }
+    }
+}
+
+/// `Prop::MaxRestarts`.
+pub(super) fn set_max_restarts(shared: &Shared, id: WidgetId, max: u32) {
+    if let Some(v) = shared.appliance.web.borrow_mut().views.get_mut(&id.0) {
+        v.max_restarts = max;
+    }
+}
+
+/// `ReloadWebView`: load again what the view is for, the page shown or,
+/// after a failure, the address that failed, with a new allowance of
+/// restarts. A view that gave up starts again.
+pub(super) fn reload(shared: &Rc<Shared>, id: WidgetId) {
+    enum Then {
+        Start,
+        Navigate(String),
+        Reload(ICoreWebView2),
+        Nothing,
+    }
+    let then = {
+        let mut web = shared.appliance.web.borrow_mut();
+        let Some(v) = web.views.get_mut(&id.0) else {
+            return;
+        };
+        v.retries = 0;
+        if v.stage == Stage::Exhausted {
+            v.stage = Stage::Waiting;
+            if let Some(url) = v.failed_url.take() {
+                v.initial_url = Some(url);
+            }
+            Then::Start
+        } else if let Some(url) = v.failed_url.take().filter(|_| v.failed || v.blanked) {
+            Then::Navigate(url)
+        } else {
+            match v.webview.clone() {
+                Some(webview) => Then::Reload(webview),
+                None => Then::Nothing,
+            }
+        }
+    };
+    match then {
+        Then::Start => start(shared, id),
+        Then::Navigate(url) => navigate(shared, id, url),
+        Then::Reload(webview) => reload_own(shared, id, &webview),
+        Then::Nothing => {}
     }
 }
 
@@ -1260,6 +1438,7 @@ pub(super) fn set_url(shared: &Rc<Shared>, id: WidgetId, url: String) {
         };
         v.last_url = Some(url.clone());
         v.retries = 0;
+        v.failed_url = None;
         let revive = v.stage == Stage::Exhausted;
         if revive {
             v.stage = Stage::Waiting;
@@ -1289,6 +1468,12 @@ fn navigate(shared: &Rc<Shared>, id: WidgetId, url: String) {
             v.initial_url = Some(url);
             return;
         };
+        if std::mem::take(&mut v.blanked) {
+            if let Some(controller) = &v.controller {
+                // SAFETY: a controller of this thread.
+                let _ = unsafe { controller.SetIsVisible(true) };
+            }
+        }
         let request = v.next_request;
         v.next_request += 1;
         v.host_requests.push_back(HostRequest {
@@ -1304,12 +1489,18 @@ fn navigate(shared: &Rc<Shared>, id: WidgetId, url: String) {
     // SAFETY: a web view of this thread; the string outlives the call.
     if let Err(e) = unsafe { webview.Navigate(PCWSTR(url_w.as_ptr())) } {
         eprintln!("aluminium-windows: WebView2 could not navigate to {url:?}: {e}");
-        let mut web = shared.appliance.web.borrow_mut();
-        if let Some(v) = web.views.get_mut(&id.0) {
-            v.host_requests.retain(|r| r.id != request);
-            v.drop_waiting(Target::Request(request), "could not start");
-            v.failed = true;
+        {
+            let mut web = shared.appliance.web.borrow_mut();
+            if let Some(v) = web.views.get_mut(&id.0) {
+                v.host_requests.retain(|r| r.id != request);
+                v.drop_waiting(Target::Request(request), "could not start");
+                v.failed = true;
+                v.failed_url = Some(url.clone());
+            }
         }
+        let failure = WebViewFailure::new(id, url, WebViewFailureReason::Other)
+            .detail(format!("WebView2 could not navigate: {e}"));
+        report_failure(shared, failure);
     }
 }
 
@@ -1320,6 +1511,9 @@ pub(super) fn decide(shared: &Rc<Shared>, id: WidgetId, navigation: u64, allow: 
         let Some(v) = web.views.get_mut(&id.0) else {
             return;
         };
+        if !allow {
+            v.navigations_refused += 1;
+        }
         match v.deferred.remove(&navigation) {
             Some(url) => Some(url),
             None => {
@@ -1421,7 +1615,7 @@ fn navigation_starting(
                 // now wait for this navigation.
                 let request = v.retire(pos);
                 v.retarget(Target::Request(request), Target::Navigation(navigation));
-                begin(v, navigation);
+                begin(v, navigation, &uri);
                 return;
             }
         }
@@ -1450,7 +1644,7 @@ fn navigation_starting(
         Some(v) => {
             let decision = v.decisions.remove(&navigation);
             match decision {
-                Some(true) => begin(v, navigation),
+                Some(true) => begin(v, navigation, &uri),
                 Some(false) => {}
                 // The core could not be asked now: cancel, and start it
                 // again if the late answer allows it.
@@ -1470,10 +1664,42 @@ fn navigation_starting(
 
 /// A navigation the host started or allowed is under way: messages now
 /// wait for its page.
-fn begin(v: &mut View, navigation: u64) {
+fn begin(v: &mut View, navigation: u64, url: &str) {
     v.current = Some(navigation);
     v.committed = false;
     v.failed = false;
+    v.navigating_url = Some(url.to_owned());
+}
+
+/// Why a navigation that completed without success failed, if it did: a
+/// load that was stopped (a newer one, `window.stop()`, a download) has
+/// not, nor has one the server answered, whatever its status.
+fn failure_reason(
+    status: COREWEBVIEW2_WEB_ERROR_STATUS,
+    http_status: i32,
+) -> Option<WebViewFailureReason> {
+    use WebViewFailureReason as R;
+    if http_status != 0 {
+        return None;
+    }
+    Some(match status {
+        COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED
+        | COREWEBVIEW2_WEB_ERROR_STATUS_VALID_AUTHENTICATION_CREDENTIALS_REQUIRED
+        | COREWEBVIEW2_WEB_ERROR_STATUS_VALID_PROXY_AUTHENTICATION_REQUIRED => return None,
+        COREWEBVIEW2_WEB_ERROR_STATUS_HOST_NAME_NOT_RESOLVED => R::HostNotFound,
+        COREWEBVIEW2_WEB_ERROR_STATUS_CANNOT_CONNECT
+        | COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED
+        | COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_RESET
+        | COREWEBVIEW2_WEB_ERROR_STATUS_DISCONNECTED
+        | COREWEBVIEW2_WEB_ERROR_STATUS_SERVER_UNREACHABLE => R::Unreachable,
+        COREWEBVIEW2_WEB_ERROR_STATUS_TIMEOUT => R::TimedOut,
+        COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_COMMON_NAME_IS_INCORRECT
+        | COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_EXPIRED
+        | COREWEBVIEW2_WEB_ERROR_STATUS_CLIENT_CERTIFICATE_CONTAINS_ERRORS
+        | COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_REVOKED
+        | COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_IS_INVALID => R::Certificate,
+        _ => R::Other,
+    })
 }
 
 fn content_loading(shared: &Rc<Shared>, id: WidgetId, args: ICoreWebView2ContentLoadingEventArgs) {
@@ -1573,11 +1799,19 @@ fn navigation_completed(
 ) {
     let mut success = BOOL(0);
     let mut navigation = 0u64;
-    // SAFETY: out-parameters of a live event's arguments.
+    let mut status = COREWEBVIEW2_WEB_ERROR_STATUS::default();
+    let mut http_status = 0i32;
+    // SAFETY: out-parameters of a live event's arguments, and of an
+    // optional newer interface of them.
     unsafe {
         let _ = args.IsSuccess(&mut success);
         let _ = args.NavigationId(&mut navigation);
+        let _ = args.WebErrorStatus(&mut status);
+        if let Ok(args) = args.cast::<ICoreWebView2NavigationCompletedEventArgs2>() {
+            let _ = args.HttpStatusCode(&mut http_status);
+        }
     }
+    let mut failure = None;
     let flush = {
         let mut web = shared.appliance.web.borrow_mut();
         let Some(v) = web.views.get_mut(&id.0) else {
@@ -1592,9 +1826,12 @@ fn navigation_completed(
             return;
         }
         v.current = None;
+        let url = v.navigating_url.take().unwrap_or_default();
         if success.as_bool() {
             v.has_page = true;
+            v.had_page = true;
             v.failed = false;
+            v.failed_url = None;
             v.loaded_at.get_or_insert_with(Instant::now);
             let messages = v.take(target);
             v.webview.clone().map(|w| (w, messages))
@@ -1608,9 +1845,19 @@ fn navigation_completed(
             }
             v.drop_waiting(target, "failed");
             v.failed = true;
+            if let Some(reason) = failure_reason(status, http_status) {
+                failure = Some(
+                    WebViewFailure::new(id, url.clone(), reason)
+                        .detail(format!("WebView2 web error status {}", status.0)),
+                );
+                v.failed_url = Some(url);
+            }
             None
         }
     };
+    if let Some(failure) = failure {
+        report_failure(shared, failure);
+    }
     if let Some((webview, queue)) = flush {
         for message in queue {
             post_now(&webview, &message);
@@ -1823,6 +2070,38 @@ pub(super) fn webview(shared: &Shared, id: WidgetId) -> Option<ICoreWebView2> {
 }
 
 /// Whether widget `id`'s page is loaded with no navigation pending.
+/// Report `failure` to the core, counting it for [`failures_reported`].
+fn report_failure(shared: &Rc<Shared>, failure: WebViewFailure) {
+    if let Ok(mut web) = shared.appliance.web.try_borrow_mut() {
+        if let Some(v) = web.views.get_mut(&failure.id.0) {
+            v.failures_reported += 1;
+        }
+    }
+    dispatch_event(shared, Event::WebViewLoadFailed(failure));
+}
+
+/// How many navigations of view `id` the core refused.
+pub(super) fn navigations_refused(shared: &Shared, id: WidgetId) -> u32 {
+    shared
+        .appliance
+        .web
+        .borrow()
+        .views
+        .get(&id.0)
+        .map_or(0, |v| v.navigations_refused)
+}
+
+/// How many failures view `id` has reported.
+pub(super) fn failures_reported(shared: &Shared, id: WidgetId) -> u32 {
+    shared
+        .appliance
+        .web
+        .borrow()
+        .views
+        .get(&id.0)
+        .map_or(0, |v| v.failures_reported)
+}
+
 pub(super) fn is_idle(shared: &Shared, id: WidgetId) -> bool {
     shared
         .appliance
@@ -1847,6 +2126,32 @@ pub(super) fn refusal(shared: &Shared, id: WidgetId) -> Option<String> {
             .clone()
             .unwrap_or_else(|| "the web view gave up starting".into())
     })
+}
+
+/// End the process rendering view `id`'s page, as a crash would (the
+/// DevTools protocol's `Page.crash`); `false` without a page.
+#[cfg(test)]
+pub(super) fn crash_page(shared: &Shared, id: WidgetId) -> bool {
+    let webview = shared
+        .appliance
+        .web
+        .borrow()
+        .views
+        .get(&id.0)
+        .and_then(|v| v.webview.clone());
+    let Some(webview) = webview else {
+        return false;
+    };
+    // SAFETY: a web view of this thread; static strings.
+    unsafe {
+        webview
+            .CallDevToolsProtocolMethod(
+                w!("Page.crash"),
+                w!("{}"),
+                None::<&ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>,
+            )
+            .is_ok()
+    }
 }
 
 /// How often widget `id` started its browser again.
@@ -2160,14 +2465,14 @@ mod tests {
     #[test]
     fn a_refused_view_starts_again_a_few_times_with_longer_pauses() {
         let abort = Some(HRESULT(0x8000_4004_u32 as i32));
-        assert_eq!(retry_pause(0, abort), Some(250));
-        assert_eq!(retry_pause(1, abort), Some(500));
-        assert_eq!(retry_pause(2, None), Some(1000));
-        assert_eq!(retry_pause(RETRIES, abort), None);
+        assert_eq!(retry_pause(0, abort, RETRIES), Some(250));
+        assert_eq!(retry_pause(1, abort, RETRIES), Some(500));
+        assert_eq!(retry_pause(2, None, RETRIES), Some(1000));
+        assert_eq!(retry_pause(RETRIES, abort, RETRIES), None);
         // Another environment has the folder with other options: the next
         // try meets the same one.
         let in_use = HRESULT::from_win32(ERROR_INVALID_STATE.0);
-        assert_eq!(retry_pause(0, Some(in_use)), None);
+        assert_eq!(retry_pause(0, Some(in_use), RETRIES), None);
     }
 
     #[test]

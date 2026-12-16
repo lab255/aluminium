@@ -17,8 +17,8 @@ use objc2::runtime::AnyObject;
 use objc2::{sel, Message};
 use objc2_app_kit::{
     NSAccessibility, NSBox, NSButton, NSControl, NSControlSize, NSPopUpButton, NSProgressIndicator,
-    NSScrollView, NSSecureTextField, NSSlider, NSStepper, NSSwitch, NSTextField, NSTextView,
-    NSView, NSWindowOrderingMode,
+    NSScrollView, NSSecureTextField, NSStepper, NSSwitch, NSTextField, NSTextView, NSView,
+    NSWindowOrderingMode,
 };
 use objc2_foundation::NSArray;
 
@@ -37,7 +37,7 @@ pub(super) enum NativeWidget {
     TextInput(Retained<NSTextField>),
     SecureInput(Retained<NSSecureTextField>),
     Checkbox(Retained<NSButton>),
-    Slider(Retained<NSSlider>),
+    Slider(Retained<super::range::AluSlider>),
     Scroll {
         scroll: Retained<NSScrollView>,
         /// Flipped document view that scroll children are parented into.
@@ -744,7 +744,7 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
             NativeWidget::SplitView(_) => {}
         },
         // WS-1 Phase D's web and log view props.
-        prop @ Prop::Url(_) => super::web_view::apply_prop(entry, prop),
+        prop @ (Prop::Url(_) | Prop::MaxRestarts(_)) => super::web_view::apply_prop(entry, prop),
         prop @ (Prop::MaxLines(_) | Prop::FollowTail(_)) => {
             super::log_view::apply_prop(entry, prop)
         }

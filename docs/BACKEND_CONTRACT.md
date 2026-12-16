@@ -157,7 +157,10 @@ debug; ignore in release).
 * `CreateWindow` — create the window (initially hidden), honoring `title`,
   content size, and min content size. Show it only after the whole initial
   batch is applied (so the first paint is fully laid out). `autosave`
-  names the window's saved frame (see [Window frames](#window-frames)).
+  names the window's saved frame (see [Window frames](#window-frames)),
+  `controls` what the user can do to the window, and `placement` where it
+  opens (see [Window controls](#window-controls) and
+  [Window placement](#window-placement)).
 * `SetWindowTitle`.
 * `SetWindowBackground { window, background }` — replace the background
   `CreateWindow` gave the window, as if it had been created with this one
@@ -195,8 +198,9 @@ debug; ignore in release).
   the end of a batch, after the frames. Report the resulting change with
   `FocusChanged`.
 * `Quit` — exit the loop after this batch.
-* `SetMenuBar`, `SetMenuItemState`, `ShowContextMenu`, `CloseContextMenu` —
-  see [Menus](#menus).
+* `SetMenuBar`, `SetStandardMenuBar`, `SetMenuItemState`, `ShowContextMenu`,
+  `CloseContextMenu` — see [Menus](#menus).
+* `ReloadWebView` — see [Web views](#web-views).
 * `ShowAlert`, `ShowAppAlert` — see [Alerts](#alerts).
 * `FocusWindow { window }` — see
   [Window focus and activation](#window-focus-and-activation).
@@ -224,7 +228,8 @@ debug; ignore in release).
 | `Indeterminate` | ProgressBar                         | See the indeterminate rule below. |
 | `Items`         | Select, RadioGroup                  | Must not fire `SelectionChanged`; see the select rules below. |
 | `Selected`      | Select, RadioGroup                  | Must not fire `SelectionChanged`; see the select rules below. |
-| `Step`          | NumberInput                         | Arrow-click increment; `1.0` when never applied. Must not fire `ValueChanged`. |
+| `Step`          | NumberInput, Slider                 | NumberInput: arrow-click increment; `1.0` when never applied. Slider: see the slider rules below; `0.0` (every value) when never applied. Must not fire `ValueChanged`. |
+| `MaxRestarts`   | WebView                             | How often in a row a page whose process ended is loaded again; `3` when never applied. See [Web views](#web-views). |
 | `Hidden`        | every kind                          | See the visibility rule below. |
 | `Tooltip`       | every kind                          | Pointer-hover help text; an empty string removes it. |
 | `AccessibilityLabel`, `AccessibilityHelp`, `AccessibilityHidden`, `AccessibilityIdentifier` | every kind | See [Accessibility](#accessibility). |
@@ -272,6 +277,17 @@ control is placed at its natural size, centered in its row on an integer
 offset, left-aligned. Rows are top-aligned: a frame taller than the
 measured height leaves the slack at the bottom — never distribute it into
 the pitch, which lands rows on fractional pixel offsets.
+
+**Slider rules:** with a `Step` above zero, the user can put the slider only
+on `min`, `min + step`, `min + 2 * step` and so on, and on `max`, whose last
+step may be shorter. A drag goes to the nearest of them
+(`protocol::snap_to_step`) and reports `ValueChanged` only when that
+changes; an arrow key, the scroll wheel and an assistive app's increment go
+to the next (`protocol::next_step`). An applied `Value` is shown as it is,
+on a step or not. No tick marks are drawn: the control looks as it does
+without a step. Requires `slider_step`. Without it the core drops `Step` and
+rounds what is reported, so the app's value is always on a step, but the
+thumb may rest between two until the next `Value`.
 
 **NumberInput rules:** an arrow click (up/down) changes the value by `Step`,
 clamps it to the range, and emits `ValueChanged`. Typed edits commit on
@@ -410,6 +426,7 @@ always hold the effective concrete `Rgba`.
 * `MenuAction`, `MenuBarShown`, `ContextMenuRequested`, `ContextMenuClosed` —
   see [Menus](#menus).
 * `AlertCompleted` — see [Alerts](#alerts).
+* `WebViewLoadFailed` — see [Web views](#web-views).
 * `Pointer(PointerEvent)` — see [Pointer events](#pointer-events).
 * `EnvironmentChanged(Environment)` — see [Environment](#environment).
 * `Wake` — the waker installed with `UiCore::set_waker` fired and the
@@ -1028,7 +1045,7 @@ Common rules for everything below:
 
 ### Model
 
-A menu is plain data: `NativeMenu { title, entries, role }`, whose entries
+A menu is plain data: `NativeMenu { title, entries, role, presentation }`, whose entries
 are `NativeMenuEntry::Item(NativeMenuItem)`, `Submenu(NativeMenu)` or
 `Separator`. An item carries:
 
@@ -1045,6 +1062,34 @@ are `NativeMenuEntry::Item(NativeMenuItem)`, `Submenu(NativeMenu)` or
 `NativeMenu::role` (`SubmenuRole::Window`, `Help`) marks a submenu the
 platform treats specially: AppKit registers it with `setWindowsMenu:` or
 `setHelpMenu:`. Other backends may ignore it.
+
+### How a menu is drawn
+
+`NativeMenu::presentation` (`MenuPresentation`, protocol version 13) says
+whether the platform draws the menu (`Native`: an `NSMenu`, a Win32
+`HMENU`, a GTK `PopoverMenu`) or the backend draws it in the app's theme
+(`Drawn`). The core decides, so a backend never receives `Auto`, and a menu
+and all its submenus have the same value. It covers the bar's menus,
+context menus and status item menus, and `NativeToolbar::overflow` says
+the same for a toolbar's menu of items that do not fit.
+
+The app sets it with `App::menu_presentation`, and overrides it with
+`MenuBar::presentation`, `Menu::presentation` and
+`Toolbar::overflow_presentation`; a menu's own value wins over the bar's,
+the bar's over the app's. `Auto`, the default, is `Drawn` on Windows and
+`Native` on macOS and GTK. `Drawn` needs `Capabilities::drawn_menus`;
+without it the core sends `Native` and warns once if the app asked for
+`Drawn`. A drawn menu keeps every rule of this section: items, shortcuts,
+roles, state, the snapshot rule and what assistive technology hears.
+
+`MenuPresentation` is open-ended: more ways may come (native menus made dark
+through Windows' undocumented calls, say). A tag this build does not know
+decodes as `MenuPresentation::Unknown` rather than being refused, and a
+backend reads it with `MenuPresentation::known()`, which is `Auto` (warning
+once); a backend then treats it as `Native`.
+
+**Not yet:** no backend declares `drawn_menus` and none draws menus, so
+every menu is native, on Windows too. Drawn menus on Windows are wave 6.
 
 ### Roles
 
@@ -1092,6 +1137,19 @@ A role item behaves like the platform's own standard item:
   * **GTK and Win32:** no menu bar. Ctrl-Q quits and Ctrl-W closes the key
     window through the same paths as the `Quit` and `CloseWindow` roles,
     and the editing shortcuts are the controls' own.
+* **Opting out.** `SetStandardMenuBar { bar: StandardMenuBar::None }`, from
+  `App::standard_menu_bar`, comes first in `init`'s batch and leaves out
+  what the platform adds of its own, shortcuts included. Without a bar of
+  the app's nothing but the system's own ways (the Dock, the taskbar, the
+  title bar, Alt-F4) quits the app or closes a window; with one, the bar has
+  the app's items and no others. Requires `standard_menu_bar`; the default,
+  `Auto`, is never sent.
+  * **AppKit** cannot show an empty bar: the app menu stays, with no items,
+    or with the app's `About`, `Settings` and `Quit` ones and no
+    `Services`, `Hide` or `Quit` added. The editing shortcuts (undo, redo,
+    cut, copy, paste, select all) go on working, from a hidden menu: a web
+    page and a save panel's name field have them from the Edit menu alone.
+  * **GTK and Win32:** Ctrl-Q and Ctrl-W are the app's.
 * **App menu assembly on macOS.** AppKit's first menu is always the app
   menu. The backend builds it from the app's `About`, `Settings` and `Quit`
   role items, wherever they appear in `menus`, plus the native `Hide`,
@@ -1264,7 +1322,7 @@ no window. `Capabilities::sheets` says whether a blocking alert is drawn
 attached to its window.
 
 `Mutation::ShowAlert { id, window, style, title, message, buttons,
-behavior }` asks for a standard alert with a title, a message (possibly
+behavior, presentation, suppression }` asks for a standard alert with a title, a message (possibly
 empty) and at least one button, in order. Each `AlertButton` has a
 `title` and a `role`:
 
@@ -1383,8 +1441,35 @@ Rules:
     the title bar's minimise and maximise buttons, a moved keyboard focus,
     or scrolling. A `NonBlocking` one is a dialog that is not modal, transient for its
     window or, with none, for whichever of the app's windows is active.
-* **Completion.** Deliver exactly one `Event::AlertCompleted { id, button }`
-  per `ShowAlert`. `button` is `Some(index)` of the chosen button, or `None`
+* **How it is drawn** (`AlertPresentation`). The core resolves the app's
+  choice and sends `Native`, the platform's alert, or, on a backend with
+  `in_window_alerts`, `InWindow`: drawn inside its window in the app's
+  theme. `Auto`, the app's default, is `InWindow` on Windows and `Native`
+  elsewhere. The choice changes the looks and nothing else: behaviour, keys,
+  button order and accessibility are the rules here either way.
+  `ShowAppAlert` has no window to be drawn in and is always native.
+  **Not yet:** no backend declares `in_window_alerts`, so `Auto` is a task
+  dialog on Windows, and `InWindow` is native everywhere.
+* **"Don't ask again"** (`suppression: Option<AlertSuppression { title,
+  checked }>`). A checkbox of the platform's own in the alert (AppKit's
+  `suppressionButton`, a task dialog's verification box, a check button in
+  an `AdwAlertDialog`), under every behaviour, checked as it opens when
+  `checked`. It chooses nothing: Return and Escape still do, with the
+  checkbox focused too. Requires `alert_suppression`, which says exactly
+  that: a backend that declares it shows the checkbox for every alert with
+  `suppression`, whatever its behaviour, window or size, and never reports
+  `suppressed: true` for a checkbox the user could not see. Without it the
+  core shows its own in-window dialog with the checkbox instead of the
+  native alert (as it did before typed overrides), and records the
+  checkbox's state.
+  **GTK** declares it with libadwaita only. Where libadwaita's alert cannot
+  be drawn inside the window (a notice, an alert with no window, a window
+  too small for it), it is libadwaita's alert in a window of its own,
+  transient for and blocking what the `GtkAlertDialog` would.
+* **Completion.** Deliver exactly one
+  `Event::AlertCompleted { id, button, suppressed }`
+  per `ShowAlert`. `suppressed` is whether the checkbox was checked as the
+  alert closed, whichever way it closed; `false` without one. `button` is `Some(index)` of the chosen button, or `None`
   when the alert closed without one (Escape on an alert with no
   Cancel-role button, or a platform that lets the user dismiss it
   otherwise). The core calls the app's callback once, with the same
@@ -1688,6 +1773,69 @@ sends no `WindowInsetsChanged`, keeps the content below its title bar, and
 the core ignores any report, so the insets an app pads by stay zero. `TRANSPARENT_TITLEBAR_INSET` is
 deprecated in favour of the reported insets.
 
+## Window controls
+
+`CreateWindow`'s `controls: WindowControls { resizable, minimizable,
+zoomable, closable }`, from `Window::resizable(…)` and its siblings, is what
+the user can do to the window. Everything is on by default. Requires
+`window_controls`.
+
+* **Every input path.** What is off is off in the title bar (its buttons
+  and its double-click), at the window's edges, in the menus (the system's
+  and the app's own `Zoom` and `Minimize` role items), for shortcuts (the
+  roles' included) and for assistive technology. Its button is disabled,
+  or absent where the platform does that.
+* **The app is not bound.** `CloseWindow` closes a window that is not
+  `closable`, and a quit asks it as any other. (`WindowCloseRequested` is
+  not sent for a user's close that is off: the backend refuses it. A driver
+  that ends a test closes such a window through the core,
+  `UiCore::take_down_window`.)
+* **Not resizable:** the window opens at exactly `width` by `height` (its
+  minimum does not apply) and keeps that size. The core never sends
+  `zoomable` with it. Tiling and snapping are resizes; maximising and full
+  screen go with `zoomable`. A frame restored under an `autosave` name gives
+  the window its place only.
+* **AppKit** leaves the style mask's bits out. macOS tiles with "Fill" as a
+  resize, so it goes with `resizable`.
+* **Win32** leaves `WS_THICKFRAME`, `WS_MINIMIZEBOX` and `WS_MAXIMIZEBOX`
+  out, greys the system menu's Close, refuses the matching `WM_SYSCOMMAND`s
+  (the title bar, the system menu, Alt+F4, Win+arrow), and draws only the
+  buttons that remain in a custom title band. The app's `Zoom` and
+  `Minimize` role items send the same `WM_SYSCOMMAND`s, so they are refused
+  the same way.
+* **GTK** makes the window not resizable or not deletable, and leaves the
+  buttons that are off out of the header bar's decoration layout. It
+  disables GTK's `window.toggle-maximized` and `window.minimize` actions
+  (the title bar's window menu), claims a title-bar double-click before
+  the header bar's window handle sees it, and does nothing for the `Zoom`
+  and `Minimize` role items. A window manager's own route (a shortcut, a
+  compositor's gesture) is undone: a maximise or full screen is taken
+  back, a minimised window is presented again.
+
+## Window placement
+
+`CreateWindow`'s `placement: WindowPlacement`, from `Window::placement(…)`,
+is where the window opens. Requires `window_placement`.
+
+* `Auto`, the default, is the platform's choice.
+* `Centered` is the middle of the work area: the display less its menu bar,
+  Dock or taskbar.
+* `At { x, y }` puts the frame's top-left corner, title bar included, that
+  far from the work area's. A window that would leave the work area, even
+  in part, is moved back just inside it.
+* **Which display**, for `Centered` and `At`, on every backend: the one
+  holding the app's key window as the window opens; with none, the primary
+  display (on macOS the one with the menu bar).
+
+A frame restored under the window's `autosave` name wins: the user put the
+window there.
+
+* **Win32** places the frame (DWM's extended frame bounds) in the work area
+  of the active window's monitor, at that monitor's DPI.
+* **GTK** cannot place a window (Wayland leaves it to the compositor, and
+  GTK 4 has no call for it on X11 either), so it declares
+  `window_placement` off and the core sends `Auto`.
+
 ## Toolbars
 
 `SetToolbar { window, toolbar }` replaces the window's toolbar, or removes it
@@ -1903,6 +2051,32 @@ Without it, the core shows the URL as a label.
   calls `window.aluminium.onmessage(message)` if the page has set it.
   Messages are delivered in order, and one sent before the page loads
   waits for it.
+* **Failures.** A main-frame load that fails reports
+  `WebViewLoadFailed(WebViewFailure { id, url, reason, detail })`, once, and
+  the page before it stays. `reason` is a `WebViewFailureReason`; `detail` is
+  the engine's own words, for a log. A load that was stopped has not failed:
+  one the app's policy refused, one a newer load replaced, a download.
+  Neither has a page the server answered for, whatever its status.
+* **The page's process.** When the process showing the page ends (a crash,
+  or the system taking its memory back), the backend loads the page again
+  without a word to the app, at most `Prop::MaxRestarts` times in a row.
+  One rule on every backend: the count starts again only after a page has
+  loaded and stayed up a minute (a restart that never loads does not
+  count as one), after a new `Url`, or after a reload. After the last it leaves the view blank and reports
+  `WebViewLoadFailed` with `ProcessEnded`. An engine that cannot start at all
+  is `EngineUnavailable`.
+* `ReloadWebView { id }` loads again what the view is for: the page shown,
+  or, after a failure (an address that is no URL included), the address
+  that failed.
+* **Not the app's policy.** A reload and an automatic restart are the
+  app's and the toolkit's own loads, as a `Url` is: they are never sent as
+  `NavigationRequested`, whatever the app's `on_navigation` would answer.
+* **GTK** shows WebKit's error page after a failure, for which nothing is
+  reported; a TLS failure is `Certificate`. WebKitGTK says why the web
+  process ended (`detail`).
+* Failures, `MaxRestarts` and `ReloadWebView` require `web_view_failures`.
+  Without it the core sends neither, and `WebViewHandle::reload` returns
+  `false`.
 * The accessibility role is `WebArea`. The page's own accessibility tree
   belongs to the engine.
 
@@ -2179,12 +2353,20 @@ nothing; the headless reference records each message in
 | `surface_key_equivalents` | `KeyEquivalent` on a clickable Surface (keyboard dispatch step 3). Without it, a button with a shortcut stays native. |
 | `surface_accessibility_state` | A Surface with a control's role reports that control's state from `Checked`/`Indeterminate`, `Value`/`Range`, `Items`/`Selected` and `Enabled`, as its native twin. Without it, `Auto` keeps the checkbox, switch, radio group, slider, progress bar and select native. |
 | `announcements` | Reads `Mutation::Announce` out ([Announcements](#announcements)). |
+| `window_controls` | `CreateWindow`'s `controls`. Without it every window has everything on. |
+| `window_placement` | `CreateWindow`'s `placement`. |
+| `in_window_alerts` | `AlertPresentation::InWindow`. |
+| `alert_suppression` | `ShowAlert`'s and `ShowAppAlert`'s `suppression`, `AlertCompleted`'s `suppressed`. |
+| `web_view_failures` | `WebViewLoadFailed`, `Prop::MaxRestarts`, `ReloadWebView`. |
+| `standard_menu_bar` | `SetStandardMenuBar`. |
+| `slider_step` | `Prop::Step` on a `Slider`. |
+| `drawn_menus` | `MenuPresentation::Drawn` on menus and a toolbar's `overflow` ([How a menu is drawn](#how-a-menu-is-drawn)). No backend has it yet. |
 | `modal_surfaces` | `Prop::Modal`: key equivalents and button roles stay inside the topmost modal surface (keyboard dispatch). |
 | `borderless_text` | `Prop::Borderless` on `TextInput`, `SecureInput` and `TextArea` (see **Borderless text** above). Without it the editor keeps its frame. |
 
-The headless reference claims all of these except `surface_roles` and
-`icons`. It validates both, but does not claim them, because it draws
-nothing. The wire format is `PROTOCOL_VERSION` 11: version 2 added
+The headless reference claims all of these except `surface_roles`,
+`icons` and `drawn_menus`. It validates all three, but does not claim them, because it draws
+nothing. The wire format is `PROTOCOL_VERSION` 13: version 2 added
 `style` and `subtitle` to `CreateWindow` and `WindowOptions`,
 version 3 (WS-1 Phase D2) added the text-on-accent and selected-text
 colours, the `RadioButton` and `Status` roles, `Prop::Modal` and
@@ -2205,10 +2387,17 @@ share of its grid's width), version 10 added `CreateWindow`'s and
 `Mutation::ShowAppAlert`, `Event::StatusMenuShown`,
 `ActivationPolicy::Prohibited` and the
 `window_focus`, `window_frame_autosave` and `windowless_alerts`
-capabilities, version 11 added `Event::MenuBarShown`, and version 12 replaced
+capabilities, version 11 added `Event::MenuBarShown`, version 12 replaced
 the `presentation` of `ShowAlert` with `AlertBehavior`, which `ShowAppAlert`
 has too, and added `CreateWindow`'s and `WindowOptions`' `activation` and the
-`window_activation` capability. A message with any other version is refused
+`window_activation` capability, and version 13 (wave 5, phase 5b-5) added
+the typed overrides of fixed behaviours: `CreateWindow`'s and
+`WindowOptions`' `controls` and `placement`, the alerts' `presentation` and
+`suppression`, `AlertCompleted`'s `suppressed`,
+`Mutation::SetStandardMenuBar`, `Mutation::ReloadWebView`,
+`Event::WebViewLoadFailed`, `Prop::MaxRestarts`, `NativeMenu`'s
+`presentation` and `NativeToolbar`'s `overflow`, and a capability for each
+(the eight before `modal_surfaces` above). A message with any other version is refused
 with a version error.
 
 ## Window backgrounds

@@ -154,19 +154,14 @@ impl Comctl32 {
     pub(super) unsafe fn task_dialog_indirect(
         &self,
         config: &windows::Win32::UI::Controls::TASKDIALOGCONFIG,
-    ) -> Option<(HRESULT, i32)> {
+    ) -> Option<(HRESULT, i32, bool)> {
         let f = self.task_dialog_indirect?;
         let mut button = 0i32;
+        // The verification checkbox's state as the dialog closed.
+        let mut verified = windows::core::BOOL(0);
         // SAFETY: forwarded to the caller; the out-pointers are valid.
-        let hr = unsafe {
-            f(
-                config,
-                &mut button,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-            )
-        };
-        Some((hr, button))
+        let hr = unsafe { f(config, &mut button, std::ptr::null_mut(), &mut verified) };
+        Some((hr, button, verified.as_bool()))
     }
 
     /// The loaded comctl32's `(major, minor)` version from `DllGetVersion`.

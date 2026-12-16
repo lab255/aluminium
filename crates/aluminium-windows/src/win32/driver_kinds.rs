@@ -276,6 +276,16 @@ impl Win32TestDriver {
         ))
     }
 
+    /// How many navigations of web view `id`'s page the core refused.
+    pub fn web_view_navigations_refused(&self, id: WidgetId) -> u32 {
+        super::web_view::navigations_refused(self.shared(), id)
+    }
+
+    /// How many load failures web view `id` has reported.
+    pub fn web_view_failures_reported(&self, id: WidgetId) -> u32 {
+        super::web_view::failures_reported(self.shared(), id)
+    }
+
     /// The URL web view `id` shows, as WebView2 reports it.
     pub fn web_view_url(&self, id: WidgetId) -> Option<String> {
         super::web_view::url(self.shared(), id)

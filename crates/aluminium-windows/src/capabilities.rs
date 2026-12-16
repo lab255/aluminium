@@ -94,5 +94,18 @@ pub(crate) fn declared(alerts: bool, surface_opacity: bool, web_view: bool) -> C
     // Off: Windows has no Dock icon to click, and a second launch is a
     // second process the backend does not hand over to the first.
     c.reopen = false;
+    // Phase 5b-5: `CreateWindow`'s controls (style bits, the system menu's
+    // Close and the `WM_SYSCOMMAND`s refused; `dispatch.rs`, `procs.rs`,
+    // `chrome.rs`) and placement (`dispatch::place_window`).
+    c.window_controls = true;
+    c.window_placement = true;
+    // The task dialog's verification checkbox (`alerts.rs`).
+    c.alert_suppression = alerts;
+    // `WebViewLoadFailed`, `MaxRestarts` and `ReloadWebView` (`web_view.rs`).
+    c.web_view_failures = web_view;
+    // `SetStandardMenuBar` (`menus::set_standard`): Ctrl-Q and Ctrl-W.
+    c.standard_menu_bar = true;
+    // `Prop::Step` on a trackbar (`procs::stepped_slider`).
+    c.slider_step = true;
     c
 }

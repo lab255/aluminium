@@ -280,6 +280,7 @@ pub(super) fn create_widget(
                 min: 0.0,
                 max: 1.0,
                 value: 0.0,
+                slider_step: 0.0,
                 indeterminate: false,
                 scroll: (kind == WidgetKind::Scroll).then(|| ScrollData {
                     offset_px: 0,
@@ -925,7 +926,17 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
             _ => {}
         },
         Prop::Step(step) => {
-            if kind == K::NumberInput {
+            if kind == K::Slider {
+                // Applying it moves nothing: an applied value is shown as it
+                // is, on a step or not (the contract's slider rules).
+                if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                    w.slider_step = if step.is_finite() && step > 0.0 {
+                        step
+                    } else {
+                        0.0
+                    };
+                }
+            } else if kind == K::NumberInput {
                 if let Some(n) = shared
                     .state
                     .borrow_mut()
@@ -1183,6 +1194,9 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
         Prop::ButtonStyle(_) | Prop::ControlSize(_) | Prop::Selectable(_) => {}
         // WS-5E's kinds (`web_view.rs`, `log_view.rs`).
         Prop::Url(url) if kind == K::WebView => super::web_view::set_url(shared, id, url),
+        Prop::MaxRestarts(max) if kind == K::WebView => {
+            super::web_view::set_max_restarts(shared, id, max)
+        }
         Prop::MaxLines(max) if kind == K::LogView => {
             super::log_view::set_max_lines(shared, id, max)
         }

@@ -5,6 +5,7 @@
 
 mod alert;
 mod commands;
+mod menus;
 mod navigation;
 mod settings;
 mod status;
@@ -68,6 +69,15 @@ pub(super) enum Caps {
     /// No modal surfaces nor button roles on surfaces, as the native
     /// backends today: a dialog's panel claims Return and Escape itself.
     NoModalSurfaces,
+    /// No alerts drawn inside their window: every alert is native.
+    NoInWindowAlerts,
+    /// Everything headless supports, and menus drawn by the backend.
+    DrawnMenus,
+    /// No checkbox on the platform's alerts: an alert with one is drawn.
+    NoSuppression,
+    /// No checkbox on the platform's alerts, and no modal surfaces nor
+    /// button roles on surfaces.
+    NoSuppressionNorModalSurfaces,
 }
 
 pub(super) const CAPS: [Caps; 4] = [
@@ -83,9 +93,24 @@ impl Caps {
         if matches!(self, Caps::NoToolbars | Caps::NoToolbarsOrSplits) {
             c.toolbars = false;
         }
-        if self == Caps::NoModalSurfaces {
+        if matches!(
+            self,
+            Caps::NoSuppression | Caps::NoSuppressionNorModalSurfaces
+        ) {
+            c.alert_suppression = false;
+        }
+        if matches!(
+            self,
+            Caps::NoModalSurfaces | Caps::NoSuppressionNorModalSurfaces
+        ) {
             c.modal_surfaces = false;
             c.surface_button_roles = false;
+        }
+        if self == Caps::NoInWindowAlerts {
+            c.in_window_alerts = false;
+        }
+        if self == Caps::DrawnMenus {
+            c.drawn_menus = true;
         }
         if self == Caps::NoToolbarsOrSplits {
             c.split_views = false;

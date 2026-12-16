@@ -1,14 +1,16 @@
 //! Numeric controls: `Slider`, `ProgressBar`, `NumberInput`.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
-use aluminium_core::protocol::{Prop, WidgetId};
+use aluminium_core::protocol::{next_step, snap_to_step, Prop, WidgetId};
 
+use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
-use objc2::{sel, MainThreadMarker};
+use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSAccessibility, NSProgressIndicator, NSProgressIndicatorStyle, NSSlider, NSStepper,
-    NSTextField, NSView,
+    NSAccessibility, NSApplication, NSEvent, NSEventType, NSProgressIndicator,
+    NSProgressIndicatorStyle, NSSlider, NSStepper, NSTextField, NSView,
 };
 use objc2_foundation::{ns_string, NSNumber, NSPoint, NSRect, NSSize, NSString};
 
@@ -20,23 +22,139 @@ use super::window::FlippedView;
 /// Gap between a number input's field and its stepper, in points.
 const NUMBER_STEPPER_GAP: f64 = 4.0;
 
+pub(super) struct SliderIvars {
+    /// `Prop::Step`; 0: every value.
+    step: Cell<f64>,
+    /// The value shown after the last change: what a step starts from.
+    value: Cell<f64>,
+}
+
+define_class!(
+    // SAFETY: NSSlider has no subclassing requirements beyond its
+    // designated initializer; `AluSlider` has no `Drop` impl.
+    #[unsafe(super = NSSlider)]
+    #[thread_kind = MainThreadOnly]
+    #[name = "AluminiumSlider"]
+    #[ivars = SliderIvars]
+    /// A slider that can keep to steps of its own. AppKit's only restrict
+    /// its value together with drawing tick marks, which change how it
+    /// looks, and its arrow keys move by a share of the range.
+    pub(super) struct AluSlider;
+
+    impl AluSlider {
+        // SAFETY: the signature matches `NSResponder`'s `keyDown:`.
+        #[unsafe(method(keyDown:))]
+        fn key_down(&self, event: &NSEvent) {
+            use objc2_app_kit::NSEventModifierFlags as Flags;
+            let held = event.modifierFlags()
+                & (Flags::Shift | Flags::Control | Flags::Option | Flags::Command);
+            let up = match event.keyCode() {
+                123 | 125 => false, // left, down
+                124 | 126 => true,  // right, up
+                _ => return unsafe { msg_send![super(self), keyDown: event] },
+            };
+            if self.ivars().step.get() <= 0.0 || !held.is_empty() {
+                // SAFETY: AppKit's own handling of the same event.
+                return unsafe { msg_send![super(self), keyDown: event] };
+            }
+            self.step_by_one(up);
+        }
+    }
+);
+
+impl AluSlider {
+    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(SliderIvars {
+            step: Cell::new(0.0),
+            value: Cell::new(0.0),
+        });
+        // SAFETY: the designated initializer, on an allocated instance
+        // with ivars.
+        unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO] }
+    }
+
+    fn snap(&self, value: f64) -> f64 {
+        snap_to_step(
+            value,
+            self.minValue(),
+            self.maxValue(),
+            self.ivars().step.get(),
+        )
+    }
+
+    /// Move one step, as the user does.
+    pub(super) fn step_by_one(&self, up: bool) {
+        let value = next_step(
+            self.ivars().value.get(),
+            self.minValue(),
+            self.maxValue(),
+            self.ivars().step.get(),
+            up,
+        );
+        self.setDoubleValue(value);
+        // SAFETY: sending a control's own action to its own target is what
+        // its own key handling does.
+        unsafe { self.sendAction_to(self.action(), self.target().as_deref()) };
+    }
+
+    /// The app set the value: it is shown as it is.
+    fn show(&self, value: f64) {
+        // Programmatic setDoubleValue does not fire the action.
+        self.setDoubleValue(value);
+        self.ivars().value.set(self.doubleValue());
+    }
+
+    /// The user moved it: put it on a step, and return the value to
+    /// report; `None` when it is on the step it was on.
+    pub(super) fn settle(&self) -> Option<f64> {
+        let (was, now) = (self.ivars().value.get(), self.doubleValue());
+        let step = self.ivars().step.get();
+        if step <= 0.0 {
+            self.ivars().value.set(now);
+            return Some(now);
+        }
+        let mut value = self.snap(now);
+        if value == was && now != was && !under_pointer(self.mtm()) {
+            // AppKit's own increment (a key, an assistive app), smaller
+            // than half a step: it would never get anywhere.
+            value = next_step(was, self.minValue(), self.maxValue(), step, now > was);
+        }
+        self.setDoubleValue(value);
+        self.ivars().value.set(value);
+        (value != was).then_some(value)
+    }
+}
+
+/// Whether the event being handled is the pointer's.
+fn under_pointer(mtm: MainThreadMarker) -> bool {
+    let event = NSApplication::sharedApplication(mtm).currentEvent();
+    event.is_some_and(|event| {
+        matches!(
+            event.r#type(),
+            NSEventType::LeftMouseDown
+                | NSEventType::LeftMouseDragged
+                | NSEventType::LeftMouseUp
+                | NSEventType::ScrollWheel
+        )
+    })
+}
+
 pub(super) fn create_slider(
     mtm: MainThreadMarker,
     target: &AnyObject,
     action: Option<Sel>,
 ) -> NativeWidget {
+    let slider = AluSlider::new(mtm);
+    slider.setVertical(false);
+    slider.setMinValue(0.0);
+    slider.setMaxValue(1.0);
+    slider.setDoubleValue(0.0);
     // SAFETY: `aluAction:` is defined on `AluDelegate` (the target), taking
     // a single object argument.
-    let slider = unsafe {
-        NSSlider::sliderWithValue_minValue_maxValue_target_action(
-            0.0,
-            0.0,
-            1.0,
-            Some(target),
-            action,
-            mtm,
-        )
-    };
+    unsafe {
+        slider.setTarget(Some(target));
+        slider.setAction(action);
+    }
     // Contract: `ValueChanged` streams continuously during drag.
     slider.setContinuous(true);
     NativeWidget::Slider(slider)
@@ -99,8 +217,7 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
     match prop {
         Prop::Value(value) => match &mut entry.widget {
             NativeWidget::Slider(slider) => {
-                // Programmatic setDoubleValue does not fire the action.
-                slider.setDoubleValue(value);
+                slider.show(value);
             }
             NativeWidget::ProgressBar(bar) => {
                 // The indicator retains `doubleValue` while indeterminate
@@ -134,6 +251,8 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
             NativeWidget::Slider(slider) => {
                 slider.setMinValue(min);
                 slider.setMaxValue(max);
+                // AppKit clamps the value to the range.
+                slider.ivars().value.set(slider.doubleValue());
             }
             NativeWidget::ProgressBar(bar) => {
                 bar.setMinValue(min);
@@ -177,12 +296,12 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
                 }
             }
         }
-        Prop::Step(step) => {
-            if let NativeWidget::NumberInput { stepper, .. } = &entry.widget {
-                // The stepper owns the increment; changing it never emits.
-                stepper.setIncrement(step);
-            }
-        }
+        Prop::Step(step) => match &entry.widget {
+            // The stepper owns the increment; changing it never emits.
+            NativeWidget::NumberInput { stepper, .. } => stepper.setIncrement(step),
+            NativeWidget::Slider(slider) => slider.ivars().step.set(step),
+            _ => {}
+        },
         _ => {}
     }
 }

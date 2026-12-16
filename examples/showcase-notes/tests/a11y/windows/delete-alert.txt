@@ -38,10 +38,3 @@ window "Notes — Work"
   group
     text "5 notes" id="status.count"
     text "Edited 12 December 2026" id="status.edited"
-  group
-    group "Delete “Design review”?" focusable focused
-      text "Delete “Design review”?"
-      text "You can restore it from Trash."
-      checkbox "Don’t ask again"
-      button "Delete"
-      button "Cancel"

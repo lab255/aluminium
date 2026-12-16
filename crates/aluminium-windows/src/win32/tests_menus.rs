@@ -191,7 +191,15 @@ fn a_command_of_an_old_bar_never_runs_an_item_of_the_new_one() {
     let hwnd = driver.window_hwnd(WindowId(1)).unwrap();
     set.set(false);
     // SAFETY: posting to a live window of this thread.
-    unsafe { PostMessageW(Some(hwnd), WM_COMMAND, WPARAM(1), LPARAM(0)) }.unwrap();
+    unsafe {
+        PostMessageW(
+            Some(hwnd),
+            WM_COMMAND,
+            WPARAM(usize::from(super::menus::FIRST_BAR_COMMAND)),
+            LPARAM(0),
+        )
+    }
+    .unwrap();
     driver.pump(SETTLE);
     assert!(!log.borrow().contains(&"Start".into()), "{:?}", log);
     assert_eq!(first_menu(&driver, WindowId(1)), ["Start"]);
@@ -803,4 +811,29 @@ fn a_held_context_menu_ends_with_the_driver() {
     right_click(&driver, nth(&driver, WidgetKind::Surface, 0));
     driver.pump(SETTLE * 4);
     assert_eq!(*log.borrow(), ["open 0"]);
+}
+
+/// An Escape (or a shifted Return) that nothing in the window takes goes on
+/// to the dialog manager, which sends `IDCANCEL` (`IDOK`) as a command:
+/// that is no bar item's (the second item used to be command 2, so Escape
+/// ran it).
+#[test]
+fn an_escape_nothing_takes_runs_no_menu_item() {
+    let _serial = serial();
+    let log = Log::default();
+    let mut driver = start(menu_app(log.clone(), signal(true), signal(false)));
+    driver
+        .key_press(WindowId(1), Key::Escape, Modifiers::NONE)
+        .unwrap();
+    driver
+        .key_press(WindowId(1), Key::Enter, Modifiers::SHIFT)
+        .unwrap();
+    driver.pump(SETTLE);
+    assert!(log.borrow().is_empty(), "no item ran: {:?}", log.borrow());
+    let events = driver.take_events();
+    assert!(
+        !events.iter().any(|e| matches!(e, Event::MenuAction { .. })),
+        "no menu action: {events:?}"
+    );
+    assert!(driver.take_error().is_none());
 }

@@ -556,6 +556,29 @@ pub(crate) fn lerp_u8(a: u8, b: u8, p: f32) -> u8 {
         .clamp(0.0, 255.0) as u8
 }
 
+/// A new window's measuring DPI and the backing scale its creation still
+/// owes the core, given the DPI it was created at and the one it has once
+/// placed. A placement on a display of another DPI already reported its
+/// scale (`WM_DPICHANGED`, during the placement): the window measures at
+/// the display's DPI and nothing older is reported after it. Otherwise a
+/// scale other than 1 is reported once, as the contract asks.
+pub(crate) fn creation_scale(created_dpi: u32, placed_dpi: u32) -> (u32, Option<f32>) {
+    let report = (placed_dpi == created_dpi && placed_dpi != 96).then(|| placed_dpi as f32 / 96.0);
+    (placed_dpi, report)
+}
+
+/// The top of a window's visible frame after it grew to `height` (its menu
+/// bar attached), given its top before and the work area's `(top,
+/// bottom)`: where it was, unless it was inside the work area and now
+/// reaches past its bottom; then up by as much, never above its top.
+pub(crate) fn grown_top(top: i32, bottom_before: i32, height: i32, work: (i32, i32)) -> i32 {
+    let (work_top, work_bottom) = work;
+    if bottom_before > work_bottom || top + height <= work_bottom {
+        return top;
+    }
+    (work_bottom - height).max(work_top).min(top)
+}
+
 /// `NumberInput` cases shared by the reference-backend comparisons here and
 /// in the native tests: a typed value, the range and the step.
 #[cfg(test)]
@@ -574,6 +597,39 @@ pub(crate) const NUMBER_CASES: [(f64, f64, f64, f64); 10] = [
 
 #[cfg(test)]
 mod tests {
+    /// Placed on a display of another DPI during creation: the scale the
+    /// placement reported is the last word, and the window measures at
+    /// the display's DPI (not the DPI it was created at).
+    #[test]
+    fn a_window_placed_on_another_dpi_keeps_the_placed_scale() {
+        use super::creation_scale;
+        assert_eq!(creation_scale(144, 96), (96, None), "150% to 100%");
+        assert_eq!(creation_scale(96, 144), (144, None), "100% to 150%");
+        assert_eq!(creation_scale(120, 144), (144, None), "125% to 150%");
+        assert_eq!(
+            creation_scale(144, 144),
+            (144, Some(1.5)),
+            "stayed: reported"
+        );
+        assert_eq!(creation_scale(96, 96), (96, None), "1: nothing to report");
+    }
+
+    /// A window placed flush with the work area's bottom stays inside it
+    /// when its menu bar attaches after it was placed (startup).
+    #[test]
+    fn a_window_growing_for_its_menu_bar_stays_in_the_work_area() {
+        use super::grown_top;
+        let work = (0, 1000);
+        // Flush at the bottom, 300 tall; the bar adds 20.
+        assert_eq!(grown_top(700, 1000, 320, work), 680);
+        // Room below: where it was.
+        assert_eq!(grown_top(100, 400, 320, work), 100);
+        // Already past the bottom (the user's own doing): left alone.
+        assert_eq!(grown_top(800, 1100, 320, work), 800);
+        // Taller than the work area: its top at the work area's.
+        assert_eq!(grown_top(0, 990, 1200, work), 0);
+    }
+
     #[test]
     fn a_destructive_alert_button_is_never_the_default() {
         use aluminium_core::protocol::ButtonRole::{Cancel, Default, Destructive, Normal};
