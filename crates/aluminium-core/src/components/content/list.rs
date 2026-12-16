@@ -1749,10 +1749,12 @@ fn row_view<K: Eq + Hash + Clone + 'static>(
         .min_height(l.height)
         .justify(crate::style::Justify::Center)
         .a11y_role(AccessibilityRole::ListItem);
-    // The name, and the description when the subtitle goes there.
-    let place = props
-        .subtitle_accessibility
-        .resolve(crate::runtime::keyboard_platform());
+    // The name, and the description when the subtitle goes there, by the
+    // accessibility platform: the installed metrics' (the backend's, or a
+    // headless preset's), not the emulated keyboard's.
+    let platform = crate::runtime::with_current_host(|host, _, _| host.platform())
+        .unwrap_or_else(crate::runtime::host_platform);
+    let place = props.subtitle_accessibility.resolve(platform);
     surface = match (&props.subtitle, place) {
         (Some(subtitle), SubtitleAccessibility::Name) => {
             surface.a11y_label(format!("{}, {subtitle}", props.title))

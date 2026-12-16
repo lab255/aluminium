@@ -1822,6 +1822,32 @@ fn a_growing_accessory_does_not_cut_a_title_that_fits() {
 
 /// The a11y line of the row titled `vm 1` under `platform`'s keyboard,
 /// its subtitle placed by `place`.
+/// The headless default metrics, reporting `platform`.
+struct MetricsOf(crate::theme::Platform);
+
+impl crate::metrics::PlatformMetrics for MetricsOf {
+    fn control_metrics(
+        &self,
+        kind: crate::protocol::WidgetKind,
+        size: crate::protocol::ControlSize,
+    ) -> crate::metrics::ControlMetrics {
+        crate::metrics::DefaultMetrics.control_metrics(kind, size)
+    }
+    fn body_font(&self) -> crate::protocol::TextStyle {
+        crate::metrics::DefaultMetrics.body_font()
+    }
+    fn system_color(
+        &self,
+        color: crate::protocol::SystemColor,
+        appearance: crate::protocol::Appearance,
+    ) -> crate::protocol::Rgba {
+        crate::metrics::DefaultMetrics.system_color(color, appearance)
+    }
+    fn platform(&self) -> crate::theme::Platform {
+        self.0
+    }
+}
+
 fn row_line(platform: crate::theme::Platform, place: Option<SubtitleAccessibility>) -> String {
     let app = App::new().window(Window::new("Rows", move || {
         List::new(
@@ -1838,7 +1864,14 @@ fn row_line(platform: crate::theme::Platform, place: Option<SubtitleAccessibilit
         .into()
     }));
     let core = UiCore::new(app);
-    core.set_keyboard_platform(platform);
+    core.set_metrics(MetricsOf(platform));
+    // The keyboard emulates another platform: the accessibility platform
+    // is the metrics' (#96's review: GNOME snapshots under macOS keys).
+    core.set_keyboard_platform(if platform == crate::theme::Platform::Linux {
+        crate::theme::Platform::MacOS
+    } else {
+        crate::theme::Platform::Linux
+    });
     let mut ui = HeadlessUi::from_core(core, crate::headless::headless_capabilities());
     let batch = ui.core().init();
     ui.apply_mutations(batch);

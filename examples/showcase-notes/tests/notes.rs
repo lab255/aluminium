@@ -49,8 +49,9 @@ fn notes_app() -> (Notes, App) {
 
 /// The titles the note list's rows show, top to bottom, read from the
 /// rendered rows: each row's topmost label. A note row has a subtitle,
-/// which the reference (macOS) reads in the row's name after the title; a
-/// sidebar row has none, so its name is its title.
+/// read in the row's name after the title (macOS, Windows) or as its
+/// description (GNOME); a sidebar row has none, so its name is its title
+/// and it has no description.
 fn list_titles(ui: &HeadlessUi) -> Vec<String> {
     let mut rows: Vec<(f32, WidgetId)> = ui
         .widgets
@@ -78,8 +79,9 @@ fn list_titles(ui: &HeadlessUi) -> Vec<String> {
                 .collect();
             labels.sort_by(|a, b| a.0.total_cmp(&b.0));
             let title = labels.into_iter().next().map(|(_, t)| t)?;
-            let name = ui.widget(*row).a11y_label.clone().unwrap_or_default();
-            (name != title).then_some(title)
+            let widget = ui.widget(*row);
+            let name = widget.a11y_label.clone().unwrap_or_default();
+            (name != title || widget.a11y_help.is_some()).then_some(title)
         })
         .collect()
 }
