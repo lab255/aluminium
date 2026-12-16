@@ -92,6 +92,38 @@ fn selected_and_required_reach_ui_automation() {
     assert_eq!(tree, HeadlessUi::new(native(app())).a11y_tree());
 }
 
+/// A list row's subtitle reaches UI Automation in the row's name, which
+/// Narrator reads at once, not as its help text (phase 5b-7); the app can
+/// make it the help instead.
+#[test]
+fn a_list_rows_subtitle_is_in_its_ui_automation_name() {
+    let _serial = serial();
+    let app = || {
+        window(|| {
+            List::new(
+                || vec![1u32, 2, 3],
+                |id| *id,
+                |id| match id {
+                    1 => ListRow::new("vm 1").subtitle("Running"),
+                    2 => ListRow::new("vm 2")
+                        .subtitle("Stopped")
+                        .subtitle_accessibility(SubtitleAccessibility::Description),
+                    _ => ListRow::new("vm 3"),
+                },
+            )
+            .label("Machines")
+            .into()
+        })
+    };
+    let driver = start(app());
+    let tree = driver.a11y_tree().expect("UI Automation dump");
+    let has = |line: &str| tree.lines().any(|l| l.trim() == line);
+    assert!(has(r#"list-item "vm 1, Running""#), "{tree}");
+    assert!(has(r#"list-item "vm 2" help="Stopped""#), "{tree}");
+    assert!(has(r#"list-item "vm 3""#), "{tree}");
+    assert_eq!(tree, HeadlessUi::new(native(app())).a11y_tree());
+}
+
 #[test]
 fn scroll_to_visible_scrolls_the_least_distance_after_the_batch() {
     let _serial = serial();
