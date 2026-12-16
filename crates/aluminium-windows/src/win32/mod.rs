@@ -62,6 +62,7 @@ mod drawn_alert_uia;
 pub(crate) mod driver;
 mod driver_alerts;
 mod driver_fiber;
+mod driver_front;
 pub(crate) mod driver_kinds;
 pub(crate) mod driver_toolbar;
 mod environment;
@@ -116,6 +117,8 @@ mod tests_lifecycle;
 mod tests_log_view;
 #[cfg(test)]
 mod tests_menus;
+#[cfg(test)]
+mod tests_pointer_cover;
 #[cfg(test)]
 mod tests_primitives;
 #[cfg(test)]
@@ -364,6 +367,9 @@ impl Session {
             environment_override: Cell::new(None),
             appliance: Default::default(),
         });
+        // Where a scroll view shows its content, for the core's popover
+        // and scroll-to-visible placement (`frames::Win32Geometry`).
+        core.set_native_geometry(frames::Win32Geometry(Rc::downgrade(&shared)));
         let session = Session { shared, styles };
 
         // A message-only owner lets timers exist before window creation and

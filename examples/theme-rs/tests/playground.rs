@@ -841,6 +841,24 @@ fn visible_part(ui: &HeadlessUi, id: WidgetId) -> aluminium::Rect {
     f
 }
 
+/// What `id` draws of its visible part: inside its alignment insets (a
+/// check box's indicator, a slider's trough), as rows space controls by
+/// those edges, so neighbours' frames may overlap by their insets.
+fn drawn_part(ui: &HeadlessUi, id: WidgetId) -> aluminium::Rect {
+    let f = visible_part(ui, id);
+    let insets = ui
+        .core()
+        .metrics()
+        .control_metrics(ui.widget(id).kind, aluminium::ControlSize::Regular)
+        .alignment_insets;
+    aluminium::Rect {
+        x: f.x + insets.left,
+        y: f.y + insets.top,
+        width: (f.width - insets.left - insets.right).max(0.0),
+        height: (f.height - insets.top - insets.bottom).max(0.0),
+    }
+}
+
 /// Visible leaf widgets of `ui` (labels and controls: widgets with no
 /// native children) whose frames overlap: one drawn over another, as the
 /// stacked sample columns were when they shrank to the pane's height.
@@ -862,7 +880,7 @@ fn overlapping_leaves(ui: &HeadlessUi) -> Vec<String> {
                     WidgetKind::Surface | WidgetKind::Scroll | WidgetKind::SplitView
                 )
         })
-        .map(|id| (id, visible_part(ui, id)))
+        .map(|id| (id, drawn_part(ui, id)))
         .filter(|(_, f)| f.width > 0.5 && f.height > 0.5)
         .collect();
     let mut out = Vec::new();

@@ -26,7 +26,7 @@ window "Notes — Work"
       text "Search Results"
       list "Notes" focusable
         scroll-area
-          list-item "Release notes" help="Mon · Draft of the 0.4 notes: shell components, platform defaults, the gallery."
+          list-item "Release notes, Mon · Draft of the 0.4 notes: shell components, platform defaults, the gallery."
       image
       text "No Note Selected"
       text "Select a note, or create a new one."

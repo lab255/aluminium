@@ -185,6 +185,10 @@ impl PresentationHost for CoreInner {
         self.tree.relayout_if_dirty();
         self.tree.window_rect(id)
     }
+    fn widget_scrolled_out(&mut self, id: WidgetId) -> bool {
+        self.tree.relayout_if_dirty();
+        self.tree.scrolled_out(id)
+    }
     fn window_size(&self, window: WindowId) -> Option<crate::protocol::Size> {
         self.windows
             .iter()

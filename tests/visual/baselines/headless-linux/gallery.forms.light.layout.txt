@@ -40,75 +40,75 @@ window 1 "Forms" 960x640
       Surface #206 [20,59 0x0] hidden
       Label #207 "Name" [20,59 0x0] hidden
       Label #208 "Name" [32,84 0x0] hidden
-      Label #209 "Name" [32,96 35x19]
-      TextInput #210 "Ada Lovelace" [374,92 333x24]
+      Label #209 "Name" [30,96 35x19]
+      TextInput #210 "Ada Lovelace" [373,92 334x24]
       Divider #211 [32,124 687x1]
       Surface #212 [20,59 0x0] hidden
       Label #213 "Text size" [20,59 0x0] hidden
       Label #214 "Text size" [32,125 0x0] hidden
-      Label #215 "Text size" [32,137 72x19]
+      Label #215 "Text size" [30,137 72x19]
       Select #216 [629,133 78x27] selected=1
       Divider #217 [32,168 687x1]
       Surface #218 [20,59 0x0] hidden
       Label #219 "Open at login" [20,59 0x0] hidden
       Label #220 "Open at login" [32,169 0x0] hidden
-      Label #221 "Open at login" [32,180 103x19]
+      Label #221 "Open at login" [30,180 103x19]
       Switch #222 [653,177 54x24] checked
-      Label #223 "Start in the background when you sign in." [32,203 675x16]
+      Label #223 "Start in the background when you sign in." [30,203 679x16]
       Label #224 "Start in the background when you sign in." [20,59 0x0] hidden
       Divider #225 [32,227 687x1]
       Surface #226 [20,59 0x0] hidden
       Label #227 "Sync over mobile data" [20,59 0x0] hidden
       Label #228 "Sync over mobile data" [32,228 0x0] hidden
-      Label #229 "Sync over mobile data" [32,239 163x19]
+      Label #229 "Sync over mobile data" [30,239 163x19]
       Switch #230 [653,236 54x24] disabled unchecked
-      Label #231 "Needs a signed-in account." [32,262 675x16]
+      Label #231 "Needs a signed-in account." [30,262 679x16]
       Label #232 "Needs a signed-in account." [20,59 0x0] hidden
       Label #233 "Validation" [18,294 85x19]
       Surface #234 [20,319 699x40]
       Surface #235 [20,294 0x0] hidden
       Label #236 "Email *" [20,294 0x0] hidden
       Label #237 "Email *" [32,319 0x0] hidden
-      Label #238 "Email *" [32,331 57x19]
-      TextInput #239 "" [374,327 333x24]
+      Label #238 "Email *" [30,331 57x19]
+      TextInput #239 "" [373,327 334x24]
       Label #240 "" [32,319 0x0] hidden
       Label #241 "" [20,294 0x0] hidden
-      Label #242 "The address is checked as you type." [32,365 228x16]
-      Label #243 "Columns" [18,389 416x19]
-      Surface #244 [20,414 412x115]
+      Label #242 "The address is checked as you type." [30,365 228x16]
+      Label #243 "Columns" [18,389 414x19]
+      Surface #244 [20,414 410x115]
       Surface #245 [20,414 0x0] hidden
-      Label #246 "Name" [65,418 35x19]
-      Label #247 "Name" [108,414 0x0] hidden
-      Label #248 "Name" [108,414 0x0] hidden
-      TextInput #249 "Ada" [108,414 324x24]
+      Label #246 "Name" [63,418 35x19]
+      Label #247 "Name" [104,414 0x0] hidden
+      Label #248 "Name" [104,414 0x0] hidden
+      TextInput #249 "Ada" [104,414 326x24]
       Divider #250 [20,438 0x0] hidden
       Surface #251 [20,414 0x0] hidden
-      Label #252 "Email" [58,450 42x19]
-      Label #253 "Email" [108,446 0x0] hidden
-      Label #254 "Email" [108,446 0x0] hidden
-      TextInput #255 "ada@example.com" [108,446 324x24]
+      Label #252 "Email" [56,450 42x19]
+      Label #253 "Email" [104,446 0x0] hidden
+      Label #254 "Email" [104,446 0x0] hidden
+      TextInput #255 "ada@example.com" [104,446 326x24]
       Divider #256 [20,470 0x0] hidden
       Surface #257 [20,414 0x0] hidden
-      Label #258 "Website" [43,482 57x19]
-      Label #259 "Website" [108,478 0x0] hidden
-      Label #260 "Website" [108,478 0x0] hidden
-      TextInput #261 "https://example.com" [108,478 324x24]
+      Label #258 "Website" [41,482 57x19]
+      Label #259 "Website" [104,478 0x0] hidden
+      Label #260 "Website" [104,478 0x0] hidden
+      TextInput #261 "https://example.com" [104,478 326x24]
       Divider #262 [20,502 0x0] hidden
       Surface #263 [20,414 0x0] hidden
-      Label #264 "Newsletter" [20,510 80x19]
-      Label #265 "Newsletter" [108,510 0x0] hidden
-      Label #266 "Newsletter" [108,510 0x0] hidden
-      Checkbox #267 "Send me news" [108,510 113x19] unchecked
-      Label #268 "Stacked" [450,389 271x19]
-      Surface #269 [452,414 267x106]
-      Surface #270 [452,414 0x0] hidden
-      Label #271 "Name" [452,414 0x0] hidden
-      Label #272 "Name" [450,414 271x19]
-      Label #273 "Name" [452,439 0x0] hidden
-      TextInput #274 "Ada" [452,439 267x24]
-      Divider #275 [452,463 0x0] hidden
-      Surface #276 [452,414 0x0] hidden
-      Label #277 "Email" [452,414 0x0] hidden
-      Label #278 "Email" [450,471 271x19]
-      Label #279 "Email" [452,496 0x0] hidden
-      TextInput #280 "ada@example.com" [452,496 267x24]
+      Label #264 "Newsletter" [18,510 80x19]
+      Label #265 "Newsletter" [104,510 0x0] hidden
+      Label #266 "Newsletter" [104,510 0x0] hidden
+      Checkbox #267 "Send me news" [104,510 113x19] unchecked
+      Label #268 "Stacked" [448,389 273x19]
+      Surface #269 [450,414 269x106]
+      Surface #270 [450,414 0x0] hidden
+      Label #271 "Name" [450,414 0x0] hidden
+      Label #272 "Name" [448,414 273x19]
+      Label #273 "Name" [450,439 0x0] hidden
+      TextInput #274 "Ada" [450,439 269x24]
+      Divider #275 [450,463 0x0] hidden
+      Surface #276 [450,414 0x0] hidden
+      Label #277 "Email" [450,414 0x0] hidden
+      Label #278 "Email" [448,471 273x19]
+      Label #279 "Email" [450,496 0x0] hidden
+      TextInput #280 "ada@example.com" [450,496 269x24]

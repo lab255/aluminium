@@ -352,15 +352,51 @@ impl<K: Eq + Hash + Clone + 'static> List<K> {
     }
 }
 
+/// Where a [`ListRow`]'s subtitle goes for assistive technology, so it
+/// is read with the row ([`ListRow::subtitle_accessibility`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[non_exhaustive]
+pub enum SubtitleAccessibility {
+    /// The platform's way, which reads it right after the title: in the
+    /// name on macOS and Windows, as VoiceOver reads a table row's texts
+    /// and Narrator a list item's; the description on Linux, as
+    /// libadwaita's action rows give their subtitle, which Orca reads
+    /// after the name.
+    #[default]
+    Auto,
+    /// After the title in the accessible name, `"Title, subtitle"`.
+    Name,
+    /// The accessible description (`AccessibilityHelp`): AT-SPI's
+    /// description, UI Automation's help text, a VoiceOver hint (which
+    /// VoiceOver reads after a pause, or only on request).
+    Description,
+    /// Not exposed: the title alone is the row's name.
+    Hidden,
+}
+
+impl SubtitleAccessibility {
+    /// [`Auto`](Self::Auto) resolved for `platform`.
+    pub fn resolve(self, platform: crate::theme::Platform) -> Self {
+        match self {
+            Self::Auto if platform == crate::theme::Platform::Linux => Self::Description,
+            Self::Auto => Self::Name,
+            other => other,
+        }
+    }
+}
+
 /// The props of a [`ListRow`].
 #[derive(Clone, PartialEq, Debug)]
 #[non_exhaustive]
 pub struct ListRowProps {
     /// The row's title, and its accessible name.
     pub title: String,
-    /// A second line in the secondary colour, and the row's accessible
-    /// description.
+    /// A second line in the secondary colour, read with the row as
+    /// [`subtitle_accessibility`](Self::subtitle_accessibility) says.
     pub subtitle: Option<String>,
+    /// Where the subtitle goes for assistive technology: by default the
+    /// platform's way of reading it with the title.
+    pub subtitle_accessibility: SubtitleAccessibility,
     /// The most lines the title shows; what does not fit is cut with an
     /// ellipsis. One by default, `0` for every line.
     pub title_lines: u32,
@@ -383,6 +419,7 @@ impl Default for ListRowProps {
         Self {
             title: String::new(),
             subtitle: None,
+            subtitle_accessibility: SubtitleAccessibility::Auto,
             title_lines: 1,
             subtitle_lines: 1,
             icon: None,
@@ -402,6 +439,13 @@ impl ListRowProps {
 
     pub fn subtitle(mut self, subtitle: impl Into<String>) -> Self {
         self.subtitle = Some(subtitle.into());
+        self
+    }
+
+    /// Where the subtitle goes for assistive technology (see
+    /// [`SubtitleAccessibility`]).
+    pub fn subtitle_accessibility(mut self, place: SubtitleAccessibility) -> Self {
+        self.subtitle_accessibility = place;
         self
     }
 
@@ -577,6 +621,15 @@ impl ListRow {
 
     pub fn subtitle(mut self, subtitle: impl Into<String>) -> Self {
         self.props.subtitle = Some(subtitle.into());
+        self
+    }
+
+    /// Where the subtitle goes for assistive technology: by default
+    /// ([`SubtitleAccessibility::Auto`]) the platform's way of reading it
+    /// with the title, in the name on macOS and Windows and the
+    /// description on Linux.
+    pub fn subtitle_accessibility(mut self, place: SubtitleAccessibility) -> Self {
+        self.props.subtitle_accessibility = place;
         self
     }
 
@@ -1695,8 +1748,22 @@ fn row_view<K: Eq + Hash + Clone + 'static>(
         .padding((l.inset_horizontal, l.inset_vertical))
         .min_height(l.height)
         .justify(crate::style::Justify::Center)
-        .a11y_role(AccessibilityRole::ListItem)
-        .a11y_label(props.title);
+        .a11y_role(AccessibilityRole::ListItem);
+    // The name, and the description when the subtitle goes there, by the
+    // accessibility platform: the installed metrics' (the backend's, or a
+    // headless preset's), not the emulated keyboard's.
+    let platform = crate::runtime::with_current_host(|host, _, _| host.platform())
+        .unwrap_or_else(crate::runtime::host_platform);
+    let place = props.subtitle_accessibility.resolve(platform);
+    surface = match (&props.subtitle, place) {
+        (Some(subtitle), SubtitleAccessibility::Name) => {
+            surface.a11y_label(format!("{}, {subtitle}", props.title))
+        }
+        (Some(subtitle), SubtitleAccessibility::Description) => {
+            surface.a11y_label(props.title).a11y_help(subtitle.clone())
+        }
+        _ => surface.a11y_label(props.title),
+    };
     surface = if props.icon.is_none() && accessory.is_none() {
         // The common row is the surface and its texts: no layout node more
         // than it needs, since a list has hundreds of rows.
@@ -1713,9 +1780,6 @@ fn row_view<K: Eq + Hash + Clone + 'static>(
         };
         surface.child(content)
     };
-    if let Some(subtitle) = props.subtitle {
-        surface = surface.a11y_help(subtitle);
-    }
     if props.disabled {
         surface.el_mut().push_static_prop(Prop::Enabled(false));
     }

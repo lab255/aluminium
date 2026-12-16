@@ -68,6 +68,7 @@ mod shape;
 mod sidebar;
 mod split;
 mod status_item;
+mod status_popover;
 mod surface;
 mod surface_role;
 mod text;

@@ -209,6 +209,80 @@ mod wayland {
         assert!(active, "focus() used the tray host's token");
     }
 
+    /// A status item's popover on Wayland: a client cannot place its
+    /// windows, so the window is `Centered` (where the compositor puts
+    /// it), whatever position the tray host gives; it closes when the
+    /// compositor gives the focus to another window.
+    pub fn a_status_items_popover_is_centred_and_closes_on_losing_focus() {
+        use gtk4::glib::variant::ToVariant;
+        const ITEM: StatusItemId = StatusItemId(1);
+        let _watcher = tray::Watcher::start();
+        let dismissed = Rc::new(std::cell::Cell::new(0));
+        let d = dismissed.clone();
+        let mut driver = GtkTestDriver::new(
+            App::new()
+                .quit_on_last_window_closed(false)
+                .window(Window::new("Host", || Text::new("host").into()).size(240.0, 160.0))
+                .status_item(move || {
+                    let d = d.clone();
+                    StatusItem::new("Tray").on_click(move |_| {
+                        let d = d.clone();
+                        Popover::new(|| Text::new("Details").into())
+                            .size(240.0, 120.0)
+                            .on_dismiss(move || d.set(d.get() + 1))
+                            .show();
+                    })
+                }),
+        )
+        .expect("GTK driver");
+        driver.pump(Duration::from_millis(400));
+        driver
+            .call_status_item(
+                ITEM,
+                "/StatusNotifierItem",
+                "org.kde.StatusNotifierItem",
+                "Activate",
+                Some((600i32, 10i32).to_variant()),
+            )
+            .expect("the item");
+        const PANEL: WindowId = WindowId(2);
+        let mapped = {
+            let start = Instant::now();
+            while driver.status_popover_placement(PANEL).is_none()
+                && start.elapsed() < Duration::from_secs(5)
+            {
+                driver.pump(Duration::from_millis(20));
+            }
+            driver.status_popover_placement(PANEL)
+        };
+        assert_eq!(
+            mapped,
+            Some(aluminium_gtk::StatusPopoverPlacement::Centered),
+            "Wayland: where the compositor puts it"
+        );
+        assert_eq!(driver.window_origin(PANEL), None, "no X window to move");
+        let panel = driver.window(PANEL).expect("the popover's window");
+        // A headless Sway has no keyboard, and nothing is active without
+        // one: a virtual keyboard that stays a while.
+        let mut keyboard = std::process::Command::new("wtype")
+            .args(["-s", "12000"])
+            .spawn()
+            .expect("wtype");
+        run(&mut driver, Duration::from_millis(500), || true);
+        // A tray host would send an activation token with the click; this
+        // one has none to give, so the user focuses the window.
+        swaymsg("[title=\"^Tray$\"] focus");
+        run(&mut driver, Duration::ZERO, || panel.is_active());
+        let focused = panel.is_active();
+        swaymsg("[title=\"^Host$\"] focus");
+        run(&mut driver, Duration::ZERO, || dismissed.get() == 1);
+        let _ = keyboard.kill();
+        let _ = keyboard.wait();
+        assert!(focused, "focused");
+        assert_eq!(dismissed.get(), 1, "losing the focus closed it");
+        assert!(driver.window(PANEL).is_none());
+    }
+
     /// A token belongs to the tray click it came with: item B is given one
     /// and clicked, and does nothing with it; item A, clicked next without a
     /// token, cannot bring its window forward with B's. Given its own, it
@@ -559,6 +633,10 @@ fn main() {
             (
                 "focus_after_a_tray_click_uses_the_hosts_token",
                 wayland::focus_after_a_tray_click_uses_the_hosts_token,
+            ),
+            (
+                "a_status_items_popover_is_centred_and_closes_on_losing_focus",
+                wayland::a_status_items_popover_is_centred_and_closes_on_losing_focus,
             ),
         ]));
     }

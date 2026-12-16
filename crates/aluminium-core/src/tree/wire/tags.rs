@@ -211,6 +211,7 @@ fn index_event(value: &Event) -> u8 {
         Event::StatusMenuShown { .. } => 36,
         Event::MenuBarShown { .. } => 37,
         Event::WebViewLoadFailed(..) => 38,
+        Event::ToolbarOverflowShown { .. } => 39,
     }
 }
 
@@ -704,6 +705,7 @@ fn index_window_placement(value: &WindowPlacement) -> u8 {
         WindowPlacement::Auto => 0,
         WindowPlacement::Centered => 1,
         WindowPlacement::At { .. } => 2,
+        WindowPlacement::StatusItem { .. } => 3,
     }
 }
 
@@ -1308,8 +1310,12 @@ fn every_variant_encodes_as_its_declaration_index() {
             "",
             WebViewFailureReason::Other,
         )),
+        Event::ToolbarOverflowShown {
+            window: WindowId(1),
+            open: true,
+        },
     ];
-    assert_eq!(samples.len(), 39, "one sample per variant of Event");
+    assert_eq!(samples.len(), 40, "one sample per variant of Event");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_event(value) as usize,
@@ -2182,6 +2188,9 @@ fn every_variant_encodes_as_its_declaration_index() {
         WindowPlacement::Auto,
         WindowPlacement::Centered,
         WindowPlacement::At { x: 0.0, y: 0.0 },
+        WindowPlacement::StatusItem {
+            id: StatusItemId(1),
+        },
     ];
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(index_window_placement(value) as usize, i);

@@ -2476,7 +2476,7 @@ export const schema = {
     "Borderless",
     "MaxRestarts"
   ],
-  "protocolVersion": 13,
+  "protocolVersion": 14,
   "registry": {
     "AccessibilityRole": {
       "ENUM": {
@@ -4763,6 +4763,9 @@ export const schema = {
         }
       ]
     },
+    "StatusItemId": {
+      "NEWTYPESTRUCT": "U64"
+    },
     "Stroke": {
       "STRUCT": [
         {
@@ -5224,6 +5227,17 @@ export const schema = {
               },
               {
                 "y": "F32"
+              }
+            ]
+          }
+        },
+        "3": {
+          "StatusItem": {
+            "STRUCT": [
+              {
+                "id": {
+                  "TYPENAME": "StatusItemId"
+                }
               }
             ]
           }

@@ -52,10 +52,10 @@ pub use protocol::{
     Capabilities, ColorValue, ControlSize, CornerRadii, CursorKind, DialogPresentation,
     Environment, Event, FileDialogKind, FileDialogOptions, FileDialogResult, FillRule, FontFamily,
     FontMetrics, HeuristicMeasurer, ImageFit, Key, LineCap, LineJoin, Material, MenuItemId,
-    MenuRole, Modifiers, Mutation, NativeMenu, NativeMenuEntry, NativeMenuItem, NativeParent,
-    PathCommand, PointerButton, PointerEvent, PointerMask, PointerPhase, Prop, Rect, Rgba, Shadow,
-    ShapePath, Shortcut, Size, Stroke, SubmenuRole, SystemColor, TextAlign, TextEdit, TextMeasurer,
-    TextStyle, Truncation, WidgetId, WidgetKind, WindowActivation, WindowAppearance,
+    MenuRole, Modifiers, Mutation, NativeGeometry, NativeMenu, NativeMenuEntry, NativeMenuItem,
+    NativeParent, PathCommand, PointerButton, PointerEvent, PointerMask, PointerPhase, Prop, Rect,
+    Rgba, Shadow, ShapePath, Shortcut, Size, Stroke, SubmenuRole, SystemColor, TextAlign, TextEdit,
+    TextMeasurer, TextStyle, Truncation, WidgetId, WidgetKind, WindowActivation, WindowAppearance,
     WindowBackground, WindowControls, WindowId, WindowPlacement,
 };
 pub use reactive::{batch, effect, memo, on_cleanup, signal, untrack, Memo, Signal};
@@ -270,7 +270,7 @@ pub mod prelude {
     // Content components (WS-10A).
     pub use crate::components::content::{
         Banner, EmptyState, Field, Form, Group, LabeledContent, List, ListRow, ProgressView,
-        Section, Selection, Severity,
+        Section, Selection, Severity, SubtitleAccessibility,
     };
     pub use crate::protocol::{
         AccessibilityRole, ButtonRole, ButtonStyle, ControlSize, ImageFit, Key, Modifiers, Rgba,
@@ -328,9 +328,9 @@ mod chrome_exports {
     pub use crate::theme::ReturnKey;
     pub use crate::view::{
         announce, icon, open_url, set_clipboard_text, show_modal_overlay, show_overlay,
-        use_window_insets, Dismissal, Edge, IconView, LogHandle, LogSender, LogView, OverlayHandle,
-        OverlayPlacement, Pane, Popover, SafeArea, SplitView, StatusItem, Toolbar, ToolbarItem,
-        WebView, WebViewHandle,
+        use_window_insets, Dismissal, Edge, FocusOnClose, IconView, LogHandle, LogSender, LogView,
+        OverlayHandle, OverlayPlacement, Pane, Popover, SafeArea, SplitView, StatusItem, Toolbar,
+        ToolbarItem, WebView, WebViewHandle,
     };
 }
 pub use chrome_exports::*;

@@ -271,8 +271,8 @@ pub const CASES: &[Case] = &[
         status_a_rebuilt_item_keeps_its_name_and_a_removed_one_leaves_the_bus,
     ),
     (
-        "status_a_windowless_popover_from_a_status_item_is_a_no_op",
-        status_a_windowless_popover_from_a_status_item_is_a_no_op,
+        "status_a_windowless_popover_from_a_status_item_opens_its_own_window",
+        status_a_windowless_popover_from_a_status_item_opens_its_own_window,
     ),
     (
         "status_a_status_item_app_stays_running_and_quits_from_its_menu",
@@ -317,8 +317,8 @@ pub const CASES: &[Case] = &[
         popover_larger_than_its_window_neither_grows_it_nor_sticks,
     ),
     (
-        "popover_takes_the_focus_in_and_leaves_it_cleared",
-        popover_takes_the_focus_in_and_leaves_it_cleared,
+        "popover_takes_the_focus_in_and_gives_it_back_to_its_anchor",
+        popover_takes_the_focus_in_and_gives_it_back_to_its_anchor,
     ),
     (
         "popover_a_drop_down_in_it_opens_and_closes_by_itself",
@@ -2366,11 +2366,11 @@ fn status_a_rebuilt_item_keeps_its_name_and_a_removed_one_leaves_the_bus() {
     assert!(!name_has_owner(&name), "the item left the bus with the app");
 }
 
-/// The windowless popover stays a logged no-op (the overlay contract
-/// needs a window to draw in): showing one from a status item's click
-/// returns a closed handle and nothing breaks. No companion window is
-/// shown, and this does not test one.
-fn status_a_windowless_popover_from_a_status_item_is_a_no_op() {
+/// A popover shown from a status item's click, which has no window, is
+/// the item's own small window (phase 5b-7; `status_popover.rs` tests its
+/// placement and dismissal): the handle is open, the window shows the
+/// content, and the app runs on.
+fn status_a_windowless_popover_from_a_status_item_opens_its_own_window() {
     let _watcher = Watcher::start();
     let shown = Rc::new(Cell::new(None::<bool>));
     let s = shown.clone();
@@ -2388,7 +2388,11 @@ fn status_a_windowless_popover_from_a_status_item_is_a_no_op() {
     driver
         .click_status_item(ITEM, PointerButton::Primary)
         .expect("click");
-    assert_eq!(shown.get(), Some(false), "a closed handle, no panic");
+    driver.pump(SETTLE);
+    assert_eq!(shown.get(), Some(true), "an open handle");
+    let window = driver.window(WindowId(1)).expect("the popover's window");
+    assert_eq!(window.title().as_deref(), Some("Appliance"));
+    assert!(find_text(&driver, "Details").is_some(), "its content");
     assert!(!driver.is_quit());
 }
 
@@ -2905,11 +2909,11 @@ fn popover_larger_than_its_window_neither_grows_it_nor_sticks() {
     }
 }
 
-/// Tab goes into the popover's controls. Once it goes, the focus is cleared
-/// (nothing asks the backend to put it anywhere), and Tab starts with the
-/// window's first control. (GTK's own popover gives the focus back to what
-/// had it before. Here that is the core's to do, for every backend.)
-fn popover_takes_the_focus_in_and_leaves_it_cleared() {
+/// Tab goes into the popover's controls. Once it goes, the focus goes back
+/// to its anchor, as GTK's own popover gives it back to what had it before
+/// (the core does it, for every backend, since phase 5b-7), and Tab goes on
+/// from there.
+fn popover_takes_the_focus_in_and_gives_it_back_to_its_anchor() {
     let mut driver = boot(
         App::new().window(
             Window::new("Focus", || {
@@ -2941,10 +2945,10 @@ fn popover_takes_the_focus_in_and_leaves_it_cleared() {
     let typed = driver.snapshot(field).and_then(|s| s.text);
     assert_eq!(typed.as_deref(), Some("hi"));
     key(&mut driver, Key::Escape);
-    assert_eq!(driver.focused(), None, "cleared");
+    assert_eq!(driver.focused(), Some(edit), "back to its anchor");
     let other = find_text(&driver, "Other").expect("Other");
     key(&mut driver, Key::Tab);
-    assert_eq!(driver.focused(), Some(other), "in the window again");
+    assert_eq!(driver.focused(), Some(other), "Tab goes on from it");
 }
 
 /// A drop-down in a popover opens its list (a popup of GTK's own) above it.

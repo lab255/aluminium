@@ -151,39 +151,6 @@ const KNOWN: &[Known] = &[
         assertion: "window_margin",
         contains: &["leading inset is 180, not exactly the window margin 12"],
     },
-    // WS-10 (core layout, alignment rects): two headings side by side
-    // keep their frames, not their text, a `Space::Group` apart, so the
-    // gap measured between their text is the group gap plus the labels'
-    // alignment insets (26 under Fluent, 20 under GNOME).
-    Known {
-        pages: &[D::Forms, D::Lists, D::Feedback],
-        assertion: "spacing_on_scale",
-        contains: &["horizontal gap of 26 between Label"],
-    },
-    Known {
-        pages: &[D::Forms, D::Lists, D::Feedback],
-        assertion: "spacing_on_scale",
-        contains: &["horizontal gap of 20 between Label"],
-    },
-    // WS-7: the Columns specimen and the stacked labels beside it. The text
-    // starts exactly `Space::Group` after the form beside it; the check
-    // measures the label's frame, 2pt further out (18, 28 and 22 for groups
-    // of 20, 30 and 24).
-    Known {
-        pages: &[D::Forms],
-        assertion: "spacing_on_scale",
-        contains: &["horizontal gap of 18 between Surface"],
-    },
-    Known {
-        pages: &[D::Forms],
-        assertion: "spacing_on_scale",
-        contains: &["horizontal gap of 28 between Surface"],
-    },
-    Known {
-        pages: &[D::Forms],
-        assertion: "spacing_on_scale",
-        contains: &["horizontal gap of 22 between Surface"],
-    },
     // WS-7 / WS-9D: the macOS preset's 20pt minimum hit target against
     // the native checkbox's 19pt frame in the headless metrics.
     Known {
@@ -216,7 +183,7 @@ const KNOWN: &[Known] = &[
     // button, a centred empty state and a banner's trailing button can
     // have neither inset on the scale.
     Known {
-        pages: &[D::Controls, D::Lists, D::Kit],
+        pages: &[D::Lists, D::Kit],
         assertion: "spacing_on_scale",
         contains: &["is inset"],
     },

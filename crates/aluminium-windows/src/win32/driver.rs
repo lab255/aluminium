@@ -436,6 +436,41 @@ impl Win32TestDriver {
         self.placed_frame(id, true)
     }
 
+    /// Whether any of the widget shows through every scroll view around
+    /// it: its window rectangle, cut to each enclosing scroll view's
+    /// viewport in turn (`GetWindowRect`, so the scroll offset Win32 moved
+    /// the content by is counted), is not empty. `None`: not a widget.
+    pub fn scrolled_into_view(&self, id: WidgetId) -> Option<bool> {
+        let st = self.session.shared.state.borrow();
+        let w = st.widgets.get(&id.0)?;
+        let mut shown = screen_rect(w.hwnd)?;
+        let mut parent = w.parent;
+        loop {
+            let above = match parent {
+                NativeParent::ScrollContent(s) => {
+                    let scroll = st.widgets.get(&s.0)?;
+                    let view = screen_rect(scroll.hwnd)?;
+                    shown = RECT {
+                        left: shown.left.max(view.left),
+                        top: shown.top.max(view.top),
+                        right: shown.right.min(view.right),
+                        bottom: shown.bottom.min(view.bottom),
+                    };
+                    if shown.right <= shown.left || shown.bottom <= shown.top {
+                        return Some(false);
+                    }
+                    scroll
+                }
+                NativeParent::SurfaceContent(s) | NativeParent::SplitPane { split: s, .. } => {
+                    st.widgets.get(&s.0)?
+                }
+                // The window, which does not scroll.
+                _ => return Some(true),
+            };
+            parent = above.parent;
+        }
+    }
+
     /// [`Self::native_frame`], or with `in_window` [`Self::window_frame`].
     fn placed_frame(&self, id: WidgetId, in_window: bool) -> Option<Rect> {
         let st = self.session.shared.state.borrow();
@@ -1477,35 +1512,30 @@ impl Win32TestDriver {
     ) -> Result<(), String> {
         let (screen, root) = self.screen_point(window, at)?;
         self.mouse_at(root, screen, msg, modifiers)
-            .map_err(|()| format!("the point {at:?} is not over {window:?}"))
+            .map_err(|why| format!("the point {at:?} is not over {window:?}: {why}"))
     }
 
     /// Post mouse message `msg` at screen point `screen` to whatever is
     /// there in top-level window `root` (or has the capture), the cursor
-    /// moved there first; `Err` when the point is not over `root`.
+    /// moved there first, `root` raised above every other window and put
+    /// in the foreground; `Err`, naming the window that is there instead
+    /// (its class, title and process), when the point is still not over
+    /// `root`.
     pub(super) fn mouse_at(
         &mut self,
         root: HWND,
         screen: POINT,
         msg: u32,
         modifiers: Modifiers,
-    ) -> Result<(), ()> {
+    ) -> Result<(), String> {
         activate_root(root);
         self.driving_pointer = true;
+        // Over any other window (a console, say) and in the foreground, so
+        // the point is over ours as it is for a user clicking it.
+        super::driver_front::bring_to_front(root);
         // SAFETY: plain cursor and hit-test calls; posting to a live window
         // of this thread.
         unsafe {
-            // Over any other window (a console, say), so hit testing finds
-            // ours, without needing the foreground.
-            let _ = SetWindowPos(
-                root,
-                Some(HWND_TOPMOST),
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-            );
             let _ = SetCursorPos(screen.x, screen.y);
             let capture = GetCapture();
             let target = if capture.0.is_null() {
@@ -1515,7 +1545,10 @@ impl Win32TestDriver {
             };
             let ours = GetAncestor(target, GA_ROOT) == root || !capture.0.is_null();
             if target.0.is_null() || !ours {
-                return Err(());
+                return Err(format!(
+                    "{} is there",
+                    super::driver_front::describe_window(target)
+                ));
             }
             let mut client = screen;
             let _ = ScreenToClient(target, &mut client);

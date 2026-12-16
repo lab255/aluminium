@@ -27,11 +27,11 @@ window "Notes — Work"
       text "Work"
       list "Notes" focusable
         scroll-area
-          list-item "Design review" help="Yesterday · Agenda for Thursday" selected
-          list-item "Release notes" help="Mon · Draft of the 0.4 notes: shell components, platform defaults, the gallery."
-          list-item "Offsite ideas" help="3 Dec · A boat. No laptops. Someone else cooks."
-          list-item "Hiring loop" help="26 Nov · Two design engineers, one Windows specialist."
-          list-item "Quarterly goals" help="2 Nov · Ship wave 4. Bindings for Node and Bun. Fewer flaky tests."
+          list-item "Design review, Yesterday · Agenda for Thursday" selected
+          list-item "Release notes, Mon · Draft of the 0.4 notes: shell components, platform defaults, the gallery."
+          list-item "Offsite ideas, 3 Dec · A boat. No laptops. Someone else cooks."
+          list-item "Hiring loop, 26 Nov · Two design engineers, one Windows specialist."
+          list-item "Quarterly goals, 2 Nov · Ship wave 4. Bindings for Node and Bun. Fewer flaky tests."
       text "12 December 2026" id="editor.date"
       text-field "Title" id="editor.title" value="Design review" placeholder="Title"
       text-area "Note" id="editor.body" value="Agenda for Thursday\n- Wave 4 captures\n- Fluent flip\n- Open questions"

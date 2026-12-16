@@ -201,6 +201,7 @@ pub(super) fn capabilities() -> Capabilities {
     capabilities.web_view = true;
     capabilities.log_view = true;
     capabilities.status_items = true;
+    capabilities.status_item_popover = true;
     capabilities.activation_policy = true;
     capabilities.reopen = true;
     capabilities.clipboard_write = true;
@@ -552,6 +553,9 @@ impl Shared {
             wake_key: Cell::new(0),
             services: RefCell::new(super::services::Services::new(options.test_driver)),
         });
+        shared
+            .core
+            .set_native_geometry(super::container::MacGeometry(Rc::downgrade(&shared)));
         let delegate = AluDelegate::new(mtm, Rc::downgrade(&shared));
         shared.state.borrow_mut().delegate = Some(delegate.clone());
         // Route `terminate:` (Dock Quit, logout, quit Apple events) through
@@ -654,7 +658,13 @@ impl Shared {
             let Some((window, requested, placement)) = shown else {
                 continue; // window closed within its creation batch
             };
-            super::window_controls::place(mtm, &window, placement);
+            match placement {
+                aluminium_core::protocol::WindowPlacement::StatusItem { id: item } => {
+                    self.place_status_popover(mtm, &window, item);
+                    self.status_popover_showing(id);
+                }
+                placement => super::window_controls::place(mtm, &window, placement),
+            }
             // AppKit focuses the window's first key view as it first
             // becomes key. A window opens with nothing focused (unless a
             // `Focus` request already focused something), so put first

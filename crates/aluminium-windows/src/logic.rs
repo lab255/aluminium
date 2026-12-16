@@ -579,6 +579,31 @@ pub(crate) fn grown_top(top: i32, bottom_before: i32, height: i32, work: (i32, i
     (work_bottom - height).max(work_top).min(top)
 }
 
+/// A rectangle in screen pixels: `(left, top, right, bottom)`.
+pub(crate) type PxRect = (i32, i32, i32, i32);
+
+/// Where a status item's popover window's visible frame goes, `size`
+/// pixels, for the tray icon at `icon` on a monitor whose whole area is
+/// `monitor` and whose work area is `work`: its left edge at the icon's,
+/// above the icon when the icon is in the monitor's lower half (a taskbar
+/// at the bottom), below it otherwise, and then inside the work area (a
+/// window larger than it keeps its top-left corner there). A taskbar at
+/// the left or right edge puts the window beside it, by the same clamp.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn status_popover_origin(
+    icon: PxRect,
+    size: (i32, i32),
+    monitor: PxRect,
+    work: PxRect,
+) -> (i32, i32) {
+    let (w, h) = size;
+    let lower_half = icon.1 + icon.3 > monitor.1 + monitor.3;
+    let y = if lower_half { icon.1 - h } else { icon.3 };
+    let x = icon.0.min(work.2 - w).max(work.0);
+    let y = y.min(work.3 - h).max(work.1);
+    (x, y)
+}
+
 /// `NumberInput` cases shared by the reference-backend comparisons here and
 /// in the native tests: a typed value, the range and the step.
 #[cfg(test)]
@@ -597,6 +622,64 @@ pub(crate) const NUMBER_CASES: [(f64, f64, f64, f64); 10] = [
 
 #[cfg(test)]
 mod tests {
+    /// A status item's popover sits on the taskbar's side of the work area,
+    /// its left edge at the icon's, wherever the taskbar is.
+    #[test]
+    fn a_status_popover_hangs_from_its_tray_icon_inside_the_work_area() {
+        use super::status_popover_origin as origin;
+        let monitor = (0, 0, 1920, 1080);
+        let size = (320, 240);
+        // Taskbar at the bottom, 48 px: above the icon, at the work area's
+        // bottom edge.
+        let work = (0, 0, 1920, 1032);
+        assert_eq!(
+            origin((1500, 1040, 1524, 1064), size, monitor, work),
+            (1500, 792)
+        );
+        // An icon near the right edge: kept inside.
+        assert_eq!(
+            origin((1880, 1040, 1904, 1064), size, monitor, work),
+            (1600, 792)
+        );
+        // Taskbar at the top: below the icon.
+        let work = (0, 48, 1920, 1080);
+        assert_eq!(
+            origin((1500, 12, 1524, 36), size, monitor, work),
+            (1500, 48)
+        );
+        // Taskbar at the right edge: beside it, at the icon's height.
+        let work = (0, 0, 1872, 1080);
+        assert_eq!(
+            origin((1884, 900, 1908, 924), size, monitor, work),
+            (1552, 660)
+        );
+        assert_eq!(
+            origin((1884, 100, 1908, 124), size, monitor, work),
+            (1552, 124)
+        );
+        // A second monitor to the left, with negative coordinates.
+        let (monitor, work) = ((-1280, 0, 0, 1024), (-1280, 0, 0, 976));
+        assert_eq!(
+            origin((-200, 984, -176, 1008), size, monitor, work),
+            (-320, 736)
+        );
+        // A window larger than the work area keeps its top-left corner in.
+        let work = (0, 0, 1920, 1032);
+        assert_eq!(
+            origin(
+                (1500, 1040, 1524, 1064),
+                (2000, 1200),
+                monitor_of(work),
+                work
+            ),
+            (0, 0)
+        );
+    }
+
+    fn monitor_of(work: super::PxRect) -> super::PxRect {
+        (work.0, work.1, work.2, work.3 + 48)
+    }
+
     /// Placed on a display of another DPI during creation: the scale the
     /// placement reported is the last word, and the window measures at
     /// the display's DPI (not the DPI it was created at).

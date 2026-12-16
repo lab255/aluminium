@@ -407,6 +407,94 @@ pub(super) fn user_time(surface: &gtk4::gdk::Surface) -> Option<u32> {
     }
 }
 
+/// Move `surface`'s X window so its top-left corner is at `(x, y)` on the
+/// root window, in device pixels, on a connection of our own. Nothing off
+/// X11. Without a window manager (Xvfb) the window goes there; with one,
+/// the window manager is asked, as for any client's move.
+pub(super) fn move_window(surface: &gtk4::gdk::Surface, (x, y): (i32, i32)) -> bool {
+    use gtk4::prelude::*;
+    if surface.display().type_().name() != "GdkX11Display" {
+        return false;
+    }
+    let Some(window) = xid(surface) else {
+        return false;
+    };
+    let Some(xlib) = Xlib::load() else {
+        return false;
+    };
+    let Ok(name) = CString::new(surface.display().name().as_str()) else {
+        return false;
+    };
+    // SAFETY: documented libX11 signatures, a connection of our own closed
+    // at the end, and a live window of this process.
+    unsafe {
+        let display = (xlib.open_display)(name.as_ptr());
+        if display.is_null() {
+            return false;
+        }
+        (xlib.move_window)(display, window, x, y);
+        (xlib.sync)(display, 0);
+        (xlib.close_display)(display);
+    }
+    true
+}
+
+/// Where `surface`'s X window's top-left corner is on the root window, in
+/// device pixels; `None` off X11.
+pub(crate) fn window_origin(surface: &gtk4::gdk::Surface) -> Option<(i32, i32)> {
+    use gtk4::prelude::*;
+    type Translate = unsafe extern "C" fn(
+        *mut XDisplay,
+        c_ulong,
+        c_ulong,
+        c_int,
+        c_int,
+        *mut c_int,
+        *mut c_int,
+        *mut c_ulong,
+    ) -> c_int;
+    if surface.display().type_().name() != "GdkX11Display" {
+        return None;
+    }
+    let window = xid(surface)?;
+    let xlib = Xlib::load()?;
+    let name = CString::new(surface.display().name().as_str()).ok()?;
+    // SAFETY: as in `move_window`.
+    unsafe {
+        let translate: Translate = symbol(std::ptr::null_mut(), c"XTranslateCoordinates")?;
+        let display = (xlib.open_display)(name.as_ptr());
+        if display.is_null() {
+            return None;
+        }
+        let root = (xlib.default_root_window)(display);
+        let (mut x, mut y, mut child) = (0, 0, 0);
+        let ok = translate(display, window, root, 0, 0, &mut x, &mut y, &mut child);
+        (xlib.close_display)(display);
+        (ok != 0).then_some((x, y))
+    }
+}
+
+/// The work area of `monitor` on X11 (`gdk_x11_monitor_get_workarea`, looked
+/// up as in [`xid`]): its geometry less panels, in logical pixels. `None`
+/// off X11.
+pub(super) fn monitor_workarea(monitor: &gtk4::gdk::Monitor) -> Option<gtk4::gdk::Rectangle> {
+    use gtk4::glib::translate::{from_glib_none, ToGlibPtr};
+    use gtk4::prelude::*;
+    type Workarea = unsafe extern "C" fn(*mut c_void, *mut gtk4::gdk::ffi::GdkRectangle);
+    if monitor.display().type_().name() != "GdkX11Display" {
+        return None;
+    }
+    // SAFETY: as in `xid`; the monitor belongs to an X11 display, and the
+    // rectangle is filled in by the call.
+    unsafe {
+        let get: Workarea = symbol(std::ptr::null_mut(), c"gdk_x11_monitor_get_workarea")?;
+        let ptr: *mut gtk4::gdk::ffi::GdkMonitor = monitor.to_glib_none().0;
+        let mut rect = std::mem::zeroed::<gtk4::gdk::ffi::GdkRectangle>();
+        get(ptr.cast(), &mut rect);
+        Some(from_glib_none(&rect as *const _))
+    }
+}
+
 impl Drop for Pointer {
     fn drop(&mut self) {
         // SAFETY: the display was opened by `open` and is closed once.

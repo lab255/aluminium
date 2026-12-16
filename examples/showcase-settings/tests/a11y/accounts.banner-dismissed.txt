@@ -12,10 +12,10 @@ window "Accounts"
       text "Accounts"
       group "Accounts"
         list "Accounts" focusable
-          list-item "Ada Lovelace" help="ada@example.com"
-          list-item "Work" help="ada@work.example" selected
+          list-item "Ada Lovelace, ada@example.com"
+          list-item "Work, ada@work.example" selected
             image "Needs sign-in"
-          list-item "Family" help="fam@example.com"
+          list-item "Family, fam@example.com"
       button "Add Account…"
       text "Selected account"
       text "Display name"

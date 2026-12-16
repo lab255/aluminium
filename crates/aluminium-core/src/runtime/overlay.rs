@@ -69,6 +69,10 @@ pub(crate) struct OverlayMount {
     core: Weak<RefCell<CoreInner>>,
     /// `None` for a mount that was never shown, which owns no signal.
     open: Option<Signal<bool>>,
+    /// The overlay's host node.
+    host: Option<NodeId>,
+    /// The widget focused when it was shown.
+    opener: Option<crate::protocol::WidgetId>,
 }
 
 impl OverlayMount {
@@ -78,6 +82,8 @@ impl OverlayMount {
         Self {
             core: Weak::new(),
             open: None,
+            host: None,
+            opener: None,
         }
     }
 
@@ -96,6 +102,40 @@ impl OverlayMount {
         was_open
     }
 
+    /// Whether keyboard focus, as the backend last reported it, is on
+    /// nothing or inside this open overlay: closing it then leaves focus
+    /// nowhere, unless someone puts it back.
+    pub(crate) fn holds_focus(&self) -> bool {
+        let (Some(host), Some(core)) = (self.host, self.core.upgrade()) else {
+            return false;
+        };
+        let Ok(inner) = core.try_borrow() else {
+            return false;
+        };
+        let tree = &inner.tree;
+        // A focus request already made in this batch, for something
+        // outside, moved focus on purpose.
+        let elsewhere = tree
+            .pending_focus
+            .last()
+            .is_some_and(|id| !tree.widget_within(*id, host));
+        self.is_open() && !elsewhere && tree.focused.is_none_or(|id| tree.widget_within(id, host))
+    }
+
+    /// Ask for focus on the widget that had it when the overlay was
+    /// shown, if it is still there.
+    pub(crate) fn refocus_opener(&self) {
+        let (Some(id), Some(core)) = (self.opener, self.core.upgrade()) else {
+            return;
+        };
+        let live = core
+            .try_borrow()
+            .is_ok_and(|inner| inner.tree.node_of(id).is_some());
+        if live {
+            super::focus::request_focus(&core, id);
+        }
+    }
+
     pub(crate) fn is_open(&self) -> bool {
         self.open.and_then(|open| open.try_get()).unwrap_or(false)
     }
@@ -107,11 +147,11 @@ pub(crate) fn mount_overlay(style: Style, content: Rc<dyn Fn() -> View>) -> Opti
     let window = CURRENT_WINDOW_ID.with(|slot| *slot.borrow())?;
     let rc = CURRENT_CORE.with(|slot| slot.borrow().clone())?.upgrade()?;
     sweep(&rc, window);
-    let (layer, window_scope) = {
+    let (layer, window_scope, opener) = {
         let inner = rc.try_borrow().ok()?;
         let layer = *inner.presentation.chrome.overlay_layers.get(&window)?;
         let state = inner.windows.iter().find(|w| w.id == window && w.open)?;
-        (layer, state.scope)
+        (layer, state.scope, inner.tree.focused)
     };
     let (scope, (host, open)) = run_in_scope(window_scope, || {
         create_scope(|| {
@@ -147,6 +187,8 @@ pub(crate) fn mount_overlay(style: Style, content: Rc<dyn Fn() -> View>) -> Opti
     Some(OverlayMount {
         core: Rc::downgrade(&rc),
         open: Some(open),
+        host: Some(host),
+        opener,
     })
 }
 

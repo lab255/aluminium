@@ -721,6 +721,9 @@ fn item_method(shared: &Weak<Shared>, data: &ItemData, method: &str, params: &gl
         return;
     }
     if let Some(shared) = shared.upgrade() {
+        // Where, for a popover the click opens (`status_popover`).
+        let at = params.get::<(i32, i32)>().unwrap_or((0, 0));
+        shared.status_clicks.borrow_mut().insert(data.id, at);
         let event = Event::StatusItemClicked {
             id: data.id,
             button,

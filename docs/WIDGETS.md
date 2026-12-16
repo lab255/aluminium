@@ -1365,7 +1365,10 @@ Button::new("Info").focus_handle(&anchor).on_click(move || {
   first.
 * A `Popover` shows its content in a popover surface next to its anchor,
   flipping to the other side when there is no room. A click outside it,
-  Escape or `close()` dismisses it, and `on_dismiss` runs once.
+  Escape or `close()` dismisses it, and `on_dismiss` runs once. Its anchor
+  is placed where it is on screen, inside any scroll view. An anchor
+  scrolled out of view gets no popover: `show()` returns a closed handle,
+  nothing covers the window and `on_dismiss` does not run.
 * `.dismissal(…)`, on a `Popover` and a `Dialog`, chooses which of these the
   user has. `Dismissal::OutsideOrEscape`, the default, is both;
   `EscapeOnly` keeps it open under a click outside, for one with work in it;
