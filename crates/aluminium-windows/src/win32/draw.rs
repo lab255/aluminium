@@ -495,9 +495,21 @@ fn shape_geometry(
     width: f32,
     height: f32,
 ) -> Result<ID2D1PathGeometry> {
+    shape_geometry_at(factory, path, (0.0, 0.0), width, height)
+}
+
+/// `path` scaled from its view box to `width` x `height` pixels, its
+/// origin at `origin`.
+fn shape_geometry_at(
+    factory: &ID2D1Factory,
+    path: &ShapePath,
+    origin: (f32, f32),
+    width: f32,
+    height: f32,
+) -> Result<ID2D1PathGeometry> {
     let sx = width / path.view_box.width;
     let sy = height / path.view_box.height;
-    let p = |x: f32, y: f32| point(x * sx, y * sy);
+    let p = |x: f32, y: f32| point(origin.0 + x * sx, origin.1 + y * sy);
     // SAFETY: COM calls on objects of this thread; the sink is closed
     // before the geometry is used.
     unsafe {
@@ -988,6 +1000,158 @@ pub(super) fn paint_toggle(shared: &Shared, hdc: HDC, rect: &RECT, look: &Toggle
                 target.DrawGeometry(&ring(outer / 2.0)?, &brush, outer, None);
                 let brush = target.CreateSolidColorBrush(&inner_color, None)?;
                 target.DrawGeometry(&ring(outer + inner / 2.0)?, &brush, inner, None);
+            }
+        }
+        Ok(())
+    })
+}
+
+/// One thing a drawn control paints (the command bar, `command_bar.rs`),
+/// in the client pixels of the DC it paints.
+pub(super) enum Mark {
+    /// A rounded fill.
+    Fill {
+        rect: D2D_RECT_F,
+        radius: f32,
+        color: Rgba,
+    },
+    /// A rounded outline `width` pixels wide, inside `rect`.
+    Outline {
+        rect: D2D_RECT_F,
+        radius: f32,
+        color: Rgba,
+        width: f32,
+    },
+    /// A straight line.
+    Line {
+        from: (f32, f32),
+        to: (f32, f32),
+        color: Rgba,
+        width: f32,
+    },
+    /// An icon drawing (`aluminium_core::view::fallback_path`) stroked in
+    /// `rect`, `width` pixels wide, with round caps and joins.
+    Icon {
+        rect: D2D_RECT_F,
+        path: ShapePath,
+        color: Rgba,
+        width: f32,
+    },
+    /// Fluent's focus visual just inside `rect`.
+    Focus {
+        rect: D2D_RECT_F,
+        radius: f32,
+        palette: Palette,
+        dpi: u32,
+    },
+}
+
+/// Paint `marks`, in order, into `hdc`, whose client area is `rect`.
+/// False when Direct2D is not available.
+pub(super) fn paint_marks(shared: &Shared, hdc: HDC, rect: &RECT, marks: &[Mark]) -> bool {
+    if marks.is_empty() {
+        return true;
+    }
+    with_target(shared, hdc, rect, |factory, target| {
+        for mark in marks {
+            // SAFETY: drawing between BeginDraw and EndDraw on this thread.
+            unsafe {
+                match mark {
+                    Mark::Fill {
+                        rect,
+                        radius,
+                        color: c,
+                    } => {
+                        let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
+                        let r = fit_radii([*radius; 4], w, h);
+                        let brush = target.CreateSolidColorBrush(&color(*c, 1.0), None)?;
+                        target.FillGeometry(&rounded_path(factory, *rect, r)?, &brush, None);
+                    }
+                    Mark::Outline {
+                        rect,
+                        radius,
+                        color: c,
+                        width,
+                    } => {
+                        let half = width / 2.0;
+                        let inset = D2D_RECT_F {
+                            left: rect.left + half,
+                            top: rect.top + half,
+                            right: rect.right - half,
+                            bottom: rect.bottom - half,
+                        };
+                        let (w, h) = (inset.right - inset.left, inset.bottom - inset.top);
+                        let r = fit_radii([(radius - half).max(0.0); 4], w, h);
+                        let brush = target.CreateSolidColorBrush(&color(*c, 1.0), None)?;
+                        target.DrawGeometry(
+                            &rounded_path(factory, inset, r)?,
+                            &brush,
+                            *width,
+                            None,
+                        );
+                    }
+                    Mark::Line {
+                        from,
+                        to,
+                        color: c,
+                        width,
+                    } => {
+                        let brush = target.CreateSolidColorBrush(&color(*c, 1.0), None)?;
+                        target.DrawLine(
+                            point(from.0, from.1),
+                            point(to.0, to.1),
+                            &brush,
+                            *width,
+                            None,
+                        );
+                    }
+                    Mark::Icon {
+                        rect,
+                        path,
+                        color: c,
+                        width,
+                    } => {
+                        let geometry = shape_geometry_at(
+                            factory,
+                            path,
+                            (rect.left, rect.top),
+                            rect.right - rect.left,
+                            rect.bottom - rect.top,
+                        )?;
+                        let brush = target.CreateSolidColorBrush(&color(*c, 1.0), None)?;
+                        let style = stroke_style(factory, LineCap::Round, LineJoin::Round)?;
+                        target.DrawGeometry(&geometry, &brush, *width, &style);
+                    }
+                    Mark::Focus {
+                        rect,
+                        radius,
+                        palette,
+                        dpi,
+                    } => {
+                        let (outer_color, inner_color) = focus_colors(*palette);
+                        let s = *dpi as f32 / 96.0;
+                        let outer = (2.0 * s).round().max(2.0);
+                        let inner = s.round().max(1.0);
+                        let ring = |inset: f32| {
+                            let r = D2D_RECT_F {
+                                left: rect.left + inset,
+                                top: rect.top + inset,
+                                right: rect.right - inset,
+                                bottom: rect.bottom - inset,
+                            };
+                            let radii = fit_radii(
+                                [(radius - inset).max(0.0); 4],
+                                r.right - r.left,
+                                r.bottom - r.top,
+                            );
+                            rounded_path(factory, r, radii)
+                        };
+                        let brush = target.CreateSolidColorBrush(&outer_color, None)?;
+                        target.DrawGeometry(&ring(outer / 2.0)?, &brush, outer, None);
+                        let brush = target.CreateSolidColorBrush(&inner_color, None)?;
+                        target.DrawGeometry(&ring(outer + inner / 2.0)?, &brush, inner, None);
+                    }
+                }
             }
         }
         Ok(())

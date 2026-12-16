@@ -29,6 +29,5 @@ visual-props: step 3 mismatch #1.opacity — the conformance runner's executable
 # The WS-1 Phase D scenarios (WS-7 Phase D). No backend declares the Phase D
 # capabilities or implements the Phase D BackendTestDriver methods yet.
 split-view: step 0 missing-hook drag_split_divider — Win32 does not declare `split_views`, so the core composes the split view from widgets and there is no native divider to drag (owner WS-5)
-toolbar: step 0 missing-hook click_toolbar_item — Win32 does not declare `toolbars`, so the core composes the toolbar from widgets and Win32TestDriver has no `click_toolbar_item` (owner WS-5)
 reopen: step 0 missing-hook simulate_reopen — Win32 declares `reopen` off: Windows has no Dock icon to click, and a second launch is a separate process the backend does not hand over (owner WS-5)
 scroll-to-visible: step 0 missing-readback scrolled_into_view — the test kit cannot tell whether Win32 shows a widget within its scroll view (no `TestDriverExt::scrolled_into_view` for Win32TestDriver: the visible rect of the enclosing scroll view against the widget's frame), which needs a scroll-offset readback (owner WS-7, WS-5)

@@ -61,10 +61,16 @@ pub(super) struct WindowData {
     /// The subtitle (`CreateWindow`, `SetWindowSubtitle`), drawn after the
     /// title in a custom title band (`chrome.rs`).
     pub(super) subtitle: String,
+    /// The toolbar's command bar (`SetToolbar`; `command_bar.rs`).
+    pub(super) bar: Option<super::command_bar::CommandBar>,
     /// What the user may do to the window (`CreateWindow`'s `controls`):
     /// its style bits, the system menu's Close and the `WM_SYSCOMMAND`s it
     /// takes (`procs.rs`).
     pub(super) controls: aluminium_core::protocol::WindowControls,
+    /// Where it opened (`CreateWindow`'s `placement`) and the window that
+    /// chose its display, for placing it again when the command bar
+    /// changes its height before it is shown (`command_bar.rs`).
+    pub(super) placement: (aluminium_core::protocol::WindowPlacement, HWND),
 }
 
 /// Extra bookkeeping for `Scroll` widgets.
@@ -468,6 +474,10 @@ pub(super) struct Shared {
     /// Test driver sessions only: the answers armed for the next context
     /// menus, in order. A menu that opens with none armed is dismissed.
     pub(super) context_responses: RefCell<Option<VecDeque<super::menus::ArmedMenu>>>,
+    /// Test driver sessions only: the items armed for the next command bar
+    /// overflow menus, in order, by title (`None` dismisses). A menu that
+    /// opens with none armed is dismissed.
+    pub(super) bar_menu_responses: RefCell<Option<super::command_bar::OverflowAnswers>>,
     /// Alerts waiting or on screen (`alerts.rs`).
     pub(super) alerts: RefCell<super::alerts::AlertState>,
     /// Test driver sessions only: the buttons armed for the next alerts,

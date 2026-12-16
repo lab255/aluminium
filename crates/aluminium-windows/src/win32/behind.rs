@@ -150,6 +150,8 @@ pub(super) fn rect_px(st: &State, w: &WidgetData) -> (i32, i32, i32, i32) {
             .get(&p.0)
             .and_then(|p| p.scroll.as_ref())
             .map_or(0, |s| s.offset_px),
+        // A window's content starts below its command bar.
+        NativeParent::Window(win) => -super::command_bar::content_top_px(st, win),
         _ => 0,
     };
     (

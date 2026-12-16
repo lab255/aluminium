@@ -25,7 +25,7 @@ use super::transactions;
 use super::util::{key, wide};
 use super::widgets::{apply_prop, create_widget, destroy_widget, set_text};
 use super::ALU_WINDOW_CLASS;
-use crate::logic::{timer_interval, to_pt, to_px};
+use crate::logic::{timer_interval, to_px};
 
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, RECT};
@@ -365,6 +365,21 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
                 super::services::set_clipboard_text(shared, text)
             }
             Mutation::OpenUrl { url } => super::services::open_url(shared, url),
+            Mutation::SetToolbar { window, toolbar } => {
+                super::command_bar::set_toolbar(shared, window, toolbar)
+            }
+            Mutation::SetToolbarItemState {
+                window,
+                item,
+                enabled,
+                checked,
+            } => super::command_bar::set_item_state(shared, window, item, enabled, checked),
+            Mutation::SetToolbarSearchText { window, item, text } => {
+                super::command_bar::set_search_text(shared, window, item, &text)
+            }
+            Mutation::FocusToolbarItem { window, item } => {
+                super::command_bar::focus_item(shared, window, item)
+            }
             Mutation::SetStandardMenuBar { bar } => menus::set_standard(shared, bar),
             other => aluminium_core::unhandled!("win32", "Mutation", &other),
         }
@@ -377,6 +392,7 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
     super::images::refresh_changed(shared);
     // A modal surface shown or hidden moves the default emphasis.
     super::keyboard::sync_default_emphasis(shared);
+    super::command_bar::raise_bars(shared);
     super::chrome::raise_captions(shared);
     let reveal = std::mem::take(&mut shared.state.borrow_mut().reveal);
     for id in reveal {
@@ -496,7 +512,7 @@ pub(super) fn visible_frame(hwnd: HWND) -> (RECT, RECT) {
     }
 }
 
-fn place_window(hwnd: HWND, placement: WindowPlacement, anchor: HWND) {
+pub(super) fn place_window(hwnd: HWND, placement: WindowPlacement, anchor: HWND) {
     use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
     use windows::Win32::Graphics::Gdi::{
         GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
@@ -703,7 +719,9 @@ pub(super) fn create_window(
                 caption_buttons: Default::default(),
                 caption: HWND::default(),
                 subtitle,
+                bar: None,
                 controls,
+                placement: (placement, anchor),
             },
         );
         st.window_ids.insert(key(hwnd), id);
@@ -859,19 +877,19 @@ pub(super) fn show_created_windows(shared: &Rc<Shared>) {
         let mut rect = RECT::default();
         // SAFETY: rect is valid for writes.
         if unsafe { GetClientRect(hwnd, &mut rect) }.is_ok() {
-            let dpi = shared
-                .state
-                .borrow()
-                .windows
-                .get(&id.0)
-                .map(|w| w.dpi)
-                .unwrap_or(96);
+            // The content is the client area below the command bar.
+            let (width, height) = super::command_bar::content_size(
+                &shared.state.borrow(),
+                id,
+                rect.right - rect.left,
+                rect.bottom - rect.top,
+            );
             dispatch_event(
                 shared,
                 Event::WindowResized {
                     window: id,
-                    width: to_pt(rect.right - rect.left, dpi),
-                    height: to_pt(rect.bottom - rect.top, dpi),
+                    width,
+                    height,
                 },
             );
         }

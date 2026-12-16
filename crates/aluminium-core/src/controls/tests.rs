@@ -358,6 +358,8 @@ pub(super) fn win32() -> Capabilities {
         web_view_failures: true,
         standard_menu_bar: true,
         slider_step: true,
+        toolbars: true,
+        toolbar_search_control: true,
         ..Capabilities::default()
     }
 }

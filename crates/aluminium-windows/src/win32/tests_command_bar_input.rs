@@ -1,0 +1,505 @@
+//! Native tests for the command bar's input (`command_bar.rs`, phase 5b-6,
+//! review round 1): the search fields take clicks and show their
+//! placeholders, a modal surface keeps the bar from every kind of input,
+//! a press dragged off a command does nothing, the keyboard follows the
+//! app's changes, search fields follow their items, and an input method's
+//! composition owns its keys. Input goes through the message queue as a
+//! user's does.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use aluminium_core::inspect::{BackendTestDriver, NativeAction};
+use aluminium_core::prelude::*;
+use aluminium_core::protocol::{Key, Modifiers, WidgetKind};
+use aluminium_core::runtime::FocusHandle;
+use aluminium_core::view::{show_modal_overlay, OverlayHandle, OverlayPlacement};
+
+use super::driver::Win32TestDriver;
+use super::driver_toolbar::ToolbarFocus;
+use super::tests::{nth, serial, start, SETTLE};
+use super::tests_command_bar::{actions, bar_app, item, items, search_id, Log, W};
+use crate::command_bar_logic::Slot;
+
+use windows::Win32::Foundation::POINT;
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetWindowLongW, WindowFromPoint, GWL_STYLE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WS_TABSTOP,
+};
+
+/// Search item `item`'s `EDIT`.
+fn field_hwnd(
+    driver: &Win32TestDriver,
+    item: aluminium_core::protocol::ToolbarItemId,
+) -> windows::Win32::Foundation::HWND {
+    let st = driver.session().shared.state.borrow();
+    st.windows[&W.0]
+        .bar
+        .as_ref()
+        .and_then(|b| b.field(item))
+        .map(|f| f.edit)
+        .expect("a search field")
+}
+
+/// The slot search item `item` is shown in.
+fn slot_of(driver: &Win32TestDriver, item: aluminium_core::protocol::ToolbarItemId) -> Slot {
+    let st = driver.session().shared.state.borrow();
+    let bar = st.windows[&W.0].bar.as_ref().unwrap();
+    bar.layout.slot_of(bar.index_of(item).unwrap()).unwrap()
+}
+
+/// Review round 1, major 1: the search field is above the bar where it
+/// shows (the bar's region has a hole for it). A real click at its centre
+/// focuses it, and its placeholder is painted.
+#[test]
+fn the_search_field_takes_clicks_and_shows_its_placeholder() {
+    let _serial = serial();
+    let mut driver = start(bar_app(Log::default(), signal(false), signal(false), 640.0));
+    let search = search_id(&driver);
+    let edit = field_hwnd(&driver, search);
+    // The placeholder's glyphs, across the middle of the empty field.
+    let scale = driver.window_scale(W);
+    let r = items(&driver)
+        .into_iter()
+        .find(|i| i.id == search)
+        .and_then(|i| i.rect)
+        .unwrap();
+    let capture = driver.capture(W).expect("capture");
+    let y = ((r.1 + r.3 / 2.0) * scale).round() as u32;
+    let pixel = |x: f32| {
+        let i = ((y * capture.width + (x * scale).round() as u32) * 4) as usize;
+        [capture.rgba[i], capture.rgba[i + 1], capture.rgba[i + 2]]
+    };
+    let fill = pixel(r.0 + 4.0);
+    let mut x = r.0 + 12.0;
+    let mut ink = 0;
+    while x < r.0 + r.2 - 34.0 {
+        let p = pixel(x);
+        if (0..3).any(|c| (p[c] as i32 - fill[c] as i32).abs() > 40) {
+            ink += 1;
+        }
+        x += 1.0 / scale;
+    }
+    assert!(
+        ink >= 3,
+        "the placeholder is painted ({ink} pixels differ from the fill {fill:?})"
+    );
+    // A real click at the field's centre focuses it.
+    driver
+        .focus_search(W, search)
+        .expect("a click focuses the field");
+    assert_eq!(
+        driver.toolbar_focus(W),
+        Some(ToolbarFocus::SearchField(search))
+    );
+    let centre = super::command_bar::slot_screen_centre(
+        &driver.session().shared,
+        W,
+        slot_of(&driver, search),
+    )
+    .unwrap();
+    // SAFETY: plain hit test.
+    assert_eq!(
+        unsafe { WindowFromPoint(centre) },
+        edit,
+        "on top where it shows"
+    );
+}
+
+/// A window whose content opens a modal dialog with a field and a Close
+/// button; its toolbar has Add and a search field.
+fn modal_app(log: Log) -> App {
+    let l = log.clone();
+    App::new().window(
+        Window::new("Modal", move || {
+            Column::new()
+                .padding(12.0)
+                .child(TextInput::new().a11y_label("Name"))
+                .child(Button::new("Open dialog").on_click(|| {
+                    let handle: Rc<RefCell<Option<OverlayHandle>>> = Rc::default();
+                    let slot = handle.clone();
+                    let shown = show_modal_overlay(OverlayPlacement::Center, move || {
+                        let s = slot.clone();
+                        Column::new()
+                            .padding(16.0)
+                            .child(TextInput::new().a11y_label("Dialog field"))
+                            .child(Button::new("Close").on_click(move || {
+                                if let Some(d) = s.borrow().as_ref() {
+                                    d.close();
+                                }
+                            }))
+                            .into()
+                    });
+                    *handle.borrow_mut() = Some(shown);
+                }))
+                .into()
+        })
+        .size(560.0, 320.0)
+        .toolbar(move || {
+            let l = l.clone();
+            Toolbar::new()
+                .item(
+                    ToolbarItem::button("Add")
+                        .icon(Icon::Add)
+                        .on_action(move || l.borrow_mut().push("add".into())),
+                )
+                .item(ToolbarItem::search("Search"))
+        }),
+    )
+}
+
+/// Review round 1, major 2: behind an in-window modal surface the bar is
+/// as the content there. Keys in it go nowhere and F6 does not reach it;
+/// clicks on its commands and its search field do nothing; UI Automation
+/// can neither invoke nor focus its commands. Once the modal closes, it
+/// works again.
+#[test]
+fn behind_a_modal_the_bar_takes_no_keys_clicks_or_automation() {
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+    use windows::Win32::UI::Accessibility::{
+        CUIAutomation, IUIAutomation, IUIAutomationInvokePattern, UIA_InvokePatternId,
+    };
+    let _serial = serial();
+    let log = Log::default();
+    let mut driver = start(modal_app(log.clone()));
+    let (add, search) = (item(&driver, "Add").id, search_id(&driver));
+    // The keyboard in the bar, on Add; then the dialog opens.
+    let name = nth(&driver, WidgetKind::TextInput, 0);
+    driver.perform(name, NativeAction::Focus);
+    driver.pump(SETTLE);
+    driver.key_press(W, Key::F(6), Modifiers::NONE).unwrap();
+    assert_eq!(driver.toolbar_focus(W), Some(ToolbarFocus::Item(add)));
+    let open = nth(&driver, WidgetKind::Button, 0);
+    driver.perform(open, NativeAction::Click);
+    driver.pump(SETTLE);
+    driver.take_events();
+    // Keys on the bar behind it go nowhere.
+    for key in [Key::Space, Key::Enter, Key::ArrowRight] {
+        driver.key_press(W, key, Modifiers::NONE).unwrap();
+    }
+    driver.pump(SETTLE);
+    assert!(log.borrow().is_empty(), "keys: {:?}", log.borrow());
+    // From the dialog's field, F6 does not go to the bar, and Space types.
+    let field = nth(&driver, WidgetKind::TextInput, 1);
+    driver.perform(field, NativeAction::Focus);
+    driver.pump(SETTLE);
+    driver.key_press(W, Key::F(6), Modifiers::NONE).unwrap();
+    assert_eq!(driver.toolbar_focus(W), None, "F6 stays in the dialog");
+    driver.key_press(W, Key::Space, Modifiers::NONE).unwrap();
+    driver.pump(SETTLE);
+    assert!(log.borrow().is_empty());
+    // Clicks.
+    driver.click_toolbar_item(W, add).unwrap();
+    driver
+        .click_slot(W, slot_of(&driver, search))
+        .expect("the click is delivered");
+    driver.pump(SETTLE);
+    assert!(log.borrow().is_empty(), "clicks: {:?}", log.borrow());
+    assert_eq!(
+        driver.toolbar_focus(W),
+        None,
+        "the search field takes no click"
+    );
+    assert!(actions(&mut driver).is_empty());
+    // UI Automation.
+    let bar = driver.toolbar_hwnd(W).unwrap();
+    // SAFETY: COM on this thread (the driver initialized it); calls on
+    // live objects.
+    let (invoked, focused) = unsafe {
+        let automation: IUIAutomation =
+            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).unwrap();
+        let root = automation.ElementFromHandle(bar).unwrap();
+        let first = automation
+            .RawViewWalker()
+            .unwrap()
+            .GetFirstChildElement(&root)
+            .unwrap();
+        assert_eq!(first.CurrentName().unwrap().to_string(), "Add");
+        let invoke: IUIAutomationInvokePattern =
+            first.GetCurrentPatternAs(UIA_InvokePatternId).unwrap();
+        (invoke.Invoke(), first.SetFocus())
+    };
+    driver.pump(SETTLE);
+    assert!(
+        invoked.is_err() && focused.is_err(),
+        "{invoked:?} {focused:?}"
+    );
+    assert!(log.borrow().is_empty(), "automation: {:?}", log.borrow());
+    assert_eq!(driver.toolbar_focus(W), None);
+    // The dialog closes: the bar works again.
+    let close = nth(&driver, WidgetKind::Button, 1);
+    driver.perform(close, NativeAction::Click);
+    driver.pump(SETTLE);
+    driver.click_toolbar_item(W, add).unwrap();
+    driver.pump(SETTLE);
+    assert_eq!(*log.borrow(), ["add"]);
+    assert!(driver.take_error().is_none());
+}
+
+/// Review round 1, major 5: a press dragged off its command (below the
+/// bar) and released there does nothing; dragged back on, it runs.
+#[test]
+fn a_press_dragged_off_a_command_does_nothing() {
+    let _serial = serial();
+    let log = Log::default();
+    let mut driver = start(bar_app(log.clone(), signal(false), signal(false), 640.0));
+    let root = driver.window_hwnd(W).unwrap();
+    let shared = driver.session().shared.clone();
+    let centre = super::command_bar::slot_screen_centre(&shared, W, Slot::Item(0)).unwrap();
+    let below = POINT {
+        x: centre.x,
+        y: centre.y + (60.0 * driver.window_scale(W)).round() as i32,
+    };
+    let at = |driver: &mut Win32TestDriver, p: POINT, msg: u32| {
+        driver
+            .mouse_at(root, p, msg, Modifiers::NONE)
+            .expect("delivered");
+    };
+    driver.take_events();
+    at(&mut driver, centre, WM_MOUSEMOVE);
+    at(&mut driver, centre, WM_LBUTTONDOWN);
+    at(&mut driver, below, WM_MOUSEMOVE);
+    at(&mut driver, below, WM_LBUTTONUP);
+    driver.pump(SETTLE);
+    assert!(
+        log.borrow().is_empty(),
+        "released off Add: {:?}",
+        log.borrow()
+    );
+    assert!(actions(&mut driver).is_empty());
+    at(&mut driver, centre, WM_LBUTTONDOWN);
+    at(&mut driver, below, WM_MOUSEMOVE);
+    at(&mut driver, centre, WM_MOUSEMOVE);
+    at(&mut driver, centre, WM_LBUTTONUP);
+    driver.pump(SETTLE);
+    assert_eq!(*log.borrow(), ["add"], "dragged back on, it runs");
+}
+
+/// Review round 1, major 6: the bar becomes a tab stop when the app
+/// enables its only command.
+#[test]
+fn enabling_the_only_command_makes_the_bar_a_tab_stop() {
+    let _serial = serial();
+    let on = signal(false);
+    let mut driver = start(
+        App::new().window(
+            Window::new("One", || {
+                Column::new()
+                    .child(TextInput::new().a11y_label("Name"))
+                    .into()
+            })
+            .size(400.0, 200.0)
+            .toolbar(move || {
+                Toolbar::new().item(ToolbarItem::button("Go").icon(Icon::Add).enabled(on))
+            }),
+        ),
+    );
+    let bar = driver.toolbar_hwnd(W).unwrap();
+    // SAFETY: plain query on a live window.
+    let stop = || unsafe { GetWindowLongW(bar, GWL_STYLE) } as u32 & WS_TABSTOP.0 != 0;
+    assert!(!stop(), "nothing to reach: not a tab stop");
+    driver.core().handle().setter(&on).set(true);
+    driver.pump(SETTLE);
+    assert!(stop(), "enabled: a tab stop");
+    // Shift+Tab from the content reaches it.
+    let name = nth(&driver, WidgetKind::TextInput, 0);
+    driver.perform(name, NativeAction::Focus);
+    driver.pump(SETTLE);
+    driver.key_press(W, Key::Tab, Modifiers::SHIFT).unwrap();
+    assert_eq!(
+        driver.toolbar_focus(W),
+        Some(ToolbarFocus::Item(items(&driver)[0].id))
+    );
+}
+
+/// Review round 1, major 6: narrowing the window collapses a focused
+/// search field; the focus goes to its search button.
+#[test]
+fn a_focused_search_field_that_collapses_hands_the_focus_to_its_button() {
+    let _serial = serial();
+    let mut driver = start(bar_app(Log::default(), signal(false), signal(false), 640.0));
+    let search = search_id(&driver);
+    driver.focus_search(W, search).unwrap();
+    driver.resize_window(W, 300.0, 260.0).unwrap();
+    driver.pump(SETTLE);
+    assert!(
+        matches!(
+            slot_of(&driver, search),
+            Slot::Search {
+                collapsed: true,
+                ..
+            }
+        ),
+        "collapsed"
+    );
+    assert_eq!(driver.toolbar_focus(W), Some(ToolbarFocus::Item(search)));
+}
+
+/// Review round 1, major 7: a replacement toolbar's search item gets its
+/// own, empty field; the old one's query is gone with it.
+#[test]
+fn a_replaced_search_item_gets_a_new_empty_field() {
+    let _serial = serial();
+    let generation = signal(0u32);
+    let mut driver = start(
+        App::new().window(
+            Window::new("Replace", || Text::new("x").into())
+                .size(500.0, 200.0)
+                .toolbar(move || {
+                    let _ = generation.get();
+                    Toolbar::new().item(ToolbarItem::search("Find"))
+                }),
+        ),
+    );
+    let old = search_id(&driver);
+    driver.type_in_toolbar_search(W, old, "abc").unwrap();
+    assert_eq!(driver.toolbar_search_text(W, old).as_deref(), Some("abc"));
+    driver.core().handle().setter(&generation).set(1);
+    driver.pump(SETTLE);
+    let new = search_id(&driver);
+    assert_ne!(new, old, "a new item");
+    assert_eq!(driver.toolbar_search_text(W, new).as_deref(), Some(""));
+    assert_eq!(driver.toolbar_search_text(W, old), None);
+}
+
+/// Review round 1, major 7: two search items each have their own field:
+/// typing, the app's writes and focus requests reach the right one, and
+/// Tab goes from one to the next.
+#[test]
+fn each_search_item_has_its_own_field() {
+    let _serial = serial();
+    let (names, places) = (signal(String::new()), signal(String::new()));
+    let handle = FocusHandle::new();
+    let log = Log::default();
+    let (la, lb) = (log.clone(), log.clone());
+    let (h, button_handle) = (handle.clone(), handle.clone());
+    let mut driver = start(
+        App::new().window(
+            Window::new("Two", move || {
+                let h = button_handle.clone();
+                Column::new()
+                    .child(TextInput::new().a11y_label("Name"))
+                    .child(Button::new("Find places").on_click(move || h.focus()))
+                    .into()
+            })
+            .size(640.0, 200.0)
+            .toolbar(move || {
+                let (la, lb) = (la.clone(), lb.clone());
+                Toolbar::new()
+                    .item(
+                        ToolbarItem::search("Names")
+                            .text(names)
+                            .on_change(move |t| la.borrow_mut().push(format!("names {t}"))),
+                    )
+                    .item(
+                        ToolbarItem::search("Places")
+                            .text(places)
+                            .focus_handle(&h)
+                            .on_change(move |t| lb.borrow_mut().push(format!("places {t}"))),
+                    )
+            }),
+        ),
+    );
+    let ids: Vec<_> = items(&driver).iter().map(|i| i.id).collect();
+    let (a, b) = (ids[0], ids[1]);
+    assert_ne!(field_hwnd(&driver, a), field_hwnd(&driver, b));
+    driver.type_in_toolbar_search(W, b, "x").unwrap();
+    assert_eq!(*log.borrow(), ["places x"]);
+    assert_eq!(driver.toolbar_search_text(W, a).as_deref(), Some(""));
+    driver.core().handle().setter(&names).set("hello".into());
+    driver.pump(SETTLE);
+    assert_eq!(driver.toolbar_search_text(W, a).as_deref(), Some("hello"));
+    assert_eq!(driver.toolbar_search_text(W, b).as_deref(), Some("x"));
+    // The app focuses the second.
+    let name = nth(&driver, WidgetKind::TextInput, 0);
+    driver.perform(name, NativeAction::Focus);
+    driver.pump(SETTLE);
+    let find = nth(&driver, WidgetKind::Button, 0);
+    driver.perform(find, NativeAction::Click);
+    driver.pump(SETTLE);
+    assert_eq!(driver.toolbar_focus(W), Some(ToolbarFocus::SearchField(b)));
+    // Tab order: the first field, then the second.
+    driver.key_press(W, Key::Tab, Modifiers::SHIFT).unwrap();
+    assert_eq!(driver.toolbar_focus(W), Some(ToolbarFocus::SearchField(a)));
+    driver.key_press(W, Key::Tab, Modifiers::NONE).unwrap();
+    assert_eq!(driver.toolbar_focus(W), Some(ToolbarFocus::SearchField(b)));
+    // Return submits the one that has the focus.
+    driver.take_events();
+    driver.key_press(W, Key::Enter, Modifiers::NONE).unwrap();
+    assert_eq!(actions(&mut driver), [b]);
+}
+
+/// Review round 1, major 4: while the input method composes in a search
+/// field, Return and Escape are its own (no submit, the opened field stays
+/// open), nothing provisional is reported, and the app's write waits: a
+/// cancelled composition shows it, a committed one reports the user's
+/// text once.
+#[test]
+fn a_composition_in_the_search_field_owns_its_keys_and_holds_app_writes() {
+    let _serial = serial();
+    let query = signal(String::new());
+    let log = Log::default();
+    let l = log.clone();
+    let mut driver = start(
+        App::new().window(
+            Window::new("Ime", || Text::new("x").into())
+                .size(400.0, 200.0)
+                .toolbar(move || {
+                    let l = l.clone();
+                    Toolbar::new()
+                        // Narrow enough that the search collapses: once
+                        // opened, Escape would close it.
+                        .item(ToolbarItem::button("Alpha"))
+                        .item(ToolbarItem::button("Bravo"))
+                        .item(ToolbarItem::button("Charlie"))
+                        .item(ToolbarItem::button("Delta"))
+                        .item(
+                            ToolbarItem::search("Find")
+                                .text(query)
+                                .on_change(move |t| l.borrow_mut().push(t)),
+                        )
+                }),
+        ),
+    );
+    let search = search_id(&driver);
+    // Open the collapsed field if the bar is too narrow for it.
+    driver.focus_search(W, search).unwrap();
+    let opened = {
+        let st = driver.session().shared.state.borrow();
+        st.windows[&W.0].bar.as_ref().unwrap().expanded == Some(search)
+    };
+    assert!(opened, "the collapsed search opened over the bar");
+    driver.take_events();
+    driver.compose_in_toolbar_search(W, search, "ni").unwrap();
+    assert!(log.borrow().is_empty(), "provisional text is not reported");
+    driver.key_press(W, Key::Enter, Modifiers::NONE).unwrap();
+    driver.key_press(W, Key::Escape, Modifiers::NONE).unwrap();
+    driver.pump(SETTLE);
+    assert!(
+        actions(&mut driver).is_empty(),
+        "Return is the input method's"
+    );
+    assert_eq!(
+        driver.toolbar_focus(W),
+        Some(ToolbarFocus::SearchField(search)),
+        "Escape is the input method's"
+    );
+    // The app writes while composing: held.
+    driver.core().handle().setter(&query).set("x".into());
+    driver.pump(SETTLE);
+    assert_eq!(driver.toolbar_search_text(W, search).as_deref(), Some("ni"));
+    // Cancelled: the app's text shows, not reported back.
+    driver.end_toolbar_composition(W, search, None, "").unwrap();
+    assert_eq!(driver.toolbar_search_text(W, search).as_deref(), Some("x"));
+    assert!(log.borrow().is_empty(), "{:?}", log.borrow());
+    // Committed: the user's text, reported once.
+    driver.compose_in_toolbar_search(W, search, "ka").unwrap();
+    driver
+        .end_toolbar_composition(W, search, Some("か"), "x")
+        .unwrap();
+    assert_eq!(driver.toolbar_search_text(W, search).as_deref(), Some("か"));
+    assert_eq!(*log.borrow(), ["か"]);
+    // Return submits again once the composition is over.
+    driver.key_press(W, Key::Enter, Modifiers::NONE).unwrap();
+    assert_eq!(actions(&mut driver), [search]);
+}

@@ -192,6 +192,10 @@ fn frame_px(dpi: u32) -> i32 {
 /// top frame on a restored window (whose client starts at the window's
 /// top edge, so the band covers where the top border and the caption
 /// were). A maximised window's client already starts below its frame.
+pub(super) fn band_height_px(hwnd: HWND, dpi: u32) -> i32 {
+    band_px(hwnd, dpi)
+}
+
 fn band_px(hwnd: HWND, dpi: u32) -> i32 {
     // SAFETY: plain metric query.
     let caption = unsafe { GetSystemMetricsForDpi(SM_CYCAPTION, dpi) };
@@ -314,7 +318,11 @@ pub(super) fn refresh(shared: &Rc<Shared>, hwnd: HWND) {
     unsafe {
         let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
     }
-    let insets = measure(hwnd, style, dpi);
+    let mut insets = measure(hwnd, style, dpi);
+    if custom(style, hwnd) {
+        // A command bar lies under the band, over the content.
+        insets.top += super::command_bar::inset_pt(&shared.state.borrow(), id);
+    }
     let changed = {
         let mut st = shared.state.borrow_mut();
         st.windows

@@ -78,7 +78,7 @@ fn hit(hwnd: HWND, at: POINT) -> u32 {
 }
 
 /// The frame the user sees, on the screen (DWM's extended frame bounds).
-fn visible_frame(hwnd: HWND) -> RECT {
+pub(super) fn visible_frame(hwnd: HWND) -> RECT {
     let mut rect = screen_rect(hwnd);
     // SAFETY: rect is a RECT, as the attribute is.
     unsafe {
@@ -94,7 +94,7 @@ fn visible_frame(hwnd: HWND) -> RECT {
 
 /// The primary display's work area: with no window active as the window
 /// opens, a placed window opens there.
-fn primary_work_area() -> RECT {
+pub(super) fn primary_work_area() -> RECT {
     // SAFETY: plain monitor queries.
     unsafe {
         let monitor = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);

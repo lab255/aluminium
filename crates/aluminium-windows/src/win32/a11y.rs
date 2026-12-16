@@ -522,6 +522,14 @@ fn names_itself(kind: WidgetKind) -> bool {
     )
 }
 
+/// Give a window that is not a widget (the command bar's search field) an
+/// accessible name.
+pub(super) fn name_window(shared: &Shared, hwnd: HWND, name: &str) {
+    if let Some(services) = services(shared) {
+        set_str(&services, hwnd, PROPID_ACC_NAME, non_empty(name));
+    }
+}
+
 fn non_empty(s: &str) -> Option<&str> {
     (!s.is_empty()).then_some(s)
 }

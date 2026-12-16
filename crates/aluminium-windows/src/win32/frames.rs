@@ -92,9 +92,13 @@ pub(super) fn flush_frames(shared: &Rc<Shared>) {
                 let w = st.widgets.get(&id.0)?;
                 let dpi = st.windows.get(&w.window.0).map(|d| d.dpi).unwrap_or(96);
                 // Frames inside a scroll are relative to the (unscrolled)
-                // content origin; subtract the parent's current offset.
+                // content origin; subtract the parent's current offset. A
+                // window's content starts below its command bar.
                 let (parent, scroll_offset_px) = match w.parent {
-                    NativeParent::Window(win) => (st.windows.get(&win.0)?.hwnd, 0),
+                    NativeParent::Window(win) => (
+                        st.windows.get(&win.0)?.hwnd,
+                        -super::command_bar::content_top_px(&st, win),
+                    ),
                     NativeParent::SurfaceContent(s) => (st.widgets.get(&s.0)?.hwnd, 0),
                     NativeParent::ScrollContent(s) => {
                         let p = st.widgets.get(&s.0)?;

@@ -77,6 +77,8 @@
 
 mod capabilities;
 #[cfg(any(target_os = "windows", test))]
+mod command_bar_logic;
+#[cfg(any(target_os = "windows", test))]
 mod logic;
 #[cfg(any(target_os = "windows", test))]
 mod menu_logic;
@@ -89,6 +91,8 @@ mod win32;
 pub use win32::driver::Win32TestDriver;
 #[cfg(target_os = "windows")]
 pub use win32::driver_kinds::StatusItemReadback;
+#[cfg(target_os = "windows")]
+pub use win32::driver_toolbar::{ToolbarFocus, ToolbarItemReadback};
 #[cfg(target_os = "windows")]
 pub use win32::log_view::LogStats;
 
@@ -151,7 +155,14 @@ mod capability_tests {
     fn the_declared_capabilities_include_phase_d() {
         let c = super::WindowsBackend::capabilities();
         assert!(c.window_insets && c.font_weights && c.line_height && c.surface_button_roles);
-        assert!(!c.toolbars);
+    }
+
+    /// Phase 5b-6: the toolbar is the backend's own command bar, so the
+    /// core no longer composes it from widgets on Windows.
+    #[test]
+    fn the_toolbar_is_a_native_command_bar() {
+        let c = super::WindowsBackend::capabilities();
+        assert!(c.toolbars && c.toolbar_search_control);
     }
 
     /// WS-5D3, after WS-2C (#47): themed surfaces take a shortcut and

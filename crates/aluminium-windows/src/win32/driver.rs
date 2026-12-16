@@ -19,8 +19,8 @@ use aluminium_core::inspect::{
 };
 use aluminium_core::protocol::{
     Appearance, ButtonStyle, ControlSize, CursorKind, Environment, Event, Key, Modifiers,
-    NativeParent, PointerButton, Rect, StatusItemId, TextMeasurer, Truncation, WidgetId,
-    WidgetKind, WindowId,
+    NativeParent, PointerButton, Rect, StatusItemId, TextMeasurer, ToolbarItemId, Truncation,
+    WidgetId, WidgetKind, WindowId,
 };
 use aluminium_core::{AluError, App, UiCore};
 
@@ -133,6 +133,7 @@ impl Win32TestDriver {
         *session.shared.dialog_responses.borrow_mut() = Some(Default::default());
         // Likewise a context menu nobody armed an answer for is dismissed.
         *session.shared.context_responses.borrow_mut() = Some(Default::default());
+        *session.shared.bar_menu_responses.borrow_mut() = Some(Default::default());
         // And an alert nobody armed an answer for is dismissed.
         *session.shared.alert_responses.borrow_mut() = Some(Default::default());
         // Pages report what they receive (`page_messages`). Web views get
@@ -442,7 +443,11 @@ impl Win32TestDriver {
         let dpi = st.windows.get(&w.window.0).map_or(96, |d| d.dpi);
         let window = st.windows.get(&w.window.0)?;
         let (parent, scroll_offset_px) = match w.parent {
-            NativeParent::Window(win) => (st.windows.get(&win.0)?.hwnd, 0),
+            // The window's content starts below its command bar.
+            NativeParent::Window(win) => (
+                st.windows.get(&win.0)?.hwnd,
+                -super::command_bar::content_top_px(&st, win),
+            ),
             NativeParent::SurfaceContent(s) => (st.widgets.get(&s.0)?.hwnd, 0),
             NativeParent::ScrollContent(s) => {
                 let p = st.widgets.get(&s.0)?;
@@ -489,7 +494,7 @@ impl Win32TestDriver {
         let edge = |px: i32| (f64::from(px) / scale) as f32;
         let (left, top) = (edge(corners[0].x), edge(corners[0].y));
         let (origin_x, origin_y) = if in_window {
-            (0.0, 0.0)
+            (0.0, edge(super::command_bar::content_top_px(&st, w.window)))
         } else {
             (edge(corners[2].x), edge(corners[2].y - scroll_offset_px))
         };
@@ -503,7 +508,7 @@ impl Win32TestDriver {
 
     /// Replace an EDIT's text as typing would: select everything, then
     /// replace the selection (undoable, raises `EN_CHANGE` once).
-    fn type_into(&self, hwnd: HWND, text: &str) {
+    pub(super) fn type_into(&self, hwnd: HWND, text: &str) {
         let text_w = wide(text);
         // SAFETY: hwnd is a live EDIT; the string outlives the call.
         unsafe {
@@ -579,7 +584,7 @@ fn mouse_lparam(x: i32, y: i32) -> LPARAM {
 }
 
 /// Make the top-level window holding `hwnd` this thread's active window.
-fn activate_root(hwnd: HWND) {
+pub(super) fn activate_root(hwnd: HWND) {
     // SAFETY: plain window-manager calls on a live window of this thread.
     unsafe {
         let root = GetAncestor(hwnd, GA_ROOT);
@@ -683,10 +688,16 @@ impl BackendTestDriver for Win32TestDriver {
             IsWindowVisible(hwnd).as_bool()
         };
         let insets = super::chrome::insets(&self.session.shared, window);
+        // The content's size: under a standard title bar the command bar
+        // is above the content, not in it.
+        let bar = {
+            let st = self.session.shared.state.borrow();
+            super::command_bar::content_top_px(&st, window)
+        };
         let mut snapshot = WindowSnapshot::new(
             get_window_text(hwnd),
             (client.right - client.left) as f32 / scale,
-            (client.bottom - client.top) as f32 / scale,
+            (client.bottom - client.top - bar).max(0) as f32 / scale,
         );
         snapshot.open = open;
         snapshot.scale = scale;
@@ -699,6 +710,11 @@ impl BackendTestDriver for Win32TestDriver {
             .window_hwnd(window)
             .ok_or_else(|| format!("no window {}", window.0))?;
         let scale = self.window_scale(window);
+        // `height` is the content's: a command bar above it comes on top.
+        let bar = {
+            let st = self.session.shared.state.borrow();
+            super::command_bar::content_top_px(&st, window)
+        };
         let (mut outer, mut client) = (RECT::default(), RECT::default());
         // SAFETY: plain queries and a resize of a live window of this
         // thread; SetWindowPos sends WM_SIZE as a user's drag does.
@@ -713,7 +729,7 @@ impl BackendTestDriver for Win32TestDriver {
                 0,
                 0,
                 (width * scale).round() as i32 + extra_w,
-                (height * scale).round() as i32 + extra_h,
+                (height * scale).round() as i32 + bar + extra_h,
                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
             )
             .map_err(|e| e.to_string())?;
@@ -870,6 +886,10 @@ impl BackendTestDriver for Win32TestDriver {
 
     fn click_status_item(&mut self, id: StatusItemId, button: PointerButton) -> DriverResult {
         self.click_status_item_with(id, button)
+    }
+
+    fn click_toolbar_item(&mut self, window: WindowId, item: ToolbarItemId) -> DriverResult {
+        self.click_toolbar(window, item)
     }
 
     fn simulate_quit_request(&mut self) -> DriverResult<bool> {
@@ -1144,7 +1164,7 @@ impl BackendTestDriver for Win32TestDriver {
 }
 
 /// How long a hook pumps to deliver what it posted.
-const HOOK_SETTLE: Duration = Duration::from_millis(100);
+pub(super) const HOOK_SETTLE: Duration = Duration::from_millis(100);
 
 /// The conformance suite's driver hooks (`aluminium_testkit::native::hooks`).
 /// Each sends its input through the message queue the way Windows
@@ -1180,6 +1200,8 @@ impl Win32TestDriver {
         unsafe {
             let _ = ScreenToClient(root, &mut point);
         }
+        // Window space is the content's: below the command bar.
+        point.y -= super::command_bar::content_top_px(&self.session.shared.state.borrow(), window);
         Ok((window, (point.x as f32 / scale, point.y as f32 / scale)))
     }
 
@@ -1433,9 +1455,11 @@ impl Win32TestDriver {
             .window_hwnd(window)
             .ok_or_else(|| format!("no window {window:?}"))?;
         let scale = self.window_scale(window);
+        // Window space is the content's: below the command bar.
+        let top = super::command_bar::content_top_px(&self.session.shared.state.borrow(), window);
         let mut point = POINT {
             x: (x * scale).round() as i32,
-            y: (y * scale).round() as i32,
+            y: (y * scale).round() as i32 + top,
         };
         // SAFETY: point is valid for reads and writes.
         unsafe {
@@ -1452,6 +1476,20 @@ impl Win32TestDriver {
         modifiers: Modifiers,
     ) -> Result<(), String> {
         let (screen, root) = self.screen_point(window, at)?;
+        self.mouse_at(root, screen, msg, modifiers)
+            .map_err(|()| format!("the point {at:?} is not over {window:?}"))
+    }
+
+    /// Post mouse message `msg` at screen point `screen` to whatever is
+    /// there in top-level window `root` (or has the capture), the cursor
+    /// moved there first; `Err` when the point is not over `root`.
+    pub(super) fn mouse_at(
+        &mut self,
+        root: HWND,
+        screen: POINT,
+        msg: u32,
+        modifiers: Modifiers,
+    ) -> Result<(), ()> {
         activate_root(root);
         self.driving_pointer = true;
         // SAFETY: plain cursor and hit-test calls; posting to a live window
@@ -1477,7 +1515,7 @@ impl Win32TestDriver {
             };
             let ours = GetAncestor(target, GA_ROOT) == root || !capture.0.is_null();
             if target.0.is_null() || !ours {
-                return Err(format!("the point {at:?} is not over {window:?}"));
+                return Err(());
             }
             let mut client = screen;
             let _ = ScreenToClient(target, &mut client);
@@ -1831,6 +1869,18 @@ const MN_GETHMENU: u32 = 0x01E1;
 /// drive it. An item that cannot be reached (a disabled one, which the
 /// keyboard skips) dismisses the menu instead, so the loop always ends.
 pub(super) fn answer_context_menu(path: Option<Vec<String>>) {
+    answer_popup(path.map(|p| p.into_iter().map(MenuPick::Title).collect()));
+}
+
+/// One step of a path through a popup menu: an item by its title, or by
+/// its command id (which tells apart items with the same title).
+pub(super) enum MenuPick {
+    Title(String),
+    Command(u32),
+}
+
+/// As [`answer_context_menu`], each step by title or command id.
+pub(super) fn answer_popup(path: Option<Vec<MenuPick>>) {
     #[cfg(test)]
     let before = BEFORE_MENU_ANSWER.with(|b| b.borrow_mut().take());
     std::thread::spawn(move || {
@@ -1894,10 +1944,11 @@ pub(super) fn popup_menu_items(popup: HWND) -> Vec<String> {
     }
 }
 
-fn answer_menu(path: Option<&[String]>, timeout: Duration) -> bool {
+fn answer_menu(path: Option<&[MenuPick]>, timeout: Duration) -> bool {
     use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetMenuItemCount, GetMenuState, GetMenuStringW, GetSubMenu, HMENU, MF_BYPOSITION, MF_HILITE,
+        GetMenuItemCount, GetMenuItemID, GetMenuState, GetMenuStringW, GetSubMenu, HMENU,
+        MF_BYPOSITION, MF_HILITE,
     };
     let deadline = Instant::now() + timeout;
     let menu_of = |hwnd: HWND| {
@@ -1934,14 +1985,17 @@ fn answer_menu(path: Option<&[String]>, timeout: Duration) -> bool {
         return true;
     };
     let mut hmenu = menu_of(window);
-    for (level, title) in path.iter().enumerate() {
+    for (level, pick) in path.iter().enumerate() {
         // SAFETY: menu queries on a live menu of this process.
         let count = unsafe { GetMenuItemCount(Some(hmenu)) }.max(0) as u32;
-        let position = (0..count).find(|&i| {
-            let mut buf = [0u16; 256];
-            let len = unsafe { GetMenuStringW(hmenu, i, Some(&mut buf), MF_BYPOSITION) }.max(0);
-            crate::menu_logic::title_of_label(&String::from_utf16_lossy(&buf[..len as usize]))
-                == *title
+        let position = (0..count).find(|&i| match pick {
+            MenuPick::Title(title) => {
+                let mut buf = [0u16; 256];
+                let len = unsafe { GetMenuStringW(hmenu, i, Some(&mut buf), MF_BYPOSITION) }.max(0);
+                crate::menu_logic::title_of_label(&String::from_utf16_lossy(&buf[..len as usize]))
+                    == *title
+            }
+            MenuPick::Command(command) => (unsafe { GetMenuItemID(hmenu, i as i32) }) == *command,
         });
         let Some(position) = position else {
             escape(window);
