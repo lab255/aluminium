@@ -317,8 +317,8 @@ pub const CASES: &[Case] = &[
         popover_larger_than_its_window_neither_grows_it_nor_sticks,
     ),
     (
-        "popover_takes_the_focus_in_and_leaves_it_cleared",
-        popover_takes_the_focus_in_and_leaves_it_cleared,
+        "popover_takes_the_focus_in_and_gives_it_back_to_its_anchor",
+        popover_takes_the_focus_in_and_gives_it_back_to_its_anchor,
     ),
     (
         "popover_a_drop_down_in_it_opens_and_closes_by_itself",
@@ -2909,11 +2909,11 @@ fn popover_larger_than_its_window_neither_grows_it_nor_sticks() {
     }
 }
 
-/// Tab goes into the popover's controls. Once it goes, the focus is cleared
-/// (nothing asks the backend to put it anywhere), and Tab starts with the
-/// window's first control. (GTK's own popover gives the focus back to what
-/// had it before. Here that is the core's to do, for every backend.)
-fn popover_takes_the_focus_in_and_leaves_it_cleared() {
+/// Tab goes into the popover's controls. Once it goes, the focus goes back
+/// to its anchor, as GTK's own popover gives it back to what had it before
+/// (the core does it, for every backend, since phase 5b-7), and Tab goes on
+/// from there.
+fn popover_takes_the_focus_in_and_gives_it_back_to_its_anchor() {
     let mut driver = boot(
         App::new().window(
             Window::new("Focus", || {
@@ -2945,10 +2945,10 @@ fn popover_takes_the_focus_in_and_leaves_it_cleared() {
     let typed = driver.snapshot(field).and_then(|s| s.text);
     assert_eq!(typed.as_deref(), Some("hi"));
     key(&mut driver, Key::Escape);
-    assert_eq!(driver.focused(), None, "cleared");
+    assert_eq!(driver.focused(), Some(edit), "back to its anchor");
     let other = find_text(&driver, "Other").expect("Other");
     key(&mut driver, Key::Tab);
-    assert_eq!(driver.focused(), Some(other), "in the window again");
+    assert_eq!(driver.focused(), Some(other), "Tab goes on from it");
 }
 
 /// A drop-down in a popover opens its list (a popup of GTK's own) above it.

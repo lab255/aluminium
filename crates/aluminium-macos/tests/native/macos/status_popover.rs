@@ -91,14 +91,26 @@ fn popover_app(dismissal: Dismissal) -> (MacosTestDriver, StatusItemId, Shown) {
 }
 
 /// Click the item and wait for its panel to be key.
-fn open(driver: &mut MacosTestDriver, item: StatusItemId) -> Retained<NSWindow> {
+fn open(driver: &mut MacosTestDriver, item: StatusItemId, shown: &Shown) -> Retained<NSWindow> {
     driver
         .click_status_item(item, PointerButton::Primary)
         .expect("the item takes the click");
     let key = driver.pump_until(Duration::from_secs(5), |d| {
         d.window(PANEL).is_some_and(|w| w.isKeyWindow())
     });
-    let panel = driver.window(PANEL).expect("the popover's window opened");
+    let app = objc2_app_kit::NSApplication::sharedApplication(mtm());
+    let panel = driver.window(PANEL).unwrap_or_else(|| {
+        // Which step failed: the click, or the panel closed again (it
+        // lost key, which closes it).
+        let handle = shown.handle.borrow();
+        panic!(
+            "the popover's window opened: handler ran {}, open {:?}, dismissed {}, app active {}",
+            handle.is_some(),
+            handle.as_ref().map(|h| h.is_open()),
+            shown.dismissed.get(),
+            app.isActive()
+        )
+    });
     assert!(key, "the panel is key");
     panel
 }
@@ -108,7 +120,7 @@ fn open(driver: &mut MacosTestDriver, item: StatusItemId) -> Retained<NSWindow> 
 /// for it, so it does not take the keyboard from the next test's panel.
 fn await_previous_app(driver: &mut MacosTestDriver) {
     let app = objc2_app_kit::NSApplication::sharedApplication(mtm());
-    driver.pump_until(Duration::from_secs(1), |_| !app.isActive());
+    driver.pump_until(Duration::from_secs(3), |_| !app.isActive());
 }
 
 /// The item's button on screen, while it is shown.
@@ -132,7 +144,7 @@ fn a_status_items_popover_is_a_dialog_panel_hanging_from_the_item() {
     // Where the item is as the panel opens: the system may place a test
     // process's item only later, and the panel is placed once.
     let before = button_frame(&driver, item);
-    let panel = open(&mut driver, item);
+    let panel = open(&mut driver, item, &shown);
     assert!(
         !panel.styleMask().contains(NSWindowStyleMask::Titled),
         "no title bar"
@@ -172,13 +184,16 @@ fn a_status_items_popover_is_a_dialog_panel_hanging_from_the_item() {
     // work area); centred when the button was not on screen as it opened.
     let frame = panel.frame();
     let area = panel.screen().expect("on a display").visibleFrame();
+    // 4 pt below the button, but no higher than the work area's top (a
+    // menu bar taller than the button's place in it, as on CI's runner).
     let hangs = |button: NSRect| {
-        let gap = button.origin.y - (frame.origin.y + frame.size.height);
+        let top = (button.origin.y - 4.0).min(area.origin.y + area.size.height);
         let lead = button
             .origin
             .x
             .min(area.origin.x + area.size.width - frame.size.width);
-        (gap - 4.0).abs() < 1.0 && (frame.origin.x - lead).abs() < 1.0
+        ((frame.origin.y + frame.size.height) - top).abs() < 1.0
+            && (frame.origin.x - lead).abs() < 1.0
     };
     // Centred as AppKit centres: a little above the middle of the work
     // area.
@@ -212,7 +227,7 @@ fn a_status_items_popover_is_a_dialog_panel_hanging_from_the_item() {
 
 fn a_status_items_popover_closes_when_another_window_takes_key() {
     let (mut driver, item, shown) = popover_app(Dismissal::OutsideOrEscape);
-    let _panel = open(&mut driver, item);
+    let _panel = open(&mut driver, item, &shown);
     let host = driver.window(HOST).expect("the host window");
     host.makeKeyAndOrderFront(None);
     let closed = driver.pump_until(Duration::from_secs(5), |d| d.window(PANEL).is_none());
@@ -224,7 +239,7 @@ fn a_status_items_popover_closes_when_another_window_takes_key() {
 
 fn a_popover_that_escape_only_dismisses_stays_when_it_loses_key() {
     let (mut driver, item, shown) = popover_app(Dismissal::EscapeOnly);
-    let panel = open(&mut driver, item);
+    let panel = open(&mut driver, item, &shown);
     let host = driver.window(HOST).expect("the host window");
     host.makeKeyAndOrderFront(None);
     driver.run_for(Duration::from_millis(300));
@@ -244,7 +259,7 @@ fn a_popover_that_escape_only_dismisses_stays_when_it_loses_key() {
 
 fn a_popover_stays_where_it_opened_when_its_item_goes_away() {
     let (mut driver, item, shown) = popover_app(Dismissal::OutsideOrEscape);
-    let panel = open(&mut driver, item);
+    let panel = open(&mut driver, item, &shown);
     let before = panel.frame();
     driver.apply(vec![Mutation::SetStatusItem {
         id: item,
