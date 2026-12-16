@@ -1,9 +1,14 @@
-//! The Windows and GNOME presets' control metrics ([`PresetMetrics`]) are
-//! the backends' own, as measured on the platform: this starts the native
-//! backend with its measured metrics and compares the font-independent
-//! parts (the label's chrome and every control's alignment insets) with the
-//! preset, printing the whole table. macOS's preset is the core's
-//! `DefaultMetrics`, which are AppKit's (checked by the AppKit tests).
+//! The Windows and GNOME presets' control metrics ([`PresetMetrics`])
+//! against the backends' own, as measured on the platform: this starts the
+//! native backend and compares every dimension the preset claims to model
+//! (see [`PresetMetrics`]): each control's visible edges (alignment
+//! insets), the label's chrome, each control's height at the body size,
+//! and the switch's width. The widths of the other controls are the core
+//! default's on purpose and are only printed. A difference the preset
+//! makes on purpose, or one left to phase 5c, is declared in [`KNOWN`]
+//! with its reason; any other difference fails, and so does a declared
+//! one that has gone. macOS's preset is the core's `DefaultMetrics`, which
+//! are AppKit's (checked by the AppKit tests).
 //!
 //! Its own harness: GTK must run on the main thread.
 
@@ -81,14 +86,161 @@ mod native {
         )
     }
 
+    /// A dimension the preset claims to model.
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Dim {
+        /// The visible edges inside the frame.
+        Insets,
+        /// A label's chrome.
+        LabelChrome,
+        /// The frame's height at the body size.
+        Height,
+        /// A switch's width.
+        Width,
+    }
+
+    /// The preset differs from the backend here on purpose.
+    const DELIBERATE: &str = "deliberate";
+    /// Left to phase 5c (preset or backend: which is right is 5c's call).
+    const PHASE_5C: &str = "phase 5c";
+
+    /// The differences known, with their reasons.
+    const KNOWN: &[(Preset, WidgetKind, Dim, &str, &str)] = &[
+        // A check box or radio row is laid out at the platform's
+        // hit-target height, as the polish hit-target check requires; the
+        // native control is its indicator's size.
+        (
+            Preset::Windows,
+            WidgetKind::Checkbox,
+            Dim::Height,
+            DELIBERATE,
+            "a row at Fluent's 32 pt hit target",
+        ),
+        (
+            Preset::Windows,
+            WidgetKind::RadioGroup,
+            Dim::Height,
+            DELIBERATE,
+            "a row at Fluent's 32 pt hit target",
+        ),
+        (
+            Preset::Gnome,
+            WidgetKind::Checkbox,
+            Dim::Height,
+            DELIBERATE,
+            "a row at Adwaita's 34 pt hit target",
+        ),
+        (
+            Preset::Windows,
+            WidgetKind::Switch,
+            Dim::Height,
+            DELIBERATE,
+            "at Fluent's 32 pt hit target",
+        ),
+        (
+            Preset::Gnome,
+            WidgetKind::Switch,
+            Dim::Height,
+            DELIBERATE,
+            "at Adwaita's 34 pt hit target",
+        ),
+        // The Win32 backend draws Fluent controls at Win32 sizes (26 to
+        // 28 pt), below WinUI 3's 32 pt standard the preset models.
+        (
+            Preset::Windows,
+            WidgetKind::Button,
+            Dim::Height,
+            PHASE_5C,
+            "Win32 measures 28, Fluent's standard is 32",
+        ),
+        (
+            Preset::Windows,
+            WidgetKind::Select,
+            Dim::Height,
+            PHASE_5C,
+            "Win32 measures 28, Fluent's standard is 32",
+        ),
+        (
+            Preset::Windows,
+            WidgetKind::TextInput,
+            Dim::Height,
+            PHASE_5C,
+            "Win32 measures 26, Fluent's standard is 32",
+        ),
+        (
+            Preset::Windows,
+            WidgetKind::NumberInput,
+            Dim::Height,
+            PHASE_5C,
+            "Win32 measures 26, Fluent's standard is 32",
+        ),
+        (
+            Preset::Windows,
+            WidgetKind::Slider,
+            Dim::Height,
+            PHASE_5C,
+            "Win32 measures 24, Fluent's standard is 32",
+        ),
+        (
+            Preset::Windows,
+            WidgetKind::Switch,
+            Dim::Width,
+            PHASE_5C,
+            "Win32 measures 48, the preset 40",
+        ),
+        (
+            Preset::Gnome,
+            WidgetKind::Switch,
+            Dim::Width,
+            PHASE_5C,
+            "GTK measures 46, the preset 40",
+        ),
+        (
+            Preset::Gnome,
+            WidgetKind::RadioGroup,
+            Dim::Height,
+            PHASE_5C,
+            "GTK's radio row is 35, Adwaita's 34",
+        ),
+        (
+            Preset::Gnome,
+            WidgetKind::ProgressBar,
+            Dim::Height,
+            PHASE_5C,
+            "GTK's bar is 8, the preset 12",
+        ),
+    ];
+
+    /// One line of the body font, as the headless heuristic measures it
+    /// (the preset's own `line`).
+    fn line(body: f32) -> f32 {
+        (body * 1.4).ceil()
+    }
+
+    /// The frame's height at the body size, as layout gives it: the default
+    /// height, or one line of text plus the chrome.
+    fn height(m: &ControlMetrics, body: f32) -> f32 {
+        m.default_height.unwrap_or(line(body) + m.chrome.height)
+    }
+
+    /// The dimension's value, for the kinds the preset models it for.
+    fn value(dim: Dim, kind: WidgetKind, m: &ControlMetrics, body: f32) -> Option<String> {
+        match dim {
+            Dim::Insets => Some(format!("{:?}", m.alignment_insets)),
+            Dim::LabelChrome => (kind == WidgetKind::Label).then(|| format!("{}", m.chrome.width)),
+            Dim::Height => (kind != WidgetKind::Label).then(|| format!("{}", height(m, body))),
+            Dim::Width => (kind == WidgetKind::Switch).then(|| format!("{:?}", m.default_width)),
+        }
+    }
+
     pub fn run() -> ExitCode {
         let (preset, native) = measured();
         let model = PresetMetrics::new(preset);
+        let (native_body, preset_body) = (native.body_font().size, model.body_font().size);
         let mut failed = 0;
         println!(
-            "preset metrics ({}): body {}",
+            "preset metrics ({}): body {native_body} (preset {preset_body})",
             preset.name(),
-            native.body_font().size
         );
         for kind in KINDS {
             let n = native.control_metrics(kind, ControlSize::Regular);
@@ -98,17 +250,39 @@ mod native {
                 row(&n),
                 row(&p)
             );
-            let label_chrome_ok = kind != WidgetKind::Label || n.chrome == p.chrome;
-            if n.alignment_insets != p.alignment_insets || !label_chrome_ok {
-                println!("    MISMATCH");
-                failed += 1;
+            for dim in [Dim::Insets, Dim::LabelChrome, Dim::Height, Dim::Width] {
+                let (Some(have), Some(want)) = (
+                    value(dim, kind, &n, native_body),
+                    value(dim, kind, &p, preset_body),
+                ) else {
+                    continue;
+                };
+                let known = KNOWN
+                    .iter()
+                    .find(|k| k.0 == preset && k.1 == kind && k.2 == dim);
+                match (have == want, known) {
+                    (true, None) => {}
+                    (false, Some((.., why, reason))) => {
+                        println!("    {dim:?}: backend {have}, preset {want} ({why}: {reason})")
+                    }
+                    (false, None) => {
+                        println!("    MISMATCH {dim:?}: backend {have}, preset {want}");
+                        failed += 1;
+                    }
+                    (true, Some((.., reason))) => {
+                        println!(
+                            "    STALE {dim:?}: declared different ({reason}), but both {have}"
+                        );
+                        failed += 1;
+                    }
+                }
             }
         }
         if failed > 0 {
-            println!("preset metrics: {failed} kinds differ from the backend's");
+            println!("preset metrics: {failed} differences undeclared or gone");
             return ExitCode::FAILURE;
         }
-        println!("preset metrics: the preset matches the backend");
+        println!("preset metrics: the preset matches the backend, or says why not");
         ExitCode::SUCCESS
     }
 }
