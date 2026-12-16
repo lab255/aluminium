@@ -503,6 +503,9 @@ fn create(shared: &Rc<Shared>, window: WindowId, hwnd: HWND) -> bool {
             return false;
         }
     };
+    // Made before the state is borrowed: creating it sends the window
+    // messages (`WM_NOTIFYFORMAT`) its procedure reads the state for.
+    let tooltip = create_tooltip(shared, hwnd);
     if let Some(w) = shared.state.borrow_mut().windows.get_mut(&window.0) {
         w.bar = Some(CommandBar {
             hwnd: bar,
@@ -513,7 +516,7 @@ fn create(shared: &Rc<Shared>, window: WindowId, hwnd: HWND) -> bool {
             pressed: None,
             searches: Vec::new(),
             expanded: None,
-            tooltip: create_tooltip(shared, hwnd),
+            tooltip,
             tools: 0,
             overflow_open: false,
             back_to: HWND::default(),
@@ -929,30 +932,36 @@ fn ensure_font(shared: &Rc<Shared>, window: WindowId, dpi: u32) {
         let st = shared.state.borrow();
         (st.face, shared.body_size)
     };
-    let mut st = shared.state.borrow_mut();
-    let Some(bar) = bar_mut(&mut st, window) else {
-        return;
-    };
-    if bar.font_dpi == dpi && !bar.font.0.is_null() {
-        return;
-    }
-    if !bar.font.0.is_null() {
-        // SAFETY: the old font is ours; the EDIT gets the new one below.
-        unsafe {
-            let _ = DeleteObject(bar.font.into());
+    let (old, font, edits) = {
+        let mut st = shared.state.borrow_mut();
+        let Some(bar) = bar_mut(&mut st, window) else {
+            return;
+        };
+        if bar.font_dpi == dpi && !bar.font.0.is_null() {
+            return;
         }
-    }
-    bar.font = super::text::create_font(&face, size, 400, dpi);
-    bar.font_dpi = dpi;
-    for field in &bar.searches {
+        let old = bar.font;
+        bar.font = super::text::create_font(&face, size, 400, dpi);
+        bar.font_dpi = dpi;
+        let edits: Vec<HWND> = bar.searches.iter().map(|f| f.edit).collect();
+        (old, bar.font, edits)
+    };
+    // Outside the borrow: the fields' subclass reads the state.
+    for edit in edits {
         // SAFETY: a live EDIT; the font outlives it (released with the bar).
         unsafe {
             SendMessageW(
-                field.edit,
+                edit,
                 WM_SETFONT,
-                Some(WPARAM(bar.font.0 as usize)),
+                Some(WPARAM(font.0 as usize)),
                 Some(LPARAM(1)),
             );
+        }
+    }
+    if !old.0.is_null() {
+        // SAFETY: the old font is ours and no longer selected anywhere.
+        unsafe {
+            let _ = DeleteObject(old.into());
         }
     }
 }
@@ -2748,8 +2757,9 @@ unsafe extern "system" fn field_proc(
         let Some(shared) = shared.as_ref().filter(|s| !super::procs::panicked(s)) else {
             return forward();
         };
-        let window = {
-            let st = shared.state.borrow();
+        // `try_borrow`: a message sent while the backend holds the state
+        // (a font or text write) is the stock control's alone.
+        let window = shared.state.try_borrow().ok().and_then(|st| {
             st.windows
                 .iter()
                 .find(|(_, w)| {
@@ -2758,7 +2768,7 @@ unsafe extern "system" fn field_proc(
                         .is_some_and(|b| b.field_of_edit(hwnd).is_some())
                 })
                 .map(|(id, _)| WindowId(*id))
-        };
+        });
         let Some(window) = window else {
             return forward();
         };
@@ -2801,7 +2811,9 @@ fn set_field_ime(
     edit: HWND,
     change: impl FnOnce(&mut SearchField),
 ) {
-    let mut st = shared.state.borrow_mut();
+    let Ok(mut st) = shared.state.try_borrow_mut() else {
+        return;
+    };
     if let Some(field) =
         bar_mut(&mut st, window).and_then(|bar| bar.searches.iter_mut().find(|f| f.edit == edit))
     {
