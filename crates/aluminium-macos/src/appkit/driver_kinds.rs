@@ -388,6 +388,13 @@ impl MacosTestDriver {
         }
     }
 
+    /// Stand `calm` in for the minute a page must have been up, loaded,
+    /// before the next end of its process begins a new row of restarts
+    /// (`None`: the minute again). For tests that cannot wait a minute.
+    pub fn set_web_view_calm(&mut self, calm: Option<Duration>) {
+        super::web_view::set_calm(calm);
+    }
+
     /// How many navigations of web view `id`'s page the core refused.
     pub fn web_view_navigations_refused(&self, id: WidgetId) -> Option<u32> {
         let st = self.shared.state.borrow();

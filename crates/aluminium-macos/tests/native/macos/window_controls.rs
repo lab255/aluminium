@@ -9,6 +9,7 @@ use aluminium_core::inspect::BackendTestDriver;
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::{WindowId, WindowPlacement};
 use aluminium_core::runtime::{on_close_requested, CloseDecision, WindowHandle};
+use aluminium_core::{Key, MenuRole, Modifiers};
 use aluminium_macos::MacosTestDriver;
 
 use objc2::rc::Retained;
@@ -34,6 +35,10 @@ pub const TESTS: &[(&str, fn())] = &[
     (
         "window_controls::a_window_the_user_may_not_zoom_refuses_every_path_and_still_resizes",
         a_window_the_user_may_not_zoom_refuses_every_path_and_still_resizes,
+    ),
+    (
+        "window_controls::the_apps_own_zoom_and_minimise_items_and_their_shortcuts_refuse_too",
+        the_apps_own_zoom_and_minimise_items_and_their_shortcuts_refuse_too,
     ),
     (
         "window_controls::a_window_of_fixed_size_refuses_every_path",
@@ -391,6 +396,88 @@ fn a_window_the_user_may_not_zoom_refuses_every_path_and_still_resizes() {
         ["edge drag", "accessibility size", "AXSize settable"],
         "it resizes, and has no full screen"
     );
+}
+
+/// A Window menu of the app's own, its Zoom and Minimize role items with
+/// shortcuts of its choosing: a resizable window that may be neither
+/// zoomed nor minimised refuses both by item and by shortcut. The same
+/// items and shortcuts work on a window that allows them.
+fn the_apps_own_zoom_and_minimise_items_and_their_shortcuts_refuse_too() {
+    use aluminium_core::Shortcut;
+    let with_menu = |app: App| {
+        app.menu_bar(|| {
+            MenuBar::new().menu(
+                Menu::new("Window")
+                    .item(
+                        MenuItem::role(MenuRole::Zoom)
+                            .shortcut(Shortcut::new(Key::Character('j'), Modifiers::PRIMARY)),
+                    )
+                    .item(
+                        MenuItem::role(MenuRole::Minimize)
+                            .shortcut(Shortcut::new(Key::Character('k'), Modifiers::PRIMARY)),
+                    ),
+            )
+        })
+    };
+    let item = |action| {
+        let menu = NSApplication::sharedApplication(mtm())
+            .mainMenu()
+            .expect("the menu bar");
+        menu.update();
+        menu.itemArray()
+            .iter()
+            .filter_map(|top| top.submenu())
+            .flat_map(|sub| {
+                sub.update();
+                sub.itemArray().iter().collect::<Vec<_>>()
+            })
+            .find(|i| i.action() == Some(action) && !i.keyEquivalent().to_string().is_empty())
+            .map(|i| i.isEnabled())
+    };
+    let paths = |driver: &mut MacosTestDriver| {
+        let window = make_key(driver, W);
+        let start = window.frame();
+        let mut worked = Vec::new();
+        if item(sel!(performZoom:)) == Some(true) {
+            worked.push("Zoom item enabled");
+        }
+        if item(sel!(performMiniaturize:)) == Some(true) {
+            worked.push("Minimize item enabled");
+        }
+        command(driver, &window, "j", 38);
+        if driver.pump_until(SETTLE * 3, |_| window.frame() != start) {
+            worked.push("Zoom shortcut");
+            window.setFrame_display(start, true);
+            driver.run_for(QUIET);
+        }
+        command(driver, &window, "k", 40);
+        if driver.pump_until(SETTLE * 3, |_| window.isMiniaturized()) {
+            worked.push("Minimize shortcut");
+            window.deminiaturize(None);
+            wait_for(driver, "the window coming back", |_| {
+                !window.isMiniaturized() && window.isVisible()
+            });
+        }
+        worked
+    };
+    let asked = Rc::new(Cell::new(0));
+    let mut open = driver(with_menu(app(&asked, |w| w)));
+    let by_default = paths(&mut open);
+    drop(open);
+    assert_eq!(
+        by_default,
+        [
+            "Zoom item enabled",
+            "Minimize item enabled",
+            "Zoom shortcut",
+            "Minimize shortcut"
+        ],
+        "each path works by default"
+    );
+    let mut kept = driver(with_menu(app(&asked, |w| {
+        w.zoomable(false).minimizable(false)
+    })));
+    assert_eq!(paths(&mut kept), Vec::<&str>::new());
 }
 
 fn a_window_of_fixed_size_refuses_every_path() {

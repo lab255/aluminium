@@ -65,6 +65,18 @@ pub const TESTS: &[(&str, fn())] = &[
         "typed_overrides::a_page_whose_process_ends_is_loaded_again_as_often_as_allowed",
         a_page_whose_process_ends_is_loaded_again_as_often_as_allowed,
     ),
+    (
+        "typed_overrides::a_reload_of_an_address_that_is_no_url_fails_again",
+        a_reload_of_an_address_that_is_no_url_fails_again,
+    ),
+    (
+        "typed_overrides::a_reload_and_a_restart_are_never_put_to_the_apps_policy",
+        a_reload_and_a_restart_are_never_put_to_the_apps_policy,
+    ),
+    (
+        "typed_overrides::a_restart_that_never_loads_does_not_renew_the_allowance",
+        a_restart_that_never_loads_does_not_renew_the_allowance,
+    ),
 ];
 
 const W: WindowId = WindowId(1);
@@ -430,6 +442,16 @@ fn web(url: &str, max_restarts: Option<u32>) -> Web {
 
 /// [`web`], in a window of `app`.
 fn web_in(app: App, url: &str, max_restarts: Option<u32>) -> Web {
+    web_with(app, url, max_restarts, |r| !r.url.ends_with("refused.html"))
+}
+
+/// [`web_in`], with `policy` deciding the page's navigations.
+fn web_with(
+    app: App,
+    url: &str,
+    max_restarts: Option<u32>,
+    policy: impl Fn(&aluminium_core::protocol::NavigationRequest) -> bool + Clone + 'static,
+) -> Web {
     let url = signal(url.to_string());
     let handle = WebViewHandle::new();
     let failures: Rc<RefCell<Vec<WebViewFailure>>> = Rc::default();
@@ -437,10 +459,10 @@ fn web_in(app: App, url: &str, max_restarts: Option<u32>) -> Web {
     let (h, f, n) = (handle.clone(), failures.clone(), navigated.clone());
     let app = app.window(
         Window::new("Web", move || {
-            let (f, n) = (f.clone(), n.clone());
+            let (f, n, policy) = (f.clone(), n.clone(), policy.clone());
             let mut web = WebView::new(move || url.get())
                 .handle(&h)
-                .on_navigation(|r| !r.url.ends_with("refused.html"))
+                .on_navigation(move |r| policy(r))
                 .on_navigated(move |u| n.borrow_mut().push(u))
                 .on_load_failed(move |failure| f.borrow_mut().push(failure));
             if let Some(max) = max_restarts {
@@ -489,6 +511,13 @@ impl Web {
         self.driver.run_for(SETTLE);
         assert_eq!(self.failures.borrow().len(), n, "{:?}", self.failures);
         self.failures.borrow()[n - 1].clone()
+    }
+
+    /// Reload the page, as the app's `WebViewHandle::reload` does.
+    fn reload(&mut self) {
+        assert!(self.handle.reload());
+        let batch = self.driver.core().flush();
+        self.driver.apply(batch);
     }
 
     /// End the process WebKit runs this view's page in, as a crash does.
@@ -612,4 +641,109 @@ fn a_page_whose_process_ends_is_loaded_again_as_often_as_allowed() {
         assert_eq!(shown.as_deref(), Ok("restarts"));
     }
     let _ = std::fs::remove_file(file);
+}
+
+/// The app's address is no URL at all: its failure is reported, and a
+/// reload, which tries it again, fails again (it used to panic, the state
+/// being borrowed twice).
+fn a_reload_of_an_address_that_is_no_url_fails_again() {
+    let mut p = web("http://[", None);
+    let failure = p.wait_failures(1);
+    assert_eq!(failure.reason, WebViewFailureReason::Other, "{failure:?}");
+    p.reload();
+    let failure = p.wait_failures(2);
+    assert_eq!(
+        (failure.reason, failure.url.as_str()),
+        (WebViewFailureReason::Other, "http://[")
+    );
+}
+
+/// A policy that refuses every navigation of the page's: the app's reload
+/// and the toolkit's restart after the page's process ends are neither
+/// asked about nor refused.
+fn a_reload_and_a_restart_are_never_put_to_the_apps_policy() {
+    let (file, url) = temp_page("policed");
+    let asked = Rc::new(Cell::new(0));
+    let counted = asked.clone();
+    let mut p = web_with(App::new(), &url, Some(1), move |_| {
+        counted.set(counted.get() + 1);
+        false
+    });
+    p.wait_navigated(1);
+    p.reload();
+    p.wait_navigated(2);
+    p.end_process();
+    p.wait_navigated(3);
+    assert_eq!(asked.get(), 0, "the policy was asked");
+    assert!(p.failures.borrow().is_empty(), "{:?}", p.failures);
+    let _ = std::fs::remove_file(file);
+}
+
+/// A local server whose first answer to `/held` is a page and which then
+/// holds every request open, unanswered; how many it had.
+fn holding_server() -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    use std::io::{Read, Write};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let url = format!("http://{}/held", listener.local_addr().expect("address"));
+    let count = std::sync::Arc::new(AtomicUsize::new(0));
+    let seen = count.clone();
+    std::thread::spawn(move || {
+        let mut held = Vec::new();
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut request = [0u8; 2048];
+            let n = stream.read(&mut request).unwrap_or(0);
+            if !String::from_utf8_lossy(&request[..n]).starts_with("GET /held ") {
+                continue; // a favicon, say: not counted, closed
+            }
+            if seen.fetch_add(1, Ordering::SeqCst) == 0 {
+                let body = "<title>held</title>held";
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            } else {
+                held.push(stream); // never answered
+            }
+        }
+    });
+    (url, count)
+}
+
+/// The allowance of restarts begins again only once a page has loaded and
+/// stayed up a while (a minute; a moment here). A restart that never
+/// loads, its process ending again after that while, is still in the same
+/// row: with one restart allowed the second end is the failure, not a
+/// third request.
+fn a_restart_that_never_loads_does_not_renew_the_allowance() {
+    use std::sync::atomic::Ordering;
+    let calm = Duration::from_millis(1500);
+    let (url, requests) = holding_server();
+    let mut p = web(&url, Some(1));
+    p.driver.set_web_view_calm(Some(calm));
+    p.wait_navigated(1);
+    // Up and loaded for the while: the first end is a first again.
+    p.driver.run_for(calm + Duration::from_millis(300));
+    p.end_process();
+    let asked = requests.clone();
+    assert!(
+        p.driver
+            .pump_until(WAIT, |_| asked.load(Ordering::SeqCst) >= 2),
+        "the restart's request"
+    );
+    // The restart hangs past the while; its process ends again.
+    p.driver.run_for(calm + Duration::from_millis(300));
+    p.end_process();
+    let failure = p.wait_failures(1);
+    assert_eq!(
+        failure.reason,
+        WebViewFailureReason::ProcessEnded,
+        "{failure:?}"
+    );
+    p.driver.run_for(Duration::from_millis(500));
+    assert_eq!(requests.load(Ordering::SeqCst), 2, "no third request");
+    p.driver.set_web_view_calm(None);
 }

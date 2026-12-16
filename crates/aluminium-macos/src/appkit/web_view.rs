@@ -130,6 +130,9 @@ pub(super) struct WebView {
     /// How many of the page's navigations the core refused, for the test
     /// kit's wait.
     pub(super) navigations_refused: u32,
+    /// A failure `open` found before WebKit could (not a URL), for the
+    /// caller to report once it holds no borrow of the state.
+    pending_failure: Option<WebViewFailure>,
     /// What the page's bridge received, in order (test driver only; see
     /// the module docs).
     pub(super) received: Vec<String>,
@@ -145,13 +148,26 @@ pub(super) struct WebView {
     /// `Prop::MaxRestarts`.
     max_restarts: u32,
     /// How often in a row the page was loaded again after its process
-    /// ended, and when last.
+    /// ended.
     restarts: u32,
-    last_restart: Option<Instant>,
+    /// When the page shown finished loading; `None` while one is on its
+    /// way (a restart's too).
+    loaded_at: Option<Instant>,
 }
 
-/// How long without the process ending makes the next end the first again.
+/// How long a page must have been up, loaded, for the next end of its
+/// process to be the first again.
 const CALM: Duration = Duration::from_secs(60);
+
+thread_local! {
+    /// [`CALM`], or what a test set in its place.
+    static CALM_NOW: std::cell::Cell<Duration> = const { std::cell::Cell::new(CALM) };
+}
+
+/// Stand in `calm` for [`CALM`] (`None`: the real one), for tests.
+pub(super) fn set_calm(calm: Option<Duration>) {
+    CALM_NOW.with(|c| c.set(calm.unwrap_or(CALM)));
+}
 
 pub(super) struct DelegateIvars {
     shared: Weak<Shared>,
@@ -214,6 +230,7 @@ define_class!(
 
         #[unsafe(method(webView:didFinishNavigation:))]
         fn did_finish(&self, _web_view: &WKWebView, navigation: Option<&WKNavigation>) {
+            self.with_web(|web| web.loaded_at = Some(Instant::now()));
             self.document_finished(navigation);
         }
 
@@ -278,7 +295,11 @@ define_class!(
 
         #[unsafe(method(webViewWebContentProcessDidTerminate:))]
         fn process_ended(&self, _web_view: &WKWebView) {
-            let lost = self.with_web(WebView::process_ended).flatten();
+            let ended = self.with_web(|web| (web.process_ended(), web.pending_failure.take()));
+            let Some((lost, pending)) = ended else {
+                return;
+            };
+            WebView::report_pending(&self.ivars().shared, pending);
             if let Some(url) = lost {
                 self.report(Some(
                     WebViewFailure::new(
@@ -508,6 +529,7 @@ pub(super) fn create_web_view(
         queued: Vec::new(),
         failures_reported: 0,
         navigations_refused: 0,
+        pending_failure: None,
         received: Vec::new(),
         test_driver,
         title: String::new(),
@@ -515,7 +537,7 @@ pub(super) fn create_web_view(
         failed: None,
         max_restarts: DEFAULT_WEB_VIEW_RESTARTS,
         restarts: 0,
-        last_restart: None,
+        loaded_at: None,
     }))
 }
 
@@ -532,14 +554,12 @@ impl WebView {
         let Some(ns) = super::services::ns_url(url) else {
             eprintln!("aluminium-macos: WebView: not a URL: {url:?}");
             self.failed = Some(url.to_string());
-            // A batch is being applied: the report waits for its end.
-            let DelegateIvars { shared, id } = self.delegate.ivars();
-            super::app_alert::report_when_idle(
-                shared.clone(),
-                Some(Event::WebViewLoadFailed(
-                    WebViewFailure::new(*id, url, WebViewFailureReason::Other).detail("not a URL"),
-                )),
-            );
+            // The caller may hold the state: it reports this when it no
+            // longer does (`report_pending`).
+            let id = self.delegate.ivars().id;
+            self.failures_reported += 1;
+            self.pending_failure =
+                Some(WebViewFailure::new(id, url, WebViewFailureReason::Other).detail("not a URL"));
             return;
         };
         self.expected.push_back(url_string(&ns));
@@ -547,6 +567,17 @@ impl WebView {
         // waits for the new page's `didFinish`, as the contract has it.
         self.loaded = false;
         self.target = self.start(&ns);
+    }
+
+    /// Report the failure `open` kept, if any, once the batch being
+    /// applied ends. Call it holding no borrow of the state.
+    fn report_pending(shared: &std::rc::Weak<Shared>, failure: Option<WebViewFailure>) {
+        if let Some(failure) = failure {
+            super::app_alert::report_when_idle(
+                shared.clone(),
+                Some(Event::WebViewLoadFailed(failure)),
+            );
+        }
     }
 
     /// The process showing the page ended: load the page again, or, when
@@ -565,12 +596,14 @@ impl WebView {
         self.loaded = false;
         self.document_ready = false;
         self.target = None;
-        if self.last_restart.is_some_and(|at| at.elapsed() > CALM) {
+        // A page that loaded and stayed up a while begins a new row; one
+        // still loading (a restart that hangs) does not.
+        let calm = CALM_NOW.with(std::cell::Cell::get);
+        if self.loaded_at.take().is_some_and(|at| at.elapsed() >= calm) {
             self.restarts = 0;
         }
         if self.restarts < self.max_restarts {
             self.restarts += 1;
-            self.last_restart = Some(Instant::now());
             eprintln!("aluminium-macos: WebView: the page's process ended; loading it again");
             self.open(&url);
             return None;
@@ -777,7 +810,11 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
         return;
     };
     match prop {
-        Prop::Url(url) => web.load(&url),
+        Prop::Url(url) => {
+            web.load(&url);
+            let shared = web.delegate.ivars().shared.clone();
+            WebView::report_pending(&shared, web.pending_failure.take());
+        }
         Prop::MaxRestarts(max) => web.max_restarts = max,
         _ => {}
     }
@@ -934,7 +971,17 @@ impl Shared {
     pub(super) fn reload_web_view(&self, id: WidgetId) {
         let mut st = self.state.borrow_mut();
         match st.widgets.get_mut(&id).map(|e| &mut e.widget) {
-            Some(NativeWidget::WebView(web)) => web.reload(),
+            Some(NativeWidget::WebView(web)) => {
+                web.reload();
+                let (shared, failure) = (
+                    web.delegate.ivars().shared.clone(),
+                    web.pending_failure.take(),
+                );
+                // A retry of an address that is no URL fails again: say so
+                // after letting go of the state.
+                drop(st);
+                WebView::report_pending(&shared, failure);
+            }
             _ => {
                 drop(st);
                 super::violation(format_args!("ReloadWebView for non-web-view {id}"));
