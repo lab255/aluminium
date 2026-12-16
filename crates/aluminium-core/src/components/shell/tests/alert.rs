@@ -354,33 +354,156 @@ fn return_on_an_alert_with_suppression_reaches_nothing_beneath() {
     }
 }
 
-/// A backend that cannot show the checkbox shows the alert without it, and
-/// the app's signal keeps its value.
 #[test]
-fn without_the_capability_the_alert_shows_and_the_signal_keeps_its_value() {
-    for start in [false, true] {
-        let suppressed = signal(start);
+fn without_the_capability_an_alert_with_suppression_is_a_dialog_that_records_the_checkbox() {
+    for (platform, caps) in PLATFORMS.into_iter().flat_map(|(_, p)| {
+        [
+            (p, Caps::NoSuppression),
+            (p, Caps::NoSuppressionNorModalSurfaces),
+        ]
+    }) {
+        let name = format!("{platform:?} {caps:?}");
+        let suppressed = signal(false);
         let chosen = signal(Vec::<Option<usize>>::new());
         let app = App::new().window(Window::new("t", move || {
-            Button::new("Delete")
-                .on_click(move || {
-                    Alert::new("Sure?")
+            Column::new()
+                .child(Button::new("Delete").on_click(move || {
+                    Alert::new("Delete the note?")
+                        .message("You can't undo this.")
+                        .action(AlertAction::destructive("Delete"))
+                        .action(AlertAction::cancel())
                         .suppression("Don't ask again", suppressed)
                         .on_choose(move |i| chosen.update(|v| v.push(i)))
+                        .show();
+                }))
+                .into()
+        }));
+        let mut ui = mount(app, platform, caps);
+        ui.click("Delete");
+        assert_eq!(
+            super::tagged(&ui, crate::components::shell::tags::DIALOG).len(),
+            1,
+            "{name}: a dialog"
+        );
+        assert!(ui.has_text("You can't undo this."), "{name}");
+        let buttons = super::tagged_texts(&ui, crate::components::shell::tags::DIALOG_BUTTON);
+        let want: &[&str] = match platform {
+            Platform::Windows => &["Delete", "Cancel"],
+            _ => &["Cancel", "Delete"],
+        };
+        assert_eq!(buttons, want, "{name}");
+        // With no default action Return chooses nothing, as on any alert.
+        ui.press_key(W, Key::Enter, Modifiers::NONE);
+        assert_eq!(chosen.get(), vec![], "{name}: Return does nothing");
+        assert_eq!(
+            super::tagged(&ui, crate::components::shell::tags::DIALOG).len(),
+            1,
+            "{name}: it stays up"
+        );
+        ui.toggle("Don't ask again");
+        assert!(!suppressed.get(), "{name}: written when it closes");
+        ui.press_key(W, Key::Escape, Modifiers::NONE);
+        assert_eq!(chosen.get(), vec![Some(1)], "{name}: cancelled");
+        assert!(suppressed.get(), "{name}");
+    }
+}
+
+/// Return on an alert drawn for its suppression checkbox: its default
+/// action, and with none nothing at all, not the document's default button
+/// beneath.
+#[test]
+fn return_on_a_drawn_alert_with_suppression_reaches_nothing_beneath() {
+    for (caps, default) in [Caps::NoSuppression, Caps::NoSuppressionNorModalSurfaces]
+        .into_iter()
+        .flat_map(|c| [(c, false), (c, true)])
+    {
+        let log = signal(Vec::<Option<usize>>::new());
+        let app = App::new().window(Window::new("t", move || {
+            Column::new()
+                .child(
+                    Button::new("Document default")
+                        .role(ButtonRole::Default)
+                        .on_click(move || log.update(|l| l.push(None))),
+                )
+                .child(Button::new("Open").on_click(move || {
+                    let action = match default {
+                        true => AlertAction::default("Move"),
+                        false => AlertAction::destructive("Delete"),
+                    };
+                    Alert::new("Sure?")
+                        .action(action)
+                        .action(AlertAction::cancel())
+                        .suppression("Don't ask again", signal(false))
+                        .on_choose(move |i| log.update(|l| l.push(i)))
+                        .show();
+                }))
+                .into()
+        }));
+        let mut ui = mount(app, Platform::MacOS, caps);
+        ui.click("Open");
+        ui.press_key(W, Key::Enter, Modifiers::NONE);
+        let want = if default { vec![Some(0)] } else { vec![] };
+        assert_eq!(log.get(), want, "{caps:?}, a default action: {default}");
+    }
+}
+
+/// An alert drawn for its suppression checkbox blocks just its window:
+/// asking for another behaviour warns.
+#[test]
+fn suppression_with_another_behavior_warns() {
+    use crate::components::shell::dialog::BEHAVIOR_WARNINGS;
+    use crate::protocol::AlertBehavior;
+    for (behavior, warnings) in [
+        (AlertBehavior::Block, 0),
+        (AlertBehavior::BlockApp, 1),
+        (AlertBehavior::NonBlocking, 1),
+    ] {
+        let app = App::new().window(Window::new("t", move || {
+            Button::new("Open")
+                .on_click(move || {
+                    Alert::new("Sure?")
+                        .behavior(behavior)
+                        .suppression("Don't ask again", signal(false))
                         .show();
                 })
                 .into()
         }));
-        let mut caps = crate::headless::headless_capabilities();
-        caps.alert_suppression = false;
-        let mut ui = crate::headless::HeadlessUi::with_capabilities(app, caps);
-        ui.click("Delete");
-        let (id, alert) = ui.only_alert();
-        assert_eq!(alert.suppression, None);
-        ui.complete_alert(id, Some(0));
-        assert_eq!(chosen.get(), vec![Some(0)]);
-        assert_eq!(suppressed.get(), start);
+        let mut ui = mount(app, Platform::MacOS, Caps::NoSuppression);
+        let before = BEHAVIOR_WARNINGS.with(|w| w.get());
+        ui.click("Open");
+        let warned = BEHAVIOR_WARNINGS.with(|w| w.get()) - before;
+        assert_eq!(warned, warnings, "{behavior:?}");
+        assert!(ui.alerts.is_empty(), "{behavior:?}: drawn in the window");
     }
+}
+
+/// The suppression checkbox's state lives as long as its dialog: closing
+/// the alert disposes it, so showing an alert again and again holds no
+/// more state than showing it once.
+#[test]
+fn the_suppression_checkbox_state_goes_with_its_dialog() {
+    let suppressed = signal(false);
+    let app = App::new().window(Window::new("t", move || {
+        Column::new()
+            .child(Button::new("Delete").on_click(move || {
+                Alert::new("Delete the note?")
+                    .action(AlertAction::destructive("Delete"))
+                    .action(AlertAction::cancel())
+                    .suppression("Don't ask again", suppressed)
+                    .show();
+            }))
+            .into()
+    }));
+    let mut ui = mount(app, Platform::MacOS, Caps::NoSuppression);
+    ui.click("Delete");
+    let checkbox = crate::components::shell::dialog::LAST_SUPPRESSION
+        .with(|l| l.get())
+        .expect("the checkbox's signal");
+    assert_eq!(checkbox.try_get(), Some(false), "alive while shown");
+    ui.toggle("Don't ask again");
+    ui.press_key(W, Key::Escape, Modifiers::NONE);
+    assert!(suppressed.get(), "written when it closes");
+    assert_eq!(checkbox.try_get(), None, "disposed with the dialog");
 }
 
 /// `Auto` is the native alert on macOS and GTK and the in-window one on

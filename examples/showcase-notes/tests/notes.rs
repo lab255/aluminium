@@ -395,6 +395,32 @@ fn delete_is_never_the_default_and_escape_cancels() {
     }
 }
 
+/// Where the platform's alert has no "Don't ask again" box, the delete
+/// confirmation is drawn in the window with it: Notes offers the checkbox
+/// on every backend.
+#[test]
+fn dont_ask_again_is_offered_where_the_platform_alert_has_no_box() {
+    for preset in Preset::ALL {
+        let (state, app) = notes_app();
+        let mut caps = headless_capabilities();
+        caps.alert_suppression = false;
+        let mut ui = mount_with_capabilities(app, preset, caps);
+        toolbar_click(&mut ui, "Delete");
+        assert!(!alert_shown(&ui), "{preset}: drawn, not the platform's");
+        assert!(visible(&ui, "Don’t ask again"), "{preset}: the checkbox");
+        ui.toggle("Don’t ask again");
+        click_button(&mut ui, "Delete");
+        assert_eq!(list_titles(&ui).len(), 4, "{preset}: deleted");
+        assert!(
+            !aluminium::untrack(|| state.confirm_delete.get()),
+            "{preset}: the setting follows the checkbox"
+        );
+        press(&mut ui, Key::Delete, Modifiers::NONE);
+        assert!(!visible(&ui, "Don’t ask again"), "{preset}: no longer asks");
+        assert_eq!(list_titles(&ui).len(), 3, "{preset}: second delete");
+    }
+}
+
 #[test]
 fn dont_ask_again_skips_the_alert_and_still_offers_undo() {
     for preset in Preset::ALL {

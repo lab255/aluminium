@@ -2337,8 +2337,9 @@ fn web_view() -> Scenario {
 }
 
 /// `MaxRestarts`, `WebViewLoadFailed` and `ReloadWebView`: a page whose
-/// host does not exist is reported, the page before it stays usable, and a
-/// reload is no failure.
+/// host does not exist is reported, the page before it stays usable, a
+/// reload after the failure tries that address again, and a reload of a
+/// page that loaded is no failure.
 fn web_view_failure() -> Scenario {
     let web = || Locator::nth(WidgetKind::WebView, 0);
     Scenario::new("web-view-failure", || {
@@ -2370,10 +2371,14 @@ fn web_view_failure() -> Scenario {
     .expect_shown(&format!("failed 0 at {PAGE}"))
     .web_navigate(web(), "https://aluminium.invalid/")
     .expect_shown(&format!("failed 1 at {PAGE}"))
-    .web_navigate(web(), SECOND_PAGE)
-    .expect_shown(&format!("failed 1 at {SECOND_PAGE}"))
+    // A reload loads the failed address again, which fails again.
     .click("Reload")
-    .expect_shown(&format!("failed 1 at {SECOND_PAGE}"))
+    .expect_shown(&format!("failed 2 at {PAGE}"))
+    .web_navigate(web(), SECOND_PAGE)
+    .expect_shown(&format!("failed 2 at {SECOND_PAGE}"))
+    // A page that loaded reloads with no failure.
+    .click("Reload")
+    .expect_shown(&format!("failed 2 at {SECOND_PAGE}"))
 }
 
 /// `Step` on a slider: a value between two steps goes to the nearer, and

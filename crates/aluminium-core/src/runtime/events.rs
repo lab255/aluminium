@@ -165,7 +165,7 @@ impl UiCore {
                 value,
             ),
             Event::ValueChanged { id, value } => {
-                let value = self.inner.borrow().tree.stepped(id, value);
+                let value = self.inner.borrow_mut().tree.stepped(id, value);
                 self.call_bound(
                     id,
                     |h| (h.change_writeback.clone(), h.on_change.clone()),

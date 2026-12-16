@@ -42,6 +42,9 @@ pub struct WidgetChrome {
     pub page_lost: bool,
     /// How often a web view loaded its page again (`ReloadWebView`).
     pub reloads: u32,
+    /// The address whose load failed last, which a reload loads again;
+    /// `None` once a page loads.
+    pub failed_url: Option<String>,
     /// Restarts in a row, and the clock at the last one.
     restarts: (u32, u64),
     /// Messages the core posted to the page, in order.
@@ -88,6 +91,8 @@ pub struct AppChrome {
     pub focus_requests: Vec<WindowId>,
     /// Insets to report after the batch.
     pub(super) inset_reports: Vec<(WindowId, WindowInsets)>,
+    /// Failed addresses a `ReloadWebView` loads again, after the batch.
+    pub(super) reload_retries: Vec<(WidgetId, String)>,
     /// Answers a [`BackendTestDriver`] armed for menus and dialogs not
     /// shown yet, used in order as they appear.
     armed: Armed,
@@ -157,6 +162,7 @@ pub(super) fn apply_prop(w: &mut FakeWidget, prop: Prop) {
             w.chrome.current_url = url.clone();
             w.chrome.url = url;
             w.chrome.page_lost = false;
+            w.chrome.failed_url = None;
             w.chrome.restarts = (0, 0);
         }
         Prop::MaxRestarts(max) => {
@@ -377,6 +383,10 @@ impl HeadlessUi {
                 w.chrome.page_lost = false;
                 w.chrome.restarts = (0, 0);
                 w.chrome.reloads += 1;
+                // A failed address is loaded again: it may fail again.
+                if let Some(url) = w.chrome.failed_url.take() {
+                    self.chrome.reload_retries.push((id, url));
+                }
             }
             Mutation::SetClipboardText { text } => {
                 self.chrome.clipboard = Some(text);
@@ -735,7 +745,9 @@ impl HeadlessUi {
         if allow && never_resolves(url) {
             self.fail_load(id, url, WebViewFailureReason::HostNotFound);
         } else if allow {
-            self.widgets.get_mut(&id).expect("live").chrome.current_url = url.to_string();
+            let w = self.widgets.get_mut(&id).expect("live");
+            w.chrome.current_url = url.to_string();
+            w.chrome.failed_url = None;
             self.event(Event::WebViewNavigated {
                 id,
                 url: url.to_string(),
@@ -746,10 +758,29 @@ impl HeadlessUi {
 
     /// The web view fails to load `url`: the page shown before stays.
     pub fn fail_load(&mut self, id: WidgetId, url: &str, reason: WebViewFailureReason) {
-        assert_eq!(self.widgets[&id].kind, WidgetKind::WebView);
+        let w = self.widgets.get_mut(&id).expect("unknown widget");
+        assert_eq!(w.kind, WidgetKind::WebView);
+        w.chrome.failed_url = Some(url.to_string());
         self.event(Event::WebViewLoadFailed(WebViewFailure::new(
             id, url, reason,
         )));
+    }
+
+    /// Load again the failed addresses that `ReloadWebView`s asked for in
+    /// the batch just applied: one under `.invalid` fails again, any other
+    /// loads.
+    pub(super) fn retry_reloads(&mut self) {
+        for (id, url) in std::mem::take(&mut self.chrome.reload_retries) {
+            let Some(w) = self.widgets.get_mut(&id) else {
+                continue; // destroyed in the same batch
+            };
+            if never_resolves(&url) {
+                self.fail_load(id, &url, WebViewFailureReason::HostNotFound);
+            } else {
+                w.chrome.current_url = url.clone();
+                self.event(Event::WebViewNavigated { id, url });
+            }
+        }
     }
 
     /// The process showing a web view's page ends. The view starts it

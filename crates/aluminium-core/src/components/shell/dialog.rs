@@ -293,9 +293,11 @@ impl Alert {
     /// true.
     ///
     /// On a backend without
-    /// [`Capabilities::alert_suppression`](crate::Capabilities::alert_suppression)
-    /// the alert shows without the checkbox and `suppressed` keeps its
-    /// value.
+    /// [`Capabilities::alert_suppression`](crate::Capabilities::alert_suppression),
+    /// whose alerts cannot show the checkbox, the alert is drawn inside its
+    /// window as a [`Dialog`] with the checkbox, and blocks just that
+    /// window, whatever its [`behavior`](Alert::behavior) (debug builds
+    /// warn of another).
     pub fn suppression(
         mut self,
         title: impl Into<String>,
@@ -360,6 +362,18 @@ impl Alert {
     }
 
     fn present(self, done: impl FnOnce(Option<usize>, Option<ActionRole>) + 'static) {
+        // Where the platform's alert cannot show the checkbox, the alert
+        // is drawn in its window, checkbox and all: the user always sees
+        // the box whose state the app hears.
+        let native_box =
+            crate::runtime::with_current_host(|host, _, _| host.capabilities().alert_suppression)
+                .unwrap_or(true);
+        if let (Some(title), Some(suppressed), false) =
+            (self.props.suppression.clone(), self.suppressed, native_box)
+        {
+            self.present_dialog(title, suppressed, done);
+            return;
+        }
         let idiom = current_idiom();
         let (options, order) = self.options(&idiom);
         let actions = if self.props.actions.is_empty() {
@@ -383,6 +397,81 @@ impl Alert {
             done(index, index.map(|i| roles[i]));
         });
     }
+
+    /// The alert as a [`Dialog`]: its message over the suppression
+    /// checkbox, which writes `suppressed` when the dialog closes.
+    fn present_dialog(
+        self,
+        title: String,
+        suppressed: crate::reactive::Signal<bool>,
+        done: impl FnOnce(Option<usize>, Option<ActionRole>) + 'static,
+    ) {
+        if self.props.behavior != AlertBehavior::Block {
+            warn_behavior(&self.props);
+        }
+        let actions = if self.props.actions.is_empty() {
+            vec![AlertAction::default("OK")]
+        } else {
+            self.props.actions.clone()
+        };
+        let roles = normalise(&actions);
+        // The checkbox's signal lives in the dialog's scope and goes with
+        // it; the state it last held outlives it here.
+        let checked = Rc::new(std::cell::Cell::new(suppressed.get_untracked()));
+        let message = self.props.message.clone();
+        let state = checked.clone();
+        let content = move || {
+            let mut column = crate::view::Column::new().gap(Space::Related);
+            if let Some(message) = &message {
+                column = column.child(Text::new(message.clone()).wrap());
+            }
+            let local = crate::reactive::signal(state.get());
+            #[cfg(test)]
+            LAST_SUPPRESSION.with(|l| l.set(Some(local)));
+            let state = state.clone();
+            column.child(
+                crate::view::Checkbox::new(title.clone())
+                    .bind(local)
+                    .on_toggle(move |v| state.set(v)),
+            )
+        };
+        let done = RefCell::new(Some(done));
+        let mut dialog = Dialog::new(self.props.title.clone(), content).on_action(move |index| {
+            suppressed.set(checked.get());
+            if let Some(done) = done.borrow_mut().take() {
+                done(index, index.map(|i| roles[i]));
+            }
+        });
+        for action in actions {
+            dialog = dialog.action(action);
+        }
+        dialog.open(true);
+    }
+}
+
+/// Warn, in debug builds, that an alert with a suppression checkbox blocks
+/// just its window, not what it asked for.
+fn warn_behavior(props: &AlertProps) {
+    if cfg!(debug_assertions) {
+        #[cfg(test)]
+        BEHAVIOR_WARNINGS.with(|w| w.set(w.get() + 1));
+        eprintln!(
+            "aluminium: the alert {:?} has a suppression checkbox, so it blocks just its window \
+             for now; `AlertBehavior::{:?}` is not honoured",
+            props.title, props.behavior
+        );
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How often `warn_behavior` warned on this thread.
+    pub(crate) static BEHAVIOR_WARNINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+
+    /// The signal of the suppression checkbox last built, for the test
+    /// that it is disposed with its dialog.
+    pub(crate) static LAST_SUPPRESSION: std::cell::Cell<Option<crate::reactive::Signal<bool>>> =
+        const { std::cell::Cell::new(None) };
 }
 
 // ---------------------------------------------------------------------------
@@ -482,6 +571,13 @@ impl Dialog {
     /// Show the dialog on the current window's overlay layer. Call it while
     /// building a window or handling one of its events.
     pub fn show(self) -> DialogHandle {
+        self.open(false)
+    }
+
+    /// [`show`](Dialog::show), or, for an [`Alert`] drawn this way
+    /// (`alert`), with an alert's Return: with no default action it chooses
+    /// nothing, and reaches nothing beneath.
+    fn open(self, alert: bool) -> DialogHandle {
         let Dialog {
             props,
             content,
@@ -525,17 +621,18 @@ impl Dialog {
         };
         let cancel = roles.iter().position(|r| *r == ActionRole::Cancel);
         let declared_default = roles.contains(&ActionRole::Default);
-        let default = return_action(&roles);
+        let default = return_action(&roles).filter(|_| declared_default || !alert);
         // With no default action Return goes to the cancel action, whose
         // button keeps Escape: a role surface takes Return where the
         // backend has them (inside the modal surface, or ahead of the
-        // content beneath without one), the panel's handler otherwise.
+        // content beneath without one), the panel's handler otherwise. An
+        // alert's surface takes it and chooses nothing.
         let surface_roles = crate::runtime::with_current_host(|host, _, _| {
             host.capabilities().surface_button_roles
         })
         .unwrap_or(false);
-        let return_surface =
-            default.is_some() && (roles_cap || (modal && surface_roles && !declared_default));
+        let return_surface = (default.is_some() || alert)
+            && (roles_cap || (modal && surface_roles && !declared_default));
         // Escape's: what no cancel button in a modal surface has.
         let dismissal = props.dismissal;
         let escape_surface =
@@ -587,6 +684,7 @@ impl Dialog {
                                     choose_return(default);
                                     true
                                 }
+                                crate::protocol::Key::Enter => alert,
                                 crate::protocol::Key::Escape => {
                                     if dismissal.escape() {
                                         choose_escape(cancel);

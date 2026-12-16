@@ -637,3 +637,28 @@ fn without_the_capability_the_thumb_follows_the_rounded_value() {
         assert_eq!(ui.widgets[&slider].value, want, "the thumb after {dragged}");
     }
 }
+
+/// The same for a slider that only listens (`on_change`, no signal): the
+/// core puts the thumb back on the step itself.
+#[test]
+fn without_the_capability_an_unbound_slider_s_thumb_follows_too() {
+    let heard = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let log = heard.clone();
+    let app = App::new().window(Window::new("w", move || {
+        let log = log.clone();
+        Slider::new(0.0, 10.0)
+            .step(3.0)
+            .on_change(move |v| log.borrow_mut().push(v))
+            .test_id("slider")
+            .into()
+    }));
+    let mut capabilities = headless_capabilities();
+    capabilities.slider_step = false;
+    let mut ui = HeadlessUi::with_capabilities(app, capabilities);
+    let slider = ui.find_by_test_id("slider").unwrap();
+    for (dragged, want) in [(4.2, 3.0), (5.0, 6.0), (6.4, 6.0), (9.9, 10.0)] {
+        ui.set_slider(slider, dragged);
+        assert_eq!(heard.borrow().last(), Some(&want), "heard after {dragged}");
+        assert_eq!(ui.widgets[&slider].value, want, "the thumb after {dragged}");
+    }
+}

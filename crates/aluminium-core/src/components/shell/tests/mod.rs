@@ -73,6 +73,11 @@ pub(super) enum Caps {
     NoInWindowAlerts,
     /// Everything headless supports, and menus drawn by the backend.
     DrawnMenus,
+    /// No checkbox on the platform's alerts: an alert with one is drawn.
+    NoSuppression,
+    /// No checkbox on the platform's alerts, and no modal surfaces nor
+    /// button roles on surfaces.
+    NoSuppressionNorModalSurfaces,
 }
 
 pub(super) const CAPS: [Caps; 4] = [
@@ -88,7 +93,16 @@ impl Caps {
         if matches!(self, Caps::NoToolbars | Caps::NoToolbarsOrSplits) {
             c.toolbars = false;
         }
-        if self == Caps::NoModalSurfaces {
+        if matches!(
+            self,
+            Caps::NoSuppression | Caps::NoSuppressionNorModalSurfaces
+        ) {
+            c.alert_suppression = false;
+        }
+        if matches!(
+            self,
+            Caps::NoModalSurfaces | Caps::NoSuppressionNorModalSurfaces
+        ) {
             c.modal_surfaces = false;
             c.surface_button_roles = false;
         }

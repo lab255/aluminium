@@ -1220,6 +1220,7 @@ impl HeadlessUi {
                 .handle_event(Event::WindowAppearanceChanged { window, appearance });
             self.apply(batch);
         }
+        self.retry_reloads();
         self.present_alerts();
         self.report_insets();
     }

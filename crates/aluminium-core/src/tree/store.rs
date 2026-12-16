@@ -164,6 +164,8 @@ pub(crate) struct Tree {
     pub menu_presentation: crate::protocol::MenuPresentation,
     /// The core has warned that `drawn_menus` is missing.
     warned_drawn_menus: bool,
+    /// Whether the warning that `window_placement` is missing was given.
+    warned_placement: bool,
     /// Without `slider_step`: each live slider's range and step, which the
     /// backend is not sent and [`Tree::stepped`] applies instead.
     core_stepped: HashMap<WidgetId, (f64, f64, f64)>,
@@ -373,6 +375,14 @@ fn without_activation(
     Some(mutation)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How often the missing `window_placement` was warned of on this
+    /// thread.
+    pub(crate) static PLACEMENT_WARNINGS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
 /// `mutation` as a backend with `caps` receives it (see [`lower_prop`]);
 /// without `window_styles` a window opens `Plain` with no subtitle, and
 /// without `window_frame_autosave` with no autosave name.
@@ -485,6 +495,7 @@ impl Tree {
             never_activated: false,
             menu_presentation: crate::protocol::MenuPresentation::Auto,
             warned_drawn_menus: false,
+            warned_placement: false,
             core_stepped: HashMap::new(),
             retired: HashSet::new(),
             mutations: Vec::new(),
@@ -1559,6 +1570,23 @@ impl Tree {
         for m in &mut mutations {
             self.resolve_menus(m);
         }
+        if !caps.window_placement && !self.warned_placement {
+            let placed = mutations.iter().any(|m| {
+                matches!(m, Mutation::CreateWindow { placement, .. }
+                    if *placement != crate::protocol::WindowPlacement::Auto)
+            });
+            if placed {
+                self.warned_placement = true;
+                #[cfg(test)]
+                PLACEMENT_WARNINGS.with(|w| w.set(w.get() + 1));
+                if cfg!(debug_assertions) {
+                    eprintln!(
+                        "aluminium: a window's placement needs `Capabilities::window_placement`, \
+                         which this backend does not declare; the platform places the window"
+                    );
+                }
+            }
+        }
         mutations
             .into_iter()
             .filter_map(|m| lower_mutation(&caps, m))
@@ -1668,8 +1696,20 @@ impl Tree {
     }
 
     /// The value the app gets for `value` from widget `id`: on a step,
-    /// where the backend cannot keep a slider to its steps.
-    pub(crate) fn stepped(&self, id: WidgetId, value: f64) -> f64 {
+    /// where the backend cannot keep a slider to its steps. A value off its
+    /// step puts the thumb on the step too, bound to a signal or not.
+    pub(crate) fn stepped(&mut self, id: WidgetId, value: f64) -> f64 {
+        let stepped = self.step_of(id, value);
+        if stepped != value {
+            self.mutations.push(Mutation::SetProp {
+                id,
+                prop: Prop::Value(stepped),
+            });
+        }
+        stepped
+    }
+
+    fn step_of(&self, id: WidgetId, value: f64) -> f64 {
         match self.core_stepped.get(&id) {
             Some(&(min, max, step)) => crate::protocol::snap_to_step(value, min, max, step),
             None => value,
