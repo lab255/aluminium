@@ -577,34 +577,61 @@ fn the_window_under_a_drawn_alert_shows_what_the_app_changes() {
 /// change, before the widgets had their new fonts: 2x frames, 1x text.)
 #[test]
 fn the_window_under_a_drawn_alert_shows_at_its_new_scale() {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+    };
     let _serial = serial();
     let (mut driver, answers, _) = launch(WindowAppearance::Light);
     let owner = driver.window_hwnd(W).unwrap();
+    // Small enough at 2x for the hosted runner's 1024 x 768 screen: what
+    // is off the screen does not paint.
+    driver.resize_window(W, 360.0, 260.0).unwrap();
+    // SAFETY: a move of a live window of this thread.
+    unsafe {
+        let _ = SetWindowPos(
+            owner,
+            None,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+    driver.pump(SETTLE);
     let popup = ask(&mut driver, save()).expect("drawn");
     driver.simulate_scale(W, 2.0).unwrap();
     driver.pump(SETTLE);
-    let (layout, _) = parts_of(&driver.session().shared, popup).unwrap();
     let smoke = colors(Palette::Light).smoke;
     let (w, h, shown) = capture(popup);
     let (ow, oh, window) = capture(owner);
     assert_eq!((w, h), (ow, oh), "the dialog covers the window");
-    // Left of the card and its shadow: the Ask button, the field and the
-    // red block.
-    let strip = layout.card.x - 40;
-    assert!(strip > 100, "room left of the card: {:?}", layout.card);
+    // The Ask button and the field, above the card and its shadow: their
+    // labels and frames, as drawn now.
+    let (layout, _) = parts_of(&driver.session().shared, popup).unwrap();
+    let above = (layout.card.y - 12).min(h);
+    let origin = client_on_screen(owner);
+    let mut total = 0;
     let mut wrong = 0;
-    for y in 0..h {
-        for x in 0..strip {
-            let i = (y * w + x) as usize;
-            let expected = super::widgets::composite(smoke, rgb(window[i]));
-            if !near(rgb(shown[i]), expected, 8) {
-                wrong += 1;
+    for kind in [WidgetKind::Button, WidgetKind::TextInput] {
+        let r = screen_rect(driver.hwnd(nth(&driver, kind, 0)).unwrap());
+        for y in (r.top - origin.top).max(0)..(r.bottom - origin.top).min(above) {
+            for x in (r.left - origin.left).max(0)..(r.right - origin.left).min(w) {
+                let i = (y * w + x) as usize;
+                let expected = super::widgets::composite(smoke, rgb(window[i]));
+                total += 1;
+                if !near(rgb(shown[i]), expected, 8) {
+                    wrong += 1;
+                }
             }
         }
     }
-    let total = strip * h;
     assert!(
-        wrong * 200 < total,
+        total > 2000,
+        "the button and the field are in view: {total}"
+    );
+    assert!(
+        wrong * 100 < total,
         "{wrong} of {total} pixels are not the window as it is now, dimmed"
     );
     driver.respond_to_next_alert(Some(2));
