@@ -209,6 +209,95 @@ mod wayland {
         assert!(active, "focus() used the tray host's token");
     }
 
+    /// A token belongs to the tray click it came with: item B is given one
+    /// and clicked, and does nothing with it; item A, clicked next without a
+    /// token, cannot bring its window forward with B's. Given its own, it
+    /// can.
+    pub fn a_tray_token_is_spent_by_its_own_click_only() {
+        use gtk4::glib::variant::ToVariant;
+        use std::io::{BufRead, Write};
+        const A: StatusItemId = StatusItemId(1);
+        const B: StatusItemId = StatusItemId(2);
+        let _watcher = tray::Watcher::start();
+        let opened: Rc<RefCell<Option<aluminium_core::runtime::WindowHandle>>> = Rc::default();
+        let (open, focus) = (opened.clone(), opened.clone());
+        let mut driver = GtkTestDriver::new(
+            App::new()
+                .window(Window::new("First", || Text::new("first").into()).size(240.0, 160.0))
+                .on_start(move |start| {
+                    let window = Window::new("Wanted", || Text::new("wanted").into());
+                    *open.borrow_mut() = Some(start.open_window(window.size(240.0, 160.0)));
+                })
+                .status_item(move || {
+                    let focus = focus.clone();
+                    StatusItem::new("A").on_click(move |_| {
+                        if let Some(window) = &*focus.borrow() {
+                            window.focus();
+                        }
+                    })
+                })
+                .status_item(|| StatusItem::new("B").on_click(|_| {})),
+        )
+        .expect("GTK driver");
+        driver.pump(Duration::from_millis(400));
+        let wanted = (1..=3)
+            .filter_map(|id| driver.window(WindowId(id)))
+            .find(|w| w.title().as_deref() == Some("Wanted"))
+            .expect("the window");
+        let mut other = std::process::Command::new(std::env::current_exe().expect("this binary"))
+            .env(GIVER, "Other app")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("the other app");
+        run(&mut driver, Duration::from_millis(500), || {
+            !wanted.is_active()
+        });
+        swaymsg("[title=\"Other app\"] focus");
+        let mut keyboard = std::process::Command::new("wtype")
+            .args(["-s", "400", "x", "-s", "12000"])
+            .spawn()
+            .expect("wtype");
+        run(&mut driver, Duration::from_millis(1000), || true);
+        assert!(!wanted.is_active(), "the other app has the focus");
+        let mut pipe = other.stdin.take().expect("its stdin");
+        let mut tokens = std::io::BufReader::new(other.stdout.take().expect("its stdout"));
+        let mut token = || {
+            writeln!(pipe).expect("asked");
+            let mut token = String::new();
+            tokens.read_line(&mut token).expect("a token");
+            let token = token.trim().to_owned();
+            assert!(!token.is_empty(), "the compositor gives a token");
+            token
+        };
+        let mut call = |item: StatusItemId, method: &str, args: gtk4::glib::Variant| {
+            driver
+                .call_status_item(
+                    item,
+                    "/StatusNotifierItem",
+                    "org.kde.StatusNotifierItem",
+                    method,
+                    Some(args),
+                )
+                .expect("the item");
+            run(&mut driver, Duration::from_millis(500), || true);
+        };
+        call(B, "ProvideXdgActivationToken", (token(),).to_variant());
+        call(B, "Activate", (0i32, 0i32).to_variant());
+        call(A, "Activate", (0i32, 0i32).to_variant());
+        let stolen = wanted.is_active();
+        call(A, "ProvideXdgActivationToken", (token(),).to_variant());
+        call(A, "Activate", (0i32, 0i32).to_variant());
+        run(&mut driver, Duration::ZERO, || wanted.is_active());
+        let own = wanted.is_active();
+        let _ = keyboard.kill();
+        let _ = keyboard.wait();
+        drop(pipe);
+        let _ = other.wait();
+        assert!(!stolen, "A used B's token");
+        assert!(own, "A used its own token");
+    }
+
     /// A popover on Wayland: placed below its anchor, above it when there is
     /// no room below, and inside its window through a resize; Tab and typing
     /// reach its field; a drop-down in it opens and takes its own Escape;
@@ -454,6 +543,10 @@ fn main() {
             (
                 "fractional_output_scales_allocate_against_the_surface_scale",
                 wayland::fractional_output_scales_allocate_against_the_surface_scale,
+            ),
+            (
+                "a_tray_token_is_spent_by_its_own_click_only",
+                wayland::a_tray_token_is_spent_by_its_own_click_only,
             ),
             (
                 "a_popover_keeps_its_contract",

@@ -295,6 +295,10 @@ struct ItemData {
     /// core keeps that item's handler as long.
     retired: RefCell<VecDeque<Layout>>,
     revision: Cell<u32>,
+    /// The xdg-activation token the host gave for this item's next click
+    /// or menu choice (`ProvideXdgActivationToken`), which that action
+    /// alone may use.
+    token: RefCell<Option<String>>,
     /// The next dbusmenu id: ids are never reused while the item is
     /// exported.
     next_id: Cell<i32>,
@@ -644,6 +648,7 @@ fn create(
         held: RefCell::default(),
         retired: RefCell::default(),
         revision: Cell::new(1),
+        token: RefCell::new(None),
         next_id: Cell::new(1),
     });
     data.menu.replace(Layout::build(
@@ -703,11 +708,7 @@ fn item_method(shared: &Weak<Shared>, data: &ItemData, method: &str, params: &gl
         // the focus, for the next window the app asks to bring forward.
         "ProvideXdgActivationToken" => {
             let token = params.get::<(String,)>().map(|(token,)| token);
-            if let Some(shared) = shared.upgrade() {
-                shared
-                    .activation_token
-                    .replace(token.filter(|token| !token.is_empty()));
-            }
+            data.token.replace(token.filter(|token| !token.is_empty()));
             return;
         }
         "Activate" => PointerButton::Primary,
@@ -720,13 +721,35 @@ fn item_method(shared: &Weak<Shared>, data: &ItemData, method: &str, params: &gl
         return;
     }
     if let Some(shared) = shared.upgrade() {
-        defer_dispatch(
-            &shared,
-            Event::StatusItemClicked {
-                id: data.id,
-                button,
-            },
-        );
+        let event = Event::StatusItemClicked {
+            id: data.id,
+            button,
+        };
+        with_token(&shared, data.token.take(), move |shared| {
+            super::dispatch(shared, event)
+        });
+    }
+}
+
+/// Run `action` (a tray click or menu choice and the app's handler for it)
+/// with `token`, the one the host gave for it, as the window activation
+/// token: a `focus()` in the handler uses it, and it is gone once the
+/// handler returns, so another item's click or a later request cannot
+/// spend it. After a batch in progress, if one is.
+fn with_token(
+    shared: &Rc<Shared>,
+    token: Option<String>,
+    action: impl FnOnce(&Rc<Shared>) + 'static,
+) {
+    let run = move |shared: &Rc<Shared>| {
+        shared.activation_token.replace(token);
+        action(shared);
+        shared.activation_token.replace(None);
+    };
+    if shared.suppress.get() {
+        shared.after_batch.borrow_mut().push(Box::new(run));
+    } else {
+        run(shared);
     }
 }
 
@@ -939,16 +962,9 @@ fn menu_event(
     let Some(shared) = shared.upgrade() else {
         return;
     };
-    if shared.suppress.get() {
-        shared
-            .after_batch
-            .borrow_mut()
-            .push(Box::new(move |shared| {
-                super::menu::activate(shared, &item, None)
-            }));
-    } else {
-        super::menu::activate(&shared, &item, None);
-    }
+    with_token(&shared, data.token.take(), move |shared| {
+        super::menu::activate(shared, &item, None)
+    });
     if closes {
         menu_gone(data, connection);
     }

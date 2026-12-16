@@ -164,8 +164,9 @@ pub(crate) struct Shared {
     focus_reported: Cell<Option<WidgetId>>,
     /// True while [`focus::sync`] is delivering reports.
     syncing_focus: Cell<bool>,
-    /// The tray host's xdg-activation token, until a window uses it (see
-    /// `focus::bring_to_front`).
+    /// The tray host's xdg-activation token for the tray click or menu
+    /// choice being handled, while its handler runs, until a window uses it
+    /// (see `status_item::with_token`, `focus::bring_to_front`).
     activation_token: RefCell<Option<String>>,
     /// Requests for the focus for a window the app brings to the front,
     /// for the test driver.
