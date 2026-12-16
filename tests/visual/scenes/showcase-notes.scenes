@@ -71,3 +71,14 @@ scene settings
   capture-newest-window
   key primary+,
   expect-captured "Confirm before deleting"
+
+# The high-contrast subset (WS-7 Phase E).
+scene high-contrast
+  high-contrast
+  expect-shown "Design review"
+
+scene delete-alert-high-contrast
+  high-contrast
+  alert hold
+  key Delete
+  expect-alert "Delete “Design review”?"
