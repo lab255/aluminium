@@ -34,7 +34,8 @@ impl WebViewHandle {
     }
 
     /// Load the page again: the one shown, or the one that failed to load
-    /// or lost its process. Returns `false`, doing nothing, while the web
+    /// or lost its process. The app's own load, as its URL is: never put
+    /// to [`WebView::on_navigation`]. Returns `false`, doing nothing, while the web
     /// view is not mounted and on a backend without
     /// [`Capabilities::web_view_failures`](crate::Capabilities::web_view_failures).
     pub fn reload(&self) -> bool {
@@ -80,7 +81,9 @@ impl WebView {
     }
 
     /// Decide each navigation the page starts: `true` allows it. Runs in
-    /// the event's batch; the core answers the backend at once.
+    /// the event's batch; the core answers the backend at once. The app's
+    /// own loads (its URL, [`WebViewHandle::reload`]) and the toolkit's
+    /// restarts after the page's process ended are not asked about.
     pub fn on_navigation(mut self, f: impl Fn(&NavigationRequest) -> bool + 'static) -> Self {
         self.el.handlers.on_navigation = Some(Rc::new(f));
         self
@@ -121,8 +124,10 @@ impl WebView {
     /// the process showing it ended (a crash, or the system short of
     /// memory): 3 by default. After that, or at once with `0`, it stays
     /// blank and [`on_load_failed`](Self::on_load_failed) runs. The count
-    /// begins again after a minute without such an end, with a new URL and
-    /// with [`WebViewHandle::reload`].
+    /// begins again only after a page has loaded and stayed up a minute
+    /// (a restart whose page never loads does not), with a new URL and
+    /// with [`WebViewHandle::reload`]. A restart is never put to
+    /// [`on_navigation`](Self::on_navigation).
     pub fn max_restarts(mut self, restarts: u32) -> Self {
         if super::chrome::supports(
             |c| c.web_view_failures,

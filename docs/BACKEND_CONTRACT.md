@@ -1455,13 +1455,17 @@ Rules:
   `suppressionButton`, a task dialog's verification box, a check button in
   an `AdwAlertDialog`), under every behaviour, checked as it opens when
   `checked`. It chooses nothing: Return and Escape still do, with the
-  checkbox focused too. Requires `alert_suppression`: without it the core
-  sends `None`, and the app's setting keeps its value.
-  **Not yet on GTK** where the alert is a `GtkAlertDialog`, which has no
-  room for one: a notice, an alert with no window, one in a window too
-  small for libadwaita's, and every alert without libadwaita (where GTK
-  declares `alert_suppression` off). There the checkbox is not shown and
-  `suppressed` is what it would have opened with.
+  checkbox focused too. Requires `alert_suppression`, which says exactly
+  that: a backend that declares it shows the checkbox for every alert with
+  `suppression`, whatever its behaviour, window or size, and never reports
+  `suppressed: true` for a checkbox the user could not see. Without it the
+  core shows its own in-window dialog with the checkbox instead of the
+  native alert (as it did before typed overrides), and records the
+  checkbox's state.
+  **GTK** declares it with libadwaita only. Where libadwaita's alert cannot
+  be drawn inside the window (a notice, an alert with no window, a window
+  too small for it), it is libadwaita's alert in a window of its own,
+  transient for and blocking what the `GtkAlertDialog` would.
 * **Completion.** Deliver exactly one
   `Event::AlertCompleted { id, button, suppressed }`
   per `ShowAlert`. `suppressed` is whether the checkbox was checked as the
@@ -1776,9 +1780,11 @@ zoomable, closable }`, from `Window::resizable(…)` and its siblings, is what
 the user can do to the window. Everything is on by default. Requires
 `window_controls`.
 
-* **Every input path.** What is off is off in the title bar, at the window's
-  edges, in the menus, for shortcuts and for assistive technology. Its
-  button is disabled, or absent where the platform does that.
+* **Every input path.** What is off is off in the title bar (its buttons
+  and its double-click), at the window's edges, in the menus (the system's
+  and the app's own `Zoom` and `Minimize` role items), for shortcuts (the
+  roles' included) and for assistive technology. Its button is disabled,
+  or absent where the platform does that.
 * **The app is not bound.** `CloseWindow` closes a window that is not
   `closable`, and a quit asks it as any other. (`WindowCloseRequested` is
   not sent for a user's close that is off: the backend refuses it. A driver
@@ -1794,10 +1800,17 @@ the user can do to the window. Everything is on by default. Requires
 * **Win32** leaves `WS_THICKFRAME`, `WS_MINIMIZEBOX` and `WS_MAXIMIZEBOX`
   out, greys the system menu's Close, refuses the matching `WM_SYSCOMMAND`s
   (the title bar, the system menu, Alt+F4, Win+arrow), and draws only the
-  buttons that remain in a custom title band.
+  buttons that remain in a custom title band. The app's `Zoom` and
+  `Minimize` role items send the same `WM_SYSCOMMAND`s, so they are refused
+  the same way.
 * **GTK** makes the window not resizable or not deletable, and leaves the
-  buttons that are off out of the header bar's decoration layout. A window
-  manager's own shortcut to minimise (on X11) is out of GTK's reach.
+  buttons that are off out of the header bar's decoration layout. It
+  disables GTK's `window.toggle-maximized` and `window.minimize` actions
+  (the title bar's window menu), claims a title-bar double-click before
+  the header bar's window handle sees it, and does nothing for the `Zoom`
+  and `Minimize` role items. A window manager's own route (a shortcut, a
+  compositor's gesture) is undone: a maximise or full screen is taken
+  back, a minimised window is presented again.
 
 ## Window placement
 
@@ -2046,13 +2059,18 @@ Without it, the core shows the URL as a label.
   Neither has a page the server answered for, whatever its status.
 * **The page's process.** When the process showing the page ends (a crash,
   or the system taking its memory back), the backend loads the page again
-  without a word to the app, at most `Prop::MaxRestarts` times in a row: a
-  minute without such an end starts the count again, and so do a new `Url`
-  and a reload. After the last it leaves the view blank and reports
+  without a word to the app, at most `Prop::MaxRestarts` times in a row.
+  One rule on every backend: the count starts again only after a page has
+  loaded and stayed up a minute (a restart that never loads does not
+  count as one), after a new `Url`, or after a reload. After the last it leaves the view blank and reports
   `WebViewLoadFailed` with `ProcessEnded`. An engine that cannot start at all
   is `EngineUnavailable`.
 * `ReloadWebView { id }` loads again what the view is for: the page shown,
-  or, after a failure, the address that failed.
+  or, after a failure (an address that is no URL included), the address
+  that failed.
+* **Not the app's policy.** A reload and an automatic restart are the
+  app's and the toolkit's own loads, as a `Url` is: they are never sent as
+  `NavigationRequested`, whatever the app's `on_navigation` would answer.
 * **GTK** shows WebKit's error page after a failure, for which nothing is
   reported; a TLS failure is `Certificate`. WebKitGTK says why the web
   process ended (`detail`).

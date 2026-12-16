@@ -1180,9 +1180,11 @@ pub struct Capabilities {
     /// with the rules of a native alert. Without it the core sends
     /// `Native` for every alert.
     pub in_window_alerts: bool,
-    /// Shows `ShowAlert`'s and `ShowAppAlert`'s `suppression` checkbox and
-    /// reports its state. Without it the core sends none, and reports the
-    /// state it would have opened with.
+    /// Shows `ShowAlert`'s and `ShowAppAlert`'s `suppression` checkbox for
+    /// every alert that has one (any behaviour, window or size) and reports
+    /// its state; never `suppressed: true` for a box the user could not
+    /// see. Without it the core sends none and shows its own in-window
+    /// dialog with the checkbox in place of the native alert.
     pub alert_suppression: bool,
     /// Reports `Event::WebViewLoadFailed`, starts a page whose process
     /// ended again as `Prop::MaxRestarts` says, and honours
