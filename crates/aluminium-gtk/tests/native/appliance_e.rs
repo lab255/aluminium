@@ -166,6 +166,10 @@ pub const CASES: &[Case] = &[
         log_a_backlog_lets_redraw_priority_work_run_before_it_ends,
     ),
     (
+        "wake_every_post_runs_behind_a_redraw_that_never_ends",
+        wake_every_post_runs_behind_a_redraw_that_never_ends,
+    ),
+    (
         "log_a_steady_producer_lets_the_window_draw",
         log_a_steady_producer_lets_the_window_draw,
     ),
@@ -3356,6 +3360,32 @@ fn log_a_steady_producer_lets_the_window_draw() {
     println!("{drawn} frames in {posts} posts");
     assert!(posts > 100, "the producer kept producing: {posts}");
     assert!(drawn >= 10, "{drawn} frames drawn in 1 s of {posts} posts");
+}
+
+/// A source that is always ready at GDK's redraw priority (a window that
+/// redraws without end) holds no posted work back for good: ten callbacks
+/// posted from another thread all run, in order.
+fn wake_every_post_runs_behind_a_redraw_that_never_ends() {
+    let mut driver = boot(App::new().window(Window::new("Busy", || Text::new("busy").into())));
+    let busy = glib::idle_add_local_full(glib::Priority::from(120), || glib::ControlFlow::Continue);
+    // One post at a time, each from another thread, each its own wake.
+    let ran = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let handle = driver.core().handle();
+    for n in 0..10 {
+        let (r, handle) = (ran.clone(), handle.clone());
+        std::thread::spawn(move || handle.run_on_ui(move || r.lock().unwrap().push(n)))
+            .join()
+            .unwrap()
+            .expect("posted");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while ran.lock().unwrap().len() <= n && Instant::now() < deadline {
+            glib::MainContext::default().iteration(false);
+        }
+    }
+    busy.remove();
+    let ran = ran.lock().unwrap().clone();
+    assert_eq!(ran, (0..10).collect::<Vec<_>>(), "every post ran, in order");
+    driver.pump(SETTLE);
 }
 
 /// Following the tail moves the view down only, and a trim while the user

@@ -21,7 +21,9 @@
 //! draws all the time. A producer that always has more to say (a
 //! `LogSender`, a `SignalSetter` set in a loop) would then starve the
 //! redraw, so every [`WAKES_AHEAD_OF_REDRAW`]th wake waits its turn behind
-//! it.
+//! it, for [`LONGEST_TURN_BEHIND_REDRAW`] at most: a window that never
+//! stops redrawing does not hold posted work back for good (and later posts,
+//! which join the pending wake, with it).
 
 use super::{dispatch, Shared};
 use aluminium_core::protocol::Event;
@@ -40,6 +42,13 @@ use std::sync::Arc;
 /// What an app would tune is how much work one wake does, which is its
 /// own (the core bounds how many posts a wake drains).
 const WAKES_AHEAD_OF_REDRAW: u32 = 4;
+
+/// The longest a wake waits behind redraw before it runs anyway, at its
+/// usual priority: about two frames at 60 Hz.
+///
+/// Not a setting, for the same reason: it bounds a delay that only a window
+/// redrawing without pause can cause.
+const LONGEST_TURN_BEHIND_REDRAW: std::time::Duration = std::time::Duration::from_millis(32);
 
 /// Behind GDK's layout and redraw, level with GTK's and GLib's idle work,
 /// so neither shuts the other out.
@@ -68,18 +77,26 @@ pub(super) fn install(shared: &Rc<Shared>) -> u64 {
         }
         let scheduled = scheduled.clone();
         let turn = wakes.fetch_add(1, Ordering::Relaxed) % WAKES_AHEAD_OF_REDRAW;
-        let priority = if turn == WAKES_AHEAD_OF_REDRAW - 1 {
-            BEHIND_REDRAW
-        } else {
-            glib::Priority::DEFAULT
+        // Whichever source runs first delivers the wake; the other finds
+        // it delivered and does nothing.
+        let deliver = {
+            let delivered = Arc::new(AtomicBool::new(false));
+            move || {
+                if !delivered.swap(true, Ordering::AcqRel) {
+                    scheduled.store(false, Ordering::Release);
+                    fire(id);
+                }
+                glib::ControlFlow::Break
+            }
         };
-        // `idle_add_full` (unlike its `_local` form) is `Send`: it may be
-        // called from any thread and attaches to the default main context.
-        glib::idle_add_full(priority, move || {
-            scheduled.store(false, Ordering::Release);
-            fire(id);
-            glib::ControlFlow::Break
-        });
+        // `_full` (unlike the `_local` forms) is `Send`: it may be called
+        // from any thread and attaches to the default main context.
+        if turn == WAKES_AHEAD_OF_REDRAW - 1 {
+            glib::idle_add_full(BEHIND_REDRAW, deliver.clone());
+            glib::timeout_add_full(LONGEST_TURN_BEHIND_REDRAW, glib::Priority::DEFAULT, deliver);
+        } else {
+            glib::idle_add_full(glib::Priority::DEFAULT, deliver);
+        }
     });
     id
 }
