@@ -43,7 +43,9 @@ use std::cell::Cell;
 use std::ffi::c_void;
 use std::rc::Rc;
 
-use aluminium_core::protocol::{AlertBehavior, AlertButton, AlertSuppression, Rgba, WindowId};
+use aluminium_core::protocol::{
+    AlertBehavior, AlertButton, AlertStyle, AlertSuppression, Icon, Rgba, WindowId,
+};
 
 use super::alerts::{self, Answering, PendingAlert, FIRST_BUTTON};
 use super::appearance::{sys_color, Palette};
@@ -117,6 +119,7 @@ pub(super) struct Drawn {
     /// Display order, as indexes into `buttons`.
     order: Vec<usize>,
     suppression: Option<AlertSuppression>,
+    style: AlertStyle,
     /// The `Default` button, as an index into `buttons`.
     default: Option<usize>,
     answering: Answering,
@@ -193,6 +196,10 @@ pub(super) struct Colors {
     pub(super) accent_pressed: Rgba,
     pub(super) check_fill: Rgba,
     pub(super) check_stroke: Rgba,
+    /// The style icons' colours: `SystemFillColorCaution` and
+    /// `SystemFillColorCritical` (an informational alert's is the accent).
+    pub(super) caution: Rgba,
+    pub(super) critical: Rgba,
 }
 
 pub(super) fn colors(palette: Palette) -> Colors {
@@ -223,6 +230,8 @@ pub(super) fn colors(palette: Palette) -> Colors {
                 accent_pressed: highlight,
                 check_fill: window,
                 check_stroke: text,
+                caution: text,
+                critical: text,
             }
         }
         Palette::Dark => {
@@ -245,6 +254,8 @@ pub(super) fn colors(palette: Palette) -> Colors {
                 accent_pressed: over(accent, 204, base),
                 check_fill: over(black, 25, top),
                 check_stroke: over(white, 139, top),
+                caution: Rgba::rgb(0xFC, 0xE1, 0x00),
+                critical: Rgba::rgb(0xFF, 0x99, 0xA4),
             }
         }
         Palette::Light => {
@@ -265,7 +276,24 @@ pub(super) fn colors(palette: Palette) -> Colors {
                 accent_pressed: over(user_accent, 204, base),
                 check_fill: over(black, 6, top),
                 check_stroke: over(black, 156, top),
+                caution: Rgba::rgb(0x9D, 0x5D, 0x00),
+                critical: Rgba::rgb(0xC4, 0x2B, 0x1C),
             }
+        }
+    }
+}
+
+/// The bundled icon (D8) an alert of `style` shows before its title, as
+/// the task dialog shows its main icon, and its colour. An informational
+/// alert's is the accent, or the text colour where the accent would not
+/// read on the card (3:1, for a graphic).
+pub(super) fn style_icon(c: &Colors, style: AlertStyle) -> (Icon, Rgba) {
+    match style {
+        AlertStyle::Warning => (Icon::Warning, c.caution),
+        AlertStyle::Critical => (Icon::Error, c.critical),
+        _ => {
+            let readable = crate::logic::contrast_ratio(c.accent, c.top) >= 3.0;
+            (Icon::Info, if readable { c.accent } else { c.text })
         }
     }
 }
@@ -339,6 +367,7 @@ pub(super) fn open(
         buttons: alert.buttons,
         order,
         suppression: alert.suppression,
+        style: alert.style,
         default,
         controls,
         gdi: Gdi::default(),
@@ -845,16 +874,19 @@ fn rect_f(a: Area) -> D2D_RECT_F {
 /// Paint the dialog: the dimmed window and the card (`Block`, `BlockApp`),
 /// or the card alone; the controls paint themselves.
 fn paint(shared: &Shared, popup: HWND, hdc: HDC) {
-    let Some((layout, palette, snapshot, size, blocking, dpi)) = with_drawn(shared, popup, |d| {
-        (
-            d.layout.clone(),
-            d.palette,
-            d.gdi.snapshot,
-            d.gdi.snapshot_size,
-            d.blocking,
-            d.gdi.dpi,
-        )
-    }) else {
+    let Some((layout, palette, snapshot, size, blocking, dpi, style)) =
+        with_drawn(shared, popup, |d| {
+            (
+                d.layout.clone(),
+                d.palette,
+                d.gdi.snapshot,
+                d.gdi.snapshot_size,
+                d.blocking,
+                d.gdi.dpi,
+                d.style,
+            )
+        })
+    else {
         return;
     };
     let c = colors(palette);
@@ -955,6 +987,15 @@ fn paint(shared: &Shared, popup: HWND, hdc: HDC) {
             radius,
             color: c.stroke,
             width: 1.0,
+        });
+        // The style's icon before the title, stroked as the bundled set is
+        // (2 at 24 points).
+        let (icon, color) = style_icon(&c, style);
+        marks.push(Mark::Icon {
+            rect: rect_f(layout.icon),
+            path: aluminium_core::view::fallback_path(icon),
+            color,
+            width: (2.0 * s).max(1.0),
         });
         let _ = paint_marks(shared, dc, &client, &marks);
         let _ = BitBlt(hdc, 0, 0, w, h, Some(dc), 0, 0, SRCCOPY);

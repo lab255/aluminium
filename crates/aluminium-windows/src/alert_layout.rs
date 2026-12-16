@@ -1,7 +1,7 @@
 //! The layout of an alert drawn inside its window (`win32/drawn_alert.rs`),
 //! as WinUI's `ContentDialog` lays itself out: a card 320 to 548 points
-//! wide, centred in the window, with the title, the message and the
-//! "Don't ask again" checkbox in its upper part, and the buttons in a
+//! wide, centred in the window, with the style's icon and the title, the
+//! message and the "Don't ask again" checkbox in its upper part, and the buttons in a
 //! command area along its bottom, sharing its width equally. Everything
 //! is in device pixels; the measuring is the caller's (GDI on Windows),
 //! so the layout itself is plain arithmetic and tested on every platform.
@@ -51,6 +51,9 @@ pub(crate) enum Text {
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub(crate) struct CardLayout {
     pub(crate) card: Area,
+    /// The alert style's icon, before the title (the task dialog's main
+    /// icon).
+    pub(crate) icon: Area,
     pub(crate) title: Area,
     pub(crate) message: Option<Area>,
     /// The checkbox: its box and its label.
@@ -77,6 +80,9 @@ pub(crate) const CHECK_BOX: f32 = 20.0;
 pub(crate) const CHECK_ROW: f32 = 32.0;
 /// From the box to its label.
 pub(crate) const CHECK_LABEL_GAP: f32 = 8.0;
+/// The style's icon, and from it to the title.
+pub(crate) const ICON: f32 = 24.0;
+pub(crate) const ICON_GAP: f32 = 12.0;
 /// The least space kept between the card and the window's edges.
 pub(crate) const MARGIN: f32 = 12.0;
 /// The card's corners.
@@ -98,13 +104,14 @@ pub(crate) fn card_layout(
     let (pad, gap) = (px(PADDING), px(GAP));
     let spacing = px(BUTTON_SPACING);
     let check_lead = px(CHECK_BOX) + px(CHECK_LABEL_GAP);
+    let (icon_px, icon_lead) = (px(ICON), px(ICON) + px(ICON_GAP));
     let available = (space.0 - 2 * px(MARGIN)).max(1);
     let max_w = px(MAX_WIDTH).min(available);
     let min_w = px(MIN_WIDTH).min(max_w);
 
     // As wide as the texts and the buttons need, within the limits.
     let natural = |text| measure(text, i32::MAX).0;
-    let mut content = natural(Text::Title);
+    let mut content = icon_lead + natural(Text::Title);
     if has_message {
         content = content.max(natural(Text::Message));
     }
@@ -121,15 +128,25 @@ pub(crate) fn card_layout(
     let width = (content.max(row) + 2 * pad).clamp(min_w, max_w);
     let inner = (width - 2 * pad).max(1);
 
+    // The icon and the title's first line share a middle.
     let mut y = pad;
-    let title_h = measure(Text::Title, inner).1;
-    let title = Area {
+    let title_w = (inner - icon_lead).max(1);
+    let title_h = measure(Text::Title, title_w).1;
+    let line = measure(Text::Title, i32::MAX).1.min(title_h);
+    let (icon_dy, title_dy) = ((line - icon_px).max(0) / 2, (icon_px - line).max(0) / 2);
+    let icon = Area {
         x: pad,
-        y,
-        w: inner,
+        y: y + icon_dy,
+        w: icon_px,
+        h: icon_px,
+    };
+    let title = Area {
+        x: pad + icon_lead,
+        y: y + title_dy,
+        w: title_w,
         h: title_h,
     };
-    y += title_h;
+    y += (icon_dy + icon_px).max(title_dy + title_h);
     let message = has_message.then(|| {
         y += gap;
         let h = measure(Text::Message, inner).1;
@@ -189,6 +206,7 @@ pub(crate) fn card_layout(
             w: width,
             h: height,
         },
+        icon,
         title,
         message,
         check,
@@ -203,6 +221,7 @@ impl CardLayout {
     pub(crate) fn offset(self, dx: i32, dy: i32) -> CardLayout {
         CardLayout {
             card: self.card.offset(dx, dy),
+            icon: self.icon.offset(dx, dy),
             title: self.title.offset(dx, dy),
             message: self.message.map(|a| a.offset(dx, dy)),
             check: self.check.map(|a| a.offset(dx, dy)),
@@ -245,12 +264,42 @@ mod tests {
         assert_eq!(l.card.w, 320);
         assert_eq!(l.card.x, (960 - 320) / 2);
         assert_eq!(l.card.y, (640 - l.card.h) / 2);
-        // 24 + title 20 + 12 + message 20 + 24, then 24 + 32 + 24.
-        assert_eq!(l.card.h, 100 + 80);
-        assert_eq!(l.title.x, l.card.x + 24);
-        assert_eq!(l.message.unwrap().y, l.title.bottom() + 12);
+        // 24 + icon 24 (the title's 20 in its middle) + 12 + message 20
+        // + 24, then 24 + 32 + 24.
+        assert_eq!(l.card.h, 104 + 80);
+        assert_eq!(
+            l.icon,
+            Area {
+                x: l.card.x + 24,
+                y: l.card.y + 24,
+                w: 24,
+                h: 24
+            }
+        );
+        assert_eq!(l.title.x, l.card.x + 24 + 24 + 12);
+        assert_eq!(l.title.y, l.card.y + 26);
+        assert_eq!(l.message.unwrap().y, l.icon.bottom() + 12);
+        assert_eq!(l.message.unwrap().x, l.card.x + 24, "under the icon too");
         assert_eq!(l.command.y, l.message.unwrap().bottom() + 24);
         assert!(l.check.is_none());
+    }
+
+    #[test]
+    fn the_icon_leads_the_title_and_widens_the_card_for_it() {
+        // A title of 300 px: with the icon's 36 and the padding, 408.
+        let title = "x".repeat(300 / 7 + 1);
+        let m = measure([Box::leak(title.into_boxed_str()), "", ""], vec!["OK"]);
+        let l = card_layout((960, 640), 1.0, false, false, 1, m);
+        assert_eq!(l.card.w, 24 + 24 + 12 + 7 * (300 / 7 + 1) + 24);
+        assert_eq!(l.title.right(), l.card.right() - 24);
+        // A title that wraps: the icon stays by its first line.
+        let words = "word ".repeat(200);
+        let m = measure([Box::leak(words.into_boxed_str()), "", ""], vec!["OK"]);
+        let l = card_layout((1400, 640), 1.0, false, false, 1, m);
+        assert!(l.title.h > 24, "{:?}", l.title);
+        assert_eq!(l.icon.y, l.card.y + 24);
+        assert_eq!(l.title.y, l.card.y + 26);
+        assert_eq!(l.command.y, l.title.bottom() + 24);
     }
 
     #[test]
@@ -299,6 +348,7 @@ mod tests {
         let m = measure(["T", "", ""], vec!["OK"]);
         let l = card_layout((1920, 1280), 2.0, false, false, 1, m);
         assert_eq!(l.card.w, 640);
+        assert_eq!((l.icon.w, l.icon.h), (48, 48));
         assert_eq!(l.buttons[0].h, 64);
         assert_eq!(l.command.h, 160);
     }

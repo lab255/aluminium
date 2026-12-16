@@ -15,13 +15,13 @@ use std::time::{Duration, Instant};
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::{
-    AlertAnswer, AlertBehavior, AlertButton, AlertOptions, AlertPresentation, AlertSuppression,
-    ButtonRole, Rgba, WidgetKind, WindowAppearance, WindowId,
+    AlertAnswer, AlertBehavior, AlertButton, AlertOptions, AlertPresentation, AlertStyle,
+    AlertSuppression, ButtonRole, Rgba, WidgetKind, WindowAppearance, WindowId,
 };
 use aluminium_core::show_alert_with_answer;
 
 use super::appearance::Palette;
-use super::drawn_alert::{button_colors, colors, parts_of};
+use super::drawn_alert::{button_colors, colors, parts_of, style_icon};
 use super::driver::Win32TestDriver;
 use super::tests::{nth, screen_rect, serial, start, SETTLE};
 use super::tests_primitives::capture;
@@ -516,9 +516,79 @@ fn every_label_reads_on_its_fill_whatever_the_accent() {
                 contrast_ratio(c.check_stroke, c.top) >= 3.0,
                 "{palette:?}: box"
             );
+            for style in [
+                AlertStyle::Informational,
+                AlertStyle::Warning,
+                AlertStyle::Critical,
+            ] {
+                let (_, color) = style_icon(&c, style);
+                let ratio = contrast_ratio(color, c.top);
+                assert!(
+                    ratio >= 3.0,
+                    "{accent:?} {palette:?} {style:?}: icon {color:?} is {ratio:.2}"
+                );
+            }
         }
     }
     super::appearance::ACCENT_OVERRIDE.with(|a| a.set(None));
+}
+
+/// Each style shows its icon before the title, as the task dialog shows
+/// its main icon: an "i" in a circle in the accent, a triangle in the
+/// caution colour, a cross in a circle in the critical colour; light and
+/// dark.
+#[test]
+fn each_style_shows_its_icon_before_the_title() {
+    let _serial = serial();
+    for (appearance, palette) in [
+        (WindowAppearance::Light, Palette::Light),
+        (WindowAppearance::Dark, Palette::Dark),
+    ] {
+        let (mut driver, answers, _) = launch(appearance);
+        let c = colors(palette);
+        for (n, style) in [
+            AlertStyle::Informational,
+            AlertStyle::Warning,
+            AlertStyle::Critical,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let popup = ask(&mut driver, save().style(style)).expect("drawn");
+            driver.pump(SETTLE);
+            let (layout, _) = parts_of(&driver.session().shared, popup).unwrap();
+            let (icon, title) = (layout.icon, layout.title);
+            assert!(icon.right() < title.x, "{style:?}: before the title");
+            assert!(
+                icon.y < title.bottom() && title.y < icon.bottom(),
+                "{style:?}: beside it"
+            );
+            let (w, _, pixels) = capture(popup);
+            let at = |x: i32, y: i32| rgb(pixels[(y * w + x) as usize]);
+            let (_, color) = style_icon(&c, style);
+            // Its colour, in a stroke's worth of the square.
+            let inked = (icon.y..icon.bottom())
+                .flat_map(|y| (icon.x..icon.right()).map(move |x| (x, y)))
+                .filter(|&(x, y)| near(at(x, y), color, 40))
+                .count();
+            let area = (icon.w * icon.h) as usize;
+            assert!(
+                inked * 12 > area,
+                "{palette:?} {style:?}: {inked} of {area} pixels in {color:?}"
+            );
+            // Its shape: a circle reaches the square's left edge halfway
+            // down; the triangle does not.
+            let (left, mid) = (icon.x + icon.w * 2 / 24, icon.y + icon.h / 2);
+            let edge = (left - 1..=left + 1).any(|x| near(at(x, mid), color, 60));
+            assert_eq!(
+                edge,
+                style != AlertStyle::Warning,
+                "{palette:?} {style:?}: the left of the drawing"
+            );
+            driver.respond_to_next_alert(Some(2));
+            wait(&mut driver, &answers, n + 1);
+        }
+    }
 }
 
 /// A blocking alert covers its window as the window changes size, the card
