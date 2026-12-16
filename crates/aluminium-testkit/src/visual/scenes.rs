@@ -42,6 +42,8 @@
 //! | `click-row L` | press and release the pointer at L's centre: a list row, by its title (rows take pointer events, not clicks) |
 //! | `alert N` / `alert dismiss` / `alert hold` | answer the next alert with its button N (from 0, as the app lists them), close it, or leave it up unanswered (so a later `expect-alert` and the capture see it); give it before the step that opens the alert |
 //! | `resize W H` | resize the window's content to W×H points |
+//! | `scale N` | move the window to a display of backing scale N (`2`, `1.5`); where the platform cannot render at N (a 1x display on macOS) only the layout follows. A window the platform makes smaller to keep it on screen is followed by the reference |
+//! | `high-contrast` | hold the environment at increased contrast (the capture's other settings kept: reduced motion, no accent); what Aluminium draws turns high contrast, native controls follow only where the platform reads the simulated setting |
 //! | `continuous-motion` | not a step: the scene shows something that never stops (a spinner), so it is captured in motion; without it, a window that does not come to rest is `NOT CAPTURED`. Before the first `scene` line it declares this of the example's initial window |
 //! | `capture-newest-window` | not a step: the capture is of the window opened last and still open, not of the main window (a Settings window, which GNOME shows as a dialog in the main window instead) |
 //! | `wait MS` | let MS milliseconds pass |
@@ -102,6 +104,11 @@ pub enum SceneStep {
     Alert(AlertResponse),
     /// The primary button pressed at a window point and held.
     Press(f32, f32),
+    /// Move the window to a display of this backing scale.
+    Scale(f32),
+    /// Hold the environment at increased contrast
+    /// ([`high_contrast_environment`]).
+    HighContrast,
     Wait(u64),
     /// The scene never comes to rest ([`Scenario::continuous_motion`]).
     ContinuousMotion,
@@ -377,6 +384,8 @@ pub fn apply(mut s: Scenario, steps: &[SceneStep]) -> Scenario {
                 PointerPress::new(aluminium_core::PointerButton::Primary),
             ),
             SceneStep::Wait(ms) => s.wait(ms),
+            SceneStep::Scale(scale) => s.scale(scale),
+            SceneStep::HighContrast => s.simulate_environment(high_contrast_environment()),
             SceneStep::ContinuousMotion => s.continuous_motion(),
             SceneStep::CaptureNewestWindow => s.capture_newest_window(),
             SceneStep::ExpectShown(text) => s.expect_shown(&text),
@@ -392,6 +401,15 @@ pub fn apply(mut s: Scenario, steps: &[SceneStep]) -> Scenario {
         };
     }
     s
+}
+
+/// The environment of a `high-contrast` step: a capture's steady one
+/// ([`crate::native::steady_environment`]: reduced motion, no accent
+/// override, text at 1x) with increased contrast.
+pub fn high_contrast_environment() -> aluminium_core::Environment {
+    let mut environment = crate::native::steady_environment();
+    environment.increase_contrast = true;
+    environment
 }
 
 /// The widget kinds a `Kind#n` locator may name.
@@ -651,6 +669,22 @@ fn step(verb: &str, args: &[Word]) -> Result<SceneStep, String> {
             none(args)?;
             SceneStep::ContinuousMotion
         }
+        "high-contrast" => {
+            none(args)?;
+            SceneStep::HighContrast
+        }
+        "scale" => match args {
+            [n] => {
+                let scale = number(&n.text)? as f32;
+                if !(1.0..=4.0).contains(&scale) {
+                    return Err(format!(
+                        "`scale`: {scale} is not a backing scale from 1 to 4"
+                    ));
+                }
+                SceneStep::Scale(scale)
+            }
+            _ => return Err("`scale` takes a backing scale".into()),
+        },
         "capture-newest-window" => {
             none(args)?;
             SceneStep::CaptureNewestWindow
@@ -996,6 +1030,53 @@ mod tests {
         let error = parse("wait 1\n").unwrap_err();
         assert!(error.contains("before any `scene"), "{error}");
         assert!(parse("scene b\n  continuous-motion 2\n").is_err());
+    }
+
+    /// `scale N` takes a backing scale from 1 to 4, and the window is laid
+    /// out at it; `high-contrast` takes nothing, and the app sees increased
+    /// contrast with the capture's other settings (reduced motion) kept.
+    #[test]
+    fn scale_and_high_contrast_steps() {
+        use crate::{run, HeadlessTarget};
+        use aluminium_core::prelude::*;
+        assert_eq!(
+            parse("scene s\n  scale 2\n  high-contrast\n").unwrap()[0].1,
+            [SceneStep::Scale(2.0), SceneStep::HighContrast]
+        );
+        for bad in [
+            "scale",
+            "scale 0.5",
+            "scale 9",
+            "scale x",
+            "scale 2 3",
+            "high-contrast 1",
+        ] {
+            assert!(parse(&format!("scene s\n  {bad}\n")).is_err(), "{bad}");
+        }
+        fn app() -> App {
+            App::new().window(Window::new("Main", || {
+                let environment = use_environment();
+                Column::new()
+                    .child(Text::new("Always"))
+                    .child(show(
+                        move || environment().increase_contrast && environment().reduce_motion,
+                        || Text::new("Contrast").into(),
+                    ))
+                    .into()
+            }))
+        }
+        let layout = |text: &str| {
+            let steps = parse(text).unwrap();
+            let scenario = apply(Scenario::new("s", app), &steps[0].1).capture("s");
+            let report = run(&scenario, &mut HeadlessTarget::new(app())).unwrap();
+            report.captures[0].layout.clone()
+        };
+        assert!(!layout("scene s\n  wait 1\n").contains("Contrast"));
+        assert!(layout("scene s\n  high-contrast\n").contains("Contrast"));
+        let steps = parse("scene s\n  scale 2\n").unwrap();
+        let mut target = HeadlessTarget::new(app());
+        run(&apply(Scenario::new("s", app), &steps[0].1), &mut target).unwrap();
+        assert_eq!(target.ui.windows[&aluminium_core::WindowId(1)].scale, 2.0);
     }
 
     /// `capture-newest-window` captures the window the scene opened; without
