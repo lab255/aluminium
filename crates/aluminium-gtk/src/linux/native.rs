@@ -815,7 +815,7 @@ impl ScaleSteps {
     /// (a second change, which reports itself). The app's own `Value` is
     /// shown as it is.
     fn settle(&self, scale: &gtk4::Scale) -> bool {
-        use aluminium_core::protocol::{next_step, snap_to_step};
+        use aluminium_core::protocol::snap_to_step;
         let now = scale.value();
         let step = self.step.get();
         let was = self.last.replace(now);
@@ -827,14 +827,11 @@ impl ScaleSteps {
         if (snapped - now).abs() < 1e-9 {
             return false;
         }
-        let target = if (now - was).abs() < step / 2.0 {
-            // An assistive increment smaller than half a step: one step.
-            next_step(was, min, max, step, now > was)
-        } else {
-            snapped
-        };
+        // An absolute value (assistive technology's) goes to the nearest
+        // step, however near the value before it was: a write is never
+        // read as an increment.
         self.last.set(was);
-        scale.set_value(target);
+        scale.set_value(snapped);
         true
     }
 }

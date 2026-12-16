@@ -77,11 +77,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CheckMenuItem, ChildWindowFromPointEx, CreateMenu, CreatePopupMenu, DestroyMenu,
     DrawMenuBar, EnableMenuItem, EndMenu, GetAncestor, GetClientRect, GetMenu, GetParent,
     GetWindowRect, IsWindowVisible, IsZoomed, PostMessageW, RegisterWindowMessageW, SendMessageW,
-    SetForegroundWindow, SetMenu, SetWindowPos, ShowWindow, TrackPopupMenuEx, CWP_SKIPINVISIBLE,
+    SetForegroundWindow, SetMenu, SetWindowPos, TrackPopupMenuEx, CWP_SKIPINVISIBLE,
     GA_ROOT, HMENU, MENU_ITEM_FLAGS, MF_BYCOMMAND, MF_CHECKED, MF_ENABLED, MF_GRAYED, MF_POPUP,
-    MF_SEPARATOR, MF_STRING, MF_UNCHECKED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SW_MAXIMIZE,
-    SW_MINIMIZE, SW_RESTORE, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_CLEAR, WM_COPY, WM_CUT, WM_NULL,
-    WM_PASTE, WM_UNDO,
+    MF_SEPARATOR, MF_STRING, MF_UNCHECKED, SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOZORDER, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_CLEAR, WM_COPY, WM_CUT, WM_NULL,
+    WM_PASTE, WM_SYSCOMMAND, WM_UNDO,
 };
 
 /// The command ids of the bars' items: each bar takes the range the one
@@ -630,11 +630,19 @@ fn perform_role(shared: &Rc<Shared>, role: MenuRole, window: Option<WindowId>) {
                 dispatch_event(shared, Event::WindowCloseRequested { window });
             }
         }
+        // Through `WM_SYSCOMMAND`, as the title bar's buttons and its
+        // double-click are: a control the app turned off refuses there
+        // (`procs`), by this route too.
         MenuRole::Minimize => {
             if let Some(hwnd) = window_hwnd() {
                 // SAFETY: a live top-level window of this thread.
                 unsafe {
-                    let _ = ShowWindow(hwnd, SW_MINIMIZE);
+                    SendMessageW(
+                        hwnd,
+                        WM_SYSCOMMAND,
+                        Some(WPARAM(SC_MINIMIZE as usize)),
+                        Some(LPARAM(0)),
+                    );
                 }
             }
         }
@@ -643,11 +651,16 @@ fn perform_role(shared: &Rc<Shared>, role: MenuRole, window: Option<WindowId>) {
                 // SAFETY: as above.
                 unsafe {
                     let command = if IsZoomed(hwnd).as_bool() {
-                        SW_RESTORE
+                        SC_RESTORE
                     } else {
-                        SW_MAXIMIZE
+                        SC_MAXIMIZE
                     };
-                    let _ = ShowWindow(hwnd, command);
+                    SendMessageW(
+                        hwnd,
+                        WM_SYSCOMMAND,
+                        Some(WPARAM(command as usize)),
+                        Some(LPARAM(0)),
+                    );
                 }
             }
         }

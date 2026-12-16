@@ -34,8 +34,8 @@ pub const CASES: &[Case] = &[
         dont_ask_again_is_a_check_button_in_libadwaitas_alert,
     ),
     (
-        "overrides_a_notice_reports_dont_ask_again_as_it_would_have_opened",
-        a_notice_reports_dont_ask_again_as_it_would_have_opened,
+        "overrides_dont_ask_again_is_shown_wherever_the_alert_is",
+        dont_ask_again_is_shown_wherever_the_alert_is,
     ),
     (
         "overrides_a_failed_load_is_reported_once_with_its_reason",
@@ -60,6 +60,10 @@ pub const CASES: &[Case] = &[
     (
         "overrides_without_the_standard_bar_ctrl_q_and_ctrl_w_are_the_apps",
         without_the_standard_bar_ctrl_q_and_ctrl_w_are_the_apps,
+    ),
+    (
+        "overrides_a_panel_goes_only_by_the_ways_its_dismissal_names",
+        a_panel_goes_only_by_the_ways_its_dismissal_names,
     ),
     (
         "overrides_a_stepped_slider_keeps_to_its_steps",
@@ -329,21 +333,102 @@ fn dont_ask_again_is_a_check_button_in_libadwaitas_alert() {
     }
 }
 
-fn a_notice_reports_dont_ask_again_as_it_would_have_opened() {
-    let answers = Answers::default();
-    let mut driver = boot(alert_app(answers.clone(), AlertBehavior::NonBlocking, true));
-    let id = ask(&mut driver);
-    driver.respond_to_alert(id, Some(0)).expect("Delete");
-    assert!(
-        pump_until(&mut driver, Duration::from_secs(3), |_| !answers
-            .borrow()
-            .is_empty()),
-        "answered"
-    );
-    let got = answers.borrow();
-    // A `GtkAlertDialog` has no check button, and without libadwaita the
-    // core sends none: either way, the state it would have opened with.
-    assert_eq!((got[0].button, got[0].suppressed), (Some(0), true));
+/// Where libadwaita's alert cannot be drawn inside its window (a notice,
+/// a window too small for it, no window at all), "Don't ask again" is
+/// still a box the user sees, and what is reported is the box's state: the
+/// user unticks it, and the answer says so. Without libadwaita the core
+/// sends no box (its own dialog has it), so no native alert comes up.
+fn dont_ask_again_is_shown_wherever_the_alert_is() {
+    #[derive(Debug, Clone, Copy)]
+    enum Case {
+        Notice,
+        SmallWindow,
+        NoWindow,
+    }
+    for case in [Case::Notice, Case::SmallWindow, Case::NoWindow] {
+        let answers = Answers::default();
+        let options = || {
+            AlertOptions::new("Delete the note?")
+                .suppression(AlertSuppression::new("Don't ask again").checked(true))
+                .button(AlertButton::new("Delete").role(ButtonRole::Default))
+                .button(AlertButton::new("Cancel").role(ButtonRole::Cancel))
+        };
+        let app = match case {
+            Case::Notice => alert_app(answers.clone(), AlertBehavior::NonBlocking, true),
+            Case::SmallWindow => {
+                let answers = answers.clone();
+                App::new().window(
+                    Window::new("Small", move || {
+                        let answers = answers.clone();
+                        Button::new("Ask")
+                            .on_click(move || {
+                                let answers = answers.clone();
+                                show_alert_with_answer(options(), move |answer| {
+                                    answers.borrow_mut().push(answer)
+                                });
+                            })
+                            .into()
+                    })
+                    .size(220.0, 160.0),
+                )
+            }
+            Case::NoWindow => {
+                let answers = answers.clone();
+                App::new()
+                    .window(Window::new("Main", || Text::new("main").into()).size(420.0, 460.0))
+                    .on_start(move |_| {
+                        show_alert_with_answer(options(), move |answer| {
+                            answers.borrow_mut().push(answer)
+                        });
+                    })
+            }
+        };
+        let mut driver = boot(app);
+        if !matches!(case, Case::NoWindow) {
+            let button = only(&driver, WidgetKind::Button);
+            driver.perform(button, NativeAction::Click);
+            driver.pump(SETTLE);
+        }
+        if !GtkTestDriver::uses_libadwaita() {
+            assert!(!driver.capabilities().alert_suppression);
+            if !matches!(case, Case::NoWindow) {
+                assert!(
+                    driver.alerts().is_empty(),
+                    "{case:?}: the core's own dialog, not a native alert without the box"
+                );
+            }
+            continue;
+        }
+        let id = driver
+            .alerts()
+            .first()
+            .unwrap_or_else(|| panic!("{case:?}: the alert is up"))
+            .0;
+        let dialog = driver.alert_widget(id).expect("its widget");
+        let check = find::<gtk4::CheckButton>(&dialog)
+            .unwrap_or_else(|| panic!("{case:?}: a check button"));
+        assert!(check.is_mapped(), "{case:?}: the box is on screen");
+        assert!(check.is_active(), "{case:?}: ticked as asked");
+        let own = driver.alert_window(id).expect("a window of its own");
+        assert!(own.is_visible(), "{case:?}");
+        // As the user unticks it.
+        check.activate();
+        driver.pump(SETTLE);
+        assert!(!check.is_active());
+        driver.respond_to_alert(id, Some(0)).expect("Delete");
+        assert!(
+            pump_until(&mut driver, Duration::from_secs(3), |_| !answers
+                .borrow()
+                .is_empty()),
+            "{case:?}: answered"
+        );
+        let got = answers.borrow();
+        assert_eq!(
+            (got[0].button, got[0].suppressed),
+            (Some(0), false),
+            "{case:?}: the box's state"
+        );
+    }
 }
 
 // ---- web views ------------------------------------------------------------
@@ -681,6 +766,109 @@ fn without_the_standard_bar_ctrl_q_and_ctrl_w_are_the_apps() {
     );
 }
 
+// ---- dismissal --------------------------------------------------------------
+
+/// A window with a Cancel button of its own and, once opened, a popover or
+/// a dialog with a field; the driver and what was called.
+fn panel_app(
+    dialog: bool,
+    dismissal: Dismissal,
+) -> (GtkTestDriver, Rc<RefCell<Vec<String>>>) {
+    use aluminium_core::components::shell::{AlertAction, Dialog};
+    let log: Rc<RefCell<Vec<String>>> = Rc::default();
+    let shared = log.clone();
+    let app = App::new().window(
+        Window::new("Panels", move || {
+            let (panel, beneath) = (shared.clone(), shared.clone());
+            Column::new()
+                .child(Button::new("Open").on_click(move || {
+                    let log = panel.clone();
+                    if dialog {
+                        Dialog::new("Edit", TextInput::new)
+                            .action(AlertAction::default("Save"))
+                            .action(AlertAction::cancel())
+                            .dismissal(dismissal)
+                            .on_action(move |i| log.borrow_mut().push(format!("{i:?}")))
+                            .show();
+                    } else {
+                        Popover::new(|| TextInput::new().into())
+                            .dismissal(dismissal)
+                            .on_dismiss(move || log.borrow_mut().push("dismissed".into()))
+                            .show();
+                    }
+                }))
+                .child(
+                    Button::new("Beneath")
+                        .role(ButtonRole::Cancel)
+                        .on_click(move || beneath.borrow_mut().push("beneath".into())),
+                )
+                .into()
+        })
+        .size(500.0, 400.0),
+    );
+    let mut driver = boot(app);
+    let open = driver
+        .widgets()
+        .into_iter()
+        .filter(|(_, k)| *k == WidgetKind::Button)
+        .map(|(id, _)| id)
+        .find(|&id| driver.snapshot(id).and_then(|s| s.text).as_deref() == Some("Open"))
+        .expect("the Open button");
+    driver.perform(open, NativeAction::Click);
+    driver.pump(SETTLE);
+    assert!(panel_field(&driver).is_some(), "the panel did not open");
+    (driver, log)
+}
+
+fn panel_field(driver: &GtkTestDriver) -> Option<WidgetId> {
+    driver
+        .widgets()
+        .into_iter()
+        .find(|(_, k)| *k == WidgetKind::TextInput)
+        .map(|(id, _)| id)
+}
+
+/// The brief's matrix, with real input: a click outside (on the window's
+/// empty corner) and Escape from the panel's field each close a popover
+/// and a dialog exactly when its `Dismissal` says so, and never reach what
+/// is beneath (the window's own Cancel button).
+fn a_panel_goes_only_by_the_ways_its_dismissal_names() {
+
+    for dialog in [false, true] {
+        for (dismissal, outside, escape) in [
+            (Dismissal::default(), true, true),
+            (Dismissal::EscapeOnly, false, true),
+            (Dismissal::Explicit, false, false),
+        ] {
+            let answer = if dialog { "Some(1)" } else { "dismissed" };
+            for (how, goes) in [("outside", outside), ("Escape", escape)] {
+                let name = format!("dialog: {dialog}, {dismissal:?}: {how}");
+                let (mut driver, log) = panel_app(dialog, dismissal);
+                if how == "outside" {
+                    let window: gtk4::Widget = driver.window(W).expect("the window").upcast();
+                    let (w, h) = (window.width() as f32, window.height() as f32);
+                    if let Err(e) = driver.pointer_move_over(&window, w - 30.0, h - 20.0) {
+                        eprintln!("  (no injected input here: {e}; dismissal not checked)");
+                        return;
+                    }
+                    driver.pointer_button(1, true).expect("press");
+                    driver.pointer_button(1, false).expect("release");
+                    driver.pump(SETTLE);
+                } else {
+                    let field = panel_field(&driver).expect("the field");
+                    driver.perform(field, NativeAction::Focus);
+                    driver.pump(SETTLE);
+                    driver.key_press(W, Key::Escape, Modifiers::NONE);
+                    driver.pump(SETTLE);
+                }
+                assert_eq!(panel_field(&driver).is_none(), goes, "{name}");
+                let want: &[&str] = if goes { &[answer] } else { &[] };
+                assert_eq!(*log.borrow(), want, "{name}");
+            }
+        }
+    }
+}
+
 // ---- slider steps ---------------------------------------------------------
 
 fn a_stepped_slider_keeps_to_its_steps() {
@@ -738,5 +926,12 @@ fn a_stepped_slider_keeps_to_its_steps() {
         driver.a11y_set_value(slider, 20.0).expect("AT-SPI");
         driver.pump(SETTLE);
         assert_eq!(value(&driver), Some(30.0), "20 is nearest 30");
+        driver.a11y_set_value(slider, 0.0).expect("AT-SPI");
+        driver.pump(SETTLE);
+        assert_eq!(value(&driver), Some(0.0));
+        // A write near the value is no increment: 2 is nearest 0.
+        driver.a11y_set_value(slider, 2.0).expect("AT-SPI");
+        driver.pump(SETTLE);
+        assert_eq!(value(&driver), Some(0.0), "2 is nearest 0");
     }
 }
