@@ -38,6 +38,10 @@ pub const TESTS: &[(&str, fn())] = &[
         "status_popover::a_popover_stays_where_it_opened_when_its_item_goes_away",
         a_popover_stays_where_it_opened_when_its_item_goes_away,
     ),
+    (
+        "status_popover::a_popover_opened_from_another_app_keeps_the_keyboard",
+        a_popover_opened_from_another_app_keeps_the_keyboard,
+    ),
 ];
 
 fn mtm() -> MainThreadMarker {
@@ -52,6 +56,28 @@ const HOST: WindowId = WindowId(1);
 struct Shown {
     handle: Rc<RefCell<Option<OverlayHandle>>>,
     dismissed: Rc<Cell<u32>>,
+    /// Who had the keyboard at each dismissal, for a failure's message.
+    dismissals: Rc<RefCell<Vec<String>>>,
+}
+
+/// The key window and the frontmost app, as a dismissal saw them.
+fn keyboard_now() -> String {
+    let app = objc2_app_kit::NSApplication::sharedApplication(mtm());
+    let key = app.keyWindow().map(|w| {
+        format!(
+            "{:?} ({})",
+            w.title().to_string(),
+            w.class().name().to_string_lossy()
+        )
+    });
+    let front = objc2_app_kit::NSWorkspace::sharedWorkspace()
+        .frontmostApplication()
+        .and_then(|a| a.localizedName())
+        .map(|n| n.to_string());
+    format!(
+        "key window {key:?}, app active {}, frontmost {front:?}",
+        app.isActive()
+    )
 }
 
 /// An accessory app with a small host window and one status item whose
@@ -59,18 +85,19 @@ struct Shown {
 fn popover_app(dismissal: Dismissal) -> (MacosTestDriver, StatusItemId, Shown) {
     let handle: Rc<RefCell<Option<OverlayHandle>>> = Rc::default();
     let dismissed = Rc::new(Cell::new(0));
-    let (h, d) = (handle.clone(), dismissed.clone());
+    let dismissals: Rc<RefCell<Vec<String>>> = Rc::default();
+    let (h, d, notes) = (handle.clone(), dismissed.clone(), dismissals.clone());
     let mut driver = driver(
         App::new()
             .activation_policy(aluminium_core::ActivationPolicy::Accessory)
             .quit_on_last_window_closed(false)
             .window(Window::new("Host", || Text::new("host").into()).size(240.0, 80.0))
             .status_item(move || {
-                let (h, d) = (h.clone(), d.clone());
+                let (h, d, notes) = (h.clone(), d.clone(), notes.clone());
                 StatusItem::new("Panel")
                     .tooltip("Panel status")
                     .on_click(move |_| {
-                        let d = d.clone();
+                        let (d, notes) = (d.clone(), notes.clone());
                         let shown = Popover::new(|| {
                             Column::new()
                                 .child(Text::new("Details"))
@@ -79,7 +106,10 @@ fn popover_app(dismissal: Dismissal) -> (MacosTestDriver, StatusItemId, Shown) {
                         })
                         .dismissal(dismissal)
                         .size(240.0, 120.0)
-                        .on_dismiss(move || d.set(d.get() + 1))
+                        .on_dismiss(move || {
+                            d.set(d.get() + 1);
+                            notes.borrow_mut().push(keyboard_now());
+                        })
                         .show();
                         *h.borrow_mut() = Some(shown);
                     })
@@ -94,7 +124,15 @@ fn popover_app(dismissal: Dismissal) -> (MacosTestDriver, StatusItemId, Shown) {
     });
     let ids = driver.status_item_ids();
     assert_eq!(ids.len(), 1, "one status item: {ids:?}");
-    (driver, ids[0], Shown { handle, dismissed })
+    (
+        driver,
+        ids[0],
+        Shown {
+            handle,
+            dismissed,
+            dismissals,
+        },
+    )
 }
 
 /// Click the item and wait for its panel to be key.
@@ -105,17 +143,18 @@ fn open(driver: &mut MacosTestDriver, item: StatusItemId, shown: &Shown) -> Reta
     let key = driver.pump_until(Duration::from_secs(5), |d| {
         d.window(PANEL).is_some_and(|w| w.isKeyWindow())
     });
-    let app = objc2_app_kit::NSApplication::sharedApplication(mtm());
     let panel = driver.window(PANEL).unwrap_or_else(|| {
         // Which step failed: the click, or the panel closed again (it
         // lost key, which closes it).
         let handle = shown.handle.borrow();
         panic!(
-            "the popover's window opened: handler ran {}, open {:?}, dismissed {}, app active {}",
+            "the popover's window opened: handler ran {}, open {:?}, dismissed {} ({:?}), \
+             now {}",
             handle.is_some(),
             handle.as_ref().map(|h| h.is_open()),
             shown.dismissed.get(),
-            app.isActive()
+            shown.dismissals.borrow(),
+            keyboard_now()
         )
     });
     assert!(key, "the panel is key");
@@ -305,4 +344,37 @@ fn a_popover_stays_where_it_opened_when_its_item_goes_away() {
     driver.pump(SETTLE);
     assert!(driver.window(PANEL).is_none());
     assert_eq!(shown.dismissed.get(), 1);
+}
+
+/// The usual way in: the user is in another app and clicks the item. The
+/// app activates as the panel shows, and the panel keeps the keyboard
+/// (activating does not hand it to the app's other window).
+fn a_popover_opened_from_another_app_keeps_the_keyboard() {
+    let (mut driver, item, shown) = popover_app(Dismissal::OutsideOrEscape);
+    let app = objc2_app_kit::NSApplication::sharedApplication(mtm());
+    let finder = objc2_app_kit::NSRunningApplication::runningApplicationsWithBundleIdentifier(
+        &objc2_foundation::NSString::from_str("com.apple.finder"),
+    );
+    let Some(finder) = finder.firstObject() else {
+        eprintln!("no Finder running: skipped");
+        return;
+    };
+    #[allow(deprecated)]
+    finder.activateWithOptions(objc2_app_kit::NSApplicationActivationOptions::empty());
+    let left = driver.pump_until(Duration::from_secs(5), |_| !app.isActive());
+    assert!(left, "Finder took the keyboard");
+    let panel = open(&mut driver, item, &shown);
+    // Activation finishes after the panel shows; give it time to.
+    driver.run_for(Duration::from_millis(500));
+    assert!(app.isActive(), "the app activated");
+    assert!(driver.window(PANEL).is_some(), "the panel stays open");
+    assert!(panel.isKeyWindow(), "with the keyboard");
+    assert_eq!(shown.dismissed.get(), 0);
+    driver
+        .key_press(PANEL, Key::Escape, Modifiers::NONE)
+        .expect("Escape");
+    driver.pump(SETTLE);
+    assert!(driver.window(PANEL).is_none());
+    await_previous_app(&mut driver);
+    assert!(!app.isActive(), "Finder has the keyboard back");
 }
