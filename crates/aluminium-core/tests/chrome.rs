@@ -2246,6 +2246,65 @@ fn closing_a_popover_gives_focus_back_to_its_anchor() {
     }
 }
 
+/// #96's review: the anchor removed while its popover is open gets no focus
+/// when the popover closes, then or later: remounted after the user put the
+/// focus elsewhere, it does not take it.
+#[test]
+fn a_popovers_removed_anchor_does_not_take_focus_when_it_comes_back() {
+    let window = WindowId(1);
+    let present = Rc::new(Cell::new(None));
+    let slot = present.clone();
+    let mut ui = HeadlessUi::new(
+        App::new().window(
+            Window::new("Gone", move || {
+                let anchor = FocusHandle::new();
+                let present = signal(true);
+                slot.set(Some(present));
+                let (a, b) = (anchor.clone(), anchor.clone());
+                Column::new()
+                    .child(Button::new("Info").on_click(move || {
+                        aluminium_core::Popover::new(|| {
+                            TextInput::new().autofocus().test_id("inside").into()
+                        })
+                        .anchor(&a)
+                        .show();
+                    }))
+                    .child(Dyn::new(move || {
+                        if present.get() {
+                            Button::new("Anchor")
+                                .focus_handle(&b)
+                                .test_id("anchor")
+                                .into()
+                        } else {
+                            Text::new("gone").into()
+                        }
+                    }))
+                    .child(TextInput::new().test_id("other"))
+                    .into()
+            })
+            .size(400.0, 300.0),
+        ),
+    );
+    let present = present.get().unwrap();
+    ui.click("Info");
+    let inside = ui.find_by_test_id("inside").unwrap();
+    assert_eq!(ui.focused(), Some(inside));
+    present.set(false);
+    ui.flush();
+    ui.press_key(window, Key::Escape, Modifiers::NONE);
+    assert_eq!(ui.find_by_test_id("inside"), None, "closed");
+    let other = ui.find_by_test_id("other").unwrap();
+    ui.focus(other);
+    present.set(true);
+    ui.flush();
+    assert!(ui.find_by_test_id("anchor").is_some(), "back");
+    assert_eq!(
+        ui.focused(),
+        Some(other),
+        "the focus stays where the user put it"
+    );
+}
+
 #[test]
 fn focus_moved_on_purpose_stays_where_it_was_moved_when_a_popover_closes() {
     let mut ui = focus_popover_app(None, true);

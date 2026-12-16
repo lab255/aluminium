@@ -158,9 +158,12 @@ impl OverlayHandle {
         if self.mount.close() {
             if refocus {
                 match &self.focus {
-                    Some((Some(anchor), FocusOnClose::Anchor)) => anchor.focus(),
+                    // Only to a widget mounted now: a request queued on an
+                    // unbound handle would take focus later, from wherever
+                    // the user has put it, when the widget remounts.
+                    Some((Some(anchor), FocusOnClose::Anchor)) => anchor.focus_if_mounted(),
                     Some((None, FocusOnClose::Anchor)) => self.mount.refocus_opener(),
-                    Some((_, FocusOnClose::To(target))) => target.focus(),
+                    Some((_, FocusOnClose::To(target))) => target.focus_if_mounted(),
                     Some((_, FocusOnClose::Leave)) | None => {}
                 }
             }
