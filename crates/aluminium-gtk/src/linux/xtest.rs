@@ -415,3 +415,115 @@ impl Drop for Pointer {
         }
     }
 }
+
+/// What a window asked the window manager for, as [`WmWatch`] sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WmRequest {
+    /// `_NET_WM_STATE` add `_NET_WM_STATE_MAXIMIZED_*`.
+    Maximize,
+    /// `_NET_WM_STATE` add `_NET_WM_STATE_FULLSCREEN`.
+    Fullscreen,
+    /// `WM_CHANGE_STATE` to `IconicState` (`XIconifyWindow`).
+    Minimize,
+}
+
+/// A connection of its own listening on the root window for the client
+/// messages a window sends the window manager (as a window manager would),
+/// so a test without one (Xvfb) can still see a maximise or minimise
+/// being asked for.
+pub(crate) struct WmWatch {
+    xlib: Xlib,
+    display: *mut XDisplay,
+    pending: unsafe extern "C" fn(*mut XDisplay) -> c_int,
+    next: unsafe extern "C" fn(*mut XDisplay, *mut c_long) -> c_int,
+    atoms: [c_ulong; 6],
+}
+
+impl WmWatch {
+    pub(crate) fn open(name: &str) -> Option<Self> {
+        type Intern = unsafe extern "C" fn(*mut XDisplay, *const c_char, c_int) -> c_ulong;
+        type Select = unsafe extern "C" fn(*mut XDisplay, c_ulong, c_long) -> c_int;
+        let xlib = Xlib::load()?;
+        let name = CString::new(name).ok()?;
+        // SAFETY: documented libX11 signatures and a connection of our own,
+        // closed on drop.
+        unsafe {
+            let intern: Intern = symbol(std::ptr::null_mut(), c"XInternAtom")?;
+            let select: Select = symbol(std::ptr::null_mut(), c"XSelectInput")?;
+            let pending = symbol(std::ptr::null_mut(), c"XPending")?;
+            let next = symbol(std::ptr::null_mut(), c"XNextEvent")?;
+            let display = (xlib.open_display)(name.as_ptr());
+            if display.is_null() {
+                return None;
+            }
+            let atoms = [
+                c"_NET_WM_STATE",
+                c"_NET_WM_STATE_MAXIMIZED_VERT",
+                c"_NET_WM_STATE_MAXIMIZED_HORZ",
+                c"_NET_WM_STATE_FULLSCREEN",
+                c"WM_CHANGE_STATE",
+                c"_NET_WM_STATE_HIDDEN",
+            ]
+            .map(|a| intern(display, a.as_ptr(), 0));
+            // SubstructureNotifyMask: client messages sent to the root
+            // for the window manager reach this connection too.
+            select(display, (xlib.default_root_window)(display), 1 << 19);
+            (xlib.sync)(display, 0);
+            Some(Self {
+                xlib,
+                display,
+                pending,
+                next,
+                atoms,
+            })
+        }
+    }
+
+    /// The requests made since the last call, with the X window each is
+    /// for.
+    pub(crate) fn drain(&self) -> Vec<(c_ulong, WmRequest)> {
+        const CLIENT_MESSAGE: c_long = 33;
+        const ICONIC_STATE: c_long = 3;
+        let [state, max_v, max_h, full, change, _] = self.atoms.map(|a| a as c_long);
+        let mut out = Vec::new();
+        // SAFETY: an `XEvent` is a union of 24 longs; a ClientMessage
+        // keeps its window at long 4, its type at 5 and its data at 7...
+        unsafe {
+            (self.xlib.sync)(self.display, 0);
+            while (self.pending)(self.display) > 0 {
+                let mut event = [0 as c_long; 24];
+                (self.next)(self.display, event.as_mut_ptr());
+                if event[0] as c_int as c_long != CLIENT_MESSAGE {
+                    continue;
+                }
+                let (window, kind, data) = (event[4] as c_ulong, event[5], &event[7..12]);
+                let request = if kind == state && data[0] == 1 {
+                    if data[1] == max_v || data[1] == max_h || data[2] == max_v {
+                        Some(WmRequest::Maximize)
+                    } else if data[1] == full {
+                        Some(WmRequest::Fullscreen)
+                    } else {
+                        None
+                    }
+                } else if kind == change && data[0] == ICONIC_STATE {
+                    Some(WmRequest::Minimize)
+                } else {
+                    None
+                };
+                if let Some(request) = request {
+                    out.push((window, request));
+                }
+            }
+        }
+        out
+    }
+}
+
+impl Drop for WmWatch {
+    fn drop(&mut self) {
+        // SAFETY: opened in `open`, closed once.
+        unsafe {
+            (self.xlib.close_display)(self.display);
+        }
+    }
+}

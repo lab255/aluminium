@@ -133,6 +133,16 @@ impl GtkTestDriver {
         0
     }
 
+    /// Stand in `calm` for the minute a loaded page must stay up before its
+    /// web process's next end counts as the first again (`None`: the real
+    /// minute), so a test need not wait it out. Nothing without `webkit`.
+    pub fn set_web_view_calm(&mut self, calm: Option<std::time::Duration>) {
+        #[cfg(feature = "webkit")]
+        super::web_view::set_calm(calm);
+        #[cfg(not(feature = "webkit"))]
+        let _ = calm;
+    }
+
     /// End web view `id`'s web process, as a crash would (WebKit reports
     /// it `TerminatedByApi`). `false` for another widget, or without the
     /// `webkit` feature.

@@ -113,7 +113,7 @@ mod linux;
 pub use linux::LayoutSources;
 #[cfg(target_os = "linux")]
 pub use linux::{
-    AllocationMismatch, Capture, GtkTestDriver, LogCounters, ShapeColors, SplitFrames,
+    AllocationMismatch, Capture, GtkTestDriver, LogCounters, WmRequest, ShapeColors, SplitFrames,
     SurfacePaint, CHECK_FRAMES_ENV,
 };
 

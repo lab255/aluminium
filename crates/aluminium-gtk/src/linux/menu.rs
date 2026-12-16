@@ -590,16 +590,20 @@ fn perform_role(shared: &Rc<Shared>, role: MenuRole, window: Option<WindowId>) {
     if window.is_some_and(|window| super::refuse::window_blocked(shared, window)) {
         return;
     }
-    let (gtk_window, editor) = window
+    let (gtk_window, rest) = window
         .and_then(|w| {
-            shared
-                .state
-                .borrow()
-                .windows
-                .get(&w)
-                .map(|entry| (entry.window.clone(), entry.menu.editor.upgrade()))
+            shared.state.borrow().windows.get(&w).map(|entry| {
+                (
+                    entry.window.clone(),
+                    (entry.menu.editor.upgrade(), entry.controls),
+                )
+            })
         })
         .unzip();
+    let (editor, controls) = rest.unzip();
+    // A control the app turned off is off by this route too: the role
+    // item, and its shortcut, do nothing.
+    let controls = controls.unwrap_or(aluminium_core::protocol::WindowControls::ALL);
     let editor = editor.flatten();
     let edit = |name: &str| {
         // The focus, unless it is in the menu the user just used: then
@@ -632,12 +636,12 @@ fn perform_role(shared: &Rc<Shared>, role: MenuRole, window: Option<WindowId>) {
             }
         }
         MenuRole::Minimize => {
-            if let Some(w) = &gtk_window {
+            if let Some(w) = gtk_window.as_ref().filter(|_| controls.minimizable) {
                 w.minimize();
             }
         }
         MenuRole::Zoom => {
-            if let Some(w) = &gtk_window {
+            if let Some(w) = gtk_window.as_ref().filter(|_| controls.zoomable) {
                 if w.is_maximized() {
                     w.unmaximize();
                 } else {

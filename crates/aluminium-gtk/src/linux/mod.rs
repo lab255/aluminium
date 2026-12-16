@@ -98,6 +98,7 @@ pub use driver::GtkTestDriver;
 pub use driver_c::{Capture, ShapeColors, SurfacePaint};
 pub use driver_d::SplitFrames;
 pub use driver_e::LogCounters;
+pub use xtest::WmRequest;
 #[cfg(feature = "libadwaita")]
 pub use layout::adw::Sources as LayoutSources;
 
@@ -253,6 +254,8 @@ pub(crate) struct WindowEntry {
     menu: menu::WindowMenu,
     /// The header bar, title, toolbar and insets.
     chrome: chrome::Chrome,
+    /// The controls the user has (effective: zoom never without resize).
+    controls: WindowControls,
     /// The window's requested appearance.
     appearance: WindowAppearance,
     /// When `appearance` was last set to an override.
@@ -1262,6 +1265,7 @@ fn create_window(
     window.set_resizable(controls.resizable);
     window.set_deletable(controls.closable);
     window_chrome.set_controls(controls);
+    chrome::enforce_controls(&window, &window_chrome.header(), controls);
     let window_menu = menu::WindowMenu::new(&window);
     let weak = Rc::downgrade(shared);
     // The content size asked for, until the first allocation: client-side
@@ -1333,6 +1337,7 @@ fn create_window(
             root,
             menu: window_menu,
             chrome: window_chrome,
+            controls,
             appearance,
             override_seq,
             reported: None,

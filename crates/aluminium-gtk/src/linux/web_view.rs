@@ -223,9 +223,19 @@ mod imp {
     use std::time::{Duration, Instant};
     use webkit6::prelude::*;
 
-    /// How long without the web process ending makes the next end the
-    /// first again.
+    /// How long a loaded page must stay up for its process's next end to
+    /// count as the first again.
     const CALM: Duration = Duration::from_secs(60);
+
+    thread_local! {
+        /// [`CALM`], or what a test stands in for it.
+        static CALM_NOW: std::cell::Cell<Duration> = const { std::cell::Cell::new(CALM) };
+    }
+
+    /// Stand in `calm` for [`CALM`] (`None`: the real one), for tests.
+    pub(crate) fn set_calm(calm: Option<Duration>) {
+        CALM_NOW.with(|c| c.set(calm.unwrap_or(CALM)));
+    }
 
     /// The script message handler: `window.webkit.messageHandlers.<it>`.
     const HANDLER: &str = "aluminium";
@@ -283,9 +293,12 @@ mod imp {
         /// `Prop::MaxRestarts`.
         max_restarts: u32,
         /// How often in a row the page was loaded again after its web
-        /// process ended, and when last.
+        /// process ended.
         restarts: u32,
-        last_restart: Option<Instant>,
+        /// When the page shown last finished loading (taken when its
+        /// process ends): only a page that loaded and stayed up a calm
+        /// minute starts the restart count again.
+        loaded_at: Option<Instant>,
         /// `WebViewLoadFailed`s sent (for tests).
         pub(crate) failures_reported: u32,
         /// Navigations the core refused (for tests).
@@ -428,9 +441,30 @@ mod imp {
                 state.restarts = 0;
                 state.failed.take()
             };
-            match failed {
-                Some(url) => self.open(&url),
-                None => self.view.reload(),
+            let shown = self
+                .view
+                .uri()
+                .map(|u| u.to_string())
+                .filter(|u| !u.is_empty());
+            match (failed, shown) {
+                (Some(url), _) => self.open(&url),
+                // The app's own reload, as its `Url` is: never put to its
+                // navigation policy.
+                (None, Some(url)) => {
+                    {
+                        let mut state = self.state.borrow_mut();
+                        let wanted = normalize(&url);
+                        state.expected.push_back(wanted.clone());
+                        state.loads.request(&wanted);
+                    }
+                    self.view.reload();
+                }
+                (None, None) => {
+                    let url = self.state.borrow().url.clone();
+                    if !url.is_empty() {
+                        self.open(&url);
+                    }
+                }
             }
         }
 
@@ -645,8 +679,8 @@ mod imp {
     }
 
     /// The view's web process ended: load the page again, as often in a
-    /// row as `Prop::MaxRestarts` allows (a calm minute, a new URL or a
-    /// reload starts the count again); after that the view stays blank and
+    /// row as `Prop::MaxRestarts` allows (a page that loaded and stayed up
+    /// a calm minute, a new URL or a reload starts the count again); after that the view stays blank and
     /// reports `ProcessEnded`.
     fn process_ended(
         shared: &Weak<Shared>,
@@ -662,14 +696,14 @@ mod imp {
             .unwrap_or_else(|| state.borrow().url.clone());
         let again = {
             let mut state = state.borrow_mut();
-            if state.last_restart.is_some_and(|at| at.elapsed() > CALM) {
+            let calm = CALM_NOW.with(std::cell::Cell::get);
+            if state.loaded_at.take().is_some_and(|at| at.elapsed() >= calm) {
                 state.restarts = 0;
             }
             // The page is gone; its messages never reach a later one.
             state.queued.clear();
             if state.restarts < state.max_restarts {
                 state.restarts += 1;
-                state.last_restart = Some(Instant::now());
                 let wanted = normalize(&url);
                 state.expected.push_back(wanted.clone());
                 state.loads.request(&wanted);
@@ -731,6 +765,9 @@ mod imp {
             webkit6::LoadEvent::Finished => {
                 let queued = {
                     let mut state = state.borrow_mut();
+                    if state.failed.is_none() {
+                        state.loaded_at = Some(Instant::now());
+                    }
                     if state.loads.finished() {
                         std::mem::take(&mut state.queued)
                     } else {

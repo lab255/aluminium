@@ -26,6 +26,10 @@ pub const CASES: &[Case] = &[
         window_controls_reach_the_window_and_its_title_bar,
     ),
     (
+        "overrides_zoom_and_minimise_off_are_off_by_every_route",
+        zoom_and_minimise_off_are_off_by_every_route,
+    ),
+    (
         "overrides_dont_ask_again_is_a_check_button_in_libadwaitas_alert",
         dont_ask_again_is_a_check_button_in_libadwaitas_alert,
     ),
@@ -44,6 +48,14 @@ pub const CASES: &[Case] = &[
     (
         "overrides_a_page_whose_process_ends_loads_again_as_often_as_allowed",
         a_page_whose_process_ends_loads_again_as_often_as_allowed,
+    ),
+    (
+        "overrides_a_reload_and_a_restart_are_never_put_to_the_apps_policy",
+        a_reload_and_a_restart_are_never_put_to_the_apps_policy,
+    ),
+    (
+        "overrides_a_restart_that_never_loads_does_not_renew_the_allowance",
+        a_restart_that_never_loads_does_not_renew_the_allowance,
     ),
     (
         "overrides_without_the_standard_bar_ctrl_q_and_ctrl_w_are_the_apps",
@@ -144,6 +156,97 @@ fn window_controls_reach_the_window_and_its_title_bar() {
             .is_none(),
         "the desktop's own layout by default"
     );
+}
+
+/// A resizable window with zoom and minimise off refuses a real
+/// title-bar double-click and the app's own Zoom and Minimize role items'
+/// shortcuts; a window with every control takes the same input (so the
+/// input is real).
+fn zoom_and_minimise_off_are_off_by_every_route() {
+    use aluminium_core::{MenuRole, Shortcut};
+    use aluminium_gtk::WmRequest;
+    let mut driver = boot(
+        App::new()
+            .menu_bar(|| {
+                MenuBar::new().menu(
+                    Menu::new("Window")
+                        .item(
+                            MenuItem::role(MenuRole::Zoom)
+                                .shortcut(Shortcut::new(Key::Character('j'), Modifiers::PRIMARY)),
+                        )
+                        .item(
+                            MenuItem::role(MenuRole::Minimize)
+                                .shortcut(Shortcut::new(Key::Character('k'), Modifiers::PRIMARY)),
+                        ),
+                )
+            })
+            .window(Window::new("All", || Text::new("all").into()).size(320.0, 200.0))
+            .window(
+                Window::new("Off", || Text::new("off").into())
+                    .size(320.0, 200.0)
+                    .zoomable(false)
+                    .minimizable(false),
+            ),
+    );
+    let double_click = |driver: &mut GtkTestDriver, window: WindowId| -> Result<(), String> {
+        let header = driver.header_bar(window).ok_or("a header bar")?;
+        let (w, h) = (header.width() as f32, header.height() as f32);
+        // Left of the centre's title, clear of the buttons at the ends.
+        driver.pointer_move_over(&header, w * 0.3, h / 2.0)?;
+        for _ in 0..2 {
+            driver.pointer_button(1, true)?;
+            driver.pointer_button(1, false)?;
+        }
+        driver.pump(SETTLE);
+        Ok(())
+    };
+    let asked = |driver: &mut GtkTestDriver, window: WindowId, input: &dyn Fn(&mut GtkTestDriver)| {
+        driver.window(window).expect("the window").present();
+        driver.pump(SETTLE);
+        driver.window_manager_requests(window, |d| input(d))
+    };
+    let title_bar = |d: &mut GtkTestDriver, w: WindowId| {
+        if let Err(e) = double_click(d, w) {
+            panic!("no title-bar double-click: {e}");
+        }
+    };
+    let all = WindowId(1);
+    let off = WindowId(2);
+    // The window with every control: each route asks.
+    let got = match asked(&mut driver, all, &|d| title_bar(d, all)) {
+        Ok(got) => got,
+        Err(e) => {
+            eprintln!("  (no X11 here: {e}; title-bar routes not checked)");
+            return;
+        }
+    };
+    assert_eq!(got, [WmRequest::Maximize], "a double-click maximises a window that may");
+    let got = asked(&mut driver, all, &|d| {
+        d.key_press(all, Key::Character('j'), Modifiers::PRIMARY);
+        d.pump(SETTLE);
+    })
+    .expect("X11");
+    assert_eq!(got, [WmRequest::Maximize], "the Zoom role's shortcut");
+    let got = asked(&mut driver, all, &|d| {
+        d.key_press(all, Key::Character('k'), Modifiers::PRIMARY);
+        d.pump(SETTLE);
+    })
+    .expect("X11");
+    assert_eq!(got, [WmRequest::Minimize], "the Minimize role's shortcut");
+
+    // The window with zoom and minimise off: none does.
+    let off_window = driver.window(off).expect("window 2");
+    assert!(off_window.is_resizable(), "still resizable");
+    let got = asked(&mut driver, off, &|d| title_bar(d, off)).expect("X11");
+    assert_eq!(got, [], "a double-click on the title bar");
+    let got = asked(&mut driver, off, &|d| {
+        d.key_press(off, Key::Character('j'), Modifiers::PRIMARY);
+        d.key_press(off, Key::Character('k'), Modifiers::PRIMARY);
+        d.pump(SETTLE);
+    })
+    .expect("X11");
+    assert_eq!(got, [], "the Zoom and Minimize roles' shortcuts");
+    assert!(!off_window.is_maximized());
 }
 
 // ---- "Don't ask again" ----------------------------------------------------
@@ -280,20 +383,44 @@ struct Web {
     url: Signal<String>,
     handle: WebViewHandle,
     failures: Rc<RefCell<Vec<WebViewFailure>>>,
+    /// Each `WebViewNavigated` URL, in order.
+    navigated: Rc<RefCell<Vec<String>>>,
 }
 
 impl Web {
     fn open(max_restarts: Option<u32>) -> Option<Web> {
+        let w = Web::open_with(&page("a"), max_restarts, |_| true)?;
+        let mut w = w;
+        w.wait_for(&page("a"));
+        Some(w)
+    }
+
+    /// A web view showing `start`, its navigations put to `policy`; not
+    /// waited for.
+    fn open_with(
+        start: &str,
+        max_restarts: Option<u32>,
+        policy: impl Fn(&aluminium_core::protocol::NavigationRequest) -> bool + Clone + 'static,
+    ) -> Option<Web> {
         let url = Rc::new(RefCell::new(None::<Signal<String>>));
         let handle = WebViewHandle::new();
         let failures: Rc<RefCell<Vec<WebViewFailure>>> = Rc::default();
-        let (u, h, f) = (url.clone(), handle.clone(), failures.clone());
+        let navigated: Rc<RefCell<Vec<String>>> = Rc::default();
+        let (u, h, f, n) = (
+            url.clone(),
+            handle.clone(),
+            failures.clone(),
+            navigated.clone(),
+        );
+        let start = start.to_string();
         let app = App::new().window(
             Window::new("Web", move || {
-                let sig = signal(page("a"));
+                let sig = signal(start.clone());
                 *u.borrow_mut() = Some(sig);
-                let f = f.clone();
+                let (f, n, policy) = (f.clone(), n.clone(), policy.clone());
                 let mut view = WebView::new(sig)
+                    .on_navigation(move |r| policy(r))
+                    .on_navigated(move |u| n.borrow_mut().push(u))
                     .on_load_failed(move |failure| f.borrow_mut().push(failure))
                     .handle(&h);
                 if let Some(max) = max_restarts {
@@ -310,15 +437,22 @@ impl Web {
         assert!(driver.capabilities().web_view_failures);
         let web = only(&driver, WidgetKind::WebView);
         let url = url.borrow().expect("the url signal");
-        let mut w = Web {
+        Some(Web {
             driver,
             web,
             url,
             handle,
             failures,
-        };
-        w.wait_for(&page("a"));
-        Some(w)
+            navigated,
+        })
+    }
+
+    /// Wait for `n` `WebViewNavigated`s in all.
+    fn navigations(&mut self, n: usize) -> usize {
+        let navigated = self.navigated.clone();
+        pump_until(&mut self.driver, WEB, |_| navigated.borrow().len() >= n);
+        self.driver.pump(SETTLE);
+        self.navigated.borrow().len()
     }
 
     /// Wait for the view to show `url`, loaded.
@@ -426,6 +560,97 @@ fn a_page_whose_process_ends_loads_again_as_often_as_allowed() {
         w.driver.flush();
         w.wait_for(&page("a"));
     }
+}
+
+/// A reload and an automatic restart are the app's and the toolkit's own
+/// loads: a policy that refuses everything is never asked about them, and
+/// both load.
+fn a_reload_and_a_restart_are_never_put_to_the_apps_policy() {
+    let asked = Rc::new(std::cell::Cell::new(0));
+    let counted = asked.clone();
+    let Some(mut w) = Web::open_with(&page("a"), Some(1), move |_| {
+        counted.set(counted.get() + 1);
+        false
+    }) else {
+        return;
+    };
+    w.wait_for(&page("a"));
+    assert_eq!(w.navigations(1), 1, "the app's URL loads");
+    w.handle.reload();
+    w.driver.flush();
+    assert_eq!(w.navigations(2), 2, "the reload loads");
+    assert!(w.driver.end_web_process(w.web));
+    assert_eq!(w.navigations(3), 3, "the restart loads");
+    assert_eq!(asked.get(), 0, "the policy was asked");
+    assert!(w.failures.borrow().is_empty(), "{:?}", w.failures.borrow());
+    assert_eq!(w.driver.web_view_navigations_refused(w.web), 0);
+}
+
+/// A local server whose first answer to `/held` is a page and which then
+/// holds every request open, unanswered; how many it had.
+fn holding_server() -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    use std::io::{Read, Write};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let url = format!("http://{}/held", listener.local_addr().expect("address"));
+    let count = std::sync::Arc::new(AtomicUsize::new(0));
+    let seen = count.clone();
+    std::thread::spawn(move || {
+        let mut held = Vec::new();
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut request = [0u8; 2048];
+            let n = stream.read(&mut request).unwrap_or(0);
+            if !String::from_utf8_lossy(&request[..n]).starts_with("GET /held ") {
+                continue; // a favicon, say: not counted, closed
+            }
+            if seen.fetch_add(1, Ordering::SeqCst) == 0 {
+                let body = "<title>held</title>held";
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            } else {
+                held.push(stream); // never answered
+            }
+        }
+    });
+    (url, count)
+}
+
+/// The reviewer's case: one restart allowed, the page loaded and up past
+/// the calm while, its process ends; the restart's request hangs past the
+/// while and its process ends again. The allowance begins again only for
+/// a page that loaded and stayed up, so the second end is the
+/// `ProcessEnded` failure, not a third request.
+fn a_restart_that_never_loads_does_not_renew_the_allowance() {
+    use std::sync::atomic::Ordering;
+    let calm = Duration::from_millis(1500);
+    let (url, requests) = holding_server();
+    let Some(mut w) = Web::open_with(&url, Some(1), |_| true) else {
+        return;
+    };
+    w.driver.set_web_view_calm(Some(calm));
+    w.wait_for(&url);
+    // Up and loaded for the while: the first end is a first again.
+    pump_until(&mut w.driver, calm + Duration::from_millis(300), |_| false);
+    assert!(w.driver.end_web_process(w.web));
+    let asked = requests.clone();
+    assert!(
+        pump_until(&mut w.driver, WEB, |_| asked.load(Ordering::SeqCst) >= 2),
+        "the restart's request"
+    );
+    // The restart hangs past the while; its process ends again.
+    pump_until(&mut w.driver, calm + Duration::from_millis(300), |_| false);
+    assert!(w.driver.end_web_process(w.web));
+    let got = w.failures(1);
+    w.driver.set_web_view_calm(None);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0].reason, WebViewFailureReason::ProcessEnded);
+    pump_until(&mut w.driver, Duration::from_millis(800), |_| false);
+    assert_eq!(requests.load(Ordering::SeqCst), 2, "no third request");
 }
 
 // ---- the standard bar -----------------------------------------------------

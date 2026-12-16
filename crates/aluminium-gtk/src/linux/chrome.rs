@@ -776,6 +776,101 @@ pub(crate) fn sync_window_insets(shared: &Rc<Shared>, window: WindowId) {
     dispatch(shared, Event::WindowInsetsChanged { window, insets });
 }
 
+/// Turn off every route to a window control `controls` turns off, not
+/// only its title-bar button: a title-bar double-click, the title bar's
+/// window menu (both through GTK's `window.toggle-maximized` and
+/// `window.minimize` actions) and, as a backstop, a window manager's own
+/// route (a keyboard shortcut, a compositor's title-bar gesture), whose
+/// maximise or minimise is undone. The app's own Window menu roles are
+/// refused in `menu::perform_role`.
+pub(crate) fn enforce_controls(
+    window: &gtk4::ApplicationWindow,
+    header: &gtk4::Widget,
+    controls: WindowControls,
+) {
+    let controls = controls.effective();
+    if controls.zoomable && controls.minimizable {
+        return;
+    }
+    let disable = move |w: &gtk4::ApplicationWindow| {
+        if !controls.zoomable {
+            w.action_set_enabled("window.toggle-maximized", false);
+        }
+        if !controls.minimizable {
+            w.action_set_enabled("window.minimize", false);
+        }
+    };
+    disable(window);
+    // GTK enables the actions again whenever the window's size policy,
+    // modality or parent changes, and as it maps.
+    for property in ["resizable", "modal", "transient-for", "deletable"] {
+        window.connect_notify_local(Some(property), move |w, _| disable(w));
+    }
+    window.connect_realize(move |w| disable(w));
+    window.connect_map(move |w| disable(w));
+    if !controls.zoomable {
+        // The title bar's double-click (GTK's `gtk-titlebar-double-click`,
+        // toggle-maximize by default): claimed before the title bar's
+        // window handle sees it, unless it is on a control of its own (a
+        // toolbar button's second click stays the button's).
+        let click = gtk4::GestureClick::new();
+        click.set_button(gtk4::gdk::BUTTON_PRIMARY);
+        click.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        click.connect_pressed(|gesture, presses, x, y| {
+            if presses < 2 {
+                return;
+            }
+            let Some(bar) = gesture.widget() else {
+                return;
+            };
+            let mut at = bar.pick(x, y, gtk4::PickFlags::DEFAULT);
+            while let Some(widget) = at.filter(|w| *w != bar) {
+                if widget.is::<gtk4::Button>()
+                    || widget.is::<gtk4::MenuButton>()
+                    || widget.is::<gtk4::Editable>()
+                {
+                    return;
+                }
+                at = widget.parent();
+            }
+            gesture.set_state(gtk4::EventSequenceState::Claimed);
+        });
+        header.add_controller(click);
+        window.connect_maximized_notify(|w| {
+            if w.is_maximized() {
+                w.unmaximize();
+            }
+        });
+        window.connect_fullscreened_notify(|w| {
+            if w.is_fullscreen() {
+                w.unfullscreen();
+            }
+        });
+    }
+    if !controls.minimizable {
+        let watch = |w: &gtk4::ApplicationWindow| {
+            let Some(toplevel) = w
+                .surface()
+                .and_then(|s| s.downcast::<gtk4::gdk::Toplevel>().ok())
+            else {
+                return;
+            };
+            let window = w.downgrade();
+            toplevel.connect_state_notify(move |t| {
+                if t.state().contains(gtk4::gdk::ToplevelState::MINIMIZED) {
+                    if let Some(w) = window.upgrade() {
+                        w.present();
+                    }
+                }
+            });
+        };
+        if window.is_realized() {
+            watch(window);
+        }
+        window.connect_realize(move |w| watch(w));
+    }
+}
+
 /// A `gtk-decoration-layout` string (`"icon:minimize,maximize,close"`)
 /// without the buttons `controls` turns off.
 pub(crate) fn without_buttons(layout: &str, controls: WindowControls) -> String {
