@@ -21,7 +21,7 @@ use super::state::Shared;
 use super::tests::{nth, pump_until_joined, serial, start, UiProbe, SETTLE};
 use super::tests_tray::{foreground, Holder};
 
-use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::UI::Controls::TDM_CLICK_BUTTON;
 use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, IsWindowEnabled, VK_RETURN};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -251,6 +251,27 @@ fn non_blocking_leaves_every_window_usable() {
         GetWindowRect(dialog, &mut over).unwrap();
         GetWindowRect(one, &mut under).unwrap();
         (GetWindow(dialog, GW_OWNER).ok(), over, under)
+    };
+    // A drawn alert is centred in the window's client area, as WinUI's
+    // ContentDialog is in its content; the task dialog on the whole window.
+    let drawn = !driver.session().shared.alerts.borrow().drawn.is_empty();
+    let under = if drawn {
+        use windows::Win32::Graphics::Gdi::ClientToScreen;
+        use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
+        let (mut client, mut origin) = (RECT::default(), POINT::default());
+        // SAFETY: plain queries on a live window.
+        unsafe {
+            GetClientRect(one, &mut client).unwrap();
+            let _ = ClientToScreen(one, &mut origin);
+        }
+        RECT {
+            left: origin.x,
+            top: origin.y,
+            right: origin.x + client.right,
+            bottom: origin.y + client.bottom,
+        }
+    } else {
+        under
     };
     assert_eq!(owner, Some(one), "an owned window stays above its owner");
     let middle = |r: RECT| ((r.left + r.right) / 2, (r.top + r.bottom) / 2);

@@ -76,14 +76,14 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateDialogIndirectParamW, CreateWindowExW, DestroyWindow, GetClientRect, GetForegroundWindow,
-    IsDialogMessageW, IsWindow, KillTimer, SendMessageW, SetTimer, SetWindowLongPtrW, SetWindowPos,
-    SetWindowTextW, ShowWindow, BM_GETCHECK, BM_SETCHECK, BN_CLICKED, BS_AUTOCHECKBOX,
-    BS_PUSHBUTTON, DC_HASDEFID, DLGTEMPLATE, DM_GETDEFID, GWLP_USERDATA, HMENU, IDCANCEL, MSG,
-    SWP_NOACTIVATE, SWP_NOZORDER, SW_SHOW, SW_SHOWNOACTIVATE, UISF_HIDEFOCUS, WA_INACTIVE,
-    WINDOW_EX_STYLE, WINDOW_LONG_PTR_INDEX, WINDOW_STYLE, WM_ACTIVATE, WM_CHAR, WM_COMMAND,
-    WM_CTLCOLORBTN, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_INITDIALOG,
-    WM_KEYDOWN, WM_NCDESTROY, WM_NOTIFY, WM_PAINT, WM_PRINTCLIENT, WM_QUERYUISTATE, WM_SETFONT,
-    WM_TIMER, WS_CHILD, WS_CLIPCHILDREN, WS_GROUP, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
+    IsDialogMessageW, IsWindow, KillTimer, PostMessageW, SendMessageW, SetTimer, SetWindowLongPtrW,
+    SetWindowPos, SetWindowTextW, ShowWindow, BM_GETCHECK, BM_SETCHECK, BN_CLICKED,
+    BS_AUTOCHECKBOX, BS_PUSHBUTTON, DC_HASDEFID, DLGTEMPLATE, DM_GETDEFID, GWLP_USERDATA, HMENU,
+    IDCANCEL, MSG, SWP_NOACTIVATE, SWP_NOZORDER, SW_SHOW, SW_SHOWNOACTIVATE, UISF_HIDEFOCUS,
+    WA_INACTIVE, WINDOW_EX_STYLE, WINDOW_LONG_PTR_INDEX, WINDOW_STYLE, WM_ACTIVATE, WM_CHAR,
+    WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND,
+    WM_INITDIALOG, WM_KEYDOWN, WM_NCDESTROY, WM_NOTIFY, WM_PAINT, WM_PRINTCLIENT, WM_QUERYUISTATE,
+    WM_SETFONT, WM_TIMER, WS_CHILD, WS_CLIPCHILDREN, WS_GROUP, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
 };
 
 /// The control ids of the parts that are not buttons (a button's id is
@@ -405,7 +405,35 @@ pub(super) fn open(
     }
     // A test driver's answer armed beforehand (posted).
     with_drawn(shared, popup, |d| d.answering.created(popup));
+    if timer {
+        answer_soon(popup);
+    }
     Ok(())
+}
+
+/// A test driver's answer to drawn alert `popup`, typed from the loop now
+/// rather than at the next timer tick: the driver's `pump` returns once
+/// the queue is idle, which a 200 ms timer outlasts. (A task dialog's
+/// modal loop keeps the pump inside it.)
+fn answer_soon(popup: HWND) {
+    // SAFETY: a post to the live dialog of this thread.
+    unsafe {
+        let _ = PostMessageW(Some(popup), WM_TIMER, WPARAM(ANSWER_TIMER), LPARAM(0));
+    }
+}
+
+/// The driver armed answers: the drawn alerts waiting for one take it now.
+pub(super) fn answer_now(shared: &Shared) {
+    let popups: Vec<HWND> = match shared.alerts.try_borrow() {
+        Ok(alerts) => alerts
+            .drawn
+            .iter()
+            .filter(|d| d.answering.has_standing())
+            .map(|d| d.popup)
+            .collect(),
+        Err(_) => return,
+    };
+    popups.into_iter().for_each(answer_soon);
 }
 
 /// Run `work` on the drawn alert whose dialog is `popup`, if it is one.

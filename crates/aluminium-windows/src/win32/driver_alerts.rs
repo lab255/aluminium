@@ -109,6 +109,7 @@ impl Win32TestDriver {
         let shared = self.session().shared.clone();
         let deadline = Instant::now() + max;
         alerts::offer_answers(&shared);
+        super::drawn_alert::answer_now(&shared);
         if self.fiber.is_some() {
             menus::resume_held(&shared);
         }

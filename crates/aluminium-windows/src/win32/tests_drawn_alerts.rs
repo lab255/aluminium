@@ -91,9 +91,11 @@ fn launch(appearance: WindowAppearance) -> (Win32TestDriver, Answers, Signal<boo
     (driver, answers, blue)
 }
 
-/// Click Ask for `options`; the drawn alert's dialog, once it is up.
+/// Click Ask for `options`, the alert held up for the test to answer; the
+/// drawn alert's dialog, once it is up.
 fn ask(driver: &mut Win32TestDriver, options: AlertOptions) -> Option<HWND> {
     NEXT.with(|n| *n.borrow_mut() = Some(options));
+    driver.hold_next_alert();
     driver.perform(nth(driver, WidgetKind::Button, 0), NativeAction::Click);
     driver.pump(SETTLE * 2);
     drawn(driver)
@@ -198,7 +200,6 @@ fn an_alert_with_a_window_is_drawn_inside_it_by_default() {
     assert!(!crate::capabilities::declared(false, true, true).in_window_alerts);
     let (mut driver, answers, _) = launch(WindowAppearance::Light);
     let owner = driver.window_hwnd(W).unwrap();
-    driver.hold_next_alert();
     let popup = ask(&mut driver, save()).expect("drawn inside the window");
     assert_eq!(class_name(popup), "#32770", "a dialog");
     // SAFETY: plain query.
@@ -220,7 +221,6 @@ fn an_alert_with_a_window_is_drawn_inside_it_by_default() {
 fn native_presentation_keeps_the_task_dialog() {
     let _serial = serial();
     let (mut driver, answers, _) = launch(WindowAppearance::Light);
-    driver.hold_next_alert();
     let popup = ask(&mut driver, save().presentation(AlertPresentation::Native));
     assert!(popup.is_none(), "not drawn");
     assert!(driver.alert_dialog().is_some(), "a task dialog is up");
@@ -431,7 +431,6 @@ fn a_drawn_alert_follows_the_windows_palette() {
     ] {
         let (mut driver, answers, _) = launch(appearance);
         let owner = driver.window_hwnd(W).unwrap();
-        driver.hold_next_alert();
         let popup = ask(&mut driver, save()).expect("drawn");
         driver.pump(SETTLE);
         let (layout, _) = parts_of(&driver.session().shared, popup).unwrap();
@@ -520,7 +519,6 @@ fn a_drawn_alert_covers_its_window_as_it_is_resized() {
     let _serial = serial();
     let (mut driver, answers, _) = launch(WindowAppearance::Light);
     let owner = driver.window_hwnd(W).unwrap();
-    driver.hold_next_alert();
     let popup = ask(&mut driver, save()).expect("drawn");
     driver.resize_window(W, 640.0, 440.0).unwrap();
     driver.pump(SETTLE);
@@ -543,7 +541,6 @@ fn the_window_under_a_drawn_alert_shows_what_the_app_changes() {
     let _serial = serial();
     let (mut driver, answers, blue) = launch(WindowAppearance::Light);
     let owner = driver.window_hwnd(W).unwrap();
-    driver.hold_next_alert();
     let popup = ask(&mut driver, save()).expect("drawn");
     let surface = nth(&driver, WidgetKind::Surface, 0);
     let block = screen_rect(driver.hwnd(surface).unwrap());
@@ -575,7 +572,6 @@ fn the_window_under_a_drawn_alert_shows_at_its_new_scale() {
     let _serial = serial();
     let (mut driver, answers, _) = launch(WindowAppearance::Light);
     let owner = driver.window_hwnd(W).unwrap();
-    driver.hold_next_alert();
     let popup = ask(&mut driver, save()).expect("drawn");
     driver.simulate_scale(W, 2.0).unwrap();
     driver.pump(SETTLE);
@@ -614,7 +610,6 @@ fn a_non_blocking_drawn_alert_is_the_card_alone() {
     let _serial = serial();
     let (mut driver, answers, _) = launch(WindowAppearance::Light);
     let owner = driver.window_hwnd(W).unwrap();
-    driver.hold_next_alert();
     let popup = ask(&mut driver, save().behavior(AlertBehavior::NonBlocking)).expect("drawn");
     assert!(enabled(owner), "the window works");
     let (layout, _) = parts_of(&driver.session().shared, popup).unwrap();
