@@ -268,6 +268,9 @@ impl GtkTestDriver {
     /// pump before a capture.) The test kit holds them for
     /// a visual capture.
     pub fn hold_timers(&mut self, held: bool) {
+        if held && !self.shared.timers_held.get() {
+            super::props::hold_marquees(&self.shared);
+        }
         self.shared.timers_held.set(held);
         if !held {
             self.bars_hidden = None;

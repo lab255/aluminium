@@ -70,6 +70,10 @@ pub const CASES: &[Case] = &[
         holding_timers_holds_the_marquee,
     ),
     (
+        "holding_timers_stops_a_marquee_already_moving",
+        holding_timers_stops_a_marquee_already_moving,
+    ),
+    (
         "holding_timers_hides_overlay_scroll_bars",
         holding_timers_hides_overlay_scroll_bars,
     ),
@@ -794,6 +798,54 @@ fn holding_timers_holds_the_marquee() {
         held != pixels(&driver)
     });
     assert!(moved, "let go, it moves");
+}
+
+/// A marquee that has been moving a while stops when the timers are held
+/// (a capture scene lets them run during a wait, then holds them again).
+fn holding_timers_stops_a_marquee_already_moving() {
+    for animations in [false, true] {
+        if let Some(settings) = gtk4::Settings::default() {
+            settings.set_gtk_enable_animations(animations);
+        }
+        let mut driver = GtkTestDriver::with_measurer(
+            App::new().window(
+                Window::new("Busy", || {
+                    Column::new()
+                        .padding(12.0)
+                        .child(ProgressBar::new().indeterminate(|| true).width(200.0))
+                        .into()
+                })
+                .size(240.0, 60.0),
+            ),
+            HeuristicMeasurer,
+        )
+        .expect("GTK driver");
+        let run = |driver: &mut GtkTestDriver, ms: u64| {
+            let until = Instant::now() + Duration::from_millis(ms);
+            while Instant::now() < until {
+                driver.pump(Duration::from_millis(10));
+            }
+        };
+        let pixels = |driver: &GtkTestDriver| driver.capture(MAIN).expect("a capture").pixels;
+        run(&mut driver, 650);
+        let moving = pixels(&driver);
+        run(&mut driver, 150);
+        assert!(
+            moving != pixels(&driver),
+            "it was moving (animations {animations})"
+        );
+        driver.hold_timers(true);
+        run(&mut driver, 50);
+        let held = pixels(&driver);
+        run(&mut driver, 450);
+        assert!(
+            held == pixels(&driver),
+            "held, the moving marquee stopped (animations {animations})"
+        );
+    }
+    if let Some(settings) = gtk4::Settings::default() {
+        settings.set_gtk_enable_animations(true);
+    }
 }
 
 /// GTK shows an overlay scroll bar when its content changes and fades it out

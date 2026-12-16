@@ -17,6 +17,25 @@ use gtk4::prelude::*;
 use std::rc::Rc;
 use std::time::Duration;
 
+/// Stop every running marquee where it is about to start: GTK keeps a pulsing
+/// bar moving between pulses, at the pace of the last two, so holding the
+/// next pulse alone leaves it moving. Restarted from one pulse, it has no
+/// pace and stands still until the timer pulses it again.
+pub(super) fn hold_marquees(shared: &super::Shared) {
+    let state = shared.state.borrow();
+    for entry in state.widgets.values() {
+        if let Native::Progress {
+            bar,
+            pulse: Some(_),
+            ..
+        } = &entry.native
+        {
+            bar.set_fraction(0.0);
+            bar.pulse();
+        }
+    }
+}
+
 /// Resolve a protocol colour to sRGB: system colours from the GTK theme,
 /// for the appearance the windows render (see [`super::palette`]).
 pub(super) fn resolve_color(color: ColorValue) -> Rgba {
