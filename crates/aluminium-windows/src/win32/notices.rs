@@ -175,6 +175,7 @@ pub(super) fn show(shared: &Rc<Shared>, alert: PendingAlert, owner: Option<HWND>
             Event::AlertCompleted {
                 id: alert.id,
                 button: None,
+                suppressed: false,
             },
         ),
     }
@@ -194,6 +195,7 @@ pub(super) fn report(shared: &Rc<Shared>) {
             Event::AlertCompleted {
                 id: notice.id,
                 button: notice.link.get().button,
+                suppressed: false,
             },
         );
     }

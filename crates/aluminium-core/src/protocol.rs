@@ -253,12 +253,13 @@ pub enum WindowPlacement {
     #[default]
     Auto,
     /// In the middle of the display's work area (the display less its menu
-    /// bar, Dock or taskbar).
+    /// bar, Dock or taskbar). The display, here and for `At`, is the one
+    /// holding the app's key window, or, with none, the primary display.
     Centered,
     /// With its top-left corner, title bar included, `x` points right of
-    /// and `y` points below the top-left corner of the work area of the
-    /// display it opens on. A window that would leave the work area is
-    /// moved back inside it.
+    /// and `y` points below the top-left corner of the display's work area.
+    /// A window that would leave the work area, even in part, is moved back
+    /// just inside it.
     At { x: f32, y: f32 },
 }
 

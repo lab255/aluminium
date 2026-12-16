@@ -14,9 +14,11 @@
 //! [`AluWindow`]: super::window
 
 use aluminium_core::protocol::{WindowControls, WindowPlacement};
+use objc2::rc::Retained;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{
-    NSScreen, NSWindow, NSWindowButton, NSWindowCollectionBehavior, NSWindowStyleMask,
+    NSApplication, NSScreen, NSWindow, NSWindowButton, NSWindowCollectionBehavior,
+    NSWindowStyleMask,
 };
 use objc2_foundation::{NSPoint, NSRect};
 
@@ -56,9 +58,16 @@ pub(super) fn place(mtm: MainThreadMarker, window: &NSWindow, placement: WindowP
     match placement {
         WindowPlacement::Auto => {}
         // AppKit's centre: a little above the middle, as Mac windows open.
-        WindowPlacement::Centered => window.center(),
+        WindowPlacement::Centered => {
+            if let Some(screen) = display(mtm, window) {
+                // Onto the display first: `center` keeps to the window's.
+                let area = screen.visibleFrame();
+                window.setFrameOrigin(origin_at(window.frame(), area, 0.0, 0.0));
+            }
+            window.center();
+        }
         WindowPlacement::At { x, y } => {
-            let Some(screen) = window.screen().or_else(|| NSScreen::mainScreen(mtm)) else {
+            let Some(screen) = display(mtm, window) else {
                 return; // no display: nowhere to put it
             };
             let origin = origin_at(window.frame(), screen.visibleFrame(), x, y);
@@ -72,6 +81,16 @@ pub(super) fn place(mtm: MainThreadMarker, window: &NSWindow, placement: WindowP
 /// top-left corner is `(x, y)` points right of and below the top-left
 /// corner of `area`, moved back inside `area` if it would leave it. One
 /// too large for `area` keeps its top-left corner inside.
+/// The display a placed window opens on, the same rule on every backend:
+/// the one holding the app's key window, or, with none, the primary display
+/// (the one with the menu bar).
+fn display(mtm: MainThreadMarker, window: &NSWindow) -> Option<Retained<NSScreen>> {
+    let app = NSApplication::sharedApplication(mtm);
+    let key = app.keyWindow().filter(|key| !std::ptr::eq(&**key, window));
+    key.and_then(|key| key.screen())
+        .or_else(|| NSScreen::screens(mtm).firstObject())
+}
+
 fn origin_at(frame: NSRect, area: NSRect, x: f32, y: f32) -> NSPoint {
     let clamp = |v: f32, room: f64| {
         let v = if v.is_finite() { f64::from(v) } else { 0.0 };

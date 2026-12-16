@@ -369,7 +369,7 @@ mod native {
         use aluminium_core::components::content::{Form, Section};
         use aluminium_core::components::shell::{Alert, AlertAction};
         use aluminium_core::AlertStyle;
-        use aluminium_testkit::{run, Locator, Scenario};
+        use aluminium_testkit::{run, AlertResponse, Scenario};
         use std::time::Duration;
 
         /// The scenario with production metrics, as a visual capture
@@ -496,10 +496,9 @@ mod native {
             run_production(&scenario)
         }
 
-        /// #51's delete-toast path: the composed alert's destructive button,
-        /// located by role in the shadow, is a widget GTK has. (In this small
-        /// app the ids agree on either idiom; the settings case above is the
-        /// one a default-platform shadow fails.)
+        /// #51's delete-toast path: an alert with a suppression checkbox,
+        /// answered with its destructive button, deletes. (It was drawn in
+        /// the window until phase 5b-5, and its button found by role.)
         pub fn a_click_on_a_suppression_alerts_destructive_button_reaches_gtk() -> Result<(), String>
         {
             let scenario = Scenario::new("delete", || {
@@ -530,9 +529,10 @@ mod native {
                     .size(640.0, 480.0),
                 )
             })
+            // The alert is GTK's own since phase 5b-5: its destructive
+            // button is answered there, not found in the window.
+            .respond_to_next_alert(AlertResponse::Button(0))
             .click("Delete")
-            .expect_shown("Don't ask again")
-            .click(Locator::Role(ButtonRole::Destructive))
             .expect_shown("deleted");
             run_production(&scenario)
         }

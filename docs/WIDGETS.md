@@ -1297,11 +1297,15 @@ Window::new("Library", || SafeArea::new(content()).into())
   its edges and buttons, the menus, the keyboard, assistive technology. A
   window that is not resizable opens at exactly its `size`, and cannot be
   zoomed either. The app can always close a window itself. They are fixed
-  when the window opens. Backends without `Capabilities::window_controls`
+  when the window opens: to keep a window open while it saves, answer
+  `on_close_requested` with `CloseDecision::Cancel` until it is done,
+  rather than making it not closable. Backends without `Capabilities::window_controls`
   leave all four on.
 * `.placement(…)` chooses where the window opens: `WindowPlacement::Auto`,
   the default, is the platform's choice; `Centered` and `At { x, y }` are
-  measured in the display's work area. A frame saved under the window's
+  measured in the work area of the display holding the app's key window, or
+  of the primary display when there is none. A place partly off it is moved
+  back just inside. A frame saved under the window's
   `.autosave(…)` name comes first. Backends without
   `Capabilities::window_placement` use `Auto`.
 * `use_window_insets()` returns a reactive reader of the area the title bar
@@ -1355,8 +1359,11 @@ Button::new("Info").focus_handle(&anchor).on_click(move || {
   user has. `Dismissal::OutsideOrEscape`, the default, is both;
   `EscapeOnly` keeps it open under a click outside, for one with work in it;
   `Explicit` leaves neither, so its own buttons, or `close()`, are the only
-  way out: give it one. What does not dismiss it does not reach the content
-  beneath it either.
+  way out: give it one. A `Dialog` with `Explicit` and no action traps the
+  user, and debug builds say so once. The core cannot see what a popover's
+  content does, so for a popover with `Explicit` it says nothing: a button
+  in it that calls `close()` is yours to add. What does not dismiss a
+  panel does not reach the content beneath it either.
 * Call both while building a window or handling one of its events.
 
 ## Surface roles and icons

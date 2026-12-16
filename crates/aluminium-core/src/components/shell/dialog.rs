@@ -89,6 +89,25 @@ impl AlertAction {
     }
 }
 
+/// Whether nothing the user can do closes a dialog: no action to click (each
+/// closes it), and a [`Dismissal::Explicit`] that takes a click outside and
+/// Escape away. Only the app's [`DialogHandle::close`] would.
+fn traps_the_user(props: &DialogProps) -> bool {
+    props.dismissal == Dismissal::Explicit && props.actions.is_empty()
+}
+
+/// Warn once a thread, in debug builds, of a dialog the user cannot close.
+fn warn_trap_once() {
+    thread_local! {
+        static WARNED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    if cfg!(debug_assertions) && !WARNED.with(|w| w.replace(true)) {
+        eprintln!(
+            "aluminium: a Dialog with `Dismissal::Explicit` and no action is shown: nothing              the user can do closes it. Give it an action, or another dismissal"
+        );
+    }
+}
+
 /// The display order (leading to trailing) of actions with `roles` under
 /// `idiom`, as indices into `roles` (`DESIGN_SYSTEM.md` §5.2):
 ///
@@ -468,6 +487,9 @@ impl Dialog {
             content,
             on_action,
         } = self;
+        if traps_the_user(&props) {
+            warn_trap_once();
+        }
         let idiom = current_idiom();
         let roles = normalise(&props.actions);
         let order = alert_order(&idiom, &roles);
@@ -637,5 +659,25 @@ impl Dialog {
         focus_after.focus();
         *slot.borrow_mut() = Some(handle.clone());
         DialogHandle(handle)
+    }
+}
+
+#[cfg(test)]
+mod trap_tests {
+    use super::*;
+
+    #[test]
+    fn only_an_explicit_dialog_without_actions_traps_the_user() {
+        let dialog = |dismissal, action: bool| {
+            let mut d = Dialog::new("t", || crate::view::Text::new("x")).dismissal(dismissal);
+            if action {
+                d = d.action(AlertAction::cancel());
+            }
+            d.props
+        };
+        assert!(traps_the_user(&dialog(Dismissal::Explicit, false)));
+        assert!(!traps_the_user(&dialog(Dismissal::Explicit, true)));
+        assert!(!traps_the_user(&dialog(Dismissal::EscapeOnly, false)));
+        assert!(!traps_the_user(&dialog(Dismissal::OutsideOrEscape, false)));
     }
 }

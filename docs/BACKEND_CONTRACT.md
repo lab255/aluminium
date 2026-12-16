@@ -1768,8 +1768,11 @@ is where the window opens. Requires `window_placement`.
 * `Centered` is the middle of the work area: the display less its menu bar,
   Dock or taskbar.
 * `At { x, y }` puts the frame's top-left corner, title bar included, that
-  far from the work area's, on the display the window opens on. A window
-  that would leave the work area is moved back inside it.
+  far from the work area's. A window that would leave the work area, even
+  in part, is moved back just inside it.
+* **Which display**, for `Centered` and `At`, on every backend: the one
+  holding the app's key window as the window opens; with none, the primary
+  display (on macOS the one with the menu bar).
 
 A frame restored under the window's `autosave` name wins: the user put the
 window there.

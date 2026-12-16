@@ -330,7 +330,14 @@ fn present(shared: &Rc<Shared>, request: AlertRequest) {
             .ok()
             .and_then(|chosen| usize::try_from(chosen).ok())
             .and_then(|position| on_screen.get(position).copied());
-        dispatch(&shared, Event::AlertCompleted { id, button });
+        dispatch(
+            &shared,
+            Event::AlertCompleted {
+                id,
+                button,
+                suppressed: false,
+            },
+        );
         pump_all(&shared);
     });
     // GTK built and presented the dialog's window synchronously.
@@ -531,7 +538,14 @@ fn choose_adw(
             let button = (0..on_screen.len())
                 .find(|&p| response_id(p) == response.as_str())
                 .map(|p| on_screen[p]);
-            dispatch(&shared, Event::AlertCompleted { id, button });
+            dispatch(
+                &shared,
+                Event::AlertCompleted {
+                    id,
+                    button,
+                    suppressed: false,
+                },
+            );
             pump_all(&shared);
         });
 }

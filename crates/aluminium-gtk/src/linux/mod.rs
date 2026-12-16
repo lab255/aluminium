@@ -1032,6 +1032,7 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
             message,
             buttons,
             behavior,
+            ..
         } => after.alerts.push(alerts::AlertRequest {
             id,
             window: Some(window),
@@ -1048,6 +1049,7 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
             message,
             buttons,
             behavior,
+            ..
         } => after.alerts.push(alerts::AlertRequest {
             id,
             window: None,

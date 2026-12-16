@@ -275,6 +275,7 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
                 message,
                 buttons,
                 behavior,
+                ..
             } => super::alerts::request(
                 shared,
                 super::alerts::PendingAlert {
@@ -294,6 +295,7 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
                 message,
                 buttons,
                 behavior,
+                ..
             } => super::alerts::request(
                 shared,
                 super::alerts::PendingAlert {

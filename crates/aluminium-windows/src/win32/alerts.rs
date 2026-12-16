@@ -151,6 +151,7 @@ fn post(shared: &Shared) {
                 .push_back(Event::AlertCompleted {
                     id: alert.id,
                     button: None,
+                    suppressed: false,
                 });
         }
     }
@@ -211,6 +212,7 @@ pub(super) fn show_pending(shared: &Rc<Shared>) {
                 Event::AlertCompleted {
                     id: alert.id,
                     button,
+                    suppressed: false,
                 },
             );
         }

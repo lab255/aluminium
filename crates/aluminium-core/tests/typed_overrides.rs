@@ -623,3 +623,17 @@ fn a_navigation_to_a_host_that_never_exists_fails() {
     assert_eq!(seen[0].reason, WebViewFailureReason::HostNotFound);
     assert_eq!(ui.widgets[&web].chrome.current_url, "https://example.com/b");
 }
+
+/// Without `slider_step` the core rounds what the backend reports, and puts
+/// the thumb where the value is: after a drag the two agree, every time,
+/// also when the rounded value is the one the app had already.
+#[test]
+fn without_the_capability_the_thumb_follows_the_rounded_value() {
+    let (mut ui, value) = slider_app(Some(3.0), ControlStyle::Native, false);
+    let slider = ui.find_by_test_id("slider").unwrap();
+    for (dragged, want) in [(4.2, 3.0), (5.0, 6.0), (6.4, 6.0), (6.0, 6.0), (9.9, 10.0)] {
+        ui.set_slider(slider, dragged);
+        assert_eq!(value.get(), want, "the app's value after {dragged}");
+        assert_eq!(ui.widgets[&slider].value, want, "the thumb after {dragged}");
+    }
+}

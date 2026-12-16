@@ -492,6 +492,53 @@ fn a_window_opens_where_the_app_placed_it() {
         "the far corner of the work area"
     );
     drop(far);
+    // Partly off the work area, at each edge: moved back just inside.
+    for (x, y) in [(-50.0, 20.0), (20.0, -50.0), (1.0e4, 20.0), (20.0, 1.0e4)] {
+        let part = driver(App::new().window(place(WindowPlacement::At { x, y })));
+        let window = part.window(W).expect("window 1");
+        let (frame, area) = (
+            window.frame(),
+            window.screen().expect("a screen").visibleFrame(),
+        );
+        let inside = frame.origin.x >= area.origin.x
+            && frame.origin.y >= area.origin.y
+            && frame.origin.x + frame.size.width <= area.origin.x + area.size.width
+            && frame.origin.y + frame.size.height <= area.origin.y + area.size.height;
+        assert!(inside, "({x}, {y}): {frame:?} in {area:?}");
+        let (left, top) = top_left(&part);
+        let room = (
+            area.size.width - frame.size.width,
+            area.size.height - frame.size.height,
+        );
+        let want_left = if x < 0.0 {
+            0.0
+        } else if x > 1.0e3 {
+            room.0
+        } else {
+            20.0
+        };
+        let want_top = if y < 0.0 {
+            0.0
+        } else if y > 1.0e3 {
+            room.1
+        } else {
+            20.0
+        };
+        assert_eq!((left, top), (want_left, want_top), "({x}, {y})");
+        drop(part);
+    }
+    // The primary display, with no key window of the app's.
+    let primary = driver(App::new().window(place(WindowPlacement::At { x: 60.0, y: 40.0 })));
+    let mtm = objc2::MainThreadMarker::new().expect("main thread");
+    let first = objc2_app_kit::NSScreen::screens(mtm)
+        .firstObject()
+        .expect("a display");
+    let on = primary
+        .window(W)
+        .and_then(|w| w.screen())
+        .expect("on a display");
+    assert_eq!(on.frame(), first.frame(), "the primary display");
+    drop(primary);
     let two = driver(
         App::new()
             .window(place(WindowPlacement::Auto))
