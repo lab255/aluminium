@@ -463,6 +463,39 @@ pub(super) fn window_style(shared: &Shared, hwnd: HWND) -> WINDOW_STYLE {
 /// `anchor` (the app's active window as it opened), or with none on the
 /// primary display: `Centered` in the work area, `At` that far from its
 /// top-left corner, the visible frame kept inside the work area.
+/// `hwnd`'s visible frame on the screen (DWM's extended frame bounds;
+/// its window rectangle without them) and its monitor's work area.
+pub(super) fn visible_frame(hwnd: HWND) -> (RECT, RECT) {
+    use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
+    let mut window = RECT::default();
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: plain queries on a live window and its monitor; every out
+    // pointer is a local of the right size.
+    unsafe {
+        let _ = GetWindowRect(hwnd, &mut window);
+        let mut visible = window;
+        if DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            &mut visible as *mut RECT as *mut c_void,
+            std::mem::size_of::<RECT>() as u32,
+        )
+        .is_err()
+            || visible.right <= visible.left
+        {
+            visible = window;
+        }
+        let _ = GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut info);
+        (visible, info.rcWork)
+    }
+}
+
 fn place_window(hwnd: HWND, placement: WindowPlacement, anchor: HWND) {
     use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
     use windows::Win32::Graphics::Gdi::{
@@ -720,18 +753,21 @@ pub(super) fn create_window(
     // Style the window for its appearance and report it (queued: the
     // batch creating the window is still applying).
     update_window(shared, id, None);
-    // Measure at the DPI this window will draw at.
-    shared.measure_dpi.set(dpi);
-    if dpi != 96 {
+    // Measure at the DPI this window will draw at: the DPI of the display
+    // it was placed on (`WM_DPICHANGED` recorded it, and reported its
+    // scale, during the placement).
+    let placed_dpi = shared
+        .state
+        .borrow()
+        .windows
+        .get(&id.0)
+        .map_or(dpi, |w| w.dpi);
+    let (measure, report) = crate::logic::creation_scale(dpi, placed_dpi);
+    shared.measure_dpi.set(measure);
+    if let Some(scale) = report {
         // Contract: report a backing scale other than 1.0 after creation
         // (queued; the batch creating the window is still applying).
-        dispatch_event(
-            shared,
-            Event::WindowScaleChanged {
-                window: id,
-                scale: dpi as f32 / 96.0,
-            },
-        );
+        dispatch_event(shared, Event::WindowScaleChanged { window: id, scale });
     }
     shared.pending_show.borrow_mut().push((id, activation));
     Ok(())

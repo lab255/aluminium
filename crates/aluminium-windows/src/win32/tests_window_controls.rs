@@ -360,3 +360,109 @@ fn a_window_opens_where_the_app_placed_it() {
         );
     }
 }
+
+/// A resizable window with zoom and minimise off refuses them by every
+/// route: a title-bar double-click (what Windows delivers for one, through
+/// the window's procedure and `DefWindowProcW`) and the app's own Zoom and
+/// Minimize role items' shortcuts, which go through `WM_SYSCOMMAND` as the
+/// title bar does. A window with every control takes the same input, so
+/// the input is real.
+#[test]
+fn zoom_and_minimise_off_are_off_by_every_route() {
+    use aluminium_core::{Key, MenuRole, Modifiers, Shortcut};
+    use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_NCLBUTTONDBLCLK};
+    let _guard = serial();
+    let open = |window: Window| {
+        let app = App::new()
+            .menu_bar(|| {
+                MenuBar::new().menu(
+                    Menu::new("Window")
+                        .item(
+                            MenuItem::role(MenuRole::Zoom)
+                                .shortcut(Shortcut::new(Key::Character('j'), Modifiers::CONTROL)),
+                        )
+                        .item(
+                            MenuItem::role(MenuRole::Minimize)
+                                .shortcut(Shortcut::new(Key::Character('k'), Modifiers::CONTROL)),
+                        ),
+                )
+            })
+            .window(window.size(480.0, 320.0));
+        let mut driver = Win32TestDriver::new(native(app)).expect("start the Win32 backend");
+        driver.pump(SETTLE);
+        driver
+    };
+    let double_click = |driver: &mut Win32TestDriver, hwnd: HWND| {
+        let frame = screen_rect(hwnd);
+        let mut origin = POINT::default();
+        // SAFETY: plain query on a live window.
+        unsafe {
+            let _ = ClientToScreen(hwnd, &mut origin);
+        }
+        // Left of the centre, clear of the caption buttons; just above
+        // the client area, inside the caption.
+        let at = POINT {
+            x: frame.left + (frame.right - frame.left) / 3,
+            y: origin.y - 10,
+        };
+        assert_eq!(hit(hwnd, at), HTCAPTION, "the title bar is there");
+        let lparam = ((at.y as u16 as isize) << 16) | (at.x as u16 as isize);
+        // SAFETY: a posted message to a live window of this thread.
+        unsafe {
+            let _ = PostMessageW(
+                Some(hwnd),
+                WM_NCLBUTTONDBLCLK,
+                WPARAM(HTCAPTION as usize),
+                LPARAM(lparam),
+            );
+        }
+        driver.pump(SETTLE);
+    };
+    let restore = |driver: &mut Win32TestDriver, hwnd: HWND| command(driver, hwnd, SC_RESTORE);
+    let zoomed = |hwnd: HWND| {
+        // SAFETY: plain query on a live window.
+        unsafe { IsZoomed(hwnd) }.as_bool()
+    };
+    let iconic = |hwnd: HWND| {
+        // SAFETY: plain query on a live window.
+        unsafe { IsIconic(hwnd) }.as_bool()
+    };
+
+    // Every control: each route acts.
+    let mut driver = open(Window::new("All", content));
+    let hwnd = driver.window_hwnd(W).unwrap();
+    double_click(&mut driver, hwnd);
+    assert!(zoomed(hwnd), "a double-click maximises a window that may");
+    restore(&mut driver, hwnd);
+    driver
+        .key_press(W, Key::Character('j'), Modifiers::CONTROL)
+        .unwrap();
+    driver.pump(SETTLE);
+    assert!(zoomed(hwnd), "the Zoom role's shortcut");
+    restore(&mut driver, hwnd);
+    driver
+        .key_press(W, Key::Character('k'), Modifiers::CONTROL)
+        .unwrap();
+    driver.pump(SETTLE);
+    assert!(iconic(hwnd), "the Minimize role's shortcut");
+    drop(driver);
+
+    // Zoom and minimise off: none does, and it still resizes.
+    let mut driver = open(
+        Window::new("Off", content)
+            .zoomable(false)
+            .minimizable(false),
+    );
+    let hwnd = driver.window_hwnd(W).unwrap();
+    assert!(style(hwnd) & WS_THICKFRAME.0 != 0, "it still resizes");
+    double_click(&mut driver, hwnd);
+    assert!(!zoomed(hwnd), "a double-click on the title bar");
+    for key in ['j', 'k'] {
+        driver
+            .key_press(W, Key::Character(key), Modifiers::CONTROL)
+            .unwrap();
+        driver.pump(SETTLE);
+    }
+    assert!(!zoomed(hwnd), "the Zoom role's shortcut");
+    assert!(!iconic(hwnd), "the Minimize role's shortcut");
+}

@@ -80,7 +80,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetForegroundWindow, SetMenu, SetWindowPos, TrackPopupMenuEx, CWP_SKIPINVISIBLE,
     GA_ROOT, HMENU, MENU_ITEM_FLAGS, MF_BYCOMMAND, MF_CHECKED, MF_ENABLED, MF_GRAYED, MF_POPUP,
     MF_SEPARATOR, MF_STRING, MF_UNCHECKED, SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOZORDER, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_CLEAR, WM_COPY, WM_CUT, WM_NULL,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_CLEAR, WM_COPY, WM_CUT, WM_NULL,
     WM_PASTE, WM_SYSCOMMAND, WM_UNDO,
 };
 
@@ -269,6 +269,7 @@ fn attach(hwnd: HWND, dpi: u32, menu: Option<HMENU>) {
 /// pixels with its current menu bar (which may wrap onto several lines:
 /// one correction measures the real result).
 fn keep_client_size(hwnd: HWND, dpi: u32, width: i32, height: i32) {
+    let (before, _) = super::dispatch::visible_frame(hwnd);
     // SAFETY: plain calls on a live top-level window of this thread.
     unsafe {
         let has_menu = !GetMenu(hwnd).0.is_null();
@@ -310,6 +311,31 @@ fn keep_client_size(hwnd: HWND, dpi: u32, width: i32, height: i32) {
                 outer_h += dh;
                 resize(outer_w, outer_h);
             }
+        }
+    }
+    // Grown (a menu bar attached after the window was placed, at
+    // startup): a window that was inside the work area stays inside it.
+    let (after, work) = super::dispatch::visible_frame(hwnd);
+    let top = crate::logic::grown_top(
+        before.top,
+        before.bottom,
+        after.bottom - after.top,
+        (work.top, work.bottom),
+    );
+    if top != after.top {
+        let mut window = RECT::default();
+        // SAFETY: plain calls on a live top-level window of this thread.
+        unsafe {
+            let _ = GetWindowRect(hwnd, &mut window);
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                window.left,
+                window.top + (top - after.top),
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
         }
     }
 }

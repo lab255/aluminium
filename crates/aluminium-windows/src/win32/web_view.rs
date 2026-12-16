@@ -1141,8 +1141,36 @@ fn page_process_ended(shared: &Rc<Shared>, id: WidgetId) {
         }
         None => {
             eprintln!("aluminium-windows: a web view's page process ended; loading it again");
-            // SAFETY: a web view of this thread.
-            let _ = unsafe { webview.Reload() };
+            reload_own(shared, id, &webview);
+        }
+    }
+}
+
+/// Reload the page `webview` shows as the host's own load, as `navigate`
+/// starts one: a reload the app asked for and an automatic restart are
+/// never put to the app's navigation policy.
+fn reload_own(shared: &Shared, id: WidgetId, webview: &ICoreWebView2) {
+    let url = source(webview);
+    let request = {
+        let mut web = shared.appliance.web.borrow_mut();
+        let Some(v) = web.views.get_mut(&id.0) else {
+            return;
+        };
+        let request = v.next_request;
+        v.next_request += 1;
+        v.host_requests.push_back(HostRequest {
+            id: request,
+            url: canonical(&url),
+        });
+        v.retarget(Target::NextLoad, Target::Request(request));
+        request
+    };
+    // SAFETY: a web view of this thread.
+    if let Err(e) = unsafe { webview.Reload() } {
+        eprintln!("aluminium-windows: WebView2 could not reload {url:?}: {e}");
+        if let Some(v) = shared.appliance.web.borrow_mut().views.get_mut(&id.0) {
+            v.host_requests.retain(|r| r.id != request);
+            v.drop_waiting(Target::Request(request), "could not start");
         }
     }
 }
@@ -1188,10 +1216,7 @@ pub(super) fn reload(shared: &Rc<Shared>, id: WidgetId) {
     match then {
         Then::Start => start(shared, id),
         Then::Navigate(url) => navigate(shared, id, url),
-        // SAFETY: a web view of this thread.
-        Then::Reload(webview) => {
-            let _ = unsafe { webview.Reload() };
-        }
+        Then::Reload(webview) => reload_own(shared, id, &webview),
         Then::Nothing => {}
     }
 }
@@ -2101,6 +2126,32 @@ pub(super) fn refusal(shared: &Shared, id: WidgetId) -> Option<String> {
             .clone()
             .unwrap_or_else(|| "the web view gave up starting".into())
     })
+}
+
+/// End the process rendering view `id`'s page, as a crash would (the
+/// DevTools protocol's `Page.crash`); `false` without a page.
+#[cfg(test)]
+pub(super) fn crash_page(shared: &Shared, id: WidgetId) -> bool {
+    let webview = shared
+        .appliance
+        .web
+        .borrow()
+        .views
+        .get(&id.0)
+        .and_then(|v| v.webview.clone());
+    let Some(webview) = webview else {
+        return false;
+    };
+    // SAFETY: a web view of this thread; static strings.
+    unsafe {
+        webview
+            .CallDevToolsProtocolMethod(
+                w!("Page.crash"),
+                w!("{}"),
+                None::<&ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>,
+            )
+            .is_ok()
+    }
 }
 
 /// How often widget `id` started its browser again.

@@ -243,3 +243,48 @@ fn a_page_whose_browser_ends_is_loaded_again_as_often_as_the_app_says() {
         assert_eq!(web.failures.borrow().len(), 1, "allowed {allowed}");
     }
 }
+
+/// A reload and an automatic restart (of the page's process and of the
+/// browser) are the app's and the toolkit's own loads: a policy that
+/// refuses everything is never asked about them, and each loads the page.
+#[test]
+fn a_reload_and_a_restart_are_never_put_to_the_apps_policy() {
+    let _serial = serial();
+    if !runtime() {
+        return;
+    }
+    let mut web = open(Some(3), true);
+    let id = web.id;
+    let refused = |w: &Web| w.driver.web_view_navigations_refused(id);
+    web.reload();
+    assert_eq!(web.driver.wait_for_web_page(id, WAIT), Ok(()));
+    web.wait_at("a.html");
+    assert_eq!(refused(&web), 0, "the reload was put to the policy");
+
+    let before = super::web_view::restarts(&web.driver.session().shared, id);
+    assert!(
+        super::web_view::crash_page(&web.driver.session().shared, id),
+        "Page.crash"
+    );
+    let again = web.driver.pump_until(WAIT, |d| {
+        super::web_view::restarts(&d.session().shared, id) > before
+    });
+    assert!(again, "the page's process did not end");
+    web.wait_at("a.html");
+    assert_eq!(refused(&web), 0, "the page's restart was put to the policy");
+
+    let before = super::web_view::restarts(&web.driver.session().shared, id);
+    assert!(end_browser() > 0, "no browser process");
+    let again = web.driver.pump_until(WAIT, |d| {
+        super::web_view::restarts(&d.session().shared, id) > before
+    });
+    assert!(again, "not started again");
+    assert_eq!(web.driver.wait_for_web_page(id, WAIT), Ok(()));
+    web.wait_at("a.html");
+    assert_eq!(refused(&web), 0, "the browser's restart was put to the policy");
+    assert!(
+        web.failures.borrow().is_empty(),
+        "{:?}",
+        web.failures.borrow()
+    );
+}
