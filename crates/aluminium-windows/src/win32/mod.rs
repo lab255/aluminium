@@ -102,6 +102,8 @@ mod tests_command_bar_input;
 #[cfg(test)]
 mod tests_drawing;
 #[cfg(test)]
+mod tests_drawn_alerts;
+#[cfg(test)]
 mod tests_hooks;
 #[cfg(test)]
 mod tests_interaction;

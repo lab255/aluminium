@@ -174,27 +174,27 @@ impl Drop for Gdi {
 }
 
 /// Fluent's `ContentDialog` colours for a palette.
-struct Colors {
-    smoke: Rgba,
+pub(super) struct Colors {
+    pub(super) smoke: Rgba,
     /// The card's upper part (`LayerFillColorAlt`) and its command area
     /// (`SolidBackgroundFillColorBase`).
-    top: Rgba,
-    base: Rgba,
+    pub(super) top: Rgba,
+    pub(super) base: Rgba,
     /// The card's outline and the line above the command area.
-    stroke: Rgba,
-    text: Rgba,
-    button: Rgba,
-    button_hover: Rgba,
-    button_pressed: Rgba,
-    button_stroke: Rgba,
-    accent: Rgba,
-    accent_hover: Rgba,
-    accent_pressed: Rgba,
-    check_fill: Rgba,
-    check_stroke: Rgba,
+    pub(super) stroke: Rgba,
+    pub(super) text: Rgba,
+    pub(super) button: Rgba,
+    pub(super) button_hover: Rgba,
+    pub(super) button_pressed: Rgba,
+    pub(super) button_stroke: Rgba,
+    pub(super) accent: Rgba,
+    pub(super) accent_hover: Rgba,
+    pub(super) accent_pressed: Rgba,
+    pub(super) check_fill: Rgba,
+    pub(super) check_stroke: Rgba,
 }
 
-fn colors(palette: Palette) -> Colors {
+pub(super) fn colors(palette: Palette) -> Colors {
     use windows::Win32::Graphics::Gdi::{
         COLOR_BTNFACE, COLOR_BTNTEXT, COLOR_HIGHLIGHT, COLOR_WINDOW, COLOR_WINDOWTEXT,
     };
@@ -270,7 +270,7 @@ fn colors(palette: Palette) -> Colors {
 }
 
 /// The colour a button of this kind fills with, and its label's.
-fn button_colors(c: &Colors, default: bool, hot: bool, pressed: bool) -> (Rgba, Rgba) {
+pub(super) fn button_colors(c: &Colors, default: bool, hot: bool, pressed: bool) -> (Rgba, Rgba) {
     let fill = match (default, pressed, hot) {
         (true, true, _) => c.accent_pressed,
         (true, false, true) => c.accent_hover,
@@ -1263,6 +1263,19 @@ impl Drop for TaskDialogs {
     fn drop(&mut self) {
         TASK_DIALOGS.set(false);
     }
+}
+
+/// Tests: drawn alert `popup`'s layout, in its client coordinates, and
+/// its controls: the title, the message, the check box and the buttons in
+/// display order.
+#[cfg(test)]
+pub(super) fn parts_of(shared: &Shared, popup: HWND) -> Option<(CardLayout, Vec<HWND>)> {
+    with_drawn(shared, popup, |d| {
+        let c = &d.controls;
+        let mut parts = vec![c.title, c.message, c.check];
+        parts.extend(c.buttons.iter().copied());
+        (d.layout.clone(), parts)
+    })
 }
 
 /// The title of drawn alert `popup`.
