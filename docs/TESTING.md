@@ -13,7 +13,7 @@ how to extend it. The plan behind it is section 3.5 of
 | 1. Native conformance | The same scenarios against each real backend through its `BackendTestDriver`, compared with headless after every step | `aluminium-testkit` (`conformance`, `native`, `tests/conformance.rs`) | runs on all three OSes; per-platform expected failures in `tests/conformance/expected-fail/` |
 | 2. Accessibility snapshots | Platform accessibility tree compared with the headless tree | `aluminium-testkit` (`a11y`) | format, comparison and scenarios exist; each backend's driver dump arrives with its Phase B |
 | 2+. Polish assertions | Spacing on the scale, margins, form columns, leading edges, clipped text, hit targets, pixel grid, button order, contrast, under each platform preset | `aluminium-testkit` (`polish`, `tests/polish.rs`, `tests/polish_native.rs`) | blocking: headless under every preset, and on layouts read back natively on all three OSes |
-| 3. Visual snapshots | Layout, then pixels, against baselines per runner image | `aluminium-testkit` (`visual`, `tests/visual.rs`), `tests/visual/baselines/` | headless layouts gate on all three OSes; native captures are report-only (D6) |
+| 3. Visual snapshots | Layout, then pixels, against baselines per runner image | `aluminium-testkit` (`visual`, `tests/visual.rs`), `tests/visual/baselines/` | headless layouts gate on all three OSes; native goldens gate on macOS and Linux, Windows reports only (WS-7 Phase E) |
 | — Benchmarks | Reconcile and layout of a 1,000-row list | `aluminium-testkit/benches/list.rs` | blocking above +50% against the base branch |
 
 Native smoke runs (every example started on the real backend and closed by
@@ -715,9 +715,16 @@ the steps open is drawn dark: AppKit keeps the picture of a context menu
 from its opening.
 
 **Scale.** Hosted runners have 1× displays and a capture renders at the
-window's own backing scale, so every committed baseline is 1×. Real 2×
-captures (a 2× display or a forced backing scale) are deferred to wave 5;
-until then 2× visual coverage is not gated (D6).
+window's own backing scale, so every committed baseline is 1×. A `scale N`
+step moves the window to a display of scale N: the core lays out at N
+everywhere, and Win32 renders at N (`WM_DPICHANGED`), AppKit on a 1×
+display does not. When the platform resizes the window on such a change
+(Windows keeps a window inside the screen, so a 1000-point window at 2× on
+a 1024 × 768 runner comes back about half as wide), the reference takes
+the size the platform gave, so both build the same tree.
+`ALUMINIUM_VISUAL_SCALE=2` runs every scene at 2× into
+`target/visual/<image>@2x/`, report-only and with no goldens, for the
+scale review; 2× is not gated (D6).
 
 It writes `index.html` with the baseline, the capture and a diff mask per
 scene. `<image>` is `ALUMINIUM_RUNNER_IMAGE` (CI: the pinned matrix image)
@@ -728,7 +735,9 @@ A **headless** run gates: a layout that differs from its baseline, a scene
 with no baseline (`new` is not a pass), a baseline of no scene (`ORPHAN
 BASELINE`) and a run in which nothing was compared all fail it, so
 `cargo test` fails on each of the three `check` jobs. A **native** run
-reports differences without failing (decision D6). `ALUMINIUM_VISUAL_GATE`
+reports differences without failing (decision D6) unless told to gate; CI
+gates it on macOS and Linux (WS-7 Phase E, "Changing a native golden"),
+where an orphan golden (a PNG or layout of no scene) fails it too. `ALUMINIUM_VISUAL_GATE`
 overrides either: `1` fails on differences, `0` only reports them
 (`visual::gates`). The harness's own failures always fail the run: a scene not captured, a capture that is blank or has no layout (checked
 before any baseline is looked up, `visual::capture_problem`), a blank
@@ -746,7 +755,19 @@ ALUMINIUM_VISUAL=native ALUMINIUM_RUNNER_IMAGE=macos-26 ALUMINIUM_BLESS=1 \
   cargo test -p aluminium-testkit --test visual                     # write baselines
 ALUMINIUM_VISUAL=native cargo test -p aluminium-testkit --test visual -- --tune
 cargo test -p aluminium-testkit --test visual -- --repeat 10        # ten identical headless runs
+ALUMINIUM_VISUAL=native cargo test -p aluminium-testkit --test visual -- --repeat 3 gallery
+                                                                    # natively: pixels too
 ```
+
+`--repeat N` captures the chosen scenes N times, each run into a directory
+of its own, and fails unless every run's layouts equal the first run's and,
+natively, its pixels pass the tolerance against them. It also lists the
+captures whose pixels are not bit-identical though within the tolerance:
+a steady capture is bit-identical, and noise is fixed in the capture
+(caret, animation, scroll bar, focus ring, font), not absorbed by the
+tolerance. `alu-visual compare <dir a> <dir b>` (a test-kit binary)
+compares two runs' reports the same way, so two CI runs of one tree show
+the noise between runners.
 
 #### Re-blessing the headless baselines
 
@@ -785,6 +806,66 @@ made on one machine takes the other two from CI:
 On macOS the native run must be one unsandboxed command (AppKit needs
 the window server).
 
+#### Changing a native golden
+
+The native goldens (`tests/visual/baselines/macos-26/`, `ubuntu-26.04/`,
+`windows-2025/`: `<scene>.png` and `<scene>.layout.txt`) gate the
+`native` job on macOS and Linux: a scene whose layout or pixels differ, a
+scene with no golden, and a golden of no scene fail it. Windows is compared
+and reported but does not fail until its captures have been stable for a
+wave. A change that is meant:
+
+1. Push. The native jobs fail on the differences and upload their reports
+   as `visual-<image>` (baseline, capture and difference mask per scene,
+   whether the job passed or not).
+2. Add the **`rebaseline` label** to the pull request.
+3. `tests/visual/bless-native.sh <run id>` takes that run's captures as the
+   goldens of all three images (`--image` for one, `--only <scene>` for
+   some, deleting nothing). It refuses a run of another commit than `HEAD`
+   (`--revision` names one) and a scene the run did not capture; without
+   `--only` the goldens of scenes it did not capture are deleted. Merge
+   `main` first if the diff shows changes that are not yours.
+4. Put a **`## Rebaseline` section** in the pull request's description: a
+   link to the run whose reports show the change
+   (`https://github.com/lab255/aluminium/actions/runs/<id>`), and a line per
+   changed scene, or per group of scenes with one cause, with its reason:
+
+   ```markdown
+   ## Rebaseline
+   Report: https://github.com/lab255/aluminium/actions/runs/123456789
+   - gallery.forms: labels 2pt closer to their fields (the new Related gap)
+   - showcase-notes.delete-alert.light, showcase-notes.delete-alert.dark: the drawn alert
+   ```
+
+   A scene is named in full or without its appearance (`gallery.forms`
+   covers both); a longer name does not count (`gallery.forms-error` is
+   not `gallery.forms`).
+5. Push the goldens. The `rebaseline rule` job checks the label, the link
+   (the run must hold `visual-macos-26` and `visual-ubuntu-26.04`) and that
+   every scene whose golden changed is named. It reads the description and
+   labels when it runs, so re-run it after editing them. The native jobs
+   then pass against the new goldens; the label does not turn the gate off,
+   so a pull request cannot merge with goldens that `main` would fail on.
+6. **The coordinator approves the list and the images**; nobody approves
+   their own.
+
+A pull request that changes a native golden without the label fails the
+`rebaseline rule` job; one that changes pixels without changing goldens
+fails the native job. The rebaseline rule and its cases are
+`.github/scripts/rebaseline-check.sh` and `test-rebaseline-check.sh`.
+
+#### Contact sheets
+
+`tests/visual/contact-sheets.sh <run id>` (or `--from <dir>`, or
+`--goldens`) builds one PNG per scene of the gallery and both showcases,
+a column per platform (macOS 26, Ubuntu 26.04 GNOME, Windows Server 2025)
+and a row per appearance, at 1×, into
+`docs/design/screens/wave5/contact-sheets/` with an index (`README.md`)
+that lists any missing capture (a striped red cell). `--scenes <prefix>`
+picks others. They are the input of the wave-gate review
+(`docs/design/reviews/`, `DESIGN_SYSTEM.md` §9.3) and the owner's
+sign-off.
+
 **Scenes.** Every Rust example compiled into the test kit (`examples/*-rs`, `examples/showcase-*`)
 is captured in its initial window, light and dark, as `<example>.light` and
 `<example>.dark` (`<example>` without `-rs`, so `showcase-notes` stays as it is); a new example needs no change
@@ -812,7 +893,11 @@ its title), `alert N` / `alert dismiss` / `alert hold` (the answer to the next a
 given before the step that opens it; `hold` leaves it up for
 `expect-alert "Title"` and the capture, where it is drawn over the window
 as on screen, without its shadow; on macOS only a sheet, which the shell's
-alerts are, can be held), `resize W H`, `wait MS`,
+alerts are, can be held), `resize W H`, `scale N` (a backing scale from 1 to 4; see Scale), `high-contrast`
+(the environment asks for more contrast, the capture's other settings
+kept; what Aluminium draws turns high contrast, native controls only where
+the platform reads the simulated setting: the high-contrast subset is the
+scenes named `*-high-contrast`), `wait MS`,
 `continuous-motion` (no step: the scene never comes to rest; before the first
 `scene` line it declares this of the initial window),
 `capture-newest-window` (no step: the capture is of the window opened last
@@ -961,11 +1046,12 @@ numbers without a commit. `ALUMINIUM_RUNNER_IMAGE` is the matrix image.
 | Job | Runs on | Blocking | What it does |
 |---|---|---|---|
 | `check (os)` | macOS, Ubuntu, Windows | yes | fmt, clippy (`-D warnings`), rustdoc (`-D warnings`), build, `cargo test --workspace` (test kit included, so a new test there, such as WS-11's `no_literals` source lint, runs on every OS with no CI change; the conformance scenarios on the headless loopback driver; the polish readback through the `HeadlessDriver`), headless smoke of every Rust and TypeScript example; the headless visual report (layouts against `headless-<os>`) uploaded as `visual-headless-<image>` on every run; on Linux also clippy and tests for aluminium-core with `--features wire` (the binary encoding and its tag table), the self-tests of the smoke runner, of the rustdoc exception script and of `ci-ok.sh` and `native-decision.sh` (`.github/scripts/test-ci-ok.sh`); on macOS also check, clippy and rustdoc for the iOS backend |
-| `native (os)` | macOS, Windows (the runner's desktop session), Ubuntu (Xvfb, D-Bus session with AT-SPI) | yes | on the binaries `check` built: every Rust example on the native backend, quit by `ALUMINIUM_SMOKE_MS` and required to stay up that long (less 32 ms of timer slack, since a Windows timer can fire a tick early); then every conformance scenario and example scenario on the native backend against `tests/conformance/expected-fail/<platform>.txt` (`ALUMINIUM_CONFORMANCE=native`); then the polish checks on layouts read back from the native backend (`ALUMINIUM_POLISH=native`, blocking); then the visual snapshots on the native backend (report-only; Linux with Cantarell installed) and the tolerance calibration (`--tune`, blocking), both uploaded as `visual-<image>` with the §9.3 `review.md`. Skipped on a draft pull request unless it has the `native` label or changes a backend crate, the test kit, the core's components, controls or theme, an example, `tests/conformance/`, `tests/visual/` or `.github/` (`.github/scripts/native-decision.sh`, on the pull request's state read from the API when `check` runs; after labelling a draft, re-run its CI) |
+| `native (os)` | macOS, Windows (the runner's desktop session), Ubuntu (Xvfb, D-Bus session with AT-SPI) | yes | on the binaries `check` built: every Rust example on the native backend, quit by `ALUMINIUM_SMOKE_MS` and required to stay up that long (less 32 ms of timer slack, since a Windows timer can fire a tick early); then every conformance scenario and example scenario on the native backend against `tests/conformance/expected-fail/<platform>.txt` (`ALUMINIUM_CONFORMANCE=native`); then the polish checks on layouts read back from the native backend (`ALUMINIUM_POLISH=native`, blocking); then the visual snapshots on the native backend (blocking on macOS and Linux, report-only on Windows; Linux with GNOME's interface font) and the tolerance calibration (`--tune`, blocking), both uploaded as `visual-<image>` with the §9.3 `review.md`. Skipped on a draft pull request unless it has the `native` label or changes a backend crate, the test kit, the core's components, controls or theme, an example, `tests/conformance/`, `tests/visual/` or `.github/` (`.github/scripts/native-decision.sh`, on the pull request's state read from the API when `check` runs; after labelling a draft, re-run its CI) |
 | `bench` | Ubuntu | yes | the criterion benchmarks, head against the base branch's on the same runner (`.github/scripts/bench-check.sh`: fails when a benchmark is more than 50% slower with 95% confidence on each of three attempts; passes with a notice when the base has none); then a self-test: the same check on a seeded 2× slowdown (`ALUMINIUM_BENCH_SLOWDOWN=2`) against head must fail |
 | `msrv` | Ubuntu | yes | `cargo check` at the `rust-version` in `Cargo.toml`, for the workspace and for the Win32 and AppKit backends on their targets |
 | `cargo deny` | Ubuntu | yes | advisories, licenses, bans and sources per `deny.toml`; known advisories are ignored there one by one, each with a reason and an owner |
 | `typescript (…)` | Ubuntu | yes | `npm ci`, `npm run typecheck` and `npm test` in `packages/aluminium-ts`, then the reactive tests under Bun; every step is skipped while `packages/aluminium-ts/package.json` does not exist |
+| `rebaseline rule` | Ubuntu | yes | on a pull request, `.github/scripts/rebaseline-check.sh` on its labels and description as they are now (a re-run sees an edit): a native golden changes only with the `rebaseline` label and a `## Rebaseline` section that links a run holding the visual reports and names every changed scene ("Changing a native golden"); its table tests run in `check (ubuntu)` (`test-rebaseline-check.sh`) |
 | `ci-ok` | Ubuntu | — | always runs (`if: always()`, no label or event filter); passes only if every blocking job succeeded, except that `native` may be skipped when `check` succeeded and decided it should not run (`.github/scripts/ci-ok.sh`); the single check to require in branch protection |
 
 Exceptions in blocking checks, and what removes each:
