@@ -838,7 +838,7 @@ fn show(shared: &Rc<Shared>, alert: &PendingAlert, owner: Option<HWND>) -> (Opti
     };
     let blocks_app = owner.is_none() || alert.behavior == AlertBehavior::BlockApp;
     if blocks_app {
-        begin_app_block(shared, owner);
+        begin_app_block(shared, owner, None);
     }
     // Nothing owns an app alert, so Windows would activate another app's
     // window when it closes over the app's disabled ones: the app's window
@@ -893,9 +893,10 @@ fn show(shared: &Rc<Shared>, alert: &PendingAlert, owner: Option<HWND>) -> (Opti
 }
 
 /// Block the whole app but `owner`, which the dialog about to open disables
-/// itself. Ends with [`end_app_block`]; blocks nest.
-pub(super) fn begin_app_block(shared: &Shared, owner: Option<HWND>) {
-    let disabled = disable_other_windows(shared, owner);
+/// itself, and `dialog`, the drawn alert that blocks (a task dialog is not
+/// open yet). Ends with [`end_app_block`]; blocks nest.
+pub(super) fn begin_app_block(shared: &Shared, owner: Option<HWND>, dialog: Option<HWND>) {
+    let disabled = disable_other_windows(shared, owner, dialog);
     shared.alerts.borrow_mut().blocks.push(disabled);
     notices::set_blocked(shared, true);
 }
@@ -1073,7 +1074,7 @@ unsafe extern "system" fn dialog_filter(code: i32, wparam: WPARAM, lparam: LPARA
 /// For app-modal native UI (alerts, file dialogs) owned by `owner`:
 /// disable the app's other enabled windows (all of them with no owner),
 /// and return them for [`enable_again`].
-fn disable_other_windows(shared: &Shared, owner: Option<HWND>) -> Vec<HWND> {
+fn disable_other_windows(shared: &Shared, owner: Option<HWND>, exempt: Option<HWND>) -> Vec<HWND> {
     let mut others: Vec<HWND> = shared
         .state
         .borrow()
@@ -1082,15 +1083,16 @@ fn disable_other_windows(shared: &Shared, owner: Option<HWND>) -> Vec<HWND> {
         .map(|w| w.hwnd)
         .filter(|h| Some(*h) != owner)
         .collect();
-    // Drawn alerts of other windows too: their buttons refuse what reaches
-    // them while disabled.
+    // Every drawn alert but the one that blocks, `exempt`: a notice up on
+    // `owner` itself is behind the block too. Their buttons refuse what
+    // reaches them while disabled.
     others.extend(
         shared
             .alerts
             .borrow()
             .drawn
             .iter()
-            .filter(|d| Some(d.owner) != owner)
+            .filter(|d| Some(d.popup) != exempt)
             .map(|d| d.popup),
     );
     others

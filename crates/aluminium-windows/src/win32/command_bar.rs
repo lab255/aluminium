@@ -2027,15 +2027,22 @@ fn slot_at(shared: &Shared, window: WindowId, lparam: LPARAM) -> Option<Slot> {
     (x >= r.left && x < r.right && y >= r.top && y < r.bottom).then_some(slot)
 }
 
-/// Whether a modal surface in window `window` keeps the bar from input:
-/// the same test the content behind it gets (`keyboard::topmost_modal`).
-/// Keyboard, pointer and UI Automation activation all ask it.
+/// Whether the bar of window `window` takes no input: a modal surface
+/// covers the window (`keyboard::topmost_modal`, as for the content behind
+/// it), or the window is disabled (an alert drawn in it, a task dialog, a
+/// file dialog: what keeps the content from input, `procs::usable`).
+/// Keyboard, pointer and UI Automation activation, of the bar's items and
+/// its overflow, all ask it.
 pub(super) fn blocked(shared: &Shared, window: WindowId) -> bool {
     // Fails closed: with the state already borrowed mutably (a message
     // sent while the backend changes it) the modal cannot be checked, so
     // the bar takes nothing rather than run a command behind one.
     shared.state.try_borrow().map_or(true, |st| {
-        super::keyboard::topmost_modal(&st, window).is_some()
+        let disabled = st.windows.get(&window.0).is_none_or(|w| {
+            // SAFETY: a plain query on the window's handle.
+            !unsafe { IsWindowEnabled(w.hwnd) }.as_bool()
+        });
+        disabled || super::keyboard::topmost_modal(&st, window).is_some()
     })
 }
 

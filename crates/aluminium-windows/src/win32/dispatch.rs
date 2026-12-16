@@ -136,11 +136,71 @@ pub(super) const WINDOW_EX_STYLE_TOP_LEVEL: WINDOW_EX_STYLE = WS_EX_CONTROLPAREN
 // ---------------------------------------------------------------------------
 
 pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(), AluError> {
+    // The windows whose content the batch changes: an alert drawn over one
+    // prints it again; one over another window, or a batch that changes
+    // nothing on screen, prints nothing.
+    let mut touched: Vec<WindowId> = Vec::new();
     for mutation in batch {
         if !shared.state.borrow_mut().skipped.admit(&mutation) {
             continue;
         }
         note_change(shared, &mutation);
+        if let Some(window) = window_touched(&shared.state.borrow(), &mutation) {
+            if !touched.contains(&window) {
+                touched.push(window);
+            }
+        }
+        let created = match &mutation {
+            Mutation::Create { id, .. } => Some(*id),
+            _ => None,
+        };
+        apply_one(shared, mutation)?;
+        // A new widget's window is known once it exists.
+        if let Some(window) = created.and_then(|id| {
+            let st = shared.state.borrow();
+            st.widgets.get(&id.0).map(|w| w.window)
+        }) {
+            if !touched.contains(&window) {
+                touched.push(window);
+            }
+        }
+    }
+    finish_batch(shared, &touched)
+}
+
+/// The window whose content `mutation` changes, as it stands before it is
+/// applied (a widget's, or the window it names); `None` for one that
+/// changes no window's content (a timer, a menu, the clipboard, an alert)
+/// or creates a widget (known once it exists).
+fn window_touched(st: &super::state::State, mutation: &Mutation) -> Option<WindowId> {
+    match mutation {
+        Mutation::CreateWindow { window, .. }
+        | Mutation::SetWindowTitle { window, .. }
+        | Mutation::CloseWindow { window }
+        | Mutation::SetWindowAppearance { window, .. }
+        | Mutation::SetWindowSubtitle { window, .. }
+        | Mutation::SetWindowBackground { window, .. }
+        | Mutation::SetToolbar { window, .. }
+        | Mutation::SetToolbarItemState { window, .. }
+        | Mutation::SetToolbarSearchText { window, .. }
+        | Mutation::FocusToolbarItem { window, .. }
+        | Mutation::FocusWindow { window } => Some(*window),
+        Mutation::SetProp { id, .. }
+        | Mutation::SetFrame { id, .. }
+        | Mutation::SetScrollContentSize { id, .. }
+        | Mutation::Destroy { id }
+        | Mutation::Reorder { id, .. }
+        | Mutation::Focus { id }
+        | Mutation::AppendText { id, .. }
+        | Mutation::ScrollToVisible { id }
+        | Mutation::PostWebMessage { id, .. }
+        | Mutation::ReloadWebView { id } => st.widgets.get(&id.0).map(|w| w.window),
+        _ => None,
+    }
+}
+
+fn apply_one(shared: &Rc<Shared>, mutation: Mutation) -> Result<(), AluError> {
+    {
         match mutation {
             Mutation::CreateWindow {
                 window,
@@ -388,6 +448,12 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
             other => aluminium_core::unhandled!("win32", "Mutation", &other),
         }
     }
+    Ok(())
+}
+
+/// After a batch's mutations: frames, stacking, overlays, emphasis, then
+/// the alerts drawn over the windows in `touched`, then focus.
+fn finish_batch(shared: &Rc<Shared>, touched: &[WindowId]) -> Result<(), AluError> {
     flush_frames(shared);
     super::order::stack_overlaps(shared);
     // Once everything else is in place: what overlays cover, and what
@@ -404,7 +470,7 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
     }
     transactions::end_batch(shared);
     // What the batch changed under an alert drawn inside its window.
-    super::drawn_alert::refresh(shared);
+    super::drawn_alert::refresh(shared, touched);
     // A window created by this batch is shown (and activated) afterwards,
     // which would undo a focus set now: `show_created_windows` applies it.
     if shared.pending_show.borrow().is_empty() {

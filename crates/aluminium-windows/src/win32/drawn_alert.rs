@@ -43,6 +43,7 @@ use std::cell::Cell;
 use std::ffi::c_void;
 use std::rc::Rc;
 
+use aluminium_core::inspect::WindowCapture;
 use aluminium_core::protocol::{
     AlertBehavior, AlertButton, AlertStyle, AlertSuppression, Icon, Rgba, WindowId,
 };
@@ -74,19 +75,19 @@ use windows::Win32::UI::Controls::{
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    EnableWindow, IsWindowEnabled, SetFocus, VK_RETURN,
+    EnableWindow, IsWindowEnabled, SetFocus, VIRTUAL_KEY, VK_RETURN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateDialogIndirectParamW, CreateWindowExW, DestroyWindow, GetClientRect, GetForegroundWindow,
     IsDialogMessageW, IsWindow, KillTimer, PostMessageW, SendMessageW, SetTimer, SetWindowLongPtrW,
-    SetWindowPos, SetWindowTextW, ShowWindow, BM_GETCHECK, BM_SETCHECK, BN_CLICKED,
-    BS_AUTOCHECKBOX, BS_PUSHBUTTON, DC_HASDEFID, DLGTEMPLATE, DM_GETDEFID, GWLP_USERDATA, HMENU,
-    IDCANCEL, MSG, SWP_NOACTIVATE, SWP_NOZORDER, SW_SHOW, SW_SHOWNOACTIVATE, UISF_HIDEFOCUS,
-    WA_INACTIVE, WINDOW_EX_STYLE, WINDOW_LONG_PTR_INDEX, WINDOW_STYLE, WM_ACTIVATE, WM_CHAR,
-    WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND,
-    WM_GETOBJECT, WM_INITDIALOG, WM_KEYDOWN, WM_NCDESTROY, WM_NOTIFY, WM_PAINT, WM_PRINTCLIENT,
-    WM_QUERYUISTATE, WM_SETFONT, WM_TIMER, WS_CHILD, WS_CLIPCHILDREN, WS_GROUP, WS_POPUP,
-    WS_TABSTOP, WS_VISIBLE,
+    SetWindowPos, SetWindowTextW, ShowWindow, BM_GETCHECK, BM_SETCHECK, BN_CLICKED, BN_SETFOCUS,
+    BS_AUTOCHECKBOX, BS_NOTIFY, BS_PUSHBUTTON, DC_HASDEFID, DLGTEMPLATE, DM_GETDEFID,
+    GWLP_USERDATA, HMENU, IDCANCEL, MSG, SWP_NOACTIVATE, SWP_NOZORDER, SW_SHOW, SW_SHOWNOACTIVATE,
+    UISF_HIDEFOCUS, WA_INACTIVE, WINDOW_EX_STYLE, WINDOW_LONG_PTR_INDEX, WINDOW_STYLE, WM_ACTIVATE,
+    WM_CHAR, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED,
+    WM_ERASEBKGND, WM_GETOBJECT, WM_INITDIALOG, WM_KEYDOWN, WM_MOUSEWHEEL, WM_NCDESTROY, WM_NOTIFY,
+    WM_PAINT, WM_PRINTCLIENT, WM_QUERYUISTATE, WM_SETFONT, WM_TIMER, WS_CHILD, WS_CLIPCHILDREN,
+    WS_GROUP, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
 };
 
 /// The control ids of the parts that are not buttons (a button's id is
@@ -125,8 +126,11 @@ pub(super) struct Drawn {
     answering: Answering,
     controls: Controls,
     gdi: Gdi,
-    /// In the dialog's client coordinates.
+    /// In the dialog's client coordinates, unscrolled.
     layout: CardLayout,
+    /// How far the upper part is scrolled, in a window too short for the
+    /// card (`CardLayout::overflow`).
+    scroll: i32,
     palette: Palette,
     /// The control the focus starts on: the `Default` button, else the
     /// `Cancel` button, else the first.
@@ -200,40 +204,86 @@ pub(super) struct Colors {
     /// `SystemFillColorCritical` (an informational alert's is the accent).
     pub(super) caution: Rgba,
     pub(super) critical: Rgba,
+    /// The labels of a plain button at rest and hot (hovered or pressed),
+    /// and of the Default button: `None` is black or white, whichever reads
+    /// on the accent fill. High contrast pairs each fill with its system
+    /// foreground: `ButtonText` on `ButtonFace`, `HighlightText` on
+    /// `Highlight`.
+    pub(super) button_text: Rgba,
+    pub(super) button_hot_text: Rgba,
+    pub(super) accent_text: Option<Rgba>,
+}
+
+/// The system colours a high-contrast theme sets, which a drawn alert
+/// draws with.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct SystemColors {
+    pub(super) window: Rgba,
+    pub(super) window_text: Rgba,
+    pub(super) highlight: Rgba,
+    pub(super) highlight_text: Rgba,
+    pub(super) button_face: Rgba,
+    pub(super) button_text: Rgba,
+}
+
+impl SystemColors {
+    fn current() -> Self {
+        use windows::Win32::Graphics::Gdi::{
+            COLOR_BTNFACE, COLOR_BTNTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, COLOR_WINDOW,
+            COLOR_WINDOWTEXT,
+        };
+        SystemColors {
+            window: sys_color(COLOR_WINDOW),
+            window_text: sys_color(COLOR_WINDOWTEXT),
+            highlight: sys_color(COLOR_HIGHLIGHT),
+            highlight_text: sys_color(COLOR_HIGHLIGHTTEXT),
+            button_face: sys_color(COLOR_BTNFACE),
+            button_text: sys_color(COLOR_BTNTEXT),
+        }
+    }
+}
+
+/// A drawn alert's colours in a high-contrast theme of these system
+/// colours: every fill with the foreground the theme pairs with it.
+pub(super) fn high_contrast_colors(sys: SystemColors) -> Colors {
+    let SystemColors {
+        window,
+        window_text: text,
+        highlight,
+        highlight_text,
+        button_face,
+        button_text,
+    } = sys;
+    Colors {
+        smoke: Rgba::new(0, 0, 0, 77),
+        top: window,
+        base: window,
+        stroke: text,
+        text,
+        button: button_face,
+        button_hover: highlight,
+        button_pressed: highlight,
+        button_stroke: button_text,
+        accent: highlight,
+        accent_hover: highlight,
+        accent_pressed: highlight,
+        check_fill: window,
+        check_stroke: text,
+        caution: text,
+        critical: text,
+        button_text,
+        button_hot_text: highlight_text,
+        accent_text: Some(highlight_text),
+    }
 }
 
 pub(super) fn colors(palette: Palette) -> Colors {
-    use windows::Win32::Graphics::Gdi::{
-        COLOR_BTNFACE, COLOR_BTNTEXT, COLOR_HIGHLIGHT, COLOR_WINDOW, COLOR_WINDOWTEXT,
-    };
     let user_accent = super::appearance::accent();
     let over = |c: Rgba, a: u8, on: Rgba| composite(Rgba::new(c.r, c.g, c.b, a), on);
     let (black, white) = (Rgba::rgb(0, 0, 0), Rgba::rgb(255, 255, 255));
     let smoke = Rgba::new(0, 0, 0, 77);
     match palette {
-        Palette::HighContrast => {
-            let window = sys_color(COLOR_WINDOW);
-            let text = sys_color(COLOR_WINDOWTEXT);
-            let highlight = sys_color(COLOR_HIGHLIGHT);
-            Colors {
-                smoke,
-                top: window,
-                base: window,
-                stroke: text,
-                text,
-                button: sys_color(COLOR_BTNFACE),
-                button_hover: highlight,
-                button_pressed: highlight,
-                button_stroke: sys_color(COLOR_BTNTEXT),
-                accent: highlight,
-                accent_hover: highlight,
-                accent_pressed: highlight,
-                check_fill: window,
-                check_stroke: text,
-                caution: text,
-                critical: text,
-            }
-        }
+        Palette::HighContrast => high_contrast_colors(SystemColors::current()),
         Palette::Dark => {
             let base = Rgba::rgb(32, 32, 32);
             let top = over(white, 13, base);
@@ -256,6 +306,9 @@ pub(super) fn colors(palette: Palette) -> Colors {
                 check_stroke: over(white, 139, top),
                 caution: Rgba::rgb(0xFC, 0xE1, 0x00),
                 critical: Rgba::rgb(0xFF, 0x99, 0xA4),
+                button_text: white,
+                button_hot_text: white,
+                accent_text: None,
             }
         }
         Palette::Light => {
@@ -278,6 +331,9 @@ pub(super) fn colors(palette: Palette) -> Colors {
                 check_stroke: over(black, 156, top),
                 caution: Rgba::rgb(0x9D, 0x5D, 0x00),
                 critical: Rgba::rgb(0xC4, 0x2B, 0x1C),
+                button_text: over(black, 228, top),
+                button_hot_text: over(black, 228, top),
+                accent_text: None,
             }
         }
     }
@@ -308,10 +364,10 @@ pub(super) fn button_colors(c: &Colors, default: bool, hot: bool, pressed: bool)
         (false, false, true) => c.button_hover,
         (false, false, false) => c.button,
     };
-    let label = if default {
-        crate::logic::text_on(fill)
-    } else {
-        c.text
+    let label = match (default, hot || pressed) {
+        (true, _) => c.accent_text.unwrap_or_else(|| crate::logic::text_on(fill)),
+        (false, true) => c.button_hot_text,
+        (false, false) => c.button_text,
     };
     (fill, label)
 }
@@ -372,6 +428,7 @@ pub(super) fn open(
         controls,
         gdi: Gdi::default(),
         layout: CardLayout::default(),
+        scroll: 0,
         palette,
         initial,
         focused: Cell::new(false),
@@ -399,7 +456,7 @@ pub(super) fn open(
     place(shared, popup, true);
     if blocking {
         if alert.behavior == AlertBehavior::BlockApp {
-            alerts::begin_app_block(shared, Some(owner));
+            alerts::begin_app_block(shared, Some(owner), Some(popup));
         }
         // SAFETY: the alert's live window, enabled again when it closes.
         unsafe {
@@ -416,6 +473,14 @@ pub(super) fn open(
     // SAFETY: plain calls on the live dialog.
     unsafe {
         let _ = ShowWindow(popup, if activate { SW_SHOW } else { SW_SHOWNOACTIVATE });
+    }
+    // A screen reader announces the dialog as it opens, then the button it
+    // focuses.
+    if let Some(name) = with_drawn(shared, popup, |d| d.title.clone()) {
+        super::drawn_alert_uia::raise_opened(popup, &name);
+    }
+    // SAFETY: plain calls on the live dialog.
+    unsafe {
         if activate {
             if let Some(initial) = initial {
                 let _ = SetFocus(Some(initial));
@@ -560,7 +625,8 @@ fn create_controls(
         controls.check = make(
             button,
             &suppression.title,
-            BS_AUTOCHECKBOX as u32 | (WS_TABSTOP | WS_GROUP).0,
+            // BS_NOTIFY: its focus (BN_SETFOCUS) scrolls it into view.
+            BS_AUTOCHECKBOX as u32 | BS_NOTIFY as u32 | (WS_TABSTOP | WS_GROUP).0,
             CHECK_ID,
         );
     }
@@ -590,13 +656,25 @@ fn place(shared: &Rc<Shared>, popup: HWND, reprint: bool) {
         return;
     };
     // SAFETY: plain queries on a live window.
-    let (dpi, client, origin) = unsafe {
+    let (client, origin) = unsafe {
         let mut client = RECT::default();
         let _ = GetClientRect(owner, &mut client);
         let mut origin = POINT::default();
         let _ = ClientToScreen(owner, &mut origin);
-        (GetDpiForWindow(owner).max(96), client, origin)
+        (client, origin)
     };
+    // The window's DPI as the backend lays it out (what `WM_DPICHANGED`
+    // last told it), which its content is drawn at; the system's for the
+    // window otherwise.
+    let dpi = shared
+        .state
+        .borrow()
+        .windows
+        .get(&window.0)
+        .map(|w| w.dpi)
+        // SAFETY: a plain query on a live window.
+        .unwrap_or_else(|| unsafe { GetDpiForWindow(owner) })
+        .max(96);
     let palette = Palette::of(&shared.state.borrow(), window);
     // Fonts for the DPI.
     if dpi != dpi_was {
@@ -669,13 +747,15 @@ fn place(shared: &Rc<Shared>, popup: HWND, reprint: bool) {
             layout.offset(-card.x, -card.y),
         )
     };
-    let moves = {
+    let (moves, shown) = {
         let mut alerts = shared.alerts.borrow_mut();
         let Some(d) = alerts.drawn.iter_mut().find(|d| d.popup == popup) else {
             return;
         };
+        d.scroll = d.scroll.clamp(0, layout.overflow);
         d.layout = layout.clone();
         d.palette = palette;
+        let layout = layout.scrolled(d.scroll);
         let c = &d.controls;
         let mut moves = vec![(c.title, layout.title)];
         if let Some(message) = layout.message {
@@ -690,7 +770,7 @@ fn place(shared: &Rc<Shared>, popup: HWND, reprint: bool) {
                 .copied()
                 .zip(layout.buttons.iter().copied()),
         );
-        moves
+        (moves, layout)
     };
     // SAFETY: plain moves of the live dialog and its controls.
     unsafe {
@@ -703,7 +783,12 @@ fn place(shared: &Rc<Shared>, popup: HWND, reprint: bool) {
             frame.h,
             SWP_NOZORDER | SWP_NOACTIVATE,
         );
-        for (hwnd, at) in moves.into_iter().filter(|(h, _)| !h.0.is_null()) {
+        let buttons = shown.buttons.len();
+        let parts = moves.len() - buttons;
+        for (n, (hwnd, at)) in moves.into_iter().enumerate() {
+            if hwnd.0.is_null() {
+                continue;
+            }
             let _ = SetWindowPos(
                 hwnd,
                 None,
@@ -713,6 +798,9 @@ fn place(shared: &Rc<Shared>, popup: HWND, reprint: bool) {
                 at.h,
                 SWP_NOZORDER | SWP_NOACTIVATE,
             );
+            if n < parts {
+                clip_to(hwnd, at, shown.viewport);
+            }
         }
     }
     if !blocking {
@@ -742,6 +830,62 @@ fn place(shared: &Rc<Shared>, popup: HWND, reprint: bool) {
                 | windows::Win32::Graphics::Gdi::RDW_ALLCHILDREN,
         );
     }
+}
+
+/// Clip a part of the upper part, at `at`, to `viewport`: what is
+/// scrolled out of it does not show over the card's edge or the command
+/// area.
+fn clip_to(hwnd: HWND, at: Area, viewport: Area) {
+    use windows::Win32::Graphics::Gdi::{CreateRectRgn, SetWindowRgn};
+    let top = (viewport.y - at.y).clamp(0, at.h);
+    let bottom = (viewport.bottom() - at.y).clamp(top, at.h);
+    // SAFETY: the region passes to the live control, which owns it after.
+    unsafe {
+        if top == 0 && bottom == at.h {
+            let _ = SetWindowRgn(hwnd, None, true);
+        } else {
+            let region = CreateRectRgn(0, top, at.w, bottom);
+            let _ = SetWindowRgn(hwnd, Some(region), true);
+        }
+    }
+}
+
+/// Scroll drawn alert `popup`'s upper part to `to` (clamped), its parts
+/// moved there.
+fn scroll_to(shared: &Rc<Shared>, popup: HWND, to: i32) {
+    let changed = {
+        let Ok(mut alerts) = shared.alerts.try_borrow_mut() else {
+            return;
+        };
+        let Some(d) = alerts.drawn.iter_mut().find(|d| d.popup == popup) else {
+            return;
+        };
+        let to = to.clamp(0, d.layout.overflow);
+        std::mem::replace(&mut d.scroll, to) != to
+    };
+    if changed {
+        place(shared, popup, false);
+    }
+}
+
+/// Scroll so that the check box shows whole, if it does not.
+fn reveal_check(shared: &Rc<Shared>, popup: HWND) {
+    let Some(to) = with_drawn(shared, popup, |d| {
+        let check = d.layout.check?;
+        let view = d.layout.viewport;
+        let shown = check.offset(0, -d.scroll);
+        if shown.y < view.y {
+            Some(check.y - view.y)
+        } else if shown.bottom() > view.bottom() {
+            Some(check.bottom() - view.bottom())
+        } else {
+            None
+        }
+    })
+    .flatten() else {
+        return;
+    };
+    scroll_to(shared, popup, to);
 }
 
 /// Windows 11's rounded corners for the card standing alone.
@@ -846,6 +990,8 @@ fn print_client(owner: HWND, size: (i32, i32)) -> HBITMAP {
     if size.0 <= 0 || size.1 <= 0 {
         return HBITMAP::default();
     }
+    #[cfg(test)]
+    PRINTS.set(PRINTS.get() + 1);
     // SAFETY: a screen-compatible bitmap and memory DC, released here but
     // for the bitmap, which the alert keeps.
     unsafe {
@@ -871,13 +1017,89 @@ fn rect_f(a: Area) -> D2D_RECT_F {
     }
 }
 
+/// Drawn alert `popup` as it shows, rendered into memory by its own
+/// painting: the dialog's, then each control's (`WM_PRINT`), clipped as on
+/// screen. Nothing is read back from the screen: a dialog partly off it
+/// has parts Windows never asks it to paint, which `PrintWindow` returns
+/// black. For the test driver's captures.
+pub(super) fn render(shared: &Shared, popup: HWND) -> Option<WindowCapture> {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        PRF_CLIENT, PRF_ERASEBKGND, PRF_NONCLIENT, WM_PRINT,
+    };
+    let (layout, parts) = with_drawn(shared, popup, |d| {
+        let layout = d.layout.clone().scrolled(d.scroll);
+        let c = &d.controls;
+        let mut parts = vec![(c.title, Some(layout.title), true)];
+        parts.push((c.message, layout.message, true));
+        parts.push((c.check, layout.check, true));
+        parts.extend(
+            c.buttons
+                .iter()
+                .zip(&layout.buttons)
+                .map(|(&b, &at)| (b, Some(at), false)),
+        );
+        (layout, parts)
+    })?;
+    let mut client = RECT::default();
+    // SAFETY: plain query on the live dialog.
+    unsafe { GetClientRect(popup, &mut client) }.ok()?;
+    super::capture::draw_into(client.right, client.bottom, |dc| {
+        paint(shared, popup, dc);
+        for (hwnd, at, upper) in parts {
+            let Some(at) = at.filter(|_| !hwnd.0.is_null()) else {
+                continue;
+            };
+            let (top, bottom) = if upper {
+                let view = layout.viewport;
+                let top = (view.y - at.y).clamp(0, at.h);
+                (top, (view.bottom() - at.y).clamp(top, at.h))
+            } else {
+                (0, at.h)
+            };
+            if bottom <= top || at.w <= 0 {
+                continue;
+            }
+            // SAFETY: a memory DC and bitmap for the control, released
+            // here; the control prints into it, over the card behind it.
+            unsafe {
+                let part = CreateCompatibleDC(Some(dc));
+                let bitmap = CreateCompatibleBitmap(dc, at.w, at.h);
+                let old = SelectObject(part, HGDIOBJ(bitmap.0));
+                let _ = BitBlt(part, 0, 0, at.w, at.h, Some(dc), at.x, at.y, SRCCOPY);
+                SendMessageW(
+                    hwnd,
+                    WM_PRINT,
+                    Some(WPARAM(part.0 as usize)),
+                    Some(LPARAM(
+                        (PRF_CLIENT | PRF_ERASEBKGND | PRF_NONCLIENT) as isize,
+                    )),
+                );
+                let _ = BitBlt(
+                    dc,
+                    at.x,
+                    at.y + top,
+                    at.w,
+                    bottom - top,
+                    Some(part),
+                    0,
+                    top,
+                    SRCCOPY,
+                );
+                SelectObject(part, old);
+                let _ = DeleteObject(HGDIOBJ(bitmap.0));
+                let _ = DeleteDC(part);
+            }
+        }
+    })
+}
+
 /// Paint the dialog: the dimmed window and the card (`Block`, `BlockApp`),
 /// or the card alone; the controls paint themselves.
 fn paint(shared: &Shared, popup: HWND, hdc: HDC) {
     let Some((layout, palette, snapshot, size, blocking, dpi, style)) =
         with_drawn(shared, popup, |d| {
             (
-                d.layout.clone(),
+                d.layout.clone().scrolled(d.scroll),
                 d.palette,
                 d.gdi.snapshot,
                 d.gdi.snapshot_size,
@@ -989,14 +1211,37 @@ fn paint(shared: &Shared, popup: HWND, hdc: HDC) {
             width: 1.0,
         });
         // The style's icon before the title, stroked as the bundled set is
-        // (2 at 24 points).
-        let (icon, color) = style_icon(&c, style);
-        marks.push(Mark::Icon {
-            rect: rect_f(layout.icon),
-            path: aluminium_core::view::fallback_path(icon),
-            color,
-            width: (2.0 * s).max(1.0),
-        });
+        // (2 at 24 points), while it is scrolled into view.
+        if layout.shows(layout.icon) {
+            let (icon, color) = style_icon(&c, style);
+            marks.push(Mark::Icon {
+                rect: rect_f(layout.icon),
+                path: aluminium_core::view::fallback_path(icon),
+                color,
+                width: (2.0 * s).max(1.0),
+            });
+        }
+        // Scrolling, a thin thumb along the upper part's right edge shows
+        // where.
+        if layout.overflow > 0 && layout.viewport.h > 0 {
+            let view = layout.viewport;
+            let inset = (4.0 * s).round() as i32;
+            let track = view.h - 2 * inset;
+            let thumb = (track * view.h / (view.h + layout.overflow)).max((16.0 * s) as i32);
+            let scroll = with_drawn(shared, popup, |d| d.scroll).unwrap_or(0);
+            let at = (track - thumb) * scroll / layout.overflow;
+            let width = (3.0 * s).round().max(2.0);
+            marks.push(Mark::Fill {
+                rect: rect_f(Area {
+                    x: view.right() - inset - width as i32,
+                    y: view.y + inset + at,
+                    w: width as i32,
+                    h: thumb,
+                }),
+                radius: width / 2.0,
+                color: c.check_stroke,
+            });
+        }
         let _ = paint_marks(shared, dc, &client, &marks);
         let _ = BitBlt(hdc, 0, 0, w, h, Some(dc), 0, 0, SRCCOPY);
         SelectObject(dc, old);
@@ -1230,7 +1475,10 @@ pub(super) fn popup_of(shared: &Shared, msg: &MSG) -> Option<HWND> {
 /// when the alert has no `Default` button; otherwise the dialog manager
 /// takes the key (Tab, the arrows, Space, Return, Escape). Whether it was
 /// dealt with, so the loop does not dispatch it.
-pub(super) fn route_key(shared: &Shared, popup: HWND, msg: &MSG) -> bool {
+pub(super) fn route_key(shared: &Rc<Shared>, popup: HWND, msg: &MSG) -> bool {
+    if msg.message == WM_KEYDOWN && scroll_key(shared, popup, msg.wParam.0 as u16) {
+        return true;
+    }
     let enter = match msg.message {
         WM_KEYDOWN => msg.wParam.0 == usize::from(VK_RETURN.0),
         WM_CHAR => msg.wParam.0 == 0x0D,
@@ -1242,6 +1490,47 @@ pub(super) fn route_key(shared: &Shared, popup: HWND, msg: &MSG) -> bool {
     }
     // SAFETY: msg came from this thread's queue; popup is a live dialog.
     unsafe { IsDialogMessageW(popup, msg) }.as_bool()
+}
+
+/// Page Up, Page Down, Home and End scroll an alert too tall for its
+/// window (none of its controls takes them); `false` for other keys, or
+/// when nothing scrolls.
+fn scroll_key(shared: &Rc<Shared>, popup: HWND, vk: u16) -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_END, VK_HOME, VK_NEXT, VK_PRIOR};
+    let Some((scroll, overflow, page)) = with_drawn(shared, popup, |d| {
+        let line = (20 * d.gdi.dpi.max(96) / 96) as i32;
+        (
+            d.scroll,
+            d.layout.overflow,
+            (d.layout.viewport.h - line).max(line),
+        )
+    }) else {
+        return false;
+    };
+    if overflow == 0 {
+        return false;
+    }
+    let to = match VIRTUAL_KEY(vk) {
+        VK_NEXT => scroll + page,
+        VK_PRIOR => scroll - page,
+        VK_HOME => 0,
+        VK_END => overflow,
+        _ => return false,
+    };
+    scroll_to(shared, popup, to);
+    true
+}
+
+/// The mouse wheel over an alert too tall for its window scrolls it:
+/// three lines a notch, as Windows sets by default.
+fn wheel(shared: &Rc<Shared>, popup: HWND, wparam: WPARAM) {
+    let delta = ((wparam.0 >> 16) & 0xFFFF) as u16 as i16 as i32;
+    let Some((scroll, line)) = with_drawn(shared, popup, |d| {
+        (d.scroll, (20 * d.gdi.dpi.max(96) / 96) as i32)
+    }) else {
+        return;
+    };
+    scroll_to(shared, popup, scroll - delta * 3 * line / 120);
 }
 
 /// Window `owner` moved, was resized or changed its DPI or palette: its
@@ -1261,13 +1550,17 @@ pub(super) fn owner_changed(shared: &Rc<Shared>, owner: HWND) {
     }
 }
 
-/// After a batch: what the app changed under a blocking alert shows in
-/// its backdrop, and a changed palette in the alert.
-pub(super) fn refresh(shared: &Rc<Shared>) {
+/// After a batch that changed the content of the windows in `touched`:
+/// what the app changed under a blocking alert over one of them shows in
+/// its backdrop, and a changed palette in the alert. An alert over another
+/// window, or after a batch that changed nothing, prints nothing: a print
+/// is the whole window.
+pub(super) fn refresh(shared: &Rc<Shared>, touched: &[WindowId]) {
     let popups: Vec<(HWND, HWND, bool)> = match shared.alerts.try_borrow() {
         Ok(alerts) => alerts
             .drawn
             .iter()
+            .filter(|d| touched.contains(&d.window))
             .map(|d| (d.popup, d.owner, d.blocking))
             .collect(),
         Err(_) => return,
@@ -1296,6 +1589,12 @@ pub(super) fn refresh(shared: &Rc<Shared>) {
         }
         place(shared, popup, false);
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: how many times a drawn alert has printed its window.
+    pub(super) static PRINTS: Cell<usize> = const { Cell::new(0) };
 }
 
 /// Whether an alert the core sent with `presentation` is drawn here.
@@ -1344,7 +1643,7 @@ pub(super) fn parts_of(shared: &Shared, popup: HWND) -> Option<(CardLayout, Vec<
         let c = &d.controls;
         let mut parts = vec![c.title, c.message, c.check];
         parts.extend(c.buttons.iter().copied());
-        (d.layout.clone(), parts)
+        (d.layout.clone().scrolled(d.scroll), parts)
     })
 }
 
@@ -1492,6 +1791,10 @@ fn message(
             result(hwnd, value.0)
         }
         WM_ERASEBKGND => Some(1),
+        WM_MOUSEWHEEL => {
+            wheel(shared, hwnd, wparam);
+            result(hwnd, 0)
+        }
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
             // SAFETY: this dialog's WM_PAINT; the DC is released by EndPaint.
@@ -1528,6 +1831,10 @@ fn message(
                 (wparam.0 & 0xFFFF) as i32,
                 ((wparam.0 >> 16) & 0xFFFF) as u32,
             );
+            if id == CHECK_ID && code == BN_SETFOCUS {
+                reveal_check(shared, hwnd);
+                return Some(1);
+            }
             if code != BN_CLICKED {
                 return Some(1);
             }

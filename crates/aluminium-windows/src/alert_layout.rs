@@ -2,7 +2,9 @@
 //! as WinUI's `ContentDialog` lays itself out: a card 320 to 548 points
 //! wide, centred in the window, with the style's icon and the title, the
 //! message and the "Don't ask again" checkbox in its upper part, and the buttons in a
-//! command area along its bottom, sharing its width equally. Everything
+//! command area along its bottom, sharing its width equally. In a window
+//! too short for it the command area stays at the window's bottom and the
+//! upper part scrolls (`viewport`, `overflow`). Everything
 //! is in device pixels; the measuring is the caller's (GDI on Windows),
 //! so the layout itself is plain arithmetic and tested on every platform.
 
@@ -62,6 +64,14 @@ pub(crate) struct CardLayout {
     pub(crate) command: Area,
     /// The buttons, in display order.
     pub(crate) buttons: Vec<Area>,
+    /// The upper part of the card, which shows the icon, the title, the
+    /// message and the checkbox: all of them, or, in a window too short
+    /// for the card, as much as fits above the command area, which stays
+    /// in view.
+    pub(crate) viewport: Area,
+    /// How far the upper part's content scrolls: what does not fit in
+    /// `viewport` (0 when it all does).
+    pub(crate) overflow: i32,
 }
 
 /// `ContentDialog`'s metrics, in points.
@@ -173,13 +183,29 @@ pub(crate) fn card_layout(
         area
     });
     y += pad;
+    // The command area stays in view: in a window too short for the card,
+    // the card takes the window's height (at least the command area's) and
+    // the upper part shows what fits, scrolled.
+    let command_h = pad + px(BUTTON_HEIGHT) + pad;
+    let upper = if y + command_h <= space.1 {
+        y
+    } else {
+        (space.1 - command_h).max(0)
+    };
+    let overflow = y - upper;
     let command = Area {
         x: 0,
-        y,
+        y: upper,
         w: width,
-        h: pad + px(BUTTON_HEIGHT) + pad,
+        h: command_h,
     };
     let height = command.bottom();
+    let viewport = Area {
+        x: 0,
+        y: 0,
+        w: width,
+        h: upper,
+    };
 
     // Equal shares of the row; the last takes what rounding leaves.
     let share = (inner - spacing * (n - 1)) / n;
@@ -196,7 +222,8 @@ pub(crate) fn card_layout(
         })
         .collect();
 
-    // Centred; a window too small for it keeps its top-left corner in view.
+    // Centred; a window too small for it keeps its top-left corner in view
+    // (too short, it is the window's height: see above).
     let x = ((space.0 - width) / 2).max(0);
     let top = ((space.1 - height) / 2).max(0);
     let layout = CardLayout {
@@ -212,6 +239,8 @@ pub(crate) fn card_layout(
         check,
         command,
         buttons,
+        viewport,
+        overflow,
     };
     layout.offset(x, top)
 }
@@ -227,7 +256,28 @@ impl CardLayout {
             check: self.check.map(|a| a.offset(dx, dy)),
             command: self.command.offset(dx, dy),
             buttons: self.buttons.into_iter().map(|a| a.offset(dx, dy)).collect(),
+            viewport: self.viewport.offset(dx, dy),
+            overflow: self.overflow,
         }
+    }
+
+    /// As it shows with the upper part scrolled by `by` (clamped to
+    /// `overflow`): its content moved up; the card, the viewport and the
+    /// command area stay.
+    pub(crate) fn scrolled(self, by: i32) -> CardLayout {
+        let dy = -by.clamp(0, self.overflow);
+        CardLayout {
+            icon: self.icon.offset(0, dy),
+            title: self.title.offset(0, dy),
+            message: self.message.map(|a| a.offset(0, dy)),
+            check: self.check.map(|a| a.offset(0, dy)),
+            ..self
+        }
+    }
+
+    /// Whether `area` shows whole in the viewport.
+    pub(crate) fn shows(&self, area: Area) -> bool {
+        area.y >= self.viewport.y && area.bottom() <= self.viewport.bottom()
     }
 }
 
@@ -360,5 +410,62 @@ mod tests {
         assert_eq!(l.card.w, 200 - 24);
         assert_eq!(l.card.x, 12);
         assert_eq!(l.card.y, 0, "taller than the window: its top stays in view");
+        assert_eq!(l.card.h, 100, "the window's height");
+        assert_eq!(l.command.bottom(), 100, "the buttons in view");
+    }
+
+    #[test]
+    fn a_card_that_fits_does_not_scroll() {
+        let m = measure(["Save?", "Changes are lost.", "Don't ask"], vec!["OK"]);
+        let l = card_layout((960, 640), 1.0, true, true, 1, m);
+        assert_eq!(l.overflow, 0);
+        assert_eq!(
+            l.viewport,
+            Area {
+                h: l.command.y - l.card.y,
+                ..l.card
+            }
+        );
+        assert!(l.shows(l.check.unwrap()));
+    }
+
+    /// Review round 1: at 320 x 180 with three lines of message and the
+    /// checkbox the buttons fell below the window. The command area stays
+    /// at the bottom; the upper part shows what fits and scrolls to the
+    /// rest.
+    #[test]
+    fn a_short_window_keeps_the_buttons_in_view_and_scrolls_the_rest() {
+        let message = "word ".repeat(100);
+        let m = measure(
+            [
+                "Save changes?",
+                Box::leak(message.into_boxed_str()),
+                "Don't ask again",
+            ],
+            vec!["Save", "Discard", "Cancel"],
+        );
+        let l = card_layout((320, 180), 1.0, true, true, 3, m);
+        assert_eq!((l.card.y, l.card.h), (0, 180), "the window's height");
+        assert_eq!(l.command.bottom(), 180);
+        assert!(l.buttons.iter().all(|b| b.y >= 0 && b.bottom() <= 180));
+        assert_eq!(
+            l.viewport,
+            Area {
+                h: 180 - 80,
+                ..l.card
+            }
+        );
+        let check = l.check.unwrap();
+        assert!(l.overflow > 0);
+        assert!(!l.shows(check), "the checkbox is below the fold");
+        assert!(l.shows(l.icon), "the top shows first");
+        // Scrolled to the end: the checkbox shows, the padding under it.
+        let end = l.clone().scrolled(i32::MAX);
+        let check = end.check.unwrap();
+        assert!(end.shows(check));
+        assert_eq!(check.bottom() + 24, end.viewport.bottom());
+        assert_eq!(end.command, l.command, "the buttons stay");
+        assert_eq!(end.buttons, l.buttons);
+        assert_eq!(l.clone().scrolled(-5), l, "not above the top");
     }
 }

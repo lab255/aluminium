@@ -21,7 +21,9 @@ use aluminium_core::protocol::{
 use aluminium_core::show_alert_with_answer;
 
 use super::appearance::Palette;
-use super::drawn_alert::{button_colors, colors, parts_of, style_icon};
+use super::drawn_alert::{
+    button_colors, colors, high_contrast_colors, parts_of, style_icon, SystemColors,
+};
 use super::driver::Win32TestDriver;
 use super::tests::{nth, screen_rect, serial, start, SETTLE};
 use super::tests_primitives::capture;
@@ -36,13 +38,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetClassNameW, GetClientRect, GetWindow, IsWindow, PostMessageW, GW_OWNER, WM_KEYDOWN, WM_KEYUP,
 };
 
-const W: WindowId = WindowId(1);
+pub(super) const W: WindowId = WindowId(1);
 
-type Answers = Rc<RefCell<Vec<AlertAnswer>>>;
+pub(super) type Answers = Rc<RefCell<Vec<AlertAnswer>>>;
 
 thread_local! {
     /// The alert the window's Ask button shows next.
-    static NEXT: RefCell<Option<AlertOptions>> = const { RefCell::new(None) };
+    pub(super) static NEXT: RefCell<Option<AlertOptions>> = const { RefCell::new(None) };
 }
 
 const RED: Rgba = Rgba::rgb(220, 30, 30);
@@ -77,7 +79,7 @@ fn app(answers: Answers, appearance: WindowAppearance, blue: Signal<bool>) -> Ap
 }
 
 /// Save (Default), Discard (Destructive) and Cancel: shown in that order.
-fn save() -> AlertOptions {
+pub(super) fn save() -> AlertOptions {
     AlertOptions::new("Save changes?")
         .message("Your changes will be lost if you don't save them.")
         .button(AlertButton::new("Save").role(ButtonRole::Default))
@@ -85,7 +87,7 @@ fn save() -> AlertOptions {
         .button(AlertButton::new("Cancel").role(ButtonRole::Cancel))
 }
 
-fn launch(appearance: WindowAppearance) -> (Win32TestDriver, Answers, Signal<bool>) {
+pub(super) fn launch(appearance: WindowAppearance) -> (Win32TestDriver, Answers, Signal<bool>) {
     let answers = Answers::default();
     let blue = signal(false);
     let driver = start(app(answers.clone(), appearance, blue));
@@ -94,7 +96,7 @@ fn launch(appearance: WindowAppearance) -> (Win32TestDriver, Answers, Signal<boo
 
 /// Click Ask for `options`, the alert held up for the test to answer; the
 /// drawn alert's dialog, once it is up.
-fn ask(driver: &mut Win32TestDriver, options: AlertOptions) -> Option<HWND> {
+pub(super) fn ask(driver: &mut Win32TestDriver, options: AlertOptions) -> Option<HWND> {
     NEXT.with(|n| *n.borrow_mut() = Some(options));
     driver.hold_next_alert();
     driver.perform(nth(driver, WidgetKind::Button, 0), NativeAction::Click);
@@ -103,13 +105,13 @@ fn ask(driver: &mut Win32TestDriver, options: AlertOptions) -> Option<HWND> {
 }
 
 /// The newest drawn alert's dialog.
-fn drawn(driver: &Win32TestDriver) -> Option<HWND> {
+pub(super) fn drawn(driver: &Win32TestDriver) -> Option<HWND> {
     let alerts = driver.session().shared.alerts.borrow();
     alerts.drawn.last().map(|d| d.popup)
 }
 
 /// Pump until `answers` has `n`.
-fn wait(driver: &mut Win32TestDriver, answers: &Answers, n: usize) {
+pub(super) fn wait(driver: &mut Win32TestDriver, answers: &Answers, n: usize) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while answers.borrow().len() < n {
         assert!(
@@ -123,7 +125,7 @@ fn wait(driver: &mut Win32TestDriver, answers: &Answers, n: usize) {
 
 /// Press `vk` in the focused control, as the keyboard does: through the
 /// app's loop.
-fn key(driver: &mut Win32TestDriver, vk: u16) {
+pub(super) fn key(driver: &mut Win32TestDriver, vk: u16) {
     // SAFETY: a query, and posts to a live window of this thread.
     unsafe {
         let focus = GetFocus();
@@ -147,7 +149,7 @@ fn class_name(hwnd: HWND) -> String {
 }
 
 /// `hwnd`'s client area on the screen.
-fn client_on_screen(hwnd: HWND) -> RECT {
+pub(super) fn client_on_screen(hwnd: HWND) -> RECT {
     let mut rect = RECT::default();
     let mut origin = POINT::default();
     // SAFETY: plain queries on a live window.
@@ -163,22 +165,22 @@ fn client_on_screen(hwnd: HWND) -> RECT {
     }
 }
 
-fn enabled(hwnd: HWND) -> bool {
+pub(super) fn enabled(hwnd: HWND) -> bool {
     // SAFETY: plain query.
     unsafe { IsWindowEnabled(hwnd) }.as_bool()
 }
 
-fn alive(hwnd: HWND) -> bool {
+pub(super) fn alive(hwnd: HWND) -> bool {
     // SAFETY: plain query; any handle is accepted.
     unsafe { IsWindow(Some(hwnd)) }.as_bool()
 }
 
-fn rgb(c: u32) -> Rgba {
+pub(super) fn rgb(c: u32) -> Rgba {
     Rgba::rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
 }
 
 /// Whether `c` is within `by` per channel of `want`.
-fn near(c: Rgba, want: Rgba, by: u8) -> bool {
+pub(super) fn near(c: Rgba, want: Rgba, by: u8) -> bool {
     [(c.r, want.r), (c.g, want.g), (c.b, want.b)]
         .iter()
         .all(|(a, b)| a.abs_diff(*b) <= by)
@@ -417,6 +419,16 @@ fn the_keys_of_a_drawn_alert_through_the_loop() {
     driver.pump(SETTLE * 2);
     assert!(alive(popup), "Return pressed nothing");
     assert_eq!(answers.borrow().len(), 3);
+    // Not even the button with the focus, which the dialog manager would
+    // press (review round 1: the guard was untested).
+    // SAFETY: a control of the live dialog.
+    unsafe {
+        let _ = SetFocus(Some(button_of(&driver, popup, 1)));
+    }
+    key(&mut driver, VK_RETURN.0);
+    driver.pump(SETTLE * 2);
+    assert!(alive(popup), "Return on Keep pressed nothing");
+    assert_eq!(answers.borrow().len(), 3);
     key(&mut driver, VK_ESCAPE.0);
     wait(&mut driver, &answers, 4);
     assert_eq!(answers.borrow()[3].button, None, "Escape with no Cancel");
@@ -483,10 +495,45 @@ fn a_drawn_alert_follows_the_windows_palette() {
 }
 
 /// Every label reads on its fill (4.5:1) and the check box's outline on
-/// the card (3:1), light and dark, whatever the user's accent: the Default
-/// button's label is black or white, whichever reads.
+/// the card (3:1), light and dark, whatever the user's accent (the Default
+/// button's label is black or white, whichever reads), and in each of
+/// Windows 11's high-contrast themes (each fill with its system
+/// foreground).
 #[test]
 fn every_label_reads_on_its_fill_whatever_the_accent() {
+    let hex = |v: u32| Rgba::rgb((v >> 16) as u8, (v >> 8) as u8, v as u8);
+    // Aquatic, Desert, Dusk and Night sky: window, text, highlight,
+    // highlight text, button face, button text.
+    let themes = [
+        (
+            "Aquatic",
+            [0x202020, 0xFFFFFF, 0x8EE3F0, 0x263B50, 0x202020, 0xFFFFFF],
+        ),
+        (
+            "Desert",
+            [0xFFFAEF, 0x3D3D3D, 0x903909, 0xFFF5E3, 0xFFFAEF, 0x3D3D3D],
+        ),
+        (
+            "Dusk",
+            [0x2D3236, 0xB6F6F0, 0xA1BFDE, 0x212D3B, 0x2D3236, 0xB6F6F0],
+        ),
+        (
+            "Night sky",
+            [0x000000, 0xFFFFFF, 0xD6B4FD, 0x2B2B2B, 0x000000, 0xFFEE32],
+        ),
+    ];
+    for (name, [window, window_text, highlight, highlight_text, face, text]) in themes {
+        let c = high_contrast_colors(SystemColors {
+            window: hex(window),
+            window_text: hex(window_text),
+            highlight: hex(highlight),
+            highlight_text: hex(highlight_text),
+            button_face: hex(face),
+            button_text: hex(text),
+        });
+        check_contrast(&c, name);
+    }
+
     let accents = [
         Rgba::rgb(0, 120, 212),
         Rgba::rgb(255, 215, 0),
@@ -499,38 +546,38 @@ fn every_label_reads_on_its_fill_whatever_the_accent() {
     for accent in accents {
         super::appearance::ACCENT_OVERRIDE.with(|a| a.set(Some(accent)));
         for palette in [Palette::Light, Palette::Dark] {
-            let c = colors(palette);
-            for default in [false, true] {
-                for (hot, pressed) in [(false, false), (true, false), (true, true)] {
-                    let (fill, label) = button_colors(&c, default, hot, pressed);
-                    let ratio = contrast_ratio(label, fill);
-                    assert!(
-                        ratio >= 4.5,
-                        "{accent:?} {palette:?} default {default} hot {hot} pressed {pressed}: \
-                         {label:?} on {fill:?} is {ratio:.2}"
-                    );
-                }
-            }
-            assert!(contrast_ratio(c.text, c.top) >= 4.5, "{palette:?}: text");
-            assert!(
-                contrast_ratio(c.check_stroke, c.top) >= 3.0,
-                "{palette:?}: box"
-            );
-            for style in [
-                AlertStyle::Informational,
-                AlertStyle::Warning,
-                AlertStyle::Critical,
-            ] {
-                let (_, color) = style_icon(&c, style);
-                let ratio = contrast_ratio(color, c.top);
-                assert!(
-                    ratio >= 3.0,
-                    "{accent:?} {palette:?} {style:?}: icon {color:?} is {ratio:.2}"
-                );
-            }
+            check_contrast(&colors(palette), &format!("{accent:?} {palette:?}"));
         }
     }
     super::appearance::ACCENT_OVERRIDE.with(|a| a.set(None));
+}
+
+fn check_contrast(c: &super::drawn_alert::Colors, name: &str) {
+    for default in [false, true] {
+        for (hot, pressed) in [(false, false), (true, false), (true, true)] {
+            let (fill, label) = button_colors(c, default, hot, pressed);
+            let ratio = contrast_ratio(label, fill);
+            assert!(
+                ratio >= 4.5,
+                "{name} default {default} hot {hot} pressed {pressed}: \
+                 {label:?} on {fill:?} is {ratio:.2}"
+            );
+        }
+    }
+    assert!(contrast_ratio(c.text, c.top) >= 4.5, "{name}: text");
+    assert!(contrast_ratio(c.check_stroke, c.top) >= 3.0, "{name}: box");
+    for style in [
+        AlertStyle::Informational,
+        AlertStyle::Warning,
+        AlertStyle::Critical,
+    ] {
+        let (_, color) = style_icon(c, style);
+        let ratio = contrast_ratio(color, c.top);
+        assert!(
+            ratio >= 3.0,
+            "{name} {style:?}: icon {color:?} is {ratio:.2}"
+        );
+    }
 }
 
 /// Each style shows its icon before the title, as the task dialog shows
@@ -671,8 +718,38 @@ fn the_window_under_a_drawn_alert_shows_at_its_new_scale() {
     }
     driver.pump(SETTLE);
     let popup = ask(&mut driver, save()).expect("drawn");
+    let (at_1x, buttons_1x) = parts_of(&driver.session().shared, popup).unwrap();
     driver.simulate_scale(W, 2.0).unwrap();
     driver.pump(SETTLE);
+    // The card at the window's new scale: twice the icon, the buttons and
+    // the card (review round 1: the card kept the old scale's size).
+    let (at_2x, buttons_2x) = parts_of(&driver.session().shared, popup).unwrap();
+    let doubled = |a: i32, b: i32, slack: i32| (b - 2 * a).abs() <= slack;
+    assert!(
+        doubled(at_1x.icon.w, at_2x.icon.w, 1) && doubled(at_1x.icon.h, at_2x.icon.h, 1),
+        "icon {:?} then {:?}",
+        at_1x.icon,
+        at_2x.icon
+    );
+    let button_height = |hwnd: HWND| {
+        let r = screen_rect(hwnd);
+        r.bottom - r.top
+    };
+    let (b1, b2) = (button_height(buttons_1x[3]), button_height(buttons_2x[3]));
+    assert!(doubled(b1, b2, 2), "Save is {b1} then {b2} tall");
+    assert!(
+        doubled(at_1x.buttons[0].h, at_2x.buttons[0].h, 2),
+        "{:?} then {:?}",
+        at_1x.buttons[0],
+        at_2x.buttons[0]
+    );
+    let near_double = |a: i32, b: i32| (b as f32 / a as f32 - 2.0).abs() < 0.15;
+    assert!(
+        near_double(at_1x.card.w, at_2x.card.w) && near_double(at_1x.card.h, at_2x.card.h),
+        "card {:?} then {:?}",
+        at_1x.card,
+        at_2x.card
+    );
     let smoke = colors(Palette::Light).smoke;
     let (w, h, shown) = capture(popup);
     let (ow, oh, window) = capture(owner);

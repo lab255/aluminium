@@ -53,6 +53,18 @@ impl Win32TestDriver {
         alerts::dialogs_of(&self.session().shared, window)
     }
 
+    /// Drawn alert `dialog` (one of [`alert_dialogs`](Self::alert_dialogs))
+    /// as it shows, rendered into memory by its own painting, wherever it
+    /// is on screen; `None` for a task dialog, which only Windows draws.
+    /// Its client area: the window's client area for a blocking alert, the
+    /// card alone otherwise.
+    pub fn drawn_alert_image(
+        &self,
+        dialog: HWND,
+    ) -> Option<aluminium_core::inspect::WindowCapture> {
+        super::drawn_alert::render(&self.session().shared, dialog)
+    }
+
     /// Arm the next context menu to stay up, so a test can read it back
     /// ([`held_context_menu_items`](Self::held_context_menu_items)) and
     /// capture it. It is the real menu, in its own modal loop. The next

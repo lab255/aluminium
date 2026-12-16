@@ -690,9 +690,14 @@ impl TestDriverExt for NativeDriver {
             let _ = unsafe { ShowCaret(None) };
         }
         let mut image = image?;
-        // Front first, so drawn last.
+        // Front first, so drawn last. An alert the backend draws inside the
+        // window is rendered by the backend, whole: printed, a part of it
+        // off the screen would come back black, never painted.
         for dialog in self.driver.alert_dialogs(window).into_iter().rev() {
-            draw_dialog(&mut image, hwnd, dialog)?;
+            match self.driver.drawn_alert_image(dialog) {
+                Some(drawn) => draw_drawn_alert(&mut image, hwnd, dialog, drawn)?,
+                None => draw_dialog(&mut image, hwnd, dialog)?,
+            }
         }
         if let Some(menu) = self.driver.held_context_menu(window) {
             draw_dialog(&mut image, hwnd, menu)?;
@@ -701,6 +706,31 @@ impl TestDriverExt for NativeDriver {
     }
 
     hooked_methods!(driver);
+}
+
+/// Draw `drawn`, the backend's render of the client area of `dialog`, an
+/// alert drawn inside `window`, over `image`, the capture of `window`'s
+/// client area, where it is on screen.
+fn draw_drawn_alert(
+    image: &mut crate::visual::Image,
+    window: windows::Win32::Foundation::HWND,
+    dialog: windows::Win32::Foundation::HWND,
+    drawn: aluminium_core::inspect::WindowCapture,
+) -> Result<(), String> {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::ClientToScreen;
+    let (mut at, mut origin) = (POINT::default(), POINT::default());
+    // SAFETY: plain queries on live windows into valid out-pointers.
+    unsafe {
+        if !ClientToScreen(dialog, &mut at).as_bool()
+            || !ClientToScreen(window, &mut origin).as_bool()
+        {
+            return Err("the alert has no place on screen".into());
+        }
+    }
+    let drawn = crate::visual::capture::from_driver(drawn, image.scale);
+    image.draw_over(&drawn, (at.x - origin.x).into(), (at.y - origin.y).into());
+    Ok(())
 }
 
 /// Draw `dialog` over `image`, the capture of `window`'s client area, where

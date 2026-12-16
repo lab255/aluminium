@@ -20,8 +20,8 @@ use super::state::Shared;
 
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, SelectObject, BITMAPINFO,
-    BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
+    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GdiFlush, SelectObject,
+    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HDC,
 };
 use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS, PW_CLIENTONLY};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -48,6 +48,18 @@ fn print(hwnd: HWND) -> Option<WindowCapture> {
     // SAFETY: plain query on a live window.
     unsafe { GetClientRect(hwnd, &mut client) }.ok()?;
     let (w, h) = (client.right - client.left, client.bottom - client.top);
+    let mut printed = false;
+    let image = draw_into(w, h, |dc| {
+        let flags = PRINT_WINDOW_FLAGS(PW_CLIENTONLY.0 | PW_RENDERFULLCONTENT);
+        // SAFETY: a live window, printed into the caller's memory DC.
+        printed = unsafe { PrintWindow(hwnd, dc, flags) }.as_bool();
+    })?;
+    printed.then_some(image)
+}
+
+/// A `w` x `h` image of what `draw` draws into a memory DC (a 32-bit DIB
+/// section, all black first); `None` for an empty size.
+pub(super) fn draw_into(w: i32, h: i32, draw: impl FnOnce(HDC)) -> Option<WindowCapture> {
     if w <= 0 || h <= 0 {
         return None;
     }
@@ -65,8 +77,8 @@ fn print(hwnd: HWND) -> Option<WindowCapture> {
         ..Default::default()
     };
     let mut bits = std::ptr::null_mut();
-    // SAFETY: a memory DC and a DIB section owned here, selected for the
-    // one PrintWindow call and released before returning; `bits` points at
+    // SAFETY: a memory DC and a DIB section owned here, selected while
+    // `draw` runs and released before returning; `bits` points at
     // `w * h * 4` bytes while the bitmap lives.
     unsafe {
         let dc = CreateCompatibleDC(None);
@@ -76,8 +88,8 @@ fn print(hwnd: HWND) -> Option<WindowCapture> {
             return None;
         };
         let old = SelectObject(dc, bitmap.into());
-        let flags = PRINT_WINDOW_FLAGS(PW_CLIENTONLY.0 | PW_RENDERFULLCONTENT);
-        let printed = PrintWindow(hwnd, dc, flags).as_bool();
+        draw(dc);
+        let _ = GdiFlush();
         let data = std::slice::from_raw_parts(bits as *const u8, (w * h * 4) as usize);
         // B, G, R, x: GDI leaves the fourth byte undefined, and the client
         // area is presented opaque.
@@ -88,6 +100,6 @@ fn print(hwnd: HWND) -> Option<WindowCapture> {
         SelectObject(dc, old);
         let _ = DeleteObject(bitmap.into());
         let _ = DeleteDC(dc);
-        printed.then(|| WindowCapture::new(w as u32, h as u32, rgba))
+        Some(WindowCapture::new(w as u32, h as u32, rgba))
     }
 }

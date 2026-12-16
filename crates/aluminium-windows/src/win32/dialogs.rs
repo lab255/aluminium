@@ -170,7 +170,7 @@ fn show_queued(shared: &Rc<Shared>) {
         // A window opened meanwhile is disabled too.
         let modal = dialog.options.presentation == DialogPresentation::Modal;
         if modal {
-            super::alerts::begin_app_block(shared, Some(owner));
+            super::alerts::begin_app_block(shared, Some(owner), None);
         }
         let paths = show(&dialog, Some(owner), !armed_paths.is_empty()).unwrap_or_default();
         if modal {

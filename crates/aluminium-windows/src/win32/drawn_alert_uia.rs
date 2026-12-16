@@ -14,7 +14,8 @@ use windows::Win32::UI::Accessibility::{
     IRawElementProviderSimple, IRawElementProviderSimple_Impl, ProviderOptions,
     ProviderOptions_ServerSideProvider, UIA_ControlTypePropertyId, UIA_IsDialogPropertyId,
     UIA_LocalizedControlTypePropertyId, UIA_NamePropertyId, UIA_WindowControlTypeId,
-    UiaHostProviderFromHwnd, UiaReturnRawElementProvider, UiaRootObjectId, UIA_PATTERN_ID,
+    UIA_Window_WindowOpenedEventId, UiaClientsAreListening, UiaHostProviderFromHwnd,
+    UiaRaiseAutomationEvent, UiaReturnRawElementProvider, UiaRootObjectId, UIA_PATTERN_ID,
     UIA_PROPERTY_ID,
 };
 
@@ -72,4 +73,21 @@ pub(super) fn get_object(
     .into();
     // SAFETY: the documented reply to WM_GETOBJECT for UiaRootObjectId.
     Some(unsafe { UiaReturnRawElementProvider(hwnd, wparam, lparam, &provider) })
+}
+
+/// Tell UI Automation's clients that dialog `hwnd`, the alert titled
+/// `title`, opened: a window that is a dialog raises `WindowOpened`, which
+/// a screen reader announces (the system raises it for a task dialog).
+pub(super) fn raise_opened(hwnd: HWND, title: &str) {
+    // SAFETY: a plain query.
+    if !unsafe { UiaClientsAreListening() }.as_bool() {
+        return;
+    }
+    let provider: IRawElementProviderSimple = Dialog {
+        hwnd: hwnd.0 as isize,
+        title: title.to_owned(),
+    }
+    .into();
+    // SAFETY: the provider of the live dialog.
+    let _ = unsafe { UiaRaiseAutomationEvent(&provider, UIA_Window_WindowOpenedEventId) };
 }
