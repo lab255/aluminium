@@ -1820,8 +1820,6 @@ fn a_growing_accessory_does_not_cut_a_title_that_fits() {
     assert!(width >= natural, "{width} of {natural}");
 }
 
-/// The a11y line of the row titled `vm 1` under `platform`'s keyboard,
-/// its subtitle placed by `place`.
 /// The headless default metrics, reporting `platform`.
 struct MetricsOf(crate::theme::Platform);
 
@@ -1848,6 +1846,9 @@ impl crate::metrics::PlatformMetrics for MetricsOf {
     }
 }
 
+/// The a11y line of the row titled `vm 1` with `platform` as the
+/// accessibility platform (and another keyboard), its subtitle placed by
+/// `place`.
 fn row_line(platform: crate::theme::Platform, place: Option<SubtitleAccessibility>) -> String {
     let app = App::new().window(Window::new("Rows", move || {
         List::new(

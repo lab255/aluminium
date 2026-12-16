@@ -7,8 +7,10 @@ use aluminium_core::components::SubtitleAccessibility;
 use aluminium_core::headless::HeadlessUi;
 use aluminium_core::inspect::BackendTestDriver;
 use aluminium_core::prelude::*;
+use aluminium_core::protocol::{Appearance, ControlSize, Rgba, SystemColor, TextStyle, WidgetKind};
 use aluminium_core::theme::Platform;
 use aluminium_core::UiCore;
+use aluminium_core::{ControlMetrics, DefaultMetrics, PlatformMetrics};
 use aluminium_gtk::GtkTestDriver;
 use std::time::Duration;
 
@@ -49,11 +51,30 @@ fn list_rows_a_subtitle_is_the_rows_atspi_description() {
     );
     assert!(tree.contains(r#"list-item "vm 2, Stopped""#), "{tree}");
     assert!(tree.contains(r#"list-item "vm 3""#), "{tree}");
-    // As the headless reference has it on Linux.
+    // As the headless reference has it with Linux's accessibility platform
+    // (the installed metrics' platform, which places the subtitle).
     let core = UiCore::new(app());
-    core.set_keyboard_platform(Platform::Linux);
+    core.set_metrics(LinuxMetrics);
     let mut headless = HeadlessUi::from_core(core, driver.core().capabilities());
     let batch = headless.core().init();
     headless.apply_mutations(batch);
     assert_eq!(tree, headless.a11y_tree());
+}
+
+/// The headless default metrics, reporting Linux as the platform.
+struct LinuxMetrics;
+
+impl PlatformMetrics for LinuxMetrics {
+    fn control_metrics(&self, kind: WidgetKind, size: ControlSize) -> ControlMetrics {
+        DefaultMetrics.control_metrics(kind, size)
+    }
+    fn body_font(&self) -> TextStyle {
+        DefaultMetrics.body_font()
+    }
+    fn system_color(&self, color: SystemColor, appearance: Appearance) -> Rgba {
+        DefaultMetrics.system_color(color, appearance)
+    }
+    fn platform(&self) -> Platform {
+        Platform::Linux
+    }
 }
