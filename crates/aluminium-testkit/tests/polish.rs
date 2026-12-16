@@ -63,17 +63,6 @@ fn check(preset: Preset, name: &str, fault: Fault) -> Vec<Violation> {
 /// assertion, a substring of the message)`, each with its reason and
 /// owner. Each must match exactly one violation.
 const KNOWN: &[(&str, &str, &str, &str)] = &[
-    // The core's default (AppKit) metrics make a check box row one line
-    // tall: 19pt at the 13pt body font, against macOS's 20pt minimum hit
-    // target (DESIGN_SYSTEM.md §6.1, recalled, not measured). Either the
-    // measured metrics (WS-4 Phase D) or the measured target (WS-9) moves.
-    (
-        "macos",
-        "settings",
-        "hit_targets",
-        "\"Send me product news\"",
-    ),
-    ("macos", "stack", "hit_targets", "\"Show previews\""),
     // Secondary text uses `ColorToken::SecondaryLabel` (B5), which
     // `Theme::system()` maps to the system secondary label colour; its
     // static stand-in (macOS's, black at 50%) is 3.84:1 on the window
@@ -1586,4 +1575,60 @@ fn a_grouped_rows_trailing_value_ends_its_control_slot() {
         assert!(grouped, "{preset}: the form is grouped");
         assert_eq!(polish::form_columns_align(&layout), [], "{preset}");
     }
+}
+
+/// `hit_targets` (phase 5c ruling): a push button is held to the
+/// platform's minimum (34 on GNOME, 20 on macOS); a check box, radio
+/// group or switch to WCAG 2.5.8's 24 pt, or its spacing exception. A
+/// 19 pt check row with room around it passes on macOS; two packed
+/// together fail; GTK's 26 pt check row and 46 x 26 switch pass on GNOME,
+/// where a 26 pt button does not.
+#[test]
+fn indicator_controls_are_held_to_wcag_and_buttons_to_the_platform() {
+    use aluminium_core::prelude::*;
+    let found = |preset, gap: f32, button: Option<f32>| {
+        let layout = mount(preset, (400.0, 300.0), move || {
+            let mut column = Column::new()
+                .padding(20.0)
+                .gap(gap)
+                .child(Checkbox::new("First"))
+                .child(Checkbox::new("Second"))
+                .child(Switch::new());
+            if let Some(height) = button {
+                column = column.child(Button::new("Go").height(height));
+            }
+            column.into()
+        });
+        polish::hit_targets(&layout)
+            .into_iter()
+            .map(|v| v.message)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(found(Preset::MacOS, 8.0, None), Vec::<String>::new());
+    let packed = found(Preset::MacOS, 0.0, None);
+    assert!(
+        packed
+            .iter()
+            .any(|m| m.contains("\"First\"") && m.contains("WCAG 2.5.8")),
+        "{packed:?}"
+    );
+    assert_eq!(found(Preset::Gnome, 0.0, None), Vec::<String>::new());
+    let gnome = found(Preset::Gnome, 6.0, Some(26.0));
+    assert_eq!(gnome.len(), 1, "{gnome:?}");
+    assert!(
+        gnome[0].contains("below the minimum hit target 34"),
+        "{gnome:?}"
+    );
+    // GTK's sizes, in the preset.
+    use aluminium_core::metrics::PlatformMetrics;
+    let check = PresetMetrics::new(Preset::Gnome)
+        .control_metrics(WidgetKind::Checkbox, ControlSize::Regular);
+    let line = (13.0f32 * 1.4).ceil();
+    assert_eq!(line + check.chrome.height, 26.0);
+    let switch =
+        PresetMetrics::new(Preset::Gnome).control_metrics(WidgetKind::Switch, ControlSize::Regular);
+    assert_eq!(
+        (switch.default_width, switch.default_height),
+        (Some(46.0), Some(26.0))
+    );
 }

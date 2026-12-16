@@ -97,16 +97,25 @@ fn heights(kind: WidgetKind, base: ControlMetrics, line: f32, h: f32) -> Control
 /// GNOME: Adwaita's 34 pt, and where the GTK backend measures the visible
 /// edges (`linux/metrics.rs`, regular size): a label's text 2 pt inside
 /// its frame (`css::LABEL_PADDING_X`), a check box's and a radio button's
-/// indicator 3 pt, a slider's trough 4 pt.
+/// indicator 3 pt, a slider's trough 4 pt. A check box row and a switch are
+/// GTK's own sizes, 26 pt and 46 × 26, and a radio row GTK's 35 (Adwaita's indicator controls are not
+/// button-high; the hit-target check holds them to WCAG 2.5.8's 24 pt, and
+/// where GNOME wants a larger target the row gives it, phase 5c).
 fn gnome(kind: WidgetKind, base: ControlMetrics, line: f32) -> ControlMetrics {
     let sized = heights(kind, base, line, 34.0);
     match kind {
         WidgetKind::Label => sized
             .with_chrome(4.0, 0.0)
             .with_alignment_insets(sides(2.0, 2.0)),
-        WidgetKind::Checkbox | WidgetKind::RadioGroup => {
-            sized.with_alignment_insets(sides(3.0, 3.0))
+        WidgetKind::Checkbox => {
+            heights(kind, base, line, 26.0).with_alignment_insets(sides(3.0, 3.0))
         }
+        WidgetKind::RadioGroup => {
+            heights(kind, base, line, 35.0).with_alignment_insets(sides(3.0, 3.0))
+        }
+        WidgetKind::Switch => base
+            .with_default_size(Some(46.0), Some(26.0))
+            .with_min_size(46.0, 26.0),
         WidgetKind::Slider => sized.with_alignment_insets(sides(4.0, 4.0)),
         _ => sized,
     }

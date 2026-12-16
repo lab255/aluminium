@@ -151,13 +151,6 @@ const KNOWN: &[Known] = &[
         assertion: "window_margin",
         contains: &["leading inset is 180, not exactly the window margin 12"],
     },
-    // WS-7 / WS-9D: the macOS preset's 20pt minimum hit target against
-    // the native checkbox's 19pt frame in the headless metrics.
-    Known {
-        pages: &[D::Controls, D::Forms, D::Layout, D::Kit],
-        assertion: "hit_targets",
-        contains: &["Checkbox"],
-    },
     // WS-2: themed controls under the Fluent and GNOME minimum hit target
     // (32pt, 34pt): a segmented control's segments, and the kits' themed
     // controls (the kits' `fit_hit_target` is off). On the Navigation page

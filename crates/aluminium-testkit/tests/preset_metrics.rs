@@ -5,7 +5,7 @@
 //! insets), the label's chrome, each control's height at the body size,
 //! and the switch's width. The widths of the other controls are the core
 //! default's on purpose and are only printed. A difference the preset
-//! makes on purpose, or one left to phase 5c, is declared in [`KNOWN`]
+//! makes on purpose, or one phase 5c kept, is declared in [`KNOWN`]
 //! with its reason; any other difference fails, and so does a declared
 //! one that has gone. macOS's preset is the core's `DefaultMetrics`, which
 //! are AppKit's (checked by the AppKit tests).
@@ -101,113 +101,93 @@ mod native {
 
     /// The preset differs from the backend here on purpose.
     const DELIBERATE: &str = "deliberate";
-    /// Left to phase 5c (preset or backend: which is right is 5c's call).
-    const PHASE_5C: &str = "phase 5c";
+    /// Phase 5c looked at it and left it, for the reason given.
+    const KEPT: &str = "kept by phase 5c";
 
-    /// The differences known, with their reasons.
+    /// The differences known, with their reasons. Phase 5c (coordinator's
+    /// ruling): a check box, radio group or switch is held to WCAG 2.5.8's
+    /// 24 pt (`polish::hit_targets`), not the button height, and the preset
+    /// takes the control's native size; so GNOME's check row (26), radio
+    /// row (35) and switch (46 × 26) now match GTK and have no entry.
     const KNOWN: &[(Preset, WidgetKind, Dim, &str, &str)] = &[
-        // A check box or radio row is laid out at the platform's
-        // hit-target height, as the polish hit-target check requires; the
-        // native control is its indicator's size.
+        // Windows' indicator rows stay at Fluent's 32 pt: the ruling gave
+        // phase 5c the GNOME preset only; the Win32 sizes this run prints
+        // go to the coordinator.
         (
             Preset::Windows,
             WidgetKind::Checkbox,
             Dim::Height,
             DELIBERATE,
-            "a row at Fluent's 32 pt hit target",
+            "a row at Fluent's 32 pt hit target (Win32's own size: coordinator's call)",
         ),
         (
             Preset::Windows,
             WidgetKind::RadioGroup,
             Dim::Height,
             DELIBERATE,
-            "a row at Fluent's 32 pt hit target",
-        ),
-        (
-            Preset::Gnome,
-            WidgetKind::Checkbox,
-            Dim::Height,
-            DELIBERATE,
-            "a row at Adwaita's 34 pt hit target",
+            "a row at Fluent's 32 pt hit target (Win32's own size: coordinator's call)",
         ),
         (
             Preset::Windows,
             WidgetKind::Switch,
             Dim::Height,
             DELIBERATE,
-            "at Fluent's 32 pt hit target",
+            "at Fluent's 32 pt hit target (Win32's own size: coordinator's call)",
         ),
-        (
-            Preset::Gnome,
-            WidgetKind::Switch,
-            Dim::Height,
-            DELIBERATE,
-            "at Adwaita's 34 pt hit target",
-        ),
-        // The Win32 backend draws Fluent controls at Win32 sizes (26 to
-        // 28 pt), below WinUI 3's 32 pt standard the preset models.
+        // The Win32 backend draws Fluent controls at Win32 sizes (24 to
+        // 28 pt), below WinUI 3's 32 pt standard the preset models. The
+        // preset follows WinUI, the design target; the backend's drawn
+        // Fluent controls reaching 32 is WS-5's.
         (
             Preset::Windows,
             WidgetKind::Button,
             Dim::Height,
-            PHASE_5C,
-            "Win32 measures 28, Fluent's standard is 32",
+            KEPT,
+            "Win32 measures 28, Fluent's standard is 32 (the backend moves, WS-5)",
         ),
         (
             Preset::Windows,
             WidgetKind::Select,
             Dim::Height,
-            PHASE_5C,
-            "Win32 measures 28, Fluent's standard is 32",
+            KEPT,
+            "Win32 measures 28, Fluent's standard is 32 (the backend moves, WS-5)",
         ),
         (
             Preset::Windows,
             WidgetKind::TextInput,
             Dim::Height,
-            PHASE_5C,
-            "Win32 measures 26, Fluent's standard is 32",
+            KEPT,
+            "Win32 measures 26, Fluent's standard is 32 (the backend moves, WS-5)",
         ),
         (
             Preset::Windows,
             WidgetKind::NumberInput,
             Dim::Height,
-            PHASE_5C,
-            "Win32 measures 26, Fluent's standard is 32",
+            KEPT,
+            "Win32 measures 26, Fluent's standard is 32 (the backend moves, WS-5)",
         ),
         (
             Preset::Windows,
             WidgetKind::Slider,
             Dim::Height,
-            PHASE_5C,
-            "Win32 measures 24, Fluent's standard is 32",
+            KEPT,
+            "Win32 measures 24, Fluent's standard is 32 (the backend moves, WS-5)",
         ),
         (
             Preset::Windows,
             WidgetKind::Switch,
             Dim::Width,
-            PHASE_5C,
-            "Win32 measures 48, the preset 40",
+            KEPT,
+            "Win32 measures 48, the preset 40 (with the Windows indicator sizes, coordinator's call)",
         ),
-        (
-            Preset::Gnome,
-            WidgetKind::Switch,
-            Dim::Width,
-            PHASE_5C,
-            "GTK measures 46, the preset 40",
-        ),
-        (
-            Preset::Gnome,
-            WidgetKind::RadioGroup,
-            Dim::Height,
-            PHASE_5C,
-            "GTK's radio row is 35, Adwaita's 34",
-        ),
+        // A progress bar is no hit target: the preset's 12 pt is the
+        // core default's frame, GTK draws an 8 pt trough in it.
         (
             Preset::Gnome,
             WidgetKind::ProgressBar,
             Dim::Height,
-            PHASE_5C,
-            "GTK's bar is 8, the preset 12",
+            KEPT,
+            "GTK's bar is 8, the preset 12 (not a target; the frame, not the trough)",
         ),
     ];
 
