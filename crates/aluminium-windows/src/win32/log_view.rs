@@ -50,8 +50,8 @@ use windows::Win32::Graphics::Gdi::{
     SetTextColor, COLOR_WINDOW, COLOR_WINDOWTEXT, HBRUSH, HDC, HFONT,
 };
 use windows::Win32::UI::Controls::{
-    EM_GETFIRSTVISIBLELINE, EM_GETSEL, EM_LINEFROMCHAR, EM_LINEINDEX, EM_LINESCROLL, EM_REPLACESEL,
-    EM_SETLIMITTEXT, EM_SETSEL, WC_EDIT,
+    EM_CHARFROMPOS, EM_GETFIRSTVISIBLELINE, EM_GETRECT, EM_GETSEL, EM_LINEFROMCHAR, EM_LINEINDEX,
+    EM_LINESCROLL, EM_POSFROMCHAR, EM_REPLACESEL, EM_SETLIMITTEXT, EM_SETSEL, WC_EDIT,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -428,8 +428,9 @@ fn carry_over(log: &LogData, old: HWND) {
         let send = |hwnd: HWND, msg: u32, w: usize, l: isize| {
             SendMessageW(hwnd, msg, Some(WPARAM(w)), Some(LPARAM(l))).0
         };
-        let first = send(old, EM_GETFIRSTVISIBLELINE, 0, 0).max(0) as usize;
-        let top = send(old, EM_LINEINDEX, first, 0).max(0) as usize;
+        // The character the reader sees first, at the top left: also
+        // sideways, in a long line scrolled or wrapped part way.
+        let top = top_left_char(old);
         send(
             old,
             EM_GETSEL,
@@ -446,9 +447,65 @@ fn carry_over(log: &LogData, old: HWND) {
             let line = send(new, EM_LINEFROMCHAR, top, 0);
             let now = send(new, EM_GETFIRSTVISIBLELINE, 0, 0);
             send(new, EM_LINESCROLL, 0, line - now);
+            reveal_sideways(new, top);
         }
         send(new, WM_SETREDRAW, 1, 0);
         let _ = InvalidateRect(Some(new), None, true);
+    }
+}
+
+/// The index of the character at the top left of `hwnd`'s view.
+fn top_left_char(hwnd: HWND) -> usize {
+    // SAFETY: plain EDIT messages to a live control; rect is valid for
+    // writes.
+    unsafe {
+        let send = |msg: u32, w: usize, l: isize| {
+            SendMessageW(hwnd, msg, Some(WPARAM(w)), Some(LPARAM(l))).0
+        };
+        let first = send(EM_GETFIRSTVISIBLELINE, 0, 0).max(0) as usize;
+        let start = send(EM_LINEINDEX, first, 0).max(0) as usize;
+        let mut rect = RECT::default();
+        send(EM_GETRECT, 0, &mut rect as *mut RECT as isize);
+        let at = (rect.left + 1) as u16 as isize | (((rect.top + 1) as u16 as isize) << 16);
+        let found = send(EM_CHARFROMPOS, 0, at);
+        if found < 0 {
+            return start;
+        }
+        // The low word holds the index modulo 65536: rebuilt from the
+        // line's start, which is at most that far before it.
+        start + ((found as usize & 0xFFFF).wrapping_sub(start) & 0xFFFF)
+    }
+}
+
+/// Scroll `hwnd` (without word wrap) sideways until character `at` is at
+/// the left of the view, as near as the control's steps of one average
+/// character allow.
+fn reveal_sideways(hwnd: HWND, at: usize) {
+    // SAFETY: plain EDIT messages to a live control; rect is valid for
+    // writes.
+    unsafe {
+        let send = |msg: u32, w: usize, l: isize| {
+            SendMessageW(hwnd, msg, Some(WPARAM(w)), Some(LPARAM(l))).0
+        };
+        let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+        if style & ES_AUTOHSCROLL as u32 == 0 {
+            return; // it wraps: the line holding `at` is in view
+        }
+        let mut rect = RECT::default();
+        send(EM_GETRECT, 0, &mut rect as *mut RECT as isize);
+        let x = || send(EM_POSFROMCHAR, at, 0) as i16 as i32;
+        // One step at a time: a step is an average character, not this
+        // line's; a long line has a few hundred.
+        for _ in 0..4096 {
+            let before = x();
+            if before <= rect.left {
+                break;
+            }
+            send(EM_LINESCROLL, 1, 0);
+            if x() == before {
+                break; // as far as it goes
+            }
+        }
     }
 }
 

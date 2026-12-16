@@ -344,7 +344,7 @@ impl Win32TestDriver {
 
     /// Arm the answer for the next context menu the backend shows: choose
     /// the item at `path` (submenu titles, then the item's), or dismiss the
-    /// menu with Escape for `None`. Each call arms one answer; menus take
+    /// menu with Escape for `None` or an empty path. Each call arms one answer; menus take
     /// them in order, and a menu that opens with none armed is dismissed.
     /// The menu opens for real (`TrackPopupMenuEx`), modally inside
     /// [`BackendTestDriver::pump`], and a helper thread answers it with the
@@ -1987,7 +1987,10 @@ fn answer_menu(path: Option<&[String]>, timeout: Duration) -> bool {
             }
         }
     }
-    false
+    // An empty path names no item: the menu is dismissed, as for `None`,
+    // so its loop ends.
+    escape(window);
+    path.is_empty()
 }
 
 /// The visible popup menu windows (`#32768`) of this process.

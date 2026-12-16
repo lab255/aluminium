@@ -25,12 +25,18 @@
 //! popover's scrim and panel, a toast, an in-window dialog) comes after the
 //! window's content in document order and lies over it, and inside a dialog
 //! the panel lies over the scrim. The contract puts a later overlapping
-//! sibling above (it is drawn on top and hit first). After each batch,
-//! [`stack_overlaps`] lifts every sibling whose frame overlaps an earlier
-//! one above everything earlier, later ones higher; siblings that overlap
-//! nothing keep the document-order z-order. A lifted widget is first in Tab
-//! and UI Automation order, which suits an overlay (it is what the user
-//! acts on).
+//! sibling above (it is drawn on top and hit first), and keeps Tab and
+//! accessibility order the document's. On Win32 the z-order *is* the Tab
+//! and UI Automation order, so it stays the document's, and the overlap is
+//! painted another way: after each batch (and each animation step),
+//! [`stack_overlaps`] marks every sibling whose frame overlaps an earlier
+//! one as *lifted*, and gives each earlier sibling it overlaps a window
+//! region without the part the lifted one covers ([`footprint`]). There
+//! the earlier window neither paints nor is hit, so the lifted one, below
+//! it in z-order, shows and takes the pointer. A widget whose frame is
+//! animating counts what it overlaps over its whole path (the union of
+//! where it starts and ends), so it does not change places in the middle;
+//! the region follows the frame it shows at each step.
 //!
 //! A `NumberInput` is two sibling windows, the `EDIT` and its up-down. The
 //! up-down always sits directly below its `EDIT`, so the pair moves as one
@@ -45,6 +51,9 @@ use super::state::{Shared, State};
 use super::util::key;
 
 use windows::Win32::Foundation::HWND;
+use windows::Win32::Graphics::Gdi::{
+    CombineRgn, CreateRectRgn, DeleteObject, SetWindowRgn, RGN_DIFF,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetWindow, SetWindowPos, GW_CHILD, GW_HWNDLAST, GW_HWNDNEXT, GW_HWNDPREV, HWND_BOTTOM,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
@@ -163,6 +172,7 @@ pub(super) fn forget(st: &mut State, parent: NativeParent, id: WidgetId) {
     }
     st.restack.insert(parent);
     st.lifted.remove(&id.0);
+    st.cuts.remove(&id.0);
 }
 
 /// Lift overlapping siblings above the earlier ones they overlap (see the
@@ -216,7 +226,7 @@ fn overlapping(frames: &[Option<Rect>]) -> Vec<usize> {
 
 fn stack_parent(shared: &Shared, parent: NativeParent) {
     shared.state.borrow_mut().stack_passes += 1;
-    let (z, doc, lifted) = {
+    let (doc, lifted, cuts) = {
         let st = shared.state.borrow();
         let Some(order) = st.top_order.get(&parent) else {
             return;
@@ -228,32 +238,42 @@ fn stack_parent(shared: &Shared, parent: NativeParent) {
             .filter(|id| st.widgets.get(&id.0).is_some_and(|w| !w.backdrop))
             .collect();
         // Shown: not hidden itself (an ancestor may be, or a window not
-        // shown yet in its creating batch).
+        // shown yet in its creating batch). An animating frame counts
+        // over its whole path.
         let shown = |id: &WidgetId| -> Option<Rect> {
             let w = st.widgets.get(&id.0)?;
-            (!w.hidden && w.frame.width > 0.0 && w.frame.height > 0.0).then_some(w.frame)
+            let frame = super::transactions::frame_sweep(shared, *id)
+                .map_or(w.frame, |sweep| union(sweep, w.frame));
+            (!w.hidden && frame.width > 0.0 && frame.height > 0.0).then_some(frame)
         };
         let frames: Vec<Option<Rect>> = doc.iter().map(shown).collect();
         let lifted: HashSet<u64> = overlapping(&frames).into_iter().map(|i| doc[i].0).collect();
-        if lifted.is_empty() && !doc.iter().any(|id| st.lifted.contains(&id.0)) {
-            return; // in document order already (`place`)
+        let was_cut = doc.iter().any(|id| st.cuts.contains_key(&id.0));
+        if lifted.is_empty() && !was_cut && !doc.iter().any(|id| st.lifted.contains(&id.0)) {
+            return; // nothing overlaps, nothing did
         }
-        // Current z-order, top to bottom.
-        let z: Vec<WidgetId> = native_children(&st, parent)
-            .into_iter()
-            .filter(|id| st.widgets.get(&id.0).is_some_and(|w| !w.backdrop))
+        // What each sibling must leave to the lifted ones after it, as
+        // they are shown now.
+        let cuts: Vec<(WidgetId, Vec<Px>)> = doc
+            .iter()
+            .enumerate()
+            .map(|(i, id)| {
+                let mut cut = Vec::new();
+                if let Some(w) = st.widgets.get(&id.0).filter(|w| !w.hidden) {
+                    let own = super::behind::rect_px(&st, w);
+                    for later in doc[i + 1..].iter().filter(|l| lifted.contains(&l.0)) {
+                        for part in footprint(&st, *later) {
+                            if let Some(part) = meet(own, part) {
+                                cut.push((part.0 - own.0, part.1 - own.1, part.2, part.3));
+                            }
+                        }
+                    }
+                }
+                (*id, cut)
+            })
             .collect();
-        (z, doc, lifted)
+        (doc, lifted, cuts)
     };
-    // Wanted z-order: lifted siblings last-in-document-order on top, then
-    // the rest in document order.
-    let wanted: Vec<WidgetId> = doc
-        .iter()
-        .rev()
-        .filter(|id| lifted.contains(&id.0))
-        .chain(doc.iter().filter(|id| !lifted.contains(&id.0)))
-        .copied()
-        .collect();
     {
         let mut st = shared.state.borrow_mut();
         for id in &doc {
@@ -264,25 +284,107 @@ fn stack_parent(shared: &Shared, parent: NativeParent) {
             }
         }
     }
-    if wanted == z {
-        return;
+    for (id, cut) in cuts {
+        set_cut(shared, id, cut);
     }
-    let hwnds: Vec<(HWND, Option<HWND>)> = {
-        let st = shared.state.borrow();
-        wanted
-            .iter()
-            .filter_map(|id| st.widgets.get(&id.0))
-            .map(|w| (w.hwnd, w.number.as_ref().map(|n| n.updown)))
-            .collect()
+}
+
+/// A rectangle in pixels: left, top, width, height.
+type Px = (i32, i32, i32, i32);
+
+fn union(a: Rect, b: Rect) -> Rect {
+    let (left, top) = (a.x.min(b.x), a.y.min(b.y));
+    let right = (a.x + a.width).max(b.x + b.width);
+    let bottom = (a.y + a.height).max(b.y + b.height);
+    Rect {
+        x: left,
+        y: top,
+        width: right - left,
+        height: bottom - top,
+    }
+}
+
+/// The part two rectangles share, if any.
+fn meet(a: Px, b: Px) -> Option<Px> {
+    let (left, top) = (a.0.max(b.0), a.1.max(b.1));
+    let (right, bottom) = ((a.0 + a.2).min(b.0 + b.2), (a.1 + a.3).min(b.1 + b.3));
+    (right > left && bottom > top).then_some((left, top, right - left, bottom - top))
+}
+
+/// Where widget `id` paints or takes the pointer, in its native parent's
+/// pixels: its rectangle, or for a surface that does neither (no fill,
+/// border or shadow, and no input: the pointer passes through it) what its
+/// children cover.
+pub(super) fn footprint(st: &State, id: WidgetId) -> Vec<Px> {
+    let Some(w) = st.widgets.get(&id.0).filter(|w| !w.hidden) else {
+        return Vec::new();
     };
-    // Top down: each window directly below the previous one placed.
-    let mut after = HWND::default(); // HWND_TOP
-    for (hwnd, satellite) in hwnds {
-        set_z(hwnd, after);
-        after = hwnd;
-        if let Some(updown) = satellite {
-            set_z(updown, hwnd);
-            after = updown;
+    let own = super::behind::rect_px(st, w);
+    let see_through = w.kind == aluminium_core::protocol::WidgetKind::Surface
+        && w.background.is_none()
+        && w.border_width <= 0.0
+        && w.shadow.is_none()
+        && w.pointer_mask == aluminium_core::protocol::PointerMask::NONE
+        && !w.clickable
+        && !w.hoverable
+        && !w.focusable
+        && !w.context_menu
+        && w.cursor.is_none()
+        && w.tooltip.is_empty();
+    if !see_through {
+        return vec![own];
+    }
+    let children = st
+        .top_order
+        .get(&NativeParent::SurfaceContent(id))
+        .into_iter()
+        .flatten();
+    children
+        .flat_map(|c| footprint(st, *c))
+        .filter_map(|(x, y, w, h)| meet(own, (x + own.0, y + own.1, w, h)))
+        .collect()
+}
+
+/// Give widget `id` a window region without `cut` (rectangles in its own
+/// window's pixels), or none when `cut` is empty, if that changed.
+fn set_cut(shared: &Shared, id: WidgetId, cut: Vec<Px>) {
+    let hwnd = {
+        let mut st = shared.state.borrow_mut();
+        let same = match st.cuts.get(&id.0) {
+            Some(old) => *old == cut,
+            None => cut.is_empty(),
+        };
+        if same {
+            return;
+        }
+        let Some(hwnd) = st.widgets.get(&id.0).map(|w| w.hwnd) else {
+            return;
+        };
+        if cut.is_empty() {
+            st.cuts.remove(&id.0);
+        } else {
+            st.cuts.insert(id.0, cut.clone());
+        }
+        hwnd
+    };
+    // SAFETY: regions of our own, handed to the system (which owns one
+    // once SetWindowRgn succeeds) or deleted; live windows of this thread.
+    unsafe {
+        let region = (!cut.is_empty()).then(|| {
+            // Larger than any window: a window that grows keeps all of
+            // itself but the holes.
+            let region = CreateRectRgn(0, 0, 0x7FFF, 0x7FFF);
+            for (x, y, w, h) in &cut {
+                let hole = CreateRectRgn(*x, *y, x + w, y + h);
+                CombineRgn(Some(region), Some(region), Some(hole), RGN_DIFF);
+                let _ = DeleteObject(hole.into());
+            }
+            region
+        });
+        if SetWindowRgn(hwnd, region, true) == 0 {
+            if let Some(region) = region {
+                let _ = DeleteObject(region.into());
+            }
         }
     }
 }

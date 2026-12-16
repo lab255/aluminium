@@ -14,12 +14,19 @@
 //!   while it makes one, and a page whose browser exits later never loads.
 //!   Both start again from a new environment, as WebView2's documentation
 //!   asks (not after `ERROR_INVALID_STATE`: another environment holds the
-//!   user data folder with other options), at most [`RETRIES`] times for
-//!   one URL of the app's, and the view goes back to the page it was at.
-//!   After that the view stays blank and the reason is printed. A browser
-//!   that has not answered yet is only slow (the first start on a machine
-//!   can take more than 20 s): after [`SLOW_MS`] that is printed, and the
-//!   answer is used whenever it comes.
+//!   user data folder with other options), and the view goes back to the
+//!   page it was at. Each step of a start has a deadline
+//!   ([`ENVIRONMENT_DEADLINE`], [`CONTROLLER_DEADLINE`]; the first start on
+//!   a machine can take more than 20 s): one WebView2 misses counts as a
+//!   failed start, as a refusal does, and its answer, if it comes later, is
+//!   dropped. Every start is numbered, and an answer is taken only for the
+//!   start it belongs to. A view starts again at most [`RETRIES`] times for
+//!   one URL of the app's, with growing pauses; then it gives up: it stays
+//!   blank, the reason is printed, it holds no messages and nothing wakes
+//!   it but a new URL, which starts it again with a new allowance. A page
+//!   that loaded and then stayed up for [`CALM`] gets a new allowance too,
+//!   so such a page can start again at most once a minute for ever. All
+//!   told a view has a page or has given up within [`START_WITHIN`].
 //! * **The page API.** `window.aluminium` is injected before any page
 //!   script runs (`AddScriptToExecuteOnDocumentCreated`, added before the
 //!   first navigation). `postMessage(string)` reaches the host as
@@ -132,22 +139,44 @@ const RECEIVED_KEY: &str = "\"aluminiumReceived\":";
 /// New-window requests get navigation ids of their own, above WebView2's.
 const NEW_WINDOW_IDS: u64 = 1 << 63;
 
-/// How often a view starts its browser again before it gives up.
-const RETRIES: u32 = 3;
+/// How often a view starts its browser again before it gives up (for one
+/// URL of the app's).
+pub(super) const RETRIES: u32 = 3;
 
-/// How long after a new start the next failure counts as the first again.
+/// How long a page must have been up, since it loaded, for its next
+/// failure to count as the first again.
 const CALM: Duration = Duration::from_secs(60);
 
 /// The pause before the first new start; each later one waits twice as
 /// long, so a browser that is still exiting is gone.
 const RETRY_MS: u32 = 250;
 
-/// How long WebView2 may take to make a controller before that is printed.
-const SLOW_MS: u32 = 30_000;
+/// How long WebView2 may take to start the session's environment, each
+/// time; then that start has failed.
+pub(super) const ENVIRONMENT_DEADLINE: Duration = Duration::from_secs(30);
 
-/// The host window's timers.
+/// How long WebView2 may take to make a view's controller, each time; then
+/// that start has failed.
+pub(super) const CONTROLLER_DEADLINE: Duration = Duration::from_secs(30);
+
+/// The longest a view takes to have a controller or give up: each start
+/// (the first and [`RETRIES`] more) missing both deadlines, with the
+/// pauses between them.
+pub(super) const START_WITHIN: Duration = {
+    let attempt = ENVIRONMENT_DEADLINE.as_millis() as u64 + CONTROLLER_DEADLINE.as_millis() as u64;
+    let pauses = RETRY_MS as u64 * ((1 << RETRIES) - 1);
+    Duration::from_millis((RETRIES as u64 + 1) * attempt + pauses)
+};
+
+/// How long the test driver waits for a page at most: a start that takes
+/// all of [`START_WITHIN`], then the page's own load.
+pub(super) const PAGE_WITHIN: Duration =
+    Duration::from_millis(START_WITHIN.as_millis() as u64 + 20_000);
+
+/// The host window's timers: the pause before starting again, and the
+/// deadline of the step under way.
 const RETRY_TIMER: usize = 1;
-const SLOW_TIMER: usize = 2;
+const DEADLINE_TIMER: usize = 2;
 
 /// Whether the Evergreen WebView2 runtime is installed.
 pub(super) fn runtime_available() -> bool {
@@ -189,13 +218,10 @@ pub(super) struct WebViews {
 }
 
 impl WebViews {
-    /// The views without a controller that WebView2 is not making one for.
+    /// The views waiting for the environment.
     fn waiting(&self) -> Vec<WidgetId> {
-        let without = self
-            .views
-            .iter()
-            .filter(|(_, v)| v.controller.is_none() && !v.creating);
-        without.map(|(id, _)| WidgetId(*id)).collect()
+        let waiting = self.views.iter().filter(|(_, v)| v.stage == Stage::Waiting);
+        waiting.map(|(id, _)| WidgetId(*id)).collect()
     }
 }
 
@@ -209,9 +235,30 @@ fn trouble(shared: &Shared, what: String) {
 enum Env {
     #[default]
     None,
-    Creating,
+    /// WebView2 is starting it: start `attempt`, which fails at `until`.
+    Creating {
+        attempt: u64,
+        until: Instant,
+    },
     Ready(ICoreWebView2Environment),
+    /// WebView2 cannot be started at all.
     Failed,
+}
+
+/// Where a view is in getting a controller.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Stage {
+    /// Waiting for the session's environment, to ask for a controller.
+    Waiting,
+    /// WebView2 is making a controller: start `attempt`, which fails at
+    /// the view's `until`.
+    Creating(u64),
+    /// Pausing before it starts again (`RETRY_TIMER`).
+    BackingOff,
+    /// It has its controller.
+    Ready,
+    /// It gave up: blank, holding nothing, until a new URL.
+    Exhausted,
 }
 
 struct View {
@@ -225,12 +272,17 @@ struct View {
     /// The URL to go back to when the browser starts again: the app's
     /// last, or the one the page went to since.
     last_url: Option<String>,
-    /// WebView2 is making the controller.
-    creating: bool,
-    /// How often the browser was started again for the app's last URL, not
-    /// counting those before a quiet [`CALM`].
+    /// Where it is in getting a controller.
+    stage: Stage,
+    /// The number of its last start (controller attempt).
+    attempt: u64,
+    /// When the step under way fails (its deadline).
+    until: Option<Instant>,
+    /// How often the browser was started again for the app's last URL,
+    /// not counting those before a page that stayed up for [`CALM`].
     retries: u32,
-    last_retry: Option<Instant>,
+    /// When a page last loaded since the browser started.
+    loaded_at: Option<Instant>,
     /// Starts again in all, for the test driver.
     restarts: u32,
     /// Navigations the host started whose `NavigationStarting` has not
@@ -290,9 +342,11 @@ impl View {
             started: false,
             initial_url: None,
             last_url: None,
-            creating: false,
+            stage: Stage::Waiting,
+            attempt: 0,
+            until: None,
             retries: 0,
-            last_retry: None,
+            loaded_at: None,
             restarts: 0,
             host_requests: VecDeque::new(),
             next_request: 1,
@@ -310,12 +364,34 @@ impl View {
     }
 
     /// Back to before the controller existed, keeping what the app asked
-    /// for: its URL and the messages waiting for a load. Returns the old
+    /// for: its URL, and the messages waiting for the load it starts again
+    /// with (the newest the host asked for, else a navigation that had
+    /// committed, else the next): messages for a load that will not come
+    /// are dropped, never handed to another document. Returns the old
     /// controller, to close.
     fn reset(&mut self) -> Option<ICoreWebView2Controller> {
+        let resumed = match (self.host_requests.back(), self.current) {
+            (Some(request), _) => Target::Request(request.id),
+            (None, Some(navigation)) if self.committed => Target::Navigation(navigation),
+            _ => Target::NextLoad,
+        };
+        let before = self.queue.len();
+        self.queue
+            .retain(|(target, _)| *target == resumed || *target == Target::NextLoad);
+        let dropped = before - self.queue.len();
+        if dropped > 0 {
+            eprintln!(
+                "aluminium-windows: a web view starts again; {dropped} message(s) for a \
+                 superseded load dropped"
+            );
+        }
+        for (target, _) in &mut self.queue {
+            *target = Target::NextLoad;
+        }
         self.webview = None;
         self.started = false;
-        self.creating = false;
+        self.until = None;
+        self.loaded_at = None;
         self.initial_url = self.initial_url.take().or_else(|| self.last_url.clone());
         self.host_requests.clear();
         self.current = None;
@@ -323,9 +399,6 @@ impl View {
         self.has_page = false;
         self.decisions.clear();
         self.deferred.clear();
-        for (target, _) in &mut self.queue {
-            *target = Target::NextLoad;
-        }
         self.controller.take()
     }
 
@@ -579,19 +652,37 @@ pub(super) fn create_params(shared: &Rc<Shared>) -> *const c_void {
 pub(super) fn created(shared: &Rc<Shared>, id: WidgetId, host: HWND) {
     let view = View::new(host);
     shared.appliance.web.borrow_mut().views.insert(id.0, view);
-    let env = {
+    start(shared, id);
+}
+
+/// View `id` waits for the environment (`Stage::Waiting`): ask for its
+/// controller once there is one, starting the environment if needed.
+fn start(shared: &Rc<Shared>, id: WidgetId) {
+    let (env, host, until) = {
         let web = shared.appliance.web.borrow();
+        let Some(v) = web.views.get(&id.0).filter(|v| v.stage == Stage::Waiting) else {
+            return;
+        };
         match &web.env {
-            Env::Ready(env) => Some(env.clone()),
-            _ => None,
+            Env::Ready(env) => (Some(env.clone()), v.host, None),
+            Env::Creating { until, .. } => (None, v.host, Some(*until)),
+            Env::None | Env::Failed => (None, v.host, None),
         }
     };
-    match env {
-        Some(env) => create_controller(shared, id, &env),
-        None => ensure_environment(shared),
+    match (env, until) {
+        (Some(env), _) => create_controller(shared, id, &env),
+        // The environment's deadline is watched from each waiting view.
+        (None, Some(until)) => arm(host, DEADLINE_TIMER, until),
+        (None, None) => ensure_environment(shared),
     }
 }
 
+/// Set timer `timer` of `host` to run out at `when`.
+fn arm(host: HWND, timer: usize, when: Instant) {
+    let ms = when.saturating_duration_since(Instant::now()).as_millis();
+    // SAFETY: a timer of a live window of this thread.
+    unsafe { SetTimer(Some(host), timer, (ms as u32).max(1), None) };
+}
 /// The widget is being destroyed: close its controller first.
 pub(super) fn destroyed(shared: &Shared, id: WidgetId) {
     let view = shared.appliance.web.borrow_mut().views.remove(&id.0);
@@ -630,20 +721,39 @@ fn user_data_folder() -> Vec<u16> {
 }
 
 fn ensure_environment(shared: &Rc<Shared>) {
-    {
+    let (attempt, until, waiting) = {
         let mut web = shared.appliance.web.borrow_mut();
         if !matches!(web.env, Env::None) {
             return;
         }
-        web.env = Env::Creating;
+        let attempt = next_attempt();
+        let until = Instant::now() + deadline(ENVIRONMENT_DEADLINE, Step::Environment, attempt);
+        web.env = Env::Creating { attempt, until };
+        let waiting: Vec<HWND> = web
+            .views
+            .values()
+            .filter(|v| v.stage == Stage::Waiting)
+            .map(|v| v.host)
+            .collect();
+        (attempt, until, waiting)
+    };
+    for host in waiting {
+        arm(host, DEADLINE_TIMER, until);
     }
     // WebView2 needs a single-threaded apartment on this thread.
     super::util::session_com(shared);
     let weak = Rc::downgrade(shared);
     let handler =
         CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(move |result, env| {
+            #[cfg(test)]
+            if let Some((result, env)) = test_hooks::environment(&weak, attempt, result, env) {
+                if let Some(shared) = weak.upgrade() {
+                    protect(&shared, || environment_ready(&shared, attempt, result, env));
+                }
+            }
+            #[cfg(not(test))]
             if let Some(shared) = weak.upgrade() {
-                protect(&shared, || environment_ready(&shared, result, env));
+                protect(&shared, || environment_ready(&shared, attempt, result, env));
             }
             Ok(())
         }));
@@ -664,27 +774,50 @@ fn ensure_environment(shared: &Rc<Shared>) {
     }
 }
 
+/// A number for a new start, unique in the process.
+fn next_attempt() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// A step of a start, for its deadline.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Step {
+    Environment,
+    Controller,
+}
+
+/// The deadline of start `attempt` of `step` (a test may shorten one
+/// whose answer it holds back).
+fn deadline(normal: Duration, _step: Step, _attempt: u64) -> Duration {
+    #[cfg(test)]
+    if let Some(short) = test_hooks::deadline(_step, _attempt) {
+        return short;
+    }
+    normal
+}
+
 fn environment_ready(
     shared: &Rc<Shared>,
+    attempt: u64,
     result: windows::core::Result<()>,
     env: Option<ICoreWebView2Environment>,
 ) {
+    let current = matches!(
+        shared.appliance.web.borrow().env,
+        Env::Creating { attempt: a, .. } if a == attempt
+    );
+    if !current {
+        // A start that missed its deadline, or was replaced: its answer
+        // belongs to no view.
+        eprintln!("aluminium-windows: a late WebView2 environment is dropped");
+        return;
+    }
     let env = match (result, env) {
         (Ok(()), Some(env)) => env,
         (result, _) => {
             let what = format!("the WebView2 environment failed: {result:?}");
-            let waiting = {
-                let mut web = shared.appliance.web.borrow_mut();
-                web.env = Env::None;
-                web.waiting()
-            };
-            let mut again = false;
-            for id in waiting {
-                again |= restart(shared, id, &what, code(&result));
-            }
-            if !again {
-                shared.appliance.web.borrow_mut().env = Env::Failed;
-            }
+            environment_failed(shared, &what, code(&result));
             return;
         }
     };
@@ -698,22 +831,44 @@ fn environment_ready(
     }
 }
 
-fn create_controller(shared: &Rc<Shared>, id: WidgetId, env: &ICoreWebView2Environment) {
-    let host = match shared.appliance.web.borrow_mut().views.get_mut(&id.0) {
-        Some(v) => {
-            v.creating = true;
-            v.host
-        }
-        None => return,
+/// The environment's start failed: each view waiting for it has failed a
+/// start.
+fn environment_failed(shared: &Rc<Shared>, why: &str, code: Option<HRESULT>) {
+    let waiting = {
+        let mut web = shared.appliance.web.borrow_mut();
+        web.env = Env::None;
+        web.waiting()
     };
-    // SAFETY: a timer of a live window of this thread.
-    unsafe { SetTimer(Some(host), SLOW_TIMER, SLOW_MS, None) };
+    for id in waiting {
+        restart(shared, id, why, code);
+    }
+}
+
+fn create_controller(shared: &Rc<Shared>, id: WidgetId, env: &ICoreWebView2Environment) {
+    let (host, attempt, until) = match shared.appliance.web.borrow_mut().views.get_mut(&id.0) {
+        Some(v) if v.stage == Stage::Waiting => {
+            let attempt = next_attempt();
+            let until = Instant::now() + deadline(CONTROLLER_DEADLINE, Step::Controller, attempt);
+            v.stage = Stage::Creating(attempt);
+            v.attempt = attempt;
+            v.until = Some(until);
+            (v.host, attempt, until)
+        }
+        _ => return,
+    };
+    arm(host, DEADLINE_TIMER, until);
     let weak = Rc::downgrade(shared);
     let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
         move |result, controller| {
+            #[cfg(test)]
+            let Some((result, controller)) =
+                test_hooks::controller(&weak, id, attempt, result, controller)
+            else {
+                return Ok(());
+            };
             match weak.upgrade() {
                 Some(shared) => protect(&shared, || {
-                    controller_ready(&shared, id, result, controller)
+                    controller_ready(&shared, id, attempt, result, controller)
                 }),
                 None => {
                     if let Some(controller) = controller {
@@ -737,29 +892,40 @@ fn code(result: &windows::core::Result<()>) -> Option<HRESULT> {
     result.as_ref().err().map(|e| e.code())
 }
 
-/// View `id` has lost its browser, or WebView2 refused it one: start again
-/// from a new environment after a pause, unless that cannot help or was
-/// tried often enough. Returns whether it starts again.
+/// View `id` has lost its browser, or WebView2 refused it one or did not
+/// make it in time: start again from a new environment after a pause,
+/// unless that cannot help or was tried often enough. Returns whether it
+/// starts again.
 fn restart(shared: &Rc<Shared>, id: WidgetId, why: &str, code: Option<HRESULT>) -> bool {
     let (controller, host, pause) = {
         let mut web = shared.appliance.web.borrow_mut();
         let Some(v) = web.views.get_mut(&id.0) else {
             return false;
         };
-        let controller = v.reset();
-        if v.last_retry.is_some_and(|t| t.elapsed() > CALM) {
+        if v.stage == Stage::Exhausted {
+            return false;
+        }
+        if fresh_allowance(v.loaded_at, Instant::now()) {
             v.retries = 0;
         }
+        let controller = v.reset();
         let pause = retry_pause(v.retries, code);
         match pause {
             Some(_) => {
                 v.retries += 1;
                 v.restarts += 1;
-                v.last_retry = Some(Instant::now());
+                v.stage = Stage::BackingOff;
             }
             None => {
+                v.stage = Stage::Exhausted;
                 v.failed = true;
-                v.drop_waiting(Target::NextLoad, "failed");
+                let dropped = std::mem::take(&mut v.queue).len();
+                if dropped > 0 {
+                    eprintln!(
+                        "aluminium-windows: a web view gave up; {dropped} waiting message(s) \
+                         dropped"
+                    );
+                }
             }
         }
         let host = v.host;
@@ -776,7 +942,8 @@ fn restart(shared: &Rc<Shared>, id: WidgetId, why: &str, code: Option<HRESULT>) 
         if let Some(controller) = controller {
             let _ = controller.Close();
         }
-        let _ = KillTimer(Some(host), SLOW_TIMER);
+        let _ = KillTimer(Some(host), DEADLINE_TIMER);
+        let _ = KillTimer(Some(host), RETRY_TIMER);
         if let Some(ms) = pause {
             SetTimer(Some(host), RETRY_TIMER, ms, None);
         }
@@ -788,6 +955,12 @@ fn restart(shared: &Rc<Shared>, id: WidgetId, why: &str, code: Option<HRESULT>) 
     pause.is_some()
 }
 
+/// Whether a view whose page loaded at `loaded_at` has a new allowance of
+/// starts at `now`: the page stayed up for [`CALM`].
+fn fresh_allowance(loaded_at: Option<Instant>, now: Instant) -> bool {
+    loaded_at.is_some_and(|t| now.saturating_duration_since(t) >= CALM)
+}
+
 /// The pause before a view that has started its browser again `retries`
 /// times does so once more, after an error `code`; `None`: it gives up.
 fn retry_pause(retries: u32, code: Option<HRESULT>) -> Option<u32> {
@@ -797,42 +970,75 @@ fn retry_pause(retries: u32, code: Option<HRESULT>) -> Option<u32> {
 
 /// A timer of web view host `host` ran out.
 fn timer(shared: &Rc<Shared>, host: HWND, timer: usize) {
-    if timer != RETRY_TIMER && timer != SLOW_TIMER {
+    if timer != RETRY_TIMER && timer != DEADLINE_TIMER {
         return;
     }
     // SAFETY: a timer of this live window.
     let _ = unsafe { KillTimer(Some(host), timer) };
-    let (id, creating, env) = {
-        let web = shared.appliance.web.borrow();
-        let Some((id, v)) = web.views.iter().find(|(_, v)| v.host == host) else {
-            return;
-        };
-        let env = match &web.env {
-            Env::Ready(env) => Some(env.clone()),
+    let (id, stage, until, env_until) = {
+        let mut web = shared.appliance.web.borrow_mut();
+        let env_until = match &web.env {
+            Env::Creating { until, .. } => Some(*until),
             _ => None,
         };
-        (WidgetId(*id), v.creating, env)
+        let Some((id, v)) = web.views.iter_mut().find(|(_, v)| v.host == host) else {
+            return;
+        };
+        // A pause runs out: the view waits for the environment again. A
+        // pause timer of an earlier stage does nothing.
+        if timer == RETRY_TIMER && v.stage == Stage::BackingOff {
+            v.stage = Stage::Waiting;
+        }
+        (WidgetId(*id), v.stage, v.until, env_until)
     };
-    match (timer, env) {
-        (SLOW_TIMER, _) if creating => eprintln!(
-            "aluminium-windows: WebView2 has not made a web view's controller in {} s; \
-             still waiting",
-            SLOW_MS / 1000
-        ),
-        (RETRY_TIMER, Some(env)) if !creating => create_controller(shared, id, &env),
-        (RETRY_TIMER, None) => ensure_environment(shared),
+    let now = Instant::now();
+    match (timer, stage) {
+        (RETRY_TIMER, Stage::Waiting) => start(shared, id),
+        (DEADLINE_TIMER, Stage::Creating(_)) => match until {
+            Some(until) if until > now => arm(host, DEADLINE_TIMER, until),
+            _ => {
+                let what = format!(
+                    "WebView2 did not make a web view's controller in {} s",
+                    CONTROLLER_DEADLINE.as_secs()
+                );
+                restart(shared, id, &what, None);
+            }
+        },
+        (DEADLINE_TIMER, Stage::Waiting) => match env_until {
+            Some(until) if until > now => arm(host, DEADLINE_TIMER, until),
+            Some(_) => {
+                let what = format!(
+                    "WebView2 did not start its environment in {} s",
+                    ENVIRONMENT_DEADLINE.as_secs()
+                );
+                environment_failed(shared, &what, None);
+            }
+            None => {}
+        },
         _ => {}
     }
 }
 
-/// A WebView2 process ended. Without the browser process nothing of the
-/// view works any more; WebView2 restarts or reports the others itself.
-fn process_failed(shared: &Rc<Shared>, id: WidgetId, args: ICoreWebView2ProcessFailedEventArgs) {
+/// A WebView2 process of view `id`'s start `attempt` ended. Without the
+/// browser process nothing of the view works any more; WebView2 restarts
+/// or reports the others itself.
+fn process_failed(
+    shared: &Rc<Shared>,
+    id: WidgetId,
+    attempt: u64,
+    args: ICoreWebView2ProcessFailedEventArgs,
+) {
     let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
     // SAFETY: an out-parameter of a live event's arguments.
     let known = unsafe { args.ProcessFailedKind(&mut kind) }.is_ok();
-    let shown = webview(shared, id).is_some();
-    if known && shown && kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED {
+    let current = shared
+        .appliance
+        .web
+        .borrow()
+        .views
+        .get(&id.0)
+        .is_some_and(|v| v.stage == Stage::Ready && v.attempt == attempt);
+    if known && current && kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED {
         restart(shared, id, "a web view's browser process exited", None);
     }
 }
@@ -851,26 +1057,36 @@ fn protect(shared: &Rc<Shared>, body: impl FnOnce()) {
 fn controller_ready(
     shared: &Rc<Shared>,
     id: WidgetId,
+    attempt: u64,
     result: windows::core::Result<()>,
     controller: Option<ICoreWebView2Controller>,
 ) {
+    let host = {
+        let web = shared.appliance.web.borrow();
+        match web.views.get(&id.0) {
+            Some(v) if v.stage == Stage::Creating(attempt) => Some(v.host),
+            _ => None,
+        }
+    };
+    let Some(host) = host else {
+        // Destroyed meanwhile, or a start that missed its deadline or was
+        // replaced: the answer belongs to no view now.
+        if let Some(controller) = controller {
+            eprintln!("aluminium-windows: a late WebView2 controller is dropped");
+            // SAFETY: a controller of this thread.
+            let _ = unsafe { controller.Close() };
+        }
+        return;
+    };
     let Some(controller) = controller.filter(|_| result.is_ok()) else {
         let what = format!("WebView2 controller failed: {result:?}");
         restart(shared, id, &what, code(&result));
         return;
     };
-    let host = match shared.appliance.web.borrow_mut().views.get_mut(&id.0) {
-        Some(v) => {
-            v.creating = false;
-            v.host
-        }
-        None => {
-            // Destroyed while the controller was being made.
-            // SAFETY: a controller of this thread.
-            let _ = unsafe { controller.Close() };
-            return;
-        }
-    };
+    if let Some(v) = shared.appliance.web.borrow_mut().views.get_mut(&id.0) {
+        v.stage = Stage::Ready;
+        v.until = None;
+    }
     // SAFETY: a controller of this thread.
     let webview = match unsafe { controller.CoreWebView2() } {
         Ok(webview) => webview,
@@ -887,10 +1103,16 @@ fn controller_ready(
         if let Ok(settings) = webview.Settings() {
             let _ = settings.SetIsStatusBarEnabled(false);
         }
-        let _ = KillTimer(Some(host), SLOW_TIMER);
+        let _ = KillTimer(Some(host), DEADLINE_TIMER);
         let mut token = 0i64;
+        let failed = weak.clone();
         let _ = webview.add_ProcessFailed(
-            &ProcessFailedEventHandler::create(handler(&weak, id, process_failed)),
+            &ProcessFailedEventHandler::create(Box::new(move |_sender, args| {
+                if let (Some(shared), Some(args)) = (failed.upgrade(), args) {
+                    protect(&shared, || process_failed(&shared, id, attempt, args));
+                }
+                Ok(())
+            })),
             &mut token,
         );
         let _ = webview.add_NavigationStarting(
@@ -1028,23 +1250,30 @@ fn started(shared: &Rc<Shared>, id: WidgetId) {
 // Props and mutations
 // ---------------------------------------------------------------------------
 
-/// `Prop::Url`: navigate there without asking.
+/// `Prop::Url`: navigate there without asking. A new URL has a new
+/// allowance of starts; a view that gave up starts again for it.
 pub(super) fn set_url(shared: &Rc<Shared>, id: WidgetId, url: String) {
-    let ready = {
+    let (ready, revive) = {
         let mut web = shared.appliance.web.borrow_mut();
         let Some(v) = web.views.get_mut(&id.0) else {
             return;
         };
         v.last_url = Some(url.clone());
         v.retries = 0;
+        let revive = v.stage == Stage::Exhausted;
+        if revive {
+            v.stage = Stage::Waiting;
+        }
         if !v.started {
             // A newer URL replaces one that has not started.
             v.initial_url = Some(url.clone());
             v.failed = false;
         }
-        v.started
+        (v.started, revive)
     };
-    if ready {
+    if revive {
+        start(shared, id);
+    } else if ready {
         navigate(shared, id, url);
     }
 }
@@ -1114,6 +1343,13 @@ pub(super) fn post_message(shared: &Shared, id: WidgetId, message: String) {
         let Some(v) = web.views.get_mut(&id.0) else {
             return;
         };
+        if v.stage == Stage::Exhausted {
+            eprintln!(
+                "aluminium-windows: web view {} gave up starting; message dropped",
+                id.0
+            );
+            return;
+        }
         if v.loading() {
             let target = v.target();
             v.queue.push((target, message));
@@ -1269,10 +1505,13 @@ fn content_loading(shared: &Rc<Shared>, id: WidgetId, args: ICoreWebView2Content
     }
 }
 
-/// Remember where the page went, for a browser that starts again.
+/// Remember where the page went, for a browser that starts again (a URL
+/// the app asked for since, not started yet, still wins).
 fn went_to(shared: &Shared, id: WidgetId, url: &str) {
     if let Some(v) = shared.appliance.web.borrow_mut().views.get_mut(&id.0) {
-        v.last_url = Some(url.to_owned());
+        if v.host_requests.is_empty() {
+            v.last_url = Some(url.to_owned());
+        }
     }
 }
 
@@ -1356,6 +1595,7 @@ fn navigation_completed(
         if success.as_bool() {
             v.has_page = true;
             v.failed = false;
+            v.loaded_at.get_or_insert_with(Instant::now);
             let messages = v.take(target);
             v.webview.clone().map(|w| (w, messages))
         } else {
@@ -1593,9 +1833,20 @@ pub(super) fn is_idle(shared: &Shared, id: WidgetId) -> bool {
         .is_some_and(|v| !v.loading() && (v.has_page || v.failed))
 }
 
-/// What WebView2 refused, if it did: then a page may never come.
-pub(super) fn refusal(shared: &Shared) -> Option<String> {
-    shared.appliance.web.borrow().trouble.clone()
+/// Why view `id` will get no page unless the app acts, if so: WebView2
+/// is unavailable to the session, or the view gave up starting. (Another
+/// view giving up says nothing about this one.)
+pub(super) fn refusal(shared: &Shared, id: WidgetId) -> Option<String> {
+    let web = shared.appliance.web.borrow();
+    let gave_up = web
+        .views
+        .get(&id.0)
+        .is_some_and(|v| v.stage == Stage::Exhausted);
+    (gave_up || matches!(web.env, Env::Failed)).then(|| {
+        web.trouble
+            .clone()
+            .unwrap_or_else(|| "the web view gave up starting".into())
+    })
 }
 
 /// How often widget `id` started its browser again.
@@ -1605,16 +1856,164 @@ pub(super) fn restarts(shared: &Shared, id: WidgetId) -> u32 {
     web.views.get(&id.0).map_or(0, |v| v.restarts)
 }
 
+/// Whether widget `id` gave up starting (test driver).
+#[cfg(test)]
+pub(super) fn gave_up(shared: &Shared, id: WidgetId) -> bool {
+    let web = shared.appliance.web.borrow();
+    web.views
+        .get(&id.0)
+        .is_some_and(|v| v.stage == Stage::Exhausted)
+}
+
+/// How many messages widget `id` holds for a load (test driver).
+#[cfg(test)]
+pub(super) fn queued(shared: &Shared, id: WidgetId) -> usize {
+    let web = shared.appliance.web.borrow();
+    web.views.get(&id.0).map_or(0, |v| v.queue.len())
+}
+
+/// For this crate's tests: hold back or refuse WebView2's answers.
+#[cfg(test)]
+pub(super) mod test_hooks {
+    use super::*;
+    use std::cell::RefCell;
+
+    /// What the next starts meet.
+    #[derive(Default)]
+    struct Hooks {
+        /// Environment answers to hold back, and their deadline.
+        environments: u32,
+        /// Controller answers to hold back, and their deadline.
+        controllers: u32,
+        /// The deadline of a start whose answer is held back.
+        deadline: Duration,
+        /// Controller answers to turn into a refusal (`E_ABORT`).
+        refusals: u32,
+        /// The answers held back, to deliver late.
+        held: Vec<Box<dyn FnOnce()>>,
+        /// The starts whose answers are to be held back.
+        holding: std::collections::HashSet<u64>,
+    }
+
+    thread_local! {
+        static HOOKS: RefCell<Hooks> = RefCell::default();
+    }
+
+    /// Hold back the next `environments` environment answers and the next
+    /// `controllers` controller answers; those starts get `deadline`.
+    pub(in crate::win32) fn withhold(environments: u32, controllers: u32, deadline: Duration) {
+        HOOKS.with(|h| {
+            let mut h = h.borrow_mut();
+            h.environments = environments;
+            h.controllers = controllers;
+            h.deadline = deadline;
+        });
+    }
+
+    /// Turn the next `count` controller answers into refusals.
+    pub(in crate::win32) fn refuse(count: u32) {
+        HOOKS.with(|h| h.borrow_mut().refusals = count);
+    }
+
+    /// Deliver the answers held back, late; how many there were.
+    pub(in crate::win32) fn deliver_held() -> usize {
+        let held = HOOKS.with(|h| std::mem::take(&mut h.borrow_mut().held));
+        let count = held.len();
+        for answer in held {
+            answer();
+        }
+        count
+    }
+
+    /// The deadline of start `attempt` of `step`, if its answer is to be
+    /// held back.
+    pub(super) fn deadline(step: Step, attempt: u64) -> Option<Duration> {
+        HOOKS.with(|h| {
+            let mut h = h.borrow_mut();
+            let left = match step {
+                Step::Environment => &mut h.environments,
+                Step::Controller => &mut h.controllers,
+            };
+            if *left == 0 {
+                return None;
+            }
+            *left -= 1;
+            h.holding.insert(attempt);
+            Some(h.deadline)
+        })
+    }
+
+    /// An environment answer: passed on, or held back.
+    pub(super) fn environment(
+        weak: &Weak<Shared>,
+        attempt: u64,
+        result: windows::core::Result<()>,
+        env: Option<ICoreWebView2Environment>,
+    ) -> Option<(windows::core::Result<()>, Option<ICoreWebView2Environment>)> {
+        HOOKS.with(|h| {
+            let mut h = h.borrow_mut();
+            if !h.holding.remove(&attempt) {
+                return Some((result, env));
+            }
+            let weak = weak.clone();
+            h.held.push(Box::new(move || {
+                if let Some(shared) = weak.upgrade() {
+                    protect(&shared, || environment_ready(&shared, attempt, result, env));
+                }
+            }));
+            None
+        })
+    }
+
+    /// A controller answer: passed on, refused, or held back.
+    #[allow(clippy::type_complexity)]
+    pub(super) fn controller(
+        weak: &Weak<Shared>,
+        id: WidgetId,
+        attempt: u64,
+        result: windows::core::Result<()>,
+        controller: Option<ICoreWebView2Controller>,
+    ) -> Option<(windows::core::Result<()>, Option<ICoreWebView2Controller>)> {
+        HOOKS.with(|h| {
+            let mut h = h.borrow_mut();
+            if h.refusals > 0 {
+                h.refusals -= 1;
+                if let Some(controller) = controller {
+                    // SAFETY: a controller of this thread, refused.
+                    let _ = unsafe { controller.Close() };
+                }
+                return Some((Err(HRESULT(0x8000_4004_u32 as i32).into()), None));
+            }
+            if !h.holding.remove(&attempt) {
+                return Some((result, controller));
+            }
+            let weak = weak.clone();
+            h.held.push(Box::new(move || {
+                if let Some(shared) = weak.upgrade() {
+                    protect(&shared, || {
+                        controller_ready(&shared, id, attempt, result, controller)
+                    });
+                }
+            }));
+            None
+        })
+    }
+}
+
 /// How far widget `id`'s first page has come.
 pub(super) fn stage(shared: &Shared, id: WidgetId) -> &'static str {
     let web = shared.appliance.web.borrow();
     match (&web.env, web.views.get(&id.0)) {
         (_, None) => "there is no such web view",
-        (Env::None, _) => "WebView2 was not started",
-        (Env::Creating, _) => "WebView2 is still starting its environment",
+        (_, Some(v)) if v.stage == Stage::Exhausted => "the web view gave up starting",
+        (_, Some(v)) if v.stage == Stage::BackingOff => "the web view is about to start again",
         (Env::Failed, _) => "WebView2's environment failed",
-        (Env::Ready(_), Some(v)) if v.controller.is_none() => {
+        (_, Some(v)) if matches!(v.stage, Stage::Creating(_)) => {
             "WebView2 is still making the view's controller"
+        }
+        (Env::None, Some(v)) if v.stage == Stage::Waiting => "WebView2 was not started",
+        (Env::Creating { .. }, Some(v)) if v.stage == Stage::Waiting => {
+            "WebView2 is still starting its environment"
         }
         (_, Some(v)) if !v.started => "WebView2 is still installing the page API",
         (_, Some(v)) if v.loading() => "the page is still loading",
@@ -1675,6 +2074,88 @@ pub(super) fn execute(
 mod tests {
     use super::canonical;
     use super::{retry_pause, ERROR_INVALID_STATE, HRESULT, RETRIES};
+
+    /// Starting again, a view keeps only the messages for the load it
+    /// starts with: the newest the host asked for (or a navigation that
+    /// had committed), and those for the next load.
+    #[test]
+    fn a_view_that_starts_again_keeps_only_the_messages_for_its_page() {
+        use super::{HostRequest, Target, View};
+        use windows::Win32::Foundation::HWND;
+        let mut v = View::new(HWND::default());
+        v.started = true;
+        for (id, url) in [(1, "https://a.example/"), (2, "https://b.example/")] {
+            v.host_requests.push_back(HostRequest {
+                id,
+                url: url.into(),
+            });
+        }
+        v.current = Some(7);
+        v.queue = vec![
+            (Target::Navigation(7), "for the page under way".into()),
+            (Target::Request(1), "for A".into()),
+            (Target::NextLoad, "for the next".into()),
+            (Target::Request(2), "for B".into()),
+        ];
+        v.last_url = Some("https://b.example/".into());
+        v.reset();
+        let kept: Vec<(Target, &str)> = v.queue.iter().map(|(t, m)| (*t, m.as_str())).collect();
+        assert_eq!(
+            kept,
+            [
+                (Target::NextLoad, "for the next"),
+                (Target::NextLoad, "for B")
+            ]
+        );
+        assert_eq!(v.initial_url.as_deref(), Some("https://b.example/"));
+
+        // No request pending: a committed navigation is what comes back.
+        let mut v = View::new(HWND::default());
+        v.current = Some(9);
+        v.committed = true;
+        v.queue = vec![
+            (Target::Navigation(9), "for the page".into()),
+            (Target::Navigation(8), "for an older one".into()),
+        ];
+        v.reset();
+        assert_eq!(v.queue, [(Target::NextLoad, "for the page".to_string())]);
+        // Not committed: the old page comes back, and the message was not
+        // for it.
+        let mut v = View::new(HWND::default());
+        v.current = Some(9);
+        v.queue = vec![(Target::Navigation(9), "for a page that never came".into())];
+        v.reset();
+        assert!(v.queue.is_empty());
+    }
+
+    /// A page that loaded and stayed up a minute has a new allowance; one
+    /// that did not, or never loaded, does not.
+    #[test]
+    fn only_a_page_that_stayed_up_a_minute_has_a_new_allowance() {
+        use super::{fresh_allowance, CALM};
+        use std::time::{Duration, Instant};
+        let now = Instant::now() + CALM * 2;
+        assert!(fresh_allowance(Some(now - CALM), now));
+        assert!(!fresh_allowance(
+            Some(now - CALM + Duration::from_secs(1)),
+            now
+        ));
+        assert!(!fresh_allowance(None, now));
+    }
+
+    /// The test driver's wait is the backend's worst case: every start
+    /// missing both deadlines, with the pauses, then the load.
+    #[test]
+    fn the_longest_start_follows_from_the_deadlines() {
+        use super::{
+            CONTROLLER_DEADLINE, ENVIRONMENT_DEADLINE, PAGE_WITHIN, RETRY_MS, START_WITHIN,
+        };
+        use std::time::Duration;
+        let starts = (RETRIES + 1) * (ENVIRONMENT_DEADLINE + CONTROLLER_DEADLINE);
+        let pauses: u32 = (0..RETRIES).map(|n| RETRY_MS << n).sum();
+        assert_eq!(START_WITHIN, starts + Duration::from_millis(pauses.into()));
+        assert!(PAGE_WITHIN > START_WITHIN);
+    }
 
     #[test]
     fn a_refused_view_starts_again_a_few_times_with_longer_pauses() {

@@ -83,6 +83,9 @@ pub(super) struct ImageData {
     /// Pixel size `hbitmap` was rendered at; a SetFrame that changes it
     /// (including via a DPI switch) triggers a re-render.
     pub(super) size_px: (i32, i32),
+    /// The colour `hbitmap` was composed over: what lies behind changing
+    /// (a card's fill) triggers a re-render too.
+    pub(super) behind: Option<aluminium_core::protocol::Rgba>,
 }
 
 /// Extra bookkeeping for `RadioGroup` widgets.
@@ -305,9 +308,12 @@ pub(super) struct State {
     /// `ScrollToVisible` requests of the batch being applied, revealed
     /// once its frames are flushed (`frames::scroll_to_visible`).
     pub(super) reveal: Vec<WidgetId>,
-    /// Widgets lifted above the earlier siblings they overlap
+    /// Widgets that overlap earlier siblings, and so paint over them
     /// (`order::stack_overlaps`).
     pub(super) lifted: std::collections::HashSet<u64>,
+    /// The parts of their windows that widgets leave to lifted siblings
+    /// after them (their window regions' holes, in their own pixels).
+    pub(super) cuts: HashMap<u64, Vec<(i32, i32, i32, i32)>>,
     /// The widgets under each native parent in document (core) order, kept
     /// by `order::place`; their z-order may differ once overlaps are
     /// lifted.

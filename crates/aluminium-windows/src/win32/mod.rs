@@ -115,6 +115,7 @@ mod text;
 mod tooltip;
 mod transactions;
 mod tray;
+mod ui_thread;
 mod uia;
 mod uia_choice;
 mod uia_provider;
@@ -293,6 +294,7 @@ impl Session {
                 backdrops: HashMap::new(),
                 reveal: Vec::new(),
                 lifted: Default::default(),
+                cuts: Default::default(),
                 top_order: Default::default(),
                 restack: Default::default(),
                 stack_passes: 0,

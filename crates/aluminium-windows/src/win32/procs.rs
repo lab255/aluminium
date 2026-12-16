@@ -790,6 +790,10 @@ pub(super) fn handle_top_level(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> Option<LRESULT> {
+    // An accessibility object's work, from another thread.
+    if msg == super::ui_thread::run_message() {
+        return Some(super::ui_thread::run(lparam));
+    }
     let broadcast = shared.state.borrow().broadcast_hwnd;
     if hwnd == broadcast {
         if let Some(result) = super::lifecycle::broadcast_message(shared, msg, wparam) {

@@ -26,7 +26,7 @@
 //! type (the dump's web area): UIA reports a plain window as a pane, and
 //! its MSAA role annotation does not change the control type.
 
-use std::rc::{Rc, Weak};
+use std::rc::Rc;
 
 use aluminium_core::protocol::{AccessibilityRole, WidgetId};
 use windows::core::{implement, IUnknown, IUnknownImpl, Interface, Result, BSTR};
@@ -49,16 +49,16 @@ use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 use super::a11y::{effectively_hidden, HEADING_CONTROL_TYPE};
 use super::state::Shared;
+use super::ui_thread::{on_ui, session_ref, SessionRef};
 use super::util::key;
 
-/// The heading provider. UIA calls it on the UI thread
-/// (`ProviderOptions_UseComThreading` in this single-threaded apartment),
-/// where the session state lives.
+/// The heading provider. It holds plain data; each call reads the widget
+/// on the UI thread (`ui_thread.rs`), whichever thread COM calls it on.
 #[implement(IRawElementProviderSimple, IInvokeProvider, Agile = false)]
 struct HeadingProvider {
     /// The heading's window.
     hwnd: isize,
-    shared: Weak<Shared>,
+    session: SessionRef,
     /// What the window is: a heading, or a web view's host.
     role: Role,
 }
@@ -74,16 +74,50 @@ impl HeadingProvider {
         HWND(self.hwnd as *mut _)
     }
 
-    /// Read the widget's current state, while the session and widget live.
-    fn with_widget<T>(&self, f: impl FnOnce(&Shared, WidgetId) -> T) -> Option<T> {
-        let shared = self.shared.upgrade()?;
-        let id = shared
-            .state
-            .borrow()
-            .widget_ids
-            .get(&key(self.hwnd()))
-            .copied()?;
-        Some(f(&shared, id))
+    /// Read the widget's current state on the UI thread: `Err` if the
+    /// window or the session is gone, `Ok(None)` if the window has no
+    /// widget.
+    fn with_widget<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&Shared, WidgetId) -> T + Send + 'static,
+    ) -> Result<Option<T>> {
+        let hwnd = self.hwnd;
+        on_ui(self.session, self.hwnd(), move |shared| {
+            let id = shared
+                .state
+                .try_borrow()
+                .ok()?
+                .widget_ids
+                .get(&key(HWND(hwnd as *mut _)))
+                .copied()?;
+            Some(f(shared, id))
+        })
+        .ok_or_else(gone)
+    }
+}
+
+/// The error for an element whose window or session is gone.
+pub(super) fn gone() -> windows::core::Error {
+    windows::core::HRESULT(windows::Win32::UI::Accessibility::UIA_E_ELEMENTNOTAVAILABLE as i32)
+        .into()
+}
+
+/// A property value, as the UI thread hands it over.
+enum Value {
+    Empty,
+    Int(i32),
+    Bool(bool),
+    Text(String),
+}
+
+impl From<Value> for VARIANT {
+    fn from(value: Value) -> VARIANT {
+        match value {
+            Value::Empty => VARIANT::default(),
+            Value::Int(v) => VARIANT::from(v),
+            Value::Bool(v) => VARIANT::from(v),
+            Value::Text(v) => text(&v),
+        }
     }
 }
 
@@ -109,7 +143,7 @@ impl IRawElementProviderSimple_Impl for HeadingProvider_Impl {
                     .widgets
                     .get(&id.0)
                     .is_some_and(|w| w.clickable)
-            })
+            })?
             .unwrap_or(false);
         if pattern == UIA_InvokePatternId && clickable && self.role == Role::Heading {
             let invoke: IInvokeProvider = self.to_interface();
@@ -120,34 +154,35 @@ impl IRawElementProviderSimple_Impl for HeadingProvider_Impl {
     }
 
     fn GetPropertyValue(&self, property: UIA_PROPERTY_ID) -> Result<VARIANT> {
-        let value = self.with_widget(|shared, id| {
+        let role = self.role;
+        let value = self.with_widget(move |shared, id| {
             let st = shared.state.borrow();
             let Some(w) = st.widgets.get(&id.0) else {
-                return VARIANT::default();
+                return Value::Empty;
             };
             match property {
-                p if p == UIA_HeadingLevelPropertyId && self.role == Role::Heading => {
-                    VARIANT::from(HeadingLevel1.0)
+                p if p == UIA_HeadingLevelPropertyId && role == Role::Heading => {
+                    Value::Int(HeadingLevel1.0)
                 }
-                p if p == UIA_ControlTypePropertyId => VARIANT::from(match self.role {
+                p if p == UIA_ControlTypePropertyId => Value::Int(match role {
                     Role::Heading => UIA_TextControlTypeId.0,
                     Role::WebArea => UIA_DocumentControlTypeId.0,
                 }),
-                p if p == UIA_LocalizedControlTypePropertyId && self.role == Role::Heading => {
-                    text(HEADING_CONTROL_TYPE)
+                p if p == UIA_LocalizedControlTypePropertyId && role == Role::Heading => {
+                    Value::Text(HEADING_CONTROL_TYPE.to_string())
                 }
-                p if p == UIA_NamePropertyId => text(&w.a11y.label),
-                p if p == UIA_HelpTextPropertyId => text(&w.a11y.help),
-                p if p == UIA_AutomationIdPropertyId => text(&w.a11y.identifier),
+                p if p == UIA_NamePropertyId => Value::Text(w.a11y.label.clone()),
+                p if p == UIA_HelpTextPropertyId => Value::Text(w.a11y.help.clone()),
+                p if p == UIA_AutomationIdPropertyId => Value::Text(w.a11y.identifier.clone()),
                 p if p == UIA_IsControlElementPropertyId || p == UIA_IsContentElementPropertyId => {
-                    VARIANT::from(!effectively_hidden(&st, id))
+                    Value::Bool(!effectively_hidden(&st, id))
                 }
-                p if p == UIA_IsRequiredForFormPropertyId => VARIANT::from(w.a11y.required),
+                p if p == UIA_IsRequiredForFormPropertyId => Value::Bool(w.a11y.required),
                 // Empty: UIA asks the host provider.
-                _ => VARIANT::default(),
+                _ => Value::Empty,
             }
-        });
-        Ok(value.unwrap_or_default())
+        })?;
+        Ok(value.unwrap_or(Value::Empty).into())
     }
 
     fn HostRawElementProvider(&self) -> Result<IRawElementProviderSimple> {
@@ -176,7 +211,7 @@ impl IInvokeProvider_Impl for HeadingProvider_Impl {
 #[implement(IRawElementProviderSimple, IRangeValueProvider, Agile = false)]
 struct RangeProvider {
     hwnd: isize,
-    shared: Weak<Shared>,
+    session: SessionRef,
 }
 
 /// What a range provider reports, read from the widget.
@@ -199,26 +234,36 @@ impl RangeProvider {
         HWND(self.hwnd as *mut _)
     }
 
-    fn state(&self) -> Option<RangeState> {
-        let shared = self.shared.upgrade()?;
-        let st = shared.state.borrow();
-        let id = *st.widget_ids.get(&key(self.hwnd()))?;
-        let w = st.widgets.get(&id.0)?;
-        let (min, max) = w.a11y.themed.range?;
-        Some(RangeState {
-            role: range_role(w.a11y.role)?,
-            value: w.a11y.themed.value.unwrap_or(min),
-            min,
-            max,
-            enabled: w.a11y.themed.enabled,
-            indeterminate: w.indeterminate,
-            label: w.a11y.label.clone(),
-            help: w.a11y.help.clone(),
-            identifier: w.a11y.identifier.clone(),
-            shown: !effectively_hidden(&st, id),
-            required: w.a11y.required,
+    /// The widget's range state, read on the UI thread: `Err` if the
+    /// window or the session is gone, `Ok(None)` if it is no range now.
+    fn state(&self) -> Result<Option<RangeState>> {
+        let hwnd = self.hwnd;
+        on_ui(self.session, self.hwnd(), move |shared| {
+            range_state(shared, HWND(hwnd as *mut _))
         })
+        .ok_or_else(gone)
     }
+}
+
+/// Range widget `hwnd`'s state (on the UI thread).
+fn range_state(shared: &Shared, hwnd: HWND) -> Option<RangeState> {
+    let st = shared.state.try_borrow().ok()?;
+    let id = *st.widget_ids.get(&key(hwnd))?;
+    let w = st.widgets.get(&id.0)?;
+    let (min, max) = w.a11y.themed.range?;
+    Some(RangeState {
+        role: range_role(w.a11y.role)?,
+        value: w.a11y.themed.value.unwrap_or(min),
+        min,
+        max,
+        enabled: w.a11y.themed.enabled,
+        indeterminate: w.indeterminate,
+        label: w.a11y.label.clone(),
+        help: w.a11y.help.clone(),
+        identifier: w.a11y.identifier.clone(),
+        shown: !effectively_hidden(&st, id),
+        required: w.a11y.required,
+    })
 }
 
 /// The message a range provider posts to its slider's window to set its
@@ -317,7 +362,7 @@ impl IRawElementProviderSimple_Impl for RangeProvider_Impl {
 
     fn GetPatternProvider(&self, pattern: UIA_PATTERN_ID) -> Result<IUnknown> {
         // An indeterminate progress bar has no value to report.
-        if pattern == UIA_RangeValuePatternId && self.state().is_some_and(|r| !r.indeterminate) {
+        if pattern == UIA_RangeValuePatternId && self.state()?.is_some_and(|r| !r.indeterminate) {
             let range: IRangeValueProvider = self.to_interface();
             return range.cast();
         }
@@ -325,7 +370,7 @@ impl IRawElementProviderSimple_Impl for RangeProvider_Impl {
     }
 
     fn GetPropertyValue(&self, property: UIA_PROPERTY_ID) -> Result<VARIANT> {
-        let Some(r) = self.state() else {
+        let Some(r) = self.state()? else {
             return Ok(VARIANT::default());
         };
         Ok(match property {
@@ -366,7 +411,7 @@ impl RangeProvider {
 
 impl IRangeValueProvider_Impl for RangeProvider_Impl {
     fn SetValue(&self, value: f64) -> Result<()> {
-        let Some(r) = self.state() else {
+        let Some(r) = self.state()? else {
             return Err(windows::Win32::Foundation::E_FAIL.into());
         };
         if !RangeProvider::writable(&r) {
@@ -388,22 +433,22 @@ impl IRangeValueProvider_Impl for RangeProvider_Impl {
         }
     }
     fn Value(&self) -> Result<f64> {
-        Ok(self.state().map_or(0.0, |r| r.value))
+        Ok(self.state()?.map_or(0.0, |r| r.value))
     }
     fn IsReadOnly(&self) -> Result<windows::core::BOOL> {
-        Ok((!self.state().is_some_and(|r| RangeProvider::writable(&r))).into())
+        Ok((!self.state()?.is_some_and(|r| RangeProvider::writable(&r))).into())
     }
     fn Maximum(&self) -> Result<f64> {
-        Ok(self.state().map_or(0.0, |r| r.max))
+        Ok(self.state()?.map_or(0.0, |r| r.max))
     }
     fn Minimum(&self) -> Result<f64> {
-        Ok(self.state().map_or(0.0, |r| r.min))
+        Ok(self.state()?.map_or(0.0, |r| r.min))
     }
     fn LargeChange(&self) -> Result<f64> {
-        Ok(self.state().map_or(0.0, |r| (r.max - r.min) / 10.0))
+        Ok(self.state()?.map_or(0.0, |r| (r.max - r.min) / 10.0))
     }
     fn SmallChange(&self) -> Result<f64> {
-        Ok(self.state().map_or(0.0, |r| (r.max - r.min) / 100.0))
+        Ok(self.state()?.map_or(0.0, |r| (r.max - r.min) / 100.0))
     }
 }
 
@@ -446,19 +491,21 @@ fn root_object(
 }
 
 /// The provider for a heading's, a themed range control's or a web
-/// view's window. Not agile: it reads the UI thread's state, so COM keeps
-/// every call on the UI thread (`ProviderOptions_UseComThreading`).
+/// view's window. Each call reads the widget on the UI thread
+/// (`ui_thread.rs`): in a single-threaded apartment COM brings it there
+/// (`ProviderOptions_UseComThreading`), in the multithreaded one it is
+/// sent there.
 pub(super) fn provider(shared: &Rc<Shared>, hwnd: HWND, role: Role) -> IRawElementProviderSimple {
     if role == Role::Heading && is_range(shared, hwnd) {
         RangeProvider {
             hwnd: hwnd.0 as isize,
-            shared: Rc::downgrade(shared),
+            session: session_ref(shared),
         }
         .into()
     } else {
         HeadingProvider {
             hwnd: hwnd.0 as isize,
-            shared: Rc::downgrade(shared),
+            session: session_ref(shared),
             role,
         }
         .into()

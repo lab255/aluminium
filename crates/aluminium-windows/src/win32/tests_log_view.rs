@@ -567,3 +567,66 @@ fn a_log_mounted_in_an_open_window_follows_its_held_text() {
         assert_eq!(at_end, Some(true), "and follows (wrap {wrap}): {top:?}");
     }
 }
+
+/// A reader part way through a long wrapped line keeps their place when
+/// wrapping goes off: the character at the top left of the view is still
+/// there, scrolled sideways to the left edge, and back the other way.
+#[test]
+fn changing_wrapping_keeps_the_reader_part_way_through_a_long_line() {
+    use windows::Win32::UI::Controls::{EM_LINEFROMCHAR, EM_LINESCROLL};
+    let _serial = serial();
+    let (mut driver, action, log, id) = setup(|h| LogView::new(h).max_lines(200));
+    let before = numbered(0, 40);
+    append(
+        &mut driver,
+        &action,
+        &log,
+        before.clone() + &long_line() + &numbered(40, 100),
+    );
+    let set = |driver: &Win32TestDriver, prop: Prop| {
+        super::dispatch::apply_batch(
+            &driver.session().shared,
+            vec![Mutation::SetProp { id, prop }],
+        )
+        .expect("apply");
+    };
+    let send = |hwnd: HWND, msg: u32, w: usize, l: isize| {
+        // SAFETY: plain EDIT messages to a live control.
+        unsafe { SendMessageW(hwnd, msg, Some(WPARAM(w)), Some(LPARAM(l))) }.0
+    };
+    // Paused, with the third row of the long line at the top.
+    driver.log_scroll_wheel(id, 10).unwrap();
+    assert_eq!(driver.log_at_end(id), Some(false));
+    let hwnd = driver.hwnd(id).unwrap();
+    // Each short line is one row (the control ends lines with CR LF).
+    let long_start = send(hwnd, EM_LINEINDEX, 40, 0) as usize;
+    assert!(long_start > before.len(), "{long_start}");
+    let row = send(hwnd, EM_LINEFROMCHAR, long_start, 0) + 2;
+    let first = send(hwnd, EM_GETFIRSTVISIBLELINE, 0, 0);
+    send(hwnd, EM_LINESCROLL, 0, row - first);
+    assert_eq!(send(hwnd, EM_GETFIRSTVISIBLELINE, 0, 0), row);
+    let top = send(hwnd, EM_LINEINDEX, row as usize, 0) as usize;
+    assert!(top > long_start + 20, "part way through the line: {top}");
+
+    set(&driver, Prop::Wrap(false));
+    driver.pump(Duration::from_millis(60));
+    let new = driver.hwnd(id).unwrap();
+    assert_ne!(new, hwnd, "a new control");
+    assert_eq!(send(new, EM_GETFIRSTVISIBLELINE, 0, 0), 40, "the long line");
+    let x = send(new, EM_POSFROMCHAR, top, 0) as i16;
+    assert!(
+        (0..24).contains(&x),
+        "the character the reader was at is at the left: x = {x}"
+    );
+
+    set(&driver, Prop::Wrap(true));
+    driver.pump(Duration::from_millis(60));
+    let back = driver.hwnd(id).unwrap();
+    let row = send(back, EM_LINEFROMCHAR, top, 0);
+    assert_eq!(
+        send(back, EM_GETFIRSTVISIBLELINE, 0, 0),
+        row,
+        "the row holding that character is at the top again"
+    );
+    assert!(driver.take_error().is_none());
+}

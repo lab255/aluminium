@@ -743,7 +743,13 @@ fn a_held_context_menu_can_be_read_until_it_is_answered() {
             .count()
     };
     assert_eq!(driver.held_context_menu_items(one), None);
-    for answer in [Some(&["Open"][..]), Some(&["More", "Delete"][..]), None] {
+    // An empty path names no item: it dismisses the menu, as `None` does.
+    for answer in [
+        Some(&["Open"][..]),
+        Some(&["More", "Delete"][..]),
+        Some(&[][..]),
+        None,
+    ] {
         log.borrow_mut().clear();
         driver.hold_next_context_menu();
         right_click(&driver, row);
@@ -765,12 +771,12 @@ fn a_held_context_menu_can_be_read_until_it_is_answered() {
         assert_eq!(driver.held_context_menu(one), None, "{answer:?}");
         let expected: &[&str] = match answer {
             Some(["Open"]) => &["open 1"],
+            Some([]) | None => &[],
             Some(_) => &["delete 1"],
-            None => &[],
         };
         assert_eq!(*log.borrow(), expected, "{answer:?}");
         // A choice reports its action instead.
-        let dismissed = usize::from(answer.is_none());
+        let dismissed = usize::from(answer.is_none_or(|path| path.is_empty()));
         assert_eq!(closed(&mut driver), dismissed, "{answer:?}");
     }
     assert!(driver.take_error().is_none());

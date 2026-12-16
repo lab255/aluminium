@@ -356,8 +356,10 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
     }
     flush_frames(shared);
     super::order::stack_overlaps(shared);
-    // Once everything else is in place: what overlays cover.
+    // Once everything else is in place: what overlays cover, and what
+    // images are composed over.
     super::behind::refresh(shared);
+    super::images::refresh_changed(shared);
     // A modal surface shown or hidden moves the default emphasis.
     super::keyboard::sync_default_emphasis(shared);
     super::chrome::raise_captions(shared);

@@ -563,3 +563,334 @@ fn native_choices_have_readable_labels_in_light_and_dark() {
         },
     );
 }
+
+/// Move widget `id` to `frame` the way the core does, in a batch of its
+/// own.
+fn move_to(driver: &Win32TestDriver, id: WidgetId, x: f32, y: f32) {
+    use aluminium_core::protocol::{Mutation, Rect};
+    let frame = driver.snapshot(id).unwrap().frame;
+    super::dispatch::apply_batch(
+        &driver.session().shared,
+        vec![Mutation::SetFrame {
+            id,
+            frame: Rect { x, y, ..frame },
+        }],
+    )
+    .expect("apply");
+}
+
+/// The middle of widget `id`'s window, as painted.
+fn middle(driver: &Win32TestDriver, shot: &Shot, id: WidgetId) -> Rgb {
+    let r = shot.rect(driver.hwnd(id).unwrap());
+    shot.at((r.left + r.right) / 2, (r.top + r.bottom) / 2)
+}
+
+fn reddish((r, _, b): Rgb) -> bool {
+    r > b.saturating_add(60)
+}
+
+fn bluish((r, _, b): Rgb) -> bool {
+    b > r.saturating_add(60)
+}
+
+/// Review round 1, finding 6: a translucent panel lifted over its earlier
+/// siblings keeps a picture of what it covers. Moved without a change of
+/// size from over a red surface to over a blue one, it shows the blue one,
+/// not the red one it covered before.
+#[test]
+fn a_lifted_panel_moved_at_the_same_size_shows_what_is_under_it_now() {
+    let _serial = serial();
+    let mut driver = start_themed(WindowAppearance::Light, || {
+        Column::new()
+            .child(
+                Surface::new()
+                    .width(160.0)
+                    .height(80.0)
+                    .background(Rgba::rgb(220, 30, 30)),
+            )
+            .child(
+                Surface::new()
+                    .width(160.0)
+                    .height(80.0)
+                    .background(Rgba::rgb(30, 30, 220)),
+            )
+            .child(
+                Surface::new()
+                    .width(60.0)
+                    .height(40.0)
+                    .background(Rgba::new(255, 255, 255, 80)),
+            )
+            .into()
+    });
+    let panel = nth(&driver, WidgetKind::Surface, 2);
+    move_to(&driver, panel, 40.0, 20.0);
+    driver.pump(SETTLE);
+    let shot = Shot::take(&driver);
+    let over_red = middle(&driver, &shot, panel);
+    assert!(reddish(over_red), "over the red surface: {over_red:?}");
+    move_to(&driver, panel, 40.0, 100.0);
+    driver.pump(SETTLE);
+    let shot = Shot::take(&driver);
+    let over_blue = middle(&driver, &shot, panel);
+    assert!(
+        bluish(over_blue),
+        "moved over the blue surface, the panel shows {over_blue:?}"
+    );
+    assert!(driver.take_error().is_none());
+}
+
+/// Review round 1, finding 6: an animation under a translucent overlay
+/// changes what the overlay must show, step by step, without a batch:
+/// half way from red to blue, the veil shows the colour in between, not
+/// the red it covered when the animation began.
+#[test]
+fn an_animated_colour_under_an_overlay_shows_through_it() {
+    let _serial = serial();
+    let blue = signal(false);
+    let mut driver = start_themed(WindowAppearance::Light, move || {
+        Column::new()
+            .padding(20.0)
+            .gap(12.0)
+            .child(
+                Surface::new()
+                    .width(160.0)
+                    .height(80.0)
+                    .dynamic_background(move || {
+                        if blue.get() {
+                            Rgba::rgb(30, 30, 220)
+                        } else {
+                            Rgba::rgb(220, 30, 30)
+                        }
+                    }),
+            )
+            .child(opener("Veil", || {
+                show_overlay(OverlayPlacement::Fill, || {
+                    Surface::new()
+                        .background(Rgba::new(255, 255, 255, 80))
+                        .into()
+                });
+            }))
+            .child(opener("Turn", move || {
+                with_animation(Animation::linear(4000), || blue.set(true));
+            }))
+            .into()
+    });
+    driver.simulate_environment(Some(aluminium_core::protocol::Environment::default()));
+    driver.take_events();
+    let card = nth(&driver, WidgetKind::Surface, 0);
+    driver.perform(nth(&driver, WidgetKind::Button, 0), NativeAction::Click);
+    driver.pump(SETTLE);
+    let shot = Shot::take(&driver);
+    let before = middle(&driver, &shot, card);
+    assert!(reddish(before), "under the veil at first: {before:?}");
+    driver.perform(nth(&driver, WidgetKind::Button, 1), NativeAction::Click);
+    let started = std::time::Instant::now();
+    // Between a third and two thirds of the way.
+    driver.run_for(std::time::Duration::from_millis(2000));
+    let shot = Shot::take(&driver);
+    let elapsed = started.elapsed();
+    let between = middle(&driver, &shot, card);
+    if elapsed < std::time::Duration::from_millis(2800) {
+        let (r, _, b) = between;
+        assert!(
+            i32::from(r).abs_diff(i32::from(b)) < 80,
+            "{elapsed:?} into four seconds from red to blue, the veil shows {between:?}"
+        );
+    }
+    driver.run_for(std::time::Duration::from_millis(2500));
+    let shot = Shot::take(&driver);
+    let after = middle(&driver, &shot, card);
+    assert!(
+        bluish(after),
+        "the card turned blue under the veil, which shows {after:?}"
+    );
+    assert!(driver.take_error().is_none());
+}
+
+/// The dialog test's other half (review round 1, finding 6): text that
+/// changes under a dialog's scrim shows its new glyphs, not the old ones.
+/// A long label becomes a short one; where its end was is bare scrim.
+#[test]
+fn text_that_changes_under_a_dialog_shows_its_new_glyphs() {
+    let _serial = serial();
+    let text = signal(String::from("WWWWWWWWWWWWWWWWWWWWWWWW"));
+    let mut driver = start_themed(WindowAppearance::Light, move || {
+        Column::new()
+            .padding(8.0)
+            .gap(8.0)
+            .child(Text::dynamic(move || text.get()))
+            .child(opener("Open", || {
+                Dialog::new("A question", || Text::new("Inside the panel")).show();
+            }))
+            .into()
+    });
+    let long = label(&driver, "WWWWWWWWWWWWWWWWWWWWWWWW");
+    let hwnd = driver.hwnd(long).unwrap();
+    driver.perform(nth(&driver, WidgetKind::Button, 0), NativeAction::Click);
+    driver.pump(SETTLE);
+    let shot = Shot::take(&driver);
+    let r = shot.rect(hwnd);
+    // The far end of the old text, away from the panel in the middle.
+    let end = RECT {
+        left: r.right - (r.right - r.left) / 4,
+        ..r
+    };
+    assert!(shot.has_ink(end), "the long text is not under the scrim");
+    driver.core().handle().setter(&text).set(String::from("W"));
+    driver.pump(SETTLE);
+    let shot = Shot::take(&driver);
+    assert!(
+        !shot.has_ink(end),
+        "the old glyphs still show where the long text ended"
+    );
+    assert!(driver.take_error().is_none());
+}
+
+/// Review round 1, finding 11: a transparent image is composed over the
+/// colour behind it; when the card under it changes colour it is composed
+/// again.
+#[test]
+fn a_transparent_image_follows_the_colour_of_the_card_under_it() {
+    let _serial = serial();
+    let dir = std::env::temp_dir().join(format!("alu-clear-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("clear.png");
+    std::fs::write(&file, clear_png(8, 8)).unwrap();
+    let source = file.to_string_lossy().into_owned();
+    let blue = signal(false);
+    let mut driver = start_themed(WindowAppearance::Light, move || {
+        Column::new()
+            .padding(20.0)
+            .child(
+                Surface::new()
+                    .padding(16.0)
+                    .dynamic_background(move || {
+                        if blue.get() {
+                            Rgba::rgb(30, 30, 220)
+                        } else {
+                            Rgba::rgb(220, 30, 30)
+                        }
+                    })
+                    .child(Image::new(source.clone()).width(48.0).height(48.0)),
+            )
+            .into()
+    });
+    let image = driver
+        .widgets()
+        .into_iter()
+        .find(|id| {
+            driver
+                .snapshot(*id)
+                .is_some_and(|s| s.kind == WidgetKind::Image)
+        })
+        .expect("an image");
+    let shot = Shot::take(&driver);
+    let first = middle(&driver, &shot, image);
+    assert!(reddish(first), "on the red card: {first:?}");
+    driver.core().handle().setter(&blue).set(true);
+    driver.pump(SETTLE);
+    let shot = Shot::take(&driver);
+    let now = middle(&driver, &shot, image);
+    assert!(bluish(now), "the card is blue, the image shows {now:?}");
+    assert!(driver.take_error().is_none());
+    drop(driver);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Review round 1, finding 11: a label painted here (a line height of its
+/// own) that lies half on a card shows the card under that half and the
+/// window under the other, not one colour.
+#[test]
+fn a_self_painted_label_half_on_a_card_shows_both() {
+    use aluminium_core::protocol::{Mutation, Prop};
+    let _serial = serial();
+    let driver = start_themed(WindowAppearance::Light, || {
+        Column::new()
+            .child(
+                Surface::new()
+                    .width(100.0)
+                    .height(60.0)
+                    .background(Rgba::rgb(220, 30, 30)),
+            )
+            .child(Text::new("i").line_height(3.0).width(200.0))
+            .into()
+    });
+    let card = nth(&driver, WidgetKind::Surface, 0);
+    let text = label(&driver, "i");
+    super::dispatch::apply_batch(
+        &driver.session().shared,
+        vec![Mutation::SetProp {
+            id: card,
+            prop: Prop::Backdrop(true),
+        }],
+    )
+    .expect("apply");
+    move_to(&driver, text, 0.0, 10.0);
+    let mut driver = driver;
+    driver.pump(SETTLE);
+    let shot = Shot::take(&driver);
+    let r = shot.rect(driver.hwnd(text).unwrap());
+    // Above the glyph, in the line's leading.
+    let on = shot.at(r.left + (r.right - r.left) / 4, r.top + 1);
+    let off = shot.at(r.right - 4, r.top + 1);
+    let window = shot.at(r.right - 4, r.bottom + 30);
+    assert!(reddish(on), "on the card the label shows {on:?}");
+    assert!(
+        same(off, window),
+        "off the card the label shows {off:?}, the window {window:?}"
+    );
+    assert!(driver.take_error().is_none());
+}
+
+/// An 8-bit RGBA PNG of `w` × `h` fully transparent pixels, stored without
+/// compression.
+fn clear_png(w: u32, h: u32) -> Vec<u8> {
+    fn crc(bytes: &[u8]) -> u32 {
+        let mut c = !0u32;
+        for &b in bytes {
+            c ^= u32::from(b);
+            for _ in 0..8 {
+                c = if c & 1 != 0 {
+                    0xEDB8_8320 ^ (c >> 1)
+                } else {
+                    c >> 1
+                };
+            }
+        }
+        !c
+    }
+    fn chunk(out: &mut Vec<u8>, kind: &[u8], data: &[u8]) {
+        out.extend((data.len() as u32).to_be_bytes());
+        let start = out.len();
+        out.extend(kind);
+        out.extend(data);
+        let sum = crc(&out[start..]);
+        out.extend(sum.to_be_bytes());
+    }
+    let mut raw = Vec::new();
+    for _ in 0..h {
+        raw.push(0); // no filter
+        raw.extend(std::iter::repeat_n(0u8, (w * 4) as usize));
+    }
+    // A zlib stream of one stored block.
+    let mut z = vec![0x78, 0x01, 1];
+    let len = raw.len() as u16;
+    z.extend(len.to_le_bytes());
+    z.extend((!len).to_le_bytes());
+    z.extend(&raw);
+    let (mut a, mut b) = (1u32, 0u32);
+    for &x in &raw {
+        a = (a + u32::from(x)) % 65521;
+        b = (b + a) % 65521;
+    }
+    z.extend(((b << 16) | a).to_be_bytes());
+    let mut ihdr = Vec::new();
+    ihdr.extend(w.to_be_bytes());
+    ihdr.extend(h.to_be_bytes());
+    ihdr.extend([8, 6, 0, 0, 0]);
+    let mut out = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    chunk(&mut out, b"IHDR", &ihdr);
+    chunk(&mut out, b"IDAT", &z);
+    chunk(&mut out, b"IEND", &[]);
+    out
+}

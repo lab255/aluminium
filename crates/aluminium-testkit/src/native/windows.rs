@@ -110,10 +110,12 @@ impl DriverHooks for Win32TestDriver {
 }
 
 /// How long a page event waits for WebView2 to load the web view's first
-/// page. It ends as soon as the page has loaded. The `web-view` scenario
-/// usually takes 2 to 4 s on CI, all told, but the first WebView2 start on a
-/// fresh runner took 21 s once in eighteen, and has passed 30 s.
-const WEB_PAGE_WAIT: Duration = Duration::from_secs(90);
+/// page: the backend's own worst case, every start missing its deadlines,
+/// then the load. It ends as soon as the page has loaded, or the view has
+/// given up and said why. The `web-view` scenario usually takes 2 to 4 s on
+/// CI, all told; the first WebView2 start on a fresh runner took 21 s once
+/// in eighteen.
+const WEB_PAGE_WAIT: Duration = Win32TestDriver::WEB_PAGE_WAIT;
 
 /// The Win32 driver, with window actions through the top-level `HWND`.
 pub struct NativeDriver {

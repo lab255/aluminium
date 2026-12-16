@@ -1928,9 +1928,10 @@ scroll view holding a label.
   does not track the view's width; Win32: an `EDIT` without word wrap,
   `ES_AUTOHSCROLL` and `WS_HSCROLL`; GTK: `GTK_WRAP_NONE` in a scrolled
   window with an automatic horizontal policy). The core sends it with
-  `Create`. A later change keeps the text, the selection and the reader's
-  place (Win32 cannot change an `EDIT`'s wrapping once it exists, so it
-  puts a new one in its place).
+  `Create`, and a later change applies too (AppKit and GTK rewrap the
+  same view; Win32 cannot change an `EDIT`'s wrapping once it exists, so
+  it puts a new one in its place, keeping the text, the selection and the
+  line and character the reader was at).
 * `Prop::Text(text)` replaces everything the log shows (an empty text
   clears it: `LogHandle::clear`, `LogSender::clear`).
 * The accessibility role is `Log`.

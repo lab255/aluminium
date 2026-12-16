@@ -707,3 +707,270 @@ fn a_themed_choice_exposes_its_options_to_ui_automation() {
     assert_eq!(read("Locked"), pair("On Off", "On"));
     assert_eq!(*chosen.borrow(), [("View", 2), ("Size", 0)]);
 }
+
+/// A host thread in the multithreaded apartment: COM may call the choice's
+/// provider on any thread of it, here a UI Automation client's own. The
+/// provider does its work on the UI thread all the same: it sees the
+/// group's keyboard focus (which belongs to the UI thread) and its Select
+/// reaches the app.
+#[test]
+fn a_themed_choice_answers_a_client_thread_of_a_multithreaded_host_from_the_ui_thread() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use windows::core::BSTR;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
+        COINIT_MULTITHREADED,
+    };
+    use windows::Win32::System::Variant::VARIANT;
+    use windows::Win32::UI::Accessibility::{
+        CUIAutomation, IUIAutomation, IUIAutomationSelectionItemPattern, TreeScope_Children,
+        TreeScope_Descendants, UIA_NamePropertyId, UIA_SelectionItemPatternId,
+    };
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
+    let _serial = serial();
+    std::thread::spawn(|| {
+        // SAFETY: initialization of this fresh thread's apartment,
+        // balanced below.
+        let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        assert!(hr.is_ok(), "joining the MTA: {hr:?}");
+        {
+            let chosen = Rc::new(RefCell::new(Vec::<usize>::new()));
+            let c = chosen.clone();
+            let mut driver = start(window(move || {
+                let view = signal(0usize);
+                let c = c.clone();
+                ThemeScope::control_style(
+                    ControlStyle::Themed,
+                    Column::new().padding(8.0).child(
+                        RadioGroup::new(["Day", "Week", "Month"])
+                            .selected(move || view.get())
+                            .on_select(move |i| {
+                                c.borrow_mut().push(i);
+                                view.set(i);
+                            })
+                            .a11y_label("View"),
+                    ),
+                )
+                .into()
+            }));
+            let window = driver.window_hwnd(driver.windows()[0]).expect("window");
+            let group = uia_handle(window, "View");
+            // SAFETY: a live window of this thread.
+            unsafe { SetFocus(Some(group)) }.expect("focus the group");
+            driver.run_for(SETTLE);
+            // SAFETY: plain query.
+            assert_eq!(unsafe { GetFocus() }, group, "the group has the focus");
+            let window = window.0 as isize;
+            let client = std::thread::spawn(move || {
+                // SAFETY: this thread's own apartment, balanced below.
+                let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+                assert!(hr.is_ok(), "client joining the MTA: {hr:?}");
+                // SAFETY: standard in-process activation and plain calls
+                // on live objects.
+                let seen = unsafe {
+                    let automation: IUIAutomation =
+                        CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).expect("UIA");
+                    let condition = automation
+                        .CreatePropertyCondition(
+                            UIA_NamePropertyId,
+                            &VARIANT::from(BSTR::from("View")),
+                        )
+                        .expect("condition");
+                    let group = automation
+                        .ElementFromHandle(HWND(window as *mut _))
+                        .expect("window element")
+                        .FindFirst(TreeScope_Descendants, &condition)
+                        .expect("the group");
+                    let all = automation.CreateTrueCondition().expect("condition");
+                    let found = group.FindAll(TreeScope_Children, &all).expect("options");
+                    let options: Vec<_> = (0..found.Length().unwrap())
+                        .map(|i| found.GetElement(i).unwrap())
+                        .collect();
+                    let names: Vec<String> = options
+                        .iter()
+                        .map(|e| e.CurrentName().unwrap().to_string())
+                        .collect();
+                    let focused: Vec<bool> = options
+                        .iter()
+                        .map(|e| e.CurrentHasKeyboardFocus().unwrap().as_bool())
+                        .collect();
+                    let item: IUIAutomationSelectionItemPattern = options[1]
+                        .GetCurrentPatternAs(UIA_SelectionItemPatternId)
+                        .expect("item");
+                    let selected = item.Select().map_err(|e| e.code());
+                    (names, focused, selected)
+                };
+                // SAFETY: balances the call above; every interface is gone.
+                unsafe { CoUninitialize() };
+                seen
+            });
+            let (names, focused, selected) = super::tests::pump_until_joined(&mut driver, client);
+            driver.run_for(SETTLE);
+            assert_eq!(names, ["Day", "Week", "Month"]);
+            assert_eq!(
+                focused,
+                [true, false, false],
+                "the selected option has the group's keyboard focus"
+            );
+            assert_eq!(selected, Ok(()));
+            assert_eq!(*chosen.borrow(), [1]);
+        }
+        // SAFETY: balances the successful call above.
+        unsafe { CoUninitialize() };
+    })
+    .join()
+    .expect("the host thread");
+}
+
+/// An option element a client keeps names one option: once the options
+/// change it is no longer available (its Select clicks nothing), and the
+/// group tells listeners its children changed.
+#[test]
+fn a_kept_option_is_gone_once_the_options_change() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::sync::{Arc, Mutex};
+    use windows::core::{implement, BSTR};
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER, SAFEARRAY};
+    use windows::Win32::System::Variant::VARIANT;
+    use windows::Win32::UI::Accessibility::{
+        CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationSelectionItemPattern,
+        IUIAutomationStructureChangedEventHandler, IUIAutomationStructureChangedEventHandler_Impl,
+        StructureChangeType, StructureChangeType_ChildrenInvalidated, TreeScope_Children,
+        TreeScope_Descendants, TreeScope_Subtree, UIA_NamePropertyId, UIA_SelectionItemPatternId,
+        UIA_E_ELEMENTNOTAVAILABLE,
+    };
+
+    #[implement(IUIAutomationStructureChangedEventHandler)]
+    struct Changes(Arc<Mutex<Vec<StructureChangeType>>>);
+    impl IUIAutomationStructureChangedEventHandler_Impl for Changes_Impl {
+        fn HandleStructureChangedEvent(
+            &self,
+            _sender: windows::core::Ref<IUIAutomationElement>,
+            change: StructureChangeType,
+            _runtime_id: *const SAFEARRAY,
+        ) -> windows::core::Result<()> {
+            self.0.lock().unwrap().push(change);
+            Ok(())
+        }
+    }
+
+    let _serial = serial();
+    let chosen = Rc::new(RefCell::new(Vec::<usize>::new()));
+    let items = signal(vec![
+        "Day".to_string(),
+        "Week".to_string(),
+        "Month".to_string(),
+    ]);
+    let c = chosen.clone();
+    let mut driver = start(window(move || {
+        let c = c.clone();
+        ThemeScope::control_style(
+            ControlStyle::Themed,
+            Column::new().padding(8.0).child(
+                RadioGroup::dynamic(move || items.get())
+                    .selected(|| 0)
+                    .on_select(move |i| c.borrow_mut().push(i))
+                    .a11y_label("View"),
+            ),
+        )
+        .into()
+    }));
+    let window = driver.window_hwnd(driver.windows()[0]).expect("window");
+    let _com = super::util::ComGuard::init();
+    let changes = Arc::new(Mutex::new(Vec::new()));
+    // SAFETY: COM on this thread; in-process activation and plain calls on
+    // live objects, here and below.
+    let (automation, group, kept) = unsafe {
+        let automation: IUIAutomation =
+            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).expect("UIA");
+        let condition = automation
+            .CreatePropertyCondition(UIA_NamePropertyId, &VARIANT::from(BSTR::from("View")))
+            .expect("condition");
+        let group = automation
+            .ElementFromHandle(window)
+            .expect("window element")
+            .FindFirst(TreeScope_Descendants, &condition)
+            .expect("the group");
+        let all = automation.CreateTrueCondition().expect("condition");
+        let kept = group
+            .FindAll(TreeScope_Children, &all)
+            .expect("options")
+            .GetElement(1)
+            .expect("Week");
+        assert_eq!(kept.CurrentName().unwrap().to_string(), "Week");
+        let handler: IUIAutomationStructureChangedEventHandler = Changes(changes.clone()).into();
+        automation
+            .AddStructureChangedEventHandler(&group, TreeScope_Subtree, None, &handler)
+            .expect("listen");
+        (automation, group, kept)
+    };
+    let item: IUIAutomationSelectionItemPattern =
+        // SAFETY: as above.
+        unsafe { kept.GetCurrentPatternAs(UIA_SelectionItemPatternId) }.expect("item");
+    // The same place now holds another option.
+    driver
+        .core()
+        .handle()
+        .setter(&items)
+        .set(vec!["Year".to_string(), "Day".to_string()]);
+    driver.run_for(SETTLE);
+    let now = driver
+        .widgets()
+        .into_iter()
+        .filter_map(|id| driver.snapshot(id))
+        .filter_map(|s| s.text)
+        .collect::<Vec<_>>();
+    assert!(
+        now.iter().any(|t| t == "Year"),
+        "the options changed: {now:?}"
+    );
+    let gone = windows::core::HRESULT(UIA_E_ELEMENTNOTAVAILABLE as i32);
+    // SAFETY: as above.
+    assert_eq!(unsafe { item.Select() }.map_err(|e| e.code()), Err(gone));
+    // SAFETY: as above.
+    assert_eq!(
+        unsafe { kept.CurrentName() }
+            .map(|n| n.to_string())
+            .map_err(|e| e.code()),
+        Err(gone)
+    );
+    driver.run_for(SETTLE);
+    assert_eq!(
+        *chosen.borrow(),
+        [] as [usize; 0],
+        "a kept option clicked another"
+    );
+    // The new options are there to find.
+    // SAFETY: as above.
+    let names: Vec<String> = unsafe {
+        let all = automation.CreateTrueCondition().expect("condition");
+        let found = group.FindAll(TreeScope_Children, &all).expect("options");
+        (0..found.Length().unwrap())
+            .map(|i| {
+                found
+                    .GetElement(i)
+                    .unwrap()
+                    .CurrentName()
+                    .unwrap()
+                    .to_string()
+            })
+            .collect()
+    };
+    assert_eq!(names, ["Year", "Day"]);
+    let invalidated = driver.pump_until(std::time::Duration::from_secs(5), |_| {
+        changes
+            .lock()
+            .unwrap()
+            .contains(&StructureChangeType_ChildrenInvalidated)
+    });
+    // SAFETY: as above.
+    unsafe { automation.RemoveAllEventHandlers() }.expect("stop listening");
+    assert!(
+        invalidated,
+        "no structure change: {:?}",
+        changes.lock().unwrap()
+    );
+}

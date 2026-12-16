@@ -291,6 +291,7 @@ pub(super) fn create_widget(
                     fit: ImageFit::default(),
                     hbitmap: HBITMAP::default(),
                     size_px: (0, 0),
+                    behind: None,
                 }),
                 radio: (kind == WidgetKind::RadioGroup).then(|| RadioData {
                     items: Vec::new(),
@@ -1064,7 +1065,7 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
         Prop::Hidden(hidden) => {
             set_hidden(shared, id, hidden);
             super::draw::shadow_changed(&shared.state.borrow(), id.0);
-            super::behind::repaint_over(&shared.state.borrow(), id);
+            super::behind::repaint_over(&shared.state.borrow(), id, None);
             hover_prop_changed(shared, id);
             if hidden {
                 super::menus::widget_hidden(shared);
@@ -1300,7 +1301,7 @@ pub(super) fn refresh_surface_fill(shared: &Rc<Shared>, id: WidgetId) {
             RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN,
         );
     }
-    super::behind::repaint_over(&shared.state.borrow(), id);
+    super::behind::repaint_over(&shared.state.borrow(), id, None);
     for child in children {
         refresh_surface_fill(shared, child);
     }

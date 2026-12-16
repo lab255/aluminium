@@ -342,7 +342,14 @@ unsafe extern "system" fn label_proc(
         match mode {
             Some(layout) if !panicked(&shared) => {
                 let given = (msg == WM_PRINTCLIENT).then_some(HDC(wparam.0 as *mut _));
-                let (lines, tops) = paint(hwnd, layout, given);
+                // What lies behind, when it is not one colour (the edge of
+                // a card, a corner, a snapshot): painted as it is.
+                let behind = {
+                    let st = shared.state.borrow();
+                    let behind = super::behind::behind(&st, id);
+                    behind.flat().is_none().then_some(behind)
+                };
+                let (lines, tops) = paint(&shared, hwnd, layout, given, behind.as_ref());
                 if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
                     w.rendered = Some(RenderedLabel {
                         lines,
@@ -359,8 +366,15 @@ unsafe extern "system" fn label_proc(
 }
 
 /// Paint the label, into `given` (its `WM_PRINTCLIENT`) or as its
-/// `WM_PAINT`, and return the lines drawn.
-fn paint(hwnd: HWND, layout: Layout, given: Option<HDC>) -> (Vec<String>, Vec<i32>) {
+/// `WM_PAINT`, over `behind` (`None`: the one colour of the parent's
+/// brush), and return the lines drawn.
+fn paint(
+    shared: &Shared,
+    hwnd: HWND,
+    layout: Layout,
+    given: Option<HDC>,
+    behind: Option<&super::behind::Behind>,
+) -> (Vec<String>, Vec<i32>) {
     let Layout { align, factor, .. } = layout;
     let text = get_window_text(hwnd);
     let mut ps = PAINTSTRUCT::default();
@@ -385,7 +399,20 @@ fn paint(hwnd: HWND, layout: Layout, given: Option<HDC>) -> (Vec<String>, Vec<i3
         } else {
             GetSysColorBrush(COLOR_BTNFACE)
         };
-        FillRect(hdc, &client, brush);
+        let layered = behind.is_some_and(|behind| {
+            super::behind::buffered(hdc, &client, |dc| {
+                let all = RECT {
+                    left: 0,
+                    top: 0,
+                    right: client.right - client.left,
+                    bottom: client.bottom - client.top,
+                };
+                super::draw::paint_layers(shared, dc, &all, behind)
+            })
+        });
+        if !layered {
+            FillRect(hdc, &client, brush);
+        }
         let font = HFONT(SendMessageW(hwnd, WM_GETFONT, None, None).0 as *mut _);
         let old = (!font.0.is_null()).then(|| SelectObject(hdc, HGDIOBJ(font.0)));
         SetBkMode(hdc, TRANSPARENT);

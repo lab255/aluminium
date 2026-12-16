@@ -818,6 +818,111 @@ fn a_clickable_surface_reports_clicks_hover_and_space() {
     assert!(driver.take_error().is_none());
 }
 
+/// A hovered surface that another widget comes to cover where the pointer
+/// is (an overlay with a clickable panel, raised over it) is no longer
+/// hovered, though the pointer is still inside its rectangle: the widget
+/// on top has the pointer.
+#[test]
+fn a_surface_covered_under_the_pointer_is_no_longer_hovered() {
+    use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+    use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+    let _serial = serial();
+    let mut driver = start(window(|| {
+        Column::new()
+            .padding(20.0)
+            .gap(12.0)
+            .child(Button::new("Cover").on_click(|| {
+                show_overlay(OverlayPlacement::Fill, || {
+                    Surface::new()
+                        .width(400.0)
+                        .height(340.0)
+                        .on_click(|| {})
+                        .background(Rgba::rgb(40, 40, 160))
+                        .child(Text::new("On top"))
+                        .into()
+                });
+            }))
+            .child(
+                Surface::new()
+                    .width(200.0)
+                    .height(120.0)
+                    .on_hover(|_| {})
+                    .child(Text::new("Under")),
+            )
+            .into()
+    }));
+    let under = nth(&driver, WidgetKind::Surface, 0);
+    driver.perform(under, NativeAction::Hover(false));
+    driver.pump(SETTLE);
+    driver.perform(under, NativeAction::Hover(true));
+    driver.pump(SETTLE);
+    let over = driver.take_events();
+    assert!(
+        over.contains(&Event::HoverChanged {
+            id: under,
+            hovered: true
+        }),
+        "{over:?}"
+    );
+    let button = nth(&driver, WidgetKind::Button, 0);
+    driver.perform(button, NativeAction::Click);
+    driver.pump(SETTLE);
+    // What Windows sends the surface once the pointer is over the panel
+    // (posted too, in case the desktop delivers no input).
+    let hwnd = driver.hwnd(under).unwrap();
+    // SAFETY: posting to a live window of this thread.
+    unsafe { PostMessageW(Some(hwnd), WM_MOUSELEAVE, WPARAM(0), LPARAM(0)) }.unwrap();
+    let left = Event::HoverChanged {
+        id: under,
+        hovered: false,
+    };
+    // Longer than the hover poll's few ticks.
+    driver.run_for(Duration::from_secs(1));
+    let seen = driver.take_events();
+    let mut point = windows::Win32::Foundation::POINT::default();
+    // SAFETY: plain queries, for the failure's message.
+    let (under, root) = unsafe {
+        let _ = windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut point);
+        let under = windows::Win32::UI::WindowsAndMessaging::WindowFromPoint(point);
+        (
+            under,
+            windows::Win32::UI::WindowsAndMessaging::GetAncestor(
+                under,
+                windows::Win32::UI::WindowsAndMessaging::GA_ROOT,
+            ),
+        )
+    };
+    let layout = {
+        let st = driver.session().shared.state.borrow();
+        let mut ids: Vec<_> = st.widgets.keys().copied().collect();
+        ids.sort_unstable();
+        ids.iter()
+            .map(|id| {
+                let w = &st.widgets[id];
+                format!(
+                    "#{id} {:?} {:?} parent {:?} at {:?} lifted {}",
+                    w.kind,
+                    w.hwnd,
+                    // SAFETY: plain queries on windows of this thread.
+                    unsafe { windows::Win32::UI::WindowsAndMessaging::GetParent(w.hwnd) },
+                    screen_rect(w.hwnd),
+                    st.lifted.contains(id),
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    assert!(
+        seen.contains(&left),
+        "the covered surface is still hovered: {seen:?}; the cursor at {point:?}, \
+         the surface {:?} at {:?}, under the cursor {under:?} (root {root:?}, ours {:?})\n{layout}",
+        hwnd,
+        screen_rect(hwnd),
+        driver.window_hwnd(WindowId(1)),
+    );
+    assert!(driver.take_error().is_none());
+}
+
 // ---- accessibility ---------------------------------------------------------
 
 #[test]
@@ -2804,4 +2909,217 @@ fn a_press_on_a_disabled_surface_does_not_click_the_surface_around_it() {
     .expect("apply");
     click(&mut driver);
     assert!(hits.borrow().is_empty(), "clicked: {:?}", hits.borrow());
+}
+
+/// Review round 1, finding 7: siblings that overlap keep the document's
+/// order for Tab and UI Automation (on Win32 both follow the z-order), and
+/// the later one still takes the pointer where it lies over the earlier
+/// one: the earlier one's window leaves that part out (its region).
+#[test]
+fn overlapping_siblings_keep_document_order_and_the_later_takes_the_click() {
+    use aluminium_core::protocol::{Mutation, Rect};
+    use windows::core::BSTR;
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+    use windows::Win32::System::Variant::VARIANT;
+    use windows::Win32::UI::Accessibility::{
+        CUIAutomation, IUIAutomation, TreeScope_Descendants, UIA_ButtonControlTypeId,
+        UIA_ControlTypePropertyId,
+    };
+    let _serial = serial();
+    let hits: Hits = Default::default();
+    let h = hits.clone();
+    let mut driver = start(window(move || {
+        let mut column = Column::new();
+        for name in ["A", "B", "C"] {
+            let h = h.clone();
+            column = column.child(
+                Button::new(name)
+                    .width(120.0)
+                    .height(40.0)
+                    .on_click(move || h.borrow_mut().push(name)),
+            );
+        }
+        column.into()
+    }));
+    let (a, b, c) = (
+        button_named(&driver, "A"),
+        button_named(&driver, "B"),
+        button_named(&driver, "C"),
+    );
+    // C moves over the right half of A, and only A.
+    let fa = driver.snapshot(a).unwrap().frame;
+    let fc = driver.snapshot(c).unwrap().frame;
+    super::dispatch::apply_batch(
+        &driver.session().shared,
+        vec![Mutation::SetFrame {
+            id: c,
+            frame: Rect {
+                x: fa.x + 60.0,
+                y: fa.y,
+                ..fc
+            },
+        }],
+    )
+    .expect("apply");
+    driver.pump(SETTLE);
+    assert_eq!(
+        texts(&driver, &window_children(&driver)),
+        strings(&["A", "B", "C"]),
+        "the native order is the document's"
+    );
+    // Tab.
+    driver.perform(a, NativeAction::Focus);
+    driver.pump(SETTLE);
+    let mut visited = vec![];
+    for _ in 0..2 {
+        let focused = driver.focused().expect("a focused button");
+        driver.press_key(focused, VK_TAB.0);
+        driver.pump(SETTLE);
+        visited.push(driver.focused().expect("a focused button"));
+    }
+    assert_eq!(visited, vec![b, c], "Tab follows the document");
+    // UI Automation.
+    let top = driver.window_hwnd(WindowId(1)).unwrap();
+    let _com = super::util::ComGuard::init();
+    // SAFETY: COM on this thread; standard in-process activation and calls
+    // on live objects.
+    let names: Vec<String> = unsafe {
+        let automation: IUIAutomation =
+            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).expect("UIA");
+        let buttons = automation
+            .CreatePropertyCondition(
+                UIA_ControlTypePropertyId,
+                &VARIANT::from(UIA_ButtonControlTypeId.0),
+            )
+            .expect("condition");
+        let found = automation
+            .ElementFromHandle(top)
+            .expect("window element")
+            .FindAll(TreeScope_Descendants, &buttons)
+            .expect("buttons");
+        (0..found.Length().unwrap())
+            .map(|i| found.GetElement(i).unwrap().CurrentName().unwrap())
+            .map(|name: BSTR| name.to_string())
+            .collect()
+    };
+    let names: Vec<String> = names
+        .into_iter()
+        .filter(|n| ["A", "B", "C"].contains(&n.as_str()))
+        .collect();
+    assert_eq!(names, strings(&["A", "B", "C"]), "UIA follows the document");
+    // The pointer: on the shared part C, beside it A.
+    let scale = driver.window_scale(WindowId(1));
+    let mut origin = windows::Win32::Foundation::POINT::default();
+    // SAFETY: plain coordinate query on a live window.
+    unsafe {
+        let _ = windows::Win32::Graphics::Gdi::ClientToScreen(top, &mut origin);
+    }
+    let ra = screen_rect(driver.hwnd(a).unwrap());
+    let rc = screen_rect(driver.hwnd(c).unwrap());
+    let y = ((ra.top + ra.bottom) / 2 - origin.y) as f32 / scale;
+    let shared_x = ((rc.left + ra.right) / 2 - origin.x) as f32 / scale;
+    let a_only_x = ((ra.left + rc.left) / 2 - origin.x) as f32 / scale;
+    for x in [shared_x, a_only_x] {
+        driver
+            .pointer_down(
+                WindowId(1),
+                (x, y),
+                PointerButton::Primary,
+                Modifiers::default(),
+            )
+            .unwrap();
+        driver
+            .pointer_up(
+                WindowId(1),
+                (x, y),
+                PointerButton::Primary,
+                Modifiers::default(),
+            )
+            .unwrap();
+        driver.pump(SETTLE);
+    }
+    assert_eq!(*hits.borrow(), vec!["C", "A"], "who took the clicks");
+    assert!(driver.take_error().is_none());
+}
+
+/// Review round 1, finding 7: a later sibling animating *through* an
+/// earlier one, from beside it to its other side, lies over it on the
+/// way: it is lifted for the whole path, and takes the pointer where it is
+/// over the earlier one at that moment.
+#[test]
+fn a_sibling_animating_through_another_lies_over_it_on_the_way() {
+    use aluminium_core::protocol::{AnimationCurve, Mutation, Rect};
+    use windows::Win32::UI::WindowsAndMessaging::WindowFromPoint;
+    let _serial = serial();
+    let mut driver = start(window(|| {
+        Column::new()
+            .child(Button::new("A").width(60.0).height(40.0))
+            .child(Button::new("C").width(60.0).height(40.0))
+            .into()
+    }));
+    driver.simulate_environment(Some(aluminium_core::protocol::Environment::default()));
+    driver.take_events();
+    let (a, c) = (button_named(&driver, "A"), button_named(&driver, "C"));
+    let fa = driver.snapshot(a).unwrap().frame;
+    let at = |x: f32| Rect {
+        x,
+        y: fa.y,
+        width: 60.0,
+        height: 40.0,
+    };
+    let shared = driver.session().shared.clone();
+    // A in the middle, C at its left, neither overlapping.
+    super::dispatch::apply_batch(
+        &shared,
+        vec![
+            Mutation::SetFrame {
+                id: a,
+                frame: at(100.0),
+            },
+            Mutation::SetFrame {
+                id: c,
+                frame: at(0.0),
+            },
+        ],
+    )
+    .expect("apply");
+    driver.pump(SETTLE);
+    // C travels to A's right over four seconds, through A.
+    super::dispatch::apply_batch(
+        &shared,
+        vec![
+            Mutation::Transaction {
+                duration_ms: 4000,
+                curve: AnimationCurve::Linear,
+            },
+            Mutation::SetFrame {
+                id: c,
+                frame: at(200.0),
+            },
+        ],
+    )
+    .expect("apply");
+    let (ha, hc) = (driver.hwnd(a).unwrap(), driver.hwnd(c).unwrap());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(6);
+    let mut checked = 0;
+    while std::time::Instant::now() < deadline {
+        driver.pump(std::time::Duration::from_millis(20));
+        let (ra, rc) = (screen_rect(ha), screen_rect(hc));
+        let (left, right) = (ra.left.max(rc.left), ra.right.min(rc.right));
+        if right - left >= 8 {
+            let point = windows::Win32::Foundation::POINT {
+                x: (left + right) / 2,
+                y: (ra.top + ra.bottom) / 2,
+            };
+            // SAFETY: a plain query.
+            let hit = unsafe { WindowFromPoint(point) };
+            assert_eq!(
+                hit, hc,
+                "where C lies over A ({point:?}, A {ra:?}, C {rc:?}), A takes the pointer"
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked > 3, "C was over A in only {checked} steps");
+    assert!(driver.take_error().is_none());
 }
