@@ -313,7 +313,7 @@ window 1 "Kit Playground" 1100x720
       Label #312 "Sync" [366,61 0x0] hidden
       Label #313 "Sync" [378,159 0x0] hidden
       Label #314 "Sync" [380,156 37x20]
-      Surface #315 [675,156 54x20]
+      Surface #315 [689,156 40x20]
         Surface #316 [0,0 40x20]
           Surface #317 [22,1 16x17]
       Surface #318 [370,204 225x30]

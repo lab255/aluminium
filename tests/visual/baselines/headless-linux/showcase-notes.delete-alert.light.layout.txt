@@ -61,13 +61,4 @@ window 1 "Notes — Work" 1000x640
   Surface #60 [0,613 1000x27]
     Label #61 "5 notes" [12,4 57x19]
     Label #62 "Edited 12 December 2026" [810,4 178x19]
-  Surface #63 [0,0 1000x640]
-  Surface #64 [0,0 1000x640]
-    Surface #65 [0,0 1000x640]
-    Surface #66 [500,320 0x0]
-    Surface #67 [365,235 271x170] focused
-      Label #68 "Delete “Design review”?" [20,20 231x19]
-      Label #69 "You can restore it from Trash." [20,59 231x19]
-      Checkbox #70 "Don’t ask again" [20,84 231x19] unchecked
-      Button #71 "Cancel" [99,123 70x27]
-      Button #72 "Delete" [181,123 70x27]
+  alert "Delete “Design review”?"
