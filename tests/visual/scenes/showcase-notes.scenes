@@ -31,9 +31,13 @@ scene sidebar-collapsed
   expect-shown "Design review"
 
 # Deleted, with the toast that offers to undo it. A capture holds the
-# app's timers, so the toast stays.
+# app's timers, so the toast stays. The alert lists its buttons in each
+# platform's order, so Settings turns it off first (Escape closes GNOME's
+# Settings dialog).
 scene delete-toast
-  alert 0
+  key primary+,
+  toggle label "Confirm before deleting"
+  key Escape
   key Delete
   expect-shown "Note moved to Trash"
   expect-absent "Design review"
