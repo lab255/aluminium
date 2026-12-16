@@ -1477,35 +1477,30 @@ impl Win32TestDriver {
     ) -> Result<(), String> {
         let (screen, root) = self.screen_point(window, at)?;
         self.mouse_at(root, screen, msg, modifiers)
-            .map_err(|()| format!("the point {at:?} is not over {window:?}"))
+            .map_err(|why| format!("the point {at:?} is not over {window:?}: {why}"))
     }
 
     /// Post mouse message `msg` at screen point `screen` to whatever is
     /// there in top-level window `root` (or has the capture), the cursor
-    /// moved there first; `Err` when the point is not over `root`.
+    /// moved there first, `root` raised above every other window and put
+    /// in the foreground; `Err`, naming the window that is there instead
+    /// (its class, title and process), when the point is still not over
+    /// `root`.
     pub(super) fn mouse_at(
         &mut self,
         root: HWND,
         screen: POINT,
         msg: u32,
         modifiers: Modifiers,
-    ) -> Result<(), ()> {
+    ) -> Result<(), String> {
         activate_root(root);
         self.driving_pointer = true;
+        // Over any other window (a console, say) and in the foreground, so
+        // the point is over ours as it is for a user clicking it.
+        super::driver_front::bring_to_front(root);
         // SAFETY: plain cursor and hit-test calls; posting to a live window
         // of this thread.
         unsafe {
-            // Over any other window (a console, say), so hit testing finds
-            // ours, without needing the foreground.
-            let _ = SetWindowPos(
-                root,
-                Some(HWND_TOPMOST),
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-            );
             let _ = SetCursorPos(screen.x, screen.y);
             let capture = GetCapture();
             let target = if capture.0.is_null() {
@@ -1515,7 +1510,10 @@ impl Win32TestDriver {
             };
             let ours = GetAncestor(target, GA_ROOT) == root || !capture.0.is_null();
             if target.0.is_null() || !ours {
-                return Err(());
+                return Err(format!(
+                    "{} is there",
+                    super::driver_front::describe_window(target)
+                ));
             }
             let mut client = screen;
             let _ = ScreenToClient(target, &mut client);

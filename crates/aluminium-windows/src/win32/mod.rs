@@ -60,6 +60,7 @@ mod draw;
 pub(crate) mod driver;
 mod driver_alerts;
 mod driver_fiber;
+mod driver_front;
 pub(crate) mod driver_kinds;
 pub(crate) mod driver_toolbar;
 mod environment;
@@ -110,6 +111,8 @@ mod tests_lifecycle;
 mod tests_log_view;
 #[cfg(test)]
 mod tests_menus;
+#[cfg(test)]
+mod tests_pointer_cover;
 #[cfg(test)]
 mod tests_primitives;
 #[cfg(test)]
