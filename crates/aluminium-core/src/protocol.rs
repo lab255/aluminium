@@ -3755,6 +3755,23 @@ pub fn split_shown_sizes(panes: &[SplitPane], extent: f32) -> Vec<f32> {
     shown
 }
 
+/// `ScrollToVisible`'s rule, for one scroll view: the offset that shows
+/// `[start, start + extent]` of the content in a viewport of `page` points
+/// now at `value`, moving the least (none when it is shown already); a
+/// span taller than the viewport shows its start. Clamped to
+/// `[0, content - page]`. Backends and the references share it.
+pub fn least_scroll(value: f32, page: f32, start: f32, extent: f32, content: f32) -> f32 {
+    let end = start + extent;
+    let to = if start < value {
+        start
+    } else if end > value + page {
+        (end - page).min(start)
+    } else {
+        value
+    };
+    to.clamp(0.0, (content - page).max(0.0))
+}
+
 /// [`split_pane_offsets`] for the sizes the panes show in a split view
 /// `extent` points long ([`split_shown_sizes`]).
 pub fn split_pane_offsets_in(panes: &[SplitPane], extent: f32) -> Vec<f32> {

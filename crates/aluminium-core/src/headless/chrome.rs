@@ -559,15 +559,7 @@ impl HeadlessUi {
                 let (x, value) = self.scroll_offset(scroll);
                 let page = cframe.height;
                 let content = cw.scroll_content.map_or(page, |(_, h)| h);
-                let end = rect.y + rect.height;
-                let to = if rect.y < value {
-                    rect.y
-                } else if end > value + page {
-                    (end - page).min(rect.y)
-                } else {
-                    value
-                };
-                let to = to.clamp(0.0, (content - page).max(0.0));
+                let to = crate::protocol::least_scroll(value, page, rect.y, rect.height, content);
                 if to != value {
                     self.scroll_offsets.borrow_mut().insert(scroll, (x, to));
                 }
