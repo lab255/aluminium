@@ -652,10 +652,8 @@ impl Shared {
                 app_menu.addItem(item);
             }
         }
-        if quit.is_some() || !bare {
-            if !sections.is_empty() {
-                app_menu.addItem(&NSMenuItem::separatorItem(mtm));
-            }
+        if !sections.is_empty() && (quit.is_some() || !bare) {
+            app_menu.addItem(&NSMenuItem::separatorItem(mtm));
         }
         match quit {
             Some(quit) => app_menu.addItem(&quit),

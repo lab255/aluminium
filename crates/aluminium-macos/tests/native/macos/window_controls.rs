@@ -332,16 +332,18 @@ fn resize_paths(driver: &mut MacosTestDriver) -> Vec<&'static str> {
     let edge = NSPoint::new(start.size.width - 1.0, 100.0);
     drag(driver, &window, edge, NSPoint::new(edge.x + 60.0, 100.0));
     check(driver, "edge drag");
-    // What the accessibility server calls when an assistive app (a window
-    // manager, Voice Control) sets the window's size.
-    let bigger = NSValue::new(NSSize::new(500.0, 350.0));
-    let attribute = NSString::from_str("AXSize");
-    let () =
-        unsafe { msg_send![&*window, accessibilitySetValue: &*bigger, forAttribute: &*attribute] };
-    check(driver, "accessibility size");
+    // Where an assistive app (a window manager, Voice Control) that sets
+    // the window's size ends up. Not through `setAccessibilityFrame:` or
+    // `accessibilitySetValue:forAttribute:`: called from inside the process
+    // they do nothing once another window of it has had a sheet.
     let settable: bool = unsafe {
         msg_send![&*window, accessibilityIsAttributeSettable: &*NSString::from_str("AXSize")]
     };
+    if settable {
+        let bigger = NSValue::new(NSSize::new(500.0, 350.0));
+        let () = unsafe { msg_send![&*window, accessibilitySetSizeAttribute: &*bigger] };
+    }
+    check(driver, "accessibility size");
     if settable {
         worked.push("AXSize settable");
     }
