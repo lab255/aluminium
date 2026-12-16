@@ -1329,8 +1329,11 @@ fn label_cell(label: &str, p: Presentation, enabled: Option<Gate>) -> View {
         }
     }));
     // Padding, not a margin: taffy takes a justified cell's margin from its
-    // room twice, so the widest label would wrap.
-    cell.padding(edge(zero, zero, Space::Control.into(), zero))
+    // room twice, so the widest label would wrap. The cell aligns its
+    // label by its text: the text meets the column's edge, and ends
+    // `Space::Control` before the control.
+    let cell = cell
+        .padding(edge(zero, zero, Space::Control.into(), zero))
         .align(Align::Start)
         .hidden(move || !columns.get())
         .child(Dyn::new(move || {
@@ -1342,8 +1345,8 @@ fn label_cell(label: &str, p: Presentation, enabled: Option<Gate>) -> View {
             Column::new()
                 .child(label_text_aligned(&label, align, enabled.as_ref()))
                 .into()
-        }))
-        .into()
+        }));
+    aligning_visible_edges(cell.into())
 }
 
 /// The gap under a label the grid stacks above its control: a cell in the

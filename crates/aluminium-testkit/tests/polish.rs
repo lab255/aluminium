@@ -924,13 +924,12 @@ fn an_untagged_heading_between_tagged_frames_is_not_a_gap() {
 /// for one widget and for a row of them.
 #[test]
 fn a_containers_inset_is_measured_for_the_row() {
-    use aluminium_core::{Align, Button, Column, HStack, Insets, Surface, Text};
+    use aluminium_core::components::content::Group;
+    use aluminium_core::{Align, Button, Column, HStack, Insets, Text};
+    // A group (tagged `group`), which aligns its content by its visible
+    // edges.
     let group = |padding: Insets, content: View| -> View {
-        Surface::new()
-            .padding(padding)
-            .test_id("group")
-            .child(content)
-            .into()
+        Group::untitled().padding(padding).child(content).into()
     };
     let on_scale = || Insets::all(Space::Related);
     for preset in Preset::ALL {

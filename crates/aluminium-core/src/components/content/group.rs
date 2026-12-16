@@ -2,6 +2,7 @@
 
 use super::slot::{tagged, tags};
 use super::style;
+use crate::components::layout::aligning_visible_edges;
 use crate::theme::{ControlState, Insets, Length, Space, TextRole};
 use crate::view::{Column, Surface, Text, View};
 
@@ -116,17 +117,22 @@ impl From<Group> for View {
         } else {
             style::paint(surface, |c| c.group, || ControlState::Rest)
         };
-        let surface = tagged(surface, tags::GROUP);
+        // Its content, and its title over the card, are aligned by their
+        // text: a label's text, not its frame, meets the padding's edge
+        // and the card's.
+        let surface = aligning_visible_edges(tagged(surface, tags::GROUP).into());
         match title {
-            None => surface.into(),
-            Some(title) => Column::new()
-                .gap(Space::SectionHeader)
-                .child(tagged(
-                    Text::new(title).text_style(TextRole::Headline),
-                    tags::GROUP_TITLE,
-                ))
-                .child(surface)
-                .into(),
+            None => surface,
+            Some(title) => aligning_visible_edges(
+                Column::new()
+                    .gap(Space::SectionHeader)
+                    .child(tagged(
+                        Text::new(title).text_style(TextRole::Headline),
+                        tags::GROUP_TITLE,
+                    ))
+                    .child(surface)
+                    .into(),
+            ),
         }
     }
 }
