@@ -127,6 +127,9 @@ pub(super) struct WebView {
     /// How many load failures this view has reported (test driver
     /// readback: a failed load leaves no other trace a test can wait on).
     pub(super) failures_reported: u32,
+    /// How many of the page's navigations the core refused, for the test
+    /// kit's wait.
+    pub(super) navigations_refused: u32,
     /// What the page's bridge received, in order (test driver only; see
     /// the module docs).
     pub(super) received: Vec<String>,
@@ -504,6 +507,7 @@ pub(super) fn create_web_view(
         document_ready: false,
         queued: Vec::new(),
         failures_reported: 0,
+        navigations_refused: 0,
         received: Vec::new(),
         test_driver,
         title: String::new(),
@@ -888,6 +892,9 @@ impl Shared {
             match st.widgets.get_mut(&id).map(|e| &mut e.widget) {
                 Some(NativeWidget::WebView(web)) => {
                     let held = web.held.remove(&navigation);
+                    if !allow && held.is_some() {
+                        web.navigations_refused += 1;
+                    }
                     // An allowed new window loads here instead: this load
                     // is the backend's own, so it is not asked about again.
                     if let Some(held) = held.as_ref().filter(|h| allow && h.new_window) {

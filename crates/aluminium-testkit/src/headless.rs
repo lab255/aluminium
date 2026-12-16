@@ -763,6 +763,10 @@ impl ScenarioTarget for HeadlessTarget {
         Ok(self.widget(id)?.chrome.posted_messages.clone())
     }
 
+    fn web_failures(&mut self, id: WidgetId, _at_least: u32) -> Result<u32, String> {
+        Ok(self.widget(id)?.chrome.failures)
+    }
+
     fn context_menu_items(&self, window: WindowId) -> Result<Option<Vec<String>>, String> {
         Ok(self
             .ui

@@ -288,6 +288,8 @@ mod imp {
         last_restart: Option<Instant>,
         /// `WebViewLoadFailed`s sent (for tests).
         pub(crate) failures_reported: u32,
+        /// Navigations the core refused (for tests).
+        pub(crate) navigations_refused: u32,
     }
 
     impl WebState {
@@ -445,6 +447,10 @@ mod imp {
         }
 
         /// `WebViewLoadFailed`s sent (for tests).
+        pub(crate) fn navigations_refused(&self) -> u32 {
+            self.state.borrow().navigations_refused
+        }
+
         pub(crate) fn failures_reported(&self) -> u32 {
             self.state.borrow().failures_reported
         }
@@ -484,6 +490,9 @@ mod imp {
                 held.decision.use_();
             } else {
                 held.decision.ignore();
+            }
+            if !allow {
+                self.state.borrow_mut().navigations_refused += 1;
             }
         }
 

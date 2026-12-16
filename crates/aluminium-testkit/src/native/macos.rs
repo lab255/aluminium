@@ -99,6 +99,9 @@ impl DriverHooks for MacosTestDriver {
             // observation, a message through the bridge's
             // `window.aluminium.postMessage`.
             Input::WebNavigate { id, url } => {
+                // Counted before the script, whose answer is pumped for.
+                let failed = self.web_view_failures_reported(*id);
+                let refused = self.web_view_navigations_refused(*id);
                 self.run_in_page(*id, &format!("location.href = {}", js_string(url)))?;
                 let target = url.clone();
                 let id = *id;
@@ -106,13 +109,14 @@ impl DriverHooks for MacosTestDriver {
                 // shows the new URL as soon as the load starts, and a host
                 // that never resolves can take the resolver seconds to
                 // give up on (CI's does).
-                let failed = self.web_view_failures_reported(id);
-                self.pump_until(WEB_LOAD_WAIT, |d| {
+                // A navigation the app refused ends it too: nothing loads.
+                let ended = self.pump_until(WEB_LOAD_WAIT, |d| {
                     (d.web_view_url(id).as_deref() == Some(&target)
                         && d.web_view_loading(id) == Some(false))
                         || d.web_view_failures_reported(id) != failed
+                        || d.web_view_navigations_refused(id) != refused
                 });
-                Ok(())
+                web_load_ended(ended, id, &target)
             }
             Input::WebSetPageTitle { id, title } => {
                 self.run_in_page(*id, &format!("document.title = {}", js_string(title)))?;
@@ -145,6 +149,19 @@ const WEB_SETTLE: Duration = Duration::from_millis(2000);
 
 /// How long a navigation may take to arrive or fail.
 const WEB_LOAD_WAIT: Duration = Duration::from_secs(20);
+
+/// The outcome of a navigation's wait: a load that neither ended, failed
+/// nor was refused in time is a failure of its own.
+fn web_load_ended(ended: bool, id: WidgetId, url: &str) -> Result<(), String> {
+    if ended {
+        Ok(())
+    } else {
+        Err(format!(
+            "the page in {id} neither loaded {url:?}, failed nor was refused in {} s",
+            WEB_LOAD_WAIT.as_secs()
+        ))
+    }
+}
 
 /// `text` as a JavaScript string literal (JSON's escaping is valid
 /// JavaScript).
@@ -381,6 +398,22 @@ impl TestDriverExt for NativeDriver {
         #[allow(unused_imports)]
         use super::hooks::DriverHooks as _;
         self.driver.page_messages(id)
+    }
+
+    /// The failures the backend reported, waiting for a load to give up.
+    fn web_failures(
+        &mut self,
+        id: WidgetId,
+        at_least: u32,
+        timeout: std::time::Duration,
+    ) -> Option<u32> {
+        let driver = &mut self.driver;
+        driver.pump_until(timeout, |d| {
+            d.web_view_failures_reported(id).unwrap_or(0) >= at_least
+        });
+        // A failure more than asked for arrives too.
+        driver.pump(std::time::Duration::from_millis(200));
+        driver.web_view_failures_reported(id)
     }
 
     /// The URLs `OpenUrl` asked to open, as the driver recorded them

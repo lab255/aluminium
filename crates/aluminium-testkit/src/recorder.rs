@@ -66,6 +66,11 @@ pub struct MirrorWidget {
     pub a11y_role: Option<aluminium_core::AccessibilityRole>,
     /// The messages the core posted to a web view's page.
     pub posted_messages: Vec<String>,
+    /// A web view's address whose load failed last, which a reload loads
+    /// again; `None` once a page loads.
+    pub failed_url: Option<String>,
+    /// How many load failures a web view reported.
+    pub failures: u32,
     pub key_equivalent: Option<Shortcut>,
     pub button_role: ButtonRole,
     /// `Prop::Modal`: a surface that keeps the keyboard to itself.
@@ -181,6 +186,8 @@ pub struct Mirror {
     pub window_insets: bool,
     /// Insets to report after the batch (`WindowInsetsChanged`).
     inset_reports: Vec<(WindowId, WindowInsets)>,
+    /// Failed addresses a `ReloadWebView` loads again, after the batch.
+    reload_retries: Vec<(WidgetId, String)>,
     /// Each window's native toolbar.
     pub toolbars: BTreeMap<WindowId, NativeToolbar>,
     /// The text of each toolbar search field: what the app wrote
@@ -313,6 +320,8 @@ impl Mirror {
                         a11y_label: None,
                         a11y_role: None,
                         posted_messages: Vec::new(),
+                        failed_url: None,
+                        failures: 0,
                         key_equivalent: None,
                         button_role: ButtonRole::Normal,
                         modal: false,
@@ -629,6 +638,10 @@ impl Mirror {
                         WidgetKind::WebView,
                         "contract: ReloadWebView for {id}, which is not a web view"
                     );
+                    // The failed address is loaded again, as headless does.
+                    if let Some(url) = w.failed_url.take() {
+                        self.reload_retries.push((*id, url));
+                    }
                 }
                 Mutation::SetClipboardText { text } => self.clipboard = Some(text.clone()),
                 Mutation::OpenUrl { url } => {
@@ -1066,6 +1079,7 @@ fn apply_prop(w: &mut MirrorWidget, prop: &Prop) {
             trim_lines(w);
         }
         Prop::SplitPanes(panes) => w.split_panes = panes.clone(),
+        Prop::Url(_) => w.failed_url = None,
         // Recorded in the mutation log; not observed by scenarios.
         _ => {}
     }
@@ -1595,17 +1609,8 @@ impl RecordingTarget {
                         .ok_or_else(|| {
                             format!("the core did not decide navigation {navigation}")
                         })?;
-                    if allow && never_resolves(url) {
-                        self.event(Event::WebViewLoadFailed(WebViewFailure::new(
-                            *id,
-                            url.as_str(),
-                            WebViewFailureReason::HostNotFound,
-                        )));
-                    } else if allow {
-                        self.event(Event::WebViewNavigated {
-                            id: *id,
-                            url: url.clone(),
-                        });
+                    if allow {
+                        self.load(*id, url.clone());
                     }
                 }
             }
@@ -1797,6 +1802,12 @@ impl RecordingTarget {
         for (window, appearance) in reports {
             self.event(Event::WindowAppearanceChanged { window, appearance });
         }
+        // Reloads of a failed address, as headless retries them.
+        for (id, url) in std::mem::take(&mut self.mirror.reload_retries) {
+            if self.mirror.widgets.contains_key(&id) {
+                self.load(id, url);
+            }
+        }
         for (window, insets) in std::mem::take(&mut self.mirror.inset_reports) {
             self.event(Event::WindowInsetsChanged { window, insets });
         }
@@ -1828,6 +1839,28 @@ impl RecordingTarget {
             }
             self.mirror.focused = Some(id);
             self.event(Event::FocusChanged { id, focused: true });
+        }
+    }
+
+    /// Web view `id` loads `url`, as the headless reference does: one
+    /// under `.invalid` fails, any other loads.
+    fn load(&mut self, id: WidgetId, url: String) {
+        if let Some(w) = self.mirror.widgets.get_mut(&id) {
+            if never_resolves(&url) {
+                w.failed_url = Some(url.clone());
+                w.failures += 1;
+            } else {
+                w.failed_url = None;
+            }
+        }
+        if never_resolves(&url) {
+            self.event(Event::WebViewLoadFailed(WebViewFailure::new(
+                id,
+                url.as_str(),
+                WebViewFailureReason::HostNotFound,
+            )));
+        } else {
+            self.event(Event::WebViewNavigated { id, url });
         }
     }
 
@@ -2333,6 +2366,14 @@ impl ScenarioTarget for RecordingTarget {
             .widgets
             .get(&id)
             .map(|w| w.posted_messages.clone())
+            .ok_or_else(|| format!("{id} is not mounted"))
+    }
+
+    fn web_failures(&mut self, id: WidgetId, _at_least: u32) -> Result<u32, String> {
+        self.mirror
+            .widgets
+            .get(&id)
+            .map(|w| w.failures)
             .ok_or_else(|| format!("{id} is not mounted"))
     }
 

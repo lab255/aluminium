@@ -103,13 +103,22 @@ impl DriverHooks for Win32TestDriver {
                         .unwrap_or_else(|| refuse_unified(input));
                 }
                 self.wait_for_web_page(id, WEB_PAGE_WAIT)?;
+                // A navigation the app refused ends it too: nothing loads.
                 let failures = self.web_view_failures_reported(id);
+                let refused = self.web_view_navigations_refused(id);
                 super::hooks::by_name!(self, input).unwrap_or_else(|| refuse_unified(input))?;
-                self.pump_until(WEB_LOAD_WAIT, |driver| {
+                let ended = self.pump_until(WEB_LOAD_WAIT, |driver| {
                     driver.web_view_failures_reported(id) != failures
+                        || driver.web_view_navigations_refused(id) != refused
                         || (driver.web_view_url(id).as_deref() == Some(url.as_str())
                             && driver.web_view_idle(id))
                 });
+                if !ended {
+                    return Err(format!(
+                        "the page in {id} neither loaded {url:?}, failed nor was refused in {} s",
+                        WEB_LOAD_WAIT.as_secs()
+                    ));
+                }
                 Ok(())
             }
             Input::WebSetPageTitle { id, .. } | Input::WebPostFromPage { id, .. } => {
@@ -512,6 +521,20 @@ impl TestDriverExt for NativeDriver {
         #[allow(unused_imports)]
         use super::hooks::DriverHooks as _;
         self.driver.page_messages(id)
+    }
+
+    /// The failures the backend reported, waiting for a load to give up.
+    fn web_failures(
+        &mut self,
+        id: WidgetId,
+        at_least: u32,
+        timeout: std::time::Duration,
+    ) -> Option<u32> {
+        let driver = &mut self.driver;
+        driver.pump_until(timeout, |d| d.web_view_failures_reported(id) >= at_least);
+        // A failure more than asked for arrives too.
+        driver.pump(std::time::Duration::from_millis(200));
+        Some(driver.web_view_failures_reported(id))
     }
 
     /// The insets Win32 reported to its core (its Fluent caption's), from

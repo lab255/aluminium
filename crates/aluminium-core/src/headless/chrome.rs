@@ -45,6 +45,8 @@ pub struct WidgetChrome {
     /// The address whose load failed last, which a reload loads again;
     /// `None` once a page loads.
     pub failed_url: Option<String>,
+    /// How many load failures a web view reported.
+    pub failures: u32,
     /// Restarts in a row, and the clock at the last one.
     restarts: (u32, u64),
     /// Messages the core posted to the page, in order.
@@ -761,6 +763,7 @@ impl HeadlessUi {
         let w = self.widgets.get_mut(&id).expect("unknown widget");
         assert_eq!(w.kind, WidgetKind::WebView);
         w.chrome.failed_url = Some(url.to_string());
+        w.chrome.failures += 1;
         self.event(Event::WebViewLoadFailed(WebViewFailure::new(
             id, url, reason,
         )));

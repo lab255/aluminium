@@ -330,6 +330,8 @@ struct View {
     blanked: bool,
     /// How many failures this view has reported, for the test kit's wait.
     failures_reported: u32,
+    /// How many navigations the core refused, for the test kit's wait.
+    navigations_refused: u32,
 }
 
 /// A navigation the host started (the app's `Url`), until WebView2
@@ -384,6 +386,7 @@ impl View {
             failed_url: None,
             blanked: false,
             failures_reported: 0,
+            navigations_refused: 0,
         }
     }
 
@@ -1483,6 +1486,9 @@ pub(super) fn decide(shared: &Rc<Shared>, id: WidgetId, navigation: u64, allow: 
         let Some(v) = web.views.get_mut(&id.0) else {
             return;
         };
+        if !allow {
+            v.navigations_refused += 1;
+        }
         match v.deferred.remove(&navigation) {
             Some(url) => Some(url),
             None => {
@@ -2047,6 +2053,17 @@ fn report_failure(shared: &Rc<Shared>, failure: WebViewFailure) {
         }
     }
     dispatch_event(shared, Event::WebViewLoadFailed(failure));
+}
+
+/// How many navigations of view `id` the core refused.
+pub(super) fn navigations_refused(shared: &Shared, id: WidgetId) -> u32 {
+    shared
+        .appliance
+        .web
+        .borrow()
+        .views
+        .get(&id.0)
+        .map_or(0, |v| v.navigations_refused)
 }
 
 /// How many failures view `id` has reported.

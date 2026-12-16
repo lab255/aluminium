@@ -500,6 +500,10 @@ pub enum Step {
         target: Locator,
         messages: Vec<String>,
     },
+    /// The located web view has reported `count` load failures in all
+    /// ([`ScenarioTarget::web_failures`]). A real web engine reports a
+    /// failure when its load gives up, so this waits for it.
+    ExpectWebFailures { target: Locator, count: u32 },
     /// `window` shows an alert titled `title` (an alert is not a widget,
     /// so [`Step::Expect`] cannot find it): give
     /// [`AlertResponse::Hold`] before the step that opens it
@@ -701,6 +705,9 @@ impl fmt::Display for Step {
             }
             Step::ExpectWebMessages { target, messages } => {
                 write!(f, "expect {target}'s page to have received {messages:?}")
+            }
+            Step::ExpectWebFailures { target, count } => {
+                write!(f, "expect {target} to have reported {count} load failures")
             }
             Step::ExpectAlert { window, title } => {
                 write!(f, "expect an alert {title:?} in window {}", window.0)
@@ -1244,6 +1251,15 @@ impl Scenario {
         })
     }
 
+    /// Expect `target` to have reported `count` load failures in all
+    /// ([`Step::ExpectWebFailures`]).
+    pub fn expect_web_failures(self, target: impl Into<Locator>, count: u32) -> Self {
+        self.step(Step::ExpectWebFailures {
+            target: target.into(),
+            count,
+        })
+    }
+
     pub fn expect_opened_urls(self, urls: &[&str]) -> Self {
         self.step(Step::ExpectOpenedUrls(
             urls.iter().map(|u| u.to_string()).collect(),
@@ -1536,6 +1552,14 @@ pub trait ScenarioTarget {
     fn web_messages(&self, id: WidgetId) -> Result<Vec<String>, String> {
         let _ = id;
         Err(crate::native::hooks::missing_readback_named("web_messages"))
+    }
+
+    /// How many load failures web view `id` has reported, waiting, on a
+    /// real backend, until there are `at_least` or its loads give up
+    /// ([`Step::ExpectWebFailures`]). The default cannot read them back.
+    fn web_failures(&mut self, id: WidgetId, at_least: u32) -> Result<u32, String> {
+        let _ = (id, at_least);
+        Err(crate::native::hooks::missing_readback_named("web_failures"))
     }
 
     /// The item titles of the context menu open in `window`, in order
@@ -2157,6 +2181,20 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
                 } else {
                     Err(format!(
                         "expected {id}'s page to have received {messages:?}, but it has {have:?}"
+                    ))
+                }
+            })(),
+            Step::ExpectWebFailures {
+                target: locator,
+                count,
+            } => (|| {
+                let id = locator.resolve(&target.tree())?;
+                let have = target.web_failures(id, *count)?;
+                if have == *count {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "expected {id} to have reported {count} load failures, but it has {have}"
                     ))
                 }
             })(),

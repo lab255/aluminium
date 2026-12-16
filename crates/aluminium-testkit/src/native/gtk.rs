@@ -45,15 +45,25 @@ impl DriverHooks for GtkTestDriver {
                 // WebKit shows the new URL as the load starts: wait for the
                 // load to end there, or to fail (a failed load's error page
                 // keeps the address).
+                // A navigation the app refused ends it too: nothing loads.
                 let failures = self.web_view_failures_reported(*id);
+                let refused = self.web_view_navigations_refused(*id);
                 run_in_page(self, *id, &format!("location.href = {}", js_string(url)))?;
                 let deadline = Instant::now() + WEB_LOAD_WAIT;
-                while !(self.web_view_url(*id).as_deref() == Some(url.as_str())
-                    && self.web_view_loading(*id) == Some(false))
-                    && self.web_view_failures_reported(*id) == failures
-                    && Instant::now() < deadline
-                {
+                let ended = |d: &GtkTestDriver| {
+                    (d.web_view_url(*id).as_deref() == Some(url.as_str())
+                        && d.web_view_loading(*id) == Some(false))
+                        || d.web_view_failures_reported(*id) != failures
+                        || d.web_view_navigations_refused(*id) != refused
+                };
+                while !ended(self) && Instant::now() < deadline {
                     self.pump(Duration::from_millis(20));
+                }
+                if !ended(self) {
+                    return Err(format!(
+                        "the page in {id} neither loaded {url:?}, failed nor was refused in {} s",
+                        WEB_LOAD_WAIT.as_secs()
+                    ));
                 }
                 self.pump(Duration::from_millis(50));
                 Ok(())
@@ -643,6 +653,25 @@ impl TestDriverExt for NativeDriver {
         #[allow(unused_imports)]
         use super::hooks::DriverHooks as _;
         self.driver.page_messages(id)
+    }
+
+    /// The failures the backend reported, waiting for a load to give up.
+    fn web_failures(
+        &mut self,
+        id: WidgetId,
+        at_least: u32,
+        timeout: std::time::Duration,
+    ) -> Option<u32> {
+        let driver = &mut self.driver;
+        let deadline = std::time::Instant::now() + timeout;
+        while driver.web_view_failures_reported(id) < at_least
+            && std::time::Instant::now() < deadline
+        {
+            driver.pump(std::time::Duration::from_millis(20));
+        }
+        // A failure more than asked for arrives too.
+        driver.pump(std::time::Duration::from_millis(200));
+        Some(driver.web_view_failures_reported(id))
     }
 
     /// The URLs `OpenUrl` asked to open, from the driver's `opened_urls`

@@ -388,6 +388,15 @@ impl MacosTestDriver {
         }
     }
 
+    /// How many navigations of web view `id`'s page the core refused.
+    pub fn web_view_navigations_refused(&self, id: WidgetId) -> Option<u32> {
+        let st = self.shared.state.borrow();
+        match st.widgets.get(&id).map(|e| &e.widget) {
+            Some(NativeWidget::WebView(web)) => Some(web.navigations_refused),
+            _ => None,
+        }
+    }
+
     /// The outermost view of web view `id` (the `WKWebView`).
     fn with_web_view(&self, id: WidgetId) -> Option<Retained<objc2_web_kit::WKWebView>> {
         let st = self.shared.state.borrow();

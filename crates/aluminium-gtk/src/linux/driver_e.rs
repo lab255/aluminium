@@ -115,6 +115,24 @@ impl GtkTestDriver {
         0
     }
 
+    /// Navigations of web view `id`'s page the core refused (0 for another
+    /// widget, or without the `webkit` feature).
+    pub fn web_view_navigations_refused(&self, id: WidgetId) -> u32 {
+        #[cfg(feature = "webkit")]
+        if let Some(Native::Web(web)) = self
+            .shared
+            .state
+            .borrow()
+            .widgets
+            .get(&id)
+            .map(|e| &e.native)
+        {
+            return web.navigations_refused();
+        }
+        let _ = id;
+        0
+    }
+
     /// End web view `id`'s web process, as a crash would (WebKit reports
     /// it `TerminatedByApi`). `false` for another widget, or without the
     /// `webkit` feature.
