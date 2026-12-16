@@ -270,7 +270,7 @@ pub mod prelude {
     // Content components (WS-10A).
     pub use crate::components::content::{
         Banner, EmptyState, Field, Form, Group, LabeledContent, List, ListRow, ProgressView,
-        Section, Selection, Severity,
+        Section, Selection, Severity, SubtitleAccessibility,
     };
     pub use crate::protocol::{
         AccessibilityRole, ButtonRole, ButtonStyle, ControlSize, ImageFit, Key, Modifiers, Rgba,

@@ -39,6 +39,9 @@ mod conformance;
 #[path = "native/harness.rs"]
 mod harness;
 #[cfg(target_os = "linux")]
+#[path = "native/list_rows.rs"]
+mod list_rows;
+#[cfg(target_os = "linux")]
 #[path = "native/overrides.rs"]
 mod overrides;
 #[cfg(target_os = "linux")]
@@ -92,6 +95,7 @@ fn main() {
             visible_edges::CASES,
             overrides::CASES,
             status_popover::CASES,
+            list_rows::CASES,
         ]
         .concat(),
     ));

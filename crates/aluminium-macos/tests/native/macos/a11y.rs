@@ -29,6 +29,10 @@ pub const TESTS: &[(&str, fn())] = &[
         "a11y::help_equal_to_the_tooltip_and_masked_values_match_headless",
         help_equal_to_the_tooltip_and_masked_values_match_headless,
     ),
+    (
+        "a11y::a_list_rows_subtitle_is_read_with_its_title",
+        a_list_rows_subtitle_is_read_with_its_title,
+    ),
 ];
 
 /// The gallery as `main` runs it, in the light appearance so the tree
@@ -166,6 +170,65 @@ fn help_equal_to_the_tooltip_and_masked_values_match_headless() {
     let (actual, expected) = (native.a11y_tree(), headless.a11y_tree());
     assert!(expected.contains("help=\"Saves the file\""), "{expected}");
     assert!(expected.contains("value=\"••\""), "{expected}");
+    assert_eq!(
+        actual, expected,
+        "\n--- native ---\n{actual}\n--- headless ---\n{expected}"
+    );
+}
+
+/// A list row's subtitle is in the row's name, which VoiceOver reads at
+/// once (phase 5b-7), not its help, which it reads after a pause; the app
+/// can still make it the help.
+fn a_list_rows_subtitle_is_read_with_its_title() {
+    use aluminium_core::components::SubtitleAccessibility;
+    let app = || {
+        App::new().window(Window::new("Rows", || {
+            List::new(
+                || vec![1u32, 2, 3],
+                |id| *id,
+                |id| match id {
+                    1 => ListRow::new("vm 1").subtitle("Running"),
+                    2 => ListRow::new("vm 2")
+                        .subtitle("Stopped")
+                        .subtitle_accessibility(SubtitleAccessibility::Description),
+                    _ => ListRow::new("vm 3"),
+                },
+            )
+            .label("Machines")
+            .into()
+        }))
+    };
+    let mut native = driver(app());
+    native.pump(SETTLE);
+    // What AppKit reports for each row's view.
+    let ax = |name: &str| -> (Option<String>, Option<String>) {
+        for id in native.widget_ids() {
+            let Some(view) = native.view(id) else {
+                continue;
+            };
+            // SAFETY: `accessibilityLabel` and `accessibilityHelp` return
+            // an NSString or nil.
+            let label: Option<objc2::rc::Retained<objc2_foundation::NSString>> =
+                unsafe { objc2::msg_send![&*view, accessibilityLabel] };
+            let label = label.map(|l| l.to_string());
+            if label.as_deref().is_some_and(|l| l.starts_with(name)) {
+                let help: Option<objc2::rc::Retained<objc2_foundation::NSString>> =
+                    unsafe { objc2::msg_send![&*view, accessibilityHelp] };
+                return (label, help.map(|h| h.to_string()));
+            }
+        }
+        panic!("no row named {name:?}");
+    };
+    assert_eq!(ax("vm 1"), (Some("vm 1, Running".into()), None));
+    assert_eq!(
+        ax("vm 2"),
+        (Some("vm 2".into()), Some("Stopped".into())),
+        "the app's override"
+    );
+    assert_eq!(ax("vm 3"), (Some("vm 3".into()), None));
+    let headless = HeadlessUi::new(app());
+    let (actual, expected) = (native.a11y_tree(), headless.a11y_tree());
+    assert!(actual.contains(r#"list-item "vm 1, Running""#), "{actual}");
     assert_eq!(
         actual, expected,
         "\n--- native ---\n{actual}\n--- headless ---\n{expected}"

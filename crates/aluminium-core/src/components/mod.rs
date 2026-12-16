@@ -14,7 +14,7 @@ pub mod shell;
 
 pub use content::{
     Banner, EmptyState, Field, Form, Group, LabeledContent, List, ListRow, ProgressView, Section,
-    Severity,
+    Severity, SubtitleAccessibility,
 };
 pub use layout::{
     ColumnWidth, ControlSizeScope, Grid, GridCollapse, GridColumn, GridItem, GridProps, HStack,
