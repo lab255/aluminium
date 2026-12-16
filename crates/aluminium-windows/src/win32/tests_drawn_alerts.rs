@@ -566,6 +566,47 @@ fn the_window_under_a_drawn_alert_shows_what_the_app_changes() {
     wait(&mut driver, &answers, 1);
 }
 
+/// A window moved to a display of another scale under a blocking alert
+/// shows through it as it is drawn there: its new frames with its new
+/// fonts. (The backdrop was once printed from the resize inside the DPI
+/// change, before the widgets had their new fonts: 2x frames, 1x text.)
+#[test]
+fn the_window_under_a_drawn_alert_shows_at_its_new_scale() {
+    let _serial = serial();
+    let (mut driver, answers, _) = launch(WindowAppearance::Light);
+    let owner = driver.window_hwnd(W).unwrap();
+    driver.hold_next_alert();
+    let popup = ask(&mut driver, save()).expect("drawn");
+    driver.simulate_scale(W, 2.0).unwrap();
+    driver.pump(SETTLE);
+    let (layout, _) = parts_of(&driver.session().shared, popup).unwrap();
+    let smoke = colors(Palette::Light).smoke;
+    let (w, h, shown) = capture(popup);
+    let (ow, oh, window) = capture(owner);
+    assert_eq!((w, h), (ow, oh), "the dialog covers the window");
+    // Left of the card and its shadow: the Ask button, the field and the
+    // red block.
+    let strip = layout.card.x - 40;
+    assert!(strip > 100, "room left of the card: {:?}", layout.card);
+    let mut wrong = 0;
+    for y in 0..h {
+        for x in 0..strip {
+            let i = (y * w + x) as usize;
+            let expected = super::widgets::composite(smoke, rgb(window[i]));
+            if !near(rgb(shown[i]), expected, 8) {
+                wrong += 1;
+            }
+        }
+    }
+    let total = strip * h;
+    assert!(
+        wrong * 200 < total,
+        "{wrong} of {total} pixels are not the window as it is now, dimmed"
+    );
+    driver.respond_to_next_alert(Some(2));
+    wait(&mut driver, &answers, 1);
+}
+
 /// `NonBlocking`: the card alone, centred over its window, which stays
 /// usable.
 #[test]

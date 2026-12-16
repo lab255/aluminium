@@ -1429,6 +1429,10 @@ pub(super) fn on_dpi_changed(
     refresh_window_widgets(shared, id);
     super::chrome::refresh(shared, hwnd);
     super::command_bar::window_changed(shared, id);
+    // A drawn alert's backdrop again, now that the widgets have their
+    // fonts at the new DPI: the WM_SIZE above printed the window with the
+    // new frames but the old fonts.
+    super::drawn_alert::owner_changed(shared, hwnd);
     Some(LRESULT(0))
 }
 
