@@ -26,6 +26,7 @@ mod diff;
 mod image;
 pub mod report;
 pub mod scenes;
+pub mod sheets;
 
 pub use diff::{ciede2000, diff, srgb_to_lab, Diff, Tolerance};
 pub use image::Image;
