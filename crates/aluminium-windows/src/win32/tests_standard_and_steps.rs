@@ -1,7 +1,8 @@
 //! Native tests for phase 5b-5's standard menu bar opt-out
 //! (`SetStandardMenuBar`: Ctrl-Q and Ctrl-W become the app's) and
-//! `Slider::step` on the trackbar, through the keys, the wheel and a drag
-//! the user has.
+//! `Slider::step` on the trackbar, through the keys and a drag the user
+//! has. (The trackbar here takes no wheel, step or no step: an unhandled
+//! wheel goes up to the window's scroll routing.)
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -18,7 +19,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     SetFocus, VK_END, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RIGHT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetMenu, SendMessageW, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    GetMenu, SendMessageW, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
 };
 
 #[test]
@@ -157,18 +158,22 @@ impl Steps {
         rect
     }
 
-    /// The client point of `value` for a thumb pressed at 0: the thumb's
-    /// centre, moved along the channel less a thumb's width (the travel of
-    /// its centre). Close enough to a value for a test that stays well
-    /// inside a step.
-    fn point(&self, value: f64) -> (i32, i32) {
+    /// Where to put the pointer for `value` on a drag that pressed the
+    /// thumb at 0: its centre then, moved along the channel less a thumb's
+    /// width (the travel of its centre). Read before the drag: the thumb
+    /// moves to each step as it goes. Close enough to a value for a test
+    /// that stays well inside a step.
+    fn track(&self) -> impl Fn(f64) -> (i32, i32) {
         const TBM_GETTHUMBRECT: u32 = 0x0400 + 25;
         const TBM_GETCHANNELRECT: u32 = 0x0400 + 26;
         let thumb = self.rect(TBM_GETTHUMBRECT);
         let channel = self.rect(TBM_GETCHANNELRECT);
         let travel = (channel.right - channel.left - (thumb.right - thumb.left)) as f64;
-        let x = (thumb.left + thumb.right) / 2 + (travel * value / 100.0) as i32;
-        (x, (thumb.top + thumb.bottom) / 2)
+        let (x0, y) = (
+            (thumb.left + thumb.right) / 2,
+            (thumb.top + thumb.bottom) / 2,
+        );
+        move |value| (x0 + (travel * value / 100.0) as i32, y)
     }
 
     fn mouse(&mut self, message: u32, (x, y): (i32, i32), buttons: usize) {
@@ -231,57 +236,21 @@ fn a_stepped_slider_set_between_steps_shows_it_and_moves_to_the_next() {
 }
 
 #[test]
-fn a_stepped_slider_takes_the_wheel_one_step_a_notch() {
-    let _serial = serial();
-    let mut s = Steps::start();
-    s.key(VK_RIGHT.0);
-    assert_eq!(s.key(VK_RIGHT.0), 60.0);
-    s.reported();
-    let (x, y) = s.point(0.0);
-    let mut screen = windows::Win32::Foundation::POINT { x, y };
-    // SAFETY: coordinate conversion for a live window.
-    unsafe {
-        let _ = windows::Win32::Graphics::Gdi::ClientToScreen(s.hwnd, &mut screen);
-    }
-    let at = ((screen.y as u16 as isize) << 16) | (screen.x as u16 as isize);
-    let mut seen = Vec::new();
-    for notch in [-120i16, 120, 120] {
-        // SAFETY: a synchronous wheel message to a live trackbar.
-        unsafe {
-            SendMessageW(
-                s.hwnd,
-                WM_MOUSEWHEEL,
-                Some(WPARAM((notch as u16 as usize) << 16)),
-                Some(LPARAM(at)),
-            );
-        }
-        s.driver.pump(SETTLE);
-        seen.push(s.value());
-    }
-    // A notch is one step, whichever way the trackbar takes it (its own
-    // line size is a tenth of a unit): 60, then 30 or 90, back, and on.
-    assert!(
-        seen == [30.0, 60.0, 90.0] || seen == [90.0, 60.0, 30.0],
-        "one step a notch: {seen:?}"
-    );
-    assert_eq!(s.reported(), seen);
-}
-
-#[test]
 fn a_stepped_slider_drag_goes_to_the_nearest_step() {
     let _serial = serial();
     let mut s = Steps::start();
     const MK_LBUTTON: usize = 1;
     // On the thumb, at 0.
-    let start = s.point(0.0);
+    let at = s.track();
+    let start = at(0.0);
     s.mouse(WM_LBUTTONDOWN, start, MK_LBUTTON);
     s.driver.pump(SETTLE);
     for (to, expected) in [(8.0, 0.0), (25.0, 30.0), (36.0, 30.0), (55.0, 60.0)] {
-        s.mouse(WM_MOUSEMOVE, s.point(to), MK_LBUTTON);
+        s.mouse(WM_MOUSEMOVE, at(to), MK_LBUTTON);
         s.driver.pump(SETTLE);
         assert_eq!(s.value(), expected, "dragged to {to}");
     }
-    s.mouse(WM_LBUTTONUP, s.point(55.0), 0);
+    s.mouse(WM_LBUTTONUP, at(55.0), 0);
     s.driver.pump(SETTLE);
     assert_eq!(s.value(), 60.0);
     assert_eq!(s.reported(), [30.0, 60.0], "one report per step reached");

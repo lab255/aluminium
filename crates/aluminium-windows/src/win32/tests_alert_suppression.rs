@@ -80,7 +80,12 @@ fn ask(
         driver.pump(SETTLE);
     }
     driver.respond_to_next_alert(button);
-    driver.pump(SETTLE * 4);
+    // A `NonBlocking` dialog answers from its own thread: wait for it.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while answers.borrow().is_empty() && std::time::Instant::now() < deadline {
+        driver.pump(SETTLE);
+    }
+    driver.pump(SETTLE);
     let answers = answers.borrow();
     assert_eq!(answers.len(), 1, "{behavior:?}: one answer, {answers:?}");
     answers[0]
