@@ -47,15 +47,16 @@ pub use components::{HStack, Inset, Page, VStack};
 pub use error::AluError;
 pub use metrics::{ControlMetrics, DefaultMetrics, PlatformMetrics};
 pub use protocol::{
-    AccessibilityRole, AlertBehavior, AlertButton, AlertOptions, AlertStyle, AnimationCurve,
-    Appearance, ButtonRole, ButtonStyle, Capabilities, ColorValue, ControlSize, CornerRadii,
-    CursorKind, DialogPresentation, Environment, Event, FileDialogKind, FileDialogOptions,
-    FileDialogResult, FillRule, FontFamily, FontMetrics, HeuristicMeasurer, ImageFit, Key, LineCap,
-    LineJoin, Material, MenuItemId, MenuRole, Modifiers, Mutation, NativeMenu, NativeMenuEntry,
-    NativeMenuItem, NativeParent, PathCommand, PointerButton, PointerEvent, PointerMask,
-    PointerPhase, Prop, Rect, Rgba, Shadow, ShapePath, Shortcut, Size, Stroke, SubmenuRole,
-    SystemColor, TextAlign, TextEdit, TextMeasurer, TextStyle, Truncation, WidgetId, WidgetKind,
-    WindowActivation, WindowAppearance, WindowBackground, WindowId,
+    AccessibilityRole, AlertAnswer, AlertBehavior, AlertButton, AlertOptions, AlertPresentation,
+    AlertStyle, AlertSuppression, AnimationCurve, Appearance, ButtonRole, ButtonStyle,
+    Capabilities, ColorValue, ControlSize, CornerRadii, CursorKind, DialogPresentation,
+    Environment, Event, FileDialogKind, FileDialogOptions, FileDialogResult, FillRule, FontFamily,
+    FontMetrics, HeuristicMeasurer, ImageFit, Key, LineCap, LineJoin, Material, MenuItemId,
+    MenuRole, Modifiers, Mutation, NativeMenu, NativeMenuEntry, NativeMenuItem, NativeParent,
+    PathCommand, PointerButton, PointerEvent, PointerMask, PointerPhase, Prop, Rect, Rgba, Shadow,
+    ShapePath, Shortcut, Size, Stroke, SubmenuRole, SystemColor, TextAlign, TextEdit, TextMeasurer,
+    TextStyle, Truncation, WidgetId, WidgetKind, WindowActivation, WindowAppearance,
+    WindowBackground, WindowControls, WindowId, WindowPlacement,
 };
 pub use reactive::{batch, effect, memo, on_cleanup, signal, untrack, Memo, Signal};
 pub use responsive::{use_breakpoint, use_window_size, Breakpoint};
@@ -177,6 +178,34 @@ pub fn save_file_dialog(
 /// an event handler, an effect or timer of a running app, an `on_start`
 /// hook).
 pub fn show_alert(options: AlertOptions, on_complete: impl FnOnce(Option<usize>) + 'static) {
+    show_alert_with_answer(options, |answer| on_complete(answer.button));
+}
+
+/// [`show_alert`], receiving the whole [`AlertAnswer`]: the chosen button
+/// and the state of the alert's "Don't ask again" checkbox.
+///
+/// ```no_run
+/// use aluminium_core::{
+///     show_alert_with_answer, AlertButton, AlertOptions, AlertSuppression, ButtonRole,
+/// };
+/// show_alert_with_answer(
+///     AlertOptions::new("Empty the bin?")
+///         .button(AlertButton::new("Empty").role(ButtonRole::Destructive))
+///         .button(AlertButton::new("Cancel").role(ButtonRole::Cancel))
+///         .suppression(AlertSuppression::new("Don't ask again")),
+///     |answer| {
+///         if answer.button == Some(0) && answer.suppressed { /* remember it */ }
+///     },
+/// );
+/// ```
+///
+/// # Panics
+///
+/// As [`show_alert`].
+pub fn show_alert_with_answer(
+    options: AlertOptions,
+    on_complete: impl FnOnce(AlertAnswer) + 'static,
+) {
     let shown = runtime::with_current_host(|host, window, _| {
         view::presentation::request_alert(host, window, options, Box::new(on_complete));
     });
@@ -276,11 +305,12 @@ pub mod prelude {
     #[allow(deprecated)]
     pub use crate::{
         choose_files, interval, open_file_dialog, save_file_dialog, set_window_appearance,
-        show_alert, use_appearance, use_appearance_setter, use_environment, with_animation,
-        AlertBehavior, AlertButton, AlertOptions, AlertStyle, Appearance, CornerRadii, CursorKind,
-        DialogPresentation, Environment, FileDialogOptions, FontFamily, LineCap, LineJoin,
-        Material, MenuRole, PointerButton, PointerEvent, PointerMask, PointerPhase, Shadow, Stroke,
-        SystemColor, WindowActivation, WindowAppearance, WindowBackground,
+        show_alert, show_alert_with_answer, use_appearance, use_appearance_setter, use_environment,
+        with_animation, AlertAnswer, AlertBehavior, AlertButton, AlertOptions, AlertPresentation,
+        AlertStyle, AlertSuppression, Appearance, CornerRadii, CursorKind, DialogPresentation,
+        Environment, FileDialogOptions, FontFamily, LineCap, LineJoin, Material, MenuRole,
+        PointerButton, PointerEvent, PointerMask, PointerPhase, Shadow, Stroke, SystemColor,
+        WindowActivation, WindowAppearance, WindowBackground, WindowControls, WindowPlacement,
         TRANSPARENT_TITLEBAR_INSET,
     };
 }
@@ -290,14 +320,15 @@ pub mod prelude {
 /// the prelude.
 mod chrome_exports {
     pub use crate::protocol::{
-        ActivationPolicy, FontWeight, Icon, NavigationKind, NavigationRequest, PaneRole,
-        SplitChange, SplitPane, SurfaceRole, ToolbarPlacement, WindowInsets, WindowStyle,
+        ActivationPolicy, FontWeight, Icon, MenuPresentation, NavigationKind, NavigationRequest,
+        PaneRole, SplitChange, SplitPane, StandardMenuBar, SurfaceRole, ToolbarPlacement,
+        WebViewFailure, WebViewFailureReason, WindowInsets, WindowStyle,
     };
     pub use crate::runtime::{request_quit, return_key};
     pub use crate::theme::ReturnKey;
     pub use crate::view::{
         announce, icon, open_url, set_clipboard_text, show_modal_overlay, show_overlay,
-        use_window_insets, Edge, IconView, LogHandle, LogSender, LogView, OverlayHandle,
+        use_window_insets, Dismissal, Edge, IconView, LogHandle, LogSender, LogView, OverlayHandle,
         OverlayPlacement, Pane, Popover, SafeArea, SplitView, StatusItem, Toolbar, ToolbarItem,
         WebView, WebViewHandle,
     };

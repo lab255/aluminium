@@ -4,7 +4,9 @@ use super::dispatch::{reader, take_value, Common};
 use super::indicator::mirror;
 use super::shell::Shell;
 use super::state::{Machine, Painter};
-use crate::protocol::{AccessibilityRole, ControlSize, Key, PointerEvent, PointerPhase, Prop};
+use crate::protocol::{
+    next_step, snap_to_step, AccessibilityRole, ControlSize, Key, PointerEvent, PointerPhase, Prop,
+};
 use crate::reactive::untrack;
 use crate::style::Align;
 use crate::theme::{use_theme, Theme};
@@ -23,6 +25,8 @@ const PAGE_STEP: f64 = 0.25;
 pub struct SliderProps {
     pub min: f64,
     pub max: f64,
+    /// The distance between the values the user can choose; 0: all.
+    pub step: f64,
     /// The value, clamped to the range when drawn. The slider shows a
     /// user's drag at once and follows the value when it changes.
     pub value: Reactive<f64>,
@@ -40,6 +44,13 @@ pub(super) fn from_element(mut el: Element) -> View {
         Some(Reactive::Static(range)) => range,
         _ => (0.0, 1.0),
     };
+    let step = match take_value(&mut el, Prop::Step(0.0), |p| match p {
+        Prop::Step(step) => Some(step),
+        _ => None,
+    }) {
+        Some(Reactive::Static(step)) => step,
+        _ => 0.0,
+    };
     let value = take_value(&mut el, Prop::Value(0.0), |p| match p {
         Prop::Value(v) => Some(v),
         _ => None,
@@ -51,6 +62,7 @@ pub(super) fn from_element(mut el: Element) -> View {
     let props = SliderProps {
         min,
         max,
+        step,
         value: value.unwrap_or(Reactive::Static(min)),
         size: common.style.control_size,
         enabled: enabled.unwrap_or(Reactive::Static(true)),
@@ -77,10 +89,10 @@ fn build(
 ) -> View {
     let theme = use_theme();
     let machine = Machine::new(reader(props.enabled));
-    let (min, max) = (props.min, props.max.max(props.min));
+    let (min, max, step) = (props.min, props.max.max(props.min), props.step);
     let value = mirror(props.value);
     let set = Rc::new(move |v: f64| {
-        let v = v.clamp(min, max);
+        let v = snap_to_step(v, min, max, step);
         if v == value.get_untracked() {
             return;
         }
@@ -167,11 +179,16 @@ fn build(
         }
         let range = max - min;
         let current = untrack(|| value.get());
+        let up = matches!(key, Key::ArrowRight | Key::ArrowUp);
         let next = match key {
+            Key::ArrowRight | Key::ArrowUp | Key::ArrowLeft | Key::ArrowDown if step > 0.0 => {
+                next_step(current, min, max, step, up)
+            }
+            // At least a step, so that a page of a coarse slider moves it.
+            Key::PageUp => current + (range * PAGE_STEP).max(step),
+            Key::PageDown => current - (range * PAGE_STEP).max(step),
             Key::ArrowRight | Key::ArrowUp => current + range * ARROW_STEP,
             Key::ArrowLeft | Key::ArrowDown => current - range * ARROW_STEP,
-            Key::PageUp => current + range * PAGE_STEP,
-            Key::PageDown => current - range * PAGE_STEP,
             Key::Home => min,
             Key::End => max,
             _ => return false,

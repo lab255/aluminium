@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use aluminium_core::protocol::{
-    Capabilities, Event, MenuItemId, Mutation, NativeMenu, TextMeasurer, WidgetId,
+    Capabilities, Event, MenuItemId, Mutation, NativeMenu, StandardMenuBar, TextMeasurer, WidgetId,
     WindowActivation, WindowId,
 };
 use aluminium_core::{AluError, Backend, UiCore};
@@ -217,6 +217,13 @@ pub(super) fn capabilities() -> Capabilities {
     capabilities.window_frame_autosave = true;
     capabilities.windowless_alerts = true;
     capabilities.window_activation = true;
+    // Wave 5 phase 5b-5 (`window_controls.rs`).
+    capabilities.window_controls = true;
+    capabilities.window_placement = true;
+    capabilities.alert_suppression = true;
+    capabilities.web_view_failures = true;
+    capabilities.standard_menu_bar = true;
+    capabilities.slider_step = true;
     capabilities.split_views = true;
     capabilities.icons = true;
     capabilities.font_weights = true;
@@ -319,6 +326,8 @@ pub(super) struct State {
     /// The app's menu bar model, for keyboard dispatch; `None` while the
     /// standard bar is installed.
     pub(super) menu_bar: Option<Vec<NativeMenu>>,
+    /// Whether menus and items of AppKit's own are added (`menu.rs`).
+    pub(super) standard_menu_bar: StandardMenuBar,
     /// The context menu waiting for its batch to finish, the one on
     /// screen, and whether its tracking loop is running (see
     /// `context_menu.rs`).
@@ -501,6 +510,7 @@ impl Shared {
                 menu_items: HashMap::new(),
                 menu_item_by_ptr: HashMap::new(),
                 menu_bar: None,
+                standard_menu_bar: StandardMenuBar::Auto,
                 context_pending: None,
                 context_shown: None,
                 context_tracking: false,
@@ -639,11 +649,12 @@ impl Shared {
                 st.unshown.retain(|w| *w != id);
                 st.windows
                     .get(&id)
-                    .map(|entry| (entry.window.clone(), entry.requested))
+                    .map(|entry| (entry.window.clone(), entry.requested, entry.placement))
             };
-            let Some((window, requested)) = shown else {
+            let Some((window, requested, placement)) = shown else {
                 continue; // window closed within its creation batch
             };
+            super::window_controls::place(mtm, &window, placement);
             // AppKit focuses the window's first key view as it first
             // becomes key. A window opens with nothing focused (unless a
             // `Focus` request already focused something), so put first
@@ -786,6 +797,8 @@ impl Shared {
                 subtitle,
                 autosave,
                 activation,
+                controls,
+                placement,
                 ..
             } => self.create_window(
                 window,
@@ -800,6 +813,8 @@ impl Shared {
                 &subtitle,
                 &autosave,
                 activation,
+                controls,
+                placement,
             ),
             Mutation::FocusWindow { window } => {
                 let known = self.state.borrow().windows.contains_key(&window);
@@ -999,6 +1014,7 @@ impl Shared {
                 message,
                 buttons,
                 behavior,
+                suppression,
                 ..
             } => self.queue_dialog(DialogRequest::Alert {
                 id,
@@ -1008,6 +1024,7 @@ impl Shared {
                 message,
                 buttons,
                 behavior,
+                suppression,
             }),
             Mutation::ShowAppAlert {
                 id,
@@ -1016,6 +1033,7 @@ impl Shared {
                 message,
                 buttons,
                 behavior,
+                suppression,
                 ..
             } => self.queue_dialog(DialogRequest::Alert {
                 id,
@@ -1025,6 +1043,7 @@ impl Shared {
                 message,
                 buttons,
                 behavior,
+                suppression,
             }),
             Mutation::Focus { id } => {
                 let mut st = self.state.borrow_mut();
@@ -1052,7 +1071,12 @@ impl Shared {
             | Mutation::SetActivationPolicy { .. }
             | Mutation::AppendText { .. }
             | Mutation::DecideNavigation { .. }
-            | Mutation::PostWebMessage { .. }) => self.apply_service_mutation(mutation),
+            | Mutation::PostWebMessage { .. }
+            | Mutation::ReloadWebView { .. }) => self.apply_service_mutation(mutation),
+            Mutation::SetStandardMenuBar { bar } => {
+                self.state.borrow_mut().standard_menu_bar = bar;
+                self.set_menu_bar(None);
+            }
             other => aluminium_core::unhandled!("appkit", "Mutation", &other),
         }
     }

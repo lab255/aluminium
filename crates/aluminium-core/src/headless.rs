@@ -14,14 +14,14 @@ use crate::backend::Backend;
 use crate::error::AluError;
 use crate::inspect::{NativeAction, WidgetSnapshot};
 use crate::protocol::{
-    AccessibilityRole, AlertBehavior, AlertButton, AlertStyle, AnimationCurve, Appearance,
-    ButtonRole, ButtonStyle, Capabilities, ControlSize, CornerRadii, CursorKind, Environment,
-    Event, FileDialogKind, FileDialogOptions, FileDialogResult, FontFamily, HeuristicMeasurer,
-    ImageFit, Key, Material, MenuItemId, MenuRole, Modifiers, Mutation, NativeMenu,
-    NativeMenuEntry, NativeMenuItem, NativeParent, PointerButton, PointerEvent, PointerMask,
-    PointerPhase, Prop, Rect, Rgba, Shadow, ShapePath, Shortcut, Stroke, TextAlign, TextEdit,
-    TextMeasurer, Truncation, WidgetId, WidgetKind, WindowActivation, WindowAppearance,
-    WindowBackground, WindowId,
+    AccessibilityRole, AlertBehavior, AlertButton, AlertPresentation, AlertStyle, AlertSuppression,
+    AnimationCurve, Appearance, ButtonRole, ButtonStyle, Capabilities, ControlSize, CornerRadii,
+    CursorKind, Environment, Event, FileDialogKind, FileDialogOptions, FileDialogResult,
+    FontFamily, HeuristicMeasurer, ImageFit, Key, Material, MenuItemId, MenuRole, Modifiers,
+    Mutation, NativeMenu, NativeMenuEntry, NativeMenuItem, NativeParent, PointerButton,
+    PointerEvent, PointerMask, PointerPhase, Prop, Rect, Rgba, Shadow, ShapePath, Shortcut, Stroke,
+    TextAlign, TextEdit, TextMeasurer, Truncation, WidgetId, WidgetKind, WindowActivation,
+    WindowAppearance, WindowBackground, WindowControls, WindowId, WindowPlacement,
 };
 use crate::protocol::{NativeToolbar, WindowInsets, WindowStyle};
 use crate::runtime::{PanicPolicy, UiCore};
@@ -31,7 +31,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 mod chrome;
-pub use chrome::{AppChrome, WidgetChrome, HEADLESS_TITLEBAR_INSETS};
+pub use chrome::{never_resolves, AppChrome, WidgetChrome, HEADLESS_TITLEBAR_INSETS};
 
 /// In-memory stand-in for a native widget.
 #[derive(Debug)]
@@ -147,7 +147,11 @@ impl FakeWidget {
             indeterminate: false,
             items: Vec::new(),
             selected: 0,
-            step: 1.0,
+            // A slider has steps only once told of them.
+            step: match kind {
+                WidgetKind::Slider => 0.0,
+                _ => 1.0,
+            },
             background: None,
             border_color: None,
             border_width: 0.0,
@@ -291,6 +295,11 @@ pub struct PendingAlert {
     pub message: String,
     pub buttons: Vec<AlertButton>,
     pub behavior: AlertBehavior,
+    /// How it is drawn: `Native` or `InWindow`. It changes nothing else.
+    pub presentation: AlertPresentation,
+    /// Its "Don't ask again" checkbox as it is now
+    /// ([`HeadlessUi::toggle_alert_suppression`]).
+    pub suppression: Option<AlertSuppression>,
 }
 
 impl PendingAlert {
@@ -369,6 +378,14 @@ pub struct FakeWindow {
     pub autosave: String,
     /// The activation override `CreateWindow` gave it.
     pub activation: WindowActivation,
+    /// What the user may do to it, as `CreateWindow` said.
+    pub controls: WindowControls,
+    /// Where `CreateWindow` asked for it.
+    pub placement: WindowPlacement,
+    /// Minimised by the user ([`HeadlessUi::minimize`]).
+    pub minimized: bool,
+    /// Zoomed by the user ([`HeadlessUi::zoom`]).
+    pub zoomed: bool,
     /// The insets last reported with `WindowInsetsChanged`.
     pub insets: WindowInsets,
     /// The toolbar as last set.
@@ -491,6 +508,19 @@ pub fn headless_capabilities() -> Capabilities {
         windowless_alerts: true,
         // Wave 5 B3: recorded (`FakeWindow::activation`).
         window_activation: true,
+        // Wave 5 phase 5b-5: modelled (`HeadlessUi::resize`, `minimize`,
+        // `zoom`, `request_close`) and recorded (`FakeWindow::placement`).
+        window_controls: true,
+        window_placement: true,
+        // Recorded (`PendingAlert::presentation`) and modelled
+        // (`HeadlessUi::toggle_alert_suppression`).
+        in_window_alerts: true,
+        alert_suppression: true,
+        // Modelled: `HeadlessUi::{fail_load, end_page_process, step_slider}`
+        // and the standard shortcuts in `press_key`.
+        web_view_failures: true,
+        standard_menu_bar: true,
+        slider_step: true,
         // WS-9 Phase D: recorded on the `FakeWindow`.
         window_background_updates: true,
         ..Capabilities::default()
@@ -668,6 +698,8 @@ impl HeadlessUi {
                     subtitle,
                     autosave,
                     activation,
+                    controls,
+                    placement,
                     ..
                 } => {
                     assert!(
@@ -703,6 +735,10 @@ impl HeadlessUi {
                             subtitle,
                             autosave,
                             activation,
+                            controls,
+                            placement,
+                            minimized: false,
+                            zoomed: false,
                             insets: WindowInsets::ZERO,
                             toolbar: None,
                             toolbar_search_text: HashMap::new(),
@@ -925,7 +961,13 @@ impl HeadlessUi {
                     message,
                     buttons,
                     behavior,
+                    presentation,
+                    suppression,
                 } => {
+                    assert!(
+                        presentation != AlertPresentation::Auto,
+                        "ShowAlert {id}: the core decides what `Auto` means"
+                    );
                     assert!(
                         self.windows.get(&window).is_some_and(|w| w.open),
                         "ShowAlert {id} for a window that is not open: {window:?}"
@@ -944,6 +986,8 @@ impl HeadlessUi {
                             message,
                             buttons,
                             behavior,
+                            presentation,
+                            suppression,
                         },
                     );
                 }
@@ -954,6 +998,7 @@ impl HeadlessUi {
                     message,
                     buttons,
                     behavior,
+                    suppression,
                 } => {
                     assert!(
                         self.core.capabilities().windowless_alerts,
@@ -973,6 +1018,8 @@ impl HeadlessUi {
                             message,
                             buttons,
                             behavior,
+                            presentation: AlertPresentation::Native,
+                            suppression,
                         },
                     );
                 }
@@ -1173,6 +1220,7 @@ impl HeadlessUi {
                 .handle_event(Event::WindowAppearanceChanged { window, appearance });
             self.apply(batch);
         }
+        self.retry_reloads();
         self.present_alerts();
         self.report_insets();
     }
@@ -1401,11 +1449,34 @@ impl HeadlessUi {
         self.event(Event::Toggled { id, value });
     }
 
+    /// Simulate the user dragging a slider to `value`, or an assistive app
+    /// setting it: to the nearest value it can have, with `Prop::Step`.
     pub fn set_slider(&mut self, id: WidgetId, value: f64) {
         let w = self.widgets.get_mut(&id).expect("unknown slider");
         assert_eq!(w.kind, WidgetKind::Slider);
+        let value = match w.step > 0.0 {
+            true => crate::protocol::snap_to_step(value, w.min, w.max, w.step),
+            false => value,
+        };
         w.value = value;
         self.event(Event::ValueChanged { id, value });
+    }
+
+    /// The user presses an arrow key on a slider with a step, or an
+    /// assistive app increments or decrements it: one step `up` or down.
+    /// Does nothing without a step, whose amount is the platform's, or at
+    /// the end of the range.
+    pub fn step_slider(&mut self, id: WidgetId, up: bool) {
+        let w = self.widgets.get_mut(&id).expect("unknown slider");
+        assert_eq!(w.kind, WidgetKind::Slider);
+        if !w.enabled || w.step <= 0.0 {
+            return;
+        }
+        let value = crate::protocol::next_step(w.value, w.min, w.max, w.step, up);
+        if value != w.value {
+            w.value = value;
+            self.event(Event::ValueChanged { id, value });
+        }
     }
 
     /// Simulate the user picking an option in a select or radio group.
@@ -1459,8 +1530,13 @@ impl HeadlessUi {
         self.event(Event::ValueChanged { id, value });
     }
 
+    /// Simulate the user resizing the window. One of fixed size
+    /// ([`WindowControls::resizable`]) keeps its size and reports nothing.
     pub fn resize(&mut self, window: WindowId, width: f32, height: f32) {
         if let Some(w) = self.windows.get_mut(&window) {
+            if !w.controls.resizable {
+                return;
+            }
             w.width = width;
             w.height = height;
         }
@@ -1471,8 +1547,45 @@ impl HeadlessUi {
         });
     }
 
+    /// Simulate the user closing the window: its close button, Cmd-W,
+    /// Alt-F4. Nothing is reported for a window the user may not close
+    /// ([`WindowControls::closable`]).
     pub fn request_close(&mut self, window: WindowId) {
+        if self
+            .windows
+            .get(&window)
+            .is_some_and(|w| !w.controls.closable)
+        {
+            return;
+        }
         self.event(Event::WindowCloseRequested { window });
+    }
+
+    /// Simulate the user minimising the window. Returns whether it did: not
+    /// where [`WindowControls::minimizable`] is off.
+    pub fn minimize(&mut self, window: WindowId) -> bool {
+        let w = self.windows.get_mut(&window).filter(|w| w.open);
+        match w {
+            Some(w) if w.controls.minimizable => {
+                w.minimized = true;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Simulate the user zooming or maximising the window, or undoing it.
+    /// Returns whether it did: not where [`WindowControls::zoomable`] is
+    /// off. Headless has no screen, so the window keeps its size.
+    pub fn zoom(&mut self, window: WindowId) -> bool {
+        let w = self.windows.get_mut(&window).filter(|w| w.open);
+        match w {
+            Some(w) if w.controls.zoomable => {
+                w.zoomed = !w.zoomed;
+                true
+            }
+            _ => false,
+        }
     }
 
     pub fn hover(&mut self, id: WidgetId, hovered: bool) {
@@ -1574,6 +1687,7 @@ impl HeadlessUi {
 
     /// Advance the deterministic clock; simultaneous timers fire by ascending id.
     pub fn advance_timers(&mut self, elapsed_ms: u64) {
+        self.chrome.clock_ms = self.chrome.clock_ms.saturating_add(elapsed_ms);
         let mut due = Vec::new();
         for (&id, (period, elapsed)) in &mut self.timers {
             // In u128: a period near `u64::MAX` plus a jump must not overflow.
@@ -2028,6 +2142,23 @@ impl HeadlessUi {
             self.activate_menu_item(&item, Some(window));
             return None;
         }
+        // The platform's own shortcuts, of an app with no menu bar that
+        // did not turn them off ("The standard bar").
+        let standard = self.menu_bar.is_none()
+            && self.chrome.standard_menu_bar == crate::protocol::StandardMenuBar::Auto;
+        if standard && shortcut.modifiers == self.platform_modifiers(Modifiers::PRIMARY) {
+            match key {
+                Key::Character('q') => {
+                    self.request_quit();
+                    return None;
+                }
+                Key::Character('w') => {
+                    self.request_close(window);
+                    return None;
+                }
+                _ => {}
+            }
+        }
         let hit = by_role()?;
         self.event(Event::Clicked { id: hit });
         Some(hit)
@@ -2094,8 +2225,14 @@ impl HeadlessUi {
                 _ => return expect(&[K::Slider, K::NumberInput]),
             },
             NativeAction::Step(up) => {
-                expect(&[K::NumberInput])?;
-                self.spin(id, *up);
+                expect(&[K::NumberInput, K::Slider])?;
+                match kind {
+                    K::Slider if self.widgets[&id].step <= 0.0 => {
+                        return Err(format!("slider {id} has no step of its own"));
+                    }
+                    K::Slider => self.step_slider(id, *up),
+                    _ => self.spin(id, *up),
+                }
             }
             NativeAction::Select(index) => {
                 expect(&[K::Select, K::RadioGroup])?;
@@ -2322,6 +2459,20 @@ impl HeadlessUi {
     /// Check a menu the core sent: every item id is new (ids are never
     /// reused), with no duplicates within the menu.
     fn check_new_menu(&mut self, menu: &NativeMenu) {
+        self.check_menu_presentation(menu.presentation, &menu.title);
+        fn same(menu: &NativeMenu) -> bool {
+            menu.entries.iter().all(|e| match e {
+                crate::protocol::NativeMenuEntry::Submenu(sub) => {
+                    sub.presentation == menu.presentation && same(sub)
+                }
+                _ => true,
+            })
+        }
+        assert!(
+            same(menu),
+            "menu {:?}: a submenu is drawn as its parent is",
+            menu.title
+        );
         for item in menu.items() {
             assert!(
                 self.menu_ids_seen.insert(item.id),
@@ -2335,6 +2486,24 @@ impl HeadlessUi {
                 item.title
             );
         }
+    }
+
+    /// A menu's (or a toolbar overflow's) presentation as the core must
+    /// send it: decided, and `Drawn` only with `drawn_menus`.
+    pub(crate) fn check_menu_presentation(
+        &self,
+        presentation: crate::protocol::MenuPresentation,
+        what: &str,
+    ) {
+        use crate::protocol::MenuPresentation as P;
+        assert!(
+            matches!(presentation, P::Native | P::Drawn),
+            "menu {what:?}: the core decides what {presentation:?} means"
+        );
+        assert!(
+            presentation != P::Drawn || self.core.capabilities().drawn_menus,
+            "menu {what:?} drawn without `drawn_menus`"
+        );
     }
 
     /// The menu bar item reached by `path`: a menu title, then submenu
@@ -2378,8 +2547,9 @@ impl HeadlessUi {
     /// Activate an enabled menu item: report `MenuAction` when the app
     /// handles it, otherwise perform its role's standard behaviour. Of the
     /// standard behaviours, headless models those that reach the core
-    /// (Quit and Close Window ask to close windows); the rest act on native
-    /// state headless does not have (the clipboard, window placement).
+    /// (Quit and Close Window ask to close windows) and those a window can
+    /// refuse (Minimise, Zoom); the rest act on native state headless does
+    /// not have (the clipboard, window order).
     fn activate_menu_item(&mut self, item: &NativeMenuItem, window: Option<WindowId>) {
         if item.action {
             self.event(Event::MenuAction {
@@ -2411,6 +2581,16 @@ impl HeadlessUi {
             Some(MenuRole::CloseWindow) => {
                 if let Some(window) = window.filter(|w| self.windows[w].open) {
                     self.request_close(window);
+                }
+            }
+            Some(MenuRole::Minimize) => {
+                if let Some(window) = window {
+                    self.minimize(window);
+                }
+            }
+            Some(MenuRole::Zoom) => {
+                if let Some(window) = window {
+                    self.zoom(window);
                 }
             }
             _ => {}
@@ -2499,7 +2679,23 @@ impl HeadlessUi {
             "alert {id} has {} buttons, not {button:?}",
             alert.buttons.len()
         );
-        self.event(Event::AlertCompleted { id, button });
+        self.event(Event::AlertCompleted {
+            id,
+            button,
+            suppressed: alert.suppression.is_some_and(|s| s.checked),
+        });
+    }
+
+    /// Flip the suppression checkbox of alert `id`, as the user would.
+    /// Panics when the alert takes no input or has no checkbox.
+    pub fn toggle_alert_suppression(&mut self, id: u64) {
+        assert!(self.alert_takes_input(id), "alert {id} takes no input");
+        let checkbox = self
+            .alerts
+            .get_mut(&id)
+            .and_then(|alert| alert.suppression.as_mut())
+            .unwrap_or_else(|| panic!("alert {id} has no suppression checkbox"));
+        checkbox.checked = !checkbox.checked;
     }
 
     /// The button a plain key chooses on alert `id`, as every backend

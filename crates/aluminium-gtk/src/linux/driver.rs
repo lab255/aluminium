@@ -650,7 +650,21 @@ impl GtkTestDriver {
             (NativeAction::Toggle, NativeHandles::Switch(switch)) => {
                 switch.set_active(!switch.is_active())
             }
-            (NativeAction::SetValue(value), NativeHandles::Scale(scale)) => scale.set_value(value),
+            (NativeAction::SetValue(value), NativeHandles::Scale(scale)) => {
+                // As a drag ends: GTK's `change-value` with a jump, which
+                // a `Step` puts on the nearest step.
+                let _ =
+                    scale.emit_by_name::<bool>("change-value", &[&gtk4::ScrollType::Jump, &value]);
+            }
+            (NativeAction::Step(up), NativeHandles::Scale(scale)) => {
+                // The arrow keys' own keybinding signal.
+                let kind = if up {
+                    gtk4::ScrollType::StepRight
+                } else {
+                    gtk4::ScrollType::StepLeft
+                };
+                scale.emit_by_name::<()>("move-slider", &[&kind]);
+            }
             (NativeAction::SetValue(value), NativeHandles::Spin(spin)) => {
                 // Typed and committed, as Enter would.
                 spin.set_text(&props::format_number(value));

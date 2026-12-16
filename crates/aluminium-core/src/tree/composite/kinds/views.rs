@@ -117,12 +117,19 @@ pub(crate) static WEB_VIEW: CompositeSpec = CompositeSpec::new("WebView", "view:
         .on_navigated(c.emitter_with(NodeEventKind::Navigated))
         .on_title_changed(c.emitter_with(NodeEventKind::TitleChanged))
         .on_message(c.emitter_with(NodeEventKind::Message))
+        .on_load_failed(c.emitter_with(|f: crate::protocol::WebViewFailure| {
+            NodeEventKind::LoadFailed {
+                url: f.url,
+                reason: f.reason,
+                detail: f.detail,
+            }
+        }))
         .into()
 })
 .doc(
-    "A web page. Reports `Navigated`, `TitleChanged` and `Message` (from the \
-     page's script). Each write to `postMessage` sends its text to the page \
-     (dropped while the page is not shown, as `WebViewHandle::post_message`).",
+    "A web page. Reports `Navigated`, `TitleChanged`, `LoadFailed` and \
+     `Message` (from the page's script). Each write to `postMessage` sends \
+     its text to the page (dropped while the page is not shown, as `WebViewHandle::post_message`).",
 )
 .props(&[
     PropSpec::text("url", "The page's address."),
@@ -132,7 +139,7 @@ pub(crate) static WEB_VIEW: CompositeSpec = CompositeSpec::new("WebView", "view:
     )
     .stream(),
 ])
-.events(&["Navigated", "TitleChanged", "Message"]);
+.events(&["Navigated", "TitleChanged", "Message", "LoadFailed"]);
 
 pub(crate) static LOG_VIEW: CompositeSpec = CompositeSpec::new("LogView", "view::LogView", |c| {
     // Kept across renders: it holds what was appended before the log was

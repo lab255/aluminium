@@ -1115,3 +1115,55 @@ fn ui_automation_focus_refuses_what_the_keyboard_cannot_reach() {
     );
     assert_eq!(take_raised(), [("Bold".to_string(), "Focus")]);
 }
+
+/// A placed window with a toolbar is placed at its final size: the bar
+/// adds its height below the title bar before the window is shown, and a
+/// centred window stays centred and one placed against the bottom of the
+/// work area stays inside it, the bar's height included.
+#[test]
+fn a_placed_window_is_placed_with_its_command_bar() {
+    use super::tests_window_controls::{primary_work_area, visible_frame};
+    let _guard = serial();
+    let open = |placement: WindowPlacement| {
+        let app = App::new().window(
+            Window::new("Placed", || Text::new("content").into())
+                .size(400.0, 300.0)
+                .placement(placement)
+                .toolbar(|| Toolbar::new().item(ToolbarItem::button("Add").icon(Icon::Add))),
+        );
+        let mut driver = start(app);
+        driver.pump(SETTLE);
+        let hwnd = driver.window_hwnd(W).unwrap();
+        // The window grew by the bar: its client area is the content and
+        // the bar.
+        let scale = driver.window_scale(W);
+        let mut client = RECT::default();
+        // SAFETY: plain query on a live window.
+        unsafe { GetClientRect(hwnd, &mut client) }.unwrap();
+        let bar = (driver.content_top(W) * scale).round() as i32;
+        assert!(bar > 0, "the window has a command bar");
+        assert!(
+            (client.bottom - (300.0 * scale).round() as i32 - bar).abs() <= 1,
+            "content 300 below a {bar} px bar: {client:?}"
+        );
+        (driver, visible_frame(hwnd))
+    };
+    let work = primary_work_area();
+
+    let (driver, frame) = open(WindowPlacement::Centered);
+    let centre = |a: i32, b: i32| (a + b) / 2;
+    assert!(
+        (centre(frame.left, frame.right) - centre(work.left, work.right)).abs() <= 2
+            && (centre(frame.top, frame.bottom) - centre(work.top, work.bottom)).abs() <= 2,
+        "centred with its bar: {frame:?} in {work:?}"
+    );
+    drop(driver);
+
+    let (driver, frame) = open(WindowPlacement::At { x: 40.0, y: 1e4 });
+    assert_eq!(
+        frame.bottom, work.bottom,
+        "against the bottom with its bar: {frame:?} in {work:?}"
+    );
+    assert!(frame.top >= work.top, "{frame:?} in {work:?}");
+    drop(driver);
+}

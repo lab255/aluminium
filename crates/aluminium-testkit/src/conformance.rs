@@ -585,6 +585,7 @@ pub fn scenarios() -> Vec<Scenario> {
         surface_roles(),
         split_view(),
         web_view(),
+        web_view_failure(),
         log_view(),
         window_insets(),
         toolbar(),
@@ -598,6 +599,9 @@ pub fn scenarios() -> Vec<Scenario> {
         tab_bar(),
         backdrop(),
         pointer_scrolled(),
+        // Phase 5b-5: typed overrides.
+        slider_steps(),
+        no_standard_menu_bar(),
         pointer_split_pane(),
         menu_item_state(),
         context_menu_closed_by_rebuild(),
@@ -2287,6 +2291,7 @@ fn split_view() -> Scenario {
 /// `WebViewTitleChanged`, `WebViewMessage` and `PostWebMessage`.
 /// A page every web engine loads without the network.
 const PAGE: &str = "about:blank?page";
+const SECOND_PAGE: &str = "about:blank?second";
 
 fn web_view() -> Scenario {
     Scenario::new("web-view", || {
@@ -2329,6 +2334,109 @@ fn web_view() -> Scenario {
     .click("Post")
     // The page received the app's message.
     .expect_web_messages(Locator::nth(WidgetKind::WebView, 0), &["hello page"])
+}
+
+/// `MaxRestarts`, `WebViewLoadFailed` and `ReloadWebView`: a page whose
+/// host does not exist is reported, the page before it stays usable, a
+/// reload after the failure tries that address again, and a reload of a
+/// page that loaded is no failure.
+fn web_view_failure() -> Scenario {
+    let web = || Locator::nth(WidgetKind::WebView, 0);
+    Scenario::new("web-view-failure", || {
+        window("Web", || {
+            let (last, failures) = (signal(String::from("none")), signal(0));
+            let handle = WebViewHandle::new();
+            let h = handle.clone();
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(Text::dynamic(move || {
+                    format!("failed {} at {}", failures.get(), last.get())
+                }))
+                .child(Button::new("Reload").on_click(move || {
+                    h.reload();
+                }))
+                .child(
+                    WebView::new("about:blank")
+                        .on_navigated(move |url| last.set(url))
+                        .on_load_failed(move |_| failures.update(|n| *n += 1))
+                        .max_restarts(1)
+                        .handle(&handle)
+                        .height(200.0),
+                )
+                .into()
+        })
+    })
+    .web_navigate(web(), PAGE)
+    .expect_shown(&format!("failed 0 at {PAGE}"))
+    .web_navigate(web(), "https://aluminium.invalid/")
+    .expect_web_failures(web(), 1)
+    .expect_shown(&format!("failed 1 at {PAGE}"))
+    // A reload loads the failed address again, which fails again.
+    .click("Reload")
+    .expect_web_failures(web(), 2)
+    .expect_shown(&format!("failed 2 at {PAGE}"))
+    .web_navigate(web(), SECOND_PAGE)
+    .expect_shown(&format!("failed 2 at {SECOND_PAGE}"))
+    // A page that loaded reloads with no failure.
+    .click("Reload")
+    .expect_web_failures(web(), 2)
+    .expect_shown(&format!("failed 2 at {SECOND_PAGE}"))
+}
+
+/// `Step` on a slider: a value between two steps goes to the nearer, and
+/// the slider's own increment is one step, up to the end of the range.
+fn slider_steps() -> Scenario {
+    let slider = || Locator::nth(WidgetKind::Slider, 0);
+    let level = || Locator::test_id("level");
+    Scenario::new("slider-steps", || {
+        window("Steps", || {
+            let level = signal(0.0);
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(Text::dynamic(move || format!("level {}", level.get())).test_id("level"))
+                .child(Slider::new(0.0, 100.0).step(30.0).bind(level))
+                .into()
+        })
+    })
+    .set_value(slider(), 40.0)
+    .expect_text(level(), "level 30")
+    .spin(slider(), true)
+    .expect_text(level(), "level 60")
+    .set_value(slider(), 88.0)
+    .expect_text(level(), "level 90")
+    .spin(slider(), true)
+    .expect_text(level(), "level 100")
+    .spin(slider(), false)
+    .expect_text(level(), "level 90")
+}
+
+/// `SetStandardMenuBar`: without the platform's standard menu bar, the
+/// app's own works as it does with it.
+fn no_standard_menu_bar() -> Scenario {
+    Scenario::new("no-standard-menu-bar", || {
+        let saved = signal(0);
+        App::new()
+            .standard_menu_bar(StandardMenuBar::None)
+            .window(
+                Window::new("Menus", move || {
+                    Column::new()
+                        .padding(16.0)
+                        .child(Text::dynamic(move || format!("saved {}", saved.get())))
+                        .into()
+                })
+                .size(420.0, 640.0),
+            )
+            .menu_bar(move || {
+                MenuBar::new().menu(
+                    Menu::new("File")
+                        .item(MenuItem::new("Save", move || saved.update(|n| *n += 1))),
+                )
+            })
+    })
+    .choose_menu_item(&["File", "Save"])
+    .expect_shown("saved 1")
 }
 
 /// `MaxLines`, `FollowTail` and `AppendText`: appended lines, capped.

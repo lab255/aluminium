@@ -818,6 +818,8 @@ fn item_state_applies_to_a_menu_shown_earlier_in_the_same_batch() {
     let card = card(&ui);
     let item = MenuItemId(9_000);
     let mut menu = NativeMenu::new("");
+    // As the core sends it: decided (phase 5b-5).
+    menu.presentation = aluminium_core::MenuPresentation::Native;
     menu.entries
         .push(NativeMenuEntry::Item(aluminium_core::NativeMenuItem::new(
             item, "Late",

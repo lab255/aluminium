@@ -69,7 +69,8 @@ fn an_alerts_completion_reaches_its_callback_exactly_once() {
     assert_eq!(
         ui.deliver(Event::AlertCompleted {
             id,
-            button: Some(0)
+            button: Some(0),
+            suppressed: false
         }),
         0
     );
@@ -187,6 +188,7 @@ fn an_out_of_range_button_from_the_backend_reads_as_none() {
     ui.deliver(Event::AlertCompleted {
         id,
         button: Some(7),
+        suppressed: false,
     });
     assert_eq!(*answers.borrow(), [None]);
 }
@@ -234,7 +236,8 @@ fn closing_an_alerts_window_first_drops_the_callback_without_a_panic() {
     assert_eq!(
         ui.deliver(Event::AlertCompleted {
             id,
-            button: Some(0)
+            button: Some(0),
+            suppressed: false
         }),
         0
     );
@@ -257,10 +260,12 @@ fn alerts_get_distinct_ids_and_complete_independently() {
     ui.deliver(Event::AlertCompleted {
         id: ids[1],
         button: Some(0),
+        suppressed: false,
     });
     ui.deliver(Event::AlertCompleted {
         id: ids[0],
         button: None,
+        suppressed: false,
     });
     assert_eq!(*answers.borrow(), [Some(0), None]);
 }

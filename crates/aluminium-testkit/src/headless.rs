@@ -533,10 +533,11 @@ impl ScenarioTarget for HeadlessTarget {
                 K::NumberInput => self.ui.commit_number(id, *value),
                 _ => return expect_kind(w, &[K::Slider, K::NumberInput], action),
             },
-            NativeAction::Step(up) => {
-                expect_kind(w, &[K::NumberInput], action)?;
-                self.ui.spin(id, *up);
-            }
+            NativeAction::Step(up) => match w.kind {
+                K::Slider => self.ui.step_slider(id, *up),
+                K::NumberInput => self.ui.spin(id, *up),
+                _ => return expect_kind(w, &[K::Slider, K::NumberInput], action),
+            },
             NativeAction::Select(index) if self.is_drop_down(id) => {
                 let (path, _) = self.open_drop_down(id, *index)?;
                 self.choose_in_drop_down(&path)?;
@@ -760,6 +761,10 @@ impl ScenarioTarget for HeadlessTarget {
 
     fn web_messages(&self, id: WidgetId) -> Result<Vec<String>, String> {
         Ok(self.widget(id)?.chrome.posted_messages.clone())
+    }
+
+    fn web_failures(&mut self, id: WidgetId, _at_least: u32) -> Result<u32, String> {
+        Ok(self.widget(id)?.chrome.failures)
     }
 
     fn context_menu_items(&self, window: WindowId) -> Result<Option<Vec<String>>, String> {

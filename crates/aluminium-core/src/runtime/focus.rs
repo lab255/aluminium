@@ -137,6 +137,16 @@ impl FocusHandle {
     /// handler set) run first, so their mutations precede this one, as in
     /// the program.
     pub(crate) fn emit(&self, make: impl FnOnce(WidgetId) -> crate::protocol::Mutation) -> bool {
+        self.emit_if(|_| true, make)
+    }
+
+    /// [`emit`](Self::emit), where the widget's backend has what `has`
+    /// asks for; `false` (and nothing sent) where it has not.
+    pub(crate) fn emit_if(
+        &self,
+        has: impl FnOnce(&crate::protocol::Capabilities) -> bool,
+        make: impl FnOnce(WidgetId) -> crate::protocol::Mutation,
+    ) -> bool {
         crate::reactive::flush_queued();
         let target = self.slot.target.borrow().clone();
         let Some((id, core)) = target.and_then(|(id, core)| Some((id, core.upgrade()?))) else {
@@ -145,6 +155,9 @@ impl FocusHandle {
         let Ok(mut inner) = core.try_borrow_mut() else {
             return false;
         };
+        if !has(&inner.capabilities) {
+            return false;
+        }
         inner.tree.mutations.push(make(id));
         true
     }

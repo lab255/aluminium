@@ -17,7 +17,7 @@ use super::appearance::{
     dark_control_colorref, default_text, on_setting_change, Palette, DARK_TEXT,
 };
 use super::dialogs::{dialog_message, show_pending};
-use super::dispatch::{dispatch_event, WINDOW_EX_STYLE_TOP_LEVEL, WINDOW_STYLE_TOP_LEVEL};
+use super::dispatch::{dispatch_event, WINDOW_EX_STYLE_TOP_LEVEL};
 use super::frames::{apply_frame, flush_frames, scroll_to, snapshot_scroll};
 use super::pointer;
 use super::state::{Shared, State};
@@ -50,13 +50,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
     BM_SETCHECK, BN_CLICKED, CBN_SELCHANGE, CB_GETCURSEL, CB_SETCURSEL, CREATESTRUCTW, EN_CHANGE,
     EN_KILLFOCUS, GA_ROOT, GWLP_USERDATA, HTCLIENT, MINMAXINFO, MSGF_MENU, SB_BOTTOM, SB_LINEDOWN,
     SB_LINEUP, SB_PAGEDOWN, SB_PAGEUP, SB_THUMBPOSITION, SB_THUMBTRACK, SB_TOP, SB_VERT,
-    SCROLLBAR_COMMAND, SCROLLINFO, SIF_TRACKPOS, SIZE_MINIMIZED, SPI_GETWHEELSCROLLLINES,
-    SWP_NOACTIVATE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WA_INACTIVE, WM_ACTIVATE,
-    WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX,
-    WM_CTLCOLORSTATIC, WM_DPICHANGED, WM_ENTERIDLE, WM_ENTERMENULOOP, WM_ERASEBKGND,
-    WM_EXITMENULOOP, WM_GETMINMAXINFO, WM_GETOBJECT, WM_HSCROLL, WM_KILLFOCUS, WM_MOUSEWHEEL,
-    WM_MOVE, WM_NCCREATE, WM_NCDESTROY, WM_NOTIFY, WM_NULL, WM_PAINT, WM_PRINTCLIENT, WM_SETCURSOR,
-    WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WM_UPDATEUISTATE, WM_VSCROLL,
+    SCROLLBAR_COMMAND, SCROLLINFO, SC_CLOSE, SC_MAXIMIZE, SC_MINIMIZE, SC_SIZE, SIF_TRACKPOS,
+    SIZE_MINIMIZED, SPI_GETWHEELSCROLLLINES, SWP_NOACTIVATE, SWP_NOZORDER,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WA_INACTIVE, WM_ACTIVATE, WM_CLOSE, WM_COMMAND,
+    WM_CONTEXTMENU, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC,
+    WM_DPICHANGED, WM_ENTERIDLE, WM_ENTERMENULOOP, WM_ERASEBKGND, WM_EXITMENULOOP,
+    WM_GETMINMAXINFO, WM_GETOBJECT, WM_HSCROLL, WM_KILLFOCUS, WM_MOUSEWHEEL, WM_MOVE, WM_NCCREATE,
+    WM_NCDESTROY, WM_NOTIFY, WM_NULL, WM_PAINT, WM_PRINTCLIENT, WM_SETCURSOR, WM_SETFOCUS,
+    WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOMMAND, WM_TIMER, WM_UPDATEUISTATE, WM_VSCROLL,
 };
 
 // ---------------------------------------------------------------------------
@@ -864,12 +865,29 @@ pub(super) fn handle_top_level(
             super::web_view::moved(shared, hwnd);
             None
         }
+        // What the window's controls leave out is refused on every path to
+        // it: the title bar's buttons and double click, the system menu,
+        // Alt+F4, the taskbar and Win+arrow all arrive as these.
+        WM_SYSCOMMAND => {
+            let controls = top_level_controls(shared, hwnd)?;
+            let refused = match (wparam.0 & 0xFFF0) as u32 {
+                SC_CLOSE => !controls.closable,
+                SC_MINIMIZE => !controls.minimizable,
+                SC_MAXIMIZE => !controls.zoomable,
+                SC_SIZE => !controls.resizable,
+                _ => false,
+            };
+            refused.then_some(LRESULT(0))
+        }
         WM_CLOSE => {
             let id = shared.state.borrow().window_ids.get(&key(hwnd)).copied()?;
             // The core decides whether the window actually closes; do NOT
             // let DefWindowProcW destroy it. Under an alert it is not asked:
-            // the close button is as blocked as the rest of the window.
-            if usable(hwnd) {
+            // the close button is as blocked as the rest of the window. A
+            // window that is not closable is not asked either: the core
+            // closes it with `CloseWindow`, which destroys it.
+            let closable = top_level_controls(shared, hwnd).is_none_or(|c| c.closable);
+            if usable(hwnd) && closable {
                 dispatch_event(shared, Event::WindowCloseRequested { window: id });
             }
             Some(LRESULT(0))
@@ -1153,14 +1171,14 @@ pub(super) fn control_message(
                 return None; // not from a control
             }
             let control = HWND(lparam.0 as *mut c_void);
-            let (id, min, max) = {
+            let (id, min, max, was, step) = {
                 let st = shared.state.borrow();
                 let id = st.widget_ids.get(&key(control)).copied()?;
                 let w = st.widgets.get(&id.0)?;
                 if w.kind != WidgetKind::Slider {
                     return None;
                 }
-                (id, w.min, w.max)
+                (id, w.min, w.max, w.value, w.slider_step)
             };
             if !usable(control) {
                 update_trackbar_pos(shared, id);
@@ -1173,6 +1191,17 @@ pub(super) fn control_message(
             } else {
                 min
             };
+            if step > 0.0 {
+                return Some(stepped_slider(
+                    shared,
+                    id,
+                    wparam.0,
+                    (min, max),
+                    was,
+                    value,
+                    step,
+                ));
+            }
             // The stored value must track the drag: a later Range re-send
             // recomputes the tick from it, and the SetProp(Value) echo only
             // arrives when the app binds the value signal back.
@@ -1278,18 +1307,34 @@ pub(super) fn frameless(edit: HWND) -> bool {
     !unsafe { GetPropW(edit, FRAMELESS) }.0.is_null()
 }
 
+/// What the user may do to top-level window `hwnd`, if it is one of
+/// this session's.
+fn top_level_controls(
+    shared: &Shared,
+    hwnd: HWND,
+) -> Option<aluminium_core::protocol::WindowControls> {
+    let st = shared.state.borrow();
+    let id = st.window_ids.get(&key(hwnd))?;
+    st.windows.get(&id.0).map(|w| w.controls)
+}
+
 /// Enforce the window's minimum *content* size (plus frame) during resize.
 pub(super) fn on_minmax(shared: &Rc<Shared>, hwnd: HWND, lparam: LPARAM) -> Option<LRESULT> {
     if lparam.0 == 0 {
         return None;
     }
-    let (min_w, min_h, dpi, style, bar) = {
+    let (min_w, min_h, dpi, style, controls, bar) = {
         let st = shared.state.borrow();
         let id = st.window_ids.get(&key(hwnd)).copied()?;
         let w = st.windows.get(&id.0)?;
         let bar = super::command_bar::content_top_px(&st, id);
-        (w.min_width, w.min_height, w.dpi, w.style, bar)
+        (w.min_width, w.min_height, w.dpi, w.style, w.controls, bar)
     };
+    // A window of fixed size opens at exactly its size, which its minimum
+    // does not bound; the user has no frame to resize it by.
+    if !controls.resizable {
+        return None;
+    }
     // The command bar is above the content's minimum.
     let mut rect = RECT {
         left: 0,
@@ -1303,7 +1348,7 @@ pub(super) fn on_minmax(shared: &Rc<Shared>, hwnd: HWND, lparam: LPARAM) -> Opti
         // A menu bar takes height from the frame, not the content.
         // SAFETY: plain query on a live window.
         !unsafe { windows::Win32::UI::WindowsAndMessaging::GetMenu(hwnd) }.is_invalid(),
-        WINDOW_STYLE_TOP_LEVEL,
+        super::dispatch::window_style(shared, hwnd),
         WINDOW_EX_STYLE_TOP_LEVEL,
         dpi,
     );
@@ -1498,4 +1543,51 @@ fn wheel_scroll_lines() -> u32 {
     } else {
         DEFAULT_WHEEL_LINES
     }
+}
+
+/// A trackbar's `WM_HSCROLL` for a slider with a `Step` (the contract's
+/// slider rules): the thumb dragged (or sent to an end) goes to the nearest
+/// step; a key, the wheel or a click in the channel (one line or page from
+/// `was`) goes to the next step that way. The thumb is put on the step and
+/// `ValueChanged` is reported only when the value changed.
+fn stepped_slider(
+    shared: &Rc<Shared>,
+    id: WidgetId,
+    wparam: usize,
+    (min, max): (f64, f64),
+    was: f64,
+    now: f64,
+    step: f64,
+) -> LRESULT {
+    use aluminium_core::protocol::{next_step, snap_to_step};
+    // TB_LINEUP, TB_LINEDOWN, TB_PAGEUP, TB_PAGEDOWN: the increments.
+    const INCREMENTS: [u32; 4] = [0, 1, 2, 3];
+    let code = (wparam & 0xFFFF) as u32;
+    let value = if INCREMENTS.contains(&code) {
+        // The trackbar moved by its own line or page, a share of
+        // SLIDER_TICKS: by tick, at most one step from where it was.
+        let tick_was = super::widgets::slider_tick(was, min, max);
+        let tick_now = super::widgets::slider_tick(now, min, max);
+        if tick_now == tick_was {
+            was
+        } else {
+            next_step(was, min, max, step, tick_now > tick_was)
+        }
+    } else {
+        // TB_THUMBTRACK, TB_THUMBPOSITION, TB_TOP, TB_BOTTOM, TB_ENDTRACK.
+        snap_to_step(now, min, max, step)
+    };
+    // TB_ENDTRACK follows every change: the value was decided already.
+    const TB_ENDTRACK: u32 = 8;
+    let value = if code == TB_ENDTRACK { was } else { value };
+    if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+        w.value = value;
+    }
+    // On the step: also while a drag goes on, so the thumb jumps between
+    // steps as the pointer moves.
+    update_trackbar_pos(shared, id);
+    if value != was {
+        dispatch_event(shared, Event::ValueChanged { id, value });
+    }
+    LRESULT(0)
 }

@@ -42,7 +42,8 @@ use std::rc::{Rc, Weak};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use aluminium_core::protocol::{
-    ActivationPolicy, AlertBehavior, AlertButton, AlertStyle, ButtonRole, Event, WindowId,
+    ActivationPolicy, AlertBehavior, AlertButton, AlertStyle, AlertSuppression, ButtonRole, Event,
+    WindowId,
 };
 
 use super::comctl::comctl32;
@@ -58,7 +59,8 @@ use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Controls::{
     TASKDIALOGCONFIG, TASKDIALOG_BUTTON, TASKDIALOG_FLAGS, TASKDIALOG_NOTIFICATIONS,
     TDF_ALLOW_DIALOG_CANCELLATION, TDF_CALLBACK_TIMER, TDF_NO_SET_FOREGROUND,
-    TDF_POSITION_RELATIVE_TO_WINDOW, TDM_CLICK_BUTTON, TDN_CREATED, TDN_DESTROYED, TDN_TIMER,
+    TDF_POSITION_RELATIVE_TO_WINDOW, TDF_VERIFICATION_FLAG_CHECKED, TDM_CLICK_BUTTON, TDN_CREATED,
+    TDN_DESTROYED, TDN_TIMER,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     EnableWindow, GetFocus, IsWindowEnabled, VK_ESCAPE, VK_RETURN,
@@ -83,6 +85,17 @@ pub(super) struct PendingAlert {
     pub(super) message: String,
     pub(super) buttons: Vec<AlertButton>,
     pub(super) behavior: AlertBehavior,
+    /// The "Don't ask again" checkbox: the task dialog's verification
+    /// checkbox.
+    pub(super) suppression: Option<AlertSuppression>,
+}
+
+impl PendingAlert {
+    /// What `AlertCompleted` reports for an alert never shown: the state
+    /// its checkbox would have opened with.
+    pub(super) fn unshown_suppressed(&self) -> bool {
+        self.suppression.as_ref().is_some_and(|s| s.checked)
+    }
 }
 
 /// The alert state of one session.
@@ -151,6 +164,7 @@ fn post(shared: &Shared) {
                 .push_back(Event::AlertCompleted {
                     id: alert.id,
                     button: None,
+                    suppressed: alert.unshown_suppressed(),
                 });
         }
     }
@@ -195,7 +209,7 @@ pub(super) fn show_pending(shared: &Rc<Shared>) {
             None => None,
         };
         shared.alerts.borrow_mut().showing = Some(alert.window);
-        let button = show(shared, &alert, owner);
+        let (button, suppressed) = show(shared, &alert, owner);
         {
             let mut alerts = shared.alerts.borrow_mut();
             alerts.showing = None;
@@ -211,6 +225,7 @@ pub(super) fn show_pending(shared: &Rc<Shared>) {
                 Event::AlertCompleted {
                     id: alert.id,
                     button,
+                    suppressed,
                 },
             );
         }
@@ -618,6 +633,8 @@ pub(super) struct Content {
     buttons: Vec<AlertButton>,
     labels: Vec<Vec<u16>>,
     style: AlertStyle,
+    /// The verification checkbox's text, and whether it opens checked.
+    verification: Option<(Vec<u16>, bool)>,
 }
 
 impl Content {
@@ -634,6 +651,19 @@ impl Content {
             labels: alert.buttons.iter().map(|b| wide(&b.title)).collect(),
             buttons: alert.buttons.clone(),
             style: alert.style,
+            verification: alert
+                .suppression
+                .as_ref()
+                .map(|s| (wide(&s.title), s.checked)),
+        }
+    }
+
+    /// What `AlertCompleted` reports of the checkbox, given its state as
+    /// the dialog closed (`None`: it never showed).
+    pub(super) fn suppressed(&self, verified: Option<bool>) -> bool {
+        match &self.verification {
+            Some((_, checked)) => verified.unwrap_or(*checked),
+            None => false,
         }
     }
 
@@ -654,8 +684,8 @@ impl Content {
     }
 
     /// Run the task dialog on this thread until it closes; the id of the
-    /// button that closed it, `None` if it could not be shown. `callback`
-    /// gets `data`.
+    /// button that closed it and the verification checkbox's state, `None`
+    /// if it could not be shown. `callback` gets `data`.
     pub(super) fn run(
         &self,
         parent: HWND,
@@ -669,7 +699,7 @@ impl Content {
             isize,
         ) -> HRESULT,
         data: isize,
-    ) -> Option<i32> {
+    ) -> Option<(i32, bool)> {
         let buttons: Vec<TASKDIALOG_BUTTON> = display_order(&self.buttons)
             .into_iter()
             .map(|i| TASKDIALOG_BUTTON {
@@ -706,20 +736,28 @@ impl Content {
             lpCallbackData: data,
             ..Default::default()
         };
+        if let Some((text, checked)) = &self.verification {
+            config.pszVerificationText = PCWSTR(text.as_ptr());
+            if *checked {
+                // A packed struct: assign the field whole.
+                let flags = config.dwFlags;
+                config.dwFlags = flags | TDF_VERIFICATION_FLAG_CHECKED;
+            }
+        }
         config.Anonymous1.pszMainIcon = PCWSTR(icon as u16 as usize as *const u16);
         // SAFETY: every pointer in `config` (strings, buttons, the caller's
         // callback data) outlives the call, which runs the dialog's modal
         // loop on this thread.
         match unsafe { comctl32().task_dialog_indirect(&config) } {
-            Some((hr, pressed)) if hr.is_ok() => Some(pressed),
+            Some((hr, pressed, verified)) if hr.is_ok() => Some((pressed, verified)),
             _ => None,
         }
     }
 }
 
 /// Show `alert` owned by `owner` (no window for an app alert); the
-/// reported button.
-fn show(shared: &Rc<Shared>, alert: &PendingAlert, owner: Option<HWND>) -> Option<usize> {
+/// reported button and checkbox.
+fn show(shared: &Rc<Shared>, alert: &PendingAlert, owner: Option<HWND>) -> (Option<usize>, bool) {
     let content = Content::new(alert, owner);
     let data = CallbackData {
         shared,
@@ -787,9 +825,11 @@ fn show(shared: &Rc<Shared>, alert: &PendingAlert, owner: Option<HWND>) -> Optio
             let _ = SetForegroundWindow(front);
         }
     }
-    pressed
+    let suppressed = content.suppressed(pressed.map(|(_, verified)| verified));
+    let button = pressed
         .filter(|_| !data.answering.gave_up())
-        .and_then(|pressed| content.reported(pressed))
+        .and_then(|(pressed, _)| content.reported(pressed));
+    (button, suppressed)
 }
 
 /// Block the whole app but `owner`, which the dialog about to open disables

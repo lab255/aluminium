@@ -441,6 +441,21 @@ fn content_moved(shared: &Rc<Shared>, window: WindowId, hwnd: HWND, dpi: u32, de
         }
     }
     let _ = dpi;
+    // A window not shown yet was placed (`CreateWindow`'s `placement`) at
+    // its size without the bar: place it again at its final size, so a
+    // centred window stays centred and the work area still holds it.
+    // SAFETY: plain query on a live window.
+    if !custom && !maximised && !unsafe { IsWindowVisible(hwnd) }.as_bool() {
+        let placed = shared
+            .state
+            .borrow()
+            .windows
+            .get(&window.0)
+            .map(|w| w.placement);
+        if let Some((placement, anchor)) = placed {
+            super::dispatch::place_window(hwnd, placement, anchor);
+        }
+    }
     // The widgets at the window's top level move by the bar's height.
     super::procs::refresh_window_widgets(shared, window);
     report_size(shared, window, hwnd);

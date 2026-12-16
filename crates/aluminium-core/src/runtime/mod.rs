@@ -602,6 +602,10 @@ impl UiCore {
         tree::composite::host::ready(&self.inner, false);
         let app = self.app.clone();
         crate::view::presentation::init_app(&mut *self.inner.borrow_mut(), app.on_reopen.clone());
+        crate::view::chrome::init_standard_menu_bar(
+            &mut *self.inner.borrow_mut(),
+            app.standard_menu_bar,
+        );
         crate::view::chrome::init_activation_policy(
             &mut *self.inner.borrow_mut(),
             app.activation_policy,
@@ -610,6 +614,7 @@ impl UiCore {
             let mut inner = self.inner.borrow_mut();
             let prohibited = app.activation_policy == crate::protocol::ActivationPolicy::Prohibited;
             inner.tree.never_activated = prohibited && !inner.capabilities.activation_policy;
+            inner.tree.menu_presentation = app.menu_presentation;
         }
         let app_scope = crate::view::presentation::app_scope(&mut *self.inner.borrow_mut());
         crate::app::run_start_hooks(&app, app_scope);

@@ -63,6 +63,14 @@ pub(super) struct WindowData {
     pub(super) subtitle: String,
     /// The toolbar's command bar (`SetToolbar`; `command_bar.rs`).
     pub(super) bar: Option<super::command_bar::CommandBar>,
+    /// What the user may do to the window (`CreateWindow`'s `controls`):
+    /// its style bits, the system menu's Close and the `WM_SYSCOMMAND`s it
+    /// takes (`procs.rs`).
+    pub(super) controls: aluminium_core::protocol::WindowControls,
+    /// Where it opened (`CreateWindow`'s `placement`) and the window that
+    /// chose its display, for placing it again when the command bar
+    /// changes its height before it is shown (`command_bar.rs`).
+    pub(super) placement: (aluminium_core::protocol::WindowPlacement, HWND),
 }
 
 /// Extra bookkeeping for `Scroll` widgets.
@@ -132,6 +140,8 @@ pub(super) struct WidgetData {
     pub(super) min: f64,
     pub(super) max: f64,
     pub(super) value: f64,
+    /// A Slider's `Prop::Step`; 0: every value (`procs.rs`, `WM_HSCROLL`).
+    pub(super) slider_step: f64,
     /// A Select's chosen item, for a choice that is refused (`procs.rs`);
     /// -1 for none.
     pub(super) selection: isize,

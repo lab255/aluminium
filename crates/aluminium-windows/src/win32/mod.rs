@@ -87,6 +87,8 @@ mod tests;
 #[cfg(test)]
 mod tests_alert_behavior;
 #[cfg(test)]
+mod tests_alert_suppression;
+#[cfg(test)]
 mod tests_alerts;
 #[cfg(test)]
 mod tests_appearance;
@@ -111,6 +113,8 @@ mod tests_menus;
 #[cfg(test)]
 mod tests_primitives;
 #[cfg(test)]
+mod tests_standard_and_steps;
+#[cfg(test)]
 mod tests_states;
 #[cfg(test)]
 mod tests_tray;
@@ -118,6 +122,10 @@ mod tests_tray;
 mod tests_type;
 #[cfg(test)]
 mod tests_web_view;
+#[cfg(test)]
+mod tests_web_view_failures;
+#[cfg(test)]
+mod tests_window_controls;
 mod text;
 mod tooltip;
 mod transactions;

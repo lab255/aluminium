@@ -26,11 +26,11 @@ use super::tests::{native, nth, serial, start};
 /// The backend's own worst case for a page (every start missing its
 /// deadlines, then the load): a wait this long ends because the page
 /// loaded or the view gave up and said why.
-const WAIT: Duration = Win32TestDriver::WEB_PAGE_WAIT;
+pub(super) const WAIT: Duration = Win32TestDriver::WEB_PAGE_WAIT;
 
 /// Whether the tests can run: the runtime is installed. Without it the
 /// capability must be off, and on CI its absence is a failure.
-fn runtime() -> bool {
+pub(super) fn runtime() -> bool {
     let available = super::web_view::runtime_available();
     if !available {
         assert!(
@@ -63,7 +63,7 @@ fn page(name: &str) -> String {
 }
 
 /// A fresh directory holding `a.html`, `b.html` and `c.html`.
-fn pages() -> PathBuf {
+pub(super) fn pages() -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "aluminium-web-view-{}-{}",
         std::process::id(),
@@ -84,7 +84,7 @@ fn pages() -> PathBuf {
     dir
 }
 
-fn file_url(dir: &Path, name: &str) -> String {
+pub(super) fn file_url(dir: &Path, name: &str) -> String {
     let path = dir.join(name).display().to_string().replace('\\', "/");
     format!("file:///{path}")
 }
@@ -322,7 +322,7 @@ fn a_wait_for_a_page_that_runs_out_says_how_far_it_had_come() {
 }
 
 /// The processes of `name` this process started, as the system lists them.
-fn children(name: &str) -> Vec<u32> {
+pub(super) fn children(name: &str) -> Vec<u32> {
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
@@ -352,7 +352,7 @@ fn children(name: &str) -> Vec<u32> {
 }
 
 /// End the browser processes this process started, as a crash does.
-fn end_browser() -> usize {
+pub(super) fn end_browser() -> usize {
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
     let browsers = children("msedgewebview2.exe");

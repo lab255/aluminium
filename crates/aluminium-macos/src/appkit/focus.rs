@@ -58,7 +58,9 @@ pub(super) fn key_views(entry: &WidgetEntry) -> Vec<Retained<NSView>> {
         NativeWidget::SecureInput(field) => {
             vec![field.retain().into_super().into_super().into_super()]
         }
-        NativeWidget::Slider(slider) => vec![slider.retain().into_super().into_super()],
+        NativeWidget::Slider(slider) => vec![Retained::into_super(Retained::into_super(
+            Retained::into_super(slider.clone()),
+        ))],
         NativeWidget::Select(popup) => {
             vec![popup.retain().into_super().into_super().into_super()]
         }

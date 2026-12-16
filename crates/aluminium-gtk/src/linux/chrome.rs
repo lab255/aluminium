@@ -26,7 +26,7 @@
 use super::{dispatch, Shared};
 use aluminium_core::protocol::{
     Event, NativeToolbar, NativeToolbarItem, ToolbarItemId, ToolbarItemKind, ToolbarPlacement,
-    WindowId, WindowInsets, WindowStyle,
+    WindowControls, WindowId, WindowInsets, WindowStyle,
 };
 use gtk4::gio;
 use gtk4::prelude::*;
@@ -302,6 +302,27 @@ impl Chrome {
 
     pub(crate) fn style(&self) -> WindowStyle {
         self.style
+    }
+
+    /// Leave the title bar's minimise, maximise and close buttons out
+    /// where `controls` turns them off: the desktop's own layout
+    /// (`gtk-decoration-layout`) less those buttons. GTK already drops
+    /// maximise from a window that is not resizable, and close from one
+    /// that is not deletable; this keeps the layout honest for both.
+    pub(crate) fn set_controls(&self, controls: WindowControls) {
+        if controls == WindowControls::ALL {
+            return;
+        }
+        let layout = gtk4::Settings::default()
+            .and_then(|s| s.gtk_decoration_layout())
+            .map(|l| l.to_string())
+            .unwrap_or_else(|| "menu:minimize,maximize,close".to_string());
+        let layout = without_buttons(&layout, controls);
+        match &self.header {
+            Header::Gtk(header) => header.set_decoration_layout(Some(&layout)),
+            #[cfg(feature = "libadwaita")]
+            Header::Adw(header) => header.set_decoration_layout(Some(&layout)),
+        }
     }
 
     /// The header bar.
@@ -753,4 +774,154 @@ pub(crate) fn sync_window_insets(shared: &Rc<Shared>, window: WindowId) {
         entry.chrome.insets.set(Some(insets));
     }
     dispatch(shared, Event::WindowInsetsChanged { window, insets });
+}
+
+/// Turn off every route to a window control `controls` turns off, not
+/// only its title-bar button: a title-bar double-click, the title bar's
+/// window menu (both through GTK's `window.toggle-maximized` and
+/// `window.minimize` actions) and, as a backstop, a window manager's own
+/// route (a keyboard shortcut, a compositor's title-bar gesture), whose
+/// maximise or minimise is undone. The app's own Window menu roles are
+/// refused in `menu::perform_role`.
+pub(crate) fn enforce_controls(
+    window: &gtk4::ApplicationWindow,
+    header: &gtk4::Widget,
+    controls: WindowControls,
+) {
+    let controls = controls.effective();
+    if controls.zoomable && controls.minimizable {
+        return;
+    }
+    let disable = move |w: &gtk4::ApplicationWindow| {
+        if !controls.zoomable {
+            w.action_set_enabled("window.toggle-maximized", false);
+        }
+        if !controls.minimizable {
+            w.action_set_enabled("window.minimize", false);
+        }
+    };
+    disable(window);
+    // GTK enables the actions again whenever the window's size policy,
+    // modality or parent changes, and as it maps.
+    for property in ["resizable", "modal", "transient-for", "deletable"] {
+        window.connect_notify_local(Some(property), move |w, _| disable(w));
+    }
+    window.connect_realize(move |w| disable(w));
+    window.connect_map(move |w| disable(w));
+    if !controls.zoomable {
+        // The title bar's double-click (GTK's `gtk-titlebar-double-click`,
+        // toggle-maximize by default): claimed before the title bar's
+        // window handle sees it, unless it is on a control of its own (a
+        // toolbar button's second click stays the button's).
+        let click = gtk4::GestureClick::new();
+        click.set_button(gtk4::gdk::BUTTON_PRIMARY);
+        click.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        click.connect_pressed(|gesture, presses, x, y| {
+            if presses < 2 {
+                return;
+            }
+            let Some(bar) = gesture.widget() else {
+                return;
+            };
+            let mut at = bar.pick(x, y, gtk4::PickFlags::DEFAULT);
+            while let Some(widget) = at.filter(|w| *w != bar) {
+                if widget.is::<gtk4::Button>()
+                    || widget.is::<gtk4::MenuButton>()
+                    || widget.is::<gtk4::Editable>()
+                {
+                    return;
+                }
+                at = widget.parent();
+            }
+            gesture.set_state(gtk4::EventSequenceState::Claimed);
+        });
+        header.add_controller(click);
+        window.connect_maximized_notify(|w| {
+            if w.is_maximized() {
+                w.unmaximize();
+            }
+        });
+        window.connect_fullscreened_notify(|w| {
+            if w.is_fullscreen() {
+                w.unfullscreen();
+            }
+        });
+    }
+    if !controls.minimizable {
+        let watch = |w: &gtk4::ApplicationWindow| {
+            let Some(toplevel) = w
+                .surface()
+                .and_then(|s| s.downcast::<gtk4::gdk::Toplevel>().ok())
+            else {
+                return;
+            };
+            let window = w.downgrade();
+            toplevel.connect_state_notify(move |t| {
+                if t.state().contains(gtk4::gdk::ToplevelState::MINIMIZED) {
+                    if let Some(w) = window.upgrade() {
+                        w.present();
+                    }
+                }
+            });
+        };
+        if window.is_realized() {
+            watch(window);
+        }
+        window.connect_realize(move |w| watch(w));
+    }
+}
+
+/// A `gtk-decoration-layout` string (`"icon:minimize,maximize,close"`)
+/// without the buttons `controls` turns off.
+pub(crate) fn without_buttons(layout: &str, controls: WindowControls) -> String {
+    let controls = controls.effective();
+    let keep = |button: &str| match button {
+        "minimize" => controls.minimizable,
+        "maximize" => controls.zoomable,
+        "close" => controls.closable,
+        _ => true,
+    };
+    layout
+        .split(':')
+        .map(|side| {
+            side.split(',')
+                .filter(|b| !b.is_empty() && keep(b.trim()))
+                .collect::<Vec<_>>()
+                .join(",")
+        })
+        .collect::<Vec<_>>()
+        .join(":")
+}
+
+#[cfg(test)]
+mod controls_tests {
+    use super::*;
+
+    #[test]
+    fn the_layout_loses_what_is_off_and_keeps_its_sides() {
+        let off = |f: fn(&mut WindowControls)| {
+            let mut c = WindowControls::ALL;
+            f(&mut c);
+            c
+        };
+        let all = "icon:minimize,maximize,close";
+        assert_eq!(without_buttons(all, WindowControls::ALL), all);
+        assert_eq!(
+            without_buttons(all, off(|c| c.minimizable = false)),
+            "icon:maximize,close"
+        );
+        assert_eq!(
+            without_buttons(all, off(|c| c.resizable = false)),
+            "icon:minimize,close",
+            "not resizable: no maximise either"
+        );
+        assert_eq!(
+            without_buttons("close,maximize:menu", off(|c| c.closable = false)),
+            "maximize:menu"
+        );
+        assert_eq!(
+            without_buttons("appmenu:close", off(|c| c.zoomable = false)),
+            "appmenu:close"
+        );
+    }
 }

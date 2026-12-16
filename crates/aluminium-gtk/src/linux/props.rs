@@ -111,7 +111,12 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
             _ => {}
         },
         Prop::Value(value) => match &mut entry.native {
-            Native::Scale { scale, .. } => scale.set_value(value),
+            Native::Scale { scale, steps, .. } => {
+                // Shown as it is, on a step or not.
+                steps.applying.set(true);
+                scale.set_value(value);
+                steps.applying.set(false);
+            }
             // GTK clamps to the adjustment's range, matching the headless
             // reference.
             Native::Spin(field) => field.set_value(value),
@@ -131,8 +136,11 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
             _ => {}
         },
         Prop::Range { min, max } => match &mut entry.native {
-            Native::Scale { scale, .. } => {
+            Native::Scale { scale, steps, .. } => {
+                // A narrowed range moves the value as the app's own change.
+                steps.applying.set(true);
                 scale.set_range(min, max);
+                steps.applying.set(false);
                 // Arrow keys move 1% and Page keys 10% of the real range.
                 let span = max - min;
                 if span > 0.0 {
@@ -436,13 +444,22 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
             }
             _ => {}
         },
-        Prop::Step(step) => {
-            if let Native::Spin(field) = &entry.native {
+        Prop::Step(step) => match &entry.native {
+            Native::Spin(field) => {
                 // Arrows and arrow keys move one step, Page keys ten; the
                 // step also sizes the field (see `number`).
                 field.set_step(step);
             }
-        }
+            // Applying it moves nothing (`native::ScaleSteps`).
+            Native::Scale { steps, .. } => {
+                steps.step.set(if step.is_finite() && step > 0.0 {
+                    step
+                } else {
+                    0.0
+                });
+            }
+            _ => {}
+        },
         Prop::Background(value) => update_surface(shared, id, entry, |style| {
             style.background = Some(gdk_rgba(resolve_color(value)))
         }),
@@ -595,6 +612,13 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
                 web.load(&url);
             }
             let _ = url;
+        }
+        Prop::MaxRestarts(max) => {
+            #[cfg(feature = "webkit")]
+            if let Native::Web(web) = &entry.native {
+                web.set_max_restarts(max);
+            }
+            let _ = max;
         }
         Prop::MaxLines(max) => {
             if let Native::Log(log) = &entry.native {
