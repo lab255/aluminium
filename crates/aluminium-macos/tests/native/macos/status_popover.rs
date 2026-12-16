@@ -60,7 +60,7 @@ fn popover_app(dismissal: Dismissal) -> (MacosTestDriver, StatusItemId, Shown) {
     let handle: Rc<RefCell<Option<OverlayHandle>>> = Rc::default();
     let dismissed = Rc::new(Cell::new(0));
     let (h, d) = (handle.clone(), dismissed.clone());
-    let driver = driver(
+    let mut driver = driver(
         App::new()
             .activation_policy(aluminium_core::ActivationPolicy::Accessory)
             .quit_on_last_window_closed(false)
@@ -85,6 +85,13 @@ fn popover_app(dismissal: Dismissal) -> (MacosTestDriver, StatusItemId, Shown) {
                     })
             }),
     );
+    // The host window takes key as the app launches, which can land after
+    // the first click: then it takes key from the panel, which closes it.
+    // Let the launch settle first (not asserted: an accessory app's window
+    // may not take key at all).
+    driver.pump_until(Duration::from_secs(3), |d| {
+        d.window(HOST).is_some_and(|w| w.isKeyWindow())
+    });
     let ids = driver.status_item_ids();
     assert_eq!(ids.len(), 1, "one status item: {ids:?}");
     (driver, ids[0], Shown { handle, dismissed })
@@ -200,8 +207,13 @@ fn a_status_items_popover_is_a_dialog_panel_hanging_from_the_item() {
     let middle = area.origin.x + (area.size.width - frame.size.width) / 2.0;
     let centred = (frame.origin.x - middle).abs() < 1.0;
     let after = button_frame(&driver, item);
+    // The system may move the item (others come and go) after the panel
+    // was placed: it hangs from where the button was on one side of it.
     match (before, after) {
-        (Some(_), Some(button)) => assert!(hangs(button), "4 pt below {button:?}: {frame:?}"),
+        (Some(was), Some(button)) => assert!(
+            hangs(was) || hangs(button),
+            "4 pt below {was:?} (as it opened) or {button:?}: {frame:?}"
+        ),
         (None, Some(button)) => assert!(
             centred || hangs(button),
             "placed while opening: under {button:?} or centred: {frame:?}"
