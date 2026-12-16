@@ -603,7 +603,22 @@ fn the_driver_sizes_and_reads_back_the_content_below_the_bar() {
 fn the_overflow_menu_shows_checked_and_disabled_items() {
     use std::sync::{Arc, Mutex};
     let _serial = serial();
-    let mut driver = start(bar_app(Log::default(), signal(false), signal(true), 300.0));
+    // Secondary commands: always in the overflow.
+    let mut driver = start(
+        App::new().window(
+            Window::new("Menu", || Text::new("x").into())
+                .size(400.0, 200.0)
+                .toolbar(|| {
+                    let secondary = |title: &str| {
+                        ToolbarItem::button(title).placement(ToolbarPlacement::Secondary)
+                    };
+                    Toolbar::new()
+                        .item(secondary("Bold").checked(signal(true)))
+                        .item(secondary("Delete").enabled(signal(false)))
+                        .item(secondary("More"))
+                }),
+        ),
+    );
     let (bold, delete) = (item(&driver, "Bold"), item(&driver, "Delete"));
     assert!(
         bold.in_overflow && delete.in_overflow,
@@ -1069,7 +1084,20 @@ fn ui_automation_focus_refuses_what_the_keyboard_cannot_reach() {
         assert!(children[3].SetFocus().is_err(), "the separator");
     }
     driver.pump(SETTLE);
-    assert_eq!(driver.toolbar_focus(W), None);
+    // UI Automation focuses the bar's window itself; the bar's own focus
+    // is never on what refused it.
+    let delete = item(&driver, "Delete").id;
+    assert_ne!(driver.toolbar_focus(W), Some(ToolbarFocus::Item(delete)));
+    {
+        let st = driver.session().shared.state.borrow();
+        let bar = st.windows[&W.0].bar.as_ref().unwrap();
+        assert!(
+            bar.focus
+                .is_none_or(|f| crate::command_bar_logic::focusable(f, &bar.items)),
+            "{:?}",
+            bar.focus
+        );
+    }
     // SAFETY: as above.
     unsafe { children[2].SetFocus() }.expect("Share takes the focus");
     driver.pump(SETTLE);

@@ -1944,7 +1944,12 @@ fn bar_message(
             Some(LRESULT(0))
         }
         WM_SETFOCUS => {
-            on_focus(shared, window, HWND(wparam.0 as *mut c_void));
+            let previous = HWND(wparam.0 as *mut c_void);
+            if blocked(shared, window) {
+                refuse_focus(shared, window, hwnd, previous);
+            } else {
+                on_focus(shared, window, previous);
+            }
             Some(LRESULT(0))
         }
         WM_KILLFOCUS => {
@@ -2049,6 +2054,24 @@ fn set_pointer(
         let _ = InvalidateRect(Some(hwnd), None, false);
     }
     true
+}
+
+/// The bar or its field `hwnd` got the focus behind a modal surface (UI
+/// Automation, which focuses an element's window itself, or a stray
+/// `SetFocus`): it goes back to where it came from, or to the window when
+/// that was the bar too.
+fn refuse_focus(shared: &Shared, window: WindowId, hwnd: HWND, previous: HWND) {
+    let in_bar = bar_of(&shared.state.borrow(), window).is_some_and(|b| b.contains(previous));
+    // SAFETY: plain queries and a focus change on live windows of this
+    // thread.
+    unsafe {
+        let back = if previous.0.is_null() || in_bar {
+            GetAncestor(hwnd, GA_ROOT)
+        } else {
+            previous
+        };
+        let _ = SetFocus(Some(back));
+    }
 }
 
 /// The bar took the keyboard focus from `previous`: remember where in the
@@ -2779,6 +2802,12 @@ unsafe extern "system" fn field_proc(
                 if blocked(shared, window) =>
             {
                 LRESULT(0)
+            }
+            // Nor does the focus (UI Automation focuses a window itself).
+            WM_SETFOCUS if blocked(shared, window) => {
+                let result = forward();
+                refuse_focus(shared, window, hwnd, HWND(wparam.0 as *mut c_void));
+                result
             }
             WM_IME_STARTCOMPOSITION => {
                 set_field_ime(shared, window, hwnd, |f| {
