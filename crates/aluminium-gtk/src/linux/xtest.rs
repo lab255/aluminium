@@ -416,7 +416,8 @@ impl Drop for Pointer {
     }
 }
 
-/// What a window asked the window manager for, as [`WmWatch`] sees it.
+/// What a window asked the window manager for (see
+/// `GtkTestDriver::window_manager_requests`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WmRequest {
     /// `_NET_WM_STATE` add `_NET_WM_STATE_MAXIMIZED_*`.
