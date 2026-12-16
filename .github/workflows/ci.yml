@@ -232,7 +232,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p conformance-bin
-          for test in conformance visual polish_native native_shadow; do
+          for test in conformance visual polish_native native_shadow preset_metrics; do
             exe=$(cargo test -p aluminium-testkit --test "$test" --no-run --locked \
                     --message-format=json \
                   | jq -r --arg t "$test" 'select(.reason == "compiler-artifact" and .target.name == $t
@@ -511,6 +511,21 @@ jobs:
               conformance-bin/native_shadow
           else
             conformance-bin/native_shadow
+          fi
+
+      # Each preset's control metrics against what the backend measures
+      # (crates/aluminium-testkit/tests/preset_metrics.rs): a difference the
+      # preset does not declare fails. It needs a display, so `check` skips
+      # it; macOS's preset is the core's own metrics.
+      - name: Preset metrics against the backend (Linux, Windows)
+        if: ${{ !cancelled() && runner.os != 'macOS' }}
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            dbus-run-session -- xvfb-run --auto-servernum -s "-screen 0 1920x1080x24" \
+              conformance-bin/preset_metrics
+          else
+            conformance-bin/preset_metrics
           fi
 
       # The same binary as plain GTK (D1): ALUMINIUM_GTK_ADWAITA=0 turns
