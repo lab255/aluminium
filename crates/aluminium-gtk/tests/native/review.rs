@@ -585,6 +585,9 @@ fn a11y_values_and_disabled_text_areas_equal_headless() {
     assert!(ours.contains("value=0.250001"), "{ours}");
 }
 
+/// What a control shows: its kind, text, value and checked state.
+type Shown = (WidgetKind, Option<String>, Option<f64>, Option<bool>);
+
 /// A disabled control takes no write from assistive technology: no text
 /// (`EditableText.SetTextContents`), no value (`Value.CurrentValue`) and
 /// no action (`Action.DoAction`), whether it is disabled itself or through
@@ -687,7 +690,7 @@ fn a_disabled_control_refuses_every_accessibility_write() {
             "in a disabled surface"
         };
         let shown = |driver: &GtkTestDriver| {
-            let mut shown: Vec<(WidgetKind, Option<String>, Option<f64>, Option<bool>)> = driver
+            let mut shown: Vec<Shown> = driver
                 .widgets()
                 .into_iter()
                 .filter(|(_, kind)| *kind != WidgetKind::Surface)
