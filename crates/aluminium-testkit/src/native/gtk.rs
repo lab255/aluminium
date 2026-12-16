@@ -547,6 +547,12 @@ impl TestDriverExt for NativeDriver {
             .wheel(window, at, notches > 0, notches.unsigned_abs())
     }
 
+    /// Whether any of the widget shows through every scroll view around
+    /// it (`shown_through_scroll_views`).
+    fn scrolled_into_view(&self, id: WidgetId) -> Option<bool> {
+        shown_through_scroll_views(&self.driver.native_widget(id)?)
+    }
+
     fn watch_context_menus(&mut self) -> Result<(), String> {
         self.opened_menu = None;
         Ok(())
@@ -1046,6 +1052,29 @@ fn image_of_texture(
     })
 }
 
+/// Whether some of `widget` shows through every scrolled window around it:
+/// what is left of it inside the innermost one's rectangle (the part its
+/// current offset shows), then inside the next one's, and so on outwards.
+/// Each is clipped by the one inside, so overlapping each on its own is not
+/// enough. In the window's coordinates.
+fn shown_through_scroll_views(widget: &gtk4::Widget) -> Option<bool> {
+    let window: gtk4::Widget = widget.root()?.upcast();
+    let mut shown = widget.compute_bounds(&window)?;
+    let scroll_type = gtk4::ScrolledWindow::static_type();
+    let mut above = widget.parent();
+    while let Some(scroll) = above.and_then(|w| w.ancestor(scroll_type)) {
+        let Some(rest) = shown.intersection(&scroll.compute_bounds(&window)?) else {
+            return Some(false);
+        };
+        if rest.width() <= 0.0 || rest.height() <= 0.0 {
+            return Some(false);
+        }
+        shown = rest;
+        above = scroll.parent();
+    }
+    Some(true)
+}
+
 /// The GType name of the backend's canvas (`aluminium-gtk`'s
 /// `linux/canvas.rs`), which every window's content and every surface's
 /// content is laid out in.
@@ -1102,6 +1131,60 @@ mod tests {
         .map(String::from)
         .to_vec();
         assert_eq!(menu_items(&lines), ["Copy", "Share ▸", "Rename"]);
+    }
+
+    /// A tall child of a scroll view inside another: shown only when what
+    /// the inner one shows of it is also inside what the outer one shows,
+    /// not when it overlaps each on its own. Needs a display; skipped
+    /// without one.
+    #[test]
+    fn a_widget_in_nested_scroll_views_shows_only_through_both() {
+        if gtk4::init().is_err() {
+            eprintln!("no display: skipped");
+            return;
+        }
+        // The outer view shows 0..200; the inner one is 100 high, `gap`
+        // below the outer content's top; the child is 1200 high, scrolled
+        // 500 into the inner view.
+        let case = |gap: i32| {
+            let child = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+            child.set_size_request(100, 1200);
+            let inner = gtk4::ScrolledWindow::new();
+            inner.set_size_request(150, 100);
+            inner.set_child(Some(&child));
+            let spacer = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+            spacer.set_size_request(150, gap);
+            let column = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+            column.append(&spacer);
+            column.append(&inner);
+            let spare = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+            spare.set_size_request(150, 600);
+            column.append(&spare);
+            let outer = gtk4::ScrolledWindow::new();
+            outer.set_child(Some(&column));
+            let window = gtk4::Window::builder()
+                .default_width(200)
+                .default_height(200)
+                .child(&outer)
+                .build();
+            window.present();
+            let settle = |ms: u64| {
+                let until = Instant::now() + Duration::from_millis(ms);
+                while Instant::now() < until {
+                    gtk4::glib::MainContext::default().iteration(false);
+                }
+            };
+            settle(300);
+            inner.vadjustment().set_value(500.0);
+            settle(200);
+            let shown = shown_through_scroll_views(child.upcast_ref());
+            window.destroy();
+            shown
+        };
+        // Inner view at 400..500: the child overlaps it and the outer view
+        // (-100..1100), but none of it shows.
+        assert_eq!(case(400), Some(false));
+        assert_eq!(case(50), Some(true), "inner view at 50..150");
     }
 
     /// With a menu bar (WS-6C), the window's child is a vertical box: the

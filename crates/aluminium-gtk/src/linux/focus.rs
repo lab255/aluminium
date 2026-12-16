@@ -159,6 +159,16 @@ pub(super) fn request(shared: &Rc<Shared>, id: WidgetId) {
 /// for attention.
 pub(super) fn bring_to_front(shared: &Shared, window: &gtk4::ApplicationWindow) {
     shared.activations.set(shared.activations.get() + 1);
+    // On Wayland only a token says the request follows from something the
+    // user did. GTK takes one from the app's own last input, which a click
+    // in the tray is not: the tray host sends that click's token. Used
+    // once; a compositor refuses one that has expired.
+    let wayland = gtk4::prelude::WidgetExt::display(window).type_().name() == "GdkWaylandDisplay";
+    if let Some(token) = shared.activation_token.take().filter(|_| wayland) {
+        // Activates the window with it, and presents it.
+        window.set_startup_id(&token);
+        return;
+    }
     // On X11, `present` dates the request with the last input event GTK saw.
     // A choice from the status menu comes over D-Bus and is not one, so that
     // date may be older than the user's last focus change, and the request

@@ -1,5 +1,5 @@
-//! What a blocked window refuses ("What it blocks" in
-//! `docs/BACKEND_CONTRACT.md`).
+//! What a blocked window, and a disabled control, refuse ("What it
+//! blocks" in `docs/BACKEND_CONTRACT.md`).
 //!
 //! GTK's modal grab, and libadwaita's dialog over its window, keep the
 //! pointer and the keyboard from a window under an alert or a file panel.
@@ -19,6 +19,13 @@
 //! * **Alerts** that are up under one that blocks the whole app keep their
 //!   buttons, which do nothing until it ends ([`sync`]).
 //!
+//! A **disabled control** refuses assistive technology the same way, and
+//! with the same means: GTK keeps the pointer and the keyboard from an
+//! insensitive widget, but its AT-SPI text, value and actions write to the
+//! widget whatever its state. Disabled is insensitive itself or through a
+//! container inside its window (a disabled surface), or, for a text area
+//! (kept sensitive to scroll), not editable.
+//!
 //! What is inside a web page is WebKit's, in another process, and is not
 //! refused.
 
@@ -36,12 +43,40 @@ fn blocked(shared: &Shared, widget: &impl IsA<gtk4::Widget>) -> bool {
     window.is_some_and(|window| shared.sheets.borrow().blocks(Some(&window)))
 }
 
-fn widget_blocked(shared: &Shared, id: WidgetId) -> bool {
+/// Whether `widget` is disabled: it, or a container around it inside its
+/// window, is insensitive (a window a block made insensitive is not
+/// counted: that is [`blocked`]'s), or it is a text view that takes no
+/// edits.
+fn disabled(widget: &impl IsA<gtk4::Widget>) -> bool {
+    let widget = widget.upcast_ref::<gtk4::Widget>();
+    if widget
+        .downcast_ref::<gtk4::TextView>()
+        .is_some_and(|view| !view.is_editable())
+    {
+        return true;
+    }
+    let mut next = Some(widget.clone());
+    while let Some(widget) = next {
+        if widget.is::<gtk4::Window>() {
+            return false;
+        }
+        // Its own flag: `is_sensitive` would count the window too.
+        if !widget.property::<bool>("sensitive") {
+            return true;
+        }
+        next = widget.parent();
+    }
+    false
+}
+
+/// What refuses input to widget `id`: something blocks its window, or it
+/// is disabled.
+fn widget_refused(shared: &Shared, id: WidgetId) -> bool {
     let root = {
         let state = shared.state.borrow();
         state.widgets.get(&id).map(|entry| entry.native.root())
     };
-    root.is_some_and(|root| blocked(shared, &root))
+    root.is_some_and(|root| blocked(shared, &root) || disabled(&root))
 }
 
 /// Whether something blocks `window`.
@@ -58,11 +93,11 @@ pub(super) fn refuses(shared: &Rc<Shared>, event: &Event) -> bool {
     match *event {
         Event::Clicked { id }
         | Event::Submitted { id }
-        | Event::ContextMenuRequested { id, .. } => widget_blocked(shared, id),
+        | Event::ContextMenuRequested { id, .. } => widget_refused(shared, id),
         Event::Toggled { id, .. }
         | Event::ValueChanged { id, .. }
         | Event::SelectionChanged { id, .. } => {
-            let refused = widget_blocked(shared, id);
+            let refused = widget_refused(shared, id);
             if refused {
                 restore(shared, id);
             }
@@ -85,10 +120,10 @@ pub(super) fn refuses(shared: &Rc<Shared>, event: &Event) -> bool {
     }
 }
 
-/// Give widget `id` the value back that it had when the block began, or
-/// that the app has given it since.
+/// Give widget `id` the value back that it had when the block began (or it
+/// was disabled), or that the app has given it since.
 fn restore(shared: &Rc<Shared>, id: WidgetId) {
-    let Some(value) = shared.blocked_values.borrow().get(&id).cloned() else {
+    let Some(value) = shared.kept_values.borrow().get(&id).cloned() else {
         return;
     };
     let Some(mut entry) = shared.state.borrow_mut().widgets.remove(&id) else {
@@ -119,29 +154,37 @@ fn value(entry: &WidgetEntry) -> Option<Prop> {
     })
 }
 
-/// What blocks changed, or a batch was applied while something does: note
-/// the values the blocked controls keep, and hold or release the buttons of
-/// the alerts under one that blocks the whole app.
+/// What blocks changed, or a batch was applied while something blocks or a
+/// control is disabled: note the values the refusing controls keep, and
+/// hold or release the buttons of the alerts under one that blocks the
+/// whole app.
 pub(super) fn sync(shared: &Shared) {
-    if shared.sheets.borrow().any() {
-        let values = {
-            let state = shared.state.borrow();
-            let blocked = |entry: &&WidgetEntry| blocked(shared, &entry.native.root());
-            let entries = state.widgets.iter();
-            entries
-                .filter_map(|(id, entry)| Some((*id, value(Some(entry).filter(blocked)?)?)))
-                .collect()
-        };
-        shared.blocked_values.replace(values);
+    let blocking = shared.sheets.borrow().any();
+    if blocking || shared.any_disabled.get() {
+        let state = shared.state.borrow();
+        let mut any_disabled = false;
+        let mut values = std::collections::HashMap::new();
+        for (id, entry) in &state.widgets {
+            let root = entry.native.root();
+            let off = disabled(&root);
+            any_disabled |= off;
+            if off || (blocking && blocked(shared, &root)) {
+                if let Some(value) = value(entry) {
+                    values.insert(*id, value);
+                }
+            }
+        }
+        shared.any_disabled.set(any_disabled);
+        shared.kept_values.replace(values);
     } else {
-        shared.blocked_values.borrow_mut().clear();
+        shared.kept_values.borrow_mut().clear();
     }
     super::alerts::hold_buttons(shared, shared.sheets.borrow().blocks(None));
 }
 
 /// Stop edits of `editable` (the text of widget `id`) while its window is
-/// blocked. What the input method still commits when the alert takes the
-/// focus is the user's, from before it.
+/// blocked or it is disabled. What the input method still commits when the
+/// alert takes the focus is the user's, from before it.
 pub(super) fn guard_text(shared: &Rc<Shared>, id: WidgetId, editable: &impl IsA<gtk4::Editable>) {
     guard_editable(shared, editable, move |shared| {
         super::ime::composing(shared, id)
@@ -160,11 +203,11 @@ pub(super) fn guard_editable(
         .unwrap_or_else(|| editable.clone().upcast());
     let stops = move |shared: &Weak<Shared>, text: &gtk4::Editable| {
         shared.upgrade().is_some_and(|shared| {
+            let Some(text) = text.dynamic_cast_ref::<gtk4::Widget>() else {
+                return false;
+            };
             !shared.suppress.get()
-                && text
-                    .dynamic_cast_ref::<gtk4::Widget>()
-                    .is_some_and(|text| blocked(&shared, text))
-                && !allowed(&shared)
+                && (disabled(text) || (blocked(&shared, text) && !allowed(&shared)))
         })
     };
     let (weak, stop) = (Rc::downgrade(shared), stops.clone());
@@ -189,7 +232,9 @@ pub(super) fn guard_buffer(shared: &Rc<Shared>, id: WidgetId, view: &gtk4::TextV
             let (Some(shared), Some(view)) = (weak.upgrade(), view.upgrade()) else {
                 return false;
             };
-            !shared.suppress.get() && blocked(&shared, &view) && !super::ime::composing(&shared, id)
+            !shared.suppress.get()
+                && (disabled(&view)
+                    || (blocked(&shared, &view) && !super::ime::composing(&shared, id)))
         }
     };
     let stop = stops.clone();

@@ -20,6 +20,9 @@
 //! * **Fixed-size controls** (text fields, number input, slider, switch,
 //!   progress bar, text area) get a default frame no smaller than GTK's
 //!   minimum (the switch its natural size, which it is drawn at).
+//! * **Every control** reports how far inside its frame the theme draws it
+//!   (`alignment_insets`, read by [`edges`](super::edges)), so a checkbox's
+//!   box and a slider's trough line up with the text above them.
 //!
 //! The body font stays the core's default size, which every text-bearing
 //! widget renders with unless the app sets a size.
@@ -33,6 +36,7 @@
 
 use super::canvas::Canvas;
 use super::css::AppCss;
+use super::edges;
 use super::font::FontState;
 use super::measure::GtkMeasurer;
 use super::palette::Palette;
@@ -43,6 +47,7 @@ use aluminium_core::protocol::{
 };
 use aluminium_core::style::DEFAULT_FONT_SIZE;
 use aluminium_core::theme::{LayoutMetrics, Platform};
+use aluminium_core::Edges;
 use gtk4::prelude::*;
 use std::rc::Rc;
 
@@ -108,6 +113,12 @@ impl Metrics {
             layout: super::layout::measured(),
             palette: Box::new(palette),
         }))
+    }
+
+    /// Whether these are GTK's own sizes, so the core lays controls out by
+    /// the insets measured here.
+    pub(crate) fn are_measured(&self) -> bool {
+        !matches!(*self.0, Table::CoreDefault)
     }
 
     /// Every measured entry, for tests and diagnostics.
@@ -200,6 +211,8 @@ struct Measured {
     nat_w: f32,
     min_h: f32,
     nat_h: f32,
+    /// How far the visible edges are inside the frame.
+    insets: Edges,
 }
 
 /// An unmapped window holding prototypes, so the theme's CSS applies to
@@ -258,8 +271,18 @@ impl<'a> Lab<'a> {
         self.css.flush();
         let (min_w, nat_w, _, _) = target.measure(gtk4::Orientation::Horizontal, -1);
         let (min_h, nat_h, _, _) = target.measure(gtk4::Orientation::Vertical, -1);
+        target.allocate(nat_w, nat_h, -1, None);
+        let insets = match (
+            target.downcast_ref::<gtk4::CheckButton>(),
+            target.downcast_ref::<gtk4::Scale>(),
+        ) {
+            (Some(check), _) => edges::check(check),
+            (_, Some(scale)) => edges::scale(scale),
+            _ => edges::border_box(target),
+        };
         self.canvas.remove(root);
         Measured {
+            insets: insets.unwrap_or_default(),
             min_w: min_w as f32,
             nat_w: nat_w as f32,
             min_h: min_h as f32,
@@ -286,13 +309,11 @@ impl<'a> Lab<'a> {
         match kind {
             WidgetKind::Label => {
                 let padding = f32::from(super::css::LABEL_PADDING_X);
-                ControlMetrics::chrome(2.0 * padding, 0.0).with_alignment_insets(
-                    aluminium_core::Edges {
-                        left: padding,
-                        right: padding,
-                        ..Default::default()
-                    },
-                )
+                ControlMetrics::chrome(2.0 * padding, 0.0).with_alignment_insets(Edges {
+                    left: padding,
+                    right: padding,
+                    ..Default::default()
+                })
             }
             WidgetKind::Button | WidgetKind::Checkbox | WidgetKind::Select => {
                 let sample = "Mg";
@@ -311,14 +332,22 @@ impl<'a> Lab<'a> {
                 )
                 .with_default_size(None, Some(height))
                 .with_height_per_font_point(per_point)
+                .with_alignment_insets(m.insets)
             }
             WidgetKind::RadioGroup => {
                 let sample = "Mg";
-                let m = self.measure(check(sample, DEFAULT_FONT_SIZE, true).upcast_ref(), size);
+                // A row as mounted: the size class on the group around it,
+                // which the rules for the radio's size expect (on the row
+                // itself they would not apply).
+                let row = |font: f32| {
+                    let row = check(sample, font, true);
+                    self.measure_in(&wrap(&row), size, row.upcast_ref())
+                };
+                let m = row(DEFAULT_FONT_SIZE);
                 let chrome_h = SAMPLE_FONTS
                     .iter()
                     .map(|&font| {
-                        let row = self.measure(check(sample, font, true).upcast_ref(), size);
+                        let row = row(font);
                         row.min_h - self.line(font)
                     })
                     .fold(0.0f32, f32::max);
@@ -326,6 +355,7 @@ impl<'a> Lab<'a> {
                     (m.nat_w - self.text_width(sample, DEFAULT_FONT_SIZE)).max(0.0),
                     chrome_h,
                 )
+                .with_alignment_insets(m.insets)
             }
             WidgetKind::TextInput | WidgetKind::SecureInput | WidgetKind::NumberInput => {
                 let build = |font: f32| -> gtk4::Widget {
@@ -345,6 +375,7 @@ impl<'a> Lab<'a> {
                 ControlMetrics::fixed(m.min_w.max(floor), height)
                     .with_chrome(m.min_w, (height - body_line).max(0.0))
                     .with_height_per_font_point(per_point)
+                    .with_alignment_insets(m.insets)
             }
             WidgetKind::Slider => {
                 let scale = gtk4::Scale::with_range(gtk4::Orientation::Horizontal, 0.0, 1.0, 0.01);
@@ -353,15 +384,17 @@ impl<'a> Lab<'a> {
                 // reach the scale.
                 let inner = self.measure_in(&wrap(&scale), size, scale.upcast_ref());
                 ControlMetrics::fixed(inner.min_w.max(MIN_SLIDER_WIDTH), inner.nat_h)
+                    .with_alignment_insets(inner.insets)
             }
             WidgetKind::Switch => {
                 let switch = gtk4::Switch::new();
                 let inner = self.measure_in(&wrap(&switch), size, switch.upcast_ref());
-                ControlMetrics::fixed(inner.nat_w, inner.nat_h)
+                ControlMetrics::fixed(inner.nat_w, inner.nat_h).with_alignment_insets(inner.insets)
             }
             WidgetKind::ProgressBar => {
                 let m = self.measure(gtk4::ProgressBar::new().upcast_ref(), size);
                 ControlMetrics::fixed(m.min_w.max(MIN_PROGRESS_WIDTH), m.nat_h.max(m.min_h))
+                    .with_alignment_insets(m.insets)
             }
             WidgetKind::TextArea => {
                 let view = gtk4::TextView::new();
@@ -371,6 +404,7 @@ impl<'a> Lab<'a> {
                 scrolled.set_child(Some(&view));
                 let m = self.measure(scrolled.upcast_ref(), size);
                 ControlMetrics::fixed(m.min_w.max(MIN_TEXT_AREA.0), m.min_h.max(MIN_TEXT_AREA.1))
+                    .with_alignment_insets(m.insets)
             }
             WidgetKind::Image => ControlMetrics::fixed(IMAGE_SIZE, IMAGE_SIZE),
             _ => ControlMetrics::default(),

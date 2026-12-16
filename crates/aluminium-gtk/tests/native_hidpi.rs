@@ -10,6 +10,10 @@
 mod harness;
 
 #[cfg(target_os = "linux")]
+#[path = "native/visible_edges.rs"]
+mod visible_edges;
+
+#[cfg(target_os = "linux")]
 mod hidpi {
     use aluminium_core::inspect::BackendTestDriver;
     use aluminium_core::prelude::*;
@@ -158,6 +162,7 @@ fn main() {
                 "a_capture_is_in_device_pixels",
                 hidpi::a_capture_is_in_device_pixels,
             ),
+            visible_edges::CASES[0],
         ]));
     }
     #[cfg(not(target_os = "linux"))]
