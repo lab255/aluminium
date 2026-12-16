@@ -419,12 +419,16 @@ fn the_keys_of_a_drawn_alert_through_the_loop() {
     driver.pump(SETTLE * 2);
     assert!(alive(popup), "Return pressed nothing");
     assert_eq!(answers.borrow().len(), 3);
-    // Not even the button with the focus, which the dialog manager would
-    // press (review round 1: the guard was untested).
-    // SAFETY: a control of the live dialog.
-    unsafe {
-        let _ = SetFocus(Some(button_of(&driver, popup, 1)));
-    }
+    // Not even on a button Tab moved to, which the dialog manager makes
+    // its default push button and would press (review round 1: the guard
+    // was untested).
+    key(&mut driver, VK_TAB.0);
+    // SAFETY: plain query.
+    assert_eq!(
+        unsafe { GetFocus() },
+        button_of(&driver, popup, 1),
+        "on Keep"
+    );
     key(&mut driver, VK_RETURN.0);
     driver.pump(SETTLE * 2);
     assert!(alive(popup), "Return on Keep pressed nothing");
@@ -718,12 +722,17 @@ fn the_window_under_a_drawn_alert_shows_at_its_new_scale() {
     }
     driver.pump(SETTLE);
     let popup = ask(&mut driver, save()).expect("drawn");
-    let (at_1x, buttons_1x) = parts_of(&driver.session().shared, popup).unwrap();
+    let (at_1x, parts) = parts_of(&driver.session().shared, popup).unwrap();
+    let button_height = |hwnd: HWND| {
+        let r = screen_rect(hwnd);
+        r.bottom - r.top
+    };
+    let b1 = button_height(parts[3]);
     driver.simulate_scale(W, 2.0).unwrap();
     driver.pump(SETTLE);
     // The card at the window's new scale: twice the icon, the buttons and
     // the card (review round 1: the card kept the old scale's size).
-    let (at_2x, buttons_2x) = parts_of(&driver.session().shared, popup).unwrap();
+    let (at_2x, _) = parts_of(&driver.session().shared, popup).unwrap();
     let doubled = |a: i32, b: i32, slack: i32| (b - 2 * a).abs() <= slack;
     assert!(
         doubled(at_1x.icon.w, at_2x.icon.w, 1) && doubled(at_1x.icon.h, at_2x.icon.h, 1),
@@ -731,11 +740,7 @@ fn the_window_under_a_drawn_alert_shows_at_its_new_scale() {
         at_1x.icon,
         at_2x.icon
     );
-    let button_height = |hwnd: HWND| {
-        let r = screen_rect(hwnd);
-        r.bottom - r.top
-    };
-    let (b1, b2) = (button_height(buttons_1x[3]), button_height(buttons_2x[3]));
+    let b2 = button_height(parts[3]);
     assert!(doubled(b1, b2, 2), "Save is {b1} then {b2} tall");
     assert!(
         doubled(at_1x.buttons[0].h, at_2x.buttons[0].h, 2),

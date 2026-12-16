@@ -17,6 +17,7 @@ use aluminium_core::protocol::{AlertBehavior, AlertSuppression, WidgetKind, Wind
 use aluminium_core::show_alert_with_answer;
 
 use super::drawn_alert::{parts_of, PRINTS};
+use super::driver::Win32TestDriver;
 use super::tests::{nth, screen_rect, serial, start, SETTLE};
 use super::tests_drawn_alerts::{
     alive, ask, client_on_screen, enabled, key, launch, save, wait, Answers, NEXT, W,
@@ -155,8 +156,32 @@ fn behind_a_drawn_alert_automation_invokes_nothing_in_its_window() {
 fn an_app_wide_alert_blocks_a_notice_on_its_own_window() {
     let _serial = serial();
     let (mut driver, answers, _) = launch(WindowAppearance::Light);
+    let owner = driver.window_hwnd(W).unwrap();
     let notice = ask(&mut driver, save().behavior(AlertBehavior::NonBlocking)).expect("drawn");
-    let alert = ask(&mut driver, save().behavior(AlertBehavior::BlockApp)).expect("drawn");
+    // The window in front again, as the user's click on it makes it.
+    // SAFETY: plain calls on a live window of this thread.
+    unsafe {
+        let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetActiveWindow(owner);
+    }
+    driver.pump(SETTLE);
+    let _ = ask(&mut driver, save().behavior(AlertBehavior::BlockApp));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let count = |driver: &Win32TestDriver| driver.session().shared.alerts.borrow().drawn.len();
+    while count(&driver) < 2 {
+        assert!(
+            Instant::now() < deadline,
+            "the app-wide alert did not open: {} drawn, the click {}, answers {:?}",
+            count(&driver),
+            if NEXT.with(|n| n.borrow().is_some()) {
+                "did not run"
+            } else {
+                "ran"
+            },
+            answers.borrow()
+        );
+        driver.pump(Duration::from_millis(20));
+    }
+    let alert = super::tests_drawn_alerts::drawn(&driver).unwrap();
     assert_ne!(notice, alert);
     assert!(enabled(alert), "the alert works");
     assert!(!enabled(notice), "the notice is behind it");
