@@ -62,9 +62,9 @@ struct PendingAlert {
     window: Option<WindowId>,
     buttons: usize,
     callback: AlertCallback,
-    /// The state of a checkbox the backend cannot show: what it would
-    /// have opened with.
-    unshown: Option<bool>,
+    /// It asked for a checkbox the backend cannot show: whatever comes
+    /// back, nobody ticked a box (`suppressed` is `false`).
+    unshown: bool,
 }
 
 /// The context menu currently shown: one opening of a widget's menu. Its
@@ -626,7 +626,7 @@ pub(crate) fn request_alert(
         false => AlertPresentation::Native,
     };
     let (suppression, unshown) = match suppression {
-        Some(s)
+        Some(_)
             if !super::chrome::require(
                 host,
                 capabilities.alert_suppression,
@@ -634,9 +634,9 @@ pub(crate) fn request_alert(
                 "an alert's suppression checkbox",
             ) =>
         {
-            (None, Some(s.checked))
+            (None, true)
         }
-        suppression => (suppression, None),
+        suppression => (suppression, false),
     };
     if buttons.is_empty() {
         buttons.push(
@@ -713,7 +713,7 @@ pub(crate) fn take_alert(
     let alert = host.presentation().alerts.remove(&id)?;
     let answer = AlertAnswer {
         button: button.filter(|b| *b < alert.buttons),
-        suppressed: alert.unshown.unwrap_or(suppressed),
+        suppressed: suppressed && !alert.unshown,
     };
     Some((alert.callback, answer))
 }

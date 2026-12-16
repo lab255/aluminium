@@ -2833,7 +2833,8 @@ pub struct AlertAnswer {
     pub button: Option<usize>,
     /// Whether the alert's [`suppression`](AlertOptions::suppression)
     /// checkbox was checked as it closed, whichever way it closed; `false`
-    /// without one. On a backend that shows no checkbox, as it opened.
+    /// without one, and on a backend that shows no checkbox (never `true`
+    /// for a box the user could not see).
     pub suppressed: bool,
 }
 
@@ -2924,7 +2925,9 @@ impl AlertOptions {
     /// ([`show_alert_with_answer`](crate::show_alert_with_answer)); not
     /// asking again is up to the app. Needs
     /// [`Capabilities::alert_suppression`]: without it the alert shows
-    /// without the checkbox.
+    /// without the checkbox and [`AlertAnswer::suppressed`] is `false`.
+    /// `components::shell::Alert::suppression` offers the checkbox on every
+    /// backend (its own dialog where the native alert has none).
     pub fn suppression(mut self, suppression: AlertSuppression) -> Self {
         self.suppression = Some(suppression);
         self

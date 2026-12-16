@@ -662,3 +662,36 @@ fn without_the_capability_an_unbound_slider_s_thumb_follows_too() {
         assert_eq!(ui.widgets[&slider].value, want, "the thumb after {dragged}");
     }
 }
+
+/// Without `alert_suppression` the alert shows no checkbox, so its answer
+/// never says the user ticked one, whatever it would have opened with.
+#[test]
+fn a_box_the_backend_cannot_show_is_never_reported_ticked() {
+    use aluminium_core::AlertSuppression;
+    use aluminium_core::{show_alert_with_answer, AlertAnswer, AlertButton, AlertOptions};
+    let mut caps = headless_capabilities();
+    caps.alert_suppression = false;
+    let answers: Rc<RefCell<Vec<AlertAnswer>>> = Rc::default();
+    let log = answers.clone();
+    let app = App::new().window(Window::new("w", move || {
+        let log = log.clone();
+        Button::new("Ask")
+            .on_click(move || {
+                let log = log.clone();
+                show_alert_with_answer(
+                    AlertOptions::new("Delete?")
+                        .suppression(AlertSuppression::new("Don't ask again").checked(true))
+                        .button(AlertButton::new("Delete").role(ButtonRole::Default)),
+                    move |answer| log.borrow_mut().push(answer),
+                );
+            })
+            .into()
+    }));
+    let mut ui = HeadlessUi::with_capabilities(app, caps);
+    ui.click("Ask");
+    let id = ui.front_alert(W).expect("the alert is up");
+    ui.complete_alert(id, Some(0));
+    let got = answers.borrow();
+    assert_eq!(got.len(), 1);
+    assert_eq!((got[0].button, got[0].suppressed), (Some(0), false));
+}

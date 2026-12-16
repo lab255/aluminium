@@ -342,7 +342,7 @@ fn dont_ask_again_is_a_check_button_in_libadwaitas_alert() {
 /// a window too small for it, no window at all), "Don't ask again" is
 /// still a box the user sees, and what is reported is the box's state: the
 /// user unticks it, and the answer says so. Without libadwaita the core
-/// sends no box (its own dialog has it), so no native alert comes up.
+/// sends no box, and the answer never says one was ticked.
 fn dont_ask_again_is_shown_wherever_the_alert_is() {
     #[derive(Debug, Clone, Copy)]
     enum Case {
@@ -395,13 +395,27 @@ fn dont_ask_again_is_shown_wherever_the_alert_is() {
             driver.pump(SETTLE);
         }
         if !GtkTestDriver::uses_libadwaita() {
+            // No box to show (the core sends none): never reported ticked,
+            // though it would have opened ticked.
             assert!(!driver.capabilities().alert_suppression);
-            if !matches!(case, Case::NoWindow) {
-                assert!(
-                    driver.alerts().is_empty(),
-                    "{case:?}: the core's own dialog, not a native alert without the box"
-                );
-            }
+            let id = driver
+                .alerts()
+                .first()
+                .unwrap_or_else(|| panic!("{case:?}: the alert is up"))
+                .0;
+            driver.respond_to_alert(id, Some(0)).expect("Delete");
+            assert!(
+                pump_until(&mut driver, Duration::from_secs(3), |_| !answers
+                    .borrow()
+                    .is_empty()),
+                "{case:?}: answered"
+            );
+            let got = answers.borrow();
+            assert_eq!(
+                (got[0].button, got[0].suppressed),
+                (Some(0), false),
+                "{case:?}"
+            );
             continue;
         }
         let id = driver
