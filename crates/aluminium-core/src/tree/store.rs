@@ -575,6 +575,39 @@ impl Tree {
         Some(crate::protocol::Rect::new(x, y, size.width, size.height))
     }
 
+    /// Whether the live widget `widget` is scrolled out of view: its box
+    /// on screen ([`Self::window_rect`]) misses the box of a scroll view it
+    /// is in, which is that scroll view's visible region. A widget not laid
+    /// out is not.
+    pub(crate) fn scrolled_out(&self, widget: WidgetId) -> bool {
+        let (Some(rect), Some(&start)) =
+            (self.window_rect(widget), self.widget_lookup.get(&widget))
+        else {
+            return false;
+        };
+        let misses = |view: crate::protocol::Rect| {
+            rect.x >= view.x + view.width
+                || rect.x + rect.width <= view.x
+                || rect.y >= view.y + view.height
+                || rect.y + rect.height <= view.y
+        };
+        let mut key = self.nodes.get(start).and_then(|n| n.parent);
+        while let Some(k) = key {
+            let Some(node) = self.nodes.get(k) else {
+                return false;
+            };
+            if node.kind == ElementKind::Scroll {
+                if let Some(view) = node.widget.and_then(|w| self.window_rect(w)) {
+                    if misses(view) {
+                        return true;
+                    }
+                }
+            }
+            key = node.parent;
+        }
+        false
+    }
+
     /// Whether no window is open but status items' popovers: the app's
     /// last window has closed.
     pub(crate) fn no_lasting_windows(&self) -> bool {

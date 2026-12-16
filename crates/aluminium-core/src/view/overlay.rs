@@ -393,6 +393,14 @@ fn anchor_rect(anchor: &FocusHandle, window: WindowId) -> Option<(Rect, Size)> {
     .flatten()
 }
 
+/// Whether the anchor is mounted, laid out and scrolled out of view.
+fn anchor_scrolled_out(anchor: &FocusHandle) -> bool {
+    let Some(id) = anchor.widget() else {
+        return false;
+    };
+    crate::runtime::with_current_host(|host, _, _| host.widget_scrolled_out(id)).unwrap_or(false)
+}
+
 fn window_size_signal(window: WindowId) -> Option<crate::Signal<Size>> {
     crate::runtime::with_current_host(|host, _, _| host.window_size_signal(window)).flatten()
 }
@@ -579,6 +587,13 @@ impl Popover {
     /// [`Popover::focus_on_close`] and the anchor do not apply. If the
     /// item moves or goes away while it is open, it stays where it opened.
     ///
+    /// A popover whose anchor is scrolled out of view (outside the visible
+    /// region of a scroll view it is in) does not open: one pointing at
+    /// what the user cannot see is worse than none. The handle comes back
+    /// closed, nothing is mounted (no scrim covers the window) and
+    /// `on_dismiss` does not run. Scroll the anchor into view first
+    /// ([`FocusHandle::scroll_to_visible`]) and show it once it is.
+    ///
     /// [`WindowPlacement::StatusItem`]: crate::protocol::WindowPlacement::StatusItem
     /// [`Capabilities::status_item_popover`]: crate::Capabilities::status_item_popover
     pub fn show(self) -> OverlayHandle {
@@ -610,6 +625,16 @@ impl Popover {
                 window: None,
             };
         };
+        // An anchor scrolled out of view: a popover pointing at what the
+        // user cannot see is worse than none, so it does not open.
+        if anchor.as_ref().is_some_and(anchor_scrolled_out) {
+            return OverlayHandle {
+                mount: OverlayMount::closed(),
+                on_close: None,
+                focus: None,
+                window: None,
+            };
+        }
         let size = window_size_signal(window);
         let placement = match anchor {
             Some(anchor) => OverlayPlacement::Anchored { anchor, edge },

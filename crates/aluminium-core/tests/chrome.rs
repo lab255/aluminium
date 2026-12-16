@@ -2321,6 +2321,84 @@ fn a_popover_anchored_in_a_scrolled_view_opens_at_the_anchor_on_screen() {
     assert!(d.y < 150.0, "{d:?} not at the anchor's unscrolled place");
 }
 
+/// A popover anchored to a widget scrolled out of view does not open,
+/// whether the anchor is below the visible region or scrolled above it: a
+/// visible trigger asking for it gets a closed handle, and no scrim covers
+/// the window. Scrolled back into view, it opens at the anchor.
+#[test]
+fn a_popover_whose_anchor_is_scrolled_out_of_view_does_not_open() {
+    let shown: Rc<RefCell<Vec<aluminium_core::OverlayHandle>>> = Rc::default();
+    let dismissed = Rc::new(Cell::new(0));
+    let (s, d) = (shown.clone(), dismissed.clone());
+    let mut ui = HeadlessUi::new(
+        App::new().window(
+            Window::new("Scrolled", move || {
+                let anchor = FocusHandle::new();
+                let (a, s, d) = (anchor.clone(), s.clone(), d.clone());
+                Column::new()
+                    .child(Button::new("Open").test_id("open").on_click(move || {
+                        let d = d.clone();
+                        let handle = aluminium_core::Popover::new(|| {
+                            Text::new("Details").test_id("details").into()
+                        })
+                        .anchor(&a)
+                        .on_dismiss(move || d.set(d.get() + 1))
+                        .show();
+                        s.borrow_mut().push(handle);
+                    }))
+                    .child(
+                        Scroll::new(
+                            Column::new()
+                                .child(Spacer::fixed(600.0))
+                                .child(Button::new("Far").focus_handle(&anchor).test_id("far"))
+                                .child(Spacer::fixed(600.0)),
+                        )
+                        .grow()
+                        .test_id("scroll"),
+                    )
+                    .into()
+            })
+            .size(400.0, 300.0),
+        ),
+    );
+    let scroll = ui.find_by_test_id("scroll").unwrap();
+    let open = ui.find_by_test_id("open").unwrap();
+    let o = ui.absolute_frame(open);
+    let (x, y) = (o.x + o.width / 2.0, o.y + o.height / 2.0);
+    let decline = |ui: &mut HeadlessUi, case: &str| {
+        ui.click("Open");
+        let handle = shown.borrow().last().cloned().unwrap();
+        assert!(!handle.is_open(), "{case}: a closed handle");
+        assert!(
+            ui.find_by_test_id("details").is_none(),
+            "{case}: nothing shown"
+        );
+        assert_eq!(
+            ui.hit_test(WindowId(1), x, y),
+            Some(open),
+            "{case}: no scrim"
+        );
+    };
+    // Below the visible region, never scrolled to.
+    decline(&mut ui, "below");
+    // Scrolled past: above the visible region (the reviewer's y = -373).
+    ui.scroll_to(scroll, 0.0, 1000.0);
+    let far = ui.absolute_frame(ui.find_by_test_id("far").unwrap());
+    assert!(
+        far.y + far.height < o.y + o.height,
+        "{far:?} above the view"
+    );
+    decline(&mut ui, "above");
+    assert_eq!(dismissed.get(), 0, "never shown, never dismissed");
+    // In view: it opens below the anchor.
+    ui.scroll_to(scroll, 0.0, 560.0);
+    ui.click("Open");
+    assert!(shown.borrow().last().unwrap().is_open());
+    let far = ui.absolute_frame(ui.find_by_test_id("far").unwrap());
+    let d = ui.absolute_frame(ui.find_by_test_id("details").expect("shown"));
+    assert!(d.y >= far.y + far.height, "{d:?} below {far:?}");
+}
+
 #[test]
 fn an_open_popover_follows_its_anchor_when_the_window_resizes() {
     let built = Rc::new(Cell::new(0));
