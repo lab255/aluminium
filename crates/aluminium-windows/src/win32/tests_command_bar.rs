@@ -184,7 +184,8 @@ fn items_are_placed_with_icons_labels_and_their_states() {
         .find(|i| i.id == search_id(&driver))
         .unwrap();
     let r = search.rect.unwrap();
-    assert!(r.0 + r.2 > 600.0, "the search field trails: {r:?}");
+    // The search field trails, before "…" (which is always last).
+    assert!(r.0 + r.2 > 560.0, "the search field trails: {r:?}");
 }
 
 #[test]
@@ -209,7 +210,7 @@ fn clicking_an_item_reports_its_action_and_a_disabled_one_does_nothing() {
     assert_eq!(actions(&mut driver), [add]);
     assert_eq!(*log.borrow(), ["add"]);
 
-    can_delete.set(true);
+    driver.core().handle().setter(&can_delete).set(true);
     driver.pump(SETTLE);
     assert!(
         item(&driver, "Delete").enabled,
@@ -330,22 +331,29 @@ fn the_app_writes_and_focuses_the_search_field() {
     let changes = Log::default();
     let c = changes.clone();
     let h = handle.clone();
+    let button_handle = handle.clone();
     let mut driver = start(
         App::new().window(
-            Window::new("Search", || Column::new().child(TextInput::new()).into())
-                .size(520.0, 200.0)
-                .toolbar(move || {
-                    let c = c.clone();
-                    Toolbar::new().item(
-                        ToolbarItem::search("Find")
-                            .text(query)
-                            .focus_handle(&h)
-                            .on_change(move |t| c.borrow_mut().push(t)),
-                    )
-                }),
+            Window::new("Search", move || {
+                let h = button_handle.clone();
+                Column::new()
+                    .child(TextInput::new())
+                    .child(Button::new("Find").on_click(move || h.focus()))
+                    .into()
+            })
+            .size(520.0, 200.0)
+            .toolbar(move || {
+                let c = c.clone();
+                Toolbar::new().item(
+                    ToolbarItem::search("Find")
+                        .text(query)
+                        .focus_handle(&h)
+                        .on_change(move |t| c.borrow_mut().push(t)),
+                )
+            }),
         ),
     );
-    query.set("hello".into());
+    driver.core().handle().setter(&query).set("hello".into());
     driver.pump(SETTLE);
     assert_eq!(driver.toolbar_search_text(W).as_deref(), Some("hello"));
     assert!(
@@ -355,7 +363,9 @@ fn the_app_writes_and_focuses_the_search_field() {
     let input = nth(&driver, WidgetKind::TextInput, 0);
     driver.perform(input, NativeAction::Focus);
     driver.pump(SETTLE);
-    handle.focus();
+    // The app focuses the field (a button's handler calls the handle).
+    let find = nth(&driver, WidgetKind::Button, 0);
+    driver.perform(find, NativeAction::Click);
     driver.pump(SETTLE);
     let search = items(&driver)[0].id;
     assert_eq!(
@@ -523,7 +533,7 @@ fn removing_the_toolbar_takes_the_bar_away_and_the_content_keeps_its_size() {
         r.bottom
     };
     assert_eq!(client(&driver), ((200.0 + 48.0) * scale).round() as i32);
-    shown.set(false);
+    driver.core().handle().setter(&shown).set(false);
     driver.pump(SETTLE);
     if driver.toolbar_hwnd(W).is_none() {
         assert_eq!(client(&driver), (200.0 * scale).round() as i32);
