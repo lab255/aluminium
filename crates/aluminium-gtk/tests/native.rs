@@ -60,6 +60,9 @@ mod themed_d;
 #[path = "native/tray.rs"]
 mod tray;
 #[cfg(target_os = "linux")]
+#[path = "native/visible_edges.rs"]
+mod visible_edges;
+#[cfg(target_os = "linux")]
 #[path = "native/vocabulary.rs"]
 mod vocabulary;
 
@@ -80,6 +83,7 @@ fn main() {
             themed_d::CASES,
             appliance_e::CASES,
             alert_behavior::CASES,
+            visible_edges::CASES,
         ]
         .concat(),
     ));

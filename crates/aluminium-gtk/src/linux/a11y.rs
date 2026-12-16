@@ -98,9 +98,6 @@ pub(super) fn apply(entry: &mut WidgetEntry, prop: &Prop) -> bool {
             if label.is_empty() {
                 node.reset_property(gtk4::AccessibleProperty::Label);
                 entry.state.a11y_label = None;
-                if entry.kind == WidgetKind::Surface && !entry.state.control.items.is_empty() {
-                    sync_selected(entry);
-                }
             } else {
                 node.update_property(&[gtk4::accessible::Property::Label(label)]);
                 if matches!(entry.native, Native::Select { .. }) {
@@ -110,6 +107,7 @@ pub(super) fn apply(entry: &mut WidgetEntry, prop: &Prop) -> bool {
                 }
                 entry.state.a11y_label = Some(label.clone());
             }
+            resync_selected(entry);
             // A shape is exposed only while it has a label.
             if entry.kind == WidgetKind::Shape {
                 sync_hidden(entry);
@@ -123,6 +121,7 @@ pub(super) fn apply(entry: &mut WidgetEntry, prop: &Prop) -> bool {
                 node.update_property(&[gtk4::accessible::Property::Description(help)]);
                 entry.state.a11y_help = Some(help.clone());
             }
+            resync_selected(entry);
         }
         Prop::AccessibilityHidden(hidden) => {
             entry.state.a11y_hidden = *hidden;
@@ -210,6 +209,48 @@ fn apply_control_state(entry: &mut WidgetEntry, prop: &Prop) -> bool {
     true
 }
 
+/// The accessible disabled state of `widget` and of every control inside
+/// it. GTK updates that state only on the widget `set_sensitive` is called
+/// on, so a switch in its centring wrapper, a radio group's rows or a
+/// control in a disabled surface would read as enabled though they take no
+/// input.
+pub(super) fn sync_disabled(widget: &gtk4::Widget) {
+    use gtk4::AccessibleRole as R;
+    if matches!(
+        widget.accessible_role(),
+        R::Button
+            | R::ToggleButton
+            | R::Link
+            | R::Checkbox
+            | R::Switch
+            | R::Radio
+            | R::RadioGroup
+            | R::Slider
+            | R::ComboBox
+            | R::TextBox
+            | R::SearchBox
+            | R::SpinButton
+    ) {
+        // A disabled text area stays sensitive, to scroll (see
+        // `props::apply_enabled`), but takes no focus.
+        let read_only = widget.is::<gtk4::TextView>() && !widget.can_focus();
+        let disabled = read_only || !widget.is_sensitive();
+        widget.update_state(&[gtk4::accessible::State::Disabled(disabled)]);
+    }
+    // Only containers hold other controls; a native control's own parts are
+    // not elements.
+    if widget.is::<super::canvas::Canvas>()
+        || widget.is::<gtk4::ScrolledWindow>()
+        || widget.is::<gtk4::Viewport>()
+    {
+        let mut child = widget.first_child();
+        while let Some(widget) = child {
+            sync_disabled(&widget);
+            child = widget.next_sibling();
+        }
+    }
+}
+
 /// The checked state, mixed while indeterminate.
 fn sync_checked(node: &gtk4::Widget, control: &super::ControlState) {
     use gtk4::AccessibleTristate as T;
@@ -221,24 +262,57 @@ fn sync_checked(node: &gtk4::Widget, control: &super::ControlState) {
     node.update_state(&[gtk4::accessible::State::Checked(state)]);
 }
 
+/// [`sync_selected`] for a themed control with items, after its label or
+/// help changed.
+fn resync_selected(entry: &mut WidgetEntry) {
+    if entry.kind == WidgetKind::Surface && !entry.state.control.items.is_empty() {
+        sync_selected(entry);
+    }
+}
+
 /// The selected item's title as the value text (a themed select or radio
 /// group is one element whose value is its choice).
 ///
-/// GTK 4.14's AT-SPI Value interface has no text, so while the app gives
-/// the control no label the selected item is also its accessible name, as
-/// GTK names its own drop-down after the displayed item.
+/// GTK (4.22) exports no value for these roles, so the choice is also said
+/// with what it does export: the accessible name while the app gives the
+/// control no label (as GTK names its own drop-down after the displayed
+/// item), else the description, before the app's help ([`described`]).
 fn sync_selected(entry: &mut WidgetEntry) {
+    use gtk4::accessible::Property;
+    use gtk4::AccessibleProperty as P;
     let node = node(&entry.native);
     let item = entry.state.control.items.get(entry.state.control.selected);
     match item {
-        Some(item) => node.update_property(&[gtk4::accessible::Property::ValueText(item)]),
-        None => node.reset_property(gtk4::AccessibleProperty::ValueText),
+        Some(item) => node.update_property(&[Property::ValueText(item)]),
+        None => node.reset_property(P::ValueText),
     }
-    if entry.state.a11y_label.is_none() {
+    let labelled = entry.state.a11y_label.is_some();
+    if !labelled {
         match item {
-            Some(item) => node.update_property(&[gtk4::accessible::Property::Label(item)]),
-            None => node.reset_property(gtk4::AccessibleProperty::Label),
+            Some(item) => node.update_property(&[Property::Label(item)]),
+            None => node.reset_property(P::Label),
         }
+    }
+    let choice = item.filter(|_| labelled);
+    let help = entry.state.a11y_help.as_deref();
+    match (choice, help) {
+        (Some(item), help) => {
+            node.update_property(&[Property::Description(&described(item, help))]);
+        }
+        (None, Some(help)) => node.update_property(&[Property::Description(help)]),
+        // Only what was set here: GTK's own (a tooltip) stays.
+        (None, None) if entry.state.control.described => node.reset_property(P::Description),
+        (None, None) => {}
+    }
+    entry.state.control.described = choice.is_some();
+}
+
+/// The description of a labelled themed control whose choice is `item`:
+/// the choice, then the app's help.
+fn described(item: &str, help: Option<&str>) -> String {
+    match help {
+        Some(help) => format!("{item}, {help}"),
+        None => item.to_string(),
     }
 }
 
@@ -246,6 +320,23 @@ fn sync_selected(entry: &mut WidgetEntry) {
 /// or it is a shape without a label (decoration, per contract).
 pub(crate) fn effectively_hidden(entry: &WidgetEntry) -> bool {
     entry.state.a11y_hidden || (entry.kind == WidgetKind::Shape && entry.state.a11y_label.is_none())
+}
+
+/// Whether the widget is a presentational surface: an explicit `Group` role,
+/// no name, help or test identifier, and nothing the user can do with it
+/// (themed chrome around a native editor). The rule is the headless
+/// reference's `FakeWidget::is_presentational`, which reads its own widgets;
+/// `tests/native/themed_d.rs` checks that the two agree.
+fn is_presentational(entry: &WidgetEntry) -> bool {
+    let state = &entry.state;
+    entry.kind == WidgetKind::Surface
+        && state.a11y_role == Some(AccessibilityRole::Group)
+        && state.a11y_label.is_none()
+        && state.a11y_help.is_none()
+        && state.a11y_identifier.is_none()
+        && !state.clickable
+        && !state.focusable
+        && state.pointer_mask.is_empty()
 }
 
 /// Put [`effectively_hidden`] on the root's accessible `hidden` state. On
@@ -539,7 +630,8 @@ pub(crate) mod atspi {
         kind: WidgetKind,
         control: Control,
         has_label: bool,
-        has_help: bool,
+        /// The app's accessibility help.
+        help: Option<String>,
         /// Whether the app gave this surface an interactive role (a
         /// themed control): it is focusable as that control is, so the
         /// dump does not say `focusable`.
@@ -550,8 +642,22 @@ pub(crate) mod atspi {
         value_kind: WidgetKind,
         /// The test identifier, when the native widget carries it.
         identifier: Option<String>,
-        /// A scroll's or surface's content.
-        content: Option<Vec<Item>>,
+        /// See [`super::is_presentational`].
+        presentational: bool,
+        content: Content,
+    }
+
+    /// What a widget holds.
+    enum Content {
+        None,
+        /// A scroll's or surface's widgets.
+        Canvas(Vec<Item>),
+        /// A split view's widgets, by shown pane, and how many dividers
+        /// are shown. GTK lists the panes, then the dividers.
+        Split {
+            panes: Vec<Vec<Item>>,
+            dividers: usize,
+        },
     }
 
     /// The widgets of `canvas` assistive technology should be shown, in
@@ -582,19 +688,27 @@ pub(crate) mod atspi {
                     == Some(widget_name.as_str()))
                 .then_some(widget_name);
                 let content = match &entry.native {
-                    Native::Scroll { content, .. } => Some(items(state, content)),
-                    Native::Surface { canvas, .. } => Some(items(state, canvas)),
-                    _ => None,
+                    Native::Scroll { content, .. } => Content::Canvas(items(state, content)),
+                    Native::Surface { canvas, .. } => Content::Canvas(items(state, canvas)),
+                    Native::Split(split) => {
+                        let (panes, dividers) = split.shown();
+                        Content::Split {
+                            panes: panes.iter().map(|pane| items(state, pane)).collect(),
+                            dividers,
+                        }
+                    }
+                    _ => Content::None,
                 };
                 Some(Item {
                     id,
                     kind: entry.kind,
                     control,
                     has_label: entry.state.a11y_label.is_some(),
-                    has_help: entry.state.a11y_help.is_some(),
+                    help: entry.state.a11y_help.clone(),
                     control_role: entry.state.a11y_role.is_some_and(|r| r.is_interactive()),
                     value_kind: value_kind(entry.kind, entry.state.a11y_role),
                     identifier,
+                    presentational: super::is_presentational(entry),
                     content,
                 })
             })
@@ -732,16 +846,10 @@ pub(crate) mod atspi {
                         .ok_or_else(|| format!("{id}: control not in AT-SPI"))?,
                     ));
                 }
-                let inner = match (&item.content, item.kind) {
-                    (Some(content), WidgetKind::Scroll) => match bus.find(&node, "group")? {
-                        Some(content_node) => search(bus, &content_node, content, id)?,
-                        None => None,
-                    },
-                    (Some(content), _) => search(bus, &node, content, id)?,
-                    (None, _) => None,
-                };
-                if inner.is_some() {
-                    return Ok(inner);
+                for (parent, content) in contents(bus, &node, item)? {
+                    if let Some(found) = search(bus, &parent, content, id)? {
+                        return Ok(Some(found));
+                    }
                 }
             }
             Ok(None)
@@ -942,6 +1050,42 @@ pub(crate) mod atspi {
         Ok(())
     }
 
+    /// The widgets `item` holds, with the AT-SPI node each list is under.
+    /// A split view's panes are the backend's own containers: the contract
+    /// lists their widgets under the split view itself.
+    fn contents<'a>(
+        bus: &Bus,
+        node: &Node,
+        item: &'a Item,
+    ) -> Result<Vec<(Node, &'a [Item])>, String> {
+        let id = item.id;
+        Ok(match &item.content {
+            Content::None => Vec::new(),
+            Content::Canvas(content) if item.kind == WidgetKind::Scroll => {
+                let inner = bus
+                    .find(node, "group")?
+                    .ok_or_else(|| format!("{id}: scroll content not in AT-SPI"))?;
+                vec![(inner, content)]
+            }
+            Content::Canvas(content) => vec![(node.clone(), content)],
+            Content::Split { panes, dividers } => {
+                let nodes = bus.children(node)?;
+                if nodes.len() != panes.len() + dividers {
+                    return Err(format!(
+                        "{id}: AT-SPI has {} children under the split view, which shows {} panes \
+                         and {dividers} dividers",
+                        nodes.len(),
+                        panes.len()
+                    ));
+                }
+                nodes
+                    .into_iter()
+                    .zip(panes.iter().map(Vec::as_slice))
+                    .collect()
+            }
+        })
+    }
+
     /// Print `items`, pairing each with the AT-SPI child of `canvas_node` at
     /// the same position.
     fn walk(
@@ -985,6 +1129,30 @@ pub(crate) mod atspi {
             };
             let states = bus.states(&control);
             let role_name = bus.role_name(&control);
+            // The contract does not count a presentational surface as an
+            // element and lists its content in its place. GTK does list it,
+            // as a group with nothing to say, and that changes nothing
+            // here but how the tree is read. Probed on GTK 4.22.4: the
+            // `none` and `presentation` roles drop the content with the
+            // frame; `generic` keeps it, but GTK refuses to change a role
+            // while the widget is in a window, so a surface the app names
+            // later could only become a group by leaving the window, which
+            // takes the focus and input method from the field inside.
+            // Anything but that silent group prints as it is, and so does a
+            // group the keyboard can reach: whatever the app asked for, a
+            // focus stop is an element.
+            if item.presentational
+                && role_name == "group"
+                && !has(states, FOCUSABLE)
+                && !has(states, FOCUSED)
+                && bus.string_property(&control, "Name").is_empty()
+                && bus.string_property(&control, "Description").is_empty()
+            {
+                for (parent, content) in contents(bus, &node, item)? {
+                    walk(bus, &parent, content, depth, out)?;
+                }
+                continue;
+            }
             let role =
                 role_for(item.kind, &role_name, bus.role(&control), states).ok_or_else(|| {
                     format!("{id} {:?}: unexpected AT-SPI role {role_name:?}", item.kind)
@@ -1015,17 +1183,35 @@ pub(crate) mod atspi {
                 let _ = write!(out, " id={identifier:?}");
             }
             let themed = item.kind == WidgetKind::Surface;
+            // GTK describes a widget by its tooltip when the app gives no
+            // help; the contract's `help` is `AccessibilityHelp` only.
+            let mut help = match &item.help {
+                Some(_) => bus.string_property(&control, "Description"),
+                None => String::new(),
+            };
             match item.value_kind {
                 WidgetKind::Select | WidgetKind::RadioGroup if themed => {
-                    // The value text where GTK exports one, else the name
-                    // the backend gives an unlabelled control.
-                    let item = bus
-                        .value_text(&control)
-                        .filter(|t| !t.is_empty())
-                        .or_else(|| {
-                            (!item.has_label).then(|| bus.string_property(&control, "Name"))
-                        })
-                        .unwrap_or_default();
+                    // The value text where GTK exports one, else where
+                    // `sync_selected` says the choice: the name of an
+                    // unlabelled control, the description of a labelled
+                    // one.
+                    let item = match (bus.value_text(&control), item.has_label, &item.help) {
+                        (Some(text), ..) if !text.is_empty() => text,
+                        (_, false, _) => bus.string_property(&control, "Name"),
+                        (_, true, None) => bus.string_property(&control, "Description"),
+                        // Before the app's own help text. Without a choice
+                        // there, none is read.
+                        (_, true, Some(app_help)) => {
+                            let choice = help
+                                .strip_suffix(app_help.as_str())
+                                .and_then(|rest| rest.strip_suffix(", "))
+                                .map(str::to_string);
+                            if choice.is_some() {
+                                help.clone_from(app_help);
+                            }
+                            choice.unwrap_or_default()
+                        }
+                    };
                     let _ = write!(out, " selected={item:?}");
                 }
                 WidgetKind::TextInput | WidgetKind::TextArea => {
@@ -1072,13 +1258,6 @@ pub(crate) mod atspi {
                     }
                 }
             }
-            // GTK describes a widget by its tooltip when the app gives no
-            // help; the contract's `help` is `AccessibilityHelp` only.
-            let help = if item.has_help {
-                bus.string_property(&control, "Description")
-            } else {
-                String::new()
-            };
             if !help.is_empty() {
                 let _ = write!(out, " help={help:?}");
             }
@@ -1098,15 +1277,8 @@ pub(crate) mod atspi {
                 let _ = write!(out, " focused");
             }
             out.push('\n');
-            match (&item.content, item.kind) {
-                (Some(content), WidgetKind::Scroll) => {
-                    let content_node = bus
-                        .find(&node, "group")?
-                        .ok_or_else(|| format!("{id}: scroll content not in AT-SPI"))?;
-                    walk(bus, &content_node, content, depth + 1, out)?;
-                }
-                (Some(content), _) => walk(bus, &node, content, depth + 1, out)?,
-                (None, _) => {}
+            for (parent, content) in contents(bus, &node, item)? {
+                walk(bus, &parent, content, depth + 1, out)?;
             }
         }
         Ok(())
@@ -1136,6 +1308,11 @@ pub(crate) mod atspi {
             "spin button" => "spin-button",
             "image" | "img" => "image",
             "separator" => "separator",
+            // GTK (4.22) has no split-pane role to give a split view, so
+            // assistive technology hears a plain group. This names that
+            // group as the contract does, for the comparison only; any
+            // other role prints as it is.
+            "group" if kind == WidgetKind::SplitView => "split-group",
             "group" => "group",
             "generic" if kind == WidgetKind::Scroll => "scroll-area",
             "list" => "list",
@@ -1145,5 +1322,20 @@ pub(crate) mod atspi {
             "log" => "log",
             _ => return None,
         })
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn only_a_group_reads_as_a_split_view() {
+            let split = |gtk| role_for(WidgetKind::SplitView, gtk, 0, 0);
+            assert_eq!(split("group"), Some("split-group"));
+            assert_eq!(split("list"), Some("list"));
+            assert_eq!(split("generic"), None);
+            assert_eq!(split("region"), None);
+            assert_eq!(role_for(WidgetKind::Surface, "group", 0, 0), Some("group"));
+        }
     }
 }

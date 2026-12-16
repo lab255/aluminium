@@ -11,7 +11,7 @@ use aluminium_gtk::GtkTestDriver;
 use gtk4::prelude::*;
 use std::cell::Cell;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const SETTLE: Duration = Duration::from_millis(400);
 const MAIN: WindowId = WindowId(1);
@@ -58,12 +58,28 @@ pub const CASES: &[Case] = &[
         a11y_values_and_disabled_text_areas_equal_headless,
     ),
     (
+        "a_disabled_control_refuses_every_accessibility_write",
+        a_disabled_control_refuses_every_accessibility_write,
+    ),
+    (
         "a_line_limit_without_truncation_clips_after_its_last_line",
         a_line_limit_without_truncation_clips_after_its_last_line,
     ),
     (
         "a_reorder_moves_the_window_default_widget",
         a_reorder_moves_the_window_default_widget,
+    ),
+    (
+        "holding_timers_holds_the_marquee",
+        holding_timers_holds_the_marquee,
+    ),
+    (
+        "holding_timers_stops_a_marquee_already_moving",
+        holding_timers_stops_a_marquee_already_moving,
+    ),
+    (
+        "holding_timers_hides_overlay_scroll_bars",
+        holding_timers_hides_overlay_scroll_bars,
     ),
     (
         "indeterminate_and_window_scale_read_back",
@@ -569,6 +585,161 @@ fn a11y_values_and_disabled_text_areas_equal_headless() {
     assert!(ours.contains("value=0.250001"), "{ours}");
 }
 
+/// What a control shows: its kind, text, value and checked state.
+type Shown = (WidgetKind, Option<String>, Option<f64>, Option<bool>);
+
+/// A disabled control takes no write from assistive technology: no text
+/// (`EditableText.SetTextContents`), no value (`Value.CurrentValue`) and
+/// no action (`Action.DoAction`), whether it is disabled itself or through
+/// a surface around it, and after that surface was disabled, enabled and
+/// disabled again while mounted. Nothing reaches the app, and the controls
+/// keep what they showed.
+fn a_disabled_control_refuses_every_accessibility_write() {
+    use aluminium_core::protocol::{Mutation, Prop};
+    if !harness::accessibility_bus_available() {
+        return;
+    }
+    thread_local! {
+        static WRITES: Cell<u32> = const { Cell::new(0) };
+    }
+    let written = || WRITES.with(|w| w.take());
+    // `direct`: each control is disabled itself; otherwise its surface is.
+    for direct in [true, false] {
+        written();
+        let app = App::new().window(
+            Window::new("Disabled", move || {
+                let write = || WRITES.with(|w| w.set(w.get() + 1));
+                let (themed, plain, area) = (
+                    signal(String::new()),
+                    signal(String::new()),
+                    signal(String::new()),
+                );
+                let (level, amount) = (signal(0.0f64), signal(0.0f64));
+                let on = !direct;
+                let controls = Column::new()
+                    .gap(6.0)
+                    .child(ThemeScope::control_style(
+                        ControlStyle::Themed,
+                        TextInput::new()
+                            .bind(themed)
+                            .enabled(on)
+                            .on_input(move |_| write()),
+                    ))
+                    .child(
+                        TextInput::new()
+                            .bind(plain)
+                            .enabled(on)
+                            .on_input(move |_| write()),
+                    )
+                    .child(
+                        TextArea::new()
+                            .bind(area)
+                            .enabled(on)
+                            .on_input(move |_| write()),
+                    )
+                    .child(
+                        Slider::new(0.0, 10.0)
+                            .bind(level)
+                            .enabled(on)
+                            .on_change(move |_| write()),
+                    )
+                    .child(
+                        NumberInput::new(0.0, 10.0)
+                            .bind(amount)
+                            .enabled(on)
+                            .on_change(move |_| write()),
+                    )
+                    .child(
+                        Checkbox::new("Check")
+                            .enabled(on)
+                            .on_toggle(move |_| write()),
+                    )
+                    .child(Switch::new().enabled(on).on_toggle(move |_| write()))
+                    .child(Button::new("Press").enabled(on).on_click(write));
+                Column::new()
+                    .padding(12.0)
+                    .child(Surface::new().padding(6.0).child(controls))
+                    .into()
+            })
+            .size(360.0, 480.0),
+        );
+        let mut driver = boot(app);
+        if !direct {
+            // The surface around them all (a themed field has its own).
+            let surface = driver
+                .widgets()
+                .into_iter()
+                .filter(|(_, kind)| *kind == WidgetKind::Surface)
+                .max_by_key(|(id, _)| {
+                    let frame = driver.snapshot(*id).expect("a snapshot").frame;
+                    (frame.width * frame.height) as u64
+                })
+                .map(|(id, _)| id)
+                .expect("a surface");
+            for enabled in [false, true, false] {
+                driver.apply_mutations(vec![Mutation::SetProp {
+                    id: surface,
+                    prop: Prop::Enabled(enabled),
+                }]);
+                driver.pump(SETTLE);
+            }
+        }
+        let what = if direct {
+            "disabled itself"
+        } else {
+            "in a disabled surface"
+        };
+        let shown = |driver: &GtkTestDriver| {
+            let mut shown: Vec<Shown> = driver
+                .widgets()
+                .into_iter()
+                .filter(|(_, kind)| *kind != WidgetKind::Surface)
+                .map(|(id, kind)| {
+                    let s = driver.snapshot(id).expect("a snapshot");
+                    (kind, s.text, s.value, s.checked)
+                })
+                .collect();
+            shown.sort_by_key(|(kind, ..)| format!("{kind:?}"));
+            shown
+        };
+        let before = shown(&driver);
+        driver.clear_events();
+        let tree = driver.a11y_tree().expect("AT-SPI tree");
+        for (id, kind) in driver.widgets() {
+            match kind {
+                WidgetKind::TextInput | WidgetKind::TextArea | WidgetKind::NumberInput => {
+                    let _ = driver.a11y_set_text(id, "dictated");
+                }
+                _ => {}
+            }
+            if matches!(kind, WidgetKind::Slider | WidgetKind::NumberInput) {
+                let _ = driver.a11y_set_value(id, 7.0);
+            }
+            for index in 0..2 {
+                let _ = driver.a11y_do_action(id, index);
+            }
+        }
+        driver.pump(SETTLE);
+        assert_eq!(shown(&driver), before, "{what}:\n{tree}");
+        assert_eq!(written(), 0, "{what}: the app heard a write\n{tree}");
+        let events: Vec<Event> = driver
+            .events()
+            .into_iter()
+            .filter(|e| {
+                matches!(
+                    e,
+                    Event::TextChanged { .. }
+                        | Event::ValueChanged { .. }
+                        | Event::Toggled { .. }
+                        | Event::Clicked { .. }
+                        | Event::Submitted { .. }
+                )
+            })
+            .collect();
+        assert!(events.is_empty(), "{what}: {events:?}");
+    }
+}
+
 /// The canvas, rendered as GTK draws it, and its device scale: the
 /// alpha of each device pixel (the canvas paints no background).
 struct Rendered {
@@ -741,6 +912,148 @@ fn a_reorder_moves_the_window_default_widget() {
     driver.clear_events();
     press(&mut driver, Key::Enter, Modifiers::NONE);
     assert_eq!(clicks(&driver), [b_id]);
+}
+
+/// While the driver holds timers (the test kit does for a capture), an
+/// indeterminate bar's marquee stands still, wherever a slow machine got
+/// to; let go, it moves again.
+fn holding_timers_holds_the_marquee() {
+    let mut driver = GtkTestDriver::with_measurer(
+        App::new().window(
+            Window::new("Busy", || {
+                Column::new()
+                    .padding(12.0)
+                    .child(ProgressBar::new().indeterminate(|| true).width(200.0))
+                    .into()
+            })
+            .size(240.0, 60.0),
+        ),
+        HeuristicMeasurer,
+    )
+    .expect("GTK driver");
+    driver.hold_timers(true);
+    driver.pump(SETTLE);
+    let pixels = |driver: &GtkTestDriver| {
+        let c = driver.capture(MAIN).expect("a capture");
+        (0..c.width)
+            .map(|x| c.pixel(x, c.height / 2).map(|p| (p.r, p.g, p.b, p.a)))
+            .chain((0..c.height).map(|y| c.pixel(c.width / 2, y).map(|p| (p.r, p.g, p.b, p.a))))
+            .collect::<Vec<_>>()
+    };
+    let run = |driver: &mut GtkTestDriver, ms: u64| {
+        let until = Instant::now() + Duration::from_millis(ms);
+        while Instant::now() < until {
+            driver.pump(Duration::from_millis(50));
+        }
+    };
+    let held = pixels(&driver);
+    run(&mut driver, 450);
+    assert!(held == pixels(&driver), "held, the marquee stands still");
+    driver.hold_timers(false);
+    // GTK paces the marquee by the gap between the last two pulses, so it
+    // sets off slowly after the pause.
+    let moved = (0..20).any(|_| {
+        run(&mut driver, 150);
+        held != pixels(&driver)
+    });
+    assert!(moved, "let go, it moves");
+}
+
+/// A marquee that has been moving a while stops when the timers are held
+/// (a capture scene lets them run during a wait, then holds them again).
+fn holding_timers_stops_a_marquee_already_moving() {
+    for animations in [false, true] {
+        if let Some(settings) = gtk4::Settings::default() {
+            settings.set_gtk_enable_animations(animations);
+        }
+        let mut driver = GtkTestDriver::with_measurer(
+            App::new().window(
+                Window::new("Busy", || {
+                    Column::new()
+                        .padding(12.0)
+                        .child(ProgressBar::new().indeterminate(|| true).width(200.0))
+                        .into()
+                })
+                .size(240.0, 60.0),
+            ),
+            HeuristicMeasurer,
+        )
+        .expect("GTK driver");
+        let run = |driver: &mut GtkTestDriver, ms: u64| {
+            let until = Instant::now() + Duration::from_millis(ms);
+            while Instant::now() < until {
+                driver.pump(Duration::from_millis(10));
+            }
+        };
+        let pixels = |driver: &GtkTestDriver| driver.capture(MAIN).expect("a capture").pixels;
+        run(&mut driver, 650);
+        let moving = pixels(&driver);
+        run(&mut driver, 150);
+        assert!(
+            moving != pixels(&driver),
+            "it was moving (animations {animations})"
+        );
+        driver.hold_timers(true);
+        run(&mut driver, 50);
+        let held = pixels(&driver);
+        run(&mut driver, 450);
+        assert!(
+            held == pixels(&driver),
+            "held, the moving marquee stopped (animations {animations})"
+        );
+    }
+    if let Some(settings) = gtk4::Settings::default() {
+        settings.set_gtk_enable_animations(true);
+    }
+}
+
+/// GTK shows an overlay scroll bar when its content changes and fades it out
+/// a second later, so a picture depends on when it is taken: with the timers
+/// held the bar is hidden, and let go it is back.
+fn holding_timers_hides_overlay_scroll_bars() {
+    let mut driver = boot(
+        App::new().window(
+            Window::new("Long", || {
+                Scroll::new(
+                    Surface::new()
+                        .background(Rgba::rgb(250, 250, 250))
+                        .min_height(2000.0),
+                )
+                .grow()
+                .into()
+            })
+            .size(240.0, 200.0),
+        ),
+    );
+    // Where the bar is, clear of the shade at the edge it scrolled from.
+    let strip = |driver: &GtkTestDriver| {
+        let c = driver.capture(MAIN).expect("a capture");
+        (c.width - 12..c.width)
+            .flat_map(|x| (12..c.height - 12).map(move |y| (x, y)))
+            .map(|(x, y)| c.pixel(x, y).map(|p| (p.r, p.g, p.b, p.a)))
+            .collect::<Vec<_>>()
+    };
+    let blank = |strip: &[Option<(u8, u8, u8, u8)>]| strip.iter().all(|p| *p == strip[0]);
+    driver
+        .wheel(MAIN, (100.0, 100.0), false, 1)
+        .expect("a wheel");
+    let until = Instant::now() + Duration::from_secs(5);
+    while blank(&strip(&driver)) {
+        assert!(Instant::now() < until, "the bar shows after a scroll");
+        driver.pump(Duration::from_millis(20));
+    }
+    driver.hold_timers(true);
+    driver.pump(SETTLE);
+    assert!(blank(&strip(&driver)), "held, it is hidden");
+    driver.hold_timers(false);
+    driver
+        .wheel(MAIN, (100.0, 100.0), false, 1)
+        .expect("a wheel");
+    let until = Instant::now() + Duration::from_secs(5);
+    while blank(&strip(&driver)) {
+        assert!(Instant::now() < until, "let go, it shows again");
+        driver.pump(Duration::from_millis(20));
+    }
 }
 
 /// `indeterminate` reads the progress bar (pulsing or not), following the

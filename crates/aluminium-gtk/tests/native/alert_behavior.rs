@@ -50,6 +50,10 @@ pub const CASES: &[Case] = &[
         an_app_wide_alert_refuses_assistive_answers_to_others,
     ),
     ("app_wide_alerts_take_turns", app_wide_alerts_take_turns),
+    (
+        "an_alert_opens_above_an_open_popover",
+        an_alert_opens_above_an_open_popover,
+    ),
 ];
 
 const SETTLE: Duration = Duration::from_millis(400);
@@ -693,4 +697,53 @@ fn app_wide_alerts_take_turns() {
         }
         assert!(driver.alerts().is_empty());
     }
+}
+
+/// An alert asked for from an open popover is above it and takes a real
+/// click where the two overlap; the popover stays, and goes once, with the
+/// click outside it. (A `GtkPopover` cannot do this: it is a popup surface,
+/// stacked above everything in its window, and libadwaita's alert is in
+/// the window.)
+fn an_alert_opens_above_an_open_popover() {
+    logged();
+    let mut driver = boot(
+        App::new().window(
+            Window::new("Popover", || {
+                let open = || {
+                    let content = || {
+                        let ask = || show(AlertOptions::new("Above?"));
+                        Surface::new()
+                            .width(400.0)
+                            .height(320.0)
+                            .child(Button::new("Ask").on_click(ask))
+                            .into()
+                    };
+                    Popover::new(content).on_dismiss(|| log("dismissed")).show();
+                };
+                Column::new()
+                    .child(Button::new("Open").on_click(open))
+                    .into()
+            })
+            .size(600.0, 480.0),
+        ),
+    );
+    let open = find_text(&driver, "Open");
+    driver.perform(open, NativeAction::Click);
+    driver.pump(SETTLE);
+    let ask = find_text(&driver, "Ask");
+    driver.perform(ask, NativeAction::Click);
+    driver.pump(SETTLE);
+    let id = alert(&driver, "Above?").expect("the alert");
+    driver.respond_to_alert(id, Some(0)).expect("a click");
+    driver.pump(SETTLE);
+    assert_eq!(logged(), ["Above?: Some(0)"], "the alert took the click");
+    assert!(driver.frame(ask).is_some(), "the popover is still open");
+    let window = driver.window(WindowId(1)).expect("the window");
+    clear(&mut driver, window.upcast_ref());
+    driver.pointer_move(open, 4.0, 4.0).expect("the pointer");
+    for pressed in [true, false] {
+        driver.pointer_button(1, pressed).expect("the button");
+    }
+    driver.pump(SETTLE);
+    assert_eq!(logged(), ["dismissed"], "once, by the click outside");
 }

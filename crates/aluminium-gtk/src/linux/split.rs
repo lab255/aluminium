@@ -61,6 +61,16 @@ impl Split {
         self.state.borrow().containers.get(pane).cloned()
     }
 
+    /// The panes that are shown, and how many dividers are.
+    pub(crate) fn shown(&self) -> (Vec<Canvas>, usize) {
+        let state = self.state.borrow();
+        let shown = |canvas: &&Canvas| canvas.is_visible();
+        (
+            state.containers.iter().filter(shown).cloned().collect(),
+            state.dividers.iter().filter(shown).count(),
+        )
+    }
+
     /// The core's panes, as last applied.
     pub(crate) fn panes(&self) -> Vec<SplitPane> {
         self.state.borrow().panes.clone()

@@ -65,6 +65,7 @@ mod driver;
 mod driver_c;
 mod driver_d;
 mod driver_e;
+mod edges;
 mod focus;
 mod font;
 mod icons;
@@ -163,6 +164,10 @@ pub(crate) struct Shared {
     focus_reported: Cell<Option<WidgetId>>,
     /// True while [`focus::sync`] is delivering reports.
     syncing_focus: Cell<bool>,
+    /// The tray host's xdg-activation token for the tray click or menu
+    /// choice being handled, while its handler runs, until a window uses it
+    /// (see `status_item::with_token`, `focus::bring_to_front`).
+    activation_token: RefCell<Option<String>>,
     /// Requests for the focus for a window the app brings to the front,
     /// for the test driver.
     activations: Cell<u32>,
@@ -183,9 +188,13 @@ pub(crate) struct Shared {
     alerts: RefCell<alerts::Alerts>,
     /// Sheet groups, and what app-modal dialogs block.
     sheets: RefCell<sheets::Sheets>,
-    /// What the controls of blocked windows held before the block, or were
-    /// given by the app since (see `refuse`).
-    blocked_values: RefCell<HashMap<WidgetId, Prop>>,
+    /// What the controls of blocked windows, and disabled controls, held
+    /// before the block (or being disabled), or were given by the app since
+    /// (see `refuse`).
+    kept_values: RefCell<HashMap<WidgetId, Prop>>,
+    /// Whether a control may be disabled: set when one is, cleared when
+    /// `refuse::sync` finds none.
+    any_disabled: Cell<bool>,
     /// The environment last reported to the core.
     environment: Cell<aluminium_core::protocol::Environment>,
     /// The transaction in force while a batch is applied.
@@ -330,6 +339,9 @@ pub(crate) struct ControlState {
     pub(crate) indeterminate: bool,
     pub(crate) items: Vec<String>,
     pub(crate) selected: usize,
+    /// Whether the choice is in the accessible description (see
+    /// `a11y::sync_selected`), so nothing else's is reset.
+    described: bool,
 }
 
 /// What this backend supports beyond the base protocol.
@@ -537,6 +549,7 @@ impl Shared {
             style_handlers: RefCell::new(Vec::new()),
             focus_reported: Cell::new(None),
             syncing_focus: Cell::new(false),
+            activation_token: RefCell::new(None),
             activations: Cell::new(0),
             defaults_dirty: Cell::new(false),
             metrics,
@@ -547,7 +560,8 @@ impl Shared {
             menus: RefCell::new(menu::Menus::default()),
             alerts: RefCell::new(alerts::Alerts::default()),
             sheets: RefCell::new(sheets::Sheets::default()),
-            blocked_values: RefCell::default(),
+            kept_values: RefCell::default(),
+            any_disabled: Cell::default(),
             environment: Cell::new(aluminium_core::protocol::Environment::default()),
             after_batch: RefCell::new(Vec::new()),
             transaction: Cell::new(None),
@@ -746,7 +760,7 @@ pub(crate) fn apply(shared: &Rc<Shared>, batch: Vec<Mutation>) {
     shared.css.flush();
     keys::refresh_defaults(shared);
     shared.suppress.set(false);
-    if shared.sheets.borrow().any() {
+    if shared.sheets.borrow().any() || shared.any_disabled.get() {
         refuse::sync(shared);
     }
 
@@ -1226,13 +1240,24 @@ fn create_window(
     // decorations (always, with libadwaita) take their frame out of the
     // default size, so the first allocation is short by it. That is
     // corrected once by growing the default size by the difference.
-    let requested = Cell::new(Some((width.round() as i32, height.round() as i32)));
+    // The minimum comes first on each axis.
+    let requested = Cell::new(Some((
+        width.max(min_width).round() as i32,
+        height.max(min_height).round() as i32,
+    )));
     let gtk_window = window.downgrade();
     root.connect_resized(move |w, h| {
         if let (Some((want_w, want_h)), Some(window)) = (requested.take(), gtk_window.upgrade()) {
-            let (dw, dh) = (want_w - w, want_h - h);
-            let frame = |d: i32| (0..=MAX_DECORATION).contains(&d);
-            if (dw, dh) != (0, 0) && frame(dw) && frame(dh) {
+            // Each axis by itself: a minimum may stretch only one.
+            let short = |d: i32| {
+                if (1..=MAX_DECORATION).contains(&d) {
+                    d
+                } else {
+                    0
+                }
+            };
+            let (dw, dh) = (short(want_w - w), short(want_h - h));
+            if (dw, dh) != (0, 0) {
                 let (default_w, default_h) = window.default_size();
                 window.set_default_size(default_w + dw, default_h + dh);
             }

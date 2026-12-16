@@ -67,13 +67,23 @@ pub(crate) const ROLE_CLASSES: [&str; 5] = [
     "alu-role-popover",
 ];
 
+/// How far a popover-role surface's hairline and shadow reach past its
+/// frame: the shadow's 2 + 14 + 3 points, and the hairline's one.
+pub(crate) const POPOVER_REACH: f32 = 20.0;
+
 /// The backend's role rules (libadwaita 1.5+ names every colour used).
+///
+/// The popover's are libadwaita's own for `popover > contents`, which no
+/// style class offers. Its one-point hairline is drawn just outside the
+/// frame (the negative margin), as GTK's is drawn outside the popover's
+/// content: a border inside would move the content by a point.
 #[cfg(feature = "libadwaita")]
 const ROLE_CSS_RULES: &str = "\
 .alu-role-toolbar { background-color: @headerbar_bg_color; color: @headerbar_fg_color; }
 .alu-role-banner { background-color: alpha(@accent_bg_color, 0.3); }
 .alu-role-popover { background-color: @popover_bg_color; color: @popover_fg_color; \
-border-radius: 12px; box-shadow: 0 1px 5px 1px alpha(black, 0.09), 0 2px 14px 3px alpha(black, 0.05); }
+background-clip: padding-box; border: 1px solid alpha(black, 0.14); margin: -1px; border-radius: 15px; \
+box-shadow: 0 1px 5px 1px alpha(black, 0.09), 0 2px 14px 3px alpha(black, 0.05); }
 ";
 
 #[cfg(feature = "libadwaita")]
