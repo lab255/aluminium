@@ -858,11 +858,15 @@ pub(super) fn handle_top_level(
         }
         WM_SETTINGCHANGE => {
             on_setting_change(shared, hwnd, wparam.0 as u32, lparam);
+            // A drawn alert follows the window's palette.
+            super::drawn_alert::owner_changed(shared, hwnd);
             None
         }
         WM_MOVE => {
             // Web views in the window learn their new screen position.
             super::web_view::moved(shared, hwnd);
+            // An alert drawn inside it moves with it.
+            super::drawn_alert::owner_changed(shared, hwnd);
             None
         }
         // What the window's controls leave out is refused on every path to
@@ -915,6 +919,8 @@ pub(super) fn handle_top_level(
             super::command_bar::window_changed(shared, id);
             // Maximising or restoring moves a custom title band's frame.
             super::chrome::refresh(shared, hwnd);
+            // An alert drawn inside it covers its new size.
+            super::drawn_alert::owner_changed(shared, hwnd);
             Some(LRESULT(0))
         }
         // A context menu's loop has nothing to do (a test driver may hold

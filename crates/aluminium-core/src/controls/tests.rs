@@ -360,6 +360,7 @@ pub(super) fn win32() -> Capabilities {
         slider_step: true,
         toolbars: true,
         toolbar_search_control: true,
+        in_window_alerts: true,
         ..Capabilities::default()
     }
 }

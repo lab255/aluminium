@@ -1448,8 +1448,9 @@ Rules:
   elsewhere. The choice changes the looks and nothing else: behaviour, keys,
   button order and accessibility are the rules here either way.
   `ShowAppAlert` has no window to be drawn in and is always native.
-  **Not yet:** no backend declares `in_window_alerts`, so `Auto` is a task
-  dialog on Windows, and `InWindow` is native everywhere.
+  **Win32** declares it: an alert with a window is drawn inside it
+  (`drawn_alert.rs`), and `Native` is the task dialog. GTK and AppKit do
+  not, and `InWindow` is native there.
 * **"Don't ask again"** (`suppression: Option<AlertSuppression { title,
   checked }>`). A checkbox of the platform's own in the alert (AppKit's
   `suppressionButton`, a task dialog's verification box, a check button in

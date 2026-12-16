@@ -283,6 +283,7 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
                 message,
                 buttons,
                 behavior,
+                presentation,
                 suppression,
                 ..
             } => super::alerts::request(
@@ -296,6 +297,7 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
                     buttons,
                     behavior,
                     suppression,
+                    in_window: super::drawn_alert::draws(presentation),
                 },
             ),
             Mutation::ShowAppAlert {
@@ -318,6 +320,8 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
                     buttons,
                     behavior,
                     suppression,
+                    // No window to be drawn in: always the task dialog.
+                    in_window: false,
                 },
             ),
             Mutation::FocusWindow { window } => {
@@ -399,6 +403,8 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
         super::frames::scroll_to_visible(shared, id);
     }
     transactions::end_batch(shared);
+    // What the batch changed under an alert drawn inside its window.
+    super::drawn_alert::refresh(shared);
     // A window created by this batch is shown (and activated) afterwards,
     // which would undo a focus set now: `show_created_windows` applies it.
     if shared.pending_show.borrow().is_empty() {

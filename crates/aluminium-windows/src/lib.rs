@@ -75,6 +75,8 @@
 //! target-gated); on other platforms [`Backend::run`] returns an error so the
 //! crate still type-checks in cross-platform workspaces.
 
+#[cfg(any(target_os = "windows", test))]
+mod alert_layout;
 mod capabilities;
 #[cfg(any(target_os = "windows", test))]
 mod command_bar_logic;

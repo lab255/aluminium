@@ -1008,3 +1008,20 @@ fn window_activation_overrides_the_policys_rule() {
         );
     }
 }
+
+super::tests::with_task_dialogs_too!(
+    block_blocks_its_window_and_leaves_the_other_usable,
+    non_blocking_leaves_every_window_usable,
+    non_blocking_with_no_window_leaves_every_window_usable,
+    non_blocking_takes_the_keyboard_from_its_own_window_only,
+    non_blocking_alerts_are_answered_in_any_order,
+    a_second_non_blocking_alert_waits_for_the_first,
+    an_app_wide_alert_blocks_a_non_blocking_one,
+    a_non_blocking_alert_goes_with_its_window_and_the_session,
+    a_non_blocking_alert_takes_armed_answers,
+    a_held_alert_lets_the_test_go_on_until_it_is_answered,
+    a_held_alert_ends_with_its_window_and_with_the_driver,
+    a_panic_under_a_held_alert_reaches_the_driver,
+    block_refuses_assistive_input_in_its_window,
+    app_wide_alerts_take_turns,
+);

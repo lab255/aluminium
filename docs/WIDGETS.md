@@ -139,9 +139,9 @@ it, and `suppressed` is what `checked` was.
 `.presentation(…)` chooses how the alert is drawn, and nothing else about
 it: `AlertPresentation::Auto`, the default, is the platform's own alert on
 macOS and GTK and one drawn inside the window on Windows; `Native` and
-`InWindow` ask for either. **Not yet:** no backend draws alerts in the window
-(`Capabilities::in_window_alerts`), so all three are the native alert for
-now, a task dialog on Windows.
+`InWindow` ask for either. Only the Windows backend draws alerts in the
+window (`Capabilities::in_window_alerts`), as WinUI's `ContentDialog` in the
+window's light or dark look; elsewhere all three are the native alert.
 
 ## Menus
 

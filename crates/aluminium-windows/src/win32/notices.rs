@@ -103,7 +103,11 @@ fn hwnd(raw: isize) -> Option<HWND> {
 pub(super) fn dialogs(shared: &Shared) -> Vec<HWND> {
     let alerts = shared.alerts.borrow();
     let dialogs = alerts.notices.iter().map(|n| n.link.get().dialog);
-    dialogs.filter_map(hwnd).collect()
+    let mut dialogs: Vec<HWND> = dialogs.filter_map(hwnd).collect();
+    drop(alerts);
+    // Those drawn inside their windows (`drawn_alert.rs`).
+    dialogs.extend(super::drawn_alert::notice_popups(shared));
+    dialogs
 }
 
 impl Notice {

@@ -32,11 +32,18 @@ impl Win32TestDriver {
 
     /// The titles of the alerts on screen for `window`, front first, as the
     /// task dialogs show them (their main instruction, read through UI
-    /// Automation).
+    /// Automation), or as an alert drawn inside its window does (its title,
+    /// which is also its dialog's name).
     pub fn alert_titles(&self, window: WindowId) -> Vec<String> {
-        let read = |dialog| match super::uia::main_instruction(dialog) {
-            Ok(title) => title,
-            Err(why) => format!("(cannot read the alert: {why})"),
+        let shared = self.session().shared.clone();
+        let read = |dialog| {
+            if let Some(title) = super::drawn_alert::title_of(&shared, dialog) {
+                return title;
+            }
+            match super::uia::main_instruction(dialog) {
+                Ok(title) => title,
+                Err(why) => format!("(cannot read the alert: {why})"),
+            }
         };
         self.alert_dialogs(window).into_iter().map(read).collect()
     }
