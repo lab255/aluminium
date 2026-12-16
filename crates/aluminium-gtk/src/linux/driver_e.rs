@@ -561,6 +561,42 @@ impl GtkTestDriver {
         .map(drop)
     }
 
+    /// Click status item `id` as a tray host does, saying the click was at
+    /// `(x, y)` on the root window (device pixels).
+    pub fn click_status_item_at(
+        &mut self,
+        id: StatusItemId,
+        (x, y): (i32, i32),
+    ) -> aluminium_core::inspect::DriverResult {
+        if !self.shared.status_supported.get() {
+            return Err(aluminium_core::inspect::missing_hook("click_status_item"));
+        }
+        self.call_status_item(
+            id,
+            status_item::ITEM_PATH,
+            status_item::ITEM_IFACE,
+            "Activate",
+            Some((x, y).to_variant()),
+        )
+        .map(drop)
+    }
+
+    /// Where a status item's popover window `window` went as it mapped;
+    /// `None` for another window, or one not mapped yet.
+    pub fn status_popover_placement(
+        &self,
+        window: aluminium_core::protocol::WindowId,
+    ) -> Option<super::status_popover::StatusPopoverPlacement> {
+        self.shared.status_popovers.borrow().get(&window).copied()
+    }
+
+    /// Where `window`'s top-left corner is on the X root window, in device
+    /// pixels; `None` off X11.
+    pub fn window_origin(&self, window: aluminium_core::protocol::WindowId) -> Option<(i32, i32)> {
+        let surface = gtk4::prelude::NativeExt::surface(&self.window(window)?)?;
+        super::xtest::window_origin(&surface)
+    }
+
     pub(super) fn simulate_quit_request_e(
         &mut self,
     ) -> aluminium_core::inspect::DriverResult<bool> {

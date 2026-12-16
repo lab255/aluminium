@@ -62,7 +62,7 @@ scene no-selection
   expect-absent "Release notes"
 
 scene context-menu
-  context-menu label "Release notes" hold
+  context-menu "Release notes" hold
   expect-shown "7 December 2026"
   expect-context-menu "Share" "Move to Folder…" "Delete"
 

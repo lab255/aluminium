@@ -32,6 +32,9 @@ pub(crate) trait PresentationHost {
     /// A live widget's box in window coordinates, laying the tree out
     /// first if it changed (a resize in this batch, say).
     fn widget_rect(&mut self, id: WidgetId) -> Option<crate::protocol::Rect>;
+    /// Whether a live, laid-out widget is scrolled out of view: outside
+    /// the visible region of a scroll view it is in.
+    fn widget_scrolled_out(&mut self, id: WidgetId) -> bool;
     /// An open window's content size.
     fn window_size(&self, window: WindowId) -> Option<crate::protocol::Size>;
     /// An open window's content-size signal (it changes as the window

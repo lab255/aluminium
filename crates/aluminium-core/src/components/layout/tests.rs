@@ -74,9 +74,99 @@ fn stacks_space_children_by_the_control_gap() {
         let (a, b, c) = (frame(&ui, "a"), frame(&ui, "b"), frame(&ui, "c"));
         // The button is the row's tallest child, so its top is the row's.
         assert_eq!(c.y - (a.y + a.height), layout.control, "{name}: VStack gap");
-        assert_eq!(c.x - (b.x + b.width), layout.control, "{name}: HStack gap");
+        // Between visible edges: the label's text, not its frame, ends the
+        // gap before the button (phase 5b-7).
+        let text = alignment_rect(&ui, "b");
+        assert_eq!(
+            c.x - (text.x + text.width),
+            layout.control,
+            "{name}: HStack gap"
+        );
         // An HStack centres its children on the cross axis.
         assert_eq!(b.y + b.height / 2.0, c.y + c.height / 2.0, "{name}");
+    }
+}
+
+/// The visible part of the widget tagged `id` (its test id).
+fn visible_of(ui: &HeadlessUi, id: &str) -> Rect {
+    use crate::metrics::{DefaultMetrics, PlatformMetrics};
+    use crate::protocol::ControlSize;
+    let id = ui
+        .find_by_test_id(id)
+        .unwrap_or_else(|| panic!("no {id:?}"));
+    let i = DefaultMetrics
+        .control_metrics(ui.widget(id).kind, ControlSize::Regular)
+        .alignment_insets;
+    let f = ui.absolute_frame(id);
+    Rect::new(
+        f.x + i.left,
+        f.y + i.top,
+        f.width - i.left - i.right,
+        f.height - i.top - i.bottom,
+    )
+}
+
+/// Phase 5b-7 (item 2, part A): an `HStack` spaces its children by their
+/// visible edges, as Auto Layout does: a label beside a control is
+/// exactly the gap away by its text, whichever comes first; a checkbox
+/// with its own text and an icon before a label, too. An explicit gap is
+/// measured the same way.
+#[test]
+fn rows_space_their_children_by_visible_edges() {
+    use crate::protocol::Icon;
+    use crate::view::{Checkbox, TextInput};
+    for (name, table) in TABLES {
+        let layout = table();
+        let ui = run(layout, 600.0, 300.0, || {
+            let icon: View = crate::view::icons::icon(Icon::ChevronRight)
+                .a11y_label("More")
+                .test_id("icon")
+                .into();
+            VStack::new()
+                .child(
+                    HStack::new()
+                        .child(Text::new("Name").test_id("l1"))
+                        .child(TextInput::new().test_id("f1")),
+                )
+                .child(
+                    HStack::new()
+                        .child(TextInput::new().test_id("f2"))
+                        .child(Text::new("pt").test_id("l2")),
+                )
+                .child(
+                    HStack::new()
+                        .child(Checkbox::new("Remember me").test_id("c3"))
+                        .child(Text::new("Help").test_id("l3")),
+                )
+                .child(
+                    HStack::new()
+                        .child(icon)
+                        .child(Text::new("Next").test_id("l4")),
+                )
+                .child(
+                    HStack::new()
+                        .spacing(10.0)
+                        .child(Text::new("Wide").test_id("l5"))
+                        .child(Text::new("Gap").test_id("l6")),
+                )
+                .into()
+        });
+        let gap = |a: &str, b: &str| {
+            let (a, b) = (visible_of(&ui, a), visible_of(&ui, b));
+            b.x - (a.x + a.width)
+        };
+        assert_eq!(gap("l1", "f1"), layout.control, "{name}: label then field");
+        assert_eq!(gap("f2", "l2"), layout.control, "{name}: field then label");
+        assert_eq!(
+            gap("c3", "l3"),
+            layout.control,
+            "{name}: checkbox then label"
+        );
+        assert_eq!(gap("icon", "l4"), layout.control, "{name}: icon then text");
+        assert_eq!(gap("l5", "l6"), 10.0, "{name}: an explicit gap");
+        // The row's own edges are its parent's to align: the first label's
+        // text meets the column's edge.
+        assert_eq!(visible_of(&ui, "l1").x, visible_of(&ui, "f2").x, "{name}");
     }
 }
 

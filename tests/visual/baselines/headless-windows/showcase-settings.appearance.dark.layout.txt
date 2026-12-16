@@ -23,7 +23,7 @@ window 1 "Appearance" 820x600
       Surface #70 [20,20 0x0] hidden
       Label #71 "Theme" [20,20 0x0] hidden
       Label #72 "Theme" [32,20 0x0] hidden
-      Label #73 "Theme" [32,32 42x19]
+      Label #73 "Theme" [30,32 42x19]
       Surface #74 [364,28 203x27]
         Surface #75 [2,2 74x23]
           Label #76 "System" [12,2 50x19]
@@ -35,7 +35,7 @@ window 1 "Appearance" 820x600
       Surface #82 [20,20 0x0] hidden
       Label #83 "Accent colour" [20,20 0x0] hidden
       Label #84 "Accent colour" [32,64 0x0] hidden
-      Label #85 "Accent colour" [32,73 103x19]
+      Label #85 "Accent colour" [30,73 103x19]
       Surface #86 [407,72 20x20]
         Surface #87 [0,0 20x20]
           Shape #88 [4,4 12x12]
@@ -53,23 +53,23 @@ window 1 "Appearance" 820x600
       Surface #100 [20,20 0x0] hidden
       Label #101 "Text size" [20,20 0x0] hidden
       Label #102 "Text size" [32,101 0x0] hidden
-      Label #103 "Text size" [32,112 72x19]
-      Slider #104 [339,109 180x24] value=14
+      Label #103 "Text size" [30,112 72x19]
+      Slider #104 [341,109 180x24] value=14
       Label #105 "14 pt" [527,112 42x19]
       Divider #106 [32,141 547x1]
       Surface #107 [20,20 0x0] hidden
       Label #108 "Sidebar icon size" [20,20 0x0] hidden
       Label #109 "Sidebar icon size" [32,142 0x0] hidden
-      Label #110 "Sidebar icon size" [32,154 133x19]
+      Label #110 "Sidebar icon size" [30,154 133x19]
       Select #111 [489,150 78x27] selected=1
       Divider #112 [32,185 547x1]
       Surface #113 [20,20 0x0] hidden
       Label #114 "Reduce motion" [20,20 0x0] hidden
       Label #115 "Reduce motion" [32,186 0x0] hidden
-      Label #116 "Reduce motion" [32,197 103x19]
+      Label #116 "Reduce motion" [30,197 103x19]
       Switch #117 [513,194 54x24] unchecked
-      Label #118 "Preview" [20,246 559x19]
+      Label #118 "Preview" [18,246 563x19]
       Surface #119 [20,271 559x43]
-        Label #120 "The quick brown fox jumps over the lazy dog." [12,12 453x20]
+        Label #120 "The quick brown fox jumps over the lazy dog." [10,12 457x20]
         Surface #121 [473,8 74x27]
           Label #122 "Button" [12,4 50x19]

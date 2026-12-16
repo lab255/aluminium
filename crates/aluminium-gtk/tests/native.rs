@@ -39,6 +39,9 @@ mod conformance;
 #[path = "native/harness.rs"]
 mod harness;
 #[cfg(target_os = "linux")]
+#[path = "native/list_rows.rs"]
+mod list_rows;
+#[cfg(target_os = "linux")]
 #[path = "native/overrides.rs"]
 mod overrides;
 #[cfg(target_os = "linux")]
@@ -56,6 +59,9 @@ mod review_c;
 #[cfg(target_os = "linux")]
 #[path = "native/review_d.rs"]
 mod review_d;
+#[cfg(target_os = "linux")]
+#[path = "native/status_popover.rs"]
+mod status_popover;
 #[cfg(target_os = "linux")]
 #[path = "native/themed_d.rs"]
 mod themed_d;
@@ -88,6 +94,8 @@ fn main() {
             alert_behavior::CASES,
             visible_edges::CASES,
             overrides::CASES,
+            status_popover::CASES,
+            list_rows::CASES,
         ]
         .concat(),
     ));

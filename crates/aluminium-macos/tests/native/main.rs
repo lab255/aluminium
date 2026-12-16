@@ -41,6 +41,7 @@ mod macos {
     mod screenshots;
     mod sidebar;
     mod status_item;
+    mod status_popover;
     mod surface;
     mod text;
     mod themed;
@@ -83,6 +84,7 @@ mod macos {
         tests.extend_from_slice(sidebar::TESTS);
         tests.extend_from_slice(menu_choice::TESTS);
         tests.extend_from_slice(status_item::TESTS);
+        tests.extend_from_slice(status_popover::TESTS);
         tests.extend_from_slice(surface::TESTS);
         tests.extend_from_slice(text::TESTS);
         tests.extend_from_slice(themed::TESTS);

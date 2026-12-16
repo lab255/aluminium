@@ -1245,33 +1245,189 @@ fn an_open_popover_follows_its_anchor_when_the_window_resizes() {
     );
 }
 
-/// A status item's handler has no window: `Popover::show()` there shows
-/// nothing (logged), and the app runs on.
+/// A status item's handler has no window: `Popover::show()` there opens
+/// the item's popover as a small window of its own (phase 5b-7), and the
+/// app runs on.
 #[test]
-fn a_popover_shown_from_a_status_item_click_is_a_no_op() {
+fn a_popover_shown_from_a_status_item_click_opens_its_own_window() {
     let _serial = serial();
-    let shown = Rc::new(Cell::new(false));
+    let shown = Rc::new(Cell::new(None::<bool>));
     let s = shown.clone();
     let mut driver = start(app_with(move || {
         let s = s.clone();
         StatusItem::new("Pop").on_click(move |_| {
-            Popover::new(|| Text::new("Details").into()).show();
-            s.set(true);
+            let handle = Popover::new(|| Text::new("Details").into()).show();
+            s.set(Some(handle.is_open()));
         })
     }));
-    let before = driver.widgets().len();
     driver
         .click_status_item(only_item(&driver), PointerButton::Primary)
         .unwrap();
     driver.pump(SETTLE);
-    assert!(shown.get(), "the handler ran to its end");
-    assert!(details(&driver).is_none());
-    assert_eq!(driver.widgets().len(), before);
+    assert_eq!(shown.get(), Some(true), "an open handle");
+    assert!(details(&driver).is_some(), "its content is shown");
     assert!(!driver.is_stopped());
     assert!(
         driver.take_error().is_none(),
         "no panic reached the backend"
     );
+}
+
+/// The popover window of status item `id`'s click, once shown, and its
+/// visible frame in screen pixels.
+fn status_popover_window(driver: &Win32TestDriver) -> Option<(WindowId, HWND)> {
+    let id = driver.windows().into_iter().find(|w| *w != WINDOW)?;
+    Some((id, driver.window_hwnd(id)?))
+}
+
+fn visible_frame(hwnd: HWND) -> windows::Win32::Foundation::RECT {
+    use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
+    let mut rect = windows::Win32::Foundation::RECT::default();
+    // SAFETY: a live window of this thread; a local of the right size.
+    unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            &mut rect as *mut _ as *mut std::ffi::c_void,
+            std::mem::size_of_val(&rect) as u32,
+        )
+        .expect("the window's visible frame");
+    }
+    rect
+}
+
+/// The popover window hangs from the tray icon: its left edge at the
+/// icon's, on the taskbar's side of it, inside the work area. Where the
+/// shell does not say where the icon is (a runner without a notification
+/// area), it is centred in the work area.
+#[test]
+fn a_status_items_popover_window_hangs_from_its_tray_icon() {
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromRect, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+        MONITOR_DEFAULTTOPRIMARY,
+    };
+    use windows::Win32::UI::Shell::{Shell_NotifyIconGetRect, NOTIFYICONIDENTIFIER};
+    let _serial = serial();
+    let mut driver = start(app_with(|| {
+        StatusItem::new("Pop").on_click(|_| {
+            Popover::new(|| Text::new("Details").into()).show();
+        })
+    }));
+    let item = only_item(&driver);
+    let icon = {
+        let shared = &driver.session().shared;
+        let (owner, uid, _) = super::tray::callback_target(shared, item).expect("the icon");
+        let identifier = NOTIFYICONIDENTIFIER {
+            cbSize: std::mem::size_of::<NOTIFYICONIDENTIFIER>() as u32,
+            hWnd: owner,
+            uID: uid,
+            ..Default::default()
+        };
+        // SAFETY: a local identifier of the right size, for our own icon.
+        unsafe { Shell_NotifyIconGetRect(&identifier) }
+            .ok()
+            .filter(|r| r.right > r.left)
+    };
+    driver
+        .click_status_item(item, PointerButton::Primary)
+        .unwrap();
+    driver.pump(SETTLE);
+    let (_, hwnd) = status_popover_window(&driver).expect("the popover's window");
+    let frame = visible_frame(hwnd);
+    let monitor_info = |monitor| {
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: a monitor handle and a local of the right size.
+        assert!(unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool());
+        info
+    };
+    match icon {
+        Some(icon) => {
+            // SAFETY: plain query.
+            let info = monitor_info(unsafe { MonitorFromRect(&icon, MONITOR_DEFAULTTONEAREST) });
+            let rect = |r: windows::Win32::Foundation::RECT| (r.left, r.top, r.right, r.bottom);
+            let want = crate::logic::status_popover_origin(
+                rect(icon),
+                (frame.right - frame.left, frame.bottom - frame.top),
+                rect(info.rcMonitor),
+                rect(info.rcWork),
+            );
+            eprintln!("icon {icon:?}, work {:?}, frame {frame:?}", info.rcWork);
+            assert_eq!((frame.left, frame.top), want, "at the icon");
+            let work = info.rcWork;
+            assert!(
+                frame.left >= work.left
+                    && frame.top >= work.top
+                    && frame.right <= work.right
+                    && frame.bottom <= work.bottom,
+                "inside the work area {work:?}: {frame:?}"
+            );
+            assert!(
+                frame.bottom <= icon.top || frame.top >= icon.bottom || {
+                    frame.right <= icon.left || frame.left >= icon.right
+                },
+                "beside the icon, not over it: {frame:?} {icon:?}"
+            );
+        }
+        None => {
+            eprintln!("the shell gives no icon rectangle here: centred");
+            // SAFETY: plain query.
+            let work =
+                monitor_info(unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY) }).rcWork;
+            let centre = |a: i32, b: i32| (a + b) / 2;
+            assert!((centre(frame.left, frame.right) - centre(work.left, work.right)).abs() <= 1);
+            assert!((centre(frame.top, frame.bottom) - centre(work.top, work.bottom)).abs() <= 1);
+        }
+    }
+}
+
+/// The popover window closes when it loses activation (the default
+/// dismissal); one the app dismisses itself (`Dismissal::Explicit`) stays.
+/// The app runs on either way.
+#[test]
+fn a_status_items_popover_window_closes_when_it_loses_activation() {
+    for explicit in [false, true] {
+        let _serial = serial();
+        let dismissed = Rc::new(Cell::new(0));
+        let d = dismissed.clone();
+        let mut driver = start(app_with(move || {
+            let d = d.clone();
+            StatusItem::new("Pop").on_click(move |_| {
+                let d = d.clone();
+                let mut popover = Popover::new(|| Text::new("Details").into())
+                    .on_dismiss(move || d.set(d.get() + 1));
+                if explicit {
+                    popover = popover.dismissal(Dismissal::Explicit);
+                }
+                popover.show();
+            })
+        }));
+        driver
+            .click_status_item(only_item(&driver), PointerButton::Primary)
+            .unwrap();
+        driver.pump(SETTLE);
+        let (_, popover) = status_popover_window(&driver).expect("the popover's window");
+        super::driver::activate_root(popover);
+        driver.pump(SETTLE);
+        assert!(
+            status_popover_window(&driver).is_some(),
+            "open while active"
+        );
+        // The app's other window takes the keyboard.
+        super::driver::activate_root(driver.window_hwnd(WINDOW).unwrap());
+        driver.pump(SETTLE);
+        if explicit {
+            assert!(status_popover_window(&driver).is_some(), "explicit: stays");
+            assert_eq!(dismissed.get(), 0);
+        } else {
+            assert!(status_popover_window(&driver).is_none(), "closed");
+            assert_eq!(dismissed.get(), 1, "on_dismiss once");
+        }
+        assert!(!driver.is_stopped(), "the app runs on");
+        assert!(driver.take_error().is_none());
+    }
 }
 
 /// The highest signal slot 200 fresh signals reach (they are disposed at
@@ -1299,8 +1455,8 @@ fn signal_high_water() -> usize {
         .expect("signal keys")
 }
 
-/// 100 windowless `Popover::show()` calls from a status item's handler
-/// leave no signal behind (the no-op's closed handle owns none).
+/// 100 `Popover::show()` calls from a status item's handler, each closed
+/// at once, leave no signal behind: each window's scope goes with it.
 #[test]
 fn a_hundred_windowless_popovers_leave_no_live_signal() {
     let _serial = serial();

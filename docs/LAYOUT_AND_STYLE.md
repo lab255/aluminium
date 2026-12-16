@@ -143,8 +143,17 @@ overhang. The backend reports these as `ControlMetrics::alignment_insets`
 (AppKit's alignment-rect insets), and a primitive pushes each control's
 frame out by them on its cross axis, so in a `VStack` a label's text, a
 field's bezel and a button's bezel share a leading edge, and a page's
-margin is measured to the text. Gaps along the main axis stay between
-frames.
+margin is measured to the text.
+
+Gaps along a row are measured the same way (Auto Layout's rule, since
+phase 5b-7): in an `HStack`, a form row or a grid, the gap runs from one
+control's visible edge to the next's, so a label beside a field is exactly
+`Space::Control` from its text to the bezel, whichever comes first. This
+holds for a gap the app sets too: `.spacing(10.0)` puts 10 points between
+the visible edges, not the frames. Gaps in a `VStack` are vertical, where
+the insets are zero on every platform today, so nothing changes there.
+The raw `Row` and `Column` (not the primitives) keep CSS's frame
+semantics: use them where a frame gap is wanted.
 
 ### Grid
 

@@ -467,12 +467,19 @@ impl UiCore {
             .collect();
         inner.presentation.park(dialogs);
         let stale = crate::view::presentation::window_closed(&mut *inner, window);
+        // A status item's popover closing is not the app's last window
+        // closing.
+        let transient = inner
+            .tree
+            .windows
+            .iter()
+            .any(|w| w.id == window && w.transient);
         let removed = inner.tree.close_window(window);
         inner.forget(removed);
         let _ = root;
         inner.windows.retain(|w| w.id != window);
         inner.pending_closes.retain(|w| *w != window);
-        if inner.tree.windows.is_empty() && inner.quit_on_last_window_closed {
+        if !transient && inner.tree.no_lasting_windows() && inner.quit_on_last_window_closed {
             inner.request_quit();
         }
         drop(inner);
@@ -513,7 +520,7 @@ impl UiCore {
             let removed = inner.tree.close_window(window);
             inner.forget(removed);
         }
-        if inner.tree.windows.is_empty() && inner.quit_on_last_window_closed {
+        if inner.tree.no_lasting_windows() && inner.quit_on_last_window_closed {
             inner.request_quit();
         }
     }

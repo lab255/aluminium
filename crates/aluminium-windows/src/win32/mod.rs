@@ -361,6 +361,9 @@ impl Session {
             environment_override: Cell::new(None),
             appliance: Default::default(),
         });
+        // Where a scroll view shows its content, for the core's popover
+        // and scroll-to-visible placement (`frames::Win32Geometry`).
+        core.set_native_geometry(frames::Win32Geometry(Rc::downgrade(&shared)));
         let session = Session { shared, styles };
 
         // A message-only owner lets timers exist before window creation and

@@ -72,6 +72,12 @@ harness = false
 name = "native_shadow"
 harness = false
 
+# The Windows and GNOME presets' control metrics against the backend's
+# measured ones (GTK must run on the main thread).
+[[test]]
+name = "preset_metrics"
+harness = false
+
 [dev-dependencies]
 # Benchmarks only. No rayon or plotters: the CI comparison reads
 # criterion's JSON estimates, not its charts.

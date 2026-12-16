@@ -665,6 +665,8 @@ export interface StatusColors {
   info: string | null;
 }
 
+export type StatusItemId = number;
+
 export interface Stroke {
   color: ColorValue;
   width: number;
@@ -809,6 +811,9 @@ export type WindowPlacement =
   | { At: {
     x: number;
     y: number;
+  } }
+  | { StatusItem: {
+    id: StatusItemId;
   } };
 
 export type WindowStyle =

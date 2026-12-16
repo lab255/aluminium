@@ -73,6 +73,9 @@ pub(super) fn place(mtm: MainThreadMarker, window: &NSWindow, placement: WindowP
             let origin = origin_at(window.frame(), screen.visibleFrame(), x, y);
             window.setFrameOrigin(origin);
         }
+        // Placed under its item by `status_popover`, which falls back to
+        // `Centered`.
+        WindowPlacement::StatusItem { .. } => {}
         other => aluminium_core::unhandled!("appkit", "WindowPlacement", &other),
     }
 }
