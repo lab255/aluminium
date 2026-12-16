@@ -328,6 +328,8 @@ struct View {
     /// The view gave up on a page whose process ended: its controller is
     /// hidden, so it shows nothing, until a new URL or a reload.
     blanked: bool,
+    /// How many failures this view has reported, for the test kit's wait.
+    failures_reported: u32,
 }
 
 /// A navigation the host started (the app's `Url`), until WebView2
@@ -381,6 +383,7 @@ impl View {
             navigating_url: None,
             failed_url: None,
             blanked: false,
+            failures_reported: 0,
         }
     }
 
@@ -994,7 +997,7 @@ fn restart(shared: &Rc<Shared>, id: WidgetId, why: &str, code: Option<HRESULT>) 
         None => trouble(shared, format!("{why}; the web view stays blank")),
     }
     if let Some(failure) = lost {
-        dispatch_event(shared, Event::WebViewLoadFailed(failure));
+        report_failure(shared, failure);
     }
     pause.is_some()
 }
@@ -1131,7 +1134,7 @@ fn page_process_ended(shared: &Rc<Shared>, id: WidgetId) {
                 shared,
                 "a web view's page process ended; the view stays blank".into(),
             );
-            dispatch_event(shared, Event::WebViewLoadFailed(failure));
+            report_failure(shared, failure);
         }
         None => {
             eprintln!("aluminium-windows: a web view's page process ended; loading it again");
@@ -1469,7 +1472,7 @@ fn navigate(shared: &Rc<Shared>, id: WidgetId, url: String) {
         }
         let failure = WebViewFailure::new(id, url, WebViewFailureReason::Other)
             .detail(format!("WebView2 could not navigate: {e}"));
-        dispatch_event(shared, Event::WebViewLoadFailed(failure));
+        report_failure(shared, failure);
     }
 }
 
@@ -1822,7 +1825,7 @@ fn navigation_completed(
         }
     };
     if let Some(failure) = failure {
-        dispatch_event(shared, Event::WebViewLoadFailed(failure));
+        report_failure(shared, failure);
     }
     if let Some((webview, queue)) = flush {
         for message in queue {
@@ -2036,6 +2039,27 @@ pub(super) fn webview(shared: &Shared, id: WidgetId) -> Option<ICoreWebView2> {
 }
 
 /// Whether widget `id`'s page is loaded with no navigation pending.
+/// Report `failure` to the core, counting it for [`failures_reported`].
+fn report_failure(shared: &Rc<Shared>, failure: WebViewFailure) {
+    if let Ok(mut web) = shared.appliance.web.try_borrow_mut() {
+        if let Some(v) = web.views.get_mut(&failure.id.0) {
+            v.failures_reported += 1;
+        }
+    }
+    dispatch_event(shared, Event::WebViewLoadFailed(failure));
+}
+
+/// How many failures view `id` has reported.
+pub(super) fn failures_reported(shared: &Shared, id: WidgetId) -> u32 {
+    shared
+        .appliance
+        .web
+        .borrow()
+        .views
+        .get(&id.0)
+        .map_or(0, |v| v.failures_reported)
+}
+
 pub(super) fn is_idle(shared: &Shared, id: WidgetId) -> bool {
     shared
         .appliance

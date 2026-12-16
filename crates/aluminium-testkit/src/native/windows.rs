@@ -93,9 +93,26 @@ impl DriverHooks for Win32TestDriver {
             // it to load (as the backend's own web view tests do) before
             // handing the event to the driver, which refuses a web view with
             // no page yet, and say so if it does not.
-            Input::WebNavigate { id, .. }
-            | Input::WebSetPageTitle { id, .. }
-            | Input::WebPostFromPage { id, .. } => {
+            // A navigation then waits for its load to end at the new
+            // address or fail: a name that never resolves can take the
+            // resolver's whole timeout.
+            Input::WebNavigate { id, url } => {
+                let id = *id;
+                if self.web_view_unavailable() {
+                    return super::hooks::by_name!(self, input)
+                        .unwrap_or_else(|| refuse_unified(input));
+                }
+                self.wait_for_web_page(id, WEB_PAGE_WAIT)?;
+                let failures = self.web_view_failures_reported(id);
+                super::hooks::by_name!(self, input).unwrap_or_else(|| refuse_unified(input))?;
+                self.pump_until(WEB_LOAD_WAIT, |driver| {
+                    driver.web_view_failures_reported(id) != failures
+                        || (driver.web_view_url(id).as_deref() == Some(url.as_str())
+                            && driver.web_view_idle(id))
+                });
+                Ok(())
+            }
+            Input::WebSetPageTitle { id, .. } | Input::WebPostFromPage { id, .. } => {
                 let id = *id;
                 if !self.web_view_unavailable() {
                     self.wait_for_web_page(id, WEB_PAGE_WAIT)?;
@@ -116,6 +133,9 @@ impl DriverHooks for Win32TestDriver {
 /// CI, all told; the first WebView2 start on a fresh runner took 21 s once
 /// in eighteen.
 const WEB_PAGE_WAIT: Duration = Win32TestDriver::WEB_PAGE_WAIT;
+
+/// How long a page navigation waits for its load to end or fail.
+const WEB_LOAD_WAIT: Duration = Duration::from_secs(20);
 
 /// The Win32 driver, with window actions through the top-level `HWND`.
 pub struct NativeDriver {

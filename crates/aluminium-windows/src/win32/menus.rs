@@ -87,7 +87,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
 /// The command ids of the bars' items: each bar takes the range the one
 /// before it did not. A command in the queue is at most one bar late, as a
 /// change after that one waits behind it ([`post_release`]).
-const BAR_COMMANDS: [Range<u16>; 2] = [1..0x4000, 0x4000..CONTEXT_FIRST_COMMAND];
+/// The first starts above the dialog manager's own command ids (`IDOK`
+/// 1 to `IDCONTINUE` 11): `IsDialogMessageW` sends `IDCANCEL` for an
+/// Escape that nothing took (and `IDOK` for a Return), which must not
+/// name an item.
+const BAR_COMMANDS: [Range<u16>; 2] = [FIRST_BAR_COMMAND..0x4000, 0x4000..CONTEXT_FIRST_COMMAND];
+/// The first command id of the first bar's range.
+pub(super) const FIRST_BAR_COMMAND: u16 = 0x100;
 /// The first command id of a context menu's items.
 const CONTEXT_FIRST_COMMAND: u16 = 0x8000;
 /// `EM_SETSEL`, for the `SelectAll` role.
