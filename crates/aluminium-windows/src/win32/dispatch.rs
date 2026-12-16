@@ -365,6 +365,7 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
                 super::services::set_clipboard_text(shared, text)
             }
             Mutation::OpenUrl { url } => super::services::open_url(shared, url),
+            Mutation::SetStandardMenuBar { bar } => menus::set_standard(shared, bar),
             other => aluminium_core::unhandled!("win32", "Mutation", &other),
         }
     }

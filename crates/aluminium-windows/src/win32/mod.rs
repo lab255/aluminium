@@ -106,6 +106,8 @@ mod tests_menus;
 #[cfg(test)]
 mod tests_primitives;
 #[cfg(test)]
+mod tests_standard_and_steps;
+#[cfg(test)]
 mod tests_states;
 #[cfg(test)]
 mod tests_tray;

@@ -134,6 +134,8 @@ pub(super) struct WidgetData {
     pub(super) min: f64,
     pub(super) max: f64,
     pub(super) value: f64,
+    /// A Slider's `Prop::Step`; 0: every value (`procs.rs`, `WM_HSCROLL`).
+    pub(super) slider_step: f64,
     /// A Select's chosen item, for a choice that is refused (`procs.rs`);
     /// -1 for none.
     pub(super) selection: isize,

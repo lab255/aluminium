@@ -35,5 +35,3 @@ scroll-to-visible: step 0 missing-readback scrolled_into_view — the test kit c
 
 # Phase 5b-5's typed overrides (#94). The Win32 part waits for #92 to merge;
 # Win32 declares neither `slider_step` nor `web_view_failures` until then.
-slider-steps: step 3 mismatch #1.text — Win32's trackbar has no stepped increment yet, so a Step on the slider leaves it between two steps and "level 60" never shows; phase 5b-5's Win32 part, after #92 (owner WS-5)
-web-view-failure: step 2 mismatch #1.text — Win32 reports no `WebViewLoadFailed` yet, so a page that never resolves counts no failure; phase 5b-5's Win32 part, after #92 (owner WS-5)

@@ -103,5 +103,9 @@ pub(crate) fn declared(alerts: bool, surface_opacity: bool, web_view: bool) -> C
     c.alert_suppression = alerts;
     // `WebViewLoadFailed`, `MaxRestarts` and `ReloadWebView` (`web_view.rs`).
     c.web_view_failures = web_view;
+    // `SetStandardMenuBar` (`menus::set_standard`): Ctrl-Q and Ctrl-W.
+    c.standard_menu_bar = true;
+    // `Prop::Step` on a trackbar (`procs::stepped_slider`).
+    c.slider_step = true;
     c
 }

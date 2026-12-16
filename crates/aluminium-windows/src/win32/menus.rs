@@ -58,7 +58,7 @@ use std::sync::OnceLock;
 use aluminium_core::backend::HeldMenuUpdates;
 use aluminium_core::protocol::{
     Event, Key, MenuItemId, MenuRole, Modifiers, Mutation, NativeMenu, NativeMenuEntry,
-    NativeMenuItem, Shortcut, WidgetId, WindowId,
+    NativeMenuItem, Shortcut, StandardMenuBar, WidgetId, WindowId,
 };
 
 use super::dispatch::{dispatch_event, WINDOW_EX_STYLE_TOP_LEVEL, WINDOW_STYLE_TOP_LEVEL};
@@ -120,6 +120,9 @@ pub(super) struct MenuState {
     pending: Option<PendingContext>,
     /// The context menu on screen.
     showing: Option<ShowingContext>,
+    /// What the platform adds of its own: with `None`, Ctrl-Q and Ctrl-W
+    /// are the app's ([`set_standard`]).
+    standard: StandardMenuBar,
 }
 
 struct PendingContext {
@@ -649,9 +652,16 @@ fn perform_role(shared: &Rc<Shared>, role: MenuRole, window: Option<WindowId>) {
     }
 }
 
+/// `Mutation::SetStandardMenuBar`: the standard bar on Windows is no bar,
+/// Ctrl-Q and Ctrl-W, so `None` gives those two keys to the app.
+pub(super) fn set_standard(shared: &Rc<Shared>, bar: StandardMenuBar) {
+    shared.menus.borrow_mut().standard = bar;
+}
+
 /// The contract's menu-shortcut step of keyboard dispatch, for a key
-/// pressed in window `root`: whether a menu item (or, with no app bar, the
-/// standard Ctrl-Q or Ctrl-W) took it.
+/// pressed in window `root`: whether a menu item (or, with no app bar and
+/// the standard bar not turned off, the standard Ctrl-Q or Ctrl-W) took
+/// it.
 pub(super) fn perform_shortcut(
     shared: &Rc<Shared>,
     root: HWND,
@@ -660,7 +670,10 @@ pub(super) fn perform_shortcut(
 ) -> bool {
     let window = shared.state.borrow().window_ids.get(&key(root)).copied();
     let shortcut = Shortcut::new(key_pressed, modifiers);
-    let bar = shared.menus.borrow().bar.clone();
+    let (bar, standard) = {
+        let menus = shared.menus.borrow();
+        (menus.bar.clone(), menus.standard)
+    };
     match bar {
         Some(bar) => match menu_logic::find_shortcut(&bar, shortcut) {
             Some(item) => {
@@ -670,19 +683,21 @@ pub(super) fn perform_shortcut(
             }
             None => false,
         },
-        None if modifiers == Modifiers::CONTROL => match key_pressed {
-            Key::Character('q') => {
-                quit_explicitly(shared);
-                true
-            }
-            Key::Character('w') => {
-                if let Some(window) = window {
-                    dispatch_event(shared, Event::WindowCloseRequested { window });
+        None if modifiers == Modifiers::CONTROL && standard != StandardMenuBar::None => {
+            match key_pressed {
+                Key::Character('q') => {
+                    quit_explicitly(shared);
+                    true
                 }
-                true
+                Key::Character('w') => {
+                    if let Some(window) = window {
+                        dispatch_event(shared, Event::WindowCloseRequested { window });
+                    }
+                    true
+                }
+                _ => false,
             }
-            _ => false,
-        },
+        }
         None => false,
     }
 }

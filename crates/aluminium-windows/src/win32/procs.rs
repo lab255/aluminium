@@ -1163,14 +1163,14 @@ pub(super) fn control_message(
                 return None; // not from a control
             }
             let control = HWND(lparam.0 as *mut c_void);
-            let (id, min, max) = {
+            let (id, min, max, was, step) = {
                 let st = shared.state.borrow();
                 let id = st.widget_ids.get(&key(control)).copied()?;
                 let w = st.widgets.get(&id.0)?;
                 if w.kind != WidgetKind::Slider {
                     return None;
                 }
-                (id, w.min, w.max)
+                (id, w.min, w.max, w.value, w.slider_step)
             };
             if !usable(control) {
                 update_trackbar_pos(shared, id);
@@ -1183,6 +1183,17 @@ pub(super) fn control_message(
             } else {
                 min
             };
+            if step > 0.0 {
+                return Some(stepped_slider(
+                    shared,
+                    id,
+                    wparam.0,
+                    (min, max),
+                    was,
+                    value,
+                    step,
+                ));
+            }
             // The stored value must track the drag: a later Range re-send
             // recomputes the tick from it, and the SetProp(Value) echo only
             // arrives when the app binds the value signal back.
@@ -1521,4 +1532,51 @@ fn wheel_scroll_lines() -> u32 {
     } else {
         DEFAULT_WHEEL_LINES
     }
+}
+
+/// A trackbar's `WM_HSCROLL` for a slider with a `Step` (the contract's
+/// slider rules): the thumb dragged (or sent to an end) goes to the nearest
+/// step; a key, the wheel or a click in the channel (one line or page from
+/// `was`) goes to the next step that way. The thumb is put on the step and
+/// `ValueChanged` is reported only when the value changed.
+fn stepped_slider(
+    shared: &Rc<Shared>,
+    id: WidgetId,
+    wparam: usize,
+    (min, max): (f64, f64),
+    was: f64,
+    now: f64,
+    step: f64,
+) -> LRESULT {
+    use aluminium_core::protocol::{next_step, snap_to_step};
+    // TB_LINEUP, TB_LINEDOWN, TB_PAGEUP, TB_PAGEDOWN: the increments.
+    const INCREMENTS: [u32; 4] = [0, 1, 2, 3];
+    let code = (wparam & 0xFFFF) as u32;
+    let value = if INCREMENTS.contains(&code) {
+        // The trackbar moved by its own line or page, a share of
+        // SLIDER_TICKS: by tick, at most one step from where it was.
+        let tick_was = super::widgets::slider_tick(was, min, max);
+        let tick_now = super::widgets::slider_tick(now, min, max);
+        if tick_now == tick_was {
+            was
+        } else {
+            next_step(was, min, max, step, tick_now > tick_was)
+        }
+    } else {
+        // TB_THUMBTRACK, TB_THUMBPOSITION, TB_TOP, TB_BOTTOM, TB_ENDTRACK.
+        snap_to_step(now, min, max, step)
+    };
+    // TB_ENDTRACK follows every change: the value was decided already.
+    const TB_ENDTRACK: u32 = 8;
+    let value = if code == TB_ENDTRACK { was } else { value };
+    if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+        w.value = value;
+    }
+    // On the step: also while a drag goes on, so the thumb jumps between
+    // steps as the pointer moves.
+    update_trackbar_pos(shared, id);
+    if value != was {
+        dispatch_event(shared, Event::ValueChanged { id, value });
+    }
+    LRESULT(0)
 }

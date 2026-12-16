@@ -45,8 +45,8 @@ use windows::Win32::UI::Controls::{
 use windows::Win32::UI::Input::Ime::GCS_RESULTSTR;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetActiveWindow, GetCapture, GetFocus, GetKeyboardState, IsWindowEnabled, SetActiveWindow,
-    SetFocus, SetKeyboardState, VkKeyScanW, VIRTUAL_KEY, VK_CONTROL, VK_DOWN, VK_LCONTROL,
-    VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RETURN, VK_SHIFT, VK_UP,
+    SetFocus, SetKeyboardState, VkKeyScanW, VIRTUAL_KEY, VK_CONTROL, VK_DOWN, VK_LCONTROL, VK_LEFT,
+    VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetAncestor, GetClientRect, GetParent, GetWindowLongW, GetWindowRect, IsWindowVisible,
@@ -1048,6 +1048,12 @@ impl BackendTestDriver for Win32TestDriver {
                 // the Return to the focused widget.
                 send_key(hwnd, VK_RETURN);
             }
+            (NativeAction::Step(up), K::Slider) => {
+                // The trackbar's own arrow-key handling: one line along,
+                // and a WM_HSCROLL (TB_LINEDOWN or TB_LINEUP) to its
+                // parent. Sent, so it is the trackbar's whatever has focus.
+                send_key(hwnd, if up { VK_RIGHT } else { VK_LEFT });
+            }
             (NativeAction::Step(up), K::NumberInput) => {
                 // The up-down (UDS_ARROWKEYS) handles arrow keys in its
                 // buddy EDIT and notifies UDN_DELTAPOS, as a click would.
@@ -1889,7 +1895,7 @@ pub(super) fn popup_menu_items(popup: HWND) -> Vec<String> {
 }
 
 fn answer_menu(path: Option<&[String]>, timeout: Duration) -> bool {
-    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_RIGHT};
+    use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
     use windows::Win32::UI::WindowsAndMessaging::{
         GetMenuItemCount, GetMenuState, GetMenuStringW, GetSubMenu, HMENU, MF_BYPOSITION, MF_HILITE,
     };
