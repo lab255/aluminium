@@ -352,6 +352,12 @@ pub(super) fn win32() -> Capabilities {
         window_focus: true,
         windowless_alerts: true,
         window_activation: true,
+        window_controls: true,
+        window_placement: true,
+        alert_suppression: true,
+        web_view_failures: true,
+        standard_menu_bar: true,
+        slider_step: true,
         ..Capabilities::default()
     }
 }
