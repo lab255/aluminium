@@ -165,6 +165,8 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
                 // A disabled widget cannot keep focus; the loss is
                 // reported when the batch ends.
                 super::focus::clear_inside(&entry.native.root());
+                // Its value is kept from the end of the batch on.
+                shared.any_disabled.set(true);
             }
             apply_enabled(entry, enabled)
         }

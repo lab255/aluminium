@@ -58,6 +58,10 @@ pub const CASES: &[Case] = &[
         a11y_values_and_disabled_text_areas_equal_headless,
     ),
     (
+        "a_disabled_control_refuses_every_accessibility_write",
+        a_disabled_control_refuses_every_accessibility_write,
+    ),
+    (
         "a_line_limit_without_truncation_clips_after_its_last_line",
         a_line_limit_without_truncation_clips_after_its_last_line,
     ),
@@ -579,6 +583,158 @@ fn a11y_values_and_disabled_text_areas_equal_headless() {
     driver.pump(SETTLE);
     let ours = driver.a11y_tree().expect("AT-SPI tree");
     assert!(ours.contains("value=0.250001"), "{ours}");
+}
+
+/// A disabled control takes no write from assistive technology: no text
+/// (`EditableText.SetTextContents`), no value (`Value.CurrentValue`) and
+/// no action (`Action.DoAction`), whether it is disabled itself or through
+/// a surface around it, and after that surface was disabled, enabled and
+/// disabled again while mounted. Nothing reaches the app, and the controls
+/// keep what they showed.
+fn a_disabled_control_refuses_every_accessibility_write() {
+    use aluminium_core::protocol::{Mutation, Prop};
+    if !harness::accessibility_bus_available() {
+        return;
+    }
+    thread_local! {
+        static WRITES: Cell<u32> = const { Cell::new(0) };
+    }
+    let written = || WRITES.with(|w| w.take());
+    // `direct`: each control is disabled itself; otherwise its surface is.
+    for direct in [true, false] {
+        written();
+        let app = App::new().window(
+            Window::new("Disabled", move || {
+                let write = || WRITES.with(|w| w.set(w.get() + 1));
+                let (themed, plain, area) = (
+                    signal(String::new()),
+                    signal(String::new()),
+                    signal(String::new()),
+                );
+                let (level, amount) = (signal(0.0f64), signal(0.0f64));
+                let on = !direct;
+                let controls = Column::new()
+                    .gap(6.0)
+                    .child(ThemeScope::control_style(
+                        ControlStyle::Themed,
+                        TextInput::new()
+                            .bind(themed)
+                            .enabled(on)
+                            .on_input(move |_| write()),
+                    ))
+                    .child(
+                        TextInput::new()
+                            .bind(plain)
+                            .enabled(on)
+                            .on_input(move |_| write()),
+                    )
+                    .child(
+                        TextArea::new()
+                            .bind(area)
+                            .enabled(on)
+                            .on_input(move |_| write()),
+                    )
+                    .child(
+                        Slider::new(0.0, 10.0)
+                            .bind(level)
+                            .enabled(on)
+                            .on_change(move |_| write()),
+                    )
+                    .child(
+                        NumberInput::new(0.0, 10.0)
+                            .bind(amount)
+                            .enabled(on)
+                            .on_change(move |_| write()),
+                    )
+                    .child(
+                        Checkbox::new("Check")
+                            .enabled(on)
+                            .on_toggle(move |_| write()),
+                    )
+                    .child(Switch::new().enabled(on).on_toggle(move |_| write()))
+                    .child(Button::new("Press").enabled(on).on_click(write));
+                Column::new()
+                    .padding(12.0)
+                    .child(Surface::new().padding(6.0).child(controls))
+                    .into()
+            })
+            .size(360.0, 480.0),
+        );
+        let mut driver = boot(app);
+        if !direct {
+            // The surface around them all (a themed field has its own).
+            let surface = driver
+                .widgets()
+                .into_iter()
+                .filter(|(_, kind)| *kind == WidgetKind::Surface)
+                .max_by_key(|(id, _)| {
+                    let frame = driver.snapshot(*id).expect("a snapshot").frame;
+                    (frame.width * frame.height) as u64
+                })
+                .map(|(id, _)| id)
+                .expect("a surface");
+            for enabled in [false, true, false] {
+                driver.apply_mutations(vec![Mutation::SetProp {
+                    id: surface,
+                    prop: Prop::Enabled(enabled),
+                }]);
+                driver.pump(SETTLE);
+            }
+        }
+        let what = if direct {
+            "disabled itself"
+        } else {
+            "in a disabled surface"
+        };
+        let shown = |driver: &GtkTestDriver| {
+            let mut shown: Vec<(WidgetKind, Option<String>, Option<f64>, Option<bool>)> = driver
+                .widgets()
+                .into_iter()
+                .filter(|(_, kind)| *kind != WidgetKind::Surface)
+                .map(|(id, kind)| {
+                    let s = driver.snapshot(id).expect("a snapshot");
+                    (kind, s.text, s.value, s.checked)
+                })
+                .collect();
+            shown.sort_by_key(|(kind, ..)| format!("{kind:?}"));
+            shown
+        };
+        let before = shown(&driver);
+        driver.clear_events();
+        let tree = driver.a11y_tree().expect("AT-SPI tree");
+        for (id, kind) in driver.widgets() {
+            match kind {
+                WidgetKind::TextInput | WidgetKind::TextArea | WidgetKind::NumberInput => {
+                    let _ = driver.a11y_set_text(id, "dictated");
+                }
+                _ => {}
+            }
+            if matches!(kind, WidgetKind::Slider | WidgetKind::NumberInput) {
+                let _ = driver.a11y_set_value(id, 7.0);
+            }
+            for index in 0..2 {
+                let _ = driver.a11y_do_action(id, index);
+            }
+        }
+        driver.pump(SETTLE);
+        assert_eq!(shown(&driver), before, "{what}:\n{tree}");
+        assert_eq!(written(), 0, "{what}: the app heard a write\n{tree}");
+        let events: Vec<Event> = driver
+            .events()
+            .into_iter()
+            .filter(|e| {
+                matches!(
+                    e,
+                    Event::TextChanged { .. }
+                        | Event::ValueChanged { .. }
+                        | Event::Toggled { .. }
+                        | Event::Clicked { .. }
+                        | Event::Submitted { .. }
+                )
+            })
+            .collect();
+        assert!(events.is_empty(), "{what}: {events:?}");
+    }
 }
 
 /// The canvas, rendered as GTK draws it, and its device scale: the

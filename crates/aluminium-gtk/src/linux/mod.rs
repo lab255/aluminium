@@ -188,9 +188,13 @@ pub(crate) struct Shared {
     alerts: RefCell<alerts::Alerts>,
     /// Sheet groups, and what app-modal dialogs block.
     sheets: RefCell<sheets::Sheets>,
-    /// What the controls of blocked windows held before the block, or were
-    /// given by the app since (see `refuse`).
-    blocked_values: RefCell<HashMap<WidgetId, Prop>>,
+    /// What the controls of blocked windows, and disabled controls, held
+    /// before the block (or being disabled), or were given by the app since
+    /// (see `refuse`).
+    kept_values: RefCell<HashMap<WidgetId, Prop>>,
+    /// Whether a control may be disabled: set when one is, cleared when
+    /// `refuse::sync` finds none.
+    any_disabled: Cell<bool>,
     /// The environment last reported to the core.
     environment: Cell<aluminium_core::protocol::Environment>,
     /// The transaction in force while a batch is applied.
@@ -556,7 +560,8 @@ impl Shared {
             menus: RefCell::new(menu::Menus::default()),
             alerts: RefCell::new(alerts::Alerts::default()),
             sheets: RefCell::new(sheets::Sheets::default()),
-            blocked_values: RefCell::default(),
+            kept_values: RefCell::default(),
+            any_disabled: Cell::default(),
             environment: Cell::new(aluminium_core::protocol::Environment::default()),
             after_batch: RefCell::new(Vec::new()),
             transaction: Cell::new(None),
@@ -755,7 +760,7 @@ pub(crate) fn apply(shared: &Rc<Shared>, batch: Vec<Mutation>) {
     shared.css.flush();
     keys::refresh_defaults(shared);
     shared.suppress.set(false);
-    if shared.sheets.borrow().any() {
+    if shared.sheets.borrow().any() || shared.any_disabled.get() {
         refuse::sync(shared);
     }
 
