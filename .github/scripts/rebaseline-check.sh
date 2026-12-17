@@ -6,8 +6,9 @@
 # Without the label, a pull request may not change a native golden
 # (tests/visual/baselines/{macos-26,ubuntu-26.04,windows-2025}/); the
 # native visual step fails on any difference it captures (ALUMINIUM_VISUAL_GATE=1).
-# With the label, the gate is off, and the pull request's description must
-# carry the report: a `## Rebaseline` section that links a CI run of this
+# With the label (which never turns the gate off: the native step still
+# compares captures with the goldens the pull request carries), its
+# description must carry the report: a `## Rebaseline` section that links a CI run of this
 # repository (https://github.com/<repo>/actions/runs/<id>) whose artifacts
 # include the gated platforms' visual reports (visual-macos-26,
 # visual-ubuntu-26.04: baseline, capture and diff per scene), and that
