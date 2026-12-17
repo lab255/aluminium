@@ -1,0 +1,93 @@
+platform accent #0078D4
+window 1 "Lists" 480x400
+  Surface #1 [0,0 320x640] hidden
+    Scroll #2 [0,0 320x640] hidden
+      Label #3 "Components" [4,4 295x16] hidden
+      Surface #4 [4,26 295x256] hidden
+        Surface #5 [2,2 291x36] hidden
+          Shape #6 [8,10 16x16] hidden
+          Label #7 "Controls" [32,9 251x19] hidden
+        Surface #8 [2,38 291x36] hidden
+          Shape #9 [8,10 16x16] hidden
+          Label #10 "Text" [32,9 251x19] hidden
+        Surface #11 [2,74 291x36] hidden
+          Shape #12 [8,10 16x16] hidden
+          Label #13 "Forms" [32,9 251x19] hidden
+        Surface #14 [2,110 291x36] hidden
+          Shape #15 [8,10 16x16] hidden
+          Label #16 "Lists" [32,9 251x19] hidden
+        Surface #17 [2,146 291x36] hidden
+          Shape #18 [8,10 16x16] hidden
+          Label #19 "Dialogs" [32,9 251x19] hidden
+        Surface #20 [2,182 291x36] hidden
+          Shape #21 [8,10 16x16] hidden
+          Label #22 "Navigation" [32,9 251x19] hidden
+        Surface #23 [2,218 291x36] hidden
+          Shape #24 [8,10 16x16] hidden
+          Label #25 "Feedback" [32,9 251x19] hidden
+      Label #26 "System" [4,288 295x16] hidden
+      Surface #27 [4,310 295x76] hidden
+        Surface #28 [2,2 291x36] hidden
+          Shape #29 [8,10 16x16] hidden
+          Label #30 "Layout" [32,9 251x19] hidden
+        Surface #31 [2,38 291x36] hidden
+          Shape #32 [8,10 16x16] hidden
+          Label #33 "Design kit" [32,9 251x19] hidden
+  Scroll #34 [0,0 480x400]
+    Label #35 "Lists" [24,24 415x37]
+    Label #402 "Single selection" [24,69 415x19]
+    Surface #403 [24,94 415x164]
+      Surface #404 [2,2 411x40]
+        Shape #405 [8,12 16x16]
+        Label #406 "Inbox" [32,11 348x19]
+        Label #407 "12" [388,11 15x19]
+      Surface #408 [2,42 411x40]
+        Shape #409 [8,12 16x16]
+        Label #410 "Drafts" [32,11 353x19]
+        Label #411 "3" [393,11 10x19]
+      Surface #412 [2,82 411x40]
+        Shape #413 [8,12 16x16]
+        Label #414 "Sent" [32,11 371x19]
+      Surface #415 [2,122 411x40] disabled
+        Shape #416 [8,12 16x16]
+        Label #417 "Archive" [32,11 371x19]
+    Label #418 "Multiple selection" [24,288 415x19]
+    Surface #419 [24,313 415x164]
+      Surface #420 [2,2 411x40]
+        Shape #421 [8,12 16x16]
+        Label #422 "Report.pdf" [32,11 371x19]
+      Surface #423 [2,42 411x40]
+        Shape #424 [8,12 16x16]
+        Label #425 "Notes.txt" [32,11 371x19]
+      Surface #426 [2,82 411x40]
+        Shape #427 [8,12 16x16]
+        Label #428 "Photo.png" [32,11 371x19]
+      Surface #429 [2,122 411x40]
+        Shape #430 [8,12 16x16]
+        Label #431 "Budget.xlsx" [32,11 371x19]
+    Label #376 "Rows with detail" [24,485 415x19]
+    Surface #377 [24,510 415x124]
+      Surface #378 [2,2 411x40]
+        Shape #379 [8,12 16x16]
+        Label #380 "Design review" [32,3 347x19]
+        Label #381 "Tomorrow, 10:00" [32,22 347x16]
+        Shape #382 [387,12 16x16]
+      Surface #383 [2,42 411x40]
+        Shape #384 [8,12 16x16]
+        Label #385 "Release notes" [32,3 347x19]
+        Label #386 "Draft. Covers the new list rows, pane widths and text padding, and still needs the migration steps, a screenshot from each platform and a last read by whoever is on release duty this week" [32,22 347x16]
+        Shape #387 [387,12 16x16]
+      Surface #388 [2,82 411x40]
+        Shape #389 [8,12 16x16]
+        Label #390 "Weekly sync" [32,3 347x19]
+        Label #391 "Friday, 14:30" [32,22 347x16]
+        Shape #392 [387,12 16x16]
+    Label #393 "Empty" [24,664 415x19]
+    Surface #394 [24,689 415x220]
+      Scroll #395 [0,0 0x0] hidden
+      Image #396 [168,30 80x80]
+      Label #397 "No Items" [163,118 89x27]
+      Label #398 "Items you add appear here." [123,153 170x19]
+      Surface #399 [166,180 83x32]
+        Label #400 "Add Item" [12,7 59x19]
+    Label #401 "A list shows its selection in the accent colours while it has focus and in the unfocused colours otherwise: click one list, and the others show the unfocused state." [24,917 415x48]

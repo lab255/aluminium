@@ -504,6 +504,35 @@ impl<D: TestDriverExt> DriverTarget<D> {
         }
     }
 
+    /// Resize the shadow's `window` to the content size the platform gave
+    /// it, where the driver reads one back and it differs. Only after a
+    /// scale change: the platform may then resize the window on its own
+    /// (Windows keeps a window inside the screen, so 1000 points at 2x on a
+    /// 1024-pixel screen come back about half as wide), and the app sees
+    /// that size, so the reference must too, or one side builds a compact
+    /// tree the other does not and their ids name different widgets. Any
+    /// other size difference stays a comparison problem.
+    fn follow_platform_size(&mut self, window: WindowId) {
+        let WindowReadback::Native {
+            width,
+            height,
+            open: true,
+            ..
+        } = self.driver.window(window)
+        else {
+            return;
+        };
+        let differs = self
+            .shadow
+            .ui
+            .windows
+            .get(&window)
+            .is_some_and(|w| w.open && (w.width != width || w.height != height));
+        if differs && width > 0.0 && height > 0.0 {
+            self.shadow.ui.resize(window, width, height);
+        }
+    }
+
     /// Give the shadow the insets the platform's windows report, where
     /// the driver reads them (`TestDriverExt::window_insets`). The shadow
     /// ignores them unless the backend declares `window_insets`, as the
@@ -1018,6 +1047,9 @@ impl<D: TestDriverExt> ScenarioTarget for DriverTarget<D> {
         self.driver.input(input).map_err(refused)?;
         self.shadow.input(input)?;
         self.driver.pump(self.settle);
+        if let Input::Scale { window, .. } = input {
+            self.follow_platform_size(*window);
+        }
         self.retire();
         Ok(())
     }

@@ -1,0 +1,16 @@
+platform accent not reported
+platform font Adwaita Sans 11
+window 1 "Contacts" 640x440
+  Scroll #1 [0,0 640x440]
+    TextInput #2 "Muster" [20,24 240x34]
+    Surface #3 [20,64 240x352]
+      Scroll #4 [0,0 240x352]
+        Surface #9 [2,2 236x54]
+          Label #10 "Erika Mustermann" [6,19 224x16]
+        Surface #11 [2,56 236x54]
+          Label #12 "Max Mustermann" [6,19 224x16]
+      Label #15 "No Results" [0,0 0x0] hidden
+      Label #16 "No surname starts with that." [0,0 0x0] hidden
+    Label #17 "No Contact Selected" [360,178 184x22]
+    Label #18 "Select a contact to edit it." [372,206 161x16]
+    Button #19 "New Contact" [400,228 104x34]

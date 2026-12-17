@@ -94,19 +94,33 @@ fn heights(kind: WidgetKind, base: ControlMetrics, line: f32, h: f32) -> Control
     }
 }
 
-/// GNOME: Adwaita's 34 pt, and where the GTK backend measures the visible
-/// edges (`linux/metrics.rs`, regular size): a label's text 2 pt inside
-/// its frame (`css::LABEL_PADDING_X`), a check box's and a radio button's
-/// indicator 3 pt, a slider's trough 4 pt.
+/// GNOME: Adwaita's 34 pt, and what the GTK backend measures
+/// (`linux/metrics.rs`, regular size; checked by `tests/preset_metrics.rs`).
+/// Visible edges: a label's text 2 pt inside its frame
+/// (`css::LABEL_PADDING_X`), a check box's and a radio button's indicator
+/// 3 pt, a slider's trough 4 pt. Indicator controls at GTK's own sizes, not
+/// button height (phase 5c; `polish::hit_targets` holds them to WCAG
+/// 2.5.8): a 26 pt check row, a 35 pt radio row, a 46 × 26 switch. Chrome
+/// widths as GTK draws them: a check or radio row 30 (indicator and
+/// spacing), a drop-down 42 (its arrow), a text field 18, a spin button 106
+/// (its − and + buttons sit inline).
 fn gnome(kind: WidgetKind, base: ControlMetrics, line: f32) -> ControlMetrics {
     let sized = heights(kind, base, line, 34.0);
+    let chrome_width = |m: ControlMetrics, w: f32| m.with_chrome(w, m.chrome.height);
     match kind {
         WidgetKind::Label => sized
             .with_chrome(4.0, 0.0)
             .with_alignment_insets(sides(2.0, 2.0)),
-        WidgetKind::Checkbox | WidgetKind::RadioGroup => {
-            sized.with_alignment_insets(sides(3.0, 3.0))
-        }
+        WidgetKind::Checkbox => chrome_width(heights(kind, base, line, 26.0), 30.0)
+            .with_alignment_insets(sides(3.0, 3.0)),
+        WidgetKind::RadioGroup => chrome_width(heights(kind, base, line, 35.0), 30.0)
+            .with_alignment_insets(sides(3.0, 3.0)),
+        WidgetKind::Switch => base
+            .with_default_size(Some(46.0), Some(26.0))
+            .with_min_size(46.0, 26.0),
+        WidgetKind::Select => chrome_width(sized, 42.0),
+        WidgetKind::TextInput | WidgetKind::SecureInput => chrome_width(sized, 18.0),
+        WidgetKind::NumberInput => chrome_width(sized, 106.0),
         WidgetKind::Slider => sized.with_alignment_insets(sides(4.0, 4.0)),
         _ => sized,
     }
@@ -115,12 +129,24 @@ fn gnome(kind: WidgetKind, base: ControlMetrics, line: f32) -> ControlMetrics {
 /// Windows: Fluent's 32 pt, and the Win32 backend's edges
 /// (`win32/metrics.rs`): a label is a STATIC that draws its text at its
 /// frame's edge, with a 2 pt chrome for rounding and no alignment inset.
+///
+/// Indicator controls at Win32's own sizes (phase 5c): a 22 pt check or
+/// radio row with a 19 pt chrome width (the indicator and its gap), a
+/// 48 × 26 switch. A drop-down keeps WinUI's 32 pt chrome (its chevron
+/// area), which the drawn Win32 select should grow to (wave 6, WS-5).
 fn windows(kind: WidgetKind, base: ControlMetrics, line: f32) -> ControlMetrics {
     let sized = heights(kind, base, line, 32.0);
     match kind {
         WidgetKind::Label => sized
             .with_chrome(2.0, 0.0)
             .with_alignment_insets(sides(0.0, 0.0)),
+        WidgetKind::Checkbox | WidgetKind::RadioGroup => {
+            let row = heights(kind, base, line, 22.0);
+            row.with_chrome(19.0, row.chrome.height)
+        }
+        WidgetKind::Switch => base
+            .with_default_size(Some(48.0), Some(26.0))
+            .with_min_size(48.0, 26.0),
         _ => sized,
     }
 }

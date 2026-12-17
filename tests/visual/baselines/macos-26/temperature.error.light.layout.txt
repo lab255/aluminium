@@ -1,0 +1,23 @@
+platform accent #007AFF
+window 1 "Temperature" 440x220
+  Scroll #1 [0,0 440x220]
+    Surface #2 [20,20 400x76]
+    Surface #3 [20,20 0x0] hidden
+    Label #4 "Celsius" [38,24 48x16]
+    Label #5 "Celsius" [92,20 0x0] hidden
+    Label #6 "Celsius" [92,20 0x0] hidden
+    TextInput #7 "abc" [92,20 328x24] focused
+    Label #8 "Not a number. Fahrenheit keeps its last value." [92,20 0x0] hidden
+    Label #9 "Not a number. Fahrenheit keeps its last value." [90,50 332x14]
+    Divider #10 [20,44 0x0] hidden
+    Surface #11 [20,20 0x0] hidden
+    Label #12 "Fahrenheit" [18,76 68x16]
+    Label #13 "Fahrenheit" [92,52 0x0] hidden
+    Label #14 "Fahrenheit" [92,52 0x0] hidden
+    TextInput #15 "-40" [92,72 328x24]
+    Label #16 "" [92,52 0x0] hidden
+    Label #17 "" [20,20 0x0] hidden
+    Button #18 "0 °C" [143,116 51x24]
+    Button #19 "100 °C" [206,116 66x24]
+    Button #20 "98.6 °F" [284,116 69x24]
+    Button #21 "−40°" [365,116 55x24]

@@ -1,0 +1,84 @@
+platform accent #0078D4
+window 1 "Notifications" 820x600
+  Surface #1 [0,0 320x600]
+    Scroll #2 [0,0 320x600]
+      Surface #3 [4,4 295x184]
+        Surface #4 [2,2 291x36]
+          Shape #5 [8,10 16x16]
+          Label #6 "General" [32,9 251x19]
+        Surface #7 [2,38 291x36]
+          Shape #8 [8,10 16x16]
+          Label #9 "Appearance" [32,9 251x19]
+        Surface #10 [2,74 291x36]
+          Shape #11 [8,10 16x16]
+          Label #12 "Accounts" [32,9 251x19]
+        Surface #13 [2,110 291x36]
+          Shape #14 [8,10 16x16]
+          Label #15 "Notifications" [32,9 251x19]
+        Surface #16 [2,146 291x36]
+          Shape #17 [8,10 16x16]
+          Label #18 "Advanced" [32,9 251x19]
+  Scroll #19 [321,0 499x600]
+    Surface #87 [24,24 0x0] hidden
+    Surface #88 [24,24 434x68]
+    Label #89 "Allow notifications" [24,24 0x0] hidden
+    Label #90 "Allow notifications" [40,30 0x0] hidden
+    Label #91 "Allow notifications" [40,49 113x19]
+    Surface #92 [394,46 48x24] focused
+      Surface #93 [0,0 48x24]
+        Surface #94 [2,2 20x20]
+    Label #95 "Notify me about" [24,122 117x19]
+    Surface #96 [24,24 0x0] hidden
+    Surface #97 [24,147 434x68]
+    Label #98 "Mentions" [24,24 0x0] hidden
+    Label #99 "Mentions" [40,153 0x0] hidden
+    Label #100 "Mentions" [40,172 60x19]
+    Surface #101 [394,169 48x24] disabled
+      Surface #102 [0,0 48x24]
+        Surface #103 [26,2 20x20]
+    Divider #104 [24,215 0x0] hidden
+    Surface #105 [24,219 434x68]
+    Label #106 "Replies" [24,24 0x0] hidden
+    Label #107 "Replies" [40,225 0x0] hidden
+    Label #108 "Replies" [40,244 44x19]
+    Surface #109 [394,241 48x24] disabled
+      Surface #110 [0,0 48x24]
+        Surface #111 [26,2 20x20]
+    Divider #112 [24,287 0x0] hidden
+    Surface #113 [24,291 434x68]
+    Label #114 "Weekly summary" [24,24 0x0] hidden
+    Label #115 "Weekly summary" [40,297 0x0] hidden
+    Label #116 "Weekly summary" [40,316 106x19]
+    Surface #117 [394,313 48x24] disabled
+      Surface #118 [0,0 48x24]
+        Surface #119 [2,2 20x20]
+    Label #120 "Quiet hours" [24,389 86x19]
+    Surface #121 [24,24 0x0] hidden
+    Surface #122 [24,414 434x68]
+    Label #123 "Enabled" [24,24 0x0] hidden
+    Label #124 "Enabled" [40,420 0x0] hidden
+    Label #125 "Enabled" [40,439 50x19]
+    Surface #126 [394,436 48x24] disabled
+      Surface #127 [0,0 48x24]
+        Surface #128 [26,2 20x20]
+    Divider #129 [24,482 0x0] hidden
+    Surface #130 [24,486 434x68]
+    Label #131 "From" [24,24 0x0] hidden
+    Label #132 "From" [40,487 0x0] hidden
+    Label #133 "From" [40,510 34x19]
+    Surface #134 [277,503 72x34]
+      NumberInput #135 "22" [8,4 56x26] disabled value=22
+    Label #136 ":" [357,511 5x19]
+    Surface #137 [370,503 72x34]
+      NumberInput #138 "0" [8,4 56x26] disabled value=0
+    Divider #139 [24,554 0x0] hidden
+    Surface #140 [24,558 434x68]
+    Label #141 "To" [24,24 0x0] hidden
+    Label #142 "To" [40,559 0x0] hidden
+    Label #143 "To" [40,582 16x19]
+    Surface #144 [277,575 72x34]
+      NumberInput #145 "7" [8,4 56x26] disabled value=7
+    Label #146 ":" [357,583 5x19]
+    Surface #147 [370,575 72x34]
+      NumberInput #148 "0" [8,4 56x26] disabled value=0
+    Label #149 "Notifications are silenced between these times." [40,632 248x16]

@@ -1,0 +1,78 @@
+platform accent #0078D4
+window 1 "Accounts" 820x600
+  Surface #1 [0,0 320x600]
+    Scroll #2 [0,0 320x600]
+      Surface #3 [4,4 295x184]
+        Surface #4 [2,2 291x36]
+          Shape #5 [8,10 16x16]
+          Label #6 "General" [32,9 251x19]
+        Surface #7 [2,38 291x36]
+          Shape #8 [8,10 16x16]
+          Label #9 "Appearance" [32,9 251x19]
+        Surface #10 [2,74 291x36]
+          Shape #11 [8,10 16x16]
+          Label #12 "Accounts" [32,9 251x19]
+        Surface #13 [2,110 291x36]
+          Shape #14 [8,10 16x16]
+          Label #15 "Notifications" [32,9 251x19]
+        Surface #16 [2,146 291x36]
+          Shape #17 [8,10 16x16]
+          Label #18 "Advanced" [32,9 251x19]
+  Scroll #19 [321,0 499x600]
+    Surface #87 [24,24 434x72]
+      Label #88 "Sign-in needed" [16,16 246x19]
+      Label #89 "Sign in again to keep “Work” in sync." [16,37 246x19]
+      Surface #90 [270,20 68x32]
+        Label #91 "Sign In" [12,7 44x19]
+      Surface #92 [346,20 72x32]
+        Label #93 "Dismiss" [12,7 48x19]
+    Label #94 "Accounts" [24,126 434x19]
+    Surface #95 [24,151 434x156]
+      Surface #96 [16,16 402x124]
+        Surface #97 [2,2 398x40]
+          Shape #98 [8,12 16x16]
+          Label #99 "Ada Lovelace" [32,3 358x19]
+          Label #100 "ada@example.com" [32,22 358x16]
+        Surface #101 [2,42 398x40]
+          Shape #102 [8,12 16x16]
+          Label #103 "Work" [32,3 334x19]
+          Label #104 "ada@work.example" [32,22 334x16]
+          Shape #105 [374,12 16x16]
+        Surface #106 [2,82 398x40]
+          Shape #107 [8,12 16x16]
+          Label #108 "Family" [32,3 358x19]
+          Label #109 "fam@example.com" [32,22 358x16]
+    Surface #110 [24,315 115x32]
+      Label #111 "Add Account…" [12,7 91x19]
+    Label #112 "Selected account" [24,377 120x19]
+    Surface #113 [24,377 0x0] hidden
+    Surface #114 [24,402 434x68]
+    Label #115 "Display name" [24,377 0x0] hidden
+    Label #116 "Display name" [40,403 0x0] hidden
+    Label #117 "Display name" [40,426 84x19]
+    Surface #118 [245,419 197x34]
+      TextInput #119 "Work" [8,4 181x26]
+    Divider #120 [24,470 0x0] hidden
+    Surface #121 [24,474 434x68]
+    Label #122 "Email" [24,377 0x0] hidden
+    Label #123 "Email" [40,475 0x0] hidden
+    Label #124 "Email" [40,498 34x19]
+    Surface #125 [245,491 197x34]
+      TextInput #126 "ada@work.example" [8,4 181x26]
+    Divider #127 [24,542 0x0] hidden
+    Surface #128 [24,546 434x68]
+    Label #129 "Password" [24,377 0x0] hidden
+    Label #130 "Password" [40,547 0x0] hidden
+    Label #131 "Password" [40,570 60x19]
+    Surface #132 [245,563 197x34]
+      SecureInput #133 "correct horse" [8,4 181x26]
+    Divider #134 [24,614 0x0] hidden
+    Surface #135 [24,618 434x68]
+    Label #136 "Sync every" [24,377 0x0] hidden
+    Label #137 "Sync every" [40,619 0x0] hidden
+    Label #138 "Sync every" [40,642 67x19]
+    Surface #139 [311,635 72x34]
+      NumberInput #140 "15" [8,4 56x26] value=15
+    Label #141 "minutes" [391,643 51x19]
+    Surface #142 [319,716 139x32]
+      Label #143 "Remove Account…" [12,7 115x19]

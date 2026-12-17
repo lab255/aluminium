@@ -1108,28 +1108,91 @@ pub fn no_clipped_text(layout: &Layout) -> Vec<Violation> {
 // ---------------------------------------------------------------------------
 // hit_targets
 
-/// **`hit_targets`**: every visible interactive widget is at least the
-/// theme's `min_hit_target` in both dimensions.
+/// **`hit_targets`**: every visible interactive widget is large enough to
+/// hit. A push button, field or other control is at least the theme's
+/// `min_hit_target` in both dimensions (the platform's control height:
+/// 34 on GNOME, 32 under Fluent, 20 on macOS). An indicator control (a
+/// check box, radio group or switch) is held to WCAG 2.5.8 instead, as the
+/// platforms draw them below their button height (GTK: a 26 pt check row,
+/// a 46 × 26 switch; AppKit: a 19 pt check row): at least
+/// [`WCAG_TARGET`] in both dimensions, or, under WCAG's spacing exception,
+/// a circle of that diameter at its centre meets no other target's frame
+/// nor another undersized indicator's circle. Where a platform wants a
+/// larger target the row gives it (an Adwaita action row is 50 pt), and
+/// the row is checked as the row.
 pub fn hit_targets(layout: &Layout) -> Vec<Violation> {
     let min = layout.theme.layout.min_hit_target;
-    layout
+    let targets: Vec<&Node> = layout
         .nodes
         .iter()
         .filter(|n| n.visible && n.interactive)
-        .filter(|n| n.frame.width < min - EPSILON || n.frame.height < min - EPSILON)
+        .collect();
+    let indicator = |n: &Node| {
+        matches!(
+            n.kind,
+            WidgetKind::Checkbox | WidgetKind::RadioGroup | WidgetKind::Switch
+        )
+    };
+    let undersized =
+        |n: &Node| n.frame.width < WCAG_TARGET - EPSILON || n.frame.height < WCAG_TARGET - EPSILON;
+    let centre = |n: &Node| {
+        (
+            n.frame.x + n.frame.width / 2.0,
+            n.frame.y + n.frame.height / 2.0,
+        )
+    };
+    let radius = WCAG_TARGET / 2.0;
+    // Whether `n`'s circle is clear of every other target.
+    let spaced = |n: &Node| {
+        let (cx, cy) = centre(n);
+        targets
+            .iter()
+            .filter(|o| o.id != n.id && o.window == n.window)
+            .all(|o| {
+                let f = o.frame;
+                let dx = cx - cx.clamp(f.x, f.x + f.width);
+                let dy = cy - cy.clamp(f.y, f.y + f.height);
+                let clear_of_frame = dx * dx + dy * dy >= radius * radius - EPSILON;
+                let clear_of_circle = !(indicator(o) && undersized(o)) || {
+                    let (ox, oy) = centre(o);
+                    (cx - ox).hypot(cy - oy) >= WCAG_TARGET - EPSILON
+                };
+                clear_of_frame && clear_of_circle
+            })
+    };
+    targets
+        .iter()
+        .filter(|n| {
+            if indicator(n) {
+                undersized(n) && !spaced(n)
+            } else {
+                n.frame.width < min - EPSILON || n.frame.height < min - EPSILON
+            }
+        })
         .map(|n| {
-            violation(
-                "hit_targets",
+            let message = if indicator(n) {
+                format!(
+                    "{} is {}x{}, below WCAG 2.5.8's {WCAG_TARGET} pt target, and too close \
+                     to another target for its spacing exception",
+                    layout.describe(n),
+                    n.frame.width,
+                    n.frame.height
+                )
+            } else {
                 format!(
                     "{} is {}x{}, below the minimum hit target {min}",
                     layout.describe(n),
                     n.frame.width,
                     n.frame.height
-                ),
-            )
+                )
+            };
+            violation("hit_targets", message)
         })
         .collect()
 }
+
+/// WCAG 2.5.8 (Target Size, Minimum): 24 CSS pixels, a point here.
+pub const WCAG_TARGET: f32 = 24.0;
 
 // ---------------------------------------------------------------------------
 // pixel_grid

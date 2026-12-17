@@ -1,0 +1,33 @@
+platform accent #0078D4
+window 1 "Todos" 400x520
+  Scroll #1 [0,0 400x520]
+    Surface #2 [24,24 276x34]
+      TextInput #3 "" [8,4 260x26]
+    Surface #4 [308,25 51x32] disabled
+      Label #5 "Add" [12,7 27x19]
+    Surface #6 [24,66 335x390]
+      Scroll #7 [0,0 335x390]
+        Surface #14 [2,2 314x40]
+          Label #15 "Buy milk" [8,11 227x19]
+          Surface #16 [243,10 63x20] focused
+            Surface #17 [0,0 20x20]
+              Shape #18 [0,0 20x20]
+            Label #19 "Done" [28,1 35x19]
+        Surface #20 [2,42 314x40]
+          Label #21 "Walk the dog" [8,11 227x19]
+          Surface #22 [243,10 63x20]
+            Surface #23 [0,0 20x20]
+              Shape #24 [0,0 0x0] hidden
+            Label #25 "Done" [28,1 35x19]
+        Surface #26 [2,82 314x40]
+          Label #27 "Call the plumber" [8,11 227x19]
+          Surface #28 [243,10 63x20]
+            Surface #29 [0,0 20x20]
+              Shape #30 [0,0 0x0] hidden
+            Label #31 "Done" [28,1 35x19]
+      Image #8 [128,124 80x80] hidden
+      Label #9 "Nothing to Do" [96,212 143x27] hidden
+      Label #10 "Add a task above to get started." [68,247 199x19] hidden
+    Label #11 "2 todos left" [24,470 72x19]
+    Surface #12 [231,464 128x32]
+      Label #13 "Clear Completed" [12,7 104x19]

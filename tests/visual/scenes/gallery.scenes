@@ -121,3 +121,36 @@ scene search
   toolbar-search "Search" "li"
   expect-shown "Lists"
   expect-absent "Forms"
+
+# The high-contrast subset (WS-7 Phase E): the environment asks for more
+# contrast. What Aluminium draws turns high contrast; native controls follow
+# where the platform reads the simulated setting.
+scene controls-high-contrast
+  high-contrast
+  expect-shown "Buttons"
+
+scene forms-error-high-contrast
+  high-contrast
+  focus label "Components"
+  key f
+  type id forms.email.error "not-an-email"
+  expect-shown "Enter a valid email address."
+
+scene lists-high-contrast
+  high-contrast
+  focus label "Components"
+  key l
+  expect-shown "Single selection"
+
+scene dialogs-dialog-high-contrast
+  high-contrast
+  focus label "Components"
+  key d
+  click id dialogs.dialog
+  expect-shown "New Project"
+
+scene feedback-high-contrast
+  high-contrast
+  focus label "Components"
+  key End
+  expect-shown "Banners"

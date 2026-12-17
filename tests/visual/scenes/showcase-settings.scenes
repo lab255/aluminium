@@ -64,3 +64,15 @@ scene compact
   expect-at-most 420 480
   expect-hidden "Advanced"
   expect-shown "Language"
+
+# The high-contrast subset (WS-7 Phase E).
+scene general-high-contrast
+  high-contrast
+  expect-shown "Language"
+
+scene advanced-errors-high-contrast
+  high-contrast
+  menu "View" "Advanced"
+  type id advanced.server-url "not a url"
+  type id advanced.port "99999"
+  expect-shown "Enter a URL that starts with https://"

@@ -1,0 +1,24 @@
+platform accent not reported
+platform font Adwaita Sans 11
+window 1 "Temperature" 440x220
+  Scroll #1 [0,0 440x220]
+    Surface #2 [12,24 416x93]
+    Surface #3 [12,24 0x0] hidden
+    Label #4 "Celsius" [10,33 50x16]
+    Label #5 "Celsius" [83,24 0x0] hidden
+    Label #6 "Celsius" [83,24 0x0] hidden
+    TextInput #7 "abc" [83,24 345x34]
+    Label #8 "Not a number. Fahrenheit keeps its last value." [83,24 0x0] hidden
+    Label #9 "Not a number. Fahrenheit keeps its last value." [81,64 349x13]
+    Divider #10 [12,58 0x0] hidden
+    Surface #11 [12,24 0x0] hidden
+    Label #12 "Fahrenheit" [10,92 69x16]
+    Label #13 "Fahrenheit" [83,64 0x0] hidden
+    Label #14 "Fahrenheit" [83,64 0x0] hidden
+    TextInput #15 "-40" [83,83 345x34]
+    Label #16 "" [83,64 0x0] hidden
+    Label #17 "" [12,24 0x0] hidden
+    Button #18 "0 °C" [168,141 52x34]
+    Button #19 "100 °C" [226,141 65x34]
+    Button #20 "98.6 °F" [297,141 69x34]
+    Button #21 "−40°" [372,141 56x34]

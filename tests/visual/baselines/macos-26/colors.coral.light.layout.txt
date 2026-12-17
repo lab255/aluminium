@@ -1,0 +1,47 @@
+platform accent #007AFF
+window 1 "Color Mixer" 560x360
+  Scroll #1 [0,0 560x360]
+    Surface #2 [20,20 340x167]
+    Surface #3 [20,20 0x0] hidden
+    Label #4 "Red" [20,20 0x0] hidden
+    Label #5 "Red" [32,22 0x0] hidden
+    Label #6 "Red" [30,30 28x16]
+    Slider #7 [168,30 180x16] value=255
+    Divider #8 [32,56 328x1]
+    Surface #9 [20,20 0x0] hidden
+    Label #10 "Green" [20,20 0x0] hidden
+    Label #11 "Green" [32,59 0x0] hidden
+    Label #12 "Green" [30,67 41x16]
+    Slider #13 [168,67 180x16] value=127
+    Divider #14 [32,93 328x1]
+    Surface #15 [20,20 0x0] hidden
+    Label #16 "Blue" [20,20 0x0] hidden
+    Label #17 "Blue" [32,96 0x0] hidden
+    Label #18 "Blue" [30,104 31x16]
+    Slider #19 [168,104 180x16] value=80
+    Divider #20 [32,130 328x1]
+    Surface #21 [20,20 0x0] hidden
+    Label #22 "Web safe" [20,20 0x0] hidden
+    Label #23 "Web safe" [32,131 0x0] hidden
+    Label #24 "Web safe" [30,143 61x16]
+    Switch #25 [294,139 54x24] unchecked
+    Label #26 "Snaps each channel to a multiple of 51." [30,165 320x14]
+    Label #27 "Snaps each channel to a multiple of 51." [20,20 0x0] hidden
+    Surface #28 [380,20 160x228]
+    Label #29 "#FF7F50" [424,254 72x20]
+    Label #30 "rgb(255, 127, 80)" [406,280 109x16]
+    Surface #31 [20,316 520x24]
+      Surface #32 [2,2 76x20]
+        Label #33 "Coral" [19,2 37x16]
+      Surface #34 [78,2 70x20]
+        Label #35 "Mint" [19,2 31x16]
+      Surface #36 [148,2 66x20]
+        Label #37 "Sky" [19,2 27x16]
+      Surface #38 [214,2 66x20]
+        Label #39 "Sun" [19,2 28x16]
+      Surface #40 [280,2 74x20]
+        Label #41 "Plum" [20,2 35x16]
+      Surface #42 [354,2 74x20]
+        Label #43 "Slate" [20,2 35x16]
+      Surface #44 [428,2 90x20]
+        Label #45 "Custom" [20,2 51x16]

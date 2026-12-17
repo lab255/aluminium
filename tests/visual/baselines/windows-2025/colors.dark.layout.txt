@@ -1,0 +1,58 @@
+platform accent #0078D4
+window 1 "Color Mixer" 560x360
+  Scroll #1 [0,0 560x360]
+    Surface #2 [24,24 0x0] hidden
+    Surface #3 [24,24 305x68]
+    Label #4 "Red" [24,24 0x0] hidden
+    Label #5 "Red" [40,26 0x0] hidden
+    Label #6 "Red" [40,49 25x19]
+    Surface #7 [133,42 180x32]
+      Surface #8 [0,14 36x4]
+      Surface #9 [36,6 21x20]
+      Surface #10 [57,14 123x4]
+    Divider #11 [24,92 0x0] hidden
+    Surface #12 [24,96 305x68]
+    Label #13 "Green" [24,24 0x0] hidden
+    Label #14 "Green" [40,98 0x0] hidden
+    Label #15 "Green" [40,121 39x19]
+    Surface #16 [133,114 180x32]
+      Surface #17 [0,14 77x4]
+      Surface #18 [77,6 20x20]
+      Surface #19 [97,14 83x4]
+    Divider #20 [24,164 0x0] hidden
+    Surface #21 [24,168 305x68]
+    Label #22 "Blue" [24,24 0x0] hidden
+    Label #23 "Blue" [40,170 0x0] hidden
+    Label #24 "Blue" [40,193 28x19]
+    Surface #25 [133,186 180x32]
+      Surface #26 [0,14 133x4]
+      Surface #27 [133,6 21x20]
+      Surface #28 [154,14 26x4]
+    Divider #29 [24,236 0x0] hidden
+    Surface #30 [24,240 305x74]
+    Label #31 "Web safe" [24,24 0x0] hidden
+    Label #32 "Web safe" [40,240 0x0] hidden
+    Label #33 "Web safe" [40,259 57x19]
+    Surface #34 [265,256 48x24]
+      Surface #35 [0,0 48x24]
+        Surface #36 [2,2 20x20]
+    Label #37 "Snaps each channel to a multiple of 51." [40,282 273x16]
+    Label #38 "Snaps each channel to a multiple of 51." [24,24 0x0] hidden
+    Surface #39 [359,24 160x228]
+    Label #40 "#3A7BD5" [393,260 92x27]
+    Label #41 "rgb(58, 123, 213)" [388,295 103x19]
+    Surface #42 [24,344 495x32]
+      Surface #43 [2,5 72x23]
+        Label #44 "Coral" [19,2 34x19]
+      Surface #45 [74,5 68x23]
+        Label #46 "Mint" [19,2 31x19]
+      Surface #47 [142,5 61x23]
+        Label #48 "Sky" [19,2 23x19]
+      Surface #49 [203,5 63x23]
+        Label #50 "Sun" [19,2 25x19]
+      Surface #51 [266,5 71x23]
+        Label #52 "Plum" [19,2 33x19]
+      Surface #53 [337,5 68x23]
+        Label #54 "Slate" [18,2 31x19]
+      Surface #55 [405,5 88x23]
+        Label #56 "Custom" [19,2 50x19]

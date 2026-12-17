@@ -1,0 +1,71 @@
+platform accent not reported
+platform font Adwaita Sans 11
+window 1 "General" 420x480
+  SplitView #1 [0,0 420x480]
+    Surface #2 [0,0 240x600] hidden
+      Scroll #3 [0,0 240x600] hidden
+        Surface #4 [4,4 232x184] hidden
+          Surface #5 [2,2 228x36] hidden
+            Image #6 [6,10 16x16] hidden
+            Label #7 "General" [28,10 194x16] hidden
+          Surface #8 [2,38 228x36] hidden
+            Image #9 [6,10 16x16] hidden
+            Label #10 "Appearance" [28,10 194x16] hidden
+          Surface #11 [2,74 228x36] hidden
+            Image #12 [6,10 16x16] hidden
+            Label #13 "Accounts" [28,10 194x16] hidden
+          Surface #14 [2,110 228x36] hidden
+            Image #15 [6,10 16x16] hidden
+            Label #16 "Notifications" [28,10 194x16] hidden
+          Surface #17 [2,146 228x36] hidden
+            Image #18 [6,10 16x16] hidden
+            Label #19 "Advanced" [28,10 194x16] hidden
+    Scroll #20 [0,0 420x480]
+      Label #21 "Startup" [10,24 52x16]
+      Surface #22 [12,52 396x159]
+      Surface #23 [12,24 0x0] hidden
+      Label #24 "Language" [12,24 0x0] hidden
+      Label #25 "Language" [26,52 0x0] hidden
+      Label #26 "Language" [24,69 65x16]
+      Select #27 [299,60 95x34] selected=0
+      Divider #28 [26,102 382x1]
+      Surface #29 [12,24 0x0] hidden
+      Label #30 "Start page" [12,24 0x0] hidden
+      Label #31 "Start page" [26,103 0x0] hidden
+      Label #32 "Start page" [24,120 68x16]
+      Surface #33 [198,111 196x34]
+        Surface #34 [2,7 65x20]
+          Label #35 "Home" [12,2 41x16]
+        Surface #36 [67,7 71x20]
+          Label #37 "Recent" [12,2 47x16]
+        Surface #38 [138,7 56x20]
+          Label #39 "New" [12,2 32x16]
+      Divider #40 [26,153 382x1]
+      Surface #41 [12,24 0x0] hidden
+      Label #42 "Open at login" [12,24 0x0] hidden
+      Label #43 "Open at login" [26,154 0x0] hidden
+      Label #44 "Open at login" [24,167 87x16]
+      Switch #45 [348,162 46x26] checked
+      Label #46 "Start in the background when you sign in." [24,190 372x13]
+      Label #47 "Start in the background when you sign in." [12,24 0x0] hidden
+      Label #48 "Updates" [10,235 58x16]
+      Surface #49 [12,263 396x230]
+      Surface #50 [12,24 0x0] hidden
+      Label #51 "Check automatically" [12,24 0x0] hidden
+      Label #52 "Check automatically" [26,267 0x0] hidden
+      Label #53 "Check automatically" [24,280 130x16]
+      Switch #54 [348,275 46x26] checked
+      Divider #55 [26,313 382x1]
+      Surface #56 [12,24 0x0] hidden
+      Label #57 "Channel" [12,24 0x0] hidden
+      Label #58 "Channel" [26,314 0x0] hidden
+      Label #59 "Channel" [24,330 56x16]
+      RadioGroup #60 [323,322 74x112] selected=0
+      Divider #61 [26,442 382x1]
+      Surface #62 [12,24 0x0] hidden
+      Label #63 "Last checked" [12,24 0x0] hidden
+      Label #64 "Last checked" [26,443 0x0] hidden
+      Label #65 "Last checked" [24,460 86x16]
+      Label #66 "Today, 09:41" [213,460 82x16]
+      Button #67 "Check Now" [299,451 95x34]
+      Label #68 "Updates are downloaded in the background." [24,505 228x13]

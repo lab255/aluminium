@@ -1,0 +1,7 @@
+platform accent #007AFF
+window 1 "Counter" 360x220
+  Scroll #1 [0,0 360x220]
+    Label #2 "3" [170,73 20x30]
+    Button #3 "−1" [100,123 39x24]
+    Button #4 "Reset" [151,123 59x24]
+    Button #5 "+1" [222,123 39x24]

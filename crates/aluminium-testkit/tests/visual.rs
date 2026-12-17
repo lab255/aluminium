@@ -21,10 +21,12 @@
 //! | `ALUMINIUM_VISUAL_GATE` | `1`: exit 1 when a scene differs or has no baseline, or no scene was compared with one; `0`: report differences only. Unset, headless runs gate and native ones do not |
 //! | `ALUMINIUM_VISUAL_REVISION` | the commit captured, recorded in the report's `manifest.txt` for `tests/visual/bless-headless.sh` (CI sets it) |
 //! | `ALUMINIUM_BLESS` | `1`: write every capture as the new baseline (and, in a full headless run, delete the baselines of no scene) |
+//! | `ALUMINIUM_VISUAL_SCALE` | a backing scale (`2`) every scene's window is moved to before its steps: a report-only run into `<image>@<scale>x` with no baselines, for the scale review (a 1x display renders 1x pixels on macOS) |
 //!
 //! Arguments filter scenes by substring; `--list` lists them; `--repeat N`
-//! captures them N times headless and fails unless every run's layouts are
-//! identical; `--tune` runs
+//! captures them N times and fails unless every run's layouts are
+//! identical to the first's and, natively, its pixels within the
+//! tolerance (it lists the ones that are not bit-identical); `--tune` runs
 //! the tolerance calibration (an unchanged scene captured ten times must
 //! pass against its first capture; a one-point padding change must fail on
 //! both layout and pixels).
@@ -198,25 +200,48 @@ fn scenario(spec: &SceneSpec) -> Scenario {
     s.capture(spec.name.clone())
 }
 
-/// Run a scene on `target`: the requested appearance first, then the
-/// scene, so that whatever its steps open is drawn in that appearance, as
-/// for a user whose system is dark. (AppKit keeps the picture of a context
-/// menu from its opening: switched afterwards, the dark scene had a light
-/// menu.) The switch is a scenario of its own, so a step keeps its number
-/// in both appearances, which the expected-failure lists name.
+/// Run a scene on `target`: the requested appearance (and the
+/// [`variant_scale`]) first, then the scene, so that whatever its steps
+/// open is drawn in that appearance, as for a user whose system is dark.
+/// (AppKit keeps the picture of a context menu from its opening: switched
+/// afterwards, the dark scene had a light menu.) The switch is a scenario
+/// of its own, so a step keeps its number in both appearances and at
+/// every scale, which the expected-failure lists name.
 #[allow(clippy::result_large_err)] // as `run`, whose result it returns
 fn run_scene(
     spec: &SceneSpec,
     scenario: &Scenario,
     target: &mut impl ScenarioTarget,
 ) -> Result<aluminium_testkit::Report, aluminium_testkit::ScenarioError> {
-    if spec.appearance != Appearance::Light {
+    let scale = variant_scale().ok().flatten();
+    if spec.appearance != Appearance::Light || scale.is_some() {
         let mut switch = (spec.build)();
         switch.name = spec.name.clone();
         switch.steps.clear();
-        run(&switch.system_appearance(spec.appearance), target)?;
+        if spec.appearance != Appearance::Light {
+            switch = switch.system_appearance(spec.appearance);
+        }
+        if let Some(scale) = scale {
+            switch = switch.scale(scale);
+        }
+        run(&switch, target)?;
     }
     run(scenario, target)
+}
+
+/// `ALUMINIUM_VISUAL_SCALE`: the backing scale of a scale-review run, or
+/// `None` for the gated run at the display's own scale.
+fn variant_scale() -> Result<Option<f32>, String> {
+    match std::env::var("ALUMINIUM_VISUAL_SCALE") {
+        Err(_) => Ok(None),
+        Ok(text) if text.trim().is_empty() => Ok(None),
+        Ok(text) => match text.trim().parse::<f32>() {
+            Ok(scale) if (1.0..=4.0).contains(&scale) => Ok(Some(scale)),
+            _ => Err(format!(
+                "ALUMINIUM_VISUAL_SCALE={text:?}: use a backing scale from 1 to 4"
+            )),
+        },
+    }
 }
 
 // ---- the child -------------------------------------------------------------
@@ -468,6 +493,23 @@ fn parent() -> i32 {
             return 2;
         }
     };
+    // A scale-review run: its own output directory and no baselines, so
+    // every scene is `new`, and nothing is gated or blessed.
+    let scale = match variant_scale() {
+        Ok(scale) => scale,
+        Err(e) => {
+            eprintln!("visual snapshots: {e}");
+            return 2;
+        }
+    };
+    let (image, gate) = match scale {
+        Some(scale) => (format!("{image}@{scale}x"), false),
+        None => (image, gate),
+    };
+    if scale.is_some() && std::env::var_os("ALUMINIUM_BLESS").is_some() {
+        eprintln!("visual snapshots: a scale-review run keeps no baselines (ALUMINIUM_BLESS)");
+        return 2;
+    }
     let actual = target_dir().join("visual").join(&image);
     if let Err(e) = visual::reset_output_dir(&actual, &outputs(&all)) {
         eprintln!("visual snapshots: {e}");
@@ -483,10 +525,6 @@ fn parent() -> i32 {
         .filter(|s| filters.is_empty() || filters.iter().any(|f| s.name.contains(f.as_str())))
         .collect();
     if let Some(runs) = repeat {
-        if mode != Mode::Headless {
-            eprintln!("visual snapshots: --repeat compares headless layouts; natively use --tune");
-            return 2;
-        }
         return repeated(&chosen, &actual, runs);
     }
     println!(
@@ -524,8 +562,8 @@ fn parent() -> i32 {
         errors += 1;
     }
     // A baseline nothing compares any more would look like coverage.
-    if mode == Mode::Headless && filters.is_empty() {
-        for file in visual::orphans(&baselines, &every_name) {
+    if filters.is_empty() && scale.is_none() {
+        for file in visual::orphans(&baselines, &every_name, mode == Mode::Native) {
             let path = baselines.join(&file);
             if bless {
                 match std::fs::remove_file(&path) {
@@ -693,26 +731,31 @@ fn parent() -> i32 {
     i32::from(fails)
 }
 
-/// Capture `scenes` headless `runs` times; every run's layouts must be the
-/// first run's, byte for byte ([`visual::repeated`]).
+/// Capture `scenes` `runs` times; every run's layouts must be the first
+/// run's, byte for byte, and natively its pixels within the tolerance of
+/// the first run's ([`visual::repeated`]). Pixels that differ within the
+/// tolerance are listed too: a steady capture is bit-identical, and noise
+/// is fixed in the capture, not absorbed by the tolerance.
 fn repeated(scenes: &[SceneSpec], actual: &Path, runs: usize) -> i32 {
     let names: Vec<String> = scenes.iter().map(|s| s.name.clone()).collect();
-    let different = match visual::repeated(&names, actual, runs, spawn) {
-        Ok(different) => different,
+    let found = match visual::repeated(&names, actual, runs, &Tolerance::default(), spawn) {
+        Ok(found) => found,
         Err(e) => {
             println!("{e}");
             return 1;
         }
     };
-    for line in &different {
+    for line in found.different.iter().chain(&found.inexact) {
         println!("{line}");
     }
     println!(
-        "visual repeat: {runs} runs of {} scenes, {} layouts differ from the first run",
+        "visual repeat: {runs} runs of {} scenes, {} captures differ from the first run, \
+         {} more are within the tolerance but not identical",
         names.len(),
-        different.len()
+        found.different.len(),
+        found.inexact.len()
     );
-    i32::from(!different.is_empty() || names.is_empty())
+    i32::from(!found.different.is_empty() || names.is_empty())
 }
 
 fn first_line(text: &str) -> &str {

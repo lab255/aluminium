@@ -1,0 +1,23 @@
+platform accent #007AFF
+window 1 "Temperature" 440x220
+  Scroll #1 [0,0 440x220]
+    Surface #2 [20,20 400x56]
+    Surface #3 [20,20 0x0] hidden
+    Label #4 "Celsius" [38,24 48x16]
+    Label #5 "Celsius" [92,20 0x0] hidden
+    Label #6 "Celsius" [92,20 0x0] hidden
+    TextInput #7 "100" [92,20 328x24] focused
+    Label #8 "" [92,20 0x0] hidden
+    Label #9 "" [20,20 0x0] hidden
+    Divider #10 [20,44 0x0] hidden
+    Surface #11 [20,20 0x0] hidden
+    Label #12 "Fahrenheit" [18,56 68x16]
+    Label #13 "Fahrenheit" [92,52 0x0] hidden
+    Label #14 "Fahrenheit" [92,52 0x0] hidden
+    TextInput #15 "212" [92,52 328x24]
+    Label #16 "" [92,52 0x0] hidden
+    Label #17 "" [20,20 0x0] hidden
+    Button #18 "0 °C" [143,96 51x24]
+    Button #19 "100 °C" [206,96 66x24]
+    Button #20 "98.6 °F" [284,96 69x24]
+    Button #21 "−40°" [365,96 55x24]
