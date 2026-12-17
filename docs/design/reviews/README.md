@@ -5,6 +5,10 @@ platform: `<wave>-<platform>.md` (`wave5-macos.md`, `wave5-linux.md`,
 `wave5-windows.md`). The design lead (Fable) writes them at each wave gate;
 the owner signs off on the contact sheets and these reports.
 
+**Wave 5:** [summary](wave5-summary.md) (pass counts, the five worst findings
+and the gate verdict) · [macOS](wave5-macos.md) · [Linux](wave5-linux.md) ·
+[Windows](wave5-windows.md).
+
 ## Inputs
 
 - **Fresh captures of every scene on every platform**: the native goldens
