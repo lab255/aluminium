@@ -1,0 +1,22 @@
+platform accent not reported
+platform font Adwaita Sans 11
+window 1 "Todos" 400x520
+  Scroll #1 [0,0 400x520]
+    TextInput #2 "" [12,24 321x34]
+    Button #3 "Add" [339,24 49x34] disabled
+    Surface #4 [12,64 376x392]
+      Scroll #5 [0,0 376x392]
+        Surface #11 [2,2 372x54]
+          Label #12 "Buy milk" [6,19 291x16]
+          Checkbox #13 "Done" [303,14 63x26] checked
+        Surface #14 [2,56 372x54]
+          Label #15 "Walk the dog" [6,19 291x16]
+          Checkbox #16 "Done" [303,14 63x26] unchecked
+        Surface #17 [2,110 372x54]
+          Label #18 "Call the plumber" [6,19 291x16]
+          Checkbox #19 "Done" [303,14 63x26] unchecked
+      Image #6 [160,143 56x56] hidden
+      Label #7 "Nothing to Do" [126,205 124x22] hidden
+      Label #8 "Add a task above to get started." [88,233 200x16] hidden
+    Label #9 "2 todos left" [10,471 74x16]
+    Button #10 "Clear Completed" [260,462 128x34]

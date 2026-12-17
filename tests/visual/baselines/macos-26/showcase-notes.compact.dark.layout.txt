@@ -1,0 +1,60 @@
+platform accent #007AFF
+window 1 "Notes — Work" 400x480
+  SplitView #1 [0,0 400x456]
+    Surface #2 [0,0 220x616] hidden
+      Surface #3 [0,0 220x584] hidden
+        Scroll #4 [0,0 220x584] hidden
+          Label #5 "Library" [4,4 212x13] hidden
+          Surface #6 [4,23 212x116] hidden
+            Surface #7 [2,2 208x28] hidden
+              Image #8 [8,6 16x16] hidden
+              Label #9 "All Notes" [32,6 138x16] hidden
+              Surface #10 [178,6 22x17] hidden
+                Label #11 "11" [4,2 14x13] hidden
+            Surface #12 [2,30 208x28] hidden
+              Image #13 [8,6 16x16] hidden
+              Label #14 "Work" [32,6 141x16] hidden
+              Surface #15 [181,6 19x17] hidden
+                Label #16 "5" [4,2 11x13] hidden
+            Surface #17 [2,58 208x28] hidden
+              Image #18 [8,6 16x16] hidden
+              Label #19 "Personal" [32,6 141x16] hidden
+              Surface #20 [181,6 19x17] hidden
+                Label #21 "4" [4,2 11x13] hidden
+            Surface #22 [2,86 208x28] hidden
+              Image #23 [8,6 16x16] hidden
+              Label #24 "Recipes" [32,6 141x16] hidden
+              Surface #25 [181,6 19x17] hidden
+                Label #26 "2" [4,2 11x13] hidden
+          Surface #27 [4,145 212x32] hidden
+            Surface #28 [2,2 208x28] hidden
+              Image #29 [8,6 16x16] hidden
+              Label #30 "Trash" [32,6 141x16] hidden
+              Surface #31 [181,6 19x17] hidden
+                Label #32 "0" [4,2 11x13] hidden
+      Button #33 "New Folder" [4,588 93x24] hidden
+    Label #63 "Work" [10,4 380x16]
+    Surface #64 [0,36 400x420]
+      Scroll #65 [0,0 400x420]
+        Surface #66 [2,2 396x34]
+          Label #67 "Design review" [8,2 380x16]
+          Label #68 "Yesterday · Agenda for Thursday" [8,18 380x14]
+        Surface #69 [2,36 396x34]
+          Label #70 "Release notes" [8,2 380x16]
+          Label #71 "Mon · Draft of the 0.4 notes: shell components, platform defaults, the gallery." [8,18 380x14]
+        Surface #72 [2,70 396x34]
+          Label #73 "Offsite ideas" [8,2 380x16]
+          Label #74 "3 Dec · A boat. No laptops. Someone else cooks." [8,18 380x14]
+        Surface #75 [2,104 396x34]
+          Label #76 "Hiring loop" [8,2 380x16]
+          Label #77 "26 Nov · Two design engineers, one Windows specialist." [8,18 380x14]
+        Surface #78 [2,138 396x34]
+          Label #79 "Quarterly goals" [8,2 380x16]
+          Label #80 "2 Nov · Ship wave 4. Bindings for Node and Bun. Fewer flaky tests." [8,18 380x14]
+      Image #81 [0,0 0x0] hidden
+      Label #82 "No Notes" [0,0 0x0] hidden
+      Label #83 "Notes in this folder appear here." [0,0 0x0] hidden
+      Button #84 "New Note" [0,0 0x0] hidden
+  Surface #60 [0,456 400x24]
+    Label #61 "5 notes" [12,4 50x16]
+    Label #62 "Edited 12 December 2026" [226,4 162x16]

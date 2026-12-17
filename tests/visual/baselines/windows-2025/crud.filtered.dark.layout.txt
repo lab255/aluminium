@@ -1,0 +1,17 @@
+platform accent #0078D4
+window 1 "Contacts" 640x440
+  Scroll #1 [0,0 640x440]
+    Surface #2 [24,24 285x34]
+      TextInput #3 "Muster" [8,4 269x26]
+    Surface #4 [24,66 285x350]
+      Scroll #5 [0,0 285x350]
+        Surface #10 [2,2 264x40]
+          Label #11 "Erika Mustermann" [8,11 248x19]
+        Surface #12 [2,42 264x40]
+          Label #13 "Max Mustermann" [8,11 248x19]
+      Label #16 "No Results" [0,0 0x0] hidden
+      Label #17 "No surname starts with that." [0,0 0x0] hidden
+    Label #18 "No Contact Selected" [369,173 200x27]
+    Label #19 "Select a contact to edit it." [391,208 156x19]
+    Surface #20 [417,235 105x32]
+      Label #21 "New Contact" [12,7 81x19]

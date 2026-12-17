@@ -2,12 +2,12 @@ platform accent not reported
 platform font Adwaita Sans 11
 window 1 "Settings" 480x360
   Scroll #1 [0,0 480x360]
-    Label #2 "Account" [12,12 456x22]
-    Label #3 "Name" [12,49 103x16]
-    TextInput #4 "" [121,40 347x34]
-    Label #5 "Email address" [12,89 103x16]
-    TextInput #6 "" [121,80 347x34]
-    Label #7 "Website" [12,129 103x16]
-    TextInput #8 "" [121,120 347x34]
-    Checkbox #9 "Send me product news" [12,160 456x16] unchecked
-    Label #10 "Your address is never shown to other people." [12,182 456x16]
+    Label #2 "Account" [10,24 460x22]
+    Label #3 "Name" [10,61 103x16]
+    TextInput #4 "" [117,52 351x34]
+    Label #5 "Email address" [10,101 103x16]
+    TextInput #6 "" [117,92 351x34]
+    Label #7 "Website" [10,141 103x16]
+    TextInput #8 "" [117,132 351x34]
+    Checkbox #9 "Send me product news" [9,172 462x26] unchecked
+    Label #10 "Your address is never shown to other people." [10,204 460x16]

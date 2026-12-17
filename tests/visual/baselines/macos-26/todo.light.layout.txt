@@ -1,0 +1,12 @@
+platform accent #007AFF
+window 1 "Todos" 400x520
+  Scroll #1 [0,0 400x520]
+    TextInput #2 "" [20,20 303x24]
+    Button #3 "Add" [331,20 49x24] disabled
+    Surface #4 [20,52 360x416]
+      Scroll #5 [0,0 0x0] hidden
+      Image #6 [154,158 52x52]
+      Label #7 "Nothing to Do" [125,216 110x20]
+      Label #8 "Add a task above to get started." [81,242 198x16]
+    Label #9 "0 todos left" [18,480 74x16]
+    Button #10 "Clear Completed" [254,476 126x24] disabled

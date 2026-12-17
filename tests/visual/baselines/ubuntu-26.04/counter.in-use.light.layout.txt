@@ -1,0 +1,8 @@
+platform accent not reported
+platform font Adwaita Sans 11
+window 1 "Counter" 360x220
+  Scroll #1 [0,0 360x220]
+    Label #2 "3" [170,64 21x35]
+    Button #3 "−1" [107,123 38x34]
+    Button #4 "Reset" [151,123 59x34]
+    Button #5 "+1" [216,123 38x34]
