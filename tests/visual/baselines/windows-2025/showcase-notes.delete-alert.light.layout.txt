@@ -78,6 +78,7 @@ window 1 "Notes — Work" 1000x640
     TextInput #76 "Design review" [8,1 294x37]
   TextArea #77 "Agenda for Thursday\n- Wave 4 captures\n- Fluent flip\n- Open questions" [666,96 310x493]
   Surface #78 [0,613 1000x27]
-    Label #79 "5 notes" [16,4 48x19]
-    Label #80 "Edited 12 December 2026" [825,4 159x19]
+    Surface #79 [0,0 1000x1]
+    Label #80 "5 notes" [16,4 48x19]
+    Label #81 "Edited 12 December 2026" [825,4 159x19]
   alert "Delete “Design review”?"

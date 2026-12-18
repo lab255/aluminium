@@ -77,5 +77,6 @@ window 1 "Feedback" 960x640
       Label #237 "Select an item to see its details." [457,740 197x16]
       Label #238 "Status bar" [18,836 703x16]
       Surface #239 [20,858 699x22]
-        Label #240 "12 items" [12,4 48x14]
-        Label #241 "Synced" [644,4 43x14]
+        Surface #240 [0,0 699x1]
+        Label #241 "12 items" [12,4 48x14]
+        Label #242 "Synced" [644,4 43x14]

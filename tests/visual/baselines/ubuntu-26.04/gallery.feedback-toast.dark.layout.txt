@@ -78,8 +78,9 @@ window 1 "Feedback" 960x640
       Label #237 "Select an item to see its details." [423,800 199x16]
       Label #238 "Status bar" [58,897 604x16]
       Surface #239 [60,897 0x0] hidden
-        Label #240 "12 items" [0,0 0x0] hidden
-        Label #241 "Synced" [0,0 0x0] hidden
-  Surface #242 [392,570 176x50]
-    Label #243 "Note deleted" [14,17 84x16]
-    Button #244 "Undo" [104,8 58x34]
+        Surface #240 [0,0 0x0] hidden
+        Label #241 "12 items" [0,0 0x0] hidden
+        Label #242 "Synced" [0,0 0x0] hidden
+  Surface #243 [392,570 176x50]
+    Label #244 "Note deleted" [14,17 84x16]
+    Button #245 "Undo" [104,8 58x34]

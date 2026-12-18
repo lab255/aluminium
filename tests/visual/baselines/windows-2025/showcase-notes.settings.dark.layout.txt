@@ -77,51 +77,52 @@ window 1 "Notes — Work" 1000x640
   Surface #75 [666,48 310x40] hidden
     TextInput #76 "Design review" [8,1 294x37] hidden
   TextArea #77 "Agenda for Thursday\n- Wave 4 captures\n- Fluent flip\n- Open questions" [666,96 310x493] hidden
-  Scroll #81 [321,0 679x345]
-    Label #82 "Settings" [24,24 631x37]
-    Surface #83 [24,69 631x32]
-      Surface #84 [0,0 100x32]
-        Shape #85 [12,6 16x16]
-        Label #86 "General" [32,4 56x19]
-        Surface #87 [42,25 16x3]
-      Surface #88 [102,0 82x32]
-        Shape #89 [12,6 16x16]
-        Label #90 "Editor" [32,4 38x19]
-        Surface #91 [33,25 16x3]
-    Surface #92 [24,109 0x0] hidden
-    Surface #93 [24,109 631x68]
-    Label #94 "Default folder" [24,109 0x0] hidden
-    Label #95 "Default folder" [40,111 0x0] hidden
-    Label #96 "Default folder" [40,133 85x19]
-    Surface #97 [559,127 80x32]
-      Label #98 "Work" [12,7 34x19]
-      Shape #99 [54,9 14x14]
-    Divider #100 [24,177 0x0] hidden
-    Surface #101 [24,181 631x68]
-    Label #102 "Sort notes by" [24,109 0x0] hidden
-    Label #103 "Sort notes by" [40,183 0x0] hidden
-    Label #104 "Sort notes by" [40,205 84x19]
-    Surface #105 [520,199 119x32]
-      Label #106 "Date Edited" [12,7 73x19]
-      Shape #107 [93,9 14x14]
-    Divider #108 [24,249 0x0] hidden
-    Surface #109 [24,253 631x68]
-    Label #110 "Confirm before deleting" [24,109 0x0] hidden
-    Label #111 "Confirm before deleting" [40,259 0x0] hidden
-    Label #112 "Confirm before deleting" [40,278 147x19]
-    Surface #113 [591,275 48x24]
-      Surface #114 [0,0 48x24]
-        Surface #115 [26,2 20x20]
-    Surface #116 [24,109 0x0] hidden
+  Scroll #82 [321,0 679x345]
+    Label #83 "Settings" [24,24 631x37]
+    Surface #84 [24,69 631x32]
+      Surface #85 [0,0 100x32]
+        Shape #86 [12,6 16x16]
+        Label #87 "General" [32,4 56x19]
+        Surface #88 [42,25 16x3]
+      Surface #89 [102,0 82x32]
+        Shape #90 [12,6 16x16]
+        Label #91 "Editor" [32,4 38x19]
+        Surface #92 [33,25 16x3]
+    Surface #93 [24,109 0x0] hidden
+    Surface #94 [24,109 631x68]
+    Label #95 "Default folder" [24,109 0x0] hidden
+    Label #96 "Default folder" [40,111 0x0] hidden
+    Label #97 "Default folder" [40,133 85x19]
+    Surface #98 [559,127 80x32]
+      Label #99 "Work" [12,7 34x19]
+      Shape #100 [54,9 14x14]
+    Divider #101 [24,177 0x0] hidden
+    Surface #102 [24,181 631x68]
+    Label #103 "Sort notes by" [24,109 0x0] hidden
+    Label #104 "Sort notes by" [40,183 0x0] hidden
+    Label #105 "Sort notes by" [40,205 84x19]
+    Surface #106 [520,199 119x32]
+      Label #107 "Date Edited" [12,7 73x19]
+      Shape #108 [93,9 14x14]
+    Divider #109 [24,249 0x0] hidden
+    Surface #110 [24,253 631x68]
+    Label #111 "Confirm before deleting" [24,109 0x0] hidden
+    Label #112 "Confirm before deleting" [40,259 0x0] hidden
+    Label #113 "Confirm before deleting" [40,278 147x19]
+    Surface #114 [591,275 48x24]
+      Surface #115 [0,0 48x24]
+        Surface #116 [26,2 20x20]
     Surface #117 [24,109 0x0] hidden
-    Label #118 "Text size" [24,109 0x0] hidden
+    Surface #118 [24,109 0x0] hidden
     Label #119 "Text size" [24,109 0x0] hidden
     Label #120 "Text size" [24,109 0x0] hidden
-    Surface #121 [24,109 0x0] hidden
-      Surface #122 [0,0 0x0] hidden
+    Label #121 "Text size" [24,109 0x0] hidden
+    Surface #122 [24,109 0x0] hidden
       Surface #123 [0,0 0x0] hidden
       Surface #124 [0,0 0x0] hidden
-    Label #125 "14 pt" [24,109 0x0] hidden
+      Surface #125 [0,0 0x0] hidden
+    Label #126 "14 pt" [24,109 0x0] hidden
   Surface #78 [0,613 1000x27]
-    Label #79 "" [16,4 2x19]
-    Label #80 "" [982,4 2x19]
+    Surface #79 [0,0 1000x1]
+    Label #80 "" [16,4 2x19]
+    Label #81 "" [982,4 2x19]
