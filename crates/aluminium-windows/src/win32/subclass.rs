@@ -213,8 +213,9 @@ unsafe fn edit_subclass(
                 unsafe { centre_line(hwnd, msg, lparam, result) }
             }
             // Without WS_VSCROLL an EDIT's own wheel handling is not to be
-            // relied on: scroll it by the user's lines per notch, keeping
-            // the remainder of small (touchpad) deltas.
+            // relied on: scroll it by the user's lines per notch (a screen
+            // for "one screen at a time"), keeping the remainder of small
+            // (touchpad) deltas. Classic bars scroll the same way.
             WM_MOUSEWHEEL if is_multiline(hwnd) => {
                 wheel_lines(hwnd, wparam);
                 LRESULT(0)
@@ -335,10 +336,11 @@ fn wheel_lines(edit: HWND, wparam: WPARAM) {
     use windows::Win32::UI::Controls::EM_LINESCROLL;
     use windows::Win32::UI::WindowsAndMessaging::{GetPropW, SetPropW, WHEEL_DELTA};
     let delta = (wparam.0 >> 16) as u16 as i16 as i32;
-    let per_notch = match super::procs::wheel_scroll_lines() {
-        u32::MAX => 3, // "a screen at a time": a few lines, as the EDIT does
-        n => n.min(100) as i32,
-    };
+    let mut client = RECT::default();
+    // SAFETY: a plain query; client is valid for writes.
+    let _ = unsafe { GetClientRect(edit, &mut client) };
+    let visible = (client.bottom - client.top) / line_height(edit).unwrap_or(16).max(1);
+    let per_notch = lines_per_notch(super::procs::wheel_scroll_lines(), visible);
     // SAFETY: plain properties of a live window, removed with it by the
     // system; plain messages.
     unsafe {
@@ -354,6 +356,16 @@ fn wheel_lines(edit: HWND, wparam: WPARAM) {
                 Some(LPARAM(-lines as isize)),
             );
         }
+    }
+}
+
+/// Lines a text area scrolls per wheel notch: the user's setting, or for
+/// "one screen at a time" (`u32::MAX`) the lines in view less one, so a
+/// line of context stays, as a page key does.
+fn lines_per_notch(setting: u32, visible: i32) -> i32 {
+    match setting {
+        u32::MAX => (visible - 1).max(1),
+        n => n.min(100) as i32,
     }
 }
 
@@ -585,5 +597,19 @@ pub(super) unsafe extern "system" fn text_area_proc(
             dwrefdata,
             OnEnter::Stock,
         )
+    }
+}
+
+#[cfg(test)]
+mod wheel_tests {
+    use super::lines_per_notch;
+
+    /// "One screen at a time" scrolls a screen, not three lines.
+    #[test]
+    fn a_page_setting_scrolls_a_screen_of_lines() {
+        assert_eq!(lines_per_notch(u32::MAX, 12), 11);
+        assert_eq!(lines_per_notch(u32::MAX, 1), 1);
+        assert_eq!(lines_per_notch(3, 12), 3);
+        assert_eq!(lines_per_notch(500, 12), 100);
     }
 }

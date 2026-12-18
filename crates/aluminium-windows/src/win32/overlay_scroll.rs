@@ -39,14 +39,15 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetCapture, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+    EnableWindow, GetCapture, IsWindowEnabled, ReleaseCapture, SetCapture, TrackMouseEvent,
+    TME_LEAVE, TRACKMOUSEEVENT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, GetClientRect, GetCursorPos, GetParent, GetPropW, GetWindow,
     GetWindowRect, IsWindowVisible, RemovePropW, SendMessageW, SetPropW, SetWindowPos, GW_HWNDPREV,
-    HWND_TOP, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
-    WINDOW_EX_STYLE, WM_CAPTURECHANGED, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_PAINT, WS_CHILD, WS_CLIPSIBLINGS,
+    HWND_TOP, SET_WINDOW_POS_FLAGS, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SWP_SHOWWINDOW, WINDOW_EX_STYLE, WM_CAPTURECHANGED, WM_ERASEBKGND,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WS_CHILD, WS_CLIPSIBLINGS,
 };
 
 /// The indicator's window class.
@@ -99,6 +100,25 @@ pub(super) fn thumb(extent: Extent, track: i32, min: i32) -> (i32, i32) {
     let at = extent.offset.clamp(0, extent.range());
     let start = (room as i64 * at as i64 / extent.range().max(1) as i64) as i32;
     (start, length)
+}
+
+/// Pixels kept clear at each end of the track: the inset, and for a text
+/// area its frame (`field_frame.rs`), which the indicator stays inside.
+/// Painting and dragging both measure the track this way.
+pub(super) fn track_ends(kind: WidgetKind, s: f32) -> i32 {
+    let px = |pt: f32| (pt * s).round() as i32;
+    px(INSET)
+        + if kind == WidgetKind::TextArea {
+            px(4.0)
+        } else {
+            0
+        }
+}
+
+/// The length of the track the thumb runs along in a target `height`
+/// pixels tall.
+fn track_length(kind: WidgetKind, s: f32, height: i32) -> i32 {
+    (height - 2 * track_ends(kind, s)).max(0)
 }
 
 /// The position a drag of `dy` pixels from `from` reaches.
@@ -297,9 +317,10 @@ pub(super) fn update(shared: &Rc<Shared>, id: WidgetId) {
             },
         ];
         MapWindowPoints(None, Some(parent), &mut pts);
-        let prev = GetWindow(target, GW_HWNDPREV)
-            .ok()
-            .filter(|p| *p != indicator);
+        // Directly above the target: after the window above it, or first
+        // when it is the topmost (never above a scrim or anything else
+        // covering the target).
+        let prev = GetWindow(target, GW_HWNDPREV).ok();
         (
             RECT {
                 left: pts[0].x,
@@ -312,14 +333,8 @@ pub(super) fn update(shared: &Rc<Shared>, id: WidgetId) {
     };
     let wide = prop(indicator, HOT) != 0 || unsafe { GetCapture() } == indicator;
     let width = px(if wide { WIDE } else { THIN }).max(2);
-    // A text area's frame (`field_frame.rs`) is part of it: stay inside.
-    let ends = px(INSET)
-        + if kind == WidgetKind::TextArea {
-            px(4.0)
-        } else {
-            0
-        };
-    let track = (rect.bottom - rect.top - 2 * ends).max(0);
+    let ends = track_ends(kind, s);
+    let track = track_length(kind, s, rect.bottom - rect.top);
     let (start, length) = thumb(extent, track, px(MIN_LENGTH));
     let x = rect.right
         - px(INSET)
@@ -336,15 +351,26 @@ pub(super) fn update(shared: &Rc<Shared>, id: WidgetId) {
         let mut was = RECT::default();
         let _ = GetClientRect(indicator, &mut was);
         let resized = was.right != width || was.bottom != length;
+        let (after, keep) = match after {
+            Some(above) if above == indicator => (None, SWP_NOZORDER),
+            Some(above) => (Some(above), SET_WINDOW_POS_FLAGS(0)),
+            None => (Some(HWND_TOP), SET_WINDOW_POS_FLAGS(0)),
+        };
         let _ = SetWindowPos(
             indicator,
-            Some(after.unwrap_or(HWND_TOP)),
+            after,
             x,
             y,
             width,
             length,
-            SWP_SHOWWINDOW | SWP_NOACTIVATE,
+            SWP_SHOWWINDOW | SWP_NOACTIVATE | keep,
         );
+        // A disabled target (or a window an alert disabled) takes no
+        // input through its thumb either: a disabled window is not hit.
+        let usable = super::procs::usable(target);
+        if IsWindowEnabled(indicator).as_bool() != usable {
+            let _ = EnableWindow(indicator, usable);
+        }
         if resized {
             let region = CreateRoundRectRgn(0, 0, width + 1, length + 1, width, width);
             SetWindowRgn(indicator, Some(region), true);
@@ -426,6 +452,9 @@ fn indicator_message(
         }
         WM_LBUTTONDOWN => {
             let (target, kind) = target?;
+            if !super::procs::usable(target) {
+                return Some(LRESULT(0));
+            }
             let mut p = POINT::default();
             // SAFETY: plain queries; p is valid for writes.
             unsafe {
@@ -456,8 +485,9 @@ fn indicator_message(
                         .map_or(96, |d| d.dpi);
                     let mut r = RECT::default();
                     // SAFETY: a plain query.
-                    let _ = unsafe { GetClientRect(target, &mut r) };
-                    (dpi, r.bottom - r.top)
+                    let _ = unsafe { GetWindowRect(target, &mut r) };
+                    let s = dpi as f32 / 96.0;
+                    (dpi, track_length(kind, s, r.bottom - r.top))
                 };
                 let s = dpi as f32 / 96.0;
                 let min = (MIN_LENGTH * s).round() as i32;

@@ -1284,6 +1284,128 @@ fn a_classic_text_area_keeps_its_scroll_bar_inside_the_frame() {
     assert!(dark > 0, "the classic bar {r:?} is painted over");
 }
 
+/// The thumb runs along the track it is painted on: dragged from the top
+/// of that track to its end, it reaches the end of the content.
+#[test]
+fn an_overlay_thumb_dragged_its_whole_track_reaches_the_end() {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SendMessageW, SetCursorPos, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    };
+    let _serial = serial();
+    let driver = start_themed(WindowAppearance::Light, || {
+        Scroll::new((0..40).fold(Column::new().padding(8.0), |c, i| {
+            c.child(Text::new(format!("Row {i}")))
+        }))
+        .into()
+    });
+    let shared = driver.session().shared.clone();
+    let id = nth(&driver, WidgetKind::Scroll, 0);
+    let view = screen_rect(driver.hwnd(id).unwrap());
+    let bar = indicator(&driver, id).expect("an overlay bar");
+    let at = screen_rect(bar);
+    let scale = driver.window_scale(W);
+    let ends = super::overlay_scroll::track_ends(WidgetKind::Scroll, scale);
+    let travel = (view.bottom - ends) - at.bottom;
+    assert!(travel > 0, "no travel: {at:?} in {view:?}");
+    let x = (at.left + at.right) / 2;
+    // SAFETY: the cursor and plain messages to a live window of this
+    // thread; the drag reads the cursor position.
+    unsafe {
+        SetCursorPos(x, at.top + 2).unwrap();
+        SendMessageW(bar, WM_LBUTTONDOWN, None, None);
+        SetCursorPos(x, at.top + 2 + travel).unwrap();
+        SendMessageW(bar, WM_MOUSEMOVE, None, None);
+        SendMessageW(bar, WM_LBUTTONUP, None, None);
+    }
+    let (offset, _, _, max) = super::frames::snapshot_scroll(&shared, id).unwrap();
+    assert_eq!(offset, max, "the whole track reaches {offset} of {max}");
+}
+
+/// The thumb sits directly above its own scroll view: a dialog's scrim
+/// over the window stays above it, and it takes no input there.
+#[test]
+fn an_overlay_thumb_stays_under_a_dialogs_scrim() {
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindow, WindowFromPoint, GW_HWNDPREV};
+    let _serial = serial();
+    let mut driver = start_themed(WindowAppearance::Light, || {
+        Column::new()
+            .child(opener("Open", || {
+                Dialog::new("A question", || Text::new("Inside")).show();
+            }))
+            .child(
+                Scroll::new((0..40).fold(Column::new().padding(8.0), |c, i| {
+                    c.child(Text::new(format!("Row {i}")))
+                }))
+                .grow(),
+            )
+            .into()
+    });
+    let id = nth(&driver, WidgetKind::Scroll, 0);
+    let scroll = driver.hwnd(id).unwrap();
+    let bar = indicator(&driver, id).expect("an overlay bar");
+    let r = screen_rect(bar);
+    let mid = windows::Win32::Foundation::POINT {
+        x: (r.left + r.right) / 2,
+        y: (r.top + r.bottom) / 2,
+    };
+    // SAFETY: plain window-manager queries.
+    unsafe {
+        assert_eq!(WindowFromPoint(mid), bar, "the thumb is not hit");
+        assert_eq!(GetWindow(scroll, GW_HWNDPREV).ok(), Some(bar));
+    }
+    driver.perform(nth(&driver, WidgetKind::Button, 0), NativeAction::Click);
+    driver.pump(SETTLE);
+    // SAFETY: plain window-manager queries.
+    unsafe {
+        assert_eq!(
+            GetWindow(scroll, GW_HWNDPREV).ok(),
+            Some(bar),
+            "the thumb left its scroll view"
+        );
+        assert_ne!(WindowFromPoint(mid), bar, "the thumb is above the scrim");
+    }
+}
+
+/// A disabled text area's thumb takes no input: it is not hit, and a
+/// press on it starts no drag.
+#[test]
+fn a_disabled_text_areas_thumb_takes_no_input() {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetCapture, IsWindowEnabled};
+    use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WindowFromPoint, WM_LBUTTONDOWN};
+    let _serial = serial();
+    let text = (0..40)
+        .map(|i| format!("Line {i}"))
+        .collect::<Vec<_>>()
+        .join("\r\n");
+    let driver = start_themed(WindowAppearance::Light, move || {
+        let notes = signal(text.clone());
+        Column::new()
+            .padding(20.0)
+            .child(
+                TextArea::new()
+                    .bind(notes)
+                    .enabled(false)
+                    .width(240.0)
+                    .height(120.0),
+            )
+            .into()
+    });
+    let id = nth(&driver, WidgetKind::TextArea, 0);
+    let bar = indicator(&driver, id).expect("an overlay bar");
+    let r = screen_rect(bar);
+    let mid = windows::Win32::Foundation::POINT {
+        x: (r.left + r.right) / 2,
+        y: (r.top + r.bottom) / 2,
+    };
+    // SAFETY: plain queries and a plain message to a live window.
+    unsafe {
+        assert!(!IsWindowEnabled(bar).as_bool(), "the thumb is enabled");
+        assert_ne!(WindowFromPoint(mid), bar, "the thumb is hit");
+        SendMessageW(bar, WM_LBUTTONDOWN, None, None);
+        assert_ne!(GetCapture(), bar, "a press started a drag");
+    }
+}
+
 /// R5-W12: a status bar along the window's bottom edge has no box: the
 /// status bar component draws one divider along its top, not the sides
 /// and bottom that lay on the window's frame.
