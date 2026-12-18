@@ -1470,10 +1470,16 @@ pub enum Field {
     /// `Surface`: the opacity the platform composites it with (the native
     /// view's alpha), two decimals.
     Opacity,
+    /// `Scroll` and `TextArea`: the scroll bar presentation the backend
+    /// was given and shows (`Auto`, `Overlay` or `Classic`). A backend
+    /// that honours neither `Overlay` nor `Classic` draws only the
+    /// platform's own bars, so there is nothing to read: its driver
+    /// target takes the reference's value.
+    ScrollBars,
 }
 
 impl Field {
-    pub const ALL: [Field; 8] = [
+    pub const ALL: [Field; 9] = [
         Field::Tooltip,
         Field::Selectable,
         Field::LineLimit,
@@ -1482,6 +1488,7 @@ impl Field {
         Field::ButtonStyle,
         Field::Indeterminate,
         Field::Opacity,
+        Field::ScrollBars,
     ];
 
     pub fn name(self) -> &'static str {
@@ -1494,6 +1501,7 @@ impl Field {
             Field::ButtonStyle => "button_style",
             Field::Indeterminate => "indeterminate",
             Field::Opacity => "opacity",
+            Field::ScrollBars => "scroll_bars",
         }
     }
 }

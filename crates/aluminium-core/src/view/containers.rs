@@ -302,6 +302,17 @@ impl Scroll {
         el.children.push(content.into());
         Self { el }
     }
+
+    /// How the scroll bars show ([`ScrollBars`](crate::protocol::ScrollBars)): the platform's by default
+    /// (Fluent's overlay bars on Windows, which take no room); `Classic` for
+    /// a bar in a gutter of its own beside the content.
+    pub fn scroll_bars(
+        mut self,
+        bars: impl super::IntoReactive<crate::protocol::ScrollBars>,
+    ) -> Self {
+        self.el.push_reactive(bars, Prop::ScrollBars);
+        self
+    }
 }
 element_builder!(Scroll);
 style_methods!(Scroll);

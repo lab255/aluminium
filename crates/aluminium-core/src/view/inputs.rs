@@ -250,6 +250,24 @@ impl TextArea {
         }
     }
 
+    /// How the scroll bars show ([`ScrollBars`](crate::protocol::ScrollBars)):
+    /// the platform's by default (Fluent's overlay bars on Windows, which
+    /// take no room); `Classic` for a bar in a gutter of its own beside the
+    /// content.
+    ///
+    /// On Windows a text area's bars are fixed when it is created: a native
+    /// `EDIT` reads its scroll bar style once, so a later change is ignored
+    /// (a scroll view follows changes). Query it with
+    /// [`Capabilities::text_area_scroll_bars_after_creation`](crate::Capabilities::text_area_scroll_bars_after_creation),
+    /// and which presentations show as asked with
+    /// [`Capabilities::honours_scroll_bars`](crate::Capabilities::honours_scroll_bars).
+    pub fn scroll_bars(
+        mut self,
+        bars: impl super::IntoReactive<crate::protocol::ScrollBars>,
+    ) -> Self {
+        self.el.push_reactive(bars, Prop::ScrollBars);
+        self
+    }
     /// A plain editor with no frame or background: the text sits on the
     /// content behind it, as a note's body does. Needs
     /// `Capabilities::borderless_text` (else the editor keeps its frame).

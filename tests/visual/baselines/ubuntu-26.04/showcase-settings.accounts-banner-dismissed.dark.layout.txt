@@ -22,7 +22,7 @@ window 1 "Accounts" 820x600
             Label #19 "Advanced" [28,10 194x16]
     Scroll #20 [0,0 579x600]
       Label #74 "Accounts" [10,48 559x16]
-      Surface #75 [12,76 555x182]
+      Surface #75 [12,76 555x222]
         Surface #76 [14,8 527x166]
           Surface #77 [2,2 523x54]
             Image #78 [6,19 16x16]
@@ -37,7 +37,7 @@ window 1 "Accounts" 820x600
             Image #87 [6,19 16x16]
             Label #88 "Family" [28,13 489x16]
             Label #89 "fam@example.com" [28,29 489x13]
-      Button #90 "Add Account…" [12,264 116x34]
+        Button #90 "Add Account…" [14,180 116x34]
       Label #91 "Selected account" [10,322 115x16]
       Surface #92 [12,350 555x203]
       Surface #93 [12,372 0x0] hidden

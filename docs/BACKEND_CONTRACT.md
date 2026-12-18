@@ -230,6 +230,7 @@ debug; ignore in release).
 | `Selected`      | Select, RadioGroup                  | Must not fire `SelectionChanged`; see the select rules below. |
 | `Step`          | NumberInput, Slider                 | NumberInput: arrow-click increment; `1.0` when never applied. Slider: see the slider rules below; `0.0` (every value) when never applied. Must not fire `ValueChanged`. |
 | `MaxRestarts`   | WebView                             | How often in a row a page whose process ended is loaded again; `3` when never applied. See [Web views](#web-views). |
+| `ScrollBars`    | Scroll, TextArea                    | `Auto` (the platform's; Fluent's overlay bars on Windows), `Overlay` or `Classic` (a bar in a gutter of its own); `Auto` when never applied, and for a value the backend does not know. A backend that cannot draw both may treat every value as `Auto`. A measurer reports the gutter per value (`TextMeasurer::scrollbar_inset_for`). Win32 decides a text area's at creation. |
 | `Hidden`        | every kind                          | See the visibility rule below. |
 | `Tooltip`       | every kind                          | Pointer-hover help text; an empty string removes it. |
 | `AccessibilityLabel`, `AccessibilityHelp`, `AccessibilityHidden`, `AccessibilityIdentifier` | every kind | See [Accessibility](#accessibility). |
@@ -314,8 +315,9 @@ preserves aspect ratio and crops — the backend **must clip** the overflow to
 the frame; `Stretch` fills both axes independently.
 
 `Symbol` selects an SF Symbol by name on macOS and iOS and replaces any path
-source; an unknown name renders empty. GTK and Win32 currently render symbols
-empty with explicit TODOs. `ImageTint` colors the symbol on AppKit
+source; an unknown name renders empty. Win32 maps the common SF Symbol names
+to the core's icon drawings (an unmapped name renders empty) and declares
+`symbol_images`. GTK currently renders symbols empty with an explicit TODO. `ImageTint` colors the symbol on AppKit
 (hierarchical rendering is acceptable); without it AppKit uses
 `secondaryLabelColor`. Tint is currently a no-op on GTK, Win32, and iOS.
 
@@ -815,10 +817,13 @@ The measurer is called synchronously during layout; keep it allocation-light
 (cache fonts).
 
 `TextMeasurer::scrollbar_inset` (default `0.0`) reports the width a
-permanent vertical scrollbar steals from a `Scroll` widget's content area.
-Overlay-scroller platforms (macOS, GTK, iOS) keep the default; Win32 returns
-`SM_CXVSCROLL` converted to logical points. The core reserves that gutter
-during layout, so backends must NOT shrink content frames themselves.
+permanent vertical scrollbar steals from a `Scroll` widget's content area,
+and `TextMeasurer::scrollbar_inset_for(ScrollBars)` the same for one
+presentation (default: `scrollbar_inset`). Overlay-scroller platforms (macOS,
+GTK, iOS) keep the defaults. Win32 draws overlay bars by default (`Auto`,
+`Overlay`: no gutter) and returns `SM_CXVSCROLL` in logical points for
+`Classic`. The core reserves that gutter during layout, so backends must NOT
+shrink content frames themselves.
 
 `TextMeasurer::supports_family` (default `true`) says whether the backend
 renders a `FontFamily`. A backend that skips the setter for some families,
@@ -2463,13 +2468,16 @@ nothing; the headless reference records each message in
 | `standard_menu_bar` | `SetStandardMenuBar`. |
 | `slider_step` | `Prop::Step` on a `Slider`. |
 | `status_item_popover` | A window placed at `WindowPlacement::StatusItem` is shown as the item's popover panel ([Status item popovers](#status-item-popovers)). Without it, a small ordinary window near the item. |
+| `overlay_scroll_bars` | `ScrollBars::Overlay`: a bar over the content's edge that takes no room. Without it `Overlay` shows as `Auto`. |
+| `classic_scroll_bars` | `ScrollBars::Classic`: a bar in a gutter the layout reserves (`scrollbar_inset_for`). Without it `Classic` shows as `Auto`. |
+| `text_area_scroll_bars_after_creation` | A `TextArea`'s `ScrollBars` changed after it is created takes effect. Without it (Win32) a text area keeps the presentation it was created with. `Capabilities::honours_scroll_bars` answers for one presentation. |
 | `drawn_menus` | `MenuPresentation::Drawn` on menus and a toolbar's `overflow` ([How a menu is drawn](#how-a-menu-is-drawn)). No backend has it yet. |
 | `modal_surfaces` | `Prop::Modal`: key equivalents and button roles stay inside the topmost modal surface (keyboard dispatch). |
 | `borderless_text` | `Prop::Borderless` on `TextInput`, `SecureInput` and `TextArea` (see **Borderless text** above). Without it the editor keeps its frame. |
 
 The headless reference claims all of these except `surface_roles`,
 `icons` and `drawn_menus`. It validates all three, but does not claim them, because it draws
-nothing. The wire format is `PROTOCOL_VERSION` 14: version 2 added
+nothing. The wire format is `PROTOCOL_VERSION` 15: version 2 added
 `style` and `subtitle` to `CreateWindow` and `WindowOptions`,
 version 3 (WS-1 Phase D2) added the text-on-accent and selected-text
 colours, the `RadioButton` and `Status` roles, `Prop::Modal` and
@@ -2502,7 +2510,8 @@ the typed overrides of fixed behaviours: `CreateWindow`'s and
 `presentation` and `NativeToolbar`'s `overflow`, and a capability for each
 (the eight before `modal_surfaces` above), and version 14 (wave 5, phase
 5b-7) added `WindowPlacement::StatusItem` and the `status_item_popover`
-capability. A message with any other version is refused
+capability, and version 15 (wave 5, phase 5d-1) added `Prop::ScrollBars`.
+A message with any other version is refused
 with a version error.
 
 ## Window backgrounds

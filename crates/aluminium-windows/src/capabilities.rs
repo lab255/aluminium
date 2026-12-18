@@ -111,5 +111,34 @@ pub(crate) fn declared(alerts: bool, surface_opacity: bool, web_view: bool) -> C
     c.standard_menu_bar = true;
     // `Prop::Step` on a trackbar (`procs::stepped_slider`).
     c.slider_step = true;
+    // Phase 5d-1: SF Symbol names drawn from the core's icon paths
+    // (`images::symbol_icon`); an unmapped name draws nothing, as on
+    // macOS.
+    c.symbol_images = true;
+    // Phase 5d-1: the drawn overlay bar (`overlay_scroll.rs`) and the
+    // classic WS_VSCROLL bar in its gutter. A text area's is fixed when it
+    // is created: an EDIT reads WS_VSCROLL once.
+    c.overlay_scroll_bars = true;
+    c.classic_scroll_bars = true;
+    c.text_area_scroll_bars_after_creation = false;
     c
+}
+
+#[cfg(test)]
+mod tests {
+    use super::declared;
+    use aluminium_core::protocol::ScrollBars;
+
+    /// Phase 5d-1: Win32 draws symbols, honours both scroll bar
+    /// presentations, and says a text area's is fixed at creation.
+    #[test]
+    fn win32_declares_symbols_and_scroll_bar_presentations() {
+        let c = declared(true, true, true);
+        assert!(c.symbol_images);
+        assert!(c.overlay_scroll_bars && c.classic_scroll_bars);
+        assert!(!c.text_area_scroll_bars_after_creation);
+        for bars in [ScrollBars::Auto, ScrollBars::Overlay, ScrollBars::Classic] {
+            assert!(c.honours_scroll_bars(bars), "{bars:?}");
+        }
+    }
 }

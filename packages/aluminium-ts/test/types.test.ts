@@ -242,3 +242,11 @@ Surface().material('wood');
 Text('x').color({ system: 'fuchsia' });
 // @ts-expect-error — a key function returns a string or number.
 List(() => [1], (n) => Text(String(n)), () => ({}));
+// Scroll-bar presentation: a value, or a function a signal is read in.
+const bars = signal<'auto' | 'overlay' | 'classic'>('classic');
+Scroll(Column()).scrollBars('overlay').scrollBars(() => bars.get());
+TextArea().scrollBars('classic').scrollBars(() => bars.get());
+// @ts-expect-error — not a presentation.
+Scroll(Column()).scrollBars('thin');
+// @ts-expect-error — a function returns a presentation.
+TextArea().scrollBars(() => 'thin');

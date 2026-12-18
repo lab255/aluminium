@@ -112,6 +112,7 @@ fn trace_roots(tracer: &mut Tracer, samples: &Samples) -> serde_reflection::Resu
         AlertPresentation,
         StandardMenuBar,
         MenuPresentation,
+        ScrollBars,
         WebViewFailureReason,
         SurfaceRole,
         Icon,

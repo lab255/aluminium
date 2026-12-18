@@ -704,5 +704,6 @@ window 1 "Kit Playground" 1024x661
       Label #702 "7.84 ✓" [0,0 0x0] hidden
       Label #703 "4.5 / 4.5" [0,0 0x0] hidden
   Surface #704 [0,637 1024x24]
-    Label #705 "✓ No contrast issues" [12,4 132x16]
-    Label #706 "" [1008,4 4x16]
+    Surface #705 [0,0 1024x1]
+    Label #706 "✓ No contrast issues" [12,4 132x16]
+    Label #707 "" [1008,4 4x16]

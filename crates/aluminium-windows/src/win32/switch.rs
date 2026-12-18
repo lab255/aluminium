@@ -66,7 +66,7 @@ fn look(shared: &Shared, hwnd: HWND) -> ToggleLook {
         pressed: state & BST_PUSHED != 0,
         focused: state & BST_FOCUS != 0 && ui & UISF_HIDEFOCUS == 0,
         palette,
-        accent: super::appearance::accent(),
+        accent: palette.accent(),
         dpi,
     }
 }

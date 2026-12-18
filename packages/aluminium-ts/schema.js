@@ -2474,9 +2474,10 @@ export const schema = {
     "Modal",
     "FieldChrome",
     "Borderless",
-    "MaxRestarts"
+    "MaxRestarts",
+    "ScrollBars"
   ],
-  "protocolVersion": 14,
+  "protocolVersion": 15,
   "registry": {
     "AccessibilityRole": {
       "ENUM": {
@@ -4561,6 +4562,13 @@ export const schema = {
             "NEWTYPE": "U32"
           }
         },
+        "67": {
+          "ScrollBars": {
+            "NEWTYPE": {
+              "TYPENAME": "ScrollBars"
+            }
+          }
+        },
         "7": {
           "Bold": {
             "NEWTYPE": "BOOL"
@@ -4622,6 +4630,22 @@ export const schema = {
           "a": "U8"
         }
       ]
+    },
+    "ScrollBars": {
+      "ENUM": {
+        "0": {
+          "Auto": "UNIT"
+        },
+        "1": {
+          "Overlay": "UNIT"
+        },
+        "2": {
+          "Classic": "UNIT"
+        },
+        "3": {
+          "Unknown": "UNIT"
+        }
+      }
     },
     "Shadow": {
       "STRUCT": [

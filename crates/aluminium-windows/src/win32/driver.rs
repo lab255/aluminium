@@ -1257,6 +1257,29 @@ impl Win32TestDriver {
         }
     }
 
+    /// The scroll bar presentation a scroll view or text area shows
+    /// (`Field::ScrollBars`): `Classic` when its window has `WS_VSCROLL`,
+    /// otherwise the overlay one it was given (`Auto` or `Overlay`, which
+    /// look the same on Windows); `None` for other kinds.
+    pub fn scroll_bars(&self, id: WidgetId) -> Option<aluminium_core::protocol::ScrollBars> {
+        use aluminium_core::protocol::ScrollBars;
+        use windows::Win32::UI::WindowsAndMessaging::{GetWindowLongW, GWL_STYLE, WS_VSCROLL};
+        let hwnd = self.hwnd(id)?;
+        if !matches!(self.kind(id)?, WidgetKind::Scroll | WidgetKind::TextArea) {
+            return None;
+        }
+        // SAFETY: a plain query on a live window.
+        let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32;
+        if style & WS_VSCROLL.0 != 0 {
+            return Some(ScrollBars::Classic);
+        }
+        let st = self.session.shared.state.borrow();
+        Some(match st.widgets.get(&id.0)?.scroll_bars {
+            ScrollBars::Classic => ScrollBars::Auto,
+            asked => asked,
+        })
+    }
+
     /// The insets `window` last reported to its core with
     /// `WindowInsetsChanged` (its Fluent title band and caption buttons);
     /// `None` for a window that never reported any (a standard frame).

@@ -613,6 +613,8 @@ pub fn scenarios() -> Vec<Scenario> {
         // Phase 5b-7: popovers.
         popover_in_scroll(),
         popover_focus_return(),
+        // Phase 5d-1: the scroll bar presentation.
+        scroll_bars(),
     ]
     .into_iter()
     .chain(
@@ -2688,6 +2690,61 @@ fn scroll_to_visible() -> Scenario {
     .click("Jump")
     // The far button is revealed, not just asked about.
     .expect_scrolled_into_view("far", true)
+}
+
+/// `ScrollBars` (wire 15, phase 5d-1): a scroll view with the classic bar
+/// still scrolls a far widget into view, and a text area with overlay bars
+/// takes text. Each shows the presentation it was given
+/// ([`Field::ScrollBars`]), and the scroll view's follows a signal. A
+/// backend that honours neither presentation is not asked.
+fn scroll_bars() -> Scenario {
+    Scenario::new("scroll-bars", || {
+        let bars = signal(ScrollBars::Classic);
+        window("Scroll bars", move || {
+            let handle = FocusHandle::new();
+            let h = handle.clone();
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(Button::new("Overlay bars").on_click(move || bars.set(ScrollBars::Overlay)))
+                .child(
+                    TextArea::new()
+                        .a11y_label("Notes")
+                        .height(80.0)
+                        .scroll_bars(ScrollBars::Overlay),
+                )
+                .child(
+                    Scroll::new(
+                        Column::new()
+                            .padding(16.0)
+                            .child(Button::new("Jump").on_click(move || h.scroll_to_visible()))
+                            .child(Spacer::fixed(2000.0))
+                            .child(Button::new("far").focus_handle(&handle)),
+                    )
+                    .scroll_bars(bars),
+                )
+                .into()
+        })
+    })
+    .expect_field(
+        Locator::nth(WidgetKind::Scroll, 0),
+        Field::ScrollBars,
+        Some("Classic"),
+    )
+    .expect_field(
+        Locator::Label("Notes".into()),
+        Field::ScrollBars,
+        Some("Overlay"),
+    )
+    .expect_scrolled_into_view("far", false)
+    .click("Jump")
+    .expect_scrolled_into_view("far", true)
+    .click("Overlay bars")
+    .expect_field(
+        Locator::nth(WidgetKind::Scroll, 0),
+        Field::ScrollBars,
+        Some("Overlay"),
+    )
 }
 
 /// A popover anchored to a button far down a scrolled view opens at the

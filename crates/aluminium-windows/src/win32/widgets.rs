@@ -5,8 +5,8 @@ use std::rc::Rc;
 
 use aluminium_core::layout::RADIO_ROW_GAP;
 use aluminium_core::protocol::{
-    ButtonRole, CornerRadii, Event, ImageFit, NativeParent, PointerMask, Prop, Rect, Rgba, Size,
-    TextAlign, Truncation, WidgetId, WidgetKind,
+    ButtonRole, CornerRadii, Event, ImageFit, NativeParent, PointerMask, Prop, Rect, Rgba,
+    ScrollBars, Size, TextAlign, Truncation, WidgetId, WidgetKind,
 };
 use aluminium_core::AluError;
 
@@ -127,10 +127,9 @@ pub(super) fn create_widget(
             TRACKBAR_CLASSW,
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(TBS_HORZ),
         ),
-        WidgetKind::Scroll => (
-            ALU_SCROLL_CLASS,
-            WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_CLIPCHILDREN,
-        ),
+        // No WS_VSCROLL: the scroll bar is the drawn overlay one
+        // (`overlay_scroll.rs`), which takes no gutter.
+        WidgetKind::Scroll => (ALU_SCROLL_CLASS, WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN),
         WidgetKind::TextArea => (
             WC_EDIT,
             WS_CHILD
@@ -205,7 +204,27 @@ pub(super) fn create_widget(
     let borderless = props.iter().any(|p| matches!(p, Prop::Borderless(true)));
     let frameless =
         is_editor(kind) && (borderless || in_field_chrome(&shared.state.borrow(), parent));
-    let style = if frameless { style & !WS_BORDER } else { style };
+    // Any other editor gets Fluent's text box frame, drawn by the backend
+    // around its client area (`field_frame.rs`) in place of the classic
+    // black border; a text area's scroll bar is the drawn overlay one
+    // (R5-W11, R5-W12).
+    let drawn_frame = is_editor(kind) && !frameless;
+    let style = if frameless || drawn_frame {
+        style & !WS_BORDER
+    } else {
+        style
+    };
+    // Scroll bars: Fluent's overlay ones unless the app asks for the
+    // classic bar (`ScrollBars::Classic`). A text area's is decided at
+    // creation, as `WS_BORDER` is: an EDIT reads its style once.
+    let scroll_bars = ScrollBars::of(&props);
+    let classic_bars = matches!(kind, WidgetKind::Scroll | WidgetKind::TextArea)
+        && scroll_bars == ScrollBars::Classic;
+    let style = match (kind, classic_bars) {
+        (WidgetKind::TextArea, false) => style & !WS_VSCROLL,
+        (WidgetKind::Scroll, true) => style | WS_VSCROLL,
+        _ => style,
+    };
 
     // Scroll and radio-group containers use our own classes and need the
     // shared state pointer (same WM_NCCREATE/WM_NCDESTROY protocol as
@@ -260,6 +279,9 @@ pub(super) fn create_widget(
     if frameless {
         super::procs::set_frameless(hwnd);
     }
+    if drawn_frame {
+        super::field_frame::set_drawn_frame(hwnd);
+    }
 
     {
         let mut st = shared.state.borrow_mut();
@@ -267,6 +289,10 @@ pub(super) fn create_widget(
             id.0,
             WidgetData {
                 hwnd,
+                field_chrome: false,
+                indicator: HWND::default(),
+                classic_bars,
+                scroll_bars,
                 kind,
                 parent,
                 window,
@@ -293,6 +319,8 @@ pub(super) fn create_widget(
                     hbitmap: HBITMAP::default(),
                     size_px: (0, 0),
                     behind: None,
+                    symbol: None,
+                    tint: None,
                 }),
                 radio: (kind == WidgetKind::RadioGroup).then(|| RadioData {
                     items: Vec::new(),
@@ -469,6 +497,9 @@ pub(super) fn create_widget(
                 }
                 st.widget_ids.insert(key(updown), id);
             }
+            // Drawn as Fluent's spin buttons (`spin.rs`); without the
+            // subclass it keeps comctl32's look.
+            super::spin::install(shared, updown, id.0);
             // Park the control's own position mid-range (see UPDOWN_RANGE).
             // SAFETY: updown is live; these messages raise no notifications.
             unsafe {
@@ -810,8 +841,9 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                     .get_mut(&id.0)
                     .and_then(|w| w.image.as_mut())
                 {
-                    Some(img) if img.source != source => {
+                    Some(img) if img.source != source || img.symbol.is_some() => {
                         img.source = source;
+                        img.symbol = None;
                         true
                     }
                     _ => false,
@@ -822,8 +854,9 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                 }
             }
         }
-        Prop::Symbol(_) => {
-            // TODO: render a native symbolic-image source on Win32.
+        // A symbol is drawn from the core's bundled drawings
+        // (`images::symbol_icon`), stroked in the tint (R5-W7).
+        Prop::Symbol(name) => {
             if kind == K::Image {
                 let changed = match shared
                     .state
@@ -832,8 +865,9 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                     .get_mut(&id.0)
                     .and_then(|w| w.image.as_mut())
                 {
-                    Some(img) if !img.source.is_empty() => {
+                    Some(img) if img.symbol.as_deref() != Some(name.as_str()) => {
                         img.source.clear();
+                        img.symbol = Some(name);
                         true
                     }
                     _ => false,
@@ -844,8 +878,19 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                 }
             }
         }
-        Prop::ImageTint(_) => {
-            // TODO: apply when Win32 gains a symbolic-image source.
+        Prop::ImageTint(tint) => {
+            if kind == K::Image {
+                if let Some(img) = shared
+                    .state
+                    .borrow_mut()
+                    .widgets
+                    .get_mut(&id.0)
+                    .and_then(|w| w.image.as_mut())
+                {
+                    img.tint = Some(tint);
+                }
+                refresh_image(shared, id, true);
+            }
         }
         Prop::Fit(fit) => {
             // An unknown fit is never stored, so the current one stays.
@@ -1174,8 +1219,18 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
         Prop::Borderless(_) if is_editor(kind) => {}
         // A themed field's chrome: the editor inside it is still found by
         // the chrome's shape (`in_field_chrome`) until that rule reads this
-        // marker.
-        Prop::FieldChrome(_) => {}
+        // marker. The marker draws the chrome's bottom stroke and keeps
+        // the editor inside its border.
+        Prop::FieldChrome(on) => {
+            if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                w.field_chrome = on;
+            }
+            // SAFETY: a live window of this thread.
+            unsafe {
+                let _ = windows::Win32::Graphics::Gdi::InvalidateRect(Some(hwnd), None, false);
+            }
+        }
+        Prop::ScrollBars(bars) => set_scroll_bars(shared, id, hwnd, bars),
         Prop::Backdrop(backdrop) => {
             let changed = super::order::set_backdrop(&mut shared.state.borrow_mut(), id, backdrop);
             if changed {
@@ -1943,6 +1998,73 @@ pub(super) fn spin_number(shared: &Rc<Shared>, id: WidgetId, delta: i32) {
     }
 }
 
+/// `Prop::ScrollBars` after creation: a scroll view swaps its overlay bar
+/// for the classic one or back; a text area keeps what it was created
+/// with (an EDIT reads `WS_VSCROLL` once).
+fn set_scroll_bars(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, bars: ScrollBars) {
+    let classic = bars.known() == ScrollBars::Classic;
+    let (kind, was, indicator) = {
+        let st = shared.state.borrow();
+        let Some(w) = st.widgets.get(&id.0) else {
+            return;
+        };
+        (w.kind, w.classic_bars, w.indicator)
+    };
+    if kind != WidgetKind::Scroll {
+        return;
+    }
+    if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+        w.scroll_bars = bars.known();
+    }
+    if was == classic {
+        return;
+    }
+    if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+        w.classic_bars = classic;
+        if classic {
+            w.indicator = HWND::default();
+        }
+    }
+    if classic {
+        super::overlay_scroll::destroy(indicator);
+    }
+    // SAFETY: a live window of this thread; the frame is recomputed for
+    // the style.
+    unsafe {
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        let style = if classic {
+            style | WS_VSCROLL.0 as isize
+        } else {
+            style & !(WS_VSCROLL.0 as isize)
+        };
+        SetWindowLongPtrW(hwnd, GWL_STYLE, style);
+        // The style bit alone does not drop a bar that has a range: user32
+        // keeps its scroll state and shows it again. ShowScrollBar sets and
+        // clears WS_VSCROLL with that state.
+        if !classic {
+            let _ = windows::Win32::UI::Controls::ShowScrollBar(
+                hwnd,
+                windows::Win32::UI::WindowsAndMessaging::SB_VERT,
+                false,
+            );
+        }
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            0,
+            0,
+            0,
+            0,
+            windows::Win32::UI::WindowsAndMessaging::SWP_FRAMECHANGED
+                | windows::Win32::UI::WindowsAndMessaging::SWP_NOMOVE
+                | windows::Win32::UI::WindowsAndMessaging::SWP_NOSIZE
+                | SWP_NOZORDER
+                | SWP_NOACTIVATE,
+        );
+    }
+    super::frames::update_scroll_metrics(shared, id);
+}
+
 pub(super) fn destroy_widget(shared: &Rc<Shared>, id: WidgetId) {
     remove_tooltip(shared, id);
     // A web view's controller closes before its host goes (`web_view.rs`).
@@ -1950,7 +2072,7 @@ pub(super) fn destroy_widget(shared: &Rc<Shared>, id: WidgetId) {
     super::log_view::destroyed(shared, id);
     super::draw::shadow_changed(&shared.state.borrow(), id.0);
     super::menus::widget_destroyed(shared, id);
-    let (hwnd, image_bitmap, updown, brush) = {
+    let (hwnd, image_bitmap, updown, brush, indicator) = {
         let mut st = shared.state.borrow_mut();
         match st.widgets.remove(&id.0) {
             Some(w) => {
@@ -1969,6 +2091,7 @@ pub(super) fn destroy_widget(shared: &Rc<Shared>, id: WidgetId) {
                     w.image.map(|img| img.hbitmap),
                     updown,
                     w.surface_brush,
+                    w.indicator,
                 )
             }
             None => {
@@ -1991,6 +2114,8 @@ pub(super) fn destroy_widget(shared: &Rc<Shared>, id: WidgetId) {
         }
         a11y::forget(shared, hwnd);
         let _ = DestroyWindow(hwnd);
+        // The overlay scroll bar is a sibling too (`overlay_scroll.rs`).
+        super::overlay_scroll::destroy(indicator);
         if let Some(hbitmap) = image_bitmap {
             if !hbitmap.0.is_null() {
                 let _ = DeleteObject(hbitmap.into());

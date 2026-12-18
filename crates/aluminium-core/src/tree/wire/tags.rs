@@ -284,6 +284,7 @@ fn index_prop(value: &Prop) -> u8 {
         Prop::FieldChrome(..) => 64,
         Prop::Borderless(..) => 65,
         Prop::MaxRestarts(..) => 66,
+        Prop::ScrollBars(..) => 67,
     }
 }
 
@@ -733,6 +734,15 @@ fn index_standard_menu_bar(value: &StandardMenuBar) -> u8 {
     match value {
         StandardMenuBar::Auto => 0,
         StandardMenuBar::None => 1,
+    }
+}
+
+fn index_scroll_bars(value: &ScrollBars) -> u8 {
+    match value {
+        ScrollBars::Auto => 0,
+        ScrollBars::Overlay => 1,
+        ScrollBars::Classic => 2,
+        ScrollBars::Unknown => 3,
     }
 }
 
@@ -1398,8 +1408,9 @@ fn every_variant_encodes_as_its_declaration_index() {
         Prop::FieldChrome(false),
         Prop::Borderless(false),
         Prop::MaxRestarts(0),
+        Prop::ScrollBars(ScrollBars::Auto),
     ];
-    assert_eq!(samples.len(), 67, "one sample per variant of Prop");
+    assert_eq!(samples.len(), 68, "one sample per variant of Prop");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_prop(value) as usize,
@@ -2265,6 +2276,25 @@ fn every_variant_encodes_as_its_declaration_index() {
             tag(value),
             index_menu_presentation(value),
             "MenuPresentation tag of {value:?}"
+        );
+    }
+    let samples: Vec<ScrollBars> = vec![
+        ScrollBars::Auto,
+        ScrollBars::Overlay,
+        ScrollBars::Classic,
+        ScrollBars::Unknown,
+    ];
+    assert_eq!(samples.len(), 4, "one sample per variant of ScrollBars");
+    for (i, value) in samples.iter().enumerate() {
+        assert_eq!(
+            index_scroll_bars(value) as usize,
+            i,
+            "ScrollBars samples are in declaration order"
+        );
+        assert_eq!(
+            tag(value),
+            index_scroll_bars(value),
+            "ScrollBars tag of {value:?}"
         );
     }
     let samples: Vec<StandardMenuBar> = vec![StandardMenuBar::Auto, StandardMenuBar::None];

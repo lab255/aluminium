@@ -416,6 +416,14 @@ pub(super) fn topmost_modal(st: &State, window: WindowId) -> Option<WidgetId> {
     found
 }
 
+/// Whether widget `id` lies behind its window's topmost modal surface
+/// (outside it): covered, it takes no input.
+pub(super) fn behind_modal(st: &State, id: WidgetId) -> bool {
+    st.widgets
+        .get(&id.0)
+        .is_some_and(|w| topmost_modal(st, w.window).is_some_and(|m| !is_inside(st, id, m)))
+}
+
 /// Whether widget `id` is `ancestor` or inside it.
 fn is_inside(st: &State, id: WidgetId, ancestor: WidgetId) -> bool {
     let mut at = Some(id);

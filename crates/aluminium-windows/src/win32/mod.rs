@@ -66,6 +66,7 @@ mod driver_front;
 pub(crate) mod driver_kinds;
 pub(crate) mod driver_toolbar;
 mod environment;
+mod field_frame;
 mod focus;
 mod frames;
 mod images;
@@ -77,10 +78,12 @@ mod menus;
 mod metrics;
 mod notices;
 mod order;
+mod overlay_scroll;
 mod pointer;
 mod procs;
 mod radio_paint;
 mod services;
+mod spin;
 mod state;
 mod subclass;
 mod surface_acc;
@@ -143,6 +146,7 @@ mod ui_thread;
 mod uia;
 mod uia_choice;
 mod uia_provider;
+mod uia_scroll;
 mod util;
 mod web_view;
 mod widgets;
@@ -608,6 +612,16 @@ fn process_message(shared: &Rc<Shared>, msg: &MSG) {
         absorb_panic(shared);
         return;
     }
+    // R5-W1: a key that moves the focus (Tab, Shift+Tab, an arrow in a
+    // group, a mnemonic) reveals what it focused, before the next paint.
+    // A pointer press never comes this way.
+    let focus_before = matches!(
+        msg.message,
+        windows::Win32::UI::WindowsAndMessaging::WM_KEYDOWN
+            | windows::Win32::UI::WindowsAndMessaging::WM_SYSKEYDOWN
+    )
+    // SAFETY: a plain query.
+    .then(|| unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetFocus() });
     let dialog = (!msg.hwnd.0.is_null())
         .then(|| {
             // SAFETY: plain window-manager query.
@@ -647,6 +661,12 @@ fn process_message(shared: &Rc<Shared>, msg: &MSG) {
         {
             keyboard::after_dispatch(shared, root, key, modifiers, modal);
         }
+    }
+    // SAFETY: a plain query.
+    if focus_before.is_some_and(|was| {
+        was != unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetFocus() }
+    }) {
+        focus::reveal_focused(shared);
     }
     // The core is idle again: report what the message changed (focus).
     pump(shared);
@@ -709,6 +729,11 @@ fn register_classes(hinstance: HINSTANCE) -> Result<(), AluError> {
     register(
         chrome::CAPTION_CLASS,
         chrome::caption_proc,
+        HBRUSH::default(),
+    )?;
+    register(
+        overlay_scroll::INDICATOR_CLASS,
+        overlay_scroll::indicator_proc,
         HBRUSH::default(),
     )?;
     // The bar paints its whole client area in WM_PAINT and skips erasing.

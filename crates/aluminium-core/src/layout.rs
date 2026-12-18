@@ -1281,7 +1281,7 @@ impl SemanticPass<'_, '_> {
     ///
     /// [`ScrollMetrics::reserved`]: crate::metrics::ScrollMetrics::reserved
     fn scroll_gutter(&mut self, key: LKey, settled: bool) {
-        let (permanent, gutter) = self.gutters();
+        let (permanent, gutter) = self.gutters(key);
         if gutter <= permanent + MARGIN_EPSILON || !settled {
             return;
         }
@@ -1330,8 +1330,9 @@ impl SemanticPass<'_, '_> {
     /// view reserves. The permanent one (`TextMeasurer::scrollbar_inset`,
     /// which Win32 reports and the tree reserves at creation) is the floor:
     /// it applies whether or not the content overflows.
-    fn gutters(&self) -> (f32, f32) {
-        let permanent = self.measurer.scrollbar_inset();
+    fn gutters(&self, key: LKey) -> (f32, f32) {
+        let bars = crate::protocol::ScrollBars::of(&self.nodes[key].applied_props);
+        let permanent = self.measurer.scrollbar_inset_for(bars);
         (
             permanent,
             self.metrics.scroll_metrics().reserved().max(permanent),

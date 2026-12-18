@@ -378,6 +378,7 @@ fn erase_with_background(shared: &Rc<Shared>, hwnd: HWND, wparam: WPARAM) -> Opt
             border: None,
             radii: [0.0; 4],
             shadows,
+            underline: None,
         });
         (job, brush_behind(&st, hwnd))
     };
@@ -626,12 +627,24 @@ fn paint_surface(shared: &Rc<Shared>, hwnd: HWND, hdc: HDC, rect: &RECT) {
         };
         let palette = Palette::of(&st, w.window);
         let dpi = st.windows.get(&w.window.0).map_or(96, |d| d.dpi);
+        let border = super::behind::border(w, dpi);
+        // A text field's chrome draws Fluent's bottom stroke over its
+        // border (`field_frame.rs`); no border, no stroke.
+        let underline = w.field_chrome.then_some(border).flatten().map(|(c, _)| {
+            let (c, width) = super::field_frame::bottom_stroke(
+                palette,
+                c,
+                super::field_frame::has_focus_within(hwnd),
+            );
+            (c, (width * dpi as f32 / 96.0).round().max(1.0))
+        });
         let job = SurfacePaint {
             behind: super::behind::behind(&st, id),
             fill: w.background,
-            border: super::behind::border(w, dpi),
+            border,
             radii: super::draw::radii_px(w.radii, dpi),
             shadows: super::behind::shadows_on(&st, id, None),
+            underline,
         };
         let shape = w.shape.as_deref().map(|shape| ShapeJob {
             path: shape.path.clone(),
@@ -668,7 +681,7 @@ fn paint_surface(shared: &Rc<Shared>, hwnd: HWND, hdc: HDC, rect: &RECT) {
         let fill = job
             .fill
             .map_or(behind, |f| super::widgets::composite(f, behind));
-        let mut rect = *rect;
+        let rect = *rect;
         // SAFETY: every GDI object created here is deleted here.
         unsafe {
             let brush = CreateSolidBrush(colorref(fill));
@@ -676,6 +689,7 @@ fn paint_surface(shared: &Rc<Shared>, hwnd: HWND, hdc: HDC, rect: &RECT) {
             let _ = DeleteObject(brush.into());
             if let Some((border, width)) = job.border {
                 let brush = CreateSolidBrush(colorref(super::widgets::composite(border, fill)));
+                let mut rect = rect;
                 for _ in 0..width.round() as i32 {
                     FrameRect(hdc, &rect, brush);
                     rect.left += 1;
@@ -1048,6 +1062,10 @@ pub(super) fn handle_scroll_message(
             Some(LRESULT(0))
         }
         WM_ERASEBKGND => erase_with_background(shared, hwnd, wparam),
+        // An overlay scroll view has no WS_VSCROLL for Windows' own Scroll
+        // pattern: it serves its own (`uia_scroll.rs`).
+        WM_GETOBJECT => super::uia_scroll::get_object(shared, hwnd, wparam, lparam)
+            .or_else(|| control_message(shared, hwnd, msg, wparam, lparam)),
         // WM_MOUSEWHEEL deliberately falls through: focus-routed wheel
         // messages must bubble to the top-level window, where
         // `on_top_level_wheel` does the full under-cursor, innermost-first
@@ -1542,7 +1560,7 @@ pub(super) fn on_top_level_wheel(
 
 /// Lines to scroll per wheel notch: the user's setting
 /// (`SPI_GETWHEELSCROLLLINES`), or `u32::MAX` for a page at a time.
-fn wheel_scroll_lines() -> u32 {
+pub(super) fn wheel_scroll_lines() -> u32 {
     let mut lines = DEFAULT_WHEEL_LINES;
     // SAFETY: SPI_GETWHEELSCROLLLINES writes one UINT through the pointer.
     let ok = unsafe {

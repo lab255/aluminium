@@ -597,7 +597,8 @@ export type Prop =
   | { Modal: boolean }
   | { FieldChrome: boolean }
   | { Borderless: boolean }
-  | { MaxRestarts: number };
+  | { MaxRestarts: number }
+  | { ScrollBars: ScrollBars };
 
 export interface RadiusScale {
   base: number;
@@ -615,6 +616,12 @@ export interface Rgba {
   b: number;
   a: number;
 }
+
+export type ScrollBars =
+  | 'Auto'
+  | 'Overlay'
+  | 'Classic'
+  | 'Unknown';
 
 export interface Shadow {
   color: ColorValue;

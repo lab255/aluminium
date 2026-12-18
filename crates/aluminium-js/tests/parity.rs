@@ -432,6 +432,7 @@ const PROPS: Record<string, [string, unknown[]]> = {
   AccessibilitySelected: ['Button', [true]],
   AccessibilityRequired: ['TextInput', [true]],
   Borderless: ['TextInput', [true]],
+  ScrollBars: ['Scroll', ['classic']],
 };
 // Handler hosts by node event.
 const EVENTS: Record<string, string> = {
