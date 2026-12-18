@@ -884,3 +884,83 @@ fn every_rebuilt_example_has_capture_scenes() {
         );
     }
 }
+
+/// Every text on a selected list row reads on the row's fill (4.5:1) in
+/// each high-contrast visual scene, under every preset, light and dark
+/// (review r1 #4). The theme's token pairs (`CONTRAST_PAIRS`) hold the
+/// selection's own text to the selection; this catches a role an app or
+/// a component puts on a selected row that does not follow it, such as a
+/// count in the secondary colour.
+#[test]
+fn a_selected_rows_texts_read_on_the_selection_under_more_contrast() {
+    use aluminium_core::AccessibilityRole;
+    use aluminium_testkit::polish::{contrast_ratio, PresetMetrics};
+    use aluminium_testkit::visual::scenes;
+    let mut failures = Vec::new();
+    let mut rows = 0;
+    let all = scenes::all().expect("the visual scenes load");
+    for scene in all.iter().filter(|s| s.name().ends_with("-high-contrast")) {
+        for preset in Preset::ALL {
+            for appearance in [Appearance::Light, Appearance::Dark] {
+                let scenario = scene.scenario();
+                let mut target = HeadlessTarget::with_metrics(
+                    scenario.app(),
+                    scenario.reference_capabilities(),
+                    std::rc::Rc::new(PresetMetrics::new(preset)),
+                );
+                if appearance == Appearance::Dark {
+                    let mut switch = scene.scenario();
+                    switch.steps.clear();
+                    let switch = switch.system_appearance(appearance);
+                    run(&switch, &mut target).expect("the appearance switches");
+                }
+                run(&scenario, &mut target).expect("the scene runs");
+                let ui = &target.ui;
+                for (&row, w) in &ui.widgets {
+                    if w.a11y_role != Some(AccessibilityRole::ListItem)
+                        || !w.chrome.a11y_selected
+                        || ui.is_hidden(row)
+                    {
+                        continue;
+                    }
+                    // An opaque selection (the system's, under high
+                    // contrast); a translucent fill's colour depends on
+                    // what is behind it, which the contrast check over
+                    // the whole layout covers.
+                    let Some(fill) = w.background.filter(|b| b.a == 255) else {
+                        continue;
+                    };
+                    rows += 1;
+                    let r = ui.absolute_frame(row);
+                    for (&id, t) in &ui.widgets {
+                        if t.kind != WidgetKind::Label || t.text.is_empty() || ui.is_hidden(id) {
+                            continue;
+                        }
+                        let f = ui.absolute_frame(id);
+                        let (x, y) = (f.x + f.width / 2.0, f.y + f.height / 2.0);
+                        if x < r.x || x > r.x + r.width || y < r.y || y > r.y + r.height {
+                            continue;
+                        }
+                        let Some(color) = t.text_color else { continue };
+                        let ratio = contrast_ratio(color, fill);
+                        if ratio < 4.5 {
+                            failures.push(format!(
+                                "{} {preset} {appearance:?}: {:?} {color:?} on {fill:?} \
+                                 is {ratio:.2}:1",
+                                scene.name(),
+                                t.text
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(rows > 0, "the high-contrast scenes show a selected row");
+    assert!(
+        failures.is_empty(),
+        "{} texts do not read on their selection:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}

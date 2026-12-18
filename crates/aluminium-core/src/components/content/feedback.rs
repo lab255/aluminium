@@ -188,6 +188,12 @@ pub struct BannerProps {
     /// A test identifier: the dismiss control's is `<id>.dismiss`, in
     /// every anatomy.
     pub test_id: Option<String>,
+    /// What assistive technology announces as the banner's severity, as
+    /// the group's description under the
+    /// [`InfoBar`](crate::theme::BannerAnatomy::InfoBar) anatomy, whose
+    /// colour and glyph carry it otherwise: `None` for the severity's
+    /// English name ([`Severity::name`]). Apps localise it.
+    pub severity_label: Option<String>,
 }
 
 /// A persistent inline message with a severity, an optional action and an
@@ -230,6 +236,7 @@ impl Banner {
                 action: None,
                 dismiss_title: "Dismiss".to_string(),
                 test_id: None,
+                severity_label: None,
             },
             on_action: None,
             on_dismiss: None,
@@ -267,6 +274,13 @@ impl Banner {
         self
     }
 
+    /// What assistive technology announces as the severity (see
+    /// [`BannerProps::severity_label`]).
+    pub fn severity_label(mut self, label: impl Into<String>) -> Self {
+        self.props.severity_label = Some(label.into());
+        self
+    }
+
     /// The dismiss button's title ("Dismiss" by default).
     pub fn dismiss_title(mut self, title: impl Into<String>) -> Self {
         self.props.dismiss_title = title.into();
@@ -275,6 +289,20 @@ impl Banner {
 }
 
 impl Severity {
+    /// The severity's English name, which a banner's group announces
+    /// under the [`InfoBar`](crate::theme::BannerAnatomy::InfoBar)
+    /// anatomy unless the app gives its own
+    /// ([`Banner::severity_label`]): WinUI's InfoBar names its severity
+    /// the same way.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Severity::Info => "Information",
+            Severity::Success => "Success",
+            Severity::Warning => "Warning",
+            Severity::Error => "Error",
+        }
+    }
+
     /// The glyph an [`InfoBar`](crate::theme::BannerAnatomy::InfoBar)
     /// banner shows for this severity.
     pub const fn icon(self) -> crate::protocol::Icon {
@@ -290,12 +318,20 @@ impl Severity {
 
 impl From<Banner> for View {
     fn from(banner: Banner) -> View {
-        let anatomy =
-            crate::reactive::untrack(|| use_theme().with(|t| t.components.banner_anatomy));
-        match anatomy {
-            crate::theme::BannerAnatomy::InfoBar => info_bar(banner),
-            _ => standard_banner(banner),
-        }
+        // The theme's anatomy, followed live: a kit switched at run time
+        // (the theme playground's) rebuilds the banner in its anatomy, and
+        // only a change of anatomy does (review r1 minor).
+        // Read where the banner mounts, so a banner built outside a
+        // `ThemeScope` takes the scope's theme.
+        scoped(move || {
+            let theme = use_theme();
+            let anatomy = memo(move || theme.with(|t| t.components.banner_anatomy));
+            Dyn::new(move || match anatomy.get() {
+                crate::theme::BannerAnatomy::InfoBar => info_bar(banner.clone()),
+                _ => standard_banner(banner.clone()),
+            })
+            .into()
+        })
     }
 }
 
@@ -439,9 +475,15 @@ fn info_bar(banner: Banner) -> View {
         close.el_mut().style.margin.top = (body.line_height - target).min(0.0) / 2.0;
         row = row.child(close);
     }
+    // The severity reaches assistive technology as the group's
+    // description: its colour and glyph are hidden (review r1 #7).
+    let severity_label = props
+        .severity_label
+        .unwrap_or_else(|| props.severity.name().to_string());
     let surface = Surface::new()
         .padding(Insets::ROW)
         .a11y_label(props.title)
+        .a11y_help(severity_label)
         .child(row);
     // Filled in the severity's background, edged with the card stroke as
     // InfoBar is; the glyph carries the severity.

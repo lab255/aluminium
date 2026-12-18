@@ -216,6 +216,11 @@ pub(super) struct Colors {
     /// colour while the environment asks for more contrast
     /// ([`colors_in`]).
     pub(super) accent_stroke: Option<Rgba>,
+    /// A destructive button's label: the critical colour in Fluent's
+    /// look; `None` in a contrast theme, where every button keeps its
+    /// system foreground (review r1 #3: white on Aquatic's hot fill was
+    /// 1.44:1).
+    pub(super) destructive_text: Option<Rgba>,
 }
 
 /// The system colours a high-contrast theme sets, which a drawn alert
@@ -279,6 +284,7 @@ pub(super) fn high_contrast_colors(sys: SystemColors) -> Colors {
         button_hot_text: highlight_text,
         accent_text: Some(highlight_text),
         accent_stroke: None,
+        destructive_text: None,
     }
 }
 
@@ -316,6 +322,7 @@ pub(super) fn colors(palette: Palette) -> Colors {
                 button_hot_text: white,
                 accent_text: None,
                 accent_stroke: None,
+                destructive_text: Some(Rgba::rgb(0xFF, 0x99, 0xA4)),
             }
         }
         Palette::Light => {
@@ -342,6 +349,7 @@ pub(super) fn colors(palette: Palette) -> Colors {
                 button_hot_text: over(black, 228, top),
                 accent_text: None,
                 accent_stroke: None,
+                destructive_text: Some(Rgba::rgb(0xC4, 0x2B, 0x1C)),
             }
         }
     }
@@ -375,12 +383,30 @@ pub(super) fn more_contrast(mut c: Colors, palette: Palette, more: bool) -> Colo
 
 /// The label colour of a button with `role` that is not the Default
 /// button: a destructive action's is the critical colour, as the core's
-/// destructive buttons are (`SystemFillColorCritical`, the text colour in
-/// a contrast theme); the others take `label`.
+/// destructive buttons are (`SystemFillColorCritical`); a contrast theme
+/// keeps the system foreground of each fill. The others take `label`.
 pub(super) fn role_label(c: &Colors, role: ButtonRole, label: Rgba) -> Rgba {
     match role {
-        ButtonRole::Destructive => c.critical,
+        ButtonRole::Destructive => c.destructive_text.unwrap_or(label),
         _ => label,
+    }
+}
+
+/// The fill and label a button paints with: its kind's pair
+/// ([`button_colors`]), with `role`'s label on a button that is not the
+/// Default one.
+pub(super) fn button_paint(
+    c: &Colors,
+    default: bool,
+    role: ButtonRole,
+    hot: bool,
+    pressed: bool,
+) -> (Rgba, Rgba) {
+    let (fill, label) = button_colors(c, default, hot, pressed);
+    if default {
+        (fill, label)
+    } else {
+        (fill, role_label(c, role, label))
     }
 }
 
@@ -1416,12 +1442,7 @@ fn paint_control(shared: &Shared, popup: HWND, draw: &NMCUSTOMDRAW) {
             radius: 0.0,
             color: c.base,
         });
-        let (fill, label_color) = button_colors(&c, default, hot, pressed);
-        let label_color = if default {
-            label_color
-        } else {
-            role_label(&c, role, label_color)
-        };
+        let (fill, label_color) = button_paint(&c, default, role, hot, pressed);
         let radius = (4.0 * s).round();
         marks.push(Mark::Fill {
             rect: rect_f(whole),
@@ -2004,15 +2025,111 @@ mod wave5_look_tests {
         }
     }
 
+    /// The pair the painter gets for a destructive button keeps each
+    /// fill's system foreground in Windows 11's four contrast themes, at
+    /// rest, hot and pressed (review r1 #3), and reads at 4.5:1 in Fluent's
+    /// look as well.
+    #[test]
+    fn a_destructive_button_keeps_the_contrast_themes_foreground() {
+        let hex = |v: u32| Rgba::rgb((v >> 16) as u8, (v >> 8) as u8, v as u8);
+        // Aquatic, Desert, Dusk and Night sky: window, text, highlight,
+        // highlight text, button face, button text.
+        let themes = [
+            (
+                "Aquatic",
+                [0x202020, 0xFFFFFF, 0x8EE3F0, 0x263B50, 0x202020, 0xFFFFFF],
+            ),
+            (
+                "Desert",
+                [0xFFFAEF, 0x3D3D3D, 0x903909, 0xFFF5E3, 0xFFFAEF, 0x3D3D3D],
+            ),
+            (
+                "Dusk",
+                [0x2D3236, 0xB6F6F0, 0xA1BFDE, 0x212D3B, 0x2D3236, 0xB6F6F0],
+            ),
+            (
+                "Night sky",
+                [0x000000, 0xFFFFFF, 0xD6B4FD, 0x2B2B2B, 0x000000, 0xFFEE32],
+            ),
+        ];
+        let states = [(false, false), (true, false), (true, true)];
+        for (name, [window, window_text, highlight, highlight_text, face, text]) in themes {
+            let c = high_contrast_colors(SystemColors {
+                window: hex(window),
+                window_text: hex(window_text),
+                highlight: hex(highlight),
+                highlight_text: hex(highlight_text),
+                button_face: hex(face),
+                button_text: hex(text),
+            });
+            for (hot, pressed) in states {
+                let (fill, label) = button_paint(&c, false, ButtonRole::Destructive, hot, pressed);
+                let system = if hot || pressed {
+                    hex(highlight_text)
+                } else {
+                    hex(text)
+                };
+                assert_eq!(label, system, "{name} hot {hot} pressed {pressed}");
+                let ratio = crate::logic::contrast_ratio(label, fill);
+                assert!(
+                    ratio >= 4.5,
+                    "{name} hot {hot}: {label:?} on {fill:?} is {ratio:.2}"
+                );
+            }
+        }
+        for palette in [Palette::Light, Palette::Dark] {
+            let c = colors(palette);
+            for (hot, pressed) in states {
+                let (fill, label) = button_paint(&c, false, ButtonRole::Destructive, hot, pressed);
+                assert_eq!(label, c.critical, "{palette:?}");
+                let ratio = crate::logic::contrast_ratio(label, fill);
+                assert!(ratio >= 4.5, "{palette:?} hot {hot}: {ratio:.2}");
+            }
+        }
+    }
+
     #[test]
     fn dark_accent_fills_match_the_alerts_default_button() {
+        use super::super::appearance::{system_rgba, ACCENT_OVERRIDE};
         use aluminium_core::protocol::SystemColor;
-        let dark = super::super::appearance::system_rgba(SystemColor::Accent, Palette::Dark);
+        // A fixed seed, Windows' default blue, not the machine's accent
+        // (review r1 minor: the result followed the runner's setting).
+        ACCENT_OVERRIDE.with(|a| a.set(Some(Rgba::rgb(0, 120, 212))));
+        let dark = system_rgba(SystemColor::Accent, Palette::Dark);
         assert_eq!(colors(Palette::Dark).accent, dark);
+        assert_eq!(dark, Rgba::rgb(0x66, 0xAE, 0xE5), "40% white over the seed");
         assert_eq!(
-            super::super::appearance::system_rgba(SystemColor::TextOnAccent, Palette::Dark),
+            system_rgba(SystemColor::TextOnAccent, Palette::Dark),
             Rgba::rgb(0, 0, 0),
             "the light accent shade takes black text"
         );
+        ACCENT_OVERRIDE.with(|a| a.set(None));
+    }
+
+    /// Whatever the user's accent, the dark appearance's accent fill and
+    /// the text on it read (4.5:1), and the alert's Default button uses
+    /// that fill.
+    #[test]
+    fn text_on_the_dark_accent_fill_reads_whatever_the_accent() {
+        use super::super::appearance::{system_rgba, ACCENT_OVERRIDE};
+        use aluminium_core::protocol::SystemColor;
+        for seed in [
+            Rgba::rgb(0, 120, 212),
+            Rgba::rgb(255, 215, 0),
+            Rgba::rgb(0, 0, 0),
+            Rgba::rgb(255, 255, 255),
+            Rgba::rgb(136, 23, 152),
+            Rgba::rgb(0, 204, 106),
+            Rgba::rgb(128, 128, 128),
+            Rgba::rgb(232, 17, 35),
+        ] {
+            ACCENT_OVERRIDE.with(|a| a.set(Some(seed)));
+            let fill = system_rgba(SystemColor::Accent, Palette::Dark);
+            assert_eq!(colors(Palette::Dark).accent, fill, "{seed:?}");
+            let text = system_rgba(SystemColor::TextOnAccent, Palette::Dark);
+            let ratio = crate::logic::contrast_ratio(text, fill);
+            assert!(ratio >= 4.5, "{seed:?}: {text:?} on {fill:?} is {ratio:.2}");
+        }
+        ACCENT_OVERRIDE.with(|a| a.set(None));
     }
 }

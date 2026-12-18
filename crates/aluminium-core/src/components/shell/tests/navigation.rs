@@ -1504,7 +1504,9 @@ fn nested_inspector(width: f32, outer: f32) -> App {
                         || Text::new("inner"),
                         || TextInput::new().width_percent(100.0).test_id("content"),
                     )
-                    .inspector(Inspector::new(|| Text::new("inspector")))
+                    .inspector(Inspector::new(|| {
+                        Text::new("inspector").test_id("inspector")
+                    }))
                 },
             )
             .sidebar_width(crate::theme::WidthRange::new(outer, outer, outer))
@@ -1515,27 +1517,48 @@ fn nested_inspector(width: f32, outer: f32) -> App {
 }
 
 /// R5-W13: where a split is too narrow for its sidebar, content and
-/// inspector, the sidebar gives way to its minimum and then the inspector
-/// hides (not only below its window width); the content keeps 240 points.
+/// inspector, the inspector hides, deciding on the width the split's panes
+/// are actually given, so nothing passes the window's far edge: a shown
+/// inspector ends inside the window and the content beside it keeps 240
+/// points; with no room even for the content, it yields rather than
+/// overflowing (review round 1, finding 1).
 #[test]
 fn a_nested_inspector_hides_before_the_content_is_cut() {
     for (name, platform) in PLATFORMS {
-        let content = |ui: &HeadlessUi| {
-            let id = ui.find_by_test_id("content").unwrap();
-            ui.absolute_frame(id).width
+        let frame = |ui: &HeadlessUi, id: &str| ui.absolute_frame(ui.find_by_test_id(id).unwrap());
+        let check = |window: f32, outer: f32| {
+            let ui = mount(nested_inspector(window, outer), platform, Caps::Full);
+            let what = format!("{name}, window {window}, outer sidebar {outer}");
+            let content = frame(&ui, "content");
+            assert!(
+                content.x + content.width <= window + 0.5,
+                "{what}: the content ends at {}",
+                content.x + content.width
+            );
+            let shown = visible(&ui, "inspector") == 1;
+            if shown {
+                let inspector = frame(&ui, "inspector");
+                assert!(
+                    inspector.x + inspector.width <= window + 0.5,
+                    "{what}: the inspector ends at {}",
+                    inspector.x + inspector.width
+                );
+                assert!(content.width >= 240.0, "{what}: {}", content.width);
+            }
+            shown
         };
-        // 599 points: no room beside the content's 240 and any sidebar's
-        // minimum for any inspector's ideal width.
-        let ui = mount(nested_inspector(1100.0, 500.0), platform, Caps::Full);
-        assert_eq!(visible(&ui, "inspector"), 0, "{name}: hidden");
-        assert!(content(&ui) >= 240.0, "{name}: {}", content(&ui));
-        // 779 points: Windows' 320-point sidebar gives way.
-        let ui = mount(nested_inspector(1100.0, 320.0), platform, Caps::Full);
-        assert_eq!(visible(&ui, "inspector"), 1, "{name}: shown");
-        assert!(content(&ui) >= 240.0, "{name}: {}", content(&ui));
+        // 599 points beside the outer sidebar: no room for an inspector.
+        assert!(!check(1100.0, 500.0), "{name}: hidden");
+        // The review's fixture: 779 points beside the outer sidebar.
+        check(1100.0, 320.0);
         // Wide enough for all three at their ideal widths.
-        let ui = mount(nested_inspector(2400.0, 320.0), platform, Caps::Full);
-        assert_eq!(visible(&ui, "inspector"), 1, "{name}: room for it");
+        assert!(check(2400.0, 320.0), "{name}: room for it");
+        // Every width in between keeps the far edge.
+        for window in (700..2400).step_by(50) {
+            check(window as f32, 320.0);
+        }
+        // No room even for the content: it yields.
+        check(200.0, 320.0);
     }
 }
 
@@ -1573,4 +1596,192 @@ fn a_drawn_split_has_a_divider_between_its_panes() {
     // Collapsed: no pane before the content, no divider.
     let ui = mount(app(500.0), Platform::Windows, Caps::NoToolbarsOrSplits);
     assert!(dividers(&ui).is_empty());
+}
+
+/// A drawn split puts a divider between every two panes that show, also
+/// around a collapsed pane between them (review round 1: with the middle
+/// of three collapsed, the outer two touched).
+#[test]
+fn a_drawn_divider_stands_between_the_panes_around_a_collapsed_one() {
+    use crate::view::{Pane, SplitView};
+    let app = App::new().window(
+        Window::new("t", || {
+            SplitView::new()
+                .pane(Pane::new(Text::new("one")).size(200.0))
+                .pane(Pane::new(Text::new("two")).size(200.0).collapsed())
+                .pane(Pane::new(Text::new("three")))
+                .into()
+        })
+        .size(900.0, 500.0),
+    );
+    let ui = mount(app, Platform::Windows, Caps::NoToolbarsOrSplits);
+    let lines: Vec<_> = ui
+        .widgets
+        .iter()
+        .filter(|(id, w)| w.kind == WidgetKind::Divider && !ui.is_hidden(**id))
+        .map(|(id, _)| ui.absolute_frame(*id))
+        .collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let one = ui.absolute_frame(ui.find_by_text("one").unwrap());
+    let three = ui.absolute_frame(ui.find_by_text("three").unwrap());
+    assert!(one.x < lines[0].x && lines[0].x < three.x, "{lines:?}");
+}
+
+/// The last pane keeps its minimum beside the others, and yields it when
+/// it is the only pane showing, so a window narrower than that minimum is
+/// not overflowed (review round 1, finding 1).
+#[test]
+fn the_last_pane_yields_its_minimum_when_it_shows_alone() {
+    use crate::view::{Pane, SplitView};
+    let app = |width: f32| {
+        App::new().window(
+            Window::new("t", || {
+                SplitView::new()
+                    .pane(Pane::new(Text::new("side")).size(200.0).collapsible())
+                    .pane(
+                        Pane::new(TextInput::new().width_percent(100.0).test_id("last"))
+                            .limits(400.0, f32::INFINITY),
+                    )
+                    .collapse_below(600.0)
+                    .into()
+            })
+            .size(width, 500.0),
+        )
+    };
+    for caps in [Caps::Full, Caps::NoToolbarsOrSplits] {
+        let ui = mount(app(300.0), Platform::Windows, caps);
+        let last = ui.absolute_frame(ui.find_by_test_id("last").unwrap());
+        assert!(last.x + last.width <= 300.5, "{last:?}");
+        let ui = mount(app(800.0), Platform::Windows, caps);
+        let last = ui.absolute_frame(ui.find_by_test_id("last").unwrap());
+        assert!(last.width >= 400.0, "beside the side pane: {last:?}");
+    }
+}
+
+/// Windows' Settings entry, a pane row (R5-W14), opens the page as the
+/// button it replaced did: Enter or Space while its list has the focus,
+/// and its default accessibility action (UIA Invoke, a click on the
+/// clickable row), not only a pointer press (review r1 #5).
+#[test]
+fn the_settings_entry_opens_settings_from_the_keyboard_and_its_default_action() {
+    use crate::components::shell::{Settings, SettingsPane};
+    use crate::protocol::{AccessibilityRole, Key, Modifiers};
+    let app = || {
+        App::new()
+            .settings(|| {
+                Settings::new().pane(SettingsPane::new(
+                    "General",
+                    crate::protocol::Icon::Settings,
+                    || Text::new("general pane"),
+                ))
+            })
+            .window(
+                Window::new("Mail", move || {
+                    NavigationSplit::new(
+                        move || {
+                            Sidebar::new(signal(Some(1u8))).section(
+                                SidebarSection::new("Mail").item(SidebarItem::new(1, "Inbox")),
+                            )
+                        },
+                        || Text::new("document"),
+                    )
+                    .into()
+                })
+                .size(900.0, 500.0),
+            )
+    };
+    for key in [Key::Enter, Key::Character(' ')] {
+        let mut ui = mount(app(), Platform::Windows, Caps::Full);
+        assert_eq!(visible(&ui, "general pane"), 0);
+        let list = *ui
+            .widgets
+            .iter()
+            .find(|(_, w)| {
+                w.a11y_role == Some(AccessibilityRole::List)
+                    && w.a11y_label.as_deref() == Some("Settings")
+            })
+            .expect("the entry's list")
+            .0;
+        ui.focus(list);
+        ui.key_down(list, key, Modifiers::NONE);
+        assert_eq!(visible(&ui, "general pane"), 1, "{key:?} opens settings");
+    }
+    let mut ui = mount(app(), Platform::Windows, Caps::Full);
+    let entry = ui.find_by_test_id("sidebar.settings").expect("the entry");
+    ui.click_id(entry);
+    assert_eq!(
+        visible(&ui, "general pane"),
+        1,
+        "the default action opens settings"
+    );
+}
+
+/// A tab bar follows a kit switched at run time (the theme playground's):
+/// Fluent's underline appears and goes with the kit (review r1 minor).
+#[test]
+fn a_tab_bar_follows_a_live_kit_switch() {
+    use crate::theme::ThemeScope;
+    let theme = signal(crate::theme::Theme::aluminium());
+    let current = signal(0u8);
+    let app = App::new().window(Window::new("t", move || {
+        ThemeScope::new(
+            theme,
+            Tabs::new(current)
+                .style(crate::components::shell::TabsStyle::Bar)
+                .tab(Tab::new(0, "One", || Text::new("one")))
+                .tab(Tab::new(1, "Two", || Text::new("two"))),
+        )
+        .into()
+    }));
+    let mut ui = mount(app, Platform::Windows, Caps::Full);
+    assert!(tagged(&ui, tags::TAB_INDICATOR).is_empty());
+    theme.set(crate::theme::Theme::fluent());
+    ui.flush();
+    assert_eq!(
+        tagged(&ui, tags::TAB_INDICATOR).len(),
+        2,
+        "Fluent's underline"
+    );
+    assert_eq!(tagged(&ui, tags::TAB).len(), 2);
+    theme.set(crate::theme::Theme::aluminium());
+    ui.flush();
+    assert!(tagged(&ui, tags::TAB_INDICATOR).is_empty());
+}
+
+/// Left and Right (and Up and Down) move along a tab bar, selecting and
+/// focusing the tab they reach, and wrap at the ends, as a radio group
+/// and WinUI's SelectorBar do (review r1 minor).
+#[test]
+fn arrow_keys_move_along_a_tab_bar() {
+    use crate::protocol::{Key, Modifiers};
+    let current = signal(0u8);
+    let app = move || {
+        App::new().window(Window::new("t", move || {
+            Tabs::new(current)
+                .style(crate::components::shell::TabsStyle::Bar)
+                .tab(Tab::new(0, "One", || Text::new("one")))
+                .tab(Tab::new(1, "Two", || Text::new("two")))
+                .tab(Tab::new(2, "Three", || Text::new("three")))
+                .into()
+        }))
+    };
+    for (platform, caps) in [
+        (Platform::Windows, Caps::Full),
+        (Platform::Linux, Caps::Full),
+    ] {
+        current.set(0);
+        let mut ui = mount(app(), platform, caps);
+        let tabs = tagged(&ui, tags::TAB);
+        ui.focus(tabs[0]);
+        ui.key_down(tabs[0], Key::ArrowRight, Modifiers::NONE);
+        assert_eq!(current.get(), 1, "{platform:?}");
+        assert_eq!(ui.focused(), Some(tabs[1]), "{platform:?}");
+        ui.key_down(tabs[1], Key::ArrowDown, Modifiers::NONE);
+        assert_eq!(current.get(), 2);
+        ui.key_down(tabs[2], Key::ArrowRight, Modifiers::NONE);
+        assert_eq!(current.get(), 0, "wraps");
+        ui.key_down(tabs[0], Key::ArrowLeft, Modifiers::NONE);
+        assert_eq!(current.get(), 2, "wraps back");
+        assert_eq!(ui.focused(), Some(tabs[2]));
+    }
 }

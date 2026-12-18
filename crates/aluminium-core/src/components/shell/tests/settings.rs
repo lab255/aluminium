@@ -742,8 +742,15 @@ fn the_windows_settings_page_is_a_destination_of_the_pane() {
     let title = ui
         .find_by_test_id("settings.page.title")
         .expect("the page's title");
-    assert_eq!(ui.widgets[&title].text, "Settings");
+    // Behind tabs, the page is titled by the current pane, as a pane
+    // beside a sidebar is (review r1 minor; it read "Settings").
+    assert_eq!(ui.widgets[&title].text, "General");
     assert!(!ui.is_hidden(title), "in the content");
+    let accounts = tagged(&ui, tags::TAB)[1];
+    click(&mut ui, accounts);
+    assert_eq!(ui.widgets[&title].text, "Accounts", "follows the tab");
+    let general = tagged(&ui, tags::TAB)[0];
+    click(&mut ui, general);
 
     let all = row(&ui, "All");
     click(&mut ui, all);

@@ -1750,6 +1750,90 @@ fn a_switch_knob_and_radio_dot_stay_white_on_a_light_accent() {
     );
 }
 
+/// The Fluent switch is WinUI's ToggleSwitch: a 40 by 20 track (whatever
+/// the small control height, 24 in Fluent) with a 12-point knob, 4 points
+/// of track around it, without a border or a shadow, in the text-on-accent
+/// colour when on and the secondary text colour when off. The standard
+/// knob keeps its own border and white fill (#53).
+#[test]
+fn a_fluent_switch_knob_is_the_winui_knob() {
+    use crate::protocol::{Appearance, WidgetKind};
+    use crate::theme::ColorToken;
+    use crate::view::Switch;
+    let theme = Theme::fluent().with_control_style(crate::theme::ControlStyle::Themed);
+    assert_eq!(
+        theme.components.switch.rest.resolved_size(&theme),
+        (Some(40.0), Some(20.0)),
+        "WinUI's track"
+    );
+    let ui = themed_app(Platform::Windows, theme.clone(), || {
+        Column::new()
+            .child(
+                Switch::new()
+                    .checked(|| true)
+                    .a11y_label("On")
+                    .test_id("on"),
+            )
+            .child(Switch::new().a11y_label("Off").test_id("off"))
+            .into()
+    });
+    let resolve = |t: ColorToken| match theme.resolve(t, Appearance::Light) {
+        crate::protocol::ColorValue::Rgba(c) => c,
+        // The headless backend's stand-in for a system colour.
+        crate::protocol::ColorValue::System(c) => c.placeholder_rgba(),
+    };
+    for (id, fill) in [
+        ("on", ColorToken::OnAccent),
+        ("off", ColorToken::SecondaryLabel),
+    ] {
+        let switch = ui.absolute_frame(ui.find_by_test_id(id).unwrap());
+        let knobs: Vec<_> = ui
+            .widgets
+            .iter()
+            .filter(|(_, w)| w.kind == WidgetKind::Surface && !w.hidden)
+            .filter(|(_, w)| w.background == Some(resolve(fill)))
+            .map(|(&wid, w)| (ui.absolute_frame(wid), w))
+            .filter(|(f, _)| {
+                f.width < switch.width / 2.0
+                    && f.y >= switch.y
+                    && f.y + f.height <= switch.y + switch.height
+            })
+            .collect();
+        assert_eq!(
+            knobs.len(),
+            1,
+            "{id}: one knob in the text colour on its track"
+        );
+        let (f, knob) = knobs[0];
+        assert_eq!((f.width, f.height), (12.0, 12.0), "{id}: WinUI's knob");
+        let track = ui
+            .widgets
+            .keys()
+            .map(|&wid| ui.absolute_frame(wid))
+            .find(|t| {
+                (t.width, t.height) == (40.0, 20.0)
+                    && t.x <= f.x
+                    && f.x + f.width <= t.x + t.width
+                    && t.y <= f.y
+                    && f.y + f.height <= t.y + t.height
+            })
+            .unwrap_or_else(|| panic!("{id}: a 40 by 20 track around the knob"));
+        assert_eq!(
+            f.y - track.y,
+            4.0,
+            "{id}: 4 points of track around the knob"
+        );
+        let end = if id == "on" {
+            track.x + track.width - (f.x + f.width)
+        } else {
+            f.x - track.x
+        };
+        assert_eq!(end, 4.0, "{id}: the knob 4 points from its end");
+        assert_eq!(knob.border_width, 0.0, "{id}: no border");
+        assert!(knob.shadow.is_none(), "{id}: no shadow");
+    }
+}
+
 /// A themed switch is as wide as its own track, whatever the native
 /// switch's width on the platform and the kit's control height, and is not
 /// squeezed below it; the app's own width wins.

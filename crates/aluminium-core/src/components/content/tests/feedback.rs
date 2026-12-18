@@ -358,3 +358,49 @@ fn a_standard_banner_keeps_its_titled_dismiss_button() {
         assert_eq!(ui.widgets[&close].text, "Dismiss");
     }
 }
+
+/// An InfoBar's colour and glyph are hidden from assistive technology, so
+/// its severity is the group's description: an Error banner and an Info
+/// banner with the same title read differently, and an app's own label
+/// replaces the English name (review r1 #7).
+#[test]
+fn an_info_bars_severity_reaches_accessibility() {
+    let tree = |severity: Severity, label: Option<&'static str>| {
+        let ui = run(Theme::fluent(), 480.0, 200.0, move || -> View {
+            let banner = Banner::new(severity, "Sync paused");
+            match label {
+                Some(l) => banner.severity_label(l).into(),
+                None => banner.into(),
+            }
+        });
+        ui.a11y_tree()
+    };
+    let (error, info) = (tree(Severity::Error, None), tree(Severity::Info, None));
+    assert_ne!(error, info);
+    assert!(error.contains("Error"), "{error}");
+    assert!(info.contains("Information"), "{info}");
+    let own = tree(Severity::Error, Some("Fehler"));
+    assert!(own.contains("Fehler") && !own.contains("Error"), "{own}");
+}
+
+/// A banner follows a kit switched at run time (the theme playground's):
+/// the InfoBar under Fluent, the standard banner after (review r1 minor).
+#[test]
+fn a_banner_follows_a_live_kit_switch() {
+    use crate::theme::ThemeScope;
+    let theme = signal(Theme::fluent());
+    let mut ui = run(Theme::fluent(), 480.0, 200.0, move || -> View {
+        ThemeScope::new(theme, Banner::new(Severity::Warning, "Offline")).into()
+    });
+    assert_eq!(tagged(&ui, tags::BANNER_ICON).len(), 1, "an InfoBar");
+    theme.set(Theme::aluminium());
+    ui.flush();
+    assert_eq!(tagged(&ui, tags::BANNER).len(), 1);
+    assert!(
+        tagged(&ui, tags::BANNER_ICON).is_empty(),
+        "the standard banner"
+    );
+    theme.set(Theme::fluent());
+    ui.flush();
+    assert_eq!(tagged(&ui, tags::BANNER_ICON).len(), 1, "an InfoBar again");
+}

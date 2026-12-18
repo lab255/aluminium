@@ -2025,3 +2025,247 @@ fn windows_two_line_rows_have_room_around_their_lines() {
         );
     }
 }
+
+/// Under more contrast the Fluent selection fill is the system's
+/// selection colour, focused or not, so a selected row's title and
+/// subtitle take the system's text on it, not the plain label colours,
+/// which do not read on it (R5-W10, `gallery.lists-high-contrast`).
+/// Without more contrast the unfocused selection keeps the label colours.
+#[test]
+fn a_fluent_selection_takes_the_selected_text_under_more_contrast() {
+    use crate::protocol::{Appearance, Environment, SystemColor};
+    let items = signal(vms(3));
+    let selection = signal(Some(1u32));
+    let mut ui = ui_for(Theme::fluent(), move || {
+        single_list(items, selection, Shared::default())
+    });
+    ui.set_appearance(Appearance::Dark);
+    let colours = |ui: &HeadlessUi| {
+        // The topmost label with this text: vm 1's row (vm 3 is also
+        // Running).
+        let text = |t: &str| {
+            ui.widgets
+                .iter()
+                .filter(|(_, w)| w.kind == WidgetKind::Label && w.text == t && !w.hidden)
+                .min_by(|a, b| {
+                    let (fa, fb) = (ui.absolute_frame(*a.0), ui.absolute_frame(*b.0));
+                    fa.y.partial_cmp(&fb.y).unwrap()
+                })
+                .and_then(|(_, w)| w.text_color)
+                .unwrap()
+        };
+        (text("vm 1"), text("Running"))
+    };
+    assert_eq!(
+        colours(&ui),
+        (
+            SystemColor::Label.placeholder_rgba(),
+            SystemColor::SecondaryLabel.placeholder_rgba()
+        ),
+        "an unfocused selection keeps the label colours"
+    );
+    ui.set_environment(Environment {
+        increase_contrast: true,
+        ..Default::default()
+    });
+    ui.flush();
+    let on_selection = SystemColor::SelectedContentText.placeholder_rgba();
+    assert_eq!(colours(&ui), (on_selection, on_selection));
+}
+
+/// The selection pill (a non-text indicator, 3:1 against its row) is the
+/// accent when the list is focused and a strong stroke when not; under
+/// more contrast the selection fill is the system's selection colour,
+/// which the accent may equal and the stroke may not read on, so the pill
+/// takes the system's text on the selection instead, focused or not
+/// (R5-W10, WCAG 1.4.11).
+#[test]
+fn a_fluent_selection_pill_reads_on_the_selection_under_more_contrast() {
+    use crate::protocol::{Appearance, Environment, SystemColor};
+    let items = signal(vms(3));
+    let selection = signal(Some(1u32));
+    let mut ui = ui_for(Theme::fluent(), move || {
+        single_list(items, selection, Shared::default())
+    });
+    ui.set_appearance(Appearance::Dark);
+    // The pill: the 3-point-wide surface in vm 1's row.
+    let pill = |ui: &HeadlessUi| {
+        let row = ui.absolute_frame(row_widget(ui, "vm 1"));
+        ui.widgets
+            .iter()
+            .filter(|(_, w)| w.kind == WidgetKind::Surface && !w.hidden)
+            .map(|(&id, w)| (ui.absolute_frame(id), w))
+            .find(|(f, _)| f.width == 3.0 && f.y >= row.y && f.y + f.height <= row.y + row.height)
+            .and_then(|(_, w)| w.background)
+            .expect("vm 1's pill")
+    };
+    let theme = Theme::fluent();
+    let token = |t| match theme.resolve(t, Appearance::Dark) {
+        crate::protocol::ColorValue::Rgba(c) => c,
+        crate::protocol::ColorValue::System(c) => c.placeholder_rgba(),
+    };
+    use crate::theme::ColorToken as T;
+    assert_eq!(pill(&ui), token(T::StrongBorder), "unfocused: the stroke");
+    ui.set_environment(Environment {
+        increase_contrast: true,
+        ..Default::default()
+    });
+    ui.flush();
+    let on_selection = SystemColor::SelectedContentText.placeholder_rgba();
+    assert_eq!(pill(&ui), on_selection, "unfocused, more contrast");
+    click(&mut ui, "vm 1", Modifiers::NONE, 1);
+    assert_eq!(pill(&ui), on_selection, "focused, more contrast");
+    ui.set_environment(Environment::default());
+    ui.flush();
+    assert_eq!(pill(&ui), token(T::Accent), "focused: the accent");
+}
+
+/// A row's detail text takes the subtitle's colour in each state: the
+/// secondary colour at rest and the selection's text on a focused
+/// selection, and under more contrast on an unfocused one too, so a
+/// count reads on the selection fill (review r1 #4: a secondary-coloured
+/// accessory was 2.3:1 on the high-contrast selection).
+#[test]
+fn a_rows_detail_follows_the_selection() {
+    use crate::protocol::{Environment, SystemColor};
+    let selection = signal(Some("inbox"));
+    let mut ui = ui_for(Theme::fluent(), move || {
+        List::new(
+            || vec![("inbox", "Inbox", "12"), ("sent", "Sent", "3")],
+            |m| m.0,
+            |m| ListRow::new(m.1).detail(m.2),
+        )
+        .label("Mailboxes")
+        .selection(selection)
+        .into()
+    });
+    let colour = |ui: &HeadlessUi, t: &str| {
+        let (_, w) = ui
+            .widgets
+            .iter()
+            .find(|(_, w)| w.kind == WidgetKind::Label && w.text == t && !w.hidden)
+            .expect("the detail");
+        w.text_color.unwrap()
+    };
+    let secondary = SystemColor::SecondaryLabel.placeholder_rgba();
+    let on_selection = SystemColor::SelectedContentText.placeholder_rgba();
+    assert_eq!(colour(&ui, "3"), secondary, "at rest");
+    assert_eq!(colour(&ui, "12"), secondary, "an unfocused selection");
+    click(&mut ui, "Inbox", Modifiers::NONE, 1);
+    assert_eq!(selection.get(), Some("inbox"));
+    assert_eq!(
+        colour(&ui, "12"),
+        colour(&ui, "Inbox"),
+        "focused: the selection's text"
+    );
+    assert_eq!(colour(&ui, "3"), secondary);
+    ui.set_environment(Environment {
+        increase_contrast: true,
+        ..Default::default()
+    });
+    ui.flush();
+    assert_eq!(colour(&ui, "12"), on_selection, "more contrast");
+}
+
+/// Fluent's radio dot is text on the accent, as its switch knob is, not a
+/// fixed white, which measured 2.40:1 on the dark appearance's light
+/// accent shade (review r1 #4); the other presets keep theirs.
+#[test]
+fn a_fluent_radio_dot_is_text_on_the_accent() {
+    use crate::theme::{ColorToken, ControlState};
+    let dot = |t: Theme| {
+        t.components
+            .radio
+            .resolve(ControlState::Selected)
+            .foreground
+    };
+    assert_eq!(dot(Theme::fluent()), Some(ColorToken::OnAccent.into()));
+    assert_ne!(dot(Theme::aluminium()), Some(ColorToken::OnAccent.into()));
+}
+
+/// Probe of a GTK-like backend (`icons` but no `symbol_images`): a row's
+/// symbol falls back to the bundled icon, which the backend draws as its
+/// own image, tinted in the theme's secondary colour as before the
+/// Fluent pill change, not the raw system colour (review r1 #6). Under
+/// Fluent the drawing follows the row's title colour (R5-W10).
+#[test]
+fn a_gtk_rows_fallback_icon_keeps_the_themes_secondary_colour() {
+    use crate::theme::ColorToken;
+    let mut caps = crate::headless::headless_capabilities();
+    caps.icons = true;
+    caps.symbol_images = false;
+    let theme = Theme::adwaita().with_color(
+        ColorToken::SecondaryLabel,
+        crate::protocol::Rgba::rgb(10, 120, 30),
+    );
+    let ui = HeadlessUi::with_capabilities(
+        App::new()
+            .window(
+                Window::new("t", || {
+                    List::from_items(vec![crate::components::content::ListItem::new(
+                        1u8,
+                        crate::components::content::ListRowProps::new("Row").symbol("no.such"),
+                    )])
+                    .into()
+                })
+                .size(300.0, 200.0),
+            )
+            .theme(theme),
+        caps,
+    );
+    let tints: Vec<_> = ui
+        .widgets
+        .values()
+        .filter(|w| w.kind == WidgetKind::Image)
+        .map(|w| w.image_tint)
+        .collect();
+    assert_eq!(tints, vec![Some(crate::protocol::Rgba::rgb(10, 120, 30))]);
+}
+
+/// Under Fluent a row's drawn icon (a backend without `icons`, Win32)
+/// follows the row's title colour: the label colour at rest and the
+/// system's text on the selection under more contrast (R5-W10). The
+/// review-r1 #6 change gave the drawing a theme token, which made its
+/// stroke dynamic, and the row then found no stroke to follow and left
+/// every icon secondary (`gallery.text` on Windows, run 50301968422).
+#[test]
+fn a_fluent_rows_drawn_icon_follows_the_rows_title_colour() {
+    use crate::components::content::{ListItem, ListRowProps};
+    use crate::protocol::{Environment, SystemColor};
+    let selection = signal(Some(2u8));
+    let mut ui = ui_for(Theme::fluent(), move || {
+        List::from_items(vec![
+            ListItem::new(1u8, ListRowProps::new("One").icon("play")),
+            ListItem::new(2u8, ListRowProps::new("Two").icon("play")),
+        ])
+        .selection(selection)
+        .into()
+    });
+    let strokes = |ui: &HeadlessUi| -> Vec<_> {
+        let mut shapes: Vec<_> = ui
+            .widgets
+            .iter()
+            .filter(|(_, w)| w.kind == WidgetKind::Shape && !w.hidden)
+            .map(|(&id, w)| (ui.absolute_frame(id).y, w.stroke.map(|s| s.color)))
+            .collect();
+        shapes.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+        shapes.into_iter().map(|(_, c)| c).collect()
+    };
+    let label = Some(SystemColor::Label.placeholder_rgba().into());
+    assert_eq!(
+        strokes(&ui),
+        vec![label, label],
+        "at rest: the label colour"
+    );
+    ui.set_environment(Environment {
+        increase_contrast: true,
+        ..Default::default()
+    });
+    ui.flush();
+    let on_selection = Some(SystemColor::SelectedContentText.placeholder_rgba().into());
+    assert_eq!(
+        strokes(&ui),
+        vec![label, on_selection],
+        "more contrast: the selected row's icon is text on the selection"
+    );
+}

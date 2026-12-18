@@ -33,8 +33,27 @@ pub(super) struct Flags {
     pub enabled: bool,
 }
 
+/// Provided by a container that disables the controls it holds (a form
+/// section's [`enabled`](crate::components::content::Section::enabled)):
+/// whether they may be enabled now (tracked). A themed control's state
+/// reads it with its own `enabled`, so the control also looks disabled
+/// (R5-W6); the container gates the native element itself.
+#[derive(Clone)]
+pub(crate) struct EnabledGate(pub(crate) Rc<dyn Fn() -> bool>);
+
+/// `enabled` under the [`EnabledGate`] in scope, if any: what every path
+/// that acts later (a menu's commit, a button that shows and acts on its
+/// own) checks, as well as the painted state.
+pub(crate) fn gated(enabled: Rc<dyn Fn() -> bool>) -> Rc<dyn Fn() -> bool> {
+    match crate::reactive::use_context::<EnabledGate>() {
+        Some(EnabledGate(gate)) => Rc::new(move || gate() && enabled()),
+        None => enabled,
+    }
+}
+
 impl Machine {
     pub fn new(enabled: Rc<dyn Fn() -> bool>) -> Self {
+        let enabled = gated(enabled);
         Machine {
             hovered: signal(false),
             pressed: signal(false),

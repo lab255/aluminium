@@ -208,6 +208,8 @@ pub struct List<K: 'static> {
     /// selection holds (a sidebar while another destination, the settings
     /// page, is shown).
     selection_shown: Option<Rc<dyn Fn() -> bool>>,
+    /// [`List::invoke`].
+    invoke: Option<Rc<dyn Fn()>>,
 }
 
 /// A data row's accessory, by key (see [`List::accessory`]).
@@ -230,6 +232,7 @@ struct Parts<K: 'static> {
     context_menu: Option<Rc<dyn Fn(Vec<K>) -> Menu>>,
     empty: Option<Slot>,
     selection_shown: Option<Rc<dyn Fn() -> bool>>,
+    invoke: Option<Rc<dyn Fn()>>,
 }
 
 impl<K: Eq + Hash + Clone + 'static> List<K> {
@@ -251,7 +254,18 @@ impl<K: Eq + Hash + Clone + 'static> List<K> {
             accessory: None,
             adapter: None,
             selection_shown: None,
+            invoke: None,
         }
+    }
+
+    /// Make each row a button for `f`, as a destination entry is: a click,
+    /// the row's default accessibility action (UIA's Invoke, through the
+    /// clickable row) and Enter or Space while the list has the focus call
+    /// it, selected or not (review r1 #5: the Settings entry had lost
+    /// them when it became a pane row).
+    pub(crate) fn invoke(mut self, f: impl Fn() + 'static) -> Self {
+        self.invoke = Some(Rc::new(f));
+        self
     }
 
     /// Draw the selection only while `shown` is true (see
@@ -425,6 +439,12 @@ pub struct ListRowProps {
     pub disabled: bool,
     /// A stable identifier for UI tests on the row. Never read aloud.
     pub test_id: Option<String>,
+    /// A short text at the trailing edge (a count, a date), in the
+    /// subtitle's colour in every state: secondary at rest, the selection's
+    /// text on a selected row, so it reads on the selection fill (high
+    /// contrast's system Highlight included). Read on its own after the
+    /// row, as an accessory is.
+    pub detail: Option<String>,
 }
 
 impl Default for ListRowProps {
@@ -438,6 +458,7 @@ impl Default for ListRowProps {
             icon: None,
             disabled: false,
             test_id: None,
+            detail: None,
         }
     }
 }
@@ -499,6 +520,13 @@ impl ListRowProps {
     /// the semantic set lacks (an SF Symbol name on macOS).
     pub fn symbol(mut self, name: impl Into<String>) -> Self {
         self.icon = Some(RowIcon::Symbol(name.into()));
+        self
+    }
+
+    /// A short trailing text that follows the selection (see
+    /// [`ListRowProps::detail`]).
+    pub fn detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = Some(detail.into());
         self
     }
 }
@@ -585,19 +613,37 @@ fn row_icon(
         .a11y_hidden(true)
         .into()
     };
-    // Drawn from the bundled set (a backend without `icons`, Win32):
-    // stroked in the row's title colour, as a native icon is tinted, so it
-    // reads on a selected row's fill (R5-W10).
+    // The bundled set's icon (the drawing where the backend has no
+    // `icons`; its icon otherwise, a GTK row's fallback for a symbol) in
+    // the theme's secondary colour. Under a kit that marks the selection
+    // with an indicator (Fluent's pill), a drawing is stroked in the row's
+    // title colour instead, as a native icon is tinted, so it reads on a
+    // selected row's fill (R5-W10); other kits keep the secondary colour
+    // (review r1 #6: GTK's fallback had lost the theme's colour).
+    let follows_row = untrack(|| look.with(|l| l.indicator.is_some()));
     let drawn = |icon: Icon| -> View {
-        let mut view: View = crate::view::icon(icon)
-            .size(size)
-            .color(crate::protocol::SystemColor::SecondaryLabel)
-            .into();
+        // A row that follows the title takes the drawing's stroke as a
+        // template, so it is built static (a token colour makes the stroke
+        // dynamic and there would be none to take: the regression run
+        // 50301968422 showed); the colour is replaced below.
+        let color: crate::theme::Color = if follows_row {
+            crate::protocol::SystemColor::SecondaryLabel.into()
+        } else {
+            ColorToken::SecondaryLabel.into()
+        };
+        let mut view: View = crate::view::icon(icon).size(size).color(color).into();
+        if !follows_row {
+            return view;
+        }
         if let crate::view::ViewNode::Element(el) = &mut view.node {
             let stroke = el.props.iter().find_map(|p| match p {
                 Prop::Stroke(Some(s)) => Some(*s),
                 _ => None,
             });
+            debug_assert!(
+                stroke.is_some() || el.kind != crate::view::ElementKind::Shape,
+                "a drawn row icon has a static stroke to follow the row with"
+            );
             if let Some(stroke) = stroke {
                 let row_state = row_state.clone();
                 el.push_dyn_prop(
@@ -692,6 +738,15 @@ impl ListRow {
         self
     }
 
+    /// A short trailing text that follows the selection, before any
+    /// accessory (see [`ListRowProps::detail`]). Prefer it to a
+    /// secondary-coloured text accessory, which does not read on a
+    /// selected row under high contrast.
+    pub fn detail(mut self, detail: impl Into<String>) -> Self {
+        self.props.detail = Some(detail.into());
+        self
+    }
+
     /// A view at the trailing edge. It stays accessible on its own.
     pub fn accessory(mut self, accessory: impl Into<View>) -> Self {
         self.accessory = Some(accessory.into());
@@ -755,6 +810,8 @@ struct State<K: 'static> {
     /// [`List::selection_shown`]: while it is false, choosing the selected
     /// row sets the selection again, since the row shows as unselected.
     selection_shown: Option<Rc<dyn Fn() -> bool>>,
+    /// [`List::invoke`].
+    invoke: Option<Rc<dyn Fn()>>,
 }
 
 /// How long a pause in typing ends a type-to-select search, in
@@ -958,6 +1015,12 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
     /// handled it, so the key goes no further: Return only when it
     /// activated rows (otherwise the window's default button has it).
     fn key_down(&self, key: Key, modifiers: Modifiers) -> bool {
+        if let Some(invoke) = &self.invoke {
+            if modifiers.is_empty() && matches!(key, Key::Enter | Key::Character(' ')) {
+                invoke();
+                return true;
+            }
+        }
         let count = untrack(|| self.keys.with(Vec::len));
         let mode = self.mode();
         match key {
@@ -1282,6 +1345,7 @@ impl<K: Eq + Hash + Clone + 'static> From<List<K>> for View {
             accessory,
             adapter,
             selection_shown,
+            invoke,
         } = list;
         let ListProps {
             label,
@@ -1301,6 +1365,7 @@ impl<K: Eq + Hash + Clone + 'static> From<List<K>> for View {
             context_menu,
             empty,
             selection_shown,
+            invoke,
         };
         scoped(move || match adapter {
             Some(adapter) => adapter(parts),
@@ -1337,6 +1402,7 @@ fn mount<T: 'static, K: Eq + Hash + Clone + 'static>(
         context_menu,
         empty,
         selection_shown,
+        invoke,
     } = parts;
     let theme = use_theme();
     let look = {
@@ -1382,6 +1448,7 @@ fn mount<T: 'static, K: Eq + Hash + Clone + 'static>(
         context_selects: list_style != ListStyle::Sidebar,
         primary: Modifiers::primary_for(crate::runtime::keyboard_platform()),
         selection_shown,
+        invoke,
     });
 
     {
@@ -1615,8 +1682,21 @@ impl RowLook {
             (ListStyle::Sidebar, ControlState::Pressed) => ControlState::Selected,
             _ => state,
         };
+        // Under high contrast the selection fill is the system's selection
+        // colour: the accent may equal it and a stroke may not read on it,
+        // so a pill on it takes the system's text on the selection, the
+        // pair `CONTRAST_PAIRS` holds to 4.5:1 (a graphic needs 3:1;
+        // R5-W10, WCAG 1.4.11). Tracked.
+        let high = theme
+            .with(|t| t.contrast)
+            .is_high(theme.increase_contrast());
         let paint = |state: ControlState, subtitle: ColorToken| {
             let m = marker.resolve(marker_state(state));
+            let mark = match m.background {
+                Some(_) if high => Color::Token(ColorToken::SelectedLabel),
+                Some(color) => color,
+                None => Color::Rgba(style::CLEAR),
+            };
             let s = style.resolve(state);
             let (border_width, radius) = theme.with(|t| {
                 (
@@ -1631,7 +1711,7 @@ impl RowLook {
                 border: theme.resolve(s.border.unwrap_or(Color::Rgba(style::CLEAR))),
                 border_width,
                 radius,
-                indicator: theme.resolve(m.background.unwrap_or(Color::Rgba(style::CLEAR))),
+                indicator: theme.resolve(mark),
             }
         };
         Self {
@@ -1644,7 +1724,17 @@ impl RowLook {
             indicator,
             rest: paint(ControlState::Rest, ColorToken::SecondaryLabel),
             selected: paint(ControlState::Selected, ColorToken::SelectedLabel),
-            unfocused: paint(ControlState::Pressed, ColorToken::SecondaryLabel),
+            // A style whose unfocused selection takes the selected text
+            // (Fluent's) gives the subtitle that colour too under high
+            // contrast, on the system's selection fill.
+            unfocused: paint(
+                ControlState::Pressed,
+                if high && style.pressed.foreground == Some(ColorToken::SelectedLabel.into()) {
+                    ColorToken::SelectedLabel
+                } else {
+                    ColorToken::SecondaryLabel
+                },
+            ),
             focused: paint(ControlState::Focused, ColorToken::SecondaryLabel),
             disabled: RowPaint {
                 // The style's own disabled colour, else the dimmed label.
@@ -1814,7 +1904,10 @@ fn row_view<K: Eq + Hash + Clone + 'static>(
     (look, metrics): (Memo<RowLook>, Memo<RowMetrics>),
     context_menu: Option<Rc<dyn Fn(Vec<K>) -> Menu>>,
 ) -> View {
-    let ListRow { props, accessory } = row;
+    let ListRow {
+        mut props,
+        accessory,
+    } = row;
     state
         .titles
         .borrow_mut()
@@ -1852,6 +1945,30 @@ fn row_view<K: Eq + Hash + Clone + 'static>(
             .into(),
         );
     }
+    // The detail in the subtitle's colour, which follows the row's state,
+    // before any accessory (review r1 #4).
+    let accessory = match (props.detail.take(), accessory) {
+        (None, accessory) => accessory,
+        (Some(detail), accessory) => {
+            let detail: View = row_prop(
+                Text::new(detail),
+                Prop::TextColor(None),
+                look,
+                &row_state,
+                |p| Prop::TextColor(Some(p.subtitle)),
+            )
+            .into();
+            Some(match accessory {
+                None => detail,
+                Some(accessory) => Row::new()
+                    .align(Align::Center)
+                    .gap(l.gap)
+                    .child(detail)
+                    .child(accessory)
+                    .into(),
+            })
+        }
+    };
     let inset_vertical = match props.subtitle {
         Some(_) => l.subtitle_inset_vertical,
         None => l.inset_vertical,
@@ -1897,6 +2014,10 @@ fn row_view<K: Eq + Hash + Clone + 'static>(
     }
     if let Some(id) = props.test_id {
         surface = surface.test_id(id);
+    }
+    if let Some(invoke) = state.invoke.clone() {
+        // The list keeps the keyboard focus, as for any row.
+        surface = surface.on_click(move || invoke()).focusable(false);
     }
     {
         let (state, key) = (state.clone(), key.clone());

@@ -2167,3 +2167,187 @@ fn other_idioms_show_an_error_by_its_message_only() {
         assert_eq!(tagged(&ui, tags::FORM_ERROR).len(), 1);
     }
 }
+
+/// A section's `enabled` disables its themed controls as their own
+/// `enabled(false)` does, look included: a themed switch that is on in a
+/// disabled section paints its disabled track and knob, not the accent
+/// (R5-W6; the gate used to reach only the element, which the native
+/// controls read).
+#[test]
+fn a_disabled_section_paints_its_themed_controls_disabled() {
+    use crate::theme::ControlStyle;
+    use crate::view::Switch;
+    let allow = signal(false);
+    let mut ui = run(Theme::fluent(), 400.0, 300.0, move || {
+        let switch = || {
+            Switch::new()
+                .checked(|| true)
+                .control_style(ControlStyle::Themed)
+        };
+        Form::new()
+            .section(
+                Section::untitled()
+                    .enabled(allow)
+                    .field(Field::new("Gated", move || switch().test_id("gated"))),
+            )
+            .section(Section::untitled().field(Field::new("Own", move || {
+                switch().enabled(|| false).test_id("own")
+            })))
+            .section(Section::untitled().field(Field::new("On", move || switch().test_id("on"))))
+            .into()
+    });
+    // The fills inside the switch, top to bottom and leading to trailing.
+    let painted = |ui: &HeadlessUi, id: &str| {
+        let s = ui.absolute_frame(ui.find_by_test_id(id).unwrap());
+        let mut fills: Vec<_> = ui
+            .widgets
+            .iter()
+            .filter(|(_, w)| w.kind == WidgetKind::Surface && !w.hidden)
+            .map(|(&wid, w)| (ui.absolute_frame(wid), w))
+            .filter(|(f, _)| {
+                f.x >= s.x
+                    && f.y >= s.y
+                    && f.x + f.width <= s.x + s.width
+                    && f.y + f.height <= s.y + s.height
+            })
+            .map(|(f, w)| {
+                (
+                    (f.x - s.x, f.y - s.y, f.width),
+                    w.background,
+                    w.border_color,
+                )
+            })
+            .collect();
+        // Whole entries: two surfaces share the track's frame.
+        fills.sort_by_key(|f| format!("{f:?}"));
+        fills
+    };
+    assert!(
+        !painted(&ui, "own").is_empty(),
+        "a themed switch paints surfaces"
+    );
+    assert_eq!(painted(&ui, "gated"), painted(&ui, "own"), "gated off");
+    allow.set(true);
+    ui.flush();
+    assert_eq!(painted(&ui, "gated"), painted(&ui, "on"), "gated on again");
+}
+
+/// Every path inside a section that acts later checks the section's gate
+/// too, not only the control's own `enabled` (review r1 #2): a themed
+/// select's menu opened before the section turns off commits nothing,
+/// and a search field's Clear neither shows nor clears under the gate.
+#[test]
+fn a_disabled_section_refuses_a_pending_select_choice_and_clear() {
+    use crate::controls::SearchField;
+    use crate::protocol::{AccessibilityRole, PointerButton};
+    use crate::theme::ControlStyle;
+    let allow = signal(true);
+    let pick = signal(0usize);
+    let query = signal(String::from("cats"));
+    let mut ui = run(Theme::fluent(), 400.0, 300.0, move || {
+        Form::new()
+            .section(
+                Section::untitled()
+                    .enabled(allow)
+                    .field(Field::new("Letter", move || {
+                        Select::new(["A", "B"])
+                            .bind(pick)
+                            .control_style(ControlStyle::Themed)
+                    }))
+                    .field(Field::new("Find", move || {
+                        SearchField::new().bind(query).a11y_label("Search")
+                    })),
+            )
+            .into()
+    });
+    let select = *ui
+        .widgets
+        .iter()
+        .find(|(_, w)| w.role() == AccessibilityRole::PopUpButton)
+        .expect("a themed select")
+        .0;
+    let clear = *ui
+        .widgets
+        .iter()
+        .find(|(_, w)| w.accessible_name() == Some("Clear"))
+        .expect("a clear button")
+        .0;
+    assert!(!ui.is_hidden(clear), "Clear shows while the section allows");
+
+    // The menu opens while the section is on; it turns off; B is chosen.
+    let f = ui.absolute_frame(select);
+    let (x, y) = (f.x + f.width / 2.0, f.y + f.height / 2.0);
+    let window = ui.window_of(select);
+    ui.pointer_down(window, x, y, PointerButton::Primary);
+    ui.pointer_up(window, x, y, PointerButton::Primary);
+    allow.set(false);
+    ui.flush();
+    let _ = ui.choose_context_menu_item(&["B"]);
+    assert_eq!(pick.get(), 0, "the section is off: nothing is chosen");
+
+    assert!(ui.is_hidden(clear), "no Clear while the section is off");
+    ui.click_id(clear);
+    assert_eq!(
+        query.get(),
+        "cats",
+        "the section is off: nothing is cleared"
+    );
+
+    // On again, both work.
+    allow.set(true);
+    ui.flush();
+    ui.pointer_down(window, x, y, PointerButton::Primary);
+    ui.pointer_up(window, x, y, PointerButton::Primary);
+    ui.choose_context_menu_item(&["B"]).unwrap();
+    assert_eq!(pick.get(), 1);
+    ui.click_id(clear);
+    assert_eq!(query.get(), "");
+}
+
+/// A field's error marks the themed fields its keyed children build too,
+/// as it marks its direct ones (review r1 minor: `mark_invalid` skipped a
+/// keyed list).
+#[test]
+fn a_fields_error_marks_its_keyed_children() {
+    use crate::protocol::NativeParent;
+    use crate::theme::{Color, ColorToken as T, ControlStyle};
+    let danger = crate::protocol::Rgba::rgb(200, 1, 2);
+    let theme = Theme::fluent().with_color(T::Danger, Color::Rgba(danger));
+    let error = signal(None::<String>);
+    let mut ui = run(theme, 400.0, 300.0, move || {
+        Form::new()
+            .field(
+                Field::new("Emails", || {
+                    crate::view::list_keyed(
+                        || vec!["a", "b"],
+                        |k| *k,
+                        |_, k| {
+                            TextInput::new()
+                                .a11y_label(*k)
+                                .control_style(ControlStyle::Themed)
+                                .into()
+                        },
+                    )
+                })
+                .error(error),
+            )
+            .into()
+    });
+    let borders = |ui: &HeadlessUi| -> Vec<_> {
+        ui.widgets
+            .values()
+            .filter(|w| w.kind == WidgetKind::TextInput)
+            .map(|w| {
+                let NativeParent::SurfaceContent(chrome) = w.parent else {
+                    panic!("a themed editor sits in its chrome");
+                };
+                ui.widgets[&chrome].border_color
+            })
+            .collect()
+    };
+    assert_eq!(borders(&ui).len(), 2);
+    assert!(borders(&ui).iter().all(|b| *b != Some(danger)));
+    error.set(Some("Enter valid addresses.".to_string()));
+    ui.flush();
+    assert_eq!(borders(&ui), vec![Some(danger); 2], "the critical border");
+}

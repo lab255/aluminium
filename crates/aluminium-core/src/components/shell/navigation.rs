@@ -753,30 +753,26 @@ fn build_split(split: NavigationSplit) -> View {
     } else {
         ideal(width)
     });
-    // Beside an inspector, the content and the inspector together, as
-    // layout shows them.
-    let beside_sidebar = signal((extent - beside(sidebar_pane)).max(0.0));
+    // The width this split's panes are given (the window's, or the outer
+    // pane's when nested), as layout publishes it. Tracked.
+    let split_width = use_pane_width();
     // The content's minimum beside an inspector (R5-W13).
     let content_min = width.min.max(CONTENT_MIN_WIDTH);
     let inspector_shown = inspector.as_ref().map(|inspector| {
         let below = inspector.props.collapse_below;
         let side = ideal(inspector.props.width.unwrap_or(sidebar_width));
-        // Hidden below its window width, and where the split itself is too
-        // narrow for it: with the sidebar at its minimum, the content
-        // would be narrower than its own (a nested split, R5-W13).
+        // Hidden below its window width, and where what the split gives
+        // the content and the inspector, beside the sidebar as it is
+        // shown, cannot hold the content's minimum and the inspector (a
+        // nested split, R5-W13). The decision and the allocation use the
+        // same width, so a shown inspector never passes the split's edge.
         let hidden = memo(move || {
-            let shown_sidebar = sidebar_pane.get();
-            let split = beside_sidebar.get()
-                + match shown_sidebar {
-                    w if w > 0.0 => w + SPLIT_DIVIDER_THICKNESS,
-                    _ => 0.0,
-                };
-            let sidebar = match compact.get() {
-                true => 0.0,
-                false => width.min + SPLIT_DIVIDER_THICKNESS,
+            let sidebar = match sidebar_pane.get() {
+                w if w > 0.0 => w + SPLIT_DIVIDER_THICKNESS,
+                _ => 0.0,
             };
-            size.get().width < below
-                || split < sidebar + content_min + SPLIT_DIVIDER_THICKNESS + side
+            let room = split_width.get() - sidebar;
+            size.get().width < below || room < content_min + SPLIT_DIVIDER_THICKNESS + side
         });
         (side, hidden)
     });
@@ -998,7 +994,13 @@ fn build_split(split: NavigationSplit) -> View {
             let (side_width, hidden) = inspector_shown.expect("the split has an inspector");
             let mut content = content_column;
             content.el_mut().style.flex_basis = crate::style::Dim::Px(0.0);
-            content.el_mut().style.min_width = crate::style::Dim::Px(content_min);
+            // The content keeps its minimum beside a shown inspector; with
+            // the inspector hidden it yields to the split, rather than
+            // overflowing a window too narrow even for it.
+            content.el_mut().interaction.restyle = Some(Rc::new(move |style| {
+                style.min_width =
+                    crate::style::Dim::Px(if hidden.get() { 0.0 } else { content_min });
+            }));
             let mut side = Column::new()
                 .width(side_width)
                 .hidden(move || hidden.get())
@@ -1006,14 +1008,13 @@ fn build_split(split: NavigationSplit) -> View {
             side.el_mut().interaction.shown_width = Some(inspector_pane);
             side.el_mut().style.flex_shrink = 0.0;
             side.el_mut().style.align_self = Some(Align::Stretch);
-            let mut row = Row::new()
+            Row::new()
                 .grow()
                 .align(Align::Stretch)
                 .child(content)
                 .child(crate::view::Divider::new().hidden(move || hidden.get()))
-                .child(side);
-            row.el_mut().interaction.shown_width = Some(beside_sidebar);
-            row.into()
+                .child(side)
+                .into()
         }
     };
     let mut view = SplitView::new()
@@ -1160,7 +1161,8 @@ fn settings_pane_item(title: String, open: Signal<bool>) -> View {
         .label(title)
         .selection(selected)
         .style(ListStyle::Sidebar)
-        .sizing(ListSizing::FitContent);
+        .sizing(ListSizing::FitContent)
+        .invoke(move || open.set(true));
     Column::new().padding(Space::Xs).child(list).into()
 }
 
@@ -1361,10 +1363,12 @@ fn build_tabs<K: PartialEq + Clone + 'static>(tabs: Tabs<K>) -> View {
                 .into()
         }
         _ => {
-            let mut row = Row::new().gap(Space::Xxs);
-            // The current tab's underline, where the theme draws one.
-            let underline = untrack(|| {
-                use_theme().with(|t| {
+            // The current tab's underline, where the theme draws one: a
+            // memo read where the strip mounts, so a kit switched at run
+            // time redraws the strip (review r1 minor).
+            let theme = use_theme();
+            let underline = memo(move || {
+                theme.with(|t| {
                     let rest = t.components.tab_indicator.rest;
                     let height = rest.height?.resolve(t);
                     Some((
@@ -1374,75 +1378,16 @@ fn build_tabs<K: PartialEq + Clone + 'static>(tabs: Tabs<K>) -> View {
                     ))
                 })
             });
-            for tab in &tabs {
-                let key = tab.props.key.clone();
-                let key_sel = key.clone();
-                let selected = move || selection.with(|s| *s == key_sel);
-                let state = {
-                    let selected = selected.clone();
-                    move || {
-                        if selected() {
-                            ControlState::Selected
-                        } else {
-                            ControlState::Rest
-                        }
-                    }
-                };
-                let mut content = Row::new().gap(Space::Xs).align(Align::Center);
-                if let Some(icon) = tab.props.icon {
-                    content = content.child(crate::view::icon(icon));
-                }
-                let tab_view: View = match underline {
-                    None => content.child(Text::new(tab.props.title.clone())).into(),
-                    Some((width, height, radius)) => {
-                        // A semibold title on the current tab, as the
-                        // selector bar draws it.
-                        let title = tab.props.title.clone();
-                        let current = selected.clone();
-                        let content = content.child(crate::view::Dyn::new(move || {
-                            let weight = if current() {
-                                crate::theme::FontWeight::SEMIBOLD
-                            } else {
-                                crate::theme::FontWeight::REGULAR
-                            };
-                            Text::new(title.clone()).weight(weight).into()
-                        }));
-                        let mut line = Surface::new().height(height).a11y_hidden(true);
-                        line = match width {
-                            Some(w) => line.width(w),
-                            None => line.align_self(Align::Stretch),
-                        };
-                        line.el_mut()
-                            .push_static_prop(crate::protocol::Prop::CornerRadius(radius));
-                        let line = paint_component_in(line, |c| c.tab_indicator, state.clone());
-                        Column::new()
-                            .gap(Space::Xxs)
-                            .align(Align::Center)
-                            .child(content)
-                            .child(slot_tagged(line, tags::TAB_INDICATOR))
-                            .into()
-                    }
-                };
-                let surface = paint_component_in(
-                    Surface::new()
-                        .padding((Space::Md, Space::Xs))
-                        .a11y_role(AccessibilityRole::RadioButton)
-                        .a11y_label(tab.props.title.clone())
-                        .a11y_selected(selected)
-                        .on_click(move || selection.set(key.clone()))
-                        .child(tab_view),
-                    |c| c.tab,
-                    state,
-                );
-                row = row.child(slot_tagged(surface, tags::TAB));
-            }
-            // One choice of several, as the segmented strip is and as
-            // AppKit's own tabs are (radio buttons): the protocol has no
-            // tab roles.
-            Surface::new()
-                .a11y_role(AccessibilityRole::RadioGroup)
-                .a11y_label(label)
-                .child(row)
+            let metas: Rc<Vec<TabProps<K>>> = Rc::new(
+                tabs.iter()
+                    .map(|t| TabProps {
+                        key: t.props.key.clone(),
+                        title: t.props.title.clone(),
+                        icon: t.props.icon,
+                    })
+                    .collect(),
+            );
+            crate::view::Dyn::new(move || bar_strip(&metas, selection, &label, underline.get()))
                 .into()
         }
     };
@@ -1474,5 +1419,105 @@ fn build_tabs<K: PartialEq + Clone + 'static>(tabs: Tabs<K>) -> View {
         .gap(Space::Control)
         .child(strip)
         .child(body)
+        .into()
+}
+
+/// A tab bar: one tab per entry of `tabs`, with the theme's `underline`
+/// under the current one when it draws one. Left and Right (Up and Down
+/// too) move to the previous or next tab, select it and focus it, as
+/// WinUI's SelectorBar and a radio group do (review r1 minor).
+fn bar_strip<K: PartialEq + Clone + 'static>(
+    tabs: &Rc<Vec<TabProps<K>>>,
+    selection: Signal<K>,
+    label: &str,
+    underline: Option<(Option<f32>, f32, f32)>,
+) -> View {
+    let mut row = Row::new().gap(Space::Xxs);
+    let handles: Rc<Vec<crate::FocusHandle>> =
+        Rc::new(tabs.iter().map(|_| crate::FocusHandle::new()).collect());
+    for (index, tab) in tabs.iter().enumerate() {
+        let key = tab.key.clone();
+        let key_sel = key.clone();
+        let selected = move || selection.with(|s| *s == key_sel);
+        let state = {
+            let selected = selected.clone();
+            move || {
+                if selected() {
+                    ControlState::Selected
+                } else {
+                    ControlState::Rest
+                }
+            }
+        };
+        let mut content = Row::new().gap(Space::Xs).align(Align::Center);
+        if let Some(icon) = tab.icon {
+            content = content.child(crate::view::icon(icon));
+        }
+        let tab_view: View = match underline {
+            None => content.child(Text::new(tab.title.clone())).into(),
+            Some((width, height, radius)) => {
+                // A semibold title on the current tab, as the
+                // selector bar draws it.
+                let title = tab.title.clone();
+                let current = selected.clone();
+                let content = content.child(crate::view::Dyn::new(move || {
+                    let weight = if current() {
+                        crate::theme::FontWeight::SEMIBOLD
+                    } else {
+                        crate::theme::FontWeight::REGULAR
+                    };
+                    Text::new(title.clone()).weight(weight).into()
+                }));
+                let mut line = Surface::new().height(height).a11y_hidden(true);
+                line = match width {
+                    Some(w) => line.width(w),
+                    None => line.align_self(Align::Stretch),
+                };
+                line.el_mut()
+                    .push_static_prop(crate::protocol::Prop::CornerRadius(radius));
+                let line = paint_component_in(line, |c| c.tab_indicator, state.clone());
+                Column::new()
+                    .gap(Space::Xxs)
+                    .align(Align::Center)
+                    .child(content)
+                    .child(slot_tagged(line, tags::TAB_INDICATOR))
+                    .into()
+            }
+        };
+        let surface = paint_component_in(
+            Surface::new()
+                .padding((Space::Md, Space::Xs))
+                .a11y_role(AccessibilityRole::RadioButton)
+                .a11y_label(tab.title.clone())
+                .a11y_selected(selected)
+                .on_click(move || selection.set(key.clone()))
+                .focus_handle(&handles[index])
+                .on_key_press({
+                    let (tabs, handles) = (tabs.clone(), handles.clone());
+                    move |k, modifiers| {
+                        let step: isize = match k {
+                            Key::ArrowLeft | Key::ArrowUp if modifiers.is_empty() => -1,
+                            Key::ArrowRight | Key::ArrowDown if modifiers.is_empty() => 1,
+                            _ => return false,
+                        };
+                        let count = tabs.len() as isize;
+                        let next = (index as isize + step).rem_euclid(count) as usize;
+                        selection.set(tabs[next].key.clone());
+                        handles[next].focus();
+                        true
+                    }
+                })
+                .child(tab_view),
+            |c| c.tab,
+            state,
+        );
+        row = row.child(slot_tagged(surface, tags::TAB));
+    }
+    // One choice of several, as the segmented strip is and as AppKit's
+    // own tabs are (radio buttons): the protocol has no tab roles.
+    Surface::new()
+        .a11y_role(AccessibilityRole::RadioGroup)
+        .a11y_label(label)
+        .child(row)
         .into()
 }

@@ -379,8 +379,12 @@ impl Components {
         c.banner_anatomy = BannerAnatomy::InfoBar;
         fluent::selector_bar(&mut c);
         fluent::dialog(&mut c);
-        c.toast_action = crate::protocol::ButtonStyle::Bordered;
         fluent::switch(&mut c);
+        // A radio button's dot is text on the accent, as the switch's
+        // knob, not a fixed white: white measured 2.40:1 on the dark
+        // appearance's light accent shade (review r1 #4).
+        c.radio.rest.foreground = Some(ColorToken::OnAccent.into());
+        c.toast_action = crate::protocol::ButtonStyle::Bordered;
         for field in [&mut c.text_field, &mut c.search_field] {
             if let Some(padding) = field.rest.padding.as_mut() {
                 padding.top = Length::Points(0.0);
@@ -957,14 +961,44 @@ mod fluent {
         );
     }
 
-    /// WinUI's `ToggleSwitch` disabled states (wave 5 R5-W6). Off: the
-    /// track's outline and the knob in the disabled-text colour (a 1.05:1
-    /// fill would hide the knob). On: the track filled with it, no
+    /// WinUI's ToggleSwitch: a 40 by 20 track and a 12-point knob, so 4
+    /// points of track show around it; the knob flat, in
+    /// TextFillColorSecondary off and TextOnAccentFillColorPrimary on.
+    /// Sized from the small control height (24 in Fluent, which small
+    /// buttons and the check box and radio indicators also read), so a
+    /// kit's control height scales them together. Text on the accent
+    /// rather than a fixed white keeps the knob readable on the dark
+    /// appearance's light accent shade, on a kit's accent and in high
+    /// contrast (HighlightText). WinUI's hovered knob (14 points) is not
+    /// drawn: a part's size is its rest state's.
+    ///
+    /// Its disabled states (wave 5 R5-W6). Off: the track's outline and
+    /// the knob in the disabled-text colour (a 1.05:1 fill would hide the
+    /// knob). On: the track filled with it, no
     /// outline, and the knob in the window's colour, so it still reads as
     /// on. Tokens, not literals, so a contrast theme draws them in its
     /// GrayText and Window colours.
     #[inline(never)]
     pub(super) fn switch(c: &mut Components) {
+        let track = M::ControlHeightSmall.times(TRACK);
+        c.switch.rest = c
+            .switch
+            .rest
+            .radius(M::ControlHeightSmall.times(TRACK / 2.0))
+            .size(
+                M::ControlHeightSmall.times(TRACK * super::SWITCH_ASPECT),
+                track,
+            );
+        let knob = M::ControlHeightSmall.times(KNOB);
+        c.switch_thumb = ComponentStyle {
+            rest: StateStyle::default()
+                .background(T::SecondaryLabel)
+                .radius(M::ControlHeightSmall.times(KNOB / 2.0))
+                .size(knob, knob),
+            selected: StateStyle::default().background(T::OnAccent),
+            disabled: StateStyle::default().background(T::TertiaryLabel),
+            ..ComponentStyle::default()
+        };
         let clear = Color::Rgba(Rgba::new(0, 0, 0, 0));
         let track = &mut c.switch;
         track.disabled = track
@@ -987,10 +1021,20 @@ mod fluent {
         knob.selected_disabled = Some(&*KNOB_ON);
     }
 
+    /// WinUI's track height (20) and knob (12) as shares of Fluent's small
+    /// control height (24).
+    const TRACK: f32 = 20.0 / 24.0;
+    const KNOB: f32 = 12.0 / 24.0;
+
     #[inline(never)]
     pub(super) fn selection(c: &mut Components) {
+        // An unfocused list keeps its selection on the selection fill,
+        // with the text on it (the label colour, except under more
+        // contrast, where the fill is the system's selection colour).
         for row in [&mut c.list_row, &mut c.sidebar_row] {
-            row.pressed = StateStyle::default().background(T::SelectedBackground);
+            row.pressed = StateStyle::default()
+                .background(T::SelectedBackground)
+                .foreground(T::SelectedLabel);
         }
         c.row_indicator = ComponentStyle {
             rest: StateStyle::default()

@@ -187,11 +187,11 @@ window 1 "Kit Playground" 1028x681
     Divider #185 [24,1477 0x0] hidden
     Surface #186 [24,1481 272x68]
     Label #187 "Fit hit target" [24,24 0x0] hidden
-    Label #188 "Fit hit target" [40,1487 0x0] hidden
+    Label #188 "Fit hit target" [40,1489 0x0] hidden
     Label #189 "Fit hit target" [40,1506 78x19]
-    Surface #190 [232,1503 48x24]
-      Surface #191 [0,0 48x24]
-        Surface #192 [26,2 20x20]
+    Surface #190 [240,1505 40x20]
+      Surface #191 [0,0 40x20]
+        Surface #192 [24,4 12x12]
     Divider #193 [24,1549 0x0] hidden
     Surface #194 [24,1553 272x68]
     Label #195 "Font" [24,24 0x0] hidden
@@ -239,11 +239,11 @@ window 1 "Kit Playground" 1028x681
     Divider #237 [24,1913 0x0] hidden
     Surface #238 [24,1917 272x68]
     Label #239 "Follow text size" [24,24 0x0] hidden
-    Label #240 "Follow text size" [40,1923 0x0] hidden
+    Label #240 "Follow text size" [40,1925 0x0] hidden
     Label #241 "Follow text size" [40,1942 94x19]
-    Surface #242 [232,1939 48x24]
-      Surface #243 [0,0 48x24]
-        Surface #244 [2,2 20x20]
+    Surface #242 [240,1941 40x20]
+      Surface #243 [0,0 40x20]
+        Surface #244 [4,4 12x12]
     Label #245 "Focus and motion" [24,2015 272x19]
     Surface #246 [24,24 0x0] hidden
     Surface #247 [24,2040 272x70]

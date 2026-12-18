@@ -1019,6 +1019,14 @@ pub(crate) fn current_scope() -> Option<Scope> {
     with_rt(|rt| rt.current_scope.map(Scope))
 }
 
+/// Whether the runtime can be used now: false while the thread's locals
+/// are being torn down, or inside a runtime borrow. For a destructor that
+/// disposes what it owns and must never panic.
+pub(crate) fn runtime_available() -> bool {
+    RT.try_with(|rt| rt.try_borrow_mut().is_ok())
+        .unwrap_or(false)
+}
+
 /// Whether `scope` has not been disposed.
 pub(crate) fn scope_is_alive(scope: Scope) -> bool {
     with_rt(|rt| rt.scopes.contains_key(scope.0))

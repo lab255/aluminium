@@ -925,6 +925,35 @@ fn windows_high_contrast_is_also_checked_without_a_contrast_theme() {
         .all(|i| !i.high_contrast || i.system_contrast));
 }
 
+/// The selection pill takes the text colour on the selection under high
+/// contrast, so the checker holds that pair: a theme that puts the plain
+/// text colour there (the pill's colour before R5-W10's fix, about 2.4:1 on
+/// the dark accent shade) is reported on Windows without a contrast theme.
+/// The Fluent preset's own pair passes in every model.
+#[test]
+fn the_selection_pill_pair_is_checked_at_high_contrast() {
+    let pair = |theme: &Theme| {
+        theme
+            .contrast_issues(Platform::Windows)
+            .into_iter()
+            .filter(|i| {
+                i.foreground == ColorToken::SelectedLabel
+                    && i.background == ColorToken::SelectedBackground
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(pair(&Theme::fluent()), vec![]);
+    let plain = Theme::fluent().with_high_contrast_color(
+        ColorToken::SelectedLabel,
+        Color::System(crate::protocol::SystemColor::Label),
+    );
+    let issues = pair(&plain);
+    assert!(
+        issues.iter().any(|i| i.high_contrast && !i.system_contrast),
+        "{issues:?}"
+    );
+}
+
 #[test]
 fn fluent_text_on_accent_and_selection_stays_the_systems_at_high_contrast() {
     use crate::protocol::SystemColor;

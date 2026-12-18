@@ -48,30 +48,30 @@ window 1 "General" 420x480
       Surface #46 [132,5 53x23]
         Label #47 "New" [12,2 29x19]
     Divider #48 [24,234 0x0] hidden
-    Surface #49 [24,238 372x74]
+    Surface #49 [24,238 372x70]
     Label #50 "Open at login" [24,69 0x0] hidden
     Label #51 "Open at login" [40,238 0x0] hidden
-    Label #52 "Open at login" [40,257 86x19]
-    Surface #53 [332,254 48x24]
-      Surface #54 [0,0 48x24]
-        Surface #55 [26,2 20x20]
-    Label #56 "Start in the background when you sign in." [40,280 340x16]
+    Label #52 "Open at login" [40,255 86x19]
+    Surface #53 [340,254 40x20]
+      Surface #54 [0,0 40x20]
+        Surface #55 [24,4 12x12]
+    Label #56 "Start in the background when you sign in." [40,276 340x16]
     Label #57 "Start in the background when you sign in." [24,69 0x0] hidden
-    Label #58 "Updates" [24,342 60x19]
+    Label #58 "Updates" [24,338 60x19]
     Surface #59 [24,69 0x0] hidden
-    Surface #60 [24,367 372x68]
+    Surface #60 [24,363 372x68]
     Label #61 "Check automatically" [24,69 0x0] hidden
-    Label #62 "Check automatically" [40,373 0x0] hidden
-    Label #63 "Check automatically" [40,392 124x19]
-    Surface #64 [332,389 48x24]
-      Surface #65 [0,0 48x24]
-        Surface #66 [26,2 20x20]
-    Divider #67 [24,435 0x0] hidden
-    Surface #68 [24,439 372x109]
+    Label #62 "Check automatically" [40,371 0x0] hidden
+    Label #63 "Check automatically" [40,388 124x19]
+    Surface #64 [340,387 40x20]
+      Surface #65 [0,0 40x20]
+        Surface #66 [24,4 12x12]
+    Divider #67 [24,431 0x0] hidden
+    Surface #68 [24,435 372x109]
     Label #69 "Channel" [24,69 0x0] hidden
-    Label #70 "Channel" [40,439 0x0] hidden
-    Label #71 "Channel" [40,485 52x19]
-    Surface #72 [306,455 74x77]
+    Label #70 "Channel" [40,435 0x0] hidden
+    Label #71 "Channel" [40,481 52x19]
+    Surface #72 [306,451 74x77]
       Surface #73 [0,0 74x20]
         Surface #74 [0,0 20x20]
           Shape #75 [0,0 20x20]
@@ -84,12 +84,12 @@ window 1 "General" 420x480
         Surface #82 [0,0 20x21]
           Shape #83 [0,0 0x0] hidden
         Label #84 "Nightly" [28,1 46x19]
-    Divider #85 [24,548 0x0] hidden
-    Surface #86 [24,552 372x68]
+    Divider #85 [24,544 0x0] hidden
+    Surface #86 [24,548 372x68]
     Label #87 "Last checked" [24,69 0x0] hidden
-    Label #88 "Last checked" [40,554 0x0] hidden
-    Label #89 "Last checked" [40,576 80x19]
-    Label #90 "Today, 09:41" [200,576 77x19]
-    Surface #91 [285,570 95x32]
+    Label #88 "Last checked" [40,550 0x0] hidden
+    Label #89 "Last checked" [40,572 80x19]
+    Label #90 "Today, 09:41" [200,572 77x19]
+    Surface #91 [285,566 95x32]
       Label #92 "Check Now" [12,6 71x19]
-    Label #93 "Updates are downloaded in the background." [40,626 236x16]
+    Label #93 "Updates are downloaded in the background." [40,622 236x16]

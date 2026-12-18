@@ -29,45 +29,45 @@ window 1 "Notifications" 820x600
     Surface #94 [24,69 0x0] hidden
     Surface #95 [24,69 451x68]
     Label #96 "Allow notifications" [24,69 0x0] hidden
-    Label #97 "Allow notifications" [40,75 0x0] hidden
+    Label #97 "Allow notifications" [40,77 0x0] hidden
     Label #98 "Allow notifications" [40,94 113x19]
-    Surface #99 [411,91 48x24] focused
-      Surface #100 [0,0 48x24]
-        Surface #101 [2,2 20x20]
+    Surface #99 [419,93 40x20] focused
+      Surface #100 [0,0 40x20]
+        Surface #101 [4,4 12x12]
     Label #102 "Notify me about" [24,167 117x19]
     Surface #103 [24,69 0x0] hidden
     Surface #104 [24,192 451x68]
     Label #105 "Mentions" [24,69 0x0] hidden
-    Label #106 "Mentions" [40,198 0x0] hidden
+    Label #106 "Mentions" [40,200 0x0] hidden
     Label #107 "Mentions" [40,217 60x19]
-    Surface #108 [411,214 48x24] disabled
-      Surface #109 [0,0 48x24]
-        Surface #110 [26,2 20x20]
+    Surface #108 [419,216 40x20] disabled
+      Surface #109 [0,0 40x20]
+        Surface #110 [24,4 12x12]
     Divider #111 [24,260 0x0] hidden
     Surface #112 [24,264 451x68]
     Label #113 "Replies" [24,69 0x0] hidden
-    Label #114 "Replies" [40,270 0x0] hidden
+    Label #114 "Replies" [40,272 0x0] hidden
     Label #115 "Replies" [40,289 44x19]
-    Surface #116 [411,286 48x24] disabled
-      Surface #117 [0,0 48x24]
-        Surface #118 [26,2 20x20]
+    Surface #116 [419,288 40x20] disabled
+      Surface #117 [0,0 40x20]
+        Surface #118 [24,4 12x12]
     Divider #119 [24,332 0x0] hidden
     Surface #120 [24,336 451x68]
     Label #121 "Weekly summary" [24,69 0x0] hidden
-    Label #122 "Weekly summary" [40,342 0x0] hidden
+    Label #122 "Weekly summary" [40,344 0x0] hidden
     Label #123 "Weekly summary" [40,361 106x19]
-    Surface #124 [411,358 48x24] disabled
-      Surface #125 [0,0 48x24]
-        Surface #126 [2,2 20x20]
+    Surface #124 [419,360 40x20] disabled
+      Surface #125 [0,0 40x20]
+        Surface #126 [4,4 12x12]
     Label #127 "Quiet hours" [24,434 86x19]
     Surface #128 [24,69 0x0] hidden
     Surface #129 [24,459 451x68]
     Label #130 "Enabled" [24,69 0x0] hidden
-    Label #131 "Enabled" [40,465 0x0] hidden
+    Label #131 "Enabled" [40,467 0x0] hidden
     Label #132 "Enabled" [40,484 50x19]
-    Surface #133 [411,481 48x24] disabled
-      Surface #134 [0,0 48x24]
-        Surface #135 [26,2 20x20]
+    Surface #133 [419,483 40x20] disabled
+      Surface #134 [0,0 40x20]
+        Surface #135 [24,4 12x12]
     Divider #136 [24,527 0x0] hidden
     Surface #137 [24,531 451x68]
     Label #138 "From" [24,69 0x0] hidden
