@@ -78,7 +78,7 @@ window 1 "Notes — Work" 1000x640
     TextInput #76 "Design review" [8,1 294x37] hidden
   TextArea #77 "Agenda for Thursday\n- Wave 4 captures\n- Fluent flip\n- Open questions" [666,96 310x493] hidden
   Scroll #82 [321,0 679x345]
-    Label #83 "Settings" [24,24 631x37]
+    Label #83 "General" [24,24 631x37]
     Surface #84 [24,69 631x32]
       Surface #85 [0,0 100x32]
         Shape #86 [12,6 16x16]
@@ -107,11 +107,11 @@ window 1 "Notes — Work" 1000x640
     Divider #109 [24,249 0x0] hidden
     Surface #110 [24,253 631x68]
     Label #111 "Confirm before deleting" [24,109 0x0] hidden
-    Label #112 "Confirm before deleting" [40,259 0x0] hidden
+    Label #112 "Confirm before deleting" [40,261 0x0] hidden
     Label #113 "Confirm before deleting" [40,278 147x19]
-    Surface #114 [591,275 48x24]
-      Surface #115 [0,0 48x24]
-        Surface #116 [26,2 20x20]
+    Surface #114 [599,277 40x20]
+      Surface #115 [0,0 40x20]
+        Surface #116 [24,4 12x12]
     Surface #117 [24,109 0x0] hidden
     Surface #118 [24,109 0x0] hidden
     Label #119 "Text size" [24,109 0x0] hidden

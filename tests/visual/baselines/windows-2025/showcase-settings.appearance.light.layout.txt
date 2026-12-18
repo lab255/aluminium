@@ -77,11 +77,11 @@ window 1 "Appearance" 820x600
     Divider #142 [24,353 0x0] hidden
     Surface #143 [24,357 451x68]
     Label #144 "Reduce motion" [24,69 0x0] hidden
-    Label #145 "Reduce motion" [40,363 0x0] hidden
+    Label #145 "Reduce motion" [40,365 0x0] hidden
     Label #146 "Reduce motion" [40,382 94x19]
-    Surface #147 [411,379 48x24]
-      Surface #148 [0,0 48x24]
-        Surface #149 [2,2 20x20]
+    Surface #147 [419,381 40x20]
+      Surface #148 [0,0 40x20]
+        Surface #149 [4,4 12x12]
     Label #150 "Preview" [24,455 451x19]
     Surface #151 [24,480 451x64]
       Label #152 "The quick brown fox jumps over the lazy dog." [16,23 343x19]
