@@ -6,7 +6,10 @@ use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::WidgetKind;
 
+use super::driver::Win32TestDriver;
 use super::tests::{native, nth, screen_rect, serial, start, window, SETTLE};
+use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus, VK_TAB};
 
 /// Themed controls in every state the UI Automation tree must expose:
 /// checked, value with range, selected item, disabled.
@@ -170,46 +173,40 @@ fn scroll_to_visible_scrolls_the_least_distance_after_the_batch() {
     let _ = handle;
 }
 
-/// R5-W1: revealing a text field below the fold brings its whole field
-/// into view (border and bottom stroke), not only the editor inside the
-/// field's chrome, which left the bottom of the field under the fold.
-#[test]
-fn scroll_to_visible_reveals_a_text_fields_whole_chrome() {
-    use windows::Win32::UI::WindowsAndMessaging::GetParent;
-    let _serial = serial();
+/// R5-W1: a window with a native button above a scroll view whose text
+/// field lies below the fold, in a theme whose field has 10 points of
+/// chrome above and below its editor (so revealing only the editor leaves
+/// the field's bottom 10 points under the fold). The button focuses the
+/// field when pressed, if `focus_on_click`.
+fn field_below_the_fold(focus_on_click: bool) -> Win32TestDriver {
     let handle = FocusHandle::new();
     let target = handle.clone();
-    // The themed tier (an editor inside a field's chrome); `start` pins
-    // the native one.
     let app = window(move || {
         let handle = target.clone();
-        let mut rows = Column::new();
-        for i in 0..20 {
-            rows = rows.child(Button::new(format!("Row {i}")).height(28.0));
-        }
-        rows = rows.child(
+        let rows = Column::new().child(Surface::new().height(600.0)).child(
             TextInput::new()
                 .a11y_label("Below")
                 .width(200.0)
                 .focus_handle(&handle),
         );
-        let reveal = handle.clone();
+        let focus = handle.clone();
         Column::new()
-            // Native, so the test can press it (a themed button is drawn).
+            // Native, so the test can focus and press it (a themed button
+            // is drawn).
             .child(
-                Button::new("Reveal")
+                Button::new("Before")
                     .control_style(ControlStyle::Native)
-                    .on_click(move || reveal.scroll_to_visible()),
+                    .on_click(move || {
+                        if focus_on_click {
+                            focus.focus();
+                        }
+                    }),
             )
             .child(Scroll::new(rows).height(200.0))
             .into()
     })
     .theme(ThemeSource::computed(|| {
         use_theme().with(|t| {
-            // A theme whose field has 10 points of chrome above and below
-            // its editor, so the editor's frame ends well inside the
-            // field's: revealing only the editor leaves the field's bottom
-            // 10 points under the fold.
             let mut t = t.clone().with_control_style(ControlStyle::Themed);
             let padding = t
                 .components
@@ -222,10 +219,16 @@ fn scroll_to_visible_reveals_a_text_fields_whole_chrome() {
             t
         })
     }));
-    let mut driver = super::driver::Win32TestDriver::new(app).expect("start the Win32 backend");
+    let mut driver = Win32TestDriver::new(app).expect("start the Win32 backend");
     driver.pump(SETTLE);
-    let scroll = nth(&driver, WidgetKind::Scroll, 0);
-    let editor = driver.hwnd(nth(&driver, WidgetKind::TextInput, 0)).unwrap();
+    driver
+}
+
+/// The field around the editor, out of view to begin with.
+fn field_out_of_view(driver: &Win32TestDriver) -> (HWND, HWND, RECT) {
+    use windows::Win32::UI::WindowsAndMessaging::GetParent;
+    let scroll = nth(driver, WidgetKind::Scroll, 0);
+    let editor = driver.hwnd(nth(driver, WidgetKind::TextInput, 0)).unwrap();
     // SAFETY: a plain query on a live window.
     let field = unsafe { GetParent(editor) }.unwrap();
     assert!(
@@ -244,24 +247,63 @@ fn scroll_to_visible_reveals_a_text_fields_whole_chrome() {
         screen_rect(field).top >= view.bottom,
         "the field starts out of view"
     );
-    driver.perform(nth(&driver, WidgetKind::Button, 0), NativeAction::Click);
-    driver.pump(SETTLE);
+    (editor, field, view)
+}
+
+/// The whole field, chrome and all, is in view, its bottom on the view's.
+fn assert_whole_field_shown(editor: HWND, field: HWND, view: RECT, how: &str) {
     let after = screen_rect(field);
     let inner = screen_rect(editor);
     // SAFETY: a plain query.
     let scale = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(field) } as f32 / 96.0;
     assert!(
         after.bottom - inner.bottom >= (8.0 * scale) as i32,
-        "the editor {inner:?} is not well inside its field {after:?}"
+        "{how}: the editor {inner:?} is not well inside its field {after:?}"
     );
     assert!(
         after.top >= view.top && after.bottom <= view.bottom,
-        "the field {after:?} is not in {view:?}"
+        "{how}: the field {after:?} is not in {view:?}"
     );
     assert!(
         (after.bottom - view.bottom).abs() <= 1,
-        "{after:?} in {view:?}"
+        "{how}: {after:?} in {view:?}"
     );
+}
+
+/// R5-W1: Tab onto a text field below the fold brings the whole field
+/// into view (border and bottom stroke), not only the editor inside its
+/// chrome, with no app code asking for it.
+#[test]
+fn tab_onto_a_field_below_the_fold_reveals_its_whole_chrome() {
+    let _serial = serial();
+    let mut driver = field_below_the_fold(false);
+    let (editor, field, view) = field_out_of_view(&driver);
+    let before = nth(&driver, WidgetKind::Button, 0);
+    // SAFETY: a live window of this thread; focused directly, so nothing
+    // is revealed on the way.
+    unsafe {
+        let _ = SetFocus(Some(driver.hwnd(before).unwrap()));
+    }
+    driver.pump(SETTLE);
+    driver.press_key(before, VK_TAB.0);
+    driver.pump(SETTLE);
+    // SAFETY: a plain query.
+    assert_eq!(unsafe { GetFocus() }, editor, "Tab did not reach the field");
+    assert_whole_field_shown(editor, field, view, "Tab");
+}
+
+/// R5-W1: focus the app moves (`FocusHandle::focus`) reveals the whole
+/// field as keyboard focus does.
+#[test]
+fn focusing_a_field_below_the_fold_reveals_its_whole_chrome() {
+    let _serial = serial();
+    let mut driver = field_below_the_fold(true);
+    let (editor, field, view) = field_out_of_view(&driver);
+    driver.perform(nth(&driver, WidgetKind::Button, 0), NativeAction::Click);
+    driver.pump(SETTLE);
+    // SAFETY: a plain query.
+    assert_eq!(unsafe { GetFocus() }, editor, "the field was not focused");
+    assert_whole_field_shown(editor, field, view, "FocusHandle::focus");
 }
 
 /// The `RangeValue` pattern (minimum, maximum, value) of the element named
