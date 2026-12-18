@@ -153,6 +153,36 @@ fn a_classic_scroll_bar_reserves_its_gutter_and_overlay_none() {
     assert_eq!(ui.widget(content).frame.width, 200.0, "back to overlay");
 }
 
+/// A Rust app's `Scroll::scroll_bars` follows a signal: the first value
+/// is in the scroll view's Create, and a change re-lays the content.
+#[test]
+fn a_scroll_views_bars_follow_a_signal() {
+    use aluminium_core::prelude::{signal, Scroll, Surface, Window};
+    let bars = signal(ScrollBars::Classic);
+    let app = App::new().window(
+        Window::new("Bars", move || {
+            Scroll::new(Surface::new().height(20.0))
+                .scroll_bars(bars)
+                .into()
+        })
+        .size(200.0, 200.0),
+    );
+    let core = UiCore::new(app);
+    core.set_measurer(OverlayByDefault);
+    let mut ui = HeadlessUi::from_core(core, headless_capabilities());
+    let batch = ui.core().init();
+    ui.apply_mutations(batch);
+    let scroll = ui.only(WidgetKind::Scroll);
+    let content = ui.only(WidgetKind::Surface);
+    assert_eq!(ui.widget(scroll).chrome.scroll_bars, ScrollBars::Classic);
+    assert_eq!(ui.widget(content).frame.width, 182.0, "classic: the gutter");
+    bars.set(ScrollBars::Overlay);
+    let batch = ui.core().flush();
+    ui.apply_mutations(batch);
+    assert_eq!(ui.widget(scroll).chrome.scroll_bars, ScrollBars::Overlay);
+    assert_eq!(ui.widget(content).frame.width, 200.0, "overlay: no gutter");
+}
+
 #[test]
 fn new_metrics_after_init_grow_buttons_with_set_frame_only() {
     let core = UiCore::new(App::new());

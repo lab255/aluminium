@@ -1327,7 +1327,7 @@ fn a_classic_scroll_view_keeps_its_bar_and_gutter() {
                     .child(Text::new(format!("Row {i}"))),
             )
         }))
-        .scroll_bars(bars.get())
+        .scroll_bars(bars)
         .into()
     }));
     let check = |driver: &Win32TestDriver, classic: bool| {

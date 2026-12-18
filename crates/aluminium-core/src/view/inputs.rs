@@ -258,9 +258,11 @@ impl TextArea {
     /// On Windows a text area's bars are fixed when it is created: a native
     /// `EDIT` reads its scroll bar style once, so a later change is ignored
     /// (a scroll view follows changes).
-    pub fn scroll_bars(mut self, bars: crate::protocol::ScrollBars) -> Self {
-        self.el.props.retain(|p| !matches!(p, Prop::ScrollBars(_)));
-        self.el.push_static_prop(Prop::ScrollBars(bars));
+    pub fn scroll_bars(
+        mut self,
+        bars: impl super::IntoReactive<crate::protocol::ScrollBars>,
+    ) -> Self {
+        self.el.push_reactive(bars, Prop::ScrollBars);
         self
     }
     /// A plain editor with no frame or background: the text sits on the

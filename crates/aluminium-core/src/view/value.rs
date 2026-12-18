@@ -84,7 +84,15 @@ macro_rules! into_reactive_for {
     )*};
 }
 
-into_reactive_for!(bool, f32, f64, u32, usize, String);
+into_reactive_for!(
+    bool,
+    f32,
+    f64,
+    u32,
+    usize,
+    String,
+    crate::protocol::ScrollBars
+);
 
 impl IntoReactive<String> for &str {
     fn into_reactive(self) -> Reactive<String> {
