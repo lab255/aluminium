@@ -666,6 +666,7 @@ impl Dialog {
                 }
                 buttons = buttons.child(slot_tagged(button, tags::DIALOG_BUTTON));
             }
+            let footer = footer_band(buttons);
             // The panel takes focus as the dialog opens and claims Return
             // and Escape, so the window's default button beneath does not
             // answer them.
@@ -702,7 +703,7 @@ impl Dialog {
                             tags::DIALOG_TITLE,
                         ))
                         .child(crate::components::content::build_slot(&content))
-                        .child(buttons),
+                        .child(footer),
                     |c| c.dialog,
                 ),
                 tags::DIALOG,
@@ -758,6 +759,49 @@ impl Dialog {
         *slot.borrow_mut() = Some(handle.clone());
         DialogHandle(handle)
     }
+}
+
+/// A dialog's buttons: on the panel, or, where the theme gives the footer
+/// a background (Fluent, R5-W17), in a band across the panel's foot under
+/// a separator, its lower corners the panel's.
+fn footer_band(buttons: Row) -> View {
+    let theme = use_theme();
+    let band = theme.with(|t| {
+        t.components
+            .dialog_footer
+            .rest
+            .background
+            .is_some()
+            .then(|| {
+                let radius = t
+                    .components
+                    .dialog
+                    .rest
+                    .radius
+                    .map_or(0.0, |r| r.resolve(t));
+                (t.space(Space::Group), radius)
+            })
+    });
+    let Some((inset, radius)) = band else {
+        return buttons.into();
+    };
+    let mut band = crate::components::content::paint_component(
+        Surface::new().padding(Space::Group).child(buttons),
+        |c| c.dialog_footer,
+    )
+    .corner_radii(crate::protocol::CornerRadii {
+        top_left: 0.0,
+        top_right: 0.0,
+        bottom_right: radius,
+        bottom_left: radius,
+    });
+    // Out to the panel's edges, past its padding: its top border is the
+    // separator, its others on the panel's own.
+    let margin = &mut band.el_mut().style.margin;
+    margin.left = -inset;
+    margin.right = -inset;
+    margin.bottom = -inset;
+    slot_tagged(band, tags::DIALOG_FOOTER).into()
 }
 
 #[cfg(test)]

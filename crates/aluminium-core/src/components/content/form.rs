@@ -1031,6 +1031,10 @@ fn present_row(row: &FormRow, p: Presentation, last: Last, enabled: Option<Gate>
             if let Some(gate) = &enabled {
                 slot::gate_enabled(&mut control, gate);
             }
+            if let Some(error) = &error {
+                let error = error.clone();
+                slot::mark_invalid(&mut control, &(Rc::new(move || !error().is_empty()) as _));
+            }
             label_control(
                 &mut control,
                 &Rc::new(ControlA11y {
@@ -1187,13 +1191,31 @@ fn help_text(help: &str) -> View {
 
 fn error_text(error: &Rc<dyn Fn() -> String>) -> View {
     let (text, shown) = (error.clone(), error.clone());
+    let message = Text::dynamic(move || text())
+        .text_style(TextRole::Footnote)
+        .color(ColorToken::Danger)
+        .wrap();
+    let theme = use_theme();
+    if theme.with(|t| t.idiom.platform) != crate::theme::Platform::Windows {
+        return tagged(message.hidden(move || shown().is_empty()), tags::FORM_ERROR).into();
+    }
+    // Windows marks the message with the error glyph as well as its
+    // colour, so an error still reads as one in high contrast (where the
+    // critical colour is the text colour) and without colour vision
+    // (R5-W8). The glyph is the height of the message's first line.
+    let line = theme.type_style(TextRole::Footnote).line_height;
+    let glyph: View = crate::view::icons::icon(crate::protocol::Icon::Error)
+        .size(line)
+        .color(ColorToken::Danger)
+        .into();
     tagged(
-        Text::dynamic(move || text())
-            .text_style(TextRole::Footnote)
-            .color(ColorToken::Danger)
-            .wrap()
-            .hidden(move || shown().is_empty()),
-        tags::FORM_ERROR,
+        Row::new()
+            .gap(Space::Xs)
+            .align(Align::Start)
+            .hidden(move || shown().is_empty())
+            .child(tagged_view(glyph, tags::FORM_ERROR_GLYPH))
+            .child(tagged(message.grow().min_width(0.0), tags::FORM_ERROR)),
+        tags::FORM_ERROR_ROW,
     )
     .into()
 }

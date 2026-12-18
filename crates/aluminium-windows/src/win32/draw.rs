@@ -1048,7 +1048,7 @@ pub(super) fn toggle_colors(
         }
         (_, true, true) => {
             // AccentFillColorDefault: the palette's accent (a lighter
-            // shade in dark, `field_frame::accent`); hover and pressed
+            // shade in dark, `Palette::accent`); hover and pressed
             // fade it.
             let fill = look.accent;
             let opacity = if look.pressed {

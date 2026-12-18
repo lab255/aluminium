@@ -1424,7 +1424,7 @@ struct Colors {
 
 fn colors(palette: Palette) -> Colors {
     let face = palette.face();
-    let accent = super::field_frame::accent(palette);
+    let accent = palette.accent();
     match palette {
         Palette::HighContrast => {
             let text = sys_color(COLOR_BTNTEXT);
@@ -1452,7 +1452,7 @@ fn colors(palette: Palette) -> Colors {
         Palette::Dark => {
             let white = |a: u8| composite(Rgba::new(255, 255, 255, a), face);
             // AccentFillColorDefault in dark: the palette's accent is
-            // already the light shade (`field_frame::accent`).
+            // already the light shade (`Palette::accent`).
             let checked = accent;
             Colors {
                 face,

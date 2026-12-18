@@ -7,6 +7,7 @@ use crate::components::Page;
 use crate::headless::HeadlessUi;
 use crate::protocol::{Rect, WidgetKind};
 use crate::reactive::signal;
+use crate::theme::Theme;
 use crate::view::{Column, Row, Text, View};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -264,4 +265,96 @@ fn a_progress_view_is_inline_or_labelled() {
         tree.contains(r#"progress "Connecting" value=indeterminate"#),
         "{tree}"
     );
+}
+
+/// R5-W9: under Fluent a banner is WinUI's InfoBar: the severity's glyph at
+/// the leading edge (a different drawing per severity, so they stay apart
+/// in high contrast, where every severity colour is the text colour), the
+/// card stroke as its border, and a close glyph named by the dismiss title.
+#[test]
+fn a_fluent_banner_is_an_info_bar() {
+    use crate::theme::{Color, ColorToken as T, Contrast};
+    let group_border = crate::protocol::Rgba::rgb(9, 8, 7);
+    for contrast in [Contrast::Standard, Contrast::High] {
+        let theme = Theme::fluent()
+            .with_contrast(contrast)
+            .with_color(T::GroupBorder, Color::Rgba(group_border));
+        let mut paths = Vec::new();
+        for severity in [
+            Severity::Info,
+            Severity::Success,
+            Severity::Warning,
+            Severity::Error,
+        ] {
+            let open = signal(true);
+            let mut ui = run(theme.clone(), 480.0, 200.0, move || -> View {
+                crate::view::show(
+                    move || open.get(),
+                    move || {
+                        Banner::new(severity, "Title")
+                            .message("The message.")
+                            .test_id("b")
+                            .on_dismiss(move || open.set(false))
+                            .into()
+                    },
+                )
+            });
+            let what = format!("{contrast:?} {severity:?}");
+            let banner = tagged(&ui, tags::BANNER)[0];
+            let icon = tagged(&ui, tags::BANNER_ICON);
+            assert_eq!(icon.len(), 1, "{what}");
+            let glyph = ui
+                .widgets
+                .iter()
+                .find(|(id, w)| {
+                    w.path.is_some() && {
+                        let f = ui.absolute_frame(**id);
+                        let i = ui.absolute_frame(icon[0]);
+                        f.x >= i.x && f.y >= i.y && f.x < i.x + i.width.max(1.0)
+                    }
+                })
+                .map(|(_, w)| w.path.clone())
+                .expect("the glyph's drawing");
+            paths.push(glyph);
+            let title = frame_of(&ui, "Title");
+            assert!(ui.absolute_frame(icon[0]).x < title.x, "{what}: leads");
+            if contrast == Contrast::Standard {
+                assert_eq!(
+                    ui.widgets[&banner].border_color,
+                    Some(group_border),
+                    "{what}: the card stroke"
+                );
+            }
+            assert!(
+                !ui.has_text("Dismiss"),
+                "{what}: a glyph, not a titled button"
+            );
+            let close = ui.find_by_test_id("b.dismiss").expect("the close glyph");
+            assert_eq!(ui.widgets[&close].a11y_label.as_deref(), Some("Dismiss"));
+            ui.click_id(close);
+            assert!(!ui.has_text("Title"), "{what}: dismissed");
+        }
+        for (i, a) in paths.iter().enumerate() {
+            for b in &paths[i + 1..] {
+                assert_ne!(a, b, "{contrast:?}: each severity has its own glyph");
+            }
+        }
+    }
+}
+
+/// The standard anatomy is unchanged: no glyph unless the app gives one,
+/// and a titled dismiss button.
+#[test]
+fn a_standard_banner_keeps_its_titled_dismiss_button() {
+    for theme in [Theme::macos(), Theme::adwaita()] {
+        let ui = run(theme, 480.0, 200.0, || -> View {
+            Banner::new(Severity::Warning, "Title")
+                .test_id("b")
+                .on_dismiss(|| {})
+                .into()
+        });
+        assert!(tagged(&ui, tags::BANNER_ICON).is_empty());
+        let close = ui.find_by_test_id("b.dismiss").expect("the dismiss button");
+        assert_eq!(ui.widgets[&close].text, "Dismiss");
+    }
 }

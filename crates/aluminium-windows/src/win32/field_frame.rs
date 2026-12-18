@@ -76,20 +76,6 @@ fn multiline(edit: HWND) -> bool {
     style & ES_MULTILINE as isize != 0
 }
 
-/// The accent for `palette` (5d-2's `Palette::accent`, which lands with
-/// the Fluent kit's PR: the dark theme's accent is the lighter
-/// `AccentFillColorDefault`).
-pub(super) fn accent(palette: Palette) -> Rgba {
-    use windows::Win32::Graphics::Gdi::COLOR_HIGHLIGHT;
-    match palette {
-        Palette::HighContrast => sys_color(COLOR_HIGHLIGHT),
-        Palette::Light => super::appearance::accent(),
-        Palette::Dark => {
-            super::widgets::composite(Rgba::new(255, 255, 255, 102), super::appearance::accent())
-        }
-    }
-}
-
 /// Fluent's text box strokes for `palette`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Strokes {
@@ -107,18 +93,18 @@ pub(super) fn strokes(palette: Palette) -> Strokes {
         Palette::Light => Strokes {
             rest: Rgba::new(0, 0, 0, 15),
             strong: Rgba::new(0, 0, 0, 114),
-            focused: accent(palette),
+            focused: palette.accent(),
         },
         Palette::Dark => Strokes {
             rest: Rgba::new(255, 255, 255, 18),
             strong: Rgba::new(255, 255, 255, 139),
-            focused: accent(palette),
+            focused: palette.accent(),
         },
         // A contrast theme draws every edge in the text colour.
         Palette::HighContrast => Strokes {
             rest: sys_color(COLOR_GRAYTEXT),
             strong: sys_color(COLOR_WINDOWTEXT),
-            focused: accent(palette),
+            focused: palette.accent(),
         },
     }
 }

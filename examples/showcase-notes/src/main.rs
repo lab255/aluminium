@@ -1109,10 +1109,20 @@ fn count_label(n: usize) -> String {
 
 fn status_bar(state: &Notes) -> View {
     let (s, t) = (state.clone(), state.clone());
+    // The settings page (Windows) has nothing to count (R5-W14).
+    let settings = aluminium::components::shell::use_settings_page_shown();
+    let in_settings = settings.clone();
     StatusBar::new()
-        .leading(Text::dynamic(move || count_label(s.visible().len())).test_id("status.count"))
+        .leading(
+            Text::dynamic(move || match settings() {
+                true => String::new(),
+                false => count_label(s.visible().len()),
+            })
+            .test_id("status.count"),
+        )
         .trailing(
             Text::dynamic(move || match t.selected_note() {
+                _ if in_settings() => String::new(),
                 Some(n) if t.edited_now.get() == Some(n.id) => "Edited just now".into(),
                 Some(n) => format!("Edited {}", n.edited.long_label()),
                 None => String::new(),
@@ -1334,6 +1344,12 @@ fn note_list(state: &Notes, selection: Signal<Option<u64>>, menu: bool) -> View 
     if menu {
         list = list.context_menu(|_| note_menu());
     }
+    // The header starts where the rows' text does (R5-W16): past the
+    // list's border, its inset and a row's.
+    let text_edge = use_theme().with(|t| {
+        let border = t.components.list.rest.border_width;
+        border.map_or(0.0, |w| w.resolve(t)) + t.space(Space::Xxs) + t.space(Space::Sm)
+    });
     Column::new()
         .grow()
         .child(
@@ -1342,6 +1358,7 @@ fn note_list(state: &Notes, selection: Signal<Option<u64>>, menu: bool) -> View 
                 // Sidebar row above brings its own.
                 .padding(Insets {
                     top: Space::Xs.into(),
+                    left: aluminium::theme::Length::Points(text_edge),
                     ..Insets::from((Space::RowInsetHorizontal, Space::Control))
                 })
                 .child(

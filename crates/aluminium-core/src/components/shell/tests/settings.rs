@@ -692,3 +692,132 @@ fn a_narrow_settings_page_lists_its_panes_in_a_picker() {
     assert!(!ui.is_hidden(row));
     assert!(visible(&ui, "accounts pane"), "on the chosen pane");
 }
+
+/// The labels of the list rows shown as selected, sorted.
+fn selected_rows(ui: &HeadlessUi) -> Vec<String> {
+    let mut rows: Vec<String> = ui
+        .widgets
+        .iter()
+        .filter(|(id, w)| {
+            w.chrome.a11y_selected
+                && !ui.is_hidden(**id)
+                && ui.core().polish_tag(**id) == Some(crate::components::content::tags::LIST_ROW)
+        })
+        .filter_map(|(_, w)| w.a11y_label.clone())
+        .collect();
+    rows.sort();
+    rows
+}
+
+fn click(ui: &mut HeadlessUi, id: crate::protocol::WidgetId) {
+    let f = ui.absolute_frame(id);
+    let window = ui.window_of(id);
+    let (x, y) = (f.x + f.width / 2.0, f.y + f.height / 2.0);
+    ui.pointer_down(window, x, y, PointerButton::Primary);
+    ui.pointer_up(window, x, y, PointerButton::Primary);
+}
+
+fn row(ui: &HeadlessUi, label: &str) -> crate::protocol::WidgetId {
+    tagged(ui, crate::components::content::tags::LIST_ROW)
+        .into_iter()
+        .find(|id| ui.widgets[id].a11y_label.as_deref() == Some(label))
+        .unwrap_or_else(|| panic!("a {label} row"))
+}
+
+/// R5-W14: Windows' settings page is a destination of the navigation
+/// pane: a Settings row at the pane's foot, selected while the page shows,
+/// when no other row shows as selected; the page is titled in its content.
+/// Choosing the destination that was selected before leaves the page.
+#[test]
+fn the_windows_settings_page_is_a_destination_of_the_pane() {
+    let mut ui = mount(app(true), Platform::Windows, Caps::Full);
+    assert_eq!(selected_rows(&ui), ["All"]);
+    let entry = ui
+        .find_by_test_id("sidebar.settings")
+        .expect("a Settings row");
+    assert_eq!(ui.widgets[&entry].a11y_label.as_deref(), Some("Settings"));
+    click(&mut ui, entry);
+    assert!(visible(&ui, "general pane"), "the page shows");
+    assert_eq!(selected_rows(&ui), ["Settings"]);
+    let title = ui
+        .find_by_test_id("settings.page.title")
+        .expect("the page's title");
+    assert_eq!(ui.widgets[&title].text, "Settings");
+    assert!(!ui.is_hidden(title), "in the content");
+
+    let all = row(&ui, "All");
+    click(&mut ui, all);
+    assert!(!visible(&ui, "general pane"), "the page is left");
+    assert!(visible(&ui, "note body"));
+    assert_eq!(selected_rows(&ui), ["All"]);
+}
+
+/// Other idioms keep the Settings button and their pane's selection.
+#[test]
+fn only_windows_makes_settings_a_destination_of_the_pane() {
+    for (name, platform) in PLATFORMS {
+        if platform == Platform::Windows {
+            continue;
+        }
+        let ui = mount(app(true), platform, Caps::Full);
+        assert!(ui.find_by_test_id("sidebar.settings").is_none(), "{name}");
+        assert_eq!(selected_rows(&ui), ["All"], "{name}");
+    }
+}
+
+/// R5-W14: beside a sidebar of panes, each pane is titled with its name.
+#[test]
+fn a_windows_settings_pane_is_titled_with_its_name() {
+    let mut ui = mount(
+        sidebar_app(true, SettingsNavigation::Sidebar),
+        Platform::Windows,
+        Caps::Full,
+    );
+    shortcut(&mut ui);
+    let title = |ui: &HeadlessUi| {
+        let id = ui
+            .find_by_test_id("settings.pane.title")
+            .expect("the pane's title");
+        assert!(!ui.is_hidden(id));
+        ui.widgets[&id].text.clone()
+    };
+    assert_eq!(title(&ui), "General");
+    let pane = ui.find_by_test_id("settings.pane.1").unwrap();
+    click(&mut ui, pane);
+    assert_eq!(title(&ui), "Accounts");
+    assert_eq!(selected_rows(&ui), ["Accounts", "Settings"]);
+}
+
+/// R5-W14: a view beside the split (Notes' status bar) can tell whether
+/// the settings page shows.
+#[test]
+fn a_view_beside_the_split_knows_whether_the_settings_page_shows() {
+    let app = App::new().name("Notes").settings(settings).window(
+        Window::new("Notes", move || {
+            let current = signal(Some(0u8));
+            let shown = crate::components::shell::use_settings_page_shown();
+            crate::view::Column::new()
+                .grow()
+                .child(NavigationSplit::new(
+                    move || {
+                        Sidebar::new(current)
+                            .section(SidebarSection::untitled().item(SidebarItem::new(0, "All")))
+                    },
+                    || Text::new("note body"),
+                ))
+                .child(Text::dynamic(move || {
+                    if shown() { "on the page" } else { "on a note" }.to_string()
+                }))
+                .into()
+        })
+        .size(900.0, 600.0),
+    );
+    let mut ui = mount(app, Platform::Windows, Caps::Full);
+    assert!(visible(&ui, "on a note"));
+    shortcut(&mut ui);
+    assert!(visible(&ui, "general pane"));
+    assert!(visible(&ui, "on the page"));
+    let all = row(&ui, "All");
+    click(&mut ui, all);
+    assert!(visible(&ui, "on a note"));
+}

@@ -140,3 +140,24 @@ fn a_toast_shown_from_a_replaced_subtree_still_times_out() {
     ui.advance_timers(200);
     assert!(tagged(&ui, tags::TOAST).is_empty(), "dismissed on time");
 }
+
+/// R5-W17: Fluent's toast action is a bordered button: a plain one there
+/// has no tint and reads as text. Other presets keep the plain one.
+#[test]
+fn a_fluent_toasts_action_looks_like_a_button() {
+    use crate::protocol::ButtonStyle;
+    for (fluent, want) in [(true, ButtonStyle::Bordered), (false, ButtonStyle::Plain)] {
+        let base = if fluent {
+            crate::theme::Theme::fluent()
+        } else {
+            crate::theme::Theme::macos()
+        };
+        let core = crate::runtime::UiCore::new(app(signal(0)).theme(base));
+        let mut ui = HeadlessUi::from_core(core, Caps::Full.capabilities());
+        let batch = ui.core().init();
+        ui.apply_mutations(batch);
+        ui.click_id(button(&ui, "Archive"));
+        let action = tagged(&ui, tags::TOAST_ACTION)[0];
+        assert_eq!(ui.widgets[&action].button_style, want, "fluent: {fluent}");
+    }
+}

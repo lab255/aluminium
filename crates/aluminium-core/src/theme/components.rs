@@ -14,6 +14,23 @@ use super::color::{Color, ColorToken};
 use super::tokens::{Elevation, Insets, Length, MetricToken, Shadow};
 use super::Theme;
 
+/// How a [`Banner`](crate::components::content::Banner) is put together.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[non_exhaustive]
+pub enum BannerAnatomy {
+    /// The app's icon if it gave one, a bold title over the message, a
+    /// border in the severity's colour and a titled dismiss button (macOS,
+    /// GNOME, the house style).
+    #[default]
+    Standard,
+    /// WinUI's `InfoBar` (R5-W9): the severity's glyph at the leading edge
+    /// (the app's icon replaces it), a semibold title beside a regular
+    /// message, the card's stroke as the border and a close glyph at the
+    /// trailing edge named by the dismiss title. The glyphs keep the
+    /// severities apart where colour cannot (high contrast).
+    InfoBar,
+}
+
 /// The interaction state a themed control is drawn in.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[non_exhaustive]
@@ -205,6 +222,11 @@ pub struct Components {
     /// The chrome around a native text editor (text, secure and number
     /// inputs).
     pub text_field: ComponentStyle,
+    /// What a text field in error takes over its rest, hover and pressed
+    /// states (a [`Field`](crate::components::content::Field) with an error):
+    /// Fluent's critical border; nothing in the standard table, whose
+    /// fields show an error by the message under them.
+    pub field_error: StateStyle,
     /// The chrome around a borderless (plain) text editor
     /// (`TextInput::borderless`): no fill or border, so the text sits on
     /// the content behind it. Focus shows as the idiom shows it on such a
@@ -223,12 +245,25 @@ pub struct Components {
     pub list_row: ComponentStyle,
     /// A row of a sidebar's source list.
     pub sidebar_row: ComponentStyle,
+    /// The selection indicator at a list or sidebar row's leading edge
+    /// (Fluent's pill): `width` and `height` its size, `radius` its
+    /// corners and `background` its colour in each state: `selected` on a
+    /// selected row of a focused list, `pressed` on a selected row of an
+    /// unfocused one (a sidebar keeps `selected`'s). A style without a
+    /// `width` draws no indicator, as the standard table's.
+    pub row_indicator: ComponentStyle,
     /// A toolbar drawn by the core (where the platform has none).
     pub toolbar: ComponentStyle,
     /// An item in a drawn toolbar.
     pub toolbar_item: ComponentStyle,
     /// A tab in a drawn tab bar; `selected` is the current tab.
     pub tab: ComponentStyle,
+    /// The current tab's underline in a drawn tab bar (Windows'
+    /// `SelectorBar`): `width` and `height` its size (no width: the
+    /// tab's), `radius` its corners, `selected` its colour. A style without
+    /// a `height` draws none, and the current tab is shown by `tab` alone.
+    /// Where it draws one, the current tab's title is semibold.
+    pub tab_indicator: ComponentStyle,
     /// The track of a segmented control.
     pub segmented: ComponentStyle,
     /// One segment of a segmented control; `selected` is the chosen one.
@@ -237,12 +272,23 @@ pub struct Components {
     pub search_field: ComponentStyle,
     /// An in-content banner (information, warning).
     pub banner: ComponentStyle,
+    /// How a banner is put together (see [`BannerAnatomy`]).
+    pub banner_anatomy: BannerAnatomy,
     /// A transient toast.
     pub toast: ComponentStyle,
+    /// The style of a toast's action button: plain (a tinted title) in
+    /// the standard set, bordered on Fluent, where a plain button has no
+    /// tint and reads as text (R5-W17).
+    pub toast_action: crate::protocol::ButtonStyle,
     /// A small count or status badge.
     pub badge: ComponentStyle,
     /// An in-window dialog's panel.
     pub dialog: ComponentStyle,
+    /// The band an in-window dialog's buttons sit in, at the panel's foot
+    /// under a separator, where its rest style has a background (Fluent's
+    /// ContentDialog, like the drawn alert). Without one the buttons sit
+    /// on the panel. Empty in the standard set.
+    pub dialog_footer: ComponentStyle,
     /// The dimming layer behind an in-window dialog or sheet.
     pub scrim: ComponentStyle,
     /// A sidebar's pane drawn by the core (where the platform has no
@@ -273,22 +319,28 @@ impl Components {
             progress: s::progress(),
             select: s::select(),
             text_field: s::text_field(),
+            field_error: StateStyle::default(),
             plain_text_field: s::plain_text_field(),
             divider: s::divider(),
             group: s::group(),
             list: s::list(),
             list_row: s::list_row(),
             sidebar_row: s::sidebar_row(),
+            row_indicator: ComponentStyle::default(),
             toolbar: s::toolbar(),
             toolbar_item: s::toolbar_item(),
             tab: s::tab(),
+            tab_indicator: ComponentStyle::default(),
             segmented: s::segmented(),
             segment: s::segment(),
             search_field: s::search_field(),
             banner: s::banner(),
+            banner_anatomy: BannerAnatomy::Standard,
+            toast_action: crate::protocol::ButtonStyle::Plain,
             toast: s::toast(),
             badge: s::badge(),
             dialog: s::dialog(),
+            dialog_footer: ComponentStyle::default(),
             scrim: s::scrim(),
             sidebar: s::sidebar(),
             inspector: s::inspector(),
@@ -302,20 +354,34 @@ impl Components {
     /// reads `MetricToken::RadiusGroup`, which `Theme::fluent` sets to 4
     /// (WS-9 Phase D), so nothing here overrides it.
     ///
+    /// Windows 11's selection (R5-W5): a selected row keeps the same subtle
+    /// fill whether or not its list has the focus (`ListViewItem` and
+    /// `NavigationViewItem` do), and carries the 3 x 16 accent pill at its
+    /// leading edge; an unfocused list's pill turns grey.
+    ///
     /// A text or search field has no vertical padding: WinUI's text box is
     /// 32 points with its text centred, and the Win32 editor inside the
     /// chrome is that tall and centres its own line, so padding would make
-    /// the field 40 (wave 5 R5-W3, phase 5d-1).
+    /// the field 40 (wave 5 R5-W3, phase 5d-1). A disabled switch that is
+    /// on still reads as on (R5-W6).
     pub fn fluent() -> Components {
-        let mut components = Components::standard();
-        fluent::switch(&mut components);
-        for field in [&mut components.text_field, &mut components.search_field] {
+        let mut c = Components::standard();
+        fluent::selection(&mut c);
+        // R5-W8: a field in error has SystemFillColorCritical's border
+        // (the text colour under high contrast).
+        c.field_error = StateStyle::default().border(ColorToken::Danger, Length::Points(1.0));
+        c.banner_anatomy = BannerAnatomy::InfoBar;
+        fluent::selector_bar(&mut c);
+        fluent::dialog(&mut c);
+        c.toast_action = crate::protocol::ButtonStyle::Bordered;
+        fluent::switch(&mut c);
+        for field in [&mut c.text_field, &mut c.search_field] {
             if let Some(padding) = field.rest.padding.as_mut() {
                 padding.top = Length::Points(0.0);
                 padding.bottom = Length::Points(0.0);
             }
         }
-        components
+        c
     }
 
     /// [`Components::standard`] as GNOME draws it: a plain text field
@@ -368,42 +434,6 @@ impl StateStyle {
             self.width.map(|w| w.resolve(theme)),
             self.height.map(|h| h.resolve(theme)),
         )
-    }
-}
-
-/// What Windows 11 draws differently from [`Components::standard`].
-mod fluent {
-    use super::*;
-    use crate::protocol::Rgba;
-
-    /// WinUI's `ToggleSwitch` disabled states (wave 5 R5-W6). Off: the
-    /// track's outline and the knob in `ControlStrongStrokeColorDisabled`
-    /// (a 1.05:1 fill would hide the knob). On: the track filled with
-    /// `AccentFillColorDisabled`, no outline, the knob in
-    /// `TextOnAccentFillColorDisabled`, so it still reads as on.
-    pub(super) fn switch(components: &mut Components) {
-        let strong_disabled = Color::Adaptive {
-            light: Rgba::new(0, 0, 0, 55),
-            dark: Rgba::new(255, 255, 255, 40),
-        };
-        let clear = Color::Rgba(Rgba::new(0, 0, 0, 0));
-        let track = &mut components.switch;
-        track.disabled = track
-            .disabled
-            .background(clear)
-            .border(strong_disabled, MetricToken::StrokeRegular);
-        track.selected_disabled = StateStyle::default()
-            .background(strong_disabled)
-            .border(clear, MetricToken::StrokeRegular);
-        let knob = &mut components.switch_thumb;
-        knob.disabled = knob
-            .disabled
-            .background(strong_disabled)
-            .border(clear, MetricToken::StrokeRegular);
-        knob.selected_disabled = StateStyle::default().background(Color::Adaptive {
-            light: Rgba::rgb(255, 255, 255),
-            dark: Rgba::new(255, 255, 255, 135),
-        });
     }
 }
 
@@ -881,5 +911,82 @@ mod standard {
                 .border(T::Separator, HAIRLINE)
                 .padding((M::SpacingMd, M::SpacingXxs)),
         )
+    }
+}
+
+/// The Fluent preset's departures from the standard table, by component.
+mod fluent {
+    use super::{Color, ComponentStyle, Components, StateStyle};
+    use crate::protocol::Rgba;
+    use crate::theme::{ColorToken as T, Length, MetricToken as M};
+
+    /// WinUI's selection indicator: 3 x 16, fully rounded.
+    const PILL: (f32, f32) = (3.0, 16.0);
+
+    /// R5-W14: tabs are WinUI's `SelectorBar`: no tile behind the current
+    /// tab, which has a 3 x 16 accent underline (and a semibold title).
+    #[inline(never)]
+    pub(super) fn selector_bar(c: &mut Components) {
+        c.tab.selected = StateStyle::default().foreground(T::Label);
+        c.tab_indicator = ComponentStyle {
+            rest: StateStyle::default()
+                .size(Length::Points(PILL.1), Length::Points(PILL.0))
+                .radius(Length::Points(PILL.0 / 2.0)),
+            selected: StateStyle::default().background(T::Accent),
+            ..ComponentStyle::default()
+        };
+    }
+
+    /// R5-W17: a dialog as ContentDialog (and the drawn alert): the
+    /// overlay corner radius (8, not 12), and its buttons in a band of the
+    /// window's colour at its foot.
+    #[inline(never)]
+    pub(super) fn dialog(c: &mut Components) {
+        c.dialog.rest = c.dialog.rest.radius(M::RadiusLarge);
+        c.dialog_footer = ComponentStyle::new(
+            StateStyle::default()
+                .background(T::WindowBackground)
+                .border(T::Separator, M::StrokeHairline),
+        );
+    }
+
+    /// WinUI's `ToggleSwitch` disabled states (wave 5 R5-W6). Off: the
+    /// track's outline and the knob in the disabled-text colour (a 1.05:1
+    /// fill would hide the knob). On: the track filled with it, no
+    /// outline, and the knob in the window's colour, so it still reads as
+    /// on. Tokens, not literals, so a contrast theme draws them in its
+    /// GrayText and Window colours.
+    #[inline(never)]
+    pub(super) fn switch(c: &mut Components) {
+        let clear = Color::Rgba(Rgba::new(0, 0, 0, 0));
+        let track = &mut c.switch;
+        track.disabled = track
+            .disabled
+            .background(clear)
+            .border(T::TertiaryLabel, M::StrokeRegular);
+        track.selected_disabled = StateStyle::default()
+            .background(T::TertiaryLabel)
+            .border(clear, M::StrokeRegular);
+        let knob = &mut c.switch_thumb;
+        knob.disabled = knob
+            .disabled
+            .background(T::TertiaryLabel)
+            .border(clear, M::StrokeRegular);
+        knob.selected_disabled = StateStyle::default().background(T::WindowBackground);
+    }
+
+    #[inline(never)]
+    pub(super) fn selection(c: &mut Components) {
+        for row in [&mut c.list_row, &mut c.sidebar_row] {
+            row.pressed = StateStyle::default().background(T::SelectedBackground);
+        }
+        c.row_indicator = ComponentStyle {
+            rest: StateStyle::default()
+                .size(Length::Points(PILL.0), Length::Points(PILL.1))
+                .radius(Length::Points(PILL.0 / 2.0)),
+            selected: StateStyle::default().background(T::Accent),
+            pressed: StateStyle::default().background(T::StrongBorder),
+            ..ComponentStyle::default()
+        };
     }
 }

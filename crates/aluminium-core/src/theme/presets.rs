@@ -267,7 +267,9 @@ pub(crate) const fn fluent_palette() -> Palette {
         link: sys(SystemColor::Link),
         // A selected list item: SubtleFillColorSecondary under normal text,
         // with the accent as its indicator.
-        selected_background: adaptive(rgba(0, 0, 0, 9), rgba(255, 255, 255, 15)),
+        // R5-W5: about 4% black (SubtleFillColorSecondary is 3.5%), so a
+        // selected row also shows on a card.
+        selected_background: adaptive(rgba(0, 0, 0, 10), rgba(255, 255, 255, 15)),
         selected_label: token(ColorToken::Label),
         // CardBackgroundFillColorDefault.
         group_background: adaptive(rgba(255, 255, 255, 179), rgba(255, 255, 255, 13)),
@@ -298,9 +300,8 @@ pub(crate) const fn fluent_palette() -> Palette {
 /// Under a Windows contrast theme every colour comes from the theme (the
 /// Win32 backend resolves system colours to it): backgrounds to Window and
 /// ButtonFace, text and strokes to WindowText and GrayText, the accent and
-/// selection to Highlight, text on them to the window colour (contrast
-/// themes pair HighlightText with Window), and status colours to plain
-/// text, as WinUI does.
+/// selection to Highlight, text on them to HighlightText, and status
+/// colours to plain text, as WinUI does.
 fn fluent_high_contrast() -> PaletteOverrides {
     use ColorToken as T;
     let mut o = PaletteOverrides::new();
@@ -311,8 +312,6 @@ fn fluent_high_contrast() -> PaletteOverrides {
         T::ControlBackground,
         T::ElevatedBackground,
         T::GroupBackground,
-        T::OnAccent,
-        T::SelectedLabel,
         T::DangerBackground,
         T::WarningBackground,
         T::SuccessBackground,
@@ -337,6 +336,12 @@ fn fluent_high_contrast() -> PaletteOverrides {
         T::SelectedBackground,
         sys(SystemColor::SelectedContentBackground),
     );
+    // Text on the accent and on the selection stays the system's text on
+    // those fills: HighlightText in a contrast theme, and black or white
+    // on the user's accent when the app asks for more contrast without
+    // one (R5-W10; the window colour, which a contrast theme pairs with
+    // Highlight, is the control colour then: 3.2:1 on #0078D4).
+    o.set(T::SelectedLabel, sys(SystemColor::SelectedContentText));
     // WAVE4B §2.4: WinUI draws a 1px WindowText border on cards under a
     // contrast theme; accent text is the theme's Hotlight.
     o.set(T::GroupBorder, sys(SystemColor::Label));
