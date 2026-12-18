@@ -261,8 +261,14 @@ impl<K: Eq + Hash + Clone + 'static> From<Sidebar<K>> for View {
         // Choosing a destination leaves a settings page shown in its place
         // (choosing one of the settings' own panes does not).
         let in_settings = crate::reactive::use_context::<super::settings::InSettings>().is_some();
+        let windows = untrack(|| use_theme().with(|t| t.idiom.platform == Platform::Windows));
+        // While the settings page shows, Windows' pane shows Settings as
+        // the selected destination and no other (R5-W14); the selection
+        // itself is kept for when the page closes.
+        let mut settings_page: Option<Signal<bool>> = None;
         if let Some(shell) = shell_context().and_then(|c| c.app).filter(|_| !in_settings) {
             let page = shell.settings.page();
+            settings_page = windows.then_some(page);
             let first = std::cell::Cell::new(true);
             effect(move || {
                 selection.with(|_| ());
@@ -286,14 +292,23 @@ impl<K: Eq + Hash + Clone + 'static> From<Sidebar<K>> for View {
             });
         }
         let mut column = Column::new().gap(Space::SectionHeader).padding(Space::Xs);
+        // Windows' navigation pane starts a section header at its rows'
+        // icon edge (R5-W5): the list's inset plus a row's.
+        let header_inset = untrack(|| {
+            use_theme().with(|t| {
+                (t.idiom.platform == Platform::Windows)
+                    .then(|| t.space(Space::Xxs) + t.space(Space::Sm))
+            })
+        });
         for section in sections {
             if let Some(title) = &section.title {
-                column = column.child(slot_tagged(
-                    Text::new(title.clone())
-                        .text_style(TextRole::Caption)
-                        .color(ColorToken::SecondaryLabel),
-                    tags::SIDEBAR_HEADER,
-                ));
+                let mut header = Text::new(title.clone())
+                    .text_style(TextRole::Caption)
+                    .color(ColorToken::SecondaryLabel);
+                if let Some(inset) = header_inset {
+                    header.el_mut().style.margin.left = inset;
+                }
+                column = column.child(slot_tagged(header, tags::SIDEBAR_HEADER));
             }
             let badges: Vec<(K, Bound<String>)> = section
                 .items
@@ -322,11 +337,17 @@ impl<K: Eq + Hash + Clone + 'static> From<Sidebar<K>> for View {
             if let Some(menu) = menu_for.clone() {
                 list = list.context_menu(menu);
             }
+            if let Some(page) = settings_page {
+                list = list.selection_shown(move || !page.get());
+            }
             if !badges.is_empty() {
                 list = list.accessory(move |key| {
                     let badge = badges.iter().find(|(k, _)| k == key)?.1.clone();
                     let key = key.clone();
-                    let selected = move || selection.with(|s| s.as_ref() == Some(&key));
+                    let selected = move || {
+                        !settings_page.is_some_and(|page| page.get())
+                            && selection.with(|s| s.as_ref() == Some(&key))
+                    };
                     Some(badge_view(badge, selected))
                 });
             }
@@ -353,6 +374,9 @@ impl<K: Eq + Hash + Clone + 'static> From<Sidebar<K>> for View {
                 .sizing(ListSizing::FitContent);
             if let Some(menu) = menu_for.clone() {
                 list = list.context_menu(menu);
+            }
+            if let Some(page) = settings_page {
+                list = list.selection_shown(move || !page.get());
             }
             surface = surface.child(Column::new().padding(Space::Xs).child(list));
         }
@@ -696,6 +720,11 @@ fn pane_slot(slot: &Slot, width: Signal<f32>) -> View {
     })
 }
 
+/// The narrowest a split's content is drawn beside an inspector, before
+/// the inspector hides (R5-W13): the width WinUI's two-pane guidance gives
+/// a content pane, and room for a title and a few words a line.
+const CONTENT_MIN_WIDTH: f32 = 240.0;
+
 fn build_split(split: NavigationSplit) -> View {
     let NavigationSplit {
         props,
@@ -714,28 +743,47 @@ fn build_split(split: NavigationSplit) -> View {
     // it. Until the first layout, before anything is drawn, a pane is
     // taken to have its ideal width and the content the rest.
     let extent = use_pane_width().get_untracked();
+    let beside = |w: Signal<f32>| match w.get_untracked() {
+        w if w > 0.0 => w + SPLIT_DIVIDER_THICKNESS,
+        _ => 0.0,
+    };
     let ideal = |w: WidthRange| w.ideal.clamp(w.min, w.max.max(w.min));
-    let inspector_shown = inspector.as_ref().map(|inspector| {
-        let below = inspector.props.collapse_below;
-        let hidden = memo(move || size.get().width < below);
-        (
-            ideal(inspector.props.width.unwrap_or(sidebar_width)),
-            hidden,
-        )
-    });
     let sidebar_pane = signal(if compact.get_untracked() {
         0.0
     } else {
         ideal(width)
     });
+    // Beside an inspector, the content and the inspector together, as
+    // layout shows them.
+    let beside_sidebar = signal((extent - beside(sidebar_pane)).max(0.0));
+    // The content's minimum beside an inspector (R5-W13).
+    let content_min = width.min.max(CONTENT_MIN_WIDTH);
+    let inspector_shown = inspector.as_ref().map(|inspector| {
+        let below = inspector.props.collapse_below;
+        let side = ideal(inspector.props.width.unwrap_or(sidebar_width));
+        // Hidden below its window width, and where the split itself is too
+        // narrow for it: with the sidebar at its minimum, the content
+        // would be narrower than its own (a nested split, R5-W13).
+        let hidden = memo(move || {
+            let shown_sidebar = sidebar_pane.get();
+            let split = beside_sidebar.get()
+                + match shown_sidebar {
+                    w if w > 0.0 => w + SPLIT_DIVIDER_THICKNESS,
+                    _ => 0.0,
+                };
+            let sidebar = match compact.get() {
+                true => 0.0,
+                false => width.min + SPLIT_DIVIDER_THICKNESS,
+            };
+            size.get().width < below
+                || split < sidebar + content_min + SPLIT_DIVIDER_THICKNESS + side
+        });
+        (side, hidden)
+    });
     let inspector_pane = signal(match inspector_shown {
         Some((width, hidden)) if !hidden.get_untracked() => width,
         _ => 0.0,
     });
-    let beside = |w: Signal<f32>| match w.get_untracked() {
-        w if w > 0.0 => w + SPLIT_DIVIDER_THICKNESS,
-        _ => 0.0,
-    };
     let content_pane = signal((extent - beside(sidebar_pane) - beside(inspector_pane)).max(0.0));
     // With a detail: whether it is shown stacked over the content.
     let detail_shown = detail
@@ -768,6 +816,10 @@ fn build_split(split: NavigationSplit) -> View {
     // content at compact width.
     let settings_entry: Option<Rc<dyn Fn() -> View>> = settings_open.map(|open| {
         let title = super::command::settings_title(&idiom);
+        if idiom.platform == Platform::Windows {
+            return Rc::new(move || settings_pane_item(title.to_string(), open))
+                as Rc<dyn Fn() -> View>;
+        }
         Rc::new(move || {
             Row::new()
                 .padding(Space::Xs)
@@ -946,7 +998,7 @@ fn build_split(split: NavigationSplit) -> View {
             let (side_width, hidden) = inspector_shown.expect("the split has an inspector");
             let mut content = content_column;
             content.el_mut().style.flex_basis = crate::style::Dim::Px(0.0);
-            content.el_mut().style.min_width = crate::style::Dim::Px(width.min);
+            content.el_mut().style.min_width = crate::style::Dim::Px(content_min);
             let mut side = Column::new()
                 .width(side_width)
                 .hidden(move || hidden.get())
@@ -954,13 +1006,14 @@ fn build_split(split: NavigationSplit) -> View {
             side.el_mut().interaction.shown_width = Some(inspector_pane);
             side.el_mut().style.flex_shrink = 0.0;
             side.el_mut().style.align_self = Some(Align::Stretch);
-            Row::new()
+            let mut row = Row::new()
                 .grow()
                 .align(Align::Stretch)
                 .child(content)
                 .child(crate::view::Divider::new().hidden(move || hidden.get()))
-                .child(side)
-                .into()
+                .child(side);
+            row.el_mut().interaction.shown_width = Some(beside_sidebar);
+            row.into()
         }
     };
     let mut view = SplitView::new()
@@ -1083,6 +1136,33 @@ fn shell_page(shell: &Option<Rc<super::app::ShellShared>>) -> Signal<bool> {
 /// hide it.
 #[derive(Clone)]
 struct TransientSidebar(Rc<RefCell<Option<OverlayHandle>>>);
+
+/// Windows' Settings destination at the navigation pane's foot (R5-W14):
+/// a pane row like the others, with the settings glyph, selected while
+/// the settings page shows.
+fn settings_pane_item(title: String, open: Signal<bool>) -> View {
+    let selected = signal(open.get_untracked().then_some(()));
+    effect(move || {
+        let shown = open.get().then_some(());
+        if untrack(|| selected.get()) != shown {
+            untrack(|| selected.set(shown));
+        }
+    });
+    effect(move || {
+        if selected.get().is_some() && !untrack(|| open.get()) {
+            untrack(|| open.set(true));
+        }
+    });
+    let mut row = ListRowProps::new(title.clone());
+    row.icon = Some(crate::protocol::Icon::Settings.into());
+    row.test_id = Some("sidebar.settings".into());
+    let list = List::from_items(vec![ListItem::new((), row)])
+        .label(title)
+        .selection(selected)
+        .style(ListStyle::Sidebar)
+        .sizing(ListSizing::FitContent);
+    Column::new().padding(Space::Xs).child(list).into()
+}
 
 /// The sidebar shown over the content at compact width: the sidebar slot
 /// built again on the sidebar surface at the leading edge, above a scrim
@@ -1282,6 +1362,18 @@ fn build_tabs<K: PartialEq + Clone + 'static>(tabs: Tabs<K>) -> View {
         }
         _ => {
             let mut row = Row::new().gap(Space::Xxs);
+            // The current tab's underline, where the theme draws one.
+            let underline = untrack(|| {
+                use_theme().with(|t| {
+                    let rest = t.components.tab_indicator.rest;
+                    let height = rest.height?.resolve(t);
+                    Some((
+                        rest.width.map(|w| w.resolve(t)),
+                        height,
+                        rest.radius.map_or(0.0, |r| r.resolve(t)),
+                    ))
+                })
+            });
             for tab in &tabs {
                 let key = tab.props.key.clone();
                 let key_sel = key.clone();
@@ -1300,7 +1392,37 @@ fn build_tabs<K: PartialEq + Clone + 'static>(tabs: Tabs<K>) -> View {
                 if let Some(icon) = tab.props.icon {
                     content = content.child(crate::view::icon(icon));
                 }
-                content = content.child(Text::new(tab.props.title.clone()));
+                let tab_view: View = match underline {
+                    None => content.child(Text::new(tab.props.title.clone())).into(),
+                    Some((width, height, radius)) => {
+                        // A semibold title on the current tab, as the
+                        // selector bar draws it.
+                        let title = tab.props.title.clone();
+                        let current = selected.clone();
+                        let content = content.child(crate::view::Dyn::new(move || {
+                            let weight = if current() {
+                                crate::theme::FontWeight::SEMIBOLD
+                            } else {
+                                crate::theme::FontWeight::REGULAR
+                            };
+                            Text::new(title.clone()).weight(weight).into()
+                        }));
+                        let mut line = Surface::new().height(height).a11y_hidden(true);
+                        line = match width {
+                            Some(w) => line.width(w),
+                            None => line.align_self(Align::Stretch),
+                        };
+                        line.el_mut()
+                            .push_static_prop(crate::protocol::Prop::CornerRadius(radius));
+                        let line = paint_component_in(line, |c| c.tab_indicator, state.clone());
+                        Column::new()
+                            .gap(Space::Xxs)
+                            .align(Align::Center)
+                            .child(content)
+                            .child(slot_tagged(line, tags::TAB_INDICATOR))
+                            .into()
+                    }
+                };
                 let surface = paint_component_in(
                     Surface::new()
                         .padding((Space::Md, Space::Xs))
@@ -1308,7 +1430,7 @@ fn build_tabs<K: PartialEq + Clone + 'static>(tabs: Tabs<K>) -> View {
                         .a11y_label(tab.props.title.clone())
                         .a11y_selected(selected)
                         .on_click(move || selection.set(key.clone()))
-                        .child(content),
+                        .child(tab_view),
                     |c| c.tab,
                     state,
                 );

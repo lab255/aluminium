@@ -463,6 +463,7 @@ fn finish_batch(shared: &Rc<Shared>, touched: &[WindowId]) -> Result<(), AluErro
     // A modal surface shown or hidden moves the default emphasis.
     super::keyboard::sync_default_emphasis(shared);
     super::command_bar::raise_bars(shared);
+    super::overlay_scroll::update_all(shared);
     super::chrome::raise_captions(shared);
     let reveal = std::mem::take(&mut shared.state.borrow_mut().reveal);
     for id in reveal {

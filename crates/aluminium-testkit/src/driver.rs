@@ -1199,6 +1199,16 @@ impl<D: TestDriverExt> ScenarioTarget for DriverTarget<D> {
     /// The driver's value, if it equals the shadow's.
     fn read_field(&self, id: WidgetId, field: Field) -> Result<Option<String>, String> {
         let want = self.shadow.read_field(id, field)?;
+        // A backend that honours neither presentation draws only the
+        // platform's bars: nothing to read back (`Field::ScrollBars`).
+        if field == Field::ScrollBars
+            && self
+                .driver
+                .capabilities()
+                .is_some_and(|c| !c.overlay_scroll_bars && !c.classic_scroll_bars)
+        {
+            return Ok(want);
+        }
         let have = self.driver.read_field(id, field)?;
         if have == want {
             Ok(have)

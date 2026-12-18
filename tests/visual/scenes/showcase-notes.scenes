@@ -33,11 +33,13 @@ scene sidebar-collapsed
 # Deleted, with the toast that offers to undo it. A capture holds the
 # app's timers, so the toast stays. The alert lists its buttons in each
 # platform's order, so Settings turns it off first (Escape closes GNOME's
-# Settings dialog).
+# Settings dialog; choosing the folder again leaves Windows' Settings page,
+# R5-W15, and brings the main window forward on macOS).
 scene delete-toast
   key primary+,
   toggle label "Confirm before deleting"
   key Escape
+  click-row "All Notes"
   key Delete
   expect-shown "Note moved to Trash"
   expect-absent "Design review"

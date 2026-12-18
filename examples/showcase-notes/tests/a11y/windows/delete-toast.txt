@@ -22,7 +22,8 @@ window "Notes — Work"
               group
                 text "1"
       button "New Folder"
-    button "Settings"
+    list "Settings" focusable
+      list-item "Settings" id="sidebar.settings"
     split-group
       text "Work"
       list "Notes" focusable

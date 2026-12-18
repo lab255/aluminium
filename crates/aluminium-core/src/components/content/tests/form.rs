@@ -2083,3 +2083,87 @@ fn a_groups_title_content_and_label_column_meet_their_edges_by_their_text() {
         );
     }
 }
+
+/// R5-W8: on Windows a field in error is marked on the field (the theme's
+/// critical border on its chrome) and by a glyph before its message, so the
+/// error survives high contrast, where the critical colour is the text's.
+#[test]
+fn a_windows_field_in_error_is_marked_on_the_field_and_by_a_glyph() {
+    use crate::protocol::NativeParent;
+    use crate::theme::{Color, ColorToken as T, ControlStyle};
+    let danger = crate::protocol::Rgba::rgb(200, 1, 2);
+    let theme = Theme::fluent().with_color(T::Danger, Color::Rgba(danger));
+    let error = signal(None::<String>);
+    let mut ui = run(theme, 400.0, 300.0, move || {
+        Form::new()
+            .field(
+                Field::new("Email", || {
+                    TextInput::new().control_style(ControlStyle::Themed)
+                })
+                .error(error),
+            )
+            .field(Field::new("Name", || {
+                TextInput::new().control_style(ControlStyle::Themed)
+            }))
+            .into()
+    });
+    let chrome_of = |ui: &HeadlessUi, label: &str| {
+        let editor = ui
+            .widgets
+            .iter()
+            .find(|(_, w)| {
+                w.kind == WidgetKind::TextInput && w.a11y_label.as_deref() == Some(label)
+            })
+            .map(|(id, _)| *id)
+            .expect("the editor");
+        let NativeParent::SurfaceContent(chrome) = ui.widgets[&editor].parent else {
+            panic!("a themed editor sits in its chrome");
+        };
+        ui.widgets[&chrome].border_color
+    };
+    let valid = chrome_of(&ui, "Email");
+    assert_ne!(valid, Some(danger));
+    assert!(tagged(&ui, tags::FORM_ERROR_GLYPH).is_empty());
+    error.set(Some("Enter a valid email address.".to_string()));
+    ui.flush();
+    assert_eq!(chrome_of(&ui, "Email"), Some(danger), "the critical border");
+    assert_eq!(chrome_of(&ui, "Name"), valid, "only the field in error");
+    let glyph = tagged(&ui, tags::FORM_ERROR_GLYPH);
+    assert_eq!(glyph.len(), 1);
+    let message = frame_of(&ui, "Enter a valid email address.");
+    let g = ui.absolute_frame(glyph[0]);
+    assert!(
+        g.x + g.width <= message.x,
+        "the glyph leads: {g:?} {message:?}"
+    );
+    assert_eq!(g.y, message.y, "on the message's first line");
+    assert_eq!(
+        ui.widgets[&glyph[0]].stroke.as_ref().map(|s| s.color),
+        Some(danger.into())
+    );
+    error.set(None);
+    ui.flush();
+    assert_eq!(chrome_of(&ui, "Email"), valid, "cleared with the error");
+    assert!(tagged(&ui, tags::FORM_ERROR_GLYPH).is_empty());
+}
+
+/// The other idioms keep an error to its message.
+#[test]
+fn other_idioms_show_an_error_by_its_message_only() {
+    use crate::theme::ControlStyle;
+    for theme in [Theme::macos(), Theme::adwaita()] {
+        let ui = run(theme, 400.0, 300.0, move || {
+            Form::new()
+                .field(
+                    Field::new("Email", || {
+                        TextInput::new().control_style(ControlStyle::Themed)
+                    })
+                    .error("Enter a valid email address."),
+                )
+                .into()
+        });
+        assert!(tagged(&ui, tags::FORM_ERROR_GLYPH).is_empty());
+        assert!(tagged(&ui, tags::FORM_ERROR_ROW).is_empty());
+        assert_eq!(tagged(&ui, tags::FORM_ERROR).len(), 1);
+    }
+}

@@ -539,6 +539,11 @@ pub fn headless_capabilities() -> Capabilities {
         // Wave 5 phase 5b-7: recorded (`FakeWindow::placement`) and
         // modelled (`HeadlessUi::resign_key`).
         status_item_popover: true,
+        // Phase 5d-1: recorded (`chrome.scroll_bars`) and laid out (the
+        // measurer's gutter per presentation).
+        overlay_scroll_bars: true,
+        classic_scroll_bars: true,
+        text_area_scroll_bars_after_creation: true,
         // WS-9 Phase D: recorded on the `FakeWindow`.
         window_background_updates: true,
         ..Capabilities::default()

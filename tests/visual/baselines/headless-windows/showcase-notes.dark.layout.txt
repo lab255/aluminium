@@ -59,5 +59,6 @@ window 1 "Notes — Work" 1000x640
       TextInput #58 "Design review" [20,42 518x29]
       TextArea #59 "Agenda for Thursday\n- Wave 4 captures\n- Fluent flip\n- Open questions" [20,77 518x516]
   Surface #60 [0,613 1000x27]
-    Label #61 "5 notes" [12,4 57x19]
-    Label #62 "Edited 12 December 2026" [810,4 178x19]
+    Surface #61 [0,0 1000x1]
+    Label #62 "5 notes" [12,4 57x19]
+    Label #63 "Edited 12 December 2026" [810,4 178x19]

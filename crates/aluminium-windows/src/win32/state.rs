@@ -96,6 +96,10 @@ pub(super) struct ImageData {
     /// The colour `hbitmap` was composed over: what lies behind changing
     /// (a card's fill) triggers a re-render too.
     pub(super) behind: Option<aluminium_core::protocol::Rgba>,
+    /// A symbol name (`Prop::Symbol`), drawn in place of a file.
+    pub(super) symbol: Option<String>,
+    /// The symbol's colour (`Prop::ImageTint`); the label colour if unset.
+    pub(super) tint: Option<aluminium_core::protocol::ColorValue>,
 }
 
 /// Extra bookkeeping for `RadioGroup` widgets.
@@ -125,6 +129,20 @@ pub(super) struct NumberData {
 /// re-converted when the DPI changes.
 pub(super) struct WidgetData {
     pub(super) hwnd: HWND,
+    /// The core's chrome around a text editor (`Prop::FieldChrome`): it
+    /// draws Fluent's bottom stroke (`field_frame.rs`), and its editor's
+    /// window stays inside its border (`frames.rs`).
+    pub(super) field_chrome: bool,
+    /// A scroll view's or text area's drawn overlay scroll bar
+    /// (`overlay_scroll.rs`), made when its content first overflows.
+    pub(super) indicator: HWND,
+    /// `ScrollBars::Classic`: a scroll view or text area with the themed
+    /// `WS_VSCROLL` bar (and, for a scroll view, its gutter) in place of
+    /// the overlay one.
+    pub(super) classic_bars: bool,
+    /// The presentation asked for (`Prop::ScrollBars`, unknown as `Auto`):
+    /// a text area keeps the one it was created with.
+    pub(super) scroll_bars: aluminium_core::protocol::ScrollBars,
     pub(super) kind: WidgetKind,
     pub(super) parent: NativeParent,
     /// Owning top-level window (DPI source), even for scroll children.

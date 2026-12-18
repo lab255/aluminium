@@ -286,7 +286,12 @@ fn rows_show_the_selection_and_whether_the_list_has_focus() {
     let mut ui = ui_for(Theme::system(), move || {
         single_list(items, selection, Shared::default())
     });
-    let bg = |ui: &HeadlessUi, title: &str| ui.widgets[&row_widget(ui, title)].background;
+    // A row's fill and its selection indicator's, where the theme draws
+    // one (Fluent shows focus on the indicator, not the fill).
+    let bg = |ui: &HeadlessUi, title: &str| {
+        let row = row_widget(ui, title);
+        (ui.widgets[&row].background, indicator_colour(ui, row))
+    };
     let rest = bg(&ui, "vm 1");
     let unfocused = bg(&ui, "vm 2");
     assert_ne!(rest, unfocused, "selected without focus");
@@ -1913,4 +1918,110 @@ fn a_rows_subtitle_is_read_with_it_the_platforms_way() {
         row_line(Platform::Linux, Some(SubtitleAccessibility::Name)),
         r#"list-item "vm 1, Running""#
     );
+}
+
+/// The background of the selection indicator inside `row`, if it has one.
+fn indicator_colour(ui: &HeadlessUi, row: WidgetId) -> Option<crate::protocol::Rgba> {
+    let f = ui.absolute_frame(row);
+    tagged(ui, tags::ROW_INDICATOR)
+        .into_iter()
+        .find(|id| {
+            let p = ui.absolute_frame(*id);
+            p.y >= f.y && p.y < f.y + f.height
+        })
+        .and_then(|id| ui.widgets[&id].background)
+}
+
+/// R5-W5: Windows marks the selected row with WinUI's 3 x 16 accent pill at
+/// its leading edge, centred on the row; grey while the list has no focus.
+/// A row keeps one fill, focused or not, and the pill moves nothing.
+#[test]
+fn fluent_rows_mark_the_selection_with_a_leading_pill() {
+    use crate::theme::ColorToken as T;
+    let (theme, rgba) = super::distinct(
+        Theme::fluent(),
+        &[T::Accent, T::StrongBorder, T::SelectedBackground],
+    );
+    let items = signal(vms(3));
+    let selection = signal(Some(2));
+    let mut ui = ui_for(theme, move || {
+        single_list(items, selection, Shared::default())
+    });
+    let (row, other) = (row_widget(&ui, "vm 2"), row_widget(&ui, "vm 1"));
+    let pills = tagged(&ui, tags::ROW_INDICATOR);
+    assert_eq!(pills.len(), 3, "one indicator per row");
+    let pill = ui.absolute_frame(pills[1]);
+    let f = ui.absolute_frame(row);
+    assert_eq!((pill.width, pill.height), (3.0, 16.0));
+    assert_eq!(pill.x, f.x, "at the row's leading edge");
+    assert!(
+        ((pill.y + pill.height / 2.0) - (f.y + f.height / 2.0)).abs() <= 0.5,
+        "centred: {pill:?} in {f:?}"
+    );
+    assert_eq!(indicator_colour(&ui, row), Some(rgba(T::StrongBorder)));
+    assert_eq!(
+        indicator_colour(&ui, other),
+        Some(crate::protocol::Rgba::new(0, 0, 0, 0))
+    );
+    let unfocused = ui.widgets[&row].background;
+    assert_eq!(unfocused, Some(rgba(T::SelectedBackground)));
+    ui.focus(list_widget(&ui));
+    ui.flush();
+    assert_eq!(indicator_colour(&ui, row), Some(rgba(T::Accent)));
+    assert_eq!(ui.widgets[&row].background, unfocused, "one fill");
+    // The row's texts sit where they would without the pill.
+    let mut plain = Theme::fluent();
+    plain.components.row_indicator = crate::theme::ComponentStyle::default();
+    let items = signal(vms(3));
+    let selection = signal(Some(2));
+    let bare = ui_for(plain, move || {
+        single_list(items, selection, Shared::default())
+    });
+    assert!(tagged(&bare, tags::ROW_INDICATOR).is_empty());
+    assert_eq!(
+        super::frame_of(&ui, "vm 2"),
+        super::frame_of(&bare, "vm 2"),
+        "the pill is out of the row's layout"
+    );
+}
+
+/// The other idioms' themes draw no indicator.
+#[test]
+fn only_fluent_draws_a_selection_indicator() {
+    for theme in [Theme::macos(), Theme::adwaita()] {
+        let items = signal(vms(3));
+        let selection = signal(Some(2));
+        let ui = ui_for(theme, move || {
+            single_list(items, selection, Shared::default())
+        });
+        assert!(tagged(&ui, tags::ROW_INDICATOR).is_empty());
+    }
+}
+
+/// R5-W16: a row with a subtitle on Windows has WinUI's 12pt margin above
+/// and below its two lines, at least 56pt, not the one-line inset.
+#[test]
+fn windows_two_line_rows_have_room_around_their_lines() {
+    let items = signal(vms(2));
+    let selection = signal(None);
+    let ui = ui_for(Theme::fluent(), move || {
+        single_list(items, selection, Shared::default())
+    });
+    let row = ui.absolute_frame(row_widget(&ui, "vm 1"));
+    assert!(row.height >= 56.0, "{row:?}");
+    let title = super::frame_of(&ui, "vm 1");
+    assert!((title.y - row.y - 12.0).abs() < 0.5, "{title:?} in {row:?}");
+    for theme in [Theme::macos(), Theme::adwaita()] {
+        let items = signal(vms(2));
+        let selection = signal(None);
+        let ui = ui_for(theme, move || {
+            single_list(items, selection, Shared::default())
+        });
+        let row = ui.absolute_frame(row_widget(&ui, "vm 1"));
+        let title = super::frame_of(&ui, "vm 1");
+        assert!(
+            title.y - row.y < 12.0,
+            "unchanged elsewhere: {title:?} in {row:?}"
+        );
+    }
 }

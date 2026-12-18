@@ -45,7 +45,7 @@ use std::rc::Rc;
 
 use aluminium_core::inspect::WindowCapture;
 use aluminium_core::protocol::{
-    AlertBehavior, AlertButton, AlertStyle, AlertSuppression, Icon, Rgba, WindowId,
+    AlertBehavior, AlertButton, AlertStyle, AlertSuppression, ButtonRole, Icon, Rgba, WindowId,
 };
 
 use super::alerts::{self, Answering, PendingAlert, FIRST_BUTTON};
@@ -212,6 +212,10 @@ pub(super) struct Colors {
     pub(super) button_text: Rgba,
     pub(super) button_hot_text: Rgba,
     pub(super) accent_text: Option<Rgba>,
+    /// The Default button's outline: none in Fluent's look; the text
+    /// colour while the environment asks for more contrast
+    /// ([`colors_in`]).
+    pub(super) accent_stroke: Option<Rgba>,
 }
 
 /// The system colours a high-contrast theme sets, which a drawn alert
@@ -274,11 +278,12 @@ pub(super) fn high_contrast_colors(sys: SystemColors) -> Colors {
         button_text,
         button_hot_text: highlight_text,
         accent_text: Some(highlight_text),
+        accent_stroke: None,
     }
 }
 
 pub(super) fn colors(palette: Palette) -> Colors {
-    let user_accent = super::appearance::accent();
+    let user_accent = Palette::Light.accent();
     let over = |c: Rgba, a: u8, on: Rgba| composite(Rgba::new(c.r, c.g, c.b, a), on);
     let (black, white) = (Rgba::rgb(0, 0, 0), Rgba::rgb(255, 255, 255));
     let smoke = Rgba::new(0, 0, 0, 77);
@@ -287,8 +292,9 @@ pub(super) fn colors(palette: Palette) -> Colors {
         Palette::Dark => {
             let base = Rgba::rgb(32, 32, 32);
             let top = over(white, 13, base);
-            // AccentFillColorDefault in dark: the accent's light shade.
-            let accent = over(white, 102, user_accent);
+            // AccentFillColorDefault in dark: the accent's light shade,
+            // as every other accent fill in a dark window.
+            let accent = palette.accent();
             Colors {
                 smoke,
                 top,
@@ -309,6 +315,7 @@ pub(super) fn colors(palette: Palette) -> Colors {
                 button_text: white,
                 button_hot_text: white,
                 accent_text: None,
+                accent_stroke: None,
             }
         }
         Palette::Light => {
@@ -334,8 +341,46 @@ pub(super) fn colors(palette: Palette) -> Colors {
                 button_text: over(black, 228, top),
                 button_hot_text: over(black, 228, top),
                 accent_text: None,
+                accent_stroke: None,
             }
         }
+    }
+}
+
+/// [`colors`] for an alert in `shared`'s windows. While the environment
+/// asks for more contrast and no contrast theme supplies the colours (an
+/// app's or a test driver's setting; `Palette::HighContrast` draws with the
+/// theme's own colours), every outline is drawn in the text colour, the
+/// Default button's too, so the card, its command area and each button
+/// keep an edge, as the core's surfaces do at high contrast (R5-W10).
+pub(super) fn colors_in(shared: &Shared, palette: Palette) -> Colors {
+    more_contrast(
+        colors(palette),
+        palette,
+        shared.environment.get().increase_contrast,
+    )
+}
+
+/// `c` with every outline in the text colour when `more` asks for more
+/// contrast outside a contrast theme.
+pub(super) fn more_contrast(mut c: Colors, palette: Palette, more: bool) -> Colors {
+    if more && palette != Palette::HighContrast {
+        c.stroke = c.text;
+        c.button_stroke = c.text;
+        c.check_stroke = c.text;
+        c.accent_stroke = Some(c.text);
+    }
+    c
+}
+
+/// The label colour of a button with `role` that is not the Default
+/// button: a destructive action's is the critical colour, as the core's
+/// destructive buttons are (`SystemFillColorCritical`, the text colour in
+/// a contrast theme); the others take `label`.
+pub(super) fn role_label(c: &Colors, role: ButtonRole, label: Rgba) -> Rgba {
+    match role {
+        ButtonRole::Destructive => c.critical,
+        _ => label,
     }
 }
 
@@ -1111,7 +1156,7 @@ fn paint(shared: &Shared, popup: HWND, hdc: HDC) {
     else {
         return;
     };
-    let c = colors(palette);
+    let c = colors_in(shared, palette);
     let s = dpi as f32 / 96.0;
     let mut client = RECT::default();
     // SAFETY: plain query on the live dialog.
@@ -1252,24 +1297,33 @@ fn paint(shared: &Shared, popup: HWND, hdc: HDC) {
 
 /// Draw a button or the check box (`NM_CUSTOMDRAW`, before it paints).
 fn paint_control(shared: &Shared, popup: HWND, draw: &NMCUSTOMDRAW) {
-    let Some((palette, dpi, default, check, font, label)) = with_drawn(shared, popup, |d| {
+    let Some((palette, dpi, default, check, font, label, role)) = with_drawn(shared, popup, |d| {
         let id = draw.hdr.idFrom as i32;
         let default = d.default.is_some_and(|i| FIRST_BUTTON + i as i32 == id);
         let check = id == CHECK_ID;
+        let button = usize::try_from(id - FIRST_BUTTON)
+            .ok()
+            .and_then(|i| d.buttons.get(i));
         let label = if check {
             d.suppression.as_ref().map(|s| s.title.clone())
         } else {
-            usize::try_from(id - FIRST_BUTTON)
-                .ok()
-                .and_then(|i| d.buttons.get(i))
-                .map(|b| b.title.clone())
+            button.map(|b| b.title.clone())
         };
-        (d.palette, d.gdi.dpi, default, check, d.gdi.body_font, label)
+        let role = button.map_or(ButtonRole::Normal, |b| b.role);
+        (
+            d.palette,
+            d.gdi.dpi,
+            default,
+            check,
+            d.gdi.body_font,
+            label,
+            role,
+        )
     }) else {
         return;
     };
     let label = label.unwrap_or_default();
-    let c = colors(palette);
+    let c = colors_in(shared, palette);
     let s = dpi as f32 / 96.0;
     let state = draw.uItemState;
     let (hot, pressed) = (state.0 & CDIS_HOT.0 != 0, state.0 & CDIS_SELECTED.0 != 0);
@@ -1363,17 +1417,27 @@ fn paint_control(shared: &Shared, popup: HWND, draw: &NMCUSTOMDRAW) {
             color: c.base,
         });
         let (fill, label_color) = button_colors(&c, default, hot, pressed);
+        let label_color = if default {
+            label_color
+        } else {
+            role_label(&c, role, label_color)
+        };
         let radius = (4.0 * s).round();
         marks.push(Mark::Fill {
             rect: rect_f(whole),
             radius,
             color: fill,
         });
-        if !default {
+        let outline = if default {
+            c.accent_stroke
+        } else {
+            Some(c.button_stroke)
+        };
+        if let Some(color) = outline {
             marks.push(Mark::Outline {
                 rect: rect_f(whole),
                 radius,
-                color: c.button_stroke,
+                color,
                 width: 1.0,
             });
         }
@@ -1905,5 +1969,50 @@ fn message(
             None
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod wave5_look_tests {
+    use super::*;
+
+    #[test]
+    fn more_contrast_outlines_every_part_in_the_text_colour() {
+        for palette in [Palette::Light, Palette::Dark] {
+            let plain = colors(palette);
+            assert_eq!(plain.accent_stroke, None, "{palette:?}");
+            assert_ne!(plain.stroke, plain.text, "{palette:?}");
+            let c = more_contrast(colors(palette), palette, true);
+            assert_eq!(c.stroke, c.text, "{palette:?}");
+            assert_eq!(c.button_stroke, c.text, "{palette:?}");
+            assert_eq!(c.check_stroke, c.text, "{palette:?}");
+            assert_eq!(c.accent_stroke, Some(c.text), "{palette:?}");
+            // Without the setting nothing changes.
+            let same = more_contrast(colors(palette), palette, false);
+            assert_eq!(same.stroke, plain.stroke, "{palette:?}");
+        }
+    }
+
+    #[test]
+    fn a_destructive_button_is_labelled_in_the_critical_colour() {
+        for palette in [Palette::Light, Palette::Dark] {
+            let c = colors(palette);
+            let (_, label) = button_colors(&c, false, false, false);
+            assert_eq!(role_label(&c, ButtonRole::Destructive, label), c.critical);
+            assert_eq!(role_label(&c, ButtonRole::Cancel, label), label);
+            assert_eq!(role_label(&c, ButtonRole::Normal, label), label);
+        }
+    }
+
+    #[test]
+    fn dark_accent_fills_match_the_alerts_default_button() {
+        use aluminium_core::protocol::SystemColor;
+        let dark = super::super::appearance::system_rgba(SystemColor::Accent, Palette::Dark);
+        assert_eq!(colors(Palette::Dark).accent, dark);
+        assert_eq!(
+            super::super::appearance::system_rgba(SystemColor::TextOnAccent, Palette::Dark),
+            Rgba::rgb(0, 0, 0),
+            "the light accent shade takes black text"
+        );
     }
 }

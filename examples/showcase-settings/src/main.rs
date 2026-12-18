@@ -773,6 +773,7 @@ fn accounts(p: Prefs) -> View {
                         }
                     })
                     .on_dismiss(move || p.banner_dismissed.set(true))
+                    .test_id("accounts.banner")
                     .into()
             })
             .into()
@@ -809,6 +810,8 @@ fn accounts(p: Prefs) -> View {
         },
     )
     .label("Accounts")
+    // The group's card is the list's: no box of its own inside it (R5-W16).
+    .style(aluminium::components::content::ListStyle::Pane)
     .sizing(aluminium::components::content::ListSizing::FitContent)
     .selection(p.selected_account);
     let selected = Dyn::new(move || match p.selected_account.get() {
@@ -823,9 +826,10 @@ fn accounts(p: Prefs) -> View {
     VStack::new()
         .spacing(Space::Group)
         .child(banner)
+        // Add Account… in the group's footer row, under its list.
         .child(
-            VStack::new()
-                .child(Group::new("Accounts").child(list))
+            Group::new("Accounts")
+                .child(list)
                 .child(HStack::new().child(Button::command("account.add"))),
         )
         .child(selected)
@@ -867,9 +871,8 @@ fn account_form(a: Account) -> View {
 
 fn notifications(p: Prefs) -> View {
     let allow = p.allow_notifications;
-    let dependent = move |label: &str, on: Signal<bool>| {
-        Field::new(label, move || Switch::new().bind(on).enabled(allow))
-    };
+    let dependent =
+        move |label: &str, on: Signal<bool>| Field::new(label, move || Switch::new().bind(on));
     let quiet = move || allow.get() && p.quiet_hours.get();
     let time = move |label: &'static str, (hours, minutes): (Signal<f64>, Signal<f64>)| {
         Field::new(label, move || {
@@ -893,18 +896,20 @@ fn notifications(p: Prefs) -> View {
                 )
         })
     };
-    // TODO(WS-10B2): `Section::enabled` when it lands, instead of disabling
-    // each control.
+    // The sections under the switch follow it, their labels dimmed with
+    // their controls while it is off (R5-W6).
     Form::new()
         .section(Section::untitled().field(Field::toggle("Allow notifications", allow)))
         .section(
             Section::new("Notify me about")
+                .enabled(allow)
                 .field(dependent("Mentions", p.mentions))
                 .field(dependent("Replies", p.replies))
                 .field(dependent("Weekly summary", p.weekly_summary)),
         )
         .section(
             Section::new("Quiet hours")
+                .enabled(allow)
                 .footer("Notifications are silenced between these times.")
                 .field(dependent("Enabled", p.quiet_hours))
                 .field(time("From", p.quiet_from))
@@ -1025,10 +1030,14 @@ fn sidebar(p: Prefs) -> View {
 pub fn pane_view(p: Prefs, pane: Pane) -> View {
     let i = Pane::ALL.iter().position(|&x| x == pane).unwrap_or(0);
     let content = settings(p).panes.swap_remove(i).content;
-    // TODO(WS-10B2): `Page::title(pane.title())` once the idiom decides
-    // whether a page shows it (the large in-content title on Windows; the
-    // window's title on macOS).
-    Page::new().child(untrack(move || content())).into()
+    // Windows titles the pane in its content, as its Settings app does
+    // (R5-W14); macOS and GNOME title the window with it instead, which
+    // `ui` already does.
+    let mut page = Page::new();
+    if use_theme().with(|t| t.idiom.platform == aluminium::theme::Platform::Windows) {
+        page = page.title(pane.title()).test_id("pane");
+    }
+    page.child(untrack(move || content())).into()
 }
 
 /// The current pane's content, in a page.

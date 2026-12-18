@@ -56,9 +56,10 @@ scene navigation
   key n
   expect-shown "Tabs"
 
-# The inspector needs an expanded window (1000 points or more).
+# The inspector needs an expanded window (1000 points or more): 1024, a
+# width the Windows runner's 1024-pixel screen gives (R5-W13).
 scene navigation-inspector
-  resize 1200 640
+  resize 1024 640
   focus label "Components"
   key n
   expect-shown "Inspector"

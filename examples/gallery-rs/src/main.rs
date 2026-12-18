@@ -424,7 +424,8 @@ pub fn page(gallery: Gallery, destination: Destination) -> View {
     // title's heading carries a polish tag, and its label's 2pt alignment
     // inset then reads as an off-scale inset (core layout, alignment
     // rects): switch once that is fixed.
-    let mut page = Page::new().width(width).child(
+    // Sections a group gap apart, as a settings page's (R5-W16).
+    let mut page = Page::new().width(width).gap(Space::Group).child(
         Text::new(destination.title())
             .text_style(TextRole::Title1)
             .test_id(format!("nav.{}", destination.id())),
@@ -1275,8 +1276,9 @@ fn lists_page(state: ListsState) -> Vec<View> {
             )
             .into()
     };
+    // Both rows in equal halves, so their columns line up (R5-W16).
     vec![
-        pair(
+        halves(
             move || specimen("Single selection", single()).into(),
             move || specimen("Multiple selection", multiple()).into(),
         ),
@@ -1558,15 +1560,22 @@ fn navigation_page(gallery: Gallery) -> Vec<View> {
                     })
                 },
             )
-            .inspector(Inspector::new(|| {
-                Column::new()
-                    .padding(Space::Md)
-                    .gap(Space::Related)
-                    .child(Text::new("Inspector").text_style(TextRole::Headline))
-                    .child(note(
-                        "Shown in an expanded window; hidden below 1000 points.",
-                    ))
-            })),
+            // Narrower panes than a window's, so the three fit in the page:
+            // the inspector hides below 1000 points of window, or where the
+            // content would be narrower than 240.
+            .sidebar_width(aluminium::theme::WidthRange::new(140.0, 160.0, 200.0))
+            .inspector(
+                Inspector::new(|| {
+                    Column::new()
+                        .padding(Space::Md)
+                        .gap(Space::Related)
+                        .child(Text::new("Inspector").text_style(TextRole::Headline))
+                        .child(note(
+                            "Shown in an expanded window; hidden below 1000 points.",
+                        ))
+                })
+                .width(aluminium::theme::WidthRange::new(160.0, 160.0, 200.0)),
+            ),
         );
 
     let placements = Group::new("Toolbar placements").child(note(
@@ -1692,7 +1701,9 @@ fn feedback_page(state: FeedbackState) -> Vec<View> {
                 .value_label("60%"),
         )
         .child(ProgressView::indeterminate().label("Syncing…"))
-        .child(ProgressView::new(0.25));
+        // Labelled like the others, so it does not read as Syncing's
+        // second bar (R5-W16).
+        .child(ProgressView::new(0.25).label("Uploading…"));
 
     let toast = state.toast;
     // The window's toast queue, taken while the page is built (a click
@@ -1996,8 +2007,18 @@ fn kits() -> Vec<(&'static str, Theme)> {
 /// The Design kit page's specimens: the platform's controls and each kit's.
 const KIT_SPECIMENS: usize = 5;
 
+/// A design kit's specimens under its name: a `Title3`, above the groups'
+/// own headlines, so the kit's name does not read as one of them
+/// (R5-W16).
+fn kit(title: &str, content: impl Into<View>) -> VStack {
+    VStack::new()
+        .spacing(Space::SectionHeader)
+        .child(Text::new(title).wrap().text_style(TextRole::Title3))
+        .child(content)
+}
+
 fn kit_page(state: [ControlsState; KIT_SPECIMENS]) -> Vec<View> {
-    let mut views: Vec<View> = vec![specimen(
+    let mut views: Vec<View> = vec![kit(
         "Platform",
         VStack::new()
             .spacing(Space::Group)
@@ -2007,7 +2028,7 @@ fn kit_page(state: [ControlsState; KIT_SPECIMENS]) -> Vec<View> {
     for (i, (name, theme)) in kits().into_iter().enumerate() {
         let kit_state = state[i + 1];
         views.push(
-            specimen(
+            kit(
                 name,
                 ThemeScope::new_with(theme, move || {
                     let prefix = format!("kit.{}", name.to_lowercase());

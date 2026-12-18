@@ -115,7 +115,8 @@ impl Flags {
 
 /// `style` in the state `f` describes. States layer over rest, in this
 /// order, each over the ones before: hover, pressed, selected (so an "on"
-/// control keeps its fill while hovered), focused, disabled.
+/// control keeps its fill while hovered), focused, disabled, then
+/// `selected_disabled` for a disabled control that is on.
 pub(super) fn layered(style: &ComponentStyle, f: Flags) -> StateStyle {
     let mut acc = style.rest;
     if f.enabled && f.hovered {
@@ -132,6 +133,9 @@ pub(super) fn layered(style: &ComponentStyle, f: Flags) -> StateStyle {
     }
     if !f.enabled {
         acc = style.disabled.or(acc);
+        if let (true, Some(on)) = (f.selected, style.selected_disabled) {
+            acc = on.or(acc);
+        }
     }
     acc
 }
@@ -273,5 +277,63 @@ impl Painter {
         self.style()
             .foreground
             .unwrap_or(Color::Token(ColorToken::Label))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::Appearance;
+
+    fn flags(selected: bool, enabled: bool) -> Flags {
+        Flags {
+            selected,
+            enabled,
+            ..Flags::default()
+        }
+    }
+
+    /// The alpha a part's fill resolves to in `appearance` (0: none).
+    fn alpha(theme: &Theme, style: &StateStyle, appearance: Appearance) -> u8 {
+        style
+            .resolved_background(theme)
+            .map_or(0, |c| theme.resolve(c, appearance).placeholder_rgba().a)
+    }
+
+    /// Wave 5 R5-W6: under Fluent a disabled switch that is on keeps a
+    /// filled track with no accent outline and a visible knob, and one that
+    /// is off keeps an empty track; before, `disabled` replaced the on
+    /// fill and the knob with a 1.05:1 fill for both.
+    #[test]
+    fn a_fluent_disabled_switch_that_is_on_still_reads_as_on() {
+        let theme = Theme::fluent();
+        let c = &theme.components;
+        for appearance in [Appearance::Light, Appearance::Dark] {
+            let on = layered(&c.switch, flags(true, false));
+            let off = layered(&c.switch, flags(false, false));
+            assert!(alpha(&theme, &on, appearance) >= 40, "{appearance:?}");
+            assert_eq!(alpha(&theme, &off, appearance), 0, "{appearance:?}");
+            let outline = on
+                .border
+                .map(|b| theme.resolve(b, appearance).placeholder_rgba().a);
+            assert_eq!(outline, Some(0), "no accent outline when on");
+            let knob = layered(&c.switch_thumb, flags(true, false));
+            assert!(alpha(&theme, &knob, appearance) >= 135, "{appearance:?}");
+        }
+    }
+
+    /// The new state is empty by default: other themes draw a disabled
+    /// switch as before.
+    #[test]
+    fn selected_disabled_is_empty_by_default() {
+        let theme = Theme::aluminium();
+        let c = &theme.components;
+        assert_eq!(c.switch.selected_disabled, None);
+        let mut without = c.switch;
+        without.selected_disabled = None;
+        assert_eq!(
+            layered(&c.switch, flags(true, false)),
+            layered(&without, flags(true, false))
+        );
     }
 }

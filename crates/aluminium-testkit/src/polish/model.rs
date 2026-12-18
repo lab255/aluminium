@@ -133,7 +133,7 @@ fn gnome(kind: WidgetKind, base: ControlMetrics, line: f32) -> ControlMetrics {
 /// Indicator controls at Win32's own sizes (phase 5c): a 22 pt check or
 /// radio row with a 19 pt chrome width (the indicator and its gap), a
 /// 48 × 26 switch. A drop-down keeps WinUI's 32 pt chrome (its chevron
-/// area), which the drawn Win32 select should grow to (wave 6, WS-5).
+/// area), as the Win32 select does (phase 5d-1).
 fn windows(kind: WidgetKind, base: ControlMetrics, line: f32) -> ControlMetrics {
     let sized = heights(kind, base, line, 32.0);
     match kind {

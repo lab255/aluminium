@@ -302,6 +302,9 @@ pub(super) fn windows_like() -> Capabilities {
 /// [`the_win32_fixture_is_what_the_backend_declares`].
 pub(super) fn win32() -> Capabilities {
     Capabilities {
+        symbol_images: true,
+        overlay_scroll_bars: true,
+        classic_scroll_bars: true,
         sibling_order: true,
         hidden: true,
         accessibility: true,

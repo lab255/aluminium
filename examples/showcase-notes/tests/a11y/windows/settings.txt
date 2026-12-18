@@ -8,7 +8,7 @@ window "Notes — Work"
             list-item "All Notes"
               group
                 text "11"
-            list-item "Work" selected
+            list-item "Work"
               group
                 text "5"
             list-item "Personal"
@@ -22,8 +22,10 @@ window "Notes — Work"
               group
                 text "0"
       button "New Folder"
-    button "Settings"
-    scroll-area
+    list "Settings" focusable
+      list-item "Settings" id="sidebar.settings" selected
+    scroll-area id="settings.page"
+      text "Settings" id="settings.page.title"
       radio-group "Tabs" selected=""
         radio-button "General" selected
           text "General"
@@ -36,5 +38,5 @@ window "Notes — Work"
       text "Confirm before deleting"
       switch "Confirm before deleting" checked
   group
-    text "5 notes" id="status.count"
-    text "Edited 12 December 2026" id="status.edited"
+    text id="status.count"
+    text id="status.edited"

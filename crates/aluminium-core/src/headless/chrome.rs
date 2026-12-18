@@ -35,6 +35,9 @@ pub struct WidgetChrome {
     /// navigation went.
     pub current_url: String,
     pub page_title: String,
+    /// `Prop::ScrollBars` of a scroll view or text area (`Auto` until
+    /// sent).
+    pub scroll_bars: crate::protocol::ScrollBars,
     /// `Prop::MaxRestarts`; `None` until sent (then the default).
     pub max_restarts: Option<u32>,
     /// A web view shows no page: its process ended more often than it may
@@ -168,6 +171,12 @@ pub(super) fn apply_prop(w: &mut FakeWidget, prop: Prop) {
             w.chrome.page_lost = false;
             w.chrome.failed_url = None;
             w.chrome.restarts = (0, 0);
+        }
+        Prop::ScrollBars(bars) => {
+            expect_kind(w, "ScrollBars", &[WidgetKind::Scroll, WidgetKind::TextArea]);
+            // A presentation this build does not know is `Auto`, as a
+            // real backend reads it.
+            w.chrome.scroll_bars = bars.known();
         }
         Prop::MaxRestarts(max) => {
             expect_kind(w, "MaxRestarts", &[WidgetKind::WebView]);

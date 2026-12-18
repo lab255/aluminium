@@ -218,6 +218,26 @@ pub(super) fn apply_focus_request(shared: &Rc<Shared>) {
         }
         let _ = SetFocus(Some(hwnd));
     }
+    // R5-W1: focus moved by the app is revealed as keyboard focus is.
+    super::frames::scroll_to_visible(shared, id);
+}
+
+/// Scroll the focused widget fully into view (`frames::scroll_to_visible`:
+/// a field's whole chrome, not only its editor), in every scroll view
+/// around it. For focus the keyboard or the app moved (R5-W1); a pointer
+/// press focuses what is already under the pointer.
+pub(super) fn reveal_focused(shared: &Rc<Shared>) {
+    // SAFETY: a plain query.
+    let focus = unsafe { GetFocus() };
+    let id = {
+        let Ok(st) = shared.state.try_borrow() else {
+            return;
+        };
+        focus_owner(&st, focus)
+    };
+    if let Some(id) = id {
+        super::frames::scroll_to_visible(shared, id);
+    }
 }
 
 /// `FocusWindow`, once the batch's windows are shown: bring each window to

@@ -294,8 +294,12 @@ fn page_title(title: String, test_id: Option<&str>) -> View {
                         }
                     });
                 }
+                // One line, cut short with an ellipsis where the pane is
+                // narrower than the title (large text at a small window),
+                // as a WinUI page header is.
                 let mut heading = Text::new(title)
                     .text_style(TextRole::Title1)
+                    .truncation(crate::protocol::Truncation::End)
                     .hidden(move || !in_content.get());
                 if let Some(id) = test_id {
                     heading = heading.test_id(id);

@@ -136,6 +136,8 @@ pub(super) fn flush_frames(shared: &Rc<Shared>) {
                 } else {
                     frame.height
                 };
+                let (y, height) =
+                    inside_field_chrome(&st, w, to_px(frame.y, dpi), to_px(height, dpi), dpi);
                 Some(Move {
                     id,
                     hwnd: w.hwnd,
@@ -143,9 +145,9 @@ pub(super) fn flush_frames(shared: &Rc<Shared>) {
                     parent,
                     rect: (
                         to_px(frame.x, dpi),
-                        to_px(frame.y, dpi) - scroll_offset_px,
+                        y - scroll_offset_px,
                         to_px(frame.width, dpi),
-                        to_px(height, dpi),
+                        height,
                     ),
                 })
             })
@@ -165,6 +167,39 @@ pub(super) fn flush_frames(shared: &Rc<Shared>) {
     for m in &moves {
         after_move(shared, m.id, m.hwnd, m.was);
     }
+}
+
+/// An editor's rows (`y`, `height`, pixels in its parent) kept inside its
+/// field chrome's border and bottom stroke: the chrome draws them, and the
+/// editor's window would cover them (WS-5 R5-W3: Fluent's chrome has no
+/// vertical padding, so the editor is as tall as the field). Anything
+/// else is unchanged.
+fn inside_field_chrome(
+    st: &super::state::State,
+    w: &super::state::WidgetData,
+    y: i32,
+    height: i32,
+    dpi: u32,
+) -> (i32, i32) {
+    let NativeParent::SurfaceContent(s) = w.parent else {
+        return (y, height);
+    };
+    let Some(chrome) = st.widgets.get(&s.0).filter(|c| c.field_chrome) else {
+        return (y, height);
+    };
+    let Some((_, border)) = super::behind::border(chrome, dpi) else {
+        return (y, height);
+    };
+    let top = border.round() as i32;
+    // Room for the focused 2-point stroke.
+    let bottom = top.max((2.0 * dpi as f32 / 96.0).round() as i32);
+    let field = to_px(chrome.frame.height, dpi);
+    let from = y.max(top);
+    let to = (y + height).min(field - bottom);
+    if to <= from {
+        return (y, height);
+    }
+    (from, to - from)
 }
 
 /// Move one parent's children in a single deferred pass, falling back to
@@ -293,34 +328,32 @@ pub(super) fn snapshot_scroll(shared: &Rc<Shared>, id: WidgetId) -> Option<(i32,
     ))
 }
 
-/// Publish a scroll widget's range/page/pos to its scroll bar and re-clamp
+/// Publish a scroll widget's range/page/pos to its overlay scroll bar and re-clamp
 /// the offset when the content or viewport shrank.
 pub(super) fn update_scroll_metrics(shared: &Rc<Shared>, id: WidgetId) {
     let Some((offset, _line, viewport, max_off)) = snapshot_scroll(shared, id) else {
         return;
     };
-    let hwnd = {
-        let st = shared.state.borrow();
-        match st.widgets.get(&id.0) {
-            Some(w) => w.hwnd,
-            None => return,
+    if let Some(hwnd) = classic_bar(shared, id) {
+        let content = viewport + max_off; // == content_px when it overflows
+        let si = SCROLLINFO {
+            cbSize: std::mem::size_of::<SCROLLINFO>() as u32,
+            fMask: SIF_RANGE | SIF_PAGE | SIF_POS,
+            nMin: 0,
+            nMax: content.max(1) - 1,
+            nPage: viewport.max(0) as u32,
+            nPos: offset,
+            nTrackPos: 0,
+        };
+        // SAFETY: si is valid; the bar hides itself when the page covers
+        // the range. Raises no core-visible events.
+        unsafe {
+            SetScrollInfo(hwnd, SB_VERT, &si, true);
         }
-    };
-    let content = viewport + max_off; // == content_px when it overflows
-    let si = SCROLLINFO {
-        cbSize: std::mem::size_of::<SCROLLINFO>() as u32,
-        fMask: SIF_RANGE | SIF_PAGE | SIF_POS,
-        nMin: 0,
-        nMax: content.max(1) - 1,
-        nPage: viewport.max(0) as u32,
-        nPos: offset,
-        nTrackPos: 0,
-    };
-    // SAFETY: si is valid; the bar hides itself when the page covers the
-    // range. Raises no core-visible events.
-    unsafe {
-        SetScrollInfo(hwnd, SB_VERT, &si, true);
     }
+    // The drawn overlay bar (`overlay_scroll.rs`) shows the new range
+    // (nothing for a classic bar).
+    super::overlay_scroll::update(shared, id);
     if offset > max_off {
         scroll_to(shared, id, max_off);
     }
@@ -367,16 +400,29 @@ pub(super) fn scroll_to(shared: &Rc<Shared>, id: WidgetId, target_px: i32) {
     if !shared.dispatching.get() {
         super::behind::refresh(shared); // the wheel or the bar: no batch
     }
-    let si = SCROLLINFO {
-        cbSize: std::mem::size_of::<SCROLLINFO>() as u32,
-        fMask: SIF_POS,
-        nPos: new,
-        ..Default::default()
-    };
-    // SAFETY: si is valid.
-    unsafe {
-        SetScrollInfo(hwnd, SB_VERT, &si, true);
+    if let Some(hwnd) = classic_bar(shared, id) {
+        let si = SCROLLINFO {
+            cbSize: std::mem::size_of::<SCROLLINFO>() as u32,
+            fMask: SIF_POS,
+            nPos: new,
+            ..Default::default()
+        };
+        // SAFETY: si is valid.
+        unsafe {
+            SetScrollInfo(hwnd, SB_VERT, &si, true);
+        }
     }
+    super::overlay_scroll::update(shared, id);
+}
+
+/// The window of scroll view `id` when it shows the classic bar
+/// (`ScrollBars::Classic`).
+fn classic_bar(shared: &Shared, id: WidgetId) -> Option<HWND> {
+    let st = shared.state.borrow();
+    st.widgets
+        .get(&id.0)
+        .filter(|w| w.classic_bars)
+        .map(|w| w.hwnd)
 }
 
 /// `ScrollToVisible { id }`, applied after the batch: scroll every scroll
@@ -422,6 +468,13 @@ pub(super) fn scroll_to_visible(shared: &Rc<Shared>, id: WidgetId) {
                 let Some(w) = st.widgets.get(&surface.0) else {
                     return;
                 };
+                if w.field_chrome {
+                    // An editor in a field's chrome: the whole field comes
+                    // into view, its border and bottom stroke too, not only
+                    // the editor's text box (R5-W1).
+                    top = top.min(0.0);
+                    bottom = bottom.max(w.frame.height);
+                }
                 top += w.frame.y;
                 bottom += w.frame.y;
                 parent = w.parent;

@@ -235,7 +235,10 @@ impl From<SplitView> for View {
         });
         el.style.flex_grow = 1.0;
         el.style.align_self = Some(Align::Stretch);
-        el.style.gap = SPLIT_DIVIDER_THICKNESS;
+        // A native split draws its dividers in the gap; without one a
+        // divider line (as thick as the gap) stands between the panes
+        // (R5-W13: Win32's nested split had nothing between its panes).
+        el.style.gap = if native { SPLIT_DIVIDER_THICKNESS } else { 0.0 };
         // Growing alone leaves flexbox's content-sized minimum, which kept
         // the split as tall as its tallest pane (so a long page never
         // scrolled). It fills its parent and no more.
@@ -303,6 +306,12 @@ impl From<SplitView> for View {
             pane_el.interaction.hidden = Some(super::Reactive::Dynamic(Rc::new(move || {
                 state.with(|s| s[i].collapsed)
             })));
+            if i > 0 && !native {
+                // Between this pane and the one before, while both show.
+                let divider = super::Divider::new()
+                    .hidden(move || state.with(|s| s[i - 1].collapsed || s[i].collapsed));
+                el.children.push(divider.into());
+            }
             el.children.push(column.into());
         }
 

@@ -2,7 +2,7 @@
 
 use super::tags;
 use crate::components::content::{paint_component, slot_tagged};
-use crate::protocol::{AccessibilityRole, ButtonStyle};
+use crate::protocol::AccessibilityRole;
 use crate::style::Align;
 use crate::theme::{ColorToken, Space};
 use crate::timer::IntervalHandle;
@@ -180,9 +180,12 @@ fn next(state: &Rc<RefCell<QueueState>>) {
             .child(Text::new(message.clone()).color(ColorToken::Label).wrap());
         if let (Some(title), Some(f)) = (action.clone(), on_action.clone()) {
             let weak = weak.clone();
+            let action_style = crate::reactive::untrack(|| {
+                crate::theme::use_theme().with(|t| t.components.toast_action)
+            });
             row = row.child(slot_tagged(
                 Button::new(title)
-                    .button_style(ButtonStyle::Plain)
+                    .button_style(action_style)
                     .on_click(move || {
                         f();
                         if let Some(state) = weak.upgrade() {

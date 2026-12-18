@@ -171,6 +171,21 @@ pub fn open_settings() -> bool {
     super::invoke_command(SETTINGS_COMMAND)
 }
 
+/// Whether the settings page shows in the window being built, for a view
+/// beside the page's [`NavigationSplit`] (a status bar that has nothing to
+/// say about the settings, say). Call it while building a view and keep
+/// the function: it reads the window's page, tracked, and is false for an
+/// app without settings or in an idiom without a settings page (only
+/// Windows has one).
+pub fn use_settings_page_shown() -> impl Fn() -> bool + Clone + 'static {
+    let shell = super::app::shell_context().and_then(|c| c.app);
+    let window = crate::runtime::WindowHandle::current().map(|w| w.id());
+    move || match (&shell, window) {
+        (Some(shell), Some(id)) => shell.settings.page_shown(id),
+        _ => false,
+    }
+}
+
 /// Where the settings are on screen.
 /// A window's settings page: its shown signal, its host count, and the
 /// scope the signal lives in.
@@ -188,6 +203,9 @@ pub(crate) struct SettingsState {
     /// scope they were built in, so the page does not build them again and
     /// owns what the builder created.
     for_page: RefCell<Option<(Rc<Settings>, Scope)>>,
+    /// Changed when a window's page state comes or goes, for
+    /// [`page_shown`](Self::page_shown) readers that outlive one.
+    epoch: std::cell::OnceCell<Signal<u64>>,
 }
 
 impl SettingsState {
@@ -195,10 +213,11 @@ impl SettingsState {
     /// presentation); in no window outside one.
     pub(crate) fn page(&self) -> Signal<bool> {
         let window = crate::runtime::WindowHandle::current().map(|w| w.id());
-        let mut pages = self.pages.borrow_mut();
         match window {
             Some(id) => {
-                pages
+                let mut pages = self.pages.borrow_mut();
+                let created = !pages.contains_key(&id);
+                let page = pages
                     .entry(id)
                     .or_insert_with(|| {
                         let (scope, page) = crate::reactive::without_scope(|| {
@@ -206,11 +225,35 @@ impl SettingsState {
                         });
                         (page, 0, scope)
                     })
-                    .0
+                    .0;
+                drop(pages);
+                if created {
+                    self.bump_epoch();
+                }
+                page
             }
             // Outside a window: owned by the caller's scope.
             None => signal(false),
         }
+    }
+
+    fn epoch(&self) -> Signal<u64> {
+        *self.epoch.get_or_init(|| {
+            crate::reactive::without_scope(|| crate::reactive::create_scope(|| signal(0u64))).1
+        })
+    }
+
+    fn bump_epoch(&self) {
+        let epoch = self.epoch();
+        crate::reactive::untrack(|| epoch.update(|n| *n += 1));
+    }
+
+    /// Whether `window`'s settings page shows. Tracked, also across the
+    /// page state coming and going with the window's splits.
+    pub(crate) fn page_shown(&self, window: crate::protocol::WindowId) -> bool {
+        self.epoch().with(|_| ());
+        let page = self.pages.borrow().get(&window).map(|(page, _, _)| *page);
+        page.is_some_and(|page| page.get())
     }
 
     /// The page signal of `window`, if it has one.
@@ -241,6 +284,7 @@ impl SettingsState {
                 if let Some((_, _, scope)) = pages.remove(&id) {
                     drop(pages);
                     crate::reactive::dispose_scope(scope);
+                    self.bump_epoch();
                 }
             }
         }
@@ -393,11 +437,11 @@ pub(crate) fn settings_window(
             let titles = pane_section(&settings);
             NavigationSplit::new(
                 move || Sidebar::new(selection).section(titles.clone()),
-                move || pane_view(&settings, current),
+                move || pane_view(&settings, current, false),
             )
             .into()
         } else {
-            pane_view(&settings, current)
+            pane_view(&settings, current, false)
         }
     })
     .size(width, height);
@@ -442,6 +486,10 @@ fn pane_section(settings: &Settings) -> SidebarSection<usize> {
             s.item(item)
         })
 }
+
+/// The test id of the settings page's pane, beside its sidebar of panes;
+/// its title heading is `"settings.pane.title"`.
+pub const PANE_PAGE_TEST_ID: &str = "settings.pane";
 
 /// The test id of the pane picker a narrow settings page shows in place
 /// of its pane sidebar.
@@ -503,7 +551,7 @@ fn sidebar_panes_in_scope(settings: &Rc<Settings>) -> View {
     let mut pane = Column::new()
         .grow()
         .child(picker)
-        .child(pane_view(settings, current));
+        .child(pane_view(settings, current, true));
     pane.el_mut().style.flex_basis = crate::style::Dim::Px(0.0);
     pane.el_mut().style.min_width = crate::style::Dim::Px(0.0);
     Row::new()
@@ -515,12 +563,19 @@ fn sidebar_panes_in_scope(settings: &Rc<Settings>) -> View {
         .into()
 }
 
-/// The pane `current` shows, in a page.
-fn pane_view(settings: &Rc<Settings>, current: Signal<usize>) -> View {
+/// The pane `current` shows, in a page. On the settings page (`titled`)
+/// the page is titled with the pane's name, the Windows Settings app's
+/// in-content title (R5-W14); a settings window is titled with it instead.
+fn pane_view(settings: &Rc<Settings>, current: Signal<usize>, titled: bool) -> View {
     let settings = settings.clone();
     Dyn::new(move || {
         let i = current.get();
         match settings.panes.get(i).or(settings.panes.first()) {
+            Some(pane) if titled => Page::new()
+                .title(pane.props.title.clone())
+                .test_id(PANE_PAGE_TEST_ID)
+                .child(build_slot(&pane.content))
+                .into(),
             Some(pane) => Page::new().child(build_slot(&pane.content)).into(),
             None => Column::new().into(),
         }
@@ -571,5 +626,16 @@ pub(crate) fn page_view(shell: &Rc<ShellShared>) -> View {
         // Each pane is a page of its own beside the sidebar.
         return panes_view(&settings, true);
     }
-    Page::new().child(panes_view(&settings, true)).into()
+    // Titled in its content, like each pane beside a sidebar (R5-W14).
+    let idiom = crate::reactive::untrack(|| crate::theme::use_theme().with(|t| t.idiom));
+    let title = super::command::settings_title(&idiom);
+    Page::new()
+        .title(title)
+        .test_id(PAGE_TEST_ID)
+        .child(panes_view(&settings, true))
+        .into()
 }
+
+/// The test id of the settings page whose panes are one or behind tabs;
+/// its title heading is `"settings.page.title"`.
+pub const PAGE_TEST_ID: &str = "settings.page";
