@@ -1657,3 +1657,61 @@ fn the_last_pane_yields_its_minimum_when_it_shows_alone() {
         assert!(last.width >= 400.0, "beside the side pane: {last:?}");
     }
 }
+
+/// Windows' Settings entry, a pane row (R5-W14), opens the page as the
+/// button it replaced did: Enter or Space while its list has the focus,
+/// and its default accessibility action (UIA Invoke, a click on the
+/// clickable row), not only a pointer press (review r1 #5).
+#[test]
+fn the_settings_entry_opens_settings_from_the_keyboard_and_its_default_action() {
+    use crate::components::shell::{Settings, SettingsPane};
+    use crate::protocol::{AccessibilityRole, Key, Modifiers};
+    let app = || {
+        App::new()
+            .settings(|| {
+                Settings::new().pane(SettingsPane::new(
+                    "General",
+                    crate::protocol::Icon::Settings,
+                    || Text::new("general pane"),
+                ))
+            })
+            .window(
+                Window::new("Mail", move || {
+                    NavigationSplit::new(
+                        move || {
+                            Sidebar::new(signal(Some(1u8))).section(
+                                SidebarSection::new("Mail").item(SidebarItem::new(1, "Inbox")),
+                            )
+                        },
+                        || Text::new("document"),
+                    )
+                    .into()
+                })
+                .size(900.0, 500.0),
+            )
+    };
+    for key in [Key::Enter, Key::Character(' ')] {
+        let mut ui = mount(app(), Platform::Windows, Caps::Full);
+        assert_eq!(visible(&ui, "general pane"), 0);
+        let list = *ui
+            .widgets
+            .iter()
+            .find(|(_, w)| {
+                w.a11y_role == Some(AccessibilityRole::List)
+                    && w.a11y_label.as_deref() == Some("Settings")
+            })
+            .expect("the entry's list")
+            .0;
+        ui.focus(list);
+        ui.key_down(list, key, Modifiers::NONE);
+        assert_eq!(visible(&ui, "general pane"), 1, "{key:?} opens settings");
+    }
+    let mut ui = mount(app(), Platform::Windows, Caps::Full);
+    let entry = ui.find_by_test_id("sidebar.settings").expect("the entry");
+    ui.click_id(entry);
+    assert_eq!(
+        visible(&ui, "general pane"),
+        1,
+        "the default action opens settings"
+    );
+}

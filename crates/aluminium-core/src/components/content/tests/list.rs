@@ -2153,7 +2153,11 @@ fn a_rows_detail_follows_the_selection() {
     assert_eq!(colour(&ui, "12"), secondary, "an unfocused selection");
     click(&mut ui, "Inbox", Modifiers::NONE, 1);
     assert_eq!(selection.get(), Some("inbox"));
-    assert_eq!(colour(&ui, "12"), colour(&ui, "Inbox"), "focused: the selection's text");
+    assert_eq!(
+        colour(&ui, "12"),
+        colour(&ui, "Inbox"),
+        "focused: the selection's text"
+    );
     assert_eq!(colour(&ui, "3"), secondary);
     ui.set_environment(Environment {
         increase_contrast: true,
@@ -2169,7 +2173,12 @@ fn a_rows_detail_follows_the_selection() {
 #[test]
 fn a_fluent_radio_dot_is_text_on_the_accent() {
     use crate::theme::{ColorToken, ControlState};
-    let dot = |t: Theme| t.components.radio.resolve(ControlState::Selected).foreground;
+    let dot = |t: Theme| {
+        t.components
+            .radio
+            .resolve(ControlState::Selected)
+            .foreground
+    };
     assert_eq!(dot(Theme::fluent()), Some(ColorToken::OnAccent.into()));
     assert_ne!(dot(Theme::aluminium()), Some(ColorToken::OnAccent.into()));
 }

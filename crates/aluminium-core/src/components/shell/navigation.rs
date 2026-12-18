@@ -1161,7 +1161,8 @@ fn settings_pane_item(title: String, open: Signal<bool>) -> View {
         .label(title)
         .selection(selected)
         .style(ListStyle::Sidebar)
-        .sizing(ListSizing::FitContent);
+        .sizing(ListSizing::FitContent)
+        .invoke(move || open.set(true));
     Column::new().padding(Space::Xs).child(list).into()
 }
 

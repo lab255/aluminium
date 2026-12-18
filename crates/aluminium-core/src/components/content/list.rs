@@ -208,6 +208,8 @@ pub struct List<K: 'static> {
     /// selection holds (a sidebar while another destination, the settings
     /// page, is shown).
     selection_shown: Option<Rc<dyn Fn() -> bool>>,
+    /// [`List::invoke`].
+    invoke: Option<Rc<dyn Fn()>>,
 }
 
 /// A data row's accessory, by key (see [`List::accessory`]).
@@ -230,6 +232,7 @@ struct Parts<K: 'static> {
     context_menu: Option<Rc<dyn Fn(Vec<K>) -> Menu>>,
     empty: Option<Slot>,
     selection_shown: Option<Rc<dyn Fn() -> bool>>,
+    invoke: Option<Rc<dyn Fn()>>,
 }
 
 impl<K: Eq + Hash + Clone + 'static> List<K> {
@@ -251,7 +254,18 @@ impl<K: Eq + Hash + Clone + 'static> List<K> {
             accessory: None,
             adapter: None,
             selection_shown: None,
+            invoke: None,
         }
+    }
+
+    /// Make each row a button for `f`, as a destination entry is: a click,
+    /// the row's default accessibility action (UIA's Invoke, through the
+    /// clickable row) and Enter or Space while the list has the focus call
+    /// it, selected or not (review r1 #5: the Settings entry had lost
+    /// them when it became a pane row).
+    pub(crate) fn invoke(mut self, f: impl Fn() + 'static) -> Self {
+        self.invoke = Some(Rc::new(f));
+        self
     }
 
     /// Draw the selection only while `shown` is true (see
@@ -778,6 +792,8 @@ struct State<K: 'static> {
     /// [`List::selection_shown`]: while it is false, choosing the selected
     /// row sets the selection again, since the row shows as unselected.
     selection_shown: Option<Rc<dyn Fn() -> bool>>,
+    /// [`List::invoke`].
+    invoke: Option<Rc<dyn Fn()>>,
 }
 
 /// How long a pause in typing ends a type-to-select search, in
@@ -981,6 +997,12 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
     /// handled it, so the key goes no further: Return only when it
     /// activated rows (otherwise the window's default button has it).
     fn key_down(&self, key: Key, modifiers: Modifiers) -> bool {
+        if let Some(invoke) = &self.invoke {
+            if modifiers.is_empty() && matches!(key, Key::Enter | Key::Character(' ')) {
+                invoke();
+                return true;
+            }
+        }
         let count = untrack(|| self.keys.with(Vec::len));
         let mode = self.mode();
         match key {
@@ -1305,6 +1327,7 @@ impl<K: Eq + Hash + Clone + 'static> From<List<K>> for View {
             accessory,
             adapter,
             selection_shown,
+            invoke,
         } = list;
         let ListProps {
             label,
@@ -1324,6 +1347,7 @@ impl<K: Eq + Hash + Clone + 'static> From<List<K>> for View {
             context_menu,
             empty,
             selection_shown,
+            invoke,
         };
         scoped(move || match adapter {
             Some(adapter) => adapter(parts),
@@ -1360,6 +1384,7 @@ fn mount<T: 'static, K: Eq + Hash + Clone + 'static>(
         context_menu,
         empty,
         selection_shown,
+        invoke,
     } = parts;
     let theme = use_theme();
     let look = {
@@ -1405,6 +1430,7 @@ fn mount<T: 'static, K: Eq + Hash + Clone + 'static>(
         context_selects: list_style != ListStyle::Sidebar,
         primary: Modifiers::primary_for(crate::runtime::keyboard_platform()),
         selection_shown,
+        invoke,
     });
 
     {
@@ -1970,6 +1996,10 @@ fn row_view<K: Eq + Hash + Clone + 'static>(
     }
     if let Some(id) = props.test_id {
         surface = surface.test_id(id);
+    }
+    if let Some(invoke) = state.invoke.clone() {
+        // The list keeps the keyboard focus, as for any row.
+        surface = surface.on_click(move || invoke()).focusable(false);
     }
     {
         let (state, key) = (state.clone(), key.clone());
