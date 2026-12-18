@@ -174,6 +174,11 @@ pub mod tags {
     pub const FORM_HELP: &str = "form.help";
     /// A field's error text.
     pub const FORM_ERROR: &str = "form.error";
+    /// A field's error glyph and text, where the idiom marks the message
+    /// with a glyph (Windows).
+    pub const FORM_ERROR_ROW: &str = "form.error.row";
+    /// The error glyph before a field's error text (Windows).
+    pub const FORM_ERROR_GLYPH: &str = "form.error.glyph";
     /// A section's header.
     pub const FORM_SECTION_HEADER: &str = "form.section.header";
     /// A section's footer.
@@ -433,6 +438,41 @@ pub(crate) fn gate_enabled(view: &mut View, gate: &Rc<dyn Fn() -> bool>) {
                 gate: gate.clone(),
             };
             kv.driver = Rc::new(std::cell::RefCell::new(gated));
+        }
+        _ => {}
+    }
+}
+
+/// Mark the themed text fields in `view` as in error while `invalid` is
+/// true (a [`Field`](super::Field)'s error, R5-W8): each field's chrome,
+/// built when it mounts, finds [`FieldInvalid`](crate::controls::FieldInvalid)
+/// in its scope and paints the theme's `field_error` over its state.
+pub(crate) fn mark_invalid(view: &mut View, invalid: &Rc<dyn Fn() -> bool>) {
+    match &mut view.node {
+        ViewNode::Element(el) => {
+            for child in &mut el.children {
+                mark_invalid(child, invalid);
+            }
+        }
+        ViewNode::Dyn(dv) => {
+            let (inner, invalid) = (dv.builder.clone(), invalid.clone());
+            dv.builder = Rc::new(move || {
+                let mut view = inner();
+                mark_invalid(&mut view, &invalid);
+                view
+            });
+        }
+        ViewNode::Scoped(sv) => {
+            let build = std::mem::replace(&mut sv.build, Box::new(unreachable_view));
+            let invalid = invalid.clone();
+            // A scoped view builds in a scope of its own, so the context
+            // reaches only what it builds.
+            sv.build = Box::new(move || {
+                crate::reactive::provide_context(crate::controls::FieldInvalid(invalid.clone()));
+                let mut view = build();
+                mark_invalid(&mut view, &invalid);
+                view
+            });
         }
         _ => {}
     }

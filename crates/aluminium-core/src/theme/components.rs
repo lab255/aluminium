@@ -200,6 +200,11 @@ pub struct Components {
     /// The chrome around a native text editor (text, secure and number
     /// inputs).
     pub text_field: ComponentStyle,
+    /// What a text field in error takes over its rest, hover and pressed
+    /// states (a [`Field`](crate::components::content::Field) with an error):
+    /// Fluent's critical border; nothing in the standard table, whose
+    /// fields show an error by the message under them.
+    pub field_error: StateStyle,
     /// The chrome around a borderless (plain) text editor
     /// (`TextInput::borderless`): no fill or border, so the text sits on
     /// the content behind it. Focus shows as the idiom shows it on such a
@@ -275,6 +280,7 @@ impl Components {
             progress: s::progress(),
             select: s::select(),
             text_field: s::text_field(),
+            field_error: StateStyle::default(),
             plain_text_field: s::plain_text_field(),
             divider: s::divider(),
             group: s::group(),
@@ -312,6 +318,9 @@ impl Components {
     pub fn fluent() -> Components {
         let mut c = Components::standard();
         fluent::selection(&mut c);
+        // R5-W8: a field in error has SystemFillColorCritical's border
+        // (the text colour under high contrast).
+        c.field_error = StateStyle::default().border(ColorToken::Danger, Length::Points(1.0));
         c
     }
 
