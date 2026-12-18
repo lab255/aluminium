@@ -1273,6 +1273,9 @@ pub struct Capabilities {
 /// Added by WS-2 Phase C2: `Surface` takes `FieldChrome`; `TextInput`,
 /// `SecureInput` and `TextArea` take `Borderless`.
 ///
+/// Added in wave 5 (phase 5d-1, wire 15): `Scroll` and `TextArea` take
+/// `ScrollBars`.
+///
 /// Backends must ignore props that don't apply to a widget's kind.
 #[derive(Clone, PartialEq, Debug)]
 #[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
@@ -1487,6 +1490,68 @@ pub enum Prop {
     /// [`WebViewFailureReason::ProcessEnded`]; `0`: at once. Defaults to
     /// [`DEFAULT_WEB_VIEW_RESTARTS`]. See "Web views" in the contract.
     MaxRestarts(u32),
+    /// How a `Scroll` or `TextArea` shows its scroll bars
+    /// ([`ScrollBars`]); `Auto` when never sent.
+    ScrollBars(ScrollBars),
+}
+
+/// How a scroll view or text area shows its scroll bars
+/// ([`Prop::ScrollBars`]).
+///
+/// The default, `Auto`, is the platform's: Fluent's overlay bars on
+/// Windows, which float over the content and take no room; the system's
+/// setting on macOS and GNOME. `Overlay` and `Classic` are honoured where
+/// the backend can draw both (Win32); elsewhere they read as `Auto`. More
+/// may be added, so the wire leaves room: a value this build does not know
+/// reads as `Auto`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub enum ScrollBars {
+    /// As the platform shows them. The default.
+    #[default]
+    Auto,
+    /// Thin bars over the content's edge, shown while it overflows; the
+    /// content keeps its whole width.
+    Overlay,
+    /// A classic bar beside the content, in a gutter of its own that the
+    /// layout reserves (Win32: the themed `WS_VSCROLL` bar).
+    Classic,
+    /// A value from a newer peer that this build does not know. Never
+    /// sent; read as `Auto` ([`known`](Self::known)). Stays last: new
+    /// variants go before it.
+    #[doc(hidden)]
+    #[cfg_attr(feature = "wire", serde(other))]
+    Unknown,
+}
+
+impl ScrollBars {
+    /// This value, or `Auto` for one this build does not know, warning
+    /// once (in debug builds) when it is so.
+    pub fn known(self) -> Self {
+        if self != Self::Unknown {
+            return self;
+        }
+        static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) && cfg!(debug_assertions) {
+            eprintln!(
+                "aluminium: a scroll bar presentation this build does not know was read as `Auto`"
+            );
+        }
+        Self::Auto
+    }
+
+    /// The presentation `props` set (the last `ScrollBars`), else `Auto`.
+    pub fn of(props: &[Prop]) -> Self {
+        props
+            .iter()
+            .rev()
+            .find_map(|p| match p {
+                Prop::ScrollBars(b) => Some(b.known()),
+                _ => None,
+            })
+            .unwrap_or_default()
+    }
 }
 
 /// [`Prop::MaxRestarts`] of a web view the app set none for.
@@ -2341,6 +2406,15 @@ pub trait TextMeasurer {
     /// behind the scrollbar.
     fn scrollbar_inset(&self) -> f32 {
         0.0
+    }
+
+    /// [`scrollbar_inset`](Self::scrollbar_inset) for a scroll view whose
+    /// bars are `bars` ([`Prop::ScrollBars`]). The default ignores the
+    /// presentation; a backend that draws overlay bars by default and
+    /// classic ones on request (Win32) answers per presentation.
+    fn scrollbar_inset_for(&self, bars: ScrollBars) -> f32 {
+        let _ = bars;
+        self.scrollbar_inset()
     }
 
     /// Whether the backend renders `family` (the default says yes). For a

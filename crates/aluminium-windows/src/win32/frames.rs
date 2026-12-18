@@ -12,10 +12,11 @@ use super::{COMBO_LIST_PT, SCROLL_LINE_PT};
 use crate::logic::{to_pt, to_px};
 
 use windows::Win32::Foundation::{HWND, WPARAM};
-use windows::Win32::UI::Controls::UDM_SETBUDDY;
+use windows::Win32::UI::Controls::{SetScrollInfo, UDM_SETBUDDY};
 use windows::Win32::UI::WindowsAndMessaging::{
     BeginDeferWindowPos, DeferWindowPos, EndDeferWindowPos, ScrollWindowEx, SendMessageW,
-    SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER, SW_ERASE, SW_INVALIDATE, SW_SCROLLCHILDREN,
+    SetWindowPos, SB_VERT, SCROLLINFO, SIF_PAGE, SIF_POS, SIF_RANGE, SWP_NOACTIVATE, SWP_NOZORDER,
+    SW_ERASE, SW_INVALIDATE, SW_SCROLLCHILDREN,
 };
 
 /// The core's questions about native widgets ([`NativeGeometry`]).
@@ -330,10 +331,28 @@ pub(super) fn snapshot_scroll(shared: &Rc<Shared>, id: WidgetId) -> Option<(i32,
 /// Publish a scroll widget's range/page/pos to its overlay scroll bar and re-clamp
 /// the offset when the content or viewport shrank.
 pub(super) fn update_scroll_metrics(shared: &Rc<Shared>, id: WidgetId) {
-    let Some((offset, _line, _viewport, max_off)) = snapshot_scroll(shared, id) else {
+    let Some((offset, _line, viewport, max_off)) = snapshot_scroll(shared, id) else {
         return;
     };
-    // The drawn overlay bar (`overlay_scroll.rs`) shows the new range.
+    if let Some(hwnd) = classic_bar(shared, id) {
+        let content = viewport + max_off; // == content_px when it overflows
+        let si = SCROLLINFO {
+            cbSize: std::mem::size_of::<SCROLLINFO>() as u32,
+            fMask: SIF_RANGE | SIF_PAGE | SIF_POS,
+            nMin: 0,
+            nMax: content.max(1) - 1,
+            nPage: viewport.max(0) as u32,
+            nPos: offset,
+            nTrackPos: 0,
+        };
+        // SAFETY: si is valid; the bar hides itself when the page covers
+        // the range. Raises no core-visible events.
+        unsafe {
+            SetScrollInfo(hwnd, SB_VERT, &si, true);
+        }
+    }
+    // The drawn overlay bar (`overlay_scroll.rs`) shows the new range
+    // (nothing for a classic bar).
     super::overlay_scroll::update(shared, id);
     if offset > max_off {
         scroll_to(shared, id, max_off);
@@ -381,7 +400,29 @@ pub(super) fn scroll_to(shared: &Rc<Shared>, id: WidgetId, target_px: i32) {
     if !shared.dispatching.get() {
         super::behind::refresh(shared); // the wheel or the bar: no batch
     }
+    if let Some(hwnd) = classic_bar(shared, id) {
+        let si = SCROLLINFO {
+            cbSize: std::mem::size_of::<SCROLLINFO>() as u32,
+            fMask: SIF_POS,
+            nPos: new,
+            ..Default::default()
+        };
+        // SAFETY: si is valid.
+        unsafe {
+            SetScrollInfo(hwnd, SB_VERT, &si, true);
+        }
+    }
     super::overlay_scroll::update(shared, id);
+}
+
+/// The window of scroll view `id` when it shows the classic bar
+/// (`ScrollBars::Classic`).
+fn classic_bar(shared: &Shared, id: WidgetId) -> Option<HWND> {
+    let st = shared.state.borrow();
+    st.widgets
+        .get(&id.0)
+        .filter(|w| w.classic_bars)
+        .map(|w| w.hwnd)
 }
 
 /// `ScrollToVisible { id }`, applied after the batch: scroll every scroll

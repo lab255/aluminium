@@ -199,6 +199,13 @@ export type ButtonStyle = 'bordered' | 'prominent' | 'plain' | 'link';
 /** The platform's control size. */
 export type ControlSize = 'small' | 'regular' | 'large';
 
+/**
+ * How a scroll view or text area shows its scroll bars: the platform's
+ * (`auto`, Fluent's overlay bars on Windows), thin bars over the content
+ * (`overlay`), or a classic bar in a gutter of its own (`classic`).
+ */
+export type ScrollBars = 'auto' | 'overlay' | 'classic';
+
 /** Where a label that does not fit is cut. */
 export type Truncation = 'none' | 'end' | 'middle';
 
@@ -494,6 +501,8 @@ export interface TextAreaBuilder extends LayoutMethods, ViewMethods, FontSizeMet
   onInput(f: (text: string) => void): this;
   /** A plain editor with no frame or background, as a note's body. */
   borderless(b?: boolean): this;
+  /** How the scroll bars show; `auto` by default. */
+  scrollBars(b: ScrollBars): this;
 }
 
 /** A `Checkbox`. */
@@ -606,7 +615,10 @@ export interface ProgressBarBuilder extends LayoutMethods, ViewMethods {
 export interface DividerBuilder extends LayoutMethods, ViewMethods {}
 
 /** A `Scroll` viewport. */
-export interface ScrollBuilder extends LayoutMethods, ViewMethods {}
+export interface ScrollBuilder extends LayoutMethods, ViewMethods {
+  /** How the scroll bars show; `auto` by default. */
+  scrollBars(b: ScrollBars): this;
+}
 
 /** A reactive subtree from `Dyn`, `Show` or `List`. */
 export interface DynBuilder extends LayoutMethods {}

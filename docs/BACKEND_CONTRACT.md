@@ -230,6 +230,7 @@ debug; ignore in release).
 | `Selected`      | Select, RadioGroup                  | Must not fire `SelectionChanged`; see the select rules below. |
 | `Step`          | NumberInput, Slider                 | NumberInput: arrow-click increment; `1.0` when never applied. Slider: see the slider rules below; `0.0` (every value) when never applied. Must not fire `ValueChanged`. |
 | `MaxRestarts`   | WebView                             | How often in a row a page whose process ended is loaded again; `3` when never applied. See [Web views](#web-views). |
+| `ScrollBars`    | Scroll, TextArea                    | `Auto` (the platform's; Fluent's overlay bars on Windows), `Overlay` or `Classic` (a bar in a gutter of its own); `Auto` when never applied, and for a value the backend does not know. A backend that cannot draw both may treat every value as `Auto`. A measurer reports the gutter per value (`TextMeasurer::scrollbar_inset_for`). Win32 decides a text area's at creation. |
 | `Hidden`        | every kind                          | See the visibility rule below. |
 | `Tooltip`       | every kind                          | Pointer-hover help text; an empty string removes it. |
 | `AccessibilityLabel`, `AccessibilityHelp`, `AccessibilityHidden`, `AccessibilityIdentifier` | every kind | See [Accessibility](#accessibility). |
@@ -2469,7 +2470,7 @@ nothing; the headless reference records each message in
 
 The headless reference claims all of these except `surface_roles`,
 `icons` and `drawn_menus`. It validates all three, but does not claim them, because it draws
-nothing. The wire format is `PROTOCOL_VERSION` 14: version 2 added
+nothing. The wire format is `PROTOCOL_VERSION` 15: version 2 added
 `style` and `subtitle` to `CreateWindow` and `WindowOptions`,
 version 3 (WS-1 Phase D2) added the text-on-accent and selected-text
 colours, the `RadioButton` and `Status` roles, `Prop::Modal` and
@@ -2502,7 +2503,8 @@ the typed overrides of fixed behaviours: `CreateWindow`'s and
 `presentation` and `NativeToolbar`'s `overflow`, and a capability for each
 (the eight before `modal_surfaces` above), and version 14 (wave 5, phase
 5b-7) added `WindowPlacement::StatusItem` and the `status_item_popover`
-capability. A message with any other version is refused
+capability, and version 15 (wave 5, phase 5d-1) added `Prop::ScrollBars`.
+A message with any other version is refused
 with a version error.
 
 ## Window backgrounds

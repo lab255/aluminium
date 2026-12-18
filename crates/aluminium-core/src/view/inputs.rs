@@ -250,6 +250,14 @@ impl TextArea {
         }
     }
 
+    /// How the scroll bars show ([`ScrollBars`](crate::protocol::ScrollBars)): the platform's by default
+    /// (Fluent's overlay bars on Windows, which take no room); `Classic` for
+    /// a bar in a gutter of its own beside the content.
+    pub fn scroll_bars(mut self, bars: crate::protocol::ScrollBars) -> Self {
+        self.el.props.retain(|p| !matches!(p, Prop::ScrollBars(_)));
+        self.el.push_static_prop(Prop::ScrollBars(bars));
+        self
+    }
     /// A plain editor with no frame or background: the text sits on the
     /// content behind it, as a note's body does. Needs
     /// `Capabilities::borderless_text` (else the editor keeps its frame).

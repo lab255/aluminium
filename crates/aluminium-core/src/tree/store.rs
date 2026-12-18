@@ -701,7 +701,9 @@ impl Tree {
             // Reserve the platform's permanent scrollbar gutter (0 on
             // overlay-scroller platforms) so content never lays out under
             // the bar.
-            taffy_style.scrollbar_width = self.measurer.scrollbar_inset();
+            taffy_style.scrollbar_width = self
+                .measurer
+                .scrollbar_inset_for(crate::protocol::ScrollBars::of(&props));
         }
         if kind == ElementKind::Divider {
             layout::divider_axis(&mut taffy_style, style, false);
@@ -1164,6 +1166,14 @@ impl Tree {
             }
         }
 
+        // A scroll view's bars decide its permanent gutter.
+        if kind == ElementKind::Scroll && matches!(prop, Prop::ScrollBars(_)) {
+            self.refresh_layout_style(key);
+            let taffy_node = self.nodes[key].taffy;
+            self.taffy.mark_dirty(taffy_node).expect("taffy mark_dirty");
+            self.layout_dirty = true;
+        }
+
         // Line limits and truncation change a label's measured size.
         if self.update_text_policy(key, &prop) {
             let taffy_node = self.nodes[key].taffy;
@@ -1322,7 +1332,8 @@ impl Tree {
             .is_some_and(|p| self.nodes[p].kind == ElementKind::Row);
         let mut style = layout::to_taffy(kind, &node.style, &*self.metrics);
         if kind == ElementKind::Scroll {
-            style.scrollbar_width = self.measurer.scrollbar_inset();
+            let bars = crate::protocol::ScrollBars::of(&node.applied_props);
+            style.scrollbar_width = self.measurer.scrollbar_inset_for(bars);
         }
         if kind == ElementKind::Divider {
             layout::divider_axis(&mut style, &node.style, parent_is_row);

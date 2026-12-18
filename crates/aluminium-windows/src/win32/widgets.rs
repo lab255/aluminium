@@ -5,8 +5,8 @@ use std::rc::Rc;
 
 use aluminium_core::layout::RADIO_ROW_GAP;
 use aluminium_core::protocol::{
-    ButtonRole, CornerRadii, Event, ImageFit, NativeParent, PointerMask, Prop, Rect, Rgba, Size,
-    TextAlign, Truncation, WidgetId, WidgetKind,
+    ButtonRole, CornerRadii, Event, ImageFit, NativeParent, PointerMask, Prop, Rect, Rgba,
+    ScrollBars, Size, TextAlign, Truncation, WidgetId, WidgetKind,
 };
 use aluminium_core::AluError;
 
@@ -214,10 +214,15 @@ pub(super) fn create_widget(
     } else {
         style
     };
-    let style = if kind == WidgetKind::TextArea {
-        style & !WS_VSCROLL
-    } else {
-        style
+    // Scroll bars: Fluent's overlay ones unless the app asks for the
+    // classic bar (`ScrollBars::Classic`). A text area's is decided at
+    // creation, as `WS_BORDER` is: an EDIT reads its style once.
+    let classic_bars = matches!(kind, WidgetKind::Scroll | WidgetKind::TextArea)
+        && ScrollBars::of(&props) == ScrollBars::Classic;
+    let style = match (kind, classic_bars) {
+        (WidgetKind::TextArea, false) => style & !WS_VSCROLL,
+        (WidgetKind::Scroll, true) => style | WS_VSCROLL,
+        _ => style,
     };
 
     // Scroll and radio-group containers use our own classes and need the
@@ -285,6 +290,7 @@ pub(super) fn create_widget(
                 hwnd,
                 field_chrome: false,
                 indicator: HWND::default(),
+                classic_bars,
                 kind,
                 parent,
                 window,
@@ -1222,6 +1228,7 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                 let _ = windows::Win32::Graphics::Gdi::InvalidateRect(Some(hwnd), None, false);
             }
         }
+        Prop::ScrollBars(bars) => set_scroll_bars(shared, id, hwnd, bars),
         Prop::Backdrop(backdrop) => {
             let changed = super::order::set_backdrop(&mut shared.state.borrow_mut(), id, backdrop);
             if changed {
@@ -1987,6 +1994,57 @@ pub(super) fn spin_number(shared: &Rc<Shared>, id: WidgetId, delta: i32) {
         update_number_display(shared, id);
         dispatch_event(shared, Event::ValueChanged { id, value });
     }
+}
+
+/// `Prop::ScrollBars` after creation: a scroll view swaps its overlay bar
+/// for the classic one or back; a text area keeps what it was created
+/// with (an EDIT reads `WS_VSCROLL` once).
+fn set_scroll_bars(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, bars: ScrollBars) {
+    let classic = bars.known() == ScrollBars::Classic;
+    let (kind, was, indicator) = {
+        let st = shared.state.borrow();
+        let Some(w) = st.widgets.get(&id.0) else {
+            return;
+        };
+        (w.kind, w.classic_bars, w.indicator)
+    };
+    if kind != WidgetKind::Scroll || was == classic {
+        return;
+    }
+    if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+        w.classic_bars = classic;
+        if classic {
+            w.indicator = HWND::default();
+        }
+    }
+    if classic {
+        super::overlay_scroll::destroy(indicator);
+    }
+    // SAFETY: a live window of this thread; the frame is recomputed for
+    // the style.
+    unsafe {
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        let style = if classic {
+            style | WS_VSCROLL.0 as isize
+        } else {
+            style & !(WS_VSCROLL.0 as isize)
+        };
+        SetWindowLongPtrW(hwnd, GWL_STYLE, style);
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            0,
+            0,
+            0,
+            0,
+            windows::Win32::UI::WindowsAndMessaging::SWP_FRAMECHANGED
+                | windows::Win32::UI::WindowsAndMessaging::SWP_NOMOVE
+                | windows::Win32::UI::WindowsAndMessaging::SWP_NOSIZE
+                | SWP_NOZORDER
+                | SWP_NOACTIVATE,
+        );
+    }
+    super::frames::update_scroll_metrics(shared, id);
 }
 
 pub(super) fn destroy_widget(shared: &Rc<Shared>, id: WidgetId) {

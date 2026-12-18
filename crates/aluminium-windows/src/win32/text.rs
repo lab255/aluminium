@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::rc::Rc;
 
-use aluminium_core::protocol::{Size, TextMeasurer, TextStyle};
+use aluminium_core::protocol::{ScrollBars, Size, TextMeasurer, TextStyle};
 use aluminium_core::AluError;
 
 use super::state::FontCache;
@@ -19,8 +19,9 @@ use windows::Win32::Graphics::Gdi::{
     DEFAULT_PITCH, DT_CALCRECT, DT_NOPREFIX, DT_WORDBREAK, FF_DONTCARE, HDC, HFONT, HGDIOBJ,
     OUT_DEFAULT_PRECIS, TEXTMETRICW,
 };
+use windows::Win32::UI::HiDpi::GetSystemMetricsForDpi;
 use windows::Win32::UI::WindowsAndMessaging::{
-    SystemParametersInfoW, NONCLIENTMETRICSW, SPI_GETNONCLIENTMETRICS,
+    SystemParametersInfoW, NONCLIENTMETRICSW, SM_CXVSCROLL, SPI_GETNONCLIENTMETRICS,
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
 };
 
@@ -301,8 +302,21 @@ impl TextMeasurer for Win32Measurer {
     fn scrollbar_inset(&self) -> f32 {
         // Scroll views draw Fluent's overlay scroll bar
         // (`overlay_scroll.rs`), which floats over the content: no gutter
-        // (R5-W12). A classic bar took SM_CXVSCROLL.
+        // (R5-W12).
         0.0
+    }
+
+    fn scrollbar_inset_for(&self, bars: ScrollBars) -> f32 {
+        if bars.known() != ScrollBars::Classic {
+            return self.scrollbar_inset();
+        }
+        // The classic bar lives in the scroll window's non-client area and
+        // takes client width: the core reserves it (taffy
+        // `scrollbar_width`), so frames arrive pre-shrunk and the backend
+        // must not compensate again.
+        let dpi = self.dpi.get().max(1);
+        // SAFETY: plain metric query, no pointers involved.
+        to_pt(unsafe { GetSystemMetricsForDpi(SM_CXVSCROLL, dpi) }, dpi)
     }
 }
 

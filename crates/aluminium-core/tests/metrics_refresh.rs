@@ -4,7 +4,8 @@
 
 use aluminium_core::headless::{headless_capabilities, HeadlessUi};
 use aluminium_core::protocol::{
-    ControlSize, HeuristicMeasurer, Mutation, Prop, Size, TextMeasurer, TextStyle, WidgetKind,
+    ControlSize, HeuristicMeasurer, Mutation, Prop, ScrollBars, Size, TextMeasurer, TextStyle,
+    WidgetKind,
 };
 use aluminium_core::tree::{NodeId, NodeKind, Op, WindowOptions};
 use aluminium_core::{
@@ -21,6 +22,23 @@ impl TextMeasurer for Gutter {
     }
     fn scrollbar_inset(&self) -> f32 {
         self.0
+    }
+}
+
+/// A measurer as Win32's: overlay scroll bars by default (no gutter), an
+/// 18-pt gutter for `ScrollBars::Classic`.
+struct OverlayByDefault;
+
+impl TextMeasurer for OverlayByDefault {
+    fn measure(&self, text: &str, style: &TextStyle, max_width: Option<f32>) -> Size {
+        HeuristicMeasurer.measure(text, style, max_width)
+    }
+    fn scrollbar_inset_for(&self, bars: ScrollBars) -> f32 {
+        if bars == ScrollBars::Classic {
+            18.0
+        } else {
+            0.0
+        }
     }
 }
 
@@ -96,6 +114,43 @@ fn a_client_scroll_prepared_before_the_measurer_reserves_its_gutter() {
         182.0,
         "the content sits beside the 18-pt gutter, as a Rust app's does"
     );
+}
+
+/// Phase 5d-1: a scroll view's `ScrollBars` decides its gutter: none for
+/// the default overlay bars, the classic bar's for `Classic`, and a change
+/// lays the content out again.
+#[test]
+fn a_classic_scroll_bar_reserves_its_gutter_and_overlay_none() {
+    let core = UiCore::new(App::new());
+    core.set_measurer(OverlayByDefault);
+    core.apply_ops(&[
+        create(1, NodeKind::Column),
+        create(2, NodeKind::Scroll),
+        create(3, NodeKind::Surface),
+        insert(2, 3),
+        insert(1, 2),
+        window(1, 200.0, 200.0),
+    ])
+    .unwrap();
+    let mut ui = HeadlessUi::from_core(core, headless_capabilities());
+    let batch = ui.core().init();
+    ui.apply_mutations(batch);
+    let content = ui.only(WidgetKind::Surface);
+    assert_eq!(ui.widget(content).frame.width, 200.0, "overlay: no gutter");
+    let set = |ui: &mut HeadlessUi, bars| {
+        ui.core()
+            .apply_ops(&[Op::SetProp {
+                id: NodeId(2),
+                prop: Prop::ScrollBars(bars),
+            }])
+            .unwrap();
+        let batch = ui.core().flush();
+        ui.apply_mutations(batch);
+    };
+    set(&mut ui, ScrollBars::Classic);
+    assert_eq!(ui.widget(content).frame.width, 182.0, "classic: the gutter");
+    set(&mut ui, ScrollBars::Overlay);
+    assert_eq!(ui.widget(content).frame.width, 200.0, "back to overlay");
 }
 
 #[test]

@@ -1305,3 +1305,43 @@ fn a_modal_dialog_dims_the_command_bar() {
     let after = bar_pixel(&driver);
     assert!(apart(before, after) > 20, "{before:?} -> {after:?}");
 }
+
+/// The typed override: `ScrollBars::Classic` keeps the themed `WS_VSCROLL`
+/// bar in a gutter the layout reserves, and no overlay bar; switching back
+/// to `Overlay` drops both.
+#[test]
+fn a_classic_scroll_view_keeps_its_bar_and_gutter() {
+    use windows::Win32::UI::WindowsAndMessaging::WS_VSCROLL;
+    let _serial = serial();
+    let bars = signal(ScrollBars::Classic);
+    let mut driver = start(window(move || {
+        Scroll::new((0..40).fold(Column::new(), |c, i| {
+            c.child(
+                Surface::new()
+                    .height(20.0)
+                    .background(Rgba::rgb(200, 30, 30))
+                    .child(Text::new(format!("Row {i}"))),
+            )
+        }))
+        .scroll_bars(bars.get())
+        .into()
+    }));
+    let check = |driver: &Win32TestDriver, classic: bool| {
+        let id = nth(driver, WidgetKind::Scroll, 0);
+        let hwnd = driver.hwnd(id).unwrap();
+        assert_eq!(style(hwnd) & WS_VSCROLL.0 != 0, classic, "WS_VSCROLL");
+        assert_eq!(
+            indicator(driver, id).is_some_and(visible),
+            !classic,
+            "the overlay bar"
+        );
+        let view = screen_rect(hwnd);
+        let row = screen_rect(driver.hwnd(nth(driver, WidgetKind::Surface, 0)).unwrap());
+        let gap = view.right - row.right;
+        assert_eq!(gap > 8, classic, "the gutter is {gap} px");
+    };
+    check(&driver, true);
+    bars.set(ScrollBars::Overlay);
+    driver.pump(SETTLE);
+    check(&driver, false);
+}

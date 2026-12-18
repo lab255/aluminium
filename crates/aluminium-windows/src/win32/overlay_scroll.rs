@@ -230,16 +230,17 @@ fn create(shared: &Rc<Shared>, id: WidgetId, target: HWND) -> Option<HWND> {
 /// Place, size and show (or hide) widget `id`'s indicator, making it the
 /// first time its content overflows.
 pub(super) fn update(shared: &Rc<Shared>, id: WidgetId) {
-    let Some((target, kind, existing, dpi)) = ({
+    let Some((target, kind, existing, dpi, classic)) = ({
         let st = shared.state.borrow();
         st.widgets.get(&id.0).map(|w| {
             let dpi = st.windows.get(&w.window.0).map_or(96, |d| d.dpi);
-            (w.hwnd, w.kind, w.indicator, dpi)
+            (w.hwnd, w.kind, w.indicator, dpi, w.classic_bars)
         })
     }) else {
         return;
     };
-    if !matches!(kind, WidgetKind::Scroll | WidgetKind::TextArea) {
+    // `ScrollBars::Classic` keeps the themed WS_VSCROLL bar instead.
+    if classic || !matches!(kind, WidgetKind::Scroll | WidgetKind::TextArea) {
         return;
     }
     let extent = extent(shared, id, kind, target);

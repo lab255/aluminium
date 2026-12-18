@@ -139,7 +139,10 @@ pub(crate) use store::{TextOutcome, Tree};
 ///
 /// Version 14 (wave 5, phase 5b-7): `WindowPlacement::StatusItem` and the
 /// capability `status_item_popover` are new.
-pub const PROTOCOL_VERSION: u32 = 14;
+///
+/// Version 15 (wave 5, phase 5d-1): `Prop::ScrollBars` (a scroll view's or
+/// text area's `ScrollBars`: `Auto`, `Overlay` or `Classic`) is new.
+pub const PROTOCOL_VERSION: u32 = 15;
 
 /// A node, named by the client. Ids are allocated by the client and never
 /// reused. Ids with the top bit set are reserved for the core's own Rust
