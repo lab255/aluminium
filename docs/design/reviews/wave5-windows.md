@@ -18,7 +18,7 @@
   2. **Placeholder text is `#575757` in light and in dark** ([R5-W19](#r5-w19)): 1.6:1 to 1.9:1 on a dark field, 46 scenes (every scene with the empty search field). It was the same in round 1 and I missed it then; the round-1 scores are not changed for it.
   3. **A disabled Prominent button has no shape in light** ([R5-W20](#r5-w20)): fill `#FAFAFA` on the card's `#FBFBFB`. It is in view in six scenes and is the carried states score (criterion 6) of 19 more.
 - Fixing those three would put 48 scenes at 18 or more and leave none under 17. They are small: two colour tokens and one disabled fill.
-- PR #103's self-score was 51 of 51 with the lowest at 18. The pass count holds; the totals do not. I score every scene 1 to 4 points lower than the PR did.
+- PR #103's self-score was 51 of 51 with the lowest at 18. The pass count holds; the totals do not. My totals are lower than the PR's in 50 of the 51 scenes, by 3 points in 32 of them and by up to 4 (PR mean 19.5, mine 16.7); `showcase-notes.search` is the one scene we agree on.
 - `showcase-notes.context-menu` passes at 16 with two of its four lost points owed to R5-W4 (the native light menu in a dark app, and its classic look). That task is the owner's for wave 6 and is noted, not counted against the fixes.
 - What is good now: the selection pill and the selected fill; the settings cards; the InfoBar banners with their glyphs, which stay distinct in high contrast; the field in error (border, glyph, and both survive high contrast); the drawn alerts and the destructive button; the 40 × 20 switch in all four states; the empty states; the flat status bar and the editor without classic chrome; overlay scroll bars with no gutter; the nested split at 1024.
 
