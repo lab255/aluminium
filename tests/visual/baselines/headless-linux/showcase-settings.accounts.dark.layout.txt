@@ -25,7 +25,7 @@ window 1 "Accounts" 820x600
         Button #72 "Sign In" [385,14 77x27]
         Button #73 "Dismiss" [470,14 77x27]
       Label #74 "Accounts" [18,94 563x19]
-      Surface #75 [20,119 559x137]
+      Surface #75 [20,119 559x172]
         Surface #76 [12,8 535x121]
           Surface #77 [2,2 531x39]
             Shape #78 [8,12 16x16]
@@ -40,7 +40,7 @@ window 1 "Accounts" 820x600
             Shape #87 [8,12 16x16]
             Label #88 "Family" [32,2 491x19]
             Label #89 "fam@example.com" [32,21 491x16]
-      Button #90 "Add Account…" [20,264 115x27]
+        Button #90 "Add Account…" [12,137 115x27]
       Label #91 "Selected account" [18,311 133x19]
       Surface #92 [20,336 559x163]
       Surface #93 [20,311 0x0] hidden
