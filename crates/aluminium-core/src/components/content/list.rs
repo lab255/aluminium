@@ -204,6 +204,10 @@ pub struct List<K: 'static> {
     /// The [`List::new`] adapter: mounts the list from app values instead
     /// of `props.items`.
     adapter: Option<Adapter<K>>,
+    /// While this is false the list draws no row selected, whatever its
+    /// selection holds (a sidebar while another destination, the settings
+    /// page, is shown).
+    selection_shown: Option<Rc<dyn Fn() -> bool>>,
 }
 
 /// A data row's accessory, by key (see [`List::accessory`]).
@@ -225,6 +229,7 @@ struct Parts<K: 'static> {
     on_activate: Option<Rc<dyn Fn(Vec<K>)>>,
     context_menu: Option<Rc<dyn Fn(Vec<K>) -> Menu>>,
     empty: Option<Slot>,
+    selection_shown: Option<Rc<dyn Fn() -> bool>>,
 }
 
 impl<K: Eq + Hash + Clone + 'static> List<K> {
@@ -245,7 +250,15 @@ impl<K: Eq + Hash + Clone + 'static> List<K> {
             empty: None,
             accessory: None,
             adapter: None,
+            selection_shown: None,
         }
+    }
+
+    /// Draw the selection only while `shown` is true (see
+    /// [`List::selection_shown`]).
+    pub(crate) fn selection_shown(mut self, shown: impl Fn() -> bool + 'static) -> Self {
+        self.selection_shown = Some(Rc::new(shown));
+        self
     }
 
     /// A list of app values `items`, keyed by `key`, each shown as the row
@@ -742,6 +755,9 @@ struct State<K: 'static> {
     /// The primary modifier of the backend's platform, which the events
     /// carry (Command on macOS, Control elsewhere).
     primary: Modifiers,
+    /// [`List::selection_shown`]: while it is false, choosing the selected
+    /// row sets the selection again, since the row shows as unselected.
+    selection_shown: Option<Rc<dyn Fn() -> bool>>,
 }
 
 /// How long a pause in typing ends a type-to-select search, in
@@ -837,16 +853,17 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
     /// disabled rows.
     fn select(&self, keys: Vec<K>) {
         let keys = self.enabled_only(keys);
+        let hidden = untrack(|| self.selection_shown.as_ref().is_some_and(|shown| !shown()));
         match self.selection {
             Selection::None => {}
             Selection::Single(sig) => {
                 let next = keys.into_iter().next_back();
-                if untrack(|| sig.get()) != next {
+                if hidden || untrack(|| sig.get()) != next {
                     sig.set(next);
                 }
             }
             Selection::Multiple(sig) => {
-                if untrack(|| sig.with(|cur| *cur != keys)) {
+                if hidden || untrack(|| sig.with(|cur| *cur != keys)) {
                     sig.set(keys);
                 }
             }
@@ -1267,6 +1284,7 @@ impl<K: Eq + Hash + Clone + 'static> From<List<K>> for View {
             empty,
             accessory,
             adapter,
+            selection_shown,
         } = list;
         let ListProps {
             label,
@@ -1285,6 +1303,7 @@ impl<K: Eq + Hash + Clone + 'static> From<List<K>> for View {
             on_activate,
             context_menu,
             empty,
+            selection_shown,
         };
         scoped(move || match adapter {
             Some(adapter) => adapter(parts),
@@ -1320,6 +1339,7 @@ fn mount<T: 'static, K: Eq + Hash + Clone + 'static>(
         on_activate,
         context_menu,
         empty,
+        selection_shown,
     } = parts;
     let theme = use_theme();
     let look = {
@@ -1333,11 +1353,17 @@ fn mount<T: 'static, K: Eq + Hash + Clone + 'static>(
         let (items, key) = (items.clone(), key.clone());
         memo(move || items().iter().map(|item| key(item)).collect::<Vec<K>>())
     };
-    let selected = memo(move || -> HashSet<K> {
-        match selection {
-            Selection::None => HashSet::new(),
-            Selection::Single(sig) => sig.with(|s| s.iter().cloned().collect()),
-            Selection::Multiple(sig) => sig.with(|v| v.iter().cloned().collect()),
+    let selected = memo({
+        let selection_shown = selection_shown.clone();
+        move || -> HashSet<K> {
+            if selection_shown.as_ref().is_some_and(|shown| !shown()) {
+                return HashSet::new();
+            }
+            match selection {
+                Selection::None => HashSet::new(),
+                Selection::Single(sig) => sig.with(|s| s.iter().cloned().collect()),
+                Selection::Multiple(sig) => sig.with(|v| v.iter().cloned().collect()),
+            }
         }
     });
     let state = Rc::new(State {
@@ -1358,6 +1384,7 @@ fn mount<T: 'static, K: Eq + Hash + Clone + 'static>(
         on_activate,
         context_selects: list_style != ListStyle::Sidebar,
         primary: Modifiers::primary_for(crate::runtime::keyboard_platform()),
+        selection_shown,
     });
 
     {

@@ -48,8 +48,8 @@ pub use navigation::{
 };
 pub use reachability::{command_reachability, declared_commands};
 pub use settings::{
-    open_settings, Settings, SettingsNavigation, SettingsPane, SettingsPaneProps,
-    PANE_TEST_ID_PREFIX, SETTINGS_TOOLBAR_MAX_PANES, SETTINGS_WINDOW_SIZE,
+    open_settings, use_settings_page_shown, Settings, SettingsNavigation, SettingsPane,
+    SettingsPaneProps, PANE_TEST_ID_PREFIX, SETTINGS_TOOLBAR_MAX_PANES, SETTINGS_WINDOW_SIZE,
 };
 pub use status::{StatusBar, StatusBarProps};
 pub use toast::{use_toasts, Toast, ToastProps, Toasts, DEFAULT_TOAST_TIMEOUT_MS};
@@ -77,6 +77,8 @@ pub mod tags {
     pub const SIDEBAR_BADGE: &str = "sidebar.badge";
     /// A tab of a composed tab bar.
     pub const TAB: &str = "tab";
+    /// The current tab's underline (Windows' selector bar).
+    pub const TAB_INDICATOR: &str = "tab.indicator";
     /// A status bar's surface.
     pub const STATUS_BAR: &str = "status.bar";
     /// The button that shows a collapsed sidebar at compact width.

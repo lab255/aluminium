@@ -1109,10 +1109,20 @@ fn count_label(n: usize) -> String {
 
 fn status_bar(state: &Notes) -> View {
     let (s, t) = (state.clone(), state.clone());
+    // The settings page (Windows) has nothing to count (R5-W14).
+    let settings = aluminium::components::shell::use_settings_page_shown();
+    let in_settings = settings.clone();
     StatusBar::new()
-        .leading(Text::dynamic(move || count_label(s.visible().len())).test_id("status.count"))
+        .leading(
+            Text::dynamic(move || match settings() {
+                true => String::new(),
+                false => count_label(s.visible().len()),
+            })
+            .test_id("status.count"),
+        )
         .trailing(
             Text::dynamic(move || match t.selected_note() {
+                _ if in_settings() => String::new(),
                 Some(n) if t.edited_now.get() == Some(n.id) => "Edited just now".into(),
                 Some(n) => format!("Edited {}", n.edited.long_label()),
                 None => String::new(),

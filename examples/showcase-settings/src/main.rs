@@ -1026,10 +1026,14 @@ fn sidebar(p: Prefs) -> View {
 pub fn pane_view(p: Prefs, pane: Pane) -> View {
     let i = Pane::ALL.iter().position(|&x| x == pane).unwrap_or(0);
     let content = settings(p).panes.swap_remove(i).content;
-    // TODO(WS-10B2): `Page::title(pane.title())` once the idiom decides
-    // whether a page shows it (the large in-content title on Windows; the
-    // window's title on macOS).
-    Page::new().child(untrack(move || content())).into()
+    // Windows titles the pane in its content, as its Settings app does
+    // (R5-W14); macOS and GNOME title the window with it instead, which
+    // `ui` already does.
+    let mut page = Page::new();
+    if use_theme().with(|t| t.idiom.platform == aluminium::theme::Platform::Windows) {
+        page = page.title(pane.title()).test_id("pane");
+    }
+    page.child(untrack(move || content())).into()
 }
 
 /// The current pane's content, in a page.

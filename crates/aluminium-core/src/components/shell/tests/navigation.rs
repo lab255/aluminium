@@ -378,7 +378,12 @@ fn a_collapsed_sidebar_over_the_content_keeps_the_settings_entry() {
         1,
         "the entry is over the content too"
     );
-    ui.click("Settings");
+    // Windows' entry is a pane row (R5-W14), chosen by the pointer.
+    let entry = ui.find_by_test_id("sidebar.settings").expect("the entry");
+    let f = ui.absolute_frame(entry);
+    let (x, y) = (f.x + f.width / 2.0, f.y + f.height / 2.0);
+    ui.pointer_down(W, x, y, crate::protocol::PointerButton::Primary);
+    ui.pointer_up(W, x, y, crate::protocol::PointerButton::Primary);
     assert_eq!(visible(&ui, "general pane"), 1);
     assert_eq!(
         visible(&ui, "Inbox"),
@@ -1319,7 +1324,7 @@ fn a_tab_bar_is_a_named_group_of_options() {
         let current = signal(0u8);
         let app = App::new().window(Window::new("t", move || {
             Tabs::new(current)
-                .style(TabsStyle::Bar)
+                .style(crate::components::shell::TabsStyle::Bar)
                 .label("Sections")
                 .tab(Tab::new(0, "One", || Text::new("one")))
                 .tab(Tab::new(1, "Two", || Text::new("two")))
@@ -1426,5 +1431,62 @@ fn other_panes_keep_their_header_inset() {
         let ui = mount(mail(current, false), platform, Caps::Full);
         let header = tagged(&ui, tags::SIDEBAR_HEADER)[0];
         assert_eq!(ui.absolute_frame(header).x, 4.0, "{platform:?}");
+    }
+}
+
+/// R5-W14: Fluent's tab bar is a selector bar: no tile behind the current
+/// tab, an accent underline under it, and none under the others.
+#[test]
+fn fluent_tabs_underline_the_current_tab() {
+    use crate::theme::ColorToken as T;
+    let accent = crate::protocol::Rgba::rgb(1, 2, 3);
+    let theme = crate::theme::Theme::fluent()
+        .with_color(T::Accent, accent)
+        .with_layout(crate::theme::LayoutMetrics::for_platform(Platform::Windows))
+        .with_idiom(crate::theme::Idiom::for_platform(Platform::Windows));
+    let current = signal(0u8);
+    let app = App::new().window(Window::new("t", move || {
+        Tabs::new(current)
+            .style(crate::components::shell::TabsStyle::Bar)
+            .tab(Tab::new(0, "One", || Text::new("one")))
+            .tab(Tab::new(1, "Two", || Text::new("two")))
+            .into()
+    }));
+    let mut ui = mount_themed(app, Platform::Windows, theme);
+    let lines = |ui: &HeadlessUi| -> Vec<Option<crate::protocol::Rgba>> {
+        tagged(ui, tags::TAB_INDICATOR)
+            .into_iter()
+            .map(|id| ui.widgets[&id].background.filter(|c| c.a > 0))
+            .collect()
+    };
+    assert_eq!(lines(&ui), [Some(accent), None]);
+    let tabs = tagged(&ui, tags::TAB);
+    for &tab in &tabs {
+        assert!(
+            ui.widgets[&tab].background.is_none_or(|c| c.a == 0),
+            "no tile"
+        );
+        let line = tagged(&ui, tags::TAB_INDICATOR)[0];
+        let (t, l) = (ui.absolute_frame(tab), ui.absolute_frame(line));
+        assert!(l.height > 0.0 && l.width < t.width, "a short line: {l:?}");
+    }
+    ui.click_id(tabs[1]);
+    assert_eq!(lines(&ui), [None, Some(accent)]);
+}
+
+/// Other presets keep their tab bar without an underline.
+#[test]
+fn other_tab_bars_have_no_underline() {
+    for (name, platform) in PLATFORMS {
+        let current = signal(0u8);
+        let app = App::new().window(Window::new("t", move || {
+            Tabs::new(current)
+                .style(crate::components::shell::TabsStyle::Bar)
+                .tab(Tab::new(0, "One", || Text::new("one")))
+                .tab(Tab::new(1, "Two", || Text::new("two")))
+                .into()
+        }));
+        let ui = mount(app, platform, Caps::Full);
+        assert!(tagged(&ui, tags::TAB_INDICATOR).is_empty(), "{name}");
     }
 }

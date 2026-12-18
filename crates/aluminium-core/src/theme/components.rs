@@ -253,6 +253,12 @@ pub struct Components {
     pub toolbar_item: ComponentStyle,
     /// A tab in a drawn tab bar; `selected` is the current tab.
     pub tab: ComponentStyle,
+    /// The current tab's underline in a drawn tab bar (Windows'
+    /// `SelectorBar`): `width` and `height` its size (no width: the
+    /// tab's), `radius` its corners, `selected` its colour. A style without
+    /// a `height` draws none, and the current tab is shown by `tab` alone.
+    /// Where it draws one, the current tab's title is semibold.
+    pub tab_indicator: ComponentStyle,
     /// The track of a segmented control.
     pub segmented: ComponentStyle,
     /// One segment of a segmented control; `selected` is the chosen one.
@@ -310,6 +316,7 @@ impl Components {
             toolbar: s::toolbar(),
             toolbar_item: s::toolbar_item(),
             tab: s::tab(),
+            tab_indicator: ComponentStyle::default(),
             segmented: s::segmented(),
             segment: s::segment(),
             search_field: s::search_field(),
@@ -342,6 +349,7 @@ impl Components {
         // (the text colour under high contrast).
         c.field_error = StateStyle::default().border(ColorToken::Danger, Length::Points(1.0));
         c.banner_anatomy = BannerAnatomy::InfoBar;
+        fluent::selector_bar(&mut c);
         c
     }
 
@@ -882,6 +890,20 @@ mod fluent {
 
     /// WinUI's selection indicator: 3 x 16, fully rounded.
     const PILL: (f32, f32) = (3.0, 16.0);
+
+    /// R5-W14: tabs are WinUI's `SelectorBar`: no tile behind the current
+    /// tab, which has a 3 x 16 accent underline (and a semibold title).
+    #[inline(never)]
+    pub(super) fn selector_bar(c: &mut Components) {
+        c.tab.selected = StateStyle::default().foreground(T::Label);
+        c.tab_indicator = ComponentStyle {
+            rest: StateStyle::default()
+                .size(Length::Points(PILL.1), Length::Points(PILL.0))
+                .radius(Length::Points(PILL.0 / 2.0)),
+            selected: StateStyle::default().background(T::Accent),
+            ..ComponentStyle::default()
+        };
+    }
 
     #[inline(never)]
     pub(super) fn selection(c: &mut Components) {

@@ -433,8 +433,8 @@ fn info_bar(banner: Banner) -> View {
             Some(id) => close.test_id(format!("{id}.dismiss")),
             None => close,
         };
-        // Pulled up to the title's line: the target is taller than it.
         let mut close = tagged(close, tags::BANNER_DISMISS);
+        // Pulled up to the title's line by half what the target is taller.
         close.el_mut().style.margin.top = (body.line_height - target).min(0.0) / 2.0;
         row = row.child(close);
     }

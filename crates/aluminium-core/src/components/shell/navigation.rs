@@ -261,8 +261,14 @@ impl<K: Eq + Hash + Clone + 'static> From<Sidebar<K>> for View {
         // Choosing a destination leaves a settings page shown in its place
         // (choosing one of the settings' own panes does not).
         let in_settings = crate::reactive::use_context::<super::settings::InSettings>().is_some();
+        let windows = use_theme().with(|t| t.idiom.platform == Platform::Windows);
+        // While the settings page shows, Windows' pane shows Settings as
+        // the selected destination and no other (R5-W14); the selection
+        // itself is kept for when the page closes.
+        let mut settings_page: Option<Signal<bool>> = None;
         if let Some(shell) = shell_context().and_then(|c| c.app).filter(|_| !in_settings) {
             let page = shell.settings.page();
+            settings_page = windows.then_some(page);
             let first = std::cell::Cell::new(true);
             effect(move || {
                 selection.with(|_| ());
@@ -329,11 +335,17 @@ impl<K: Eq + Hash + Clone + 'static> From<Sidebar<K>> for View {
             if let Some(menu) = menu_for.clone() {
                 list = list.context_menu(menu);
             }
+            if let Some(page) = settings_page {
+                list = list.selection_shown(move || !page.get());
+            }
             if !badges.is_empty() {
                 list = list.accessory(move |key| {
                     let badge = badges.iter().find(|(k, _)| k == key)?.1.clone();
                     let key = key.clone();
-                    let selected = move || selection.with(|s| s.as_ref() == Some(&key));
+                    let selected = move || {
+                        !settings_page.is_some_and(|page| page.get())
+                            && selection.with(|s| s.as_ref() == Some(&key))
+                    };
                     Some(badge_view(badge, selected))
                 });
             }
@@ -360,6 +372,9 @@ impl<K: Eq + Hash + Clone + 'static> From<Sidebar<K>> for View {
                 .sizing(ListSizing::FitContent);
             if let Some(menu) = menu_for.clone() {
                 list = list.context_menu(menu);
+            }
+            if let Some(page) = settings_page {
+                list = list.selection_shown(move || !page.get());
             }
             surface = surface.child(Column::new().padding(Space::Xs).child(list));
         }
@@ -775,6 +790,10 @@ fn build_split(split: NavigationSplit) -> View {
     // content at compact width.
     let settings_entry: Option<Rc<dyn Fn() -> View>> = settings_open.map(|open| {
         let title = super::command::settings_title(&idiom);
+        if idiom.platform == Platform::Windows {
+            return Rc::new(move || settings_pane_item(title.to_string(), open))
+                as Rc<dyn Fn() -> View>;
+        }
         Rc::new(move || {
             Row::new()
                 .padding(Space::Xs)
@@ -1091,6 +1110,32 @@ fn shell_page(shell: &Option<Rc<super::app::ShellShared>>) -> Signal<bool> {
 #[derive(Clone)]
 struct TransientSidebar(Rc<RefCell<Option<OverlayHandle>>>);
 
+/// Windows' Settings destination at the navigation pane's foot (R5-W14):
+/// a pane row like the others, with the settings glyph, selected while
+/// the settings page shows.
+fn settings_pane_item(title: String, open: Signal<bool>) -> View {
+    let selected = signal(open.get_untracked().then_some(()));
+    effect(move || {
+        let shown = open.get().then_some(());
+        if untrack(|| selected.get()) != shown {
+            untrack(|| selected.set(shown));
+        }
+    });
+    effect(move || {
+        if selected.get().is_some() && !untrack(|| open.get()) {
+            untrack(|| open.set(true));
+        }
+    });
+    let mut row = ListRowProps::new(title);
+    row.icon = Some(crate::protocol::Icon::Settings.into());
+    row.test_id = Some("sidebar.settings".into());
+    let list = List::from_items(vec![ListItem::new((), row)])
+        .selection(selected)
+        .style(ListStyle::Sidebar)
+        .sizing(ListSizing::FitContent);
+    Column::new().padding(Space::Xs).child(list).into()
+}
+
 /// The sidebar shown over the content at compact width: the sidebar slot
 /// built again on the sidebar surface at the leading edge, above a scrim
 /// that hides it when clicked (or on Escape).
@@ -1289,6 +1334,16 @@ fn build_tabs<K: PartialEq + Clone + 'static>(tabs: Tabs<K>) -> View {
         }
         _ => {
             let mut row = Row::new().gap(Space::Xxs);
+            // The current tab's underline, where the theme draws one.
+            let underline = use_theme().with(|t| {
+                let rest = t.components.tab_indicator.rest;
+                let height = rest.height?.resolve(t);
+                Some((
+                    rest.width.map(|w| w.resolve(t)),
+                    height,
+                    rest.radius.map_or(0.0, |r| r.resolve(t)),
+                ))
+            });
             for tab in &tabs {
                 let key = tab.props.key.clone();
                 let key_sel = key.clone();
@@ -1307,7 +1362,37 @@ fn build_tabs<K: PartialEq + Clone + 'static>(tabs: Tabs<K>) -> View {
                 if let Some(icon) = tab.props.icon {
                     content = content.child(crate::view::icon(icon));
                 }
-                content = content.child(Text::new(tab.props.title.clone()));
+                let tab_view: View = match underline {
+                    None => content.child(Text::new(tab.props.title.clone())).into(),
+                    Some((width, height, radius)) => {
+                        // A semibold title on the current tab, as the
+                        // selector bar draws it.
+                        let title = tab.props.title.clone();
+                        let current = selected.clone();
+                        let content = content.child(crate::view::Dyn::new(move || {
+                            let weight = if current() {
+                                crate::theme::FontWeight::SEMIBOLD
+                            } else {
+                                crate::theme::FontWeight::REGULAR
+                            };
+                            Text::new(title.clone()).weight(weight).into()
+                        }));
+                        let mut line = Surface::new().height(height).a11y_hidden(true);
+                        line = match width {
+                            Some(w) => line.width(w),
+                            None => line.align_self(Align::Stretch),
+                        };
+                        line.el_mut()
+                            .push_static_prop(crate::protocol::Prop::CornerRadius(radius));
+                        let line = paint_component_in(line, |c| c.tab_indicator, state.clone());
+                        Column::new()
+                            .gap(Space::Xxs)
+                            .align(Align::Center)
+                            .child(content)
+                            .child(slot_tagged(line, tags::TAB_INDICATOR))
+                            .into()
+                    }
+                };
                 let surface = paint_component_in(
                     Surface::new()
                         .padding((Space::Md, Space::Xs))
@@ -1315,7 +1400,7 @@ fn build_tabs<K: PartialEq + Clone + 'static>(tabs: Tabs<K>) -> View {
                         .a11y_label(tab.props.title.clone())
                         .a11y_selected(selected)
                         .on_click(move || selection.set(key.clone()))
-                        .child(content),
+                        .child(tab_view),
                     |c| c.tab,
                     state,
                 );
