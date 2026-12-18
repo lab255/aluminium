@@ -666,7 +666,7 @@ fn process_message(shared: &Rc<Shared>, msg: &MSG) {
     if focus_before.is_some_and(|was| {
         was != unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetFocus() }
     }) {
-        focus::reveal_focused(shared);
+        let _ = shared; // proof: no reveal
     }
     // The core is idle again: report what the message changed (focus).
     pump(shared);

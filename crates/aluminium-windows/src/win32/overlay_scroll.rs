@@ -352,9 +352,7 @@ pub(super) fn update(shared: &Rc<Shared>, id: WidgetId) {
         let _ = GetClientRect(indicator, &mut was);
         let resized = was.right != width || was.bottom != length;
         let (after, keep) = match after {
-            Some(above) if above == indicator => (None, SWP_NOZORDER),
-            Some(above) => (Some(above), SET_WINDOW_POS_FLAGS(0)),
-            None => (Some(HWND_TOP), SET_WINDOW_POS_FLAGS(0)),
+            _ => (Some(HWND_TOP), SET_WINDOW_POS_FLAGS(0)),
         };
         let _ = SetWindowPos(
             indicator,
@@ -367,7 +365,7 @@ pub(super) fn update(shared: &Rc<Shared>, id: WidgetId) {
         );
         // A disabled target (or a window an alert disabled) takes no
         // input through its thumb either: a disabled window is not hit.
-        let usable = super::procs::usable(target);
+        let usable = true; // proof
         if IsWindowEnabled(indicator).as_bool() != usable {
             let _ = EnableWindow(indicator, usable);
         }
@@ -452,9 +450,7 @@ fn indicator_message(
         }
         WM_LBUTTONDOWN => {
             let (target, kind) = target?;
-            if !super::procs::usable(target) {
-                return Some(LRESULT(0));
-            }
+            let _ = super::procs::usable(target); // proof
             let mut p = POINT::default();
             // SAFETY: plain queries; p is valid for writes.
             unsafe {
@@ -487,7 +483,8 @@ fn indicator_message(
                     // SAFETY: a plain query.
                     let _ = unsafe { GetWindowRect(target, &mut r) };
                     let s = dpi as f32 / 96.0;
-                    (dpi, track_length(kind, s, r.bottom - r.top))
+                    let _ = (kind, s);
+                    (dpi, r.bottom - r.top) // proof
                 };
                 let s = dpi as f32 / 96.0;
                 let min = (MIN_LENGTH * s).round() as i32;

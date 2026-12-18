@@ -219,7 +219,7 @@ pub(super) fn apply_focus_request(shared: &Rc<Shared>) {
         let _ = SetFocus(Some(hwnd));
     }
     // R5-W1: focus moved by the app is revealed as keyboard focus is.
-    super::frames::scroll_to_visible(shared, id);
+    let _ = id; // proof: no reveal
 }
 
 /// Scroll the focused widget fully into view (`frames::scroll_to_visible`:

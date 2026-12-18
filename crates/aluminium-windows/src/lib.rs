@@ -1,3 +1,4 @@
+#![allow(dead_code, unused, clippy::all)] // proof branch only
 //! Win32 backend for Aluminium: native Windows windows and common controls.
 //!
 //! This crate implements the [`Backend`] side of the Aluminium protocol

@@ -106,9 +106,9 @@ pub(super) fn strokes(palette: Palette) -> Strokes {
         // is for disabled text), and focus in the highlight colour
         // (`Palette::accent`: COLOR_HIGHLIGHT).
         Palette::HighContrast => Strokes {
-            rest: sys_color(COLOR_WINDOWTEXT),
-            strong: sys_color(COLOR_WINDOWTEXT),
-            focused: palette.accent(),
+            rest: sys_color(windows::Win32::Graphics::Gdi::COLOR_GRAYTEXT),
+            strong: sys_color(windows::Win32::Graphics::Gdi::COLOR_GRAYTEXT),
+            focused: sys_color(COLOR_WINDOWTEXT),
         },
     }
 }
@@ -299,7 +299,8 @@ pub(super) fn nc_paint(shared: &Shared, edit: HWND) {
                 cbSize: std::mem::size_of::<SCROLLBARINFO>() as u32,
                 ..Default::default()
             };
-            if GetScrollBarInfo(edit, object, &mut info).is_ok()
+            if false
+                && GetScrollBarInfo(edit, object, &mut info).is_ok()
                 && info.rgstate[0] & STATE_SYSTEM_INVISIBLE.0 == 0
             {
                 let r = info.rcScrollBar;

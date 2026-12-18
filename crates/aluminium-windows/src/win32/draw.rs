@@ -250,6 +250,9 @@ pub(super) struct SurfacePaint {
     /// A text field's bottom stroke, colour and width in pixels, over its
     /// border (`field_frame.rs`).
     pub(super) underline: Option<(Rgba, f32)>,
+    /// Sides (left, top, right, bottom) of a square border left open: they
+    /// lie on the window's edge.
+    pub(super) open: [bool; 4],
 }
 
 /// One surface in `rect`: its fill, its border, the shadows on it.
@@ -321,15 +324,44 @@ pub(super) fn paint_surface(shared: &Shared, hdc: HDC, rect: &RECT, paint: &Surf
             right: (rect.right - rect.left) as f32,
             bottom: (rect.bottom - rect.top) as f32,
         };
+        let open = paint.open.iter().any(|o| *o);
         draw_surface(
             factory,
             target,
             all,
             paint.radii,
             paint.fill,
-            paint.border,
+            paint.border.filter(|_| !open),
             &paint.shadows,
         )?;
+        if let (true, Some((line, width))) = (open, paint.border) {
+            let [left, top, right, bottom] = paint.open;
+            let sides = [
+                (!left).then_some(D2D_RECT_F {
+                    right: all.left + width,
+                    ..all
+                }),
+                (!top).then_some(D2D_RECT_F {
+                    bottom: all.top + width,
+                    ..all
+                }),
+                (!right).then_some(D2D_RECT_F {
+                    left: all.right - width,
+                    ..all
+                }),
+                (!bottom).then_some(D2D_RECT_F {
+                    top: all.bottom - width,
+                    ..all
+                }),
+            ];
+            // SAFETY: drawing between BeginDraw and EndDraw on this thread.
+            unsafe {
+                let brush = target.CreateSolidColorBrush(&color(line, 1.0), None)?;
+                for side in sides.into_iter().flatten() {
+                    target.FillRectangle(&side, &brush);
+                }
+            }
+        }
         match paint.underline {
             Some(line) => {
                 let r = fit_radii(paint.radii, all.right, all.bottom);

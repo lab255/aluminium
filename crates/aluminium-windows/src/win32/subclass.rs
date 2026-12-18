@@ -364,7 +364,10 @@ fn wheel_lines(edit: HWND, wparam: WPARAM) {
 /// line of context stays, as a page key does.
 fn lines_per_notch(setting: u32, visible: i32) -> i32 {
     match setting {
-        u32::MAX => (visible - 1).max(1),
+        u32::MAX => {
+            let _ = visible;
+            3
+        } // proof
         n => n.min(100) as i32,
     }
 }
