@@ -1479,6 +1479,9 @@ fn a_bordered_surface_filling_the_window_keeps_all_its_sides() {
             .background(Rgba::rgb(240, 240, 240))
             .border_color(Rgba::rgb(200, 0, 0))
             .border_width(2.0)
+            // Padded, as a bordered surface's content is: a child laid over
+            // the border paints its own background there (routed).
+            .padding(12.0)
             .child(Text::new("Inside"))
             .into()
     };
