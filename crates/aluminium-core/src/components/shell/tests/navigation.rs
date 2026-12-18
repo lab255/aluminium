@@ -1504,7 +1504,9 @@ fn nested_inspector(width: f32, outer: f32) -> App {
                         || Text::new("inner"),
                         || TextInput::new().width_percent(100.0).test_id("content"),
                     )
-                    .inspector(Inspector::new(|| Text::new("inspector")))
+                    .inspector(Inspector::new(|| {
+                        Text::new("inspector").test_id("inspector")
+                    }))
                 },
             )
             .sidebar_width(crate::theme::WidthRange::new(outer, outer, outer))
@@ -1515,27 +1517,48 @@ fn nested_inspector(width: f32, outer: f32) -> App {
 }
 
 /// R5-W13: where a split is too narrow for its sidebar, content and
-/// inspector, the sidebar gives way to its minimum and then the inspector
-/// hides (not only below its window width); the content keeps 240 points.
+/// inspector, the inspector hides, deciding on the width the split's panes
+/// are actually given, so nothing passes the window's far edge: a shown
+/// inspector ends inside the window and the content beside it keeps 240
+/// points; with no room even for the content, it yields rather than
+/// overflowing (review round 1, finding 1).
 #[test]
 fn a_nested_inspector_hides_before_the_content_is_cut() {
     for (name, platform) in PLATFORMS {
-        let content = |ui: &HeadlessUi| {
-            let id = ui.find_by_test_id("content").unwrap();
-            ui.absolute_frame(id).width
+        let frame = |ui: &HeadlessUi, id: &str| ui.absolute_frame(ui.find_by_test_id(id).unwrap());
+        let check = |window: f32, outer: f32| {
+            let ui = mount(nested_inspector(window, outer), platform, Caps::Full);
+            let what = format!("{name}, window {window}, outer sidebar {outer}");
+            let content = frame(&ui, "content");
+            assert!(
+                content.x + content.width <= window + 0.5,
+                "{what}: the content ends at {}",
+                content.x + content.width
+            );
+            let shown = visible(&ui, "inspector") == 1;
+            if shown {
+                let inspector = frame(&ui, "inspector");
+                assert!(
+                    inspector.x + inspector.width <= window + 0.5,
+                    "{what}: the inspector ends at {}",
+                    inspector.x + inspector.width
+                );
+                assert!(content.width >= 240.0, "{what}: {}", content.width);
+            }
+            shown
         };
-        // 599 points: no room beside the content's 240 and any sidebar's
-        // minimum for any inspector's ideal width.
-        let ui = mount(nested_inspector(1100.0, 500.0), platform, Caps::Full);
-        assert_eq!(visible(&ui, "inspector"), 0, "{name}: hidden");
-        assert!(content(&ui) >= 240.0, "{name}: {}", content(&ui));
-        // 779 points: Windows' 320-point sidebar gives way.
-        let ui = mount(nested_inspector(1100.0, 320.0), platform, Caps::Full);
-        assert_eq!(visible(&ui, "inspector"), 1, "{name}: shown");
-        assert!(content(&ui) >= 240.0, "{name}: {}", content(&ui));
+        // 599 points beside the outer sidebar: no room for an inspector.
+        assert!(!check(1100.0, 500.0), "{name}: hidden");
+        // The review's fixture: 779 points beside the outer sidebar.
+        check(1100.0, 320.0);
         // Wide enough for all three at their ideal widths.
-        let ui = mount(nested_inspector(2400.0, 320.0), platform, Caps::Full);
-        assert_eq!(visible(&ui, "inspector"), 1, "{name}: room for it");
+        assert!(check(2400.0, 320.0), "{name}: room for it");
+        // Every width in between keeps the far edge.
+        for window in (700..2400).step_by(50) {
+            check(window as f32, 320.0);
+        }
+        // No room even for the content: it yields.
+        check(200.0, 320.0);
     }
 }
 
@@ -1573,4 +1596,64 @@ fn a_drawn_split_has_a_divider_between_its_panes() {
     // Collapsed: no pane before the content, no divider.
     let ui = mount(app(500.0), Platform::Windows, Caps::NoToolbarsOrSplits);
     assert!(dividers(&ui).is_empty());
+}
+
+/// A drawn split puts a divider between every two panes that show, also
+/// around a collapsed pane between them (review round 1: with the middle
+/// of three collapsed, the outer two touched).
+#[test]
+fn a_drawn_divider_stands_between_the_panes_around_a_collapsed_one() {
+    use crate::view::{Pane, SplitView};
+    let app = App::new().window(
+        Window::new("t", || {
+            SplitView::new()
+                .pane(Pane::new(Text::new("one")).size(200.0))
+                .pane(Pane::new(Text::new("two")).size(200.0).collapsed())
+                .pane(Pane::new(Text::new("three")))
+                .into()
+        })
+        .size(900.0, 500.0),
+    );
+    let ui = mount(app, Platform::Windows, Caps::NoToolbarsOrSplits);
+    let lines: Vec<_> = ui
+        .widgets
+        .iter()
+        .filter(|(id, w)| w.kind == WidgetKind::Divider && !ui.is_hidden(**id))
+        .map(|(id, _)| ui.absolute_frame(*id))
+        .collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let one = ui.absolute_frame(ui.find_by_text("one").unwrap());
+    let three = ui.absolute_frame(ui.find_by_text("three").unwrap());
+    assert!(one.x < lines[0].x && lines[0].x < three.x, "{lines:?}");
+}
+
+/// The last pane keeps its minimum beside the others, and yields it when
+/// it is the only pane showing, so a window narrower than that minimum is
+/// not overflowed (review round 1, finding 1).
+#[test]
+fn the_last_pane_yields_its_minimum_when_it_shows_alone() {
+    use crate::view::{Pane, SplitView};
+    let app = |width: f32| {
+        App::new().window(
+            Window::new("t", || {
+                SplitView::new()
+                    .pane(Pane::new(Text::new("side")).size(200.0).collapsible())
+                    .pane(
+                        Pane::new(TextInput::new().width_percent(100.0).test_id("last"))
+                            .limits(400.0, f32::INFINITY),
+                    )
+                    .collapse_below(600.0)
+                    .into()
+            })
+            .size(width, 500.0),
+        )
+    };
+    for caps in [Caps::Full, Caps::NoToolbarsOrSplits] {
+        let ui = mount(app(300.0), Platform::Windows, caps);
+        let last = ui.absolute_frame(ui.find_by_test_id("last").unwrap());
+        assert!(last.x + last.width <= 300.5, "{last:?}");
+        let ui = mount(app(800.0), Platform::Windows, caps);
+        let last = ui.absolute_frame(ui.find_by_test_id("last").unwrap());
+        assert!(last.width >= 400.0, "beside the side pane: {last:?}");
+    }
 }

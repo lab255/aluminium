@@ -290,7 +290,15 @@ impl From<SplitView> for View {
                 pane_el.style.flex_grow = 1.0;
                 pane_el.style.flex_shrink = 1.0;
                 pane_el.style.flex_basis = Dim::Px(0.0);
-                pane_el.style.min_width = Dim::Px(specs[i].0);
+                // Its minimum holds beside another pane. Shown alone, it
+                // yields to the window like any single page, so a window
+                // narrower than the minimum is not overflowed.
+                let min = specs[i].0;
+                pane_el.style.min_width = Dim::Px(min);
+                pane_el.interaction.restyle = Some(Rc::new(move |style| {
+                    let alone = state.with(|s| s[..i].iter().all(|p| p.collapsed));
+                    style.min_width = Dim::Px(if alone { 0.0 } else { min });
+                }));
             } else {
                 // The preferred size is the basis; a window too narrow for
                 // every pane at its preferred size shrinks the panes toward
@@ -307,9 +315,12 @@ impl From<SplitView> for View {
                 state.with(|s| s[i].collapsed)
             })));
             if i > 0 && !native {
-                // Between this pane and the one before, while both show.
-                let divider = super::Divider::new()
-                    .hidden(move || state.with(|s| s[i - 1].collapsed || s[i].collapsed));
+                // Before this pane while it and some pane before it show,
+                // so a collapsed pane between two shown ones still leaves
+                // one divider between them.
+                let divider = super::Divider::new().hidden(move || {
+                    state.with(|s| s[i].collapsed || s[..i].iter().all(|p| p.collapsed))
+                });
                 el.children.push(divider.into());
             }
             el.children.push(column.into());

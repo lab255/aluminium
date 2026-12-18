@@ -753,30 +753,26 @@ fn build_split(split: NavigationSplit) -> View {
     } else {
         ideal(width)
     });
-    // Beside an inspector, the content and the inspector together, as
-    // layout shows them.
-    let beside_sidebar = signal((extent - beside(sidebar_pane)).max(0.0));
+    // The width this split's panes are given (the window's, or the outer
+    // pane's when nested), as layout publishes it. Tracked.
+    let split_width = use_pane_width();
     // The content's minimum beside an inspector (R5-W13).
     let content_min = width.min.max(CONTENT_MIN_WIDTH);
     let inspector_shown = inspector.as_ref().map(|inspector| {
         let below = inspector.props.collapse_below;
         let side = ideal(inspector.props.width.unwrap_or(sidebar_width));
-        // Hidden below its window width, and where the split itself is too
-        // narrow for it: with the sidebar at its minimum, the content
-        // would be narrower than its own (a nested split, R5-W13).
+        // Hidden below its window width, and where what the split gives
+        // the content and the inspector, beside the sidebar as it is
+        // shown, cannot hold the content's minimum and the inspector (a
+        // nested split, R5-W13). The decision and the allocation use the
+        // same width, so a shown inspector never passes the split's edge.
         let hidden = memo(move || {
-            let shown_sidebar = sidebar_pane.get();
-            let split = beside_sidebar.get()
-                + match shown_sidebar {
-                    w if w > 0.0 => w + SPLIT_DIVIDER_THICKNESS,
-                    _ => 0.0,
-                };
-            let sidebar = match compact.get() {
-                true => 0.0,
-                false => width.min + SPLIT_DIVIDER_THICKNESS,
+            let sidebar = match sidebar_pane.get() {
+                w if w > 0.0 => w + SPLIT_DIVIDER_THICKNESS,
+                _ => 0.0,
             };
-            size.get().width < below
-                || split < sidebar + content_min + SPLIT_DIVIDER_THICKNESS + side
+            let room = split_width.get() - sidebar;
+            size.get().width < below || room < content_min + SPLIT_DIVIDER_THICKNESS + side
         });
         (side, hidden)
     });
@@ -998,7 +994,13 @@ fn build_split(split: NavigationSplit) -> View {
             let (side_width, hidden) = inspector_shown.expect("the split has an inspector");
             let mut content = content_column;
             content.el_mut().style.flex_basis = crate::style::Dim::Px(0.0);
-            content.el_mut().style.min_width = crate::style::Dim::Px(content_min);
+            // The content keeps its minimum beside a shown inspector; with
+            // the inspector hidden it yields to the split, rather than
+            // overflowing a window too narrow even for it.
+            content.el_mut().interaction.restyle = Some(Rc::new(move |style| {
+                style.min_width =
+                    crate::style::Dim::Px(if hidden.get() { 0.0 } else { content_min });
+            }));
             let mut side = Column::new()
                 .width(side_width)
                 .hidden(move || hidden.get())
@@ -1006,14 +1008,13 @@ fn build_split(split: NavigationSplit) -> View {
             side.el_mut().interaction.shown_width = Some(inspector_pane);
             side.el_mut().style.flex_shrink = 0.0;
             side.el_mut().style.align_self = Some(Align::Stretch);
-            let mut row = Row::new()
+            Row::new()
                 .grow()
                 .align(Align::Stretch)
                 .child(content)
                 .child(crate::view::Divider::new().hidden(move || hidden.get()))
-                .child(side);
-            row.el_mut().interaction.shown_width = Some(beside_sidebar);
-            row.into()
+                .child(side)
+                .into()
         }
     };
     let mut view = SplitView::new()
