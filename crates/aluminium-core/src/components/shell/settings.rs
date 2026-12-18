@@ -204,8 +204,22 @@ pub(crate) struct SettingsState {
     /// owns what the builder created.
     for_page: RefCell<Option<(Rc<Settings>, Scope)>>,
     /// Changed when a window's page state comes or goes, for
-    /// [`page_shown`](Self::page_shown) readers that outlive one.
-    epoch: std::cell::OnceCell<Signal<u64>>,
+    /// [`page_shown`](Self::page_shown) readers that outlive one, and the
+    /// scope it lives in, disposed with the state.
+    epoch: std::cell::OnceCell<(Scope, Signal<u64>)>,
+}
+
+impl Drop for SettingsState {
+    /// The epoch's scope belongs to no view, so it goes with the state
+    /// (review r1 minor: it outlived every app). Destructors run outside
+    /// the runtime's borrow; at thread exit there is nothing to free.
+    fn drop(&mut self) {
+        if let Some((scope, _)) = self.epoch.get() {
+            if crate::reactive::runtime_available() {
+                crate::reactive::dispose_scope(*scope);
+            }
+        }
+    }
 }
 
 impl SettingsState {
@@ -238,9 +252,11 @@ impl SettingsState {
     }
 
     fn epoch(&self) -> Signal<u64> {
-        *self.epoch.get_or_init(|| {
-            crate::reactive::without_scope(|| crate::reactive::create_scope(|| signal(0u64))).1
-        })
+        self.epoch
+            .get_or_init(|| {
+                crate::reactive::without_scope(|| crate::reactive::create_scope(|| signal(0u64)))
+            })
+            .1
     }
 
     fn bump_epoch(&self) {
@@ -592,20 +608,22 @@ fn panes_view(settings: &Rc<Settings>, page: bool) -> View {
     match settings.panes.len() {
         0 => Column::new().into(),
         1 => build_slot(&settings.panes[0].content),
-        _ => {
-            let current = signal(0usize);
-            let mut tabs = Tabs::new(current);
-            for (i, pane) in settings.panes.iter().enumerate() {
-                let content = pane.content.clone();
-                let mut tab = Tab::new(i, pane.props.title.clone(), move || build_slot(&content));
-                if let Some(icon) = pane.props.icon {
-                    tab = tab.icon(icon);
-                }
-                tabs = tabs.tab(tab);
-            }
-            tabs.into()
-        }
+        _ => tabbed_panes(settings, signal(0usize)),
     }
+}
+
+/// The panes behind [`Tabs`], `current` the shown one's index.
+fn tabbed_panes(settings: &Rc<Settings>, current: Signal<usize>) -> View {
+    let mut tabs = Tabs::new(current);
+    for (i, pane) in settings.panes.iter().enumerate() {
+        let content = pane.content.clone();
+        let mut tab = Tab::new(i, pane.props.title.clone(), move || build_slot(&content));
+        if let Some(icon) = pane.props.icon {
+            tab = tab.icon(icon);
+        }
+        tabs = tabs.tab(tab);
+    }
+    tabs.into()
 }
 
 /// The settings page in a [`NavigationSplit`]'s content pane.
@@ -626,7 +644,26 @@ pub(crate) fn page_view(shell: &Rc<ShellShared>) -> View {
         // Each pane is a page of its own beside the sidebar.
         return panes_view(&settings, true);
     }
-    // Titled in its content, like each pane beside a sidebar (R5-W14).
+    // Titled in its content, like each pane beside a sidebar (R5-W14):
+    // behind tabs, by the current pane's name, as a pane beside the
+    // sidebar is (review r1 minor); one pane, by the settings' title.
+    if settings.panes.len() > 1 {
+        let current = signal(0usize);
+        let titles: Vec<String> = settings
+            .panes
+            .iter()
+            .map(|p| p.props.title.clone())
+            .collect();
+        let title = move || titles.get(current.get()).cloned().unwrap_or_default();
+        return Page::new()
+            .test_id(PAGE_TEST_ID)
+            .child(crate::components::layout::dynamic_page_title(
+                title,
+                Some(PAGE_TEST_ID),
+            ))
+            .child(tabbed_panes(&settings, current))
+            .into();
+    }
     let idiom = crate::reactive::untrack(|| crate::theme::use_theme().with(|t| t.idiom));
     let title = super::command::settings_title(&idiom);
     Page::new()
@@ -639,3 +676,21 @@ pub(crate) fn page_view(shell: &Rc<ShellShared>) -> View {
 /// The test id of the settings page whose panes are one or behind tabs;
 /// its title heading is `"settings.page.title"`.
 pub const PAGE_TEST_ID: &str = "settings.page";
+
+#[cfg(test)]
+mod state_tests {
+    use super::SettingsState;
+
+    /// The page epoch's scope goes with the state that made it (review r1
+    /// minor): an app's settings state leaves no signal or scope behind.
+    #[test]
+    fn the_settings_state_leaves_no_scope_behind() {
+        let before = crate::reactive::live_counts();
+        {
+            let state = SettingsState::default();
+            assert!(!state.page_shown(crate::protocol::WindowId(1)));
+            assert_ne!(crate::reactive::live_counts(), before, "the epoch lives");
+        }
+        assert_eq!(crate::reactive::live_counts(), before);
+    }
+}
