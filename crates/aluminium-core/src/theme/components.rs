@@ -149,10 +149,16 @@ pub struct ComponentStyle {
     pub disabled: StateStyle,
     pub selected: StateStyle,
     /// Over `disabled`, when the control is also "on" (a disabled switch
-    /// or checkbox that is on). Empty by default, so `disabled` applies
+    /// or checkbox that is on). `None` by default, so `disabled` applies
     /// alone; Fluent sets it so a disabled switch that is on keeps a
     /// filled track and a visible knob (wave 5 R5-W6).
-    pub selected_disabled: StateStyle,
+    ///
+    /// A reference, not a seventh `StateStyle`: a `Theme` is copied on the
+    /// stack as views are built, and a style of its own in every component
+    /// made each copy 4 KB larger, which a debug build on Windows' 1 MB
+    /// main thread did not have. Use a `static` (or `Box::leak` one built
+    /// at run time).
+    pub selected_disabled: Option<&'static StateStyle>,
 }
 
 impl ComponentStyle {
@@ -919,6 +925,7 @@ mod fluent {
     use super::{Color, ComponentStyle, Components, StateStyle};
     use crate::protocol::Rgba;
     use crate::theme::{ColorToken as T, Length, MetricToken as M};
+    use std::sync::LazyLock;
 
     /// WinUI's selection indicator: 3 x 16, fully rounded.
     const PILL: (f32, f32) = (3.0, 16.0);
@@ -964,15 +971,20 @@ mod fluent {
             .disabled
             .background(clear)
             .border(T::TertiaryLabel, M::StrokeRegular);
-        track.selected_disabled = StateStyle::default()
-            .background(T::TertiaryLabel)
-            .border(clear, M::StrokeRegular);
+        static TRACK_ON: LazyLock<StateStyle> = LazyLock::new(|| {
+            StateStyle::default()
+                .background(T::TertiaryLabel)
+                .border(Color::Rgba(Rgba::new(0, 0, 0, 0)), M::StrokeRegular)
+        });
+        track.selected_disabled = Some(&*TRACK_ON);
         let knob = &mut c.switch_thumb;
         knob.disabled = knob
             .disabled
             .background(T::TertiaryLabel)
             .border(clear, M::StrokeRegular);
-        knob.selected_disabled = StateStyle::default().background(T::WindowBackground);
+        static KNOB_ON: LazyLock<StateStyle> =
+            LazyLock::new(|| StateStyle::default().background(T::WindowBackground));
+        knob.selected_disabled = Some(&*KNOB_ON);
     }
 
     #[inline(never)]
