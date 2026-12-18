@@ -1,15 +1,26 @@
 # Wave 5 design review: Windows 11 (Fluent)
 
-- **Reviewer:** Fable (design lead) — _to be written_
-- **Commit:** `<sha>` · **Captures:** <CI run link>, or `tests/visual/baselines/windows-2025/` at the commit
+- **Reviewer:** Fable (design lead), 2026-12-17
+- **Commit:** `c5c169ed` · **Captures:** `tests/visual/baselines/windows-2025/` at the commit (from CI run [49861631334](https://github.com/lab255/aluminium/actions/runs/49861631334), Windows Server 2025). Windows goldens are report-only (D6): they do not block CI, and this report does not change that.
 - **Contact sheets:** [docs/design/screens/wave5/contact-sheets/](../screens/wave5/contact-sheets/README.md)
-- **Reference apps:** Windows 11 Settings, Notepad, File Explorer
+- **Reference apps:** Windows 11 Settings, Notepad, File Explorer. I could not open them. Idiom fidelity is scored against what I know of WinUI 3: 32 px controls with 4 px corners, a NavigationView with the accent selection pill, settings cards, a ContentDialog with the primary button leftmost and equal-width buttons, an InfoBar with a severity icon and a close glyph.
 - **Rubric:** [README.md](README.md#the-rubric) (`DESIGN_SYSTEM.md` §9.3). Passes at 16 of 20 with no zero.
 
 ## Summary
 
-- Scenes: 51 · passing: _ · failing: _ (each with an open task below)
-- Blocking findings: _
+- Scenes: 51 · passing: 12 · failing: 39 (each with an open task below)
+- Blocking findings: 1 scene has a criterion at zero (`gallery.navigation-inspector`, resizing, [R5-W13](#r5-w13)). The other 38 failures are at 13 to 15 points.
+- Thirteen scenes fail at 15, one point short; 14 fail at 14 and 11 at 13. The same defects cost a point each almost everywhere: gallery sections stacked at 8 instead of the group gap ([R5-W16](#r5-w16)), no accent indicator on the selected navigation or list row and a selected fill of 1.05:1 ([R5-W5](#r5-w5)), a disabled "on" switch that reads as off ([R5-W6](#r5-w6)), the empty-state glyph that does not draw ([R5-W7](#r5-w7)), a field in error that is not marked on the field ([R5-W8](#r5-w8)), control heights of 28 instead of 32 ([R5-W3](#r5-w3), already routed) and the missing page title in the Settings panes ([R5-W14](#r5-w14)).
+- Passing: `gallery.compact`; Notes `compact`, `empty-folder`, `search`, `search-empty`, `no-selection`; Settings main, `general`, `notifications`, `search`, `compact`, `general-high-contrast`.
+- What is good: the drawn alerts (icon, footer band, equal-width buttons, primary leftmost, whole window dimmed), the command bar and its compact form, the settings cards, the focus ring on buttons, and all three `compact` scenes.
+
+How the scores were made:
+
+- A 2 means no finding against that criterion in that scene. Any finding caps it at 1.
+- One defect lowers one criterion per scene. A finding lists several criteria only when it names several separate visible defects.
+- `*` marks a carried score. Criterion 6 is carried from `gallery.controls`, the two `controls-focus-*` scenes and `gallery.lists`; criterion 8 from the same app's `compact` scene; criterion 9 from the same app's scenes that show such states (gallery: `forms-error`, `feedback`, `feedback-toast`, `lists`; Notes: `empty-folder`, `search-empty`, `no-selection`; Settings: `advanced-errors`, `accounts`). The gallery's and Notes' carried 9 is 1 because of the empty-state glyph that does not draw; Settings' carried 9 is 2 (the error message and the banner are present and designed; the unmarked field is scored under criterion 6 and the banner's missing glyph under criterion 10).
+- `gallery.navigation-inspector` is the only expanded-width scene. Its zero is the nested split inside the page, not the gallery shell, which holds at that width. The zero is therefore not carried to the other gallery scenes.
+- The captures show the client area. The gallery client is 960 × 688: the layout dump says 960 × 640, and the drawn command bar adds 48 above it (Notes 1000 × 688, Settings 820 × 648). The title bar is not in any capture.
 
 ## Scores
 
@@ -17,65 +28,143 @@ Criteria: 1 spacing · 2 alignment · 3 hierarchy · 4 grouping · 5 chrome · 6
 
 | Scene | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | Total | Pass | Task |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| `gallery` |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `gallery.controls` |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `gallery.controls-focus-buttons` |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `gallery.controls-focus-text` |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `gallery.text` |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `gallery.forms` |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `gallery.forms-error` |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `gallery.lists` |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `gallery.dialogs-dialog` |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `gallery.navigation` |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `gallery.navigation-inspector` |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `gallery.feedback` |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `gallery.feedback-toast` |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `gallery.layout` |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `gallery.layout-metrics` |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `gallery.kit` |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `gallery.compact` |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `gallery.dialogs-alert` |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `gallery.dialogs-alert-destructive` |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `gallery.search` |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `gallery.controls-high-contrast` |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `gallery.forms-error-high-contrast` |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `gallery.lists-high-contrast` |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `gallery.dialogs-dialog-high-contrast` |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `gallery.feedback-high-contrast` |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `showcase-notes` |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `showcase-notes.compact` |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `showcase-notes.delete-alert` |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `showcase-notes.empty-folder` |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `showcase-notes.sidebar-collapsed` |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `showcase-notes.delete-toast` |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `showcase-notes.search` |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `showcase-notes.search-empty` |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `showcase-notes.no-selection` |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `showcase-notes.context-menu` |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `showcase-notes.settings` |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `showcase-notes.high-contrast` |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `showcase-notes.delete-alert-high-contrast` |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `showcase-settings` |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `showcase-settings.general` |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `showcase-settings.appearance` |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `showcase-settings.accounts` |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `showcase-settings.accounts-banner-dismissed` |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `showcase-settings.notifications` |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `showcase-settings.notifications-disabled` |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `showcase-settings.advanced-errors` |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `showcase-settings.advanced-reset-alert` |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `showcase-settings.search` |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `showcase-settings.compact` |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `showcase-settings.general-high-contrast` |  |  |  |  |  |  |  |  |  |  |  |  |  |
-| `showcase-settings.advanced-errors-high-contrast` |  |  |  |  |  |  |  |  |  |  |  |  |  |
+| `gallery` | 1 | 1 | 2 | 2 | 1 | 1 | 2 | 2* | 1* | 1 | 14 | FAIL | [R5-W5](#r5-w5), [R5-W6](#r5-w6), [R5-W3](#r5-w3), [R5-W16](#r5-w16) |
+| `gallery.controls` | 1 | 1 | 2 | 2 | 1 | 1 | 2 | 2* | 1* | 1 | 14 | FAIL | [R5-W5](#r5-w5), [R5-W6](#r5-w6), [R5-W3](#r5-w3), [R5-W16](#r5-w16) |
+| `gallery.controls-focus-buttons` | 1 | 1 | 2 | 2 | 1 | 1 | 2 | 2* | 1* | 1 | 14 | FAIL | [R5-W5](#r5-w5), [R5-W6](#r5-w6), [R5-W3](#r5-w3), [R5-W16](#r5-w16) |
+| `gallery.controls-focus-text` | 1 | 1 | 2 | 2 | 1 | 1 | 1 | 2* | 1* | 1 | 13 | FAIL | [R5-W1](#r5-w1), [R5-W11](#r5-w11), [R5-W2](#r5-w2), [R5-W16](#r5-w16) |
+| `gallery.text` | 1 | 1 | 2 | 2 | 1 | 1* | 2 | 2* | 1* | 2 | 15 | FAIL | [R5-W5](#r5-w5), [R5-W16](#r5-w16) |
+| `gallery.forms` | 1 | 1 | 2 | 2 | 1 | 1* | 1 | 2* | 1* | 1 | 13 | FAIL | [R5-W11](#r5-w11), [R5-W5](#r5-w5), [R5-W3](#r5-w3), [R5-W16](#r5-w16) |
+| `gallery.forms-error` | 1 | 1 | 2 | 2 | 1 | 1 | 1 | 2* | 2 | 1 | 14 | FAIL | [R5-W8](#r5-w8), [R5-W11](#r5-w11), [R5-W16](#r5-w16) |
+| `gallery.lists` | 1 | 1 | 2 | 2 | 1 | 1 | 2 | 2* | 1 | 2 | 15 | FAIL | [R5-W5](#r5-w5), [R5-W7](#r5-w7), [R5-W16](#r5-w16) |
+| `gallery.dialogs-dialog` | 1 | 1 | 2 | 2 | 1 | 1* | 1 | 2* | 1* | 1 | 13 | FAIL | [R5-W17](#r5-w17), [R5-W11](#r5-w11), [R5-W16](#r5-w16) |
+| `gallery.navigation` | 1 | 1 | 2 | 1 | 1 | 1* | 2 | 2* | 1* | 1 | 13 | FAIL | [R5-W14](#r5-w14), [R5-W13](#r5-w13), [R5-W5](#r5-w5), [R5-W16](#r5-w16) |
+| `gallery.navigation-inspector` | 1 | 1 | 2 | 1 | 1 | 1* | 2 | 0 | 1* | 1 | 11 | FAIL | [R5-W13](#r5-w13), [R5-W16](#r5-w16) |
+| `gallery.feedback` | 1 | 1 | 2 | 2 | 1 | 1* | 2 | 2* | 2 | 1 | 15 | FAIL | [R5-W9](#r5-w9), [R5-W16](#r5-w16) |
+| `gallery.feedback-toast` | 1 | 1 | 2 | 2 | 1 | 1 | 2 | 2* | 2 | 1 | 15 | FAIL | [R5-W9](#r5-w9), [R5-W17](#r5-w17) |
+| `gallery.layout` | 1 | 1 | 2 | 2 | 1 | 1* | 1 | 2* | 1* | 1 | 13 | FAIL | [R5-W16](#r5-w16), [R5-W11](#r5-w11), [R5-W3](#r5-w3) |
+| `gallery.layout-metrics` | 1 | 1 | 2 | 2 | 1 | 1* | 1 | 2* | 1* | 1 | 13 | FAIL | [R5-W16](#r5-w16), [R5-W11](#r5-w11), [R5-W3](#r5-w3) |
+| `gallery.kit` | 1 | 1 | 1 | 2 | 1 | 1 | 2 | 2* | 1* | 1 | 13 | FAIL | [R5-W16](#r5-w16), [R5-W6](#r5-w6), [R5-W3](#r5-w3) |
+| `gallery.compact` | 2 | 2 | 2 | 2 | 2 | 1 | 2 | 2 | 1* | 2 | 18 | pass | [R5-W5](#r5-w5) |
+| `gallery.dialogs-alert` | 1 | 1 | 2 | 2 | 1 | 1* | 2 | 2* | 1* | 2 | 15 | FAIL | [R5-W5](#r5-w5), [R5-W16](#r5-w16) |
+| `gallery.dialogs-alert-destructive` | 1 | 1 | 2 | 2 | 1 | 1 | 2 | 2* | 1* | 2 | 15 | FAIL | [R5-W17](#r5-w17), [R5-W16](#r5-w16) |
+| `gallery.search` | 1 | 1 | 2 | 2 | 1 | 1 | 2 | 2* | 1* | 1 | 14 | FAIL | [R5-W6](#r5-w6), [R5-W3](#r5-w3), [R5-W12](#r5-w12), [R5-W16](#r5-w16) |
+| `gallery.controls-high-contrast` | 1 | 1 | 2 | 2 | 1 | 1 | 1 | 2* | 1* | 1 | 13 | FAIL | [R5-W10](#r5-w10), [R5-W6](#r5-w6), [R5-W16](#r5-w16) |
+| `gallery.forms-error-high-contrast` | 1 | 1 | 2 | 2 | 1 | 1 | 1 | 2* | 1 | 1 | 13 | FAIL | [R5-W10](#r5-w10), [R5-W8](#r5-w8), [R5-W16](#r5-w16) |
+| `gallery.lists-high-contrast` | 1 | 1 | 2 | 2 | 1 | 1 | 1 | 2* | 1 | 2 | 14 | FAIL | [R5-W10](#r5-w10), [R5-W5](#r5-w5), [R5-W7](#r5-w7) |
+| `gallery.dialogs-dialog-high-contrast` | 1 | 1 | 2 | 2 | 1 | 1* | 1 | 2* | 1* | 1 | 13 | FAIL | [R5-W10](#r5-w10), [R5-W17](#r5-w17), [R5-W16](#r5-w16) |
+| `gallery.feedback-high-contrast` | 1 | 1 | 2 | 2 | 1 | 1* | 1 | 2* | 1 | 1 | 13 | FAIL | [R5-W9](#r5-w9), [R5-W10](#r5-w10) |
+| `showcase-notes` | 2 | 1 | 2 | 2 | 1 | 1 | 2 | 2* | 1* | 1 | 15 | FAIL | [R5-W12](#r5-w12), [R5-W5](#r5-w5) |
+| `showcase-notes.compact` | 2 | 1 | 2 | 2 | 1 | 1* | 2 | 2 | 1* | 2 | 16 | pass | [R5-W12](#r5-w12) |
+| `showcase-notes.delete-alert` | 2 | 1 | 2 | 2 | 1 | 1 | 2 | 2* | 1* | 1 | 15 | FAIL | [R5-W12](#r5-w12), [R5-W5](#r5-w5) |
+| `showcase-notes.empty-folder` | 2 | 1 | 2 | 2 | 1 | 2 | 2 | 2* | 1 | 2 | 17 | pass | [R5-W7](#r5-w7) |
+| `showcase-notes.sidebar-collapsed` | 2 | 1 | 2 | 2 | 1 | 1 | 2 | 2* | 1* | 1 | 15 | FAIL | [R5-W12](#r5-w12), [R5-W5](#r5-w5) |
+| `showcase-notes.delete-toast` | 2 | 1 | 1 | 2 | 1 | 1 | 2 | 2* | 1* | 1 | 14 | FAIL | [R5-W15](#r5-w15), [R5-W14](#r5-w14) |
+| `showcase-notes.search` | 2 | 1 | 2 | 2 | 1 | 1 | 2 | 2* | 1 | 2 | 16 | pass | [R5-W7](#r5-w7) |
+| `showcase-notes.search-empty` | 2 | 1 | 2 | 2 | 1 | 1 | 2 | 2* | 1 | 2 | 16 | pass | [R5-W7](#r5-w7) |
+| `showcase-notes.no-selection` | 2 | 1 | 2 | 2 | 1 | 2 | 2 | 2* | 1 | 2 | 17 | pass | [R5-W7](#r5-w7) |
+| `showcase-notes.context-menu` | 2 | 1 | 2 | 2 | 1 | 1 | 1 | 2* | 1* | 1 | 14 | FAIL | [R5-W4](#r5-w4), [R5-W12](#r5-w12) |
+| `showcase-notes.settings` | 2 | 1 | 1 | 2 | 1 | 1 | 2 | 2* | 1* | 1 | 14 | FAIL | [R5-W14](#r5-w14), [R5-W15](#r5-w15) |
+| `showcase-notes.high-contrast` | 2 | 1 | 2 | 2 | 1 | 1 | 1 | 2* | 1* | 1 | 14 | FAIL | [R5-W10](#r5-w10), [R5-W12](#r5-w12) |
+| `showcase-notes.delete-alert-high-contrast` | 2 | 1 | 2 | 2 | 1 | 1 | 1 | 2* | 1* | 1 | 14 | FAIL | [R5-W10](#r5-w10), [R5-W12](#r5-w12) |
+| `showcase-settings` | 2 | 2 | 1 | 2 | 1 | 1* | 2 | 2* | 2* | 1 | 16 | pass | [R5-W14](#r5-w14), [R5-W5](#r5-w5), [R5-W3](#r5-w3) |
+| `showcase-settings.general` | 2 | 2 | 1 | 2 | 1 | 1* | 2 | 2* | 2* | 1 | 16 | pass | [R5-W14](#r5-w14), [R5-W5](#r5-w5), [R5-W3](#r5-w3) |
+| `showcase-settings.appearance` | 2 | 2 | 1 | 2 | 1 | 1* | 1 | 2* | 2* | 1 | 15 | FAIL | [R5-W14](#r5-w14), [R5-W16](#r5-w16), [R5-W3](#r5-w3) |
+| `showcase-settings.accounts` | 2 | 2 | 1 | 1 | 1 | 1 | 1 | 2* | 2 | 1 | 14 | FAIL | [R5-W14](#r5-w14), [R5-W9](#r5-w9), [R5-W11](#r5-w11), [R5-W16](#r5-w16) |
+| `showcase-settings.accounts-banner-dismissed` | 2 | 2 | 1 | 1 | 1 | 1 | 1 | 2* | 2* | 1 | 14 | FAIL | [R5-W14](#r5-w14), [R5-W11](#r5-w11), [R5-W16](#r5-w16) |
+| `showcase-settings.notifications` | 2 | 2 | 1 | 2 | 1 | 1* | 2 | 2* | 2* | 1 | 16 | pass | [R5-W14](#r5-w14), [R5-W11](#r5-w11) |
+| `showcase-settings.notifications-disabled` | 2 | 2 | 1 | 2 | 1 | 1 | 1 | 2* | 2* | 1 | 15 | FAIL | [R5-W6](#r5-w6), [R5-W14](#r5-w14) |
+| `showcase-settings.advanced-errors` | 2 | 2 | 1 | 2 | 1 | 1 | 1 | 2* | 2 | 1 | 15 | FAIL | [R5-W8](#r5-w8), [R5-W11](#r5-w11), [R5-W14](#r5-w14) |
+| `showcase-settings.advanced-reset-alert` | 2 | 2 | 1 | 2 | 1 | 1 | 1 | 2* | 2 | 1 | 15 | FAIL | [R5-W8](#r5-w8), [R5-W11](#r5-w11), [R5-W14](#r5-w14) |
+| `showcase-settings.search` | 2 | 2 | 1 | 2 | 1 | 1* | 2 | 2* | 2* | 1 | 16 | pass | [R5-W14](#r5-w14), [R5-W3](#r5-w3), [R5-W12](#r5-w12) |
+| `showcase-settings.compact` | 2 | 2 | 1 | 2 | 2 | 1* | 2 | 2 | 2* | 1 | 17 | pass | [R5-W14](#r5-w14) |
+| `showcase-settings.general-high-contrast` | 2 | 2 | 1 | 2 | 1 | 1* | 2 | 2* | 2* | 1 | 16 | pass | [R5-W14](#r5-w14), [R5-W5](#r5-w5), [R5-W3](#r5-w3) |
+| `showcase-settings.advanced-errors-high-contrast` | 2 | 2 | 1 | 2 | 1 | 1 | 1 | 2* | 1 | 1 | 14 | FAIL | [R5-W8](#r5-w8), [R5-W10](#r5-w10), [R5-W14](#r5-w14) |
 
 ## Findings
 
-One per line: location (scene, region) · criterion · concrete fix · owner.
+One per line: location (scene, region) · criterion · concrete fix · owner. Coordinates are capture pixels at 1x unless a layout-dump frame is quoted. Colours and ratios were sampled from the PNGs; text colours are approximate because the captures use ClearType.
 
 | Scene | Location | Criterion | Fix | Owner | Task |
 |---|---|---|---|---|---|
+| every scene with a navigation pane (gallery, Notes, Settings) | Selected pane row, e.g. `gallery.controls` (6,76)–(297,112): fill `#EDEDED` on `#F3F3F3`, no accent indicator | 5 | Draw WinUI's selection indicator: a 3 × 16 accent pill at the row's leading edge, centred vertically, on the existing subtle fill | WS-10 (Fluent preset), WS-5 Win32 | [R5-W5](#r5-w5) |
+| `gallery.lists`, `gallery.compact`, `gallery.lists-high-contrast`, `showcase-notes*` (note list), `showcase-settings.accounts*` | Selected list row, `gallery.lists.light` "Inbox" (346,145)–(608,184): fill `#F5F5F5` on `#FBFBFB`, 1.05:1, and nothing else marks it. The page's own caption says the selection shows "in the accent colours" | 6 | Selected row: Fluent's subtle-selected fill (about 4% black on the card in light, 6% white in dark) plus the 3 × 16 accent pill; the unfocused list keeps the fill and drops to a grey pill | WS-10 (Fluent preset), WS-5 Win32 | [R5-W5](#r5-w5) |
+| all gallery scenes with the pane, all Notes scenes with the pane | Pane section header, `gallery.controls` layout `Label #3 "Components" [4,4 …]`: text starts 4 px from the window edge, the rows' icons at 14 and their text at 38 | 2 | Inset the header to the rows' icon edge (16 on Windows) | WS-10 (Sidebar component) | [R5-W5](#r5-w5) |
+| `gallery`, `gallery.controls`, `gallery.controls-focus-*`, `gallery.kit`, `gallery.search`, `gallery.controls-high-contrast`, `showcase-settings.notifications-disabled` | Disabled switch that is on, `gallery.controls.light` (681,518)–(729,542): empty track with a 1 px accent outline and a near-invisible knob; it reads as off. In `notifications-disabled.light` Mentions, Replies and Enabled all look off | 6 | Disabled-on: fill the track with the disabled accent (Fluent `AccentFillColorDisabled`, a neutral grey), white knob on the trailing side, no outline | WS-5 Win32 | [R5-W6](#r5-w6) |
+| `showcase-settings.notifications-disabled` | Rows under a disabled section, labels "Mentions", "Replies", "Weekly summary", "From", "To": full-strength text beside disabled controls | 6 | `Section::enabled(false)` dims its rows' labels to the disabled text colour | WS-10 (Form) | [R5-W6](#r5-w6) |
+| `gallery.lists`, `gallery.lists-high-contrast`, `showcase-notes.empty-folder`, `.search`, `.search-empty`, `.no-selection` | Empty state, `gallery.lists` layout `Image #396 [96,30 80x80]` inside the Empty card: nothing is drawn there, so the title, message and button sit low in the card (title at y 472 in a card of 340–558) | 9 | Draw the empty-state image on Win32 (the Segoe Fluent Icons glyph at 80 pt in the secondary colour); if an icon is absent, collapse its slot so the block centres | WS-5 Win32 | [R5-W7](#r5-w7) |
+| `gallery.forms-error`, `showcase-settings.advanced-errors`, `.advanced-reset-alert` | Field in error, `gallery.forms-error.light` field (636,488)–(903,521): unchanged from a valid field; only the red line of text under the label says so. The error state itself is present and designed (criterion 9 stays 2) | 6 | The field in error gets Fluent's critical border (1 px `SystemFillColorCritical`, 2 px bottom stroke) and the message gets a leading error glyph | WS-10 (Field), WS-5 Win32 (TextInput) | [R5-W8](#r5-w8) |
+| `gallery.forms-error-high-contrast`, `showcase-settings.advanced-errors-high-contrast` | Error message under high contrast: the red is dropped, so "Enter a valid email address." is identical to help text, and the field is unmarked | 7, 9 | Keep the error distinguishable without colour: the glyph and the field border from R5-W8, both in the high-contrast text colour | WS-10 (Field, Fluent preset) | [R5-W8](#r5-w8) |
+| `gallery.feedback`, `gallery.feedback-toast`, `showcase-settings.accounts` | Banners (345,142)–(919,422): severity is carried by tint and border colour only; no icon; the message is bold body; the dismiss control is a text button | 10 | InfoBar anatomy: severity glyph at the leading edge (info, success, warning, error), title semibold and message regular, a close glyph button at the trailing edge in place of "Dismiss" | WS-10 (Banner) | [R5-W9](#r5-w9) |
+| `gallery.feedback-high-contrast` | All four banners become identical white (or dark) boxes with a 1 px border: information, success, warning and error cannot be told apart (a separate defect from the missing glyph: scored under 7, and 9 for this scene) | 7, 9 | With R5-W9's glyphs in place, keep them under high contrast; keep the severity word available to the border colour only where it meets 3:1 | WS-10 (Banner, Fluent preset) | [R5-W9](#r5-w9) |
+| `gallery.controls-high-contrast`, `gallery.dialogs-dialog-high-contrast` (dark) | Prominent button label, `controls-high-contrast.dark` (440,226)–(508,257): `#2B2B2B` on `#0078D4`, 3.2:1. The normal dark scene has white at 4.5:1, so high contrast lowers contrast | 7 | High-contrast dark: white label on the accent, or the light accent `#60CDFF` with a black label (12:1) | WS-10 (Fluent preset) | [R5-W10](#r5-w10) |
+| `gallery.forms-error-high-contrast`, `gallery.lists-high-contrast`, `gallery.feedback-high-contrast` | Focused selected pane row turns solid `#0078D4`: dark capture label `#2B2B2B` at 3.1:1 and icon at about 2.8:1; light capture label white at 4.5:1 but icon `#5C5C5C` at 1.5:1 | 7 | On an accent fill, label and icon both take the on-accent colour (white); check it with `Theme::contrast_issues` | WS-10 (Fluent preset) | [R5-W10](#r5-w10) |
+| `showcase-notes.high-contrast`, `showcase-notes.delete-alert-high-contrast` (dark) | Pane badges (268,84)–(290,106): digits `#202020` on `#0078D4`, 3.6:1 at 11 px; white in the normal dark scene | 7 | Badge digits take the on-accent colour in high contrast | WS-10 (Fluent preset) | [R5-W10](#r5-w10) |
+| `showcase-notes.delete-alert-high-contrast`, `showcase-notes.high-contrast` | Alert, editor, pane and status bar are unchanged from the normal scenes; only the note list and title card gain a border | 7 | High contrast gives every drawn surface that holds controls (alert panel, buttons, status bar, pane selection) a 1 px border in the text colour | WS-10 (Fluent preset), WS-5 Win32 (alert) | [R5-W10](#r5-w10) |
+| `gallery.forms*`, `gallery.layout*`, `gallery.dialogs-dialog*`, `gallery.controls-focus-text`, `showcase-settings.accounts*`, `.advanced-*` | Text field at rest, `gallery.forms.light` (636,159)–(903,193): border `#EFEFEF` on `#FBFBFB`, 1.1:1; no bottom stroke. The field is found by its fill alone | 7 | Fluent TextBox border: 1 px `ControlStrokeColorDefault` with the darker bottom edge (`ControlStrongStrokeColorDefault`, at least 3:1); focused: 2 px accent bottom stroke | WS-5 Win32 | [R5-W11](#r5-w11) |
+| `gallery.controls-focus-text`, `showcase-settings.accounts*`, `.notifications*` | Number field spin buttons, `controls-focus-text.light` (525,509)–(541,535): the comctl32 up-down with small black triangles in bevelled boxes | 10 | Draw Fluent's NumberBox inline spin buttons (two 32 px chevron buttons inside the field) or the compact stacked pair; no bevels | WS-5 Win32 | [R5-W11](#r5-w11) |
+| `showcase-settings.notifications*` | Quiet hours "From 22 : 0": minutes show as "0" | 10 | Example content: format minutes with two digits, or use a time field when one exists | WS-10 (example content) | [R5-W16](#r5-w16) |
+| `showcase-notes`, `.delete-alert`, `.sidebar-collapsed`, `.context-menu`, `.high-contrast`, `.delete-alert-high-contrast` | Note body editor (666,147)–(976,637): a raw multi-line `EDIT` with a 1 px black (light) or light-grey (dark) border, square corners, text 6 px from the border, and a classic scroll bar with arrow buttons | 10 | Give `TextArea` the themed chrome the single-line field has: card fill, 4 px radius, Fluent border, 12 px inset, and the thin overlay scroll indicator the scroll views use. Notepad's editor has no border at all | WS-5 Win32 | [R5-W12](#r5-w12) |
+| all Notes scenes | Status bar (0,661)–(1000,688): the first part is drawn as a bordered box (the classic status-bar part) | 5 | Draw the status strip flat: no part borders, one hairline above | WS-5 Win32 | [R5-W12](#r5-w12) |
+| every scrolling page (gallery pages, Settings panes) | Scroll gutter, x 943–960 from y 48: a band of `#171717` on `#202020` in dark (`#F0F0F0` on `#F3F3F3` in light) that the page content does not reach | 5 | No track band: the page background runs to the window edge and the overlay indicator floats over it | WS-5 Win32 | [R5-W12](#r5-w12) |
+| `showcase-notes*` | "Work" header at x 337 (layout `Label #36 [337,4 …]`), note rows' text at 331; title text at 679, body text at 672 | 2 | One leading edge per pane: header, row text, title and body share the pane's content inset | WS-10 (Notes example, list header) | [R5-W16](#r5-w16) |
+| `gallery.navigation-inspector` | Nested split, content pane: layout `Label #371 "All Notes" [357,190 24x24]` and `#372 [357,222 24x96]`. The title is cut to "All" and the sentence wraps to six clipped fragments. The window is 1028 wide (the runner clamps the scene's 1200) | 8 | The split's content pane has a minimum width (suggest 240); when sidebar + content + inspector do not fit, the sidebar shrinks to its minimum, then the inspector hides | WS-4 core layout | [R5-W13](#r5-w13) |
+| `gallery.navigation-inspector` | The scene asks for 1200 × 640 and gets 1028 × 640 | 8 | Capture this scene at a size the Windows runner can give (1024 wide with a 1000-point inspector threshold leaves no room), or raise the runner's resolution | WS-7 visual/test | [R5-W13](#r5-w13) |
+| `gallery.navigation`, `gallery.navigation-inspector` | Nested split (345,226)–(919,445): its sidebar and content have no surface or divider between them; only the inspector has a divider line | 4 | Draw the pane divider between sidebar and content as well, or put the demo in a card | WS-10 (NavigationSplit, example content) | [R5-W13](#r5-w13) |
+| `gallery.navigation*`, `showcase-notes.settings`, `showcase-notes.delete-toast` | Tabs (345,142)–(504,170): the current tab is a filled white tile | 10 | WinUI selector bar: no tile; the current tab has a 3 px accent underline and semibold text | WS-10 (Tabs, Fluent preset) | [R5-W14](#r5-w14) |
+| all `showcase-settings*`, `showcase-notes.settings`, `showcase-notes.delete-toast` | Top of the page (345,54): no page title. `DESIGN_SYSTEM.md` §6.5 says `Page::title` is a large in-content title on Windows; the gallery pages have one, the Settings panes start at a section header or a bare card | 3 | Settings panes render their pane name as the in-content page title on Windows ("General", "Appearance", …), as Windows Settings does | WS-10 (Settings component) | [R5-W14](#r5-w14) |
+| `showcase-notes.settings`, `showcase-notes.delete-toast` | Pane foot: "Settings" is showing but is not marked selected; "Work" still is. The status bar still reads "5 notes · Edited 12 December 2026" | 6 | The Settings destination selects its pane item and clears the folder selection; the status bar is empty on the Settings page | WS-10 (Settings, Notes example) | [R5-W14](#r5-w14) |
+| `showcase-notes.delete-toast` | The whole capture: the Settings page is still open behind the toast, because Escape does not leave an in-app Settings page on Windows. The scene is meant to show the note list after the delete | 9 | The scene leaves Settings on Windows by selecting the folder again (or the step list gains a platform branch) | WS-7 visual/test | [R5-W15](#r5-w15) |
+| `showcase-notes.settings` | `capture-newest-window` captures the main window on Windows (Settings is a page), which is right, but the golden then shows the unselected pane item above | 6 | No scene change; fixed by R5-W14 | WS-7 visual/test | [R5-W15](#r5-w15) |
+| `gallery`, `gallery.controls*`, `gallery.search`, `gallery.text`, `gallery.forms*`, `gallery.lists*`, `gallery.dialogs-*`, `gallery.navigation*`, `gallery.feedback*`, `gallery.layout*` | Section stacking, `gallery.controls.light.layout.txt`: card `#37 [24,94 574x211]` ends at 305, "Toggles" `[24,313 …]` starts 8 below it and ends at 332, its card `#80` starts at 338, 6 below. The header sits nearly midway between two cards (8 above, 6 below) where Fluent's group gap is 24. Same 8 on text (420→428), forms (390→398), lists (258→266), dialogs (238→246), navigation (398→406), feedback (529→537), layout (340→348). `showcase-settings` has 30 (267→297) and is not affected; `gallery.compact` shows only its 30 gap | 1 | Stack page sections at `Space::Group`, or build the pages from `Section` so the header binds to its own card | WS-10 (example content) | [R5-W16](#r5-w16) |
+| `gallery`, `gallery.controls`, `gallery.controls-focus-buttons`, `gallery.controls-focus-text`, `gallery.search`, `gallery.controls-high-contrast`, `gallery.kit` | Matrix column headers: "Rest" is at x 95 in Buttons (`#39 [95,18 …]`), Selection and range and Text entry, and at x 105 in Toggles (`#82 [105,18 …]`); the Focused, Disabled and Small columns shift with it | 2 | One grid for the four groups, or a fixed label-column width, so the columns line up down the page | WS-10 (example content) | [R5-W16](#r5-w16) |
+| `gallery.lists`, `gallery.lists-high-contrast` | Column split: layout "Multiple selection" at x 318, "Empty" at x 326; the cards end at 288 and 296 | 2 | Use one grid for both rows (equal columns) | WS-10 (example content) | [R5-W16](#r5-w16) |
+| `gallery.lists`, `gallery.lists-high-contrast`, `showcase-settings.accounts*`, `showcase-notes*` | Two-line rows, layout `Surface #378 [2,2 268x40]` with labels at y 3 and y 22: two lines in a 40 px row leave 3 px above and 2 px below | 1 | A row with a subtitle is at least 56 px on Windows (`RowInset` 12 above and below the two lines) | WS-10 (ListRow, Fluent preset) | [R5-W16](#r5-w16) |
+| `gallery.kit` | "Platform" at y 69 directly above "Buttons" at y 94, same role and weight; then 40 px before "Toggles" where the other pages have 19 | 1, 3 | "Platform" is the kit's name: make it a `Title3` (or a tab), and use the page's section gap | WS-10 (example content) | [R5-W16](#r5-w16) |
+| `gallery.layout`, `gallery.layout-metrics` | Demo form: "Name" field starts at x 431, "Email" field at x 427 (labels 38 and 34 wide) | 2 | Put the two fields in a column `Form` so they share a label column | WS-10 (example content) | [R5-W16](#r5-w16) |
+| `gallery.feedback*` | Progress card: under "Syncing…" there are two bars 11 px apart (y 547 and y 558), the second with no label | 1 | Label the small bar or give it the same `Related` gap and its own row | WS-10 (example content) | [R5-W16](#r5-w16) |
+| `showcase-settings.accounts*` | Accounts: the list has its own bordered card inside the group's card, and "Add Account…" floats between two groups | 4 | The list is the group's content (no inner card); the button goes in the group's footer row | WS-10 (example content) | [R5-W16](#r5-w16) |
+| `showcase-settings.appearance` (dark) | Accent swatches: the five unselected swatches switch to their light dark-mode tints, the selected one stays `#0078D4` | 7 | Show every swatch in the same variant | WS-10 (example content) | [R5-W16](#r5-w16) |
+| `gallery.dialogs-dialog`, `gallery.dialogs-dialog-high-contrast` | Scrim: the command bar (0,0)–(960,48) stays `#F3F3F3` while the page under it is dimmed to `#AAAAAA`. The alerts dim the whole client area | 5 | The dialog's scrim covers the command bar too, as the alert's does | WS-5 Win32 | [R5-W17](#r5-w17) |
+| `gallery.dialogs-dialog*` | Dialog panel (352,252)–(608,484): larger corner radius than the alert, no footer band, and in dark its primary button is `#0078D4` with white text where the alert's is the light accent with black text | 10 | One panel for both: the alert's radius (8), a footer band for the buttons, and the same primary-button colours | WS-5 Win32, WS-10 (Fluent preset) | [R5-W17](#r5-w17) |
+| `gallery.feedback-toast`, `showcase-notes.delete-toast` | Toast (390,594)–(570,656): "Undo" is drawn exactly like the message (`#1A1A1A`, regular); nothing says it is a button | 6 | The action is an accent text button (or a bordered button) | WS-10 (Toast) | [R5-W17](#r5-w17) |
+| `gallery.dialogs-alert-destructive` | Buttons "Archive / Delete / Cancel": Delete is drawn like Cancel, while the gallery's Destructive button has red text | 6 | A destructive-role alert button takes the destructive text colour | WS-5 Win32 (drawn alert) | [R5-W17](#r5-w17) |
+| `gallery.controls-focus-text` | Focused text field (558,658)–(668,688): only its top 30 px are in the window; it was not scrolled into view before the capture | 6 | Already routed: Win32 focus scroll-into-view timing | WS-5 Win32 | [R5-W1](#r5-w1) |
+| every scene with a select | Select, `gallery.controls-focus-text.light` (440,386)–(523,417): 83 px wide with the chevron close to the text | 10 | Already routed: the drawn select grows to the 32 pt chevron area | WS-5 Win32 | [R5-W2](#r5-w2) |
+| every scene with buttons, selects or fields | Control heights 28 / 28 / 26 / 26 / 24 (button, select, text, number, slider) where Fluent has 32 | 10 | Already routed: heights move to Fluent's 32 | WS-5 Win32 | [R5-W3](#r5-w3) |
+| `showcase-notes.context-menu` | Context menu (327,133)–(531,214): two defects: a light menu in the dark capture (7), and the classic menu look, 12 px text and square corners (10) | 7, 10 | Already routed: drawn Fluent menus by default (`MenuPresentation::Drawn`), native kept as the override | WS-5 Win32 | [R5-W4](#r5-w4) |
+| `gallery`, `gallery.controls`, `gallery.kit` (dark) | Accent fills in dark (prominent button, check box, switch, radio): `#0078D4` with white. WinUI's dark theme uses the light accent with black. Noted, not scored separately: 4.5:1 holds | 10 | Decide with R5-W17's primary-button colours; one accent treatment for the dark theme | WS-10 (Fluent preset) | [R5-W17](#r5-w17) |
 
 ## Not scored from captures
 
-What this platform's captures cannot show, and who checks it on real hardware.
+What this platform's captures cannot show, and who checks it on real hardware. All are the owner's checks on the Windows 11 machine.
+
+- **Title bar, caption buttons, window frame, rounded corners and shadow.** No capture includes them.
+- **Mica.** The runner has no compositor; materials are drawn opaque. Check that the pane and command bar sit on Mica and that the content cards read on it.
+- **ClearType and fonts.** Windows Server 2025 renders Segoe UI here; Windows 11 should give Segoe UI Variable. Check the type ramp page for optical sizes.
+- **Scale factors.** Everything is 1x. Check 125%, 150% and 200%: borders stay 1 device pixel, the selection pill and glyphs stay sharp.
+- **A real contrast theme.** The high-contrast scenes simulate "more contrast" in Aluminium's own palette. Windows contrast themes (Aquatic, Desert, Dusk, Night sky) replace every colour with system colours; check that drawn controls follow them.
+- **Hover, pressed and animation.** A capture is still; hover and pressed states and the switch, toast and dialog transitions are not in any scene.
+- **Native menus.** The context menu is the system's and follows the system theme, not the app's (R5-W4).
+- **Accent colour.** The runner has the default `#0078D4`. Check a user-chosen accent, light and dark.
+
+## Wave-6 tasks
+
+One line per task. "Already routed" tasks were filed before this review; they are listed so failing rows can link them.
+
+- <a id="r5-w1"></a>**R5-W1 · WS-5 Win32 · already routed** (wave 5 phase 5b-7, PR #96, and PR #99's notes). Focus scroll-into-view timing: a control focused below the fold is scrolled into view before the next paint. Scene: `gallery.controls-focus-text`.
+- <a id="r5-w2"></a>**R5-W2 · WS-5 Win32 · already routed** (PR #99 "Wave-6 items"; `crates/aluminium-testkit/tests/preset_metrics.rs`). The drawn select grows to WinUI's 32 pt chevron area (it draws 27). Scenes: every scene with a select (`gallery`, `gallery.controls*`, `gallery.forms*`, `gallery.kit`, `showcase-settings`, `.general*`, `.appearance`, `showcase-notes.settings`, `.delete-toast`).
+- <a id="r5-w3"></a>**R5-W3 · WS-5 Win32 · already routed** (PR #99 "Wave-6 items"). Button, Select, TextInput, NumberInput and Slider heights (28 / 28 / 26 / 26 / 24) move to Fluent's 32. Scenes: all gallery control, form, layout and kit scenes; all `showcase-settings` scenes.
+- <a id="r5-w4"></a>**R5-W4 · WS-5 Win32 · already routed** (owner decision 2026-12-16: drawn menus by default in wave 6, `MenuPresentation {Auto, Drawn, Native}` in wire 13). Drawn Fluent menus and context menus; until then a native light menu shows in a dark app. Scene: `showcase-notes.context-menu`.
+- <a id="r5-w5"></a>**R5-W5 · WS-10 design kit (Fluent preset) with WS-5 Win32.** Selection on Windows: the accent pill on the selected navigation row and list row, a selected fill that can be seen (it is 1.05:1 in lists), and the pane's section header inset to the rows' icon edge. Scenes: every scene with a navigation pane or a list; with R5-W16's section gap it is what `gallery.text` and `gallery.dialogs-alert` lose their points to.
+- <a id="r5-w6"></a>**R5-W6 · WS-5 Win32, with WS-10 for `Section::enabled`.** Disabled states: a disabled switch that is on keeps a filled track and a visible knob; a disabled section dims its row labels. Scenes: `gallery`, `gallery.controls`, `gallery.controls-focus-buttons`, `gallery.kit`, `gallery.search`, `gallery.controls-high-contrast`, `showcase-settings.notifications-disabled`.
+- <a id="r5-w7"></a>**R5-W7 · WS-5 Win32.** The empty-state image does not draw (an 80 × 80 `Image` frame with nothing in it), leaving every empty state bottom-heavy. Scenes: `gallery.lists`, `gallery.lists-high-contrast`, `showcase-notes.empty-folder`, `.search`, `.search-empty`, `.no-selection`.
+- <a id="r5-w8"></a>**R5-W8 · WS-10 design kit (Field), with WS-5 Win32 for the field border.** A field in error is marked on the field (critical border) and by a glyph beside the message, so the error survives high contrast and colour blindness. Scored under criterion 6 in the normal scenes; in the two high-contrast scenes the red is dropped and the message is identical to help text, which also costs criteria 7 and 9 there. Scenes: `gallery.forms-error`, `gallery.forms-error-high-contrast`, `showcase-settings.advanced-errors`, `.advanced-reset-alert`, `.advanced-errors-high-contrast`.
+- <a id="r5-w9"></a>**R5-W9 · WS-10 design kit (Banner).** InfoBar anatomy on Windows: severity glyph, semibold title with regular message, close glyph; severities stay distinct in high contrast. Scenes: `gallery.feedback`, `gallery.feedback-toast`, `gallery.feedback-high-contrast`, `showcase-settings.accounts`.
+- <a id="r5-w10"></a>**R5-W10 · WS-10 design kit (Fluent preset, high contrast).** High contrast must not lower contrast: prominent-button label 3.2:1, selected pane row label 3.1:1 and icon 1.5:1 to 2.8:1, badge digits 3.6:1 (all in the high-contrast captures, all better or equal in the normal ones); alert, status bar and editor unchanged. Add these pairs to `Theme::contrast_issues`. Scenes: the five gallery high-contrast scenes, `showcase-notes.high-contrast`, `.delete-alert-high-contrast`, `showcase-settings.advanced-errors-high-contrast`.
+- <a id="r5-w11"></a>**R5-W11 · WS-5 Win32.** Text and number fields: a rest border that can be seen (1.1:1 today) with Fluent's bottom stroke, the 2 px accent stroke when focused, and Fluent spin buttons in place of the comctl32 up-down. Scenes: `gallery.controls-focus-text`, `gallery.forms*`, `gallery.layout*`, `gallery.dialogs-dialog*`, `showcase-settings.accounts*`, `.notifications*`, `.advanced-*`.
+- <a id="r5-w12"></a>**R5-W12 · WS-5 Win32.** Classic Win32 pieces that show through: the multi-line editor's black border and classic scroll bar, the status bar's boxed part, and the scroll gutter band beside every scrolling page. Scenes: all `showcase-notes` scenes; the gutter in every scrolling gallery and Settings scene.
+- <a id="r5-w13"></a>**R5-W13 · WS-4 core layout, with WS-7 visual/test for the capture size.** A split's content pane has a minimum width; at 1028 the nested split leaves it 24 pt and the text is cut. The Windows runner gives 1028 for a 1200 request: capture the inspector scene at a size the runner has. Also the missing divider between the nested sidebar and content (WS-10). Scenes: `gallery.navigation-inspector` (criterion 8 at zero), `gallery.navigation`.
+- <a id="r5-w14"></a>**R5-W14 · WS-10 design kit (Settings, Tabs).** Settings on Windows: the pane's name as the in-content page title, the Settings destination selected in the pane while it shows, and tabs drawn as a selector bar with an accent underline. Scenes: all 13 `showcase-settings` scenes, `showcase-notes.settings`, `showcase-notes.delete-toast`, `gallery.navigation*`.
+- <a id="r5-w15"></a>**R5-W15 · WS-7 visual/test.** `showcase-notes.delete-toast` captures the Settings page on Windows: Escape does not leave an in-app Settings page, so the note list the scene is about is never shown. Leave Settings by selecting the folder. Scenes: `showcase-notes.delete-toast`, `showcase-notes.settings`.
+- <a id="r5-w16"></a>**R5-W16 · WS-10 (example content: gallery and showcases; ListRow metrics in the Fluent preset).** Gallery sections stacked at 8 where the group gap is 24 (every gallery page; the one point that fails `gallery.text`, `gallery.dialogs-alert` and `gallery.dialogs-alert-destructive`); the controls matrix's columns at x 95 in three groups and 105 in Toggles; Lists page column split (318 against 326); two-line rows in 40 px; Design kit page's stacked headers and 40 px gap; Layout page's two fields with different leading edges; the unlabelled third progress bar; Accounts' card inside a card and orphaned button; Notes' header and body insets; the selected accent swatch in dark; "22 : 0". Scenes: every gallery scene but `gallery.compact`, `showcase-settings.accounts*`, `.appearance`, `.notifications*`, `showcase-notes*`.
+- <a id="r5-w17"></a>**R5-W17 · WS-5 Win32 (drawn dialogs), with WS-10 for the toast and the preset's dark accent.** One dialog panel: the dialog's scrim covers the command bar as the alert's does; the dialog takes the alert's radius, footer band and primary-button colours; a destructive alert button is marked; the toast's action looks like a button; one accent treatment in dark. Scenes: `gallery.dialogs-dialog`, `gallery.dialogs-dialog-high-contrast`, `gallery.dialogs-alert-destructive`, `gallery.feedback-toast`, `showcase-notes.delete-toast`.
