@@ -21,7 +21,7 @@ scene accounts
 
 scene accounts-banner-dismissed
   menu "View" "Accounts"
-  click "Dismiss"
+  click id accounts.banner.dismiss
   expect-absent "Sign In"
 
 scene notifications

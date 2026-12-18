@@ -14,6 +14,23 @@ use super::color::{Color, ColorToken};
 use super::tokens::{Elevation, Insets, Length, MetricToken, Shadow};
 use super::Theme;
 
+/// How a [`Banner`](crate::components::content::Banner) is put together.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[non_exhaustive]
+pub enum BannerAnatomy {
+    /// The app's icon if it gave one, a bold title over the message, a
+    /// border in the severity's colour and a titled dismiss button (macOS,
+    /// GNOME, the house style).
+    #[default]
+    Standard,
+    /// WinUI's `InfoBar` (R5-W9): the severity's glyph at the leading edge
+    /// (the app's icon replaces it), a semibold title beside a regular
+    /// message, the card's stroke as the border and a close glyph at the
+    /// trailing edge named by the dismiss title. The glyphs keep the
+    /// severities apart where colour cannot (high contrast).
+    InfoBar,
+}
+
 /// The interaction state a themed control is drawn in.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[non_exhaustive]
@@ -244,6 +261,8 @@ pub struct Components {
     pub search_field: ComponentStyle,
     /// An in-content banner (information, warning).
     pub banner: ComponentStyle,
+    /// How a banner is put together (see [`BannerAnatomy`]).
+    pub banner_anatomy: BannerAnatomy,
     /// A transient toast.
     pub toast: ComponentStyle,
     /// A small count or status badge.
@@ -295,6 +314,7 @@ impl Components {
             segment: s::segment(),
             search_field: s::search_field(),
             banner: s::banner(),
+            banner_anatomy: BannerAnatomy::Standard,
             toast: s::toast(),
             badge: s::badge(),
             dialog: s::dialog(),
@@ -321,6 +341,7 @@ impl Components {
         // R5-W8: a field in error has SystemFillColorCritical's border
         // (the text colour under high contrast).
         c.field_error = StateStyle::default().border(ColorToken::Danger, Length::Points(1.0));
+        c.banner_anatomy = BannerAnatomy::InfoBar;
         c
     }
 

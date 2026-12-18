@@ -773,6 +773,7 @@ fn accounts(p: Prefs) -> View {
                         }
                     })
                     .on_dismiss(move || p.banner_dismissed.set(true))
+                    .test_id("accounts.banner")
                     .into()
             })
             .into()

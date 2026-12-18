@@ -212,6 +212,8 @@ pub mod tags {
     pub const EMPTY_ACTION: &str = "empty.action";
     /// A banner's action button.
     pub const BANNER_ACTION: &str = "banner.action";
+    /// A banner's severity glyph (the InfoBar anatomy).
+    pub const BANNER_ICON: &str = "banner.icon";
     /// A banner's dismiss button.
     pub const BANNER_DISMISS: &str = "banner.dismiss";
     /// A progress view's label.
