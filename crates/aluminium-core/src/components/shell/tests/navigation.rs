@@ -1715,3 +1715,73 @@ fn the_settings_entry_opens_settings_from_the_keyboard_and_its_default_action() 
         "the default action opens settings"
     );
 }
+
+/// A tab bar follows a kit switched at run time (the theme playground's):
+/// Fluent's underline appears and goes with the kit (review r1 minor).
+#[test]
+fn a_tab_bar_follows_a_live_kit_switch() {
+    use crate::theme::ThemeScope;
+    let theme = signal(crate::theme::Theme::aluminium());
+    let current = signal(0u8);
+    let app = App::new().window(Window::new("t", move || {
+        ThemeScope::new(
+            theme,
+            Tabs::new(current)
+                .style(crate::components::shell::TabsStyle::Bar)
+                .tab(Tab::new(0, "One", || Text::new("one")))
+                .tab(Tab::new(1, "Two", || Text::new("two"))),
+        )
+        .into()
+    }));
+    let mut ui = mount(app, Platform::Windows, Caps::Full);
+    assert!(tagged(&ui, tags::TAB_INDICATOR).is_empty());
+    theme.set(crate::theme::Theme::fluent());
+    ui.flush();
+    assert_eq!(
+        tagged(&ui, tags::TAB_INDICATOR).len(),
+        2,
+        "Fluent's underline"
+    );
+    assert_eq!(tagged(&ui, tags::TAB).len(), 2);
+    theme.set(crate::theme::Theme::aluminium());
+    ui.flush();
+    assert!(tagged(&ui, tags::TAB_INDICATOR).is_empty());
+}
+
+/// Left and Right (and Up and Down) move along a tab bar, selecting and
+/// focusing the tab they reach, and wrap at the ends, as a radio group
+/// and WinUI's SelectorBar do (review r1 minor).
+#[test]
+fn arrow_keys_move_along_a_tab_bar() {
+    use crate::protocol::{Key, Modifiers};
+    let current = signal(0u8);
+    let app = move || {
+        App::new().window(Window::new("t", move || {
+            Tabs::new(current)
+                .style(crate::components::shell::TabsStyle::Bar)
+                .tab(Tab::new(0, "One", || Text::new("one")))
+                .tab(Tab::new(1, "Two", || Text::new("two")))
+                .tab(Tab::new(2, "Three", || Text::new("three")))
+                .into()
+        }))
+    };
+    for (platform, caps) in [
+        (Platform::Windows, Caps::Full),
+        (Platform::Linux, Caps::Full),
+    ] {
+        current.set(0);
+        let mut ui = mount(app(), platform, caps);
+        let tabs = tagged(&ui, tags::TAB);
+        ui.focus(tabs[0]);
+        ui.key_down(tabs[0], Key::ArrowRight, Modifiers::NONE);
+        assert_eq!(current.get(), 1, "{platform:?}");
+        assert_eq!(ui.focused(), Some(tabs[1]), "{platform:?}");
+        ui.key_down(tabs[1], Key::ArrowDown, Modifiers::NONE);
+        assert_eq!(current.get(), 2);
+        ui.key_down(tabs[2], Key::ArrowRight, Modifiers::NONE);
+        assert_eq!(current.get(), 0, "wraps");
+        ui.key_down(tabs[0], Key::ArrowLeft, Modifiers::NONE);
+        assert_eq!(current.get(), 2, "wraps back");
+        assert_eq!(ui.focused(), Some(tabs[2]));
+    }
+}

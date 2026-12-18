@@ -1363,10 +1363,12 @@ fn build_tabs<K: PartialEq + Clone + 'static>(tabs: Tabs<K>) -> View {
                 .into()
         }
         _ => {
-            let mut row = Row::new().gap(Space::Xxs);
-            // The current tab's underline, where the theme draws one.
-            let underline = untrack(|| {
-                use_theme().with(|t| {
+            // The current tab's underline, where the theme draws one: a
+            // memo read where the strip mounts, so a kit switched at run
+            // time redraws the strip (review r1 minor).
+            let theme = use_theme();
+            let underline = memo(move || {
+                theme.with(|t| {
                     let rest = t.components.tab_indicator.rest;
                     let height = rest.height?.resolve(t);
                     Some((
@@ -1376,75 +1378,16 @@ fn build_tabs<K: PartialEq + Clone + 'static>(tabs: Tabs<K>) -> View {
                     ))
                 })
             });
-            for tab in &tabs {
-                let key = tab.props.key.clone();
-                let key_sel = key.clone();
-                let selected = move || selection.with(|s| *s == key_sel);
-                let state = {
-                    let selected = selected.clone();
-                    move || {
-                        if selected() {
-                            ControlState::Selected
-                        } else {
-                            ControlState::Rest
-                        }
-                    }
-                };
-                let mut content = Row::new().gap(Space::Xs).align(Align::Center);
-                if let Some(icon) = tab.props.icon {
-                    content = content.child(crate::view::icon(icon));
-                }
-                let tab_view: View = match underline {
-                    None => content.child(Text::new(tab.props.title.clone())).into(),
-                    Some((width, height, radius)) => {
-                        // A semibold title on the current tab, as the
-                        // selector bar draws it.
-                        let title = tab.props.title.clone();
-                        let current = selected.clone();
-                        let content = content.child(crate::view::Dyn::new(move || {
-                            let weight = if current() {
-                                crate::theme::FontWeight::SEMIBOLD
-                            } else {
-                                crate::theme::FontWeight::REGULAR
-                            };
-                            Text::new(title.clone()).weight(weight).into()
-                        }));
-                        let mut line = Surface::new().height(height).a11y_hidden(true);
-                        line = match width {
-                            Some(w) => line.width(w),
-                            None => line.align_self(Align::Stretch),
-                        };
-                        line.el_mut()
-                            .push_static_prop(crate::protocol::Prop::CornerRadius(radius));
-                        let line = paint_component_in(line, |c| c.tab_indicator, state.clone());
-                        Column::new()
-                            .gap(Space::Xxs)
-                            .align(Align::Center)
-                            .child(content)
-                            .child(slot_tagged(line, tags::TAB_INDICATOR))
-                            .into()
-                    }
-                };
-                let surface = paint_component_in(
-                    Surface::new()
-                        .padding((Space::Md, Space::Xs))
-                        .a11y_role(AccessibilityRole::RadioButton)
-                        .a11y_label(tab.props.title.clone())
-                        .a11y_selected(selected)
-                        .on_click(move || selection.set(key.clone()))
-                        .child(tab_view),
-                    |c| c.tab,
-                    state,
-                );
-                row = row.child(slot_tagged(surface, tags::TAB));
-            }
-            // One choice of several, as the segmented strip is and as
-            // AppKit's own tabs are (radio buttons): the protocol has no
-            // tab roles.
-            Surface::new()
-                .a11y_role(AccessibilityRole::RadioGroup)
-                .a11y_label(label)
-                .child(row)
+            let metas: Rc<Vec<TabProps<K>>> = Rc::new(
+                tabs.iter()
+                    .map(|t| TabProps {
+                        key: t.props.key.clone(),
+                        title: t.props.title.clone(),
+                        icon: t.props.icon,
+                    })
+                    .collect(),
+            );
+            crate::view::Dyn::new(move || bar_strip(&metas, selection, &label, underline.get()))
                 .into()
         }
     };
@@ -1476,5 +1419,105 @@ fn build_tabs<K: PartialEq + Clone + 'static>(tabs: Tabs<K>) -> View {
         .gap(Space::Control)
         .child(strip)
         .child(body)
+        .into()
+}
+
+/// A tab bar: one tab per entry of `tabs`, with the theme's `underline`
+/// under the current one when it draws one. Left and Right (Up and Down
+/// too) move to the previous or next tab, select it and focus it, as
+/// WinUI's SelectorBar and a radio group do (review r1 minor).
+fn bar_strip<K: PartialEq + Clone + 'static>(
+    tabs: &Rc<Vec<TabProps<K>>>,
+    selection: Signal<K>,
+    label: &str,
+    underline: Option<(Option<f32>, f32, f32)>,
+) -> View {
+    let mut row = Row::new().gap(Space::Xxs);
+    let handles: Rc<Vec<crate::FocusHandle>> =
+        Rc::new(tabs.iter().map(|_| crate::FocusHandle::new()).collect());
+    for (index, tab) in tabs.iter().enumerate() {
+        let key = tab.key.clone();
+        let key_sel = key.clone();
+        let selected = move || selection.with(|s| *s == key_sel);
+        let state = {
+            let selected = selected.clone();
+            move || {
+                if selected() {
+                    ControlState::Selected
+                } else {
+                    ControlState::Rest
+                }
+            }
+        };
+        let mut content = Row::new().gap(Space::Xs).align(Align::Center);
+        if let Some(icon) = tab.icon {
+            content = content.child(crate::view::icon(icon));
+        }
+        let tab_view: View = match underline {
+            None => content.child(Text::new(tab.title.clone())).into(),
+            Some((width, height, radius)) => {
+                // A semibold title on the current tab, as the
+                // selector bar draws it.
+                let title = tab.title.clone();
+                let current = selected.clone();
+                let content = content.child(crate::view::Dyn::new(move || {
+                    let weight = if current() {
+                        crate::theme::FontWeight::SEMIBOLD
+                    } else {
+                        crate::theme::FontWeight::REGULAR
+                    };
+                    Text::new(title.clone()).weight(weight).into()
+                }));
+                let mut line = Surface::new().height(height).a11y_hidden(true);
+                line = match width {
+                    Some(w) => line.width(w),
+                    None => line.align_self(Align::Stretch),
+                };
+                line.el_mut()
+                    .push_static_prop(crate::protocol::Prop::CornerRadius(radius));
+                let line = paint_component_in(line, |c| c.tab_indicator, state.clone());
+                Column::new()
+                    .gap(Space::Xxs)
+                    .align(Align::Center)
+                    .child(content)
+                    .child(slot_tagged(line, tags::TAB_INDICATOR))
+                    .into()
+            }
+        };
+        let surface = paint_component_in(
+            Surface::new()
+                .padding((Space::Md, Space::Xs))
+                .a11y_role(AccessibilityRole::RadioButton)
+                .a11y_label(tab.title.clone())
+                .a11y_selected(selected)
+                .on_click(move || selection.set(key.clone()))
+                .focus_handle(&handles[index])
+                .on_key_press({
+                    let (tabs, handles) = (tabs.clone(), handles.clone());
+                    move |k, modifiers| {
+                        let step: isize = match k {
+                            Key::ArrowLeft | Key::ArrowUp if modifiers.is_empty() => -1,
+                            Key::ArrowRight | Key::ArrowDown if modifiers.is_empty() => 1,
+                            _ => return false,
+                        };
+                        let count = tabs.len() as isize;
+                        let next = (index as isize + step).rem_euclid(count) as usize;
+                        selection.set(tabs[next].key.clone());
+                        handles[next].focus();
+                        true
+                    }
+                })
+                .child(tab_view),
+            |c| c.tab,
+            state,
+        );
+        row = row.child(slot_tagged(surface, tags::TAB));
+    }
+    // One choice of several, as the segmented strip is and as AppKit's
+    // own tabs are (radio buttons): the protocol has no tab roles.
+    Surface::new()
+        .a11y_role(AccessibilityRole::RadioGroup)
+        .a11y_label(label)
+        .child(row)
         .into()
 }
