@@ -131,6 +131,11 @@ pub struct ComponentStyle {
     pub focused: StateStyle,
     pub disabled: StateStyle,
     pub selected: StateStyle,
+    /// Over `disabled`, when the control is also "on" (a disabled switch
+    /// or checkbox that is on). Empty by default, so `disabled` applies
+    /// alone; Fluent sets it so a disabled switch that is on keeps a
+    /// filled track and a visible knob (wave 5 R5-W6).
+    pub selected_disabled: StateStyle,
 }
 
 impl ComponentStyle {
@@ -303,6 +308,7 @@ impl Components {
     /// the field 40 (wave 5 R5-W3, phase 5d-1).
     pub fn fluent() -> Components {
         let mut components = Components::standard();
+        fluent::switch(&mut components);
         for field in [&mut components.text_field, &mut components.search_field] {
             if let Some(padding) = field.rest.padding.as_mut() {
                 padding.top = Length::Points(0.0);
@@ -362,6 +368,42 @@ impl StateStyle {
             self.width.map(|w| w.resolve(theme)),
             self.height.map(|h| h.resolve(theme)),
         )
+    }
+}
+
+/// What Windows 11 draws differently from [`Components::standard`].
+mod fluent {
+    use super::*;
+    use crate::protocol::Rgba;
+
+    /// WinUI's `ToggleSwitch` disabled states (wave 5 R5-W6). Off: the
+    /// track's outline and the knob in `ControlStrongStrokeColorDisabled`
+    /// (a 1.05:1 fill would hide the knob). On: the track filled with
+    /// `AccentFillColorDisabled`, no outline, the knob in
+    /// `TextOnAccentFillColorDisabled`, so it still reads as on.
+    pub(super) fn switch(components: &mut Components) {
+        let strong_disabled = Color::Adaptive {
+            light: Rgba::new(0, 0, 0, 55),
+            dark: Rgba::new(255, 255, 255, 40),
+        };
+        let clear = Color::Rgba(Rgba::new(0, 0, 0, 0));
+        let track = &mut components.switch;
+        track.disabled = track
+            .disabled
+            .background(clear)
+            .border(strong_disabled, MetricToken::StrokeRegular);
+        track.selected_disabled = StateStyle::default()
+            .background(strong_disabled)
+            .border(clear, MetricToken::StrokeRegular);
+        let knob = &mut components.switch_thumb;
+        knob.disabled = knob
+            .disabled
+            .background(strong_disabled)
+            .border(clear, MetricToken::StrokeRegular);
+        knob.selected_disabled = StateStyle::default().background(Color::Adaptive {
+            light: Rgba::rgb(255, 255, 255),
+            dark: Rgba::new(255, 255, 255, 135),
+        });
     }
 }
 
