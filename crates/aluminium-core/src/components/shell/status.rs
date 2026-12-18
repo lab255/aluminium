@@ -6,7 +6,7 @@ use crate::components::layout::ControlSizeScope;
 use crate::protocol::ControlSize;
 use crate::style::Align;
 use crate::theme::{
-    use_theme, ColorToken, ComponentStyle, Insets, Platform, Space, StateStyle, TextRole,
+    use_theme, ColorToken, ComponentStyle, Insets, Length, Platform, Space, StateStyle, TextRole,
 };
 use crate::view::{Column, Row, Spacer, Surface, Text, View};
 
@@ -107,7 +107,23 @@ impl From<StatusBar> for View {
                 .border_width
                 .map_or(0.0, |w| w.resolve(t))
         });
-        let divider = paint_component(Surface::new().height(hairline), |c| {
+        // The divider takes its line from the top padding, so the bar is
+        // as tall, and its text sits where it did, as when the border was
+        // drawn over the padding.
+        let inset = theme.with(|t| {
+            let xs = t.space(Space::Xs);
+            if xs > 0.0 {
+                (xs - hairline).max(0.0) / xs
+            } else {
+                0.0
+            }
+        });
+        let padding = Insets {
+            top: Length::Space(Space::Xs, inset),
+            ..Insets::from((Space::RowInsetHorizontal, Space::Xs))
+        };
+        // Decoration only: assistive tools see the bar's content alone.
+        let divider = paint_component(Surface::new().height(hairline).a11y_hidden(true), |c| {
             ComponentStyle::new(StateStyle {
                 background: c.toolbar.rest.border,
                 ..StateStyle::default()
@@ -116,13 +132,7 @@ impl From<StatusBar> for View {
         let surface = paint_component(
             Surface::new()
                 .hidden(move || theme.with(|t| !shown_on(t.idiom.platform)))
-                .child(
-                    Column::new().child(divider).child(
-                        Surface::new()
-                            .padding(Insets::from((Space::RowInsetHorizontal, Space::Xs)))
-                            .child(row),
-                    ),
-                ),
+                .child(Column::new().child(divider).child(row.padding(padding))),
             |c| {
                 let mut bar = c.toolbar;
                 bar.rest.border = None;
