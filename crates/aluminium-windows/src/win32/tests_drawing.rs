@@ -1325,7 +1325,10 @@ fn an_overlay_thumb_dragged_its_whole_track_reaches_the_end() {
 /// over the window stays above it, and it takes no input there.
 #[test]
 fn an_overlay_thumb_stays_under_a_dialogs_scrim() {
-    use windows::Win32::UI::WindowsAndMessaging::{GetWindow, WindowFromPoint, GW_HWNDPREV};
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetCapture;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindow, SendMessageW, WindowFromPoint, GW_HWNDPREV, WM_LBUTTONDOWN,
+    };
     let _serial = serial();
     let mut driver = start_themed(WindowAppearance::Light, || {
         Column::new()
@@ -1362,7 +1365,13 @@ fn an_overlay_thumb_stays_under_a_dialogs_scrim() {
             Some(bar),
             "the thumb left its scroll view"
         );
-        assert_ne!(WindowFromPoint(mid), bar, "the thumb is above the scrim");
+        assert_ne!(
+            WindowFromPoint(mid),
+            bar,
+            "the thumb is hit through the scrim"
+        );
+        SendMessageW(bar, WM_LBUTTONDOWN, None, None);
+        assert_ne!(GetCapture(), bar, "a press under the scrim started a drag");
     }
 }
 
@@ -1477,11 +1486,19 @@ fn a_bordered_surface_filling_the_window_keeps_all_its_sides() {
         let shot = Shot::take(driver);
         let (w, h) = shot.size;
         let red = Rgba::rgb(200, 0, 0);
+        // The surface's own frame: it reaches the window's sides and
+        // bottom (its top may sit under the window's top inset).
+        let r = shot.rect(driver.hwnd(nth(driver, WidgetKind::Surface, 0)).unwrap());
+        assert!(
+            r.left <= 0 && r.right >= w && r.bottom >= h,
+            "{what}: the surface {r:?} does not fill the {w}x{h} window"
+        );
+        let (mid_x, mid_y) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
         for (x, y, edge) in [
-            (w / 2, 0, "top"),
-            (w / 2, h - 1, "bottom"),
-            (0, h / 2, "left"),
-            (w - 1, h / 2, "right"),
+            (mid_x, r.top.max(0), "top"),
+            (mid_x, r.bottom.min(h) - 1, "bottom"),
+            (r.left.max(0), mid_y, "left"),
+            (r.right.min(w) - 1, mid_y, "right"),
         ] {
             assert!(
                 apart(shot.at(x, y), (red.r, red.g, red.b)) < 40,
