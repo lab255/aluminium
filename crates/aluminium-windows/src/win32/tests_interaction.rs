@@ -1374,6 +1374,12 @@ fn controls_get_the_size_windows_measures_for_them() {
     for kind in [WidgetKind::Button, WidgetKind::Checkbox] {
         let id = nth(&driver, kind, 0);
         let (w, h) = ideal_size(driver.hwnd(id).unwrap());
+        // A button is at least Fluent's 32 points tall (wave 5 R5-W3,
+        // phase 5d-1); its width, and a checkbox, are as Windows measures.
+        let h = match kind {
+            WidgetKind::Button => h.max(px(super::metrics::FLUENT_CONTROL_HEIGHT)),
+            _ => h,
+        };
         let frame = driver.snapshot(id).unwrap().frame;
         // The frame is the control's own ideal size (a pixel of rounding
         // each way), not the core's AppKit-derived default chrome.

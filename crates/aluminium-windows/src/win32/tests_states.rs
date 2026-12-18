@@ -179,7 +179,9 @@ fn scroll_to_visible_reveals_a_text_fields_whole_chrome() {
     let _serial = serial();
     let handle = FocusHandle::new();
     let target = handle.clone();
-    let mut driver = start(window(move || {
+    // The themed tier (an editor inside a field's chrome); `start` pins
+    // the native one.
+    let app = window(move || {
         let handle = target.clone();
         let mut rows = Column::new();
         for i in 0..20 {
@@ -196,11 +198,27 @@ fn scroll_to_visible_reveals_a_text_fields_whole_chrome() {
             .child(Button::new("Reveal").on_click(move || reveal.scroll_to_visible()))
             .child(Scroll::new(rows).height(200.0))
             .into()
+    })
+    .theme(ThemeSource::computed(|| {
+        use_theme().with(|t| t.clone().with_control_style(ControlStyle::Themed))
     }));
+    let mut driver = super::driver::Win32TestDriver::new(app).expect("start the Win32 backend");
+    driver.pump(SETTLE);
     let scroll = nth(&driver, WidgetKind::Scroll, 0);
     let editor = driver.hwnd(nth(&driver, WidgetKind::TextInput, 0)).unwrap();
     // SAFETY: a plain query on a live window.
     let field = unsafe { GetParent(editor) }.unwrap();
+    assert!(
+        driver
+            .session()
+            .shared
+            .state
+            .borrow()
+            .widgets
+            .values()
+            .any(|w| w.hwnd == field && w.field_chrome),
+        "the editor is not in a field's chrome"
+    );
     let view = screen_rect(driver.hwnd(scroll).unwrap());
     assert!(
         screen_rect(field).top >= view.bottom,
