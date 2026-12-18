@@ -409,9 +409,11 @@ fn native_exceptions_are_explicit_and_only_for_the_platform_preset() {
         ColorToken::SecondaryLabel,
         ColorToken::WindowBackground
     ));
-    let kit = DesignKit::new("System accent")
-        .accent(Accent::System)
-        .build();
+    // Built for Linux whatever the host: the kit is compared with
+    // Adwaita's pair and checked as Linux (on Windows a system-accent kit
+    // takes the system's text-on-accent colour instead).
+    let system_accent = DesignKit::new("System accent").accent(Accent::System);
+    let kit = system_accent.build_for(Platform::Linux);
     assert_eq!(
         Color::Token(ColorToken::OnAccent).terminal(&kit, false),
         Color::Token(ColorToken::OnAccent).terminal(&Theme::adwaita(), false),
@@ -423,6 +425,16 @@ fn native_exceptions_are_explicit_and_only_for_the_platform_preset() {
         .issues
         .iter()
         .any(|i| i.foreground == ColorToken::OnAccent && i.background == ColorToken::Accent));
+    // And on every platform, its own: a kit never claims its preset's
+    // exceptions, whatever colours it shares with the preset.
+    for platform in [Platform::MacOS, Platform::Linux, Platform::Windows] {
+        let report = system_accent.build_for(platform).contrast_report(platform);
+        assert!(
+            report.native_exceptions.is_empty(),
+            "{platform:?}: {:?}",
+            report.native_exceptions
+        );
+    }
 }
 
 /// The contrast check composites translucent colours before measuring, so

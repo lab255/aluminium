@@ -290,7 +290,8 @@ impl Severity {
 
 impl From<Banner> for View {
     fn from(banner: Banner) -> View {
-        let anatomy = use_theme().with(|t| t.components.banner_anatomy);
+        let anatomy =
+            crate::reactive::untrack(|| use_theme().with(|t| t.components.banner_anatomy));
         match anatomy {
             crate::theme::BannerAnatomy::InfoBar => info_bar(banner),
             _ => standard_banner(banner),
@@ -374,9 +375,9 @@ fn info_bar(banner: Banner) -> View {
     let theme = use_theme();
     // The glyph is the height of the title's line, as InfoBar's 16px icon
     // beside its 20px line.
-    let body = theme.type_style(TextRole::Body);
+    let body = crate::reactive::untrack(|| theme.type_style(TextRole::Body));
     let glyph_size = body.size + 2.0; // InfoBar's 16px icon beside 14px text: no token
-    let target = theme.with(|t| t.layout.min_hit_target);
+    let target = crate::reactive::untrack(|| theme.with(|t| t.layout.min_hit_target));
     let mut row = Row::new().align(Align::Start).gap(Space::Control);
     let glyph: View = match props.icon {
         Some(icon) => Image::symbol(icon)
@@ -399,11 +400,11 @@ fn info_bar(banner: Banner) -> View {
         tags::BANNER_ICON,
     ));
     // A semibold title over a regular message.
-    let mut text = Column::new()
-        .grow()
-        .min_width(0.0)
-        .gap(Space::Xxs)
-        .child(Text::new(props.title.clone()).text_style(TextRole::Headline));
+    let mut text = Column::new().grow().gap(Space::Xxs).child(
+        Text::new(props.title.clone())
+            .text_style(TextRole::Headline)
+            .wrap(),
+    );
     if let Some(message) = props.message {
         text = text.child(Text::new(message).text_style(TextRole::Body).wrap());
     }

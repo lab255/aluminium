@@ -16,7 +16,7 @@ window "Accounts"
           list-item "Work, ada@work.example" selected
             image "Needs sign-in"
           list-item "Family, fam@example.com"
-      button "Add Account…"
+        button "Add Account…"
       text "Selected account"
       text "Display name"
       text-field "Display name" value="Work"

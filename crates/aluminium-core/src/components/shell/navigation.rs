@@ -261,7 +261,7 @@ impl<K: Eq + Hash + Clone + 'static> From<Sidebar<K>> for View {
         // Choosing a destination leaves a settings page shown in its place
         // (choosing one of the settings' own panes does not).
         let in_settings = crate::reactive::use_context::<super::settings::InSettings>().is_some();
-        let windows = use_theme().with(|t| t.idiom.platform == Platform::Windows);
+        let windows = untrack(|| use_theme().with(|t| t.idiom.platform == Platform::Windows));
         // While the settings page shows, Windows' pane shows Settings as
         // the selected destination and no other (R5-W14); the selection
         // itself is kept for when the page closes.
@@ -294,9 +294,11 @@ impl<K: Eq + Hash + Clone + 'static> From<Sidebar<K>> for View {
         let mut column = Column::new().gap(Space::SectionHeader).padding(Space::Xs);
         // Windows' navigation pane starts a section header at its rows'
         // icon edge (R5-W5): the list's inset plus a row's.
-        let header_inset = use_theme().with(|t| {
-            (t.idiom.platform == Platform::Windows)
-                .then(|| t.space(Space::Xxs) + t.space(Space::Sm))
+        let header_inset = untrack(|| {
+            use_theme().with(|t| {
+                (t.idiom.platform == Platform::Windows)
+                    .then(|| t.space(Space::Xxs) + t.space(Space::Sm))
+            })
         });
         for section in sections {
             if let Some(title) = &section.title {
@@ -1151,10 +1153,11 @@ fn settings_pane_item(title: String, open: Signal<bool>) -> View {
             untrack(|| open.set(true));
         }
     });
-    let mut row = ListRowProps::new(title);
+    let mut row = ListRowProps::new(title.clone());
     row.icon = Some(crate::protocol::Icon::Settings.into());
     row.test_id = Some("sidebar.settings".into());
     let list = List::from_items(vec![ListItem::new((), row)])
+        .label(title)
         .selection(selected)
         .style(ListStyle::Sidebar)
         .sizing(ListSizing::FitContent);
@@ -1360,14 +1363,16 @@ fn build_tabs<K: PartialEq + Clone + 'static>(tabs: Tabs<K>) -> View {
         _ => {
             let mut row = Row::new().gap(Space::Xxs);
             // The current tab's underline, where the theme draws one.
-            let underline = use_theme().with(|t| {
-                let rest = t.components.tab_indicator.rest;
-                let height = rest.height?.resolve(t);
-                Some((
-                    rest.width.map(|w| w.resolve(t)),
-                    height,
-                    rest.radius.map_or(0.0, |r| r.resolve(t)),
-                ))
+            let underline = untrack(|| {
+                use_theme().with(|t| {
+                    let rest = t.components.tab_indicator.rest;
+                    let height = rest.height?.resolve(t);
+                    Some((
+                        rest.width.map(|w| w.resolve(t)),
+                        height,
+                        rest.radius.map_or(0.0, |r| r.resolve(t)),
+                    ))
+                })
             });
             for tab in &tabs {
                 let key = tab.props.key.clone();

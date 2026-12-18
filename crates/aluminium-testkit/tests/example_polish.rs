@@ -91,7 +91,9 @@ const KNOWN: &[Known] = &[
     Known {
         example: "crud-rs",
         assertion: "spacing_on_scale",
-        contains: "and Label #17 \"No Contact Selected\"",
+        // By the label's text, not its id: a Fluent list row's selection
+        // pill (5d-2) is a widget, which shifts the Windows ids.
+        contains: "\"No Contact Selected\" [[",
     },
     Known {
         example: "colors-rs",
