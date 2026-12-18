@@ -987,7 +987,8 @@ pub(super) const TOGGLE_MARGIN: f32 = 3.0;
 
 /// The switch's width, in points. The core lays a themed switch out at the
 /// native one's width, and a child window cannot draw outside its parent:
-/// this is as wide as the Fluent preset's themed track.
+/// this holds the track with its focus ring (40 + 2 × 3) and a themed
+/// track up to 48 wide (the Fluent preset's is 40, as WinUI's).
 pub(super) const TOGGLE_WIDTH: f32 = 48.0;
 
 /// What a toggle switch shows.
