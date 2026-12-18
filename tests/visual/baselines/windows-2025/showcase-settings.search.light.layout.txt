@@ -2,75 +2,78 @@ platform accent #0078D4
 window 1 "General" 820x600
   Surface #1 [0,0 320x600]
     Scroll #2 [0,0 320x600]
-      Surface #3 [4,4 295x40]
-        Surface #4 [2,2 291x36]
+      Surface #3 [4,4 312x40]
+        Surface #4 [2,2 308x36]
           Shape #5 [8,10 16x16]
-          Label #6 "Notifications" [32,9 251x19]
-  Scroll #19 [321,0 499x600]
-    Label #20 "Startup" [24,24 54x19]
-    Surface #21 [24,24 0x0] hidden
-    Surface #22 [24,49 434x68]
-    Label #23 "Language" [24,24 0x0] hidden
-    Label #24 "Language" [40,51 0x0] hidden
-    Label #25 "Language" [40,73 62x19]
-    Surface #26 [351,67 91x32]
-      Label #27 "English" [12,7 45x19]
-      Shape #28 [65,9 14x14]
-    Divider #29 [24,117 0x0] hidden
-    Surface #30 [24,121 434x68]
-    Label #31 "Start page" [24,24 0x0] hidden
-    Label #32 "Start page" [40,123 0x0] hidden
-    Label #33 "Start page" [40,146 65x19]
-    Surface #34 [255,139 187x32]
-      Surface #35 [2,5 63x23]
-        Label #36 "Home" [12,2 39x19]
-      Surface #37 [65,5 67x23]
-        Label #38 "Recent" [12,2 43x19]
-      Surface #39 [132,5 53x23]
-        Label #40 "New" [12,2 29x19]
-    Divider #41 [24,189 0x0] hidden
-    Surface #42 [24,193 434x74]
-    Label #43 "Open at login" [24,24 0x0] hidden
-    Label #44 "Open at login" [40,193 0x0] hidden
-    Label #45 "Open at login" [40,212 86x19]
-    Surface #46 [394,209 48x24]
-      Surface #47 [0,0 48x24]
-        Surface #48 [26,2 20x20]
-    Label #49 "Start in the background when you sign in." [40,235 402x16]
-    Label #50 "Start in the background when you sign in." [24,24 0x0] hidden
-    Label #51 "Updates" [24,297 60x19]
-    Surface #52 [24,24 0x0] hidden
-    Surface #53 [24,322 434x68]
-    Label #54 "Check automatically" [24,24 0x0] hidden
-    Label #55 "Check automatically" [40,328 0x0] hidden
-    Label #56 "Check automatically" [40,347 124x19]
-    Surface #57 [394,344 48x24]
-      Surface #58 [0,0 48x24]
-        Surface #59 [26,2 20x20]
-    Divider #60 [24,390 0x0] hidden
-    Surface #61 [24,394 434x109]
-    Label #62 "Channel" [24,24 0x0] hidden
-    Label #63 "Channel" [40,394 0x0] hidden
-    Label #64 "Channel" [40,440 52x19]
-    Surface #65 [368,410 74x77]
-      Surface #66 [0,0 74x20]
-        Surface #67 [0,0 20x20]
-          Shape #68 [0,0 20x20]
-        Label #69 "Stable" [28,1 39x19]
-      Surface #70 [0,28 74x20]
-        Surface #71 [0,0 20x20]
-          Shape #72 [0,0 0x0] hidden
-        Label #73 "Beta" [28,1 29x19]
-      Surface #74 [0,56 74x21]
-        Surface #75 [0,0 20x21]
-          Shape #76 [0,0 0x0] hidden
-        Label #77 "Nightly" [28,1 46x19]
-    Divider #78 [24,503 0x0] hidden
-    Surface #79 [24,507 434x68]
-    Label #80 "Last checked" [24,24 0x0] hidden
-    Label #81 "Last checked" [40,509 0x0] hidden
-    Label #82 "Last checked" [40,531 80x19]
-    Label #83 "Today, 09:41" [262,531 77x19]
-    Surface #84 [347,525 95x32]
-      Label #85 "Check Now" [12,6 71x19]
-    Label #86 "Updates are downloaded in the background." [40,581 236x16]
+          Label #6 "Notifications" [32,9 268x19]
+          Surface #7 [0,10 3x16]
+  Divider #24 [320,0 1x600]
+  Scroll #25 [321,0 499x600]
+    Label #26 "General" [24,24 451x37]
+    Label #27 "Startup" [24,69 54x19]
+    Surface #28 [24,69 0x0] hidden
+    Surface #29 [24,94 451x68]
+    Label #30 "Language" [24,69 0x0] hidden
+    Label #31 "Language" [40,96 0x0] hidden
+    Label #32 "Language" [40,118 62x19]
+    Surface #33 [368,112 91x32]
+      Label #34 "English" [12,7 45x19]
+      Shape #35 [65,9 14x14]
+    Divider #36 [24,162 0x0] hidden
+    Surface #37 [24,166 451x68]
+    Label #38 "Start page" [24,69 0x0] hidden
+    Label #39 "Start page" [40,168 0x0] hidden
+    Label #40 "Start page" [40,191 65x19]
+    Surface #41 [272,184 187x32]
+      Surface #42 [2,5 63x23]
+        Label #43 "Home" [12,2 39x19]
+      Surface #44 [65,5 67x23]
+        Label #45 "Recent" [12,2 43x19]
+      Surface #46 [132,5 53x23]
+        Label #47 "New" [12,2 29x19]
+    Divider #48 [24,234 0x0] hidden
+    Surface #49 [24,238 451x74]
+    Label #50 "Open at login" [24,69 0x0] hidden
+    Label #51 "Open at login" [40,238 0x0] hidden
+    Label #52 "Open at login" [40,257 86x19]
+    Surface #53 [411,254 48x24]
+      Surface #54 [0,0 48x24]
+        Surface #55 [26,2 20x20]
+    Label #56 "Start in the background when you sign in." [40,280 419x16]
+    Label #57 "Start in the background when you sign in." [24,69 0x0] hidden
+    Label #58 "Updates" [24,342 60x19]
+    Surface #59 [24,69 0x0] hidden
+    Surface #60 [24,367 451x68]
+    Label #61 "Check automatically" [24,69 0x0] hidden
+    Label #62 "Check automatically" [40,373 0x0] hidden
+    Label #63 "Check automatically" [40,392 124x19]
+    Surface #64 [411,389 48x24]
+      Surface #65 [0,0 48x24]
+        Surface #66 [26,2 20x20]
+    Divider #67 [24,435 0x0] hidden
+    Surface #68 [24,439 451x109]
+    Label #69 "Channel" [24,69 0x0] hidden
+    Label #70 "Channel" [40,439 0x0] hidden
+    Label #71 "Channel" [40,485 52x19]
+    Surface #72 [385,455 74x77]
+      Surface #73 [0,0 74x20]
+        Surface #74 [0,0 20x20]
+          Shape #75 [0,0 20x20]
+        Label #76 "Stable" [28,1 39x19]
+      Surface #77 [0,28 74x20]
+        Surface #78 [0,0 20x20]
+          Shape #79 [0,0 0x0] hidden
+        Label #80 "Beta" [28,1 29x19]
+      Surface #81 [0,56 74x21]
+        Surface #82 [0,0 20x21]
+          Shape #83 [0,0 0x0] hidden
+        Label #84 "Nightly" [28,1 46x19]
+    Divider #85 [24,548 0x0] hidden
+    Surface #86 [24,552 451x68]
+    Label #87 "Last checked" [24,69 0x0] hidden
+    Label #88 "Last checked" [40,554 0x0] hidden
+    Label #89 "Last checked" [40,576 80x19]
+    Label #90 "Today, 09:41" [279,576 77x19]
+    Surface #91 [364,570 95x32]
+      Label #92 "Check Now" [12,6 71x19]
+    Label #93 "Updates are downloaded in the background." [40,626 236x16]
