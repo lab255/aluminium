@@ -45,9 +45,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, GetClientRect, GetCursorPos, GetParent, GetPropW, GetWindow,
     GetWindowRect, IsWindowVisible, RemovePropW, SendMessageW, SetPropW, SetWindowPos, GW_HWNDPREV,
-    HWND_TOP, SET_WINDOW_POS_FLAGS, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOZORDER, SWP_SHOWWINDOW, WINDOW_EX_STYLE, WM_CAPTURECHANGED, WM_ERASEBKGND,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WS_CHILD, WS_CLIPSIBLINGS,
+    HTTRANSPARENT, HWND_TOP, SET_WINDOW_POS_FLAGS, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, WINDOW_EX_STYLE, WM_CAPTURECHANGED, WM_ERASEBKGND,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST, WM_PAINT, WS_CHILD, WS_CLIPSIBLINGS,
 };
 
 /// The indicator's window class.
@@ -410,6 +410,15 @@ pub(super) fn destroy(indicator: HWND) {
     }
 }
 
+/// Whether scroll view `id` lies behind a modal surface, so its thumb takes
+/// no input.
+fn covered(shared: &Shared, id: WidgetId) -> bool {
+    shared
+        .state
+        .try_borrow()
+        .is_ok_and(|st| super::keyboard::behind_modal(&st, id))
+}
+
 /// Window procedure for indicators.
 pub(super) unsafe extern "system" fn indicator_proc(
     hwnd: HWND,
@@ -435,6 +444,9 @@ fn indicator_message(
     };
     match msg {
         WM_ERASEBKGND => Some(LRESULT(1)),
+        // Behind a modal surface (a dialog's scrim) the thumb is covered:
+        // the pointer passes through it to what the scrim does with it.
+        WM_NCHITTEST if covered(shared, id) => Some(LRESULT(HTTRANSPARENT as isize)),
         WM_PAINT => {
             let palette = super::procs::palette_at(&shared.state.borrow(), hwnd);
             let mut ps = PAINTSTRUCT::default();
@@ -452,7 +464,7 @@ fn indicator_message(
         }
         WM_LBUTTONDOWN => {
             let (target, kind) = target?;
-            if !super::procs::usable(target) {
+            if !super::procs::usable(target) || covered(shared, id) {
                 return Some(LRESULT(0));
             }
             let mut p = POINT::default();
