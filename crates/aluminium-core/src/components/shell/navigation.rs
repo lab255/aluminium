@@ -718,6 +718,11 @@ fn pane_slot(slot: &Slot, width: Signal<f32>) -> View {
     })
 }
 
+/// The narrowest a split's content is drawn beside an inspector, before
+/// the inspector hides (R5-W13): the width WinUI's two-pane guidance gives
+/// a content pane, and room for a title and a few words a line.
+const CONTENT_MIN_WIDTH: f32 = 240.0;
+
 fn build_split(split: NavigationSplit) -> View {
     let NavigationSplit {
         props,
@@ -736,28 +741,47 @@ fn build_split(split: NavigationSplit) -> View {
     // it. Until the first layout, before anything is drawn, a pane is
     // taken to have its ideal width and the content the rest.
     let extent = use_pane_width().get_untracked();
+    let beside = |w: Signal<f32>| match w.get_untracked() {
+        w if w > 0.0 => w + SPLIT_DIVIDER_THICKNESS,
+        _ => 0.0,
+    };
     let ideal = |w: WidthRange| w.ideal.clamp(w.min, w.max.max(w.min));
-    let inspector_shown = inspector.as_ref().map(|inspector| {
-        let below = inspector.props.collapse_below;
-        let hidden = memo(move || size.get().width < below);
-        (
-            ideal(inspector.props.width.unwrap_or(sidebar_width)),
-            hidden,
-        )
-    });
     let sidebar_pane = signal(if compact.get_untracked() {
         0.0
     } else {
         ideal(width)
     });
+    // Beside an inspector, the content and the inspector together, as
+    // layout shows them.
+    let beside_sidebar = signal((extent - beside(sidebar_pane)).max(0.0));
+    // The content's minimum beside an inspector (R5-W13).
+    let content_min = width.min.max(CONTENT_MIN_WIDTH);
+    let inspector_shown = inspector.as_ref().map(|inspector| {
+        let below = inspector.props.collapse_below;
+        let side = ideal(inspector.props.width.unwrap_or(sidebar_width));
+        // Hidden below its window width, and where the split itself is too
+        // narrow for it: with the sidebar at its minimum, the content
+        // would be narrower than its own (a nested split, R5-W13).
+        let hidden = memo(move || {
+            let shown_sidebar = sidebar_pane.get();
+            let split = beside_sidebar.get()
+                + match shown_sidebar {
+                    w if w > 0.0 => w + SPLIT_DIVIDER_THICKNESS,
+                    _ => 0.0,
+                };
+            let sidebar = match compact.get() {
+                true => 0.0,
+                false => width.min + SPLIT_DIVIDER_THICKNESS,
+            };
+            size.get().width < below
+                || split < sidebar + content_min + SPLIT_DIVIDER_THICKNESS + side
+        });
+        (side, hidden)
+    });
     let inspector_pane = signal(match inspector_shown {
         Some((width, hidden)) if !hidden.get_untracked() => width,
         _ => 0.0,
     });
-    let beside = |w: Signal<f32>| match w.get_untracked() {
-        w if w > 0.0 => w + SPLIT_DIVIDER_THICKNESS,
-        _ => 0.0,
-    };
     let content_pane = signal((extent - beside(sidebar_pane) - beside(inspector_pane)).max(0.0));
     // With a detail: whether it is shown stacked over the content.
     let detail_shown = detail
@@ -972,7 +996,7 @@ fn build_split(split: NavigationSplit) -> View {
             let (side_width, hidden) = inspector_shown.expect("the split has an inspector");
             let mut content = content_column;
             content.el_mut().style.flex_basis = crate::style::Dim::Px(0.0);
-            content.el_mut().style.min_width = crate::style::Dim::Px(width.min);
+            content.el_mut().style.min_width = crate::style::Dim::Px(content_min);
             let mut side = Column::new()
                 .width(side_width)
                 .hidden(move || hidden.get())
@@ -980,13 +1004,14 @@ fn build_split(split: NavigationSplit) -> View {
             side.el_mut().interaction.shown_width = Some(inspector_pane);
             side.el_mut().style.flex_shrink = 0.0;
             side.el_mut().style.align_self = Some(Align::Stretch);
-            Row::new()
+            let mut row = Row::new()
                 .grow()
                 .align(Align::Stretch)
                 .child(content)
                 .child(crate::view::Divider::new().hidden(move || hidden.get()))
-                .child(side)
-                .into()
+                .child(side);
+            row.el_mut().interaction.shown_width = Some(beside_sidebar);
+            row.into()
         }
     };
     let mut view = SplitView::new()

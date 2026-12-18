@@ -1558,15 +1558,22 @@ fn navigation_page(gallery: Gallery) -> Vec<View> {
                     })
                 },
             )
-            .inspector(Inspector::new(|| {
-                Column::new()
-                    .padding(Space::Md)
-                    .gap(Space::Related)
-                    .child(Text::new("Inspector").text_style(TextRole::Headline))
-                    .child(note(
-                        "Shown in an expanded window; hidden below 1000 points.",
-                    ))
-            })),
+            // Narrower panes than a window's, so the three fit in the page:
+            // the inspector hides below 1000 points of window, or where the
+            // content would be narrower than 240.
+            .sidebar_width(aluminium::theme::WidthRange::new(140.0, 160.0, 200.0))
+            .inspector(
+                Inspector::new(|| {
+                    Column::new()
+                        .padding(Space::Md)
+                        .gap(Space::Related)
+                        .child(Text::new("Inspector").text_style(TextRole::Headline))
+                        .child(note(
+                            "Shown in an expanded window; hidden below 1000 points.",
+                        ))
+                })
+                .width(aluminium::theme::WidthRange::new(160.0, 160.0, 200.0)),
+            ),
         );
 
     let placements = Group::new("Toolbar placements").child(note(

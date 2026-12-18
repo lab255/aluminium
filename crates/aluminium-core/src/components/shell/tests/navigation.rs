@@ -1490,3 +1490,88 @@ fn other_tab_bars_have_no_underline() {
         assert!(tagged(&ui, tags::TAB_INDICATOR).is_empty(), "{name}");
     }
 }
+
+/// A split with an inspector nested in the content pane of another whose
+/// sidebar is `outer` wide, in a window `width` wide (above the
+/// inspector's 1000-point threshold).
+fn nested_inspector(width: f32, outer: f32) -> App {
+    use crate::components::shell::Inspector;
+    App::new().window(
+        Window::new("Nested", move || {
+            NavigationSplit::new(
+                || Text::new("outer"),
+                move || {
+                    NavigationSplit::new(
+                        || Text::new("inner"),
+                        || TextInput::new().width_percent(100.0).test_id("content"),
+                    )
+                    .inspector(Inspector::new(|| Text::new("inspector")))
+                },
+            )
+            .sidebar_width(crate::theme::WidthRange::new(outer, outer, outer))
+            .into()
+        })
+        .size(width, 500.0),
+    )
+}
+
+/// R5-W13: where a split is too narrow for its sidebar, content and
+/// inspector, the sidebar gives way to its minimum and then the inspector
+/// hides (not only below its window width); the content keeps 240 points.
+#[test]
+fn a_nested_inspector_hides_before_the_content_is_cut() {
+    for (name, platform) in PLATFORMS {
+        let content = |ui: &HeadlessUi| {
+            let id = ui.find_by_test_id("content").unwrap();
+            ui.absolute_frame(id).width
+        };
+        // 599 points: no room beside the content's 240 and any sidebar's
+        // minimum for any inspector's ideal width.
+        let ui = mount(nested_inspector(1100.0, 500.0), platform, Caps::Full);
+        assert_eq!(visible(&ui, "inspector"), 0, "{name}: hidden");
+        assert!(content(&ui) >= 240.0, "{name}: {}", content(&ui));
+        // 779 points: Windows' 320-point sidebar gives way.
+        let ui = mount(nested_inspector(1100.0, 320.0), platform, Caps::Full);
+        assert_eq!(visible(&ui, "inspector"), 1, "{name}: shown");
+        assert!(content(&ui) >= 240.0, "{name}: {}", content(&ui));
+        // Wide enough for all three at their ideal widths.
+        let ui = mount(nested_inspector(2400.0, 320.0), platform, Caps::Full);
+        assert_eq!(visible(&ui, "inspector"), 1, "{name}: room for it");
+    }
+}
+
+/// R5-W13: without native split views (Win32) a divider line stands
+/// between the sidebar and the content, as the native divider does; a
+/// collapsed sidebar takes it away.
+#[test]
+fn a_drawn_split_has_a_divider_between_its_panes() {
+    let dividers = |ui: &HeadlessUi| -> Vec<crate::protocol::WidgetId> {
+        ui.widgets
+            .iter()
+            .filter(|(id, w)| w.kind == WidgetKind::Divider && !ui.is_hidden(**id))
+            .map(|(id, _)| *id)
+            .collect()
+    };
+    let app = |width: f32| {
+        App::new().window(
+            Window::new("t", move || {
+                NavigationSplit::new(|| Text::new("sidebar"), || Text::new("content")).into()
+            })
+            .size(width, 500.0),
+        )
+    };
+    let ui = mount(app(900.0), Platform::Windows, Caps::NoToolbarsOrSplits);
+    let lines = dividers(&ui);
+    assert_eq!(lines.len(), 1, "one divider");
+    let line = ui.absolute_frame(lines[0]);
+    let sidebar = ui.absolute_frame(ui.find_by_text("sidebar").unwrap());
+    let content = ui.absolute_frame(ui.find_by_text("content").unwrap());
+    assert!(sidebar.x < line.x && line.x < content.x, "{line:?}");
+    assert!(line.height > 400.0, "the pane's height: {line:?}");
+    // A native split draws its own.
+    let ui = mount(app(900.0), Platform::Windows, Caps::Full);
+    assert!(dividers(&ui).is_empty());
+    // Collapsed: no pane before the content, no divider.
+    let ui = mount(app(500.0), Platform::Windows, Caps::NoToolbarsOrSplits);
+    assert!(dividers(&ui).is_empty());
+}
