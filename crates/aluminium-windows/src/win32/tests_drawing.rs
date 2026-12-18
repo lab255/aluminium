@@ -268,7 +268,11 @@ fn a_switch_shows_its_whole_track() {
                     "{what}: the track {r:?} does not fit its shell {shell:?}"
                 );
                 assert_rounded(&shot, r, what);
-                let right = shot.at(r.right - 2, (r.top + r.bottom) / 2);
+                // The outermost column: the knob of a switch that is on
+                // sits ~1.9 pt in from the end (Fluent's 20 pt knob in a
+                // 24 pt track), and its anti-aliased edge reaches the
+                // second column at 100%.
+                let right = shot.at(r.right - 1, (r.top + r.bottom) / 2);
                 let left = shot.at(r.left + 1, (r.top + r.bottom) / 2);
                 assert!(
                     apart(left, right) < 40,
