@@ -2167,3 +2167,67 @@ fn other_idioms_show_an_error_by_its_message_only() {
         assert_eq!(tagged(&ui, tags::FORM_ERROR).len(), 1);
     }
 }
+
+/// A section's `enabled` disables its themed controls as their own
+/// `enabled(false)` does, look included: a themed switch that is on in a
+/// disabled section paints its disabled track and knob, not the accent
+/// (R5-W6; the gate used to reach only the element, which the native
+/// controls read).
+#[test]
+fn a_disabled_section_paints_its_themed_controls_disabled() {
+    use crate::theme::ControlStyle;
+    use crate::view::Switch;
+    let allow = signal(false);
+    let mut ui = run(Theme::fluent(), 400.0, 300.0, move || {
+        let switch = || {
+            Switch::new()
+                .checked(|| true)
+                .control_style(ControlStyle::Themed)
+        };
+        Form::new()
+            .section(
+                Section::untitled()
+                    .enabled(allow)
+                    .field(Field::new("Gated", move || switch().test_id("gated"))),
+            )
+            .section(Section::untitled().field(Field::new("Own", move || {
+                switch().enabled(|| false).test_id("own")
+            })))
+            .section(Section::untitled().field(Field::new("On", move || switch().test_id("on"))))
+            .into()
+    });
+    // The fills inside the switch, top to bottom and leading to trailing.
+    let painted = |ui: &HeadlessUi, id: &str| {
+        let s = ui.absolute_frame(ui.find_by_test_id(id).unwrap());
+        let mut fills: Vec<_> = ui
+            .widgets
+            .iter()
+            .filter(|(_, w)| w.kind == WidgetKind::Surface && !w.hidden)
+            .map(|(&wid, w)| (ui.absolute_frame(wid), w))
+            .filter(|(f, _)| {
+                f.x >= s.x
+                    && f.y >= s.y
+                    && f.x + f.width <= s.x + s.width
+                    && f.y + f.height <= s.y + s.height
+            })
+            .map(|(f, w)| {
+                (
+                    (f.x - s.x, f.y - s.y, f.width),
+                    w.background,
+                    w.border_color,
+                )
+            })
+            .collect();
+        // Whole entries: two surfaces share the track's frame.
+        fills.sort_by_key(|f| format!("{f:?}"));
+        fills
+    };
+    assert!(
+        !painted(&ui, "own").is_empty(),
+        "a themed switch paints surfaces"
+    );
+    assert_eq!(painted(&ui, "gated"), painted(&ui, "own"), "gated off");
+    allow.set(true);
+    ui.flush();
+    assert_eq!(painted(&ui, "gated"), painted(&ui, "on"), "gated on again");
+}

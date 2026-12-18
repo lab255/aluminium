@@ -429,6 +429,17 @@ pub(crate) fn gate_enabled(view: &mut View, gate: &Rc<dyn Fn() -> bool>) {
             let build = std::mem::replace(&mut sv.build, Box::new(unreachable_view));
             let gate = gate.clone();
             sv.build = Box::new(move || {
+                // A themed control built in this scope paints its state
+                // from the gate too, under any outer gate.
+                let outer = crate::reactive::use_context::<crate::controls::EnabledGate>();
+                let inner = gate.clone();
+                let both: Rc<dyn Fn() -> bool> = match outer {
+                    Some(crate::controls::EnabledGate(outer)) => {
+                        Rc::new(move || outer() && inner())
+                    }
+                    None => inner,
+                };
+                crate::reactive::provide_context(crate::controls::EnabledGate(both));
                 let mut view = build();
                 gate_enabled(&mut view, &gate);
                 view
