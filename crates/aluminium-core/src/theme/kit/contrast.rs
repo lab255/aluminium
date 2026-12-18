@@ -102,6 +102,9 @@ pub const CONTRAST_PAIRS: &[(ColorToken, ColorToken, ContrastClass)] = {
         (T::Link, T::WindowBackground, C::SecondaryText),
         (T::Link, T::ControlBackground, C::SecondaryText),
         (T::OnAccent, T::Accent, C::TextOnFill),
+        // Also the selection pill under high contrast, a graphic (3:1) that
+        // takes the text colour on the selection there (R5-W10): held to
+        // the text's 4.5:1, it needs no row of its own.
         (T::SelectedLabel, T::SelectedBackground, C::TextOnFill),
         (T::FocusRing, T::WindowBackground, C::Graphic),
         (T::FocusRing, T::ControlBackground, C::Graphic),

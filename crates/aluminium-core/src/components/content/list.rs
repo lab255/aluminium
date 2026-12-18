@@ -1615,8 +1615,21 @@ impl RowLook {
             (ListStyle::Sidebar, ControlState::Pressed) => ControlState::Selected,
             _ => state,
         };
+        // Under high contrast the selection fill is the system's selection
+        // colour: the accent may equal it and a stroke may not read on it,
+        // so a pill on it takes the system's text on the selection, the
+        // pair `CONTRAST_PAIRS` holds to 4.5:1 (a graphic needs 3:1;
+        // R5-W10, WCAG 1.4.11). Tracked.
+        let high = theme
+            .with(|t| t.contrast)
+            .is_high(theme.increase_contrast());
         let paint = |state: ControlState, subtitle: ColorToken| {
             let m = marker.resolve(marker_state(state));
+            let mark = match m.background {
+                Some(_) if high => Color::Token(ColorToken::SelectedLabel),
+                Some(color) => color,
+                None => Color::Rgba(style::CLEAR),
+            };
             let s = style.resolve(state);
             let (border_width, radius) = theme.with(|t| {
                 (
@@ -1631,7 +1644,7 @@ impl RowLook {
                 border: theme.resolve(s.border.unwrap_or(Color::Rgba(style::CLEAR))),
                 border_width,
                 radius,
-                indicator: theme.resolve(m.background.unwrap_or(Color::Rgba(style::CLEAR))),
+                indicator: theme.resolve(mark),
             }
         };
         Self {
@@ -1645,15 +1658,11 @@ impl RowLook {
             rest: paint(ControlState::Rest, ColorToken::SecondaryLabel),
             selected: paint(ControlState::Selected, ColorToken::SelectedLabel),
             // A style whose unfocused selection takes the selected text
-            // (Fluent's) gives the subtitle that colour too where it is
-            // not the plain label colour (under more contrast, on the
-            // system's selection fill).
+            // (Fluent's) gives the subtitle that colour too under high
+            // contrast, on the system's selection fill.
             unfocused: paint(
                 ControlState::Pressed,
-                if style.pressed.foreground == Some(ColorToken::SelectedLabel.into())
-                    && theme.resolve(Color::Token(ColorToken::SelectedLabel))
-                        != theme.resolve(Color::Token(ColorToken::Label))
-                {
+                if high && style.pressed.foreground == Some(ColorToken::SelectedLabel.into()) {
                     ColorToken::SelectedLabel
                 } else {
                     ColorToken::SecondaryLabel

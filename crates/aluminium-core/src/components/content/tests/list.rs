@@ -2072,3 +2072,50 @@ fn a_fluent_selection_takes_the_selected_text_under_more_contrast() {
     let on_selection = SystemColor::SelectedContentText.placeholder_rgba();
     assert_eq!(colours(&ui), (on_selection, on_selection));
 }
+
+/// The selection pill (a non-text indicator, 3:1 against its row) is the
+/// accent when the list is focused and a strong stroke when not; under
+/// more contrast the selection fill is the system's selection colour,
+/// which the accent may equal and the stroke may not read on, so the pill
+/// takes the system's text on the selection instead, focused or not
+/// (R5-W10, WCAG 1.4.11).
+#[test]
+fn a_fluent_selection_pill_reads_on_the_selection_under_more_contrast() {
+    use crate::protocol::{Appearance, Environment, SystemColor};
+    let items = signal(vms(3));
+    let selection = signal(Some(1u32));
+    let mut ui = ui_for(Theme::fluent(), move || {
+        single_list(items, selection, Shared::default())
+    });
+    ui.set_appearance(Appearance::Dark);
+    // The pill: the 3-point-wide surface in vm 1's row.
+    let pill = |ui: &HeadlessUi| {
+        let row = ui.absolute_frame(row_widget(ui, "vm 1"));
+        ui.widgets
+            .iter()
+            .filter(|(_, w)| w.kind == WidgetKind::Surface && !w.hidden)
+            .map(|(&id, w)| (ui.absolute_frame(id), w))
+            .find(|(f, _)| f.width == 3.0 && f.y >= row.y && f.y + f.height <= row.y + row.height)
+            .and_then(|(_, w)| w.background)
+            .expect("vm 1's pill")
+    };
+    let theme = Theme::fluent();
+    let token = |t| match theme.resolve(t, Appearance::Dark) {
+        crate::protocol::ColorValue::Rgba(c) => c,
+        crate::protocol::ColorValue::System(c) => c.placeholder_rgba(),
+    };
+    use crate::theme::ColorToken as T;
+    assert_eq!(pill(&ui), token(T::StrongBorder), "unfocused: the stroke");
+    ui.set_environment(Environment {
+        increase_contrast: true,
+        ..Default::default()
+    });
+    ui.flush();
+    let on_selection = SystemColor::SelectedContentText.placeholder_rgba();
+    assert_eq!(pill(&ui), on_selection, "unfocused, more contrast");
+    click(&mut ui, "vm 1", Modifiers::NONE, 1);
+    assert_eq!(pill(&ui), on_selection, "focused, more contrast");
+    ui.set_environment(Environment::default());
+    ui.flush();
+    assert_eq!(pill(&ui), token(T::Accent), "focused: the accent");
+}
