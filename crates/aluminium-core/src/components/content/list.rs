@@ -595,7 +595,7 @@ fn row_icon(
             .into();
         if let crate::view::ViewNode::Element(el) = &mut view.node {
             let stroke = el.props.iter().find_map(|p| match p {
-                Prop::Stroke(Some(s)) => Some(s.clone()),
+                Prop::Stroke(Some(s)) => Some(*s),
                 _ => None,
             });
             if let Some(stroke) = stroke {
@@ -606,7 +606,7 @@ fn row_icon(
                         let color = look.with(|l| l.paint(row_state()).title);
                         Prop::Stroke(Some(crate::protocol::Stroke {
                             color,
-                            ..stroke.clone()
+                            ..stroke
                         }))
                     }),
                 );

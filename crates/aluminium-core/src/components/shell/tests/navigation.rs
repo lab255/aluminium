@@ -1318,7 +1318,6 @@ fn a_pane_whose_content_changes_its_width_does_not_loop() {
 /// alternatives.
 #[test]
 fn a_tab_bar_is_a_named_group_of_options() {
-    use crate::components::shell::TabsStyle;
     use crate::protocol::AccessibilityRole;
     for (name, platform) in PLATFORMS {
         let current = signal(0u8);

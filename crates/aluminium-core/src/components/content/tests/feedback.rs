@@ -298,7 +298,6 @@ fn a_fluent_banner_is_an_info_bar() {
                             .into()
                     },
                 )
-                .into()
             });
             let what = format!("{contrast:?} {severity:?}");
             let banner = tagged(&ui, tags::BANNER)[0];
