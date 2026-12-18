@@ -2090,13 +2090,46 @@ mod wave5_look_tests {
 
     #[test]
     fn dark_accent_fills_match_the_alerts_default_button() {
+        use super::super::appearance::{system_rgba, ACCENT_OVERRIDE};
         use aluminium_core::protocol::SystemColor;
-        let dark = super::super::appearance::system_rgba(SystemColor::Accent, Palette::Dark);
+        // A fixed seed, Windows' default blue, not the machine's accent
+        // (review r1 minor: the result followed the runner's setting).
+        ACCENT_OVERRIDE.with(|a| a.set(Some(Rgba::rgb(0, 120, 212))));
+        let dark = system_rgba(SystemColor::Accent, Palette::Dark);
         assert_eq!(colors(Palette::Dark).accent, dark);
+        assert_eq!(dark, Rgba::rgb(0x66, 0xAE, 0xE5), "40% white over the seed");
         assert_eq!(
-            super::super::appearance::system_rgba(SystemColor::TextOnAccent, Palette::Dark),
+            system_rgba(SystemColor::TextOnAccent, Palette::Dark),
             Rgba::rgb(0, 0, 0),
             "the light accent shade takes black text"
         );
+        ACCENT_OVERRIDE.with(|a| a.set(None));
+    }
+
+    /// Whatever the user's accent, the dark appearance's accent fill and
+    /// the text on it read (4.5:1), and the alert's Default button uses
+    /// that fill.
+    #[test]
+    fn text_on_the_dark_accent_fill_reads_whatever_the_accent() {
+        use super::super::appearance::{system_rgba, ACCENT_OVERRIDE};
+        use aluminium_core::protocol::SystemColor;
+        for seed in [
+            Rgba::rgb(0, 120, 212),
+            Rgba::rgb(255, 215, 0),
+            Rgba::rgb(0, 0, 0),
+            Rgba::rgb(255, 255, 255),
+            Rgba::rgb(136, 23, 152),
+            Rgba::rgb(0, 204, 106),
+            Rgba::rgb(128, 128, 128),
+            Rgba::rgb(232, 17, 35),
+        ] {
+            ACCENT_OVERRIDE.with(|a| a.set(Some(seed)));
+            let fill = system_rgba(SystemColor::Accent, Palette::Dark);
+            assert_eq!(colors(Palette::Dark).accent, fill, "{seed:?}");
+            let text = system_rgba(SystemColor::TextOnAccent, Palette::Dark);
+            let ratio = crate::logic::contrast_ratio(text, fill);
+            assert!(ratio >= 4.5, "{seed:?}: {text:?} on {fill:?} is {ratio:.2}");
+        }
+        ACCENT_OVERRIDE.with(|a| a.set(None));
     }
 }
