@@ -96,6 +96,10 @@ pub(super) struct ImageData {
     /// The colour `hbitmap` was composed over: what lies behind changing
     /// (a card's fill) triggers a re-render too.
     pub(super) behind: Option<aluminium_core::protocol::Rgba>,
+    /// A symbol name (`Prop::Symbol`), drawn in place of a file.
+    pub(super) symbol: Option<String>,
+    /// The symbol's colour (`Prop::ImageTint`); the label colour if unset.
+    pub(super) tint: Option<aluminium_core::protocol::ColorValue>,
 }
 
 /// Extra bookkeeping for `RadioGroup` widgets.

@@ -14,7 +14,7 @@ use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::UI::WindowsAndMessaging::{GetParent, SetWindowTextW};
 
 use super::driver::Win32TestDriver;
-use super::tests::{nth, screen_rect, serial, SETTLE};
+use super::tests::{nth, screen_rect, serial, start, window, SETTLE};
 use super::tests_primitives::capture;
 
 const W: WindowId = WindowId(1);
@@ -893,4 +893,189 @@ fn clear_png(w: u32, h: u32) -> Vec<u8> {
     chunk(&mut out, b"IDAT", &z);
     chunk(&mut out, b"IEND", &[]);
     out
+}
+
+// ---------------------------------------------------------------------------
+// Phase 5d-1: Fluent controls (wave 5 R5-W3, R5-W7, R5-W11)
+
+/// The window a child window lies in, as a rectangle of the shot.
+fn parent_rect(shot: &Shot, hwnd: HWND) -> RECT {
+    // SAFETY: a plain query on a live window.
+    let parent = unsafe { GetParent(hwnd) }.expect("a parent");
+    shot.rect(parent)
+}
+
+/// R5-W7: a symbol image (an empty state's icon) draws its glyph; it was
+/// an empty frame on Win32. A name the backend does not know draws
+/// nothing.
+#[test]
+fn a_symbol_image_draws_its_glyph() {
+    let _serial = serial();
+    let view = || {
+        Column::new()
+            .padding(20.0)
+            .gap(20.0)
+            .child(Image::symbol("tray").width(80.0).height(80.0))
+            .child(Image::symbol("no.such.symbol").width(80.0).height(80.0))
+            .into()
+    };
+    everywhere(view, |driver, what| {
+        let shot = Shot::take(driver);
+        let known = shot.rect(driver.hwnd(nth(driver, WidgetKind::Image, 0)).unwrap());
+        let unknown = shot.rect(driver.hwnd(nth(driver, WidgetKind::Image, 1)).unwrap());
+        assert_eq!(known.right - known.left, known.bottom - known.top, "{what}");
+        assert!(shot.has_ink(known), "{what}: the symbol drew nothing");
+        assert!(!shot.has_ink(unknown), "{what}: an unknown symbol drew");
+    });
+    assert_eq!(super::images::symbol_icon("tray.fill"), Some(Icon::Mail));
+    assert_eq!(
+        super::images::symbol_icon("folder.badge.plus"),
+        Some(Icon::Folder)
+    );
+    assert_eq!(super::images::symbol_icon("no.such.symbol"), None);
+}
+
+/// R5-W3 and R5-W11: a themed text field is Fluent's 32 points high, and
+/// its bottom edge is the strong stroke: darker than its top edge at rest,
+/// and the accent, two pixels deep, while it has focus.
+#[test]
+fn a_themed_text_field_is_32_high_with_a_bottom_stroke() {
+    let _serial = serial();
+    let view = || {
+        Column::new()
+            .padding(20.0)
+            .gap(20.0)
+            .child(TextInput::new().a11y_label("Rest").width(200.0))
+            .child(TextInput::new().a11y_label("Focused").width(200.0))
+            .into()
+    };
+    everywhere(view, |driver, what| {
+        let scale = driver.window_scale(W);
+        let rest = driver.hwnd(nth(driver, WidgetKind::TextInput, 0)).unwrap();
+        let shot = Shot::take(driver);
+        let field = parent_rect(&shot, rest);
+        let height = (field.bottom - field.top) as f32 / scale;
+        assert!((height - 32.0).abs() < 1.0, "{what}: the field is {height}");
+        let mid = (field.left + field.right) / 2;
+        let top = luma(shot.at(mid, field.top));
+        let bottom = luma(shot.at(mid, field.bottom - 1));
+        let fill = luma(shot.at(mid, (field.top + field.bottom) / 2 + (8.0 * scale) as i32));
+        assert!(
+            (bottom - fill).abs() > (top - fill).abs() + 20,
+            "{what}: the bottom edge ({bottom}) is no stronger than the top ({top}) on {fill}"
+        );
+        // The editor's window stays inside the field's border.
+        let editor = shot.rect(rest);
+        assert!(
+            editor.top > field.top && editor.bottom < field.bottom,
+            "{what}"
+        );
+    });
+    // Focused: the accent, two pixels deep.
+    let mut driver = start_themed(WindowAppearance::Light, view);
+    let focused = nth(&driver, WidgetKind::TextInput, 1);
+    driver.perform(focused, NativeAction::Focus);
+    driver.pump(SETTLE);
+    let shot = Shot::take(&driver);
+    let field = parent_rect(&shot, driver.hwnd(focused).unwrap());
+    let mid = (field.left + field.right) / 2;
+    for y in [field.bottom - 1, field.bottom - 2] {
+        let (r, g, b) = shot.at(mid, y);
+        assert!(
+            b > r.saturating_add(60) && b > g.saturating_add(20),
+            "row {y}: {:?} is not the accent",
+            (r, g, b)
+        );
+    }
+}
+
+/// R5-W11: a native text field has Fluent's drawn frame, not the classic
+/// black border: its top edge is a faint stroke, its bottom edge the
+/// strong one, and it is 32 points high with its text inside.
+#[test]
+fn a_native_text_field_has_a_fluent_frame() {
+    let _serial = serial();
+    let mut driver = start(window(|| {
+        Column::new()
+            .padding(20.0)
+            .child(
+                TextInput::new()
+                    .text(|| "Some text".to_string())
+                    .a11y_label("Native")
+                    .control_style(ControlStyle::Native)
+                    .width(200.0),
+            )
+            .into()
+    }));
+    driver.pump(SETTLE);
+    let hwnd = driver.hwnd(nth(&driver, WidgetKind::TextInput, 0)).unwrap();
+    let shot = Shot::take(&driver);
+    let r = shot.rect(hwnd);
+    let scale = driver.window_scale(W);
+    let height = (r.bottom - r.top) as f32 / scale;
+    assert!((height - 32.0).abs() < 1.0, "the field is {height}");
+    let x = (r.left + r.right) / 2;
+    let fill = luma(shot.at(r.left + (4.0 * scale) as i32, (r.top + r.bottom) / 2));
+    let top = luma(shot.at(x, r.top));
+    let bottom = luma(shot.at(x, r.bottom - 1));
+    assert!(
+        (top - fill).abs() < 40,
+        "the top edge ({top}) is a dark border on {fill}"
+    );
+    assert!(
+        (bottom - fill).abs() > (top - fill).abs() + 20,
+        "the bottom edge ({bottom}) is no stronger than the top ({top})"
+    );
+    assert!(shot.has_ink(r), "the text is not drawn");
+}
+
+/// R5-W11: a number field's spin buttons are drawn flat (Fluent's), not
+/// comctl32's bevelled up-down: at rest the buttons' corners are the
+/// field's fill, and each half carries a chevron.
+#[test]
+fn number_field_spin_buttons_are_flat() {
+    let _serial = serial();
+    let view = || {
+        Column::new()
+            .padding(20.0)
+            .child(
+                NumberInput::new(0.0, 10.0)
+                    .value(|| 3.0)
+                    .a11y_label("Count")
+                    .width(160.0),
+            )
+            .into()
+    };
+    everywhere(view, |driver, what| {
+        let id = nth(driver, WidgetKind::NumberInput, 0);
+        let updown = {
+            let st = driver.session().shared.state.borrow();
+            st.widgets[&id.0].number.as_ref().unwrap().updown
+        };
+        let shot = Shot::take(driver);
+        let r = shot.rect(updown);
+        // The field's fill, just left of the buttons (the text is at the
+        // other end).
+        let fill = shot.at(r.left - 3, r.top + 1);
+        for (x, y) in [
+            (r.left, r.top),
+            (r.right - 1, r.bottom - 1),
+            (r.left, (r.top + r.bottom) / 2),
+        ] {
+            assert!(
+                same(shot.at(x, y), fill),
+                "{what}: ({x}, {y}) is {:?}, not the field's {fill:?}: a bevel",
+                shot.at(x, y)
+            );
+        }
+        let half = (r.top + r.bottom) / 2;
+        assert!(
+            shot.has_ink(RECT { bottom: half, ..r }),
+            "{what}: no up chevron"
+        );
+        assert!(
+            shot.has_ink(RECT { top: half, ..r }),
+            "{what}: no down chevron"
+        );
+    });
 }

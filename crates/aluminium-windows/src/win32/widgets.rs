@@ -311,6 +311,8 @@ pub(super) fn create_widget(
                     hbitmap: HBITMAP::default(),
                     size_px: (0, 0),
                     behind: None,
+                    symbol: None,
+                    tint: None,
                 }),
                 radio: (kind == WidgetKind::RadioGroup).then(|| RadioData {
                     items: Vec::new(),
@@ -831,8 +833,9 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                     .get_mut(&id.0)
                     .and_then(|w| w.image.as_mut())
                 {
-                    Some(img) if img.source != source => {
+                    Some(img) if img.source != source || img.symbol.is_some() => {
                         img.source = source;
+                        img.symbol = None;
                         true
                     }
                     _ => false,
@@ -843,8 +846,9 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                 }
             }
         }
-        Prop::Symbol(_) => {
-            // TODO: render a native symbolic-image source on Win32.
+        // A symbol is drawn from the core's bundled drawings
+        // (`images::symbol_icon`), stroked in the tint (R5-W7).
+        Prop::Symbol(name) => {
             if kind == K::Image {
                 let changed = match shared
                     .state
@@ -853,8 +857,9 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                     .get_mut(&id.0)
                     .and_then(|w| w.image.as_mut())
                 {
-                    Some(img) if !img.source.is_empty() => {
+                    Some(img) if img.symbol.as_deref() != Some(name.as_str()) => {
                         img.source.clear();
+                        img.symbol = Some(name);
                         true
                     }
                     _ => false,
@@ -865,8 +870,19 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                 }
             }
         }
-        Prop::ImageTint(_) => {
-            // TODO: apply when Win32 gains a symbolic-image source.
+        Prop::ImageTint(tint) => {
+            if kind == K::Image {
+                if let Some(img) = shared
+                    .state
+                    .borrow_mut()
+                    .widgets
+                    .get_mut(&id.0)
+                    .and_then(|w| w.image.as_mut())
+                {
+                    img.tint = Some(tint);
+                }
+                refresh_image(shared, id, true);
+            }
         }
         Prop::Fit(fit) => {
             // An unknown fit is never stored, so the current one stays.

@@ -560,6 +560,89 @@ fn stroke_style(factory: &ID2D1Factory, cap: LineCap, join: LineJoin) -> Result<
     }
 }
 
+/// `path` stroked in `line` (`width` pixels, round caps and joins) into a
+/// `w_px` x `h_px` opaque top-down BGRA buffer filled with `bg`, its view
+/// box fitted (contained, centred) in it: a symbol image (`images.rs`).
+pub(super) fn render_path_pixels(
+    shared: &Shared,
+    path: &ShapePath,
+    line: Rgba,
+    width: f32,
+    w_px: i32,
+    h_px: i32,
+    bg: Rgba,
+) -> Option<Vec<u8>> {
+    use windows::Win32::Graphics::Gdi::{
+        CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, SelectObject, BITMAPINFO,
+        BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
+    };
+    if w_px <= 0 || h_px <= 0 {
+        return None;
+    }
+    let bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w_px,
+            biHeight: -h_px,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let len = w_px as usize * h_px as usize * 4;
+    // SAFETY: a memory DC and a DIB section made, used and deleted here;
+    // `bits` is the section's own w_px * h_px * 4 bytes while it lives.
+    unsafe {
+        let dc = CreateCompatibleDC(None);
+        if dc.is_invalid() {
+            return None;
+        }
+        let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+        let Ok(dib) = CreateDIBSection(Some(dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) else {
+            let _ = DeleteDC(dc);
+            return None;
+        };
+        let old = SelectObject(dc, dib.into());
+        let pixels = std::slice::from_raw_parts_mut(bits as *mut u8, len);
+        for px in pixels.as_chunks_mut::<4>().0 {
+            px.copy_from_slice(&[bg.b, bg.g, bg.r, 255]);
+        }
+        let rect = RECT {
+            left: 0,
+            top: 0,
+            right: w_px,
+            bottom: h_px,
+        };
+        let drawn = with_target(shared, dc, &rect, |factory, target| {
+            let side = w_px.min(h_px) as f32;
+            let inset = width / 2.0;
+            let box_side = (side - width).max(1.0);
+            let origin = (
+                (w_px as f32 - side) / 2.0 + inset,
+                (h_px as f32 - side) / 2.0 + inset,
+            );
+            let geometry = shape_geometry_at(factory, path, origin, box_side, box_side)?;
+            let style = stroke_style(factory, LineCap::Round, LineJoin::Round)?;
+            let brush = target.CreateSolidColorBrush(&color(line, 1.0), None)?;
+            target.DrawGeometry(&geometry, &brush, width, &style);
+            Ok(())
+        });
+        let out = drawn.then(|| {
+            let mut out = pixels.to_vec();
+            for px in out.as_chunks_mut::<4>().0 {
+                px[3] = 255;
+            }
+            out
+        });
+        SelectObject(dc, old);
+        let _ = DeleteObject(dib.into());
+        let _ = DeleteDC(dc);
+        out
+    }
+}
+
 /// `path` scaled from its view box to `width` x `height` pixels.
 fn shape_geometry(
     factory: &ID2D1Factory,
