@@ -2221,3 +2221,51 @@ fn a_gtk_rows_fallback_icon_keeps_the_themes_secondary_colour() {
         .collect();
     assert_eq!(tints, vec![Some(crate::protocol::Rgba::rgb(10, 120, 30))]);
 }
+
+/// Under Fluent a row's drawn icon (a backend without `icons`, Win32)
+/// follows the row's title colour: the label colour at rest and the
+/// system's text on the selection under more contrast (R5-W10). The
+/// review-r1 #6 change gave the drawing a theme token, which made its
+/// stroke dynamic, and the row then found no stroke to follow and left
+/// every icon secondary (`gallery.text` on Windows, run 50301968422).
+#[test]
+fn a_fluent_rows_drawn_icon_follows_the_rows_title_colour() {
+    use crate::components::content::{ListItem, ListRowProps};
+    use crate::protocol::{Environment, SystemColor};
+    let selection = signal(Some(2u8));
+    let mut ui = ui_for(Theme::fluent(), move || {
+        List::from_items(vec![
+            ListItem::new(1u8, ListRowProps::new("One").icon("play")),
+            ListItem::new(2u8, ListRowProps::new("Two").icon("play")),
+        ])
+        .selection(selection)
+        .into()
+    });
+    let strokes = |ui: &HeadlessUi| -> Vec<_> {
+        let mut shapes: Vec<_> = ui
+            .widgets
+            .iter()
+            .filter(|(_, w)| w.kind == WidgetKind::Shape && !w.hidden)
+            .map(|(&id, w)| (ui.absolute_frame(id).y, w.stroke.map(|s| s.color)))
+            .collect();
+        shapes.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+        shapes.into_iter().map(|(_, c)| c).collect()
+    };
+    let label = Some(SystemColor::Label.placeholder_rgba().into());
+    assert_eq!(
+        strokes(&ui),
+        vec![label, label],
+        "at rest: the label colour"
+    );
+    ui.set_environment(Environment {
+        increase_contrast: true,
+        ..Default::default()
+    });
+    ui.flush();
+    let on_selection = Some(SystemColor::SelectedContentText.placeholder_rgba().into());
+    assert_eq!(
+        strokes(&ui),
+        vec![label, on_selection],
+        "more contrast: the selected row's icon is text on the selection"
+    );
+}

@@ -622,10 +622,16 @@ fn row_icon(
     // (review r1 #6: GTK's fallback had lost the theme's colour).
     let follows_row = untrack(|| look.with(|l| l.indicator.is_some()));
     let drawn = |icon: Icon| -> View {
-        let mut view: View = crate::view::icon(icon)
-            .size(size)
-            .color(ColorToken::SecondaryLabel)
-            .into();
+        // A row that follows the title takes the drawing's stroke as a
+        // template, so it is built static (a token colour makes the stroke
+        // dynamic and there would be none to take: the regression run
+        // 50301968422 showed); the colour is replaced below.
+        let color: crate::theme::Color = if follows_row {
+            crate::protocol::SystemColor::SecondaryLabel.into()
+        } else {
+            ColorToken::SecondaryLabel.into()
+        };
+        let mut view: View = crate::view::icon(icon).size(size).color(color).into();
         if !follows_row {
             return view;
         }
@@ -634,6 +640,10 @@ fn row_icon(
                 Prop::Stroke(Some(s)) => Some(*s),
                 _ => None,
             });
+            debug_assert!(
+                stroke.is_some() || el.kind != crate::view::ElementKind::Shape,
+                "a drawn row icon has a static stroke to follow the row with"
+            );
             if let Some(stroke) = stroke {
                 let row_state = row_state.clone();
                 el.push_dyn_prop(
