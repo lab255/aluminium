@@ -1347,7 +1347,11 @@ fn a_classic_scroll_view_keeps_its_bar_and_gutter() {
         assert_eq!(gap > 8, classic, "the gutter is {gap} px");
     };
     check(&driver, true);
-    driver.core().handle().setter(&bars).set(ScrollBars::Overlay);
+    driver
+        .core()
+        .handle()
+        .setter(&bars)
+        .set(ScrollBars::Overlay);
     driver.pump(SETTLE);
     check(&driver, false);
 }
