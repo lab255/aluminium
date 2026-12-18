@@ -170,6 +170,60 @@ fn scroll_to_visible_scrolls_the_least_distance_after_the_batch() {
     let _ = handle;
 }
 
+/// R5-W1: revealing a text field below the fold brings its whole field
+/// into view (border and bottom stroke), not only the editor inside the
+/// field's chrome, which left the bottom of the field under the fold.
+#[test]
+fn scroll_to_visible_reveals_a_text_fields_whole_chrome() {
+    use windows::Win32::UI::WindowsAndMessaging::GetParent;
+    let _serial = serial();
+    let handle = FocusHandle::new();
+    let target = handle.clone();
+    let mut driver = start(window(move || {
+        let handle = target.clone();
+        let mut rows = Column::new();
+        for i in 0..20 {
+            rows = rows.child(Button::new(format!("Row {i}")).height(28.0));
+        }
+        rows = rows.child(
+            TextInput::new()
+                .a11y_label("Below")
+                .width(200.0)
+                .focus_handle(&handle),
+        );
+        let reveal = handle.clone();
+        Column::new()
+            .child(Button::new("Reveal").on_click(move || reveal.scroll_to_visible()))
+            .child(Scroll::new(rows).height(200.0))
+            .into()
+    }));
+    let scroll = nth(&driver, WidgetKind::Scroll, 0);
+    let editor = driver.hwnd(nth(&driver, WidgetKind::TextInput, 0)).unwrap();
+    // SAFETY: a plain query on a live window.
+    let field = unsafe { GetParent(editor) }.unwrap();
+    let view = screen_rect(driver.hwnd(scroll).unwrap());
+    assert!(
+        screen_rect(field).top >= view.bottom,
+        "the field starts out of view"
+    );
+    driver.perform(nth(&driver, WidgetKind::Button, 0), NativeAction::Click);
+    driver.pump(SETTLE);
+    let after = screen_rect(field);
+    let inner = screen_rect(editor);
+    assert!(
+        inner.bottom < after.bottom,
+        "the editor {inner:?} is not inside a taller field {after:?}"
+    );
+    assert!(
+        after.top >= view.top && after.bottom <= view.bottom,
+        "the field {after:?} is not in {view:?}"
+    );
+    assert!(
+        (after.bottom - view.bottom).abs() <= 1,
+        "{after:?} in {view:?}"
+    );
+}
+
 /// The `RangeValue` pattern (minimum, maximum, value) of the element named
 /// `name` in `window`, and its window handle.
 fn uia_range(window: windows::Win32::Foundation::HWND, name: &str) -> (f64, f64, f64, isize) {
