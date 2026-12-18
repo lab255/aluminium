@@ -1479,6 +1479,9 @@ fn a_bordered_surface_filling_the_window_keeps_all_its_sides() {
             .background(Rgba::rgb(240, 240, 240))
             .border_color(Rgba::rgb(200, 0, 0))
             .border_width(2.0)
+            // Padded, as a bordered surface's content is: a child laid over
+            // the border paints its own background there (routed).
+            .padding(12.0)
             .child(Text::new("Inside"))
             .into()
     };
@@ -1494,18 +1497,24 @@ fn a_bordered_surface_filling_the_window_keeps_all_its_sides() {
             "{what}: the surface {r:?} does not fill the {w}x{h} window"
         );
         let (mid_x, mid_y) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
-        for (x, y, edge) in [
+        let missing = [
             (mid_x, r.top.max(0), "top"),
             (mid_x, r.bottom.min(h) - 1, "bottom"),
             (r.left.max(0), mid_y, "left"),
             (r.right.min(w) - 1, mid_y, "right"),
-        ] {
-            assert!(
-                apart(shot.at(x, y), (red.r, red.g, red.b)) < 40,
-                "{what}: the {edge} side is {:?}, not the border",
-                shot.at(x, y)
-            );
-        }
+        ]
+        .into_iter()
+        .filter(|&(x, y, _)| apart(shot.at(x, y), (red.r, red.g, red.b)) >= 40)
+        .map(|(x, y, edge)| format!("{edge} {:?}", shot.at(x, y)))
+        .collect::<Vec<_>>();
+        // Every side is checked, and the rows at the top shown, so one run
+        // says which sides are missing and where the surface lies.
+        let rows: Vec<_> = (0..4.min(h)).map(|y| shot.at(mid_x, y)).collect();
+        assert!(
+            missing.is_empty(),
+            "{what}: no border on {missing:?}; the surface is {r:?} in {w}x{h}, \
+             its top rows {rows:?}"
+        );
     });
 }
 
