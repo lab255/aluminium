@@ -374,6 +374,9 @@ impl From<SearchField> for View {
 
         scoped(move || {
             let theme = use_theme();
+            // Clear shows, and acts, only while a section's gate allows it
+            // too (review r1 #2).
+            let enabled = super::state::gated(enabled);
             let machine = Machine::new(Rc::new(|| true));
             let m = machine.clone();
             let secondary = Painter {

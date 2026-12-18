@@ -41,12 +41,19 @@ pub(super) struct Flags {
 #[derive(Clone)]
 pub(crate) struct EnabledGate(pub(crate) Rc<dyn Fn() -> bool>);
 
+/// `enabled` under the [`EnabledGate`] in scope, if any: what every path
+/// that acts later (a menu's commit, a button that shows and acts on its
+/// own) checks, as well as the painted state.
+pub(crate) fn gated(enabled: Rc<dyn Fn() -> bool>) -> Rc<dyn Fn() -> bool> {
+    match crate::reactive::use_context::<EnabledGate>() {
+        Some(EnabledGate(gate)) => Rc::new(move || gate() && enabled()),
+        None => enabled,
+    }
+}
+
 impl Machine {
     pub fn new(enabled: Rc<dyn Fn() -> bool>) -> Self {
-        let enabled = match crate::reactive::use_context::<EnabledGate>() {
-            Some(EnabledGate(gate)) => Rc::new(move || gate() && enabled()) as Rc<dyn Fn() -> bool>,
-            None => enabled,
-        };
+        let enabled = gated(enabled);
         Machine {
             hovered: signal(false),
             pressed: signal(false),

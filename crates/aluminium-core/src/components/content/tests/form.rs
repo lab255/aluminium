@@ -2231,3 +2231,75 @@ fn a_disabled_section_paints_its_themed_controls_disabled() {
     ui.flush();
     assert_eq!(painted(&ui, "gated"), painted(&ui, "on"), "gated on again");
 }
+
+/// Every path inside a section that acts later checks the section's gate
+/// too, not only the control's own `enabled` (review r1 #2): a themed
+/// select's menu opened before the section turns off commits nothing,
+/// and a search field's Clear neither shows nor clears under the gate.
+#[test]
+fn a_disabled_section_refuses_a_pending_select_choice_and_clear() {
+    use crate::controls::SearchField;
+    use crate::protocol::{AccessibilityRole, PointerButton};
+    use crate::theme::ControlStyle;
+    let allow = signal(true);
+    let pick = signal(0usize);
+    let query = signal(String::from("cats"));
+    let mut ui = run(Theme::fluent(), 400.0, 300.0, move || {
+        Form::new()
+            .section(
+                Section::untitled()
+                    .enabled(allow)
+                    .field(Field::new("Letter", move || {
+                        Select::new(["A", "B"])
+                            .bind(pick)
+                            .control_style(ControlStyle::Themed)
+                    }))
+                    .field(Field::new("Find", move || {
+                        SearchField::new().bind(query).a11y_label("Search")
+                    })),
+            )
+            .into()
+    });
+    let select = *ui
+        .widgets
+        .iter()
+        .find(|(_, w)| w.role() == AccessibilityRole::PopUpButton)
+        .expect("a themed select")
+        .0;
+    let clear = *ui
+        .widgets
+        .iter()
+        .find(|(_, w)| w.accessible_name() == Some("Clear"))
+        .expect("a clear button")
+        .0;
+    assert!(!ui.is_hidden(clear), "Clear shows while the section allows");
+
+    // The menu opens while the section is on; it turns off; B is chosen.
+    let f = ui.absolute_frame(select);
+    let (x, y) = (f.x + f.width / 2.0, f.y + f.height / 2.0);
+    let window = ui.window_of(select);
+    ui.pointer_down(window, x, y, PointerButton::Primary);
+    ui.pointer_up(window, x, y, PointerButton::Primary);
+    allow.set(false);
+    ui.flush();
+    let _ = ui.choose_context_menu_item(&["B"]);
+    assert_eq!(pick.get(), 0, "the section is off: nothing is chosen");
+
+    assert!(ui.is_hidden(clear), "no Clear while the section is off");
+    ui.click_id(clear);
+    assert_eq!(
+        query.get(),
+        "cats",
+        "the section is off: nothing is cleared"
+    );
+
+    // On again, both work.
+    allow.set(true);
+    ui.flush();
+    ui.pointer_down(window, x, y, PointerButton::Primary);
+    ui.pointer_up(window, x, y, PointerButton::Primary);
+    ui.choose_context_menu_item(&["B"]).unwrap();
+    assert_eq!(pick.get(), 1);
+    ui.click_id(clear);
+    assert_eq!(query.get(), "");
+}
