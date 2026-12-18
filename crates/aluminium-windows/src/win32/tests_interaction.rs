@@ -1407,11 +1407,19 @@ fn controls_get_the_size_windows_measures_for_them() {
             windows::Win32::UI::WindowsAndMessaging::GetParent(hwnd).unwrap(),
         )
     };
-    let native = fresh_drop_down_height(parent, WPARAM(font.0 as usize));
+    // At least Fluent's 32 points (R5-W3, phase 5d-1), and the backend
+    // fits the closed field to the frame (`fit_select_field`).
+    let native = fresh_drop_down_height(parent, WPARAM(font.0 as usize))
+        .max(px(super::metrics::FLUENT_CONTROL_HEIGHT));
     let frame = driver.snapshot(select).unwrap().frame;
     assert!(
         (px(frame.height) - native).abs() <= 1,
-        "select frame {frame:?} at {dpi} DPI, a fresh drop-down list measures {native}px"
+        "select frame {frame:?} at {dpi} DPI, want {native}px"
+    );
+    let shown = screen_rect(hwnd);
+    assert!(
+        (shown.bottom - shown.top - px(frame.height)).abs() <= 1,
+        "the drop-down list {shown:?} is not fitted to its frame {frame:?}"
     );
 }
 

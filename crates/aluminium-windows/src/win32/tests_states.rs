@@ -195,7 +195,12 @@ fn scroll_to_visible_reveals_a_text_fields_whole_chrome() {
         );
         let reveal = handle.clone();
         Column::new()
-            .child(Button::new("Reveal").on_click(move || reveal.scroll_to_visible()))
+            // Native, so the test can press it (a themed button is drawn).
+            .child(
+                Button::new("Reveal")
+                    .control_style(ControlStyle::Native)
+                    .on_click(move || reveal.scroll_to_visible()),
+            )
             .child(Scroll::new(rows).height(200.0))
             .into()
     })
