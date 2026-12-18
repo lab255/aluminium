@@ -1750,9 +1750,9 @@ fn a_switch_knob_and_radio_dot_stay_white_on_a_light_accent() {
     );
 }
 
-/// The Fluent knob is WinUI's ToggleSwitch knob: 12 points in a 20-point
-/// track (three fifths of the track's height, so about 4 points of track
-/// show around it), without a border or a shadow, in the text-on-accent
+/// The Fluent switch is WinUI's ToggleSwitch: a 40 by 20 track (whatever
+/// the small control height, 24 in Fluent) with a 12-point knob, 4 points
+/// of track around it, without a border or a shadow, in the text-on-accent
 /// colour when on and the secondary text colour when off. The standard
 /// knob keeps its own border and white fill (#53).
 #[test]
@@ -1761,7 +1761,11 @@ fn a_fluent_switch_knob_is_the_winui_knob() {
     use crate::theme::ColorToken;
     use crate::view::Switch;
     let theme = Theme::fluent().with_control_style(crate::theme::ControlStyle::Themed);
-    let track = theme.metrics.control_height_small;
+    assert_eq!(
+        theme.components.switch.rest.resolved_size(&theme),
+        (Some(40.0), Some(20.0)),
+        "WinUI's track"
+    );
     let ui = themed_app(Platform::Windows, theme.clone(), || {
         Column::new()
             .child(
@@ -1801,11 +1805,30 @@ fn a_fluent_switch_knob_is_the_winui_knob() {
             "{id}: one knob in the text colour on its track"
         );
         let (f, knob) = knobs[0];
-        assert!(
-            // Layout snaps to whole points.
-            (f.height - track * 0.6).abs() <= 0.5 && (f.width - track * 0.6).abs() <= 0.5,
-            "{id}: the knob is three fifths of the track's height: {f:?}"
+        assert_eq!((f.width, f.height), (12.0, 12.0), "{id}: WinUI's knob");
+        let track = ui
+            .widgets
+            .keys()
+            .map(|&wid| ui.absolute_frame(wid))
+            .find(|t| {
+                (t.width, t.height) == (40.0, 20.0)
+                    && t.x <= f.x
+                    && f.x + f.width <= t.x + t.width
+                    && t.y <= f.y
+                    && f.y + f.height <= t.y + t.height
+            })
+            .unwrap_or_else(|| panic!("{id}: a 40 by 20 track around the knob"));
+        assert_eq!(
+            f.y - track.y,
+            4.0,
+            "{id}: 4 points of track around the knob"
         );
+        let end = if id == "on" {
+            track.x + track.width - (f.x + f.width)
+        } else {
+            f.x - track.x
+        };
+        assert_eq!(end, 4.0, "{id}: the knob 4 points from its end");
         assert_eq!(knob.border_width, 0.0, "{id}: no border");
         assert!(knob.shadow.is_none(), "{id}: no shadow");
     }

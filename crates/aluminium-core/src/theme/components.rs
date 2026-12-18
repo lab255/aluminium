@@ -362,7 +362,7 @@ impl Components {
         c.banner_anatomy = BannerAnatomy::InfoBar;
         fluent::selector_bar(&mut c);
         fluent::dialog(&mut c);
-        fluent::switch_thumb(&mut c);
+        fluent::switch(&mut c);
         c.toast_action = crate::protocol::ButtonStyle::Bordered;
         c
     }
@@ -932,15 +932,27 @@ mod fluent {
         );
     }
 
-    /// WinUI's ToggleSwitch knob: 12 points in a 20-point track, three
-    /// fifths of its height, so the track shows around it; flat, in
+    /// WinUI's ToggleSwitch: a 40 by 20 track and a 12-point knob, so 4
+    /// points of track show around it; the knob flat, in
     /// TextFillColorSecondary off and TextOnAccentFillColorPrimary on.
-    /// Text on the accent rather than a fixed white keeps the knob
-    /// readable on the dark appearance's light accent shade, on a kit's
-    /// accent and in high contrast (HighlightText). WinUI's hovered knob
-    /// (14 points) is not drawn: a part's size is its rest state's.
+    /// Sized from the small control height (24 in Fluent, which small
+    /// buttons and the check box and radio indicators also read), so a
+    /// kit's control height scales them together. Text on the accent
+    /// rather than a fixed white keeps the knob readable on the dark
+    /// appearance's light accent shade, on a kit's accent and in high
+    /// contrast (HighlightText). WinUI's hovered knob (14 points) is not
+    /// drawn: a part's size is its rest state's.
     #[inline(never)]
-    pub(super) fn switch_thumb(c: &mut Components) {
+    pub(super) fn switch(c: &mut Components) {
+        let track = M::ControlHeightSmall.times(TRACK);
+        c.switch.rest = c
+            .switch
+            .rest
+            .radius(M::ControlHeightSmall.times(TRACK / 2.0))
+            .size(
+                M::ControlHeightSmall.times(TRACK * super::SWITCH_ASPECT),
+                track,
+            );
         let knob = M::ControlHeightSmall.times(KNOB);
         c.switch_thumb = ComponentStyle {
             rest: StateStyle::default()
@@ -953,8 +965,10 @@ mod fluent {
         };
     }
 
-    /// The knob's size as a share of the track's height (12 in 20).
-    const KNOB: f32 = 12.0 / 20.0;
+    /// WinUI's track height (20) and knob (12) as shares of Fluent's small
+    /// control height (24).
+    const TRACK: f32 = 20.0 / 24.0;
+    const KNOB: f32 = 12.0 / 24.0;
 
     #[inline(never)]
     pub(super) fn selection(c: &mut Components) {
