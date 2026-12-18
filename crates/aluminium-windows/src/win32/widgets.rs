@@ -2030,6 +2030,16 @@ fn set_scroll_bars(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, bars: ScrollBa
             style & !(WS_VSCROLL.0 as isize)
         };
         SetWindowLongPtrW(hwnd, GWL_STYLE, style);
+        // The style bit alone does not drop a bar that has a range: user32
+        // keeps its scroll state and shows it again. ShowScrollBar sets and
+        // clears WS_VSCROLL with that state.
+        if !classic {
+            let _ = windows::Win32::UI::Controls::ShowScrollBar(
+                hwnd,
+                windows::Win32::UI::WindowsAndMessaging::SB_VERT,
+                false,
+            );
+        }
         let _ = SetWindowPos(
             hwnd,
             None,

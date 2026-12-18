@@ -1333,6 +1333,8 @@ fn a_classic_scroll_view_keeps_its_bar_and_gutter() {
     let check = |driver: &Win32TestDriver, classic: bool| {
         let id = nth(driver, WidgetKind::Scroll, 0);
         let hwnd = driver.hwnd(id).unwrap();
+        let flag = driver.session().shared.state.borrow().widgets[&id.0].classic_bars;
+        assert_eq!(flag, classic, "the backend's ScrollBars");
         assert_eq!(style(hwnd) & WS_VSCROLL.0 != 0, classic, "WS_VSCROLL");
         assert_eq!(
             indicator(driver, id).is_some_and(visible),
