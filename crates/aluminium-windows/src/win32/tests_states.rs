@@ -306,6 +306,77 @@ fn focusing_a_field_below_the_fold_reveals_its_whole_chrome() {
     assert_whole_field_shown(editor, field, view, "FocusHandle::focus");
 }
 
+/// An overlay scroll view (the Fluent default, no `WS_VSCROLL`) keeps UI
+/// Automation's Scroll pattern: percentages and view size from its state,
+/// and `SetScrollPercent` and `Scroll` move it.
+#[test]
+fn an_overlay_scroll_view_has_the_ui_automation_scroll_pattern() {
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+    use windows::Win32::UI::Accessibility::{
+        CUIAutomation, IUIAutomation, IUIAutomationScrollPattern, ScrollAmount_LargeIncrement,
+        ScrollAmount_NoAmount, UIA_ScrollPatternId, UIA_ScrollPatternNoScroll,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::WS_VSCROLL;
+    let _serial = serial();
+    let driver = start(window(|| {
+        Scroll::new((0..40).fold(Column::new(), |c, i| {
+            c.child(Text::new(format!("Row {i}")).height(20.0))
+        }))
+        .into()
+    }));
+    let shared = driver.session().shared.clone();
+    let id = nth(&driver, WidgetKind::Scroll, 0);
+    let hwnd = driver.hwnd(id).unwrap();
+    // SAFETY: a plain query on a live window.
+    let style = unsafe {
+        windows::Win32::UI::WindowsAndMessaging::GetWindowLongW(
+            hwnd,
+            windows::Win32::UI::WindowsAndMessaging::GWL_STYLE,
+        )
+    } as u32;
+    assert_eq!(style & WS_VSCROLL.0, 0, "not an overlay scroll view");
+    let offset = || super::frames::snapshot_scroll(&shared, id).unwrap();
+    let _com = super::util::ComGuard::init();
+    // SAFETY: COM on this thread; standard in-process activation and
+    // calls on live objects.
+    unsafe {
+        let automation: IUIAutomation =
+            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).expect("UIA");
+        let element = automation.ElementFromHandle(hwnd).expect("the view");
+        let scroll: IUIAutomationScrollPattern = element
+            .GetCurrentPatternAs(UIA_ScrollPatternId)
+            .expect("the Scroll pattern");
+        assert!(scroll.CurrentVerticallyScrollable().unwrap().as_bool());
+        assert!(!scroll.CurrentHorizontallyScrollable().unwrap().as_bool());
+        assert_eq!(scroll.CurrentVerticalScrollPercent().unwrap(), 0.0);
+        assert_eq!(
+            scroll.CurrentHorizontalScrollPercent().unwrap(),
+            UIA_ScrollPatternNoScroll
+        );
+        let (_, _, page, max) = offset();
+        let size = scroll.CurrentVerticalViewSize().unwrap();
+        let want = 100.0 * page as f64 / (page + max) as f64;
+        assert!((size - want).abs() < 0.01, "view size {size}, not {want}");
+        scroll
+            .SetScrollPercent(UIA_ScrollPatternNoScroll, 50.0)
+            .expect("SetScrollPercent");
+        let (at, _, _, max) = offset();
+        assert!((at - max / 2).abs() <= 1, "50% is {at} of {max}");
+        assert!((scroll.CurrentVerticalScrollPercent().unwrap() - 50.0).abs() < 1.0);
+        scroll
+            .Scroll(ScrollAmount_NoAmount, ScrollAmount_LargeIncrement)
+            .expect("Scroll");
+        let (after, _, page, _) = offset();
+        assert_eq!(after, (at + page).min(max), "a page down");
+        assert!(
+            scroll
+                .SetScrollPercent(10.0, UIA_ScrollPatternNoScroll)
+                .is_err(),
+            "a horizontal request is not refused"
+        );
+    }
+}
+
 /// The `RangeValue` pattern (minimum, maximum, value) of the element named
 /// `name` in `window`, and its window handle.
 fn uia_range(window: windows::Win32::Foundation::HWND, name: &str) -> (f64, f64, f64, isize) {

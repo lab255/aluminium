@@ -1062,6 +1062,10 @@ pub(super) fn handle_scroll_message(
             Some(LRESULT(0))
         }
         WM_ERASEBKGND => erase_with_background(shared, hwnd, wparam),
+        // An overlay scroll view has no WS_VSCROLL for Windows' own Scroll
+        // pattern: it serves its own (`uia_scroll.rs`).
+        WM_GETOBJECT => super::uia_scroll::get_object(shared, hwnd, wparam, lparam)
+            .or_else(|| control_message(shared, hwnd, msg, wparam, lparam)),
         // WM_MOUSEWHEEL deliberately falls through: focus-routed wheel
         // messages must bubble to the top-level window, where
         // `on_top_level_wheel` does the full under-cursor, innermost-first

@@ -146,6 +146,7 @@ mod ui_thread;
 mod uia;
 mod uia_choice;
 mod uia_provider;
+mod uia_scroll;
 mod util;
 mod web_view;
 mod widgets;
