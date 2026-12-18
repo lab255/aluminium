@@ -63,6 +63,8 @@ pub(crate) use navigation::Shown;
 pub mod tags {
     /// A dialog's or in-window alert's action button.
     pub const DIALOG_BUTTON: &str = "dialog.button";
+    /// The band a Fluent dialog's buttons sit in (R5-W17).
+    pub const DIALOG_FOOTER: &str = "dialog.footer";
     /// A dialog's panel.
     pub const DIALOG: &str = "dialog";
     /// A dialog's title.

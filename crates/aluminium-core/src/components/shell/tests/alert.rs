@@ -680,3 +680,77 @@ fn return_from_a_field_under_a_dialog_without_modal_surfaces() {
         vec!["rename"]
     );
 }
+
+/// Mount `app` on Windows with the Fluent theme (or `standard`'s).
+fn mount_windows(app: App, fluent: bool) -> crate::headless::HeadlessUi {
+    let base = if fluent {
+        crate::theme::Theme::fluent()
+    } else {
+        crate::theme::Theme::macos()
+    };
+    let theme = base
+        .with_color(
+            crate::theme::ColorToken::WindowBackground,
+            crate::protocol::Rgba::rgb(1, 2, 3),
+        )
+        .with_layout(crate::theme::LayoutMetrics::for_platform(Platform::Windows))
+        .with_idiom(Idiom::for_platform(Platform::Windows));
+    let core = crate::runtime::UiCore::new(app.theme(theme));
+    core.set_metrics(super::On(Platform::Windows));
+    let mut ui = crate::headless::HeadlessUi::from_core(core, Caps::Full.capabilities());
+    let batch = ui.core().init();
+    ui.apply_mutations(batch);
+    ui
+}
+
+fn rename_dialog_app() -> App {
+    App::new().window(Window::new("t", move || {
+        Column::new()
+            .child(Button::new("Open").on_click(move || {
+                Dialog::new("Rename", TextInput::new)
+                    .action(AlertAction::default("Rename"))
+                    .action(AlertAction::cancel())
+                    .show();
+            }))
+            .into()
+    }))
+}
+
+/// R5-W17: a Fluent dialog is drawn as its alert is: the overlay radius
+/// (8), and the buttons in a band of the window's colour across the
+/// panel's foot, under a separator, its lower corners the panel's.
+#[test]
+fn a_fluent_dialog_has_the_alerts_radius_and_footer_band() {
+    use crate::components::shell::tags;
+    let mut ui = mount_windows(rename_dialog_app(), true);
+    ui.click("Open");
+    let panel = super::tagged(&ui, tags::DIALOG)[0];
+    assert_eq!(ui.widgets[&panel].corner_radius, 8.0);
+    let bands = super::tagged(&ui, tags::DIALOG_FOOTER);
+    assert_eq!(bands.len(), 1, "a footer band");
+    let band = &ui.widgets[&bands[0]];
+    assert_eq!(band.background, Some(crate::protocol::Rgba::rgb(1, 2, 3)));
+    assert!(band.border_width > 0.0, "a separator");
+    assert_eq!(band.corner_radii.bottom_left, 8.0);
+    assert_eq!(band.corner_radii.top_left, 0.0);
+    let (p, b) = (ui.absolute_frame(panel), ui.absolute_frame(bands[0]));
+    assert_eq!((b.x, b.width), (p.x, p.width), "across the panel");
+    assert_eq!(b.y + b.height, p.y + p.height, "at its foot");
+    for button in super::tagged(&ui, tags::DIALOG_BUTTON) {
+        let f = ui.absolute_frame(button);
+        assert!(
+            f.y >= b.y && f.y + f.height <= b.y + b.height,
+            "in the band"
+        );
+    }
+}
+
+/// Without a footer style the buttons sit on the panel, as before.
+#[test]
+fn a_standard_dialog_has_no_footer_band() {
+    use crate::components::shell::tags;
+    let mut ui = mount_windows(rename_dialog_app(), false);
+    ui.click("Open");
+    assert!(super::tagged(&ui, tags::DIALOG_FOOTER).is_empty());
+    assert_eq!(super::tagged(&ui, tags::DIALOG_BUTTON).len(), 2);
+}

@@ -271,10 +271,19 @@ pub struct Components {
     pub banner_anatomy: BannerAnatomy,
     /// A transient toast.
     pub toast: ComponentStyle,
+    /// The style of a toast's action button: plain (a tinted title) in
+    /// the standard set, bordered on Fluent, where a plain button has no
+    /// tint and reads as text (R5-W17).
+    pub toast_action: crate::protocol::ButtonStyle,
     /// A small count or status badge.
     pub badge: ComponentStyle,
     /// An in-window dialog's panel.
     pub dialog: ComponentStyle,
+    /// The band an in-window dialog's buttons sit in, at the panel's foot
+    /// under a separator, where its rest style has a background (Fluent's
+    /// ContentDialog, like the drawn alert). Without one the buttons sit
+    /// on the panel. Empty in the standard set.
+    pub dialog_footer: ComponentStyle,
     /// The dimming layer behind an in-window dialog or sheet.
     pub scrim: ComponentStyle,
     /// A sidebar's pane drawn by the core (where the platform has no
@@ -322,9 +331,11 @@ impl Components {
             search_field: s::search_field(),
             banner: s::banner(),
             banner_anatomy: BannerAnatomy::Standard,
+            toast_action: crate::protocol::ButtonStyle::Plain,
             toast: s::toast(),
             badge: s::badge(),
             dialog: s::dialog(),
+            dialog_footer: ComponentStyle::default(),
             scrim: s::scrim(),
             sidebar: s::sidebar(),
             inspector: s::inspector(),
@@ -350,6 +361,8 @@ impl Components {
         c.field_error = StateStyle::default().border(ColorToken::Danger, Length::Points(1.0));
         c.banner_anatomy = BannerAnatomy::InfoBar;
         fluent::selector_bar(&mut c);
+        fluent::dialog(&mut c);
+        c.toast_action = crate::protocol::ButtonStyle::Bordered;
         c
     }
 
@@ -886,7 +899,7 @@ mod standard {
 /// The Fluent preset's departures from the standard table, by component.
 mod fluent {
     use super::{ComponentStyle, Components, StateStyle};
-    use crate::theme::{ColorToken as T, Length};
+    use crate::theme::{ColorToken as T, Length, MetricToken as M};
 
     /// WinUI's selection indicator: 3 x 16, fully rounded.
     const PILL: (f32, f32) = (3.0, 16.0);
@@ -903,6 +916,19 @@ mod fluent {
             selected: StateStyle::default().background(T::Accent),
             ..ComponentStyle::default()
         };
+    }
+
+    /// R5-W17: a dialog as ContentDialog (and the drawn alert): the
+    /// overlay corner radius (8, not 12), and its buttons in a band of the
+    /// window's colour at its foot.
+    #[inline(never)]
+    pub(super) fn dialog(c: &mut Components) {
+        c.dialog.rest = c.dialog.rest.radius(M::RadiusLarge);
+        c.dialog_footer = ComponentStyle::new(
+            StateStyle::default()
+                .background(T::WindowBackground)
+                .border(T::Separator, M::StrokeHairline),
+        );
     }
 
     #[inline(never)]

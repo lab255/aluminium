@@ -693,9 +693,10 @@ fn a_narrow_settings_page_lists_its_panes_in_a_picker() {
     assert!(visible(&ui, "accounts pane"), "on the chosen pane");
 }
 
-/// The labels of the list rows shown as selected.
+/// The labels of the list rows shown as selected, sorted.
 fn selected_rows(ui: &HeadlessUi) -> Vec<String> {
-    ui.widgets
+    let mut rows: Vec<String> = ui
+        .widgets
         .iter()
         .filter(|(id, w)| {
             w.chrome.a11y_selected
@@ -703,7 +704,9 @@ fn selected_rows(ui: &HeadlessUi) -> Vec<String> {
                 && ui.core().polish_tag(**id) == Some(crate::components::content::tags::LIST_ROW)
         })
         .filter_map(|(_, w)| w.a11y_label.clone())
-        .collect()
+        .collect();
+    rows.sort();
+    rows
 }
 
 fn click(ui: &mut HeadlessUi, id: crate::protocol::WidgetId) {
@@ -782,7 +785,7 @@ fn a_windows_settings_pane_is_titled_with_its_name() {
     let pane = ui.find_by_test_id("settings.pane.1").unwrap();
     click(&mut ui, pane);
     assert_eq!(title(&ui), "Accounts");
-    assert_eq!(selected_rows(&ui), ["Settings", "Accounts"]);
+    assert_eq!(selected_rows(&ui), ["Accounts", "Settings"]);
 }
 
 /// R5-W14: a view beside the split (Notes' status bar) can tell whether
