@@ -362,6 +362,7 @@ impl Components {
         c.banner_anatomy = BannerAnatomy::InfoBar;
         fluent::selector_bar(&mut c);
         fluent::dialog(&mut c);
+        fluent::switch_thumb(&mut c);
         c.toast_action = crate::protocol::ButtonStyle::Bordered;
         c
     }
@@ -930,6 +931,30 @@ mod fluent {
                 .border(T::Separator, M::StrokeHairline),
         );
     }
+
+    /// WinUI's ToggleSwitch knob: 12 points in a 20-point track, three
+    /// fifths of its height, so the track shows around it; flat, in
+    /// TextFillColorSecondary off and TextOnAccentFillColorPrimary on.
+    /// Text on the accent rather than a fixed white keeps the knob
+    /// readable on the dark appearance's light accent shade, on a kit's
+    /// accent and in high contrast (HighlightText). WinUI's hovered knob
+    /// (14 points) is not drawn: a part's size is its rest state's.
+    #[inline(never)]
+    pub(super) fn switch_thumb(c: &mut Components) {
+        let knob = M::ControlHeightSmall.times(KNOB);
+        c.switch_thumb = ComponentStyle {
+            rest: StateStyle::default()
+                .background(T::SecondaryLabel)
+                .radius(M::ControlHeightSmall.times(KNOB / 2.0))
+                .size(knob, knob),
+            selected: StateStyle::default().background(T::OnAccent),
+            disabled: StateStyle::default().background(T::TertiaryLabel),
+            ..ComponentStyle::default()
+        };
+    }
+
+    /// The knob's size as a share of the track's height (12 in 20).
+    const KNOB: f32 = 12.0 / 20.0;
 
     #[inline(never)]
     pub(super) fn selection(c: &mut Components) {
