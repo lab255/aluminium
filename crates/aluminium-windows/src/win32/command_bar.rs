@@ -179,6 +179,10 @@ pub(super) struct CommandBar {
     edit_brushes: Vec<(Rgba, HBRUSH)>,
     /// The bar's size in pixels as last placed.
     pub(super) size_px: (i32, i32),
+    /// A modal surface covers the window (`keyboard::topmost_modal`, a
+    /// core dialog): the bar is dimmed by the smoke the drawn alert dims
+    /// the window with (R5-W17), its search fields too.
+    pub(super) dimmed: bool,
 }
 
 /// One search item's field: a borderless `EDIT`, a sibling of the bar.
@@ -539,6 +543,7 @@ fn create(shared: &Rc<Shared>, window: WindowId, hwnd: HWND) -> bool {
             font: HFONT::default(),
             font_dpi: 0,
             edit_brushes: Vec::new(),
+            dimmed: false,
             size_px: (0, 0),
         });
     }
@@ -1129,6 +1134,7 @@ fn update_tab_stop(shared: &Rc<Shared>, window: WindowId) {
 /// Keep every bar first among its window's children, after a batch
 /// placed widgets.
 pub(super) fn raise_bars(shared: &Shared) {
+    sync_scrims(shared);
     let bars: Vec<(HWND, Vec<HWND>)> = shared
         .state
         .borrow()
@@ -1168,6 +1174,44 @@ pub(super) fn raise_bars(shared: &Shared) {
                 );
                 after = field;
             }
+        }
+    }
+}
+
+/// Dim or undim each bar as a modal surface comes and goes in its window,
+/// repainting the bar and its search fields when that changes.
+fn sync_scrims(shared: &Shared) {
+    let changed: Vec<HWND> = {
+        let Ok(mut st) = shared.state.try_borrow_mut() else {
+            return;
+        };
+        let modal: Vec<(u32, bool)> = st
+            .windows
+            .keys()
+            .map(|id| {
+                (
+                    *id,
+                    super::keyboard::topmost_modal(&st, WindowId(*id)).is_some(),
+                )
+            })
+            .collect();
+        let mut changed = Vec::new();
+        for (id, covered) in modal {
+            let Some(bar) = st.windows.get_mut(&id).and_then(|w| w.bar.as_mut()) else {
+                continue;
+            };
+            if bar.dimmed != covered {
+                bar.dimmed = covered;
+                changed.push(bar.hwnd);
+                changed.extend(bar.searches.iter().map(|f| f.edit));
+            }
+        }
+        changed
+    };
+    for hwnd in changed {
+        // SAFETY: live child windows of this thread.
+        unsafe {
+            let _ = InvalidateRect(Some(hwnd), None, true);
         }
     }
 }
@@ -1380,7 +1424,7 @@ struct Colors {
 
 fn colors(palette: Palette) -> Colors {
     let face = palette.face();
-    let accent = super::appearance::accent();
+    let accent = super::field_frame::accent(palette);
     match palette {
         Palette::HighContrast => {
             let text = sys_color(COLOR_BTNTEXT);
@@ -1407,8 +1451,9 @@ fn colors(palette: Palette) -> Colors {
         }
         Palette::Dark => {
             let white = |a: u8| composite(Rgba::new(255, 255, 255, a), face);
-            // AccentFillColorDefault in dark: the accent's light shade.
-            let checked = composite(Rgba::new(255, 255, 255, 102), accent);
+            // AccentFillColorDefault in dark: the palette's accent is
+            // already the light shade (`field_frame::accent`).
+            let checked = accent;
             Colors {
                 face,
                 text: Rgba::rgb(255, 255, 255),
@@ -1491,6 +1536,8 @@ struct BarPaint {
     separators: Vec<RECT>,
     fields: Vec<Field>,
     focus: Option<RECT>,
+    /// The smoke over the whole bar while a modal dialog covers the window.
+    scrim: Option<Rgba>,
 }
 
 fn read_paint(shared: &Shared, bar_hwnd: HWND) -> Option<BarPaint> {
@@ -1592,6 +1639,9 @@ fn read_paint(shared: &Shared, bar_hwnd: HWND) -> Option<BarPaint> {
         separators,
         fields,
         focus,
+        scrim: bar
+            .dimmed
+            .then(|| super::drawn_alert::colors(palette).smoke),
     })
 }
 
@@ -1815,6 +1865,18 @@ fn paint_into(shared: &Shared, dc: HDC, all: &RECT, p: &BarPaint) {
         if let Some(old) = old {
             SelectObject(dc, old);
         }
+    }
+    if let Some(smoke) = p.scrim {
+        super::draw::paint_marks(
+            shared,
+            dc,
+            all,
+            &[Mark::Fill {
+                rect: rect_f(*all),
+                radius: 0.0,
+                color: smoke,
+            }],
+        );
     }
     if let Some(r) = p.focus {
         super::draw::paint_marks(
@@ -2252,6 +2314,18 @@ fn edit_colors(shared: &Shared, window: WindowId, hdc: HDC, edit: HWND) -> LRESU
     } else {
         c.field
     };
+    let text = if enabled { c.text } else { c.disabled };
+    // Under a modal dialog's smoke, as the bar around it is.
+    let (fill, text) = match bar.dimmed {
+        true => {
+            let smoke = super::drawn_alert::colors(palette).smoke;
+            (
+                super::widgets::composite(smoke, fill),
+                super::widgets::composite(smoke, text),
+            )
+        }
+        false => (fill, text),
+    };
     let brush = match bar.edit_brushes.iter().find(|(color, _)| *color == fill) {
         Some((_, brush)) => *brush,
         None => {
@@ -2263,7 +2337,7 @@ fn edit_colors(shared: &Shared, window: WindowId, hdc: HDC, edit: HWND) -> LRESU
     };
     // SAFETY: the DC this message hands over.
     unsafe {
-        SetTextColor(hdc, colorref(if enabled { c.text } else { c.disabled }));
+        SetTextColor(hdc, colorref(text));
         SetBkColor(hdc, COLORREF(colorref(fill).0));
     }
     LRESULT(brush.0 as isize)
