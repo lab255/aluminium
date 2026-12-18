@@ -1221,9 +1221,9 @@ fn a_text_area_has_a_fluent_frame_and_an_overlay_bar() {
     assert!(screen_rect(bar).top > before.top, "the bar did not follow");
 }
 
-/// R5-W12: a status bar along the window's bottom edge has no box: only
-/// its top divider is drawn, not the sides and bottom that lay on the
-/// window's frame.
+/// R5-W12: a status bar along the window's bottom edge has no box: the
+/// status bar component draws one divider along its top, not the sides
+/// and bottom that lay on the window's frame.
 #[test]
 fn a_status_bar_along_the_window_edge_is_not_boxed() {
     use aluminium_core::components::shell::StatusBar;
@@ -1237,16 +1237,22 @@ fn a_status_bar_along_the_window_edge_is_not_boxed() {
     everywhere(view, |driver, what| {
         let shot = Shot::take(driver);
         let (w, h) = shot.size;
-        // The surface the status text lies in that spans the window.
-        let mut bar = driver.hwnd(label(driver, "3 items")).unwrap();
-        while {
-            let r = shot.rect(bar);
-            r.left > 0 || r.right < w
-        } {
+        // The outermost surface around the status text that spans the
+        // window and lies in its lower half: the bar with its divider.
+        let mut bar = None;
+        let mut at = driver.hwnd(label(driver, "3 items"));
+        while let Some(hwnd) = at {
+            let r = shot.rect(hwnd);
+            if r.top < h / 2 {
+                break;
+            }
+            if r.left <= 0 && r.right >= w {
+                bar = Some(hwnd);
+            }
             // SAFETY: a plain query on a live window.
-            bar = unsafe { GetParent(bar) }.expect("a bar spanning the window");
+            at = unsafe { GetParent(hwnd) }.ok();
         }
-        let r = shot.rect(bar);
+        let r = shot.rect(bar.expect("a bar spanning the window"));
         assert_eq!(r.bottom, h, "{what}: the bar is not at the bottom");
         let (mid_x, mid_y) = (w * 3 / 4, (r.top + r.bottom) / 2);
         let fill = shot.at(mid_x, mid_y);
@@ -1265,6 +1271,39 @@ fn a_status_bar_along_the_window_edge_is_not_boxed() {
             !same(shot.at(mid_x, r.top), fill),
             "{what}: the top divider is gone"
         );
+    });
+}
+
+/// The status bar's divider is the component's: any other bordered surface
+/// keeps all its sides, even one that fills the window's content.
+#[test]
+fn a_bordered_surface_filling_the_window_keeps_all_its_sides() {
+    let _serial = serial();
+    let view = || {
+        Surface::new()
+            .grow()
+            .background(Rgba::rgb(240, 240, 240))
+            .border_color(Rgba::rgb(200, 0, 0))
+            .border_width(2.0)
+            .child(Text::new("Inside"))
+            .into()
+    };
+    everywhere(view, |driver, what| {
+        let shot = Shot::take(driver);
+        let (w, h) = shot.size;
+        let red = Rgba::rgb(200, 0, 0);
+        for (x, y, edge) in [
+            (w / 2, 0, "top"),
+            (w / 2, h - 1, "bottom"),
+            (0, h / 2, "left"),
+            (w - 1, h / 2, "right"),
+        ] {
+            assert!(
+                apart(shot.at(x, y), (red.r, red.g, red.b)) < 40,
+                "{what}: the {edge} side is {:?}, not the border",
+                shot.at(x, y)
+            );
+        }
     });
 }
 

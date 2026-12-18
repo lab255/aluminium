@@ -5,8 +5,10 @@ use crate::components::content::{paint_component, slot_tagged};
 use crate::components::layout::ControlSizeScope;
 use crate::protocol::ControlSize;
 use crate::style::Align;
-use crate::theme::{use_theme, ColorToken, Insets, Platform, Space, TextRole};
-use crate::view::{Row, Spacer, Surface, Text, View};
+use crate::theme::{
+    use_theme, ColorToken, ComponentStyle, Insets, Platform, Space, StateStyle, TextRole,
+};
+use crate::view::{Column, Row, Spacer, Surface, Text, View};
 
 /// The props of a [`StatusBar`].
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -94,12 +96,39 @@ impl From<StatusBar> for View {
         for item in bar.trailing {
             row = row.child(item);
         }
+        // The bar's border is one divider along its top: its other sides
+        // lie on the window's edges, where a box would double the window
+        // frame (R5-W12). The divider takes the style's border colour and
+        // width; the bar keeps its fill.
+        let hairline = theme.with(|t| {
+            t.components
+                .toolbar
+                .rest
+                .border_width
+                .map_or(0.0, |w| w.resolve(t))
+        });
+        let divider = paint_component(Surface::new().height(hairline), |c| {
+            ComponentStyle::new(StateStyle {
+                background: c.toolbar.rest.border,
+                ..StateStyle::default()
+            })
+        });
         let surface = paint_component(
             Surface::new()
-                .padding(Insets::from((Space::RowInsetHorizontal, Space::Xs)))
                 .hidden(move || theme.with(|t| !shown_on(t.idiom.platform)))
-                .child(row),
-            |c| c.toolbar,
+                .child(
+                    Column::new().child(divider).child(
+                        Surface::new()
+                            .padding(Insets::from((Space::RowInsetHorizontal, Space::Xs)))
+                            .child(row),
+                    ),
+                ),
+            |c| {
+                let mut bar = c.toolbar;
+                bar.rest.border = None;
+                bar.rest.border_width = None;
+                bar
+            },
         );
         ControlSizeScope::new(ControlSize::Small, slot_tagged(surface, tags::STATUS_BAR)).into()
     }

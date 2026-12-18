@@ -35,7 +35,7 @@ use crate::logic::to_px;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, GetSysColorBrush,
+    BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, FrameRect, GetSysColorBrush,
     InvalidateRect, SetBkColor, SetBkMode, SetTextColor, COLOR_BTNFACE, HBRUSH, HDC, PAINTSTRUCT,
     TRANSPARENT,
 };
@@ -379,7 +379,6 @@ fn erase_with_background(shared: &Rc<Shared>, hwnd: HWND, wparam: WPARAM) -> Opt
             radii: [0.0; 4],
             shadows,
             underline: None,
-            open: [false; 4],
         });
         (job, brush_behind(&st, hwnd))
     };
@@ -639,14 +638,6 @@ fn paint_surface(shared: &Rc<Shared>, hwnd: HWND, hdc: HDC, rect: &RECT) {
             );
             (c, (width * dpi as f32 / 96.0).round().max(1.0))
         });
-        // A square surface's border along the window's own edge doubles
-        // the window frame (the classic boxed status bar, R5-W12): that
-        // side is left open.
-        let open = if border.is_some() && !super::draw::has_radius(w.radii) {
-            edges_on_window(hwnd)
-        } else {
-            [false; 4]
-        };
         let job = SurfacePaint {
             behind: super::behind::behind(&st, id),
             fill: w.background,
@@ -654,7 +645,6 @@ fn paint_surface(shared: &Rc<Shared>, hwnd: HWND, hdc: HDC, rect: &RECT) {
             radii: super::draw::radii_px(w.radii, dpi),
             shadows: super::behind::shadows_on(&st, id, None),
             underline,
-            open,
         };
         let shape = w.shape.as_deref().map(|shape| ShapeJob {
             path: shape.path.clone(),
@@ -699,28 +689,13 @@ fn paint_surface(shared: &Rc<Shared>, hwnd: HWND, hdc: HDC, rect: &RECT) {
             let _ = DeleteObject(brush.into());
             if let Some((border, width)) = job.border {
                 let brush = CreateSolidBrush(colorref(super::widgets::composite(border, fill)));
-                let n = width.round() as i32;
-                let [left, top, right, bottom] = job.open;
-                let sides = [
-                    (!left).then_some(RECT {
-                        right: rect.left + n,
-                        ..rect
-                    }),
-                    (!top).then_some(RECT {
-                        bottom: rect.top + n,
-                        ..rect
-                    }),
-                    (!right).then_some(RECT {
-                        left: rect.right - n,
-                        ..rect
-                    }),
-                    (!bottom).then_some(RECT {
-                        top: rect.bottom - n,
-                        ..rect
-                    }),
-                ];
-                for side in sides.into_iter().flatten() {
-                    FillRect(hdc, &side, brush);
+                let mut rect = rect;
+                for _ in 0..width.round() as i32 {
+                    FrameRect(hdc, &rect, brush);
+                    rect.left += 1;
+                    rect.top += 1;
+                    rect.right -= 1;
+                    rect.bottom -= 1;
                 }
                 let _ = DeleteObject(brush.into());
             }
@@ -729,28 +704,6 @@ fn paint_surface(shared: &Rc<Shared>, hwnd: HWND, hdc: HDC, rect: &RECT) {
     // SAFETY: a plain query.
     if shape.is_none() && unsafe { GetFocus() } == hwnd && focus_cues_shown(hwnd) {
         super::draw::paint_focus_visual(shared, hdc, rect, palette, corners, dpi);
-    }
-}
-
-/// Which of `hwnd`'s edges (left, top, right, bottom) lie on its
-/// top-level window's client edge.
-fn edges_on_window(hwnd: HWND) -> [bool; 4] {
-    // SAFETY: plain window-manager queries; the rectangles are valid for
-    // writes.
-    unsafe {
-        let root = GetAncestor(hwnd, GA_ROOT);
-        let (mut own, mut client) = (RECT::default(), RECT::default());
-        if GetWindowRect(hwnd, &mut own).is_err() || GetClientRect(root, &mut client).is_err() {
-            return [false; 4];
-        }
-        let mut origin = POINT::default();
-        let _ = windows::Win32::Graphics::Gdi::ClientToScreen(root, &mut origin);
-        [
-            own.left <= origin.x,
-            own.top <= origin.y,
-            own.right >= origin.x + client.right,
-            own.bottom >= origin.y + client.bottom,
-        ]
     }
 }
 
