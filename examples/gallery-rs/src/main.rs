@@ -26,9 +26,7 @@
 //! Run natively:            cargo run -p gallery-rs
 //! Validate without a GUI:  ALUMINIUM_HEADLESS=1 cargo run -p gallery-rs
 
-use aluminium::components::layout::{
-    ColumnWidth, ControlSizeScope, Grid, GridColumn, GridItem, PageWidth,
-};
+use aluminium::components::layout::{ControlSizeScope, Grid, GridColumn, GridItem, PageWidth};
 use aluminium::components::shell::{
     use_pane_width, Alert, AlertAction, Command, CommandButton, CommandGroup, CommandMenu,
     Commands, Dialog, Inspector, NavigationSplit, Sidebar, SidebarItem, SidebarSection, StatusBar,
@@ -532,9 +530,7 @@ fn matrix(
     let per_row = states_per_row(states.len());
     Dyn::new(move || {
         let per_row = per_row.get();
-        // One width for the names' column, so the state columns line up
-        // from one matrix to the next down the page (R5-W16).
-        let columns = std::iter::once(GridColumn::new(ColumnWidth::Points(MATRIX_NAMES)))
+        let columns = std::iter::once(GridColumn::fit())
             .chain((0..per_row).map(|_| GridColumn::fill()))
             .collect::<Vec<_>>();
         let mut grid = Grid::new()
@@ -594,11 +590,6 @@ const WHOLE_COLUMN: f32 = 100.0;
 /// `the_state_matrices_keep_their_cells_apart_across_the_breakpoint`
 /// holds it on every platform.
 const MATRIX_LEADING: f32 = 110.0;
-
-/// The width, in points, of a state matrix's column of variant names: the
-/// longest ("Checkbox off") at the platforms' body sizes, with a little to
-/// spare. No token measures a column of labels; a longer name wraps.
-const MATRIX_NAMES: f32 = 90.0;
 
 /// The narrowest a matrix's state column may be, in points: the widest
 /// control of fixed width in a cell (the three-segment control, 112pt)
@@ -1793,10 +1784,6 @@ fn feedback_page(state: FeedbackState) -> Vec<View> {
 // ---------------------------------------------------------------------------
 // Layout
 
-/// The width, in points, of the metrics demo's labels ("Name", "Email")
-/// at the platforms' body sizes. No token measures a label column.
-const METRICS_LABEL: f32 = 44.0;
-
 fn layout_page(overlay: Signal<bool>) -> Vec<View> {
     let vstack = Group::new("VStack").child(
         VStack::new()
@@ -1939,14 +1926,11 @@ fn metrics_reference(overlay: Signal<bool>) -> View {
                 surface.height(length).into()
             }
         };
-        // The labels share one width, so the fields share a leading edge,
-        // as in a form's label column (R5-W16); the bands between the rows
-        // keep this a column of rows rather than a `Form`.
         let field = |label: &str| {
             HStack::new()
                 .spacing(Space::Control)
                 .align(Align::Baseline)
-                .child(Text::new(label).width(METRICS_LABEL))
+                .child(Text::new(label))
                 .child(TextInput::new().a11y_label(label.to_string()).grow())
         };
         let form = Column::new()

@@ -1344,9 +1344,13 @@ fn note_list(state: &Notes, selection: Signal<Option<u64>>, menu: bool) -> View 
     if menu {
         list = list.context_menu(|_| note_menu());
     }
-    // The header starts where the rows' text does (R5-W16): past the
-    // list's border, its inset and a row's.
+    // On Windows the header starts where the rows' text does (R5-W16):
+    // past the list's border, its inset and a row's. Elsewhere the row
+    // inset already puts it there.
     let text_edge = use_theme().with(|t| {
+        if t.idiom.platform != Platform::Windows {
+            return t.space(Space::RowInsetHorizontal);
+        }
         let border = t.components.list.rest.border_width;
         border.map_or(0.0, |w| w.resolve(t)) + t.space(Space::Xxs) + t.space(Space::Sm)
     });

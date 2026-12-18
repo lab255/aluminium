@@ -766,21 +766,23 @@ impl Dialog {
 /// a separator, its lower corners the panel's.
 fn footer_band(buttons: Row) -> View {
     let theme = use_theme();
-    let band = theme.with(|t| {
-        t.components
-            .dialog_footer
-            .rest
-            .background
-            .is_some()
-            .then(|| {
-                let radius = t
-                    .components
-                    .dialog
-                    .rest
-                    .radius
-                    .map_or(0.0, |r| r.resolve(t));
-                (t.space(Space::Group), radius)
-            })
+    let band = crate::reactive::untrack(|| {
+        theme.with(|t| {
+            t.components
+                .dialog_footer
+                .rest
+                .background
+                .is_some()
+                .then(|| {
+                    let radius = t
+                        .components
+                        .dialog
+                        .rest
+                        .radius
+                        .map_or(0.0, |r| r.resolve(t));
+                    (t.space(Space::Group), radius)
+                })
+        })
     });
     let Some((inset, radius)) = band else {
         return buttons.into();

@@ -437,11 +437,11 @@ pub(crate) fn settings_window(
             let titles = pane_section(&settings);
             NavigationSplit::new(
                 move || Sidebar::new(selection).section(titles.clone()),
-                move || pane_view(&settings, current),
+                move || pane_view(&settings, current, false),
             )
             .into()
         } else {
-            pane_view(&settings, current)
+            pane_view(&settings, current, false)
         }
     })
     .size(width, height);
@@ -551,7 +551,7 @@ fn sidebar_panes_in_scope(settings: &Rc<Settings>) -> View {
     let mut pane = Column::new()
         .grow()
         .child(picker)
-        .child(pane_view(settings, current));
+        .child(pane_view(settings, current, true));
     pane.el_mut().style.flex_basis = crate::style::Dim::Px(0.0);
     pane.el_mut().style.min_width = crate::style::Dim::Px(0.0);
     Row::new()
@@ -563,19 +563,20 @@ fn sidebar_panes_in_scope(settings: &Rc<Settings>) -> View {
         .into()
 }
 
-/// The pane `current` shows, in a page titled with the pane's name (the
-/// Windows Settings app's in-content title, R5-W14; only the settings
-/// page, which only Windows has, shows panes this way).
-fn pane_view(settings: &Rc<Settings>, current: Signal<usize>) -> View {
+/// The pane `current` shows, in a page. On the settings page (`titled`)
+/// the page is titled with the pane's name, the Windows Settings app's
+/// in-content title (R5-W14); a settings window is titled with it instead.
+fn pane_view(settings: &Rc<Settings>, current: Signal<usize>, titled: bool) -> View {
     let settings = settings.clone();
     Dyn::new(move || {
         let i = current.get();
         match settings.panes.get(i).or(settings.panes.first()) {
-            Some(pane) => Page::new()
+            Some(pane) if titled => Page::new()
                 .title(pane.props.title.clone())
                 .test_id(PANE_PAGE_TEST_ID)
                 .child(build_slot(&pane.content))
                 .into(),
+            Some(pane) => Page::new().child(build_slot(&pane.content)).into(),
             None => Column::new().into(),
         }
     })
@@ -626,7 +627,8 @@ pub(crate) fn page_view(shell: &Rc<ShellShared>) -> View {
         return panes_view(&settings, true);
     }
     // Titled in its content, like each pane beside a sidebar (R5-W14).
-    let title = super::command::settings_title(&crate::theme::use_theme().with(|t| t.idiom));
+    let idiom = crate::reactive::untrack(|| crate::theme::use_theme().with(|t| t.idiom));
+    let title = super::command::settings_title(&idiom);
     Page::new()
         .title(title)
         .test_id(PAGE_TEST_ID)

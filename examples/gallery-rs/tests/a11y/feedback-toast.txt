@@ -40,7 +40,8 @@ window "Feedback"
         progress "Exporting…" value=0.6
         text "Syncing…"
         progress "Syncing…" value=indeterminate
-        progress value=0.25
+        text "Uploading…"
+        progress "Uploading…" value=0.25
       text "Toasts"
       group "Toasts"
         button "Show Toast" id="feedback.toast"

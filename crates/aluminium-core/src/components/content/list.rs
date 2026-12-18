@@ -604,10 +604,7 @@ fn row_icon(
                     Prop::Stroke(None),
                     Rc::new(move || {
                         let color = look.with(|l| l.paint(row_state()).title);
-                        Prop::Stroke(Some(crate::protocol::Stroke {
-                            color,
-                            ..stroke
-                        }))
+                        Prop::Stroke(Some(crate::protocol::Stroke { color, ..stroke }))
                     }),
                 );
             }

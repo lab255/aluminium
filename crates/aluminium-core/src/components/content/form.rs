@@ -1196,14 +1196,16 @@ fn error_text(error: &Rc<dyn Fn() -> String>) -> View {
         .color(ColorToken::Danger)
         .wrap();
     let theme = use_theme();
-    if theme.with(|t| t.idiom.platform) != crate::theme::Platform::Windows {
+    // Read once, untracked: a theme change repaints, it does not rebuild.
+    let platform = crate::reactive::untrack(|| theme.with(|t| t.idiom.platform));
+    if platform != crate::theme::Platform::Windows {
         return tagged(message.hidden(move || shown().is_empty()), tags::FORM_ERROR).into();
     }
     // Windows marks the message with the error glyph as well as its
     // colour, so an error still reads as one in high contrast (where the
     // critical colour is the text colour) and without colour vision
     // (R5-W8). The glyph is the height of the message's first line.
-    let line = theme.type_style(TextRole::Footnote).line_height;
+    let line = crate::reactive::untrack(|| theme.type_style(TextRole::Footnote).line_height);
     let glyph: View = crate::view::icons::icon(crate::protocol::Icon::Error)
         .size(line)
         .color(ColorToken::Danger)
