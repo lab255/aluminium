@@ -1221,7 +1221,10 @@ fn lists_page(state: ListsState) -> Vec<View> {
                 if m.3.is_empty() {
                     row
                 } else {
-                    row.accessory(Text::new(m.3).color(ColorToken::SecondaryLabel))
+                    // A count follows the selection (review r1 #4): a
+                    // secondary-coloured accessory did not read on the
+                    // high-contrast selection.
+                    row.detail(m.3)
                 }
             },
         )

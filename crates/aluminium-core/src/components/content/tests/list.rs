@@ -2119,3 +2119,57 @@ fn a_fluent_selection_pill_reads_on_the_selection_under_more_contrast() {
     ui.flush();
     assert_eq!(pill(&ui), token(T::Accent), "focused: the accent");
 }
+
+/// A row's detail text takes the subtitle's colour in each state: the
+/// secondary colour at rest and the selection's text on a focused
+/// selection, and under more contrast on an unfocused one too, so a
+/// count reads on the selection fill (review r1 #4: a secondary-coloured
+/// accessory was 2.3:1 on the high-contrast selection).
+#[test]
+fn a_rows_detail_follows_the_selection() {
+    use crate::protocol::{Environment, SystemColor};
+    let selection = signal(Some("inbox"));
+    let mut ui = ui_for(Theme::fluent(), move || {
+        List::new(
+            || vec![("inbox", "Inbox", "12"), ("sent", "Sent", "3")],
+            |m| m.0,
+            |m| ListRow::new(m.1).detail(m.2),
+        )
+        .label("Mailboxes")
+        .selection(selection)
+        .into()
+    });
+    let colour = |ui: &HeadlessUi, t: &str| {
+        let (_, w) = ui
+            .widgets
+            .iter()
+            .find(|(_, w)| w.kind == WidgetKind::Label && w.text == t && !w.hidden)
+            .expect("the detail");
+        w.text_color.unwrap()
+    };
+    let secondary = SystemColor::SecondaryLabel.placeholder_rgba();
+    let on_selection = SystemColor::SelectedContentText.placeholder_rgba();
+    assert_eq!(colour(&ui, "3"), secondary, "at rest");
+    assert_eq!(colour(&ui, "12"), secondary, "an unfocused selection");
+    click(&mut ui, "Inbox", Modifiers::NONE, 1);
+    assert_eq!(selection.get(), Some("inbox"));
+    assert_eq!(colour(&ui, "12"), colour(&ui, "Inbox"), "focused: the selection's text");
+    assert_eq!(colour(&ui, "3"), secondary);
+    ui.set_environment(Environment {
+        increase_contrast: true,
+        ..Default::default()
+    });
+    ui.flush();
+    assert_eq!(colour(&ui, "12"), on_selection, "more contrast");
+}
+
+/// Fluent's radio dot is text on the accent, as its switch knob is, not a
+/// fixed white, which measured 2.40:1 on the dark appearance's light
+/// accent shade (review r1 #4); the other presets keep theirs.
+#[test]
+fn a_fluent_radio_dot_is_text_on_the_accent() {
+    use crate::theme::{ColorToken, ControlState};
+    let dot = |t: Theme| t.components.radio.resolve(ControlState::Selected).foreground;
+    assert_eq!(dot(Theme::fluent()), Some(ColorToken::OnAccent.into()));
+    assert_ne!(dot(Theme::aluminium()), Some(ColorToken::OnAccent.into()));
+}

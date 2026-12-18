@@ -425,6 +425,12 @@ pub struct ListRowProps {
     pub disabled: bool,
     /// A stable identifier for UI tests on the row. Never read aloud.
     pub test_id: Option<String>,
+    /// A short text at the trailing edge (a count, a date), in the
+    /// subtitle's colour in every state: secondary at rest, the selection's
+    /// text on a selected row, so it reads on the selection fill (high
+    /// contrast's system Highlight included). Read on its own after the
+    /// row, as an accessory is.
+    pub detail: Option<String>,
 }
 
 impl Default for ListRowProps {
@@ -438,6 +444,7 @@ impl Default for ListRowProps {
             icon: None,
             disabled: false,
             test_id: None,
+            detail: None,
         }
     }
 }
@@ -499,6 +506,13 @@ impl ListRowProps {
     /// the semantic set lacks (an SF Symbol name on macOS).
     pub fn symbol(mut self, name: impl Into<String>) -> Self {
         self.icon = Some(RowIcon::Symbol(name.into()));
+        self
+    }
+
+    /// A short trailing text that follows the selection (see
+    /// [`ListRowProps::detail`]).
+    pub fn detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = Some(detail.into());
         self
     }
 }
@@ -689,6 +703,15 @@ impl ListRow {
     /// A platform symbol as the leading icon (see [`ListRowProps::symbol`]).
     pub fn symbol(mut self, name: impl Into<String>) -> Self {
         self.props.icon = Some(RowIcon::Symbol(name.into()));
+        self
+    }
+
+    /// A short trailing text that follows the selection, before any
+    /// accessory (see [`ListRowProps::detail`]). Prefer it to a
+    /// secondary-coloured text accessory, which does not read on a
+    /// selected row under high contrast.
+    pub fn detail(mut self, detail: impl Into<String>) -> Self {
+        self.props.detail = Some(detail.into());
         self
     }
 
@@ -1837,7 +1860,10 @@ fn row_view<K: Eq + Hash + Clone + 'static>(
     (look, metrics): (Memo<RowLook>, Memo<RowMetrics>),
     context_menu: Option<Rc<dyn Fn(Vec<K>) -> Menu>>,
 ) -> View {
-    let ListRow { props, accessory } = row;
+    let ListRow {
+        mut props,
+        accessory,
+    } = row;
     state
         .titles
         .borrow_mut()
@@ -1875,6 +1901,30 @@ fn row_view<K: Eq + Hash + Clone + 'static>(
             .into(),
         );
     }
+    // The detail in the subtitle's colour, which follows the row's state,
+    // before any accessory (review r1 #4).
+    let accessory = match (props.detail.take(), accessory) {
+        (None, accessory) => accessory,
+        (Some(detail), accessory) => {
+            let detail: View = row_prop(
+                Text::new(detail),
+                Prop::TextColor(None),
+                look,
+                &row_state,
+                |p| Prop::TextColor(Some(p.subtitle)),
+            )
+            .into();
+            Some(match accessory {
+                None => detail,
+                Some(accessory) => Row::new()
+                    .align(Align::Center)
+                    .gap(l.gap)
+                    .child(detail)
+                    .child(accessory)
+                    .into(),
+            })
+        }
+    };
     let inset_vertical = match props.subtitle {
         Some(_) => l.subtitle_inset_vertical,
         None => l.inset_vertical,

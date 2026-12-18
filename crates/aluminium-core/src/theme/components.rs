@@ -363,6 +363,10 @@ impl Components {
         fluent::selector_bar(&mut c);
         fluent::dialog(&mut c);
         fluent::switch(&mut c);
+        // A radio button's dot is text on the accent, as the switch's
+        // knob, not a fixed white: white measured 2.40:1 on the dark
+        // appearance's light accent shade (review r1 #4).
+        c.radio.rest.foreground = Some(ColorToken::OnAccent.into());
         c.toast_action = crate::protocol::ButtonStyle::Bordered;
         c
     }
