@@ -250,9 +250,14 @@ impl TextArea {
         }
     }
 
-    /// How the scroll bars show ([`ScrollBars`](crate::protocol::ScrollBars)): the platform's by default
-    /// (Fluent's overlay bars on Windows, which take no room); `Classic` for
-    /// a bar in a gutter of its own beside the content.
+    /// How the scroll bars show ([`ScrollBars`](crate::protocol::ScrollBars)):
+    /// the platform's by default (Fluent's overlay bars on Windows, which
+    /// take no room); `Classic` for a bar in a gutter of its own beside the
+    /// content.
+    ///
+    /// On Windows a text area's bars are fixed when it is created: a native
+    /// `EDIT` reads its scroll bar style once, so a later change is ignored
+    /// (a scroll view follows changes).
     pub fn scroll_bars(mut self, bars: crate::protocol::ScrollBars) -> Self {
         self.el.props.retain(|p| !matches!(p, Prop::ScrollBars(_)));
         self.el.push_static_prop(Prop::ScrollBars(bars));
