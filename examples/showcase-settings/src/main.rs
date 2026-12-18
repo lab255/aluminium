@@ -810,6 +810,8 @@ fn accounts(p: Prefs) -> View {
         },
     )
     .label("Accounts")
+    // The group's card is the list's: no box of its own inside it (R5-W16).
+    .style(aluminium::components::content::ListStyle::Pane)
     .sizing(aluminium::components::content::ListSizing::FitContent)
     .selection(p.selected_account);
     let selected = Dyn::new(move || match p.selected_account.get() {
@@ -824,9 +826,10 @@ fn accounts(p: Prefs) -> View {
     VStack::new()
         .spacing(Space::Group)
         .child(banner)
+        // Add Account… in the group's footer row, under its list.
         .child(
-            VStack::new()
-                .child(Group::new("Accounts").child(list))
+            Group::new("Accounts")
+                .child(list)
                 .child(HStack::new().child(Button::command("account.add"))),
         )
         .child(selected)
@@ -868,9 +871,8 @@ fn account_form(a: Account) -> View {
 
 fn notifications(p: Prefs) -> View {
     let allow = p.allow_notifications;
-    let dependent = move |label: &str, on: Signal<bool>| {
-        Field::new(label, move || Switch::new().bind(on).enabled(allow))
-    };
+    let dependent =
+        move |label: &str, on: Signal<bool>| Field::new(label, move || Switch::new().bind(on));
     let quiet = move || allow.get() && p.quiet_hours.get();
     let time = move |label: &'static str, (hours, minutes): (Signal<f64>, Signal<f64>)| {
         Field::new(label, move || {
@@ -894,18 +896,20 @@ fn notifications(p: Prefs) -> View {
                 )
         })
     };
-    // TODO(WS-10B2): `Section::enabled` when it lands, instead of disabling
-    // each control.
+    // The sections under the switch follow it, their labels dimmed with
+    // their controls while it is off (R5-W6).
     Form::new()
         .section(Section::untitled().field(Field::toggle("Allow notifications", allow)))
         .section(
             Section::new("Notify me about")
+                .enabled(allow)
                 .field(dependent("Mentions", p.mentions))
                 .field(dependent("Replies", p.replies))
                 .field(dependent("Weekly summary", p.weekly_summary)),
         )
         .section(
             Section::new("Quiet hours")
+                .enabled(allow)
                 .footer("Notifications are silenced between these times.")
                 .field(dependent("Enabled", p.quiet_hours))
                 .field(time("From", p.quiet_from))

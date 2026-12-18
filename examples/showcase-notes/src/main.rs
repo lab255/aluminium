@@ -1344,6 +1344,12 @@ fn note_list(state: &Notes, selection: Signal<Option<u64>>, menu: bool) -> View 
     if menu {
         list = list.context_menu(|_| note_menu());
     }
+    // The header starts where the rows' text does (R5-W16): past the
+    // list's border, its inset and a row's.
+    let text_edge = use_theme().with(|t| {
+        let border = t.components.list.rest.border_width;
+        border.map_or(0.0, |w| w.resolve(t)) + t.space(Space::Xxs) + t.space(Space::Sm)
+    });
     Column::new()
         .grow()
         .child(
@@ -1352,6 +1358,7 @@ fn note_list(state: &Notes, selection: Signal<Option<u64>>, menu: bool) -> View 
                 // Sidebar row above brings its own.
                 .padding(Insets {
                     top: Space::Xs.into(),
+                    left: aluminium::theme::Length::Points(text_edge),
                     ..Insets::from((Space::RowInsetHorizontal, Space::Control))
                 })
                 .child(
