@@ -52,11 +52,12 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1CreateFactory, ID2D1DCRenderTarget, ID2D1Factory, ID2D1GeometrySink, ID2D1PathGeometry,
     ID2D1RenderTarget, ID2D1StrokeStyle, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ARC_SEGMENT,
     D2D1_ARC_SIZE_SMALL, D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_SQUARE,
-    D2D1_DASH_STYLE_SOLID, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT,
-    D2D1_LAYER_OPTIONS_NONE, D2D1_LAYER_PARAMETERS, D2D1_LINE_JOIN_BEVEL,
-    D2D1_LINE_JOIN_MITER_OR_BEVEL, D2D1_LINE_JOIN_ROUND, D2D1_QUADRATIC_BEZIER_SEGMENT,
-    D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_RENDER_TARGET_USAGE_NONE,
-    D2D1_STROKE_STYLE_PROPERTIES, D2D1_SWEEP_DIRECTION_CLOCKWISE,
+    D2D1_COMBINE_MODE_INTERSECT, D2D1_DASH_STYLE_SOLID, D2D1_DEFAULT_FLATTENING_TOLERANCE,
+    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT, D2D1_LAYER_OPTIONS_NONE,
+    D2D1_LAYER_PARAMETERS, D2D1_LINE_JOIN_BEVEL, D2D1_LINE_JOIN_MITER_OR_BEVEL,
+    D2D1_LINE_JOIN_ROUND, D2D1_QUADRATIC_BEZIER_SEGMENT, D2D1_RENDER_TARGET_PROPERTIES,
+    D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_STROKE_STYLE_PROPERTIES,
+    D2D1_SWEEP_DIRECTION_CLOCKWISE,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{InvalidateRect, HDC};
@@ -83,7 +84,7 @@ pub(super) struct D2d {
 /// `D2DERR_RECREATE_TARGET`: the render target must be created again.
 const RECREATE_TARGET: i32 = 0x8899_000Cu32 as i32;
 
-fn color(c: Rgba, opacity: f32) -> D2D1_COLOR_F {
+pub(super) fn color(c: Rgba, opacity: f32) -> D2D1_COLOR_F {
     D2D1_COLOR_F {
         r: f32::from(c.r) / 255.0,
         g: f32::from(c.g) / 255.0,
@@ -92,14 +93,14 @@ fn color(c: Rgba, opacity: f32) -> D2D1_COLOR_F {
     }
 }
 
-fn point(x: f32, y: f32) -> D2D_POINT_2F {
+pub(super) fn point(x: f32, y: f32) -> D2D_POINT_2F {
     D2D_POINT_2F { X: x, Y: y }
 }
 
 /// Paint into `hdc` (whose client area is `rect`, pixels) with `draw`,
 /// on the session's render target. Returns false when Direct2D is not
 /// available, so the caller can paint with GDI instead.
-fn with_target(
+pub(super) fn with_target(
     shared: &Shared,
     hdc: HDC,
     rect: &RECT,
@@ -169,7 +170,7 @@ fn with_target(
 }
 
 /// A rounded rectangle path in `rect` (pixels) with radii already fitted.
-fn rounded_path(
+pub(super) fn rounded_path(
     factory: &ID2D1Factory,
     rect: D2D_RECT_F,
     r: [f32; 4],
@@ -246,6 +247,9 @@ pub(super) struct SurfacePaint {
     pub(super) radii: [f32; 4],
     /// The shadows that fall on it.
     pub(super) shadows: Vec<ChildShadow>,
+    /// A text field's bottom stroke, colour and width in pixels, over its
+    /// border (`field_frame.rs`).
+    pub(super) underline: Option<(Rgba, f32)>,
 }
 
 /// One surface in `rect`: its fill, its border, the shadows on it.
@@ -325,7 +329,75 @@ pub(super) fn paint_surface(shared: &Shared, hdc: HDC, rect: &RECT, paint: &Surf
             paint.fill,
             paint.border,
             &paint.shadows,
-        )
+        )?;
+        match paint.underline {
+            Some(line) => {
+                let r = fit_radii(paint.radii, all.right, all.bottom);
+                draw_underline(factory, target, all, r, line)
+            }
+            None => Ok(()),
+        }
+    })
+}
+
+/// A field's bottom stroke: the band `width` pixels high at the bottom of
+/// `rect`, inside its rounded shape (`r`, fitted), so it follows the
+/// bottom corners as WinUI's does.
+fn draw_underline(
+    factory: &ID2D1Factory,
+    target: &ID2D1RenderTarget,
+    rect: D2D_RECT_F,
+    r: [f32; 4],
+    (line, width): (Rgba, f32),
+) -> Result<()> {
+    if width <= 0.0 {
+        return Ok(());
+    }
+    // SAFETY: COM calls between BeginDraw and EndDraw on this thread; the
+    // sink is closed before the geometry is used.
+    unsafe {
+        let shape = rounded_path(factory, rect, r)?;
+        let band = factory.CreateRectangleGeometry(&D2D_RECT_F {
+            top: (rect.bottom - width).max(rect.top),
+            ..rect
+        })?;
+        let out = factory.CreatePathGeometry()?;
+        let sink = out.Open()?;
+        shape.CombineWithGeometry(
+            &band,
+            D2D1_COMBINE_MODE_INTERSECT,
+            None,
+            D2D1_DEFAULT_FLATTENING_TOLERANCE,
+            &sink,
+        )?;
+        sink.Close()?;
+        let brush = target.CreateSolidColorBrush(&color(line, 1.0), None)?;
+        target.FillGeometry(&out, &brush, None);
+    }
+    Ok(())
+}
+
+/// A drawn text box frame over all of `rect` (`field_frame.rs`): `border`
+/// round the rounded shape of `radius` pixels, then the bottom stroke.
+/// Paints nothing else: the caller has filled the field.
+pub(super) fn paint_field_strokes(
+    shared: &Shared,
+    hdc: HDC,
+    rect: &RECT,
+    radius: f32,
+    border: Option<(Rgba, f32)>,
+    bottom: (Rgba, f32),
+) -> bool {
+    with_target(shared, hdc, rect, |factory, target| {
+        let all = D2D_RECT_F {
+            left: 0.0,
+            top: 0.0,
+            right: (rect.right - rect.left) as f32,
+            bottom: (rect.bottom - rect.top) as f32,
+        };
+        draw_surface(factory, target, all, [radius; 4], None, border, &[])?;
+        let r = fit_radii([radius; 4], all.right, all.bottom);
+        draw_underline(factory, target, all, r, bottom)
     })
 }
 
@@ -860,13 +932,10 @@ pub(super) fn toggle_colors(
             (None, Some(sys(COLOR_GRAYTEXT)), sys(COLOR_GRAYTEXT))
         }
         (_, true, true) => {
-            // AccentFillColorDefault: the accent in light, a lighter
-            // shade in dark; hover and pressed fade it.
-            let fill = if dark {
-                super::widgets::composite(Rgba::new(255, 255, 255, 102), look.accent)
-            } else {
-                look.accent
-            };
+            // AccentFillColorDefault: the palette's accent (a lighter
+            // shade in dark, `field_frame::accent`); hover and pressed
+            // fade it.
+            let fill = look.accent;
             let opacity = if look.pressed {
                 0.8
             } else if look.hot {

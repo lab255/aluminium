@@ -113,57 +113,12 @@ mod native {
     /// control's native size: GNOME's 26 pt check row, 35 pt radio row and
     /// 46 × 26 switch, Win32's 22 pt rows and 48 × 26 switch. Chrome widths
     /// are the backend's: GNOME's rows 30, drop-down 42, text field 18,
-    /// spin button 106; Win32's rows 19. None of those has an entry. What
-    /// is left differs on purpose:
+    /// spin button 106; Win32's rows 19. None of those has an entry. Win32's
+    /// push button, drop-down, text and number fields and slider are
+    /// Fluent's 32 high and its drop-down's chrome is WinUI's 32-point
+    /// chevron area (phase 5d-1), so they have none either. What is left
+    /// differs on purpose:
     const KNOWN: &[(Preset, WidgetKind, Dim, &str, &str)] = &[
-        // The Win32 backend draws Fluent controls at Win32 sizes (24 to
-        // 28 pt), below WinUI 3's 32 pt standard the preset models. The
-        // preset follows WinUI, the design target; the backend's drawn
-        // Fluent controls reaching 32 is WS-5's.
-        (
-            Preset::Windows,
-            WidgetKind::Button,
-            Dim::Height,
-            KEPT,
-            "Win32 measures 28, Fluent's standard is 32 (the backend moves, WS-5)",
-        ),
-        (
-            Preset::Windows,
-            WidgetKind::Select,
-            Dim::Height,
-            KEPT,
-            "Win32 measures 28, Fluent's standard is 32 (the backend moves, WS-5)",
-        ),
-        (
-            Preset::Windows,
-            WidgetKind::TextInput,
-            Dim::Height,
-            KEPT,
-            "Win32 measures 26, Fluent's standard is 32 (the backend moves, WS-5)",
-        ),
-        (
-            Preset::Windows,
-            WidgetKind::NumberInput,
-            Dim::Height,
-            KEPT,
-            "Win32 measures 26, Fluent's standard is 32 (the backend moves, WS-5)",
-        ),
-        (
-            Preset::Windows,
-            WidgetKind::Slider,
-            Dim::Height,
-            KEPT,
-            "Win32 measures 24, Fluent's standard is 32 (the backend moves, WS-5)",
-        ),
-        // WinUI's drop-down reserves 32 pt for its chevron; the drawn Win32
-        // select draws 27 and grows to 32 in wave 6 (WS-5).
-        (
-            Preset::Windows,
-            WidgetKind::Select,
-            Dim::ChromeWidth,
-            KEPT,
-            "Win32 draws 27, WinUI's chevron area is 32 (the drawn select grows, wave 6)",
-        ),
         // A progress bar is no hit target: the preset's 12 pt is the
         // core default's frame, GTK draws an 8 pt trough in it.
         (

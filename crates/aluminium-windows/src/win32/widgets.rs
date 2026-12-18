@@ -205,7 +205,21 @@ pub(super) fn create_widget(
     let borderless = props.iter().any(|p| matches!(p, Prop::Borderless(true)));
     let frameless =
         is_editor(kind) && (borderless || in_field_chrome(&shared.state.borrow(), parent));
-    let style = if frameless { style & !WS_BORDER } else { style };
+    // Any other editor gets Fluent's text box frame, drawn by the backend
+    // around its client area (`field_frame.rs`) in place of the classic
+    // black border; a text area's scroll bar is the drawn overlay one
+    // (R5-W11, R5-W12).
+    let drawn_frame = is_editor(kind) && !frameless;
+    let style = if frameless || drawn_frame {
+        style & !WS_BORDER
+    } else {
+        style
+    };
+    let style = if kind == WidgetKind::TextArea {
+        style & !WS_VSCROLL
+    } else {
+        style
+    };
 
     // Scroll and radio-group containers use our own classes and need the
     // shared state pointer (same WM_NCCREATE/WM_NCDESTROY protocol as
@@ -260,6 +274,9 @@ pub(super) fn create_widget(
     if frameless {
         super::procs::set_frameless(hwnd);
     }
+    if drawn_frame {
+        super::field_frame::set_drawn_frame(hwnd);
+    }
 
     {
         let mut st = shared.state.borrow_mut();
@@ -267,6 +284,7 @@ pub(super) fn create_widget(
             id.0,
             WidgetData {
                 hwnd,
+                field_chrome: false,
                 kind,
                 parent,
                 window,
@@ -469,6 +487,9 @@ pub(super) fn create_widget(
                 }
                 st.widget_ids.insert(key(updown), id);
             }
+            // Drawn as Fluent's spin buttons (`spin.rs`); without the
+            // subclass it keeps comctl32's look.
+            super::spin::install(shared, updown, id.0);
             // Park the control's own position mid-range (see UPDOWN_RANGE).
             // SAFETY: updown is live; these messages raise no notifications.
             unsafe {
@@ -1174,8 +1195,17 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
         Prop::Borderless(_) if is_editor(kind) => {}
         // A themed field's chrome: the editor inside it is still found by
         // the chrome's shape (`in_field_chrome`) until that rule reads this
-        // marker.
-        Prop::FieldChrome(_) => {}
+        // marker. The marker draws the chrome's bottom stroke and keeps
+        // the editor inside its border.
+        Prop::FieldChrome(on) => {
+            if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                w.field_chrome = on;
+            }
+            // SAFETY: a live window of this thread.
+            unsafe {
+                let _ = windows::Win32::Graphics::Gdi::InvalidateRect(Some(hwnd), None, false);
+            }
+        }
         Prop::Backdrop(backdrop) => {
             let changed = super::order::set_backdrop(&mut shared.state.borrow_mut(), id, backdrop);
             if changed {

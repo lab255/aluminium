@@ -136,6 +136,8 @@ pub(super) fn flush_frames(shared: &Rc<Shared>) {
                 } else {
                     frame.height
                 };
+                let (y, height) =
+                    inside_field_chrome(&st, w, to_px(frame.y, dpi), to_px(height, dpi), dpi);
                 Some(Move {
                     id,
                     hwnd: w.hwnd,
@@ -143,9 +145,9 @@ pub(super) fn flush_frames(shared: &Rc<Shared>) {
                     parent,
                     rect: (
                         to_px(frame.x, dpi),
-                        to_px(frame.y, dpi) - scroll_offset_px,
+                        y - scroll_offset_px,
                         to_px(frame.width, dpi),
-                        to_px(height, dpi),
+                        height,
                     ),
                 })
             })
@@ -165,6 +167,39 @@ pub(super) fn flush_frames(shared: &Rc<Shared>) {
     for m in &moves {
         after_move(shared, m.id, m.hwnd, m.was);
     }
+}
+
+/// An editor's rows (`y`, `height`, pixels in its parent) kept inside its
+/// field chrome's border and bottom stroke: the chrome draws them, and the
+/// editor's window would cover them (WS-5 R5-W3: Fluent's chrome has no
+/// vertical padding, so the editor is as tall as the field). Anything
+/// else is unchanged.
+fn inside_field_chrome(
+    st: &super::state::State,
+    w: &super::state::WidgetData,
+    y: i32,
+    height: i32,
+    dpi: u32,
+) -> (i32, i32) {
+    let NativeParent::SurfaceContent(s) = w.parent else {
+        return (y, height);
+    };
+    let Some(chrome) = st.widgets.get(&s.0).filter(|c| c.field_chrome) else {
+        return (y, height);
+    };
+    let Some((_, border)) = super::behind::border(chrome, dpi) else {
+        return (y, height);
+    };
+    let top = border.round() as i32;
+    // Room for the focused 2-point stroke.
+    let bottom = top.max((2.0 * dpi as f32 / 96.0).round() as i32);
+    let field = to_px(chrome.frame.height, dpi);
+    let from = y.max(top);
+    let to = (y + height).min(field - bottom);
+    if to <= from {
+        return (y, height);
+    }
+    (from, to - from)
 }
 
 /// Move one parent's children in a single deferred pass, falling back to

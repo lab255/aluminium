@@ -45,9 +45,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetClientRect, GetParent, GetWindowLongPtrW, GetWindowRect, SendMessageW, SetWindowPos,
     DLGC_WANTMESSAGE, ES_MULTILINE, GWL_STYLE, HTBORDER, HTCLIENT, HTNOWHERE, MSG,
     SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WM_CHAR, WM_CLEAR,
-    WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_CUT, WM_GETDLGCODE, WM_GETFONT, WM_IME_COMPOSITION,
-    WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_NCCALCSIZE, WM_NCDESTROY,
-    WM_NCHITTEST, WM_NCPAINT, WM_PASTE, WM_SETFONT, WM_SETTEXT, WM_UNDO,
+    WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_CUT, WM_ENABLE, WM_GETDLGCODE, WM_GETFONT,
+    WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KILLFOCUS,
+    WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_NCPAINT, WM_PASTE, WM_SETFOCUS, WM_SETFONT,
+    WM_SETTEXT, WM_SIZE, WM_UNDO,
 };
 
 /// Whether widget `id`'s input method has marked text.
@@ -161,6 +162,49 @@ unsafe fn edit_subclass(
             // An editor without a frame is as tall as its field: its one line
             // of text goes in the middle, which an EDIT cannot do, so the
             // client area is that line and the rest is painted as a margin.
+            // An editor whose Fluent frame the backend draws
+            // (`field_frame.rs`): the frame is its non-client area, a single
+            // line is centred, and the text is padded as WinUI pads it.
+            WM_NCCALCSIZE | WM_NCPAINT | WM_NCHITTEST | WM_SETFONT | WM_SIZE | WM_SETFOCUS
+            | WM_KILLFOCUS | WM_ENABLE
+                if super::field_frame::drawn_frame(hwnd) =>
+            {
+                // SAFETY: standard forwarding along the subclass chain.
+                let result = unsafe { comctl.def_subclass_proc(hwnd, msg, wparam, lparam) };
+                match msg {
+                    WM_NCCALCSIZE => {
+                        // SAFETY: the message's own parameter.
+                        unsafe { super::field_frame::nc_calcsize(hwnd, lparam, line_height(hwnd)) };
+                        result
+                    }
+                    WM_NCPAINT => {
+                        if let Some(shared) = &shared {
+                            super::field_frame::nc_paint(shared, hwnd);
+                        }
+                        result
+                    }
+                    WM_NCHITTEST
+                        if result.0 == HTNOWHERE as isize || result.0 == HTBORDER as isize =>
+                    {
+                        LRESULT(HTCLIENT as isize)
+                    }
+                    WM_SETFONT => {
+                        // SAFETY: the message's own parameters.
+                        let result = unsafe { centre_line(hwnd, msg, lparam, result) };
+                        super::field_frame::apply_padding(hwnd);
+                        result
+                    }
+                    WM_SIZE => {
+                        super::field_frame::apply_padding(hwnd);
+                        result
+                    }
+                    WM_SETFOCUS | WM_KILLFOCUS | WM_ENABLE => {
+                        super::field_frame::redraw(hwnd);
+                        result
+                    }
+                    _ => result,
+                }
+            }
             WM_NCCALCSIZE | WM_NCPAINT | WM_NCHITTEST | WM_SETFONT if centres_its_line(hwnd) => {
                 // SAFETY: standard forwarding along the subclass chain.
                 let result = unsafe { comctl.def_subclass_proc(hwnd, msg, wparam, lparam) };

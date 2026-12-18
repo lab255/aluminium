@@ -125,6 +125,10 @@ pub(super) struct NumberData {
 /// re-converted when the DPI changes.
 pub(super) struct WidgetData {
     pub(super) hwnd: HWND,
+    /// The core's chrome around a text editor (`Prop::FieldChrome`): it
+    /// draws Fluent's bottom stroke (`field_frame.rs`), and its editor's
+    /// window stays inside its border (`frames.rs`).
+    pub(super) field_chrome: bool,
     pub(super) kind: WidgetKind,
     pub(super) parent: NativeParent,
     /// Owning top-level window (DPI source), even for scroll children.

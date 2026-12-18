@@ -296,8 +296,20 @@ impl Components {
     /// `SettingsCard` does, not the overlay radius: the standard group
     /// reads `MetricToken::RadiusGroup`, which `Theme::fluent` sets to 4
     /// (WS-9 Phase D), so nothing here overrides it.
+    ///
+    /// A text or search field has no vertical padding: WinUI's text box is
+    /// 32 points with its text centred, and the Win32 editor inside the
+    /// chrome is that tall and centres its own line, so padding would make
+    /// the field 40 (wave 5 R5-W3, phase 5d-1).
     pub fn fluent() -> Components {
-        Components::standard()
+        let mut components = Components::standard();
+        for field in [&mut components.text_field, &mut components.search_field] {
+            if let Some(padding) = field.rest.padding.as_mut() {
+                padding.top = Length::Points(0.0);
+                padding.bottom = Length::Points(0.0);
+            }
+        }
+        components
     }
 
     /// [`Components::standard`] as GNOME draws it: a plain text field

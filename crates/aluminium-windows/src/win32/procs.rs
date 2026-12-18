@@ -378,6 +378,7 @@ fn erase_with_background(shared: &Rc<Shared>, hwnd: HWND, wparam: WPARAM) -> Opt
             border: None,
             radii: [0.0; 4],
             shadows,
+            underline: None,
         });
         (job, brush_behind(&st, hwnd))
     };
@@ -626,12 +627,24 @@ fn paint_surface(shared: &Rc<Shared>, hwnd: HWND, hdc: HDC, rect: &RECT) {
         };
         let palette = Palette::of(&st, w.window);
         let dpi = st.windows.get(&w.window.0).map_or(96, |d| d.dpi);
+        let border = super::behind::border(w, dpi);
+        // A text field's chrome draws Fluent's bottom stroke over its
+        // border (`field_frame.rs`); no border, no stroke.
+        let underline = w.field_chrome.then_some(border).flatten().map(|(c, _)| {
+            let (c, width) = super::field_frame::bottom_stroke(
+                palette,
+                c,
+                super::field_frame::has_focus_within(hwnd),
+            );
+            (c, (width * dpi as f32 / 96.0).round().max(1.0))
+        });
         let job = SurfacePaint {
             behind: super::behind::behind(&st, id),
             fill: w.background,
-            border: super::behind::border(w, dpi),
+            border,
             radii: super::draw::radii_px(w.radii, dpi),
             shadows: super::behind::shadows_on(&st, id, None),
+            underline,
         };
         let shape = w.shape.as_deref().map(|shape| ShapeJob {
             path: shape.path.clone(),
