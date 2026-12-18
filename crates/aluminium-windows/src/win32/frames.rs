@@ -427,13 +427,6 @@ pub(super) fn scroll_to_visible(shared: &Rc<Shared>, id: WidgetId) {
                 let Some(w) = st.widgets.get(&surface.0) else {
                     return;
                 };
-                if w.field_chrome {
-                    // An editor in a field's chrome: the whole field comes
-                    // into view, its border and bottom stroke too, not only
-                    // the editor's text box (R5-W1).
-                    top = top.min(0.0);
-                    bottom = bottom.max(w.frame.height);
-                }
                 top += w.frame.y;
                 bottom += w.frame.y;
                 parent = w.parent;
