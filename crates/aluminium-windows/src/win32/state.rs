@@ -140,6 +140,9 @@ pub(super) struct WidgetData {
     /// `WS_VSCROLL` bar (and, for a scroll view, its gutter) in place of
     /// the overlay one.
     pub(super) classic_bars: bool,
+    /// The presentation asked for (`Prop::ScrollBars`, unknown as `Auto`):
+    /// a text area keeps the one it was created with.
+    pub(super) scroll_bars: aluminium_core::protocol::ScrollBars,
     pub(super) kind: WidgetKind,
     pub(super) parent: NativeParent,
     /// Owning top-level window (DPI source), even for scroll children.

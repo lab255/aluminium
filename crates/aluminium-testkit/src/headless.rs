@@ -821,6 +821,7 @@ impl ScenarioTarget for HeadlessTarget {
                 button_style: format!("{:?}", w.button_style),
                 indeterminate: w.indeterminate,
                 opacity: w.opacity,
+                scroll_bars: w.chrome.scroll_bars,
             },
         ))
     }
@@ -855,6 +856,7 @@ pub(crate) struct FieldValues {
     pub button_style: String,
     pub indeterminate: bool,
     pub opacity: f32,
+    pub scroll_bars: aluminium_core::protocol::ScrollBars,
 }
 
 /// `field` of a widget of `kind`: `None` where the field does not apply to
@@ -882,6 +884,9 @@ pub(crate) fn field_of(kind: WidgetKind, field: Field, v: FieldValues) -> Option
         Field::ButtonStyle => (kind == K::Button).then_some(v.button_style),
         Field::Indeterminate => (kind == K::ProgressBar).then(|| v.indeterminate.to_string()),
         Field::Opacity => (kind == K::Surface).then(|| opacity_text(v.opacity)),
+        Field::ScrollBars => {
+            matches!(kind, K::Scroll | K::TextArea).then(|| format!("{:?}", v.scroll_bars))
+        }
     }
 }
 

@@ -2694,15 +2694,19 @@ fn scroll_to_visible() -> Scenario {
 
 /// `ScrollBars` (wire 15, phase 5d-1): a scroll view with the classic bar
 /// still scrolls a far widget into view, and a text area with overlay bars
-/// takes text. A backend that cannot draw both reads either as `Auto`.
+/// takes text. Each shows the presentation it was given
+/// ([`Field::ScrollBars`]), and the scroll view's follows a signal. A
+/// backend that honours neither presentation is not asked.
 fn scroll_bars() -> Scenario {
     Scenario::new("scroll-bars", || {
-        window("Scroll bars", || {
+        let bars = signal(ScrollBars::Classic);
+        window("Scroll bars", move || {
             let handle = FocusHandle::new();
             let h = handle.clone();
             Column::new()
                 .padding(16.0)
                 .gap(8.0)
+                .child(Button::new("Overlay bars").on_click(move || bars.set(ScrollBars::Overlay)))
                 .child(
                     TextArea::new()
                         .a11y_label("Notes")
@@ -2717,14 +2721,30 @@ fn scroll_bars() -> Scenario {
                             .child(Spacer::fixed(2000.0))
                             .child(Button::new("far").focus_handle(&handle)),
                     )
-                    .scroll_bars(ScrollBars::Classic),
+                    .scroll_bars(bars),
                 )
                 .into()
         })
     })
+    .expect_field(
+        Locator::nth(WidgetKind::Scroll, 0),
+        Field::ScrollBars,
+        Some("Classic"),
+    )
+    .expect_field(
+        Locator::Label("Notes".into()),
+        Field::ScrollBars,
+        Some("Overlay"),
+    )
     .expect_scrolled_into_view("far", false)
     .click("Jump")
     .expect_scrolled_into_view("far", true)
+    .click("Overlay bars")
+    .expect_field(
+        Locator::nth(WidgetKind::Scroll, 0),
+        Field::ScrollBars,
+        Some("Overlay"),
+    )
 }
 
 /// A popover anchored to a button far down a scrolled view opens at the

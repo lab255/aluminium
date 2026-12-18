@@ -217,8 +217,9 @@ pub(super) fn create_widget(
     // Scroll bars: Fluent's overlay ones unless the app asks for the
     // classic bar (`ScrollBars::Classic`). A text area's is decided at
     // creation, as `WS_BORDER` is: an EDIT reads its style once.
+    let scroll_bars = ScrollBars::of(&props);
     let classic_bars = matches!(kind, WidgetKind::Scroll | WidgetKind::TextArea)
-        && ScrollBars::of(&props) == ScrollBars::Classic;
+        && scroll_bars == ScrollBars::Classic;
     let style = match (kind, classic_bars) {
         (WidgetKind::TextArea, false) => style & !WS_VSCROLL,
         (WidgetKind::Scroll, true) => style | WS_VSCROLL,
@@ -291,6 +292,7 @@ pub(super) fn create_widget(
                 field_chrome: false,
                 indicator: HWND::default(),
                 classic_bars,
+                scroll_bars,
                 kind,
                 parent,
                 window,
@@ -2008,7 +2010,13 @@ fn set_scroll_bars(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, bars: ScrollBa
         };
         (w.kind, w.classic_bars, w.indicator)
     };
-    if kind != WidgetKind::Scroll || was == classic {
+    if kind != WidgetKind::Scroll {
+        return;
+    }
+    if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+        w.scroll_bars = bars.known();
+    }
+    if was == classic {
         return;
     }
     if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {

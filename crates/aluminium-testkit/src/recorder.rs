@@ -91,6 +91,8 @@ pub struct MirrorWidget {
     pub button_style: ButtonStyle,
     pub indeterminate: bool,
     pub opacity: f32,
+    /// `Prop::ScrollBars` (an unknown presentation as `Auto`).
+    pub scroll_bars: aluminium_core::protocol::ScrollBars,
     /// `Prop::ContextMenu`.
     pub context_menu: bool,
     /// `Prop::PointerEvents`.
@@ -355,6 +357,7 @@ impl Mirror {
                         button_style: ButtonStyle::default(),
                         indeterminate: false,
                         opacity: 1.0,
+                        scroll_bars: aluminium_core::protocol::ScrollBars::Auto,
                         context_menu: false,
                         pointer_events: PointerMask::NONE,
                         max_lines: 0,
@@ -1146,6 +1149,7 @@ fn apply_prop(w: &mut MirrorWidget, prop: &Prop) {
         Prop::ButtonStyle(style) => w.button_style = *style,
         Prop::Indeterminate(on) => w.indeterminate = *on,
         Prop::Opacity(o) => w.opacity = *o,
+        Prop::ScrollBars(bars) => w.scroll_bars = bars.known(),
         Prop::ContextMenu(on) => w.context_menu = *on,
         Prop::PointerEvents(mask) => w.pointer_events = *mask,
         Prop::MaxLines(n) => {
@@ -2526,6 +2530,7 @@ impl ScenarioTarget for RecordingTarget {
                 button_style: format!("{:?}", w.button_style),
                 indeterminate: w.indeterminate,
                 opacity: w.opacity,
+                scroll_bars: w.scroll_bars,
             },
         ))
     }
