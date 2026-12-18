@@ -1226,6 +1226,31 @@ pub struct Capabilities {
     /// small ordinary one near the item. See "Status item popovers" in
     /// `docs/BACKEND_CONTRACT.md`.
     pub status_item_popover: bool,
+    /// Draws [`ScrollBars::Overlay`]: a bar over the content's edge that
+    /// takes no room. Without it `Overlay` shows as `Auto` (the platform's
+    /// own bars).
+    pub overlay_scroll_bars: bool,
+    /// Honours [`ScrollBars::Classic`]: a bar beside the content, in a
+    /// gutter the layout reserves. Without it `Classic` shows as `Auto`.
+    pub classic_scroll_bars: bool,
+    /// Follows a `TextArea`'s [`Prop::ScrollBars`] after the text area is
+    /// created. Without it a text area keeps the presentation it was
+    /// created with (a Win32 `EDIT` reads its scroll bar style once); a
+    /// scroll view follows changes wherever the presentation is honoured.
+    pub text_area_scroll_bars_after_creation: bool,
+}
+
+impl Capabilities {
+    /// Whether `bars` shows as asked, not as `Auto`: `Auto` always does,
+    /// `Overlay` with [`overlay_scroll_bars`](Self::overlay_scroll_bars),
+    /// `Classic` with [`classic_scroll_bars`](Self::classic_scroll_bars).
+    pub fn honours_scroll_bars(&self, bars: ScrollBars) -> bool {
+        match bars.known() {
+            ScrollBars::Overlay => self.overlay_scroll_bars,
+            ScrollBars::Classic => self.classic_scroll_bars,
+            _ => true,
+        }
+    }
 }
 
 /// A settable property of a native widget.

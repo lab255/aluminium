@@ -315,8 +315,9 @@ preserves aspect ratio and crops — the backend **must clip** the overflow to
 the frame; `Stretch` fills both axes independently.
 
 `Symbol` selects an SF Symbol by name on macOS and iOS and replaces any path
-source; an unknown name renders empty. GTK and Win32 currently render symbols
-empty with explicit TODOs. `ImageTint` colors the symbol on AppKit
+source; an unknown name renders empty. Win32 maps the common SF Symbol names
+to the core's icon drawings (an unmapped name renders empty) and declares
+`symbol_images`. GTK currently renders symbols empty with an explicit TODO. `ImageTint` colors the symbol on AppKit
 (hierarchical rendering is acceptable); without it AppKit uses
 `secondaryLabelColor`. Tint is currently a no-op on GTK, Win32, and iOS.
 
@@ -816,10 +817,13 @@ The measurer is called synchronously during layout; keep it allocation-light
 (cache fonts).
 
 `TextMeasurer::scrollbar_inset` (default `0.0`) reports the width a
-permanent vertical scrollbar steals from a `Scroll` widget's content area.
-Overlay-scroller platforms (macOS, GTK, iOS) keep the default; Win32 returns
-`SM_CXVSCROLL` converted to logical points. The core reserves that gutter
-during layout, so backends must NOT shrink content frames themselves.
+permanent vertical scrollbar steals from a `Scroll` widget's content area,
+and `TextMeasurer::scrollbar_inset_for(ScrollBars)` the same for one
+presentation (default: `scrollbar_inset`). Overlay-scroller platforms (macOS,
+GTK, iOS) keep the defaults. Win32 draws overlay bars by default (`Auto`,
+`Overlay`: no gutter) and returns `SM_CXVSCROLL` in logical points for
+`Classic`. The core reserves that gutter during layout, so backends must NOT
+shrink content frames themselves.
 
 `TextMeasurer::supports_family` (default `true`) says whether the backend
 renders a `FontFamily`. A backend that skips the setter for some families,
@@ -2464,6 +2468,9 @@ nothing; the headless reference records each message in
 | `standard_menu_bar` | `SetStandardMenuBar`. |
 | `slider_step` | `Prop::Step` on a `Slider`. |
 | `status_item_popover` | A window placed at `WindowPlacement::StatusItem` is shown as the item's popover panel ([Status item popovers](#status-item-popovers)). Without it, a small ordinary window near the item. |
+| `overlay_scroll_bars` | `ScrollBars::Overlay`: a bar over the content's edge that takes no room. Without it `Overlay` shows as `Auto`. |
+| `classic_scroll_bars` | `ScrollBars::Classic`: a bar in a gutter the layout reserves (`scrollbar_inset_for`). Without it `Classic` shows as `Auto`. |
+| `text_area_scroll_bars_after_creation` | A `TextArea`'s `ScrollBars` changed after it is created takes effect. Without it (Win32) a text area keeps the presentation it was created with. `Capabilities::honours_scroll_bars` answers for one presentation. |
 | `drawn_menus` | `MenuPresentation::Drawn` on menus and a toolbar's `overflow` ([How a menu is drawn](#how-a-menu-is-drawn)). No backend has it yet. |
 | `modal_surfaces` | `Prop::Modal`: key equivalents and button roles stay inside the topmost modal surface (keyboard dispatch). |
 | `borderless_text` | `Prop::Borderless` on `TextInput`, `SecureInput` and `TextArea` (see **Borderless text** above). Without it the editor keeps its frame. |

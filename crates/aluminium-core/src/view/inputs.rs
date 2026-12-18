@@ -257,7 +257,10 @@ impl TextArea {
     ///
     /// On Windows a text area's bars are fixed when it is created: a native
     /// `EDIT` reads its scroll bar style once, so a later change is ignored
-    /// (a scroll view follows changes).
+    /// (a scroll view follows changes). Query it with
+    /// [`Capabilities::text_area_scroll_bars_after_creation`](crate::Capabilities::text_area_scroll_bars_after_creation),
+    /// and which presentations show as asked with
+    /// [`Capabilities::honours_scroll_bars`](crate::Capabilities::honours_scroll_bars).
     pub fn scroll_bars(
         mut self,
         bars: impl super::IntoReactive<crate::protocol::ScrollBars>,

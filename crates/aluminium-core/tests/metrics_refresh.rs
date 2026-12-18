@@ -182,6 +182,24 @@ fn the_headless_backend_reads_an_unknown_presentation_as_auto() {
     assert_eq!(ui.widget(content).frame.width, 200.0, "Auto's gutter: none");
 }
 
+/// The presentations a backend honours are queryable: `Auto` always,
+/// `Overlay` and `Classic` with their capabilities; an unknown one is
+/// `Auto`. The headless reference claims all three.
+#[test]
+fn a_backend_says_which_scroll_bar_presentations_it_honours() {
+    let mut caps = aluminium_core::Capabilities::default();
+    assert!(caps.honours_scroll_bars(ScrollBars::Auto));
+    assert!(caps.honours_scroll_bars(ScrollBars::Unknown));
+    assert!(!caps.honours_scroll_bars(ScrollBars::Overlay));
+    assert!(!caps.honours_scroll_bars(ScrollBars::Classic));
+    caps.classic_scroll_bars = true;
+    assert!(caps.honours_scroll_bars(ScrollBars::Classic));
+    assert!(!caps.honours_scroll_bars(ScrollBars::Overlay));
+    let headless = headless_capabilities();
+    assert!(headless.overlay_scroll_bars && headless.classic_scroll_bars);
+    assert!(headless.text_area_scroll_bars_after_creation);
+}
+
 /// A Rust app's `Scroll::scroll_bars` follows a signal: the first value
 /// is in the scroll view's Create, and a change re-lays the content.
 #[test]
