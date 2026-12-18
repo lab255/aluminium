@@ -1644,7 +1644,21 @@ impl RowLook {
             indicator,
             rest: paint(ControlState::Rest, ColorToken::SecondaryLabel),
             selected: paint(ControlState::Selected, ColorToken::SelectedLabel),
-            unfocused: paint(ControlState::Pressed, ColorToken::SecondaryLabel),
+            // A style whose unfocused selection takes the selected text
+            // (Fluent's) gives the subtitle that colour too where it is
+            // not the plain label colour (under more contrast, on the
+            // system's selection fill).
+            unfocused: paint(
+                ControlState::Pressed,
+                if style.pressed.foreground == Some(ColorToken::SelectedLabel.into())
+                    && theme.resolve(Color::Token(ColorToken::SelectedLabel))
+                        != theme.resolve(Color::Token(ColorToken::Label))
+                {
+                    ColorToken::SelectedLabel
+                } else {
+                    ColorToken::SecondaryLabel
+                },
+            ),
             focused: paint(ControlState::Focused, ColorToken::SecondaryLabel),
             disabled: RowPaint {
                 // The style's own disabled colour, else the dimmed label.

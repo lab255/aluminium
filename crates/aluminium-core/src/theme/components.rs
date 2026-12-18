@@ -972,8 +972,13 @@ mod fluent {
 
     #[inline(never)]
     pub(super) fn selection(c: &mut Components) {
+        // An unfocused list keeps its selection on the selection fill,
+        // with the text on it (the label colour, except under more
+        // contrast, where the fill is the system's selection colour).
         for row in [&mut c.list_row, &mut c.sidebar_row] {
-            row.pressed = StateStyle::default().background(T::SelectedBackground);
+            row.pressed = StateStyle::default()
+                .background(T::SelectedBackground)
+                .foreground(T::SelectedLabel);
         }
         c.row_indicator = ComponentStyle {
             rest: StateStyle::default()

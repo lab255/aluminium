@@ -2025,3 +2025,50 @@ fn windows_two_line_rows_have_room_around_their_lines() {
         );
     }
 }
+
+/// Under more contrast the Fluent selection fill is the system's
+/// selection colour, focused or not, so a selected row's title and
+/// subtitle take the system's text on it, not the plain label colours,
+/// which do not read on it (R5-W10, `gallery.lists-high-contrast`).
+/// Without more contrast the unfocused selection keeps the label colours.
+#[test]
+fn a_fluent_selection_takes_the_selected_text_under_more_contrast() {
+    use crate::protocol::{Appearance, Environment, SystemColor};
+    let items = signal(vms(3));
+    let selection = signal(Some(1u32));
+    let mut ui = ui_for(Theme::fluent(), move || {
+        single_list(items, selection, Shared::default())
+    });
+    ui.set_appearance(Appearance::Dark);
+    let colours = |ui: &HeadlessUi| {
+        // The topmost label with this text: vm 1's row (vm 3 is also
+        // Running).
+        let text = |t: &str| {
+            ui.widgets
+                .iter()
+                .filter(|(_, w)| w.kind == WidgetKind::Label && w.text == t && !w.hidden)
+                .min_by(|a, b| {
+                    let (fa, fb) = (ui.absolute_frame(*a.0), ui.absolute_frame(*b.0));
+                    fa.y.partial_cmp(&fb.y).unwrap()
+                })
+                .and_then(|(_, w)| w.text_color)
+                .unwrap()
+        };
+        (text("vm 1"), text("Running"))
+    };
+    assert_eq!(
+        colours(&ui),
+        (
+            SystemColor::Label.placeholder_rgba(),
+            SystemColor::SecondaryLabel.placeholder_rgba()
+        ),
+        "an unfocused selection keeps the label colours"
+    );
+    ui.set_environment(Environment {
+        increase_contrast: true,
+        ..Default::default()
+    });
+    ui.flush();
+    let on_selection = SystemColor::SelectedContentText.placeholder_rgba();
+    assert_eq!(colours(&ui), (on_selection, on_selection));
+}
