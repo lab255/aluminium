@@ -286,14 +286,21 @@ impl<K: Eq + Hash + Clone + 'static> From<Sidebar<K>> for View {
             });
         }
         let mut column = Column::new().gap(Space::SectionHeader).padding(Space::Xs);
+        // Windows' navigation pane starts a section header at its rows'
+        // icon edge (R5-W5): the list's inset plus a row's.
+        let header_inset = use_theme().with(|t| {
+            (t.idiom.platform == Platform::Windows)
+                .then(|| t.space(Space::Xxs) + t.space(Space::Sm))
+        });
         for section in sections {
             if let Some(title) = &section.title {
-                column = column.child(slot_tagged(
-                    Text::new(title.clone())
-                        .text_style(TextRole::Caption)
-                        .color(ColorToken::SecondaryLabel),
-                    tags::SIDEBAR_HEADER,
-                ));
+                let mut header = Text::new(title.clone())
+                    .text_style(TextRole::Caption)
+                    .color(ColorToken::SecondaryLabel);
+                if let Some(inset) = header_inset {
+                    header.el_mut().style.margin.left = inset;
+                }
+                column = column.child(slot_tagged(header, tags::SIDEBAR_HEADER));
             }
             let badges: Vec<(K, Bound<String>)> = section
                 .items

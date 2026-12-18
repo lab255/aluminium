@@ -218,6 +218,13 @@ pub struct Components {
     pub list_row: ComponentStyle,
     /// A row of a sidebar's source list.
     pub sidebar_row: ComponentStyle,
+    /// The selection indicator at a list or sidebar row's leading edge
+    /// (Fluent's pill): `width` and `height` its size, `radius` its
+    /// corners and `background` its colour in each state: `selected` on a
+    /// selected row of a focused list, `pressed` on a selected row of an
+    /// unfocused one (a sidebar keeps `selected`'s). A style without a
+    /// `width` draws no indicator, as the standard table's.
+    pub row_indicator: ComponentStyle,
     /// A toolbar drawn by the core (where the platform has none).
     pub toolbar: ComponentStyle,
     /// An item in a drawn toolbar.
@@ -274,6 +281,7 @@ impl Components {
             list: s::list(),
             list_row: s::list_row(),
             sidebar_row: s::sidebar_row(),
+            row_indicator: ComponentStyle::default(),
             toolbar: s::toolbar(),
             toolbar_item: s::toolbar_item(),
             tab: s::tab(),
@@ -296,8 +304,15 @@ impl Components {
     /// `SettingsCard` does, not the overlay radius: the standard group
     /// reads `MetricToken::RadiusGroup`, which `Theme::fluent` sets to 4
     /// (WS-9 Phase D), so nothing here overrides it.
+    ///
+    /// Windows 11's selection (R5-W5): a selected row keeps the same subtle
+    /// fill whether or not its list has the focus (`ListViewItem` and
+    /// `NavigationViewItem` do), and carries the 3 x 16 accent pill at its
+    /// leading edge; an unfocused list's pill turns grey.
     pub fn fluent() -> Components {
-        Components::standard()
+        let mut c = Components::standard();
+        fluent::selection(&mut c);
+        c
     }
 
     /// [`Components::standard`] as GNOME draws it: a plain text field
@@ -827,5 +842,29 @@ mod standard {
                 .border(T::Separator, HAIRLINE)
                 .padding((M::SpacingMd, M::SpacingXxs)),
         )
+    }
+}
+
+/// The Fluent preset's departures from the standard table, by component.
+mod fluent {
+    use super::{ComponentStyle, Components, StateStyle};
+    use crate::theme::{ColorToken as T, Length};
+
+    /// WinUI's selection indicator: 3 x 16, fully rounded.
+    const PILL: (f32, f32) = (3.0, 16.0);
+
+    #[inline(never)]
+    pub(super) fn selection(c: &mut Components) {
+        for row in [&mut c.list_row, &mut c.sidebar_row] {
+            row.pressed = StateStyle::default().background(T::SelectedBackground);
+        }
+        c.row_indicator = ComponentStyle {
+            rest: StateStyle::default()
+                .size(Length::Points(PILL.0), Length::Points(PILL.1))
+                .radius(Length::Points(PILL.0 / 2.0)),
+            selected: StateStyle::default().background(T::Accent),
+            pressed: StateStyle::default().background(T::StrongBorder),
+            ..ComponentStyle::default()
+        };
     }
 }

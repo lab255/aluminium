@@ -1354,3 +1354,77 @@ fn a_tab_bar_is_a_named_group_of_options() {
         assert!(ui.widget(tabs[1]).chrome.a11y_selected, "{name}");
     }
 }
+
+/// Mount `app` on `platform` with `theme` in place of the test theme.
+fn mount_themed(app: App, platform: Platform, theme: crate::theme::Theme) -> HeadlessUi {
+    let core = crate::runtime::UiCore::new(app.theme(theme));
+    core.set_metrics(super::On(platform));
+    let mut ui = HeadlessUi::from_core(core, Caps::Full.capabilities());
+    let batch = ui.core().init();
+    ui.apply_mutations(batch);
+    ui
+}
+
+/// R5-W5: Windows' navigation pane keeps the accent pill on its selected
+/// item while the pane has no focus (it seldom has), and starts a section
+/// header at the items' icon edge.
+#[test]
+fn the_windows_pane_marks_its_selection_and_aligns_its_headers() {
+    use crate::components::content::tags as content;
+    use crate::theme::ColorToken as T;
+    let current = signal(Some("inbox"));
+    let theme = crate::theme::Theme::fluent()
+        .with_color(T::Accent, crate::protocol::Rgba::rgb(1, 2, 3))
+        .with_layout(crate::theme::LayoutMetrics::for_platform(Platform::Windows))
+        .with_idiom(crate::theme::Idiom::for_platform(Platform::Windows));
+    let mut ui = mount_themed(mail(current, false), Platform::Windows, theme);
+    ui.flush();
+    let rows = tagged(&ui, content::LIST_ROW);
+    let pills = tagged(&ui, content::ROW_INDICATOR);
+    assert_eq!(pills.len(), rows.len());
+    let inbox = rows
+        .iter()
+        .copied()
+        .find(|r| ui.widgets[r].a11y_label.as_deref() == Some("Inbox"))
+        .expect("the Inbox row");
+    let f = ui.absolute_frame(inbox);
+    let pill = pills
+        .iter()
+        .copied()
+        .find(|p| {
+            let p = ui.absolute_frame(*p);
+            p.y >= f.y && p.y < f.y + f.height
+        })
+        .expect("Inbox's pill");
+    assert_eq!(
+        ui.widgets[&pill].background,
+        Some(crate::protocol::Rgba::rgb(1, 2, 3)),
+        "the accent, without the focus"
+    );
+    // The header's text starts where the rows' icons (or, without one,
+    // their titles' insets) start.
+    let header = tagged(&ui, tags::SIDEBAR_HEADER)[0];
+    let header_x = ui.absolute_frame(header).x;
+    let title = ui
+        .widgets
+        .iter()
+        .find(|(id, w)| w.kind == WidgetKind::Label && w.text == "Inbox" && !ui.is_hidden(**id))
+        .map(|(id, _)| *id)
+        .expect("the Inbox title");
+    let title_x = ui.absolute_frame(title).x;
+    assert_eq!(
+        header_x, title_x,
+        "header at the rows' leading content edge"
+    );
+}
+
+/// The header stays where it was on the other platforms.
+#[test]
+fn other_panes_keep_their_header_inset() {
+    for platform in [Platform::MacOS, Platform::Linux] {
+        let current = signal(Some("inbox"));
+        let ui = mount(mail(current, false), platform, Caps::Full);
+        let header = tagged(&ui, tags::SIDEBAR_HEADER)[0];
+        assert_eq!(ui.absolute_frame(header).x, 4.0, "{platform:?}");
+    }
+}

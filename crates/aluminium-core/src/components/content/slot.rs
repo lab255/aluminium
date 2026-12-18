@@ -195,6 +195,8 @@ pub mod tags {
     pub const LIST: &str = "list";
     /// A list row's surface.
     pub const LIST_ROW: &str = "list.row";
+    /// A list row's selection indicator (Fluent's pill).
+    pub const ROW_INDICATOR: &str = "list.row.indicator";
     /// An empty state's title.
     pub const EMPTY_TITLE: &str = "empty.title";
     /// An empty state's message.

@@ -572,11 +572,34 @@ fn row_icon(
         .a11y_hidden(true)
         .into()
     };
+    // Drawn from the bundled set (a backend without `icons`, Win32):
+    // stroked in the row's title colour, as a native icon is tinted, so it
+    // reads on a selected row's fill (R5-W10).
     let drawn = |icon: Icon| -> View {
-        crate::view::icon(icon)
+        let mut view: View = crate::view::icon(icon)
             .size(size)
-            .color(ColorToken::SecondaryLabel)
-            .into()
+            .color(crate::protocol::SystemColor::SecondaryLabel)
+            .into();
+        if let crate::view::ViewNode::Element(el) = &mut view.node {
+            let stroke = el.props.iter().find_map(|p| match p {
+                Prop::Stroke(Some(s)) => Some(s.clone()),
+                _ => None,
+            });
+            if let Some(stroke) = stroke {
+                let row_state = row_state.clone();
+                el.push_dyn_prop(
+                    Prop::Stroke(None),
+                    Rc::new(move || {
+                        let color = look.with(|l| l.paint(row_state()).title);
+                        Prop::Stroke(Some(crate::protocol::Stroke {
+                            color,
+                            ..stroke.clone()
+                        }))
+                    }),
+                );
+            }
+        }
+        view
     };
     match icon {
         RowIcon::Icon(i) if caps.icons => native(Prop::Icon(Some(*i))),
@@ -1491,7 +1514,12 @@ struct RowLook {
     /// token styles on every row.
     inset_horizontal: f32,
     inset_vertical: f32,
+    /// The vertical inset of a row with a subtitle.
+    subtitle_inset_vertical: f32,
     gap: f32,
+    /// The selection indicator's width, height and corner radius, if the
+    /// theme draws one ([`Components::row_indicator`](crate::theme::Components)).
+    indicator: Option<(f32, f32, f32)>,
     rest: RowPaint,
     selected: RowPaint,
     unfocused: RowPaint,
@@ -1509,6 +1537,8 @@ struct RowPaint {
     border: ColorValue,
     border_width: f32,
     radius: f32,
+    /// The selection indicator's colour (clear where it is not shown).
+    indicator: ColorValue,
 }
 
 /// The height of a sidebar row
@@ -1525,6 +1555,14 @@ impl RowLook {
                 t.space(Space::Sm),
                 t.space(Space::Xxs),
                 t.space(Space::Control),
+                // Windows lists give a two-line row WinUI's 12pt margin
+                // above and below its lines (R5-W16); elsewhere a row keeps
+                // its one inset.
+                if t.idiom.platform == crate::theme::Platform::Windows {
+                    t.space(Space::Md)
+                } else {
+                    t.space(Space::Xxs)
+                },
             );
             let styles = style::content_styles(t);
             (
@@ -1540,7 +1578,21 @@ impl RowLook {
             )
         });
         let icon = theme.with(|t| t.layout.row_icon_size);
+        let marker = theme.with(|t| t.components.row_indicator);
+        let indicator = theme.with(|t| {
+            let rest = marker.rest;
+            let w = rest.width.map(|w| w.resolve(t))?;
+            let h = rest.height.map_or(w, |h| h.resolve(t));
+            Some((w, h, rest.radius.map_or(0.0, |r| r.resolve(t))))
+        });
+        // A sidebar's selection keeps its indicator when the pane does not
+        // have the focus, as WinUI's navigation pane does.
+        let marker_state = |state: ControlState| match (list_style, state) {
+            (ListStyle::Sidebar, ControlState::Pressed) => ControlState::Selected,
+            _ => state,
+        };
         let paint = |state: ControlState, subtitle: ColorToken| {
+            let m = marker.resolve(marker_state(state));
             let s = style.resolve(state);
             let (border_width, radius) = theme.with(|t| {
                 (
@@ -1555,6 +1607,7 @@ impl RowLook {
                 border: theme.resolve(s.border.unwrap_or(Color::Rgba(style::CLEAR))),
                 border_width,
                 radius,
+                indicator: theme.resolve(m.background.unwrap_or(Color::Rgba(style::CLEAR))),
             }
         };
         Self {
@@ -1562,7 +1615,9 @@ impl RowLook {
             icon,
             inset_horizontal: spaces.0,
             inset_vertical: spaces.1,
+            subtitle_inset_vertical: spaces.3,
             gap: spaces.2,
+            indicator,
             rest: paint(ControlState::Rest, ColorToken::SecondaryLabel),
             selected: paint(ControlState::Selected, ColorToken::SelectedLabel),
             unfocused: paint(ControlState::Pressed, ColorToken::SecondaryLabel),
@@ -1596,7 +1651,9 @@ impl RowLook {
             icon: self.icon,
             inset_horizontal: self.inset_horizontal,
             inset_vertical: self.inset_vertical,
+            subtitle_inset_vertical: self.subtitle_inset_vertical,
             gap: self.gap,
+            indicator: self.indicator,
         }
     }
 }
@@ -1609,7 +1666,9 @@ struct RowMetrics {
     icon: f32,
     inset_horizontal: f32,
     inset_vertical: f32,
+    subtitle_inset_vertical: f32,
     gap: f32,
+    indicator: Option<(f32, f32, f32)>,
 }
 
 /// A reactive prop on `el` from the row's paint in its current state.
@@ -1699,6 +1758,31 @@ fn limit_lines(text: Text, lines: u32) -> Text {
     }
 }
 
+/// The selection indicator (Fluent's pill) of a row: `(width, height,
+/// radius)`, at the row's leading edge and centred on its height, out of
+/// the row's layout so its content does not move. Clear unless the row is
+/// selected.
+fn selection_indicator(
+    (width, height, radius): (f32, f32, f32),
+    look: Memo<RowLook>,
+    row_state: &Rc<dyn Fn() -> ControlState>,
+) -> View {
+    let pill = Surface::new().width(width).height(height).a11y_hidden(true);
+    let mut pill = row_prop(
+        pill,
+        Prop::Background(style::CLEAR.into()),
+        look,
+        row_state,
+        |p| Prop::Background(p.indicator),
+    );
+    pill.el_mut().push_static_prop(Prop::CornerRadius(radius));
+    let mut column = Column::new()
+        .justify(crate::style::Justify::Center)
+        .child(slot::tagged(pill, tags::ROW_INDICATOR));
+    column.el_mut().style.absolute = Some([Some(0.0), Some(0.0), None, Some(0.0)]);
+    column.into()
+}
+
 fn row_view<K: Eq + Hash + Clone + 'static>(
     state: &Rc<State<K>>,
     key: K,
@@ -1744,8 +1828,12 @@ fn row_view<K: Eq + Hash + Clone + 'static>(
             .into(),
         );
     }
+    let inset_vertical = match props.subtitle {
+        Some(_) => l.subtitle_inset_vertical,
+        None => l.inset_vertical,
+    };
     let mut surface = Surface::new()
-        .padding((l.inset_horizontal, l.inset_vertical))
+        .padding((l.inset_horizontal, inset_vertical))
         .min_height(l.height)
         .justify(crate::style::Justify::Center)
         .a11y_role(AccessibilityRole::ListItem);
@@ -1839,5 +1927,8 @@ fn row_view<K: Eq + Hash + Clone + 'static>(
     surface = row_prop(surface, Prop::BorderWidth(0.0), look, &row_state, |p| {
         Prop::BorderWidth(p.border_width)
     });
+    if let Some(size) = l.indicator {
+        surface = surface.child(selection_indicator(size, look, &row_state));
+    }
     tagged(surface, tags::LIST_ROW).into()
 }

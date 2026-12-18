@@ -267,7 +267,9 @@ pub(crate) const fn fluent_palette() -> Palette {
         link: sys(SystemColor::Link),
         // A selected list item: SubtleFillColorSecondary under normal text,
         // with the accent as its indicator.
-        selected_background: adaptive(rgba(0, 0, 0, 9), rgba(255, 255, 255, 15)),
+        // R5-W5: about 4% black (SubtleFillColorSecondary is 3.5%), so a
+        // selected row also shows on a card.
+        selected_background: adaptive(rgba(0, 0, 0, 10), rgba(255, 255, 255, 15)),
         selected_label: token(ColorToken::Label),
         // CardBackgroundFillColorDefault.
         group_background: adaptive(rgba(255, 255, 255, 179), rgba(255, 255, 255, 13)),
