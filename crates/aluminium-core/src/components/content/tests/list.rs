@@ -2182,3 +2182,42 @@ fn a_fluent_radio_dot_is_text_on_the_accent() {
     assert_eq!(dot(Theme::fluent()), Some(ColorToken::OnAccent.into()));
     assert_ne!(dot(Theme::aluminium()), Some(ColorToken::OnAccent.into()));
 }
+
+/// Probe of a GTK-like backend (`icons` but no `symbol_images`): a row's
+/// symbol falls back to the bundled icon, which the backend draws as its
+/// own image, tinted in the theme's secondary colour as before the
+/// Fluent pill change, not the raw system colour (review r1 #6). Under
+/// Fluent the drawing follows the row's title colour (R5-W10).
+#[test]
+fn a_gtk_rows_fallback_icon_keeps_the_themes_secondary_colour() {
+    use crate::theme::ColorToken;
+    let mut caps = crate::headless::headless_capabilities();
+    caps.icons = true;
+    caps.symbol_images = false;
+    let theme = Theme::adwaita().with_color(
+        ColorToken::SecondaryLabel,
+        crate::protocol::Rgba::rgb(10, 120, 30),
+    );
+    let ui = HeadlessUi::with_capabilities(
+        App::new()
+            .window(
+                Window::new("t", || {
+                    List::from_items(vec![crate::components::content::ListItem::new(
+                        1u8,
+                        crate::components::content::ListRowProps::new("Row").symbol("no.such"),
+                    )])
+                    .into()
+                })
+                .size(300.0, 200.0),
+            )
+            .theme(theme),
+        caps,
+    );
+    let tints: Vec<_> = ui
+        .widgets
+        .values()
+        .filter(|w| w.kind == WidgetKind::Image)
+        .map(|w| w.image_tint)
+        .collect();
+    assert_eq!(tints, vec![Some(crate::protocol::Rgba::rgb(10, 120, 30))]);
+}

@@ -613,14 +613,22 @@ fn row_icon(
         .a11y_hidden(true)
         .into()
     };
-    // Drawn from the bundled set (a backend without `icons`, Win32):
-    // stroked in the row's title colour, as a native icon is tinted, so it
-    // reads on a selected row's fill (R5-W10).
+    // The bundled set's icon (the drawing where the backend has no
+    // `icons`; its icon otherwise, a GTK row's fallback for a symbol) in
+    // the theme's secondary colour. Under a kit that marks the selection
+    // with an indicator (Fluent's pill), a drawing is stroked in the row's
+    // title colour instead, as a native icon is tinted, so it reads on a
+    // selected row's fill (R5-W10); other kits keep the secondary colour
+    // (review r1 #6: GTK's fallback had lost the theme's colour).
+    let follows_row = untrack(|| look.with(|l| l.indicator.is_some()));
     let drawn = |icon: Icon| -> View {
         let mut view: View = crate::view::icon(icon)
             .size(size)
-            .color(crate::protocol::SystemColor::SecondaryLabel)
+            .color(ColorToken::SecondaryLabel)
             .into();
+        if !follows_row {
+            return view;
+        }
         if let crate::view::ViewNode::Element(el) = &mut view.node {
             let stroke = el.props.iter().find_map(|p| match p {
                 Prop::Stroke(Some(s)) => Some(*s),
