@@ -501,8 +501,12 @@ export interface TextAreaBuilder extends LayoutMethods, ViewMethods, FontSizeMet
   onInput(f: (text: string) => void): this;
   /** A plain editor with no frame or background, as a note's body. */
   borderless(b?: boolean): this;
-  /** How the scroll bars show; `auto` by default. */
-  scrollBars(b: ScrollBars): this;
+  /**
+   * How the scroll bars show; `auto` by default. A value, or a function
+   * (`() => bars.get()`) that the view follows. On Windows a text area's
+   * presentation is fixed when it is created.
+   */
+  scrollBars(b: Reactive<ScrollBars>): this;
 }
 
 /** A `Checkbox`. */
@@ -616,8 +620,11 @@ export interface DividerBuilder extends LayoutMethods, ViewMethods {}
 
 /** A `Scroll` viewport. */
 export interface ScrollBuilder extends LayoutMethods, ViewMethods {
-  /** How the scroll bars show; `auto` by default. */
-  scrollBars(b: ScrollBars): this;
+  /**
+   * How the scroll bars show; `auto` by default. A value, or a function
+   * (`() => bars.get()`) that the view follows.
+   */
+  scrollBars(b: Reactive<ScrollBars>): this;
 }
 
 /** A reactive subtree from `Dyn`, `Show` or `List`. */

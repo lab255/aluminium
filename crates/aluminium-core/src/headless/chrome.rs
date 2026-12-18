@@ -174,7 +174,9 @@ pub(super) fn apply_prop(w: &mut FakeWidget, prop: Prop) {
         }
         Prop::ScrollBars(bars) => {
             expect_kind(w, "ScrollBars", &[WidgetKind::Scroll, WidgetKind::TextArea]);
-            w.chrome.scroll_bars = bars;
+            // A presentation this build does not know is `Auto`, as a
+            // real backend reads it.
+            w.chrome.scroll_bars = bars.known();
         }
         Prop::MaxRestarts(max) => {
             expect_kind(w, "MaxRestarts", &[WidgetKind::WebView]);

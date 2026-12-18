@@ -153,6 +153,35 @@ fn a_classic_scroll_bar_reserves_its_gutter_and_overlay_none() {
     assert_eq!(ui.widget(content).frame.width, 200.0, "back to overlay");
 }
 
+/// A presentation from a later protocol (an unknown tag) is `Auto` in the
+/// headless backend, as in a real one: the effective value is recorded,
+/// not the unknown one, and the view keeps Auto's gutter (none here).
+#[test]
+fn the_headless_backend_reads_an_unknown_presentation_as_auto() {
+    let core = UiCore::new(App::new());
+    core.set_measurer(OverlayByDefault);
+    core.apply_ops(&[
+        create(1, NodeKind::Column),
+        create(2, NodeKind::Scroll),
+        create(3, NodeKind::Surface),
+        insert(2, 3),
+        insert(1, 2),
+        window(1, 200.0, 200.0),
+        Op::SetProp {
+            id: NodeId(2),
+            prop: Prop::ScrollBars(ScrollBars::Unknown),
+        },
+    ])
+    .unwrap();
+    let mut ui = HeadlessUi::from_core(core, headless_capabilities());
+    let batch = ui.core().init();
+    ui.apply_mutations(batch);
+    let scroll = ui.only(WidgetKind::Scroll);
+    assert_eq!(ui.widget(scroll).chrome.scroll_bars, ScrollBars::Auto);
+    let content = ui.only(WidgetKind::Surface);
+    assert_eq!(ui.widget(content).frame.width, 200.0, "Auto's gutter: none");
+}
+
 /// A Rust app's `Scroll::scroll_bars` follows a signal: the first value
 /// is in the scroll view's Create, and a change re-lays the content.
 #[test]
