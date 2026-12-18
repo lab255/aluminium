@@ -621,6 +621,9 @@ pub(super) fn style_progress_bar(hwnd: HWND, palette: Palette) {
     }
     let track =
         super::widgets::composite(system_rgba(SystemColor::Separator, palette), palette.face());
+    // AccentFillColorDefault, like every accent fill: the light shade in
+    // dark (R5-W17).
+    let fill = palette.accent();
     // SAFETY: hwnd is a live progress bar; empty theme names turn visual
     // styles off for it.
     unsafe {
@@ -629,7 +632,7 @@ pub(super) fn style_progress_bar(hwnd: HWND, palette: Palette) {
             hwnd,
             PBM_SETBARCOLOR,
             None,
-            Some(LPARAM(colorref(accent()).0 as isize)),
+            Some(LPARAM(colorref(fill).0 as isize)),
         );
         SendMessageW(
             hwnd,
