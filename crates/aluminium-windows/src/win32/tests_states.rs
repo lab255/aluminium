@@ -200,7 +200,22 @@ fn scroll_to_visible_reveals_a_text_fields_whole_chrome() {
             .into()
     })
     .theme(ThemeSource::computed(|| {
-        use_theme().with(|t| t.clone().with_control_style(ControlStyle::Themed))
+        use_theme().with(|t| {
+            // A theme whose field has 10 points of chrome above and below
+            // its editor, so the editor's frame ends well inside the
+            // field's: revealing only the editor leaves the field's bottom
+            // 10 points under the fold.
+            let mut t = t.clone().with_control_style(ControlStyle::Themed);
+            let padding = t
+                .components
+                .text_field
+                .rest
+                .padding
+                .get_or_insert(Insets::all(0.0));
+            padding.top = aluminium_core::theme::Length::Points(10.0);
+            padding.bottom = aluminium_core::theme::Length::Points(10.0);
+            t
+        })
     }));
     let mut driver = super::driver::Win32TestDriver::new(app).expect("start the Win32 backend");
     driver.pump(SETTLE);
@@ -228,9 +243,11 @@ fn scroll_to_visible_reveals_a_text_fields_whole_chrome() {
     driver.pump(SETTLE);
     let after = screen_rect(field);
     let inner = screen_rect(editor);
+    // SAFETY: a plain query.
+    let scale = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(field) } as f32 / 96.0;
     assert!(
-        inner.bottom < after.bottom,
-        "the editor {inner:?} is not inside a taller field {after:?}"
+        after.bottom - inner.bottom >= (8.0 * scale) as i32,
+        "the editor {inner:?} is not well inside its field {after:?}"
     );
     assert!(
         after.top >= view.top && after.bottom <= view.bottom,
