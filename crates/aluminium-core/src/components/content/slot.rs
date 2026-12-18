@@ -487,7 +487,37 @@ pub(crate) fn mark_invalid(view: &mut View, invalid: &Rc<dyn Fn() -> bool>) {
                 view
             });
         }
+        // A keyed list's rows, as they are built (review r1 minor: a
+        // field's keyed children kept their plain border).
+        ViewNode::Keyed(kv) => {
+            let marked = InvalidRows {
+                inner: kv.driver.clone(),
+                invalid: invalid.clone(),
+            };
+            kv.driver = Rc::new(std::cell::RefCell::new(marked));
+        }
         _ => {}
+    }
+}
+
+/// A keyed list whose rows are marked invalid as they are built (see
+/// [`mark_invalid`]).
+struct InvalidRows {
+    inner: Rc<std::cell::RefCell<dyn crate::view::KeyedDriver>>,
+    invalid: Rc<dyn Fn() -> bool>,
+}
+
+impl crate::view::KeyedDriver for InvalidRows {
+    fn plan(&mut self) -> Vec<(Option<usize>, View)> {
+        let mut rows = self.inner.borrow_mut().plan();
+        for (_, view) in &mut rows {
+            mark_invalid(view, &self.invalid);
+        }
+        rows
+    }
+
+    fn rows_are_boundaries(&self) -> bool {
+        self.inner.borrow().rows_are_boundaries()
     }
 }
 

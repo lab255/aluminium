@@ -2303,3 +2303,51 @@ fn a_disabled_section_refuses_a_pending_select_choice_and_clear() {
     ui.click_id(clear);
     assert_eq!(query.get(), "");
 }
+
+/// A field's error marks the themed fields its keyed children build too,
+/// as it marks its direct ones (review r1 minor: `mark_invalid` skipped a
+/// keyed list).
+#[test]
+fn a_fields_error_marks_its_keyed_children() {
+    use crate::protocol::NativeParent;
+    use crate::theme::{Color, ColorToken as T, ControlStyle};
+    let danger = crate::protocol::Rgba::rgb(200, 1, 2);
+    let theme = Theme::fluent().with_color(T::Danger, Color::Rgba(danger));
+    let error = signal(None::<String>);
+    let mut ui = run(theme, 400.0, 300.0, move || {
+        Form::new()
+            .field(
+                Field::new("Emails", || {
+                    crate::view::list_keyed(
+                        || vec!["a", "b"],
+                        |k| *k,
+                        |_, k| {
+                            TextInput::new()
+                                .a11y_label(*k)
+                                .control_style(ControlStyle::Themed)
+                                .into()
+                        },
+                    )
+                })
+                .error(error),
+            )
+            .into()
+    });
+    let borders = |ui: &HeadlessUi| -> Vec<_> {
+        ui.widgets
+            .values()
+            .filter(|w| w.kind == WidgetKind::TextInput)
+            .map(|w| {
+                let NativeParent::SurfaceContent(chrome) = w.parent else {
+                    panic!("a themed editor sits in its chrome");
+                };
+                ui.widgets[&chrome].border_color
+            })
+            .collect()
+    };
+    assert_eq!(borders(&ui).len(), 2);
+    assert!(borders(&ui).iter().all(|b| *b != Some(danger)));
+    error.set(Some("Enter valid addresses.".to_string()));
+    ui.flush();
+    assert_eq!(borders(&ui), vec![Some(danger); 2], "the critical border");
+}
