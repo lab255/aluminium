@@ -25,7 +25,7 @@ window "Notes — Work"
     list "Settings" focusable
       list-item "Settings" id="sidebar.settings" selected
     scroll-area id="settings.page"
-      text "Settings" id="settings.page.title"
+      text "General" id="settings.page.title"
       radio-group "Tabs" selected=""
         radio-button "General" selected
           text "General"
