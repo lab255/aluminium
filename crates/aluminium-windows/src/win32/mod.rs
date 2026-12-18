@@ -78,6 +78,7 @@ mod menus;
 mod metrics;
 mod notices;
 mod order;
+mod overlay_scroll;
 mod pointer;
 mod procs;
 mod radio_paint;
@@ -711,6 +712,11 @@ fn register_classes(hinstance: HINSTANCE) -> Result<(), AluError> {
     register(
         chrome::CAPTION_CLASS,
         chrome::caption_proc,
+        HBRUSH::default(),
+    )?;
+    register(
+        overlay_scroll::INDICATOR_CLASS,
+        overlay_scroll::indicator_proc,
         HBRUSH::default(),
     )?;
     // The bar paints its whole client area in WM_PAINT and skips erasing.

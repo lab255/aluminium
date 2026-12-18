@@ -133,6 +133,9 @@ pub(super) struct WidgetData {
     /// draws Fluent's bottom stroke (`field_frame.rs`), and its editor's
     /// window stays inside its border (`frames.rs`).
     pub(super) field_chrome: bool,
+    /// A scroll view's or text area's drawn overlay scroll bar
+    /// (`overlay_scroll.rs`), made when its content first overflows.
+    pub(super) indicator: HWND,
     pub(super) kind: WidgetKind,
     pub(super) parent: NativeParent,
     /// Owning top-level window (DPI source), even for scroll children.

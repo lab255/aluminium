@@ -47,8 +47,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WM_CHAR, WM_CLEAR,
     WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_CUT, WM_ENABLE, WM_GETDLGCODE, WM_GETFONT,
     WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KILLFOCUS,
-    WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_NCPAINT, WM_PASTE, WM_SETFOCUS, WM_SETFONT,
-    WM_SETTEXT, WM_SIZE, WM_UNDO,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCDESTROY,
+    WM_NCHITTEST, WM_NCPAINT, WM_PASTE, WM_SETFOCUS, WM_SETFONT, WM_SETTEXT, WM_SIZE, WM_UNDO,
+    WM_VSCROLL,
 };
 
 /// Whether widget `id`'s input method has marked text.
@@ -146,7 +147,7 @@ unsafe fn edit_subclass(
             OnEnter::Run(f) => Some(f),
             OnEnter::Stock => None,
         };
-        match msg {
+        let result = match msg {
             // An assistive app's edit (or one still queued) in a window an
             // alert disabled. The backend's own come under `suppress`, and
             // what the input method commits is from before the alert.
@@ -211,6 +212,13 @@ unsafe fn edit_subclass(
                 // SAFETY: these messages' own parameters.
                 unsafe { centre_line(hwnd, msg, lparam, result) }
             }
+            // Without WS_VSCROLL an EDIT's own wheel handling is not to be
+            // relied on: scroll it by the user's lines per notch, keeping
+            // the remainder of small (touchpad) deltas.
+            WM_MOUSEWHEEL if is_multiline(hwnd) => {
+                wheel_lines(hwnd, wparam);
+                LRESULT(0)
+            }
             WM_GETDLGCODE if enter.is_some() => {
                 // SAFETY: standard forwarding along the subclass chain.
                 let code = unsafe { comctl.def_subclass_proc(hwnd, msg, wparam, lparam) };
@@ -271,8 +279,82 @@ unsafe fn edit_subclass(
             }
             // SAFETY: standard forwarding along the subclass chain.
             _ => unsafe { comctl.def_subclass_proc(hwnd, msg, wparam, lparam) },
+        };
+        if let Some(shared) = &shared {
+            text_area_moved(shared, id, hwnd, msg, wparam);
         }
+        result
     })
+}
+
+/// A multi-line editor has no `WS_VSCROLL` (its scroll bar is the drawn
+/// overlay one, `overlay_scroll.rs`): after anything that can change its
+/// text, size or first visible line, the indicator follows.
+fn text_area_moved(shared: &Rc<Shared>, id: WidgetId, edit: HWND, msg: u32, wparam: WPARAM) {
+    use windows::Win32::UI::Controls::{EM_LINESCROLL, EM_SCROLL, EM_SCROLLCARET, EM_SETSEL};
+    let moves = matches!(
+        msg,
+        WM_KEYDOWN
+            | WM_CHAR
+            | WM_SETTEXT
+            | EM_REPLACESEL
+            | WM_PASTE
+            | WM_CUT
+            | WM_CLEAR
+            | WM_UNDO
+            | EM_UNDO
+            | WM_SIZE
+            | WM_SETFONT
+            | WM_MOUSEWHEEL
+            | WM_VSCROLL
+            | EM_LINESCROLL
+            | EM_SCROLL
+            | EM_SCROLLCARET
+            | EM_SETSEL
+            | WM_LBUTTONDOWN
+            | WM_LBUTTONUP
+    ) || (msg == WM_MOUSEMOVE && wparam.0 & 0x0001 != 0/* MK_LBUTTON */);
+    // SAFETY: a plain query on a live window.
+    if moves && is_multiline(edit) {
+        super::overlay_scroll::update(shared, id);
+    }
+}
+
+/// Whether `edit` is a multi-line editor (a text area).
+fn is_multiline(edit: HWND) -> bool {
+    // SAFETY: a plain query on a live window.
+    unsafe { GetWindowLongPtrW(edit, GWL_STYLE) & ES_MULTILINE as isize != 0 }
+}
+
+/// The wheel delta not yet scrolled, as a window property of the editor.
+const WHEEL_REST: windows::core::PCWSTR = windows::core::w!("AluminiumWheelRest");
+
+/// Scroll multi-line `edit` for a `WM_MOUSEWHEEL` with `wparam`.
+fn wheel_lines(edit: HWND, wparam: WPARAM) {
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::UI::Controls::EM_LINESCROLL;
+    use windows::Win32::UI::WindowsAndMessaging::{GetPropW, SetPropW, WHEEL_DELTA};
+    let delta = (wparam.0 >> 16) as u16 as i16 as i32;
+    let per_notch = match super::procs::wheel_scroll_lines() {
+        u32::MAX => 3, // "a screen at a time": a few lines, as the EDIT does
+        n => n.min(100) as i32,
+    };
+    // SAFETY: plain properties of a live window, removed with it by the
+    // system; plain messages.
+    unsafe {
+        let total = GetPropW(edit, WHEEL_REST).0 as isize as i32 + delta * per_notch;
+        let lines = total / WHEEL_DELTA as i32;
+        let rest = total - lines * WHEEL_DELTA as i32;
+        let _ = SetPropW(edit, WHEEL_REST, Some(HANDLE(rest as isize as *mut _)));
+        if lines != 0 {
+            SendMessageW(
+                edit,
+                EM_LINESCROLL,
+                Some(WPARAM(0)),
+                Some(LPARAM(-lines as isize)),
+            );
+        }
+    }
 }
 
 /// Whether `edit` is a single-line editor without a frame.
@@ -283,7 +365,7 @@ fn centres_its_line(edit: HWND) -> bool {
 }
 
 /// The height of a line of `edit`'s text, pixels.
-fn line_height(edit: HWND) -> Option<i32> {
+pub(super) fn line_height(edit: HWND) -> Option<i32> {
     // SAFETY: the DC is released and its font restored; tm is valid for
     // writes.
     unsafe {

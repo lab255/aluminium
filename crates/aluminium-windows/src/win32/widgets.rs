@@ -127,10 +127,9 @@ pub(super) fn create_widget(
             TRACKBAR_CLASSW,
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(TBS_HORZ),
         ),
-        WidgetKind::Scroll => (
-            ALU_SCROLL_CLASS,
-            WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_CLIPCHILDREN,
-        ),
+        // No WS_VSCROLL: the scroll bar is the drawn overlay one
+        // (`overlay_scroll.rs`), which takes no gutter.
+        WidgetKind::Scroll => (ALU_SCROLL_CLASS, WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN),
         WidgetKind::TextArea => (
             WC_EDIT,
             WS_CHILD
@@ -285,6 +284,7 @@ pub(super) fn create_widget(
             WidgetData {
                 hwnd,
                 field_chrome: false,
+                indicator: HWND::default(),
                 kind,
                 parent,
                 window,
@@ -1996,7 +1996,7 @@ pub(super) fn destroy_widget(shared: &Rc<Shared>, id: WidgetId) {
     super::log_view::destroyed(shared, id);
     super::draw::shadow_changed(&shared.state.borrow(), id.0);
     super::menus::widget_destroyed(shared, id);
-    let (hwnd, image_bitmap, updown, brush) = {
+    let (hwnd, image_bitmap, updown, brush, indicator) = {
         let mut st = shared.state.borrow_mut();
         match st.widgets.remove(&id.0) {
             Some(w) => {
@@ -2015,6 +2015,7 @@ pub(super) fn destroy_widget(shared: &Rc<Shared>, id: WidgetId) {
                     w.image.map(|img| img.hbitmap),
                     updown,
                     w.surface_brush,
+                    w.indicator,
                 )
             }
             None => {
@@ -2037,6 +2038,8 @@ pub(super) fn destroy_widget(shared: &Rc<Shared>, id: WidgetId) {
         }
         a11y::forget(shared, hwnd);
         let _ = DestroyWindow(hwnd);
+        // The overlay scroll bar is a sibling too (`overlay_scroll.rs`).
+        super::overlay_scroll::destroy(indicator);
         if let Some(hbitmap) = image_bitmap {
             if !hbitmap.0.is_null() {
                 let _ = DeleteObject(hbitmap.into());

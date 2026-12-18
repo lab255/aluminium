@@ -19,9 +19,8 @@ use windows::Win32::Graphics::Gdi::{
     DEFAULT_PITCH, DT_CALCRECT, DT_NOPREFIX, DT_WORDBREAK, FF_DONTCARE, HDC, HFONT, HGDIOBJ,
     OUT_DEFAULT_PRECIS, TEXTMETRICW,
 };
-use windows::Win32::UI::HiDpi::GetSystemMetricsForDpi;
 use windows::Win32::UI::WindowsAndMessaging::{
-    SystemParametersInfoW, NONCLIENTMETRICSW, SM_CXVSCROLL, SPI_GETNONCLIENTMETRICS,
+    SystemParametersInfoW, NONCLIENTMETRICSW, SPI_GETNONCLIENTMETRICS,
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
 };
 
@@ -300,13 +299,10 @@ impl TextMeasurer for Win32Measurer {
     }
 
     fn scrollbar_inset(&self) -> f32 {
-        // Classic Win32 scrollbars live in the scroll window's non-client
-        // area and steal client width. The core reserves this gutter during
-        // layout (taffy `scrollbar_width`), so frames arrive pre-shrunk and
-        // the backend must not compensate again.
-        let dpi = self.dpi.get().max(1);
-        // SAFETY: plain metric query, no pointers involved.
-        to_pt(unsafe { GetSystemMetricsForDpi(SM_CXVSCROLL, dpi) }, dpi)
+        // Scroll views draw Fluent's overlay scroll bar
+        // (`overlay_scroll.rs`), which floats over the content: no gutter
+        // (R5-W12). A classic bar took SM_CXVSCROLL.
+        0.0
     }
 }
 

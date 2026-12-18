@@ -1079,3 +1079,229 @@ fn number_field_spin_buttons_are_flat() {
         );
     });
 }
+
+/// The overlay scroll bar of widget `id`, if it has one.
+fn indicator(driver: &Win32TestDriver, id: WidgetId) -> Option<HWND> {
+    let st = driver.session().shared.state.borrow();
+    let hwnd = st.widgets[&id.0].indicator;
+    (!hwnd.is_invalid()).then_some(hwnd)
+}
+
+fn style(hwnd: HWND) -> u32 {
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowLongW, GWL_STYLE};
+    // SAFETY: a plain query on a live window.
+    unsafe { GetWindowLongW(hwnd, GWL_STYLE) as u32 }
+}
+
+fn visible(hwnd: HWND) -> bool {
+    // SAFETY: a plain query.
+    unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd) }.as_bool()
+}
+
+/// R5-W12: a scroll view takes no gutter for a classic scroll bar; a thin
+/// overlay bar lies over its content's right edge, the visible share of
+/// the track long, and follows the scrolling.
+#[test]
+fn a_scroll_view_has_an_overlay_bar_and_no_gutter() {
+    use windows::Win32::UI::WindowsAndMessaging::WS_VSCROLL;
+    let _serial = serial();
+    let view = || {
+        Scroll::new((0..40).fold(Column::new().padding(8.0), |c, i| {
+            c.child(Text::new(format!("Row {i}")))
+        }))
+        .into()
+    };
+    everywhere(view, |driver, what| {
+        let scale = driver.window_scale(W);
+        let id = nth(driver, WidgetKind::Scroll, 0);
+        let hwnd = driver.hwnd(id).unwrap();
+        assert_eq!(
+            style(hwnd) & WS_VSCROLL.0,
+            0,
+            "{what}: a classic scroll bar"
+        );
+        let bar = indicator(driver, id).unwrap_or_else(|| panic!("{what}: no overlay bar"));
+        assert!(visible(bar), "{what}: the overlay bar is hidden");
+        let shot = Shot::take(driver);
+        let (view, at) = (shot.rect(hwnd), shot.rect(bar));
+        let width = (at.right - at.left) as f32 / scale;
+        assert!(width <= 4.0, "{what}: the bar is {width} wide at rest");
+        assert!(
+            at.right <= view.right && view.right - at.right <= (4.0 * scale) as i32,
+            "{what}: the bar {at:?} is not over the view's right edge {view:?}"
+        );
+        assert!(at.top >= view.top && at.bottom <= view.bottom, "{what}");
+        assert!(
+            ((at.bottom - at.top) as f32) < (view.bottom - view.top) as f32 * 0.6,
+            "{what}: the bar {at:?} is not the visible share of {view:?}"
+        );
+        // The bar is drawn, in a colour of its own.
+        let mid = shot.at((at.left + at.right) / 2, (at.top + at.bottom) / 2);
+        let beside = shot.at(at.left - (6.0 * scale) as i32, (at.top + at.bottom) / 2);
+        assert!(apart(mid, beside) > 60, "{what}: {mid:?} on {beside:?}");
+    });
+    let driver = start_themed(WindowAppearance::Light, view);
+    let id = nth(&driver, WidgetKind::Scroll, 0);
+    let bar = indicator(&driver, id).unwrap();
+    let before = screen_rect(bar);
+    super::frames::scroll_to(&driver.session().shared, id, 10_000);
+    let after = screen_rect(bar);
+    let view = screen_rect(driver.hwnd(id).unwrap());
+    assert!(after.top > before.top, "{before:?} -> {after:?}");
+    assert!(
+        view.bottom - after.bottom <= 10,
+        "at the end: {after:?} in {view:?}"
+    );
+}
+
+/// R5-W12: a text area has no classic black border and no classic scroll
+/// bar: its frame is drawn (`field_frame.rs`) and the overlay bar shows
+/// while its text overflows, following the wheel.
+#[test]
+fn a_text_area_has_a_fluent_frame_and_an_overlay_bar() {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::Controls::EM_GETFIRSTVISIBLELINE;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SendMessageW, WM_MOUSEWHEEL, WS_BORDER, WS_VSCROLL,
+    };
+    let _serial = serial();
+    let text = (0..40)
+        .map(|i| format!("Line {i}"))
+        .collect::<Vec<_>>()
+        .join("\r\n");
+    let view = move || {
+        let notes = signal(text.clone());
+        Column::new()
+            .padding(20.0)
+            .child(TextArea::new().bind(notes).width(240.0).height(120.0))
+            .into()
+    };
+    everywhere(view.clone(), |driver, what| {
+        let id = nth(driver, WidgetKind::TextArea, 0);
+        let hwnd = driver.hwnd(id).unwrap();
+        assert_eq!(
+            style(hwnd) & (WS_BORDER.0 | WS_VSCROLL.0),
+            0,
+            "{what}: {:#x}",
+            style(hwnd)
+        );
+        let bar = indicator(driver, id).unwrap_or_else(|| panic!("{what}: no overlay bar"));
+        assert!(visible(bar), "{what}");
+        let shot = Shot::take(driver);
+        let (field, at) = (shot.rect(hwnd), shot.rect(bar));
+        assert!(
+            at.right < field.right && at.top > field.top && at.bottom < field.bottom,
+            "{what}"
+        );
+        // The rest border is a faint stroke, not black.
+        let mid = (field.left + field.right) / 2;
+        let top = shot.at(mid, field.top);
+        let outside = shot.at(mid, field.top - 3);
+        assert!(
+            apart(top, outside) < 120,
+            "{what}: the top edge is {top:?} on {outside:?}"
+        );
+    });
+    let driver = start_themed(WindowAppearance::Light, view);
+    let id = nth(&driver, WidgetKind::TextArea, 0);
+    let hwnd = driver.hwnd(id).unwrap();
+    let bar = indicator(&driver, id).unwrap();
+    let before = screen_rect(bar);
+    let down = WPARAM((-120i16 as u16 as usize) << 16);
+    // SAFETY: a live window of this thread.
+    let first = unsafe {
+        SendMessageW(hwnd, WM_MOUSEWHEEL, Some(down), Some(LPARAM(0)));
+        SendMessageW(hwnd, EM_GETFIRSTVISIBLELINE, None, None).0
+    };
+    assert!(first > 0, "the wheel did not scroll the text");
+    assert!(screen_rect(bar).top > before.top, "the bar did not follow");
+}
+
+/// R5-W12: a status bar along the window's bottom edge has no box: only
+/// its top divider is drawn, not the sides and bottom that lay on the
+/// window's frame.
+#[test]
+fn a_status_bar_along_the_window_edge_is_not_boxed() {
+    use aluminium_core::components::shell::StatusBar;
+    let _serial = serial();
+    let view = || {
+        Column::new()
+            .child(Column::new().grow().child(Text::new("Body")))
+            .child(StatusBar::new().text("3 items"))
+            .into()
+    };
+    everywhere(view, |driver, what| {
+        let shot = Shot::take(driver);
+        let (w, h) = shot.size;
+        // The surface the status text lies in that spans the window.
+        let mut bar = driver.hwnd(label(driver, "3 items")).unwrap();
+        while {
+            let r = shot.rect(bar);
+            r.left > 0 || r.right < w
+        } {
+            // SAFETY: a plain query on a live window.
+            bar = unsafe { GetParent(bar) }.expect("a bar spanning the window");
+        }
+        let r = shot.rect(bar);
+        assert_eq!(r.bottom, h, "{what}: the bar is not at the bottom");
+        let (mid_x, mid_y) = (w * 3 / 4, (r.top + r.bottom) / 2);
+        let fill = shot.at(mid_x, mid_y);
+        for (x, y, edge) in [
+            (mid_x, h - 1, "bottom"),
+            (0, mid_y, "left"),
+            (w - 1, mid_y, "right"),
+        ] {
+            assert!(
+                same(shot.at(x, y), fill),
+                "{what}: the {edge} edge is {:?}, the bar {fill:?}",
+                shot.at(x, y)
+            );
+        }
+        assert!(
+            !same(shot.at(mid_x, r.top), fill),
+            "{what}: the top divider is gone"
+        );
+    });
+}
+
+/// R5-W17: a core dialog's modal overlay dims the command bar too, as the
+/// drawn alert does.
+#[test]
+fn a_modal_dialog_dims_the_command_bar() {
+    let _serial = serial();
+    let app = App::new().window(
+        Window::new("Bar", || {
+            Column::new()
+                .padding(12.0)
+                .child(opener("Open", || {
+                    Dialog::new("A question", || Text::new("Inside")).show();
+                }))
+                .into()
+        })
+        .style(WindowStyle::Unified)
+        .size(480.0, 300.0)
+        .toolbar(|| Toolbar::new().item(ToolbarItem::button("Add").icon(Icon::Add))),
+    );
+    let mut driver = start(app);
+    let dimmed = |driver: &Win32TestDriver| {
+        let st = driver.session().shared.state.borrow();
+        st.windows[&W.0].bar.as_ref().expect("a command bar").dimmed
+    };
+    let bar_pixel = |driver: &Win32TestDriver| {
+        let hwnd = driver.session().shared.state.borrow().windows[&W.0]
+            .bar
+            .as_ref()
+            .unwrap()
+            .hwnd;
+        let shot = Shot::take(driver);
+        let r = shot.rect(hwnd);
+        shot.at(r.right - 8, (r.top + r.bottom) / 2)
+    };
+    assert!(!dimmed(&driver));
+    let before = bar_pixel(&driver);
+    driver.perform(nth(&driver, WidgetKind::Button, 0), NativeAction::Click);
+    driver.pump(SETTLE);
+    assert!(dimmed(&driver), "the bar is not dimmed under the dialog");
+    let after = bar_pixel(&driver);
+    assert!(apart(before, after) > 20, "{before:?} -> {after:?}");
+}
