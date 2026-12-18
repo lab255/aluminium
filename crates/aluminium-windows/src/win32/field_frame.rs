@@ -36,10 +36,12 @@ use windows::Win32::Graphics::Gdi::{
     FillRgn, GetSysColorBrush, GetWindowDC, RedrawWindow, ReleaseDC, COLOR_WINDOW, HBRUSH,
     RDW_FRAME, RDW_INVALIDATE, RDW_NOCHILDREN,
 };
+use windows::Win32::UI::Controls::STATE_SYSTEM_INVISIBLE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, IsWindowEnabled};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClientRect, GetParent, GetPropW, GetWindowLongPtrW, GetWindowRect, SendMessageW, SetPropW,
-    EC_LEFTMARGIN, EC_RIGHTMARGIN, ES_MULTILINE, GWL_STYLE, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC,
+    GetClientRect, GetParent, GetPropW, GetScrollBarInfo, GetWindowLongPtrW, GetWindowRect,
+    SendMessageW, SetPropW, EC_LEFTMARGIN, EC_RIGHTMARGIN, ES_MULTILINE, GWL_STYLE, OBJID_HSCROLL,
+    OBJID_VSCROLL, SCROLLBARINFO, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC,
 };
 
 /// The window property of an editor whose frame the backend draws.
@@ -88,7 +90,7 @@ pub(super) struct Strokes {
 }
 
 pub(super) fn strokes(palette: Palette) -> Strokes {
-    use windows::Win32::Graphics::Gdi::{COLOR_GRAYTEXT, COLOR_WINDOWTEXT};
+    use windows::Win32::Graphics::Gdi::COLOR_WINDOWTEXT;
     match palette {
         Palette::Light => Strokes {
             rest: Rgba::new(0, 0, 0, 15),
@@ -100,9 +102,11 @@ pub(super) fn strokes(palette: Palette) -> Strokes {
             strong: Rgba::new(255, 255, 255, 139),
             focused: palette.accent(),
         },
-        // A contrast theme draws every edge in the text colour.
+        // A contrast theme draws every edge in the text colour (gray text
+        // is for disabled text), and focus in the highlight colour
+        // (`Palette::accent`: COLOR_HIGHLIGHT).
         Palette::HighContrast => Strokes {
-            rest: sys_color(COLOR_GRAYTEXT),
+            rest: sys_color(COLOR_WINDOWTEXT),
             strong: sys_color(COLOR_WINDOWTEXT),
             focused: palette.accent(),
         },
@@ -119,7 +123,12 @@ const REST_ALPHA: u8 = 64;
 pub(super) fn bottom_stroke(palette: Palette, border: Rgba, focused: bool) -> (Rgba, f32) {
     let s = strokes(palette);
     let width = if focused { 2.0 } else { 1.0 };
-    let color = if border.a >= REST_ALPHA {
+    // A contrast theme's borders are all opaque: there focus always shows
+    // in the highlight colour.
+    let contrast = palette == Palette::HighContrast;
+    let color = if contrast && focused {
+        s.focused
+    } else if border.a >= REST_ALPHA {
         border
     } else if focused {
         s.focused
@@ -283,6 +292,26 @@ pub(super) fn nc_paint(shared: &Shared, edit: HWND) {
             GetSysColorBrush(COLOR_WINDOW)
         };
         let _ = ExcludeClipRect(hdc, cx, cy, cx + client.right, cy + client.bottom);
+        // A text area with classic scroll bars (`ScrollBars::Classic`)
+        // keeps them: the EDIT has painted them, and the frame goes round.
+        for object in [OBJID_VSCROLL, OBJID_HSCROLL] {
+            let mut info = SCROLLBARINFO {
+                cbSize: std::mem::size_of::<SCROLLBARINFO>() as u32,
+                ..Default::default()
+            };
+            if GetScrollBarInfo(edit, object, &mut info).is_ok()
+                && info.rgstate[0] & STATE_SYSTEM_INVISIBLE.0 == 0
+            {
+                let r = info.rcScrollBar;
+                let _ = ExcludeClipRect(
+                    hdc,
+                    r.left - window.left,
+                    r.top - window.top,
+                    r.right - window.left,
+                    r.bottom - window.top,
+                );
+            }
+        }
         let all = RECT {
             left: 0,
             top: 0,
@@ -297,8 +326,10 @@ pub(super) fn nc_paint(shared: &Shared, edit: HWND) {
         let _ = FillRgn(hdc, region, fill);
         let _ = DeleteObject(region.into());
         let s = strokes(palette);
+        // A native editor has no theme border of its own: its bottom edge
+        // is the strong stroke, or the focused one.
         let (bottom, width) = if enabled {
-            bottom_stroke(palette, s.rest, focused)
+            bottom_stroke(palette, Rgba::new(0, 0, 0, 0), focused)
         } else {
             (s.rest, 1.0)
         };
@@ -317,6 +348,30 @@ pub(super) fn nc_paint(shared: &Shared, edit: HWND) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A contrast theme: edges in the text colour (not gray, disabled
+    /// text's), focus in the highlight colour, even over an opaque border.
+    #[test]
+    fn a_contrast_field_uses_window_text_and_highlight() {
+        use windows::Win32::Graphics::Gdi::{COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_WINDOWTEXT};
+        let hc = Palette::HighContrast;
+        let s = strokes(hc);
+        assert_eq!(s.rest, sys_color(COLOR_WINDOWTEXT));
+        assert_ne!(s.rest, sys_color(COLOR_GRAYTEXT));
+        let clear = Rgba::new(0, 0, 0, 0);
+        assert_eq!(
+            bottom_stroke(hc, clear, false),
+            (sys_color(COLOR_WINDOWTEXT), 1.0)
+        );
+        assert_eq!(
+            bottom_stroke(hc, clear, true),
+            (sys_color(COLOR_HIGHLIGHT), 2.0)
+        );
+        assert_eq!(
+            bottom_stroke(hc, s.rest, true),
+            (sys_color(COLOR_HIGHLIGHT), 2.0)
+        );
+    }
 
     #[test]
     fn a_faint_border_gives_the_strong_bottom_stroke() {

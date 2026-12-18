@@ -1221,6 +1221,69 @@ fn a_text_area_has_a_fluent_frame_and_an_overlay_bar() {
     assert!(screen_rect(bar).top > before.top, "the bar did not follow");
 }
 
+/// `ScrollBars::Classic` on a framed text area: the EDIT keeps its
+/// `WS_VSCROLL` bar, and the drawn frame goes round it instead of filling
+/// over its arrows and thumb.
+#[test]
+fn a_classic_text_area_keeps_its_scroll_bar_inside_the_frame() {
+    use windows::Win32::UI::Controls::STATE_SYSTEM_INVISIBLE;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetScrollBarInfo, OBJID_VSCROLL, SCROLLBARINFO, WS_VSCROLL,
+    };
+    let _serial = serial();
+    let text = (0..40)
+        .map(|i| format!("Line {i}"))
+        .collect::<Vec<_>>()
+        .join("\r\n");
+    let driver = start_themed(WindowAppearance::Light, move || {
+        let notes = signal(text.clone());
+        Column::new()
+            .padding(20.0)
+            .child(
+                TextArea::new()
+                    .bind(notes)
+                    .scroll_bars(ScrollBars::Classic)
+                    .width(240.0)
+                    .height(120.0),
+            )
+            .into()
+    });
+    let id = nth(&driver, WidgetKind::TextArea, 0);
+    let hwnd = driver.hwnd(id).unwrap();
+    assert_ne!(style(hwnd) & WS_VSCROLL.0, 0, "no classic bar");
+    assert!(indicator(&driver, id).is_none(), "an overlay bar too");
+    let mut info = SCROLLBARINFO {
+        cbSize: std::mem::size_of::<SCROLLBARINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: a plain query on a live window; info is valid for writes.
+    unsafe { GetScrollBarInfo(hwnd, OBJID_VSCROLL, &mut info) }.unwrap();
+    assert_eq!(
+        info.rgstate[0] & STATE_SYSTEM_INVISIBLE.0,
+        0,
+        "the bar is hidden"
+    );
+    let shot = Shot::take(&driver);
+    let r = info.rcScrollBar;
+    let (left, top) = (r.left - shot.origin.x, r.top - shot.origin.y);
+    let (right, bottom) = (r.right - shot.origin.x, r.bottom - shot.origin.y);
+    let field = shot.rect(hwnd);
+    assert!(
+        left >= field.left && right <= field.right && top >= field.top && bottom <= field.bottom,
+        "the bar {r:?} is outside the field {field:?}"
+    );
+    // The arrows' glyphs are dark; the field's fill painted over them
+    // would leave none.
+    let dark = (top + 1..bottom - 1)
+        .flat_map(|y| (left + 1..right - 1).map(move |x| (x, y)))
+        .filter(|&(x, y)| {
+            let (r, g, b) = shot.at(x, y);
+            (r as u32 + g as u32 + b as u32) / 3 < 140
+        })
+        .count();
+    assert!(dark > 0, "the classic bar {r:?} is painted over");
+}
+
 /// R5-W12: a status bar along the window's bottom edge has no box: the
 /// status bar component draws one divider along its top, not the sides
 /// and bottom that lay on the window's frame.
