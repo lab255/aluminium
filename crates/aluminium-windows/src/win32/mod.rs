@@ -103,6 +103,8 @@ mod tests_appearance;
 #[cfg(test)]
 mod tests_chrome;
 #[cfg(test)]
+mod tests_colours;
+#[cfg(test)]
 mod tests_command_bar;
 #[cfg(test)]
 mod tests_command_bar_input;
