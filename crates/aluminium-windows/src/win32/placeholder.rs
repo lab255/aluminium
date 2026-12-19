@@ -20,7 +20,11 @@
 //! PlaceholderText`, which the Fluent preset's placeholder token is):
 //! WinUI's `TextFillColorSecondary` (62% black in light, 77% white in
 //! dark) composited over the field, and the contrast theme's `GrayText`.
-//! A disabled field's is the disabled text colour its parent sets.
+//! A disabled field's is dimmer: WinUI's `TextFillColorDisabled` (36%
+//! black in light, 36% white in dark) over the field, and the contrast
+//! theme's `GrayText`. (The parent's answer to a disabled `EDIT`'s
+//! `WM_CTLCOLORSTATIC` sets the field's ordinary text colour, which drew
+//! the placeholder brighter than an enabled field's.)
 
 use aluminium_core::protocol::{Rgba, SystemColor};
 
@@ -30,10 +34,10 @@ use super::widgets::composite;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, DrawTextW, EndPaint, FillRect, GetObjectW, GetSysColorBrush, GetTextColor,
-    SelectObject, SetBkMode, SetTextColor, COLOR_WINDOW, DRAW_TEXT_FORMAT, DT_CENTER,
-    DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, HBRUSH, HDC, HFONT, HGDIOBJ,
-    LOGBRUSH, PAINTSTRUCT, TRANSPARENT,
+    BeginPaint, DrawTextW, EndPaint, FillRect, GetObjectW, GetSysColorBrush, SelectObject,
+    SetBkMode, SetTextColor, COLOR_WINDOW, DRAW_TEXT_FORMAT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT,
+    DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, HBRUSH, HDC, HFONT, HGDIOBJ, LOGBRUSH, PAINTSTRUCT,
+    TRANSPARENT,
 };
 use windows::Win32::UI::Controls::{EM_GETCUEBANNER, EM_GETRECT};
 use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
@@ -46,6 +50,25 @@ use windows::Win32::UI::WindowsAndMessaging::{
 /// The placeholder colour in `palette`, before compositing over the field.
 pub(super) fn color(palette: Palette) -> Rgba {
     system_rgba(SystemColor::PlaceholderText, palette)
+}
+
+/// A disabled field's placeholder colour in `palette`, before compositing
+/// over the field: `TextFillColorDisabled`, `GrayText` in a contrast theme.
+pub(super) fn disabled_color(palette: Palette) -> Rgba {
+    match palette {
+        Palette::Light => Rgba::new(0, 0, 0, 92),
+        Palette::Dark => Rgba::new(255, 255, 255, 93),
+        Palette::HighContrast => system_rgba(SystemColor::PlaceholderText, palette),
+    }
+}
+
+/// The placeholder colour of a field that is `enabled` or not.
+pub(super) fn color_for(palette: Palette, enabled: bool) -> Rgba {
+    if enabled {
+        color(palette)
+    } else {
+        disabled_color(palette)
+    }
 }
 
 /// `edit`'s cue banner, or `None` when it has none.
@@ -80,7 +103,8 @@ fn brush_color(brush: HBRUSH) -> Option<Rgba> {
 }
 
 /// Paint empty single-line `edit` with its placeholder in `placeholder`
-/// (composited over the field's fill) for `msg`, a `WM_PAINT` or a
+/// (composited over the field's fill; the caller picks it for the field's
+/// enabled state, [`color_for`]) for `msg`, a `WM_PAINT` or a
 /// `WM_PRINTCLIENT` (whose DC is `wparam`). `None`: the `EDIT` paints
 /// itself (it has text, several lines, no cue banner, or this is another
 /// message).
@@ -128,13 +152,8 @@ pub(super) fn paint(edit: HWND, msg: u32, wparam: WPARAM, placeholder: Rgba) -> 
             GetSysColorBrush(COLOR_WINDOW)
         };
         FillRect(hdc, &client, brush);
-        let text = if enabled {
-            let fill = brush_color(brush).unwrap_or(Rgba::rgb(255, 255, 255));
-            colorref(composite(placeholder, fill))
-        } else {
-            // The parent's disabled text colour.
-            GetTextColor(hdc)
-        };
+        let fill = brush_color(brush).unwrap_or(Rgba::rgb(255, 255, 255));
+        let text = colorref(composite(placeholder, fill));
         let font = HFONT(SendMessageW(edit, WM_GETFONT, None, None).0 as *mut _);
         let old = (!font.0.is_null()).then(|| SelectObject(hdc, HGDIOBJ(font.0)));
         SetBkMode(hdc, TRANSPARENT);

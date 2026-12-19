@@ -241,6 +241,75 @@ fn the_search_fields_placeholder_reads_on_its_field_in_light_and_dark() {
     assert!(driver.take_error().is_none());
 }
 
+/// A disabled field's placeholder is dimmer than an enabled field's:
+/// `TextFillColorDisabled` over the field (the contrast theme's
+/// `GrayText`, which reads on its field), not the ordinary text colour the
+/// parent sets for a disabled `EDIT` (`WM_CTLCOLORSTATIC`), which drew it
+/// black in light and near white in dark, brighter than the enabled one.
+#[test]
+fn a_disabled_fields_placeholder_is_dimmer_than_an_enabled_ones() {
+    let _serial = serial();
+    let mut driver = start(
+        App::new().window(
+            Window::new("Disabled placeholder", || {
+                Column::new()
+                    .padding(12.0)
+                    .child(Button::new("First"))
+                    .child(TextInput::new().placeholder("Name"))
+                    .child(TextInput::new().placeholder("Name").enabled(false))
+                    .into()
+            })
+            .size(320.0, 200.0),
+        ),
+    );
+    let field = |n| {
+        driver
+            .hwnd(nth(&driver, WidgetKind::TextInput, n))
+            .expect("a text input")
+    };
+    let (enabled, disabled) = (field(0), field(1));
+    palettes(&mut driver, &mut |driver, palette| {
+        let ink = |edit| {
+            let (w, pixels, r) = shot(driver, edit);
+            let fill = rgba(pixels[((r.top + 1) * w + r.left + 1) as usize]);
+            let (ink, ratio) = strongest(w, &pixels, r, fill);
+            (ink, ratio, fill)
+        };
+        let (_, on, _) = ink(enabled);
+        let (got, off, fill) = ink(disabled);
+        let want = super::widgets::composite(super::placeholder::disabled_color(palette), fill);
+        assert!(
+            near(got, want, 24),
+            "{palette:?}: the disabled placeholder is {got:?}, want {want:?} on {fill:?}"
+        );
+        if palette == Palette::HighContrast {
+            assert!(
+                off >= 4.5,
+                "{palette:?}: the disabled placeholder {got:?} on {fill:?} is {off:.2}:1"
+            );
+        } else {
+            assert!(
+                off < on,
+                "{palette:?}: the disabled placeholder ({off:.2}:1) is not dimmer than the \
+                 enabled one ({on:.2}:1)"
+            );
+        }
+    });
+    // The command bar's search field picks its placeholder the same way.
+    for palette in [Palette::Light, Palette::Dark] {
+        let ratio = |enabled| {
+            let [fill, _, placeholder] =
+                super::command_bar::field_colors(palette, false, false, enabled);
+            contrast_ratio(placeholder, fill)
+        };
+        assert!(
+            ratio(false) < ratio(true),
+            "{palette:?}: a disabled search field's placeholder is not dimmer"
+        );
+    }
+    assert!(driver.take_error().is_none());
+}
+
 /// R5-W18, R5-W19: under a contrast theme the divider and the placeholder
 /// are the theme's `GrayText`, which a contrast theme sets apart from its
 /// `Window` colour.
@@ -250,4 +319,8 @@ fn a_contrast_theme_draws_dividers_and_placeholders_in_gray_text() {
     let gray = sys_color(COLOR_GRAYTEXT);
     assert_eq!(super::divider::stroke(Palette::HighContrast), gray);
     assert_eq!(super::placeholder::color(Palette::HighContrast), gray);
+    assert_eq!(
+        super::placeholder::disabled_color(Palette::HighContrast),
+        gray
+    );
 }

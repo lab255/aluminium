@@ -2295,8 +2295,14 @@ fn close_search(shared: &Rc<Shared>, window: WindowId, refocus: bool) {
 
 /// A search field's fill, text and placeholder colours in `palette`
 /// (`dimmed`: under a modal dialog's smoke, as the bar around it is). The
-/// placeholder is the palette's (R5-W19), over the fill.
-fn field_colors(palette: Palette, dimmed: bool, focused: bool, enabled: bool) -> [Rgba; 3] {
+/// placeholder is the palette's (R5-W19), over the fill, dimmer when the
+/// field is disabled.
+pub(super) fn field_colors(
+    palette: Palette,
+    dimmed: bool,
+    focused: bool,
+    enabled: bool,
+) -> [Rgba; 3] {
     let c = colors(palette);
     let fill = if !enabled {
         c.face
@@ -2306,7 +2312,7 @@ fn field_colors(palette: Palette, dimmed: bool, focused: bool, enabled: bool) ->
         c.field
     };
     let text = if enabled { c.text } else { c.disabled };
-    let placeholder = composite(super::placeholder::color(palette), fill);
+    let placeholder = composite(super::placeholder::color_for(palette, enabled), fill);
     let mut all = [fill, text, placeholder];
     if dimmed {
         let smoke = super::drawn_alert::colors(palette).smoke;
