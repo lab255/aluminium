@@ -359,6 +359,7 @@ impl Session {
             focus_request: Cell::new(None),
             window_focus_requests: RefCell::new(Vec::new()),
             reported_focus: Cell::new(None),
+            pointer_press: Cell::new(false),
             body_size,
             acc_props: RefCell::new(None),
             com: RefCell::new(None),
@@ -599,6 +600,9 @@ fn release_leftovers(shared: &Rc<Shared>) {
 /// dispatched as usual. Focus changes are reported afterwards. A panic caught in any window procedure becomes the
 /// session's error and stops the loop.
 fn process_message(shared: &Rc<Shared>, msg: &MSG) {
+    // R5-W1: the focus a pointer press moves is not revealed; any other
+    // (a key, UI Automation) is, when it is reported (`focus.rs`).
+    let _press = focus::PointerPress::enter(shared, focus::is_pointer_press(msg.message));
     // An alert drawn inside its window is a dialog of its own, with no
     // modal loop: its keys go through the dialog manager here.
     if let Some(popup) = drawn_alert::popup_of(shared, msg) {
@@ -616,16 +620,6 @@ fn process_message(shared: &Rc<Shared>, msg: &MSG) {
         absorb_panic(shared);
         return;
     }
-    // R5-W1: a key that moves the focus (Tab, Shift+Tab, an arrow in a
-    // group, a mnemonic) reveals what it focused, before the next paint.
-    // A pointer press never comes this way.
-    let focus_before = matches!(
-        msg.message,
-        windows::Win32::UI::WindowsAndMessaging::WM_KEYDOWN
-            | windows::Win32::UI::WindowsAndMessaging::WM_SYSKEYDOWN
-    )
-    // SAFETY: a plain query.
-    .then(|| unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetFocus() });
     let dialog = (!msg.hwnd.0.is_null())
         .then(|| {
             // SAFETY: plain window-manager query.
@@ -665,12 +659,6 @@ fn process_message(shared: &Rc<Shared>, msg: &MSG) {
         {
             keyboard::after_dispatch(shared, root, key, modifiers, modal);
         }
-    }
-    // SAFETY: a plain query.
-    if focus_before.is_some_and(|was| {
-        was != unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetFocus() }
-    }) {
-        focus::reveal_focused(shared);
     }
     // The core is idle again: report what the message changed (focus).
     pump(shared);

@@ -463,6 +463,9 @@ pub(super) struct Shared {
     pub(super) window_focus_requests: RefCell<Vec<WindowId>>,
     /// The widget last reported focused with `FocusChanged` (`focus.rs`).
     pub(super) reported_focus: Cell<Option<WidgetId>>,
+    /// A pointer press is being delivered (`focus::PointerPress`): the
+    /// focus it moves is not revealed (R5-W1).
+    pub(super) pointer_press: Cell<bool>,
     /// The size of the font the core measures text with when a widget sets
     /// none: the installed metrics' body font. Widgets start with it.
     pub(super) body_size: f32,

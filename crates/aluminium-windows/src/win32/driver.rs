@@ -1048,11 +1048,7 @@ impl BackendTestDriver for Win32TestDriver {
                 // inactive dialog-style window (one created later is
                 // active).
                 activate_root(hwnd);
-                // SAFETY: BM_CLICK synthesizes a press and release on a
-                // live button, which notifies its parent with BN_CLICKED.
-                unsafe {
-                    SendMessageW(hwnd, BM_CLICK, None, None);
-                }
+                self.press_button(hwnd);
             }
             (NativeAction::SetText(text), K::TextInput | K::SecureInput | K::NumberInput) => {
                 self.type_into(hwnd, &text);
@@ -1132,10 +1128,7 @@ impl BackendTestDriver for Win32TestDriver {
             (NativeAction::Select(index), K::RadioGroup) => {
                 if let Some(row) = rows.get(index) {
                     activate_root(*row); // as for Click: see there
-                                         // SAFETY: row is a live radio button.
-                    unsafe {
-                        SendMessageW(*row, BM_CLICK, None, None);
-                    }
+                    self.press_button(*row);
                 }
             }
             (NativeAction::Click, K::Surface) => {
@@ -1192,9 +1185,31 @@ impl BackendTestDriver for Win32TestDriver {
                 unsafe {
                     let _ = SetFocus(Some(hwnd));
                 }
+                // Focus moved from outside the app (UI Automation's
+                // SetFocus) arrives in a message, after which the loop
+                // reports it. Moved directly, with nothing queued, it would
+                // wait for whatever message came next: report it now.
+                super::dispatch::pump(&self.session.shared);
             }
             (other, _) => aluminium_core::unhandled!("win32 driver", "NativeAction", &other),
         }
+    }
+}
+
+impl Win32TestDriver {
+    /// Press and release a live button with `BM_CLICK`, as a pointer click:
+    /// the focus the press gives it is reported as a press's, which does
+    /// not scroll it into view (R5-W1), as a real click delivered through
+    /// the message loop is.
+    fn press_button(&self, hwnd: HWND) {
+        let shared = &self.session.shared;
+        let _press = super::focus::PointerPress::enter(shared, true);
+        // SAFETY: BM_CLICK synthesizes a press and release on a live
+        // button, which notifies its parent with BN_CLICKED.
+        unsafe {
+            SendMessageW(hwnd, BM_CLICK, None, None);
+        }
+        super::dispatch::pump(shared);
     }
 }
 

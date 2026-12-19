@@ -48,6 +48,60 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SW_RESTORE, SW_SHOWNOACTIVATE,
 };
 
+/// While held, focus changes are reported as a pointer press's, which
+/// does not reveal what it focused (R5-W1). Held across delivering the
+/// press and the focus reports that follow it.
+pub(super) struct PointerPress<'a> {
+    shared: &'a Shared,
+    previous: bool,
+}
+
+impl<'a> PointerPress<'a> {
+    /// Hold it if `pressing`; otherwise leave the state as it is.
+    pub(super) fn enter(shared: &'a Shared, pressing: bool) -> Self {
+        let previous = shared.pointer_press.get();
+        shared.pointer_press.set(previous || pressing);
+        PointerPress { shared, previous }
+    }
+}
+
+impl Drop for PointerPress<'_> {
+    fn drop(&mut self) {
+        self.shared.pointer_press.set(self.previous);
+    }
+}
+
+/// Whether `message` is a pointer button going down (in the client or the
+/// non-client area), the press that may move the focus.
+pub(super) fn is_pointer_press(message: u32) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_MBUTTONDBLCLK, WM_MBUTTONDOWN, WM_NCLBUTTONDBLCLK,
+        WM_NCLBUTTONDOWN, WM_NCMBUTTONDBLCLK, WM_NCMBUTTONDOWN, WM_NCRBUTTONDBLCLK,
+        WM_NCRBUTTONDOWN, WM_NCXBUTTONDBLCLK, WM_NCXBUTTONDOWN, WM_POINTERDOWN, WM_RBUTTONDBLCLK,
+        WM_RBUTTONDOWN, WM_XBUTTONDBLCLK, WM_XBUTTONDOWN,
+    };
+    matches!(
+        message,
+        WM_LBUTTONDOWN
+            | WM_LBUTTONDBLCLK
+            | WM_RBUTTONDOWN
+            | WM_RBUTTONDBLCLK
+            | WM_MBUTTONDOWN
+            | WM_MBUTTONDBLCLK
+            | WM_XBUTTONDOWN
+            | WM_XBUTTONDBLCLK
+            | WM_NCLBUTTONDOWN
+            | WM_NCLBUTTONDBLCLK
+            | WM_NCRBUTTONDOWN
+            | WM_NCRBUTTONDBLCLK
+            | WM_NCMBUTTONDOWN
+            | WM_NCMBUTTONDBLCLK
+            | WM_NCXBUTTONDOWN
+            | WM_NCXBUTTONDBLCLK
+            | WM_POINTERDOWN
+    )
+}
+
 /// Whether a widget of `kind` takes keyboard focus at all (when enabled
 /// and visible). A surface does only with `Focusable(true)`.
 pub(super) fn focusable_kind(kind: WidgetKind, focusable_surface: bool) -> bool {
@@ -167,6 +221,15 @@ pub(super) fn next_focus_event(shared: &Rc<Shared>) -> Option<Event> {
             let _ = SetFocus(Some(root));
         }
     }
+    // R5-W1: focus that comes to a widget any way but a pointer press
+    // (Tab, a mnemonic, UI Automation's SetFocus, the app) brings it into
+    // view, once the batch its report answers is applied. A press focuses
+    // what is already under the pointer.
+    if let Event::FocusChanged { id, focused: true } = event {
+        if !shared.pointer_press.get() {
+            shared.state.borrow_mut().reveal.push(id);
+        }
+    }
     Some(event)
 }
 
@@ -220,24 +283,6 @@ pub(super) fn apply_focus_request(shared: &Rc<Shared>) {
     }
     // R5-W1: focus moved by the app is revealed as keyboard focus is.
     super::frames::scroll_to_visible(shared, id);
-}
-
-/// Scroll the focused widget fully into view (`frames::scroll_to_visible`:
-/// a field's whole chrome, not only its editor), in every scroll view
-/// around it. For focus the keyboard or the app moved (R5-W1); a pointer
-/// press focuses what is already under the pointer.
-pub(super) fn reveal_focused(shared: &Rc<Shared>) {
-    // SAFETY: a plain query.
-    let focus = unsafe { GetFocus() };
-    let id = {
-        let Ok(st) = shared.state.try_borrow() else {
-            return;
-        };
-        focus_owner(&st, focus)
-    };
-    if let Some(id) = id {
-        super::frames::scroll_to_visible(shared, id);
-    }
 }
 
 /// `FocusWindow`, once the batch's windows are shown: bring each window to
