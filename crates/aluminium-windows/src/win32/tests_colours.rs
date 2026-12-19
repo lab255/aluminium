@@ -76,47 +76,57 @@ fn palettes(driver: &mut Win32TestDriver, each: &mut dyn FnMut(&mut Win32TestDri
 
 /// R5-W18: a divider is Fluent's `DividerStrokeColorDefault` over the page
 /// (about #E5E5E5 in light, #323232 in dark), not the etched line's
-/// #A0A0A0 in both.
+/// #A0A0A0 in both: the drawn split's pane divider, as in every gallery
+/// and showcase scene, and a divider between rows of a page.
 #[test]
 fn a_divider_is_fluents_divider_stroke_in_light_and_dark() {
     let _serial = serial();
     let mut driver = start(
         App::new().window(
             Window::new("Divider", || {
-                Row::new()
-                    .padding(12.0)
-                    .height(120.0)
-                    .child(Text::new("Left"))
-                    .child(Divider::new())
-                    .child(Text::new("Right"))
+                SplitView::new()
+                    .pane(Pane::new(Column::new().child(Text::new("Sidebar"))).size(140.0))
+                    .pane(Pane::new(
+                        Column::new()
+                            .padding(12.0)
+                            .child(Text::new("Above"))
+                            .child(Divider::new())
+                            .child(Text::new("Below")),
+                    ))
                     .into()
             })
-            .size(320.0, 160.0),
+            .size(420.0, 200.0),
         ),
     );
-    let divider = driver
-        .hwnd(nth(&driver, WidgetKind::Divider, 0))
-        .expect("a divider");
+    let dividers: Vec<HWND> = (0..2)
+        .map(|n| {
+            driver
+                .hwnd(nth(&driver, WidgetKind::Divider, n))
+                .expect("a divider")
+        })
+        .collect();
     palettes(&mut driver, &mut |driver, palette| {
-        let (w, pixels, r) = shot(driver, divider);
-        assert!(r.right > r.left && r.bottom > r.top, "{r:?}");
-        let x = (r.left + r.right) / 2;
-        let y = (r.top + r.bottom) / 2;
-        let got = rgba(pixels[(y * w + x) as usize]);
-        let want = super::divider::color(palette, palette.face());
-        assert!(
-            near(got, want, 2),
-            "{palette:?}: the divider is {got:?}, want {want:?}"
-        );
-        assert!(
-            !near(got, Rgba::rgb(160, 160, 160), 8),
-            "{palette:?}: not the etched grey"
-        );
-        if palette != Palette::HighContrast {
-            // Quiet on the page: under 1.4:1 (the etched line was 2.4:1 on
-            // the light page and 6.2:1 on the dark one).
-            let ratio = contrast_ratio(got, palette.face());
-            assert!(ratio < 1.4, "{palette:?}: {ratio:.2}:1 on the page");
+        for (n, divider) in dividers.iter().enumerate() {
+            let (w, pixels, r) = shot(driver, *divider);
+            assert!(r.right > r.left && r.bottom > r.top, "divider {n}: {r:?}");
+            let x = (r.left + r.right - 1) / 2;
+            let y = (r.top + r.bottom - 1) / 2;
+            let got = rgba(pixels[(y * w + x) as usize]);
+            let want = super::divider::color(palette, palette.face());
+            assert!(
+                near(got, want, 2),
+                "{palette:?}, divider {n} {r:?}: {got:?}, want {want:?}"
+            );
+            assert!(
+                !near(got, Rgba::rgb(160, 160, 160), 8),
+                "{palette:?}, divider {n}: not the etched grey"
+            );
+            if palette != Palette::HighContrast {
+                // Quiet on the page: under 1.4:1 (the etched line was
+                // 2.4:1 on the light page and 6.2:1 on the dark one).
+                let ratio = contrast_ratio(got, palette.face());
+                assert!(ratio < 1.4, "{palette:?}: {ratio:.2}:1 on the page");
+            }
         }
     });
     assert!(driver.take_error().is_none());
