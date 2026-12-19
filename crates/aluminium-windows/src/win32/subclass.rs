@@ -219,9 +219,13 @@ unsafe fn edit_subclass(
                 let color = shared.as_deref().and_then(|s| {
                     let st = s.state.try_borrow().ok()?;
                     let w = st.widgets.get(&id.0)?;
-                    Some(super::placeholder::color(super::appearance::Palette::of(
-                        &st, w.window,
-                    )))
+                    let palette = super::appearance::Palette::of(&st, w.window);
+                    // SAFETY: a plain query on a live window.
+                    let enabled = unsafe {
+                        windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(hwnd)
+                    }
+                    .as_bool();
+                    Some(super::placeholder::color_for(palette, enabled))
                 });
                 color
                     .and_then(|c| super::placeholder::paint(hwnd, msg, wparam, c))
