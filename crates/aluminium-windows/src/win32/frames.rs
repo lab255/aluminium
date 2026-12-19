@@ -334,7 +334,9 @@ pub(super) fn update_scroll_metrics(shared: &Rc<Shared>, id: WidgetId) {
     let Some((offset, _line, viewport, max_off)) = snapshot_scroll(shared, id) else {
         return;
     };
-    trace(format!("metrics id={id:?} offset={offset} viewport={viewport} max={max_off}"));
+    trace(format!(
+        "metrics id={id:?} offset={offset} viewport={viewport} max={max_off}"
+    ));
     if let Some(hwnd) = classic_bar(shared, id) {
         let content = viewport + max_off; // == content_px when it overflows
         let si = SCROLLINFO {
@@ -374,7 +376,21 @@ pub(super) fn scroll_to(shared: &Rc<Shared>, id: WidgetId, target_px: i32) {
         }
     };
     let new = target_px.clamp(0, max_off);
-    trace(format!("scroll_to id={:?} old={} target={} new={} max={}\n{}", id, old, target_px, new, max_off, std::backtrace::Backtrace::force_capture().to_string().lines().filter(|l| l.contains("aluminium")).take(14).collect::<Vec<_>>().join("\n")));
+    trace(format!(
+        "scroll_to id={:?} old={} target={} new={} max={}\n{}",
+        id,
+        old,
+        target_px,
+        new,
+        max_off,
+        std::backtrace::Backtrace::force_capture()
+            .to_string()
+            .lines()
+            .filter(|l| l.contains("aluminium"))
+            .take(14)
+            .collect::<Vec<_>>()
+            .join("\n")
+    ));
     if new == old {
         return;
     }
@@ -434,17 +450,35 @@ fn classic_bar(shared: &Shared, id: WidgetId) -> Option<HWND> {
 /// DIAG (not for merge): append a line to the visual report's trace file.
 pub(super) fn trace(line: String) {
     use std::io::Write;
-    let Some(dir) = std::env::var_os("ALUMINIUM_VISUAL_REPORT") else { return };
+    let Some(dir) = std::env::var_os("ALUMINIUM_VISUAL_REPORT") else {
+        return;
+    };
     let name = std::env::var("ALUMINIUM_VISUAL_CHILD").unwrap_or_default();
     let path = std::path::Path::new(&dir).join(format!("trace-{name}-{}.txt", std::process::id()));
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
-        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() % 100_000).unwrap_or(0);
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let t = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() % 100_000)
+            .unwrap_or(0);
         let _ = writeln!(f, "{t:>6} {line}");
     }
 }
 
 pub(super) fn scroll_to_visible(shared: &Rc<Shared>, id: WidgetId) {
-    trace(format!("scroll_to_visible {:?} {:?}", id, shared.state.borrow().widgets.get(&id.0).map(|w| format!("{:?} frame={:?}", w.parent, w.frame))));
+    trace(format!(
+        "scroll_to_visible {:?} {:?}",
+        id,
+        shared
+            .state
+            .borrow()
+            .widgets
+            .get(&id.0)
+            .map(|w| format!("{:?} frame={:?}", w.parent, w.frame))
+    ));
     let Some((mut top, mut bottom, mut parent)) = ({
         let st = shared.state.borrow();
         st.widgets
@@ -469,7 +503,10 @@ pub(super) fn scroll_to_visible(shared: &Rc<Shared>, id: WidgetId) {
                 };
                 let (top_px, bottom_px) = (to_px(top, dpi), to_px(bottom, dpi));
                 let target = crate::logic::reveal_offset(offset, viewport, top_px, bottom_px);
-                trace(format!("reveal id={:?} scroll={:?} offset={} viewport={} top={} bottom={} target={}", id, scroll, offset, viewport, top_px, bottom_px, target));
+                trace(format!(
+                    "reveal id={:?} scroll={:?} offset={} viewport={} top={} bottom={} target={}",
+                    id, scroll, offset, viewport, top_px, bottom_px, target
+                ));
                 if target != offset {
                     scroll_to(shared, scroll, target);
                 }
