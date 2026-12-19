@@ -306,6 +306,75 @@ fn focusing_a_field_below_the_fold_reveals_its_whole_chrome() {
     assert_whole_field_shown(editor, field, view, "FocusHandle::focus");
 }
 
+/// R5-W1: focus that moves with no key, no pointer and no app code
+/// reveals the whole field too. An assistive technology's focus comes so:
+/// UI Automation's `SetFocus` on a standard control, through the system's
+/// accessible object (`accSelect` with `SELFLAG_TAKEFOCUS`), ends in a
+/// plain `SetFocus` on the control, as the driver's `Focus` does.
+#[test]
+fn focus_from_outside_the_app_on_a_field_below_the_fold_reveals_its_whole_chrome() {
+    let _serial = serial();
+    let mut driver = field_below_the_fold(false);
+    let (editor, field, view) = field_out_of_view(&driver);
+    driver.perform(nth(&driver, WidgetKind::TextInput, 0), NativeAction::Focus);
+    driver.pump(SETTLE);
+    // SAFETY: a plain query.
+    assert_eq!(unsafe { GetFocus() }, editor, "the field was not focused");
+    assert_whole_field_shown(editor, field, view, "Focus");
+}
+
+/// R5-W1: a pointer press focuses what is under the pointer and does not
+/// scroll: a field half under the fold, pressed where it shows, stays put.
+#[test]
+fn pressing_a_field_half_under_the_fold_does_not_scroll_it() {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_LBUTTONDOWN, WM_LBUTTONUP};
+    let _serial = serial();
+    let mut driver = field_below_the_fold(false);
+    let shared = driver.session().shared.clone();
+    let scroll = nth(&driver, WidgetKind::Scroll, 0);
+    let editor = driver.hwnd(nth(&driver, WidgetKind::TextInput, 0)).unwrap();
+    let view = screen_rect(driver.hwnd(scroll).unwrap());
+    // Scrolled until the editor's middle is on the fold: its top half in
+    // view, its bottom half and the field's bottom chrome under it.
+    let shown = screen_rect(editor);
+    let at = super::frames::snapshot_scroll(&shared, scroll).unwrap().0;
+    super::frames::scroll_to(
+        &shared,
+        scroll,
+        at + (shown.top + shown.bottom) / 2 - view.bottom,
+    );
+    driver.pump(SETTLE);
+    let shown = screen_rect(editor);
+    assert!(
+        shown.top < view.bottom && shown.bottom > view.bottom,
+        "the editor {shown:?} is not half under the fold of {view:?}"
+    );
+    let offset = || super::frames::snapshot_scroll(&shared, scroll).unwrap().0;
+    let before = offset();
+    // Pressed two pixels into its visible part, through the message loop
+    // as a user's click is delivered.
+    let at = LPARAM((2 | (2 << 16)) as isize);
+    // SAFETY: posting to a live window of this thread.
+    unsafe {
+        let _ = PostMessageW(
+            Some(editor),
+            WM_LBUTTONDOWN,
+            WPARAM(1), /* MK_LBUTTON */
+            at,
+        );
+        let _ = PostMessageW(Some(editor), WM_LBUTTONUP, WPARAM(0), at);
+    }
+    driver.pump(SETTLE);
+    // SAFETY: a plain query.
+    assert_eq!(
+        unsafe { GetFocus() },
+        editor,
+        "the press did not focus the field"
+    );
+    assert_eq!(offset(), before, "the press scrolled the field into view");
+}
+
 /// An overlay scroll view (the Fluent default, no `WS_VSCROLL`) keeps UI
 /// Automation's Scroll pattern: percentages and view size from its state,
 /// and `SetScrollPercent` and `Scroll` move it.
