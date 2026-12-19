@@ -99,6 +99,9 @@ pub const CONTRAST_PAIRS: &[(ColorToken, ColorToken, ContrastClass)] = {
         (T::SecondaryLabel, T::WindowBackground, C::SecondaryText),
         (T::SecondaryLabel, T::ControlBackground, C::SecondaryText),
         (T::SecondaryLabel, T::GroupBackground, C::SecondaryText),
+        // R5-W19: placeholder text in an empty field, at 4.5:1 on the
+        // field in every appearance and contrast.
+        (T::Placeholder, T::ControlBackground, C::SecondaryText),
         (T::Link, T::WindowBackground, C::SecondaryText),
         (T::Link, T::ControlBackground, C::SecondaryText),
         (T::OnAccent, T::Accent, C::TextOnFill),
@@ -326,9 +329,22 @@ const NATIVE_EXCEPTION_TABLE: &[NativeException] = {
         exception(MacOS, T::AccentText, T::WindowBackground, MAC_ACCENT_TEXT),
         exception(MacOS, T::AccentText, T::ControlBackground, MAC_ACCENT_TEXT),
         exception(MacOS, T::AccentText, T::GroupBackground, MAC_ACCENT_TEXT),
+        // R5-W19: AppKit draws a field's placeholder in its own colour.
+        exception(
+            MacOS,
+            T::Placeholder,
+            T::ControlBackground,
+            "NSColor.placeholderTextColor (25% of the label colour): 1.8:1 light, 2.3:1 dark on the control background",
+        ),
         exception(Linux, T::SecondaryLabel, T::WindowBackground, ADW_SECONDARY),
         exception(Linux, T::SecondaryLabel, T::ControlBackground, ADW_SECONDARY),
         exception(Linux, T::SecondaryLabel, T::GroupBackground, ADW_SECONDARY),
+        exception(
+            Linux,
+            T::Placeholder,
+            T::ControlBackground,
+            "libadwaita's entry placeholder (40% of the foreground): 2.85:1 on the light view background",
+        ),
         exception(
             Linux,
             T::OnAccent,
