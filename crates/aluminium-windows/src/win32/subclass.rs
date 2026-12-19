@@ -20,6 +20,7 @@
 //! `DLGC_WANTMESSAGE` for Enter keeps it; Tab and the other navigation keys
 //! still go to the dialog manager.
 
+#![allow(unused_imports)]
 use std::rc::Rc;
 
 use aluminium_core::protocol::{Event, TextEdit, WidgetId, WidgetKind};
@@ -215,6 +216,7 @@ unsafe fn edit_subclass(
             // An empty field's placeholder in the palette's placeholder
             // colour, which the cue banner cannot take (R5-W19,
             // `placeholder.rs`).
+            #[cfg(any())]
             WM_PAINT | WM_PRINTCLIENT => {
                 let color = shared.as_deref().and_then(|s| {
                     let st = s.state.try_borrow().ok()?;

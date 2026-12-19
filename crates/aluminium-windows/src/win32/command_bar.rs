@@ -2316,6 +2316,7 @@ fn field_colors(palette: Palette, dimmed: bool, focused: bool, enabled: bool) ->
 }
 
 /// A search field's placeholder colour (`edit` of window `window`).
+#[allow(dead_code)]
 fn placeholder_color(shared: &Shared, window: WindowId, edit: HWND) -> Option<Rgba> {
     let st = shared.state.try_borrow().ok()?;
     let w = st.windows.get(&window.0)?;
@@ -2935,6 +2936,7 @@ unsafe extern "system" fn field_proc(
             }
             // The placeholder in the palette's colour (R5-W19,
             // `placeholder.rs`).
+            #[cfg(any())]
             WM_PAINT | WM_PRINTCLIENT => placeholder_color(shared, window, hwnd)
                 .and_then(|color| super::placeholder::paint(hwnd, msg, wparam, color))
                 .unwrap_or_else(forward),

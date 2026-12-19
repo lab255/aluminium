@@ -397,7 +397,7 @@ pub(super) fn create_widget(
         WidgetKind::Divider => {
             // Painted in Fluent's divider colour, not the etched line's
             // system grey (R5-W18, `divider.rs`).
-            super::divider::install(shared, hwnd, id);
+            let _ = (shared, hwnd, id); // proof: no divider subclass
         }
         WidgetKind::Label => {
             // Paints itself when wrapping to a line limit with a final

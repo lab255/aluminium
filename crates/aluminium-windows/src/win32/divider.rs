@@ -1,3 +1,4 @@
+#![allow(dead_code, unused_imports)]
 //! A native `Divider` (wave 5 R5-W18): one stroke of Fluent's
 //! `DividerStrokeColorDefault`, the colour the Fluent preset gives its
 //! separator token, over what lies behind it.

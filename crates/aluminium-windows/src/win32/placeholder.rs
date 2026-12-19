@@ -1,3 +1,4 @@
+#![allow(dead_code, unused_imports)]
 //! Placeholders drawn by the backend (wave 5 R5-W19).
 //!
 //! A single-line `EDIT` shows its cue banner (`EM_SETCUEBANNER`) in a
