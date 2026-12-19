@@ -1,6 +1,6 @@
 # Contact sheets: the gallery and both showcases
 
-Captured by CI run [49861631334](https://github.com/lab255/aluminium/actions/runs/49861631334) (commit `65e24d67fda2`).
+Captured by CI run [50514712545](https://github.com/lab255/aluminium/actions/runs/50514712545) (commit `5d1227140ff1`).
 
 One sheet per scene: a column per platform (macOS 26, Ubuntu 26.04 (GNOME), Windows Server 2025), a row per appearance (light, then dark), each capture at its own size (1x) on a grey ground. A striped red cell has no capture. Built by `tests/visual/contact-sheets.sh`.
 
