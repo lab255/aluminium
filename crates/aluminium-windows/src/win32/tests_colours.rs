@@ -32,6 +32,12 @@ fn near(c: Rgba, want: Rgba, by: u8) -> bool {
 /// The window's client area as painted, and `control`'s client area in
 /// its pixels.
 fn shot(driver: &Win32TestDriver, control: HWND) -> (i32, Vec<u32>, RECT) {
+    shot_of(driver, control, false)
+}
+
+/// As [`shot`], with `control`'s whole window rectangle (`whole`: its
+/// non-client edge included) rather than its client area.
+fn shot_of(driver: &Win32TestDriver, control: HWND, whole: bool) -> (i32, Vec<u32>, RECT) {
     let window = driver.window_hwnd(W).unwrap();
     let (w, _, pixels) = capture(window);
     let mut origin = POINT::default();
@@ -42,6 +48,16 @@ fn shot(driver: &Win32TestDriver, control: HWND) -> (i32, Vec<u32>, RECT) {
         let _ = ClientToScreen(window, &mut origin);
         let _ = ClientToScreen(control, &mut at);
         let _ = GetClientRect(control, &mut client);
+    }
+    if whole {
+        let screen = super::tests::screen_rect(control);
+        let rect = RECT {
+            left: screen.left - origin.x,
+            top: screen.top - origin.y,
+            right: screen.right - origin.x,
+            bottom: screen.bottom - origin.y,
+        };
+        return (w, pixels, rect);
     }
     let (dx, dy) = (at.x - origin.x, at.y - origin.y);
     let rect = RECT {
@@ -107,7 +123,7 @@ fn a_divider_is_fluents_divider_stroke_in_light_and_dark() {
         .collect();
     palettes(&mut driver, &mut |driver, palette| {
         for (n, divider) in dividers.iter().enumerate() {
-            let (w, pixels, r) = shot(driver, *divider);
+            let (w, pixels, r) = shot_of(driver, *divider, true);
             assert!(r.right > r.left && r.bottom > r.top, "divider {n}: {r:?}");
             let x = (r.left + r.right - 1) / 2;
             let y = (r.top + r.bottom - 1) / 2;
