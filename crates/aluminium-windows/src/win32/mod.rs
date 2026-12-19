@@ -56,6 +56,7 @@ mod command_bar;
 mod command_bar_uia;
 mod dialogs;
 mod dispatch;
+mod divider;
 mod draw;
 mod drawn_alert;
 mod drawn_alert_uia;

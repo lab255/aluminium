@@ -394,6 +394,11 @@ pub(super) fn create_widget(
                 );
             }
         }
+        WidgetKind::Divider => {
+            // Painted in Fluent's divider colour, not the etched line's
+            // system grey (R5-W18, `divider.rs`).
+            super::divider::install(shared, hwnd, id);
+        }
         WidgetKind::Label => {
             // Paints itself when wrapping to a line limit with a final
             // ellipsis; otherwise the STATIC draws it.
