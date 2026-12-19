@@ -480,6 +480,7 @@ pub(super) unsafe fn matches_wide(ptr: *const u16, expected: &str) -> bool {
 /// Apply `palette` to window `window`: title bar, control themes, every
 /// widget's resolved colours, then repaint everything.
 fn restyle(shared: &Rc<Shared>, window: WindowId, hwnd: HWND, palette: Palette) {
+    super::frames::trace(format!("restyle {:?} dark={:?}", window, palette.is_dark()));
     let dark = BOOL::from(palette.is_dark());
     // SAFETY: hwnd is live; the value outlives the call. Builds before
     // Windows 10 20H1 used attribute 19 for the same switch.

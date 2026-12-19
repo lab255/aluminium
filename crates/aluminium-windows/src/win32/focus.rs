@@ -167,6 +167,7 @@ pub(super) fn next_focus_event(shared: &Rc<Shared>) -> Option<Event> {
             let _ = SetFocus(Some(root));
         }
     }
+    super::frames::trace(format!("focus event {event:?}"));
     Some(event)
 }
 

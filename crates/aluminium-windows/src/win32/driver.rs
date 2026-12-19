@@ -1188,6 +1188,7 @@ impl BackendTestDriver for Win32TestDriver {
                 }
             }
             (NativeAction::Focus, _) => {
+                super::frames::trace(format!("driver Focus {id:?}"));
                 // SAFETY: hwnd is a live control of this thread.
                 unsafe {
                     let _ = SetFocus(Some(hwnd));

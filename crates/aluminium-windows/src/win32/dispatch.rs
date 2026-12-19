@@ -409,7 +409,10 @@ fn apply_one(shared: &Rc<Shared>, mutation: Mutation) -> Result<(), AluError> {
             Mutation::CloseContextMenu { id, opening, .. } => {
                 menus::close_context_menu(shared, id, opening)
             }
-            Mutation::ScrollToVisible { id } => shared.state.borrow_mut().reveal.push(id),
+            Mutation::ScrollToVisible { id } => {
+                super::frames::trace(format!("op ScrollToVisible {id:?}"));
+                shared.state.borrow_mut().reveal.push(id)
+            }
             // WS-5E: the Appliance kinds and services.
             Mutation::DecideNavigation {
                 id,
