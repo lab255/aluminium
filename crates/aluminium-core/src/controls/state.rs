@@ -341,6 +341,59 @@ mod tests {
         }
     }
 
+    /// Wave 5 R5-W20: under Fluent a disabled Prominent button is a slab
+    /// of `AccentFillColorDisabled` with its disabled on-accent text, with
+    /// a shape on the card in both appearances. Before, it took the
+    /// standard table's `ControlFillColorDisabled`: #FAFAFA on the light
+    /// card's #FBFBFB (1.01:1).
+    #[test]
+    fn a_fluent_disabled_prominent_button_has_a_shape_on_its_card() {
+        use crate::theme::kit::color_space::{composite, contrast_ratio};
+        let theme = Theme::fluent();
+        let style = layered(&theme.components.button.prominent, flags(false, false));
+        let opaque = |token: ColorToken, appearance| {
+            theme
+                .resolve(Color::Token(token), appearance)
+                .placeholder_rgba()
+        };
+        for (appearance, fill, text) in [
+            (
+                Appearance::Light,
+                Rgba::new(0, 0, 0, 55),
+                Rgba::rgb(255, 255, 255),
+            ),
+            (
+                Appearance::Dark,
+                Rgba::new(255, 255, 255, 40),
+                Rgba::rgb(171, 171, 171),
+            ),
+        ] {
+            let resolve =
+                |c: Option<Color>| c.map(|c| theme.resolve(c, appearance).placeholder_rgba());
+            assert_eq!(resolve(style.background), Some(fill), "{appearance:?}");
+            assert_eq!(resolve(style.foreground), Some(text), "{appearance:?}");
+            // On the card, over the window.
+            let card = composite(
+                opaque(ColorToken::GroupBackground, appearance),
+                opaque(ColorToken::WindowBackground, appearance),
+            );
+            let slab = composite(fill, card);
+            let ratio = contrast_ratio(slab, card);
+            assert!(
+                ratio >= 1.3,
+                "{appearance:?}: {slab:?} on {card:?} is {ratio:.2}:1"
+            );
+        }
+        // The other presets keep the standard table's disabled button.
+        let standard = crate::theme::Components::standard()
+            .button
+            .prominent
+            .disabled;
+        for other in [Theme::aluminium(), Theme::macos(), Theme::adwaita()] {
+            assert_eq!(other.components.button.prominent.disabled, standard);
+        }
+    }
+
     /// The new state is empty by default: other themes draw a disabled
     /// switch as before.
     #[test]
