@@ -2293,6 +2293,38 @@ fn close_search(shared: &Rc<Shared>, window: WindowId, refocus: bool) {
     }
 }
 
+/// A search field's fill, text and placeholder colours in `palette`
+/// (`dimmed`: under a modal dialog's smoke, as the bar around it is). The
+/// placeholder is the palette's (R5-W19), over the fill.
+fn field_colors(palette: Palette, dimmed: bool, focused: bool, enabled: bool) -> [Rgba; 3] {
+    let c = colors(palette);
+    let fill = if !enabled {
+        c.face
+    } else if focused {
+        c.field_focused
+    } else {
+        c.field
+    };
+    let text = if enabled { c.text } else { c.disabled };
+    let placeholder = composite(super::placeholder::color(palette), fill);
+    let mut all = [fill, text, placeholder];
+    if dimmed {
+        let smoke = super::drawn_alert::colors(palette).smoke;
+        all = all.map(|color| composite(smoke, color));
+    }
+    all
+}
+
+/// A search field's placeholder colour (`edit` of window `window`).
+fn placeholder_color(shared: &Shared, window: WindowId, edit: HWND) -> Option<Rgba> {
+    let st = shared.state.try_borrow().ok()?;
+    let w = st.windows.get(&window.0)?;
+    let dimmed = w.bar.as_ref()?.dimmed;
+    // SAFETY: plain queries on a live EDIT.
+    let (focused, enabled) = unsafe { (GetFocus() == edit, IsWindowEnabled(edit).as_bool()) };
+    Some(field_colors(w.palette, dimmed, focused, enabled)[2])
+}
+
 /// A search field's colours (`WM_CTLCOLOREDIT` from `edit`): its text on
 /// its fill.
 fn edit_colors(shared: &Shared, window: WindowId, hdc: HDC, edit: HWND) -> LRESULT {
@@ -2304,28 +2336,9 @@ fn edit_colors(shared: &Shared, window: WindowId, hdc: HDC, edit: HWND) -> LRESU
     let Some(bar) = w.bar.as_mut() else {
         return LRESULT(0);
     };
-    let c = colors(palette);
     // SAFETY: plain queries on a live EDIT.
     let (focused, enabled) = unsafe { (GetFocus() == edit, IsWindowEnabled(edit).as_bool()) };
-    let fill = if !enabled {
-        c.face
-    } else if focused {
-        c.field_focused
-    } else {
-        c.field
-    };
-    let text = if enabled { c.text } else { c.disabled };
-    // Under a modal dialog's smoke, as the bar around it is.
-    let (fill, text) = match bar.dimmed {
-        true => {
-            let smoke = super::drawn_alert::colors(palette).smoke;
-            (
-                super::widgets::composite(smoke, fill),
-                super::widgets::composite(smoke, text),
-            )
-        }
-        false => (fill, text),
-    };
+    let [fill, text, _] = field_colors(palette, bar.dimmed, focused, enabled);
     let brush = match bar.edit_brushes.iter().find(|(color, _)| *color == fill) {
         Some((_, brush)) => *brush,
         None => {
@@ -2920,6 +2933,11 @@ unsafe extern "system" fn field_proc(
                 refuse_focus(shared, window, hwnd, HWND(wparam.0 as *mut c_void));
                 result
             }
+            // The placeholder in the palette's colour (R5-W19,
+            // `placeholder.rs`).
+            WM_PAINT | WM_PRINTCLIENT => placeholder_color(shared, window, hwnd)
+                .and_then(|color| super::placeholder::paint(hwnd, msg, wparam, color))
+                .unwrap_or_else(forward),
             WM_IME_STARTCOMPOSITION => {
                 set_field_ime(shared, window, hwnd, |f| {
                     f.composing = true;

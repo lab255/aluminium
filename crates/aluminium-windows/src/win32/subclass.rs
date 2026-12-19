@@ -48,8 +48,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_CUT, WM_ENABLE, WM_GETDLGCODE, WM_GETFONT,
     WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KILLFOCUS,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCDESTROY,
-    WM_NCHITTEST, WM_NCPAINT, WM_PASTE, WM_SETFOCUS, WM_SETFONT, WM_SETTEXT, WM_SIZE, WM_UNDO,
-    WM_VSCROLL,
+    WM_NCHITTEST, WM_NCPAINT, WM_PAINT, WM_PASTE, WM_PRINTCLIENT, WM_SETFOCUS, WM_SETFONT,
+    WM_SETTEXT, WM_SIZE, WM_UNDO, WM_VSCROLL,
 };
 
 /// Whether widget `id`'s input method has marked text.
@@ -211,6 +211,24 @@ unsafe fn edit_subclass(
                 let result = unsafe { comctl.def_subclass_proc(hwnd, msg, wparam, lparam) };
                 // SAFETY: these messages' own parameters.
                 unsafe { centre_line(hwnd, msg, lparam, result) }
+            }
+            // An empty field's placeholder in the palette's placeholder
+            // colour, which the cue banner cannot take (R5-W19,
+            // `placeholder.rs`).
+            WM_PAINT | WM_PRINTCLIENT => {
+                let color = shared.as_deref().and_then(|s| {
+                    let st = s.state.try_borrow().ok()?;
+                    let w = st.widgets.get(&id.0)?;
+                    Some(super::placeholder::color(super::appearance::Palette::of(
+                        &st, w.window,
+                    )))
+                });
+                color
+                    .and_then(|c| super::placeholder::paint(hwnd, msg, wparam, c))
+                    // SAFETY: standard forwarding along the subclass chain.
+                    .unwrap_or_else(|| unsafe {
+                        comctl.def_subclass_proc(hwnd, msg, wparam, lparam)
+                    })
             }
             // Without WS_VSCROLL an EDIT's own wheel handling is not to be
             // relied on: scroll it by the user's lines per notch (a screen

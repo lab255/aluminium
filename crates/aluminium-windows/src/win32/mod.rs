@@ -80,6 +80,7 @@ mod metrics;
 mod notices;
 mod order;
 mod overlay_scroll;
+mod placeholder;
 mod pointer;
 mod procs;
 mod radio_paint;
