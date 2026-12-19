@@ -380,6 +380,7 @@ impl Components {
         fluent::selector_bar(&mut c);
         fluent::dialog(&mut c);
         fluent::switch(&mut c);
+        fluent::prominent(&mut c);
         // A radio button's dot is text on the accent, as the switch's
         // knob, not a fixed white: white measured 2.40:1 on the dark
         // appearance's light accent shade (review r1 #4).
@@ -1019,6 +1020,21 @@ mod fluent {
         static KNOB_ON: LazyLock<StateStyle> =
             LazyLock::new(|| StateStyle::default().background(T::WindowBackground));
         knob.selected_disabled = Some(&*KNOB_ON);
+    }
+
+    /// R5-W20: a disabled Prominent button is WinUI's disabled accent
+    /// button, a slab of `AccentFillColorDisabled` (22% black in light,
+    /// 16% white in dark) under `TextOnAccentFillColorDisabled` (white in
+    /// light; 53% white in dark, given opaque as it composites over that
+    /// slab on a dark card, since GDI text has no alpha). The standard
+    /// table's disabled fill (`ControlFillColorDisabled`, #FAFAFA on a
+    /// #FBFBFB card) left it no shape in light. Literals, as WinUI's
+    /// disabled accent fills are not any of the palette's tokens.
+    #[inline(never)]
+    pub(super) fn prominent(c: &mut Components) {
+        let fill = Color::adaptive(Rgba::new(0, 0, 0, 55), Rgba::new(255, 255, 255, 40));
+        let text = Color::adaptive(Rgba::rgb(255, 255, 255), Rgba::rgb(171, 171, 171));
+        c.button.prominent.disabled = StateStyle::default().background(fill).foreground(text);
     }
 
     /// WinUI's track height (20) and knob (12) as shares of Fluent's small

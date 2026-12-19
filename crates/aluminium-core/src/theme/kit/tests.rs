@@ -971,3 +971,35 @@ fn fluent_text_on_accent_and_selection_stays_the_systems_at_high_contrast() {
         }
     }
 }
+
+/// Wave 5 R5-W19: placeholder text is checked on the field it sits in, at
+/// 4.5:1. Comctl32's fixed cue-banner grey (#575757), measured at 1.6:1 to
+/// 1.9:1 on Windows' dark fields, is reported; Fluent's own placeholder
+/// (`TextFillColorSecondary`, `GrayText` in a contrast theme) passes in
+/// light, dark and high contrast.
+#[test]
+fn a_placeholder_that_fades_into_its_field_is_reported() {
+    let pair = |theme: &Theme| -> Vec<_> {
+        theme
+            .contrast_issues(Platform::Windows)
+            .into_iter()
+            .filter(|i| {
+                i.foreground == ColorToken::Placeholder
+                    && i.background == ColorToken::ControlBackground
+            })
+            .collect()
+    };
+    assert_eq!(pair(&Theme::fluent()), vec![]);
+    let grey = Theme::fluent().with_color(ColorToken::Placeholder, Rgba::rgb(87, 87, 87));
+    let issues = pair(&grey);
+    assert!(
+        issues
+            .iter()
+            .any(|i| i.appearance == Appearance::Dark && !i.high_contrast && i.ratio < 2.0),
+        "{issues:?}"
+    );
+    assert!(
+        issues.iter().any(|i| i.high_contrast),
+        "and under high contrast: {issues:?}"
+    );
+}

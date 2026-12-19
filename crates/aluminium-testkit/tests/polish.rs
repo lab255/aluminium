@@ -331,8 +331,8 @@ fn button_order_follows_each_idiom() {
 #[test]
 fn theme_contrast_of_the_built_in_themes() {
     use ColorToken::{
-        Accent, AccentText, ControlBackground, GroupBackground, Link, OnAccent, SecondaryLabel,
-        WindowBackground,
+        Accent, AccentText, ControlBackground, GroupBackground, Link, OnAccent, Placeholder,
+        SecondaryLabel, WindowBackground,
     };
     type Waived = (Preset, Appearance, bool, ColorToken, ColorToken);
     const L: Appearance = Appearance::Light;
@@ -360,6 +360,11 @@ fn theme_contrast_of_the_built_in_themes() {
         (MAC, D, false, AccentText, GroupBackground),
         (MAC, D, true, AccentText, WindowBackground),
         (MAC, D, true, AccentText, GroupBackground),
+        // Wave 5 R5-W19: placeholder text on its field, AppKit's and
+        // libadwaita's own placeholder colours.
+        (MAC, L, false, Placeholder, ControlBackground),
+        (MAC, D, false, Placeholder, ControlBackground),
+        (GNOME, L, false, Placeholder, ControlBackground),
         (GNOME, L, false, SecondaryLabel, WindowBackground),
         (GNOME, L, false, SecondaryLabel, ControlBackground),
         (GNOME, L, false, SecondaryLabel, GroupBackground),

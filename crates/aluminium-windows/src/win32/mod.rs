@@ -56,6 +56,7 @@ mod command_bar;
 mod command_bar_uia;
 mod dialogs;
 mod dispatch;
+mod divider;
 mod draw;
 mod drawn_alert;
 mod drawn_alert_uia;
@@ -79,6 +80,7 @@ mod metrics;
 mod notices;
 mod order;
 mod overlay_scroll;
+mod placeholder;
 mod pointer;
 mod procs;
 mod radio_paint;
@@ -100,6 +102,8 @@ mod tests_alerts;
 mod tests_appearance;
 #[cfg(test)]
 mod tests_chrome;
+#[cfg(test)]
+mod tests_colours;
 #[cfg(test)]
 mod tests_command_bar;
 #[cfg(test)]
