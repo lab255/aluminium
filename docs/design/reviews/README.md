@@ -7,7 +7,8 @@ the owner signs off on the contact sheets and these reports.
 
 **Wave 5:** [summary](wave5-summary.md) (pass counts, the five worst findings
 and the gate verdict) · [macOS](wave5-macos.md) · [Linux](wave5-linux.md) ·
-[Windows](wave5-windows.md).
+[Windows](wave5-windows.md). Windows was re-scored on 2026-12-19 after its two
+fix PRs (round 2); its report keeps the round-1 scores beside the new ones.
 
 ## Inputs
 
