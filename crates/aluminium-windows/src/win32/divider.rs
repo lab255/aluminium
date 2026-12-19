@@ -3,10 +3,14 @@
 //! `DividerStrokeColorDefault`, the colour the Fluent preset gives its
 //! separator token, over what lies behind it.
 //!
-//! The control is a `STATIC` (an etched line, `widgets.rs`), which on its
-//! own draws `COLOR_3DSHADOW` (#A0A0A0) in every appearance: the loudest
-//! line in a dark window, and unchanged by a contrast theme. Its
-//! subclass paints the whole client area instead:
+//! The control is a `STATIC` (an etched line, `widgets.rs`). The system
+//! gives an etched line `WS_EX_STATICEDGE`, a one-pixel non-client edge in
+//! `COLOR_3DSHADOW` (#A0A0A0) and `COLOR_3DHIGHLIGHT`: on a divider one
+//! pixel thick that edge is the whole line (its client area is empty), in
+//! every appearance, the loudest line in a dark window and unchanged by a
+//! contrast theme. Its subclass takes the non-client area away
+//! (`WM_NCCALCSIZE`: the client area is the whole window; `WM_NCPAINT`:
+//! nothing to draw) and paints the client area instead:
 //!
 //! * light: 6% black (#0F000000), about #E5E5E5 on the page;
 //! * dark: 8% white (#15FFFFFF), about #323232 on the page;
@@ -33,7 +37,8 @@ use windows::Win32::Graphics::Gdi::{
     PAINTSTRUCT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClientRect, WM_ERASEBKGND, WM_NCDESTROY, WM_PAINT, WM_PRINTCLIENT,
+    GetClientRect, SetWindowPos, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, WM_ERASEBKGND, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCPAINT, WM_PAINT, WM_PRINTCLIENT,
 };
 
 /// Fluent's `DividerStrokeColorDefault` in `palette`, before compositing.
@@ -64,6 +69,20 @@ pub(super) fn install(shared: &Rc<Shared>, hwnd: HWND, id: WidgetId) {
         // SAFETY: `raw` came from Rc::into_raw above and was not handed to
         // the subclass.
         unsafe { drop(Rc::from_raw(raw)) };
+        return;
+    }
+    // Recompute the frame through the subclass: no edge.
+    // SAFETY: a live window of this thread; only its frame is recomputed.
+    unsafe {
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            0,
+            0,
+            0,
+            0,
+            SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
     }
 }
 
@@ -87,9 +106,13 @@ unsafe extern "system" fn divider_proc(
             }
         });
     }
-    if !matches!(msg, WM_PAINT | WM_PRINTCLIENT | WM_ERASEBKGND) {
+    match msg {
+        // No non-client area: the client area is the whole window (the
+        // proposed rectangle, left as it is), and there is no edge to draw.
+        WM_NCCALCSIZE | WM_NCPAINT => return LRESULT(0),
+        WM_PAINT | WM_PRINTCLIENT | WM_ERASEBKGND => {}
         // SAFETY: standard forwarding along the subclass chain.
-        return unsafe { comctl.def_subclass_proc(hwnd, msg, wparam, lparam) };
+        _ => return unsafe { comctl.def_subclass_proc(hwnd, msg, wparam, lparam) },
     }
     let ptr = dwrefdata as *const Shared;
     // SAFETY: dwrefdata came from Rc::into_raw at install time and is
