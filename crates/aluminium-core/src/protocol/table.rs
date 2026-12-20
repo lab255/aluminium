@@ -22,6 +22,11 @@ pub struct RowId(pub u64);
 pub struct ColumnId(pub u32);
 
 /// `count` rows from index `first`, at some revision of the model.
+///
+/// A model holds at most `u32::MAX` rows, so a range ends at or before
+/// `u32::MAX`: [`RowRange::new`] refuses one that would not, and a range
+/// decoded from the wire that breaks the rule is a core bug (it panics in
+/// the headless reference; native backends log and ignore the message).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 #[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
@@ -31,17 +36,24 @@ pub struct RowRange {
 }
 
 impl RowRange {
-    pub const fn new(first: u32, count: u32) -> Self {
-        Self { first, count }
+    /// The range, unless it would end past `u32::MAX`.
+    pub const fn new(first: u32, count: u32) -> Option<Self> {
+        match first.checked_add(count) {
+            Some(_) => Some(Self { first, count }),
+            None => None,
+        }
     }
 
-    /// One past the last row.
-    pub const fn end(self) -> u32 {
-        self.first + self.count
+    /// One past the last row; `None` for a range that breaks the rule
+    /// above (only a decoded one can).
+    pub const fn end(self) -> Option<u32> {
+        self.first.checked_add(self.count)
     }
 
+    /// Whether row `index` is in the range. Total: widened arithmetic,
+    /// so it is right even for a range that breaks the rule.
     pub const fn contains(self, index: u32) -> bool {
-        index >= self.first && index < self.end()
+        index >= self.first && (index as u64) < self.first as u64 + self.count as u64
     }
 }
 
@@ -532,8 +544,9 @@ pub struct TableLook {
     /// A selected row while the table does not have the focus.
     pub selected_unfocused: RowLook,
     pub disabled: RowLook,
-    /// Every other row's background, with `RowSeparators::Alternating`.
-    pub alternate: ColorValue,
+    /// Every other row, with `RowSeparators::Alternating`: its background
+    /// and both text colours.
+    pub alternate: RowLook,
     /// The line between rows, with `RowSeparators::Lines`, and under the
     /// header.
     pub separator: ColorValue,
@@ -560,7 +573,7 @@ impl TableLook {
             selected: row,
             selected_unfocused: row,
             disabled: row,
-            alternate: background,
+            alternate: row,
             separator: background,
             separator_width: 0.0,
             border: background,

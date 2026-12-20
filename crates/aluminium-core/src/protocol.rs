@@ -2846,6 +2846,14 @@ pub trait TextMeasurer {
     /// [`font_metrics`](Self::font_metrics) tall, each rounded up to whole
     /// device pixels, with the baseline on a device pixel. Backends with
     /// exact font data override it.
+    ///
+    /// The advance is the glyph's own, not a measured box: a measurer may
+    /// round a width up to whole points (AppKit does), which would round
+    /// twice. So it measures a run of [`CELL_ADVANCE_RUN`] zeros and
+    /// divides, which is within `1 / CELL_ADVANCE_RUN` points of the glyph
+    /// advance, and forgives up to [`CELL_ADVANCE_SLACK`] device pixels of
+    /// that error before rounding up: the 13-point system monospaced `0`
+    /// (8.036 pt) is 8.5 pt wide at 2×, not 9.
     fn cell_metrics(&self, style: &TextStyle, scale: f32) -> CellMetrics {
         let scale = if scale.is_finite() && scale > 0.0 {
             scale
@@ -2855,12 +2863,26 @@ pub trait TextMeasurer {
         let up = |v: f32| (v * scale).ceil() / scale;
         let metrics = self.font_metrics(style);
         let line = metrics.ascent + metrics.descent + metrics.line_gap;
-        let width = up(self.measure("0", style, None).width);
+        let run = "0".repeat(CELL_ADVANCE_RUN);
+        let advance = self.measure(&run, style, None).width / CELL_ADVANCE_RUN as f32;
+        let width = ((advance * scale - CELL_ADVANCE_SLACK).ceil() / scale).max(1.0 / scale);
         let height = up(line);
         let baseline = ((metrics.ascent + (height - line) / 2.0) * scale).round() / scale;
         CellMetrics::new(width, height, baseline, style.size)
     }
 }
+
+/// How many zeros [`TextMeasurer::cell_metrics`] measures to find the
+/// advance of one.
+pub const CELL_ADVANCE_RUN: usize = 1000;
+
+/// The measuring error, in device pixels, that
+/// [`TextMeasurer::cell_metrics`] forgives before it rounds a cell's width
+/// up. A measurer that rounds a box up to whole points adds under one
+/// point over [`CELL_ADVANCE_RUN`] zeros, so under 0.001 pt per cell,
+/// 0.004 px at 4×; forgiving that much can make a cell at most 0.004 px
+/// narrower than its glyph, which no display shows.
+pub const CELL_ADVANCE_SLACK: f32 = 0.004;
 
 /// What the core asks a backend about its native widgets while it handles
 /// an event, synchronously and outside the wire (like [`TextMeasurer`]).

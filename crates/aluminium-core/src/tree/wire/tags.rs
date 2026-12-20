@@ -14,7 +14,7 @@ fn tag<T: serde::Serialize>(value: &T) -> u8 {
     encode(value).unwrap()[1]
 }
 
-fn index_op(value: &Op) -> u8 {
+pub(super) fn index_op(value: &Op) -> u8 {
     match value {
         Op::CreateNode { .. } => 0,
         Op::SetProp { .. } => 1,
@@ -48,7 +48,7 @@ fn index_op(value: &Op) -> u8 {
     }
 }
 
-fn index_app_event(value: &AppEvent) -> u8 {
+pub(super) fn index_app_event(value: &AppEvent) -> u8 {
     match value {
         AppEvent::Node { .. } => 0,
         AppEvent::Window { .. } => 1,
@@ -62,10 +62,11 @@ fn index_app_event(value: &AppEvent) -> u8 {
         AppEvent::ToolbarSearch { .. } => 9,
         AppEvent::ToolbarChoice { .. } => 10,
         AppEvent::ToastAction { .. } => 11,
+        AppEvent::Undeliverable { .. } => 12,
     }
 }
 
-fn index_node_event_kind(value: &NodeEventKind) -> u8 {
+pub(super) fn index_node_event_kind(value: &NodeEventKind) -> u8 {
     match value {
         NodeEventKind::Clicked => 0,
         NodeEventKind::TextChanged { .. } => 1,
@@ -106,7 +107,7 @@ fn index_window_event_kind(value: &WindowEventKind) -> u8 {
     }
 }
 
-fn index_op_error(value: &OpError) -> u8 {
+pub(super) fn index_op_error(value: &OpError) -> u8 {
     match value {
         OpError::UnknownNode(..) => 0,
         OpError::DuplicateNode(..) => 1,
@@ -134,7 +135,7 @@ fn index_op_error(value: &OpError) -> u8 {
     }
 }
 
-fn index_node_kind(value: &NodeKind) -> u8 {
+pub(super) fn index_node_kind(value: &NodeKind) -> u8 {
     match value {
         NodeKind::Column => 0,
         NodeKind::Row => 1,
@@ -161,7 +162,7 @@ fn index_node_kind(value: &NodeKind) -> u8 {
     }
 }
 
-fn index_mutation(value: &Mutation) -> u8 {
+pub(super) fn index_mutation(value: &Mutation) -> u8 {
     match value {
         Mutation::CreateWindow { .. } => 0,
         Mutation::SetWindowTitle { .. } => 1,
@@ -215,7 +216,7 @@ fn index_mutation(value: &Mutation) -> u8 {
     }
 }
 
-fn index_event(value: &Event) -> u8 {
+pub(super) fn index_event(value: &Event) -> u8 {
     match value {
         Event::WindowResized { .. } => 0,
         Event::WindowCloseRequested { .. } => 1,
@@ -281,7 +282,7 @@ fn index_event(value: &Event) -> u8 {
     }
 }
 
-fn index_prop(value: &Prop) -> u8 {
+pub(super) fn index_prop(value: &Prop) -> u8 {
     match value {
         Prop::Text(..) => 0,
         Prop::Placeholder(..) => 1,
@@ -369,7 +370,7 @@ fn index_prop(value: &Prop) -> u8 {
     }
 }
 
-fn index_widget_kind(value: &WidgetKind) -> u8 {
+pub(super) fn index_widget_kind(value: &WidgetKind) -> u8 {
     match value {
         WidgetKind::Label => 0,
         WidgetKind::Button => 1,
@@ -398,7 +399,7 @@ fn index_widget_kind(value: &WidgetKind) -> u8 {
     }
 }
 
-fn index_native_parent(value: &NativeParent) -> u8 {
+pub(super) fn index_native_parent(value: &NativeParent) -> u8 {
     match value {
         NativeParent::Window(..) => 0,
         NativeParent::ScrollContent(..) => 1,
@@ -1037,8 +1038,12 @@ fn every_variant_encodes_as_its_declaration_index() {
             id: String::new(),
             callback: CallbackId(0),
         },
+        AppEvent::Undeliverable {
+            event: String::new(),
+            error: String::new(),
+        },
     ];
-    assert_eq!(samples.len(), 12, "one sample per variant of AppEvent");
+    assert_eq!(samples.len(), 13, "one sample per variant of AppEvent");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_app_event(value) as usize,
@@ -1582,7 +1587,7 @@ fn every_variant_encodes_as_its_declaration_index() {
         Event::RowsVisible {
             id: WidgetId(1),
             revision: 0,
-            rows: RowRange::new(0, 0),
+            rows: RowRange::new(0, 0).unwrap(),
         },
         Event::RowWanted {
             id: WidgetId(1),
@@ -3142,7 +3147,6 @@ fn index_cell_pointer_action(value: &CellPointerAction) -> u8 {
         CellPointerAction::Press(..) => 0,
         CellPointerAction::Release(..) => 1,
         CellPointerAction::Move { .. } => 2,
-        CellPointerAction::Wheel { .. } => 3,
     }
 }
 
@@ -3499,12 +3503,11 @@ fn every_wave6_variant_encodes_as_its_declaration_index() {
     );
     check(
         "CellPointerAction",
-        4,
+        3,
         &[
             CellPointerAction::Press(PointerButton::Primary),
             CellPointerAction::Release(PointerButton::Primary),
             CellPointerAction::Move { held: None },
-            CellPointerAction::Wheel { lines: 0 },
         ],
         index_cell_pointer_action,
     );
@@ -3519,7 +3522,7 @@ fn every_wave6_variant_encodes_as_its_declaration_index() {
             },
             CellInput::Paste(String::new()),
             CellInput::Pointer(CellPointer::new(
-                CellPointerAction::Wheel { lines: 0 },
+                CellPointerAction::Move { held: None },
                 0,
                 0,
                 Modifiers::NONE,

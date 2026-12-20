@@ -317,7 +317,7 @@ fn backend_cases() -> Vec<(&'static str, Vec<u8>)> {
             "Mutation::SelectRows",
             enc(&Mutation::SelectRows {
                 id: t,
-                ranges: vec![RowRange::new(2, 3)],
+                ranges: vec![RowRange::new(2, 3).unwrap()],
                 lead: Some(4),
             }),
         ),
@@ -335,7 +335,7 @@ fn backend_cases() -> Vec<(&'static str, Vec<u8>)> {
             ev(&Event::RowsVisible {
                 id: t,
                 revision: 1,
-                rows: RowRange::new(0, 10),
+                rows: RowRange::new(0, 10).unwrap(),
             }),
         ),
         (
@@ -446,7 +446,7 @@ fn version_16_backend_families_have_golden_bytes() {
         // Prop::TableModel
         "1044010101044e616d650000f04200000000000001010100020000000000c04100000000010101",
         // Prop::TableLook
-        "10450100ffffffff00ffffffff00000000ff010100ffffffff00000000ff010100ffffffff00000000ff010100ffffffff00000000ff010100ffffffff00000000ff010100ffffffff00000000ff010100ffffffff00ffffffff0000000000ffffffff000000000000000000000000",
+        "10450100ffffffff00ffffffff00000000ff010100ffffffff00000000ff010100ffffffff00000000ff010100ffffffff00000000ff010100ffffffff00000000ff010100ffffffff00000000ff010100ffffffff00000000ff010100ffffffff0000000000ffffffff000000000000000000000000",
         // Prop::TableActivates
         "104601",
         // Create under TableCell

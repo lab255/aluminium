@@ -327,7 +327,7 @@ pub trait PlatformMetrics {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
-        DateTime::from_unix_seconds(since)
+        DateTime::from_unix_seconds(since).unwrap_or(DateTime::UNIX_EPOCH)
     }
 }
 

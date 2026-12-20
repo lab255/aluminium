@@ -523,10 +523,9 @@ pub enum CellPointerAction {
     Move {
         held: Option<PointerButton>,
     },
-    /// The wheel turned by whole lines: positive is away from the user.
-    Wheel {
-        lines: i16,
-    },
+    // No wheel action yet: W6-D defines where it comes from (the backend's
+    // pointer events carry no wheel, and `CellScrolled` no position or
+    // modifiers). Appending it later is wire-compatible.
 }
 
 /// A pointer action in a cell.
@@ -576,7 +575,7 @@ pub enum CellInput {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{HeuristicMeasurer, TextMeasurer, TextStyle};
+    use super::super::{HeuristicMeasurer, Size, TextMeasurer, TextStyle, CELL_ADVANCE_SLACK};
     use super::*;
 
     /// The default `cell_metrics` puts a cell on whole device pixels at
@@ -590,7 +589,11 @@ mod tests {
                 let px = v * scale;
                 assert!((px - px.round()).abs() < 1e-3, "{v} at {scale}x");
             }
-            assert!(m.width >= HeuristicMeasurer.measure("0", &style, None).width);
+            let advance = HeuristicMeasurer.measure("0", &style, None).width;
+            assert!(
+                m.width >= advance - CELL_ADVANCE_SLACK / scale,
+                "{m:?} at {scale}x"
+            );
             assert!(m.baseline > 0.0 && m.baseline <= m.height);
             assert_eq!(m.font_size, 13.0);
         }
@@ -599,6 +602,28 @@ mod tests {
             HeuristicMeasurer.cell_metrics(&style, 0.0),
             HeuristicMeasurer.cell_metrics(&style, 1.0)
         );
+    }
+
+    /// A measurer like AppKit's: each box rounded up to whole points, for
+    /// a font whose `0` advances 8.036 points (the 13-point system
+    /// monospaced face).
+    struct WholePoints;
+
+    impl TextMeasurer for WholePoints {
+        fn measure(&self, text: &str, _: &TextStyle, _: Option<f32>) -> Size {
+            Size::new((8.036_133 * text.chars().count() as f32).ceil(), 16.0)
+        }
+    }
+
+    #[test]
+    fn a_fractional_advance_is_rounded_once_to_device_pixels() {
+        let style = TextStyle::new(13.0);
+        let width = |scale| WholePoints.cell_metrics(&style, scale).width;
+        // Not 9 at 2×: the measured box's whole point is not the advance.
+        assert_eq!(width(2.0), 8.5);
+        assert_eq!(width(1.0), 9.0);
+        assert!((width(3.0) - 25.0 / 3.0).abs() < 1e-4, "{}", width(3.0));
+        assert_eq!(width(4.0), 8.25);
     }
 
     #[test]

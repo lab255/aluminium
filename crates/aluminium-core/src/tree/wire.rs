@@ -625,6 +625,8 @@ mod style {
 mod tags;
 #[cfg(test)]
 mod wave6;
+#[cfg(test)]
+mod wave6_payloads;
 
 #[cfg(test)]
 mod tests {
