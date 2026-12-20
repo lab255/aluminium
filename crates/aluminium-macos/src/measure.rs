@@ -220,6 +220,18 @@ impl TextCache {
             })
     }
 
+    /// Drop every string cached for a font `stale` picks.
+    fn forget(&mut self, stale: impl Fn(&FontKey) -> bool) {
+        self.by_font.retain(|font, texts| {
+            if !stale(font) {
+                return true;
+            }
+            self.count -= texts.len();
+            self.bytes -= texts.keys().map(|t| Self::cost(t)).sum::<usize>();
+            false
+        });
+    }
+
     /// Evict the least recently used strings until at most `target` bytes
     /// remain.
     fn evict_to(&mut self, target: usize) {
@@ -300,12 +312,20 @@ impl MacTextMeasurer {
         }
     }
 
-    /// Clear the caches if a font was registered since they were filled.
+    /// Forget what is cached for the families that gained a face since
+    /// the caches were filled (a family that was the system font may now
+    /// draw in its own face). Other fonts' entries stay.
     fn follow_registrations(&self) {
-        let now = aluminium_core::fonts::generation();
-        if self.caches.fonts_generation.replace(now) != now {
-            self.clear();
+        let since = self.caches.fonts_generation.get();
+        if aluminium_core::fonts::generation() == since {
+            return;
         }
+        let (now, changed) = aluminium_core::fonts::changed_since(since);
+        self.caches.fonts_generation.set(now);
+        let stale = |key: &FontKey| matches!(key.2, FontFamily::Named(id) if changed.contains(&id));
+        self.caches.fonts.borrow_mut().retain(|key, _| !stale(key));
+        self.caches.line_heights.borrow_mut().retain(|key, _| !stale(key));
+        self.caches.texts.borrow_mut().forget(stale);
     }
 
     /// Forget every cached font and measurement, in this measurer and its
