@@ -10,19 +10,19 @@ use crate::theme::{self, Color};
 
 /// Static or reactive text.
 pub struct Text {
-    el: Element,
+    el: Box<Element>,
 }
 
 impl Text {
     pub fn new(text: impl Into<String>) -> Self {
-        let mut el = Element::new(ElementKind::Label);
+        let mut el = Box::new(Element::new(ElementKind::Label));
         el.push_static_prop(Prop::Text(text.into()));
         Self { el }
     }
 
     /// Text that re-renders when the signals read inside `f` change.
     pub fn dynamic(f: impl Fn() -> String + 'static) -> Self {
-        let mut el = Element::new(ElementKind::Label);
+        let mut el = Box::new(Element::new(ElementKind::Label));
         el.push_dynamic(Prop::Text, f);
         Self { el }
     }

@@ -60,7 +60,7 @@ pub(crate) enum AdoptDefault {
     ControlSize(crate::protocol::ControlSize),
 }
 
-/// Implements [`ElementBuilder`] for a builder struct with an `el: Element`
+/// Implements [`ElementBuilder`] for a builder struct with an `el: Box<Element>`
 /// field.
 macro_rules! element_builder {
     ($ty:ident) => {
@@ -205,7 +205,7 @@ macro_rules! into_view {
         impl From<$ty> for View {
             fn from(b: $ty) -> View {
                 View {
-                    node: ViewNode::Element(Box::new(b.el)),
+                    node: ViewNode::Element(b.el),
                 }
             }
         }

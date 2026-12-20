@@ -55,7 +55,7 @@ impl WebViewHandle {
 /// [`Capabilities::web_view`](crate::Capabilities::web_view) it shows the
 /// URL as text instead (with a warning in debug builds).
 pub struct WebView {
-    el: Element,
+    el: Box<Element>,
     fallback: Option<Rc<dyn Fn() -> String>>,
 }
 
@@ -70,11 +70,11 @@ impl WebView {
                 super::Reactive::Dynamic(f) => f,
             };
             return Self {
-                el: Element::new(ElementKind::Column),
+                el: Box::new(Element::new(ElementKind::Column)),
                 fallback: Some(read),
             };
         }
-        let mut el = Element::new(ElementKind::WebView);
+        let mut el = Box::new(Element::new(ElementKind::WebView));
         el.style.flex_grow = 1.0;
         el.push_reactive(url, Prop::Url);
         Self { el, fallback: None }
@@ -165,7 +165,7 @@ impl From<WebView> for View {
                 column.into()
             }
             None => View {
-                node: ViewNode::Element(Box::new(web.el)),
+                node: ViewNode::Element(web.el),
             },
         }
     }
@@ -319,7 +319,7 @@ fn trim_to_lines(text: &mut String, max: u32) -> bool {
 /// from a scrolling monospaced label, which resends its text on each
 /// append.
 pub struct LogView {
-    el: Element,
+    el: Box<Element>,
     handle: LogHandle,
     max_lines: u32,
     follow_tail: bool,
@@ -331,7 +331,7 @@ impl LogView {
     /// A log view fed by `handle`.
     pub fn new(handle: &LogHandle) -> Self {
         let native = super::chrome::supports(|c| c.log_view, "log_view", "a log view");
-        let mut el = Element::new(ElementKind::LogView);
+        let mut el = Box::new(Element::new(ElementKind::LogView));
         el.style.flex_grow = 1.0;
         el.interaction.focus_handle = Some(handle.0.focus.clone());
         Self {
@@ -399,7 +399,7 @@ impl From<LogView> for View {
         el.push_static_prop(Prop::FollowTail(follow_tail));
         el.push_static_prop(Prop::Wrap(wrap));
         View {
-            node: ViewNode::Element(Box::new(el)),
+            node: ViewNode::Element(el),
         }
     }
 }

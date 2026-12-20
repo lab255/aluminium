@@ -203,8 +203,9 @@ pub struct MountOptions {
     /// Multiplies the body font (see [`PresetMetrics`]).
     pub text_scale: f32,
     pub appearance: Appearance,
-    /// The theme; `None` for the preset's ([`Preset::theme`]).
-    pub theme: Option<Theme>,
+    /// The theme; `None` for the preset's ([`Preset::theme`]). Boxed, as
+    /// in [`Layout::theme`]: options move through every frame of a mount.
+    pub theme: Option<Box<Theme>>,
     /// The control metrics laid out with (see [`PresetMetrics`]).
     pub controls: Controls,
     /// The app's menu bar ([`App::menu_bar`]), for
@@ -330,7 +331,18 @@ impl MountOptions {
     /// The theme laid out with: [`MountOptions::theme`], else the
     /// preset's.
     pub fn resolved_theme(&self) -> Theme {
-        self.theme.clone().unwrap_or_else(|| self.preset.theme())
+        *self.resolved_theme_boxed()
+    }
+
+    /// [`MountOptions::resolved_theme`] on the heap. Out of line, so the
+    /// copy is made in a frame that is gone before the mount goes on (a
+    /// `Theme` is about 30 KB; wave 6 S1).
+    #[inline(never)]
+    fn resolved_theme_boxed(&self) -> Box<Theme> {
+        match &self.theme {
+            Some(theme) => theme.clone(),
+            None => Box::new(self.preset.theme()),
+        }
     }
 
     /// The metrics laid out with.
@@ -383,7 +395,7 @@ impl MountOptions {
     }
 
     pub fn theme(mut self, theme: Theme) -> Self {
-        self.theme = Some(theme);
+        self.theme = Some(Box::new(theme));
         self
     }
 }
@@ -406,7 +418,7 @@ pub fn mount_with(options: MountOptions, content: impl Fn() -> View + 'static) -
 ///
 /// [`TestDriverExt::shadow_app`]: crate::TestDriverExt::shadow_app
 pub fn mount_app(options: MountOptions, app: App) -> Layout {
-    let theme = options.resolved_theme();
+    let theme = options.resolved_theme_boxed();
     let metrics = options.metrics();
     let (width, height) = options.size;
     let core = UiCore::new(app);
@@ -650,7 +662,7 @@ impl Model {
         (frame, hidden)
     }
 
-    fn layout(&self, options: MountOptions, theme: Theme, metrics: PresetMetrics) -> Layout {
+    fn layout(&self, options: MountOptions, theme: Box<Theme>, metrics: PresetMetrics) -> Layout {
         let mut nodes = Vec::new();
         let mut index_of = HashMap::new();
         for id in &self.order {
@@ -983,7 +995,9 @@ impl Node {
 #[derive(Clone, Debug)]
 pub struct Layout {
     pub preset: Preset,
-    pub theme: Theme,
+    /// Boxed: a `Theme` is about 30 KB, and a layout moves through the
+    /// frames of every check (wave 6 S1).
+    pub theme: Box<Theme>,
     pub metrics: PresetMetrics,
     pub appearance: Appearance,
     pub windows: Vec<WindowLayout>,

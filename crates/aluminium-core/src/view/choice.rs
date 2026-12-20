@@ -9,14 +9,14 @@ use std::rc::Rc;
 
 /// Checkbox with a built-in label.
 pub struct Checkbox {
-    el: Element,
+    el: Box<Element>,
     /// The tier `.control_style(..)` asked for.
     tier: Option<ControlStyle>,
 }
 
 impl Checkbox {
     pub fn new(label: impl Into<String>) -> Self {
-        let mut el = Element::new(ElementKind::Checkbox);
+        let mut el = Box::new(Element::new(ElementKind::Checkbox));
         el.push_static_prop(Prop::Text(label.into()));
         Self { el, tier: None }
     }
@@ -56,14 +56,14 @@ control_view!(Checkbox, Checkbox);
 /// Drop-down list of exclusive options. Always has a selection; the initial
 /// one is index 0 unless `selected`/`bind` says otherwise.
 pub struct Select {
-    el: Element,
+    el: Box<Element>,
     /// The tier `.control_style(..)` asked for.
     tier: Option<ControlStyle>,
 }
 
 impl Select {
     pub fn new(items: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        let mut el = Element::new(ElementKind::Select);
+        let mut el = Box::new(Element::new(ElementKind::Select));
         el.props
             .push(Prop::Items(items.into_iter().map(Into::into).collect()));
         Self { el, tier: None }
@@ -73,7 +73,7 @@ impl Select {
     /// the current selection when its index is still in range, otherwise
     /// clamps.
     pub fn dynamic(f: impl Fn() -> Vec<String> + 'static) -> Self {
-        let mut el = Element::new(ElementKind::Select);
+        let mut el = Box::new(Element::new(ElementKind::Select));
         el.push_dynamic(Prop::Items, f);
         Self { el, tier: None }
     }
@@ -110,7 +110,7 @@ control_view!(Select, Select);
 
 /// Bare on/off toggle switch, with no built-in label.
 pub struct Switch {
-    el: Element,
+    el: Box<Element>,
     /// The tier `.control_style(..)` asked for.
     tier: Option<ControlStyle>,
 }
@@ -119,7 +119,7 @@ impl Switch {
     #[allow(clippy::new_without_default)]
     pub fn new() -> Self {
         Self {
-            el: Element::new(ElementKind::Switch),
+            el: Box::new(Element::new(ElementKind::Switch)),
             tier: None,
         }
     }
@@ -157,14 +157,14 @@ control_view!(Switch, Switch);
 /// Always has a selection; the initial one is index 0 unless
 /// `selected`/`bind` says otherwise.
 pub struct RadioGroup {
-    el: Element,
+    el: Box<Element>,
     /// The tier `.control_style(..)` asked for.
     tier: Option<ControlStyle>,
 }
 
 impl RadioGroup {
     pub fn new(items: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        let mut el = Element::new(ElementKind::RadioGroup);
+        let mut el = Box::new(Element::new(ElementKind::RadioGroup));
         el.props
             .push(Prop::Items(items.into_iter().map(Into::into).collect()));
         Self { el, tier: None }
@@ -174,7 +174,7 @@ impl RadioGroup {
     /// current selection when its index is still in range, otherwise
     /// clamps.
     pub fn dynamic(f: impl Fn() -> Vec<String> + 'static) -> Self {
-        let mut el = Element::new(ElementKind::RadioGroup);
+        let mut el = Box::new(Element::new(ElementKind::RadioGroup));
         el.push_dynamic(Prop::Items, f);
         Self { el, tier: None }
     }
