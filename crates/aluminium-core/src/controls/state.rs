@@ -159,6 +159,14 @@ pub(super) fn layered(style: &ComponentStyle, f: Flags) -> StateStyle {
     acc
 }
 
+/// The fill a part with `style` paints under `flags`: its state styles
+/// layered, then an elevation's background where it sets none. The painter
+/// paints with it, and a mark drawn on the part (a switch's knob, a radio
+/// button's dot) is chosen against it, so the two cannot disagree.
+pub(super) fn painted_background(style: &ComponentStyle, flags: Flags, t: &Theme) -> Option<Color> {
+    layered(style, flags).resolved_background(t)
+}
+
 /// Picks a component style out of a theme.
 pub(super) type Pick = Rc<dyn Fn(&Theme) -> ComponentStyle>;
 
@@ -183,6 +191,23 @@ pub(super) fn control_cap(size: crate::protocol::ControlSize) -> Option<Cap> {
 }
 
 impl Painter {
+    /// The fill the part paints now under `t` ([`painted_background`];
+    /// tracks the control's state).
+    pub fn background_in(&self, t: &Theme) -> Option<Color> {
+        painted_background(&(self.pick)(t), (self.flags)(), t)
+    }
+
+    /// The fill the part paints under `t` while selected, in its other
+    /// states as they are now: what a mark shown only when the control is
+    /// on (a switch's knob in its on colour, a radio button's dot) sits on.
+    pub fn selected_background_in(&self, t: &Theme) -> Option<Color> {
+        let flags = Flags {
+            selected: true,
+            ..(self.flags)()
+        };
+        painted_background(&(self.pick)(t), flags, t)
+    }
+
     /// The part's style now (tracked).
     pub fn style(&self) -> StateStyle {
         let flags = (self.flags)();
@@ -211,10 +236,7 @@ impl Painter {
         let p = self.clone();
         theme::push_dynamic_color_prop(
             el,
-            move || {
-                p.with_style(|s, t| s.resolved_background(t))
-                    .unwrap_or(CLEAR)
-            },
+            move || p.theme.with(|t| p.background_in(t)).unwrap_or(CLEAR),
             Prop::Background,
         );
         let p = self.clone();
