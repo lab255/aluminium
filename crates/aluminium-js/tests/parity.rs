@@ -81,6 +81,68 @@ const EXEMPT_PROPS: &[(&str, &str)] = &[
     // WS-2C2: set by `controls::field` on a themed text field's chrome, a
     // builder-layer composite, until the controls move below the seam.
     ("FieldChrome", "only the builder-layer field chrome sets it"),
+    // Wave 6 (W6-A1, wire 16): the vocabulary lands before the TypeScript
+    // builders, which W6-L2 adds; nothing carries these out until W6-A2.
+    (
+        "TableModel",
+        "WS-8D2 (W6-L2): the Table builder (WAVE6.md §2.1, wire 16)",
+    ),
+    (
+        "TableLook",
+        "WS-8D2 (W6-L2): the Table builder (WAVE6.md §2.1, wire 16)",
+    ),
+    (
+        "TableActivates",
+        "WS-8D2 (W6-L2): the Table builder (WAVE6.md §2.1, wire 16)",
+    ),
+    (
+        "DateValue",
+        "WS-8D2 (W6-L2): the date picker builder (WAVE6.md §2.2, wire 16)",
+    ),
+    (
+        "DateLimits",
+        "WS-8D2 (W6-L2): the date picker builder (WAVE6.md §2.2, wire 16)",
+    ),
+    (
+        "DateParts",
+        "WS-8D2 (W6-L2): the date picker builder (WAVE6.md §2.2, wire 16)",
+    ),
+    (
+        "DateStyle",
+        "WS-8D2 (W6-L2): the date picker builder (WAVE6.md §2.2, wire 16)",
+    ),
+    (
+        "WellColor",
+        "WS-8D2 (W6-L2): the colour well builder (WAVE6.md §2.3, wire 16)",
+    ),
+    (
+        "WellAlpha",
+        "WS-8D2 (W6-L2): the colour well builder (WAVE6.md §2.3, wire 16)",
+    ),
+    (
+        "WellUpdate",
+        "WS-8D2 (W6-L2): the colour well builder (WAVE6.md §2.3, wire 16)",
+    ),
+    (
+        "Gradient",
+        "WS-8D2 (W6-L2): a shape gradient, with the Shape builder (WAVE6.md §2.3, wire 16)",
+    ),
+    (
+        "AccessibilityRange",
+        "WS-8D2 (W6-L2): adjustable surfaces (WAVE6.md §2.3, wire 16)",
+    ),
+    (
+        "CellMetrics",
+        "WS-8D2 (W6-L2): the CellGrid builder (WAVE6.md §2.4, wire 16)",
+    ),
+    (
+        "CellInput",
+        "WS-8D2 (W6-L2): the CellGrid builder (WAVE6.md §2.4, wire 16)",
+    ),
+    (
+        "OptionAsMeta",
+        "WS-8D2 (W6-L2): the CellGrid builder (WAVE6.md §2.4, wire 16)",
+    ),
 ];
 
 /// Props the package has a method for whose sample cannot be mounted,
@@ -109,6 +171,12 @@ const EXEMPT_KINDS: &[(&str, &str)] = &[
         "Composite",
         "WS-8C: composite builders from schema.composites (WS-3B)",
     ),
+    // Wave 6 (W6-A1, wire 16): the vocabulary lands before the TypeScript
+    // builders, which W6-L2 adds; nothing carries these out until W6-A2.
+    (
+        "CellGrid",
+        "WS-8D2 (W6-L2): the CellGrid builder (WAVE6.md §2.5, wire 16)",
+    ),
 ];
 const EXEMPT_EVENTS: &[(&str, &str)] = &[
     ("Invoked", "WS-8C: onInvoked, for composites (WS-3B)"),
@@ -128,6 +196,44 @@ const EXEMPT_EVENTS: &[(&str, &str)] = &[
     (
         "LoadFailed",
         "WS-8C: onLoadFailed, for composites (phase 5b-5)",
+    ),
+    // Wave 6 (W6-A1, wire 16): the vocabulary lands before the TypeScript
+    // builders, which W6-L2 adds; nothing carries these out until W6-A2.
+    (
+        "Pointer",
+        "WS-8D2 (W6-L2): onPointer (WAVE6.md §2.5, wire 16)",
+    ),
+    (
+        "DateChanged",
+        "WS-8D2 (W6-L2): the date picker's handler (WAVE6.md §2.5, wire 16)",
+    ),
+    (
+        "ColorChanged",
+        "WS-8D2 (W6-L2): the colour well's handler (WAVE6.md §2.5, wire 16)",
+    ),
+    (
+        "SortRequested",
+        "WS-8D2 (W6-L2): the Table's handlers (WAVE6.md §2.5, wire 16)",
+    ),
+    (
+        "ColumnsChanged",
+        "WS-8D2 (W6-L2): the Table's handlers (WAVE6.md §2.5, wire 16)",
+    ),
+    (
+        "CellsWanted",
+        "WS-8D2 (W6-L2): hosted table cells (WAVE6.md §2.5, wire 16)",
+    ),
+    (
+        "CellsReleased",
+        "WS-8D2 (W6-L2): hosted table cells (WAVE6.md §2.5, wire 16)",
+    ),
+    (
+        "CellInput",
+        "WS-8D2 (W6-L2): the CellGrid's handlers (WAVE6.md §2.5, wire 16)",
+    ),
+    (
+        "CellsResized",
+        "WS-8D2 (W6-L2): the CellGrid's handlers (WAVE6.md §2.5, wire 16)",
     ),
 ];
 
