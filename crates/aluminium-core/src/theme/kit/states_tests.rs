@@ -257,3 +257,51 @@ fn a_system_accent_is_left_to_the_platform_at_high_contrast() {
         assert_eq!(theme.colors.accent, Color::System(SystemColor::Accent));
     }
 }
+
+/// Every built-in kit passes the contrast assertion on every platform, in
+/// light and dark at both contrasts, and high contrast never lowers a
+/// checked pair's contrast: each pair measures at least what it does at
+/// standard contrast (composited as `contrast_issues` composites).
+#[test]
+fn every_built_in_kit_passes_contrast_and_high_contrast_never_lowers_it() {
+    for kit in built_in_kits() {
+        for platform in [Platform::MacOS, Platform::Windows, Platform::Linux] {
+            let theme = kit.build_for(platform);
+            let issues = theme.contrast_issues(platform);
+            assert!(
+                issues.is_empty(),
+                "{} on {platform:?}: {issues:?}",
+                kit.name
+            );
+            for appearance in [Appearance::Light, Appearance::Dark] {
+                let ratio = |fg: T, bg: T, high: bool| {
+                    let rgba = |token: T| match theme.resolve_with(token, appearance, high) {
+                        ColorValue::Rgba(c) => c,
+                        ColorValue::System(s) => {
+                            reference_system_color(platform, s, appearance, false)
+                        }
+                    };
+                    let base = match appearance {
+                        Appearance::Dark => Rgba::rgb(0, 0, 0),
+                        _ => Rgba::rgb(255, 255, 255),
+                    };
+                    let window = composite(rgba(T::WindowBackground), base);
+                    let bg = match bg {
+                        T::WindowBackground => window,
+                        bg => composite(rgba(bg), window),
+                    };
+                    contrast_ratio(composite(rgba(fg), bg), bg)
+                };
+                for &(fg, bg, _) in CONTRAST_PAIRS {
+                    let (standard, high) = (ratio(fg, bg, false), ratio(fg, bg, true));
+                    assert!(
+                        high + 1e-3 >= standard,
+                        "{} on {platform:?} {appearance:?}: {fg:?} on {bg:?} is \
+                         {standard:.2}:1, {high:.2}:1 at high contrast",
+                        kit.name
+                    );
+                }
+            }
+        }
+    }
+}
