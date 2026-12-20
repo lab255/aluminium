@@ -98,10 +98,10 @@ fn measurer_at(dpi: u32) -> Win32Measurer {
     Win32Measurer::new(ui_font_face(), Rc::new(Cell::new(dpi))).expect("a measurer")
 }
 
-/// The DPI of the driver's (first) window: the runner's may not be 96.
+/// The DPI the backend measures at (its windows' DPI): the runner's may
+/// not be 96.
 fn window_dpi(driver: &super::driver::Win32TestDriver) -> u32 {
-    let st = driver.session().shared.state.borrow();
-    st.windows.values().next().map_or(96, |w| w.dpi)
+    driver.session().shared.measure_dpi.get()
 }
 
 #[test]
@@ -123,9 +123,11 @@ fn a_registered_family_draws_in_its_static_faces() {
                     .font_family(typable)
                     .weight(FontWeight(650)),
             )
-            // Rows keep these two at their natural widths.
-            .child(Row::new().child(Text::new(TEXT)))
-            .child(Row::new().child(Text::new(TEXT).font_family(typable)))
+            // Rows keep these two at their natural widths, and an explicit
+            // size pins their style: the theme scales body text to the
+            // platform's, which on the runner is not 13.
+            .child(Row::new().child(Text::new(TEXT).font_size(13.0)))
+            .child(Row::new().child(Text::new(TEXT).font_family(typable).font_size(13.0)))
             .into()
     }));
     let label = |n| driver.hwnd(nth(&driver, WidgetKind::Label, n)).unwrap();
