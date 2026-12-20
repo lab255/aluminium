@@ -2582,13 +2582,15 @@ content.
 
 `WidgetKind::Table` is a list or table whose rows are data. Its native
 children are hosted cells, under `NativeParent::TableCell(CellKey)`. Its
-accessibility role is `Table`; rows, cells and column headers use the new
-roles `Row`, `Cell` and `ColumnHeader`.
+accessibility roles follow `TableModel.semantics`, whatever the number of
+columns: `List` exposes a list of list items (the platform's list and
+list-item roles), and `Table` a table (`AccessibilityRole::Table`) of rows
+(`Row`) and cells (`Cell`) under column headers (`ColumnHeader`).
 
 | Message | Meaning |
 |---|---|
 | `Prop::TableModel` | everything but the rows: semantics (`List` or `Table`), columns (never empty), header, reorderable columns, selection mode, activation, style, separators, the estimated row height, the row gap, the sort mark. Sent whole on a change. |
-| `Prop::TableLook` | resolved colours, widths and radii for the table's own look; `None` keeps the platform's. Sent whenever the theme in scope is not the platform's preset, and always on Win32. |
+| `Prop::TableLook` | resolved colours, widths and radii for the table's own look: a `RowLook` (background, title and detail colour) for the header, rows, hovered, selected, selected without focus, disabled and alternating rows, plus separators, border and radii. `None` keeps the platform's. Sent whenever the theme in scope is not the platform's preset, and always on Win32. |
 | `Prop::TableActivates` | whether plain Return would activate a row now (below). |
 | `Mutation::EditRows { id, revision, edit, anchor }` | one model edit: `Splice`, `Move` (`to` counts after removal) or `Reset` (the new index of every held row that stays). Raises the revision by one. |
 | `Mutation::PutRows` / `ReleaseRows` | supply or replace row content, with exact heights / drop rows the core no longer keeps |
@@ -2603,7 +2605,9 @@ roles `Row`, `Cell` and `ColumnHeader`.
 | `Event::LocateRow` | turn an id, a name or an identifier into a position |
 | `Event::RowMenuRequested`, `RowHeld`, `TableTypeSelect`, `ColumnResized`, `ColumnMoved`, `SortRequested` | a context menu, a native interaction the core cannot see, type-select text, column changes, a header click (the core picks the direction) |
 
-**Identity and revisions.** A `RowId` lasts as long as its key is in the
+**Identity and revisions.** A model holds at most `u32::MAX` rows, so a
+`RowRange` ends at or before `u32::MAX` (`RowRange::new` refuses one that
+would not; a decoded one that does is a core bug). A `RowId` lasts as long as its key is in the
 model; a key removed and added again gets a new id. The model starts at
 revision 0 with no rows. A position means nothing without a revision:
 events carry the revision the backend had, and a mutation's positions refer
@@ -2624,13 +2628,26 @@ the shifts.
 measurement, paint) the backend reads its cache and, for a missing row,
 shows a placeholder and records a miss: no event, no model change, no
 height change. One outer dispatcher, started only while no batch is applied
-and no borrow is held, runs the row step: up to three rounds a frame, each
-sending one request per table at the current revision (`LocateRow`,
-`RowWanted`, or `RowsVisible` when the range or the revision changed),
-applying its whole reply, looking the table up again by id, and refreshing
-native cells from the final cache by live `RowId` and `CellKey`. Where each
-backend runs it is in WAVE6.md §2.1's table; on every backend it runs after
-realization and layout and before the first paint. A placeholder has the
+and no borrow is held, runs the row step, with a budget of three rounds a
+frame. In a round, for each table with pending work, it works out the
+visible range and then repeats, **within the round**, until every request
+that was pending has been sent once:
+
+1. send **one** request at the current revision: a pending `LocateRow` or
+   `RowWanted`, or `RowsVisible` if the range or the revision differs from
+   the last one sent;
+2. apply its entire reply;
+3. look the table up again by id, and stop if it was destroyed;
+4. refresh the native cells from the final cache, by live `RowId` and
+   `CellKey`, and restore the anchor (never by an index or a native cell
+   saved before step 1: the reply may have put a row and then moved it).
+
+So four pending requests at a stable revision are four exchanges in one
+round. If the revision or the range changed, the next round begins; after
+the third, the frame is drawn, and what is left waits for the next frame.
+Where each backend runs the dispatcher is in WAVE6.md §2.1's table; on
+every backend it runs after realization and layout and before the first
+paint. A placeholder has the
 row's height, background and selection, and no text, icon or hosted view;
 it is never another row's content.
 
@@ -2672,7 +2689,8 @@ backends log once and ignore the message.
 `TimeWithSeconds`, `DateAndTime`) and `Prop::DateStyle` (`Field`,
 `Calendar`), and reports `Event::DateChanged { id, value }`. `Date` is
 proleptic Gregorian (`Date::new` refuses a day that does not exist), `Time`
-is 24-hour, and `DateTime` is a wall-clock time with no zone. Its
+is 24-hour, and `DateTime` is a wall-clock time with no zone; `Date::new`
+and `Time::new` return a `Result` with a `DateError`. Its
 accessibility role is `Calendar`. Every other date option is the core's or
 selects the drawn picker, which needs no message.
 
@@ -2681,7 +2699,8 @@ and `Prop::WellUpdate` (`Live`, `OnCommit`), and reports
 `Event::ColorChanged { id, color, committed }`. Its role is `ColorWell`.
 
 `Prop::Gradient(Option<LinearGradient>)` on a `Shape` replaces its fill
-while set. Points are fractions of the shape's frame, 0 to 1; 2 to 16
+while set. Points are fractions of the shape's frame, each coordinate 0 to
+1 (`LinearGradient::is_valid` checks it); 2 to 16
 ascending stops (`LinearGradient::is_valid`), interpolated in sRGB without
 premultiplied alpha. Gradients do not animate.
 
@@ -2754,7 +2773,7 @@ In-process additions a backend may override, with their defaults:
 
 | Addition | Default |
 |---|---|
-| `TextMeasurer::cell_metrics(style, scale) -> CellMetrics` | the advance of `0` and `font_metrics`' line height, rounded up to whole device pixels, with the baseline on a device pixel |
+| `TextMeasurer::cell_metrics(style, scale) -> CellMetrics` | the glyph advance of `0` (measured over a run of 1000 zeros, so a measurer that rounds boxes to whole points is not rounded twice) and `font_metrics`' line height, each rounded up once to whole device pixels, with the baseline on a device pixel |
 | `PlatformMetrics::calendar_locale() -> CalendarLocale` | English, Monday first, year-month-day with `-`, 24-hour |
 | `PlatformMetrics::local_now() -> DateTime` | the host clock in UTC; `DefaultMetrics` (headless) returns 2026-01-15 09:30:00 |
 | `BackendTestDriver::{table_rows, table_selection, scroll_table, cells, cell_text, presented, frame_times}` | a missing readback |

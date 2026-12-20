@@ -2851,6 +2851,18 @@ export const schema = {
             ]
           }
         },
+        "12": {
+          "Undeliverable": {
+            "STRUCT": [
+              {
+                "event": "STR"
+              },
+              {
+                "error": "STR"
+              }
+            ]
+          }
+        },
         "2": {
           "Timer": {
             "STRUCT": [
@@ -2896,7 +2908,9 @@ export const schema = {
               },
               {
                 "paths": {
-                  "SEQ": "STR"
+                  "SEQ": {
+                    "TYPENAME": "NativePath"
+                  }
                 }
               }
             ]
@@ -3326,15 +3340,6 @@ export const schema = {
                     "TYPENAME": "PointerButton"
                   }
                 }
-              }
-            ]
-          }
-        },
-        "3": {
-          "Wheel": {
-            "STRUCT": [
-              {
-                "lines": "I16"
               }
             ]
           }
@@ -4512,6 +4517,29 @@ export const schema = {
           }
         }
       ]
+    },
+    "NativePath": {
+      "ENUM": {
+        "0": {
+          "Utf8": {
+            "NEWTYPE": "STR"
+          }
+        },
+        "1": {
+          "Unix": {
+            "NEWTYPE": {
+              "SEQ": "U8"
+            }
+          }
+        },
+        "2": {
+          "Windows": {
+            "NEWTYPE": {
+              "SEQ": "U16"
+            }
+          }
+        }
+      }
     },
     "Neutral": {
       "STRUCT": [
@@ -6628,7 +6656,7 @@ export const schema = {
         },
         {
           "alternate": {
-            "TYPENAME": "ColorValue"
+            "TYPENAME": "RowLook"
           }
         },
         {

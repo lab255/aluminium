@@ -119,8 +119,8 @@ Version 16 adds app events for the wave 6 requests (sent once W6-A2
 carries the ops out): `Alert { id, button, suppressed }`, `FileDialog { id,
 paths }`, `Dialog { id, action }`, `Command { id, callback, window }`,
 `CallbacksRetired { callbacks }`, `ToolbarSearch { window, item, text }`,
-`ToolbarChoice { window, item, selected }` and `ToastAction { window, id,
-callback }`; and node events `Pointer`, `DateChanged`, `ColorChanged {
+`ToolbarChoice { window, item, selected }`, `ToastAction { window, id,
+callback }` and `Undeliverable { event, error }`; and node events `Pointer`, `DateChanged`, `ColorChanged {
 color, committed }`, `SortRequested { column, direction }`,
 `ColumnsChanged`, `CellsWanted(Vec<CellRequest>)`, `CellsReleased`,
 `CellInput` and `CellsResized { columns, rows }`. Their `EventMask` bits are
@@ -128,6 +128,21 @@ color, committed }`, `SortRequested { column, direction }`,
 input and size); `DateChanged` and `ColorChanged` use `VALUE`, and
 `CellsWanted` and `CellsReleased` are always sent, since a hosted cell's
 lifetime is not optional.
+
+**Paths.** `FileDialog`'s paths cross as `NativePath`, never lossily: a
+path that is valid Unicode is `Utf8(string)` on every platform, and one
+that is not keeps the host's own units, `Unix(bytes)` or
+`Windows(u16 units)`. In JSON that is `{"Utf8": "/tmp/a.txt"}`,
+`{"Unix": [47, ..., 255, ...]}` or `{"Windows": [67, 58, ...]}`; on the
+wire, tag 0, 1 or 2 and then a postcard string, byte buffer or sequence
+of u16. A binding gives its app a string for `Utf8` and a byte or u16
+buffer otherwise (a `Uint8Array` or `Uint16Array` in TypeScript); passing
+that buffer back to the host's file APIs opens the same file.
+
+**Undeliverable.** No event batch is ever dropped or panics in the
+encoder. An event that cannot be encoded is replaced by `Undeliverable {
+event, error }`, naming its variant and the error, and the rest of the
+batch arrives as usual. It is a bug in the core: log it.
 
 A close request does **not** close the window: the binding decides, and sends
 `CloseWindow` if it agrees. When the binding's last window closes and no other

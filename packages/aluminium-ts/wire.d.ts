@@ -124,7 +124,7 @@ export type AppEvent =
   } }
   | { FileDialog: {
     id: number;
-    paths: string[];
+    paths: NativePath[];
   } }
   | { Dialog: {
     id: number;
@@ -152,6 +152,10 @@ export type AppEvent =
     window: WindowId;
     id: string;
     callback: CallbackId;
+  } }
+  | { Undeliverable: {
+    event: string;
+    error: string;
   } };
 
 export type Appearance =
@@ -263,9 +267,6 @@ export type CellPointerAction =
   | { Release: PointerButton }
   | { Move: {
     held: PointerButton | null;
-  } }
-  | { Wheel: {
-    lines: number;
   } };
 
 export interface CellRequest {
@@ -660,6 +661,11 @@ export interface MotionStyle {
   speed: number;
   easing: Easing;
 }
+
+export type NativePath =
+  | { Utf8: string }
+  | { Unix: number[] }
+  | { Windows: number[] };
 
 export interface Neutral {
   hue: number;
@@ -1203,7 +1209,7 @@ export interface TableLook {
   selected: RowLook;
   selected_unfocused: RowLook;
   disabled: RowLook;
-  alternate: ColorValue;
+  alternate: RowLook;
   separator: ColorValue;
   separator_width: number;
   border: ColorValue;

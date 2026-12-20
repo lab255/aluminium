@@ -76,8 +76,8 @@ fn trace_roots(tracer: &mut Tracer, samples: &Samples) -> serde_reflection::Resu
         ColorSpec, LengthSpec, ThemePreset, ThemeSpec, ThemeTarget, Value,
     };
     use aluminium_core::tree::{
-        CommandGroupSpec, CommandRoleSpec, DismissalSpec, MenuEntrySpec, NodeEventKind, NodeKind,
-        OpError, ToolbarItemRoleSpec, WindowEventKind,
+        CommandGroupSpec, CommandRoleSpec, DismissalSpec, MenuEntrySpec, NativePath, NodeEventKind,
+        NodeKind, OpError, ToolbarItemRoleSpec, WindowEventKind,
     };
     macro_rules! roots {
         ($($ty:ty),* $(,)?) => {
@@ -151,6 +151,8 @@ fn trace_roots(tracer: &mut Tracer, samples: &Samples) -> serde_reflection::Resu
         MenuEntrySpec,
         ToolbarItemRoleSpec,
         ToolbarPlacement,
+        // Wave 6: a file-dialog path, without loss.
+        NativePath,
         // Wave 6: pointer events a composite asks for (`EventMask::POINTER`).
         PointerButton,
         PointerPhase,
