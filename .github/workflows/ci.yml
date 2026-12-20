@@ -204,6 +204,14 @@ jobs:
       # The conformance scenarios run here on the headless loopback driver
       # (every scenario must pass on the reference); the `conformance` job
       # runs the same binary on the native backend.
+      # PROOF (throwaway, W6-S1): the 1 MB stack guard alone, before the
+      # workspace tests (where polish_native overflows first and cargo
+      # stops before reaching the guard).
+      - name: Stack guard (proof)
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: cargo test -p aluminium-testkit --test stack_depth --locked
+
       - name: Test
         if: ${{ !cancelled() }}
         shell: bash
