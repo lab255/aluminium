@@ -61,7 +61,7 @@ fn face_descriptor(face: &FontFace) -> Option<CFRetained<CTFontDescriptor>> {
                 // variable font beside its own static Regular) is refused
                 // by name; it is still drawn, from its own descriptor, so
                 // the outcome is not waited for.
-                let array = CFArray::from_retained_objects(&[descriptor.clone()]);
+                let array = CFArray::from_retained_objects(std::slice::from_ref(&descriptor));
                 // SAFETY: an array of font descriptors, as the call wants;
                 // no handler is asked for.
                 unsafe {
