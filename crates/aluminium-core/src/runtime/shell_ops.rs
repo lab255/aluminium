@@ -1270,7 +1270,7 @@ impl super::UiCore {
     }
 
     /// End every live hosted cell of table `table`, as
-    /// [`UiCore::release_cells`] does, for a table that is destroyed.
+    /// [`release_cells`](super::UiCore::release_cells) does, for a table that is destroyed.
     pub fn release_table_cells(&self, table: NodeId) {
         let cells = cells_of(&self.inner, table);
         release_cells(&self.inner, cells);
