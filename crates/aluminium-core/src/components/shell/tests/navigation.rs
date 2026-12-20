@@ -1443,7 +1443,11 @@ fn the_windows_pane_marks_its_selection_and_aligns_its_headers() {
         .with_color(T::Accent, crate::protocol::Rgba::rgb(1, 2, 3))
         .with_layout(crate::theme::LayoutMetrics::for_platform(Platform::Windows))
         .with_idiom(crate::theme::Idiom::for_platform(Platform::Windows));
-    let mut ui = mount_themed(mail(current, false).theme(theme), Platform::Windows, Caps::Full);
+    let mut ui = mount_themed(
+        mail(current, false).theme(theme),
+        Platform::Windows,
+        Caps::Full,
+    );
     ui.flush();
     let rows = tagged(&ui, content::LIST_ROW);
     let pills = tagged(&ui, content::ROW_INDICATOR);
