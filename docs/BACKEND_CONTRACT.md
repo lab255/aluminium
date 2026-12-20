@@ -1537,6 +1537,16 @@ no window in the same way.
 `Capabilities::file_dialogs`, plus `file_dialog_multiple`,
 `file_dialog_directories` and `sheets`.
 
+A backend reports the path the platform gave it as it is, never through a
+lossy or failing string conversion. GTK's `gio::File::path()` and AppKit's
+URL path (always Unicode on macOS) do. Win32 should build the `PathBuf`
+from the shell item's wide string with `OsString::from_wide`; it converts
+it with `PWSTR::to_string` today, which drops a name with an unpaired
+surrogate (WS-5 follow-up). On the wire (version
+16) `Event::FileDialogCompleted`'s path and `FileDialogResult`'s paths
+cross as `NativePath`, `Utf8` when valid Unicode, else the host's bytes or
+UTF-16 units, so a file name like `sample-\xff.txt` arrives intact.
+
 `FileDialogOptions` gained:
 
 * `multiple` — an open panel may return several paths
@@ -2558,3 +2568,240 @@ The headless reference claims it and records the result in
 Native backends leave it off until they implement it (WS-4D, WS-5D, WS-6D);
 without it, a kit's window keeps the platform background and only the
 widgets take the theme's colours. Wire: `PROTOCOL_VERSION` 7.
+
+# Tables, pickers and cell grids (wave 6)
+
+Protocol version 16 (W6-A1) carries four new widget kinds and the messages
+they need. The design and its reasons are in
+[`docs/design/WAVE6.md`](design/WAVE6.md) §2; its appendices A (traces) and
+B (cell patch vectors) are part of this contract, and the wire tests pin
+each vector's bytes (`crates/aluminium-core/src/tree/wire/wave6.rs`).
+
+**Status.** Every capability below is off on every backend, the headless
+reference included. Nothing handles these messages yet: the headless
+reference refuses each new kind, prop and mutation by name, and the core's
+tree refuses each new op with `OpError::Unsupported`. W6-A2 writes the
+headless reference; each widget's backend phase turns its flag on and adds
+its row to this part. A native backend meets them in its wildcard arms
+([Protocol evolution and capabilities](#protocol-evolution-and-capabilities)).
+
+New `#[non_exhaustive]` enums: `TableSemantics`, `TableSelection`,
+`RowActivation`, `TableStyle`, `RowSeparators`, `SortDirection`,
+`TableIcon`, `CellTone`, `HostedPlacement`, `RowEdit`, `AnchorRule`,
+`RowAlign`, `RowStep`, `SelectIntent`, `ActivationTargets`, `RowQuery`,
+`DateParts`, `DateStyle`, `ColorUpdate`, `RunShape`, `CursorShape`,
+`CursorPatch`, `Underline`. New `#[non_exhaustive]` structs: `TableModel`,
+`TableColumnSpec`, `TableSort`, `TableRow`, `TableCell`, `HostedCell`,
+`TableLook`, `RowLook`, `LinearGradient`, `GradientStop`,
+`AccessibilityRange`, `CellMetrics`, `CellPatch`, `CellHistory`,
+`CellShift`, `CellRun`, `CellCursor`, `CellSpan`, `CellPaint`. Plain value
+types (changing them is breaking): `RowId`, `ColumnId`, `RowRange`,
+`RowRef`, `CellKey`, `Date`, `Time`, `DateTime`, `TextPoint`.
+
+Large payloads are boxed so `Prop` and `Mutation` stay their size:
+`Prop::TableModel(Box<TableModel>)`, `Prop::TableLook(Option<Box<TableLook>>)`,
+`Prop::AccessibilityRange(Option<Box<AccessibilityRange>>)` and
+`Mutation::UpdateCells { patch: Box<CellPatch> }`. A box encodes as its
+content.
+
+## Tables
+
+`WidgetKind::Table` is a list or table whose rows are data. Its native
+children are hosted cells, under `NativeParent::TableCell(CellKey)`. Its
+accessibility roles follow `TableModel.semantics`, whatever the number of
+columns: `List` exposes a list of list items (the platform's list and
+list-item roles), and `Table` a table (`AccessibilityRole::Table`) of rows
+(`Row`) and cells (`Cell`) under column headers (`ColumnHeader`).
+
+| Message | Meaning |
+|---|---|
+| `Prop::TableModel` | everything but the rows: semantics (`List` or `Table`), columns (never empty), header, reorderable columns, selection mode, activation, style, separators, the estimated row height, the row gap, the sort mark. Sent whole on a change. |
+| `Prop::TableLook` | resolved colours, widths and radii for the table's own look: a `RowLook` (background, title and detail colour) for the header, rows, hovered, selected, selected without focus, disabled and alternating rows, plus separators, border and radii. `None` keeps the platform's. Sent whenever the theme in scope is not the platform's preset, and always on Win32. |
+| `Prop::TableActivates` | whether plain Return would activate a row now (below). |
+| `Mutation::EditRows { id, revision, edit, anchor }` | one model edit: `Splice`, `Move` (`to` counts after removal) or `Reset` (the new index of every held row that stays). Raises the revision by one. |
+| `Mutation::PutRows` / `ReleaseRows` | supply or replace row content, with exact heights / drop rows the core no longer keeps |
+| `Mutation::ForgetRowHeights` | every height is an estimate again |
+| `Mutation::SelectRows { ranges, lead }` | the selection; never echoed |
+| `Mutation::ScrollToRow { index, align }` | `Nearest`, `Start`, `Center` or `End` |
+| `Mutation::RowLocated` | the answer to `LocateRow`, at the revision it names; `row: None` when the id left the model or nothing later matches |
+| `Event::RowsVisible` / `RowWanted` | the visible range at a revision / one row the backend needs out of view (for an accessibility client or `ScrollToRow`) |
+| `Event::RowSelectionChanged` | a native click or drag selected rows; a click in a table that does not select sends empty ranges with the clicked row as `lead` |
+| `Event::RowSelectIntent` | a key that moves or extends the selection, or Select All; the core decides and answers with `SelectRows` and `ScrollToRow` |
+| `Event::RowsActivated` | the activation's targets as they were at the key press or click: one `RowRef`, or ranges at the event's revision |
+| `Event::LocateRow` | turn an id, a name or an identifier into a position |
+| `Event::RowMenuRequested`, `RowHeld`, `TableTypeSelect`, `ColumnResized`, `ColumnMoved`, `SortRequested` | a context menu, a native interaction the core cannot see, type-select text, column changes, a header click (the core picks the direction) |
+
+**Identity and revisions.** A model holds at most `u32::MAX` rows, so a
+`RowRange` ends at or before `u32::MAX` (`RowRange::new` refuses one that
+would not; a decoded one that does is a core bug). A `RowId` lasts as long as its key is in the
+model; a key removed and added again gets a new id. The model starts at
+revision 0 with no rows. A position means nothing without a revision:
+events carry the revision the backend had, and a mutation's positions refer
+to the revision reached at that point of its batch. A late event resolves a
+live id across any number of edits, is a no-op for an id that is gone, and
+maps an id-less position through the last 8 edits (not through a `Reset`).
+What cannot be mapped follows WAVE6.md §2.1's table; a selection is always
+answered with the core's `SelectRows`.
+
+**What the backend holds.** The row count, the rows it was given and their
+heights. A `Splice` or `Move` shifts what it holds and its selection;
+removed rows leave the selection silently. After a `Reset` it keeps exactly
+the rows in `held`, and the core sends `SelectRows` and the missing rows of
+the last reported range in the same batch. The headless reference defines
+the shifts.
+
+**Row requests have two stages.** In a native callback (data source, bind,
+measurement, paint) the backend reads its cache and, for a missing row,
+shows a placeholder and records a miss: no event, no model change, no
+height change. One outer dispatcher, started only while no batch is applied
+and no borrow is held, runs the row step, with a budget of three rounds a
+frame. In a round, for each table with pending work, it works out the
+visible range and then repeats, **within the round**, until every request
+that was pending has been sent once:
+
+1. send **one** request at the current revision: a pending `LocateRow` or
+   `RowWanted`, or `RowsVisible` if the range or the revision differs from
+   the last one sent;
+2. apply its entire reply;
+3. look the table up again by id, and stop if it was destroyed;
+4. refresh the native cells from the final cache, by live `RowId` and
+   `CellKey`, and restore the anchor (never by an index or a native cell
+   saved before step 1: the reply may have put a row and then moved it).
+
+So four pending requests at a stable revision are four exchanges in one
+round. If the revision or the range changed, the next round begins; after
+the third, the frame is drawn, and what is left waits for the next frame.
+Where each backend runs the dispatcher is in WAVE6.md §2.1's table; on
+every backend it runs after realization and layout and before the first
+paint. A placeholder has the
+row's height, background and selection, and no text, icon or hosted view;
+it is never another row's content.
+
+**Hosted cells.** A widget under `TableCell` is an ordinary core widget
+framed relative to the cell's content box, living in a host per `CellKey`.
+`mount` counts up each time the core rebuilds that cell. `Create` comes
+after the row's `PutRows`, and the `Destroy`s before the `ReleaseRows` or
+`EditRows` that ends the row. A host is never a child of a recycled native
+cell: hosts live in one layer that scrolls with the rows and is clipped to
+them. The core pins a row that holds focus, marked text, a held pointer or
+a popover's anchor; a pinned host out of view stays mapped, moved outside
+the clip, never hidden. Removing a pinned row cancels its composition,
+releases its pointer, closes its popover and focuses the table, with no
+event for the destroyed widget.
+
+**Heights and the anchor.** The core owns heights and sends exact ones in
+`PutRows`; the backend mirrors them through `ReleaseRows`, shifts them with
+`Splice` and `Move`, and answers height queries from that map and the
+estimate. The backend owns the scroll anchor (a row and its distance from
+the viewport's top, in `f64`, never sent) and restores it after every edit
+or height change; `AnchorRule` overrides it for one edit. Offsets are
+computed in `f64`; the protocol sends indexes, never offsets.
+
+**Return.** A focused table claims plain Return only while `TableActivates`
+is true; otherwise the key goes on to the default button. The core updates
+the prop in the batch that changes it, so the backend never asks.
+
+**Sorting** is the core's. A native sorter only makes the header clickable;
+the mark follows `TableModel.sort`.
+
+**A core bug** (an index out of range, an empty column list, a wrong cell
+count, a revision that skips) panics in the headless reference. Native
+backends log once and ignore the message.
+
+## Date and colour pickers
+
+`WidgetKind::DatePicker` takes `Prop::DateValue(DateTime)`,
+`Prop::DateLimits { min, max }`, `Prop::DateParts` (`Date`, `Time`,
+`TimeWithSeconds`, `DateAndTime`) and `Prop::DateStyle` (`Field`,
+`Calendar`), and reports `Event::DateChanged { id, value }`. `Date` is
+proleptic Gregorian (`Date::new` refuses a day that does not exist), `Time`
+is 24-hour, and `DateTime` is a wall-clock time with no zone; `Date::new`
+and `Time::new` return a `Result` with a `DateError`. Its
+accessibility role is `Calendar`. Every other date option is the core's or
+selects the drawn picker, which needs no message.
+
+`WidgetKind::ColorWell` takes `Prop::WellColor(Rgba)`, `Prop::WellAlpha`
+and `Prop::WellUpdate` (`Live`, `OnCommit`), and reports
+`Event::ColorChanged { id, color, committed }`. Its role is `ColorWell`.
+
+`Prop::Gradient(Option<LinearGradient>)` on a `Shape` replaces its fill
+while set. Points are fractions of the shape's frame, each coordinate 0 to
+1 (`LinearGradient::is_valid` checks it); 2 to 16
+ascending stops (`LinearGradient::is_valid`), interpolated in sRGB without
+premultiplied alpha. Gradients do not animate.
+
+`Prop::AccessibilityRange(Option<AccessibilityRange>)` on a `Surface` with
+a `Slider` or `SpinButton` role makes it adjustable by assistive
+technology: value, min, max, step and the spoken text. A client that sets
+or steps it sends `Event::AccessibilityAdjusted { id, value }`; stepping
+adds or subtracts `step`, and the core clamps.
+
+## Cell grids
+
+`WidgetKind::CellGrid` shows a grid of character cells (a terminal's
+screen, without an emulator). It takes `Prop::CellMetrics` (cell width,
+height, baseline and font size, from `TextMeasurer::cell_metrics`),
+`Prop::CellInput` (false: read-only) and `Prop::OptionAsMeta`, and also the
+existing `Prop::PointerEvents` and `Event::Pointer`. Its role is
+`Terminal`. `Key::Insert` is new for it.
+
+`Mutation::UpdateCells { id, patch }` carries a **patch**: the difference
+between the viewport the backend shows (`base`) and the one it should show
+(`revision`). Applying one, in this order: with `base: None` (a snapshot),
+set the size, blank every cell in paint 0, empty the paint table, hide the
+cursor and drop the selection; take over `paints`; do `shift`; replace each
+run's cells; set the cursor and selection. A snapshot supplies every paint
+it uses and the reserved ones and states the cursor and selection. A run
+replaces exactly `columns` cells of one row (`Single`, `Wide` or
+`Cluster { occupied }`), blanking what its text does not reach, and never
+splits a wide character. The core segments graphemes, so no backend needs
+a width table. Lines are numbered from the start of the session and never
+renumbered.
+
+| Paint | Used for |
+|---|---|
+| `PAINT_DEFAULT` (0) | default text on the default background; blanks |
+| `PAINT_CURSOR` (1) | the cursor |
+| `PAINT_SELECTION` (2) | selected cells while the grid has focus |
+| `PAINT_SELECTION_UNFOCUSED` (3) | the same without focus |
+| from `PAINT_FIRST_FREE` (4) | every other style |
+
+If `base` is not the revision shown, the backend keeps the last valid
+viewport, sends `Event::CellSnapshotRequested { have }` once from the outer
+dispatcher, and ignores other patches until the snapshot comes.
+`Mutation::PasteCells` asks it to read the clipboard and answer with
+`Event::CellPaste`. It reports committed text (`CellText`), composition
+(`CellComposition`, caret in characters, empty text when it ends), scrolling
+(`CellScrolled`: it scrolls to the pixel at once, and the core answers with
+a patch for the new top line) and an assistive client's selection
+(`CellSelectRequested`, in `TextPoint`s).
+
+## Wave 6 capabilities
+
+| Capability | Covers | Headless | Native |
+|------------|--------|----------|--------|
+| `tables` | `WidgetKind::Table`, its props, mutations and events | off (W6-A2) | off (W6-F, W6-G, W6-I) |
+| `date_picker` | `DateStyle::Field` | off (W6-A2) | off (W6-K3) |
+| `calendar` | `DateStyle::Calendar` | off (W6-A2) | off (W6-K3) |
+| `calendar_limits` | `DateLimits` shown as unavailable days | off (W6-A2) | off (W6-K3) |
+| `color_well` | `WidgetKind::ColorWell` | off (W6-A2) | off (W6-K3) |
+| `color_live` | `ColorChanged` while the user drags | off (W6-A2) | off (W6-K3) |
+| `shape_gradients` | `Prop::Gradient` | off (W6-A2) | off (W6-K2) |
+| `accessibility_range` | `Prop::AccessibilityRange` and its event | off (W6-A2) | off (W6-K2) |
+| `cell_grid` | `WidgetKind::CellGrid`, its props, mutations and events | off (W6-A2) | off (W6-E, W6-H, W6-J) |
+
+Each flag turns on when its phase lands; WAVE6.md §2.7 gives the target
+per backend. The iOS scaffold keeps every flag off.
+
+## Not protocol
+
+In-process additions a backend may override, with their defaults:
+
+| Addition | Default |
+|---|---|
+| `TextMeasurer::cell_metrics(style, scale) -> CellMetrics` | the glyph advance of `0` (measured over a run of 1000 zeros, so a measurer that rounds boxes to whole points is not rounded twice) and `font_metrics`' line height, each rounded up once to whole device pixels, with the baseline on a device pixel |
+| `PlatformMetrics::calendar_locale() -> CalendarLocale` | English, Monday first, year-month-day with `-`, 24-hour |
+| `PlatformMetrics::local_now() -> DateTime` | the host clock in UTC; `DefaultMetrics` (headless) returns 2026-01-15 09:30:00 |
+| `BackendTestDriver::{table_rows, table_selection, scroll_table, cells, cell_text, presented, frame_times}` | a missing readback |
+
+Wire: `PROTOCOL_VERSION` 16.

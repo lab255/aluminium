@@ -14,7 +14,7 @@ fn tag<T: serde::Serialize>(value: &T) -> u8 {
     encode(value).unwrap()[1]
 }
 
-fn index_op(value: &Op) -> u8 {
+pub(super) fn index_op(value: &Op) -> u8 {
     match value {
         Op::CreateNode { .. } => 0,
         Op::SetProp { .. } => 1,
@@ -31,20 +31,43 @@ fn index_op(value: &Op) -> u8 {
         Op::SetCompositeProp { .. } => 12,
         Op::InsertSlotChild { .. } => 13,
         Op::SetTheme { .. } => 14,
-        Op::RegisterFont { .. } => 15,
+        Op::ShowAlert { .. } => 15,
+        Op::ShowFileDialog { .. } => 16,
+        Op::ShowDialog { .. } => 17,
+        Op::CloseDialog { .. } => 18,
+        Op::ShowToast { .. } => 19,
+        Op::SetCommands { .. } => 20,
+        Op::SetCommandState { .. } => 21,
+        Op::SetToolbar { .. } => 22,
+        Op::SetContextMenu { .. } => 23,
+        Op::SetWindowTitle { .. } => 24,
+        Op::SetWindowAppearance { .. } => 25,
+        Op::FocusWindow { .. } => 26,
+        Op::UpdateCells { .. } => 27,
+        Op::AttachCell { .. } => 28,
+        Op::RegisterFont { .. } => 29,
     }
 }
 
-fn index_app_event(value: &AppEvent) -> u8 {
+pub(super) fn index_app_event(value: &AppEvent) -> u8 {
     match value {
         AppEvent::Node { .. } => 0,
         AppEvent::Window { .. } => 1,
         AppEvent::Timer { .. } => 2,
         AppEvent::Rejected { .. } => 3,
+        AppEvent::Alert { .. } => 4,
+        AppEvent::FileDialog { .. } => 5,
+        AppEvent::Dialog { .. } => 6,
+        AppEvent::Command { .. } => 7,
+        AppEvent::CallbacksRetired { .. } => 8,
+        AppEvent::ToolbarSearch { .. } => 9,
+        AppEvent::ToolbarChoice { .. } => 10,
+        AppEvent::ToastAction { .. } => 11,
+        AppEvent::Undeliverable { .. } => 12,
     }
 }
 
-fn index_node_event_kind(value: &NodeEventKind) -> u8 {
+pub(super) fn index_node_event_kind(value: &NodeEventKind) -> u8 {
     match value {
         NodeEventKind::Clicked => 0,
         NodeEventKind::TextChanged { .. } => 1,
@@ -64,6 +87,15 @@ fn index_node_event_kind(value: &NodeEventKind) -> u8 {
         NodeEventKind::TitleChanged(..) => 15,
         NodeEventKind::Message(..) => 16,
         NodeEventKind::LoadFailed { .. } => 17,
+        NodeEventKind::Pointer(..) => 18,
+        NodeEventKind::DateChanged(..) => 19,
+        NodeEventKind::ColorChanged { .. } => 20,
+        NodeEventKind::SortRequested { .. } => 21,
+        NodeEventKind::ColumnsChanged(..) => 22,
+        NodeEventKind::CellsWanted(..) => 23,
+        NodeEventKind::CellsReleased(..) => 24,
+        NodeEventKind::CellInput(..) => 25,
+        NodeEventKind::CellsResized { .. } => 26,
     }
 }
 
@@ -76,7 +108,7 @@ fn index_window_event_kind(value: &WindowEventKind) -> u8 {
     }
 }
 
-fn index_op_error(value: &OpError) -> u8 {
+pub(super) fn index_op_error(value: &OpError) -> u8 {
     match value {
         OpError::UnknownNode(..) => 0,
         OpError::DuplicateNode(..) => 1,
@@ -97,11 +129,15 @@ fn index_op_error(value: &OpError) -> u8 {
         OpError::BadPropValue { .. } => 16,
         OpError::UnknownSlot { .. } => 17,
         OpError::NeedsRuntime(..) => 18,
-        OpError::Font { .. } => 19,
+        OpError::UnknownCommand(..) => 19,
+        OpError::DuplicateRequest(..) => 20,
+        OpError::WrongKind { .. } => 21,
+        OpError::Unsupported(..) => 22,
+        OpError::Font { .. } => 23,
     }
 }
 
-fn index_node_kind(value: &NodeKind) -> u8 {
+pub(super) fn index_node_kind(value: &NodeKind) -> u8 {
     match value {
         NodeKind::Column => 0,
         NodeKind::Row => 1,
@@ -124,10 +160,11 @@ fn index_node_kind(value: &NodeKind) -> u8 {
         NodeKind::SecureInput => 18,
         NodeKind::Shape => 19,
         NodeKind::Composite(..) => 20,
+        NodeKind::CellGrid => 21,
     }
 }
 
-fn index_mutation(value: &Mutation) -> u8 {
+pub(super) fn index_mutation(value: &Mutation) -> u8 {
     match value {
         Mutation::CreateWindow { .. } => 0,
         Mutation::SetWindowTitle { .. } => 1,
@@ -169,10 +206,19 @@ fn index_mutation(value: &Mutation) -> u8 {
         Mutation::ShowAppAlert { .. } => 37,
         Mutation::ReloadWebView { .. } => 38,
         Mutation::SetStandardMenuBar { .. } => 39,
+        Mutation::EditRows { .. } => 40,
+        Mutation::PutRows { .. } => 41,
+        Mutation::ReleaseRows { .. } => 42,
+        Mutation::ForgetRowHeights { .. } => 43,
+        Mutation::SelectRows { .. } => 44,
+        Mutation::ScrollToRow { .. } => 45,
+        Mutation::RowLocated { .. } => 46,
+        Mutation::UpdateCells { .. } => 47,
+        Mutation::PasteCells { .. } => 48,
     }
 }
 
-fn index_event(value: &Event) -> u8 {
+pub(super) fn index_event(value: &Event) -> u8 {
     match value {
         Event::WindowResized { .. } => 0,
         Event::WindowCloseRequested { .. } => 1,
@@ -214,10 +260,31 @@ fn index_event(value: &Event) -> u8 {
         Event::MenuBarShown { .. } => 37,
         Event::WebViewLoadFailed(..) => 38,
         Event::ToolbarOverflowShown { .. } => 39,
+        Event::RowsVisible { .. } => 40,
+        Event::RowWanted { .. } => 41,
+        Event::RowSelectionChanged { .. } => 42,
+        Event::RowSelectIntent { .. } => 43,
+        Event::RowsActivated { .. } => 44,
+        Event::LocateRow { .. } => 45,
+        Event::RowMenuRequested { .. } => 46,
+        Event::RowHeld { .. } => 47,
+        Event::TableTypeSelect { .. } => 48,
+        Event::ColumnResized { .. } => 49,
+        Event::ColumnMoved { .. } => 50,
+        Event::SortRequested { .. } => 51,
+        Event::DateChanged { .. } => 52,
+        Event::ColorChanged { .. } => 53,
+        Event::AccessibilityAdjusted { .. } => 54,
+        Event::CellText { .. } => 55,
+        Event::CellComposition { .. } => 56,
+        Event::CellPaste { .. } => 57,
+        Event::CellScrolled { .. } => 58,
+        Event::CellSnapshotRequested { .. } => 59,
+        Event::CellSelectRequested { .. } => 60,
     }
 }
 
-fn index_prop(value: &Prop) -> u8 {
+pub(super) fn index_prop(value: &Prop) -> u8 {
     match value {
         Prop::Text(..) => 0,
         Prop::Placeholder(..) => 1,
@@ -287,11 +354,26 @@ fn index_prop(value: &Prop) -> u8 {
         Prop::Borderless(..) => 65,
         Prop::MaxRestarts(..) => 66,
         Prop::ScrollBars(..) => 67,
-        Prop::Figures(..) => 68,
+        Prop::TableModel(..) => 68,
+        Prop::TableLook(..) => 69,
+        Prop::TableActivates(..) => 70,
+        Prop::DateValue(..) => 71,
+        Prop::DateLimits { .. } => 72,
+        Prop::DateParts(..) => 73,
+        Prop::DateStyle(..) => 74,
+        Prop::WellColor(..) => 75,
+        Prop::WellAlpha(..) => 76,
+        Prop::WellUpdate(..) => 77,
+        Prop::Gradient(..) => 78,
+        Prop::AccessibilityRange(..) => 79,
+        Prop::CellMetrics(..) => 80,
+        Prop::CellInput(..) => 81,
+        Prop::OptionAsMeta(..) => 82,
+        Prop::Figures(..) => 83,
     }
 }
 
-fn index_widget_kind(value: &WidgetKind) -> u8 {
+pub(super) fn index_widget_kind(value: &WidgetKind) -> u8 {
     match value {
         WidgetKind::Label => 0,
         WidgetKind::Button => 1,
@@ -313,15 +395,20 @@ fn index_widget_kind(value: &WidgetKind) -> u8 {
         WidgetKind::SplitView => 17,
         WidgetKind::WebView => 18,
         WidgetKind::LogView => 19,
+        WidgetKind::Table => 20,
+        WidgetKind::DatePicker => 21,
+        WidgetKind::ColorWell => 22,
+        WidgetKind::CellGrid => 23,
     }
 }
 
-fn index_native_parent(value: &NativeParent) -> u8 {
+pub(super) fn index_native_parent(value: &NativeParent) -> u8 {
     match value {
         NativeParent::Window(..) => 0,
         NativeParent::ScrollContent(..) => 1,
         NativeParent::SurfaceContent(..) => 2,
         NativeParent::SplitPane { .. } => 3,
+        NativeParent::TableCell(..) => 4,
     }
 }
 
@@ -343,6 +430,7 @@ fn index_key(value: &Key) -> u8 {
         Key::PageUp => 13,
         Key::PageDown => 14,
         Key::F(..) => 15,
+        Key::Insert => 16,
     }
 }
 
@@ -501,6 +589,13 @@ fn index_accessibility_role(value: &AccessibilityRole) -> u8 {
         AccessibilityRole::SplitGroup => 22,
         AccessibilityRole::RadioButton => 23,
         AccessibilityRole::Status => 24,
+        AccessibilityRole::Table => 25,
+        AccessibilityRole::Row => 26,
+        AccessibilityRole::Cell => 27,
+        AccessibilityRole::ColumnHeader => 28,
+        AccessibilityRole::Terminal => 29,
+        AccessibilityRole::Calendar => 30,
+        AccessibilityRole::ColorWell => 31,
     }
 }
 
@@ -835,13 +930,72 @@ fn every_variant_encodes_as_its_declaration_index() {
             target: ThemeTarget::App,
             theme: ThemeSpec::Inherit,
         },
+        Op::ShowAlert {
+            id: 0,
+            window: None,
+            options: AlertOptions::default(),
+        },
+        Op::ShowFileDialog {
+            id: 0,
+            window: WindowId(1),
+            kind: FileDialogKind::Open,
+            options: FileDialogOptions::default(),
+        },
+        Op::ShowDialog {
+            id: 0,
+            window: WindowId(1),
+            dialog: DialogSpec::new("", Vec::new()),
+            content: NodeId(1),
+        },
+        Op::CloseDialog { id: 0 },
+        Op::ShowToast {
+            window: WindowId(1),
+            toast: ToastSpec::new("", ""),
+        },
+        Op::SetCommands {
+            commands: Vec::new(),
+            groups: Vec::new(),
+            standard: StandardCommandsSpec::NONE,
+        },
+        Op::SetCommandState {
+            command: String::new(),
+            enabled: true,
+            checked: None,
+        },
+        Op::SetToolbar {
+            window: WindowId(1),
+            items: Vec::new(),
+        },
+        Op::SetContextMenu {
+            id: NodeId(1),
+            entries: Vec::new(),
+        },
+        Op::SetWindowTitle {
+            window: WindowId(1),
+            title: String::new(),
+        },
+        Op::SetWindowAppearance {
+            window: WindowId(1),
+            appearance: WindowAppearance::System,
+        },
+        Op::FocusWindow {
+            window: WindowId(1),
+        },
+        Op::UpdateCells {
+            id: NodeId(1),
+            frame: CellFrame::default(),
+        },
+        Op::AttachCell {
+            cell: cell_key(),
+            content: NodeId(1),
+        },
         Op::RegisterFont {
             family: String::new(),
             source: crate::fonts::FontSource::path(""),
             figures: None,
         },
     ];
-    assert_eq!(samples.len(), 16, "one sample per variant of Op");
+    assert_eq!(samples.len(), 30, "one sample per variant of Op");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_op(value) as usize,
@@ -864,8 +1018,48 @@ fn every_variant_encodes_as_its_declaration_index() {
         AppEvent::Rejected {
             error: OpError::ZeroDuration,
         },
+        AppEvent::Alert {
+            id: 0,
+            button: None,
+            suppressed: false,
+        },
+        AppEvent::FileDialog {
+            id: 0,
+            paths: Vec::new(),
+        },
+        AppEvent::Dialog {
+            id: 0,
+            action: None,
+        },
+        AppEvent::Command {
+            id: String::new(),
+            callback: CallbackId(0),
+            window: None,
+        },
+        AppEvent::CallbacksRetired {
+            callbacks: Vec::new(),
+        },
+        AppEvent::ToolbarSearch {
+            window: WindowId(1),
+            item: String::new(),
+            text: String::new(),
+        },
+        AppEvent::ToolbarChoice {
+            window: WindowId(1),
+            item: String::new(),
+            selected: 0,
+        },
+        AppEvent::ToastAction {
+            window: WindowId(1),
+            id: String::new(),
+            callback: CallbackId(0),
+        },
+        AppEvent::Undeliverable {
+            event: String::new(),
+            error: String::new(),
+        },
     ];
-    assert_eq!(samples.len(), 4, "one sample per variant of AppEvent");
+    assert_eq!(samples.len(), 13, "one sample per variant of AppEvent");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_app_event(value) as usize,
@@ -907,8 +1101,26 @@ fn every_variant_encodes_as_its_declaration_index() {
             reason: WebViewFailureReason::Other,
             detail: String::new(),
         },
+        NodeEventKind::Pointer(PointerEvent::new(WidgetId(1), PointerPhase::Down, 0.0, 0.0)),
+        NodeEventKind::DateChanged(date_time()),
+        NodeEventKind::ColorChanged {
+            color: Rgba::rgb(0, 0, 0),
+            committed: false,
+        },
+        NodeEventKind::SortRequested {
+            column: String::new(),
+            direction: SortDirection::Ascending,
+        },
+        NodeEventKind::ColumnsChanged(Vec::new()),
+        NodeEventKind::CellsWanted(Vec::new()),
+        NodeEventKind::CellsReleased(Vec::new()),
+        NodeEventKind::CellInput(CellInput::Focus(true)),
+        NodeEventKind::CellsResized {
+            columns: 0,
+            rows: 0,
+        },
     ];
-    assert_eq!(samples.len(), 18, "one sample per variant of NodeEventKind");
+    assert_eq!(samples.len(), 27, "one sample per variant of NodeEventKind");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_node_event_kind(value) as usize,
@@ -982,12 +1194,19 @@ fn every_variant_encodes_as_its_declaration_index() {
             slot: String::new(),
         },
         OpError::NeedsRuntime(NodeId(1)),
+        OpError::UnknownCommand(String::new()),
+        OpError::DuplicateRequest(0),
+        OpError::WrongKind {
+            id: NodeId(1),
+            expected: NodeKind::CellGrid,
+        },
+        OpError::Unsupported(String::new()),
         OpError::Font {
             family: String::new(),
             reason: String::new(),
         },
     ];
-    assert_eq!(samples.len(), 20, "one sample per variant of OpError");
+    assert_eq!(samples.len(), 24, "one sample per variant of OpError");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_op_error(value) as usize,
@@ -1022,8 +1241,9 @@ fn every_variant_encodes_as_its_declaration_index() {
         NodeKind::SecureInput,
         NodeKind::Shape,
         NodeKind::Composite(CompositeKind(0)),
+        NodeKind::CellGrid,
     ];
-    assert_eq!(samples.len(), 21, "one sample per variant of NodeKind");
+    assert_eq!(samples.len(), 22, "one sample per variant of NodeKind");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_node_kind(value) as usize,
@@ -1205,8 +1425,48 @@ fn every_variant_encodes_as_its_declaration_index() {
         Mutation::SetStandardMenuBar {
             bar: StandardMenuBar::None,
         },
+        Mutation::EditRows {
+            id: WidgetId(1),
+            revision: 0,
+            edit: RowEdit::Splice {
+                at: 0,
+                removed: 0,
+                inserted: 0,
+            },
+            anchor: AnchorRule::KeepTop,
+        },
+        Mutation::PutRows {
+            id: WidgetId(1),
+            rows: Vec::new(),
+        },
+        Mutation::ReleaseRows {
+            id: WidgetId(1),
+            rows: Vec::new(),
+        },
+        Mutation::ForgetRowHeights { id: WidgetId(1) },
+        Mutation::SelectRows {
+            id: WidgetId(1),
+            ranges: Vec::new(),
+            lead: None,
+        },
+        Mutation::ScrollToRow {
+            id: WidgetId(1),
+            index: 0,
+            align: RowAlign::Nearest,
+        },
+        Mutation::RowLocated {
+            id: WidgetId(1),
+            request: 0,
+            revision: 0,
+            row: None,
+        },
+        Mutation::UpdateCells {
+            id: WidgetId(1),
+            patch: Box::new(CellPatch::new(0, None, (0, 0), 0)),
+        },
+        Mutation::PasteCells { id: WidgetId(1) },
     ];
-    assert_eq!(samples.len(), 40, "one sample per variant of Mutation");
+    assert_eq!(samples.len(), 49, "one sample per variant of Mutation");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_mutation(value) as usize,
@@ -1344,8 +1604,107 @@ fn every_variant_encodes_as_its_declaration_index() {
             window: WindowId(1),
             open: true,
         },
+        Event::RowsVisible {
+            id: WidgetId(1),
+            revision: 0,
+            rows: RowRange::new(0, 0).unwrap(),
+        },
+        Event::RowWanted {
+            id: WidgetId(1),
+            revision: 0,
+            index: 0,
+        },
+        Event::RowSelectionChanged {
+            id: WidgetId(1),
+            revision: 0,
+            ranges: Vec::new(),
+            lead: None,
+        },
+        Event::RowSelectIntent {
+            id: WidgetId(1),
+            intent: SelectIntent::All,
+        },
+        Event::RowsActivated {
+            id: WidgetId(1),
+            revision: 0,
+            targets: ActivationTargets::Ranges(Vec::new()),
+        },
+        Event::LocateRow {
+            id: WidgetId(1),
+            request: 0,
+            query: RowQuery::Id(RowId(0)),
+        },
+        Event::RowMenuRequested {
+            id: WidgetId(1),
+            revision: 0,
+            row: None,
+            x: 0.0,
+            y: 0.0,
+        },
+        Event::RowHeld {
+            id: WidgetId(1),
+            row: RowId(0),
+            held: false,
+        },
+        Event::TableTypeSelect {
+            id: WidgetId(1),
+            text: String::new(),
+        },
+        Event::ColumnResized {
+            id: WidgetId(1),
+            column: ColumnId(0),
+            width: 0.0,
+        },
+        Event::ColumnMoved {
+            id: WidgetId(1),
+            column: ColumnId(0),
+            to: 0,
+        },
+        Event::SortRequested {
+            id: WidgetId(1),
+            column: ColumnId(0),
+        },
+        Event::DateChanged {
+            id: WidgetId(1),
+            value: date_time(),
+        },
+        Event::ColorChanged {
+            id: WidgetId(1),
+            color: Rgba::rgb(0, 0, 0),
+            committed: false,
+        },
+        Event::AccessibilityAdjusted {
+            id: WidgetId(1),
+            value: 0.0,
+        },
+        Event::CellText {
+            id: WidgetId(1),
+            text: String::new(),
+        },
+        Event::CellComposition {
+            id: WidgetId(1),
+            text: String::new(),
+            caret: 0,
+        },
+        Event::CellPaste {
+            id: WidgetId(1),
+            text: String::new(),
+        },
+        Event::CellScrolled {
+            id: WidgetId(1),
+            line: 0.0,
+        },
+        Event::CellSnapshotRequested {
+            id: WidgetId(1),
+            have: None,
+        },
+        Event::CellSelectRequested {
+            id: WidgetId(1),
+            start: TextPoint::new(0, 0),
+            end: TextPoint::new(0, 0),
+        },
     ];
-    assert_eq!(samples.len(), 40, "one sample per variant of Event");
+    assert_eq!(samples.len(), 61, "one sample per variant of Event");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_event(value) as usize,
@@ -1429,9 +1788,27 @@ fn every_variant_encodes_as_its_declaration_index() {
         Prop::Borderless(false),
         Prop::MaxRestarts(0),
         Prop::ScrollBars(ScrollBars::Auto),
+        Prop::TableModel(Box::new(TableModel::new(Vec::new(), 0.0))),
+        Prop::TableLook(None),
+        Prop::TableActivates(false),
+        Prop::DateValue(date_time()),
+        Prop::DateLimits {
+            min: None,
+            max: None,
+        },
+        Prop::DateParts(DateParts::Date),
+        Prop::DateStyle(DateStyle::Field),
+        Prop::WellColor(Rgba::rgb(0, 0, 0)),
+        Prop::WellAlpha(false),
+        Prop::WellUpdate(ColorUpdate::Live),
+        Prop::Gradient(None),
+        Prop::AccessibilityRange(None),
+        Prop::CellMetrics(CellMetrics::default()),
+        Prop::CellInput(false),
+        Prop::OptionAsMeta(false),
         Prop::Figures(Figures::Proportional),
     ];
-    assert_eq!(samples.len(), 69, "one sample per variant of Prop");
+    assert_eq!(samples.len(), 84, "one sample per variant of Prop");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_prop(value) as usize,
@@ -1461,8 +1838,12 @@ fn every_variant_encodes_as_its_declaration_index() {
         WidgetKind::SplitView,
         WidgetKind::WebView,
         WidgetKind::LogView,
+        WidgetKind::Table,
+        WidgetKind::DatePicker,
+        WidgetKind::ColorWell,
+        WidgetKind::CellGrid,
     ];
-    assert_eq!(samples.len(), 20, "one sample per variant of WidgetKind");
+    assert_eq!(samples.len(), 24, "one sample per variant of WidgetKind");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_widget_kind(value) as usize,
@@ -1483,8 +1864,9 @@ fn every_variant_encodes_as_its_declaration_index() {
             split: WidgetId(1),
             pane: 0,
         },
+        NativeParent::TableCell(cell_key()),
     ];
-    assert_eq!(samples.len(), 4, "one sample per variant of NativeParent");
+    assert_eq!(samples.len(), 5, "one sample per variant of NativeParent");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_native_parent(value) as usize,
@@ -1514,8 +1896,9 @@ fn every_variant_encodes_as_its_declaration_index() {
         Key::PageUp,
         Key::PageDown,
         Key::F(0),
+        Key::Insert,
     ];
-    assert_eq!(samples.len(), 16, "one sample per variant of Key");
+    assert_eq!(samples.len(), 17, "one sample per variant of Key");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_key(value) as usize,
@@ -1809,10 +2192,17 @@ fn every_variant_encodes_as_its_declaration_index() {
         AccessibilityRole::SplitGroup,
         AccessibilityRole::RadioButton,
         AccessibilityRole::Status,
+        AccessibilityRole::Table,
+        AccessibilityRole::Row,
+        AccessibilityRole::Cell,
+        AccessibilityRole::ColumnHeader,
+        AccessibilityRole::Terminal,
+        AccessibilityRole::Calendar,
+        AccessibilityRole::ColorWell,
     ];
     assert_eq!(
         samples.len(),
-        25,
+        32,
         "one sample per variant of AccessibilityRole"
     );
     for (i, value) in samples.iter().enumerate() {
@@ -2545,5 +2935,704 @@ fn every_composite_variant_encodes_as_its_declaration_index() {
             ThemePreset::Aluminium,
         ],
         index_theme_preset,
+    );
+}
+
+// Wave 6 (protocol version 16).
+
+fn cell_key() -> CellKey {
+    CellKey::new(WidgetId(1), RowId(0), ColumnId(0), 0)
+}
+
+fn date_time() -> DateTime {
+    DateTime::new(Date::new(2026, 1, 15).unwrap(), Time::default())
+}
+
+fn index_table_semantics(value: &TableSemantics) -> u8 {
+    match value {
+        TableSemantics::List => 0,
+        TableSemantics::Table => 1,
+    }
+}
+
+fn index_table_selection(value: &TableSelection) -> u8 {
+    match value {
+        TableSelection::None => 0,
+        TableSelection::Single => 1,
+        TableSelection::Multiple => 2,
+    }
+}
+
+fn index_row_activation(value: &RowActivation) -> u8 {
+    match value {
+        RowActivation::DoubleClick => 0,
+        RowActivation::SingleClick => 1,
+    }
+}
+
+fn index_table_style(value: &TableStyle) -> u8 {
+    match value {
+        TableStyle::Plain => 0,
+        TableStyle::Sidebar => 1,
+        TableStyle::Pane => 2,
+    }
+}
+
+fn index_row_separators(value: &RowSeparators) -> u8 {
+    match value {
+        RowSeparators::None => 0,
+        RowSeparators::Lines => 1,
+        RowSeparators::Alternating => 2,
+    }
+}
+
+fn index_sort_direction(value: &SortDirection) -> u8 {
+    match value {
+        SortDirection::Ascending => 0,
+        SortDirection::Descending => 1,
+    }
+}
+
+fn index_table_icon(value: &TableIcon) -> u8 {
+    match value {
+        TableIcon::Icon(..) => 0,
+        TableIcon::Symbol(..) => 1,
+    }
+}
+
+fn index_cell_tone(value: &CellTone) -> u8 {
+    match value {
+        CellTone::Primary => 0,
+        CellTone::Secondary => 1,
+    }
+}
+
+fn index_hosted_placement(value: &HostedPlacement) -> u8 {
+    match value {
+        HostedPlacement::Trailing => 0,
+        HostedPlacement::Fill => 1,
+    }
+}
+
+fn index_row_edit(value: &RowEdit) -> u8 {
+    match value {
+        RowEdit::Splice { .. } => 0,
+        RowEdit::Move { .. } => 1,
+        RowEdit::Reset { .. } => 2,
+    }
+}
+
+fn index_anchor_rule(value: &AnchorRule) -> u8 {
+    match value {
+        AnchorRule::KeepTop => 0,
+        AnchorRule::KeepRow(..) => 1,
+        AnchorRule::KeepOffset => 2,
+        AnchorRule::Start => 3,
+        AnchorRule::StartIfAtStart => 4,
+    }
+}
+
+fn index_row_align(value: &RowAlign) -> u8 {
+    match value {
+        RowAlign::Nearest => 0,
+        RowAlign::Start => 1,
+        RowAlign::Center => 2,
+        RowAlign::End => 3,
+    }
+}
+
+fn index_row_step(value: &RowStep) -> u8 {
+    match value {
+        RowStep::Up => 0,
+        RowStep::Down => 1,
+        RowStep::PageUp(..) => 2,
+        RowStep::PageDown(..) => 3,
+        RowStep::Home => 4,
+        RowStep::End => 5,
+    }
+}
+
+fn index_select_intent(value: &SelectIntent) -> u8 {
+    match value {
+        SelectIntent::All => 0,
+        SelectIntent::Move { .. } => 1,
+        SelectIntent::ToggleLead => 2,
+    }
+}
+
+fn index_activation_targets(value: &ActivationTargets) -> u8 {
+    match value {
+        ActivationTargets::Row(..) => 0,
+        ActivationTargets::Ranges(..) => 1,
+    }
+}
+
+fn index_row_query(value: &RowQuery) -> u8 {
+    match value {
+        RowQuery::Id(..) => 0,
+        RowQuery::Name { .. } => 1,
+        RowQuery::Identifier { .. } => 2,
+    }
+}
+
+fn index_date_parts(value: &DateParts) -> u8 {
+    match value {
+        DateParts::Date => 0,
+        DateParts::Time => 1,
+        DateParts::TimeWithSeconds => 2,
+        DateParts::DateAndTime => 3,
+    }
+}
+
+fn index_date_style(value: &DateStyle) -> u8 {
+    match value {
+        DateStyle::Field => 0,
+        DateStyle::Calendar => 1,
+    }
+}
+
+fn index_color_update(value: &ColorUpdate) -> u8 {
+    match value {
+        ColorUpdate::Live => 0,
+        ColorUpdate::OnCommit => 1,
+    }
+}
+
+fn index_run_shape(value: &RunShape) -> u8 {
+    match value {
+        RunShape::Single => 0,
+        RunShape::Wide => 1,
+        RunShape::Cluster { .. } => 2,
+    }
+}
+
+fn index_cursor_shape(value: &CursorShape) -> u8 {
+    match value {
+        CursorShape::Block => 0,
+        CursorShape::Bar => 1,
+        CursorShape::Underline => 2,
+    }
+}
+
+fn index_cursor_patch(value: &CursorPatch) -> u8 {
+    match value {
+        CursorPatch::Unchanged => 0,
+        CursorPatch::Hidden => 1,
+        CursorPatch::At(..) => 2,
+    }
+}
+
+fn index_underline(value: &Underline) -> u8 {
+    match value {
+        Underline::None => 0,
+        Underline::Single => 1,
+        Underline::Double => 2,
+        Underline::Curly => 3,
+    }
+}
+
+fn index_ansi(value: &Ansi) -> u8 {
+    match value {
+        Ansi::Black => 0,
+        Ansi::Red => 1,
+        Ansi::Green => 2,
+        Ansi::Yellow => 3,
+        Ansi::Blue => 4,
+        Ansi::Magenta => 5,
+        Ansi::Cyan => 6,
+        Ansi::White => 7,
+        Ansi::BrightBlack => 8,
+        Ansi::BrightRed => 9,
+        Ansi::BrightGreen => 10,
+        Ansi::BrightYellow => 11,
+        Ansi::BrightBlue => 12,
+        Ansi::BrightMagenta => 13,
+        Ansi::BrightCyan => 14,
+        Ansi::BrightWhite => 15,
+    }
+}
+
+fn index_cell_color(value: &CellColor) -> u8 {
+    match value {
+        CellColor::Default => 0,
+        CellColor::Ansi(..) => 1,
+        CellColor::Indexed(..) => 2,
+        CellColor::Rgba(..) => 3,
+    }
+}
+
+fn index_cell_edit(value: &CellEdit) -> u8 {
+    match value {
+        CellEdit::Put { .. } => 0,
+        CellEdit::Clear { .. } => 1,
+        CellEdit::Scroll { .. } => 2,
+        CellEdit::Wrapped { .. } => 3,
+        CellEdit::Resize { .. } => 4,
+        CellEdit::Cursor(..) => 5,
+        CellEdit::ClearAll => 6,
+        CellEdit::ClearHistory => 7,
+        CellEdit::ReplaceHistory(..) => 8,
+        CellEdit::Title(..) => 9,
+        CellEdit::Echo => 10,
+    }
+}
+
+fn index_cell_pointer_action(value: &CellPointerAction) -> u8 {
+    match value {
+        CellPointerAction::Press(..) => 0,
+        CellPointerAction::Release(..) => 1,
+        CellPointerAction::Move { .. } => 2,
+    }
+}
+
+fn index_cell_input(value: &CellInput) -> u8 {
+    match value {
+        CellInput::Text(..) => 0,
+        CellInput::Key { .. } => 1,
+        CellInput::Paste(..) => 2,
+        CellInput::Pointer(..) => 3,
+        CellInput::Focus(..) => 4,
+    }
+}
+
+fn index_command_role_spec(value: &CommandRoleSpec) -> u8 {
+    match value {
+        CommandRoleSpec::Normal => 0,
+        CommandRoleSpec::Destructive => 1,
+        CommandRoleSpec::About => 2,
+        CommandRoleSpec::Settings => 3,
+        CommandRoleSpec::Quit => 4,
+    }
+}
+
+fn index_command_group_spec(value: &CommandGroupSpec) -> u8 {
+    match value {
+        CommandGroupSpec::App => 0,
+        CommandGroupSpec::File => 1,
+        CommandGroupSpec::Edit => 2,
+        CommandGroupSpec::View => 3,
+        CommandGroupSpec::Window => 4,
+        CommandGroupSpec::Help => 5,
+        CommandGroupSpec::Custom(..) => 6,
+    }
+}
+
+fn index_menu_entry_spec(value: &MenuEntrySpec) -> u8 {
+    match value {
+        MenuEntrySpec::Command(..) => 0,
+        MenuEntrySpec::Separator => 1,
+        MenuEntrySpec::Submenu { .. } => 2,
+    }
+}
+
+fn index_toolbar_item_role_spec(value: &ToolbarItemRoleSpec) -> u8 {
+    match value {
+        ToolbarItemRoleSpec::Command(..) => 0,
+        ToolbarItemRoleSpec::Search { .. } => 1,
+        ToolbarItemRoleSpec::FlexibleSpace => 2,
+        ToolbarItemRoleSpec::Separator => 3,
+        ToolbarItemRoleSpec::Choice { .. } => 4,
+    }
+}
+
+fn index_dismissal_spec(value: &DismissalSpec) -> u8 {
+    match value {
+        DismissalSpec::OutsideOrEscape => 0,
+        DismissalSpec::EscapeOnly => 1,
+        DismissalSpec::Explicit => 2,
+    }
+}
+
+#[test]
+fn every_wave6_variant_encodes_as_its_declaration_index() {
+    check(
+        "TableSemantics",
+        2,
+        &[TableSemantics::List, TableSemantics::Table],
+        index_table_semantics,
+    );
+    check(
+        "TableSelection",
+        3,
+        &[
+            TableSelection::None,
+            TableSelection::Single,
+            TableSelection::Multiple,
+        ],
+        index_table_selection,
+    );
+    check(
+        "RowActivation",
+        2,
+        &[RowActivation::DoubleClick, RowActivation::SingleClick],
+        index_row_activation,
+    );
+    check(
+        "TableStyle",
+        3,
+        &[TableStyle::Plain, TableStyle::Sidebar, TableStyle::Pane],
+        index_table_style,
+    );
+    check(
+        "RowSeparators",
+        3,
+        &[
+            RowSeparators::None,
+            RowSeparators::Lines,
+            RowSeparators::Alternating,
+        ],
+        index_row_separators,
+    );
+    check(
+        "SortDirection",
+        2,
+        &[SortDirection::Ascending, SortDirection::Descending],
+        index_sort_direction,
+    );
+    check(
+        "TableIcon",
+        2,
+        &[
+            TableIcon::Icon(Icon::ALL[0]),
+            TableIcon::Symbol(String::new()),
+        ],
+        index_table_icon,
+    );
+    check(
+        "CellTone",
+        2,
+        &[CellTone::Primary, CellTone::Secondary],
+        index_cell_tone,
+    );
+    check(
+        "HostedPlacement",
+        2,
+        &[HostedPlacement::Trailing, HostedPlacement::Fill],
+        index_hosted_placement,
+    );
+    check(
+        "RowEdit",
+        3,
+        &[
+            RowEdit::Splice {
+                at: 0,
+                removed: 0,
+                inserted: 0,
+            },
+            RowEdit::Move {
+                from: 0,
+                count: 0,
+                to: 0,
+            },
+            RowEdit::Reset {
+                count: 0,
+                held: Vec::new(),
+            },
+        ],
+        index_row_edit,
+    );
+    check(
+        "AnchorRule",
+        5,
+        &[
+            AnchorRule::KeepTop,
+            AnchorRule::KeepRow(RowId(0)),
+            AnchorRule::KeepOffset,
+            AnchorRule::Start,
+            AnchorRule::StartIfAtStart,
+        ],
+        index_anchor_rule,
+    );
+    check(
+        "RowAlign",
+        4,
+        &[
+            RowAlign::Nearest,
+            RowAlign::Start,
+            RowAlign::Center,
+            RowAlign::End,
+        ],
+        index_row_align,
+    );
+    check(
+        "RowStep",
+        6,
+        &[
+            RowStep::Up,
+            RowStep::Down,
+            RowStep::PageUp(1),
+            RowStep::PageDown(1),
+            RowStep::Home,
+            RowStep::End,
+        ],
+        index_row_step,
+    );
+    check(
+        "SelectIntent",
+        3,
+        &[
+            SelectIntent::All,
+            SelectIntent::Move {
+                step: RowStep::Up,
+                extend: false,
+            },
+            SelectIntent::ToggleLead,
+        ],
+        index_select_intent,
+    );
+    check(
+        "ActivationTargets",
+        2,
+        &[
+            ActivationTargets::Row(RowRef::new(0, None)),
+            ActivationTargets::Ranges(Vec::new()),
+        ],
+        index_activation_targets,
+    );
+    check(
+        "RowQuery",
+        3,
+        &[
+            RowQuery::Id(RowId(0)),
+            RowQuery::Name {
+                text: String::new(),
+                after: None,
+            },
+            RowQuery::Identifier {
+                text: String::new(),
+                after: None,
+            },
+        ],
+        index_row_query,
+    );
+    check(
+        "DateParts",
+        4,
+        &[
+            DateParts::Date,
+            DateParts::Time,
+            DateParts::TimeWithSeconds,
+            DateParts::DateAndTime,
+        ],
+        index_date_parts,
+    );
+    check(
+        "DateStyle",
+        2,
+        &[DateStyle::Field, DateStyle::Calendar],
+        index_date_style,
+    );
+    check(
+        "ColorUpdate",
+        2,
+        &[ColorUpdate::Live, ColorUpdate::OnCommit],
+        index_color_update,
+    );
+    check(
+        "RunShape",
+        3,
+        &[
+            RunShape::Single,
+            RunShape::Wide,
+            RunShape::Cluster { occupied: 1 },
+        ],
+        index_run_shape,
+    );
+    check(
+        "CursorShape",
+        3,
+        &[CursorShape::Block, CursorShape::Bar, CursorShape::Underline],
+        index_cursor_shape,
+    );
+    check(
+        "CursorPatch",
+        3,
+        &[
+            CursorPatch::Unchanged,
+            CursorPatch::Hidden,
+            CursorPatch::At(CellCursor::new(0, 0)),
+        ],
+        index_cursor_patch,
+    );
+    check(
+        "Underline",
+        4,
+        &[
+            Underline::None,
+            Underline::Single,
+            Underline::Double,
+            Underline::Curly,
+        ],
+        index_underline,
+    );
+    check(
+        "Ansi",
+        16,
+        &[
+            Ansi::Black,
+            Ansi::Red,
+            Ansi::Green,
+            Ansi::Yellow,
+            Ansi::Blue,
+            Ansi::Magenta,
+            Ansi::Cyan,
+            Ansi::White,
+            Ansi::BrightBlack,
+            Ansi::BrightRed,
+            Ansi::BrightGreen,
+            Ansi::BrightYellow,
+            Ansi::BrightBlue,
+            Ansi::BrightMagenta,
+            Ansi::BrightCyan,
+            Ansi::BrightWhite,
+        ],
+        index_ansi,
+    );
+    check(
+        "CellColor",
+        4,
+        &[
+            CellColor::Default,
+            CellColor::Ansi(Ansi::Red),
+            CellColor::Indexed(0),
+            CellColor::Rgba(Rgba::rgb(0, 0, 0)),
+        ],
+        index_cell_color,
+    );
+    check(
+        "CellEdit",
+        11,
+        &[
+            CellEdit::Put {
+                row: 0,
+                column: 0,
+                text: String::new(),
+                style: CellStyle::new(),
+            },
+            CellEdit::Clear {
+                row: 0,
+                first: 0,
+                end: 0,
+            },
+            CellEdit::Scroll {
+                top: 0,
+                bottom: 0,
+                by: 0,
+            },
+            CellEdit::Wrapped {
+                row: 0,
+                wrapped: false,
+            },
+            CellEdit::Resize {
+                columns: 0,
+                rows: 0,
+            },
+            CellEdit::Cursor(None),
+            CellEdit::ClearAll,
+            CellEdit::ClearHistory,
+            CellEdit::ReplaceHistory(Vec::new()),
+            CellEdit::Title(String::new()),
+            CellEdit::Echo,
+        ],
+        index_cell_edit,
+    );
+    check(
+        "CellPointerAction",
+        3,
+        &[
+            CellPointerAction::Press(PointerButton::Primary),
+            CellPointerAction::Release(PointerButton::Primary),
+            CellPointerAction::Move { held: None },
+        ],
+        index_cell_pointer_action,
+    );
+    check(
+        "CellInput",
+        5,
+        &[
+            CellInput::Text(String::new()),
+            CellInput::Key {
+                key: Key::Enter,
+                modifiers: Modifiers::NONE,
+            },
+            CellInput::Paste(String::new()),
+            CellInput::Pointer(CellPointer::new(
+                CellPointerAction::Move { held: None },
+                0,
+                0,
+                Modifiers::NONE,
+            )),
+            CellInput::Focus(true),
+        ],
+        index_cell_input,
+    );
+    check(
+        "CommandRoleSpec",
+        5,
+        &[
+            CommandRoleSpec::Normal,
+            CommandRoleSpec::Destructive,
+            CommandRoleSpec::About,
+            CommandRoleSpec::Settings,
+            CommandRoleSpec::Quit,
+        ],
+        index_command_role_spec,
+    );
+    check(
+        "CommandGroupSpec",
+        7,
+        &[
+            CommandGroupSpec::App,
+            CommandGroupSpec::File,
+            CommandGroupSpec::Edit,
+            CommandGroupSpec::View,
+            CommandGroupSpec::Window,
+            CommandGroupSpec::Help,
+            CommandGroupSpec::Custom(String::new()),
+        ],
+        index_command_group_spec,
+    );
+    check(
+        "MenuEntrySpec",
+        3,
+        &[
+            MenuEntrySpec::Command(String::new()),
+            MenuEntrySpec::Separator,
+            MenuEntrySpec::Submenu {
+                title: String::new(),
+                entries: Vec::new(),
+            },
+        ],
+        index_menu_entry_spec,
+    );
+    check(
+        "ToolbarItemRoleSpec",
+        5,
+        &[
+            ToolbarItemRoleSpec::Command(String::new()),
+            ToolbarItemRoleSpec::Search {
+                id: String::new(),
+                placeholder: String::new(),
+                text: String::new(),
+            },
+            ToolbarItemRoleSpec::FlexibleSpace,
+            ToolbarItemRoleSpec::Separator,
+            ToolbarItemRoleSpec::Choice {
+                id: String::new(),
+                options: Vec::new(),
+                selected: 0,
+            },
+        ],
+        index_toolbar_item_role_spec,
+    );
+    check(
+        "DismissalSpec",
+        3,
+        &[
+            DismissalSpec::OutsideOrEscape,
+            DismissalSpec::EscapeOnly,
+            DismissalSpec::Explicit,
+        ],
+        index_dismissal_spec,
     );
 }

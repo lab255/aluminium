@@ -6,6 +6,14 @@
 // batch (`AppEvent[]`). Enums are externally tagged: a unit variant
 // is its name, any other variant `{ Name: payload }`.
 
+export interface AccessibilityRange {
+  value: number;
+  min: number;
+  max: number;
+  step: number;
+  text: string;
+}
+
 export type AccessibilityRole =
   | 'Group'
   | 'Text'
@@ -31,12 +39,67 @@ export type AccessibilityRole =
   | 'Log'
   | 'SplitGroup'
   | 'RadioButton'
-  | 'Status';
+  | 'Status'
+  | 'Table'
+  | 'Row'
+  | 'Cell'
+  | 'ColumnHeader'
+  | 'Terminal'
+  | 'Calendar'
+  | 'ColorWell';
+
+export type AlertBehavior =
+  | 'Block'
+  | 'BlockApp'
+  | 'NonBlocking';
+
+export interface AlertButton {
+  title: string;
+  role: ButtonRole;
+}
+
+export interface AlertOptions {
+  style: AlertStyle;
+  title: string;
+  message: string;
+  buttons: AlertButton[];
+  behavior: AlertBehavior;
+  presentation: AlertPresentation;
+  suppression: AlertSuppression | null;
+}
 
 export type AlertPresentation =
   | 'Auto'
   | 'Native'
   | 'InWindow';
+
+export type AlertStyle =
+  | 'Informational'
+  | 'Warning'
+  | 'Critical';
+
+export interface AlertSuppression {
+  title: string;
+  checked: boolean;
+}
+
+export type Ansi =
+  | 'Black'
+  | 'Red'
+  | 'Green'
+  | 'Yellow'
+  | 'Blue'
+  | 'Magenta'
+  | 'Cyan'
+  | 'White'
+  | 'BrightBlack'
+  | 'BrightRed'
+  | 'BrightGreen'
+  | 'BrightYellow'
+  | 'BrightBlue'
+  | 'BrightMagenta'
+  | 'BrightCyan'
+  | 'BrightWhite';
 
 export type AppEvent =
   | { Node: {
@@ -53,6 +116,46 @@ export type AppEvent =
   } }
   | { Rejected: {
     error: OpError;
+  } }
+  | { Alert: {
+    id: number;
+    button: number | null;
+    suppressed: boolean;
+  } }
+  | { FileDialog: {
+    id: number;
+    paths: NativePath[];
+  } }
+  | { Dialog: {
+    id: number;
+    action: number | null;
+  } }
+  | { Command: {
+    id: string;
+    callback: CallbackId;
+    window: WindowId | null;
+  } }
+  | { CallbacksRetired: {
+    callbacks: CallbackId[];
+  } }
+  | { ToolbarSearch: {
+    window: WindowId;
+    item: string;
+    text: string;
+  } }
+  | { ToolbarChoice: {
+    window: WindowId;
+    item: string;
+    selected: number;
+  } }
+  | { ToastAction: {
+    window: WindowId;
+    id: string;
+    callback: CallbackId;
+  } }
+  | { Undeliverable: {
+    event: string;
+    error: string;
   } };
 
 export type Appearance =
@@ -71,6 +174,118 @@ export type ButtonStyle =
   | 'Plain'
   | 'Link';
 
+export type CallbackId = number;
+
+export type CellColor =
+  | 'Default'
+  | { Ansi: Ansi }
+  | { Indexed: number }
+  | { Rgba: Rgba };
+
+export interface CellCursor {
+  row: number;
+  column: number;
+  shape: CursorShape;
+  wide: boolean;
+  blink: boolean;
+}
+
+export type CellEdit =
+  | { Put: {
+    row: number;
+    column: number;
+    text: string;
+    style: CellStyle;
+  } }
+  | { Clear: {
+    row: number;
+    first: number;
+    end: number;
+  } }
+  | { Scroll: {
+    top: number;
+    bottom: number;
+    by: number;
+  } }
+  | { Wrapped: {
+    row: number;
+    wrapped: boolean;
+  } }
+  | { Resize: {
+    columns: number;
+    rows: number;
+  } }
+  | { Cursor: CellCursor | null }
+  | 'ClearAll'
+  | 'ClearHistory'
+  | { ReplaceHistory: CellLine[] }
+  | { Title: string }
+  | 'Echo';
+
+export interface CellFrame {
+  edits: CellEdit[];
+}
+
+export type CellInput =
+  | { Text: string }
+  | { Key: {
+    key: Key;
+    modifiers: Modifiers;
+  } }
+  | { Paste: string }
+  | { Pointer: CellPointer }
+  | { Focus: boolean };
+
+export interface CellKey {
+  table: WidgetId;
+  row: RowId;
+  column: ColumnId;
+  mount: number;
+}
+
+export interface CellLine {
+  runs: [string, CellStyle][];
+  wrapped: boolean;
+}
+
+export interface CellMetrics {
+  width: number;
+  height: number;
+  baseline: number;
+  font_size: number;
+}
+
+export interface CellPointer {
+  action: CellPointerAction;
+  row: number;
+  column: number;
+  modifiers: Modifiers;
+}
+
+export type CellPointerAction =
+  | { Press: PointerButton }
+  | { Release: PointerButton }
+  | { Move: {
+    held: PointerButton | null;
+  } };
+
+export interface CellRequest {
+  cell: CellKey;
+  factory: CallbackId;
+}
+
+export interface CellStyle {
+  foreground: CellColor;
+  background: CellColor;
+  bold: boolean;
+  dim: boolean;
+  italic: boolean;
+  underline: Underline;
+  strikethrough: boolean;
+  inverse: boolean;
+  hidden: boolean;
+}
+
 export type ColorSpec =
   | { Rgba: Rgba }
   | { Token: string }
@@ -80,9 +295,49 @@ export type ColorSpec =
     dark: Rgba;
   } };
 
+export type ColorUpdate =
+  | 'Live'
+  | 'OnCommit';
+
 export type ColorValue =
   | { Rgba: Rgba }
   | { System: SystemColor };
+
+export type ColumnId = number;
+
+export interface ColumnLayout {
+  id: string;
+  width: number;
+}
+
+export type CommandGroupSpec =
+  | 'App'
+  | 'File'
+  | 'Edit'
+  | 'View'
+  | 'Window'
+  | 'Help'
+  | { Custom: string };
+
+export type CommandRoleSpec =
+  | 'Normal'
+  | 'Destructive'
+  | 'About'
+  | 'Settings'
+  | 'Quit';
+
+export interface CommandSpec {
+  id: string;
+  title: string;
+  icon: Icon | null;
+  shortcut: Shortcut | null;
+  role: CommandRoleSpec;
+  enabled: boolean;
+  checked: boolean | null;
+  help: string;
+  confirm: AlertOptions | null;
+  callback: CallbackId;
+}
 
 export type CompositeKind = number;
 
@@ -115,6 +370,32 @@ export type CursorKind =
   | 'ResizeVertical'
   | 'NotAllowed';
 
+export type CursorShape =
+  | 'Block'
+  | 'Bar'
+  | 'Underline';
+
+export interface Date {
+  year: number;
+  month: number;
+  day: number;
+}
+
+export type DateParts =
+  | 'Date'
+  | 'Time'
+  | 'TimeWithSeconds'
+  | 'DateAndTime';
+
+export type DateStyle =
+  | 'Field'
+  | 'Calendar';
+
+export interface DateTime {
+  date: Date;
+  time: Time;
+}
+
 export type Density =
   | 'compact'
   | 'regular'
@@ -138,6 +419,21 @@ export interface DesignKit {
   contrast: Contrast;
 }
 
+export type DialogPresentation =
+  | 'Modal'
+  | 'Sheet';
+
+export interface DialogSpec {
+  title: string;
+  actions: AlertButton[];
+  dismissal: DismissalSpec;
+}
+
+export type DismissalSpec =
+  | 'OutsideOrEscape'
+  | 'EscapeOnly'
+  | 'Explicit';
+
 export type Easing =
   | 'linear'
   | 'ease_in'
@@ -157,6 +453,19 @@ export type FamilyId = string;
 export type Figures =
   | 'Proportional'
   | 'Tabular';
+
+export type FileDialogKind =
+  | 'Open'
+  | 'Save';
+
+export interface FileDialogOptions {
+  title: string;
+  allowed_extensions: string[];
+  default_filename: string | null;
+  multiple: boolean;
+  directories: boolean;
+  presentation: DialogPresentation;
+}
 
 export type FillRule =
   | 'NonZero'
@@ -182,9 +491,14 @@ export type FontFamily =
 
 export type FontSource =
   | { Bytes: number[] }
-  | { Path: string };
+  | { Path: NativePath };
 
 export type FontWeight = number;
+
+export interface GradientStop {
+  offset: number;
+  color: Rgba;
+}
 
 export type Icon =
   | 'Add'
@@ -304,7 +618,8 @@ export type Key =
   | 'End'
   | 'PageUp'
   | 'PageDown'
-  | { F: number };
+  | { F: number }
+  | 'Insert';
 
 export interface KitStroke {
   width: number;
@@ -326,10 +641,24 @@ export type LineJoin =
   | 'Round'
   | 'Bevel';
 
+export interface LinearGradient {
+  from: [number, number];
+  to: [number, number];
+  stops: GradientStop[];
+}
+
 export type Material =
   | 'Glass'
   | 'Sidebar'
   | 'Popover';
+
+export type MenuEntrySpec =
+  | { Command: string }
+  | 'Separator'
+  | { Submenu: {
+    title: string;
+    entries: MenuEntrySpec[];
+  } };
 
 export type MenuPresentation =
   | 'Auto'
@@ -343,6 +672,11 @@ export interface MotionStyle {
   speed: number;
   easing: Easing;
 }
+
+export type NativePath =
+  | { Utf8: string }
+  | { Unix: number[] }
+  | { Windows: number[] };
 
 export interface Neutral {
   hue: number;
@@ -378,6 +712,24 @@ export type NodeEventKind =
     url: string;
     reason: WebViewFailureReason;
     detail: string;
+  } }
+  | { Pointer: PointerEvent }
+  | { DateChanged: DateTime }
+  | { ColorChanged: {
+    color: Rgba;
+    committed: boolean;
+  } }
+  | { SortRequested: {
+    column: string;
+    direction: SortDirection;
+  } }
+  | { ColumnsChanged: ColumnLayout[] }
+  | { CellsWanted: CellRequest[] }
+  | { CellsReleased: CellKey[] }
+  | { CellInput: CellInput }
+  | { CellsResized: {
+    columns: number;
+    rows: number;
   } };
 
 export type NodeId = number;
@@ -403,7 +755,8 @@ export type NodeKind =
   | 'Surface'
   | 'SecureInput'
   | 'Shape'
-  | { Composite: CompositeKind };
+  | { Composite: CompositeKind }
+  | 'CellGrid';
 
 export type Op =
   | { CreateNode: {
@@ -469,6 +822,67 @@ export type Op =
     target: ThemeTarget;
     theme: ThemeSpec;
   } }
+  | { ShowAlert: {
+    id: number;
+    window: WindowId | null;
+    options: AlertOptions;
+  } }
+  | { ShowFileDialog: {
+    id: number;
+    window: WindowId;
+    kind: FileDialogKind;
+    options: FileDialogOptions;
+  } }
+  | { ShowDialog: {
+    id: number;
+    window: WindowId;
+    dialog: DialogSpec;
+    content: NodeId;
+  } }
+  | { CloseDialog: {
+    id: number;
+  } }
+  | { ShowToast: {
+    window: WindowId;
+    toast: ToastSpec;
+  } }
+  | { SetCommands: {
+    commands: CommandSpec[];
+    groups: [CommandGroupSpec, MenuEntrySpec[]][];
+    standard: StandardCommandsSpec;
+  } }
+  | { SetCommandState: {
+    command: string;
+    enabled: boolean;
+    checked: boolean | null;
+  } }
+  | { SetToolbar: {
+    window: WindowId;
+    items: ToolbarItemSpec[];
+  } }
+  | { SetContextMenu: {
+    id: NodeId;
+    entries: MenuEntrySpec[];
+  } }
+  | { SetWindowTitle: {
+    window: WindowId;
+    title: string;
+  } }
+  | { SetWindowAppearance: {
+    window: WindowId;
+    appearance: WindowAppearance;
+  } }
+  | { FocusWindow: {
+    window: WindowId;
+  } }
+  | { UpdateCells: {
+    id: NodeId;
+    frame: CellFrame;
+  } }
+  | { AttachCell: {
+    cell: CellKey;
+    content: NodeId;
+  } }
   | { RegisterFont: {
     family: string;
     source: FontSource;
@@ -510,6 +924,13 @@ export type OpError =
     slot: string;
   } }
   | { NeedsRuntime: NodeId }
+  | { UnknownCommand: string }
+  | { DuplicateRequest: number }
+  | { WrongKind: {
+    id: NodeId;
+    expected: NodeKind;
+  } }
+  | { Unsupported: string }
   | { Font: {
     family: string;
     reason: string;
@@ -545,7 +966,28 @@ export type PathCommand =
   } }
   | 'Close';
 
+export type PointerButton =
+  | 'Primary'
+  | 'Secondary'
+  | 'Middle';
+
+export interface PointerEvent {
+  id: WidgetId;
+  phase: PointerPhase;
+  x: number;
+  y: number;
+  button: PointerButton | null;
+  modifiers: Modifiers;
+  click_count: number;
+}
+
 export type PointerMask = number;
+
+export type PointerPhase =
+  | 'Down'
+  | 'Move'
+  | 'Up'
+  | 'Cancel';
 
 export type Prop =
   | { Text: string }
@@ -619,6 +1061,24 @@ export type Prop =
   | { Borderless: boolean }
   | { MaxRestarts: number }
   | { ScrollBars: ScrollBars }
+  | { TableModel: TableModel }
+  | { TableLook: TableLook | null }
+  | { TableActivates: boolean }
+  | { DateValue: DateTime }
+  | { DateLimits: {
+    min: DateTime | null;
+    max: DateTime | null;
+  } }
+  | { DateParts: DateParts }
+  | { DateStyle: DateStyle }
+  | { WellColor: Rgba }
+  | { WellAlpha: boolean }
+  | { WellUpdate: ColorUpdate }
+  | { Gradient: LinearGradient | null }
+  | { AccessibilityRange: AccessibilityRange | null }
+  | { CellMetrics: CellMetrics }
+  | { CellInput: boolean }
+  | { OptionAsMeta: boolean }
   | { Figures: Figures };
 
 export interface RadiusScale {
@@ -637,6 +1097,23 @@ export interface Rgba {
   b: number;
   a: number;
 }
+
+export type RowActivation =
+  | 'DoubleClick'
+  | 'SingleClick';
+
+export type RowId = number;
+
+export interface RowLook {
+  background: ColorValue;
+  title: ColorValue;
+  detail: ColorValue;
+}
+
+export type RowSeparators =
+  | 'None'
+  | 'Lines'
+  | 'Alternating';
 
 export type ScrollBars =
   | 'Auto'
@@ -667,6 +1144,10 @@ export interface Size {
   height: number;
 }
 
+export type SortDirection =
+  | 'Ascending'
+  | 'Descending';
+
 export interface SplitChange {
   id: WidgetId;
   sizes: number[];
@@ -680,6 +1161,12 @@ export interface SplitPane {
   collapsible: boolean;
   collapsed: boolean;
   role: PaneRole;
+}
+
+export interface StandardCommandsSpec {
+  edit: boolean;
+  window: boolean;
+  quit: boolean;
 }
 
 export type StandardMenuBar =
@@ -724,6 +1211,67 @@ export type SystemColor =
   | 'TextOnAccent'
   | 'SelectedContentText';
 
+export interface TableColumnSpec {
+  id: ColumnId;
+  title: string;
+  width: number;
+  min: number;
+  max: number | null;
+  align: TextAlign;
+  resizable: boolean;
+  sortable: boolean;
+}
+
+export interface TableLook {
+  background: ColorValue;
+  header: RowLook;
+  row: RowLook;
+  hovered: RowLook;
+  selected: RowLook;
+  selected_unfocused: RowLook;
+  disabled: RowLook;
+  alternate: RowLook;
+  separator: ColorValue;
+  separator_width: number;
+  border: ColorValue;
+  border_width: number;
+  corner_radius: number;
+  row_radius: number;
+}
+
+export interface TableModel {
+  semantics: TableSemantics;
+  columns: TableColumnSpec[];
+  header: boolean;
+  reorderable_columns: boolean;
+  selection: TableSelection;
+  activation: RowActivation;
+  style: TableStyle;
+  separators: RowSeparators;
+  row_height: number;
+  row_gap: number;
+  sort: TableSort | null;
+}
+
+export type TableSelection =
+  | 'None'
+  | 'Single'
+  | 'Multiple';
+
+export type TableSemantics =
+  | 'List'
+  | 'Table';
+
+export interface TableSort {
+  column: ColumnId;
+  direction: SortDirection;
+}
+
+export type TableStyle =
+  | 'Plain'
+  | 'Sidebar'
+  | 'Pane';
+
 export type TextAlign =
   | 'Start'
   | 'Center'
@@ -746,6 +1294,51 @@ export type ThemeTarget =
   | { Window: WindowId }
   | { Node: NodeId };
 
+export interface Time {
+  hour: number;
+  minute: number;
+  second: number;
+}
+
+export interface ToastActionSpec {
+  title: string;
+  callback: CallbackId;
+}
+
+export interface ToastSpec {
+  id: string;
+  message: string;
+  action: ToastActionSpec | null;
+  timeout_ms: number;
+}
+
+export type ToolbarItemRoleSpec =
+  | { Command: string }
+  | { Search: {
+    id: string;
+    placeholder: string;
+    text: string;
+  } }
+  | 'FlexibleSpace'
+  | 'Separator'
+  | { Choice: {
+    id: string;
+    options: [string, Icon | null][];
+    selected: number;
+  } };
+
+export interface ToolbarItemSpec {
+  role: ToolbarItemRoleSpec;
+  placement: ToolbarPlacement | null;
+}
+
+export type ToolbarPlacement =
+  | 'Navigation'
+  | 'Primary'
+  | 'Secondary'
+  | 'Principal'
+  | 'Search';
+
 export type Truncation =
   | 'None'
   | 'End'
@@ -759,6 +1352,12 @@ export interface TypeRamp {
   emphasis: FontWeight;
   relative_to_platform_body: boolean;
 }
+
+export type Underline =
+  | 'None'
+  | 'Single'
+  | 'Double'
+  | 'Curly';
 
 export type Value =
   | 'Null'

@@ -941,6 +941,12 @@ impl aluminium_core::PlatformMetrics for SharedMetrics {
     fn scroll_metrics(&self) -> aluminium_core::metrics::ScrollMetrics {
         self.0.scroll_metrics()
     }
+    fn calendar_locale(&self) -> aluminium_core::metrics::CalendarLocale {
+        self.0.calendar_locale()
+    }
+    fn local_now(&self) -> aluminium_core::protocol::DateTime {
+        self.0.local_now()
+    }
 }
 
 /// The core's default metrics ([`aluminium_core::DefaultMetrics`]) as

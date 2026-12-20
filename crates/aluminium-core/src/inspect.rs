@@ -31,6 +31,8 @@
 //! | System | [`simulate_backing_scale`](BackendTestDriver::simulate_backing_scale), [`simulate_appearance`](BackendTestDriver::simulate_appearance), [`simulate_environment`](BackendTestDriver::simulate_environment), [`simulate_reopen`](BackendTestDriver::simulate_reopen), [`simulate_quit_request`](BackendTestDriver::simulate_quit_request) |
 //! | Chrome | [`click_toolbar_item`](BackendTestDriver::click_toolbar_item), [`click_status_item`](BackendTestDriver::click_status_item), [`drag_split_divider`](BackendTestDriver::drag_split_divider) |
 //! | Readbacks | [`accessibility_tree`](BackendTestDriver::accessibility_tree), [`clipboard_text`](BackendTestDriver::clipboard_text) |
+//! | Tables and grids (wave 6) | [`table_rows`](BackendTestDriver::table_rows), [`table_selection`](BackendTestDriver::table_selection), [`scroll_table`](BackendTestDriver::scroll_table), [`cells`](BackendTestDriver::cells), [`cell_text`](BackendTestDriver::cell_text) |
+//! | Frames (wave 6) | [`presented`](BackendTestDriver::presented), [`frame_times`](BackendTestDriver::frame_times) |
 //!
 //! # Mapping from the wave 2 and 3 driver names
 //!
@@ -85,8 +87,9 @@
 //! `first_baseline` and `alignment_rect`.
 
 use crate::protocol::{
-    Appearance, ButtonStyle, ControlSize, CursorKind, Environment, Key, Modifiers, PointerButton,
-    Rect, StatusItemId, ToolbarItemId, Truncation, WidgetId, WidgetKind, WindowId, WindowInsets,
+    Appearance, ButtonStyle, CellCursor, CellSpan, ControlSize, CursorKind, Environment, Key,
+    Modifiers, PointerButton, Rect, RowId, RowRange, StatusItemId, ToolbarItemId, Truncation,
+    WidgetId, WidgetKind, WindowId, WindowInsets,
 };
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -610,6 +613,177 @@ pub trait BackendTestDriver {
     fn clipboard_text(&self) -> DriverResult<Option<String>> {
         Err(missing_hook("clipboard_text"))
     }
+
+    // ---- tables, grids and frames (wave 6) ------------------------------
+
+    /// The rows table `id` holds now, in index order: what it was given
+    /// with `PutRows` and has not released, and the height it keeps for
+    /// each.
+    fn table_rows(&self, id: WidgetId) -> DriverResult<Vec<TableRowSnapshot>> {
+        let _ = id;
+        Err(missing_hook("table_rows"))
+    }
+
+    /// Table `id`'s native selection: its ranges at the backend's revision
+    /// and its lead row.
+    fn table_selection(&self, id: WidgetId) -> DriverResult<TableSelectionSnapshot> {
+        let _ = id;
+        Err(missing_hook("table_selection"))
+    }
+
+    /// Scroll table `id` as the user would (a wheel or a drag of the scroll
+    /// bar, through the platform's events) until row `top` is at the top
+    /// edge of its viewport.
+    fn scroll_table(&mut self, id: WidgetId, top: u32) -> DriverResult {
+        let _ = (id, top);
+        Err(missing_hook("scroll_table"))
+    }
+
+    /// What cell grid `id` shows now: its viewport as the backend holds it.
+    fn cells(&self, id: WidgetId) -> DriverResult<CellsSnapshot> {
+        let _ = id;
+        Err(missing_hook("cells"))
+    }
+
+    /// The text cell grid `id` gives assistive technology: its lines
+    /// joined with `\n`, without trailing blanks.
+    fn cell_text(&self, id: WidgetId) -> DriverResult<String> {
+        let _ = id;
+        Err(missing_hook("cell_text"))
+    }
+
+    /// Each frame drawn of table or cell grid `id` since the last call, in
+    /// order: for a table, each visible row's id (or a placeholder), its
+    /// position and its title; for a grid, the revision shown.
+    fn presented(&mut self, id: WidgetId) -> DriverResult<Vec<PresentedFrame>> {
+        let _ = id;
+        Err(missing_hook("presented"))
+    }
+
+    /// The render duration and presentation time of each frame since the
+    /// last call (`WAVE6.md` §1.3). Reported by CI, never gated on.
+    fn frame_times(&mut self) -> DriverResult<Vec<FrameTime>> {
+        Err(missing_hook("frame_times"))
+    }
+}
+
+/// A row a table holds, for [`BackendTestDriver::table_rows`].
+#[derive(Clone, PartialEq, Debug)]
+#[non_exhaustive]
+pub struct TableRowSnapshot {
+    pub index: u32,
+    pub id: RowId,
+    pub height: f32,
+    /// The first cell's title.
+    pub title: String,
+}
+
+impl TableRowSnapshot {
+    pub fn new(index: u32, id: RowId, height: f32, title: impl Into<String>) -> Self {
+        Self {
+            index,
+            id,
+            height,
+            title: title.into(),
+        }
+    }
+}
+
+/// A table's native selection, for [`BackendTestDriver::table_selection`].
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+#[non_exhaustive]
+pub struct TableSelectionSnapshot {
+    pub revision: u64,
+    pub ranges: Vec<RowRange>,
+    pub lead: Option<u32>,
+}
+
+impl TableSelectionSnapshot {
+    pub fn new(revision: u64, ranges: Vec<RowRange>, lead: Option<u32>) -> Self {
+        Self {
+            revision,
+            ranges,
+            lead,
+        }
+    }
+}
+
+/// A cell grid's viewport as the backend holds it, for
+/// [`BackendTestDriver::cells`].
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+#[non_exhaustive]
+pub struct CellsSnapshot {
+    /// The revision shown.
+    pub revision: Option<u64>,
+    /// Columns, rows.
+    pub size: (u16, u16),
+    pub top_line: u64,
+    /// Each row's text, a wide character once, blanks as spaces.
+    pub rows: Vec<String>,
+    /// Each row's paint id per cell.
+    pub paints: Vec<Vec<u32>>,
+    pub cursor: Option<CellCursor>,
+    pub selection: Vec<CellSpan>,
+}
+
+/// One visible row of a [`PresentedFrame`].
+#[derive(Clone, PartialEq, Debug)]
+#[non_exhaustive]
+pub struct PresentedRow {
+    pub index: u32,
+    /// `None`: a placeholder was drawn.
+    pub id: Option<RowId>,
+    /// The row's top, from the viewport's top edge.
+    pub y: f64,
+    pub height: f32,
+    /// The first cell's title as drawn; empty for a placeholder.
+    pub title: String,
+}
+
+impl PresentedRow {
+    pub fn new(
+        index: u32,
+        id: Option<RowId>,
+        y: f64,
+        height: f32,
+        title: impl Into<String>,
+    ) -> Self {
+        Self {
+            index,
+            id,
+            y,
+            height,
+            title: title.into(),
+        }
+    }
+}
+
+/// One drawn frame of a table or cell grid, for
+/// [`BackendTestDriver::presented`].
+#[derive(Clone, PartialEq, Debug, Default)]
+#[non_exhaustive]
+pub struct PresentedFrame {
+    /// A table's visible rows, top to bottom.
+    pub rows: Vec<PresentedRow>,
+    /// A grid's revision shown.
+    pub revision: Option<u64>,
+}
+
+/// One frame's timing, for [`BackendTestDriver::frame_times`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub struct FrameTime {
+    /// UI-thread time from the start to the end of the frame's work, the
+    /// core's included.
+    pub render: Duration,
+    /// When it reached the screen, from the driver's start.
+    pub presented: Duration,
+}
+
+impl FrameTime {
+    pub const fn new(render: Duration, presented: Duration) -> Self {
+        Self { render, presented }
+    }
 }
 
 #[cfg(test)]
@@ -656,6 +830,21 @@ mod tests {
             .unwrap_err()
             .contains("`respond_to_next_alert`"));
         assert_eq!(bare.window_snapshot(w), None);
+        // Wave 6's readbacks refuse by name too.
+        let t = WidgetId(1);
+        assert!(bare.table_rows(t).unwrap_err().contains("`table_rows`"));
+        assert!(bare
+            .table_selection(t)
+            .unwrap_err()
+            .contains("`table_selection`"));
+        assert!(bare
+            .scroll_table(t, 0)
+            .unwrap_err()
+            .contains("`scroll_table`"));
+        assert!(bare.cells(t).unwrap_err().contains("`cells`"));
+        assert!(bare.cell_text(t).unwrap_err().contains("`cell_text`"));
+        assert!(bare.presented(t).unwrap_err().contains("`presented`"));
+        assert!(bare.frame_times().unwrap_err().contains("`frame_times`"));
         assert_eq!(bare.capture(w), None);
         assert_eq!(bare.snapshot_fields(), SnapshotFields::NONE);
         // The default `run_for` returns once the time is up.

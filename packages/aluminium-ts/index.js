@@ -480,7 +480,7 @@ export function registerFont(family, source, options = {}) {
     // Hosts that know the entry module resolve a relative path against it
     // (`alu run` does so natively).
     const h = host();
-    wire = { Path: typeof h.resolvePath === 'function' ? h.resolvePath(source) : source };
+    wire = { Path: { Utf8: typeof h.resolvePath === 'function' ? h.resolvePath(source) : source } };
   } else if (source instanceof Uint8Array || source instanceof ArrayBuffer) {
     wire = { Bytes: Array.from(source instanceof ArrayBuffer ? new Uint8Array(source) : source) };
   } else {

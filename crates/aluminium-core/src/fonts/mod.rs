@@ -186,7 +186,8 @@ impl fmt::Debug for FontSource {
 #[serde(rename = "FontSource")]
 enum WireFontSource {
     Bytes(Vec<u8>),
-    Path(String),
+    /// Lossless, as file-dialog paths are (`NativePath`).
+    Path(crate::tree::NativePath),
 }
 
 #[cfg(feature = "wire")]
@@ -194,7 +195,9 @@ impl serde::Serialize for FontSource {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         match self {
             FontSource::Bytes(bytes) => WireFontSource::Bytes(bytes.to_vec()),
-            FontSource::Path(path) => WireFontSource::Path(path.to_string_lossy().into_owned()),
+            FontSource::Path(path) => {
+                WireFontSource::Path(crate::tree::NativePath::from_path(path))
+            }
         }
         .serialize(s)
     }
@@ -205,7 +208,7 @@ impl<'de> serde::Deserialize<'de> for FontSource {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         Ok(match WireFontSource::deserialize(d)? {
             WireFontSource::Bytes(bytes) => FontSource::Bytes(Arc::from(bytes)),
-            WireFontSource::Path(path) => FontSource::Path(PathBuf::from(path)),
+            WireFontSource::Path(path) => FontSource::Path(path.to_path_buf()),
         })
     }
 }

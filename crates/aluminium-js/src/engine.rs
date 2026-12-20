@@ -808,13 +808,10 @@ impl Engine {
         }
         let dispatch = self.runtime.borrow().as_ref().map(|r| r.dispatch.clone());
         let Some(dispatch) = dispatch else { return };
-        let json = match serde_json::to_string(&events) {
-            Ok(json) => json,
-            Err(error) => {
-                self.report("cannot encode an event batch", &error.to_string());
-                return;
-            }
-        };
+        // Never drops the batch: an event that cannot be encoded arrives as
+        // an `Undeliverable` naming it. The encoder writes JSON, so UTF-8.
+        let json = aluminium_capi::encode_events(aluminium_capi::ALU_FORMAT_JSON, &events);
+        let json = String::from_utf8(json).unwrap_or_default();
         if let Err(message) = self.call_js::<(String,), ()>(&dispatch, (json,)) {
             self.report("uncaught error while dispatching events", &message);
         }

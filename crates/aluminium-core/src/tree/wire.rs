@@ -623,6 +623,10 @@ mod style {
 
 #[cfg(test)]
 mod tags;
+#[cfg(test)]
+mod wave6;
+#[cfg(test)]
+mod wave6_payloads;
 
 #[cfg(test)]
 mod tests {
@@ -731,7 +735,7 @@ mod tests {
                 "110205",
             ),
             // Version 17: SetProp(1) id 2, Prop::FontFamily(24) Named(3)
-            // by name "Ab"; Prop::Figures(68 = 0x44) Tabular(1).
+            // by name "Ab"; Prop::Figures(83 = 0x53) Tabular(1).
             (
                 encode(&vec![
                     Op::SetProp {
@@ -744,10 +748,10 @@ mod tests {
                     },
                 ])
                 .unwrap(),
-                "11020102180302416201024401",
+                "11020102180302416201025301",
             ),
-            // RegisterFont(15) "F", FontSource::Bytes(0) [1, 2], figures
-            // Some(1) Tabular(1); Path(1) "p", None(0).
+            // RegisterFont(29 = 0x1d) "F", FontSource::Bytes(0) [1, 2], figures
+            // Some(1) Tabular(1); Path(1) NativePath::Utf8(0) "p", None(0).
             (
                 encode(&vec![
                     Op::RegisterFont {
@@ -762,9 +766,9 @@ mod tests {
                     },
                 ])
                 .unwrap(),
-                "11020f01460002010201010f014601017000",
+                "11021d01460002010201011d01460100017000",
             ),
-            // AppEvent::Rejected(3), OpError::Font(19) "F" "x".
+            // AppEvent::Rejected(3), OpError::Font(23 = 0x17) "F" "x".
             (
                 encode(&AppEvent::Rejected {
                     error: OpError::Font {
@@ -773,7 +777,7 @@ mod tests {
                     },
                 })
                 .unwrap(),
-                "11031301460178",
+                "11031701460178",
             ),
         ];
         for (bytes, want) in cases {
@@ -1756,11 +1760,14 @@ mod tests {
             (EventMask::ACTIVATED, 1 << 10),
             (EventMask::DISMISSED, 1 << 11),
             (EventMask::CONTENT, 1 << 12),
+            (EventMask::POINTER, 1 << 13),
+            (EventMask::ROWS, 1 << 14),
+            (EventMask::CELLS, 1 << 15),
         ];
         for (mask, bit) in bits {
             assert_eq!(mask.0, bit);
         }
-        assert_eq!(EventMask::ALL.0, (1 << 13) - 1);
+        assert_eq!(EventMask::ALL.0, (1 << 16) - 1);
         assert_eq!(EventMask::NONE.0, 0);
     }
 

@@ -672,12 +672,12 @@ fn a_c_client_registers_fonts_by_path_and_by_bytes() {
         .expect("the interim font");
     let app = new_app(ALU_FORMAT_JSON);
     let batch = serde_json::json!([
-        {"RegisterFont": {"family": "C Typable", "source": {"Path": font}, "figures": null}}
+        {"RegisterFont": {"family": "C Typable", "source": {"Path": {"Utf8": font}}, "figures": null}}
     ]);
     assert_eq!(apply(app, batch.to_string().as_bytes()), AluStatus::Ok);
     assert!(is_registered(FamilyId::new("C Typable")));
     let missing = serde_json::json!([
-        {"RegisterFont": {"family": "C Missing", "source": {"Path": "/nowhere/x.ttf"}, "figures": null}}
+        {"RegisterFont": {"family": "C Missing", "source": {"Path": {"Utf8": "/nowhere/x.ttf"}}, "figures": null}}
     ]);
     assert_eq!(apply(app, missing.to_string().as_bytes()), AluStatus::Op);
     assert!(
