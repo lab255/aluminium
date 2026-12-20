@@ -315,6 +315,15 @@ fn sent_on_create(mut props: Vec<Prop>) -> Vec<Prop> {
     props
 }
 
+/// Whether `prop`, set before its widget's `Create` is sent, changes
+/// nothing the `Create` says: the default figures where no figures were
+/// asked for (a theme's text style sets them on every label; see
+/// [`sent_on_create`]).
+fn redundant_on_create(create: &[Prop], prop: &Prop) -> bool {
+    *prop == Prop::Figures(crate::protocol::Figures::Proportional)
+        && !create.iter().any(|p| matches!(p, Prop::Figures(_)))
+}
+
 /// The weight a label is measured at, from its props (`FontWeight`
 /// supersedes `Bold`; `fallback` when it has neither), at least bold when
 /// the builder reserves bold metrics.
@@ -1235,7 +1244,9 @@ impl Tree {
         };
         let Some(id) = widget else {
             // Not created yet: the prop goes into the `Create`.
-            merge(&mut self.nodes[key].create_props, prop, reselect);
+            if !redundant_on_create(&self.nodes[key].create_props, &prop) {
+                merge(&mut self.nodes[key].create_props, prop, reselect);
+            }
             return;
         };
         // A surface is sent at most half its laid-out shorter side as a
@@ -1247,7 +1258,9 @@ impl Tree {
         // fully-specified Create.
         if let Some(&idx) = self.pending_creates.get(&id) {
             if let Mutation::Create { props, .. } = &mut self.mutations[idx] {
-                merge(props, prop, reselect);
+                if !redundant_on_create(props, &prop) {
+                    merge(props, prop, reselect);
+                }
                 return;
             }
         }
