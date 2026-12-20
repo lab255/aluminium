@@ -90,7 +90,18 @@ fn drawn(hwnd: HWND) -> (String, String, i32) {
 }
 
 fn measurer() -> Win32Measurer {
-    Win32Measurer::new(ui_font_face(), Rc::new(Cell::new(96))).expect("a measurer")
+    measurer_at(96)
+}
+
+/// A measurer at `dpi`, as the backend's measures for a window there.
+fn measurer_at(dpi: u32) -> Win32Measurer {
+    Win32Measurer::new(ui_font_face(), Rc::new(Cell::new(dpi))).expect("a measurer")
+}
+
+/// The DPI of the driver's (first) window: the runner's may not be 96.
+fn window_dpi(driver: &super::driver::Win32TestDriver) -> u32 {
+    let st = driver.session().shared.state.borrow();
+    st.windows.values().next().map_or(96, |w| w.dpi)
 }
 
 #[test]
@@ -134,7 +145,7 @@ fn a_registered_family_draws_in_its_static_faces() {
 
     // The measurer measures in the same face, so the frame holds the text:
     // the frames differ by what the measurer says the faces differ by.
-    let gdi = measurer();
+    let gdi = measurer_at(window_dpi(&driver));
     let style = |family| TextStyle::new(13.0).family(family);
     let system = gdi.measure(TEXT, &style(FontFamily::System), None);
     let registered = gdi.measure(TEXT, &style(typable), None);
@@ -157,7 +168,8 @@ fn a_registered_family_draws_in_its_static_faces() {
 }
 
 /// GDI's advances are hinted to whole pixels and the headless measurer's
-/// are not, so they agree within 2 pt and 3% wide. Heights differ by the
+/// are not, so they agree within 3 pt and 5% wide (hinting moves small
+/// sizes most: 4% at 11 pt). Heights differ by the
 /// font: GDI's line is the face's usWinAscent + usWinDescent (1.6 em in
 /// the interim build), the headless measurer's, like Core Text's and
 /// Pango's, its typographic line (1.25 em). Layout follows the native
@@ -179,7 +191,7 @@ fn headless_and_gdi_agree_on_a_registered_family() {
                 let style = TextStyle::new(size).bold(bold).family(typable);
                 let headless = HeuristicMeasurer.measure(text, &style, None);
                 let native = gdi.measure(text, &style, None);
-                let tolerance = 2.0f32.max(native.width * 0.03);
+                let tolerance = 3.0f32.max(native.width * 0.05);
                 assert!(
                     (headless.width - native.width).abs() <= tolerance,
                     "{text:?} at {size} bold {bold}: headless {headless:?}, GDI {native:?}"
@@ -215,7 +227,10 @@ fn an_unknown_family_draws_and_measures_in_the_ui_face() {
 fn registering_after_mount_switches_the_font_and_re_lays_out() {
     let _serial = serial();
     let late = FontFamily::named("Late Win Sans");
-    let mut driver = start(window(move || Text::new(TEXT).font_family(late).into()));
+    // In a row, so the label keeps its natural width.
+    let mut driver = start(window(move || {
+        Row::new().child(Text::new(TEXT).font_family(late)).into()
+    }));
     let id = nth(&driver, WidgetKind::Label, 0);
     let before = driver.snapshot(id).unwrap().frame.width;
     assert_eq!(
