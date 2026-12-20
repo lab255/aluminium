@@ -301,7 +301,7 @@ pub(super) fn apply_line_height(entry: &WidgetEntry) {
     paragraph.setAlignment(field.alignment());
     paragraph.setLineBreakMode(field.lineBreakMode());
     let font = field.font().unwrap_or_else(|| {
-        crate::measure::system_font(entry.font_size, entry.weight, entry.family)
+        crate::measure::system_font(entry.font_size, entry.weight, entry.family, entry.figures)
     });
     let color = field.textColor().unwrap_or_else(NSColor::labelColor);
     // SAFETY: AppKit's attribute-name constants.

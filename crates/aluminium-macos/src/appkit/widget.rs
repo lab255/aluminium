@@ -111,6 +111,8 @@ pub(super) struct WidgetEntry {
     /// A label's `LineHeight` multiple (`text::apply_line_height`).
     pub(super) line_height: Option<f32>,
     pub(super) family: aluminium_core::FontFamily,
+    /// `Prop::Figures`: proportional or tabular digits.
+    pub(super) figures: aluminium_core::Figures,
     /// A programmatic `Text` that arrived while an input method was
     /// composing in this text input, secure input or text area. Writing it
     /// then would destroy the composition, so it waits for the composition
@@ -289,6 +291,7 @@ impl Shared {
             weight: aluminium_core::FontWeight::REGULAR,
             line_height: None,
             family: aluminium_core::FontFamily::System,
+            figures: aluminium_core::Figures::Proportional,
             deferred_text: None,
             has_a11y_help: false,
             tooltip: None,
@@ -683,6 +686,10 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
             entry.family = family;
             update_font(entry);
         }
+        Prop::Figures(figures) => {
+            entry.figures = figures;
+            update_font(entry);
+        }
         prop @ (Prop::Text(_)
         | Prop::LineLimit(_)
         | Prop::Truncation(_)
@@ -881,6 +888,7 @@ pub(super) fn update_font(entry: &mut WidgetEntry) {
             entry.font_size,
             entry.weight,
             entry.family,
+            entry.figures,
         )));
         return;
     }
@@ -888,7 +896,7 @@ pub(super) fn update_font(entry: &mut WidgetEntry) {
     // group's rows change size with it, so they are re-placed too.
     match &entry.widget {
         NativeWidget::RadioGroup { buttons, .. } => {
-            let font = system_font(entry.font_size, entry.weight, entry.family);
+            let font = system_font(entry.font_size, entry.weight, entry.family, entry.figures);
             for button in buttons {
                 button.setFont(Some(&font));
             }
@@ -905,6 +913,7 @@ pub(super) fn update_font(entry: &mut WidgetEntry) {
                 entry.font_size,
                 entry.weight,
                 entry.family,
+                entry.figures,
             )));
             // The field's natural bezel height tracks the font; re-center
             // the halves so the new height takes effect without a frame
@@ -919,6 +928,7 @@ pub(super) fn update_font(entry: &mut WidgetEntry) {
             entry.font_size,
             entry.weight,
             entry.family,
+            entry.figures,
         )));
     }
     text::apply_line_height(entry);
