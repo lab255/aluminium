@@ -183,7 +183,7 @@ fn check_placeholder(driver: &Win32TestDriver, edit: HWND, palette: Palette, wha
 }
 
 /// R5-W19: a text field's placeholder takes the palette's placeholder
-/// colour (`TextFillColorSecondary`; `GrayText` in a contrast theme), not
+/// colour (`TextFillColorSecondary`; `WindowText` in a contrast theme), not
 /// the cue banner's #575757, which was 1.6:1 to 1.9:1 on a dark field. The
 /// cue banner is still the field's placeholder for UI Automation.
 #[test]
@@ -275,8 +275,23 @@ fn a_disabled_fields_placeholder_is_dimmer_than_an_enabled_ones() {
             let (ink, ratio) = strongest(w, &pixels, r, fill);
             (ink, ratio, fill)
         };
-        let (_, on, _) = ink(enabled);
+        let (on_ink, on, on_fill) = ink(enabled);
         let (got, off, fill) = ink(disabled);
+        if palette == Palette::HighContrast {
+            // W6-S2b: painted, the enabled placeholder is WindowText and
+            // the disabled one GrayText.
+            use windows::Win32::Graphics::Gdi::{COLOR_GRAYTEXT, COLOR_WINDOWTEXT};
+            let text = super::widgets::composite(sys_color(COLOR_WINDOWTEXT), on_fill);
+            let gray = super::widgets::composite(sys_color(COLOR_GRAYTEXT), fill);
+            assert!(
+                near(on_ink, text, 24),
+                "the enabled placeholder is {on_ink:?}, want WindowText {text:?}"
+            );
+            assert!(
+                near(got, gray, 24),
+                "the disabled placeholder is {got:?}, want GrayText {gray:?}"
+            );
+        }
         let want = super::widgets::composite(super::placeholder::disabled_color(palette), fill);
         assert!(
             near(got, want, 24),
@@ -310,17 +325,29 @@ fn a_disabled_fields_placeholder_is_dimmer_than_an_enabled_ones() {
     assert!(driver.take_error().is_none());
 }
 
-/// R5-W18, R5-W19: under a contrast theme the divider and the placeholder
-/// are the theme's `GrayText`, which a contrast theme sets apart from its
-/// `Window` colour.
+/// R5-W18, R5-W19, W6-S2b: under a contrast theme the divider and a
+/// disabled field's placeholder are the theme's `GrayText`, which a
+/// contrast theme sets apart from its `Window` colour; an enabled field's
+/// placeholder is `WindowText`, as the Fluent preset's `Placeholder` token
+/// resolves there (GrayText is the theme's disabled text). The command
+/// bar's search field paints the same pair.
 #[test]
 fn a_contrast_theme_draws_dividers_and_placeholders_in_gray_text() {
-    use windows::Win32::Graphics::Gdi::COLOR_GRAYTEXT;
+    use windows::Win32::Graphics::Gdi::{COLOR_GRAYTEXT, COLOR_WINDOWTEXT};
     let gray = sys_color(COLOR_GRAYTEXT);
-    assert_eq!(super::divider::stroke(Palette::HighContrast), gray);
-    assert_eq!(super::placeholder::color(Palette::HighContrast), gray);
-    assert_eq!(
-        super::placeholder::disabled_color(Palette::HighContrast),
-        gray
-    );
+    let text = sys_color(COLOR_WINDOWTEXT);
+    let hc = Palette::HighContrast;
+    assert_eq!(super::divider::stroke(hc), gray);
+    assert_eq!(super::placeholder::color(hc), text);
+    assert_eq!(super::placeholder::color_for(hc, true), text);
+    assert_eq!(super::placeholder::disabled_color(hc), gray);
+    assert_eq!(super::placeholder::color_for(hc, false), gray);
+    for (enabled, want) in [(true, text), (false, gray)] {
+        let [fill, _, placeholder] = super::command_bar::field_colors(hc, false, false, enabled);
+        assert_eq!(
+            placeholder,
+            super::widgets::composite(want, fill),
+            "the search field's placeholder, enabled {enabled}"
+        );
+    }
 }
