@@ -301,6 +301,14 @@ pub struct Components {
 }
 
 impl Components {
+    /// `make()`'s table on the heap, for [`Theme::components`](super::Theme::components).
+    /// Out of line, so the table is built in a frame that is gone before
+    /// the theme being assembled goes on (wave 6 S1).
+    #[inline(never)]
+    pub(crate) fn boxed(make: fn() -> Components) -> Box<Components> {
+        Box::new(make())
+    }
+
     /// The standard component table, written against colour and metric
     /// tokens only, so every theme and design kit restyles it through its
     /// tokens. Used by every built-in theme.

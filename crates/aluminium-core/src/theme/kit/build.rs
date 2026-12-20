@@ -198,7 +198,7 @@ pub(super) fn build(kit: &DesignKit, platform: Platform) -> Theme {
         type_scale: type_scale(kit, &p),
         metrics: metrics(kit, &p),
         motion: motion(&p),
-        components: components(),
+        components: crate::theme::Components::boxed(components),
         control_style: ControlStyle::Themed,
         layout: layout(&p, min_hit_target),
         // A kit changes appearance, not behaviour (DESIGN_SYSTEM.md §2.4).
