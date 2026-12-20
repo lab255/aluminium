@@ -45,6 +45,7 @@ mod apply;
 pub mod composite;
 mod events;
 pub(crate) mod layout_pass;
+mod native_path;
 pub(crate) mod order;
 pub(crate) mod snapping;
 mod spec;
@@ -66,6 +67,7 @@ use crate::view::ElementKind;
 use std::fmt;
 use std::path::PathBuf;
 
+pub use native_path::NativePath;
 pub use spec::{
     CallbackId, CellRequest, ColumnLayout, CommandGroupSpec, CommandRoleSpec, CommandSpec,
     DialogSpec, DismissalSpec, MenuEntrySpec, StandardCommandsSpec, ToastActionSpec, ToastSpec,
@@ -712,8 +714,13 @@ pub enum AppEvent {
         suppressed: bool,
     },
     /// The file panel of [`Op::ShowFileDialog`] `id` closed; no paths:
-    /// cancelled.
-    FileDialog { id: u64, paths: Vec<PathBuf> },
+    /// cancelled. Each path crosses the wire as a [`NativePath`], so a
+    /// file name that is not valid Unicode arrives intact.
+    FileDialog {
+        id: u64,
+        #[cfg_attr(feature = "wire", serde(with = "native_path::paths"))]
+        paths: Vec<PathBuf>,
+    },
     /// The dialog of [`Op::ShowDialog`] `id` closed: the chosen action's
     /// index (`None`: dismissed without one).
     Dialog { id: u64, action: Option<usize> },
@@ -746,6 +753,47 @@ pub enum AppEvent {
         id: String,
         callback: CallbackId,
     },
+    /// An event the encoder could not encode, delivered in its place so the
+    /// rest of its batch still arrives: `event` names its variant
+    /// (`"FileDialog"`, ...) and `error` says why. A binding should log it:
+    /// it is a bug in the core.
+    Undeliverable { event: String, error: String },
+}
+
+impl AppEvent {
+    /// The variant's name, as in its `Debug` output (`"FileDialog"`).
+    pub fn variant_name(&self) -> String {
+        let debug = format!("{self:?}");
+        debug
+            .split([' ', '{', '('])
+            .next()
+            .unwrap_or_default()
+            .to_owned()
+    }
+
+    /// `events` with every event that `encodes` refuses replaced by an
+    /// [`AppEvent::Undeliverable`] naming it and the error, so one event
+    /// that cannot be encoded never costs its batch. Borrows when every
+    /// event encodes.
+    pub fn deliverable<E: std::fmt::Display>(
+        events: &[AppEvent],
+        mut encodes: impl FnMut(&AppEvent) -> Result<(), E>,
+    ) -> std::borrow::Cow<'_, [AppEvent]> {
+        let failures: Vec<(usize, String)> = events
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| encodes(e).err().map(|err| (i, err.to_string())))
+            .collect();
+        if failures.is_empty() {
+            return std::borrow::Cow::Borrowed(events);
+        }
+        let mut out = events.to_vec();
+        for (i, error) in failures {
+            let event = out[i].variant_name();
+            out[i] = AppEvent::Undeliverable { event, error };
+        }
+        std::borrow::Cow::Owned(out)
+    }
 }
 
 /// What happened to a node. See the matching [`Event`] variants.

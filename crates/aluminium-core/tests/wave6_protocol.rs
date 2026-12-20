@@ -314,3 +314,36 @@ fn shell_mirrors_round_trip() {
         assert_eq!(Dismissal::from(DismissalSpec::from(d)), d);
     }
 }
+
+/// One event that cannot be encoded is delivered as an `Undeliverable`
+/// naming it; the rest of the batch is untouched, and a batch that encodes
+/// is borrowed as it is.
+#[test]
+fn an_unencodable_event_is_replaced_not_dropped() {
+    let events = vec![
+        AppEvent::Timer { id: 1 },
+        AppEvent::FileDialog {
+            id: 2,
+            paths: vec!["/x".into()],
+        },
+        AppEvent::Timer { id: 3 },
+    ];
+    let refuse_dialogs = |e: &AppEvent| match e {
+        AppEvent::FileDialog { .. } => Err("cannot encode a path"),
+        _ => Ok(()),
+    };
+    let out = AppEvent::deliverable(&events, refuse_dialogs);
+    assert_eq!(
+        out.as_ref(),
+        [
+            AppEvent::Timer { id: 1 },
+            AppEvent::Undeliverable {
+                event: "FileDialog".into(),
+                error: "cannot encode a path".into(),
+            },
+            AppEvent::Timer { id: 3 },
+        ]
+    );
+    let all = AppEvent::deliverable(&events, |_| Ok::<(), &str>(()));
+    assert!(matches!(all, std::borrow::Cow::Borrowed(_)));
+}
