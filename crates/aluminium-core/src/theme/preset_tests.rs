@@ -757,4 +757,17 @@ fn the_fluent_preset_asked_for_high_contrast_follows_the_os_contrast_theme() {
         macos.resolves_high(false),
         "macOS' increased contrast is the app's to ask for"
     );
+    // An explicit Standard is the app's override: it opts out of the OS
+    // contrast theme, so its tokens keep their standard entries.
+    let standard = Theme::fluent().with_contrast(Contrast::Standard);
+    assert!(!standard.resolves_high(true));
+    for appearance in [Appearance::Light, Appearance::Dark] {
+        for token in [ColorToken::SelectedBackground, ColorToken::SecondaryLabel] {
+            assert_eq!(
+                standard.resolve_with(token, appearance, true),
+                Theme::fluent().resolve(token, appearance),
+                "{token:?} {appearance:?}"
+            );
+        }
+    }
 }

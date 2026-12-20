@@ -211,8 +211,6 @@ impl Theme {
         color.into().resolve(self, appearance)
     }
 
-    /// Resolve `color` in `appearance`, with `increase_contrast` standing for
-    /// the platform's contrast setting (see [`Color::resolve_with`]).
     /// Whether the high-contrast palette applies under `increase_contrast`,
     /// the platform's report that the user asked for more contrast.
     ///
@@ -238,6 +236,15 @@ impl Theme {
         self.native_palette == Some(Platform::Windows)
     }
 
+    /// Resolve `color` in `appearance`, with `increase_contrast` standing for
+    /// the platform's contrast setting (see [`Color::resolve_with`]).
+    ///
+    /// The high-contrast colours apply as [`Contrast`] says, with one
+    /// exception: the Windows preset's high-contrast colours are a Windows
+    /// contrast theme's system colours, so for it [`Contrast::High`] applies
+    /// them only while `increase_contrast` is true (a contrast theme is
+    /// active), and resolves the standard colours otherwise. An app that asks
+    /// for more contrast never gets less.
     pub fn resolve_with(
         &self,
         color: impl Into<Color>,
