@@ -1794,11 +1794,12 @@ fn a_switch_knob_and_radio_dot_stand_out_on_a_high_contrast_accent() {
             .find(|w| w.kind == WidgetKind::Shape && w.fill.is_some() && !w.hidden)
             .and_then(|w| w.fill)
             .expect("the dot");
-        // The thumb is the surface with nothing in it.
+        // The thumb is the shown surface with nothing in it (a Fluent knob
+        // has no border).
         let knob = ui
             .widgets
             .iter()
-            .filter(|(_, w)| w.kind == WidgetKind::Surface && w.border_width > 0.0)
+            .filter(|(_, w)| w.kind == WidgetKind::Surface && !w.hidden)
             .filter(|(id, _)| {
                 ui.native_children(crate::protocol::NativeParent::SurfaceContent(**id))
                     .is_empty()
@@ -1839,9 +1840,18 @@ fn a_switch_knob_and_radio_dot_stand_out_on_a_high_contrast_accent() {
             }
         }
     }
-    for preset in [Theme::macos(), Theme::fluent(), Theme::adwaita()] {
-        let marks = marks(preset, Appearance::Dark, true);
-        assert_eq!(marks, (WHITE, WHITE), "a preset's marks stay white");
+    // A preset's marks are its platform's, at either contrast: white on
+    // macOS and GNOME, WinUI's text-on-accent knob on Fluent (#102).
+    for (preset, white) in [
+        (Theme::macos(), true),
+        (Theme::fluent(), false),
+        (Theme::adwaita(), true),
+    ] {
+        let high = marks(preset.clone(), Appearance::Dark, true);
+        assert_eq!(high, marks(preset, Appearance::Dark, false));
+        if white {
+            assert_eq!(high, (WHITE, WHITE), "a preset's marks stay white");
+        }
     }
 }
 
