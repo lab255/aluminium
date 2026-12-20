@@ -88,3 +88,9 @@ criterion = { version = "0.5", default-features = false, features = ["cargo_benc
 [[bench]]
 name = "list"
 harness = false
+
+# The wave 6 groups rows, cells and controls (WAVE6.md §1.3); compared with
+# the base branch the same way once the base has them.
+[[bench]]
+name = "wave6"
+harness = false
