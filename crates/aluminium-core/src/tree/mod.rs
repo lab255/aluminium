@@ -45,7 +45,7 @@ mod apply;
 pub mod composite;
 mod events;
 pub(crate) mod layout_pass;
-mod native_path;
+pub(crate) mod native_path;
 pub(crate) mod order;
 pub(crate) mod snapping;
 mod spec;

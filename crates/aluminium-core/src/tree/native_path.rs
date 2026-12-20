@@ -118,6 +118,23 @@ pub(crate) mod paths {
     }
 }
 
+/// `serde(with)` for an `Option<PathBuf>` field that crosses the wire as
+/// `Option<NativePath>`.
+#[cfg(feature = "wire")]
+pub(crate) mod optional_path {
+    use super::NativePath;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use std::path::PathBuf;
+
+    pub fn serialize<S: Serializer>(path: &Option<PathBuf>, s: S) -> Result<S::Ok, S::Error> {
+        path.as_deref().map(NativePath::from_path).serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<PathBuf>, D::Error> {
+        Ok(Option::<NativePath>::deserialize(d)?.map(|p| p.to_path_buf()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

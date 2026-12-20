@@ -2329,6 +2329,13 @@ pub enum Event {
     },
     FileDialogCompleted {
         id: u64,
+        /// Crosses the wire as a [`NativePath`](crate::tree::NativePath),
+        /// so a file name that is not valid Unicode arrives intact
+        /// (version 16).
+        #[cfg_attr(
+            feature = "wire",
+            serde(with = "crate::tree::native_path::optional_path")
+        )]
         path: Option<PathBuf>,
     },
     /// Every user edit to a text input, with its IME composition state. See
@@ -3497,7 +3504,9 @@ impl AlertOptions {
 pub struct FileDialogResult {
     pub id: u64,
     /// The chosen paths, empty when the user cancelled. At most one for a
-    /// save panel or an open panel without `multiple`.
+    /// save panel or an open panel without `multiple`. Each crosses the
+    /// wire as a [`NativePath`](crate::tree::NativePath) (version 16).
+    #[cfg_attr(feature = "wire", serde(with = "crate::tree::native_path::paths"))]
     pub paths: Vec<PathBuf>,
 }
 

@@ -1521,6 +1521,13 @@ no window in the same way.
 `Capabilities::file_dialogs`, plus `file_dialog_multiple`,
 `file_dialog_directories` and `sheets`.
 
+A backend reports the path the platform gave it as it is, never through a
+lossy string conversion: GTK's `gio::File::path()`, AppKit's URL path and
+Win32's wide string all become a `PathBuf` unchanged. On the wire (version
+16) `Event::FileDialogCompleted`'s path and `FileDialogResult`'s paths
+cross as `NativePath`, `Utf8` when valid Unicode, else the host's bytes or
+UTF-16 units, so a file name like `sample-\xff.txt` arrives intact.
+
 `FileDialogOptions` gained:
 
 * `multiple` — an open panel may return several paths

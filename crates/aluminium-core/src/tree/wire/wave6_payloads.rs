@@ -1328,3 +1328,59 @@ fn a_file_dialog_path_that_is_not_unicode_has_golden_bytes() {
     assert_eq!(hex(&bytes), want, "{event:?}");
     assert_eq!(decode::<AppEvent>(&bytes).unwrap(), event);
 }
+
+/// The backend protocol's file-dialog paths cross as `NativePath` too
+/// (version 16, coordinator's ruling): `Event::FileDialogCompleted` and
+/// `Event::FileDialogFinished`'s `FileDialogResult`.
+#[test]
+fn backend_file_dialog_paths_have_golden_bytes() {
+    let cases: Vec<(&str, Event, &str)> = vec![
+        (
+            "FileDialogCompleted",
+            Event::FileDialogCompleted {
+                id: 11,
+                path: Some("/tmp/a.txt".into()),
+            },
+            "100c0b01000a2f746d702f612e747874",
+        ),
+        (
+            "FileDialogCompleted cancelled",
+            Event::FileDialogCompleted { id: 12, path: None },
+            "100c0c00",
+        ),
+        (
+            "FileDialogFinished",
+            Event::FileDialogFinished(FileDialogResult::new(
+                13,
+                vec!["/tmp/a.txt".into(), "/tmp/résumé.txt".into()],
+            )),
+            "10150d02000a2f746d702f612e74787400112f746d702f72c3a973756dc3a92e747874",
+        ),
+    ];
+    for (name, event, want) in &cases {
+        let bytes = encode(event).unwrap();
+        assert_eq!(hex(&bytes), *want, "{name}");
+        assert_eq!(&decode::<Event>(&bytes).unwrap(), event, "{name}");
+    }
+}
+
+/// A backend's non-Unicode path survives the wire, on both events.
+#[cfg(unix)]
+#[test]
+fn a_backend_path_that_is_not_unicode_has_golden_bytes() {
+    use std::os::unix::ffi::OsStrExt;
+    let odd = std::path::PathBuf::from(std::ffi::OsStr::from_bytes(b"/tmp/sample-\xff.txt"));
+    let completed = Event::FileDialogCompleted {
+        id: 11,
+        path: Some(odd.clone()),
+    };
+    let finished = Event::FileDialogFinished(FileDialogResult::new(12, vec![odd]));
+    for (event, want) in [
+        (completed, "100c0b0101112f746d702f73616d706c652dff2e747874"),
+        (finished, "10150c0101112f746d702f73616d706c652dff2e747874"),
+    ] {
+        let bytes = encode(&event).unwrap();
+        assert_eq!(hex(&bytes), want, "{event:?}");
+        assert_eq!(decode::<Event>(&bytes).unwrap(), event);
+    }
+}
