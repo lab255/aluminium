@@ -2475,9 +2475,10 @@ export const schema = {
     "FieldChrome",
     "Borderless",
     "MaxRestarts",
-    "ScrollBars"
+    "ScrollBars",
+    "Figures"
   ],
-  "protocolVersion": 15,
+  "protocolVersion": 17,
   "registry": {
     "AccessibilityRole": {
       "ENUM": {
@@ -2934,6 +2935,19 @@ export const schema = {
     "EventMask": {
       "NEWTYPESTRUCT": "U32"
     },
+    "FamilyId": {
+      "NEWTYPESTRUCT": "STR"
+    },
+    "Figures": {
+      "ENUM": {
+        "0": {
+          "Proportional": "UNIT"
+        },
+        "1": {
+          "Tabular": "UNIT"
+        }
+      }
+    },
     "FillRule": {
       "ENUM": {
         "0": {
@@ -2987,6 +3001,29 @@ export const schema = {
         },
         "2": {
           "MonoDigits": "UNIT"
+        },
+        "3": {
+          "Named": {
+            "NEWTYPE": {
+              "TYPENAME": "FamilyId"
+            }
+          }
+        }
+      }
+    },
+    "FontSource": {
+      "ENUM": {
+        "0": {
+          "Bytes": {
+            "NEWTYPE": {
+              "SEQ": "U8"
+            }
+          }
+        },
+        "1": {
+          "Path": {
+            "NEWTYPE": "STR"
+          }
         }
       }
     },
@@ -3788,6 +3825,27 @@ export const schema = {
             ]
           }
         },
+        "15": {
+          "RegisterFont": {
+            "STRUCT": [
+              {
+                "family": "STR"
+              },
+              {
+                "source": {
+                  "TYPENAME": "FontSource"
+                }
+              },
+              {
+                "figures": {
+                  "OPTION": {
+                    "TYPENAME": "Figures"
+                  }
+                }
+              }
+            ]
+          }
+        },
         "2": {
           "SetStyle": {
             "STRUCT": [
@@ -4004,6 +4062,18 @@ export const schema = {
             "NEWTYPE": {
               "TYPENAME": "NodeId"
             }
+          }
+        },
+        "19": {
+          "Font": {
+            "STRUCT": [
+              {
+                "family": "STR"
+              },
+              {
+                "reason": "STR"
+              }
+            ]
           }
         },
         "2": {
@@ -4566,6 +4636,13 @@ export const schema = {
           "ScrollBars": {
             "NEWTYPE": {
               "TYPENAME": "ScrollBars"
+            }
+          }
+        },
+        "68": {
+          "Figures": {
+            "NEWTYPE": {
+              "TYPENAME": "Figures"
             }
           }
         },

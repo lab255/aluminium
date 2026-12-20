@@ -152,6 +152,12 @@ export type ElevationStyle =
 
 export type EventMask = number;
 
+export type FamilyId = string;
+
+export type Figures =
+  | 'Proportional'
+  | 'Tabular';
+
 export type FillRule =
   | 'NonZero'
   | 'EvenOdd';
@@ -171,7 +177,12 @@ export type FocusRingStyle =
 export type FontFamily =
   | 'System'
   | 'Mono'
-  | 'MonoDigits';
+  | 'MonoDigits'
+  | { Named: FamilyId };
+
+export type FontSource =
+  | { Bytes: number[] }
+  | { Path: string };
 
 export type FontWeight = number;
 
@@ -457,6 +468,11 @@ export type Op =
   | { SetTheme: {
     target: ThemeTarget;
     theme: ThemeSpec;
+  } }
+  | { RegisterFont: {
+    family: string;
+    source: FontSource;
+    figures: Figures | null;
   } };
 
 export type OpError =
@@ -493,7 +509,11 @@ export type OpError =
     id: NodeId;
     slot: string;
   } }
-  | { NeedsRuntime: NodeId };
+  | { NeedsRuntime: NodeId }
+  | { Font: {
+    family: string;
+    reason: string;
+  } };
 
 export type PaneRole =
   | 'Content'
@@ -598,7 +618,8 @@ export type Prop =
   | { FieldChrome: boolean }
   | { Borderless: boolean }
   | { MaxRestarts: number }
-  | { ScrollBars: ScrollBars };
+  | { ScrollBars: ScrollBars }
+  | { Figures: Figures };
 
 export interface RadiusScale {
   base: number;

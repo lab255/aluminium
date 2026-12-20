@@ -94,6 +94,8 @@ fn trace_roots(tracer: &mut Tracer, samples: &Samples) -> serde_reflection::Resu
         WindowAppearance,
         Appearance,
         FontFamily,
+        Figures,
+        aluminium_core::fonts::FontSource,
         ImageFit,
         TextAlign,
         ControlSize,

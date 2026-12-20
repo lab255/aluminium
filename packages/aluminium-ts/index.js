@@ -14,6 +14,8 @@
 //   interface Host {
 //     send(batch: string): void;               // an Op[] batch as JSON
 //     report(context: string, error: unknown): void; // an uncaught error
+//     resolvePath?(path: string): string;      // a font file's path, made
+//                                              // relative to the entry
 //     attach(runtime: Runtime): void;          // called once, on load
 //     teardown(): void;                        // the app's last window closed
 //   }
@@ -102,6 +104,23 @@ function wireEnum(type, value, what) {
     throw new ViewError(`invalid ${what} ${JSON.stringify(value)}: expected one of ${choices.join(', ')}`);
   }
   return found;
+}
+
+/** The built-in families by lower-case name. */
+const BUILTIN_FAMILIES = new Set(['system', 'mono', 'monodigits']);
+
+/**
+ * A font family: a built-in one ('system', 'mono', 'monoDigits'), or any
+ * other name, a family registered with `registerFont` (`{ named }` names
+ * one that a built-in's name would shadow).
+ */
+function wireFamily(f) {
+  if (f && typeof f === 'object' && typeof f.named === 'string') return { Named: f.named };
+  if (typeof f === 'string' && !BUILTIN_FAMILIES.has(f.replace(/-/g, '').toLowerCase())) {
+    if (f.trim() === '') throw new ViewError('invalid font family "": a family needs a name');
+    return { Named: f };
+  }
+  return wireEnum('FontFamily', f, 'font family');
 }
 
 /** A colour: '#rrggbb', '#rrggbbaa', or { system: 'accent' }. */
@@ -441,6 +460,46 @@ export function useBreakpoint() {
 }
 
 /** The window's appearance ('light' | 'dark'). Call it while building UI. */
+/**
+ * Register a font file under `family`, for `fontFamily(family)`. `source`
+ * is the file's path (a relative one is relative to the app's entry module
+ * under `alu run`) or its bytes (a Uint8Array or ArrayBuffer). Call it at
+ * any time: text already using the family is laid out again in it. A
+ * family that is never registered draws in the system font. Problems with
+ * the file (unreadable, not OpenType) are reported, and the family keeps
+ * its other faces. `options.figures` overrides whether the face has
+ * tabular digits ('tabular') or not ('proportional'); by default a face
+ * whose name has the word "Tnum" in it does.
+ */
+export function registerFont(family, source, options = {}) {
+  if (typeof family !== 'string' || family.trim() === '') {
+    throw new TypeError('registerFont(): family must be a non-empty string');
+  }
+  let wire;
+  if (typeof source === 'string') {
+    // Hosts that know the entry module resolve a relative path against it
+    // (`alu run` does so natively).
+    const h = host();
+    wire = { Path: typeof h.resolvePath === 'function' ? h.resolvePath(source) : source };
+  } else if (source instanceof Uint8Array || source instanceof ArrayBuffer) {
+    wire = { Bytes: Array.from(source instanceof ArrayBuffer ? new Uint8Array(source) : source) };
+  } else {
+    throw new TypeError('registerFont(): source must be a path or the font\'s bytes (Uint8Array, ArrayBuffer)');
+  }
+  let figures = null;
+  if (options && options.figures !== undefined) {
+    try {
+      figures = wireEnum('Figures', options.figures, 'figures');
+    } catch (e) {
+      throw e instanceof ViewError ? new TypeError(`registerFont(): ${e.message}`) : e;
+    }
+  }
+  // A batch of its own, after what is already queued: a font the core
+  // refuses (an unreadable file) is reported without dropping other ops.
+  flushOps();
+  host().send(JSON.stringify([{ RegisterFont: { family, source: wire, figures } }]));
+}
+
 export function useAppearance() {
   const win = needWindow('useAppearance');
   return { get: () => win.appearance.get(), peek: () => win.appearance.peek() };
@@ -592,11 +651,12 @@ class V {
     return set;
   }
   fontFamily(f) {
-    const set = this._set('FontFamily', f, (v) => wireEnum('FontFamily', v, 'font family'));
+    const set = this._set('FontFamily', f, wireFamily);
     const p = this.props.get('FontFamily');
     if (typeof p === 'string') this.style.font_family = p;
     return set;
   }
+  figures(f) { return this._set('Figures', f, (v) => wireEnum('Figures', v, 'figures')); }
   lineLimit(n) { return this._set('LineLimit', n, (v) => num(v, 'lineLimit')); }
   truncation(t) { return this._set('Truncation', t, (v) => wireEnum('Truncation', v, 'truncation')); }
   selectable(b = true) { return this._set('Selectable', b, (v) => !!v); }
@@ -1264,6 +1324,9 @@ function dispatch(events) {
         } catch (e) {
           report('uncaught error in timer callback', e);
         }
+      } else if (event.Rejected && event.Rejected.error && event.Rejected.error.Font) {
+        const { family, reason } = event.Rejected.error.Font;
+        report('registerFont()', `font family ${JSON.stringify(family)}: ${reason}`);
       } else if (event.Rejected) {
         report('the core rejected an op batch (a bug in aluminium)', JSON.stringify(event.Rejected.error));
       }
@@ -1378,6 +1441,7 @@ export const __coverage = {
     AccessibilityRequired: 'accessibilityRequired',
     Borderless: 'borderless',
     ScrollBars: 'scrollBars',
+    Figures: 'figures',
   },
   events: {
     Clicked: 'onClick',

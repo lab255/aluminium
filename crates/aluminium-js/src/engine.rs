@@ -523,6 +523,9 @@ pub(crate) struct Engine {
     timer_count: RefCell<Option<Persistent<Function<'static>>>>,
     /// The prelude's `reset()`: drop every callback.
     timer_reset: RefCell<Option<Persistent<Function<'static>>>>,
+    /// The entry module's directory: a font registered by a relative path
+    /// (`registerFont`) is looked up there, not in the working directory.
+    entry_dir: RefCell<Option<std::path::PathBuf>>,
 }
 
 impl Engine {
@@ -576,6 +579,7 @@ impl Engine {
             timers: RefCell::new(BTreeMap::new()),
             timer_count: RefCell::new(None),
             timer_reset: RefCell::new(None),
+            entry_dir: RefCell::new(None),
         });
 
         // Pin the runtime for the life of the thread/process: `Persistent`
@@ -666,6 +670,7 @@ impl Engine {
             .map_err(|e| AluError::Script(format!("cannot open {}: {e}", path.display())))?;
         let source = std::fs::read_to_string(&canonical)
             .map_err(|e| AluError::Script(format!("cannot read {}: {e}", canonical.display())))?;
+        *self.entry_dir.borrow_mut() = canonical.parent().map(Path::to_path_buf);
         let name = canonical.to_string_lossy().into_owned();
         let code = if is_typescript(&canonical) {
             let (code, map) = transpile_mapped(&source, &canonical)?;
@@ -722,13 +727,21 @@ impl Engine {
     /// Send an op batch to the core: applied at once while the script
     /// loads, posted afterwards (the sink may not call into the core, and
     /// outside it the posted work is drained just the same).
-    fn send(&self, ops: Vec<Op>) {
+    fn send(&self, mut ops: Vec<Op>) {
+        self.resolve_font_paths(&mut ops);
         if let Some(core) = self.loading_core.borrow().as_ref() {
-            if let Err(error) = core.apply_ops(&ops) {
-                self.report(
+            match core.apply_ops(&ops) {
+                Ok(()) => {}
+                // `registerFont` sends its op as a batch of its own, so a
+                // font the core refuses drops nothing else.
+                Err(aluminium_core::tree::OpError::Font { family, reason }) => self.report(
+                    "registerFont()",
+                    &format!("font family {family:?}: {reason}"),
+                ),
+                Err(error) => self.report(
                     "the core rejected an op batch (a bug in aluminium)",
                     &error.to_string(),
-                );
+                ),
             }
             return;
         }
@@ -737,6 +750,26 @@ impl Engine {
         // go, and that is not an error.
         if let Some(handle) = handle {
             let _ = handle.post_ops(ops);
+        }
+    }
+
+    /// Make each relative font path in `ops` relative to the entry module,
+    /// so an app finds the fonts it ships beside it wherever it is run
+    /// from.
+    fn resolve_font_paths(&self, ops: &mut [Op]) {
+        let Some(dir) = self.entry_dir.borrow().clone() else {
+            return;
+        };
+        for op in ops {
+            if let Op::RegisterFont {
+                source: aluminium_core::fonts::FontSource::Path(path),
+                ..
+            } = op
+            {
+                if path.is_relative() {
+                    *path = dir.join(&*path);
+                }
+            }
         }
     }
 
