@@ -6,10 +6,13 @@ use super::dispatch::{reader, take_value, Common};
 use super::glyphs;
 use super::shell::{Keys, Shell};
 use super::state::{Machine, Painter};
-use crate::protocol::{AccessibilityRole, ColorValue, ControlSize, Key, Prop, Rgba, Stroke};
+use crate::protocol::{
+    AccessibilityRole, Appearance, ColorValue, ControlSize, Key, Prop, Rgba, Stroke,
+};
 use crate::reactive::{effect, signal, untrack, Signal};
 use crate::style::{Align, Dim};
-use crate::theme::kit::color_space::contrast_ratio;
+use crate::theme::kit::color_space::{composite, contrast_ratio};
+use crate::theme::kit::reference_system_color;
 use crate::theme::{use_theme, Color, ColorToken, ComponentStyle, Space, Theme, ThemeHandle};
 use crate::view::{
     Dyn, Element, ElementBuilder, Reactive, Row, Shape, Spacer, Surface, Text, View,
@@ -131,48 +134,81 @@ pub(super) fn glyph(
 }
 
 /// The colour of an on switch's thumb or a selected radio button's dot,
-/// which the style gives as `color`, white, on `fill`, the control's own
-/// selected background (the accent unless the theme overrides it).
-///
-/// At high contrast a kit's accent lightens under a dark label, and white
-/// can fall below 3:1 on it. There the mark takes the theme's `OnAccent`,
-/// when that reads better on the fill; white stays wherever it reads at
-/// 3:1, so a fill the app made dark keeps a white mark. On a system fill
-/// (a kit with `Accent::System`) the mark is `OnAccent`, the platform's own
-/// text on its accent. At standard contrast it stays white on any fill, as
-/// it does in a platform preset.
+/// which the style gives as `color` (white in the shared table), on
+/// `fill`, the control's own selected background (the accent unless the
+/// theme overrides it). See [`pick_mark`].
 fn mark_on_accent(
     handle: &ThemeHandle,
     theme: &Theme,
     color: Option<Color>,
     fill: Option<Color>,
 ) -> Option<Color> {
-    const WHITE: Rgba = Rgba::rgb(255, 255, 255);
-    let high = theme.native_palette.is_none()
-        && color == Some(Color::Rgba(WHITE))
-        && theme.contrast.is_high(handle.increase_contrast());
-    if !high {
-        return color;
+    let high = theme.contrast.is_high(handle.increase_contrast());
+    pick_mark(theme, handle.appearance(), high, color, fill)
+}
+
+/// A switch's knob or a radio button's dot that stands out at 3:1 against
+/// the colour actually on screen under it, whatever produced that colour.
+///
+/// The style's own `color` stays wherever it reads at 3:1, so a kit's white
+/// knob stays white on its accent and on a fill the app made dark. Where it
+/// does not (a kit's accent lightened at high contrast, a light fill the
+/// app chose), the mark is the first of `OnAccent` (solved on the accent,
+/// and on a system accent the platform's own text on it), `Label`, white
+/// and black that reads at 3:1 ([`mark_contrast`] measures). White or
+/// black always does, so the mark never falls below 3:1. A platform
+/// preset's marks are its platform's and are left as they are.
+pub(super) fn pick_mark(
+    theme: &Theme,
+    appearance: Appearance,
+    high: bool,
+    color: Option<Color>,
+    fill: Option<Color>,
+) -> Option<Color> {
+    let color = color?;
+    if theme.native_palette.is_some() {
+        return Some(color);
     }
-    let appearance = handle.appearance();
-    let fill = fill.unwrap_or(ColorToken::Accent.into());
-    match theme.resolve_with(fill, appearance, true) {
-        ColorValue::Rgba(fill) => {
-            let white = contrast_ratio(WHITE, fill);
-            let label = match theme.resolve_with(ColorToken::OnAccent, appearance, true) {
-                ColorValue::Rgba(label) => contrast_ratio(label, fill),
-                // A system label is the platform's, made for its accent.
-                ColorValue::System(_) => 0.0,
-            };
-            if white < 3.0 && label > white {
-                Some(ColorToken::OnAccent.into())
-            } else {
-                color
-            }
-        }
-        // A system accent is the platform's, and so is what reads on it.
-        ColorValue::System(_) => Some(ColorToken::OnAccent.into()),
-    }
+    let reads = |mark: Color| mark_contrast(theme, appearance, high, mark, fill) >= 3.0;
+    let candidates = [
+        color,
+        ColorToken::OnAccent.into(),
+        ColorToken::Label.into(),
+        Color::Rgba(Rgba::rgb(255, 255, 255)),
+        Color::Rgba(Rgba::rgb(0, 0, 0)),
+    ];
+    Some(
+        candidates
+            .into_iter()
+            .find(|&mark| reads(mark))
+            .unwrap_or(color),
+    )
+}
+
+/// The contrast of `mark` on `fill` (the accent when `None`) as they show
+/// on screen, measured as `Theme::contrast_issues` measures: a system
+/// colour at the value its platform is expected to report (at high
+/// contrast, the contrast theme's), a translucent fill over the window
+/// background, and the mark over the fill.
+pub(super) fn mark_contrast(
+    theme: &Theme,
+    appearance: Appearance,
+    high: bool,
+    mark: Color,
+    fill: Option<Color>,
+) -> f64 {
+    let platform = theme.idiom.platform;
+    let on_screen = |color: Color| match theme.resolve_with(color, appearance, high) {
+        ColorValue::Rgba(c) => c,
+        ColorValue::System(s) => reference_system_color(platform, s, appearance, high),
+    };
+    let base = match appearance {
+        Appearance::Dark => Rgba::rgb(0, 0, 0),
+        _ => Rgba::rgb(255, 255, 255),
+    };
+    let window = composite(on_screen(ColorToken::WindowBackground.into()), base);
+    let fill = composite(on_screen(fill.unwrap_or(ColorToken::Accent.into())), window);
+    contrast_ratio(composite(on_screen(mark), fill), fill)
 }
 
 fn toggle(props: ToggleProps, events: ToggleEvents, common: Common, switch: bool) -> View {

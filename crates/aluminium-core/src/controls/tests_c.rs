@@ -1833,15 +1833,16 @@ fn a_knob_and_dot_are_measured_on_their_controls_own_fill() {
 
 /// On a system accent the platform's own text-on-accent colour is the one
 /// that reads (black on Windows' light Aquatic highlight, where white is
-/// 1.46:1): a kit with `Accent::System` gives its marks `OnAccent` at high
-/// contrast, which on Windows is the system's `TextOnAccent`. The headless
+/// 1.46:1): a kit with `Accent::System` gives its marks `OnAccent` where
+/// white does not read, which on Windows is the system's `TextOnAccent`. The headless
 /// stand-ins for both system colours are white, so the drawn check marks
 /// `OnAccent` with a colour of its own.
 #[test]
 fn a_knob_and_dot_on_a_system_accent_take_the_platforms_on_accent() {
+    use super::indicator::mark_contrast;
     use crate::protocol::{Appearance, ColorValue, Rgba, SystemColor};
     use crate::theme::kit::{Accent, DesignKit};
-    use crate::theme::ColorToken;
+    use crate::theme::{Color, ColorToken};
     const WHITE: Rgba = Rgba::rgb(255, 255, 255);
     let theme = DesignKit::aluminium()
         .accent(Accent::System)
@@ -1858,10 +1859,129 @@ fn a_knob_and_dot_on_a_system_accent_take_the_platforms_on_accent() {
     for appearance in [Appearance::Light, Appearance::Dark] {
         let high = drawn_marks(theme.clone(), appearance, true);
         assert_eq!(high, (marked, marked), "{appearance:?}");
-        // At standard contrast the marks stay white, as on a kit's accent.
+        // At standard contrast they stay white where white reads on the
+        // platform's accent (light), and take its text colour where it
+        // does not (dark: Windows' light accent shade).
+        let white = Color::Rgba(WHITE);
+        let white_reads = mark_contrast(&theme, appearance, false, white, None) >= 3.0;
+        assert_eq!(white_reads, appearance == Appearance::Light);
+        let want = if white_reads { WHITE } else { marked };
         let standard = drawn_marks(theme.clone(), appearance, false);
-        assert_eq!(standard, (WHITE, WHITE), "{appearance:?}");
+        assert_eq!(standard, (want, want), "{appearance:?}");
     }
+}
+
+/// Round 2 (#112): the on-accent rule is for an accent fill only. With
+/// both selected backgrounds set to the system control background in the
+/// Windows system-accent kit, the fill is dark (#202020 in dark, black in
+/// the contrast theme), white reads on it, and the marks stay white rather
+/// than turning to the text-on-accent colour (black, 1.29:1). `OnAccent`
+/// is marked with a colour of its own, as the headless stand-in for
+/// TextOnAccent is white too.
+#[test]
+fn a_knob_and_dot_on_a_non_accent_system_fill_are_not_on_accent() {
+    use crate::protocol::{Appearance, Rgba, SystemColor};
+    use crate::theme::kit::{Accent, DesignKit};
+    use crate::theme::{Color, ColorToken};
+    const WHITE: Rgba = Rgba::rgb(255, 255, 255);
+    let mut theme = DesignKit::aluminium()
+        .accent(Accent::System)
+        .build_for(Platform::Windows)
+        .with_color(ColorToken::OnAccent, Rgba::rgb(0x10, 0x20, 0x30));
+    for c in [&mut theme.components.switch, &mut theme.components.radio] {
+        c.selected = c
+            .selected
+            .background(Color::System(SystemColor::ControlBackground));
+    }
+    for high in [false, true] {
+        let marks = drawn_marks(theme.clone(), Appearance::Dark, high);
+        assert_eq!(marks, (WHITE, WHITE), "high {high}");
+    }
+}
+
+/// Round 2 (#112): a translucent fill is measured as it shows, over the
+/// window. Both selected backgrounds at #FFFFFF1A in the dark Aluminium
+/// kit show as a dark grey (#282929), white reads on it, and the marks stay
+/// white at high contrast rather than taking the accent's dark label
+/// (#0D0D0D, 1.33:1), which opaque white would call for.
+#[test]
+fn a_knob_and_dot_on_a_translucent_fill_are_measured_as_it_shows() {
+    use crate::protocol::{Appearance, Rgba};
+    use crate::theme::kit::DesignKit;
+    use crate::theme::Color;
+    const WHITE: Rgba = Rgba::rgb(255, 255, 255);
+    let mut theme = DesignKit::aluminium().build();
+    for c in [&mut theme.components.switch, &mut theme.components.radio] {
+        c.selected = c
+            .selected
+            .background(Color::Rgba(Rgba::new(255, 255, 255, 0x1A)));
+    }
+    for high in [false, true] {
+        let marks = drawn_marks(theme.clone(), Appearance::Dark, high);
+        assert_eq!(marks, (WHITE, WHITE), "high {high}");
+    }
+}
+
+/// Whatever the fill under them, the knob and dot a kit picks read at 3:1
+/// on it as it shows on screen: the accent, opaque light and dark fills,
+/// translucent white and black, and accent and non-accent system colours,
+/// for kits with their own accent and with the system's, on every
+/// platform, light and dark, at standard and high contrast.
+#[test]
+fn a_knob_and_dot_read_at_3_to_1_on_any_fill() {
+    use super::indicator::{mark_contrast, pick_mark};
+    use crate::protocol::{Appearance, Rgba, SystemColor};
+    use crate::theme::kit::{built_in_kits, Accent};
+    use crate::theme::Color;
+    let fills: [Option<Color>; 9] = [
+        None,
+        Some(Color::Rgba(Rgba::rgb(0x0D, 0x0D, 0x0D))),
+        Some(Color::Rgba(Rgba::rgb(0xF4, 0xF4, 0xF4))),
+        Some(Color::Rgba(Rgba::rgb(0x80, 0x80, 0x80))),
+        Some(Color::Rgba(Rgba::new(255, 255, 255, 0x1A))),
+        Some(Color::Rgba(Rgba::new(0, 0, 0, 0x1A))),
+        Some(Color::System(SystemColor::Accent)),
+        Some(Color::System(SystemColor::ControlBackground)),
+        Some(Color::System(SystemColor::WindowBackground)),
+    ];
+    let mut failures = Vec::new();
+    for kit in built_in_kits() {
+        for accent in [None, Some(Accent::System)] {
+            for platform in [Platform::MacOS, Platform::Windows, Platform::Linux] {
+                let kit = match accent {
+                    Some(a) => kit.clone().accent(a),
+                    None => kit.clone(),
+                };
+                let theme = kit.build_for(platform);
+                let c = &theme.components;
+                let knob = c
+                    .switch_thumb
+                    .selected
+                    .background
+                    .or(c.switch.rest.foreground);
+                let dot = c.radio.rest.foreground;
+                for appearance in [Appearance::Light, Appearance::Dark] {
+                    for high in [false, true] {
+                        for fill in fills {
+                            for (part, color) in [("knob", knob), ("dot", dot)] {
+                                let mark = pick_mark(&theme, appearance, high, color, fill)
+                                    .expect("a mark");
+                                let ratio = mark_contrast(&theme, appearance, high, mark, fill);
+                                if ratio < 3.0 {
+                                    failures.push(format!(
+                                        "{} {accent:?} {platform:?} {appearance:?} high {high} \
+                                         {fill:?} {part}: {mark:?} at {ratio:.2}:1",
+                                        kit.name
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 /// At high contrast a kit's accent lightens under a dark label, so a white
