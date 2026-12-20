@@ -19,7 +19,7 @@ use std::rc::Rc;
 /// A control whose tier the theme decides (no `.control_style(..)` of its
 /// own) follows the theme afterwards too: when a theme change changes how
 /// it resolves, it is remounted at the new tier ([`swapping`]).
-pub(crate) fn dispatch(el: Element, explicit: Option<ControlStyle>, kind: ControlKind) -> View {
+pub(crate) fn dispatch(el: Box<Element>, explicit: Option<ControlStyle>, kind: ControlKind) -> View {
     if explicit == Some(ControlStyle::Native) && kind.has_native() {
         return element_view(el);
     }
@@ -38,10 +38,10 @@ pub(crate) fn dispatch(el: Element, explicit: Option<ControlStyle>, kind: Contro
                     let keys = needs_of(kind, &el);
                     return match resolve(kind, keys, explicit, theme, &current_capabilities()) {
                         Tier::Native => element_view(el),
-                        Tier::Themed => themed(kind, el),
+                        Tier::Themed => themed(kind, *el),
                     };
                 }
-                swapping(kind, el)
+                swapping(kind, *el)
             }),
             scope: None,
         }),
@@ -409,9 +409,9 @@ fn themed(kind: ControlKind, el: Element) -> View {
 }
 
 /// An element as a view, unchanged.
-pub(super) fn element_view(el: Element) -> View {
+pub(super) fn element_view<E: Into<Box<Element>>>(el: E) -> View {
     View {
-        node: ViewNode::Element(Box::new(el)),
+        node: ViewNode::Element(el.into()),
     }
 }
 

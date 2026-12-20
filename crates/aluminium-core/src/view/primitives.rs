@@ -35,7 +35,7 @@ use std::rc::Rc;
 /// # let _ = check;
 /// ```
 pub struct Shape {
-    el: Element,
+    el: Box<Element>,
 }
 
 impl Shape {
@@ -43,7 +43,7 @@ impl Shape {
         // Its natural size is the path's view box, measured by layout (so a
         // dynamic path that changes its view box resizes the shape);
         // `width` and `height` override it.
-        let mut el = Element::new(ElementKind::Shape);
+        let mut el = Box::new(Element::new(ElementKind::Shape));
         el.style.flex_shrink = 0.0;
         el.push_static_prop(Prop::Path(path));
         Self { el }
@@ -159,7 +159,7 @@ impl ElementBuilder for Shape {
 impl From<Shape> for super::View {
     fn from(b: Shape) -> super::View {
         super::View {
-            node: super::ViewNode::Element(Box::new(b.el)),
+            node: super::ViewNode::Element(b.el),
         }
     }
 }

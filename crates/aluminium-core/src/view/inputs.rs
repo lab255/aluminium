@@ -9,21 +9,21 @@ use std::rc::Rc;
 
 /// Push button.
 pub struct Button {
-    el: Element,
+    el: Box<Element>,
     /// The tier `.control_style(..)` asked for.
     tier: Option<ControlStyle>,
 }
 
 impl Button {
     pub fn new(label: impl Into<String>) -> Self {
-        let mut el = Element::new(ElementKind::Button);
+        let mut el = Box::new(Element::new(ElementKind::Button));
         el.push_static_prop(Prop::Text(label.into()));
         Self { el, tier: None }
     }
 
     /// A button whose label re-renders reactively.
     pub fn dynamic(f: impl Fn() -> String + 'static) -> Self {
-        let mut el = Element::new(ElementKind::Button);
+        let mut el = Box::new(Element::new(ElementKind::Button));
         el.push_dynamic(Prop::Text, f);
         Self { el, tier: None }
     }
@@ -50,7 +50,7 @@ control_view!(Button, Button);
 
 /// Single-line text input.
 pub struct TextInput {
-    el: Element,
+    el: Box<Element>,
     /// The tier `.control_style(..)` asked for.
     tier: Option<ControlStyle>,
 }
@@ -59,7 +59,7 @@ impl TextInput {
     #[allow(clippy::new_without_default)]
     pub fn new() -> Self {
         Self {
-            el: Element::new(ElementKind::TextInput),
+            el: Box::new(Element::new(ElementKind::TextInput)),
             tier: None,
         }
     }
@@ -123,7 +123,7 @@ control_view!(TextInput, TextInput);
 
 /// Password entry with the same controlled-input API as [`TextInput`].
 pub struct SecureInput {
-    el: Element,
+    el: Box<Element>,
     /// The tier `.control_style(..)` asked for.
     tier: Option<ControlStyle>,
 }
@@ -131,7 +131,7 @@ impl SecureInput {
     #[allow(clippy::new_without_default)]
     pub fn new() -> Self {
         Self {
-            el: Element::new(ElementKind::SecureInput),
+            el: Box::new(Element::new(ElementKind::SecureInput)),
             tier: None,
         }
     }
@@ -184,14 +184,14 @@ control_view!(SecureInput, SecureInput);
 
 /// Horizontal slider over a continuous range.
 pub struct Slider {
-    el: Element,
+    el: Box<Element>,
     /// The tier `.control_style(..)` asked for.
     tier: Option<ControlStyle>,
 }
 
 impl Slider {
     pub fn new(min: f64, max: f64) -> Self {
-        let mut el = Element::new(ElementKind::Slider);
+        let mut el = Box::new(Element::new(ElementKind::Slider));
         el.push_static_prop(Prop::Range { min, max });
         Self { el, tier: None }
     }
@@ -239,14 +239,14 @@ control_view!(Slider, Slider);
 
 /// Multi-line editable text.
 pub struct TextArea {
-    el: Element,
+    el: Box<Element>,
 }
 
 impl TextArea {
     #[allow(clippy::new_without_default)]
     pub fn new() -> Self {
         Self {
-            el: Element::new(ElementKind::TextArea),
+            el: Box::new(Element::new(ElementKind::TextArea)),
         }
     }
 
@@ -317,14 +317,14 @@ into_view!(TextArea);
 /// Arrow clicks step the value within the range; typed edits commit on
 /// Enter or focus loss (unparseable input reverts silently).
 pub struct NumberInput {
-    el: Element,
+    el: Box<Element>,
     /// The tier `.control_style(..)` asked for.
     tier: Option<ControlStyle>,
 }
 
 impl NumberInput {
     pub fn new(min: f64, max: f64) -> Self {
-        let mut el = Element::new(ElementKind::NumberInput);
+        let mut el = Box::new(Element::new(ElementKind::NumberInput));
         el.push_static_prop(Prop::Range { min, max });
         el.push_static_prop(Prop::Step(1.0));
         Self { el, tier: None }
