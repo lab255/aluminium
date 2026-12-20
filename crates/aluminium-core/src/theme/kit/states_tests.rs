@@ -248,49 +248,89 @@ fn a_system_accent_is_left_to_the_platform_at_high_contrast() {
 }
 
 /// Every built-in kit passes the contrast assertion on every platform, in
-/// light and dark at both contrasts, and high contrast never lowers a
-/// checked pair's contrast: each pair measures at least what it does at
-/// standard contrast (composited as `contrast_issues` composites).
+/// light and dark at both contrasts.
 #[test]
-fn every_built_in_kit_passes_contrast_and_high_contrast_never_lowers_it() {
+fn every_built_in_kit_passes_contrast_on_every_platform() {
     for kit in built_in_kits() {
         for platform in [Platform::MacOS, Platform::Windows, Platform::Linux] {
-            let theme = kit.build_for(platform);
-            let issues = theme.contrast_issues(platform);
+            let issues = kit.build_for(platform).contrast_issues(platform);
             assert!(
                 issues.is_empty(),
                 "{} on {platform:?}: {issues:?}",
                 kit.name
             );
-            for appearance in [Appearance::Light, Appearance::Dark] {
-                let ratio = |fg: T, bg: T, high: bool| {
-                    let rgba = |token: T| match theme.resolve_with(token, appearance, high) {
-                        ColorValue::Rgba(c) => c,
-                        ColorValue::System(s) => {
-                            reference_system_color(platform, s, appearance, false)
-                        }
+        }
+    }
+}
+
+/// The pairs a Windows contrast theme defines itself, as system colours
+/// (text, background): the user's chosen colours, which an app must draw
+/// exactly. Under a contrast theme a pair drawn in one of them may read a
+/// little less than the standard palette's (white on Aquatic's #202020 is
+/// 16.29:1, the light standard's #1B1B1B on white 16.65:1); nothing else
+/// may.
+const OS_CONTRAST_THEME_PAIRS: [(SystemColor, SystemColor); 5] = [
+    (SystemColor::Label, SystemColor::WindowBackground),
+    (SystemColor::Label, SystemColor::ControlBackground),
+    (
+        SystemColor::SelectedContentText,
+        SystemColor::SelectedContentBackground,
+    ),
+    (SystemColor::Link, SystemColor::WindowBackground),
+    (SystemColor::Link, SystemColor::ControlBackground),
+];
+
+/// High contrast never lowers contrast, in any built-in theme: every pair
+/// `contrast_issues` checks measures at least as much under each of its
+/// high-contrast models (a contrast theme's system colours, and on Windows
+/// also the ordinary ones under an app asking for more contrast) as at
+/// standard contrast. The platform presets on their own platforms, and
+/// every built-in kit on every platform, light and dark; measured as
+/// `contrast_issues` measures.
+#[test]
+fn high_contrast_never_lowers_contrast_in_a_built_in_theme() {
+    use super::contrast::contrast_models;
+    let mut themes: Vec<(String, Theme, Platform)> =
+        [Platform::MacOS, Platform::Windows, Platform::Linux]
+            .into_iter()
+            .map(|p| (format!("preset {p:?}"), Theme::for_platform(p), p))
+            .collect();
+    for kit in built_in_kits() {
+        for platform in [Platform::MacOS, Platform::Windows, Platform::Linux] {
+            themes.push((kit.name.clone(), kit.build_for(platform), platform));
+        }
+    }
+    let mut lowered = Vec::new();
+    for (name, theme, platform) in themes {
+        for appearance in [Appearance::Light, Appearance::Dark] {
+            for &(fg, bg, _) in CONTRAST_PAIRS {
+                let ratio = |model| theme.measured_contrast(platform, appearance, model, fg, bg);
+                let standard = ratio((false, false));
+                // Both colours one of a contrast theme's own pairs, under
+                // its system colours.
+                let os_pair = |model: (bool, bool)| {
+                    let system = |token| match theme.resolve_with(token, appearance, true) {
+                        ColorValue::System(s) => Some(s),
+                        ColorValue::Rgba(_) => None,
                     };
-                    let base = match appearance {
-                        Appearance::Dark => Rgba::rgb(0, 0, 0),
-                        _ => Rgba::rgb(255, 255, 255),
-                    };
-                    let window = composite(rgba(T::WindowBackground), base);
-                    let bg = match bg {
-                        T::WindowBackground => window,
-                        bg => composite(rgba(bg), window),
-                    };
-                    contrast_ratio(composite(rgba(fg), bg), bg)
+                    platform == Platform::Windows
+                        && model == (true, true)
+                        && theme.high_contrast_follows_os()
+                        && matches!((system(fg), system(bg)), (Some(f), Some(b))
+                            if OS_CONTRAST_THEME_PAIRS.contains(&(f, b)))
                 };
-                for &(fg, bg, _) in CONTRAST_PAIRS {
-                    let (standard, high) = (ratio(fg, bg, false), ratio(fg, bg, true));
-                    assert!(
-                        high + 1e-3 >= standard,
-                        "{} on {platform:?} {appearance:?}: {fg:?} on {bg:?} is \
-                         {standard:.2}:1, {high:.2}:1 at high contrast",
-                        kit.name
-                    );
+                for model in contrast_models(platform).into_iter().filter(|m| m.0) {
+                    let high = ratio(model);
+                    if high + 1e-3 < standard && !os_pair(model) {
+                        lowered.push(format!(
+                            "{name} on {platform:?} {appearance:?} (system colours of a \
+                             contrast theme: {}): {fg:?} on {bg:?} {standard:.2}:1 -> {high:.2}:1",
+                            model.1
+                        ));
+                    }
                 }
             }
         }
     }
+    assert!(lowered.is_empty(), "{}", lowered.join("\n"));
 }

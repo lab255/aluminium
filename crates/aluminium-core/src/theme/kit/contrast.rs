@@ -205,11 +205,7 @@ impl Theme {
     pub fn contrast_report(&self, platform: Platform) -> ContrastReport {
         let mut report = ContrastReport::default();
         let native = (self.native_palette == Some(platform)).then(|| Theme::for_platform(platform));
-        let mut models = vec![(false, false), (true, true)];
-        if platform == Platform::Windows {
-            models.push((true, false));
-        }
-        for (high, system) in models {
+        for (high, system) in contrast_models(platform) {
             for appearance in [Appearance::Light, Appearance::Dark] {
                 for &(fg, bg, class) in CONTRAST_PAIRS {
                     let (fg_color, bg_color) =
@@ -262,6 +258,36 @@ impl Theme {
     }
 }
 
+/// The `(high, system)` models [`Theme::contrast_report`] checks on
+/// `platform`: standard contrast with the ordinary system colours, high
+/// contrast with the contrast theme's, and on Windows also high contrast
+/// with the ordinary ones (an app asking for more contrast while Windows
+/// shows no contrast theme).
+pub(crate) fn contrast_models(platform: Platform) -> Vec<(bool, bool)> {
+    let mut models = vec![(false, false), (true, true)];
+    if platform == Platform::Windows {
+        models.push((true, false));
+    }
+    models
+}
+
+impl Theme {
+    /// The contrast of `fg` on `bg` as [`Theme::contrast_report`] measures
+    /// it on `platform`, in `appearance`, under the `(high, system)` model.
+    #[cfg(test)]
+    pub(crate) fn measured_contrast(
+        &self,
+        platform: Platform,
+        appearance: Appearance,
+        model: (bool, bool),
+        fg: ColorToken,
+        bg: ColorToken,
+    ) -> f64 {
+        let (fg, bg) = measured(self, platform, appearance, model, fg, bg);
+        contrast_ratio(fg, bg)
+    }
+}
+
 /// A pair's colours as `theme` shows them on `platform`: system colours at
 /// their reference values, the window background over white or black, any
 /// other background over the window, and the foreground over its
@@ -275,6 +301,10 @@ fn measured(
     fg: ColorToken,
     bg: ColorToken,
 ) -> (Rgba, Rgba) {
+    // A theme whose high-contrast palette is the platform's contrast theme
+    // takes it only while one is active (`Theme::resolves_high`): asked for
+    // more contrast without one, it draws its standard palette.
+    let high = high && (system || !theme.high_contrast_follows_os());
     let concrete = |token: ColorToken| match crate::theme::Color::Token(token)
         .resolve_at(theme, appearance, high)
     {

@@ -902,10 +902,13 @@ fn a_native_exception_needs_the_presets_composited_colours() {
 fn windows_high_contrast_is_also_checked_without_a_contrast_theme() {
     // Text on the accent mapped to the window colour: readable on a
     // contrast theme's Highlight (Aquatic), 4.0:1 on the user's accent.
-    let theme = Theme::fluent().with_high_contrast_color(
+    // The theme is not the Windows preset, so an app's request for high
+    // contrast turns its high-contrast colours on with no contrast theme.
+    let mut theme = Theme::fluent().with_high_contrast_color(
         ColorToken::OnAccent,
         Color::System(crate::protocol::SystemColor::WindowBackground),
     );
+    theme.native_palette = None;
     let issues = theme.contrast_issues(Platform::Windows);
     assert!(
         issues.iter().any(|i| i.foreground == ColorToken::OnAccent
@@ -920,6 +923,14 @@ fn windows_high_contrast_is_also_checked_without_a_contrast_theme() {
             .any(|i| i.foreground == ColorToken::OnAccent && i.system_contrast),
         "a contrast theme pairs it fine: {issues:?}"
     );
+    // The Windows preset follows the OS contrast theme (W6-S2b): without
+    // one it shows its standard colours, so that model passes too.
+    theme.native_palette = Some(Platform::Windows);
+    let issues = theme.contrast_issues(Platform::Windows);
+    assert!(
+        !issues.iter().any(|i| i.foreground == ColorToken::OnAccent),
+        "{issues:?}"
+    );
     // The other platforms have one high-contrast model.
     assert!(theme
         .contrast_report(Platform::MacOS)
@@ -932,7 +943,8 @@ fn windows_high_contrast_is_also_checked_without_a_contrast_theme() {
 /// The selection pill takes the text colour on the selection under high
 /// contrast, so the checker holds that pair: a theme that puts the plain
 /// text colour there (the pill's colour before R5-W10's fix, about 2.4:1 on
-/// the dark accent shade) is reported on Windows without a contrast theme.
+/// the dark accent shade) is reported on Windows, under a contrast theme and (for a theme that
+/// does not follow the OS one) without.
 /// The Fluent preset's own pair passes in every model.
 #[test]
 fn the_selection_pill_pair_is_checked_at_high_contrast() {
@@ -947,10 +959,19 @@ fn the_selection_pill_pair_is_checked_at_high_contrast() {
             .collect::<Vec<_>>()
     };
     assert_eq!(pair(&Theme::fluent()), vec![]);
-    let plain = Theme::fluent().with_high_contrast_color(
+    let mut plain = Theme::fluent().with_high_contrast_color(
         ColorToken::SelectedLabel,
         Color::System(crate::protocol::SystemColor::Label),
     );
+    // The Windows preset follows the OS contrast theme, so the pair is
+    // held there: WindowText on Highlight.
+    let issues = pair(&plain);
+    assert!(
+        issues.iter().any(|i| i.high_contrast && i.system_contrast),
+        "{issues:?}"
+    );
+    // A theme that does not follow it is also held without one.
+    plain.native_palette = None;
     let issues = pair(&plain);
     assert!(
         issues.iter().any(|i| i.high_contrast && !i.system_contrast),

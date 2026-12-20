@@ -139,7 +139,7 @@ fn destructive_fill(handle: &ThemeHandle, theme: &Theme) -> StateStyle {
     if let (None, Some(fill), Some(text)) =
         (theme.native_palette, style.background, style.foreground)
     {
-        let high = theme.contrast.is_high(handle.increase_contrast());
+        let high = theme.resolves_high(handle.increase_contrast());
         let resolve = |color: Color| theme.resolve_with(color, handle.appearance(), high);
         if let (true, ColorValue::Rgba(fill), ColorValue::Rgba(text)) =
             (high, resolve(fill), resolve(text))
