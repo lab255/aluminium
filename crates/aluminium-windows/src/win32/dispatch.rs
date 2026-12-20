@@ -928,6 +928,9 @@ pub(super) fn show_created_windows(shared: &Rc<Shared>) {
     if shared.quit.get() {
         return;
     }
+    // The row step (WAVE6.md §2.1): after the batch and its layout, before
+    // the windows it created show.
+    shared.core.run_row_step();
     let created: Vec<(WindowId, WindowActivation)> =
         shared.pending_show.borrow_mut().drain(..).collect();
     if created.is_empty() {

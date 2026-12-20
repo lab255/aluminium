@@ -371,6 +371,9 @@ pub struct UiCore {
     _queue: Rc<client::QueueOwner>,
     inner: Rc<RefCell<CoreInner>>,
     app: Rc<App>,
+    /// The native row step's dispatcher (`rows/step.rs`), outside `inner`
+    /// so a request made while it runs needs no borrow.
+    row_step: Rc<crate::rows::RowStep>,
 }
 
 impl UiCore {
@@ -421,6 +424,7 @@ impl UiCore {
             }),
             inner,
             app,
+            row_step: Rc::default(),
         }
     }
 

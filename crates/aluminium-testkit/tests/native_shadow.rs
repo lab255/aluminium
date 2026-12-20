@@ -64,6 +64,10 @@ mod native {
     type CaseFn = fn() -> Result<(), String>;
     pub const CASES: &[(&str, CaseFn)] = &[
         (
+            "the_row_step_runs_after_layout_and_before_the_first_paint",
+            row_step::runs_after_layout_and_before_the_first_paint,
+        ),
+        (
             "the_ids_agree_where_the_platform_adds_a_widget",
             the_ids_agree_where_the_platform_adds_a_widget,
         ),
@@ -536,6 +540,243 @@ mod native {
             .click("Delete")
             .expect_shown("deleted");
             run_production(&scenario)
+        }
+    }
+
+    /// The row step's dispatcher (`WAVE6.md` §2.1, `rows/step.rs`), empty
+    /// until a backend's tables land, runs at the backend's point: after
+    /// the first layout and before the first paint. A request made while it
+    /// runs is recorded and starts no second run. The probe reads the
+    /// platform's own state from inside the run.
+    mod row_step {
+        use aluminium_core::prelude::*;
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        const TITLE: &str = "Row step";
+
+        /// What the probe saw at a run.
+        #[derive(Clone, Copy, Debug, Default)]
+        struct Seen {
+            /// The window exists natively, with its content laid out (a
+            /// child with a non-empty frame).
+            laid_out: bool,
+            /// The platform has painted it (or shows it, where showing
+            /// paints).
+            painted: bool,
+            /// What a request made from inside the run returned.
+            nested: Option<bool>,
+        }
+
+        pub fn runs_after_layout_and_before_the_first_paint() -> Result<(), String> {
+            let seen: Rc<RefCell<Vec<Seen>>> = Rc::default();
+            platform::watch_paints()?;
+            let log = seen.clone();
+            aluminium_core::rows::step::set_probe(Some(Box::new(
+                move |step: &aluminium_core::rows::RowStep| {
+                    let (laid_out, painted) = platform::state();
+                    let mut entry = Seen {
+                        laid_out,
+                        painted,
+                        nested: None,
+                    };
+                    if laid_out && log.borrow().iter().all(|s| !s.laid_out) {
+                        entry.nested = Some(step.run());
+                    }
+                    log.borrow_mut().push(entry);
+                },
+            )));
+            let app = App::new().window(
+                Window::new(TITLE, || {
+                    Column::new()
+                        .padding(16.0)
+                        .child(Text::new("Rows go here"))
+                        .into()
+                })
+                .size(320.0, 200.0),
+            );
+            let launched = aluminium_testkit::native::launch(app);
+            aluminium_core::rows::step::set_probe(None);
+            let driver = launched?;
+            let step = driver.driver.core().row_step();
+            let seen = seen.borrow();
+            let first = seen
+                .iter()
+                .position(|s| s.laid_out)
+                .ok_or_else(|| format!("no run saw the window laid out: {seen:?}"))?;
+            let at = seen[first];
+            if at.painted {
+                return Err(format!(
+                    "the first run after layout came after the first paint: {seen:?}"
+                ));
+            }
+            if at.nested != Some(false) {
+                return Err(format!(
+                    "a request made while the step ran started another run: {seen:?}"
+                ));
+            }
+            if step.recorded_requests() != 1 {
+                return Err(format!(
+                    "{} requests were recorded while it ran, not 1",
+                    step.recorded_requests()
+                ));
+            }
+            if step.runs() != seen.len() as u64 {
+                return Err(format!(
+                    "{} runs, {} seen by the probe: a run happened inside a run",
+                    step.runs(),
+                    seen.len()
+                ));
+            }
+            Ok(())
+        }
+
+        #[cfg(target_os = "macos")]
+        mod platform {
+            use objc2::MainThreadMarker;
+            use objc2_app_kit::NSApplication;
+
+            /// AppKit paints a window when it shows it: a hidden window has
+            /// not been painted.
+            pub fn watch_paints() -> Result<(), String> {
+                Ok(())
+            }
+
+            pub fn state() -> (bool, bool) {
+                let Some(mtm) = MainThreadMarker::new() else {
+                    return (false, false);
+                };
+                let app = NSApplication::sharedApplication(mtm);
+                let mut found = (false, false);
+                for window in app.windows().iter() {
+                    if window.title().to_string() != super::TITLE {
+                        continue;
+                    }
+                    let laid_out = window.contentView().is_some_and(|view| {
+                        view.subviews()
+                            .iter()
+                            .any(|v| v.frame().size.width > 0.0 && v.frame().size.height > 0.0)
+                    });
+                    found = (found.0 || laid_out, found.1 || window.isVisible());
+                }
+                found
+            }
+        }
+
+        #[cfg(target_os = "linux")]
+        mod platform {
+            use gtk4::prelude::*;
+            use std::cell::Cell;
+
+            thread_local! {
+                static PAINTED: Cell<bool> = const { Cell::new(false) };
+            }
+
+            /// GTK presents a window before it paints it: watch each new
+            /// window's surface for its first `render`.
+            pub fn watch_paints() -> Result<(), String> {
+                gtk4::init().map_err(|e| e.to_string())?;
+                let toplevels = gtk4::Window::toplevels();
+                toplevels.connect_items_changed(|list, position, _, added| {
+                    for i in position..position + added {
+                        let Some(window) = list.item(i).and_downcast::<gtk4::Window>() else {
+                            continue;
+                        };
+                        window.connect_realize(|window| {
+                            if window.title().as_deref() != Some(super::TITLE) {
+                                return;
+                            }
+                            if let Some(surface) = window.surface() {
+                                surface.connect_render(|_, _| {
+                                    PAINTED.with(|p| p.set(true));
+                                    false
+                                });
+                            }
+                        });
+                    }
+                });
+                Ok(())
+            }
+
+            pub fn state() -> (bool, bool) {
+                let laid_out = gtk4::Window::list_toplevels().into_iter().any(|w| {
+                    w.downcast_ref::<gtk4::Window>().is_some_and(|w| {
+                        w.title().as_deref() == Some(super::TITLE)
+                            && w.child().is_some_and(|c| c.width() > 0 && c.height() > 0)
+                    })
+                });
+                (laid_out, PAINTED.with(Cell::get))
+            }
+        }
+
+        #[cfg(target_os = "windows")]
+        mod platform {
+            use windows::core::BOOL;
+            use windows::Win32::Foundation::{HWND, LPARAM, RECT};
+            use windows::Win32::System::Threading::GetCurrentThreadId;
+            use windows::Win32::UI::WindowsAndMessaging::{
+                EnumChildWindows, EnumThreadWindows, GetWindowRect, GetWindowTextW, IsWindowVisible,
+            };
+
+            /// Win32 paints a window once it is visible: windows are created
+            /// hidden and shown after the batch.
+            pub fn watch_paints() -> Result<(), String> {
+                Ok(())
+            }
+
+            unsafe extern "system" fn each(hwnd: HWND, found: LPARAM) -> BOOL {
+                let mut title = [0u16; 64];
+                // SAFETY: a window of this thread, and a buffer of its length.
+                let n = unsafe { GetWindowTextW(hwnd, &mut title) } as usize;
+                if String::from_utf16_lossy(&title[..n]) == super::TITLE {
+                    // SAFETY: `found` is the `Option<HWND>` passed below.
+                    unsafe { *(found.0 as *mut Option<HWND>) = Some(hwnd) };
+                }
+                BOOL(1)
+            }
+
+            /// Sets the `bool` behind `laid_out` for a child with a frame.
+            unsafe extern "system" fn sized(hwnd: HWND, laid_out: LPARAM) -> BOOL {
+                let mut rect = RECT::default();
+                // SAFETY: a live child window, and `laid_out` is the `bool`
+                // passed below.
+                unsafe {
+                    if GetWindowRect(hwnd, &mut rect).is_ok()
+                        && rect.right > rect.left
+                        && rect.bottom > rect.top
+                    {
+                        *(laid_out.0 as *mut bool) = true;
+                    }
+                }
+                BOOL(1)
+            }
+
+            pub fn state() -> (bool, bool) {
+                let mut found: Option<HWND> = None;
+                // SAFETY: the callback writes only to `found`, which outlives
+                // the call.
+                unsafe {
+                    let _ = EnumThreadWindows(
+                        GetCurrentThreadId(),
+                        Some(each),
+                        LPARAM(&mut found as *mut Option<HWND> as isize),
+                    );
+                }
+                let Some(hwnd) = found else {
+                    return (false, false);
+                };
+                let mut laid_out = false;
+                // SAFETY: a live window of this thread; the callback writes
+                // only to `laid_out`, which outlives the call.
+                unsafe {
+                    let _ = EnumChildWindows(
+                        Some(hwnd),
+                        Some(sized),
+                        LPARAM(&mut laid_out as *mut bool as isize),
+                    );
+                    (laid_out, IsWindowVisible(hwnd).as_bool())
+                }
+            }
         }
     }
 }

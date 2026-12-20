@@ -628,6 +628,9 @@ impl Shared {
                 st.mtm,
             )
         };
+        // The row step (WAVE6.md §2.1): after the batch's layout, before
+        // new windows show.
+        self.core.run_row_step();
         self.check_pointer();
         self.present_context_menus();
         // A removed or blurred composing child releases its parent's

@@ -37,6 +37,20 @@ pub(super) enum Flow {
 }
 
 impl UiCore {
+    /// Run the row step's dispatcher, at the backend's point for it
+    /// (`rows/step.rs`): after layout and before the first paint. A call
+    /// while it runs is recorded and returns `false` without running again.
+    pub fn run_row_step(&self) -> bool {
+        self.row_step.run()
+    }
+
+    /// The row step's dispatcher, to read how it ran.
+    pub fn row_step(&self) -> &crate::rows::RowStep {
+        &self.row_step
+    }
+}
+
+impl UiCore {
     /// Process one backend event and return the resulting mutation batch.
     ///
     /// Under [`PanicPolicy::Quit`](super::PanicPolicy::Quit), a panic while
