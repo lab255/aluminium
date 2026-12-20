@@ -322,71 +322,29 @@ enum ThemeReader {
 }
 
 impl ThemeReader {
-    /// Read the theme by reference, with tracking.
-    ///
-    /// A thin generic shim over [`ThemeReader::read`], which is not
-    /// generic: every theme read in the toolkit goes through here, and a
-    /// debug build gives each instantiation the frame of its whole body,
-    /// so a body that held a computed or mapped `Theme` (about 30 KB) by
-    /// value cost every read, at any depth of view building, ~100 KB of
-    /// stack (wave 6 S1).
     fn with<R>(&self, f: impl FnOnce(&Theme) -> R) -> R {
-        let mut f = Some(f);
-        let mut out = None;
-        self.read(&mut |theme| out = f.take().map(|f| f(theme)));
-        out.expect("ThemeReader::read calls its reader once")
-    }
-
-    /// Call `f` once with the theme. A theme made for the read (computed,
-    /// mapped or modified) is built on the heap by an out-of-line helper,
-    /// so no `Theme` is held in this frame while `f` runs.
-    fn read(&self, f: &mut dyn FnMut(&Theme)) {
         match self {
             ThemeReader::Fixed(theme) => f(theme),
-            ThemeReader::Signal(signal) => signal.with(|theme| f(theme)),
-            ThemeReader::Memo(memo) => memo.with(|theme| f(theme)),
+            ThemeReader::Signal(signal) => signal.with(f),
+            ThemeReader::Memo(memo) => memo.with(f),
             ThemeReader::Computed {
                 compute,
                 around,
                 env,
-            } => f(&computed_theme(&**compute, around, env)),
-            ThemeReader::Scope(state) => state.read(f),
-            ThemeReader::Mapped { inner, map } => f(&mapped_theme(inner, &**map)),
+            } => {
+                let theme = {
+                    let _around = ActiveScope::enter((**around).clone(), env.clone());
+                    compute()
+                };
+                f(&theme)
+            }
+            ThemeReader::Scope(state) => state.with(f),
+            ThemeReader::Mapped { inner, map } => {
+                let theme = map(inner.with(Theme::clone));
+                f(&theme)
+            }
         }
     }
-
-    /// A copy of the theme, on the heap.
-    fn boxed(&self) -> Box<Theme> {
-        let mut out = None;
-        self.read(&mut |theme| out = Some(boxed_clone(theme)));
-        out.expect("ThemeReader::read calls its reader once")
-    }
-}
-
-/// `theme` copied to the heap. Out of line: the copy is made in this
-/// frame, which is gone before the caller goes on.
-#[inline(never)]
-fn boxed_clone(theme: &Theme) -> Box<Theme> {
-    Box::new(theme.clone())
-}
-
-/// A computed theme, evaluated with `around` as the nearest theme and
-/// `env` as the window's (see [`ThemeReader::Computed`]).
-#[inline(never)]
-fn computed_theme(compute: &dyn Fn() -> Theme, around: &ThemeReader, env: &ThemeEnv) -> Box<Theme> {
-    let _around = ActiveScope::enter(around.clone(), env.clone());
-    Box::new(compute())
-}
-
-/// The theme read from `inner`, passed through `map`. The read happens
-/// before the mapping's frame exists, so nested sources do not stack it.
-fn mapped_theme(inner: &ThemeReader, map: &dyn Fn(Theme) -> Theme) -> Box<Theme> {
-    apply_map(inner.boxed(), map)
-}
-
-#[inline(never)]
-fn apply_map(theme: Box<Theme>, map: &dyn Fn(Theme) -> Theme) -> Box<Theme> {
-    Box::new(map(*theme))
 }
 
 /// What a [`ThemeHandle`] knows about the window it was made for.
@@ -806,21 +764,16 @@ impl ScopeState {
         }
     }
 
-    /// Call `f` once with the scope's theme (see [`ThemeReader::read`]).
-    fn read(&self, f: &mut dyn FnMut(&Theme)) {
+    fn with<R>(&self, f: impl FnOnce(&Theme) -> R) -> R {
         match self {
-            ScopeState::Replace(reader) => reader.read(f),
-            ScopeState::Modify { around, edit } => f(&modified_theme(around, &**edit)),
+            ScopeState::Replace(reader) => reader.with(f),
+            ScopeState::Modify { around, edit } => {
+                let mut theme = around.with(Theme::clone);
+                edit(&mut theme);
+                f(&theme)
+            }
         }
     }
-}
-
-/// The theme around a [`ThemeScope::modify`], edited, on the heap.
-#[inline(never)]
-fn modified_theme(around: &ThemeReader, edit: &dyn Fn(&mut Theme)) -> Box<Theme> {
-    let mut theme = around.boxed();
-    edit(&mut theme);
-    theme
 }
 
 impl From<ThemeScope> for View {

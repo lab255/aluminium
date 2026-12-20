@@ -10,19 +10,19 @@ use crate::theme::{self, Color};
 /// library. Images have no intrinsic size in layout — give them an explicit
 /// `width`/`height` (the default is 100×100).
 pub struct Image {
-    el: Box<Element>,
+    el: Element,
 }
 
 impl Image {
     pub fn new(source: impl Into<String>) -> Self {
-        let mut el = Box::new(Element::new(ElementKind::Image));
+        let mut el = Element::new(ElementKind::Image);
         el.push_static_prop(Prop::Source(source.into()));
         Self { el }
     }
 
     /// An image whose source path re-renders reactively.
     pub fn dynamic(f: impl Fn() -> String + 'static) -> Self {
-        let mut el = Box::new(Element::new(ElementKind::Image));
+        let mut el = Element::new(ElementKind::Image);
         el.push_dynamic(Prop::Source, f);
         Self { el }
     }
@@ -30,7 +30,7 @@ impl Image {
     /// An SF Symbol image on Apple platforms. Unsupported backends render an
     /// empty image while preserving its layout frame.
     pub fn symbol(name: impl Into<String>) -> Self {
-        let mut el = Box::new(Element::new(ElementKind::Image));
+        let mut el = Element::new(ElementKind::Image);
         el.push_static_prop(Prop::Symbol(name.into()));
         Self { el }
     }
@@ -54,7 +54,7 @@ into_view!(Image);
 
 /// Horizontal progress bar. Determinate by default over the range 0..=1.
 pub struct ProgressBar {
-    el: Box<Element>,
+    el: Element,
     /// The tier `.control_style(..)` asked for.
     tier: Option<ControlStyle>,
 }
@@ -62,7 +62,7 @@ pub struct ProgressBar {
 impl ProgressBar {
     #[allow(clippy::new_without_default)]
     pub fn new() -> Self {
-        let mut el = Box::new(Element::new(ElementKind::ProgressBar));
+        let mut el = Element::new(ElementKind::ProgressBar);
         el.push_static_prop(Prop::Range { min: 0.0, max: 1.0 });
         Self { el, tier: None }
     }
@@ -93,7 +93,7 @@ control_view!(ProgressBar, ProgressBar);
 /// stretched across the cross axis (full width in a `Column`, full height
 /// in a `Row`).
 pub struct Divider {
-    el: Box<Element>,
+    el: Element,
     /// The tier `.control_style(..)` asked for.
     tier: Option<ControlStyle>,
 }
@@ -102,7 +102,7 @@ impl Divider {
     #[allow(clippy::new_without_default)]
     pub fn new() -> Self {
         Self {
-            el: Box::new(Element::new(ElementKind::Divider)),
+            el: Element::new(ElementKind::Divider),
             tier: None,
         }
     }

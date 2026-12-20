@@ -526,18 +526,6 @@ impl UiCore {
     }
 }
 
-/// A signal holding [`Theme::system`](crate::theme::Theme::system) for
-/// the backend's metrics. Out of line, and no `Theme` held by the caller: a
-/// `Theme` is about 30 KB, and kept in [`build_window_in`]'s frame it cost
-/// every window's whole mount ~100 KB of stack in a debug build (wave 6 S1).
-#[inline(never)]
-fn system_theme_signal(
-    rc: &Rc<RefCell<CoreInner>>,
-) -> crate::reactive::Signal<crate::theme::Theme> {
-    let theme = super::system_theme(&*rc.borrow().tree.metrics);
-    crate::reactive::signal(theme)
-}
-
 /// Create the window `spec` in `core` and build its UI. With `root_scope`,
 /// the window's reactive scope has no parent: a window opened from a `Dyn`
 /// or an effect must outlive the scope that opened it. Windows built at
@@ -585,17 +573,17 @@ fn build_window_in(rc: &Rc<RefCell<CoreInner>>, spec: &Window, root_scope: bool)
     // An app without a theme of its own reads `Theme::system` for the
     // backend's metrics; the window holds it in a signal so that new
     // metrics (`UiCore::set_metrics`) re-theme what reads it.
-    let themed = rc
-        .borrow()
-        .app
-        .upgrade()
-        .is_some_and(|app| app.theme.is_some());
+    let system_theme = {
+        let inner = rc.borrow();
+        let themed = inner.app.upgrade().is_some_and(|app| app.theme.is_some());
+        (!themed).then(|| super::system_theme(&*inner.tree.metrics))
+    };
     let make = || {
         create_scope(|| {
             (
                 crate::reactive::signal(Size::new(spec.width, spec.height)),
                 crate::reactive::signal(Appearance::Light),
-                (!themed).then(|| system_theme_signal(rc)),
+                system_theme.map(crate::reactive::signal),
             )
         })
     };

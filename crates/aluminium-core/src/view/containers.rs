@@ -11,14 +11,14 @@ use std::rc::Rc;
 
 /// Vertical stack container.
 pub struct Column {
-    el: Box<Element>,
+    el: Element,
 }
 
 impl Column {
     #[allow(clippy::new_without_default)]
     pub fn new() -> Self {
         Self {
-            el: Box::new(Element::new(ElementKind::Column)),
+            el: Element::new(ElementKind::Column),
         }
     }
 }
@@ -29,14 +29,14 @@ into_view!(Column);
 
 /// Horizontal stack container.
 pub struct Row {
-    el: Box<Element>,
+    el: Element,
 }
 
 impl Row {
     #[allow(clippy::new_without_default)]
     pub fn new() -> Self {
         Self {
-            el: Box::new(Element::new(ElementKind::Row)),
+            el: Element::new(ElementKind::Row),
         }
     }
 }
@@ -47,13 +47,13 @@ into_view!(Row);
 
 /// A renderable native container whose children are clipped to its bounds.
 pub struct Surface {
-    el: Box<Element>,
+    el: Element,
 }
 impl Surface {
     #[allow(clippy::new_without_default)]
     pub fn new() -> Self {
         Self {
-            el: Box::new(Element::new(ElementKind::Surface)),
+            el: Element::new(ElementKind::Surface),
         }
     }
     /// Background colour; any colour `Text::color` accepts. The last
@@ -266,20 +266,20 @@ into_view!(Surface);
 
 /// Flexible or fixed empty space.
 pub struct Spacer {
-    el: Box<Element>,
+    el: Element,
 }
 
 impl Spacer {
     /// A spacer that expands to fill available space.
     #[allow(clippy::new_without_default)]
     pub fn new() -> Self {
-        let mut el = Box::new(Element::new(ElementKind::Spacer));
+        let mut el = Element::new(ElementKind::Spacer);
         el.style.flex_grow = 1.0;
         Self { el }
     }
     /// A fixed-size spacer (both axes; only the main axis matters in stacks).
     pub fn fixed(size: f32) -> Self {
-        let mut el = Box::new(Element::new(ElementKind::Spacer));
+        let mut el = Element::new(ElementKind::Spacer);
         el.style.width = Dim::Px(size);
         el.style.height = Dim::Px(size);
         el.style.flex_shrink = 0.0;
@@ -291,12 +291,12 @@ into_view!(Spacer);
 
 /// Vertical scrolling viewport around a single content view.
 pub struct Scroll {
-    el: Box<Element>,
+    el: Element,
 }
 
 impl Scroll {
     pub fn new(content: impl Into<View>) -> Self {
-        let mut el = Box::new(Element::new(ElementKind::Scroll));
+        let mut el = Element::new(ElementKind::Scroll);
         el.style.flex_grow = 1.0;
         el.style.align_self = Some(Align::Stretch);
         el.children.push(content.into());
