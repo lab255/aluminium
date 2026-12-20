@@ -408,6 +408,9 @@ pub(crate) fn apply_op(rc: &Rc<RefCell<CoreInner>>, op: Op) -> Result<(), OpErro
             inner.composite.client_windows.insert(window, signals);
             inner.composite.window_scopes.insert(window, scope);
             drop(inner);
+            // W6-A2: an overlay layer after the client's content, so dialogs
+            // and toasts the client shows have somewhere to go.
+            crate::runtime::overlay::create_layer(rc, window, root);
             expand_attached(rc);
             bump_placed(rc);
             Ok(())
@@ -451,9 +454,11 @@ pub(crate) fn apply_op(rc: &Rc<RefCell<CoreInner>>, op: Op) -> Result<(), OpErro
                     Some(_) => {}
                 }
                 inner.composite.forget_window(window);
+                crate::runtime::overlay::forget_window(&mut inner.presentation, window);
                 inner.tree.close_window(window)
             };
             rc.borrow_mut().forget(removed);
+            crate::runtime::shell_ops::forget_window(rc, window);
             crate::runtime::context::release_parked(rc);
             Ok(())
         }

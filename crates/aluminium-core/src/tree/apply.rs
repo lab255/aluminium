@@ -244,7 +244,7 @@ impl Tree {
                 let mut to = match before {
                     Some(b) if b == child => return Ok(()),
                     Some(b) => position(self, b)?,
-                    None => self.nodes[parent_key].children.len(),
+                    None => self.end_of(parent_key),
                 };
                 if to > from {
                     to -= 1;
@@ -261,10 +261,28 @@ impl Tree {
                 if self.is_within(parent_key, child_key) {
                     return Err(cannot);
                 }
-                let at = before.map(|b| position(self, b)).transpose()?;
+                let at = match before {
+                    Some(b) => Some(position(self, b)?),
+                    None => Some(self.end_of(parent_key)),
+                };
                 self.insert(parent_key, child_key, at);
                 Ok(())
             }
+        }
+    }
+
+    /// Where a client's append goes among `parent`'s children: at the end,
+    /// except in a client window's root, whose last child is the core's
+    /// overlay layer (a reserved id), which stays last.
+    fn end_of(&self, parent: LKey) -> usize {
+        let children = &self.nodes[parent].children;
+        match children.last() {
+            Some(last)
+                if self.nodes[parent].is_root && self.nodes[*last].id.0 >= NodeId::RESERVED =>
+            {
+                children.len() - 1
+            }
+            _ => children.len(),
         }
     }
 

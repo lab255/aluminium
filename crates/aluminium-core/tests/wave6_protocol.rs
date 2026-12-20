@@ -1,8 +1,9 @@
 //! Wave 6's shared protocol before anything carries it out (W6-A1,
 //! protocol version 16): every capability is off, the headless reference
 //! refuses each new kind, prop and mutation by name, and the tree refuses
-//! each new op with `OpError::Unsupported` naming it. W6-A2 and the widget
-//! phases replace these refusals with behaviour.
+//! each new op with `OpError::Unsupported` naming it. W6-A2 replaced the
+//! refusals it owns with behaviour (the tests keep their names); the
+//! widget phases replace the rest.
 
 use aluminium_core::headless::{headless_capabilities, HeadlessUi};
 use aluminium_core::protocol::*;
@@ -201,20 +202,27 @@ fn new_ops() -> Vec<Op> {
     ]
 }
 
+/// A tree with no runtime (W6-A2): the shell ops need the runtime's
+/// components and are still refused by name, and ops after one are not
+/// applied; the window and cell ops check their targets like any op.
 #[test]
 fn a_standalone_tree_refuses_each_new_op_by_name() {
     for op in new_ops() {
         let mut ui = Ui::new();
         let name = op.name();
+        let expected = match &op {
+            Op::SetWindowTitle { window, .. }
+            | Op::SetWindowAppearance { window, .. }
+            | Op::FocusWindow { window } => OpError::UnknownWindow(*window),
+            Op::UpdateCells { id, .. } => OpError::UnknownNode(*id),
+            Op::AttachCell { content, .. } => OpError::UnknownNode(*content),
+            _ => OpError::Unsupported(name.into()),
+        };
         let after = Op::CreateNode {
             id: NodeId(50),
             kind: NodeKind::Label,
         };
-        assert_eq!(
-            ui.apply(&[op, after]),
-            Err(OpError::Unsupported(name.into())),
-            "{name}"
-        );
+        assert_eq!(ui.apply(&[op, after]), Err(expected), "{name}");
         // The op after it was not applied: its id is still free.
         assert_eq!(
             ui.apply(&[Op::CreateNode {
@@ -234,22 +242,85 @@ fn a_standalone_tree_refuses_each_new_op_by_name() {
     );
 }
 
+/// The runtime carries out each new op for an ops client with a window of
+/// its own (W6-A2; `tests/wave6_ops.rs` tests each in depth). A cell grid
+/// node waits for W6-D, and `UpdateCells` for a node that is not one names
+/// the kind it needs.
 #[test]
 fn the_runtime_refuses_each_new_op_by_name() {
-    let core = UiCore::new(App::new().window(Window::new("t", || Column::new().into())));
+    let core = UiCore::new(App::new());
+    core.apply_ops(&[
+        Op::CreateNode {
+            id: NodeId(100),
+            kind: NodeKind::Column,
+        },
+        Op::OpenWindow {
+            window: WindowId(1),
+            options: WindowOptions::new("Ops"),
+            root: NodeId(100),
+        },
+    ])
+    .unwrap();
     let mut ui = HeadlessUi::from_core(core, headless_capabilities());
-    let _ = &mut ui;
+    let batch = ui.core().init();
+    ui.apply_mutations(batch);
+    // Node 1, which the list names, is a label in the window; nodes 2 and
+    // 3 are detached, for the dialog's content and the cell's.
+    ui.core()
+        .apply_ops(&[
+            Op::CreateNode {
+                id: NodeId(1),
+                kind: NodeKind::Label,
+            },
+            Op::InsertChild {
+                parent: NodeId(100),
+                child: NodeId(1),
+                before: None,
+            },
+            Op::CreateNode {
+                id: NodeId(2),
+                kind: NodeKind::Label,
+            },
+            Op::CreateNode {
+                id: NodeId(3),
+                kind: NodeKind::Label,
+            },
+        ])
+        .unwrap();
     for op in new_ops() {
         let name = op.name();
-        assert_eq!(
-            ui.core().apply_ops(&[op]),
-            Err(OpError::Unsupported(name.into())),
-            "{name}"
-        );
+        let op = match op {
+            Op::ShowDialog {
+                id, window, dialog, ..
+            } => Op::ShowDialog {
+                id,
+                window,
+                dialog,
+                content: NodeId(2),
+            },
+            Op::AttachCell { cell, .. } => Op::AttachCell {
+                cell,
+                content: NodeId(3),
+            },
+            other => other,
+        };
+        let result = ui.core().apply_ops(&[op]);
+        ui.flush();
+        match name {
+            "Op::UpdateCells" => assert_eq!(
+                result,
+                Err(OpError::WrongKind {
+                    id: NodeId(1),
+                    expected: NodeKind::CellGrid
+                }),
+                "{name}"
+            ),
+            _ => assert_eq!(result, Ok(()), "{name}"),
+        }
     }
     assert_eq!(
         ui.core().apply_ops(&[Op::CreateNode {
-            id: NodeId(1),
+            id: NodeId(1000),
             kind: NodeKind::CellGrid,
         }]),
         Err(OpError::Unsupported("NodeKind::CellGrid".into()))

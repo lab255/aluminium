@@ -37,7 +37,7 @@ fn layer_style() -> Style {
 
 /// Create `window`'s overlay layer as the last child of its root `root`.
 /// Called before the window's builder runs, so `show_overlay` works in it.
-pub(super) fn create_layer(rc: &Rc<RefCell<CoreInner>>, window: WindowId, root: NodeId) {
+pub(crate) fn create_layer(rc: &Rc<RefCell<CoreInner>>, window: WindowId, root: NodeId) {
     let layer = insert_node(
         rc,
         ElementKind::Column,
@@ -54,7 +54,7 @@ pub(super) fn create_layer(rc: &Rc<RefCell<CoreInner>>, window: WindowId, root: 
 }
 
 /// Forget `window`'s layer and overlays (its tree and scope are going).
-pub(super) fn forget_window(
+pub(crate) fn forget_window(
     presentation: &mut crate::view::presentation::PresentationState,
     window: WindowId,
 ) {
@@ -150,8 +150,12 @@ pub(crate) fn mount_overlay(style: Style, content: Rc<dyn Fn() -> View>) -> Opti
     let (layer, window_scope, opener) = {
         let inner = rc.try_borrow().ok()?;
         let layer = *inner.presentation.chrome.overlay_layers.get(&window)?;
-        let state = inner.windows.iter().find(|w| w.id == window && w.open)?;
-        (layer, state.scope, inner.tree.focused)
+        let scope = match inner.windows.iter().find(|w| w.id == window && w.open) {
+            Some(state) => state.scope,
+            // An ops client's window (W6-A2).
+            None => inner.composite.window_scope(window)?,
+        };
+        (layer, scope, inner.tree.focused)
     };
     let (scope, (host, open)) = run_in_scope(window_scope, || {
         create_scope(|| {

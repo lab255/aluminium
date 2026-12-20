@@ -257,7 +257,7 @@ fn a_command_runs_from_a_toolbar_the_client_set() {
             },
         ],
     );
-    let item = ui.toolbar_item(W, "Save").expect("a Save item").id.clone();
+    let item = ui.toolbar_item(W, "Save").expect("a Save item").id;
     ui.click_toolbar(W, item).expect("clicked");
     assert_eq!(
         invoked(&events(&mut ui)),
@@ -508,10 +508,9 @@ fn a_toolbar_search_and_choice_report_to_the_client() {
             |i| matches!(&i.kind, ToolbarItemKind::Search { placeholder } if placeholder == "Find"),
         )
         .expect("the search field")
-        .id
-        .clone();
+        .id;
     ui.search_toolbar(W, find, "abc");
-    let grid = ui.toolbar_item(W, "Grid").expect("Grid").id.clone();
+    let grid = ui.toolbar_item(W, "Grid").expect("Grid").id;
     ui.click_toolbar(W, grid).expect("clicked");
     let after = events(&mut ui);
     assert!(after.contains(&AppEvent::ToolbarSearch {
@@ -739,5 +738,166 @@ fn attach_cell_refuses_content_that_is_attached() {
             content: ROOT,
         }]),
         Err(OpError::RootNotDetached(ROOT))
+    );
+}
+
+// ---- dialogs and toasts ------------------------------------------------------
+
+fn label(ui: &mut HeadlessUi, id: u64, text: &str) {
+    ops(
+        ui,
+        vec![
+            Op::CreateNode {
+                id: NodeId(id),
+                kind: NodeKind::Label,
+            },
+            Op::SetProp {
+                id: NodeId(id),
+                prop: Prop::Text(text.into()),
+            },
+        ],
+    );
+}
+
+fn dialog(id: u64, content: u64) -> Op {
+    Op::ShowDialog {
+        id,
+        window: W,
+        dialog: DialogSpec::new(
+            "Name the note",
+            vec![
+                AlertButton::new("Cancel").role(ButtonRole::Cancel),
+                AlertButton::new("Rename").role(ButtonRole::Default),
+            ],
+        ),
+        content: NodeId(content),
+    }
+}
+
+#[test]
+fn a_dialog_in_a_client_window_shows_its_content_and_answers_once() {
+    let mut ui = client();
+    label(&mut ui, 2, "Content");
+    ops(&mut ui, vec![dialog(5, 2)]);
+    assert!(ui.has_text("Content"), "{:?}", ui.texts());
+    assert!(ui.has_text("Rename"));
+    ui.click("Rename");
+    assert_eq!(
+        events(&mut ui),
+        [AppEvent::Dialog {
+            id: 5,
+            action: Some(1)
+        }]
+    );
+    assert!(!ui.has_text("Content"), "closed after its answer");
+    // Closing it again answers nothing more.
+    ops(&mut ui, vec![Op::CloseDialog { id: 5 }]);
+    assert_eq!(events(&mut ui), []);
+    // The content went with the dialog; the request id stays used.
+    assert!(!ui.has_text("Content"));
+    label(&mut ui, 3, "Other");
+    assert_eq!(
+        ui.core().apply_ops(&[dialog(5, 3)]),
+        Err(OpError::DuplicateRequest(5))
+    );
+}
+
+#[test]
+fn a_dialog_the_client_closes_answers_with_no_action() {
+    let mut ui = client();
+    label(&mut ui, 2, "Content");
+    ops(&mut ui, vec![dialog(6, 2)]);
+    ops(&mut ui, vec![Op::CloseDialog { id: 6 }]);
+    assert_eq!(
+        events(&mut ui),
+        [AppEvent::Dialog {
+            id: 6,
+            action: None
+        }]
+    );
+    assert!(!ui.has_text("Content"));
+}
+
+#[test]
+fn a_dialog_whose_window_closes_answers_with_no_action() {
+    let mut ui = client();
+    label(&mut ui, 2, "Content");
+    ops(&mut ui, vec![dialog(7, 2)]);
+    ops(&mut ui, vec![Op::CloseWindow { window: W }]);
+    assert_eq!(
+        events(&mut ui),
+        [AppEvent::Dialog {
+            id: 7,
+            action: None
+        }]
+    );
+}
+
+#[test]
+fn the_client_appends_before_the_overlay_layer() {
+    let mut ui = client();
+    label(&mut ui, 2, "Content");
+    ops(&mut ui, vec![dialog(8, 2)]);
+    label(&mut ui, 3, "Appended");
+    ops(
+        &mut ui,
+        vec![Op::InsertChild {
+            parent: ROOT,
+            child: NodeId(3),
+            before: None,
+        }],
+    );
+    // The dialog stays on top: the appended label is before it in paint
+    // order, under the dialog's scrim.
+    let appended = ui.find_by_text("Appended").unwrap();
+    let content = ui.find_by_text("Content").unwrap();
+    assert_eq!((ui.window_of(appended), ui.window_of(content)), (W, W));
+    let order = ui.a11y_tree();
+    assert!(
+        order.find("Appended").unwrap() < order.find("Content").unwrap(),
+        "{order}"
+    );
+}
+
+#[test]
+fn a_toast_action_reports_and_its_callback_retires_after() {
+    let mut ui = client();
+    let mut toast = ToastSpec::new("saved", "Saved");
+    toast.action = Some(ToastActionSpec::new("Undo", CallbackId(9)));
+    ops(&mut ui, vec![Op::ShowToast { window: W, toast }]);
+    assert!(ui.has_text("Saved"), "{:?}", ui.texts());
+    ui.click("Undo");
+    let after = events(&mut ui);
+    assert_eq!(
+        after.first(),
+        Some(&AppEvent::ToastAction {
+            window: W,
+            id: "saved".into(),
+            callback: CallbackId(9)
+        }),
+        "{after:?}"
+    );
+    let mut all = after;
+    ui.advance_timers(60_000);
+    all.extend(events(&mut ui));
+    assert_eq!(retired(&all), [CallbackId(9)], "{all:?}");
+}
+
+#[test]
+fn a_toast_that_times_out_retires_its_callback_unrun() {
+    let mut ui = client();
+    let mut toast = ToastSpec::new("saved", "Saved");
+    toast.action = Some(ToastActionSpec::new("Undo", CallbackId(9)));
+    toast.timeout_ms = 1_000;
+    ops(&mut ui, vec![Op::ShowToast { window: W, toast }]);
+    assert_eq!(events(&mut ui), []);
+    ui.advance_timers(5_000);
+    let after = events(&mut ui);
+    assert!(!ui.has_text("Saved"));
+    assert_eq!(
+        after,
+        [AppEvent::CallbacksRetired {
+            callbacks: vec![CallbackId(9)]
+        }]
     );
 }

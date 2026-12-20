@@ -40,7 +40,7 @@ use crate::protocol::{
 };
 use crate::reactive::{signal, Signal};
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 
@@ -129,6 +129,7 @@ impl Drop for Registration {
 /// order, with consecutive retirements in one `CallbacksRetired`. Called
 /// before app events are taken or delivered.
 pub(crate) fn take_outgoing(inner: &mut CoreInner) {
+    settle_toasts(&mut inner.shell_ops);
     let outgoing = std::mem::take(&mut *inner.shell_ops.ledger.outbox.0.borrow_mut());
     for out in outgoing {
         match out {
@@ -141,6 +142,51 @@ pub(crate) fn take_outgoing(inner: &mut CoreInner) {
             },
         }
     }
+}
+
+/// Let go of what the toasts that left their queue held: a queue holds as
+/// many toasts as wait plus the one showing.
+fn settle_toasts(ops: &mut ShellOps) {
+    for (window, holds) in &mut ops.toast_holds {
+        let live = ops
+            .toasts
+            .get(window)
+            .map_or(0, |t| t.waiting() + usize::from(t.is_showing()));
+        while holds.len() > live {
+            holds.pop_front();
+        }
+    }
+    ops.toast_holds.retain(|_, holds| !holds.is_empty());
+}
+
+/// A client window closed: its dialogs answer with no action, its toasts
+/// let go of their callbacks, and its toolbar items are forgotten.
+pub(crate) fn forget_window(rc: &Rc<RefCell<CoreInner>>, window: WindowId) {
+    let dropped = {
+        let mut inner = rc.borrow_mut();
+        let ops = &mut inner.shell_ops;
+        let ids: Vec<u64> = ops
+            .dialogs
+            .iter()
+            .filter(|(_, d)| d.window == window)
+            .map(|(id, _)| *id)
+            .collect();
+        let dialogs: Vec<OpenDialog> = ids
+            .into_iter()
+            .filter_map(|id| ops.dialogs.remove(&id))
+            .collect();
+        (
+            dialogs,
+            ops.toast_holds.remove(&window),
+            ops.toasts.remove(&window),
+            ops.toolbars.remove(&window),
+        )
+    };
+    for dialog in &dropped.0 {
+        let once = dialog.answer.borrow_mut().take();
+        drop(once);
+    }
+    drop(dropped);
 }
 
 /// Answers exactly once: with the closure's answer, or with `fallback` if
@@ -168,6 +214,10 @@ impl Drop for Once {
 // ---------------------------------------------------------------------------
 // State
 
+/// A command as registered: the shell command and its enabled and
+/// checked state.
+type Registered = (Command, Signal<bool>, Signal<Option<bool>>);
+
 /// The ops client's commands: the shell they are lowered into, and the
 /// current registration of each.
 struct OpsCommands {
@@ -175,7 +225,7 @@ struct OpsCommands {
     /// Bumped by each `SetCommands`: the menu bar and toolbars rebuild.
     revision: Signal<u64>,
     /// The current command of each id, with its state signals.
-    by_id: HashMap<String, (Command, Signal<bool>, Signal<Option<bool>>)>,
+    by_id: HashMap<String, Registered>,
 }
 
 /// The ops client's shell state, kept in the core.
@@ -191,12 +241,24 @@ pub(crate) struct ShellOps {
     context_menus: HashMap<NodeId, Vec<MenuEntrySpec>>,
     /// Each client window's toast queue.
     toasts: HashMap<WindowId, crate::components::shell::Toasts>,
-    /// Open dialogs, by request id.
-    dialogs: HashMap<u64, crate::components::shell::DialogHandle>,
+    /// What each toast of a window's queue holds, in queue order: its
+    /// action's registration. A closed toast's closures live on until its
+    /// overlay is swept, so the registration lives here instead, and goes
+    /// when the toast leaves the queue ([`settle_toasts`]).
+    toast_holds: HashMap<WindowId, VecDeque<Option<Rc<Registration>>>>,
+    /// Open dialogs, by request id: the window, the handle and the answer
+    /// owed, which `CloseDialog` or the window closing gives at once.
+    dialogs: HashMap<u64, OpenDialog>,
     /// Where `UpdateCells` goes, by node (W6-D registers each grid).
     pub(crate) cell_grids: HashMap<NodeId, Rc<dyn CellGridOps>>,
     /// The hosted cells' requests and factories.
     pub(crate) cells: HostedCells,
+}
+
+struct OpenDialog {
+    window: WindowId,
+    handle: crate::components::shell::DialogHandle,
+    answer: Rc<RefCell<Option<Once>>>,
 }
 
 impl ShellOps {
@@ -257,9 +319,12 @@ pub(crate) fn apply(rc: &Rc<RefCell<CoreInner>>, op: Op) -> Result<(), OpError> 
             content,
         } => show_dialog(rc, id, window, dialog, content),
         Op::CloseDialog { id } => {
-            let handle = rc.borrow_mut().shell_ops.dialogs.remove(&id);
-            if let Some(handle) = handle {
-                handle.close();
+            let open = rc.borrow_mut().shell_ops.dialogs.remove(&id);
+            if let Some(open) = open {
+                open.handle.close();
+                // Unanswered: no action.
+                let once = open.answer.borrow_mut().take();
+                drop(once);
             }
             Ok(())
         }
@@ -472,6 +537,7 @@ fn show_dialog(
         outbox,
         fallback: Some(AppEvent::Dialog { id, action: None }),
     })));
+    let answer = once.clone();
     let mut built =
         crate::components::shell::Dialog::new(dialog.title.clone(), move || crate::view::View {
             node: crate::view::ViewNode::Adopt(crate::view::AdoptView::new(content)),
@@ -495,7 +561,17 @@ fn show_dialog(
         }
     });
     let handle = in_window(rc, window, || built.show());
-    rc.borrow_mut().shell_ops.dialogs.insert(id, handle);
+    // Dismissed while it was shown (an action that answers at once).
+    if answer.borrow().is_some() {
+        rc.borrow_mut().shell_ops.dialogs.insert(
+            id,
+            OpenDialog {
+                window,
+                handle,
+                answer,
+            },
+        );
+    }
     Ok(())
 }
 
@@ -520,11 +596,11 @@ fn show_toast(
         (inner.shell_ops.outbox(), inner.shell_ops.ledger.clone())
     };
     let mut built = crate::components::shell::Toast::new(toast.message).timeout(toast.timeout_ms);
+    let mut hold = None;
     if let Some(action) = toast.action {
-        let registration = ledger.register(action.callback);
+        hold = Some(ledger.register(action.callback));
         let (name, callback) = (toast.id.clone(), action.callback);
         built = built.action(action.title, move || {
-            let _held = &registration;
             outbox.event(AppEvent::ToastAction {
                 window,
                 id: name.clone(),
@@ -539,6 +615,12 @@ fn show_toast(
         .entry(window)
         .or_insert_with(crate::components::shell::Toasts::detached)
         .clone();
+    rc.borrow_mut()
+        .shell_ops
+        .toast_holds
+        .entry(window)
+        .or_default()
+        .push_back(hold);
     in_window(rc, window, || toasts.show(built));
     super::context::release_parked(rc);
     Ok(())
@@ -559,7 +641,7 @@ fn command(
     let mut c = Command::new(spec.id.clone(), spec.title.clone())
         .role(spec.role.into())
         .enabled_with(move || enabled.get());
-    if let Some(icon) = spec.icon.clone() {
+    if let Some(icon) = spec.icon {
         c = c.icon(icon);
     }
     if let Some(shortcut) = spec.shortcut {
@@ -634,7 +716,7 @@ fn check_entries(
 fn group_commands(
     group: &CommandGroup,
     entries: &[MenuEntrySpec],
-    by_id: &HashMap<String, (Command, Signal<bool>, Signal<Option<bool>>)>,
+    by_id: &HashMap<String, Registered>,
 ) -> Vec<Command> {
     let mut out = Vec::new();
     for entry in entries {
@@ -679,7 +761,7 @@ fn set_commands(
         let inner = rc.borrow();
         (inner.shell_ops.ledger.clone(), inner.shell_ops.outbox())
     };
-    let by_id: HashMap<String, (Command, Signal<bool>, Signal<Option<bool>>)> = specs
+    let by_id: HashMap<String, Registered> = specs
         .iter()
         .map(|spec| (spec.id.clone(), command(spec, &ledger, &outbox)))
         .collect();
@@ -823,7 +905,7 @@ fn toolbar_items(
                 return Vec::new();
             };
             let mut item = ToolbarItem::button(command.props.title.clone());
-            if let Some(icon) = command.props.icon.clone() {
+            if let Some(icon) = command.props.icon {
                 item = item.icon(icon);
             }
             if let Some(help) = command.props.help.clone() {
@@ -1217,4 +1299,3 @@ impl super::UiCore {
             .and_then(|c| c.content)
     }
 }
-
