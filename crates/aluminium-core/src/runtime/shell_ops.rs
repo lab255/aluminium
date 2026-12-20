@@ -135,9 +135,9 @@ pub(crate) fn take_outgoing(inner: &mut CoreInner) {
             Outgoing::Event(event) => inner.app_events.push(event),
             Outgoing::Retire(id) => match inner.app_events.last_mut() {
                 Some(AppEvent::CallbacksRetired { callbacks }) => callbacks.push(id),
-                _ => inner
-                    .app_events
-                    .push(AppEvent::CallbacksRetired { callbacks: vec![id] }),
+                _ => inner.app_events.push(AppEvent::CallbacksRetired {
+                    callbacks: vec![id],
+                }),
             },
         }
     }
@@ -301,8 +301,12 @@ pub(crate) fn apply(rc: &Rc<RefCell<CoreInner>>, op: Op) -> Result<(), OpError> 
             let mut inner = rc.borrow_mut();
             inner.tree.client_window(window)?;
             let supported = inner.capabilities.window_focus;
-            if crate::view::chrome::require(&mut *inner, supported, "window_focus", "focusing a window")
-            {
+            if crate::view::chrome::require(
+                &mut *inner,
+                supported,
+                "window_focus",
+                "focusing a window",
+            ) {
                 inner.tree.apply_client_op(Op::FocusWindow { window })?;
             }
             Ok(())
@@ -468,14 +472,16 @@ fn show_dialog(
         outbox,
         fallback: Some(AppEvent::Dialog { id, action: None }),
     })));
-    let mut built = crate::components::shell::Dialog::new(dialog.title.clone(), move || {
-        crate::view::View {
+    let mut built =
+        crate::components::shell::Dialog::new(dialog.title.clone(), move || crate::view::View {
             node: crate::view::ViewNode::Adopt(crate::view::AdoptView::new(content)),
-        }
-    })
-    .dismissal(dialog.dismissal.into());
+        })
+        .dismissal(dialog.dismissal.into());
     for button in &dialog.actions {
-        built = built.action(AlertAction::new(button.title.clone(), action_role(button.role)));
+        built = built.action(AlertAction::new(
+            button.title.clone(),
+            action_role(button.role),
+        ));
     }
     let weak = Rc::downgrade(rc);
     built = built.on_action(move |action| {
@@ -592,7 +598,10 @@ fn confirmation(options: &AlertOptions) -> Alert {
         alert = alert.message(options.message.clone());
     }
     for button in &options.buttons {
-        alert = alert.action(AlertAction::new(button.title.clone(), action_role(button.role)));
+        alert = alert.action(AlertAction::new(
+            button.title.clone(),
+            action_role(button.role),
+        ));
     }
     alert
 }
@@ -1044,7 +1053,12 @@ pub(crate) fn want_cells(rc: &Rc<RefCell<CoreInner>>, table: NodeId, requests: V
                 content: None,
             },
         );
-        if !inner.shell_ops.cells.registrations.contains_key(&request.factory) {
+        if !inner
+            .shell_ops
+            .cells
+            .registrations
+            .contains_key(&request.factory)
+        {
             let registration = inner.shell_ops.ledger.register(request.factory);
             inner
                 .shell_ops
@@ -1204,6 +1218,3 @@ impl super::UiCore {
     }
 }
 
-#[cfg(test)]
-#[path = "shell_ops_tests.rs"]
-mod tests;

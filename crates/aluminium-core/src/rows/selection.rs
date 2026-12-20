@@ -181,7 +181,12 @@ impl EditLog {
         if needed > self.edits.len() {
             return None;
         }
-        Some(self.edits.iter().skip(self.edits.len() - needed).map(|(_, e)| e))
+        Some(
+            self.edits
+                .iter()
+                .skip(self.edits.len() - needed)
+                .map(|(_, e)| e),
+        )
     }
 
     /// Where index `index` at `revision` is now.
@@ -406,9 +411,9 @@ impl SelectionModel {
         enabled: &mut dyn FnMut(u32) -> bool,
     ) {
         self.ranges = enabled_only(normalize(ranges), enabled);
-        self.fit_mode();
         self.lead = lead;
         self.anchor = lead;
+        self.fit_mode();
     }
 
     /// A selection the platform made with the pointer (already mapped to
@@ -424,9 +429,9 @@ impl SelectionModel {
     ) -> bool {
         let reported = normalize(ranges);
         self.ranges = enabled_only(reported.clone(), enabled);
-        self.fit_mode();
         self.lead = lead;
         self.anchor = lead;
+        self.fit_mode();
         self.ranges != reported
     }
 
@@ -527,9 +532,8 @@ impl SelectionModel {
         let last = count - 1;
         let lead = self.lead.filter(|l| *l < count);
         // Down from a row, or up from it, to the nearest enabled one.
-        let down = |from: u32, enabled: &mut dyn FnMut(u32) -> bool| {
-            (from..count).find(|i| enabled(*i))
-        };
+        let down =
+            |from: u32, enabled: &mut dyn FnMut(u32) -> bool| (from..count).find(|i| enabled(*i));
         let up = |from: u32, enabled: &mut dyn FnMut(u32) -> bool| {
             (0..=from.min(last)).rev().find(|i| enabled(*i))
         };
@@ -665,8 +669,7 @@ mod tests {
         );
         assert_eq!(
             map_ranges(&edit, &[range(1, 4)]),
-            Some(vec![range(1, 1), range(2, 1), range(5, 2)])
-                .map(normalize)
+            Some(vec![range(1, 1), range(2, 1), range(5, 2)]).map(normalize)
         );
         // Up: rows 6..8 to 1.
         let edit = RowEdit::Move {

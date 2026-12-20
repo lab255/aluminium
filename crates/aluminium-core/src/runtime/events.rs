@@ -323,7 +323,10 @@ impl UiCore {
                 Flow::Finish
             }
             Event::MenuBarShown { item } => {
-                self.inner.borrow_mut().presentation.menu_bar_shown(item);
+                let prune = self.inner.borrow_mut().presentation.menu_bar_shown(item);
+                if let Some(prune) = prune {
+                    prune();
+                }
                 Flow::Finish
             }
             Event::Reopen {

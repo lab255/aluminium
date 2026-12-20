@@ -113,6 +113,9 @@ pub(crate) struct PresentationState {
     /// An item of the bar the user last opened a menu of
     /// (`Event::MenuBarShown`).
     shown_bar: Option<MenuItemId>,
+    /// Drops each replaced bar the user is no longer shown; run after a
+    /// `MenuBarShown`, outside the core borrow.
+    prune_bars: Option<Rc<dyn Fn()>>,
     context_menu: Option<ShownContextMenu>,
     next_opening: u64,
     next_alert: u64,
@@ -186,6 +189,7 @@ impl PresentationState {
             next_menu_item: self.next_menu_item.clone(),
             menu_items: std::mem::take(&mut self.menu_items),
             shown_bar: self.shown_bar.take(),
+            prune_bars: self.prune_bars.take(),
             context_menu: self.context_menu.take(),
             next_opening: self.next_opening,
             next_alert: self.next_alert,
@@ -211,12 +215,18 @@ impl PresentationState {
         }
     }
 
-    /// The bar with `item` is the one the user sees.
-    pub(crate) fn menu_bar_shown(&mut self, item: MenuItemId) {
+    /// The bar with `item` is the one the user sees. Returns what drops
+    /// the replaced bars this makes unseen, to run outside the core
+    /// borrow: their handlers go now, not at the next rebuild, so what
+    /// their closures hold (an ops client's callback ids) is let go once
+    /// nobody can choose it.
+    pub(crate) fn menu_bar_shown(&mut self, item: MenuItemId) -> Option<Rc<dyn Fn()>> {
         let of_a_bar = |entry: &RegisteredItem| entry.owner == MenuOwner::Bar;
         if self.menu_items.get(&item).is_some_and(of_a_bar) {
             self.shown_bar = Some(item);
+            return self.prune_bars.clone();
         }
+        None
     }
 
     /// Forget the registered menu items `ids` (a bar, or a status item's
@@ -316,6 +326,37 @@ pub(crate) fn install_menu_bar(handle: HostHandle, builder: Rc<dyn Fn() -> MenuB
         // The bars kept: each one's scope and item ids.
         type Bar = (Scope, Vec<MenuItemId>);
         let bars: Rc<RefCell<Vec<Bar>>> = Rc::default();
+        // After a `MenuBarShown`: drop every bar but the newest and the one
+        // shown.
+        let prune: Rc<dyn Fn()> = {
+            let (bars, handle) = (bars.clone(), handle.clone());
+            Rc::new(move || {
+                let mut shown = None;
+                handle(&mut |host| shown = host.presentation().shown_bar);
+                let replaced: Vec<Bar> = {
+                    let mut bars = bars.borrow_mut();
+                    let newest = bars.len().saturating_sub(1);
+                    let mut at = 0;
+                    bars.extract_if(.., |(_, items)| {
+                        let keep = at == newest || shown.is_some_and(|s| items.contains(&s));
+                        at += 1;
+                        !keep
+                    })
+                    .collect()
+                };
+                for (scope, _) in &replaced {
+                    dispose_scope(*scope);
+                }
+                if !replaced.is_empty() {
+                    handle(&mut |host| {
+                        for (_, items) in &replaced {
+                            host.presentation().unregister_items(items);
+                        }
+                    });
+                }
+            })
+        };
+        handle(&mut |host| host.presentation().prune_bars = Some(prune.clone()));
         effect(move || {
             let mut shown = None;
             handle(&mut |host| shown = host.presentation().shown_bar);

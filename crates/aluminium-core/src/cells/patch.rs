@@ -186,7 +186,9 @@ impl CellViewport {
             }
             for reserved in 0..PAINT_FIRST_FREE {
                 if !patch.paints.iter().any(|(id, _)| *id == reserved) {
-                    return invalid(format!("a snapshot does not supply reserved paint {reserved}"));
+                    return invalid(format!(
+                        "a snapshot does not supply reserved paint {reserved}"
+                    ));
                 }
             }
             self.size = patch.size;
@@ -229,7 +231,10 @@ impl CellViewport {
         // Every paint a cell uses is in the table.
         for cell in &self.cells {
             if !self.paints.contains_key(&cell.paint()) {
-                return invalid(format!("paint {} is used but was never supplied", cell.paint()));
+                return invalid(format!(
+                    "paint {} is used but was never supplied",
+                    cell.paint()
+                ));
             }
         }
         // (5) Cursor and selection.
@@ -312,15 +317,17 @@ impl CellViewport {
         let row = &self.cells[run.row as usize * width as usize..][..width as usize];
         let first = run.column as usize;
         let end = first + span;
-        let orphan_trail = first < row.len() && matches!(row[first], Cell::Trail { .. })
+        let orphan_trail = first < row.len()
+            && matches!(row[first], Cell::Trail { .. })
             && (first == 0 || !matches!(row[first - 1], Cell::Wide { .. }));
         let split_lead = end > first
             && matches!(row[end - 1], Cell::Wide { .. })
             && !matches!(row.get(end), Some(Cell::Trail { .. }));
         let split_after = matches!(row.get(end), Some(Cell::Trail { .. }))
             && !matches!(row[end - 1], Cell::Wide { .. });
-        let split_before =
-            first > 0 && matches!(row[first - 1], Cell::Wide { .. }) && !matches!(row[first], Cell::Trail { .. });
+        let split_before = first > 0
+            && matches!(row[first - 1], Cell::Wide { .. })
+            && !matches!(row[first], Cell::Trail { .. });
         if orphan_trail || split_lead || split_after || split_before {
             return invalid(format!("run {run:?} splits a wide character"));
         }
@@ -393,7 +400,9 @@ mod tests {
 
     /// Paints 0 to 3; their colours do not matter here.
     fn reserved() -> Vec<(u32, CellPaint)> {
-        (0..PAINT_FIRST_FREE).map(|i| (i, paint(i as u8, 0, 0))).collect()
+        (0..PAINT_FIRST_FREE)
+            .map(|i| (i, paint(i as u8, 0, 0)))
+            .collect()
     }
 
     fn run(row: u16, column: u16, columns: u16, text: &str) -> CellRun {
@@ -411,7 +420,10 @@ mod tests {
 
     /// `·` stands for a blank.
     fn rows(v: &CellViewport) -> Vec<String> {
-        v.rows_text().into_iter().map(|r| r.replace(' ', "·")).collect()
+        v.rows_text()
+            .into_iter()
+            .map(|r| r.replace(' ', "·"))
+            .collect()
     }
 
     fn viewport(revision: u64, size: (u16, u16), top_line: u64, lines: &[&str]) -> CellViewport {
@@ -511,7 +523,10 @@ mod tests {
             0,
         ));
         assert_eq!(accent, ["e\u{301}·x·"]);
-        assert_eq!(edit(CellRun::new(0, 2, 2, "界", RunShape::Wide, 0)), ["世界"]);
+        assert_eq!(
+            edit(CellRun::new(0, 2, 2, "界", RunShape::Wide, 0)),
+            ["世界"]
+        );
     }
 
     #[test]

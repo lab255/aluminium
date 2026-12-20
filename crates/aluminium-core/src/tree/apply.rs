@@ -204,7 +204,10 @@ impl Tree {
     pub(crate) fn attachable(&self, content: NodeId) -> Result<LKey, OpError> {
         let key = self.owned(content)?;
         let node = &self.nodes[key];
-        if node.parent.is_some() || node.window.is_some() || node.is_root || node.slot_owner.is_some()
+        if node.parent.is_some()
+            || node.window.is_some()
+            || node.is_root
+            || node.slot_owner.is_some()
         {
             return Err(OpError::RootNotDetached(content));
         }
