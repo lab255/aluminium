@@ -2024,6 +2024,7 @@ impl Painted {
                 NativeParent::Window(_) => break,
                 NativeParent::SurfaceContent(p) | NativeParent::ScrollContent(p) => p,
                 NativeParent::SplitPane { split, .. } => split,
+                NativeParent::TableCell(cell) => cell.table,
             };
             chain.push(up);
             parent = self.ui.widgets[&up].parent;
