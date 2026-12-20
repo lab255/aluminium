@@ -45,8 +45,10 @@ mod apply;
 pub mod composite;
 mod events;
 pub(crate) mod layout_pass;
+pub(crate) mod native_path;
 pub(crate) mod order;
 pub(crate) mod snapping;
+mod spec;
 pub(crate) mod store;
 #[cfg(feature = "wire")]
 pub mod wire;
@@ -55,13 +57,22 @@ pub mod wire;
 mod tests;
 
 use crate::protocol::{
-    Appearance, Event, Key, Modifiers, Mutation, Prop, TextMeasurer, WidgetId, WindowActivation,
-    WindowAppearance, WindowBackground, WindowControls, WindowId, WindowPlacement, WindowStyle,
+    AlertOptions, Appearance, CellFrame, CellInput, CellKey, DateTime, Event, FileDialogKind,
+    FileDialogOptions, Key, Modifiers, Mutation, PointerEvent, Prop, Rgba, SortDirection,
+    TextMeasurer, WidgetId, WindowActivation, WindowAppearance, WindowBackground, WindowControls,
+    WindowId, WindowPlacement, WindowStyle,
 };
 use crate::style::Style;
 use crate::view::ElementKind;
 use std::fmt;
+use std::path::PathBuf;
 
+pub use native_path::NativePath;
+pub use spec::{
+    CallbackId, CellRequest, ColumnLayout, CommandGroupSpec, CommandRoleSpec, CommandSpec,
+    DialogSpec, DismissalSpec, MenuEntrySpec, StandardCommandsSpec, ToastActionSpec, ToastSpec,
+    ToolbarItemRoleSpec, ToolbarItemSpec,
+};
 pub(crate) use store::{TextOutcome, Tree};
 
 /// The version of the op and event vocabulary, and of its wire encoding.
@@ -142,7 +153,18 @@ pub(crate) use store::{TextOutcome, Tree};
 ///
 /// Version 15 (wave 5, phase 5d-1): `Prop::ScrollBars` (a scroll view's or
 /// text area's `ScrollBars`: `Auto`, `Overlay` or `Classic`) is new.
-pub const PROTOCOL_VERSION: u32 = 15;
+///
+/// Version 16 (wave 6, W6-A1): the wave 6 widgets (`WAVE6.md` §2). The
+/// backend protocol gains `WidgetKind::{Table, DatePicker, ColorWell,
+/// CellGrid}`, `NativeParent::TableCell`, the table's, pickers', gradient,
+/// accessibility range and cell grid's props, mutations and events,
+/// `Key::Insert`, seven `AccessibilityRole`s and nine capabilities (all
+/// off). The ops vocabulary gains the app shell (`Op::ShowAlert` to
+/// `Op::FocusWindow`, with `CallbackId`s and the `*Spec` types), the cell
+/// ops (`Op::UpdateCells`, `Op::AttachCell`), `NodeKind::CellGrid`, the
+/// matching `AppEvent`s and `NodeEventKind`s, three `EventMask` bits and
+/// four `OpError`s.
+pub const PROTOCOL_VERSION: u32 = 16;
 
 /// A node, named by the client. Ids are allocated by the client and never
 /// reused. Ids with the top bit set are reserved for the core's own Rust
@@ -191,12 +213,17 @@ pub enum NodeKind {
     /// the runtime: a standalone [`Ui`] refuses it
     /// ([`OpError::NeedsRuntime`]).
     Composite(composite::CompositeKind),
+    /// A terminal's cell grid, written with [`Op::UpdateCells`]; reports
+    /// [`NodeEventKind::CellInput`] and [`NodeEventKind::CellsResized`]
+    /// (version 16). Refused with [`OpError::Unsupported`] until the cell
+    /// grid's core lands (W6-D).
+    CellGrid,
 }
 
 impl NodeKind {
     /// Every primitive kind, in tag order (composite kinds are listed by
     /// [`composite::registry`]).
-    pub const ALL: [NodeKind; 20] = [
+    pub const ALL: [NodeKind; 21] = [
         NodeKind::Column,
         NodeKind::Row,
         NodeKind::Spacer,
@@ -217,6 +244,7 @@ impl NodeKind {
         NodeKind::Surface,
         NodeKind::SecureInput,
         NodeKind::Shape,
+        NodeKind::CellGrid,
     ];
 
     /// The element a node of this kind is in the tree. A composite is a
@@ -244,6 +272,8 @@ impl NodeKind {
             NodeKind::SecureInput => ElementKind::SecureInput,
             NodeKind::Shape => ElementKind::Shape,
             NodeKind::Composite(_) => ElementKind::Column,
+            // Refused by `apply` until W6-D gives the grid its element.
+            NodeKind::CellGrid => ElementKind::Column,
         }
     }
 }
@@ -286,8 +316,19 @@ impl EventMask {
     /// [`NodeEventKind::Navigated`], [`NodeEventKind::TitleChanged`],
     /// [`NodeEventKind::Message`], [`NodeEventKind::LoadFailed`]).
     pub const CONTENT: EventMask = EventMask(1 << 12);
+    /// [`NodeEventKind::Pointer`] (version 16). On a `Surface` this also
+    /// sets its `PointerEvents`.
+    pub const POINTER: EventMask = EventMask(1 << 13);
+    /// A table's [`NodeEventKind::SortRequested`] and
+    /// [`NodeEventKind::ColumnsChanged`] (version 16). `CellsWanted` and
+    /// `CellsReleased` are always reported: every wanted cell is released
+    /// exactly once.
+    pub const ROWS: EventMask = EventMask(1 << 14);
+    /// A cell grid's [`NodeEventKind::CellInput`] and
+    /// [`NodeEventKind::CellsResized`] (version 16).
+    pub const CELLS: EventMask = EventMask(1 << 15);
     /// Every event.
-    pub const ALL: EventMask = EventMask((1 << 13) - 1);
+    pub const ALL: EventMask = EventMask((1 << 16) - 1);
 
     /// Whether every event in `other` is in `self`.
     pub const fn contains(self, other: EventMask) -> bool {
@@ -413,13 +454,22 @@ impl From<&crate::app::Window> for WindowOptions {
 #[non_exhaustive]
 pub enum Op {
     /// Create a detached node.
-    CreateNode { id: NodeId, kind: NodeKind },
+    CreateNode {
+        id: NodeId,
+        kind: NodeKind,
+    },
     /// Set a prop. An unchanged value costs nothing. `Hidden` hides the
     /// node and its subtree: it takes no layout space and keeps its
     /// widgets. For text inputs, prefer [`Op::SetText`].
-    SetProp { id: NodeId, prop: Prop },
+    SetProp {
+        id: NodeId,
+        prop: Prop,
+    },
     /// Replace the node's layout style.
-    SetStyle { id: NodeId, style: Style },
+    SetStyle {
+        id: NodeId,
+        style: Style,
+    },
     /// Insert `child` into `parent`, before its child `before` (last when
     /// `None`). `child` must be detached, or already a child of `parent`,
     /// in which case it moves (its widgets get a `Reorder`). A window root
@@ -431,9 +481,14 @@ pub enum Op {
     },
     /// Remove a node and its subtree for good, destroying its widgets. The
     /// ids are retired.
-    RemoveNode { id: NodeId },
+    RemoveNode {
+        id: NodeId,
+    },
     /// Choose which events the node reports (replacing the previous mask).
-    Listen { id: NodeId, events: EventMask },
+    Listen {
+        id: NodeId,
+        events: EventMask,
+    },
     /// Open a window whose content is the detached node `root`.
     OpenWindow {
         window: WindowId,
@@ -442,21 +497,35 @@ pub enum Op {
     },
     /// Close a window, removing its root and every node under it. The
     /// window id is retired.
-    CloseWindow { window: WindowId },
+    CloseWindow {
+        window: WindowId,
+    },
     /// Start a timer that reports [`AppEvent::Timer`] every `ms`
     /// milliseconds, or once when `repeat` is false.
-    StartTimer { id: u64, ms: u64, repeat: bool },
+    StartTimer {
+        id: u64,
+        ms: u64,
+        repeat: bool,
+    },
     /// Stop a timer. Stopping an unknown or finished timer does nothing.
-    StopTimer { id: u64 },
+    StopTimer {
+        id: u64,
+    },
     /// Set a text input's text, unless the user has edited it since the
     /// client saw the edit numbered `seq` (the `seq` of the last
     /// [`AppEvent::Node`] for this node the client has processed; 0 before
     /// any). A stale write is dropped: the user's newer text stands, and
     /// the client hears about it in the event it has not processed yet.
-    SetText { id: NodeId, text: String, seq: u64 },
+    SetText {
+        id: NodeId,
+        text: String,
+        seq: u64,
+    },
     /// Give the node's widget keyboard focus after the batch is applied.
     /// For a composite, the first focusable widget it built.
-    Focus { id: NodeId },
+    Focus {
+        id: NodeId,
+    },
     /// Set a prop of a composite (see [`composite`]): `name` is one of the
     /// props its kind declares, `value` of the declared type. Colours and
     /// lengths may be theme tokens, resolved by the core against the theme
@@ -487,6 +556,128 @@ pub enum Op {
         target: composite::ThemeTarget,
         theme: composite::ThemeSpec,
     },
+    /// Show an alert, in `window` or (with `None`) belonging to no window,
+    /// and report exactly one [`AppEvent::Alert`] with this `id`. Ids are
+    /// allocated by the client and never reused
+    /// ([`OpError::DuplicateRequest`]). Version 16, as are the ops after
+    /// it.
+    ShowAlert {
+        id: u64,
+        window: Option<WindowId>,
+        options: AlertOptions,
+    },
+    /// Show a file panel in `window`; reports one [`AppEvent::FileDialog`].
+    ShowFileDialog {
+        id: u64,
+        window: WindowId,
+        kind: FileDialogKind,
+        options: FileDialogOptions,
+    },
+    /// Show a dialog in `window` with the detached node `content` as its
+    /// content; reports one [`AppEvent::Dialog`] when it closes.
+    ShowDialog {
+        id: u64,
+        window: WindowId,
+        dialog: DialogSpec,
+        content: NodeId,
+    },
+    /// Close dialog `id` as the app, with no action. Closing an unknown or
+    /// closed dialog does nothing.
+    CloseDialog {
+        id: u64,
+    },
+    /// Queue a toast in `window`.
+    ShowToast {
+        window: WindowId,
+        toast: ToastSpec,
+    },
+    /// The app's commands and menus, replacing the ones before together:
+    /// the ordered groups, their entries (which name registered commands
+    /// by id) and the platform's standard commands. What Rust's
+    /// `Commands` holds.
+    SetCommands {
+        commands: Vec<CommandSpec>,
+        groups: Vec<(CommandGroupSpec, Vec<MenuEntrySpec>)>,
+        standard: StandardCommandsSpec,
+    },
+    /// Change one command's state without resending the commands.
+    SetCommandState {
+        command: String,
+        enabled: bool,
+        checked: Option<bool>,
+    },
+    /// Replace `window`'s toolbar.
+    SetToolbar {
+        window: WindowId,
+        items: Vec<ToolbarItemSpec>,
+    },
+    /// Give node `id` a context menu; empty `entries` removes it.
+    SetContextMenu {
+        id: NodeId,
+        entries: Vec<MenuEntrySpec>,
+    },
+    SetWindowTitle {
+        window: WindowId,
+        title: String,
+    },
+    SetWindowAppearance {
+        window: WindowId,
+        appearance: WindowAppearance,
+    },
+    /// Bring `window` forward and give it the keyboard.
+    FocusWindow {
+        window: WindowId,
+    },
+    /// Write a frame of ordered edits to cell grid `id`, as Rust's
+    /// `CellGridSender::update` does.
+    UpdateCells {
+        id: NodeId,
+        frame: CellFrame,
+    },
+    /// The content built for a hosted cell named by
+    /// [`NodeEventKind::CellsWanted`]: `content` is a detached node. If
+    /// the cell's key is no longer live, the core disposes of it.
+    AttachCell {
+        cell: CellKey,
+        content: NodeId,
+    },
+}
+
+impl Op {
+    /// The op's name, `"Op::SetProp"`, for errors and logs.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Op::CreateNode { .. } => "Op::CreateNode",
+            Op::SetProp { .. } => "Op::SetProp",
+            Op::SetStyle { .. } => "Op::SetStyle",
+            Op::InsertChild { .. } => "Op::InsertChild",
+            Op::RemoveNode { .. } => "Op::RemoveNode",
+            Op::Listen { .. } => "Op::Listen",
+            Op::OpenWindow { .. } => "Op::OpenWindow",
+            Op::CloseWindow { .. } => "Op::CloseWindow",
+            Op::StartTimer { .. } => "Op::StartTimer",
+            Op::StopTimer { .. } => "Op::StopTimer",
+            Op::SetText { .. } => "Op::SetText",
+            Op::Focus { .. } => "Op::Focus",
+            Op::SetCompositeProp { .. } => "Op::SetCompositeProp",
+            Op::InsertSlotChild { .. } => "Op::InsertSlotChild",
+            Op::SetTheme { .. } => "Op::SetTheme",
+            Op::ShowAlert { .. } => "Op::ShowAlert",
+            Op::ShowFileDialog { .. } => "Op::ShowFileDialog",
+            Op::ShowDialog { .. } => "Op::ShowDialog",
+            Op::CloseDialog { .. } => "Op::CloseDialog",
+            Op::ShowToast { .. } => "Op::ShowToast",
+            Op::SetCommands { .. } => "Op::SetCommands",
+            Op::SetCommandState { .. } => "Op::SetCommandState",
+            Op::SetToolbar { .. } => "Op::SetToolbar",
+            Op::SetContextMenu { .. } => "Op::SetContextMenu",
+            Op::SetWindowTitle { .. } => "Op::SetWindowTitle",
+            Op::SetWindowAppearance { .. } => "Op::SetWindowAppearance",
+            Op::FocusWindow { .. } => "Op::FocusWindow",
+            Op::UpdateCells { .. } => "Op::UpdateCells",
+            Op::AttachCell { .. } => "Op::AttachCell",
+        }
+    }
 }
 
 /// Something that happened, reported to the client.
@@ -513,6 +704,96 @@ pub enum AppEvent {
     /// `error` is the first failing op's; it and the rest of its batch were
     /// not applied.
     Rejected { error: OpError },
+    /// The alert shown with [`Op::ShowAlert`] `id` was answered: the
+    /// chosen button's index (`None`: closed without one), and whether its
+    /// "Don't ask again" box was checked. Version 16, as are the events
+    /// after it.
+    Alert {
+        id: u64,
+        button: Option<usize>,
+        suppressed: bool,
+    },
+    /// The file panel of [`Op::ShowFileDialog`] `id` closed; no paths:
+    /// cancelled. Each path crosses the wire as a [`NativePath`], so a
+    /// file name that is not valid Unicode arrives intact.
+    FileDialog {
+        id: u64,
+        #[cfg_attr(feature = "wire", serde(with = "native_path::paths"))]
+        paths: Vec<PathBuf>,
+    },
+    /// The dialog of [`Op::ShowDialog`] `id` closed: the chosen action's
+    /// index (`None`: dismissed without one).
+    Dialog { id: u64, action: Option<usize> },
+    /// The user invoked command `id` from a menu, a shortcut or the
+    /// toolbar. `callback` is the registration as it was shown: an open
+    /// menu is a snapshot.
+    Command {
+        id: String,
+        callback: CallbackId,
+        window: Option<WindowId>,
+    },
+    /// Nothing can invoke these callbacks any more; the client may drop
+    /// them. Each id is retired once.
+    CallbacksRetired { callbacks: Vec<CallbackId> },
+    /// The user edited toolbar search field `item`.
+    ToolbarSearch {
+        window: WindowId,
+        item: String,
+        text: String,
+    },
+    /// The user picked option `selected` of toolbar choice `item`.
+    ToolbarChoice {
+        window: WindowId,
+        item: String,
+        selected: usize,
+    },
+    /// The user chose toast `id`'s action.
+    ToastAction {
+        window: WindowId,
+        id: String,
+        callback: CallbackId,
+    },
+    /// An event the encoder could not encode, delivered in its place so the
+    /// rest of its batch still arrives: `event` names its variant
+    /// (`"FileDialog"`, ...) and `error` says why. A binding should log it:
+    /// it is a bug in the core.
+    Undeliverable { event: String, error: String },
+}
+
+impl AppEvent {
+    /// The variant's name, as in its `Debug` output (`"FileDialog"`).
+    pub fn variant_name(&self) -> String {
+        let debug = format!("{self:?}");
+        debug
+            .split([' ', '{', '('])
+            .next()
+            .unwrap_or_default()
+            .to_owned()
+    }
+
+    /// `events` with every event that `encodes` refuses replaced by an
+    /// [`AppEvent::Undeliverable`] naming it and the error, so one event
+    /// that cannot be encoded never costs its batch. Borrows when every
+    /// event encodes.
+    pub fn deliverable<E: std::fmt::Display>(
+        events: &[AppEvent],
+        mut encodes: impl FnMut(&AppEvent) -> Result<(), E>,
+    ) -> std::borrow::Cow<'_, [AppEvent]> {
+        let failures: Vec<(usize, String)> = events
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| encodes(e).err().map(|err| (i, err.to_string())))
+            .collect();
+        if failures.is_empty() {
+            return std::borrow::Cow::Borrowed(events);
+        }
+        let mut out = events.to_vec();
+        for (i, error) in failures {
+            let event = out[i].variant_name();
+            out[i] = AppEvent::Undeliverable { event, error };
+        }
+        std::borrow::Cow::Owned(out)
+    }
 }
 
 /// What happened to a node. See the matching [`Event`] variants.
@@ -560,6 +841,39 @@ pub enum NodeEventKind {
         url: String,
         reason: crate::protocol::WebViewFailureReason,
         detail: String,
+    },
+    /// A pointer event on a surface or cell grid that listens with
+    /// [`EventMask::POINTER`]; `id` in it is the node's widget. Version
+    /// 16, as are the events after it.
+    Pointer(PointerEvent),
+    /// A date picker's value changed.
+    DateChanged(DateTime),
+    /// A colour well's colour changed; `committed`: final, not live.
+    ColorChanged {
+        color: Rgba,
+        committed: bool,
+    },
+    /// The user asked a table to sort by column `column`, in `direction`
+    /// (the core picked it). The client sorts and sends the new order.
+    SortRequested {
+        column: String,
+        direction: SortDirection,
+    },
+    /// The user resized or moved a table's columns: every column, in
+    /// display order.
+    ColumnsChanged(Vec<ColumnLayout>),
+    /// Build these hosted cells, each with the factory named.
+    CellsWanted(Vec<CellRequest>),
+    /// Dispose of these cells' content: once per cell of a `CellsWanted`,
+    /// whether it was attached, came too late or never came, and before
+    /// the factory's retirement.
+    CellsReleased(Vec<CellKey>),
+    /// What the user did to a cell grid, for its program.
+    CellInput(CellInput),
+    /// A cell grid now has room for this many whole cells.
+    CellsResized {
+        columns: u16,
+        rows: u16,
     },
 }
 
@@ -627,6 +941,17 @@ pub enum OpError {
     /// Composites and themes need the runtime ([`UiCore`](crate::runtime::UiCore));
     /// a standalone [`Ui`] has no reactive layer to expand them with.
     NeedsRuntime(NodeId),
+    /// No registered command has this id (version 16, as are the errors
+    /// after it).
+    UnknownCommand(String),
+    /// An alert, file panel or dialog id is in use, or was used before.
+    DuplicateRequest(u64),
+    /// The op needs a node of kind `expected` ([`Op::UpdateCells`] a cell
+    /// grid).
+    WrongKind { id: NodeId, expected: NodeKind },
+    /// This tree does not carry out the op (named): a standalone [`Ui`]
+    /// has no shell, or this build does not implement it yet.
+    Unsupported(String),
 }
 
 impl fmt::Display for OpError {
@@ -659,6 +984,14 @@ impl fmt::Display for OpError {
             OpError::NeedsRuntime(id) => {
                 write!(f, "{id:?}: composites and themes need the runtime")
             }
+            OpError::UnknownCommand(id) => write!(f, "no command {id:?}"),
+            OpError::DuplicateRequest(id) => {
+                write!(f, "request {id} already exists or existed")
+            }
+            OpError::WrongKind { id, expected } => {
+                write!(f, "{id:?} is not a {expected:?}")
+            }
+            OpError::Unsupported(op) => write!(f, "{op} is not supported here"),
         }
     }
 }

@@ -116,7 +116,29 @@ impl UiCore {
             | Event::WebViewNavigated { id, .. }
             | Event::WebViewTitleChanged { id, .. }
             | Event::WebViewMessage { id, .. }
-            | Event::WebViewLoadFailed(WebViewFailure { id, .. }) => self.window_of_widget(*id),
+            | Event::WebViewLoadFailed(WebViewFailure { id, .. })
+            // Wave 6's widget events (protocol version 16).
+            | Event::RowsVisible { id, .. }
+            | Event::RowWanted { id, .. }
+            | Event::RowSelectionChanged { id, .. }
+            | Event::RowSelectIntent { id, .. }
+            | Event::RowsActivated { id, .. }
+            | Event::LocateRow { id, .. }
+            | Event::RowMenuRequested { id, .. }
+            | Event::RowHeld { id, .. }
+            | Event::TableTypeSelect { id, .. }
+            | Event::ColumnResized { id, .. }
+            | Event::ColumnMoved { id, .. }
+            | Event::SortRequested { id, .. }
+            | Event::DateChanged { id, .. }
+            | Event::ColorChanged { id, .. }
+            | Event::AccessibilityAdjusted { id, .. }
+            | Event::CellText { id, .. }
+            | Event::CellComposition { id, .. }
+            | Event::CellPaste { id, .. }
+            | Event::CellScrolled { id, .. }
+            | Event::CellSnapshotRequested { id, .. }
+            | Event::CellSelectRequested { id, .. } => self.window_of_widget(*id),
             Event::WindowInsetsChanged { window, .. }
             | Event::ToolbarAction { window, .. }
             | Event::ToolbarOverflowShown { window, .. }
@@ -235,6 +257,30 @@ impl UiCore {
                 );
                 Flow::Finish
             }
+            // Wave 6's widget events (protocol version 16): no widget the
+            // core builds yet sends them; W6-A2 routes them to the
+            // component that owns the widget.
+            Event::RowsVisible { .. }
+            | Event::RowWanted { .. }
+            | Event::RowSelectionChanged { .. }
+            | Event::RowSelectIntent { .. }
+            | Event::RowsActivated { .. }
+            | Event::LocateRow { .. }
+            | Event::RowMenuRequested { .. }
+            | Event::RowHeld { .. }
+            | Event::TableTypeSelect { .. }
+            | Event::ColumnResized { .. }
+            | Event::ColumnMoved { .. }
+            | Event::SortRequested { .. }
+            | Event::DateChanged { .. }
+            | Event::ColorChanged { .. }
+            | Event::AccessibilityAdjusted { .. }
+            | Event::CellText { .. }
+            | Event::CellComposition { .. }
+            | Event::CellPaste { .. }
+            | Event::CellScrolled { .. }
+            | Event::CellSnapshotRequested { .. }
+            | Event::CellSelectRequested { .. } => Flow::Skip,
             Event::ToolbarSearchChanged { item, text, .. } => {
                 chrome::toolbar_search(&super::context::host_handle(&self.inner), item, text);
                 Flow::Finish

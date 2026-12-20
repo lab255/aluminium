@@ -307,6 +307,40 @@ pub struct Components {
     pub inspector: ComponentStyle,
     /// A status bar drawn by the core, along a window's bottom edge.
     pub status_bar: ComponentStyle,
+    /// A table's column header row (wave 6, W6-C): `rest` the header,
+    /// `hover` and `pressed` a clickable header, `selected` the sorted
+    /// column's. Empty for now; W6-C fills it in `theme/table.rs`.
+    pub table_header: ComponentStyle,
+    /// A cell grid's colours (wave 6, W6-D): default text, cursor,
+    /// selection and the 16 ANSI colours. Empty for now; W6-D fills it in
+    /// `theme/terminal.rs`.
+    pub terminal: TerminalStyle,
+    /// A day of the drawn calendar (wave 6, W6-K1): `selected` the chosen
+    /// day, `focused` the keyboard's, `disabled` a day outside the
+    /// limits. Empty for now; W6-K1 fills it in `theme/date.rs`.
+    pub calendar_day: ComponentStyle,
+    /// A colour swatch of the drawn colour well and panel (wave 6, W6-K2):
+    /// its border and corners, `selected` the chosen swatch. Empty for
+    /// now; W6-K2 fills it in `theme/swatch.rs`.
+    pub swatch: ComponentStyle,
+}
+
+/// A cell grid's colours ([`Components::terminal`]): they reach the
+/// backend as the grid's reserved paints and its palette (`WAVE6.md`
+/// §6.6). A `None` is not set yet; the cell grid's phase fills every one.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+#[non_exhaustive]
+pub struct TerminalStyle {
+    pub background: Option<Color>,
+    pub foreground: Option<Color>,
+    pub cursor: Option<Color>,
+    pub cursor_text: Option<Color>,
+    pub selection: Option<Color>,
+    pub selected_text: Option<Color>,
+    pub unfocused_selection: Option<Color>,
+    pub unfocused_selected_text: Option<Color>,
+    /// The 16 ANSI colours, by index.
+    pub palette: [Option<Color>; 16],
 }
 
 impl Components {
@@ -362,6 +396,12 @@ impl Components {
             sidebar: s::sidebar(),
             inspector: s::inspector(),
             status_bar: s::status_bar(),
+            // Wave 6's styles, declared plain (W6-A1); each widget's
+            // phase fills its own.
+            table_header: ComponentStyle::default(),
+            terminal: TerminalStyle::default(),
+            calendar_day: ComponentStyle::default(),
+            swatch: ComponentStyle::default(),
         }
     }
 

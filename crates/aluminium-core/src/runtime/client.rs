@@ -268,6 +268,29 @@ impl UiCore {
             | Event::MenuBarShown { .. }
             | Event::Reopen { .. }
             | Event::QuitRequested => false,
+            // Wave 6's widget events (protocol version 16) are routed by
+            // W6-A2; the ops vocabulary carries them as node events.
+            Event::RowsVisible { .. }
+            | Event::RowWanted { .. }
+            | Event::RowSelectionChanged { .. }
+            | Event::RowSelectIntent { .. }
+            | Event::RowsActivated { .. }
+            | Event::LocateRow { .. }
+            | Event::RowMenuRequested { .. }
+            | Event::RowHeld { .. }
+            | Event::TableTypeSelect { .. }
+            | Event::ColumnResized { .. }
+            | Event::ColumnMoved { .. }
+            | Event::SortRequested { .. }
+            | Event::DateChanged { .. }
+            | Event::ColorChanged { .. }
+            | Event::AccessibilityAdjusted { .. }
+            | Event::CellText { .. }
+            | Event::CellComposition { .. }
+            | Event::CellPaste { .. }
+            | Event::CellScrolled { .. }
+            | Event::CellSnapshotRequested { .. }
+            | Event::CellSelectRequested { .. } => false,
         }
     }
 

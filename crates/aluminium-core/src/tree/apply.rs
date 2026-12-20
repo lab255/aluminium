@@ -36,6 +36,27 @@ impl Tree {
                 };
                 return Err(OpError::NeedsRuntime(id));
             }
+            // Wave 6 (protocol version 16): decoded and refused until
+            // W6-A2 carries out the shell and cell ops and W6-D adds the
+            // cell grid.
+            Op::CreateNode {
+                kind: super::NodeKind::CellGrid,
+                ..
+            } => return Err(OpError::Unsupported("NodeKind::CellGrid".into())),
+            op @ (Op::ShowAlert { .. }
+            | Op::ShowFileDialog { .. }
+            | Op::ShowDialog { .. }
+            | Op::CloseDialog { .. }
+            | Op::ShowToast { .. }
+            | Op::SetCommands { .. }
+            | Op::SetCommandState { .. }
+            | Op::SetToolbar { .. }
+            | Op::SetContextMenu { .. }
+            | Op::SetWindowTitle { .. }
+            | Op::SetWindowAppearance { .. }
+            | Op::FocusWindow { .. }
+            | Op::UpdateCells { .. }
+            | Op::AttachCell { .. }) => return Err(OpError::Unsupported(op.name().into())),
             Op::CreateNode { id, kind } => {
                 if id.0 >= NodeId::RESERVED {
                     return Err(OpError::ReservedId(id));
