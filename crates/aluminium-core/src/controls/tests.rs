@@ -1172,6 +1172,102 @@ fn a_destructive_themed_button_is_drawn_in_the_danger_colour() {
     assert_ne!(keep, delete);
 }
 
+/// A prominent destructive button in every kit: its text reads on its fill
+/// and the fill stands out, in both appearances and at both contrasts. The
+/// fill is the kit's red, not `Danger`, which is solved as text and so pale
+/// in dark appearance. A platform preset fills with its own `Danger`.
+#[test]
+fn a_prominent_destructive_button_keeps_a_red_fill_its_text_reads_on() {
+    use crate::protocol::{Appearance, ButtonRole, ButtonStyle, ColorValue, Environment, Rgba};
+    use crate::theme::kit::color_space::contrast_ratio;
+    use crate::theme::kit::DesignKit;
+    use crate::theme::{ColorToken, Theme};
+    const WHITE: Rgba = Rgba::rgb(255, 255, 255);
+    let text_and_fill = |theme: &Theme, appearance, increase_contrast| {
+        let theme = theme.clone();
+        let mut ui = ui(move || {
+            ThemeScope::new(
+                theme.clone(),
+                Button::new("Delete")
+                    .button_style(ButtonStyle::Prominent)
+                    .role(ButtonRole::Destructive)
+                    .test_id("delete")
+                    .control_style(ControlStyle::Themed),
+            )
+            .into()
+        });
+        ui.set_appearance(appearance);
+        ui.set_environment(Environment {
+            increase_contrast,
+            ..Environment::default()
+        });
+        ui.flush();
+        let text = ui.widget(ui.find_by_text("Delete").unwrap()).text_color;
+        let fill = ui.widget(ui.find_by_test_id("delete").unwrap()).background;
+        (text.expect("a colour"), fill.expect("a fill"))
+    };
+    let color = |theme: &Theme, token, appearance, high| match theme
+        .resolve_with(token, appearance, high)
+    {
+        ColorValue::Rgba(c) => c,
+        other => panic!("{other:?}"),
+    };
+    for kit in [
+        DesignKit::aluminium(),
+        DesignKit::fluent(),
+        DesignKit::graphite(),
+        DesignKit::sorbet(),
+        DesignKit::paper(),
+    ] {
+        let theme = kit.build();
+        for appearance in [Appearance::Light, Appearance::Dark] {
+            for (high, min) in [(false, 4.5), (true, 7.0)] {
+                let place = format!("{} {appearance:?} high {high}", kit.name);
+                let (text, fill) = text_and_fill(&theme, appearance, high);
+                let ratio = contrast_ratio(text, fill);
+                assert!(ratio >= min, "{place}: {ratio:.2}:1");
+                for surface in [
+                    ColorToken::WindowBackground,
+                    ColorToken::ControlBackground,
+                    ColorToken::ElevatedBackground,
+                    ColorToken::SidebarBackground,
+                ] {
+                    let edge = contrast_ratio(fill, color(&theme, surface, appearance, high));
+                    assert!(edge >= 3.0, "{place} on {surface:?}: {edge:.2}:1");
+                }
+                // Red: well clear of the other channels. The text colour at
+                // high contrast is a pale pink in dark appearance.
+                assert!(
+                    fill.r > fill.g.saturating_add(90) && fill.r > fill.b.saturating_add(90),
+                    "{place}: {fill:?}"
+                );
+            }
+        }
+        // An app's own danger colour is the fill too.
+        let theme = theme.with_color(ColorToken::Danger, Rgba::rgb(160, 0, 0));
+        let (_, fill) = text_and_fill(&theme, Appearance::Light, false);
+        assert_eq!(fill, Rgba::rgb(160, 0, 0));
+    }
+    // The house kit's fill is its red as it was before `Danger` became text.
+    let house = DesignKit::aluminium().build();
+    for (appearance, want) in [
+        (Appearance::Light, Rgba::rgb(0xD6, 0x33, 0x31)),
+        (Appearance::Dark, Rgba::rgb(0xFF, 0x72, 0x66)),
+    ] {
+        assert_eq!(text_and_fill(&house, appearance, false).1, want);
+    }
+    for preset in [Theme::macos(), Theme::fluent(), Theme::adwaita()] {
+        assert_eq!(preset.components.button.destructive, Default::default());
+    }
+    for preset in [Theme::fluent(), Theme::adwaita()] {
+        for appearance in [Appearance::Light, Appearance::Dark] {
+            let (text, fill) = text_and_fill(&preset, appearance, false);
+            let danger = color(&preset, ColorToken::Danger, appearance, false);
+            assert_eq!((text, fill), (WHITE, danger), "{}", preset.name);
+        }
+    }
+}
+
 /// A radio row shows hover under the pointer.
 #[test]
 fn a_themed_radio_row_shows_hover() {

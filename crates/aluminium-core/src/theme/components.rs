@@ -1,7 +1,8 @@
 //! Component styles for the themed tier: per-control, per-state tables
 //! written against the theme's tokens.
 //!
-//! [`Components::standard`] is the one table every built-in theme uses.
+//! [`Components::standard`] is the one table every built-in theme uses
+//! (a design kit fills the slider, progress and switch tracks differently).
 //! It refers to colour and metric tokens, never copied values, so a theme
 //! (or a design kit) only has to produce tokens: editing a palette or a
 //! metric restyles every control and container that refers to it.
@@ -185,6 +186,14 @@ impl ComponentStyle {
 pub struct ButtonStyles {
     pub bordered: ComponentStyle,
     pub prominent: ComponentStyle,
+    /// What a destructive prominent button draws over `prominent`: its fill
+    /// and its text. Without a fill it is [`ColorToken::Danger`], as in a
+    /// platform preset. A design kit sets both, because its `Danger` is
+    /// solved as text, and a red that reads as text on a dark window is too
+    /// pale for a fill. At high contrast a kit's fill moves until the text
+    /// reaches 7:1 on it. [`Theme::with_color`] of `Danger` clears this, so
+    /// the new colour is also the fill.
+    pub destructive: StateStyle,
     pub plain: ComponentStyle,
     pub link: ComponentStyle,
 }
@@ -599,6 +608,7 @@ mod standard {
                 disabled: disabled(),
                 ..ComponentStyle::default()
             },
+            destructive: StateStyle::default(),
             plain: ComponentStyle {
                 rest: StateStyle::default()
                     .foreground(T::Label)

@@ -1,16 +1,18 @@
 //! `DesignKit::build`: parameters → reference ramps → semantic tokens.
 
-use super::color_space::{contrast_ratio, ensure_contrast, to_oklch, to_rgba, with_alpha, Oklch};
+use super::color_space::{
+    composite, contrast_ratio, ensure_contrast, to_oklch, to_rgba, with_alpha, Oklch,
+};
 use super::{Accent, DesignKit, ElevationStyle, KitWarning, RadiusStyle};
 use crate::protocol::{Rgba, SystemColor};
-use crate::theme::presets::components;
+use crate::theme::presets;
 use crate::theme::tokens::{
     Easing, ElevationLevel, Elevations, Motion, Radii, Shadow, Spacing, Strokes, ThemeMetrics,
 };
 use crate::theme::typography::{FontWeight, TypeScale, TypeStyle};
 use crate::theme::{
-    Color, ColorToken, ControlStyle, Idiom, LayoutMetrics, Palette, PaletteOverrides, Platform,
-    Theme, WidthRange,
+    Color, ColorToken, Components, ControlStyle, Idiom, LayoutMetrics, Palette, PaletteOverrides,
+    Platform, StateStyle, Theme, WidthRange,
 };
 use std::borrow::Cow;
 use std::time::Duration;
@@ -191,14 +193,17 @@ pub(super) fn build(kit: &DesignKit, platform: Platform) -> Theme {
     if kit.fit_hit_target && p.control_height * p.density < min_hit_target {
         p.control_height = min_hit_target / p.density;
     }
-    let (colors, high_contrast) = palette(kit, &p, platform);
+    let (colors, high_contrast, destructive) = palette(kit, &p, platform);
+    // Boxed as it is built (#119), then given the kit's destructive fill.
+    let mut components = crate::theme::Components::boxed(components);
+    components.button.destructive = destructive;
     Theme {
         name: Cow::Owned(kit.name.clone()),
         colors,
         type_scale: type_scale(kit, &p),
         metrics: metrics(kit, &p),
         motion: motion(&p),
-        components: crate::theme::Components::boxed(components),
+        components,
         control_style: ControlStyle::Themed,
         layout: layout(&p, min_hit_target),
         // A kit changes appearance, not behaviour (DESIGN_SYSTEM.md §2.4).
@@ -212,6 +217,19 @@ pub(super) fn build(kit: &DesignKit, platform: Platform) -> Theme {
         // title bar with its own window colour.
         window_background: Some(Color::Token(ColorToken::WindowBackground)),
     }
+}
+
+/// The shared component table, with a kit's tracks: the empty part of a
+/// slider, a progress bar and a switch that is off. The table fills them
+/// with the pressed wash, which a kit keeps weak enough to read text on; a
+/// track has no text and must show, so it takes the separator's ink, which
+/// also strengthens at high contrast.
+fn components() -> Components {
+    let mut c = presets::components();
+    for track in [&mut c.slider, &mut c.progress, &mut c.switch] {
+        track.rest.background = Some(ColorToken::Separator.into());
+    }
+    c
 }
 
 // ---------------------------------------------------------------------------
@@ -326,10 +344,177 @@ fn token_index(token: ColorToken) -> usize {
         .expect("every token is in ColorToken::ALL")
 }
 
+/// One appearance's colours at one contrast, by [`token_index`].
+#[derive(Clone)]
+struct Colors([Rgba; ColorToken::ALL.len()]);
+
+impl Colors {
+    fn get(&self, token: ColorToken) -> Rgba {
+        self.0[token_index(token)]
+    }
+
+    fn set(&mut self, token: ColorToken, color: Rgba) {
+        self.0[token_index(token)] = color;
+    }
+}
+
 /// Every colour one appearance needs, standard and high contrast.
 struct Side {
-    std: [Rgba; ColorToken::ALL.len()],
-    high: Vec<(ColorToken, Rgba)>,
+    std: Colors,
+    high: Colors,
+    /// The danger colour before it is solved as text, and the text on it: a
+    /// destructive prominent button's fill and label.
+    danger_fill: (Rgba, Rgba),
+}
+
+/// The strength of the hover and pressed washes, as the ink's alpha. The
+/// same at high contrast: a stronger wash would spend the contrast the
+/// person asked for.
+const fn wash(dark: bool) -> (f64, f64) {
+    if dark {
+        (0.06, 0.10)
+    } else {
+        (0.05, 0.08)
+    }
+}
+
+/// The strength of the web's trough at high contrast in light appearance, as
+/// the label's alpha.
+const HIGH_TROUGH: f64 = 0.20;
+
+/// `color` moved along its lightness until it reaches `min` on every
+/// background. Each step answers the worst background, so a colour that
+/// already passes stays exactly as it is.
+pub(crate) fn readable(color: Rgba, backgrounds: &[Rgba], min: f64) -> Rgba {
+    let mut out = color;
+    for _ in 0..4 {
+        let mut worst = (f64::INFINITY, out);
+        for &bg in backgrounds {
+            let ratio = contrast_ratio(out, bg);
+            if ratio < worst.0 {
+                worst = (ratio, bg);
+            }
+        }
+        if worst.0 >= min {
+            break;
+        }
+        out = ensure_contrast(to_oklch(out), worst.1, min);
+    }
+    out
+}
+
+/// The surfaces the kit's floating levels are filled with: a tinted kit's
+/// are lighter than any named background.
+fn raised_surfaces(kit: &DesignKit, p: &Params, colors: &Colors, dark: bool) -> Vec<Rgba> {
+    let e = elevation(kit, p);
+    [e.raised, e.overlay, e.dialog]
+        .iter()
+        .filter_map(|level| match level.background? {
+            Color::Token(token) => Some(colors.get(token)),
+            Color::Adaptive {
+                light,
+                dark: dark_fill,
+            } => Some(if dark { dark_fill } else { light }),
+            Color::Rgba(fill) => Some(fill),
+            Color::System(_) => None,
+        })
+        .collect()
+}
+
+/// Solve the text colours again for the states a person can put them in.
+///
+/// A hovered, pressed or selected part draws a wash over its surface, and
+/// text has to read on that too: 4.5:1, or 7:1 at high contrast, where a
+/// solid accent also gives its label 7:1. `raised` is the fills of the
+/// kit's floating levels.
+///
+/// The web design system solves the same way; keep the two in step.
+fn solve_states(c: &mut Colors, raised: &[Rgba], dark: bool, high: bool) {
+    use ColorToken as T;
+    let text_min = if high { 7.0 } else { 4.5 };
+    // A little headroom, for rounding in a compositor's own blending.
+    let aim = text_min + 0.1;
+    let (hover, pressed) = (c.get(T::FillHover), c.get(T::FillPressed));
+    // Each background at rest, hovered and pressed.
+    let states = |backgrounds: &[Rgba]| -> Vec<Rgba> {
+        backgrounds
+            .iter()
+            .flat_map(|&bg| [bg, composite(hover, bg), composite(pressed, bg)])
+            .collect()
+    };
+
+    // Every surface of a kit is opaque, so one nested in another is itself.
+    let window = c.get(T::WindowBackground);
+    let mut surfaces = vec![
+        window,
+        c.get(T::ControlBackground),
+        c.get(T::ElevatedBackground),
+        c.get(T::GroupBackground),
+        c.get(T::SidebarBackground),
+    ];
+    surfaces.extend_from_slice(raised);
+    let everywhere = states(&surfaces);
+
+    // Solid fills reach 4.5:1 under their label already. High contrast
+    // asks for 7:1: the fill gives way and the label stays, unless the fill
+    // then fades into the window (a light accent under a dark label, in
+    // light appearance). It is also a checkbox's and a slider's fill, which
+    // must stand out at 3:1, so there the label turns white instead.
+    if high {
+        let mut label = c.get(T::OnAccent);
+        let mut accent = readable(c.get(T::Accent), &[label], aim);
+        if contrast_ratio(accent, window) < 3.0 {
+            label = WHITE;
+            accent = readable(c.get(T::Accent), &[label], aim);
+        }
+        for (fill, text) in [
+            (T::Accent, T::OnAccent),
+            (T::SelectedBackground, T::SelectedLabel),
+        ] {
+            c.set(fill, accent);
+            c.set(text, label);
+        }
+    }
+
+    // Secondary text also sits on an accent tint (a soft selection). The
+    // tint weakens before that text moves far: a pale accent on a dark page
+    // would otherwise wash the text out. `tint` is in hundredths.
+    // At high contrast it is also solved on a segmented control's trough,
+    // whose unselected labels the web sets in it in light appearance only.
+    let accent = c.get(T::Accent);
+    let mut under_secondary = everywhere.clone();
+    if high && !dark {
+        let trough = with_alpha(c.get(T::Label), HIGH_TROUGH);
+        under_secondary.extend(surfaces.iter().map(|&bg| composite(trough, bg)));
+    }
+    let secondary = readable(c.get(T::SecondaryLabel), &under_secondary, aim);
+    let on_tint = |tint: u32| {
+        let fill = with_alpha(accent, f64::from(tint) / 100.0);
+        let tinted: Vec<Rgba> = surfaces.iter().map(|&bg| composite(fill, bg)).collect();
+        readable(secondary, &states(&tinted), aim)
+    };
+    let mut tint = if dark { 16 } else { 12 };
+    while tint > 6 && (to_oklch(on_tint(tint)).l - to_oklch(secondary).l).abs() > 0.04 {
+        tint -= 1;
+    }
+    c.set(T::SecondaryLabel, on_tint(tint));
+
+    for token in [T::AccentText, T::Link] {
+        c.set(token, readable(c.get(token), &everywhere, aim));
+    }
+
+    // A status colour is text (an error message, a destructive button), so
+    // it reads on every surface and on its own tint.
+    for (token, background) in [
+        (T::Danger, T::DangerBackground),
+        (T::Warning, T::WarningBackground),
+        (T::Success, T::SuccessBackground),
+        (T::Info, T::InfoBackground),
+    ] {
+        let mut backgrounds = everywhere.clone();
+        backgrounds.extend(states(&[c.get(background)]));
+        c.set(token, readable(c.get(token), &backgrounds, aim));
+    }
 }
 
 fn side(kit: &DesignKit, p: &Params, dark: bool) -> Side {
@@ -341,8 +526,8 @@ fn side(kit: &DesignKit, p: &Params, dark: bool) -> Side {
     };
     let k = p.neutral_contrast;
     let s = p.stroke_contrast;
-    let mut c = [Rgba::rgb(0, 0, 0); ColorToken::ALL.len()];
-    let mut set = |token: T, color: Rgba| c[token_index(token)] = color;
+    let mut std = Colors([Rgba::rgb(0, 0, 0); ColorToken::ALL.len()]);
+    let mut set = |token: T, color: Rgba| std.set(token, color);
 
     // Backgrounds.
     let (window, control, elevated, group, sidebar) = if dark {
@@ -405,11 +590,8 @@ fn side(kit: &DesignKit, p: &Params, dark: bool) -> Side {
     set(T::ElevatedBackground, elevated);
     set(T::GroupBackground, group);
     set(T::SidebarBackground, sidebar);
-    let (hover, pressed, disabled) = if dark {
-        (0.07, 0.14, 0.05)
-    } else {
-        (0.05, 0.10, 0.04)
-    };
+    let (hover, pressed) = wash(dark);
+    let disabled = if dark { 0.05 } else { 0.04 };
     set(T::FillHover, n.ink(hover));
     set(T::FillPressed, n.ink(pressed));
     set(T::FillDisabled, n.ink(disabled));
@@ -443,7 +625,8 @@ fn side(kit: &DesignKit, p: &Params, dark: bool) -> Side {
     let focus = passing(focus_seed, &[window, control, elevated, sidebar], 3.0);
     set(T::FocusRing, focus);
 
-    // Status: readable as text (4.5:1) on every content background.
+    // Status: readable as text (4.5:1) on every content background;
+    // `solve_states` adds the sidebar, the tints and the washes.
     let status = |seed: Oklch| {
         let seed = if dark {
             seed.with_l(seed.l.max(0.72))
@@ -461,8 +644,9 @@ fn side(kit: &DesignKit, p: &Params, dark: bool) -> Side {
     set(T::SuccessBackground, status_bgs[2]);
     set(T::InfoBackground, status_bgs[3]);
 
-    // High contrast: stronger labels, strokes and fills.
-    let high = vec![
+    // High contrast: stronger labels and strokes.
+    let mut high = std.clone();
+    for (token, color) in [
         // Past the ramp's end: black or white, keeping the tint.
         (
             T::Label,
@@ -482,24 +666,45 @@ fn side(kit: &DesignKit, p: &Params, dark: bool) -> Side {
             T::StrongBorder,
             passing(n.oklch(0.75), &[control, window], 4.5),
         ),
-        (T::FillHover, n.ink(hover * 2.0)),
-        (T::FillPressed, n.ink(pressed * 2.0)),
         (T::Link, passing(accent_seed, &label_bgs, 7.0)),
         (T::AccentText, passing(accent_seed, &label_bgs, 7.0)),
         (
             T::FocusRing,
             passing(focus_seed, &[window, control, elevated, sidebar], 4.5),
         ),
-    ];
-    Side { std: c, high }
+    ] {
+        high.set(token, color);
+    }
+
+    // Against white or the dark surfaces, `status` has already given the
+    // fill 4.5:1, so one of the accent's two label colours reads on it.
+    let danger_fill = (std.get(T::Danger), if dark { ink } else { WHITE });
+
+    let raised = raised_surfaces(kit, p, &std, dark);
+    solve_states(&mut std, &raised, dark, false);
+    solve_states(&mut high, &raised, dark, true);
+    Side {
+        std,
+        high,
+        danger_fill,
+    }
 }
 
-fn palette(kit: &DesignKit, p: &Params, platform: Platform) -> (Palette, PaletteOverrides) {
+/// The palette, its high-contrast overrides, and a destructive prominent
+/// button's fill and text.
+fn palette(
+    kit: &DesignKit,
+    p: &Params,
+    platform: Platform,
+) -> (Palette, PaletteOverrides, StateStyle) {
     let light = side(kit, p, false);
     let dark = side(kit, p, true);
-    let mut palette = crate::theme::presets::macos_palette();
-    for (i, &token) in ColorToken::ALL.iter().enumerate() {
-        palette.set(token, Color::adaptive(light.std[i], dark.std[i]));
+    let mut palette = presets::macos_palette();
+    for token in ColorToken::ALL {
+        palette.set(
+            token,
+            Color::adaptive(light.std.get(token), dark.std.get(token)),
+        );
     }
     if kit.accent == Accent::System {
         palette.set(ColorToken::Accent, SystemColor::Accent);
@@ -536,13 +741,23 @@ fn palette(kit: &DesignKit, p: &Params, platform: Platform) -> (Palette, Palette
         }
     }
     let mut high = PaletteOverrides::new();
-    for (&(token, l), &(_, d)) in light.high.iter().zip(&dark.high) {
-        let system_backed = matches!(palette.get(token), Color::System(_));
-        if !system_backed && palette.get(token) != Color::adaptive(l, d) {
-            high.set(token, Color::adaptive(l, d));
+    for token in ColorToken::ALL {
+        // The platform decides a system colour at every contrast, and so
+        // the text on it.
+        let platforms = matches!(palette.get(token), Color::System(_))
+            || (kit.accent == Accent::System
+                && matches!(token, ColorToken::OnAccent | ColorToken::SelectedLabel));
+        let color = Color::adaptive(light.high.get(token), dark.high.get(token));
+        if !platforms && palette.get(token) != color {
+            high.set(token, color);
         }
     }
-    (palette, high)
+    let (light_fill, light_text) = light.danger_fill;
+    let (dark_fill, dark_text) = dark.danger_fill;
+    let destructive = StateStyle::default()
+        .background(Color::adaptive(light_fill, dark_fill))
+        .foreground(Color::adaptive(light_text, dark_text));
+    (palette, high, destructive)
 }
 
 // ---------------------------------------------------------------------------

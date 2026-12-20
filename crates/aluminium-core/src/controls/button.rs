@@ -3,9 +3,12 @@
 use super::dispatch::{reader, take_value, Common};
 use super::shell::{control_box, Shell};
 use super::state::{Machine, Painter};
-use crate::protocol::{AccessibilityRole, ButtonRole, ButtonStyle, ControlSize, Prop, Shortcut};
+use crate::protocol::{
+    AccessibilityRole, ButtonRole, ButtonStyle, ColorValue, ControlSize, Prop, Shortcut,
+};
 use crate::style::Style;
-use crate::theme::{use_theme, ColorToken, TextRole};
+use crate::theme::kit::readable;
+use crate::theme::{use_theme, Color, ColorToken, StateStyle, TextRole, Theme, ThemeHandle};
 use crate::view::{Element, ElementBuilder, Reactive, Text, View};
 use std::rc::Rc;
 
@@ -128,6 +131,25 @@ pub(super) fn label_text(text: Text, size: ControlSize, style: &Style) -> Text {
     }
 }
 
+/// The theme's own fill and text for a destructive prominent button (a
+/// design kit's). At high contrast the fill gives way until the text
+/// reaches 7:1, as a kit's accent does.
+fn destructive_fill(handle: &ThemeHandle, theme: &Theme) -> StateStyle {
+    let mut style = theme.components.button.destructive;
+    if let (None, Some(fill), Some(text)) =
+        (theme.native_palette, style.background, style.foreground)
+    {
+        let high = theme.contrast.is_high(handle.increase_contrast());
+        let resolve = |color: Color| theme.resolve_with(color, handle.appearance(), high);
+        if let (true, ColorValue::Rgba(fill), ColorValue::Rgba(text)) =
+            (high, resolve(fill), resolve(text))
+        {
+            style.background = Some(readable(fill, &[text], 7.1).into());
+        }
+    }
+    style
+}
+
 fn build(props: ButtonProps, on_click: Option<Rc<dyn Fn()>>, common: Common) -> View {
     let theme = use_theme();
     let machine = Machine::new(reader(props.enabled));
@@ -137,6 +159,7 @@ fn build(props: ButtonProps, on_click: Option<Rc<dyn Fn()>>, common: Common) -> 
     };
     let destructive = props.role == ButtonRole::Destructive;
     let m = machine.clone();
+    let handle = theme.clone();
     let painter = Painter {
         theme: theme.clone(),
         pick: Rc::new(move |t| {
@@ -147,6 +170,14 @@ fn build(props: ButtonProps, on_click: Option<Rc<dyn Fn()>>, common: Common) -> 
                 let danger = Some(ColorToken::Danger.into());
                 if variant == ButtonStyle::Prominent {
                     style.rest.background = danger;
+                    // A kit solves its danger colour to read on its control
+                    // background, so the reverse reads too, at either
+                    // contrast; the text on the accent need not. A platform
+                    // preset keeps the platform's white.
+                    if t.native_palette.is_none() {
+                        style.rest.foreground = Some(ColorToken::ControlBackground.into());
+                    }
+                    style.rest = destructive_fill(&handle, t).or(style.rest);
                 } else {
                     style.rest.foreground = danger;
                 }
