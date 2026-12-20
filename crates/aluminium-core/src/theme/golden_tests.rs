@@ -5,7 +5,7 @@
 //! alone. The built-in kits follow. `ALUMINIUM_BLESS=1 cargo test -p
 //! aluminium-core golden` rewrites the file; review its diff.
 
-use super::kit::DesignKit;
+use super::kit::built_in_kits;
 use super::*;
 use crate::protocol::Appearance;
 use std::fmt::Write;
@@ -57,13 +57,7 @@ fn the_built_in_palettes_match_their_golden() {
             &Theme::for_platform(platform),
         );
     }
-    for kit in [
-        DesignKit::aluminium(),
-        DesignKit::fluent(),
-        DesignKit::graphite(),
-        DesignKit::sorbet(),
-        DesignKit::paper(),
-    ] {
+    for kit in built_in_kits() {
         describe(
             &mut out,
             &format!("kit {}", kit.name),

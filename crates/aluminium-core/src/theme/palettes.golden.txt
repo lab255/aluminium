@@ -303,3 +303,41 @@ kit Paper
   slider track: Some(Token(Separator))
   progress track: Some(Token(Separator))
   switch track: Some(Token(Separator))
+
+kit Default
+  token: light, dark | high contrast light, dark
+  Label: #1B1B1B, #F8F8F8 | #020202, #FFFFFF
+  SecondaryLabel: #575757, #B3B3B2 | #303030, #DDDDDC
+  TertiaryLabel: #6A6A6A, #8C8C8C | #565656, #A9A9A9
+  Accent: #0070E6, #2282FA | #0055B3, #579DFF
+  OnAccent: #FFFFFF, #0D0D0D | #FFFFFF, #0D0D0D
+  WindowBackground: #F8F8F8, #111111 | #F8F8F8, #111111
+  ControlBackground: #FFFFFF, #1A1A1A | #FFFFFF, #1A1A1A
+  ElevatedBackground: #FFFFFF, #242424 | #FFFFFF, #242424
+  Separator: #1B1B1B24, #F8F8F824 | #1B1B1B6C, #F8F8F86C
+  FillHover: #1B1B1B0D, #F8F8F80F | #1B1B1B0D, #F8F8F80F
+  FillPressed: #1B1B1B14, #F8F8F81A | #1B1B1B14, #F8F8F81A
+  FillDisabled: #1B1B1B0A, #F8F8F80D | #1B1B1B0A, #F8F8F80D
+  FocusRing: #0070E6, #0070E6 | #0069D8, #2C89FF
+  Danger: #C0141C, #FF8C7F | #8F000D, #FFC9C1
+  Warning: #885500, #EF9D22 | #633C00, #FFD099
+  Success: #006F32, #5CC678 | #005022, #87F2A0
+  Link: #005DC3, #65A7FF | #00428E, #ACCFFF
+  SelectedBackground: #0070E6, #2282FA | #0055B3, #579DFF
+  SelectedLabel: #FFFFFF, #0D0D0D | #FFFFFF, #0D0D0D
+  GroupBackground: #FFFFFF, #1A1A1A | #FFFFFF, #1A1A1A
+  SidebarBackground: #EEEEEE, #0D0D0D | #EEEEEE, #0D0D0D
+  Placeholder: #6A6A6A, #8C8C8C | #565656, #A9A9A9
+  Scrim: #00000059, #0000008C | #00000059, #0000008C
+  Info: #0062AC, #69B4FF | #00467E, #BADBFF
+  DangerBackground: #FFE9E6, #47211D | #FFE9E6, #47211D
+  WarningBackground: #FFEBD5, #412805 | #FFEBD5, #412805
+  SuccessBackground: #DCF7E1, #14361D | #DCF7E1, #14361D
+  InfoBackground: #E2F0FF, #142F4B | #E2F0FF, #142F4B
+  Border: #1B1B1B33, #F8F8F833 | #1B1B1B86, #F8F8F886
+  StrongBorder: #838383, #777777 | #4C4C4C, #B6B6B6
+  AccentText: #005DC3, #65A7FF | #00428E, #ACCFFF
+  GroupBorder: #1B1B1B24, #F8F8F824 | #1B1B1B6C, #F8F8F86C
+  slider track: Some(Token(Separator))
+  progress track: Some(Token(Separator))
+  switch track: Some(Token(Separator))

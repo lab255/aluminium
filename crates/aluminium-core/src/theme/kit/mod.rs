@@ -60,6 +60,20 @@ mod serde_impls;
 
 #[cfg(test)]
 mod states_tests;
+
+/// The built-in kits and the default one (`DesignKit::new`), which the
+/// palette golden and the contrast tests all cover.
+#[cfg(test)]
+pub(crate) fn built_in_kits() -> [DesignKit; 6] {
+    [
+        DesignKit::aluminium(),
+        DesignKit::fluent(),
+        DesignKit::graphite(),
+        DesignKit::sorbet(),
+        DesignKit::paper(),
+        DesignKit::new("Default"),
+    ]
+}
 #[cfg(test)]
 mod tests;
 

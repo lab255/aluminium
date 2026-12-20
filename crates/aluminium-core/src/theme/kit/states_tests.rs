@@ -29,17 +29,6 @@ const ACCENTS: [Rgba; 10] = [
 /// used only where the text stays close to its resting colour.
 const TINT: f64 = 0.06;
 
-fn built_in_kits() -> [DesignKit; 6] {
-    [
-        DesignKit::aluminium(),
-        DesignKit::fluent(),
-        DesignKit::graphite(),
-        DesignKit::sorbet(),
-        DesignKit::paper(),
-        DesignKit::new("Default"),
-    ]
-}
-
 /// Every pairing of `kit` below its minimum, described.
 fn failures(kit: &DesignKit) -> Vec<String> {
     let theme = kit.build_for(Platform::MacOS);
