@@ -484,12 +484,14 @@ fn events() -> Vec<(&'static str, Event)> {
 }
 
 fn ops() -> Vec<(&'static str, Op)> {
-    let mut options = FileDialogOptions::default();
-    options.title = "Open".into();
-    options.allowed_extensions = vec!["txt".into()];
-    options.default_filename = Some("a.txt".into());
-    options.multiple = true;
-    options.directories = false;
+    let options = FileDialogOptions {
+        title: "Open".into(),
+        allowed_extensions: vec!["txt".into()],
+        default_filename: Some("a.txt".into()),
+        multiple: true,
+        directories: false,
+        ..FileDialogOptions::default()
+    };
     let mut dialog = DialogSpec::new(
         "Rename",
         vec![AlertButton::new("OK").role(ButtonRole::Default)],
