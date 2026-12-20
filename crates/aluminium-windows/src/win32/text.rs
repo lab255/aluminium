@@ -177,7 +177,7 @@ pub(super) struct Win32Measurer {
     hdc: HDC,
     face: [u16; 32],
     dpi: Rc<Cell<u32>>,
-    /// (size bits, weight, dpi) -> (font, line height in pixels).
+    /// (size bits, weight, dpi, face) -> (font, line height in pixels).
     fonts: RefCell<FontCache>,
 }
 
@@ -198,13 +198,16 @@ impl Win32Measurer {
 
     /// Cached (font, line height in pixels) for a text style at `dpi`.
     fn font(&self, style: &TextStyle, dpi: u32) -> (HFONT, i32) {
-        // TODO: select a tabular-figure face for MonoDigits. Omitting family
-        // from this cache/path deliberately falls back to the System face.
-        let cache_key = (style.size.to_bits(), style.weight.0, dpi);
+        // TODO: select a tabular-figure face for MonoDigits. The built-in
+        // families measure in the UI face; a registered family in its own
+        // (`fonts::resolve`), as `widgets::get_font_in` draws it.
+        let (face, weight) = super::fonts::resolve(style.family, style.weight.0, style.figures)
+            .unwrap_or((self.face, style.weight.0));
+        let cache_key = (style.size.to_bits(), weight, dpi, face);
         if let Some(entry) = self.fonts.borrow().get(&cache_key) {
             return *entry;
         }
-        let font = create_font(&self.face, style.size, style.weight.0, dpi);
+        let font = create_font(&face, style.size, weight, dpi);
         let line_px = text_metrics(self.hdc, font)
             .map(|tm| tm.tmHeight)
             .unwrap_or_else(|| (style.size * 1.4 * dpi as f32 / 96.0).ceil() as i32);

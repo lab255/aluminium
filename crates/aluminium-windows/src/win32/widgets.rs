@@ -5,8 +5,8 @@ use std::rc::Rc;
 
 use aluminium_core::layout::RADIO_ROW_GAP;
 use aluminium_core::protocol::{
-    ButtonRole, CornerRadii, Event, ImageFit, NativeParent, PointerMask, Prop, Rect, Rgba,
-    ScrollBars, Size, TextAlign, Truncation, WidgetId, WidgetKind,
+    ButtonRole, CornerRadii, Event, Figures, FontFamily, ImageFit, NativeParent, PointerMask, Prop,
+    Rect, Rgba, ScrollBars, Size, TextAlign, Truncation, WidgetId, WidgetKind,
 };
 use aluminium_core::AluError;
 
@@ -300,6 +300,8 @@ pub(super) fn create_widget(
                 selection: -1,
                 font_size: shared.body_size,
                 weight: 400,
+                family: FontFamily::System,
+                figures: Figures::Proportional,
                 color: None,
                 align: TextAlign::Start,
                 wrap: false,
@@ -1089,9 +1091,21 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                 let _ = InvalidateRect(Some(hwnd), None, false);
             }
         }
-        Prop::FontFamily(_) => {
-            // TODO: implement MonoDigits; all families currently fall back
-            // to the System face on Win32.
+        // A registered family draws in its own face (`fonts.rs`), and is
+        // sent again when it gains one: `apply_font` resolves it afresh.
+        // TODO: implement MonoDigits; the built-in families draw in the
+        // UI face on Win32.
+        Prop::FontFamily(family) => {
+            if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                w.family = family;
+            }
+            apply_font(shared, id);
+        }
+        Prop::Figures(figures) => {
+            if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                w.figures = figures;
+            }
+            apply_font(shared, id);
         }
         Prop::Clickable(on) => {
             if kind == K::Surface {
@@ -1413,7 +1427,7 @@ pub(super) fn get_window_text(hwnd: HWND) -> String {
 /// (Re-)send WM_SETFONT with the widget's effective font at its window DPI.
 /// A radio group's rows render the text, so they receive the font too.
 pub(super) fn apply_font(shared: &Rc<Shared>, id: WidgetId) {
-    let (targets, size, weight, dpi) = {
+    let (targets, size, weight, dpi, family, figures) = {
         let st = shared.state.borrow();
         let Some(w) = st.widgets.get(&id.0) else {
             return;
@@ -1430,9 +1444,9 @@ pub(super) fn apply_font(shared: &Rc<Shared>, id: WidgetId) {
         if let Some(r) = w.radio.as_ref() {
             targets.extend(r.buttons.iter().copied());
         }
-        (targets, w.font_size, w.weight, dpi)
+        (targets, w.font_size, w.weight, dpi, w.family, w.figures)
     };
-    let Some((font, _)) = get_font(shared, size, weight, dpi) else {
+    let Some((font, _)) = get_font_in(shared, family, figures, size, weight, dpi) else {
         return; // font creation failed; the control keeps the system font
     };
     let radio = shared
@@ -1508,20 +1522,43 @@ fn set_weight(shared: &Rc<Shared>, id: WidgetId, weight: u16) {
     apply_font(shared, id);
 }
 
-/// Cached control font for (size, weight) at `dpi`, with its line height
-/// (`tmHeight`) in pixels.
+/// Cached control font for (size, weight) at `dpi` in the UI face, with
+/// its line height (`tmHeight`) in pixels.
+#[cfg(test)]
 pub(super) fn get_font(
     shared: &Rc<Shared>,
     size: f32,
     weight: u16,
     dpi: u32,
 ) -> Option<(HFONT, i32)> {
+    get_font_in(
+        shared,
+        FontFamily::System,
+        Figures::Proportional,
+        size,
+        weight,
+        dpi,
+    )
+}
+
+/// [`get_font`] in `family` with `figures`: a registered family's face
+/// (`fonts::resolve`), else the UI face.
+pub(super) fn get_font_in(
+    shared: &Rc<Shared>,
+    family: FontFamily,
+    figures: Figures,
+    size: f32,
+    weight: u16,
+    dpi: u32,
+) -> Option<(HFONT, i32)> {
     let mut st = shared.state.borrow_mut();
-    let cache_key = (size.to_bits(), weight, dpi);
+    let (face, weight) =
+        super::fonts::resolve(family, weight, figures).unwrap_or((st.face, weight));
+    let cache_key = (size.to_bits(), weight, dpi, face);
     if let Some(entry) = st.fonts.get(&cache_key) {
         return Some(*entry);
     }
-    let font = create_font(&st.face, size, weight, dpi);
+    let font = create_font(&face, size, weight, dpi);
     if font.0.is_null() {
         return None;
     }
@@ -1812,7 +1849,7 @@ pub(super) fn theme_for_window(shared: &Shared, id: WidgetId) {
 /// the bottom. Row coordinates are relative to the group container, so
 /// scroll offsets never apply.
 pub(super) fn layout_radio_rows(shared: &Rc<Shared>, id: WidgetId) {
-    let (buttons, frame, dpi, size, weight) = {
+    let (buttons, frame, dpi, size, weight, family, figures) = {
         let st = shared.state.borrow();
         let Some(w) = st.widgets.get(&id.0) else {
             return;
@@ -1821,12 +1858,20 @@ pub(super) fn layout_radio_rows(shared: &Rc<Shared>, id: WidgetId) {
             return;
         };
         let dpi = st.windows.get(&w.window.0).map(|d| d.dpi).unwrap_or(96);
-        (r.buttons.clone(), w.frame, dpi, w.font_size, w.weight)
+        (
+            r.buttons.clone(),
+            w.frame,
+            dpi,
+            w.font_size,
+            w.weight,
+            w.family,
+            w.figures,
+        )
     };
     if buttons.is_empty() {
         return;
     }
-    let row_h_pt = get_font(shared, size, weight, dpi)
+    let row_h_pt = get_font_in(shared, family, figures, size, weight, dpi)
         .map(|(_, line_px)| to_pt(line_px, dpi))
         .unwrap_or_else(|| (size * 1.4).ceil());
     let frame_w = to_px(frame.width, dpi);

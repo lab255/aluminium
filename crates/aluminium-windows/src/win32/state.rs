@@ -6,9 +6,10 @@ use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::rc::Rc;
 
 use aluminium_core::protocol::{
-    AccessibilityRole, Appearance, ButtonRole, ColorValue, CursorKind, Event, ImageFit,
-    NativeParent, PointerButton, PointerMask, Rect, Rgba, Shortcut, Size, TextAlign, Truncation,
-    WidgetId, WidgetKind, WindowActivation, WindowAppearance, WindowId, WindowInsets, WindowStyle,
+    AccessibilityRole, Appearance, ButtonRole, ColorValue, CursorKind, Event, Figures, FontFamily,
+    ImageFit, NativeParent, PointerButton, PointerMask, Rect, Rgba, Shortcut, Size, TextAlign,
+    Truncation, WidgetId, WidgetKind, WindowActivation, WindowAppearance, WindowId, WindowInsets,
+    WindowStyle,
 };
 use aluminium_core::{AluError, UiCore};
 
@@ -151,6 +152,11 @@ pub(super) struct WidgetData {
     pub(super) font_size: f32,
     /// Numeric font weight (400 regular, 700 bold).
     pub(super) weight: u16,
+    /// `Prop::FontFamily`: a registered family draws in its own face
+    /// (`fonts.rs`); the others in the UI face.
+    pub(super) family: FontFamily,
+    /// `Prop::Figures`: tabular selects a registered family's Tnum face.
+    pub(super) figures: Figures,
     pub(super) color: Option<Rgba>,
     pub(super) align: TextAlign,
     pub(super) wrap: bool,
@@ -300,9 +306,11 @@ impl Default for ThemedState {
     }
 }
 
-/// Fonts keyed by (size in points as `f32` bits, bold, dpi), each with its
-/// line height (`tmHeight`) in pixels.
-pub(super) type FontCache = HashMap<(u32, u16, u32), (HFONT, i32)>;
+/// Fonts keyed by (size in points as `f32` bits, weight, dpi, face name),
+/// each with its line height (`tmHeight`) in pixels. The face is the UI
+/// face or a registered family's (`fonts::resolve`), so a family that
+/// gains a face after mount resolves to a new entry.
+pub(super) type FontCache = HashMap<(u32, u16, u32, [u16; 32]), (HFONT, i32)>;
 
 /// Mutable maps behind the shared controller.
 pub(super) struct State {
