@@ -202,7 +202,7 @@ fn build(s: Segmented) -> View {
             t.components.segmented.rest.padding,
         )
     });
-    let _ = element_view;
+    let _ = element_view::<Element>;
     surface.into()
 }
 

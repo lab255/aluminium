@@ -152,8 +152,8 @@ pub(super) fn layered(style: &ComponentStyle, f: Flags) -> StateStyle {
     }
     if !f.enabled {
         acc = style.disabled.or(acc);
-        if let (true, Some(on)) = (f.selected, style.selected_disabled) {
-            acc = on.or(acc);
+        if f.selected {
+            acc = style.selected_disabled.or(acc);
         }
     }
     acc
@@ -400,9 +400,9 @@ mod tests {
     fn selected_disabled_is_empty_by_default() {
         let theme = Theme::aluminium();
         let c = &theme.components;
-        assert_eq!(c.switch.selected_disabled, None);
+        assert_eq!(c.switch.selected_disabled, StateStyle::default());
         let mut without = c.switch;
-        without.selected_disabled = None;
+        without.selected_disabled = StateStyle::default();
         assert_eq!(
             layered(&c.switch, flags(true, false)),
             layered(&without, flags(true, false))
