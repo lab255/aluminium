@@ -83,7 +83,7 @@ pub struct Theme {
     pub type_scale: TypeScale,
     pub metrics: ThemeMetrics,
     pub motion: Motion,
-    /// Per-control style tables. Boxed: they are ~25 KB, nearly all of a
+    /// Per-control style tables. Boxed: they are ~29 KB, nearly all of a
     /// `Theme`, and a debug build gives every by-value `Theme` (a signal's
     /// value, a preset being built, an app's list of themes) a stack slot
     /// of its own (wave 6 S1). Reads and edits work through the box as on
