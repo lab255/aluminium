@@ -1642,3 +1642,51 @@ fn row_held_reaches_the_rows_core() {
     f.ui.hold_row(f.table, r2, false);
     assert!(!f.model.borrow().pinned.contains(&r2));
 }
+
+// ---------------------------------------------------------------------------
+// The driver's readbacks on the headless reference
+
+#[test]
+fn the_headless_driver_reads_back_held_rows_selection_frames_and_frame_times() {
+    use aluminium_core::inspect::BackendTestDriver;
+    let mut f = Fixture::new(1000, 240.0, 5);
+    // Rows 0 to 14 held (10 visible and an overscan of 5), at revision 1.
+    let rows = BackendTestDriver::table_rows(&f.ui, f.table).unwrap();
+    assert_eq!(
+        rows.iter().map(|r| r.index).collect::<Vec<_>>(),
+        (0..15).collect::<Vec<_>>()
+    );
+    assert_eq!(rows[3].title, "row 3");
+    assert_eq!(rows[3].height, 24.0);
+    let selection = BackendTestDriver::table_selection(&f.ui, f.table).unwrap();
+    assert_eq!(selection.revision, f.ui.table(f.table).revision);
+    assert!(selection.ranges.is_empty());
+    // One frame so far, then none until something changes.
+    assert_eq!(
+        BackendTestDriver::presented(&mut f.ui, f.table)
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(BackendTestDriver::presented(&mut f.ui, f.table)
+        .unwrap()
+        .is_empty());
+    let times = BackendTestDriver::frame_times(&mut f.ui).unwrap();
+    assert!(!times.is_empty());
+    assert!(BackendTestDriver::frame_times(&mut f.ui)
+        .unwrap()
+        .is_empty());
+    // Scrolling through the driver moves the visible rows.
+    BackendTestDriver::scroll_table(&mut f.ui, f.table, 400).unwrap();
+    let frame = BackendTestDriver::presented(&mut f.ui, f.table)
+        .unwrap()
+        .pop()
+        .expect("a frame after the scroll");
+    assert_eq!(frame.rows[0].index, 400);
+    assert!(BackendTestDriver::scroll_table(&mut f.ui, f.table, 1000).is_err());
+    // Anything else is refused by name.
+    let nothing = WidgetId(999_999);
+    assert!(BackendTestDriver::table_rows(&f.ui, nothing).is_err());
+    assert!(BackendTestDriver::cells(&f.ui, f.table).is_err());
+    assert!(BackendTestDriver::cell_text(&f.ui, f.table).is_err());
+}
