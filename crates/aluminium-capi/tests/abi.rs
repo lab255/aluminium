@@ -659,3 +659,43 @@ fn a_driver_refuses_impossible_window_sizes_and_keeps_the_window() {
     // SAFETY: a live driver, freed once.
     assert_eq!(unsafe { alu_driver_free(driver) }, AluStatus::Ok);
 }
+
+/// A C client bundles a font: `RegisterFont` by path in JSON (and by
+/// bytes in the binary encoding) registers the family process-wide, and a
+/// file that cannot be read is an op error naming the family.
+#[test]
+fn a_c_client_registers_fonts_by_path_and_by_bytes() {
+    use aluminium_core::fonts::{is_registered, FamilyId, FontSource};
+    let font = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fonts/typable-sans-interim/TypableSans-Regular.ttf")
+        .canonicalize()
+        .expect("the interim font");
+    let app = new_app(ALU_FORMAT_JSON);
+    let batch = serde_json::json!([
+        {"RegisterFont": {"family": "C Typable", "source": {"Path": font}, "figures": null}}
+    ]);
+    assert_eq!(apply(app, batch.to_string().as_bytes()), AluStatus::Ok);
+    assert!(is_registered(FamilyId::new("C Typable")));
+    let missing = serde_json::json!([
+        {"RegisterFont": {"family": "C Missing", "source": {"Path": "/nowhere/x.ttf"}, "figures": null}}
+    ]);
+    assert_eq!(apply(app, missing.to_string().as_bytes()), AluStatus::Op);
+    assert!(
+        last_error().contains("C Missing") && last_error().contains("/nowhere/x.ttf"),
+        "{}",
+        last_error()
+    );
+    assert!(!is_registered(FamilyId::new("C Missing")));
+    unsafe { alu_app_free(app) };
+
+    let app = new_app(ALU_FORMAT_WIRE);
+    let bytes = std::fs::read(&font).unwrap();
+    let ops = vec![Op::RegisterFont {
+        family: "C Typable Bytes".into(),
+        source: FontSource::bytes(&bytes),
+        figures: None,
+    }];
+    assert_eq!(apply(app, &wire::encode(&ops).unwrap()), AluStatus::Ok);
+    assert!(is_registered(FamilyId::new("C Typable Bytes")));
+    unsafe { alu_app_free(app) };
+}
