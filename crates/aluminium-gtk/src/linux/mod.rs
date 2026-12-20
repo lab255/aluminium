@@ -68,6 +68,7 @@ mod driver_e;
 mod edges;
 mod focus;
 mod font;
+mod fonts;
 mod icons;
 mod ime;
 mod keys;

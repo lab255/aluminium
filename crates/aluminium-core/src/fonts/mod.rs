@@ -56,12 +56,17 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 /// assert_eq!(id.name(), "Typable Sans");
 /// ```
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct FamilyId(u32);
+pub struct FamilyId(u16);
+
+/// The id every name past the first 65 535 gets: a family that can never be
+/// registered, so it draws in the system font. Two bytes keep
+/// [`FontFamily`](crate::FontFamily), and every style holding one, small.
+const OVERFLOW: u16 = u16::MAX;
 
 #[derive(Default)]
 struct Interner {
     names: Vec<&'static str>,
-    ids: HashMap<String, u32>,
+    ids: HashMap<String, u16>,
 }
 
 fn interner() -> MutexGuard<'static, Interner> {
@@ -84,9 +89,12 @@ impl FamilyId {
         if let Some(&id) = interner.ids.get(&key) {
             return FamilyId(id);
         }
+        let id = match u16::try_from(interner.names.len()) {
+            Ok(id) if id < OVERFLOW => id,
+            _ => return FamilyId(OVERFLOW),
+        };
         // Family names are few and live for the process, like the fonts
         // registered under them; leaking one keeps `name` a plain `&str`.
-        let id = u32::try_from(interner.names.len()).expect("fewer than 2^32 family names");
         interner
             .names
             .push(Box::leak(name.to_owned().into_boxed_str()));
@@ -94,9 +102,14 @@ impl FamilyId {
         FamilyId(id)
     }
 
-    /// The family's name, as first spelled.
+    /// The family's name, as first spelled (empty for a name interned past
+    /// the 65 535th, which never draws in a registered face).
     pub fn name(self) -> &'static str {
-        interner().names[self.0 as usize]
+        interner()
+            .names
+            .get(usize::from(self.0))
+            .copied()
+            .unwrap_or("")
     }
 }
 
@@ -210,6 +223,8 @@ pub enum FontError {
     Unsupported { reason: String },
     /// An OpenType file whose tables are truncated or inconsistent.
     Malformed { reason: String },
+    /// The process has interned 65 535 family names already.
+    TooManyFamilies,
 }
 
 impl fmt::Display for FontError {
@@ -223,6 +238,7 @@ impl fmt::Display for FontError {
                 write!(f, "unsupported font ({reason}); use a TTF or OTF file")
             }
             FontError::Malformed { reason } => write!(f, "malformed font: {reason}"),
+            FontError::TooManyFamilies => f.write_str("too many font family names"),
         }
     }
 }
@@ -565,6 +581,9 @@ pub fn register(registration: FontRegistration) -> Result<FamilyId, FontError> {
         }
     };
     let id = FamilyId::new(&family);
+    if id.0 == OVERFLOW {
+        return Err(FontError::TooManyFamilies);
+    }
     let mut registry = registry();
     let faces = registry.families.entry(id).or_default();
     if faces

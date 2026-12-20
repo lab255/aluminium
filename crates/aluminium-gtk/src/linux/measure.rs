@@ -38,6 +38,9 @@ struct Inner {
     /// Keyed by a hash of (text, style, wrap width); the text is kept to
     /// rule out collisions.
     cache: HashMap<u64, (Box<str>, Size)>,
+    /// The font registry's generation the cache was filled at: a
+    /// registration can change what a registered family draws with.
+    fonts_generation: u64,
 }
 
 impl GtkMeasurer {
@@ -70,10 +73,16 @@ impl Inner {
             _probe: probe,
             layout,
             cache: HashMap::new(),
+            fonts_generation: aluminium_core::fonts::generation(),
         }
     }
 
     fn measure(&mut self, text: &str, style: &TextStyle, max_width: Option<f32>) -> Size {
+        let generation = aluminium_core::fonts::generation();
+        if self.fonts_generation != generation {
+            self.fonts_generation = generation;
+            self.cache.clear();
+        }
         let key = cache_key(text, style, max_width);
         if let Some((cached_text, size)) = self.cache.get(&key) {
             if **cached_text == *text {
@@ -108,6 +117,7 @@ fn cache_key(text: &str, style: &TextStyle, max_width: Option<f32>) -> u64 {
     style.weight.0.hash(&mut hasher);
     style.line_height.map(f32::to_bits).hash(&mut hasher);
     style.family.hash(&mut hasher);
+    style.figures.hash(&mut hasher);
     max_width.map(f32::to_bits).hash(&mut hasher);
     hasher.finish()
 }

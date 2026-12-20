@@ -36,6 +36,9 @@ mod composition;
 #[path = "native/conformance.rs"]
 mod conformance;
 #[cfg(target_os = "linux")]
+#[path = "native/fonts.rs"]
+mod fonts;
+#[cfg(target_os = "linux")]
 #[path = "native/harness.rs"]
 mod harness;
 #[cfg(target_os = "linux")]
@@ -96,6 +99,7 @@ fn main() {
             overrides::CASES,
             status_popover::CASES,
             list_rows::CASES,
+            fonts::CASES,
         ]
         .concat(),
     ));

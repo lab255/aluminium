@@ -8,7 +8,7 @@
 //! default text at [`DEFAULT_FONT_SIZE`] with the system family, so the
 //! widget must draw it that way too, not at the theme's size.
 
-use aluminium_core::protocol::{FontFamily, FontWeight, Rgba, TextStyle};
+use aluminium_core::protocol::{Figures, FontFamily, FontWeight, Rgba, TextStyle};
 use aluminium_core::style::DEFAULT_FONT_SIZE;
 use gtk4::glib::translate::FromGlib;
 use gtk4::pango;
@@ -29,6 +29,8 @@ pub(crate) struct FontState {
     /// Numeric (`Prop::FontWeight`); `Prop::Bold` sets 700 or 400.
     pub weight: FontWeight,
     pub family: FontFamily,
+    /// `Prop::Figures`: proportional or tabular digits.
+    pub figures: Figures,
     /// A multiple of the font's natural line height (`Prop::LineHeight`).
     pub line_height: Option<f32>,
     /// Labels only; `None` keeps the theme's colour.
@@ -41,6 +43,7 @@ impl Default for FontState {
             size: DEFAULT_FONT_SIZE,
             weight: FontWeight::REGULAR,
             family: FontFamily::System,
+            figures: Figures::Proportional,
             line_height: None,
             color: None,
         }
@@ -53,6 +56,7 @@ impl FontState {
         TextStyle::new(self.size)
             .weight(self.weight)
             .family(self.family)
+            .figures(self.figures)
             .line_height(self.line_height)
     }
 
@@ -89,10 +93,29 @@ impl FontState {
         if let Some(factor) = self.line_height {
             css.push_str(&format!(" line-height: {};", css_number(factor)));
         }
+        let mut tabular = self.figures == Figures::Tabular;
         match self.family {
             FontFamily::Mono => css.push_str(" font-family: monospace;"),
-            FontFamily::MonoDigits => css.push_str(" font-feature-settings: \"tnum\" 1;"),
+            FontFamily::MonoDigits => tabular = true,
+            FontFamily::Named(id) => {
+                if let Some(resolved) = super::fonts::resolve(id, self.weight, self.figures) {
+                    css.push_str(&format!(
+                        " font-family: \"{}\";",
+                        css_string(&resolved.family)
+                    ));
+                    if let Some(wght) = resolved
+                        .variations
+                        .as_deref()
+                        .and_then(|v| v.strip_prefix("wght="))
+                    {
+                        css.push_str(&format!(" font-variation-settings: \"wght\" {wght};"));
+                    }
+                }
+            }
             _ => {}
+        }
+        if tabular {
+            css.push_str(" font-feature-settings: \"tnum\" 1;");
         }
         css
     }
@@ -101,10 +124,24 @@ impl FontState {
     /// sharing a font share one stylesheet rule.
     pub(crate) fn css_class(&self) -> String {
         let family = match self.family {
-            FontFamily::System => "sys",
-            FontFamily::Mono => "mono",
-            FontFamily::MonoDigits => "tnum",
-            _ => "sys",
+            FontFamily::System => "sys".to_string(),
+            FontFamily::Mono => "mono".to_string(),
+            FontFamily::MonoDigits => "tnum".to_string(),
+            // What it resolves to now: the system font until registered,
+            // then a class of its own, so a registration gets a new rule.
+            FontFamily::Named(id) => match super::fonts::resolve(id, self.weight, self.figures) {
+                Some(resolved) => {
+                    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                    std::hash::Hash::hash(&resolved, &mut hasher);
+                    format!("f{:x}", std::hash::Hasher::finish(&hasher))
+                }
+                None => "sys".to_string(),
+            },
+            _ => "sys".to_string(),
+        };
+        let family = match self.figures {
+            Figures::Tabular => format!("{family}-tf"),
+            _ => family,
         };
         let weight = match self.weight {
             FontWeight::REGULAR => "r".to_string(),
@@ -140,20 +177,43 @@ pub(crate) fn style_attrs(style: &TextStyle) -> pango::AttrList {
     if let Some(factor) = style.line_height.filter(|f| f.is_finite() && *f > 0.0) {
         list.insert(pango::AttrFloat::new_line_height(f64::from(factor)));
     }
+    let mut tabular = style.figures == Figures::Tabular;
     match style.family {
         FontFamily::Mono => list.insert(pango::AttrString::new_family(MONO_FAMILY)),
-        FontFamily::MonoDigits => list.insert(pango::AttrFontFeatures::new(TABULAR_FIGURES)),
+        FontFamily::MonoDigits => tabular = true,
+        // A registered family by the name its faces declare; one with no
+        // usable face is the system font (no family attribute).
+        FontFamily::Named(id) => {
+            if let Some(resolved) = super::fonts::resolve(id, style.weight, style.figures) {
+                list.insert(pango::AttrString::new_family(&resolved.family));
+                if let Some(variations) = resolved.variations {
+                    let mut description = pango::FontDescription::new();
+                    description.set_variations(Some(&variations));
+                    list.insert(pango::AttrFontDesc::new(&description));
+                }
+            }
+        }
         _ => {}
+    }
+    if tabular {
+        list.insert(pango::AttrFontFeatures::new(TABULAR_FIGURES));
     }
     list
 }
 
 /// Whether this backend renders `family` (see `TextMeasurer::supports_family`).
+/// Every registered-by-name family is rendered: one with no usable face
+/// draws (and measures) in the system font.
 pub(crate) fn supports_family(family: FontFamily) -> bool {
     matches!(
         family,
-        FontFamily::System | FontFamily::Mono | FontFamily::MonoDigits
+        FontFamily::System | FontFamily::Mono | FontFamily::MonoDigits | FontFamily::Named(_)
     )
+}
+
+/// `value` as the inside of a CSS string: quotes and backslashes escaped.
+fn css_string(value: &str) -> String {
+    value.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
 /// A CSS number without a trailing `.0` (`13`, `12.5`).
@@ -189,6 +249,7 @@ mod tests {
             family: FontFamily::Mono,
             line_height: None,
             color: Some(Rgba::rgb(1, 2, 3)),
+            figures: Default::default(),
         };
         assert_eq!(font.css_class(), "alu-font-12_5-b-mono");
         assert_eq!(

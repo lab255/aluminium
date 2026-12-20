@@ -707,7 +707,7 @@ fn present_section(mut grid: Grid, section: &Section, p: Presentation, first: bo
         .map(|(i, row)| {
             let after = rows_after(&rows[i + 1..]);
             match row {
-                FormRow::Keyed(keyed) => Presented::Keyed((keyed.build)(KeyedEnv {
+                FormRow::Keyed(keyed) => Presented::Keyed(Box::new((keyed.build)(KeyedEnv {
                     p,
                     enabled: enabled.clone(),
                     after: match after {
@@ -715,7 +715,7 @@ fn present_section(mut grid: Grid, section: &Section, p: Presentation, first: bo
                         Last::No => Rc::new(|| true),
                         Last::When(last) => Rc::new(move || !last()),
                     },
-                })),
+                }))),
                 row => Presented::Row(Box::new(present_row(row, p, after, enabled.clone()))),
             }
         })
@@ -761,7 +761,7 @@ fn present_section(mut grid: Grid, section: &Section, p: Presentation, first: bo
             Presented::Row(row) => *row,
             Presented::Keyed(view) => {
                 line.push(
-                    GridItem::new(view)
+                    GridItem::new(*view)
                         .span(FORM_COLUMNS)
                         .justify(Align::Stretch),
                 );
@@ -839,7 +839,7 @@ fn present_section(mut grid: Grid, section: &Section, p: Presentation, first: bo
 enum Presented {
     Row(Box<RowCells>),
     /// Keyed rows: one view across the form, holding them.
-    Keyed(View),
+    Keyed(Box<View>),
 }
 
 /// Whether a row before `after` is the section's last: never with a row
