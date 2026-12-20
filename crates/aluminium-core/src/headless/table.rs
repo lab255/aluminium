@@ -754,7 +754,7 @@ impl HeadlessUi {
                     }
                 }
                 self.table_mut(*id)
-                    .edit(*id, *revision, edit.clone(), anchor.clone());
+                    .edit(*id, *revision, edit.clone(), *anchor);
             }
             Mutation::PutRows { id, rows } => self.table_mut(*id).put(*id, rows.clone()),
             Mutation::ReleaseRows { id, rows } => {
@@ -838,6 +838,13 @@ impl HeadlessUi {
         let table = self.table_mut(id);
         let offset = table.top_of(top);
         table.scroll_to_offset(offset);
+        self.run_row_step();
+    }
+
+    /// Scroll table `id` until its viewport's top edge is `offset` points
+    /// below the top of its first row, then run the row step.
+    pub fn scroll_table_to_offset(&mut self, id: WidgetId, offset: f64) {
+        self.table_mut(id).scroll_to_offset(offset);
         self.run_row_step();
     }
 
@@ -1004,10 +1011,9 @@ impl HeadlessUi {
             let tables: Vec<WidgetId> = self.tables.keys().copied().collect();
             for id in tables {
                 let mut sent_visible = false;
-                loop {
-                    let Some(table) = self.tables.get_mut(&id) else {
-                        break;
-                    };
+                // Looked up again after each reply: the reply may have
+                // destroyed it (its pending work goes with it).
+                while let Some(table) = self.tables.get_mut(&id) {
                     let Some(request) = table.next_request(id, &mut sent_visible) else {
                         break;
                     };
@@ -1016,12 +1022,9 @@ impl HeadlessUi {
                     report.requests += 1;
                     let batch = self.core.handle_event(request);
                     self.apply(batch);
-                    // Look the table up again: the reply may have destroyed
-                    // it (its pending work goes with it).
-                    let Some(table) = self.tables.get_mut(&id) else {
-                        break;
-                    };
-                    table.refresh();
+                    if let Some(table) = self.tables.get_mut(&id) {
+                        table.refresh();
+                    }
                 }
             }
             sent_in_round |= self.grid_requests(&mut report);

@@ -34,15 +34,15 @@ impl HeadlessGrid {
     /// Readback for [`crate::inspect::BackendTestDriver::cells`].
     pub fn snapshot(&self) -> CellsSnapshot {
         let v = &self.state.viewport;
-        let mut s = CellsSnapshot::default();
-        s.revision = v.revision;
-        s.size = v.size;
-        s.top_line = v.top_line;
-        s.rows = v.rows_text();
-        s.paints = v.rows_paints();
-        s.cursor = v.cursor.clone();
-        s.selection = v.selection.clone();
-        s
+        CellsSnapshot {
+            revision: v.revision,
+            size: v.size,
+            top_line: v.top_line,
+            rows: v.rows_text(),
+            paints: v.rows_paints(),
+            cursor: v.cursor,
+            selection: v.selection.clone(),
+        }
     }
 
     /// Readback for [`crate::inspect::BackendTestDriver::cell_text`]: the
@@ -186,10 +186,8 @@ impl HeadlessUi {
         let mut sent = false;
         let grids: Vec<WidgetId> = self.grids.keys().copied().collect();
         for id in grids {
-            loop {
-                let Some(grid) = self.grids.get_mut(&id) else {
-                    break;
-                };
+            // Looked up again after each reply, which may destroy it.
+            while let Some(grid) = self.grids.get_mut(&id) {
                 let request = if let Some(have) = grid.snapshot.take() {
                     Event::CellSnapshotRequested { id, have }
                 } else if let Some(text) = grid.pastes.pop_front() {
@@ -212,9 +210,10 @@ impl HeadlessUi {
         let mut drew = false;
         for grid in self.grids.values_mut() {
             if grid.dirty {
-                let mut frame = PresentedFrame::default();
-                frame.revision = grid.state.viewport.revision;
-                grid.frames.push(frame);
+                grid.frames.push(PresentedFrame {
+                    revision: grid.state.viewport.revision,
+                    ..PresentedFrame::default()
+                });
                 grid.dirty = false;
                 drew = true;
             }

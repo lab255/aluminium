@@ -281,7 +281,12 @@ impl FakeWidget {
             | WidgetKind::Select
             | WidgetKind::Switch
             | WidgetKind::RadioGroup
-            | WidgetKind::NumberInput => self.enabled,
+            | WidgetKind::NumberInput
+            // Wave 6: each takes keyboard focus natively.
+            | WidgetKind::Table
+            | WidgetKind::DatePicker
+            | WidgetKind::ColorWell
+            | WidgetKind::CellGrid => self.enabled,
             _ => false,
         }
     }
