@@ -19,6 +19,13 @@
 use std::fmt;
 use std::path::PathBuf;
 
+mod cells;
+mod pickers;
+mod table;
+pub use cells::*;
+pub use pickers::*;
+pub use table::*;
+
 /// Identifies a native widget. Allocated by the core; never reused.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
 #[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
@@ -120,6 +127,34 @@ pub enum WidgetKind {
     /// `NSScrollView`. GTK: `GtkTextView`. Win32: a read-only `EDIT` or
     /// RichEdit control. See "Log view" in the contract.
     LogView,
+    /// A list or table whose rows are data ([`Prop::TableModel`],
+    /// [`Mutation::EditRows`], [`Mutation::PutRows`]): the backend asks for
+    /// the rows it is about to show and draws their cells natively; only
+    /// an app's own views in cells are widgets, under
+    /// [`NativeParent::TableCell`]. AppKit: `NSTableView`. GTK:
+    /// `GtkListView`, `GtkColumnView`. Win32: drawn in one window. Needs
+    /// `Capabilities::tables`. See "Tables" in the contract. Protocol
+    /// version 16.
+    Table,
+    /// A date, a time or both ([`Prop::DateValue`], [`Prop::DateParts`],
+    /// [`Prop::DateStyle`]), reporting [`Event::DateChanged`]. AppKit:
+    /// `NSDatePicker`. GTK: `GtkCalendar` for a calendar. Needs
+    /// `Capabilities::date_picker` (`DateStyle::Field`) or
+    /// `Capabilities::calendar` (`DateStyle::Calendar`); without them the
+    /// core draws one. Protocol version 16.
+    DatePicker,
+    /// A colour well that opens the platform's colour panel
+    /// ([`Prop::WellColor`]), reporting [`Event::ColorChanged`]. AppKit:
+    /// `NSColorWell`. GTK: `GtkColorDialogButton`. Needs
+    /// `Capabilities::color_well`; without it the core draws one. Protocol
+    /// version 16.
+    ColorWell,
+    /// A grid of character cells with a history, for a terminal's screen
+    /// ([`Mutation::UpdateCells`]), reporting typed text, composition and
+    /// keys. Drawn by each backend in one view. Needs
+    /// `Capabilities::cell_grid`; without it the core shows read-only
+    /// text. See "Cell grids" in the contract. Protocol version 16.
+    CellGrid,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -639,6 +674,20 @@ pub enum AccessibilityRole {
     /// To have a message read out when it appears, also call
     /// [`announce`](crate::view::announce).
     Status,
+    /// A table: rows of cells under column headers (version 16).
+    Table,
+    /// A table's row.
+    Row,
+    /// A table's cell.
+    Cell,
+    /// A column's header in a table.
+    ColumnHeader,
+    /// A terminal's screen: text with a caret that takes typing.
+    Terminal,
+    /// A month calendar.
+    Calendar,
+    /// A colour well.
+    ColorWell,
 }
 
 impl AccessibilityRole {
@@ -671,6 +720,13 @@ impl AccessibilityRole {
             AccessibilityRole::SplitGroup => "split-group",
             AccessibilityRole::RadioButton => "radio-button",
             AccessibilityRole::Status => "status",
+            AccessibilityRole::Table => "table",
+            AccessibilityRole::Row => "row",
+            AccessibilityRole::Cell => "cell",
+            AccessibilityRole::ColumnHeader => "column-header",
+            AccessibilityRole::Terminal => "terminal",
+            AccessibilityRole::Calendar => "calendar",
+            AccessibilityRole::ColorWell => "color-well",
         }
     }
 
@@ -692,6 +748,10 @@ impl AccessibilityRole {
                 | AccessibilityRole::SecureTextField
                 | AccessibilityRole::TextArea
                 | AccessibilityRole::SpinButton
+                | AccessibilityRole::Table
+                | AccessibilityRole::Terminal
+                | AccessibilityRole::Calendar
+                | AccessibilityRole::ColorWell
         )
     }
 }
@@ -721,6 +781,10 @@ impl WidgetKind {
             WidgetKind::SplitView => AccessibilityRole::SplitGroup,
             WidgetKind::WebView => AccessibilityRole::WebArea,
             WidgetKind::LogView => AccessibilityRole::Log,
+            WidgetKind::Table => AccessibilityRole::Table,
+            WidgetKind::DatePicker => AccessibilityRole::Calendar,
+            WidgetKind::ColorWell => AccessibilityRole::ColorWell,
+            WidgetKind::CellGrid => AccessibilityRole::Terminal,
         }
     }
 }
@@ -752,6 +816,9 @@ pub enum Key {
     PageDown,
     /// A function key, `F(1)` to `F(24)`.
     F(u8),
+    /// Insert (version 16): a cell grid's program takes it, and
+    /// Ctrl-Insert and Shift-Insert copy and paste there.
+    Insert,
 }
 
 /// A set of keyboard modifiers.
@@ -1238,6 +1305,37 @@ pub struct Capabilities {
     /// created with (a Win32 `EDIT` reads its scroll bar style once); a
     /// scroll view follows changes wherever the presentation is honoured.
     pub text_area_scroll_bars_after_creation: bool,
+    /// Shows `WidgetKind::Table` and honours its props, mutations and
+    /// events. Without it the core composes a list or table of ordinary
+    /// widgets. Version 16; no backend has it yet.
+    pub tables: bool,
+    /// Shows a `DatePicker` with `DateStyle::Field` natively. Without it
+    /// the core draws the field.
+    pub date_picker: bool,
+    /// Shows a `DatePicker` with `DateStyle::Calendar` natively. Without it
+    /// the core draws the calendar.
+    pub calendar: bool,
+    /// Shows `Prop::DateLimits` in a native calendar as days that cannot
+    /// be chosen. Without it a picker with limits is drawn by the core.
+    pub calendar_limits: bool,
+    /// Shows `WidgetKind::ColorWell` natively. Without it the core draws
+    /// the well and its panel.
+    pub color_well: bool,
+    /// Reports `Event::ColorChanged` while the user drags in the native
+    /// colour panel, not only when they commit. Without it a well with
+    /// `ColorUpdate::Live` is drawn by the core.
+    pub color_live: bool,
+    /// Fills a `Shape` with `Prop::Gradient`. Without it the core sends
+    /// the gradient's middle colour as the `Fill`.
+    pub shape_gradients: bool,
+    /// Exposes `Prop::AccessibilityRange` on a surface as an adjustable
+    /// value and reports `Event::AccessibilityAdjusted`. Without it the
+    /// surface is only pressable.
+    pub accessibility_range: bool,
+    /// Shows `WidgetKind::CellGrid` and honours its props, mutations and
+    /// events. Without it the core shows read-only text, one label per
+    /// line.
+    pub cell_grid: bool,
 }
 
 impl Capabilities {
@@ -1300,6 +1398,13 @@ impl Capabilities {
 ///
 /// Added in wave 5 (phase 5d-1, wire 15): `Scroll` and `TextArea` take
 /// `ScrollBars`.
+///
+/// Added in wave 6 (W6-A1, wire 16): `Table` takes `TableModel`,
+/// `TableLook` and `TableActivates`; `DatePicker` takes `DateValue`,
+/// `DateLimits`, `DateParts` and `DateStyle`; `ColorWell` takes
+/// `WellColor`, `WellAlpha` and `WellUpdate`; `Shape` takes `Gradient`;
+/// `Surface` takes `AccessibilityRange`; `CellGrid` takes `CellMetrics`,
+/// `CellInput`, `OptionAsMeta` and `PointerEvents`.
 ///
 /// Backends must ignore props that don't apply to a widget's kind.
 #[derive(Clone, PartialEq, Debug)]
@@ -1518,6 +1623,54 @@ pub enum Prop {
     /// How a `Scroll` or `TextArea` shows its scroll bars
     /// ([`ScrollBars`]); `Auto` when never sent.
     ScrollBars(ScrollBars),
+    /// A `Table`'s columns, header, selection mode, style and row
+    /// estimate: everything but the rows, resent whole on any change.
+    /// Boxed to keep `Prop` small; the encoding is the model's. Version 16.
+    TableModel(Box<TableModel>),
+    /// How a `Table` is drawn when the theme in scope is not the
+    /// platform's own preset (always on Win32); `None`: the platform's
+    /// look.
+    TableLook(Option<Box<TableLook>>),
+    /// Whether a focused `Table` claims plain Return now: it has an
+    /// activation handler and its selection (or, in a table that does not
+    /// select, the row last clicked) contains an enabled row. Otherwise
+    /// Return goes on to the default button. See "Who owns Return".
+    TableActivates(bool),
+    /// A `DatePicker`'s value.
+    DateValue(DateTime),
+    /// The earliest and latest values a `DatePicker` lets the user choose.
+    DateLimits {
+        min: Option<DateTime>,
+        max: Option<DateTime>,
+    },
+    /// Which parts a `DatePicker` shows; `Date` when never sent.
+    DateParts(DateParts),
+    /// Whether a `DatePicker` is a field or a calendar; `Field` when never
+    /// sent.
+    DateStyle(DateStyle),
+    /// A `ColorWell`'s colour.
+    WellColor(Rgba),
+    /// Whether a `ColorWell`'s panel offers opacity; `false` when never
+    /// sent.
+    WellAlpha(bool),
+    /// When a `ColorWell` reports the colour being chosen; `Live` when
+    /// never sent.
+    WellUpdate(ColorUpdate),
+    /// A `Shape`'s fill as a linear gradient, in place of `Fill` while
+    /// set. Needs `Capabilities::shape_gradients`.
+    Gradient(Option<LinearGradient>),
+    /// A value a `Surface` with a `Slider` or `SpinButton` role exposes to
+    /// assistive technology to read and adjust; `None`: not adjustable.
+    /// Needs `Capabilities::accessibility_range`.
+    AccessibilityRange(Option<AccessibilityRange>),
+    /// A `CellGrid`'s cell size and baseline, from the measurer.
+    CellMetrics(CellMetrics),
+    /// Whether a `CellGrid` takes text and keys; `false`: read-only, and
+    /// keys go on to the window.
+    CellInput(bool),
+    /// Whether Option on macOS is Meta in a `CellGrid` (sent as a key with
+    /// the Alt modifier) rather than typing the layout's characters.
+    OptionAsMeta(bool),
 }
 
 /// How a scroll view or text area shows its scroll bars
@@ -1645,6 +1798,11 @@ pub enum NativeParent {
     /// relative to the pane's top-left corner, which the backend places
     /// from [`Prop::SplitPanes`].
     SplitPane { split: WidgetId, pane: u32 },
+    /// Hosted in a cell of a `Table`, in the table's host layer (never in
+    /// a recycled native cell). Frames are relative to the cell's content
+    /// box. The host exists from the first `Create` with this key until
+    /// the core destroys that content or ends the row. Version 16.
+    TableCell(CellKey),
 }
 
 impl NativeParent {
@@ -1654,6 +1812,7 @@ impl NativeParent {
         match self {
             NativeParent::ScrollContent(w) | NativeParent::SurfaceContent(w) => Some(w),
             NativeParent::SplitPane { split, .. } => Some(split),
+            NativeParent::TableCell(cell) => Some(cell.table),
             _ => None,
         }
     }
@@ -2039,6 +2198,67 @@ pub enum Mutation {
     SetStandardMenuBar {
         bar: StandardMenuBar,
     },
+    /// Edit table `id`'s rows: the model reaches `revision`, one more than
+    /// before. The backend shifts the rows, heights and selection it holds
+    /// and keeps the anchor as `anchor` says. Needs `Capabilities::tables`;
+    /// see "Tables" in the contract. Version 16.
+    EditRows {
+        id: WidgetId,
+        revision: u64,
+        edit: RowEdit,
+        anchor: AnchorRule,
+    },
+    /// Supply or replace rows' content, at the revision reached at this
+    /// point of the batch.
+    PutRows {
+        id: WidgetId,
+        rows: Vec<TableRow>,
+    },
+    /// The core no longer keeps these rows: drop their content and keep
+    /// their heights.
+    ReleaseRows {
+        id: WidgetId,
+        rows: Vec<RowId>,
+    },
+    /// Every row height of table `id` is an estimate again (a column's
+    /// width, the font, the scale or the row style changed).
+    ForgetRowHeights {
+        id: WidgetId,
+    },
+    /// The selection, as the core decided it; never echoed.
+    SelectRows {
+        id: WidgetId,
+        ranges: Vec<RowRange>,
+        lead: Option<u32>,
+    },
+    /// Scroll so row `index` is in view at `align`.
+    ScrollToRow {
+        id: WidgetId,
+        index: u32,
+        align: RowAlign,
+    },
+    /// The answer to `Event::LocateRow` number `request`, holding at
+    /// `revision`; `row: None`: the id left the model, or no later row
+    /// matches.
+    RowLocated {
+        id: WidgetId,
+        request: u64,
+        revision: u64,
+        row: Option<RowRef>,
+    },
+    /// Change cell grid `id`'s viewport by `patch`. A patch whose `base`
+    /// is not the revision shown is ignored until a snapshot comes, and
+    /// asked for once with `Event::CellSnapshotRequested`. Boxed to keep
+    /// `Mutation` small. Needs `Capabilities::cell_grid`; see "Cell grids"
+    /// in the contract.
+    UpdateCells {
+        id: WidgetId,
+        patch: Box<CellPatch>,
+    },
+    /// Read the clipboard's text and answer with `Event::CellPaste`.
+    PasteCells {
+        id: WidgetId,
+    },
 }
 
 /// A notification from the backend to the core.
@@ -2283,6 +2503,146 @@ pub enum Event {
         window: WindowId,
         open: bool,
     },
+    /// Table `id` shows `rows` at `revision`, after layout and before the
+    /// frame is drawn: sent by the backend's row step when the range or
+    /// the revision differs from the last one it sent. The core answers
+    /// with `PutRows` and `ReleaseRows`. Version 16.
+    RowsVisible {
+        id: WidgetId,
+        revision: u64,
+        rows: RowRange,
+    },
+    /// A row out of view is needed (by an accessibility client or
+    /// `ScrollToRow`).
+    RowWanted {
+        id: WidgetId,
+        revision: u64,
+        index: u32,
+    },
+    /// The user selected rows with the pointer (native on AppKit and GTK).
+    /// The core takes out disabled rows and answers with `SelectRows` if
+    /// the result differs. A click in a table that does not select reports
+    /// empty ranges with the clicked row as `lead`.
+    RowSelectionChanged {
+        id: WidgetId,
+        revision: u64,
+        ranges: Vec<RowRange>,
+        lead: Option<RowRef>,
+    },
+    /// A key that moves or extends the selection, or Select All. The core
+    /// decides and answers with `SelectRows` and `ScrollToRow`.
+    RowSelectIntent {
+        id: WidgetId,
+        intent: SelectIntent,
+    },
+    /// The user activated rows (Return, a double or single click), named
+    /// as they were at the key press or click.
+    RowsActivated {
+        id: WidgetId,
+        revision: u64,
+        targets: ActivationTargets,
+    },
+    /// Where is a row the backend knows only by id, name or identifier?
+    /// Answered with `Mutation::RowLocated` carrying `request`.
+    LocateRow {
+        id: WidgetId,
+        request: u64,
+        query: RowQuery,
+    },
+    /// The user asked for a context menu on a row (`None`: on the empty
+    /// area), at (`x`, `y`) in the table.
+    RowMenuRequested {
+        id: WidgetId,
+        revision: u64,
+        row: Option<RowRef>,
+        x: f32,
+        y: f32,
+    },
+    /// A native interaction the core cannot see started (`held`) or ended
+    /// in a row (a native slider dragged, a pop-up open): the core pins
+    /// the row meanwhile.
+    RowHeld {
+        id: WidgetId,
+        row: RowId,
+        held: bool,
+    },
+    /// The user typed to select a row by its name.
+    TableTypeSelect {
+        id: WidgetId,
+        text: String,
+    },
+    /// The user resized a column.
+    ColumnResized {
+        id: WidgetId,
+        column: ColumnId,
+        width: f32,
+    },
+    /// The user moved a column to display position `to`.
+    ColumnMoved {
+        id: WidgetId,
+        column: ColumnId,
+        to: u32,
+    },
+    /// The user clicked a sortable column's header; the core picks the
+    /// direction.
+    SortRequested {
+        id: WidgetId,
+        column: ColumnId,
+    },
+    /// The user changed a `DatePicker`'s value.
+    DateChanged {
+        id: WidgetId,
+        value: DateTime,
+    },
+    /// The user chose a colour in a `ColorWell`'s panel; `committed`:
+    /// final (the panel closed, the drag ended), not live.
+    ColorChanged {
+        id: WidgetId,
+        color: Rgba,
+        committed: bool,
+    },
+    /// An assistive client set or stepped a surface's
+    /// `Prop::AccessibilityRange` to `value`; the core clamps.
+    AccessibilityAdjusted {
+        id: WidgetId,
+        value: f64,
+    },
+    /// Text committed in a `CellGrid`, by typing or an input method, once.
+    CellText {
+        id: WidgetId,
+        text: String,
+    },
+    /// A `CellGrid`'s marked text; `caret` in characters (Unicode scalar
+    /// values) from its start. Empty text: the composition ended.
+    CellComposition {
+        id: WidgetId,
+        text: String,
+        caret: u32,
+    },
+    /// The clipboard's text, the answer to `Mutation::PasteCells`.
+    CellPaste {
+        id: WidgetId,
+        text: String,
+    },
+    /// The user scrolled a `CellGrid`: `line` is at its top edge now. The
+    /// core answers with a patch for the new `top_line`.
+    CellScrolled {
+        id: WidgetId,
+        line: f64,
+    },
+    /// A patch's `base` is missing; `have` is the revision shown. Sent
+    /// once until a snapshot answers it.
+    CellSnapshotRequested {
+        id: WidgetId,
+        have: Option<u64>,
+    },
+    /// An assistive client asked to select a grid's text from `start` to
+    /// `end`. The core owns the selection and answers with a patch.
+    CellSelectRequested {
+        id: WidgetId,
+        start: TextPoint,
+        end: TextPoint,
+    },
 }
 
 /// Font parameters that affect text measurement.
@@ -2478,6 +2838,26 @@ pub trait TextMeasurer {
             descent,
             line_gap: line - glyphs,
         }
+    }
+
+    /// The cell of a monospaced grid at `style`, for a window at `scale`
+    /// device pixels per point: the advance of `0` wide, a line of
+    /// [`font_metrics`](Self::font_metrics) tall, each rounded up to whole
+    /// device pixels, with the baseline on a device pixel. Backends with
+    /// exact font data override it.
+    fn cell_metrics(&self, style: &TextStyle, scale: f32) -> CellMetrics {
+        let scale = if scale.is_finite() && scale > 0.0 {
+            scale
+        } else {
+            1.0
+        };
+        let up = |v: f32| (v * scale).ceil() / scale;
+        let metrics = self.font_metrics(style);
+        let line = metrics.ascent + metrics.descent + metrics.line_gap;
+        let width = up(self.measure("0", style, None).width);
+        let height = up(line);
+        let baseline = ((metrics.ascent + (height - line) / 2.0) * scale).round() / scale;
+        CellMetrics::new(width, height, baseline, style.size)
     }
 }
 

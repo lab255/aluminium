@@ -405,6 +405,12 @@ impl PlatformMetrics for DefaultMetrics {
             | WidgetKind::Surface
             | WidgetKind::Shape
             | WidgetKind::SplitView => ControlMetrics::default(),
+            // Wave 6's kinds (protocol version 16): no backend shows them
+            // yet; each widget's phase gives its metrics.
+            WidgetKind::Table
+            | WidgetKind::DatePicker
+            | WidgetKind::ColorWell
+            | WidgetKind::CellGrid => ControlMetrics::default(),
             // Content-sized by the app, like a text area: a reasonable
             // default footprint when it sets none (WS-1 Phase D).
             WidgetKind::WebView => ControlMetrics::fixed(320.0, 240.0),
