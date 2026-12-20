@@ -190,7 +190,7 @@ impl Color {
         appearance: Appearance,
         increase_contrast: bool,
     ) -> ColorValue {
-        self.resolve_at(theme, appearance, theme.contrast.is_high(increase_contrast))
+        self.resolve_at(theme, appearance, theme.resolves_high(increase_contrast))
     }
 
     /// Resolve with the contrast already decided.
@@ -214,7 +214,7 @@ impl Color {
     /// setting under `theme`: the theme follows the system and some token on
     /// the alias chain has a high-contrast entry.
     pub(crate) fn reads_contrast(self, theme: &Theme) -> bool {
-        theme.contrast == super::Contrast::System
+        theme.resolves_high(false) != theme.resolves_high(true)
             && !theme.high_contrast.is_empty()
             && self.terminal(theme, false) != self.terminal(theme, true)
     }

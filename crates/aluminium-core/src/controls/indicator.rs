@@ -142,7 +142,7 @@ fn mark_on_accent(
     color: Option<Color>,
     fill: Option<Color>,
 ) -> Option<Color> {
-    let high = theme.contrast.is_high(handle.increase_contrast());
+    let high = theme.resolves_high(handle.increase_contrast());
     pick_mark(theme, handle.appearance(), high, color, fill)
 }
 
