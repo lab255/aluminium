@@ -2269,3 +2269,76 @@ fn a_fluent_rows_drawn_icon_follows_the_rows_title_colour() {
         "more contrast: the selected row's icon is text on the selection"
     );
 }
+
+/// W6-S2b: the Fluent preset that asks for high contrast follows the OS
+/// contrast theme on the mounted path (`ThemeHandle::resolve`), not just
+/// in `Theme::resolve_at`: with the OS setting off its selection is the
+/// standard one (high contrast there would put WindowText on the user's
+/// accent shade, 4.53:1 in light against 14.48:1), on it is the system's
+/// Highlight pair, and off again it is standard again.
+#[test]
+fn a_fluent_app_asking_for_high_contrast_follows_the_os_contrast_theme() {
+    use crate::protocol::{Appearance, ColorValue, Environment, SystemColor};
+    use crate::theme::{ColorToken as T, Contrast};
+    let theme = Theme::fluent().with_contrast(Contrast::High);
+    let items = signal(vms(3));
+    let selection = signal(Some(1u32));
+    let mut ui = ui_for(theme, move || {
+        single_list(items, selection, Shared::default())
+    });
+    ui.set_appearance(Appearance::Light);
+    ui.flush();
+    // What the backend received for vm 1's selected row: its fill and its
+    // title's colour.
+    let colours = |ui: &HeadlessUi| {
+        let row = row_widget(ui, "vm 1");
+        let title = ui
+            .widgets
+            .iter()
+            .filter(|(_, w)| w.kind == WidgetKind::Label && w.text == "vm 1" && !w.hidden)
+            .min_by(|a, b| {
+                let (fa, fb) = (ui.absolute_frame(*a.0), ui.absolute_frame(*b.0));
+                fa.y.partial_cmp(&fb.y).unwrap()
+            })
+            .and_then(|(_, w)| w.text_color)
+            .expect("vm 1's title");
+        (ui.widgets[&row].background, title)
+    };
+    let rgba = |value: ColorValue| match value {
+        ColorValue::Rgba(c) => c,
+        ColorValue::System(c) => c.placeholder_rgba(),
+    };
+    let standard = Theme::fluent();
+    let standard = (
+        Some(rgba(
+            standard.resolve(T::SelectedBackground, Appearance::Light),
+        )),
+        rgba(standard.resolve(T::SelectedLabel, Appearance::Light)),
+    );
+    let contrast_theme = (
+        Some(SystemColor::SelectedContentBackground.placeholder_rgba()),
+        SystemColor::SelectedContentText.placeholder_rgba(),
+    );
+    assert_ne!(standard, contrast_theme);
+    assert_eq!(colours(&ui), standard, "no OS contrast theme: standard");
+    ui.set_environment(Environment {
+        increase_contrast: true,
+        ..Environment::default()
+    });
+    ui.flush();
+    assert_eq!(
+        colours(&ui),
+        contrast_theme,
+        "an OS contrast theme: Highlight"
+    );
+    ui.set_environment(Environment {
+        increase_contrast: false,
+        ..Environment::default()
+    });
+    ui.flush();
+    assert_eq!(
+        colours(&ui),
+        standard,
+        "the contrast theme off again: standard"
+    );
+}
