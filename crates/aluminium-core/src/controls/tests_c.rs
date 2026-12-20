@@ -1750,65 +1750,131 @@ fn a_switch_knob_and_radio_dot_stay_white_on_a_light_accent() {
     );
 }
 
+/// An on switch's knob and a selected radio button's dot as drawn under
+/// `theme`, themed, in `appearance`, with the platform asking for more
+/// contrast or not.
+fn drawn_marks(
+    theme: Theme,
+    appearance: crate::protocol::Appearance,
+    increase_contrast: bool,
+) -> (crate::protocol::Rgba, crate::protocol::Rgba) {
+    use crate::protocol::{Environment, WidgetKind};
+    use crate::theme::{ControlStyle, ThemeScope};
+    use crate::view::{RadioGroup, Switch};
+    let mut ui = ui(move || {
+        ThemeScope::new(
+            signal(theme.clone()),
+            Column::new()
+                .child(
+                    Switch::new()
+                        .checked(|| true)
+                        .a11y_label("On")
+                        .control_style(ControlStyle::Themed),
+                )
+                .child(
+                    RadioGroup::new(["X", "Y"])
+                        .selected(|| 0)
+                        .a11y_label("R")
+                        .control_style(ControlStyle::Themed),
+                ),
+        )
+        .into()
+    });
+    ui.set_appearance(appearance);
+    ui.set_environment(Environment {
+        increase_contrast,
+        ..Environment::default()
+    });
+    ui.flush();
+    let dot = ui
+        .widgets
+        .values()
+        .find(|w| w.kind == WidgetKind::Shape && w.fill.is_some() && !w.hidden)
+        .and_then(|w| w.fill)
+        .expect("the dot");
+    // The thumb is the shown surface with nothing in it (a Fluent knob
+    // has no border).
+    let knob = ui
+        .widgets
+        .iter()
+        .filter(|(_, w)| w.kind == WidgetKind::Surface && !w.hidden)
+        .filter(|(id, _)| {
+            ui.native_children(crate::protocol::NativeParent::SurfaceContent(**id))
+                .is_empty()
+        })
+        .filter_map(|(_, w)| w.background)
+        .collect::<Vec<_>>();
+    assert_eq!(knob.len(), 1, "one thumb");
+    (knob[0], dot)
+}
+
+/// The knob and dot are measured against the fill they sit on, the
+/// switch's and radio button's own selected background, not the theme's
+/// accent: with both overridden to near-black in a dark kit, white reads
+/// at 19:1 and stays white at high contrast (the accent's dark label
+/// would vanish into the fill).
+#[test]
+fn a_knob_and_dot_are_measured_on_their_controls_own_fill() {
+    use crate::protocol::{Appearance, Rgba};
+    use crate::theme::kit::{color_space::contrast_ratio, DesignKit};
+    use crate::theme::Color;
+    const WHITE: Rgba = Rgba::rgb(255, 255, 255);
+    let fill = Rgba::rgb(0x0D, 0x0D, 0x0D);
+    let mut theme = DesignKit::aluminium().build();
+    for c in [&mut theme.components.switch, &mut theme.components.radio] {
+        c.selected = c.selected.background(Color::Rgba(fill));
+    }
+    for high in [false, true] {
+        let (knob, dot) = drawn_marks(theme.clone(), Appearance::Dark, high);
+        assert_eq!((knob, dot), (WHITE, WHITE), "high {high}");
+        assert!(contrast_ratio(knob, fill) >= 3.0);
+    }
+}
+
+/// On a system accent the platform's own text-on-accent colour is the one
+/// that reads (black on Windows' light Aquatic highlight, where white is
+/// 1.46:1): a kit with `Accent::System` gives its marks `OnAccent` at high
+/// contrast, which on Windows is the system's `TextOnAccent`. The headless
+/// stand-ins for both system colours are white, so the drawn check marks
+/// `OnAccent` with a colour of its own.
+#[test]
+fn a_knob_and_dot_on_a_system_accent_take_the_platforms_on_accent() {
+    use crate::protocol::{Appearance, ColorValue, Rgba, SystemColor};
+    use crate::theme::kit::{Accent, DesignKit};
+    use crate::theme::ColorToken;
+    const WHITE: Rgba = Rgba::rgb(255, 255, 255);
+    let theme = DesignKit::aluminium()
+        .accent(Accent::System)
+        .build_for(Platform::Windows);
+    for appearance in [Appearance::Light, Appearance::Dark] {
+        assert_eq!(
+            theme.resolve_with(ColorToken::OnAccent, appearance, true),
+            ColorValue::System(SystemColor::TextOnAccent),
+            "{appearance:?}"
+        );
+    }
+    let marked = Rgba::rgb(0x10, 0x20, 0x30);
+    let theme = theme.with_color(ColorToken::OnAccent, marked);
+    for appearance in [Appearance::Light, Appearance::Dark] {
+        let high = drawn_marks(theme.clone(), appearance, true);
+        assert_eq!(high, (marked, marked), "{appearance:?}");
+        // At standard contrast the marks stay white, as on a kit's accent.
+        let standard = drawn_marks(theme.clone(), appearance, false);
+        assert_eq!(standard, (WHITE, WHITE), "{appearance:?}");
+    }
+}
+
 /// At high contrast a kit's accent lightens under a dark label, so a white
 /// knob or dot could fall to 2.7:1 on it. There they take the label's
 /// colour; wherever white reads at 3:1, and at standard contrast, they stay
 /// white. Follows the platform's contrast setting without a rebuild.
 #[test]
 fn a_switch_knob_and_radio_dot_stand_out_on_a_high_contrast_accent() {
-    use crate::protocol::{Appearance, ColorValue, Environment, Rgba, WidgetKind};
+    use crate::protocol::{Appearance, ColorValue, Rgba};
     use crate::theme::kit::{color_space::contrast_ratio, DesignKit};
-    use crate::theme::{ColorToken, ControlStyle, Theme, ThemeScope};
-    use crate::view::{RadioGroup, Switch};
+    use crate::theme::{ColorToken, Theme};
     const WHITE: Rgba = Rgba::rgb(255, 255, 255);
-    // (the knob, the dot) as drawn.
-    let marks = |theme: Theme, appearance, increase_contrast| {
-        let mut ui = ui(move || {
-            ThemeScope::new(
-                signal(theme.clone()),
-                Column::new()
-                    .child(
-                        Switch::new()
-                            .checked(|| true)
-                            .a11y_label("On")
-                            .control_style(ControlStyle::Themed),
-                    )
-                    .child(
-                        RadioGroup::new(["X", "Y"])
-                            .selected(|| 0)
-                            .a11y_label("R")
-                            .control_style(ControlStyle::Themed),
-                    ),
-            )
-            .into()
-        });
-        ui.set_appearance(appearance);
-        ui.set_environment(Environment {
-            increase_contrast,
-            ..Environment::default()
-        });
-        ui.flush();
-        let dot = ui
-            .widgets
-            .values()
-            .find(|w| w.kind == WidgetKind::Shape && w.fill.is_some() && !w.hidden)
-            .and_then(|w| w.fill)
-            .expect("the dot");
-        // The thumb is the shown surface with nothing in it (a Fluent knob
-        // has no border).
-        let knob = ui
-            .widgets
-            .iter()
-            .filter(|(_, w)| w.kind == WidgetKind::Surface && !w.hidden)
-            .filter(|(id, _)| {
-                ui.native_children(crate::protocol::NativeParent::SurfaceContent(**id))
-                    .is_empty()
-            })
-            .filter_map(|(_, w)| w.background)
-            .collect::<Vec<_>>();
-        assert_eq!(knob.len(), 1, "one thumb");
-        (knob[0], dot)
-    };
+    let marks = drawn_marks;
     for kit in [
         DesignKit::aluminium(),
         DesignKit::fluent(),

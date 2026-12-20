@@ -131,13 +131,22 @@ pub(super) fn glyph(
 }
 
 /// The colour of an on switch's thumb or a selected radio button's dot,
-/// which the style gives as `color`, white.
+/// which the style gives as `color`, white, on `fill`, the control's own
+/// selected background (the accent unless the theme overrides it).
 ///
 /// At high contrast a kit's accent lightens under a dark label, and white
-/// can fall below 3:1 on it; there the mark takes the label's colour, which
-/// is solved on the accent. At standard contrast it stays white on any
-/// accent, as it does in a platform preset.
-fn mark_on_accent(handle: &ThemeHandle, theme: &Theme, color: Option<Color>) -> Option<Color> {
+/// can fall below 3:1 on it. There the mark takes the theme's `OnAccent`,
+/// when that reads better on the fill; white stays wherever it reads at
+/// 3:1, so a fill the app made dark keeps a white mark. On a system fill
+/// (a kit with `Accent::System`) the mark is `OnAccent`, the platform's own
+/// text on its accent. At standard contrast it stays white on any fill, as
+/// it does in a platform preset.
+fn mark_on_accent(
+    handle: &ThemeHandle,
+    theme: &Theme,
+    color: Option<Color>,
+    fill: Option<Color>,
+) -> Option<Color> {
     const WHITE: Rgba = Rgba::rgb(255, 255, 255);
     let high = theme.native_palette.is_none()
         && color == Some(Color::Rgba(WHITE))
@@ -145,12 +154,24 @@ fn mark_on_accent(handle: &ThemeHandle, theme: &Theme, color: Option<Color>) -> 
     if !high {
         return color;
     }
-    match theme.resolve_with(ColorToken::Accent, handle.appearance(), true) {
-        ColorValue::Rgba(accent) if contrast_ratio(WHITE, accent) < 3.0 => {
-            Some(ColorToken::OnAccent.into())
+    let appearance = handle.appearance();
+    let fill = fill.unwrap_or(ColorToken::Accent.into());
+    match theme.resolve_with(fill, appearance, true) {
+        ColorValue::Rgba(fill) => {
+            let white = contrast_ratio(WHITE, fill);
+            let label = match theme.resolve_with(ColorToken::OnAccent, appearance, true) {
+                ColorValue::Rgba(label) => contrast_ratio(label, fill),
+                // A system label is the platform's, made for its accent.
+                ColorValue::System(_) => 0.0,
+            };
+            if white < 3.0 && label > white {
+                Some(ColorToken::OnAccent.into())
+            } else {
+                color
+            }
         }
         // A system accent is the platform's, and so is what reads on it.
-        _ => color,
+        ColorValue::System(_) => Some(ColorToken::OnAccent.into()),
     }
 }
 
@@ -194,7 +215,7 @@ fn toggle(props: ToggleProps, events: ToggleEvents, common: Common, switch: bool
                 Rc::new(move |t: &Theme| {
                     let mut thumb = thumb_style(t);
                     let on = &mut thumb.selected.background;
-                    *on = mark_on_accent(&handle, t, *on);
+                    *on = mark_on_accent(&handle, t, *on, t.components.switch.selected.background);
                     thumb
                 })
             },
@@ -530,7 +551,8 @@ fn radio_row(
                 // keeps its accent fill.
                 let mut radio = t.components.radio;
                 let dot = &mut radio.rest.foreground;
-                *dot = mark_on_accent(&handle, t, *dot);
+                let fill = radio.selected.background;
+                *dot = mark_on_accent(&handle, t, *dot, fill);
                 radio
             })
         },
