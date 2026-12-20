@@ -1,5 +1,5 @@
-window 1 "Fonts" 560x460
-  Scroll #1 [0,0 560x460]
+window 1 "Fonts" 560x520
+  Scroll #1 [0,0 560x520]
     Label #2 "The system font" [18,20 524x19]
     Label #3 "Sphinx of black quartz, judge my vow: 0123456789" [18,45 524x19]
     Label #4 "Typable Sans, bundled with the app" [18,84 524x19]

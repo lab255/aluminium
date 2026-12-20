@@ -60,8 +60,10 @@ pub fn app() -> App {
         .window(
             Window::new("Fonts", ui)
                 // Window sizes are the app's choice; no token describes
-                // them. Wide enough for the sample in both fonts.
-                .size(560.0, 460.0)
+                // them. Wide enough for the sample in both fonts, and tall
+                // enough for every section on Windows, where GDI gives the
+                // interim Typable 1.6 em lines (docs/FONTS.md).
+                .size(560.0, 520.0)
                 // As above.
                 .min_size(480.0, 400.0),
         )

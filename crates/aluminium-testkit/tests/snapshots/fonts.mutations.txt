@@ -1,6 +1,6 @@
 # Mutation stream of fonts-rs: init, then its scenario.
 > init
-CreateWindow { window: WindowId(1), title: "Fonts", width: 560.0, height: 460.0, min_width: 480.0, min_height: 400.0, titlebar_transparent: false, background: Default, movable_by_background: false, appearance: System, style: Plain, subtitle: "", autosave: "", activation: Auto, controls: WindowControls { resizable: true, minimizable: true, zoomable: true, closable: true }, placement: Auto }
+CreateWindow { window: WindowId(1), title: "Fonts", width: 560.0, height: 520.0, min_width: 480.0, min_height: 400.0, titlebar_transparent: false, background: Default, movable_by_background: false, appearance: System, style: Plain, subtitle: "", autosave: "", activation: Auto, controls: WindowControls { resizable: true, minimizable: true, zoomable: true, closable: true }, placement: Auto }
 Create { id: WidgetId(1), kind: Scroll, parent: Window(WindowId(1)), props: [], before: None }
 Create { id: WidgetId(2), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("The system font"), FontSize(13.0), FontWeight(FontWeight(700)), FontFamily(System)], before: None }
 Create { id: WidgetId(3), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Sphinx of black quartz, judge my vow: 0123456789"), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
@@ -16,8 +16,8 @@ Create { id: WidgetId(12), kind: Label, parent: ScrollContent(WidgetId(1)), prop
 Create { id: WidgetId(13), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("Add 1111")], before: None }
 Create { id: WidgetId(14), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("A family nobody registered falls back"), FontSize(13.0), FontWeight(FontWeight(700)), FontFamily(System)], before: None }
 Create { id: WidgetId(15), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Sphinx of black quartz, judge my vow: 0123456789"), FontFamily(Named(FamilyId("Not Installed Sans"))), FontSize(13.0), FontWeight(FontWeight(400))], before: None }
-SetFrame { id: WidgetId(1), frame: Rect { x: 0.0, y: 0.0, width: 560.0, height: 460.0 } }
-SetScrollContentSize { id: WidgetId(1), width: 560.0, height: 460.0 }
+SetFrame { id: WidgetId(1), frame: Rect { x: 0.0, y: 0.0, width: 560.0, height: 520.0 } }
+SetScrollContentSize { id: WidgetId(1), width: 560.0, height: 520.0 }
 SetFrame { id: WidgetId(2), frame: Rect { x: 18.0, y: 20.0, width: 524.0, height: 19.0 } }
 SetFrame { id: WidgetId(3), frame: Rect { x: 18.0, y: 45.0, width: 524.0, height: 19.0 } }
 SetFrame { id: WidgetId(4), frame: Rect { x: 18.0, y: 84.0, width: 524.0, height: 19.0 } }
