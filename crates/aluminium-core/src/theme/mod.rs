@@ -85,7 +85,15 @@ pub struct Theme {
     pub type_scale: TypeScale,
     pub metrics: ThemeMetrics,
     pub motion: Motion,
-    pub components: Components,
+    /// Per-control style tables. Boxed: they are ~29 KB, nearly all of a
+    /// `Theme`, and a debug build gives every by-value `Theme` (a signal's
+    /// value, a preset being built, an app's list of themes) a stack slot
+    /// of its own (wave 6 S1). Reads and edits work through the box as on
+    /// the table itself (`theme.components.button.prominent`,
+    /// `theme.components.switch.rest.background = …`); to replace the
+    /// whole table, assign through it (`*theme.components = …`) or give a
+    /// new box (`theme.components = Box::new(…)` or `….into()`).
+    pub components: Box<Components>,
     /// The tier controls use when neither the control nor a nearer
     /// [`ThemeScope`] chooses one.
     pub control_style: ControlStyle,

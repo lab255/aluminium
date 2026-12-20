@@ -194,7 +194,8 @@ pub(super) fn build(kit: &DesignKit, platform: Platform) -> Theme {
         p.control_height = min_hit_target / p.density;
     }
     let (colors, high_contrast, destructive) = palette(kit, &p, platform);
-    let mut components = components();
+    // Boxed as it is built (#119), then given the kit's destructive fill.
+    let mut components = crate::theme::Components::boxed(components);
     components.button.destructive = destructive;
     Theme {
         name: Cow::Owned(kit.name.clone()),
