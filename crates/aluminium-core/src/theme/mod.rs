@@ -45,6 +45,7 @@ mod tests;
 pub use color::{Color, ColorToken, Palette, PaletteOverrides, MAX_TOKEN_ALIASES};
 pub use components::{
     BannerAnatomy, ButtonStyles, ComponentStyle, Components, ControlState, StateStyle,
+    TerminalStyle,
 };
 pub use idiom::{
     ButtonOrder, FormContext, FormStyle, Idiom, LabelAlignment, MenuPlacement, Platform, ReturnKey,

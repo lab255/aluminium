@@ -9,7 +9,8 @@
 //! original constants, so their geometry does not move.
 
 use crate::protocol::{
-    Appearance, ControlSize, FontMetrics, Rgba, Size, SystemColor, TextStyle, WidgetKind,
+    Appearance, ControlSize, Date, DateTime, FontMetrics, Rgba, Size, SystemColor, TextStyle, Time,
+    WidgetKind,
 };
 use crate::style::{Edges, DEFAULT_FONT_SIZE};
 use crate::theme::{LayoutMetrics, Platform};
@@ -308,6 +309,89 @@ pub trait PlatformMetrics {
     fn scroll_metrics(&self) -> ScrollMetrics {
         ScrollMetrics::OVERLAY
     }
+
+    /// How the user's locale writes dates and times and starts its week,
+    /// for the drawn date picker and calendar (wave 6). Defaults to
+    /// [`CalendarLocale::default`]: English, Monday first, `YYYY-MM-DD`,
+    /// 24-hour.
+    fn calendar_locale(&self) -> CalendarLocale {
+        CalendarLocale::default()
+    }
+
+    /// The wall-clock time now, for "today" in a calendar (wave 6).
+    /// Defaults to the host's clock in UTC; a backend that knows the
+    /// user's time zone reports local time. [`DefaultMetrics`] (headless)
+    /// returns 2026-01-15 09:30:00, so tests do not depend on the date.
+    fn local_now(&self) -> DateTime {
+        let since = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        DateTime::from_unix_seconds(since)
+    }
+}
+
+/// A day of the week.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[non_exhaustive]
+pub enum Weekday {
+    #[default]
+    Monday,
+    Tuesday,
+    Wednesday,
+    Thursday,
+    Friday,
+    Saturday,
+    Sunday,
+}
+
+/// The order a locale writes a date's parts in.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[non_exhaustive]
+pub enum DateOrder {
+    /// `2026-01-15`.
+    #[default]
+    YearMonthDay,
+    /// `15/01/2026`.
+    DayMonthYear,
+    /// `01/15/2026`.
+    MonthDayYear,
+}
+
+/// Whether a locale's clock runs to 24 or to 12 with AM and PM.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[non_exhaustive]
+pub enum HourCycle {
+    #[default]
+    H24,
+    H12,
+}
+
+/// How the user's locale writes dates and times
+/// ([`PlatformMetrics::calendar_locale`]).
+#[derive(Clone, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub struct CalendarLocale {
+    /// A BCP 47 language tag for month and day names: `"en"`.
+    pub language: String,
+    pub first_weekday: Weekday,
+    pub date_order: DateOrder,
+    /// Between a date's parts: `-`, `/`, `.`.
+    pub date_separator: char,
+    pub hour_cycle: HourCycle,
+}
+
+impl Default for CalendarLocale {
+    /// English, Monday first, `YYYY-MM-DD`, 24-hour.
+    fn default() -> Self {
+        Self {
+            language: "en".into(),
+            first_weekday: Weekday::Monday,
+            date_order: DateOrder::YearMonthDay,
+            date_separator: '-',
+            hour_cycle: HourCycle::H24,
+        }
+    }
 }
 
 /// The metrics the core used before backends could report their own: AppKit
@@ -439,6 +523,15 @@ impl PlatformMetrics for DefaultMetrics {
     fn layout_metrics(&self) -> LayoutMetrics {
         LayoutMetrics::macos()
     }
+
+    /// A fixed time, 2026-01-15 09:30:00, so headless runs do not depend
+    /// on the date.
+    fn local_now(&self) -> DateTime {
+        DateTime::new(
+            Date::new(2026, 1, 15).expect("a real date"),
+            Time::new(9, 30, 0).expect("a real time"),
+        )
+    }
 }
 
 /// Static dark-appearance approximations (macOS dark aqua values), the
@@ -465,6 +558,24 @@ const fn dark_system_color(color: SystemColor) -> Rgba {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn headless_dates_and_locale_are_fixed() {
+        use crate::protocol::{Date, DateTime, Time};
+        assert_eq!(
+            DefaultMetrics.local_now(),
+            DateTime::new(
+                Date::new(2026, 1, 15).unwrap(),
+                Time::new(9, 30, 0).unwrap()
+            )
+        );
+        let locale = DefaultMetrics.calendar_locale();
+        assert_eq!(locale.language, "en");
+        assert_eq!(locale.first_weekday, Weekday::Monday);
+        assert_eq!(locale.date_order, DateOrder::YearMonthDay);
+        assert_eq!(locale.date_separator, '-');
+        assert_eq!(locale.hour_cycle, HourCycle::H24);
+    }
 
     #[test]
     fn default_text_field_height_tracks_the_font_like_the_old_formula() {

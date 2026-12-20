@@ -393,9 +393,9 @@ fn backend_cases() -> Vec<(&'static str, Vec<u8>)> {
         ("Prop::Gradient", pr(&Prop::Gradient(Some(gradient)))),
         (
             "Prop::AccessibilityRange",
-            pr(&Prop::AccessibilityRange(Some(
+            pr(&Prop::AccessibilityRange(Some(Box::new(
                 AccessibilityRange::new(0.5, 0.0, 1.0, 0.1).text("50%"),
-            ))),
+            )))),
         ),
         (
             "Event::AccessibilityAdjusted",

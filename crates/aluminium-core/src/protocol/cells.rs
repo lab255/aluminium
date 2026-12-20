@@ -573,3 +573,38 @@ pub enum CellInput {
     /// The grid gained or lost the focus.
     Focus(bool),
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::{HeuristicMeasurer, TextMeasurer, TextStyle};
+    use super::*;
+
+    /// The default `cell_metrics` puts a cell on whole device pixels at
+    /// every scale, with the baseline inside the cell.
+    #[test]
+    fn cell_metrics_round_up_to_device_pixels() {
+        let style = TextStyle::new(13.0);
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            let m = HeuristicMeasurer.cell_metrics(&style, scale);
+            for v in [m.width, m.height, m.baseline] {
+                let px = v * scale;
+                assert!((px - px.round()).abs() < 1e-3, "{v} at {scale}x");
+            }
+            assert!(m.width >= HeuristicMeasurer.measure("0", &style, None).width);
+            assert!(m.baseline > 0.0 && m.baseline <= m.height);
+            assert_eq!(m.font_size, 13.0);
+        }
+        // A scale that is not a positive number counts as 1.
+        assert_eq!(
+            HeuristicMeasurer.cell_metrics(&style, 0.0),
+            HeuristicMeasurer.cell_metrics(&style, 1.0)
+        );
+    }
+
+    #[test]
+    fn ansi_indexes_follow_declaration_order() {
+        for (i, a) in Ansi::ALL.iter().enumerate() {
+            assert_eq!(a.index() as usize, i);
+        }
+    }
+}

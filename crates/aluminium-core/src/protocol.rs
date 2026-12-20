@@ -1661,8 +1661,9 @@ pub enum Prop {
     Gradient(Option<LinearGradient>),
     /// A value a `Surface` with a `Slider` or `SpinButton` role exposes to
     /// assistive technology to read and adjust; `None`: not adjustable.
-    /// Needs `Capabilities::accessibility_range`.
-    AccessibilityRange(Option<AccessibilityRange>),
+    /// Needs `Capabilities::accessibility_range`. Boxed to keep `Prop`
+    /// small; the encoding is the range's.
+    AccessibilityRange(Option<Box<AccessibilityRange>>),
     /// A `CellGrid`'s cell size and baseline, from the measurer.
     CellMetrics(CellMetrics),
     /// Whether a `CellGrid` takes text and keys; `false`: read-only, and
