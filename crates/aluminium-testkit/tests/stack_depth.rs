@@ -117,6 +117,9 @@ fn wanted(name: &str) -> bool {
 
 #[test]
 fn polish_cases_mount_on_a_1mb_stack() {
+    if std::env::var_os("ALUMINIUM_STACK_KB").is_none() {
+        return; // MEASURE: run as a child only
+    }
     let mut ran = 0;
     for preset in Preset::ALL {
         for (scene, fault) in POLISH_CASES {
@@ -168,6 +171,9 @@ fn scene_on_small_stack(scene: visual::scenes::Scene) -> Result<(), String> {
 
 #[test]
 fn example_scenes_mount_on_a_1mb_stack() {
+    if std::env::var_os("ALUMINIUM_STACK_KB").is_none() {
+        return; // MEASURE: run as a child only
+    }
     let all = visual::scenes::all().expect("the visual scene registry loads");
     let mut ran = 0;
     let mut failures = Vec::new();
@@ -221,4 +227,60 @@ fn a_scene_with_a_failing_step_fails_the_guard() {
 fn a_panic_on_the_scene_thread_fails_the_guard() {
     let result = on_small_stack("panics".into(), || panic!("on purpose"));
     assert_eq!(result, Err("on purpose".to_string()));
+}
+
+/// MEASURE (throwaway): bisect each group's smallest passing stack in child
+/// processes, print it past libtest's capture, and keep the 1 MB verdict.
+#[test]
+fn zz_measure_and_guard() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let exe = std::env::current_exe().unwrap();
+    let run = |test: &str, kb: usize, scenes: &str| -> bool {
+        Command::new(&exe)
+            .args(["--exact", test, "--test-threads=1", "-q"])
+            .env("ALUMINIUM_STACK_KB", kb.to_string())
+            .env("ALUMINIUM_STACK_SCENES", scenes)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    };
+    const P: &str = "polish_cases_mount_on_a_1mb_stack";
+    const E: &str = "example_scenes_mount_on_a_1mb_stack";
+    let groups = [
+        (P, "polish "),
+        (P, "polish metrics+OffPlatformMetric"),
+        (E, "scene gallery"),
+        (E, "scene gallery.kit"),
+        (E, "scene showcase-notes"),
+        (E, "scene showcase-settings"),
+        (E, "scene theme"),
+        (E, ""),
+    ];
+    let os = std::env::consts::OS;
+    let mut report = String::new();
+    let mut all_1mb = true;
+    for (test, scenes) in groups {
+        let at_1mb = run(test, 1024, scenes);
+        all_1mb &= at_1mb;
+        let (mut lo, mut hi) = (32usize, 4096usize);
+        let line = if !run(test, hi, scenes) {
+            format!("STACK-MEASURE {os} [{scenes}] fails even at {hi} KB; at 1024 KB: {at_1mb}\n")
+        } else {
+            while hi - lo > 32 {
+                let mid = (lo + hi) / 2 / 32 * 32;
+                if run(test, mid, scenes) {
+                    hi = mid
+                } else {
+                    lo = mid
+                }
+            }
+            format!("STACK-MEASURE {os} [{scenes}] passes at {hi} KB, fails at {lo} KB; at 1024 KB: {at_1mb}\n")
+        };
+        let _ = std::io::stderr().write_all(line.as_bytes());
+        report += &line;
+    }
+    assert!(all_1mb, "a scene overflowed a 1 MB stack:\n{report}");
 }
