@@ -1522,8 +1522,11 @@ no window in the same way.
 `file_dialog_directories` and `sheets`.
 
 A backend reports the path the platform gave it as it is, never through a
-lossy string conversion: GTK's `gio::File::path()`, AppKit's URL path and
-Win32's wide string all become a `PathBuf` unchanged. On the wire (version
+lossy or failing string conversion. GTK's `gio::File::path()` and AppKit's
+URL path (always Unicode on macOS) do. Win32 should build the `PathBuf`
+from the shell item's wide string with `OsString::from_wide`; it converts
+it with `PWSTR::to_string` today, which drops a name with an unpaired
+surrogate (WS-5 follow-up). On the wire (version
 16) `Event::FileDialogCompleted`'s path and `FileDialogResult`'s paths
 cross as `NativePath`, `Utf8` when valid Unicode, else the host's bytes or
 UTF-16 units, so a file name like `sample-\xff.txt` arrives intact.
