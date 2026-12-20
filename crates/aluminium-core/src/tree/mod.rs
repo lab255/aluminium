@@ -142,7 +142,12 @@ pub(crate) use store::{TextOutcome, Tree};
 ///
 /// Version 15 (wave 5, phase 5d-1): `Prop::ScrollBars` (a scroll view's or
 /// text area's `ScrollBars`: `Auto`, `Overlay` or `Classic`) is new.
-pub const PROTOCOL_VERSION: u32 = 15;
+///
+/// Version 17 (wave 6, phase F1): app-bundled fonts. `Op::RegisterFont`
+/// and `OpError::Font` are new; `FontFamily::Named` selects a registered
+/// family and travels as the family's name; `Prop::Figures` (proportional
+/// or tabular digits) is new, and `TextStyle` gains `figures`.
+pub const PROTOCOL_VERSION: u32 = 17;
 
 /// A node, named by the client. Ids are allocated by the client and never
 /// reused. Ids with the top bit set are reserved for the core's own Rust
@@ -487,6 +492,19 @@ pub enum Op {
         target: composite::ThemeTarget,
         theme: composite::ThemeSpec,
     },
+    /// Register a font file under `family` for the process
+    /// ([`fonts::register`](crate::fonts::register)), then select it with
+    /// `Prop::FontFamily(FontFamily::Named(..))`, which travels as the
+    /// family's name. Text already using the family is measured and drawn
+    /// again. `figures` says which figures the face has; `None` reads it
+    /// from the font's names (a `Tnum` face is tabular). A file that is
+    /// not a TTF or OTF font, or a path that cannot be read, fails with
+    /// [`OpError::Font`]. Added in version 17.
+    RegisterFont {
+        family: String,
+        source: crate::fonts::FontSource,
+        figures: Option<crate::protocol::Figures>,
+    },
 }
 
 /// Something that happened, reported to the client.
@@ -627,6 +645,9 @@ pub enum OpError {
     /// Composites and themes need the runtime ([`UiCore`](crate::runtime::UiCore));
     /// a standalone [`Ui`] has no reactive layer to expand them with.
     NeedsRuntime(NodeId),
+    /// [`Op::RegisterFont`] failed: `reason` says why (see
+    /// [`FontError`](crate::fonts::FontError)). Added in version 17.
+    Font { family: String, reason: String },
 }
 
 impl fmt::Display for OpError {
@@ -658,6 +679,9 @@ impl fmt::Display for OpError {
             OpError::UnknownSlot { id, slot } => write!(f, "{id:?} has no slot {slot:?}"),
             OpError::NeedsRuntime(id) => {
                 write!(f, "{id:?}: composites and themes need the runtime")
+            }
+            OpError::Font { family, reason } => {
+                write!(f, "cannot register font family {family:?}: {reason}")
             }
         }
     }

@@ -69,6 +69,8 @@ pub struct FakeWidget {
     pub corner_radius: f32,
     pub material: Option<Material>,
     pub font_family: FontFamily,
+    /// `Prop::Figures`: proportional or tabular digits.
+    pub figures: crate::protocol::Figures,
     /// `Prop::Clickable` (a surface with a click handler).
     pub clickable: bool,
     /// `Prop::Hidden` as applied to this widget. A widget is also hidden
@@ -159,6 +161,7 @@ impl FakeWidget {
             corner_radius: 0.0,
             material: None,
             font_family: FontFamily::System,
+            figures: crate::protocol::Figures::Proportional,
             clickable: false,
             hidden: false,
             a11y_label: None,
@@ -3266,6 +3269,7 @@ fn apply_prop(w: &mut FakeWidget, prop: Prop) {
         }
         Prop::Material(v) => w.material = v,
         Prop::FontFamily(v) => w.font_family = v,
+        Prop::Figures(v) => w.figures = v,
         // Native resource hints; headless interaction helpers dispatch
         // through the core's registered handlers directly. Clickable is
         // recorded because it makes a surface interactive for accessibility.

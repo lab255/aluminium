@@ -51,6 +51,7 @@ impl Tree {
     /// Lay out every window if anything changed, emitting the frames,
     /// scroll content sizes and visibility changes that result.
     pub(crate) fn relayout_if_dirty(&mut self) {
+        self.refresh_fonts();
         if !self.layout_dirty {
             return;
         }

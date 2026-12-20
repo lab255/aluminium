@@ -1,7 +1,7 @@
 //! Text labels.
 
 use super::{Element, ElementBuilder, ElementKind, View, ViewNode};
-use crate::protocol::{FontFamily, FontWeight, Prop, TextAlign};
+use crate::protocol::{Figures, FontFamily, FontWeight, Prop, TextAlign};
 use crate::style::{Align, Dim, Style};
 use crate::theme::{self, Color};
 
@@ -123,6 +123,14 @@ impl Text {
     pub fn font_family(mut self, v: FontFamily) -> Self {
         self.el.style.font_family = v;
         self.el.push_static_prop(Prop::FontFamily(v));
+        self
+    }
+    /// Proportional (the default) or tabular figures ([`Figures`]): with
+    /// `Tabular`, every digit has the same advance, so a changing number
+    /// keeps its width. Overrides an earlier `text_style`'s; a later one
+    /// overrides it.
+    pub fn figures(mut self, v: Figures) -> Self {
+        self.el.push_static_prop(Prop::Figures(v));
         self
     }
     /// Allow wrapping onto multiple lines within the available width.

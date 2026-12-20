@@ -16,7 +16,7 @@ use super::tokens::{
     Contrast, ControlStyle, Easing, ElevationLevel, Elevations, FocusRingStyle, Motion, Radii,
     Shadow, Spacing, Strokes, ThemeMetrics,
 };
-use super::typography::{FontWeight, TypeScale, TypeStyle};
+use super::typography::{FontSlots, FontWeight, TypeScale, TypeStyle};
 use super::{Idiom, LayoutMetrics, Platform, Theme};
 use crate::protocol::{Rgba, SystemColor};
 use std::borrow::Cow;
@@ -156,6 +156,7 @@ const fn macos_type_scale() -> TypeScale {
         footnote: TypeStyle::new(11.0, FontWeight::REGULAR, 14.0),
         caption: TypeStyle::new(10.0, FontWeight::REGULAR, 13.0),
         relative_to_platform_body: true,
+        fonts: FontSlots::SYSTEM,
     }
 }
 
@@ -366,6 +367,7 @@ const fn fluent_type_scale() -> TypeScale {
         footnote: TypeStyle::new(12.0, FontWeight::REGULAR, 16.0),
         caption: TypeStyle::new(12.0, FontWeight::REGULAR, 16.0),
         relative_to_platform_body: true,
+        fonts: FontSlots::SYSTEM,
     }
 }
 
@@ -550,6 +552,7 @@ const fn adwaita_type_scale() -> TypeScale {
         footnote: TypeStyle::new(9.0, FontWeight::REGULAR, 12.0),
         caption: TypeStyle::new(9.0, FontWeight::REGULAR, 12.0),
         relative_to_platform_body: true,
+        fonts: FontSlots::SYSTEM,
     }
 }
 

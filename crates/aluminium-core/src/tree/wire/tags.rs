@@ -31,6 +31,7 @@ fn index_op(value: &Op) -> u8 {
         Op::SetCompositeProp { .. } => 12,
         Op::InsertSlotChild { .. } => 13,
         Op::SetTheme { .. } => 14,
+        Op::RegisterFont { .. } => 15,
     }
 }
 
@@ -96,6 +97,7 @@ fn index_op_error(value: &OpError) -> u8 {
         OpError::BadPropValue { .. } => 16,
         OpError::UnknownSlot { .. } => 17,
         OpError::NeedsRuntime(..) => 18,
+        OpError::Font { .. } => 19,
     }
 }
 
@@ -285,6 +287,7 @@ fn index_prop(value: &Prop) -> u8 {
         Prop::Borderless(..) => 65,
         Prop::MaxRestarts(..) => 66,
         Prop::ScrollBars(..) => 67,
+        Prop::Figures(..) => 68,
     }
 }
 
@@ -403,6 +406,14 @@ fn index_font_family(value: &FontFamily) -> u8 {
         FontFamily::System => 0,
         FontFamily::Mono => 1,
         FontFamily::MonoDigits => 2,
+        FontFamily::Named(..) => 3,
+    }
+}
+
+fn index_figures(value: &Figures) -> u8 {
+    match value {
+        Figures::Proportional => 0,
+        Figures::Tabular => 1,
     }
 }
 
@@ -824,8 +835,13 @@ fn every_variant_encodes_as_its_declaration_index() {
             target: ThemeTarget::App,
             theme: ThemeSpec::Inherit,
         },
+        Op::RegisterFont {
+            family: String::new(),
+            source: crate::fonts::FontSource::path(""),
+            figures: None,
+        },
     ];
-    assert_eq!(samples.len(), 15, "one sample per variant of Op");
+    assert_eq!(samples.len(), 16, "one sample per variant of Op");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_op(value) as usize,
@@ -966,8 +982,12 @@ fn every_variant_encodes_as_its_declaration_index() {
             slot: String::new(),
         },
         OpError::NeedsRuntime(NodeId(1)),
+        OpError::Font {
+            family: String::new(),
+            reason: String::new(),
+        },
     ];
-    assert_eq!(samples.len(), 19, "one sample per variant of OpError");
+    assert_eq!(samples.len(), 20, "one sample per variant of OpError");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_op_error(value) as usize,
@@ -1409,8 +1429,9 @@ fn every_variant_encodes_as_its_declaration_index() {
         Prop::Borderless(false),
         Prop::MaxRestarts(0),
         Prop::ScrollBars(ScrollBars::Auto),
+        Prop::Figures(Figures::Proportional),
     ];
-    assert_eq!(samples.len(), 68, "one sample per variant of Prop");
+    assert_eq!(samples.len(), 69, "one sample per variant of Prop");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_prop(value) as usize,
@@ -1624,9 +1645,13 @@ fn every_variant_encodes_as_its_declaration_index() {
             "Appearance tag of {value:?}"
         );
     }
-    let samples: Vec<FontFamily> =
-        vec![FontFamily::System, FontFamily::Mono, FontFamily::MonoDigits];
-    assert_eq!(samples.len(), 3, "one sample per variant of FontFamily");
+    let samples: Vec<FontFamily> = vec![
+        FontFamily::System,
+        FontFamily::Mono,
+        FontFamily::MonoDigits,
+        FontFamily::named("Typable Sans"),
+    ];
+    assert_eq!(samples.len(), 4, "one sample per variant of FontFamily");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_font_family(value) as usize,
@@ -1638,6 +1663,16 @@ fn every_variant_encodes_as_its_declaration_index() {
             index_font_family(value),
             "FontFamily tag of {value:?}"
         );
+    }
+    let samples: Vec<Figures> = vec![Figures::Proportional, Figures::Tabular];
+    assert_eq!(samples.len(), 2, "one sample per variant of Figures");
+    for (i, value) in samples.iter().enumerate() {
+        assert_eq!(
+            index_figures(value) as usize,
+            i,
+            "Figures samples are in declaration order"
+        );
+        assert_eq!(tag(value), index_figures(value), "Figures tag of {value:?}");
     }
     let samples: Vec<ImageFit> = vec![ImageFit::Contain, ImageFit::Cover, ImageFit::Stretch];
     assert_eq!(samples.len(), 3, "one sample per variant of ImageFit");

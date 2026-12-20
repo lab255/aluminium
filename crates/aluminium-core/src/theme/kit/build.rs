@@ -7,7 +7,7 @@ use crate::theme::presets::components;
 use crate::theme::tokens::{
     Easing, ElevationLevel, Elevations, Motion, Radii, Shadow, Spacing, Strokes, ThemeMetrics,
 };
-use crate::theme::typography::{FontWeight, TypeScale, TypeStyle};
+use crate::theme::typography::{FontSlots, FontWeight, TypeScale, TypeStyle};
 use crate::theme::{
     Color, ColorToken, ControlStyle, Idiom, LayoutMetrics, Palette, PaletteOverrides, Platform,
     Theme, WidthRange,
@@ -569,6 +569,7 @@ fn type_scale(kit: &DesignKit, p: &Params) -> TypeScale {
         footnote: style(b / r, regular),
         caption: style(b / r.powf(1.5), regular),
         relative_to_platform_body: ramp.relative_to_platform_body,
+        fonts: FontSlots::SYSTEM,
     }
 }
 

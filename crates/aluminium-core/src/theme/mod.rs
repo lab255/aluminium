@@ -59,7 +59,7 @@ pub use tokens::{
     Contrast, ControlStyle, Easing, Elevation, ElevationLevel, Elevations, FocusRingStyle, Insets,
     Length, MetricToken, Motion, Radii, Radius, Shadow, Spacing, Strokes, ThemeMetrics,
 };
-pub use typography::{FontWeight, TextRole, TypeScale, TypeStyle};
+pub use typography::{FontSlots, FontWeight, TextRole, TypeScale, TypeStyle};
 
 use crate::app::App;
 use crate::metrics::{DefaultMetrics, PlatformMetrics as _};
