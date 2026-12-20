@@ -20,7 +20,7 @@ the default control tier and a contrast mode:
 |---|---|---|
 | `colors` | `Palette` | One `Color` per `ColorToken` (30, listed in [Colour tokens](#colour-tokens)). |
 | `high_contrast` | `PaletteOverrides` | A sparse layer of colours used instead of `colors` at high contrast (see [Contrast](#contrast)). |
-| `type_scale` | `TypeScale` | One `TypeStyle` (family, size, weight, line height) per `TextRole`: `LargeTitle`, `Title1`–`Title3`, `Headline`, `Body`, `Callout`, `Footnote`, `Caption`. |
+| `type_scale` | `TypeScale` | One `TypeStyle` (family, size, weight, line height, figures) per `TextRole`: `LargeTitle`, `Title1`–`Title3`, `Headline`, `Body`, `Callout`, `Footnote`, `Caption`; and the families the roles draw in (`fonts: FontSlots`, the system font by default; [FONTS.md](FONTS.md)). |
 | `metrics` | `ThemeMetrics` | Spacing scale; six-step corner radii (`none`, `small`, `medium`, `large`, `xl`, `full`; `theme.radius(Radius::Large)`); stroke widths (`hairline`, `regular`, `strong`) and the older `border_width`; control heights per `ControlSize`; focus ring width and offset. |
 | `elevation` | `Elevations` | One `ElevationLevel` (an optional `Shadow` and an optional surface colour) for each `Elevation`: `Raised`, `Overlay`, `Dialog`, `Drag`. `Elevation::None` is always flat. `theme.elevation.get(level)`. |
 | `motion` | `Motion` | Short, medium and long durations and an easing curve. `motion.effective(reduce_motion)` collapses durations to zero. |
@@ -550,6 +550,13 @@ Text::new("Settings").text_style(TextRole::Title2)
 reactive: switching to a theme with a different type scale re-measures and
 re-lays out the label in place. It is named `text_style` because every
 builder's `style` already replaces the whole layout `Style`.
+
+Every preset draws its roles in the system font. A `TypeScale`'s `fonts`
+(`FontSlots { text, mono }`, default `FontSlots::SYSTEM`) choose the
+families its roles use: set `text` to a family the app bundles
+(`FontFamily::named("Typable Sans")`, see [FONTS.md](FONTS.md)) to draw
+the whole theme's text in it. A role's `TypeStyle` can also ask for
+tabular figures (`with_figures(Figures::Tabular)`).
 
 The protocol has only regular and bold, so semibold and heavier weights
 render bold. A `TypeStyle`'s line height is carried for the themed tier;

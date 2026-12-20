@@ -212,6 +212,18 @@ is created or destroyed. Switching between the system theme and a kit can
 change a control's tier (the platform's button and a kit's drawn one), which
 replaces those widgets, as it does for a Rust app.
 
+## Fonts
+
+`RegisterFont { family, source, figures }` registers a font file under a
+family name (`FontSource::Bytes` or `FontSource::Path`), process-wide and
+at any time; `FontFamily::Named(name)` on text selects it, and text already
+using the family re-lays out. A family never registered draws in the
+system font, without an error. A file the core cannot register is
+`OpError::Font { family, reason }`, which ends its batch like any op error:
+send each `RegisterFont` in a batch of its own. A binding resolves a
+relative path itself (the TypeScript hosts resolve it against the entry
+module). See [FONTS.md](FONTS.md).
+
 ## Connecting
 
 ### In-process, single-threaded: `tree::Ui`
