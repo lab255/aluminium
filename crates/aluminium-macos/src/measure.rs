@@ -324,7 +324,10 @@ impl MacTextMeasurer {
         self.caches.fonts_generation.set(now);
         let stale = |key: &FontKey| matches!(key.2, FontFamily::Named(id) if changed.contains(&id));
         self.caches.fonts.borrow_mut().retain(|key, _| !stale(key));
-        self.caches.line_heights.borrow_mut().retain(|key, _| !stale(key));
+        self.caches
+            .line_heights
+            .borrow_mut()
+            .retain(|key, _| !stale(key));
         self.caches.texts.borrow_mut().forget(stale);
     }
 
