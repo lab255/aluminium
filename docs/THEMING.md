@@ -435,6 +435,11 @@ DesignKit ──build()──▶ Theme ─────────────�
   the result. Because the table refers to tokens, a kit never touches it:
   changing the kit's accent restyles every prominent button, and changing
   its radius restyles every field.
+  The table is boxed (`Box<Components>`), so a `Theme` stays under 1 KB
+  however it is passed around; reads and edits go through the box
+  (`theme.components.switch.rest.background = …`), a whole copy is
+  `*theme.components`, and a whole replacement is
+  `*theme.components = Components::standard()`.
 
 ## Giving an app a theme
 

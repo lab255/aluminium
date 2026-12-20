@@ -275,7 +275,7 @@ fn control_and_container_strokes_follow_the_stroke_scale() {
     let mut theme = Theme::aluminium();
     theme.metrics.stroke.hairline = 0.5;
     theme.metrics.stroke.regular = 1.5;
-    let c = theme.components;
+    let c = *theme.components;
     let width = |s: crate::theme::StateStyle| s.border_width.unwrap().resolve(&theme);
     assert_eq!(width(c.text_field.rest), 1.5);
     assert_eq!(width(c.checkbox.rest), 1.5);
