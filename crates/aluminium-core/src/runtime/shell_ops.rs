@@ -1,0 +1,1209 @@
+//! The app shell for an ops client (`WAVE6.md` §2.5, W6-A2): alerts, file
+//! panels, dialogs, toasts, commands and menus, toolbars, context menus
+//! and focus, carried out on the Rust components that exist, plus the
+//! cell ops' checks and routing.
+//!
+//! Every op lands on the same code a Rust app uses: an alert is
+//! `presentation::request_alert`, the menu bar is the shell's
+//! `command::menu_bar` over a [`Commands`] built from the client's specs,
+//! a toolbar is `chrome::install_toolbar`. What the user does comes back as
+//! [`AppEvent`]s.
+//!
+//! **Callbacks.** A [`CallbackId`] names one registration of a client
+//! callback. Each closure the shell keeps for one (a command's handler, a
+//! toast's action) holds a [`Registration`]: the shell drops the closure
+//! when nothing can invoke it any more (the command was replaced and no
+//! open menu shows it, the toast went), and the registration's drop
+//! retires the id. So "an open menu is a snapshot" holds in the bindings
+//! for free: a menu on screen keeps the commands it was built from, and
+//! their ids retire when it goes. Retirements and the events the shell
+//! answers with go through one [`Outbox`], in order, so a retirement never
+//! comes before an event that invokes the callback.
+//!
+//! **Hosted cells.** [`HostedCells`] is the ledger of `CellsWanted`
+//! requests: each requested cell gets exactly one `CellsReleased`, whether
+//! its content was attached, came too late or never came, and a factory
+//! retires once after its last cell is released and no row names it. The
+//! rows core (W6-C) feeds it; until then `Op::AttachCell` for a live cell
+//! ends in a stub that keeps the content detached.
+
+use super::tree::{
+    AppEvent, CallbackId, CellRequest, CommandSpec, MenuEntrySpec, NodeEventKind, NodeId, Op,
+    OpError, ToolbarItemRoleSpec, ToolbarItemSpec,
+};
+use super::CoreInner;
+use crate::components::shell::{
+    Alert, AlertAction, Command, CommandGroup, Commands, StandardCommands,
+};
+use crate::protocol::{
+    AlertAnswer, AlertOptions, ButtonRole, CellFrame, CellKey, Mutation, Prop, WindowId,
+};
+use crate::reactive::{signal, Signal};
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::rc::{Rc, Weak};
+
+// ---------------------------------------------------------------------------
+// The outbox and the callback ledger
+
+/// What the shell owes the client, in order.
+enum Outgoing {
+    Event(AppEvent),
+    Retire(CallbackId),
+}
+
+/// Events and retirements the shell's closures produce, which may run (or
+/// drop) while the core is borrowed. Moved to the core's app events, in
+/// order, before they are delivered ([`take_outgoing`]).
+#[derive(Clone, Default)]
+pub(crate) struct Outbox(Rc<RefCell<Vec<Outgoing>>>);
+
+impl Outbox {
+    fn event(&self, event: AppEvent) {
+        self.0.borrow_mut().push(Outgoing::Event(event));
+    }
+}
+
+/// How many live registrations each callback id has, and which ids were
+/// retired.
+#[derive(Default)]
+struct LedgerState {
+    live: HashMap<CallbackId, usize>,
+    retired: HashSet<CallbackId>,
+}
+
+/// Counts the registrations of each [`CallbackId`] and retires an id when
+/// its last one drops.
+#[derive(Default)]
+pub(crate) struct Ledger {
+    state: RefCell<LedgerState>,
+    outbox: Outbox,
+}
+
+/// One registration of a client callback, held by every closure that may
+/// invoke it. Its drop retires the id when no other registration of it is
+/// live.
+pub(crate) struct Registration {
+    id: CallbackId,
+    ledger: Weak<Ledger>,
+}
+
+impl Ledger {
+    /// A new registration of `id`. A retired id is never revived: a
+    /// client that reuses one gets no second retirement.
+    fn register(self: &Rc<Self>, id: CallbackId) -> Rc<Registration> {
+        let mut state = self.state.borrow_mut();
+        if !state.retired.contains(&id) {
+            *state.live.entry(id).or_default() += 1;
+        }
+        Rc::new(Registration {
+            id,
+            ledger: Rc::downgrade(self),
+        })
+    }
+
+    fn release(&self, id: CallbackId) {
+        let mut state = self.state.borrow_mut();
+        let Some(count) = state.live.get_mut(&id) else {
+            return;
+        };
+        *count -= 1;
+        if *count == 0 {
+            state.live.remove(&id);
+            state.retired.insert(id);
+            self.outbox.0.borrow_mut().push(Outgoing::Retire(id));
+        }
+    }
+}
+
+impl Drop for Registration {
+    fn drop(&mut self) {
+        if let Some(ledger) = self.ledger.upgrade() {
+            ledger.release(self.id);
+        }
+    }
+}
+
+/// Move what the shell owes the client into `inner`'s app events, in
+/// order, with consecutive retirements in one `CallbacksRetired`. Called
+/// before app events are taken or delivered.
+pub(crate) fn take_outgoing(inner: &mut CoreInner) {
+    let outgoing = std::mem::take(&mut *inner.shell_ops.ledger.outbox.0.borrow_mut());
+    for out in outgoing {
+        match out {
+            Outgoing::Event(event) => inner.app_events.push(event),
+            Outgoing::Retire(id) => match inner.app_events.last_mut() {
+                Some(AppEvent::CallbacksRetired { callbacks }) => callbacks.push(id),
+                _ => inner
+                    .app_events
+                    .push(AppEvent::CallbacksRetired { callbacks: vec![id] }),
+            },
+        }
+    }
+}
+
+/// Answers exactly once: with the closure's answer, or with `fallback` if
+/// it is dropped unanswered (its window closed under it, say).
+struct Once {
+    outbox: Outbox,
+    fallback: Option<AppEvent>,
+}
+
+impl Once {
+    fn answer(mut self, event: AppEvent) {
+        self.fallback = None;
+        self.outbox.event(event);
+    }
+}
+
+impl Drop for Once {
+    fn drop(&mut self) {
+        if let Some(event) = self.fallback.take() {
+            self.outbox.event(event);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// State
+
+/// The ops client's commands: the shell they are lowered into, and the
+/// current registration of each.
+struct OpsCommands {
+    shell: Rc<crate::components::shell::OpsShell>,
+    /// Bumped by each `SetCommands`: the menu bar and toolbars rebuild.
+    revision: Signal<u64>,
+    /// The current command of each id, with its state signals.
+    by_id: HashMap<String, (Command, Signal<bool>, Signal<Option<bool>>)>,
+}
+
+/// The ops client's shell state, kept in the core.
+#[derive(Default)]
+pub(crate) struct ShellOps {
+    /// Alert, file panel and dialog ids used so far: an id is used once.
+    requests: HashSet<u64>,
+    ledger: Rc<Ledger>,
+    commands: Option<OpsCommands>,
+    /// Each client window's toolbar items, read by its toolbar's builder.
+    toolbars: HashMap<WindowId, Signal<Vec<ToolbarItemSpec>>>,
+    /// Each node's context menu.
+    context_menus: HashMap<NodeId, Vec<MenuEntrySpec>>,
+    /// Each client window's toast queue.
+    toasts: HashMap<WindowId, crate::components::shell::Toasts>,
+    /// Open dialogs, by request id.
+    dialogs: HashMap<u64, crate::components::shell::DialogHandle>,
+    /// Where `UpdateCells` goes, by node (W6-D registers each grid).
+    pub(crate) cell_grids: HashMap<NodeId, Rc<dyn CellGridOps>>,
+    /// The hosted cells' requests and factories.
+    pub(crate) cells: HostedCells,
+}
+
+impl ShellOps {
+    /// The outbox events and retirements go through.
+    pub(crate) fn outbox(&self) -> Outbox {
+        self.ledger.outbox.clone()
+    }
+}
+
+/// A cell grid's side of `Op::UpdateCells`: W6-D implements it for each
+/// `NodeKind::CellGrid` it creates and registers it in
+/// [`ShellOps::cell_grids`].
+pub(crate) trait CellGridOps {
+    /// Apply a frame of ordered edits to the grid's screen.
+    fn update(&self, frame: CellFrame) -> Result<(), OpError>;
+}
+
+// ---------------------------------------------------------------------------
+// Dispatch
+
+/// Whether the shell carries out `op` (not the tree on its own).
+pub(crate) fn handles(op: &Op) -> bool {
+    matches!(
+        op,
+        Op::ShowAlert { .. }
+            | Op::ShowFileDialog { .. }
+            | Op::ShowDialog { .. }
+            | Op::CloseDialog { .. }
+            | Op::ShowToast { .. }
+            | Op::SetCommands { .. }
+            | Op::SetCommandState { .. }
+            | Op::SetToolbar { .. }
+            | Op::SetContextMenu { .. }
+            | Op::FocusWindow { .. }
+            | Op::UpdateCells { .. }
+            | Op::AttachCell { .. }
+    )
+}
+
+/// Carry out one shell op.
+pub(crate) fn apply(rc: &Rc<RefCell<CoreInner>>, op: Op) -> Result<(), OpError> {
+    match op {
+        Op::ShowAlert {
+            id,
+            window,
+            options,
+        } => show_alert(rc, id, window, options),
+        Op::ShowFileDialog {
+            id,
+            window,
+            kind,
+            options,
+        } => show_file_dialog(rc, id, window, kind, options),
+        Op::ShowDialog {
+            id,
+            window,
+            dialog,
+            content,
+        } => show_dialog(rc, id, window, dialog, content),
+        Op::CloseDialog { id } => {
+            let handle = rc.borrow_mut().shell_ops.dialogs.remove(&id);
+            if let Some(handle) = handle {
+                handle.close();
+            }
+            Ok(())
+        }
+        Op::ShowToast { window, toast } => show_toast(rc, window, toast),
+        Op::SetCommands {
+            commands,
+            groups,
+            standard,
+        } => set_commands(rc, commands, groups, standard),
+        Op::SetCommandState {
+            command,
+            enabled,
+            checked,
+        } => {
+            let inner = rc.borrow();
+            let state = inner
+                .shell_ops
+                .commands
+                .as_ref()
+                .and_then(|c| c.by_id.get(&command))
+                .map(|(_, e, c)| (*e, *c));
+            drop(inner);
+            let Some((e, c)) = state else {
+                return Err(OpError::UnknownCommand(command));
+            };
+            crate::reactive::batch(|| {
+                if e.get_untracked() != enabled {
+                    e.set(enabled);
+                }
+                if c.get_untracked() != checked {
+                    c.set(checked);
+                }
+            });
+            Ok(())
+        }
+        Op::SetToolbar { window, items } => set_toolbar(rc, window, items),
+        Op::SetContextMenu { id, entries } => set_context_menu(rc, id, entries),
+        Op::FocusWindow { window } => {
+            let mut inner = rc.borrow_mut();
+            inner.tree.client_window(window)?;
+            let supported = inner.capabilities.window_focus;
+            if crate::view::chrome::require(&mut *inner, supported, "window_focus", "focusing a window")
+            {
+                inner.tree.apply_client_op(Op::FocusWindow { window })?;
+            }
+            Ok(())
+        }
+        Op::UpdateCells { id, frame } => {
+            let grid = {
+                let inner = rc.borrow();
+                inner.tree.owned(id)?;
+                inner.shell_ops.cell_grids.get(&id).cloned()
+            };
+            match grid {
+                Some(grid) => grid.update(frame),
+                None => Err(OpError::WrongKind {
+                    id,
+                    expected: super::tree::NodeKind::CellGrid,
+                }),
+            }
+        }
+        Op::AttachCell { cell, content } => attach_cell(rc, cell, content),
+        // `handles` names every op above.
+        op => rc.borrow_mut().tree.apply_client_op(op),
+    }
+}
+
+/// A new request id, or the error for a used one.
+fn claim_request(inner: &mut CoreInner, id: u64) -> Result<(), OpError> {
+    if !inner.shell_ops.requests.insert(id) {
+        return Err(OpError::DuplicateRequest(id));
+    }
+    Ok(())
+}
+
+/// Run `f` with `window` current and the core current, in the window's
+/// reactive scope, as a window's event handler would run.
+fn in_window<R>(rc: &Rc<RefCell<CoreInner>>, window: WindowId, f: impl FnOnce() -> R) -> R {
+    let _core = super::context::CurrentCoreGuard::enter(rc);
+    let _window = super::context::CurrentWindowGuard::enter(Some(window));
+    let scope = rc.borrow().composite.window_scope(window);
+    match scope {
+        Some(scope) => crate::reactive::run_in_scope(scope, f),
+        None => f(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Alerts, file panels, dialogs and toasts
+
+fn show_alert(
+    rc: &Rc<RefCell<CoreInner>>,
+    id: u64,
+    window: Option<WindowId>,
+    options: AlertOptions,
+) -> Result<(), OpError> {
+    let mut inner = rc.borrow_mut();
+    if let Some(window) = window {
+        inner.tree.client_window(window)?;
+    }
+    claim_request(&mut inner, id)?;
+    let once = Once {
+        outbox: inner.shell_ops.outbox(),
+        fallback: Some(AppEvent::Alert {
+            id,
+            button: None,
+            suppressed: false,
+        }),
+    };
+    crate::view::presentation::request_alert(
+        &mut *inner,
+        window,
+        options,
+        Box::new(move |answer: AlertAnswer| {
+            once.answer(AppEvent::Alert {
+                id,
+                button: answer.button,
+                suppressed: answer.suppressed,
+            })
+        }),
+    );
+    Ok(())
+}
+
+fn show_file_dialog(
+    rc: &Rc<RefCell<CoreInner>>,
+    id: u64,
+    window: WindowId,
+    kind: crate::protocol::FileDialogKind,
+    options: crate::protocol::FileDialogOptions,
+) -> Result<(), OpError> {
+    let mut inner = rc.borrow_mut();
+    inner.tree.client_window(window)?;
+    claim_request(&mut inner, id)?;
+    let once = Once {
+        outbox: inner.shell_ops.outbox(),
+        fallback: Some(AppEvent::FileDialog {
+            id,
+            paths: Vec::new(),
+        }),
+    };
+    let callback = move |paths: Vec<PathBuf>| once.answer(AppEvent::FileDialog { id, paths });
+    if !inner.capabilities.file_dialogs {
+        // No backend panel will answer: cancelled, once the outermost
+        // dispatch finishes.
+        inner
+            .presentation
+            .defer(window, Box::new(move || callback(Vec::new())));
+        return Ok(());
+    }
+    let proto = inner.next_file_dialog;
+    inner.next_file_dialog += 1;
+    inner.file_dialogs.insert(
+        proto,
+        super::PendingFileDialog {
+            window,
+            callback: Box::new(callback),
+        },
+    );
+    inner.tree.mutations.push(Mutation::ShowFileDialog {
+        id: proto,
+        window,
+        kind,
+        options,
+    });
+    Ok(())
+}
+
+/// The action role a dialog or confirmation button's protocol role
+/// stands for.
+fn action_role(role: ButtonRole) -> crate::components::shell::ActionRole {
+    use crate::components::shell::ActionRole;
+    match role {
+        ButtonRole::Default => ActionRole::Default,
+        ButtonRole::Cancel => ActionRole::Cancel,
+        ButtonRole::Destructive => ActionRole::Destructive,
+        ButtonRole::Normal => ActionRole::Alternate,
+    }
+}
+
+fn show_dialog(
+    rc: &Rc<RefCell<CoreInner>>,
+    id: u64,
+    window: WindowId,
+    dialog: super::tree::DialogSpec,
+    content: NodeId,
+) -> Result<(), OpError> {
+    {
+        let mut inner = rc.borrow_mut();
+        inner.tree.client_window(window)?;
+        inner.tree.attachable(content)?;
+        if !inner
+            .presentation
+            .chrome
+            .overlay_layers
+            .contains_key(&window)
+        {
+            return Err(OpError::Unsupported(
+                "Op::ShowDialog in a window without an overlay layer".into(),
+            ));
+        }
+        claim_request(&mut inner, id)?;
+    }
+    let outbox = rc.borrow().shell_ops.outbox();
+    let once = Rc::new(RefCell::new(Some(Once {
+        outbox,
+        fallback: Some(AppEvent::Dialog { id, action: None }),
+    })));
+    let mut built = crate::components::shell::Dialog::new(dialog.title.clone(), move || {
+        crate::view::View {
+            node: crate::view::ViewNode::Adopt(crate::view::AdoptView::new(content)),
+        }
+    })
+    .dismissal(dialog.dismissal.into());
+    for button in &dialog.actions {
+        built = built.action(AlertAction::new(button.title.clone(), action_role(button.role)));
+    }
+    let weak = Rc::downgrade(rc);
+    built = built.on_action(move |action| {
+        if let Some(once) = once.borrow_mut().take() {
+            once.answer(AppEvent::Dialog { id, action });
+        }
+        if let Some(rc) = weak.upgrade() {
+            if let Ok(mut inner) = rc.try_borrow_mut() {
+                inner.shell_ops.dialogs.remove(&id);
+            }
+        }
+    });
+    let handle = in_window(rc, window, || built.show());
+    rc.borrow_mut().shell_ops.dialogs.insert(id, handle);
+    Ok(())
+}
+
+fn show_toast(
+    rc: &Rc<RefCell<CoreInner>>,
+    window: WindowId,
+    toast: super::tree::ToastSpec,
+) -> Result<(), OpError> {
+    let (outbox, ledger) = {
+        let inner = rc.borrow();
+        inner.tree.client_window(window)?;
+        if !inner
+            .presentation
+            .chrome
+            .overlay_layers
+            .contains_key(&window)
+        {
+            return Err(OpError::Unsupported(
+                "Op::ShowToast in a window without an overlay layer".into(),
+            ));
+        }
+        (inner.shell_ops.outbox(), inner.shell_ops.ledger.clone())
+    };
+    let mut built = crate::components::shell::Toast::new(toast.message).timeout(toast.timeout_ms);
+    if let Some(action) = toast.action {
+        let registration = ledger.register(action.callback);
+        let (name, callback) = (toast.id.clone(), action.callback);
+        built = built.action(action.title, move || {
+            let _held = &registration;
+            outbox.event(AppEvent::ToastAction {
+                window,
+                id: name.clone(),
+                callback,
+            });
+        });
+    }
+    let toasts = rc
+        .borrow_mut()
+        .shell_ops
+        .toasts
+        .entry(window)
+        .or_insert_with(crate::components::shell::Toasts::detached)
+        .clone();
+    in_window(rc, window, || toasts.show(built));
+    super::context::release_parked(rc);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Commands and menus
+
+/// The shell command for `spec`, whose handler reports
+/// `AppEvent::Command` with the spec's callback, and its state signals.
+fn command(
+    spec: &CommandSpec,
+    ledger: &Rc<Ledger>,
+    outbox: &Outbox,
+) -> (Command, Signal<bool>, Signal<Option<bool>>) {
+    let (enabled, checked) =
+        crate::reactive::without_scope(|| (signal(spec.enabled), signal(spec.checked)));
+    let mut c = Command::new(spec.id.clone(), spec.title.clone())
+        .role(spec.role.into())
+        .enabled_with(move || enabled.get());
+    if let Some(icon) = spec.icon.clone() {
+        c = c.icon(icon);
+    }
+    if let Some(shortcut) = spec.shortcut {
+        c = c.shortcut(shortcut);
+    }
+    if !spec.help.is_empty() {
+        c = c.help(spec.help.clone());
+    }
+    if spec.checked.is_some() {
+        c = c.checked_with(move || checked.get().unwrap_or(false));
+    }
+    if let Some(options) = &spec.confirm {
+        c = c.confirm(confirmation(options));
+    }
+    let registration = ledger.register(spec.callback);
+    let (id, callback, outbox) = (spec.id.clone(), spec.callback, outbox.clone());
+    let c = c.on_invoke(move || {
+        let _held = &registration;
+        let window = super::WindowHandle::current().map(|w| w.id());
+        outbox.event(AppEvent::Command {
+            id: id.clone(),
+            callback,
+            window,
+        });
+    });
+    (c, enabled, checked)
+}
+
+/// A command's confirmation, from the alert the client described.
+fn confirmation(options: &AlertOptions) -> Alert {
+    let mut alert = Alert::new(options.title.clone())
+        .style(options.style)
+        .behavior(options.behavior)
+        .presentation(options.presentation);
+    if !options.message.is_empty() {
+        alert = alert.message(options.message.clone());
+    }
+    for button in &options.buttons {
+        alert = alert.action(AlertAction::new(button.title.clone(), action_role(button.role)));
+    }
+    alert
+}
+
+/// Check the entries of a menu against the commands: every id is known.
+fn check_entries(
+    entries: &[MenuEntrySpec],
+    known: &dyn Fn(&str) -> bool,
+    separators: bool,
+) -> Result<(), OpError> {
+    for entry in entries {
+        match entry {
+            MenuEntrySpec::Command(id) if !known(id) => {
+                return Err(OpError::UnknownCommand(id.clone()))
+            }
+            MenuEntrySpec::Command(_) => {}
+            MenuEntrySpec::Separator if !separators => {
+                return Err(OpError::Unsupported(
+                    "MenuEntrySpec::Separator in a command group (context menus only)".into(),
+                ))
+            }
+            MenuEntrySpec::Separator => {}
+            MenuEntrySpec::Submenu { entries, .. } => check_entries(entries, known, separators)?,
+        }
+    }
+    Ok(())
+}
+
+/// The commands of a group's entries, a submenu as a submenu entry.
+fn group_commands(
+    group: &CommandGroup,
+    entries: &[MenuEntrySpec],
+    by_id: &HashMap<String, (Command, Signal<bool>, Signal<Option<bool>>)>,
+) -> Vec<Command> {
+    let mut out = Vec::new();
+    for entry in entries {
+        match entry {
+            MenuEntrySpec::Command(id) => {
+                if let Some((c, ..)) = by_id.get(id) {
+                    out.push(c.clone());
+                }
+            }
+            MenuEntrySpec::Separator => {}
+            MenuEntrySpec::Submenu { title, entries } => {
+                let children = group_commands(group, entries, by_id);
+                let mut entry =
+                    Command::new(format!("submenu:{}/{title}", group.title()), title.clone());
+                entry.submenu = Some(Rc::new(children));
+                out.push(entry);
+            }
+        }
+    }
+    out
+}
+
+fn set_commands(
+    rc: &Rc<RefCell<CoreInner>>,
+    specs: Vec<CommandSpec>,
+    groups: Vec<(super::tree::CommandGroupSpec, Vec<MenuEntrySpec>)>,
+    standard: super::tree::StandardCommandsSpec,
+) -> Result<(), OpError> {
+    let mut ids = HashSet::new();
+    for spec in &specs {
+        if !ids.insert(spec.id.as_str()) {
+            return Err(OpError::Unsupported(format!(
+                "command {:?} declared twice in Op::SetCommands",
+                spec.id
+            )));
+        }
+    }
+    for (_, entries) in &groups {
+        check_entries(entries, &|id| ids.contains(id), false)?;
+    }
+    let (ledger, outbox) = {
+        let inner = rc.borrow();
+        (inner.shell_ops.ledger.clone(), inner.shell_ops.outbox())
+    };
+    let by_id: HashMap<String, (Command, Signal<bool>, Signal<Option<bool>>)> = specs
+        .iter()
+        .map(|spec| (spec.id.clone(), command(spec, &ledger, &outbox)))
+        .collect();
+    let mut commands = Commands::new();
+    commands.standard = StandardCommands {
+        edit: standard.edit,
+        window: standard.window,
+        quit: standard.quit,
+    };
+    for (group, entries) in &groups {
+        let group: CommandGroup = group.clone().into();
+        let list = group_commands(&group, entries, &by_id);
+        commands = commands.group(group, list);
+    }
+    let first = rc.borrow().shell_ops.commands.is_none();
+    if first {
+        let name = rc
+            .borrow()
+            .app
+            .upgrade()
+            .and_then(|app| app.shell.0.as_ref().map(|s| s.name()))
+            .filter(|n| !n.is_empty());
+        let shell = Rc::new(crate::components::shell::OpsShell::new(name));
+        let revision = crate::reactive::without_scope(|| signal(0u64));
+        shell.replace_commands(commands);
+        let (handle, builder_shell) = (super::context::host_handle(rc), shell.clone());
+        rc.borrow_mut().shell_ops.commands = Some(OpsCommands {
+            shell,
+            revision,
+            by_id,
+        });
+        let _core = super::context::CurrentCoreGuard::enter(rc);
+        crate::view::presentation::install_menu_bar(
+            handle,
+            Rc::new(move || {
+                revision.get();
+                builder_shell.menu_bar()
+            }),
+        );
+    } else {
+        let (shell, revision, old) = {
+            let mut inner = rc.borrow_mut();
+            let ops = inner.shell_ops.commands.as_mut().expect("installed");
+            let old = std::mem::replace(&mut ops.by_id, by_id);
+            (ops.shell.clone(), ops.revision, old)
+        };
+        shell.replace_commands(commands);
+        // The menu bar and the toolbars rebuild from the new commands; an
+        // open menu keeps the old ones until it goes.
+        revision.update(|r| *r += 1);
+        drop(old);
+    }
+    super::context::release_parked(rc);
+    Ok(())
+}
+
+/// The ops client's current command `id`.
+fn current_command(rc: &Rc<RefCell<CoreInner>>, id: &str) -> Option<Command> {
+    rc.borrow()
+        .shell_ops
+        .commands
+        .as_ref()?
+        .by_id
+        .get(id)
+        .map(|(c, ..)| c.clone())
+}
+
+fn is_known(inner: &CoreInner, id: &str) -> bool {
+    inner
+        .shell_ops
+        .commands
+        .as_ref()
+        .is_some_and(|c| c.by_id.contains_key(id))
+}
+
+// ---------------------------------------------------------------------------
+// Toolbars
+
+fn set_toolbar(
+    rc: &Rc<RefCell<CoreInner>>,
+    window: WindowId,
+    items: Vec<ToolbarItemSpec>,
+) -> Result<(), OpError> {
+    let existing = {
+        let inner = rc.borrow();
+        inner.tree.client_window(window)?;
+        for item in &items {
+            if let ToolbarItemRoleSpec::Command(id) = &item.role {
+                if !is_known(&inner, id) {
+                    return Err(OpError::UnknownCommand(id.clone()));
+                }
+            }
+        }
+        inner.shell_ops.toolbars.get(&window).copied()
+    };
+    if let Some(signal) = existing {
+        signal.set(items);
+        super::context::release_parked(rc);
+        return Ok(());
+    }
+    let weak = Rc::downgrade(rc);
+    let outbox = rc.borrow().shell_ops.outbox();
+    let revision = rc.borrow().shell_ops.commands.as_ref().map(|c| c.revision);
+    let handle = super::context::host_handle(rc);
+    in_window(rc, window, || {
+        let items = signal(items);
+        let builder = Rc::new(move || {
+            if let Some(revision) = revision {
+                revision.get();
+            }
+            let mut toolbar = crate::view::Toolbar::new();
+            let Some(rc) = weak.upgrade() else {
+                return toolbar;
+            };
+            for spec in items.get() {
+                for item in toolbar_items(&rc, window, spec, &outbox) {
+                    toolbar = toolbar.item(item);
+                }
+            }
+            toolbar
+        });
+        crate::view::chrome::install_toolbar(handle, window, builder);
+        rc.borrow_mut().shell_ops.toolbars.insert(window, items);
+    });
+    super::context::release_parked(rc);
+    Ok(())
+}
+
+/// The native toolbar items for a client's spec: one, or one button per
+/// option of a choice, as the shell lowers a choice.
+fn toolbar_items(
+    rc: &Rc<RefCell<CoreInner>>,
+    window: WindowId,
+    spec: ToolbarItemSpec,
+    outbox: &Outbox,
+) -> Vec<crate::view::ToolbarItem> {
+    use crate::view::ToolbarItem;
+    let items = match spec.role {
+        ToolbarItemRoleSpec::Command(id) => {
+            let Some(command) = current_command(rc, &id) else {
+                return Vec::new();
+            };
+            let mut item = ToolbarItem::button(command.props.title.clone());
+            if let Some(icon) = command.props.icon.clone() {
+                item = item.icon(icon);
+            }
+            if let Some(help) = command.props.help.clone() {
+                item = item.tooltip(help);
+            }
+            let (e, c, run) = (command.clone(), command.clone(), command);
+            item = item.enabled(move || e.is_enabled());
+            if crate::reactive::untrack(|| c.is_checked()).is_some() {
+                item = item.checked(move || c.is_checked().unwrap_or(false));
+            }
+            vec![item.on_action(move || {
+                crate::components::shell::OpsShell::invoke(&run);
+            })]
+        }
+        ToolbarItemRoleSpec::Search {
+            id,
+            placeholder,
+            text,
+        } => {
+            let outbox = outbox.clone();
+            vec![ToolbarItem::search(placeholder)
+                .text(text)
+                .on_change(move |text: String| {
+                    outbox.event(AppEvent::ToolbarSearch {
+                        window,
+                        item: id.clone(),
+                        text,
+                    })
+                })]
+        }
+        ToolbarItemRoleSpec::FlexibleSpace => vec![ToolbarItem::flexible_space()],
+        ToolbarItemRoleSpec::Separator => vec![ToolbarItem::separator()],
+        ToolbarItemRoleSpec::Choice {
+            id,
+            options,
+            selected,
+        } => options
+            .into_iter()
+            .enumerate()
+            .map(|(i, (title, icon))| {
+                let outbox = outbox.clone();
+                let id = id.clone();
+                let mut button = ToolbarItem::button(title)
+                    .placement(crate::protocol::ToolbarPlacement::Principal)
+                    .checked(i as u32 == selected)
+                    .on_action(move || {
+                        outbox.event(AppEvent::ToolbarChoice {
+                            window,
+                            item: id.clone(),
+                            selected: i,
+                        })
+                    });
+                if let Some(icon) = icon {
+                    button = button.icon(icon);
+                }
+                button
+            })
+            .collect(),
+    };
+    match spec.placement {
+        Some(placement) => items.into_iter().map(|i| i.placement(placement)).collect(),
+        None => items,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Context menus
+
+fn set_context_menu(
+    rc: &Rc<RefCell<CoreInner>>,
+    id: NodeId,
+    entries: Vec<MenuEntrySpec>,
+) -> Result<(), OpError> {
+    {
+        let inner = rc.borrow();
+        inner.tree.owned(id)?;
+        check_entries(&entries, &|c| is_known(&inner, c), true)?;
+    }
+    let has = !entries.is_empty();
+    {
+        let mut inner = rc.borrow_mut();
+        if has {
+            inner.shell_ops.context_menus.insert(id, entries);
+        } else {
+            inner.shell_ops.context_menus.remove(&id);
+        }
+        inner.tree.apply_client_op(Op::SetProp {
+            id,
+            prop: Prop::ContextMenu(has),
+        })?;
+    }
+    Ok(())
+}
+
+/// The context menu the ops client gave the node of `widget`, as the
+/// builder layer's menu source.
+pub(crate) fn context_menu_source(
+    rc: &Rc<RefCell<CoreInner>>,
+    widget: crate::protocol::WidgetId,
+) -> Option<crate::view::presentation::ContextMenuSource> {
+    let entries = {
+        let inner = rc.borrow();
+        let node = inner.tree.node_of(widget)?;
+        inner.shell_ops.context_menus.get(&node)?.clone()
+    };
+    let weak = Rc::downgrade(rc);
+    Some(crate::view::presentation::ContextMenuSource {
+        build: Rc::new(move || {
+            let mut menu = crate::view::Menu::new("");
+            if let Some(rc) = weak.upgrade() {
+                menu = context_entries(&rc, menu, &entries);
+            }
+            menu
+        }),
+        owner: None,
+    })
+}
+
+fn context_entries(
+    rc: &Rc<RefCell<CoreInner>>,
+    mut menu: crate::view::Menu,
+    entries: &[MenuEntrySpec],
+) -> crate::view::Menu {
+    let shell = rc
+        .borrow()
+        .shell_ops
+        .commands
+        .as_ref()
+        .map(|c| c.shell.clone());
+    for entry in entries {
+        match entry {
+            MenuEntrySpec::Command(id) => {
+                if let (Some(command), Some(shell)) = (current_command(rc, id), &shell) {
+                    menu = menu.item(shell.menu_item(&command));
+                }
+            }
+            MenuEntrySpec::Separator => menu = menu.separator(),
+            MenuEntrySpec::Submenu { title, entries } => {
+                let sub = context_entries(rc, crate::view::Menu::new(title.clone()), entries);
+                menu = menu.submenu(sub);
+            }
+        }
+    }
+    menu
+}
+
+// ---------------------------------------------------------------------------
+// Hosted cells
+
+/// One requested cell, until its `CellsReleased`.
+#[derive(Clone, Copy, Debug)]
+struct LiveCell {
+    table: NodeId,
+    factory: CallbackId,
+    /// The content the client attached, kept detached by the stub until
+    /// the rows core mounts it (W6-C).
+    content: Option<NodeId>,
+}
+
+/// The ledger of hosted cells (`WAVE6.md` §2.5, "Hosted cells").
+#[derive(Default)]
+pub(crate) struct HostedCells {
+    live: HashMap<CellKey, LiveCell>,
+    /// How many row records name each factory, by table.
+    named: HashMap<CallbackId, usize>,
+    /// Factories with a live registration in the ledger.
+    registrations: HashMap<CallbackId, Rc<Registration>>,
+}
+
+impl HostedCells {
+    /// Whether `cell` was requested and not released.
+    pub(crate) fn is_live(&self, cell: &CellKey) -> bool {
+        self.live.contains_key(cell)
+    }
+}
+
+/// The rows core names `factory` in one more (`true`) or one fewer row
+/// record of its table. A factory no record names and no live cell uses is
+/// retired, after the `CellsReleased` of its last cell.
+pub(crate) fn name_factory(rc: &Rc<RefCell<CoreInner>>, factory: CallbackId, named: bool) {
+    let mut inner = rc.borrow_mut();
+    let ops = &mut inner.shell_ops;
+    if named {
+        *ops.cells.named.entry(factory).or_default() += 1;
+        if !ops.cells.registrations.contains_key(&factory) {
+            let registration = ops.ledger.register(factory);
+            ops.cells.registrations.insert(factory, registration);
+        }
+    } else if let Some(count) = ops.cells.named.get_mut(&factory) {
+        *count -= 1;
+        if *count == 0 {
+            ops.cells.named.remove(&factory);
+        }
+    }
+    let retire = settle_factory(ops, factory);
+    drop(inner);
+    drop(retire);
+}
+
+/// The factory's registration, if nothing holds it any more (dropping it
+/// retires the id).
+fn settle_factory(ops: &mut ShellOps, factory: CallbackId) -> Option<Rc<Registration>> {
+    let named = ops.cells.named.contains_key(&factory);
+    let used = ops.cells.live.values().any(|c| c.factory == factory);
+    if named || used {
+        return None;
+    }
+    ops.cells.registrations.remove(&factory)
+}
+
+/// The rows core wants `requests` built for its table `table`: one
+/// `CellsWanted` names each cell and the factory to run. A request for a
+/// cell already live is a bug in the rows core and is skipped.
+pub(crate) fn want_cells(rc: &Rc<RefCell<CoreInner>>, table: NodeId, requests: Vec<CellRequest>) {
+    let mut inner = rc.borrow_mut();
+    let mut sent = Vec::new();
+    for request in requests {
+        if inner.shell_ops.cells.live.contains_key(&request.cell) {
+            debug_assert!(false, "cell {:?} requested twice", request.cell);
+            continue;
+        }
+        inner.shell_ops.cells.live.insert(
+            request.cell,
+            LiveCell {
+                table,
+                factory: request.factory,
+                content: None,
+            },
+        );
+        if !inner.shell_ops.cells.registrations.contains_key(&request.factory) {
+            let registration = inner.shell_ops.ledger.register(request.factory);
+            inner
+                .shell_ops
+                .cells
+                .registrations
+                .insert(request.factory, registration);
+        }
+        sent.push(request);
+    }
+    if sent.is_empty() {
+        return;
+    }
+    let outbox = inner.shell_ops.outbox();
+    outbox.event(AppEvent::Node {
+        id: table,
+        seq: 0,
+        kind: NodeEventKind::CellsWanted(sent),
+    });
+}
+
+/// The rows core ends these cells (their row was removed or released, or
+/// their content is built anew, or the table went): one `CellsReleased`
+/// per table names those that were live, each once, and any content the
+/// client attached is disposed. Then each factory nothing holds any more
+/// retires.
+pub(crate) fn release_cells(rc: &Rc<RefCell<CoreInner>>, cells: Vec<CellKey>) {
+    let (contents, retire) = {
+        let mut inner = rc.borrow_mut();
+        let ops = &mut inner.shell_ops;
+        let mut by_table: Vec<(NodeId, Vec<CellKey>)> = Vec::new();
+        let mut contents = Vec::new();
+        let mut factories = Vec::new();
+        for key in cells {
+            let Some(live) = ops.cells.live.remove(&key) else {
+                continue;
+            };
+            contents.extend(live.content);
+            factories.push(live.factory);
+            match by_table.iter_mut().find(|(t, _)| *t == live.table) {
+                Some((_, keys)) => keys.push(key),
+                None => by_table.push((live.table, vec![key])),
+            }
+        }
+        let outbox = ops.outbox();
+        for (table, keys) in by_table {
+            outbox.event(AppEvent::Node {
+                id: table,
+                seq: 0,
+                kind: NodeEventKind::CellsReleased(keys),
+            });
+        }
+        factories.sort();
+        factories.dedup();
+        let retire: Vec<_> = factories
+            .into_iter()
+            .filter_map(|f| settle_factory(ops, f))
+            .collect();
+        (contents, retire)
+    };
+    for content in contents {
+        dispose(rc, content);
+    }
+    drop(retire);
+}
+
+/// Every live cell of `table`, for a table that is destroyed.
+pub(crate) fn cells_of(rc: &Rc<RefCell<CoreInner>>, table: NodeId) -> Vec<CellKey> {
+    rc.borrow()
+        .shell_ops
+        .cells
+        .live
+        .iter()
+        .filter(|(_, c)| c.table == table)
+        .map(|(k, _)| *k)
+        .collect()
+}
+
+/// Remove a client node for good.
+fn dispose(rc: &Rc<RefCell<CoreInner>>, content: NodeId) {
+    let removed = {
+        let mut inner = rc.borrow_mut();
+        let Ok(key) = inner.tree.key(content) else {
+            return;
+        };
+        inner.tree.remove(key)
+    };
+    rc.borrow_mut().forget(removed);
+    super::context::release_parked(rc);
+}
+
+fn attach_cell(rc: &Rc<RefCell<CoreInner>>, cell: CellKey, content: NodeId) -> Result<(), OpError> {
+    let live = {
+        let mut inner = rc.borrow_mut();
+        inner.tree.attachable(content)?;
+        match inner.shell_ops.cells.live.get_mut(&cell) {
+            Some(live) if live.content.is_none() => {
+                live.content = Some(content);
+                true
+            }
+            // A second attach for the same request replaces nothing: the
+            // late content is disposed like one for a dead key.
+            _ => false,
+        }
+    };
+    if !live {
+        dispose(rc, content);
+    }
+    Ok(())
+}
+
+impl super::UiCore {
+    /// Ask the ops client to build hosted cells of table `table` (a node of
+    /// the client's): one `NodeEventKind::CellsWanted` names each cell and
+    /// the factory its row's record registered. For the rows core (W6-C).
+    pub fn want_cells(&self, table: NodeId, requests: Vec<CellRequest>) {
+        want_cells(&self.inner, table, requests);
+    }
+
+    /// End hosted cells: each one that was requested and not yet released
+    /// gets its one `NodeEventKind::CellsReleased`, and the content the
+    /// client attached for it is disposed. A factory that no row names
+    /// and no live cell uses any more is retired afterwards. For the rows
+    /// core (W6-C), when a row is removed or released, a cell's content is
+    /// built anew, or the table goes.
+    pub fn release_cells(&self, cells: Vec<CellKey>) {
+        release_cells(&self.inner, cells);
+    }
+
+    /// End every live hosted cell of table `table`, as
+    /// [`UiCore::release_cells`] does, for a table that is destroyed.
+    pub fn release_table_cells(&self, table: NodeId) {
+        let cells = cells_of(&self.inner, table);
+        release_cells(&self.inner, cells);
+    }
+
+    /// One more (`named`) or one fewer row record names `factory`. A
+    /// factory nothing names and no live cell uses is retired.
+    pub fn name_cell_factory(&self, factory: CallbackId, named: bool) {
+        name_factory(&self.inner, factory, named);
+    }
+
+    /// Whether hosted cell `cell` was requested and not yet released.
+    pub fn cell_is_live(&self, cell: CellKey) -> bool {
+        self.inner.borrow().shell_ops.cells.is_live(&cell)
+    }
+
+    /// The content the client attached for live cell `cell`, which the
+    /// stub keeps detached until the rows core mounts it (W6-C).
+    pub fn attached_cell(&self, cell: CellKey) -> Option<NodeId> {
+        self.inner
+            .borrow()
+            .shell_ops
+            .cells
+            .live
+            .get(&cell)
+            .and_then(|c| c.content)
+    }
+}
+
+#[cfg(test)]
+#[path = "shell_ops_tests.rs"]
+mod tests;

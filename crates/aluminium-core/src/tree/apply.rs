@@ -10,7 +10,7 @@ use crate::view::ElementKind;
 impl Tree {
     /// The key of a node the ops client owns: builder nodes are out of
     /// reach.
-    fn owned(&self, id: NodeId) -> Result<LKey, OpError> {
+    pub(crate) fn owned(&self, id: NodeId) -> Result<LKey, OpError> {
         if id.0 >= NodeId::RESERVED {
             return Err(OpError::ReservedId(id));
         }
@@ -36,13 +36,14 @@ impl Tree {
                 };
                 return Err(OpError::NeedsRuntime(id));
             }
-            // Wave 6 (protocol version 16): decoded and refused until
-            // W6-A2 carries out the shell and cell ops and W6-D adds the
-            // cell grid.
+            // Wave 6 (protocol version 16). The cell grid has no element
+            // until W6-D gives it one.
             Op::CreateNode {
                 kind: super::NodeKind::CellGrid,
                 ..
             } => return Err(OpError::Unsupported("NodeKind::CellGrid".into())),
+            // The app shell needs the runtime (alerts, menus, toolbars and
+            // toasts live there): `runtime::shell_ops` carries these out.
             op @ (Op::ShowAlert { .. }
             | Op::ShowFileDialog { .. }
             | Op::ShowDialog { .. }
@@ -51,12 +52,36 @@ impl Tree {
             | Op::SetCommands { .. }
             | Op::SetCommandState { .. }
             | Op::SetToolbar { .. }
-            | Op::SetContextMenu { .. }
-            | Op::SetWindowTitle { .. }
-            | Op::SetWindowAppearance { .. }
-            | Op::FocusWindow { .. }
-            | Op::UpdateCells { .. }
-            | Op::AttachCell { .. }) => return Err(OpError::Unsupported(op.name().into())),
+            | Op::SetContextMenu { .. }) => return Err(OpError::Unsupported(op.name().into())),
+            Op::SetWindowTitle { window, title } => {
+                self.client_window(window)?;
+                self.mutations
+                    .push(Mutation::SetWindowTitle { window, title });
+            }
+            Op::SetWindowAppearance { window, appearance } => {
+                self.client_window(window)?;
+                self.mutations
+                    .push(Mutation::SetWindowAppearance { window, appearance });
+            }
+            Op::FocusWindow { window } => {
+                self.client_window(window)?;
+                self.mutations.push(Mutation::FocusWindow { window });
+            }
+            // No cell grid exists outside the runtime: every node is the
+            // wrong kind.
+            Op::UpdateCells { id, .. } => {
+                self.owned(id)?;
+                return Err(OpError::WrongKind {
+                    id,
+                    expected: super::NodeKind::CellGrid,
+                });
+            }
+            // No table holds a live cell outside the runtime: the content is
+            // disposed, as for a key that is no longer live.
+            Op::AttachCell { content, .. } => {
+                let key = self.attachable(content)?;
+                self.remove(key);
+            }
             Op::CreateNode { id, kind } => {
                 if id.0 >= NodeId::RESERVED {
                     return Err(OpError::ReservedId(id));
@@ -163,6 +188,27 @@ impl Tree {
             }
         }
         Ok(())
+    }
+
+    /// A window the ops client opened and that is still open.
+    pub(crate) fn client_window(&self, window: crate::protocol::WindowId) -> Result<(), OpError> {
+        match self.window(window) {
+            None => Err(OpError::UnknownWindow(window)),
+            Some(w) if !w.client => Err(OpError::WindowNotOwned(window)),
+            Some(_) => Ok(()),
+        }
+    }
+
+    /// The key of `content`, a detached node the ops client owns, for
+    /// `Op::AttachCell` and `Op::ShowDialog`.
+    pub(crate) fn attachable(&self, content: NodeId) -> Result<LKey, OpError> {
+        let key = self.owned(content)?;
+        let node = &self.nodes[key];
+        if node.parent.is_some() || node.window.is_some() || node.is_root || node.slot_owner.is_some()
+        {
+            return Err(OpError::RootNotDetached(content));
+        }
+        Ok(key)
     }
 
     fn insert_child(

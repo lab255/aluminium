@@ -177,6 +177,8 @@ impl PresentationHost for CoreInner {
     }
     fn window_is_open(&self, window: WindowId) -> bool {
         self.windows.iter().any(|w| w.id == window && w.open)
+            // A window the ops client opened (W6-A2's shell ops).
+            || self.tree.window(window).is_some_and(|w| w.client)
     }
     fn capabilities(&self) -> crate::protocol::Capabilities {
         self.capabilities
@@ -190,16 +192,15 @@ impl PresentationHost for CoreInner {
         self.tree.scrolled_out(id)
     }
     fn window_size(&self, window: WindowId) -> Option<crate::protocol::Size> {
-        self.windows
-            .iter()
-            .find(|w| w.id == window && w.open)
-            .map(|w| w.size_signal.get_untracked())
+        self.window_size_signal(window).map(|s| s.get_untracked())
     }
     fn window_size_signal(&self, window: WindowId) -> Option<Signal<crate::protocol::Size>> {
         self.windows
             .iter()
             .find(|w| w.id == window && w.open)
             .map(|w| w.size_signal)
+            // A window the ops client opened (W6-A2's shell ops).
+            .or_else(|| self.composite.client_window_size(window))
     }
 
     fn widget_frame(&self, id: WidgetId) -> Option<crate::protocol::Rect> {

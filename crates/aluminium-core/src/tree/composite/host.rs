@@ -138,6 +138,17 @@ fn epoch(rc: &Rc<RefCell<CoreInner>>) -> Signal<u64> {
 }
 
 impl HostState {
+    /// The reactive scope of a window the ops client opened (W6-A2's
+    /// shell ops run in it).
+    pub(crate) fn window_scope(&self, window: WindowId) -> Option<Scope> {
+        self.window_scopes.get(&window).copied()
+    }
+
+    /// The size of a window the ops client opened.
+    pub(crate) fn client_window_size(&self, window: WindowId) -> Option<Signal<Size>> {
+        self.client_windows.get(&window).map(|(size, _)| *size)
+    }
+
     /// Forget a node the tree removed. Returns slot children to remove with
     /// it (a composite's slots belong to it).
     pub(crate) fn forget_node(&mut self, node: NodeId) -> Vec<NodeId> {
@@ -310,6 +321,10 @@ fn is_host_op(inner: &CoreInner, op: &Op) -> bool {
 /// Apply one client op in the runtime: composite and theme ops here, the
 /// rest in the tree, then expand what got attached.
 pub(crate) fn apply_op(rc: &Rc<RefCell<CoreInner>>, op: Op) -> Result<(), OpError> {
+    // The app shell and the cell ops (W6-A2).
+    if crate::runtime::shell_ops::handles(&op) {
+        return crate::runtime::shell_ops::apply(rc, op);
+    }
     if !is_host_op(&rc.borrow(), &op) {
         return rc.borrow_mut().tree.apply_client_op(op);
     }

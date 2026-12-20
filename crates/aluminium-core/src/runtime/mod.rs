@@ -164,6 +164,10 @@ pub(crate) struct CoreInner {
     key_consumed: bool,
     /// Composites, op themes and adopted nodes (WS-3 Phase B).
     composite: tree::composite::host::HostState,
+    /// The components that own wave 6 widgets (W6-A2).
+    owners: events::WidgetOwners,
+    /// The app shell an ops client set with the wave 6 ops (W6-A2).
+    shell_ops: shell_ops::ShellOps,
 }
 
 impl CoreInner {
@@ -321,8 +325,10 @@ pub(crate) mod overlay;
 mod panic;
 mod props;
 mod reconcile;
+pub(crate) mod shell_ops;
 mod windows;
 
+pub use events::WidgetOwner;
 pub use focus::FocusHandle;
 pub(crate) use focus::{MountObserver, WeakFocusHandle};
 pub use panic::PanicPolicy;
@@ -405,6 +411,8 @@ impl UiCore {
             presentation: Default::default(),
             key_consumed: false,
             composite: Default::default(),
+            owners: Default::default(),
+            shell_ops: Default::default(),
         }));
         UiCore {
             _queue: Rc::new(client::QueueOwner {

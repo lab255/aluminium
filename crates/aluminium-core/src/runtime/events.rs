@@ -23,6 +23,7 @@ use crate::protocol::{
 use crate::reactive::batch;
 use crate::view::Handlers;
 use crate::view::{chrome, presentation};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -82,7 +83,13 @@ impl UiCore {
         self.inner.borrow_mut().tree.record_user_value(&event);
         let _current_core = CurrentCoreGuard::enter(&self.inner);
         let _current_window = CurrentWindowGuard::enter(self.event_window(&event));
-        let flow = self.route(event);
+        // A widget a component created and owns itself (a table's hosted
+        // field built by a rows core, say) has no handlers in the tree:
+        // every event of it goes to its owner.
+        let flow = match target_widget(&event).filter(|id| self.owned_outside_tree(*id)) {
+            Some(id) => self.route_to_owner(id, event),
+            None => self.route(event),
+        };
         // Work posted through `UiHandle`s runs after every event, not only
         // after `Wake`: a backend whose waker fires late (or not at all)
         // must not strand posts while timers and input keep it busy. Same
@@ -257,30 +264,30 @@ impl UiCore {
                 );
                 Flow::Finish
             }
-            // Wave 6's widget events (protocol version 16): no widget the
-            // core builds yet sends them; W6-A2 routes them to the
-            // component that owns the widget.
-            Event::RowsVisible { .. }
-            | Event::RowWanted { .. }
-            | Event::RowSelectionChanged { .. }
-            | Event::RowSelectIntent { .. }
-            | Event::RowsActivated { .. }
-            | Event::LocateRow { .. }
-            | Event::RowMenuRequested { .. }
-            | Event::RowHeld { .. }
-            | Event::TableTypeSelect { .. }
-            | Event::ColumnResized { .. }
-            | Event::ColumnMoved { .. }
-            | Event::SortRequested { .. }
-            | Event::DateChanged { .. }
-            | Event::ColorChanged { .. }
-            | Event::AccessibilityAdjusted { .. }
-            | Event::CellText { .. }
-            | Event::CellComposition { .. }
-            | Event::CellPaste { .. }
-            | Event::CellScrolled { .. }
-            | Event::CellSnapshotRequested { .. }
-            | Event::CellSelectRequested { .. } => Flow::Skip,
+            // Wave 6's widget events (protocol version 16) go to the
+            // component that owns the widget ([`WidgetOwner`]); with none,
+            // nothing handles them.
+            Event::RowsVisible { id, .. }
+            | Event::RowWanted { id, .. }
+            | Event::RowSelectionChanged { id, .. }
+            | Event::RowSelectIntent { id, .. }
+            | Event::RowsActivated { id, .. }
+            | Event::LocateRow { id, .. }
+            | Event::RowMenuRequested { id, .. }
+            | Event::RowHeld { id, .. }
+            | Event::TableTypeSelect { id, .. }
+            | Event::ColumnResized { id, .. }
+            | Event::ColumnMoved { id, .. }
+            | Event::SortRequested { id, .. }
+            | Event::DateChanged { id, .. }
+            | Event::ColorChanged { id, .. }
+            | Event::AccessibilityAdjusted { id, .. }
+            | Event::CellText { id, .. }
+            | Event::CellComposition { id, .. }
+            | Event::CellPaste { id, .. }
+            | Event::CellScrolled { id, .. }
+            | Event::CellSnapshotRequested { id, .. }
+            | Event::CellSelectRequested { id, .. } => self.route_to_owner(id, event),
             Event::ToolbarSearchChanged { item, text, .. } => {
                 chrome::toolbar_search(&super::context::host_handle(&self.inner), item, text);
                 Flow::Finish
@@ -560,7 +567,9 @@ impl UiCore {
             .borrow()
             .handlers
             .get(&id)
-            .and_then(|h| h.context_menu.clone());
+            .and_then(|h| h.context_menu.clone())
+            // A node the ops client gave a menu (`Op::SetContextMenu`).
+            .or_else(|| super::shell_ops::context_menu_source(&self.inner, id));
         if let Some(source) = source {
             let handle = super::context::host_handle(&self.inner);
             batch(|| presentation::context_menu_requested(&handle, id, source, x, y));
@@ -718,5 +727,125 @@ impl UiCore {
             }
         }
         Flow::Finish
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Wave 6: the components that own native widgets (W6-A2)
+
+/// The component that owns a native widget and hears its events: a list or
+/// table's rows core (W6-C), a cell grid (W6-D), a picker (W6-K).
+///
+/// The core routes every wave 6 widget event (`RowsVisible`,
+/// `RowSelectionChanged`, `CellScrolled`, `DateChanged`, ...) of widget
+/// `id` to the owner registered for it with [`UiCore::set_widget_owner`],
+/// and every event at all of a widget the tree does not know (one the
+/// owner created itself). The owner runs inside a batch with the core
+/// current and nothing borrowed, so it may write signals and run the
+/// app's callbacks. The mutations it returns join the batch the event
+/// answers, after whatever its signal writes caused.
+///
+/// The owner's reply is the "reply" of the row step (`WAVE6.md` §2.1): it
+/// may edit, put and release rows, and also destroy the table; the
+/// backend's dispatcher looks the table up again after applying it.
+pub trait WidgetOwner {
+    /// Handle `event`, which names one of the owner's widgets.
+    fn event(&self, event: Event) -> Vec<Mutation>;
+}
+
+/// Who owns which widget ([`WidgetOwner`]).
+#[derive(Default)]
+pub(crate) struct WidgetOwners {
+    owners: HashMap<WidgetId, Rc<dyn WidgetOwner>>,
+}
+
+impl UiCore {
+    /// Make `owner` the receiver of widget `id`'s events (see
+    /// [`WidgetOwner`]); `None` removes the owner. Registering replaces the
+    /// owner before.
+    pub fn set_widget_owner(&self, id: WidgetId, owner: Option<Rc<dyn WidgetOwner>>) {
+        let replaced = {
+            let mut inner = self.inner.borrow_mut();
+            match owner {
+                Some(owner) => inner.owners.owners.insert(id, owner),
+                None => inner.owners.owners.remove(&id),
+            }
+        };
+        // An owner's captures are dropped with the core released.
+        drop(replaced);
+    }
+
+    /// Whether widget `id` has an owner.
+    pub fn has_widget_owner(&self, id: WidgetId) -> bool {
+        self.inner.borrow().owners.owners.contains_key(&id)
+    }
+
+    /// A widget id that no node of the tree will ever get, for a component
+    /// that creates its own native widgets (and for tests that stand in
+    /// for one). Ids are never reused.
+    pub fn reserve_widget_id(&self) -> WidgetId {
+        let mut inner = self.inner.borrow_mut();
+        let id = WidgetId(inner.tree.next_widget);
+        inner.tree.next_widget += 1;
+        id
+    }
+
+    /// Whether `id` is owned by a component and unknown to the tree.
+    fn owned_outside_tree(&self, id: WidgetId) -> bool {
+        let inner = self.inner.borrow();
+        inner.owners.owners.contains_key(&id) && inner.tree.node_of(id).is_none()
+    }
+
+    /// Hand `event` to widget `id`'s owner, in a batch, and add its reply
+    /// to the batch. With no owner the event changes nothing.
+    fn route_to_owner(&self, id: WidgetId, event: Event) -> Flow {
+        let owner = self.inner.borrow().owners.owners.get(&id).cloned();
+        let Some(owner) = owner else {
+            return Flow::Skip;
+        };
+        let reply = batch(|| owner.event(event));
+        self.inner.borrow_mut().tree.mutations.extend(reply);
+        Flow::Finish
+    }
+}
+
+/// The widget an event targets, if it targets one.
+fn target_widget(event: &Event) -> Option<WidgetId> {
+    match event {
+        Event::Clicked { id }
+        | Event::HoverChanged { id, .. }
+        | Event::TextChanged { id, .. }
+        | Event::Submitted { id }
+        | Event::Toggled { id, .. }
+        | Event::ValueChanged { id, .. }
+        | Event::SelectionChanged { id, .. }
+        | Event::TextEdited(TextEdit { id, .. })
+        | Event::FocusChanged { id, .. }
+        | Event::KeyDown { id, .. }
+        | Event::ContextMenuRequested { id, .. }
+        | Event::ContextMenuClosed { id, .. }
+        | Event::Pointer(PointerEvent { id, .. })
+        | Event::RowsVisible { id, .. }
+        | Event::RowWanted { id, .. }
+        | Event::RowSelectionChanged { id, .. }
+        | Event::RowSelectIntent { id, .. }
+        | Event::RowsActivated { id, .. }
+        | Event::LocateRow { id, .. }
+        | Event::RowMenuRequested { id, .. }
+        | Event::RowHeld { id, .. }
+        | Event::TableTypeSelect { id, .. }
+        | Event::ColumnResized { id, .. }
+        | Event::ColumnMoved { id, .. }
+        | Event::SortRequested { id, .. }
+        | Event::DateChanged { id, .. }
+        | Event::ColorChanged { id, .. }
+        | Event::AccessibilityAdjusted { id, .. }
+        | Event::CellText { id, .. }
+        | Event::CellComposition { id, .. }
+        | Event::CellPaste { id, .. }
+        | Event::CellScrolled { id, .. }
+        | Event::CellSnapshotRequested { id, .. }
+        | Event::CellSelectRequested { id, .. } => Some(*id),
+        _ => None,
     }
 }

@@ -127,7 +127,9 @@ impl UiCore {
 
     /// The app events of finished batches, when no sink is installed.
     pub fn take_app_events(&self) -> Vec<AppEvent> {
-        std::mem::take(&mut self.inner.borrow_mut().app_events)
+        let mut inner = self.inner.borrow_mut();
+        super::shell_ops::take_outgoing(&mut inner);
+        std::mem::take(&mut inner.app_events)
     }
 
     /// Hand held app events to the sink, if there is one.
@@ -137,6 +139,8 @@ impl UiCore {
             let Some(sink) = inner.app_event_sink.clone() else {
                 return;
             };
+            // What the shell ops owe the client (W6-A2), in order.
+            super::shell_ops::take_outgoing(&mut inner);
             if inner.app_events.is_empty() {
                 return;
             }

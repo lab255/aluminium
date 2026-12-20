@@ -817,12 +817,11 @@ fn with_state(mut it: MenuItem, command: &Command, shell: &Rc<ShellShared>) -> M
         let c = command.clone();
         it = it.checked(move || c.is_checked().unwrap_or(false));
     }
-    let shell = Rc::downgrade(shell);
-    it.on_select(move || {
-        if let Some(command) = shell.upgrade().and_then(|s| s.command(&id)) {
-            invoke_chosen(&command);
-        }
-    })
+    // An open menu is a snapshot: the item runs the command it was built
+    // from, even if the app's commands were replaced since (an ops
+    // client's `SetCommands`, W6-A2).
+    let command = command.clone();
+    it.on_select(move || invoke_chosen(&command))
 }
 
 impl Command {
