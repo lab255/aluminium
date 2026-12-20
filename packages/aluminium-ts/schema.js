@@ -2350,6 +2350,7 @@ export const schema = {
   },
   "eventMask": {
     "ACTIVATED": 1024,
+    "CELLS": 32768,
     "CLICKED": 1,
     "CONTENT": 4096,
     "DISMISSED": 2048,
@@ -2357,6 +2358,8 @@ export const schema = {
     "HOVER": 64,
     "INVOKED": 512,
     "KEY_DOWN": 256,
+    "POINTER": 8192,
+    "ROWS": 16384,
     "SELECTION": 32,
     "SUBMITTED": 4,
     "TEXT": 2,
@@ -2381,7 +2384,16 @@ export const schema = {
     "Navigated",
     "TitleChanged",
     "Message",
-    "LoadFailed"
+    "LoadFailed",
+    "Pointer",
+    "DateChanged",
+    "ColorChanged",
+    "SortRequested",
+    "ColumnsChanged",
+    "CellsWanted",
+    "CellsReleased",
+    "CellInput",
+    "CellsResized"
   ],
   "nodeIdReserved": "9223372036854775808",
   "nodeKinds": [
@@ -2405,7 +2417,8 @@ export const schema = {
     "Surface",
     "SecureInput",
     "Shape",
-    "Composite"
+    "Composite",
+    "CellGrid"
   ],
   "props": [
     "Text",
@@ -2475,10 +2488,44 @@ export const schema = {
     "FieldChrome",
     "Borderless",
     "MaxRestarts",
-    "ScrollBars"
+    "ScrollBars",
+    "TableModel",
+    "TableLook",
+    "TableActivates",
+    "DateValue",
+    "DateLimits",
+    "DateParts",
+    "DateStyle",
+    "WellColor",
+    "WellAlpha",
+    "WellUpdate",
+    "Gradient",
+    "AccessibilityRange",
+    "CellMetrics",
+    "CellInput",
+    "OptionAsMeta"
   ],
-  "protocolVersion": 15,
+  "protocolVersion": 16,
   "registry": {
+    "AccessibilityRange": {
+      "STRUCT": [
+        {
+          "value": "F64"
+        },
+        {
+          "min": "F64"
+        },
+        {
+          "max": "F64"
+        },
+        {
+          "step": "F64"
+        },
+        {
+          "text": "STR"
+        }
+      ]
+    },
     "AccessibilityRole": {
       "ENUM": {
         "0": {
@@ -2535,8 +2582,29 @@ export const schema = {
         "24": {
           "Status": "UNIT"
         },
+        "25": {
+          "Table": "UNIT"
+        },
+        "26": {
+          "Row": "UNIT"
+        },
+        "27": {
+          "Cell": "UNIT"
+        },
+        "28": {
+          "ColumnHeader": "UNIT"
+        },
+        "29": {
+          "Terminal": "UNIT"
+        },
         "3": {
           "Button": "UNIT"
+        },
+        "30": {
+          "Calendar": "UNIT"
+        },
+        "31": {
+          "ColorWell": "UNIT"
         },
         "4": {
           "Link": "UNIT"
@@ -2558,6 +2626,70 @@ export const schema = {
         }
       }
     },
+    "AlertBehavior": {
+      "ENUM": {
+        "0": {
+          "Block": "UNIT"
+        },
+        "1": {
+          "BlockApp": "UNIT"
+        },
+        "2": {
+          "NonBlocking": "UNIT"
+        }
+      }
+    },
+    "AlertButton": {
+      "STRUCT": [
+        {
+          "title": "STR"
+        },
+        {
+          "role": {
+            "TYPENAME": "ButtonRole"
+          }
+        }
+      ]
+    },
+    "AlertOptions": {
+      "STRUCT": [
+        {
+          "style": {
+            "TYPENAME": "AlertStyle"
+          }
+        },
+        {
+          "title": "STR"
+        },
+        {
+          "message": "STR"
+        },
+        {
+          "buttons": {
+            "SEQ": {
+              "TYPENAME": "AlertButton"
+            }
+          }
+        },
+        {
+          "behavior": {
+            "TYPENAME": "AlertBehavior"
+          }
+        },
+        {
+          "presentation": {
+            "TYPENAME": "AlertPresentation"
+          }
+        },
+        {
+          "suppression": {
+            "OPTION": {
+              "TYPENAME": "AlertSuppression"
+            }
+          }
+        }
+      ]
+    },
     "AlertPresentation": {
       "ENUM": {
         "0": {
@@ -2568,6 +2700,81 @@ export const schema = {
         },
         "2": {
           "InWindow": "UNIT"
+        }
+      }
+    },
+    "AlertStyle": {
+      "ENUM": {
+        "0": {
+          "Informational": "UNIT"
+        },
+        "1": {
+          "Warning": "UNIT"
+        },
+        "2": {
+          "Critical": "UNIT"
+        }
+      }
+    },
+    "AlertSuppression": {
+      "STRUCT": [
+        {
+          "title": "STR"
+        },
+        {
+          "checked": "BOOL"
+        }
+      ]
+    },
+    "Ansi": {
+      "ENUM": {
+        "0": {
+          "Black": "UNIT"
+        },
+        "1": {
+          "Red": "UNIT"
+        },
+        "10": {
+          "BrightGreen": "UNIT"
+        },
+        "11": {
+          "BrightYellow": "UNIT"
+        },
+        "12": {
+          "BrightBlue": "UNIT"
+        },
+        "13": {
+          "BrightMagenta": "UNIT"
+        },
+        "14": {
+          "BrightCyan": "UNIT"
+        },
+        "15": {
+          "BrightWhite": "UNIT"
+        },
+        "2": {
+          "Green": "UNIT"
+        },
+        "3": {
+          "Yellow": "UNIT"
+        },
+        "4": {
+          "Blue": "UNIT"
+        },
+        "5": {
+          "Magenta": "UNIT"
+        },
+        "6": {
+          "Cyan": "UNIT"
+        },
+        "7": {
+          "White": "UNIT"
+        },
+        "8": {
+          "BrightBlack": "UNIT"
+        },
+        "9": {
+          "BrightRed": "UNIT"
         }
       }
     },
@@ -2608,6 +2815,42 @@ export const schema = {
             ]
           }
         },
+        "10": {
+          "ToolbarChoice": {
+            "STRUCT": [
+              {
+                "window": {
+                  "TYPENAME": "WindowId"
+                }
+              },
+              {
+                "item": "STR"
+              },
+              {
+                "selected": "U64"
+              }
+            ]
+          }
+        },
+        "11": {
+          "ToastAction": {
+            "STRUCT": [
+              {
+                "window": {
+                  "TYPENAME": "WindowId"
+                }
+              },
+              {
+                "id": "STR"
+              },
+              {
+                "callback": {
+                  "TYPENAME": "CallbackId"
+                }
+              }
+            ]
+          }
+        },
         "2": {
           "Timer": {
             "STRUCT": [
@@ -2624,6 +2867,102 @@ export const schema = {
                 "error": {
                   "TYPENAME": "OpError"
                 }
+              }
+            ]
+          }
+        },
+        "4": {
+          "Alert": {
+            "STRUCT": [
+              {
+                "id": "U64"
+              },
+              {
+                "button": {
+                  "OPTION": "U64"
+                }
+              },
+              {
+                "suppressed": "BOOL"
+              }
+            ]
+          }
+        },
+        "5": {
+          "FileDialog": {
+            "STRUCT": [
+              {
+                "id": "U64"
+              },
+              {
+                "paths": {
+                  "SEQ": "STR"
+                }
+              }
+            ]
+          }
+        },
+        "6": {
+          "Dialog": {
+            "STRUCT": [
+              {
+                "id": "U64"
+              },
+              {
+                "action": {
+                  "OPTION": "U64"
+                }
+              }
+            ]
+          }
+        },
+        "7": {
+          "Command": {
+            "STRUCT": [
+              {
+                "id": "STR"
+              },
+              {
+                "callback": {
+                  "TYPENAME": "CallbackId"
+                }
+              },
+              {
+                "window": {
+                  "OPTION": {
+                    "TYPENAME": "WindowId"
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "8": {
+          "CallbacksRetired": {
+            "STRUCT": [
+              {
+                "callbacks": {
+                  "SEQ": {
+                    "TYPENAME": "CallbackId"
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "9": {
+          "ToolbarSearch": {
+            "STRUCT": [
+              {
+                "window": {
+                  "TYPENAME": "WindowId"
+                }
+              },
+              {
+                "item": "STR"
+              },
+              {
+                "text": "STR"
               }
             ]
           }
@@ -2672,6 +3011,387 @@ export const schema = {
         }
       }
     },
+    "CallbackId": {
+      "NEWTYPESTRUCT": "U64"
+    },
+    "CellColor": {
+      "ENUM": {
+        "0": {
+          "Default": "UNIT"
+        },
+        "1": {
+          "Ansi": {
+            "NEWTYPE": {
+              "TYPENAME": "Ansi"
+            }
+          }
+        },
+        "2": {
+          "Indexed": {
+            "NEWTYPE": "U8"
+          }
+        },
+        "3": {
+          "Rgba": {
+            "NEWTYPE": {
+              "TYPENAME": "Rgba"
+            }
+          }
+        }
+      }
+    },
+    "CellCursor": {
+      "STRUCT": [
+        {
+          "row": "U16"
+        },
+        {
+          "column": "U16"
+        },
+        {
+          "shape": {
+            "TYPENAME": "CursorShape"
+          }
+        },
+        {
+          "wide": "BOOL"
+        },
+        {
+          "blink": "BOOL"
+        }
+      ]
+    },
+    "CellEdit": {
+      "ENUM": {
+        "0": {
+          "Put": {
+            "STRUCT": [
+              {
+                "row": "U16"
+              },
+              {
+                "column": "U16"
+              },
+              {
+                "text": "STR"
+              },
+              {
+                "style": {
+                  "TYPENAME": "CellStyle"
+                }
+              }
+            ]
+          }
+        },
+        "1": {
+          "Clear": {
+            "STRUCT": [
+              {
+                "row": "U16"
+              },
+              {
+                "first": "U16"
+              },
+              {
+                "end": "U16"
+              }
+            ]
+          }
+        },
+        "10": {
+          "Echo": "UNIT"
+        },
+        "2": {
+          "Scroll": {
+            "STRUCT": [
+              {
+                "top": "U16"
+              },
+              {
+                "bottom": "U16"
+              },
+              {
+                "by": "I16"
+              }
+            ]
+          }
+        },
+        "3": {
+          "Wrapped": {
+            "STRUCT": [
+              {
+                "row": "U16"
+              },
+              {
+                "wrapped": "BOOL"
+              }
+            ]
+          }
+        },
+        "4": {
+          "Resize": {
+            "STRUCT": [
+              {
+                "columns": "U16"
+              },
+              {
+                "rows": "U16"
+              }
+            ]
+          }
+        },
+        "5": {
+          "Cursor": {
+            "NEWTYPE": {
+              "OPTION": {
+                "TYPENAME": "CellCursor"
+              }
+            }
+          }
+        },
+        "6": {
+          "ClearAll": "UNIT"
+        },
+        "7": {
+          "ClearHistory": "UNIT"
+        },
+        "8": {
+          "ReplaceHistory": {
+            "NEWTYPE": {
+              "SEQ": {
+                "TYPENAME": "CellLine"
+              }
+            }
+          }
+        },
+        "9": {
+          "Title": {
+            "NEWTYPE": "STR"
+          }
+        }
+      }
+    },
+    "CellFrame": {
+      "STRUCT": [
+        {
+          "edits": {
+            "SEQ": {
+              "TYPENAME": "CellEdit"
+            }
+          }
+        }
+      ]
+    },
+    "CellInput": {
+      "ENUM": {
+        "0": {
+          "Text": {
+            "NEWTYPE": "STR"
+          }
+        },
+        "1": {
+          "Key": {
+            "STRUCT": [
+              {
+                "key": {
+                  "TYPENAME": "Key"
+                }
+              },
+              {
+                "modifiers": {
+                  "TYPENAME": "Modifiers"
+                }
+              }
+            ]
+          }
+        },
+        "2": {
+          "Paste": {
+            "NEWTYPE": "STR"
+          }
+        },
+        "3": {
+          "Pointer": {
+            "NEWTYPE": {
+              "TYPENAME": "CellPointer"
+            }
+          }
+        },
+        "4": {
+          "Focus": {
+            "NEWTYPE": "BOOL"
+          }
+        }
+      }
+    },
+    "CellKey": {
+      "STRUCT": [
+        {
+          "table": {
+            "TYPENAME": "WidgetId"
+          }
+        },
+        {
+          "row": {
+            "TYPENAME": "RowId"
+          }
+        },
+        {
+          "column": {
+            "TYPENAME": "ColumnId"
+          }
+        },
+        {
+          "mount": "U32"
+        }
+      ]
+    },
+    "CellLine": {
+      "STRUCT": [
+        {
+          "runs": {
+            "SEQ": {
+              "TUPLE": [
+                "STR",
+                {
+                  "TYPENAME": "CellStyle"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "wrapped": "BOOL"
+        }
+      ]
+    },
+    "CellMetrics": {
+      "STRUCT": [
+        {
+          "width": "F32"
+        },
+        {
+          "height": "F32"
+        },
+        {
+          "baseline": "F32"
+        },
+        {
+          "font_size": "F32"
+        }
+      ]
+    },
+    "CellPointer": {
+      "STRUCT": [
+        {
+          "action": {
+            "TYPENAME": "CellPointerAction"
+          }
+        },
+        {
+          "row": "U16"
+        },
+        {
+          "column": "U16"
+        },
+        {
+          "modifiers": {
+            "TYPENAME": "Modifiers"
+          }
+        }
+      ]
+    },
+    "CellPointerAction": {
+      "ENUM": {
+        "0": {
+          "Press": {
+            "NEWTYPE": {
+              "TYPENAME": "PointerButton"
+            }
+          }
+        },
+        "1": {
+          "Release": {
+            "NEWTYPE": {
+              "TYPENAME": "PointerButton"
+            }
+          }
+        },
+        "2": {
+          "Move": {
+            "STRUCT": [
+              {
+                "held": {
+                  "OPTION": {
+                    "TYPENAME": "PointerButton"
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "3": {
+          "Wheel": {
+            "STRUCT": [
+              {
+                "lines": "I16"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "CellRequest": {
+      "STRUCT": [
+        {
+          "cell": {
+            "TYPENAME": "CellKey"
+          }
+        },
+        {
+          "factory": {
+            "TYPENAME": "CallbackId"
+          }
+        }
+      ]
+    },
+    "CellStyle": {
+      "STRUCT": [
+        {
+          "foreground": {
+            "TYPENAME": "CellColor"
+          }
+        },
+        {
+          "background": {
+            "TYPENAME": "CellColor"
+          }
+        },
+        {
+          "bold": "BOOL"
+        },
+        {
+          "dim": "BOOL"
+        },
+        {
+          "italic": "BOOL"
+        },
+        {
+          "underline": {
+            "TYPENAME": "Underline"
+          }
+        },
+        {
+          "strikethrough": "BOOL"
+        },
+        {
+          "inverse": "BOOL"
+        },
+        {
+          "hidden": "BOOL"
+        }
+      ]
+    },
     "ColorSpec": {
       "ENUM": {
         "0": {
@@ -2711,6 +3431,16 @@ export const schema = {
         }
       }
     },
+    "ColorUpdate": {
+      "ENUM": {
+        "0": {
+          "Live": "UNIT"
+        },
+        "1": {
+          "OnCommit": "UNIT"
+        }
+      }
+    },
     "ColorValue": {
       "ENUM": {
         "0": {
@@ -2728,6 +3458,117 @@ export const schema = {
           }
         }
       }
+    },
+    "ColumnId": {
+      "NEWTYPESTRUCT": "U32"
+    },
+    "ColumnLayout": {
+      "STRUCT": [
+        {
+          "id": "STR"
+        },
+        {
+          "width": "F32"
+        }
+      ]
+    },
+    "CommandGroupSpec": {
+      "ENUM": {
+        "0": {
+          "App": "UNIT"
+        },
+        "1": {
+          "File": "UNIT"
+        },
+        "2": {
+          "Edit": "UNIT"
+        },
+        "3": {
+          "View": "UNIT"
+        },
+        "4": {
+          "Window": "UNIT"
+        },
+        "5": {
+          "Help": "UNIT"
+        },
+        "6": {
+          "Custom": {
+            "NEWTYPE": "STR"
+          }
+        }
+      }
+    },
+    "CommandRoleSpec": {
+      "ENUM": {
+        "0": {
+          "Normal": "UNIT"
+        },
+        "1": {
+          "Destructive": "UNIT"
+        },
+        "2": {
+          "About": "UNIT"
+        },
+        "3": {
+          "Settings": "UNIT"
+        },
+        "4": {
+          "Quit": "UNIT"
+        }
+      }
+    },
+    "CommandSpec": {
+      "STRUCT": [
+        {
+          "id": "STR"
+        },
+        {
+          "title": "STR"
+        },
+        {
+          "icon": {
+            "OPTION": {
+              "TYPENAME": "Icon"
+            }
+          }
+        },
+        {
+          "shortcut": {
+            "OPTION": {
+              "TYPENAME": "Shortcut"
+            }
+          }
+        },
+        {
+          "role": {
+            "TYPENAME": "CommandRoleSpec"
+          }
+        },
+        {
+          "enabled": "BOOL"
+        },
+        {
+          "checked": {
+            "OPTION": "BOOL"
+          }
+        },
+        {
+          "help": "STR"
+        },
+        {
+          "confirm": {
+            "OPTION": {
+              "TYPENAME": "AlertOptions"
+            }
+          }
+        },
+        {
+          "callback": {
+            "TYPENAME": "CallbackId"
+          }
+        }
+      ]
     },
     "CompositeKind": {
       "NEWTYPESTRUCT": "U32"
@@ -2807,6 +3648,72 @@ export const schema = {
           "NotAllowed": "UNIT"
         }
       }
+    },
+    "CursorShape": {
+      "ENUM": {
+        "0": {
+          "Block": "UNIT"
+        },
+        "1": {
+          "Bar": "UNIT"
+        },
+        "2": {
+          "Underline": "UNIT"
+        }
+      }
+    },
+    "Date": {
+      "STRUCT": [
+        {
+          "year": "I32"
+        },
+        {
+          "month": "U8"
+        },
+        {
+          "day": "U8"
+        }
+      ]
+    },
+    "DateParts": {
+      "ENUM": {
+        "0": {
+          "Date": "UNIT"
+        },
+        "1": {
+          "Time": "UNIT"
+        },
+        "2": {
+          "TimeWithSeconds": "UNIT"
+        },
+        "3": {
+          "DateAndTime": "UNIT"
+        }
+      }
+    },
+    "DateStyle": {
+      "ENUM": {
+        "0": {
+          "Field": "UNIT"
+        },
+        "1": {
+          "Calendar": "UNIT"
+        }
+      }
+    },
+    "DateTime": {
+      "STRUCT": [
+        {
+          "date": {
+            "TYPENAME": "Date"
+          }
+        },
+        {
+          "time": {
+            "TYPENAME": "Time"
+          }
+        }
+      ]
     },
     "Density": {
       "ENUM": {
@@ -2892,6 +3799,48 @@ export const schema = {
         }
       ]
     },
+    "DialogPresentation": {
+      "ENUM": {
+        "0": {
+          "Modal": "UNIT"
+        },
+        "1": {
+          "Sheet": "UNIT"
+        }
+      }
+    },
+    "DialogSpec": {
+      "STRUCT": [
+        {
+          "title": "STR"
+        },
+        {
+          "actions": {
+            "SEQ": {
+              "TYPENAME": "AlertButton"
+            }
+          }
+        },
+        {
+          "dismissal": {
+            "TYPENAME": "DismissalSpec"
+          }
+        }
+      ]
+    },
+    "DismissalSpec": {
+      "ENUM": {
+        "0": {
+          "OutsideOrEscape": "UNIT"
+        },
+        "1": {
+          "EscapeOnly": "UNIT"
+        },
+        "2": {
+          "Explicit": "UNIT"
+        }
+      }
+    },
     "Easing": {
       "ENUM": {
         "0": {
@@ -2933,6 +3882,44 @@ export const schema = {
     },
     "EventMask": {
       "NEWTYPESTRUCT": "U32"
+    },
+    "FileDialogKind": {
+      "ENUM": {
+        "0": {
+          "Open": "UNIT"
+        },
+        "1": {
+          "Save": "UNIT"
+        }
+      }
+    },
+    "FileDialogOptions": {
+      "STRUCT": [
+        {
+          "title": "STR"
+        },
+        {
+          "allowed_extensions": {
+            "SEQ": "STR"
+          }
+        },
+        {
+          "default_filename": {
+            "OPTION": "STR"
+          }
+        },
+        {
+          "multiple": "BOOL"
+        },
+        {
+          "directories": "BOOL"
+        },
+        {
+          "presentation": {
+            "TYPENAME": "DialogPresentation"
+          }
+        }
+      ]
     },
     "FillRule": {
       "ENUM": {
@@ -2992,6 +3979,18 @@ export const schema = {
     },
     "FontWeight": {
       "NEWTYPESTRUCT": "U16"
+    },
+    "GradientStop": {
+      "STRUCT": [
+        {
+          "offset": "F32"
+        },
+        {
+          "color": {
+            "TYPENAME": "Rgba"
+          }
+        }
+      ]
     },
     "Icon": {
       "ENUM": {
@@ -3325,6 +4324,9 @@ export const schema = {
             "NEWTYPE": "U8"
           }
         },
+        "16": {
+          "Insert": "UNIT"
+        },
         "2": {
           "Tab": "UNIT"
         },
@@ -3412,6 +4414,33 @@ export const schema = {
         }
       }
     },
+    "LinearGradient": {
+      "STRUCT": [
+        {
+          "from": {
+            "TUPLEARRAY": {
+              "CONTENT": "F32",
+              "SIZE": 2
+            }
+          }
+        },
+        {
+          "to": {
+            "TUPLEARRAY": {
+              "CONTENT": "F32",
+              "SIZE": 2
+            }
+          }
+        },
+        {
+          "stops": {
+            "SEQ": {
+              "TYPENAME": "GradientStop"
+            }
+          }
+        }
+      ]
+    },
     "Material": {
       "ENUM": {
         "0": {
@@ -3422,6 +4451,34 @@ export const schema = {
         },
         "2": {
           "Popover": "UNIT"
+        }
+      }
+    },
+    "MenuEntrySpec": {
+      "ENUM": {
+        "0": {
+          "Command": {
+            "NEWTYPE": "STR"
+          }
+        },
+        "1": {
+          "Separator": "UNIT"
+        },
+        "2": {
+          "Submenu": {
+            "STRUCT": [
+              {
+                "title": "STR"
+              },
+              {
+                "entries": {
+                  "SEQ": {
+                    "TYPENAME": "MenuEntrySpec"
+                  }
+                }
+              }
+            ]
+          }
         }
       }
     },
@@ -3542,8 +4599,96 @@ export const schema = {
             ]
           }
         },
+        "18": {
+          "Pointer": {
+            "NEWTYPE": {
+              "TYPENAME": "PointerEvent"
+            }
+          }
+        },
+        "19": {
+          "DateChanged": {
+            "NEWTYPE": {
+              "TYPENAME": "DateTime"
+            }
+          }
+        },
         "2": {
           "Submitted": "UNIT"
+        },
+        "20": {
+          "ColorChanged": {
+            "STRUCT": [
+              {
+                "color": {
+                  "TYPENAME": "Rgba"
+                }
+              },
+              {
+                "committed": "BOOL"
+              }
+            ]
+          }
+        },
+        "21": {
+          "SortRequested": {
+            "STRUCT": [
+              {
+                "column": "STR"
+              },
+              {
+                "direction": {
+                  "TYPENAME": "SortDirection"
+                }
+              }
+            ]
+          }
+        },
+        "22": {
+          "ColumnsChanged": {
+            "NEWTYPE": {
+              "SEQ": {
+                "TYPENAME": "ColumnLayout"
+              }
+            }
+          }
+        },
+        "23": {
+          "CellsWanted": {
+            "NEWTYPE": {
+              "SEQ": {
+                "TYPENAME": "CellRequest"
+              }
+            }
+          }
+        },
+        "24": {
+          "CellsReleased": {
+            "NEWTYPE": {
+              "SEQ": {
+                "TYPENAME": "CellKey"
+              }
+            }
+          }
+        },
+        "25": {
+          "CellInput": {
+            "NEWTYPE": {
+              "TYPENAME": "CellInput"
+            }
+          }
+        },
+        "26": {
+          "CellsResized": {
+            "STRUCT": [
+              {
+                "columns": "U16"
+              },
+              {
+                "rows": "U16"
+              }
+            ]
+          }
         },
         "3": {
           "Toggled": {
@@ -3641,6 +4786,9 @@ export const schema = {
               "TYPENAME": "CompositeKind"
             }
           }
+        },
+        "21": {
+          "CellGrid": "UNIT"
         },
         "3": {
           "Label": "UNIT"
@@ -3788,6 +4936,100 @@ export const schema = {
             ]
           }
         },
+        "15": {
+          "ShowAlert": {
+            "STRUCT": [
+              {
+                "id": "U64"
+              },
+              {
+                "window": {
+                  "OPTION": {
+                    "TYPENAME": "WindowId"
+                  }
+                }
+              },
+              {
+                "options": {
+                  "TYPENAME": "AlertOptions"
+                }
+              }
+            ]
+          }
+        },
+        "16": {
+          "ShowFileDialog": {
+            "STRUCT": [
+              {
+                "id": "U64"
+              },
+              {
+                "window": {
+                  "TYPENAME": "WindowId"
+                }
+              },
+              {
+                "kind": {
+                  "TYPENAME": "FileDialogKind"
+                }
+              },
+              {
+                "options": {
+                  "TYPENAME": "FileDialogOptions"
+                }
+              }
+            ]
+          }
+        },
+        "17": {
+          "ShowDialog": {
+            "STRUCT": [
+              {
+                "id": "U64"
+              },
+              {
+                "window": {
+                  "TYPENAME": "WindowId"
+                }
+              },
+              {
+                "dialog": {
+                  "TYPENAME": "DialogSpec"
+                }
+              },
+              {
+                "content": {
+                  "TYPENAME": "NodeId"
+                }
+              }
+            ]
+          }
+        },
+        "18": {
+          "CloseDialog": {
+            "STRUCT": [
+              {
+                "id": "U64"
+              }
+            ]
+          }
+        },
+        "19": {
+          "ShowToast": {
+            "STRUCT": [
+              {
+                "window": {
+                  "TYPENAME": "WindowId"
+                }
+              },
+              {
+                "toast": {
+                  "TYPENAME": "ToastSpec"
+                }
+              }
+            ]
+          }
+        },
         "2": {
           "SetStyle": {
             "STRUCT": [
@@ -3799,6 +5041,166 @@ export const schema = {
               {
                 "style": {
                   "TYPENAME": "WireStyle"
+                }
+              }
+            ]
+          }
+        },
+        "20": {
+          "SetCommands": {
+            "STRUCT": [
+              {
+                "commands": {
+                  "SEQ": {
+                    "TYPENAME": "CommandSpec"
+                  }
+                }
+              },
+              {
+                "groups": {
+                  "SEQ": {
+                    "TUPLE": [
+                      {
+                        "TYPENAME": "CommandGroupSpec"
+                      },
+                      {
+                        "SEQ": {
+                          "TYPENAME": "MenuEntrySpec"
+                        }
+                      }
+                    ]
+                  }
+                }
+              },
+              {
+                "standard": {
+                  "TYPENAME": "StandardCommandsSpec"
+                }
+              }
+            ]
+          }
+        },
+        "21": {
+          "SetCommandState": {
+            "STRUCT": [
+              {
+                "command": "STR"
+              },
+              {
+                "enabled": "BOOL"
+              },
+              {
+                "checked": {
+                  "OPTION": "BOOL"
+                }
+              }
+            ]
+          }
+        },
+        "22": {
+          "SetToolbar": {
+            "STRUCT": [
+              {
+                "window": {
+                  "TYPENAME": "WindowId"
+                }
+              },
+              {
+                "items": {
+                  "SEQ": {
+                    "TYPENAME": "ToolbarItemSpec"
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "23": {
+          "SetContextMenu": {
+            "STRUCT": [
+              {
+                "id": {
+                  "TYPENAME": "NodeId"
+                }
+              },
+              {
+                "entries": {
+                  "SEQ": {
+                    "TYPENAME": "MenuEntrySpec"
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "24": {
+          "SetWindowTitle": {
+            "STRUCT": [
+              {
+                "window": {
+                  "TYPENAME": "WindowId"
+                }
+              },
+              {
+                "title": "STR"
+              }
+            ]
+          }
+        },
+        "25": {
+          "SetWindowAppearance": {
+            "STRUCT": [
+              {
+                "window": {
+                  "TYPENAME": "WindowId"
+                }
+              },
+              {
+                "appearance": {
+                  "TYPENAME": "WindowAppearance"
+                }
+              }
+            ]
+          }
+        },
+        "26": {
+          "FocusWindow": {
+            "STRUCT": [
+              {
+                "window": {
+                  "TYPENAME": "WindowId"
+                }
+              }
+            ]
+          }
+        },
+        "27": {
+          "UpdateCells": {
+            "STRUCT": [
+              {
+                "id": {
+                  "TYPENAME": "NodeId"
+                }
+              },
+              {
+                "frame": {
+                  "TYPENAME": "CellFrame"
+                }
+              }
+            ]
+          }
+        },
+        "28": {
+          "AttachCell": {
+            "STRUCT": [
+              {
+                "cell": {
+                  "TYPENAME": "CellKey"
+                }
+              },
+              {
+                "content": {
+                  "TYPENAME": "NodeId"
                 }
               }
             ]
@@ -4006,11 +5408,42 @@ export const schema = {
             }
           }
         },
+        "19": {
+          "UnknownCommand": {
+            "NEWTYPE": "STR"
+          }
+        },
         "2": {
           "ReservedId": {
             "NEWTYPE": {
               "TYPENAME": "NodeId"
             }
+          }
+        },
+        "20": {
+          "DuplicateRequest": {
+            "NEWTYPE": "U64"
+          }
+        },
+        "21": {
+          "WrongKind": {
+            "STRUCT": [
+              {
+                "id": {
+                  "TYPENAME": "NodeId"
+                }
+              },
+              {
+                "expected": {
+                  "TYPENAME": "NodeKind"
+                }
+              }
+            ]
+          }
+        },
+        "22": {
+          "Unsupported": {
+            "NEWTYPE": "STR"
           }
         },
         "3": {
@@ -4164,8 +5597,72 @@ export const schema = {
         }
       }
     },
+    "PointerButton": {
+      "ENUM": {
+        "0": {
+          "Primary": "UNIT"
+        },
+        "1": {
+          "Secondary": "UNIT"
+        },
+        "2": {
+          "Middle": "UNIT"
+        }
+      }
+    },
+    "PointerEvent": {
+      "STRUCT": [
+        {
+          "id": {
+            "TYPENAME": "WidgetId"
+          }
+        },
+        {
+          "phase": {
+            "TYPENAME": "PointerPhase"
+          }
+        },
+        {
+          "x": "F32"
+        },
+        {
+          "y": "F32"
+        },
+        {
+          "button": {
+            "OPTION": {
+              "TYPENAME": "PointerButton"
+            }
+          }
+        },
+        {
+          "modifiers": {
+            "TYPENAME": "Modifiers"
+          }
+        },
+        {
+          "click_count": "U32"
+        }
+      ]
+    },
     "PointerMask": {
       "NEWTYPESTRUCT": "U8"
+    },
+    "PointerPhase": {
+      "ENUM": {
+        "0": {
+          "Down": "UNIT"
+        },
+        "1": {
+          "Move": "UNIT"
+        },
+        "2": {
+          "Up": "UNIT"
+        },
+        "3": {
+          "Cancel": "UNIT"
+        }
+      }
     },
     "Prop": {
       "ENUM": {
@@ -4569,9 +6066,108 @@ export const schema = {
             }
           }
         },
+        "68": {
+          "TableModel": {
+            "NEWTYPE": {
+              "TYPENAME": "TableModel"
+            }
+          }
+        },
+        "69": {
+          "TableLook": {
+            "NEWTYPE": {
+              "OPTION": {
+                "TYPENAME": "TableLook"
+              }
+            }
+          }
+        },
         "7": {
           "Bold": {
             "NEWTYPE": "BOOL"
+          }
+        },
+        "70": {
+          "TableActivates": {
+            "NEWTYPE": "BOOL"
+          }
+        },
+        "71": {
+          "DateValue": {
+            "NEWTYPE": {
+              "TYPENAME": "DateTime"
+            }
+          }
+        },
+        "72": {
+          "DateLimits": {
+            "STRUCT": [
+              {
+                "min": {
+                  "OPTION": {
+                    "TYPENAME": "DateTime"
+                  }
+                }
+              },
+              {
+                "max": {
+                  "OPTION": {
+                    "TYPENAME": "DateTime"
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "73": {
+          "DateParts": {
+            "NEWTYPE": {
+              "TYPENAME": "DateParts"
+            }
+          }
+        },
+        "74": {
+          "DateStyle": {
+            "NEWTYPE": {
+              "TYPENAME": "DateStyle"
+            }
+          }
+        },
+        "75": {
+          "WellColor": {
+            "NEWTYPE": {
+              "TYPENAME": "Rgba"
+            }
+          }
+        },
+        "76": {
+          "WellAlpha": {
+            "NEWTYPE": "BOOL"
+          }
+        },
+        "77": {
+          "WellUpdate": {
+            "NEWTYPE": {
+              "TYPENAME": "ColorUpdate"
+            }
+          }
+        },
+        "78": {
+          "Gradient": {
+            "NEWTYPE": {
+              "OPTION": {
+                "TYPENAME": "LinearGradient"
+              }
+            }
+          }
+        },
+        "79": {
+          "AccessibilityRange": {
+            "NEWTYPE": {
+              "OPTION": {
+                "TYPENAME": "AccessibilityRange"
+              }
+            }
           }
         },
         "8": {
@@ -4581,6 +6177,23 @@ export const schema = {
                 "TYPENAME": "ColorValue"
               }
             }
+          }
+        },
+        "80": {
+          "CellMetrics": {
+            "NEWTYPE": {
+              "TYPENAME": "CellMetrics"
+            }
+          }
+        },
+        "81": {
+          "CellInput": {
+            "NEWTYPE": "BOOL"
+          }
+        },
+        "82": {
+          "OptionAsMeta": {
+            "NEWTYPE": "BOOL"
           }
         },
         "9": {
@@ -4630,6 +6243,51 @@ export const schema = {
           "a": "U8"
         }
       ]
+    },
+    "RowActivation": {
+      "ENUM": {
+        "0": {
+          "DoubleClick": "UNIT"
+        },
+        "1": {
+          "SingleClick": "UNIT"
+        }
+      }
+    },
+    "RowId": {
+      "NEWTYPESTRUCT": "U64"
+    },
+    "RowLook": {
+      "STRUCT": [
+        {
+          "background": {
+            "TYPENAME": "ColorValue"
+          }
+        },
+        {
+          "title": {
+            "TYPENAME": "ColorValue"
+          }
+        },
+        {
+          "detail": {
+            "TYPENAME": "ColorValue"
+          }
+        }
+      ]
+    },
+    "RowSeparators": {
+      "ENUM": {
+        "0": {
+          "None": "UNIT"
+        },
+        "1": {
+          "Lines": "UNIT"
+        },
+        "2": {
+          "Alternating": "UNIT"
+        }
+      }
     },
     "ScrollBars": {
       "ENUM": {
@@ -4710,6 +6368,16 @@ export const schema = {
         }
       ]
     },
+    "SortDirection": {
+      "ENUM": {
+        "0": {
+          "Ascending": "UNIT"
+        },
+        "1": {
+          "Descending": "UNIT"
+        }
+      }
+    },
     "SplitChange": {
       "STRUCT": [
         {
@@ -4750,6 +6418,19 @@ export const schema = {
           "role": {
             "TYPENAME": "PaneRole"
           }
+        }
+      ]
+    },
+    "StandardCommandsSpec": {
+      "STRUCT": [
+        {
+          "edit": "BOOL"
+        },
+        {
+          "window": "BOOL"
+        },
+        {
+          "quit": "BOOL"
         }
       ]
     },
@@ -4874,6 +6555,211 @@ export const schema = {
         }
       }
     },
+    "TableColumnSpec": {
+      "STRUCT": [
+        {
+          "id": {
+            "TYPENAME": "ColumnId"
+          }
+        },
+        {
+          "title": "STR"
+        },
+        {
+          "width": "F32"
+        },
+        {
+          "min": "F32"
+        },
+        {
+          "max": {
+            "OPTION": "F32"
+          }
+        },
+        {
+          "align": {
+            "TYPENAME": "TextAlign"
+          }
+        },
+        {
+          "resizable": "BOOL"
+        },
+        {
+          "sortable": "BOOL"
+        }
+      ]
+    },
+    "TableLook": {
+      "STRUCT": [
+        {
+          "background": {
+            "TYPENAME": "ColorValue"
+          }
+        },
+        {
+          "header": {
+            "TYPENAME": "RowLook"
+          }
+        },
+        {
+          "row": {
+            "TYPENAME": "RowLook"
+          }
+        },
+        {
+          "hovered": {
+            "TYPENAME": "RowLook"
+          }
+        },
+        {
+          "selected": {
+            "TYPENAME": "RowLook"
+          }
+        },
+        {
+          "selected_unfocused": {
+            "TYPENAME": "RowLook"
+          }
+        },
+        {
+          "disabled": {
+            "TYPENAME": "RowLook"
+          }
+        },
+        {
+          "alternate": {
+            "TYPENAME": "ColorValue"
+          }
+        },
+        {
+          "separator": {
+            "TYPENAME": "ColorValue"
+          }
+        },
+        {
+          "separator_width": "F32"
+        },
+        {
+          "border": {
+            "TYPENAME": "ColorValue"
+          }
+        },
+        {
+          "border_width": "F32"
+        },
+        {
+          "corner_radius": "F32"
+        },
+        {
+          "row_radius": "F32"
+        }
+      ]
+    },
+    "TableModel": {
+      "STRUCT": [
+        {
+          "semantics": {
+            "TYPENAME": "TableSemantics"
+          }
+        },
+        {
+          "columns": {
+            "SEQ": {
+              "TYPENAME": "TableColumnSpec"
+            }
+          }
+        },
+        {
+          "header": "BOOL"
+        },
+        {
+          "reorderable_columns": "BOOL"
+        },
+        {
+          "selection": {
+            "TYPENAME": "TableSelection"
+          }
+        },
+        {
+          "activation": {
+            "TYPENAME": "RowActivation"
+          }
+        },
+        {
+          "style": {
+            "TYPENAME": "TableStyle"
+          }
+        },
+        {
+          "separators": {
+            "TYPENAME": "RowSeparators"
+          }
+        },
+        {
+          "row_height": "F32"
+        },
+        {
+          "row_gap": "F32"
+        },
+        {
+          "sort": {
+            "OPTION": {
+              "TYPENAME": "TableSort"
+            }
+          }
+        }
+      ]
+    },
+    "TableSelection": {
+      "ENUM": {
+        "0": {
+          "None": "UNIT"
+        },
+        "1": {
+          "Single": "UNIT"
+        },
+        "2": {
+          "Multiple": "UNIT"
+        }
+      }
+    },
+    "TableSemantics": {
+      "ENUM": {
+        "0": {
+          "List": "UNIT"
+        },
+        "1": {
+          "Table": "UNIT"
+        }
+      }
+    },
+    "TableSort": {
+      "STRUCT": [
+        {
+          "column": {
+            "TYPENAME": "ColumnId"
+          }
+        },
+        {
+          "direction": {
+            "TYPENAME": "SortDirection"
+          }
+        }
+      ]
+    },
+    "TableStyle": {
+      "ENUM": {
+        "0": {
+          "Plain": "UNIT"
+        },
+        "1": {
+          "Sidebar": "UNIT"
+        },
+        "2": {
+          "Pane": "UNIT"
+        }
+      }
+    },
     "TextAlign": {
       "ENUM": {
         "0": {
@@ -4948,6 +6834,142 @@ export const schema = {
         }
       }
     },
+    "Time": {
+      "STRUCT": [
+        {
+          "hour": "U8"
+        },
+        {
+          "minute": "U8"
+        },
+        {
+          "second": "U8"
+        }
+      ]
+    },
+    "ToastActionSpec": {
+      "STRUCT": [
+        {
+          "title": "STR"
+        },
+        {
+          "callback": {
+            "TYPENAME": "CallbackId"
+          }
+        }
+      ]
+    },
+    "ToastSpec": {
+      "STRUCT": [
+        {
+          "id": "STR"
+        },
+        {
+          "message": "STR"
+        },
+        {
+          "action": {
+            "OPTION": {
+              "TYPENAME": "ToastActionSpec"
+            }
+          }
+        },
+        {
+          "timeout_ms": "U64"
+        }
+      ]
+    },
+    "ToolbarItemRoleSpec": {
+      "ENUM": {
+        "0": {
+          "Command": {
+            "NEWTYPE": "STR"
+          }
+        },
+        "1": {
+          "Search": {
+            "STRUCT": [
+              {
+                "id": "STR"
+              },
+              {
+                "placeholder": "STR"
+              },
+              {
+                "text": "STR"
+              }
+            ]
+          }
+        },
+        "2": {
+          "FlexibleSpace": "UNIT"
+        },
+        "3": {
+          "Separator": "UNIT"
+        },
+        "4": {
+          "Choice": {
+            "STRUCT": [
+              {
+                "id": "STR"
+              },
+              {
+                "options": {
+                  "SEQ": {
+                    "TUPLE": [
+                      "STR",
+                      {
+                        "OPTION": {
+                          "TYPENAME": "Icon"
+                        }
+                      }
+                    ]
+                  }
+                }
+              },
+              {
+                "selected": "U32"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "ToolbarItemSpec": {
+      "STRUCT": [
+        {
+          "role": {
+            "TYPENAME": "ToolbarItemRoleSpec"
+          }
+        },
+        {
+          "placement": {
+            "OPTION": {
+              "TYPENAME": "ToolbarPlacement"
+            }
+          }
+        }
+      ]
+    },
+    "ToolbarPlacement": {
+      "ENUM": {
+        "0": {
+          "Navigation": "UNIT"
+        },
+        "1": {
+          "Primary": "UNIT"
+        },
+        "2": {
+          "Secondary": "UNIT"
+        },
+        "3": {
+          "Principal": "UNIT"
+        },
+        "4": {
+          "Search": "UNIT"
+        }
+      }
+    },
     "Truncation": {
       "ENUM": {
         "0": {
@@ -4988,6 +7010,22 @@ export const schema = {
           "relative_to_platform_body": "BOOL"
         }
       ]
+    },
+    "Underline": {
+      "ENUM": {
+        "0": {
+          "None": "UNIT"
+        },
+        "1": {
+          "Single": "UNIT"
+        },
+        "2": {
+          "Double": "UNIT"
+        },
+        "3": {
+          "Curly": "UNIT"
+        }
+      }
     },
     "Value": {
       "ENUM": {
