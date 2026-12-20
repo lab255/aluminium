@@ -17,9 +17,10 @@
 //!
 //! A thread that runs out of stack aborts the whole test program ("thread
 //! '…' has overflowed its stack"), naming the scene in the thread's name.
-//! What a scene checks is the other runners' business: a scene that fails
-//! a step is reported here but does not fail this test, as long as its
-//! window was built. CI runs it in the debug build on macOS, Linux and
+//! A scene passes only when every step passed, so it reached the state its
+//! steps drive it to: a step that fails early (a page never selected) would
+//! leave the deep view unbuilt and its stack unmeasured. A failed step or a
+//! panic on the scene's thread fails the test. CI runs it in the debug build on macOS, Linux and
 //! Windows (`cargo test --workspace`).
 //!
 //! `ALUMINIUM_STACK_KB` runs the threads with another size, to measure how
@@ -150,33 +151,74 @@ fn polish_cases_mount_on_a_1mb_stack() {
     eprintln!("stack depth: {ran} polish cases on {} KB", stack() / 1024);
 }
 
+/// Run `scene` on a [`stack`]-sized thread: `Ok` only when every step
+/// passed, so the scene reached the state its steps drive it to (a step
+/// that fails early would leave the deep page unbuilt). A step's failure
+/// and a panic on the thread are both errors.
+fn scene_on_small_stack(scene: visual::scenes::Scene) -> Result<(), String> {
+    let name = format!("scene {}", scene.name());
+    on_small_stack(name, move || {
+        let scenario = scene.scenario();
+        let mut target = DriverTarget::new(HeadlessDriver::new(scenario.app()), scenario.app());
+        run(&scenario, &mut target)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    })
+}
+
 #[test]
 fn example_scenes_mount_on_a_1mb_stack() {
     let all = visual::scenes::all().expect("the visual scene registry loads");
-    let (mut ran, mut failed) = (0, 0);
+    let mut ran = 0;
+    let mut failures = Vec::new();
     for scene in all {
         let name = format!("scene {}", scene.name());
         if !wanted(&name) {
             continue;
         }
         ran += 1;
-        let result = on_small_stack(name.clone(), move || {
-            let scenario = scene.scenario();
-            let mut target = DriverTarget::new(HeadlessDriver::new(scenario.app()), scenario.app());
-            run(&scenario, &mut target)
-                .map(|_| ())
-                .map_err(|e| e.to_string())
-        });
-        if let Err(e) = result {
-            // The visual runner owns what a scene checks; the window was
-            // built, which is what this test is about.
-            failed += 1;
-            eprintln!("stack depth: {name}: a step failed (not a stack failure): {e}");
+        if let Err(e) = scene_on_small_stack(scene) {
+            failures.push(format!("{name}: {e}"));
         }
     }
     assert!(ran > 0 || filter().is_some(), "no example scene ran");
-    eprintln!(
-        "stack depth: {ran} example scenes on {} KB ({failed} with a failed step)",
-        stack() / 1024
+    assert!(
+        failures.is_empty(),
+        "{} of {ran} example scenes did not reach their final state on {} KB:\n{}",
+        failures.len(),
+        stack() / 1024,
+        failures.join("\n")
     );
+    eprintln!("stack depth: {ran} example scenes on {} KB", stack() / 1024);
+}
+
+/// A scene whose step fails does not pass the guard: the page it was
+/// meant to reach was never built, so its stack was never measured.
+#[test]
+fn a_scene_with_a_failing_step_fails_the_guard() {
+    let parsed = visual::scenes::parse(
+        "scene broken\n  focus label \"No such widget\"\n  expect-shown \"Count: 0\"\n",
+    )
+    .expect("the scene parses");
+    let (state, steps) = parsed.into_iter().next().expect("one scene");
+    let broken = visual::scenes::Scene {
+        example: "counter-rs",
+        state: Some(state),
+        steps,
+    };
+    assert!(scene_on_small_stack(broken).is_err());
+    // The same example with no steps reaches its (initial) state.
+    let fine = visual::scenes::Scene {
+        example: "counter-rs",
+        state: None,
+        steps: Vec::new(),
+    };
+    assert_eq!(scene_on_small_stack(fine), Ok(()));
+}
+
+/// A panic on a scene's thread is an error, not a pass.
+#[test]
+fn a_panic_on_the_scene_thread_fails_the_guard() {
+    let result = on_small_stack("panics".into(), || panic!("on purpose"));
+    assert_eq!(result, Err("on purpose".to_string()));
 }
