@@ -332,6 +332,29 @@ impl UiCore {
         Self::open_in(&self.inner, &window)
     }
 
+    /// Close `window` for a backend or a test driver that is going away,
+    /// and return the batch: its cleanups run, its widgets and then the
+    /// window go. Nobody is asked: neither its `on_close_requested` nor
+    /// [`WindowControls::closable`](crate::protocol::WindowControls::closable)
+    /// keeps it. Returns nothing for a window that is not open. For a
+    /// user's close, send [`Event::WindowCloseRequested`](crate::Event::WindowCloseRequested).
+    pub fn take_down_window(&self, window: WindowId) -> Vec<Mutation> {
+        self.contain(|| {
+            if !self.inner.borrow().running() {
+                return self.quit_batch();
+            }
+            let _dispatch = self.inner.borrow_mut().presentation.enter_dispatch();
+            let _current = CurrentWindowGuard::enter(Some(window));
+            if !self.close_window(window) {
+                // An ops client's window is the tree's alone.
+                let mut inner = self.inner.borrow_mut();
+                let removed = inner.tree.close_window(window);
+                inner.forget(removed);
+            }
+            self.finish()
+        })
+    }
+
     /// Choose whether the app quits when its last open window closes. The
     /// default is `true`.
     pub fn set_quit_on_last_window_closed(&self, quit: bool) {
@@ -444,12 +467,19 @@ impl UiCore {
             .collect();
         inner.presentation.park(dialogs);
         let stale = crate::view::presentation::window_closed(&mut *inner, window);
+        // A status item's popover closing is not the app's last window
+        // closing.
+        let transient = inner
+            .tree
+            .windows
+            .iter()
+            .any(|w| w.id == window && w.transient);
         let removed = inner.tree.close_window(window);
         inner.forget(removed);
         let _ = root;
         inner.windows.retain(|w| w.id != window);
         inner.pending_closes.retain(|w| *w != window);
-        if inner.tree.windows.is_empty() && inner.quit_on_last_window_closed {
+        if !transient && inner.tree.no_lasting_windows() && inner.quit_on_last_window_closed {
             inner.request_quit();
         }
         drop(inner);
@@ -490,7 +520,7 @@ impl UiCore {
             let removed = inner.tree.close_window(window);
             inner.forget(removed);
         }
-        if inner.tree.windows.is_empty() && inner.quit_on_last_window_closed {
+        if inner.tree.no_lasting_windows() && inner.quit_on_last_window_closed {
             inner.request_quit();
         }
     }

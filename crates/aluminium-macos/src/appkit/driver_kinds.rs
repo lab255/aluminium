@@ -2,12 +2,11 @@
 //! reopening, the clipboard and URLs, web views and log views.
 
 use std::cell::Cell;
-use std::collections::VecDeque;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use aluminium_core::inspect::DriverResult;
-use aluminium_core::protocol::{Icon, PointerButton, StatusItemId, WidgetId};
+use aluminium_core::protocol::{Icon, PointerButton, StatusItemId, WidgetId, WindowId};
 use std::ptr::NonNull;
 
 use block2::RcBlock;
@@ -26,18 +25,15 @@ use super::widget::NativeWidget;
 
 /// An armed answer to a status item menu: what to do while it is open (if
 /// anything), then the item to choose (`None` dismisses it).
-struct StatusMenuAnswer {
+pub(super) struct StatusMenuAnswer {
     during: Option<Box<dyn FnOnce()>>,
     path: Option<Vec<String>>,
     /// The test answers the menu itself.
     act: Option<Box<dyn FnMut() -> bool>>,
 }
 
-thread_local! {
-    /// Answers armed for the next status item menus, in order.
-    static STATUS_MENU_ANSWERS: std::cell::RefCell<VecDeque<StatusMenuAnswer>> =
-        const { std::cell::RefCell::new(VecDeque::new()) };
-}
+/// How long AppKit may take to finish a wheel's scroll.
+const WHEEL_REST: Duration = Duration::from_millis(250);
 
 impl MacosTestDriver {
     // ---- status items, quitting, reopening -------------------------------
@@ -66,12 +62,10 @@ impl MacosTestDriver {
     /// of the item to choose (submenus, then the item), or `None` to
     /// dismiss it. A menu opened with nothing armed is dismissed.
     pub fn respond_to_next_status_menu(&mut self, path: Option<Vec<String>>) {
-        STATUS_MENU_ANSWERS.with(|a| {
-            a.borrow_mut().push_back(StatusMenuAnswer {
-                during: None,
-                path,
-                act: None,
-            })
+        self.status_menu_answers.push_back(StatusMenuAnswer {
+            during: None,
+            path,
+            act: None,
         });
     }
 
@@ -85,12 +79,10 @@ impl MacosTestDriver {
         path: Option<Vec<String>>,
         during: impl FnOnce() + 'static,
     ) {
-        STATUS_MENU_ANSWERS.with(|a| {
-            a.borrow_mut().push_back(StatusMenuAnswer {
-                during: Some(Box::new(during)),
-                path,
-                act: None,
-            })
+        self.status_menu_answers.push_back(StatusMenuAnswer {
+            during: Some(Box::new(during)),
+            path,
+            act: None,
         });
     }
 
@@ -99,12 +91,10 @@ impl MacosTestDriver {
     /// runs in the menu's tracking loop, every 50 ms, until it returns
     /// `true`; the menu then stays open until what `act` did closes it.
     pub fn act_on_next_status_menu(&mut self, act: impl FnMut() -> bool + 'static) {
-        STATUS_MENU_ANSWERS.with(|a| {
-            a.borrow_mut().push_back(StatusMenuAnswer {
-                during: None,
-                path: None,
-                act: Some(Box::new(act)),
-            })
+        self.status_menu_answers.push_back(StatusMenuAnswer {
+            during: None,
+            path: None,
+            act: Some(Box::new(act)),
         });
     }
 
@@ -113,8 +103,8 @@ impl MacosTestDriver {
         self.status_item(id)?.menu(self.mtm)
     }
 
-    /// The window and title of the alert with no window on screen
-    /// (`ShowAppAlert`), if one is.
+    /// The window and title of the alert on screen that blocks the whole
+    /// app (one with no window, or a `BlockApp` one), if one is.
     pub fn app_alert(&self) -> Option<(Retained<objc2_app_kit::NSWindow>, String)> {
         self.shared.app_alert()
     }
@@ -123,9 +113,25 @@ impl MacosTestDriver {
     /// click does.
     pub fn press_app_alert_button(&mut self, title: &str) -> DriverResult {
         let (window, _) = self.app_alert().ok_or("no app alert is on screen")?;
+        self.press_panel_button(&window, title)
+    }
+
+    /// The `NonBlocking` alerts on screen: each one's window (`None` with
+    /// none), its panel and its title.
+    pub fn notices(&self) -> Vec<(Option<WindowId>, Retained<objc2_app_kit::NSWindow>, String)> {
+        self.shared.notices()
+    }
+
+    /// Press the button titled `title` of the alert in `window` (see
+    /// [`notices`](Self::notices)), as a click does.
+    pub fn press_panel_button(
+        &mut self,
+        window: &objc2_app_kit::NSWindow,
+        title: &str,
+    ) -> DriverResult {
         let content = window.contentView().ok_or("the alert has no content")?;
         let button = find_button(&content, title)
-            .ok_or_else(|| format!("no button {title:?} in the app alert"))?;
+            .ok_or_else(|| format!("no button {title:?} in the alert"))?;
         // SAFETY: a button's own click, on the main thread.
         unsafe { button.performClick(None) };
         self.pump_slice(Duration::from_millis(50));
@@ -182,8 +188,9 @@ impl MacosTestDriver {
         let menu = item.menu(self.mtm);
         let opened = Rc::new(Cell::new(false));
         let timer = menu.as_ref().map(|menu| {
-            let answer = STATUS_MENU_ANSWERS
-                .with(|a| a.borrow_mut().pop_front())
+            let answer = self
+                .status_menu_answers
+                .pop_front()
                 .unwrap_or(StatusMenuAnswer {
                     during: None,
                     path: None,
@@ -365,6 +372,38 @@ impl MacosTestDriver {
             .map(|s| s.to_string())
     }
 
+    /// Whether web view `id` is loading a page, as WebKit reports it.
+    pub fn web_view_loading(&self, id: WidgetId) -> Option<bool> {
+        let view = self.with_web_view(id)?;
+        // SAFETY: a plain property read on the main thread.
+        Some(unsafe { view.isLoading() })
+    }
+
+    /// How many load failures web view `id` has reported.
+    pub fn web_view_failures_reported(&self, id: WidgetId) -> Option<u32> {
+        let st = self.shared.state.borrow();
+        match st.widgets.get(&id).map(|e| &e.widget) {
+            Some(NativeWidget::WebView(web)) => Some(web.failures_reported),
+            _ => None,
+        }
+    }
+
+    /// Stand `calm` in for the minute a page must have been up, loaded,
+    /// before the next end of its process begins a new row of restarts
+    /// (`None`: the minute again). For tests that cannot wait a minute.
+    pub fn set_web_view_calm(&mut self, calm: Option<Duration>) {
+        super::web_view::set_calm(calm);
+    }
+
+    /// How many navigations of web view `id`'s page the core refused.
+    pub fn web_view_navigations_refused(&self, id: WidgetId) -> Option<u32> {
+        let st = self.shared.state.borrow();
+        match st.widgets.get(&id).map(|e| &e.widget) {
+            Some(NativeWidget::WebView(web)) => Some(web.navigations_refused),
+            _ => None,
+        }
+    }
+
     /// The outermost view of web view `id` (the `WKWebView`).
     fn with_web_view(&self, id: WidgetId) -> Option<Retained<objc2_web_kit::WKWebView>> {
         let st = self.shared.state.borrow();
@@ -435,6 +474,50 @@ impl MacosTestDriver {
         let event = NSEvent::eventWithCGEvent(&cg).ok_or("no NSEvent for the scroll")?;
         scroll.scrollWheel(&event);
         self.pump_slice(Duration::from_millis(20));
+        Ok(())
+    }
+
+    /// Turn the mouse wheel `notches` (positive: up, towards the start)
+    /// with the pointer at `(x, y)` in `window`'s content (top-left
+    /// origin): wheel events with line deltas, as a mouse sends them,
+    /// delivered through the window's `sendEvent:` to the view its own hit
+    /// test finds there. Returns once the view is at rest (AppKit can
+    /// animate a wheel's scroll).
+    pub fn wheel(
+        &mut self,
+        window: aluminium_core::WindowId,
+        (x, y): (f32, f32),
+        notches: i32,
+    ) -> Result<(), String> {
+        let native = self
+            .window(window)
+            .ok_or_else(|| format!("no window {}", window.0))?;
+        // The core's coordinates are the root's (see `mouse_event`).
+        let root: Retained<NSView> = match self.shared.state.borrow().windows.get(&window) {
+            Some(entry) => entry.root.clone().into_super(),
+            None => native.contentView().ok_or("no content view")?,
+        };
+        let at = root.convertPoint_toView(super::context_menu::view_point(&root, x, y), None);
+        // CoreGraphics counts from the top of the screen with the menu bar.
+        let top = objc2_app_kit::NSScreen::screens(self.mtm)
+            .firstObject()
+            .ok_or("no screen")?
+            .frame()
+            .size
+            .height;
+        for _ in 0..notches.unsigned_abs() {
+            let lines = 3 * notches.signum();
+            let event =
+                CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Line, 1, lines, 0, 0)
+                    .ok_or("no scroll event")?;
+            // An `NSEvent` made from a `CGEvent` has no window, so its
+            // location is the one on the screen, and the window's hit test
+            // takes that for its own.
+            CGEvent::set_location(Some(&event), NSPoint::new(at.x, top - at.y));
+            let event = NSEvent::eventWithCGEvent(&event).ok_or("no NSEvent for the scroll")?;
+            native.sendEvent(&event);
+        }
+        self.run_for(WHEEL_REST);
         Ok(())
     }
 

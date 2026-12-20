@@ -533,10 +533,11 @@ impl ScenarioTarget for HeadlessTarget {
                 K::NumberInput => self.ui.commit_number(id, *value),
                 _ => return expect_kind(w, &[K::Slider, K::NumberInput], action),
             },
-            NativeAction::Step(up) => {
-                expect_kind(w, &[K::NumberInput], action)?;
-                self.ui.spin(id, *up);
-            }
+            NativeAction::Step(up) => match w.kind {
+                K::Slider => self.ui.step_slider(id, *up),
+                K::NumberInput => self.ui.spin(id, *up),
+                _ => return expect_kind(w, &[K::Slider, K::NumberInput], action),
+            },
             NativeAction::Select(index) if self.is_drop_down(id) => {
                 let (path, _) = self.open_drop_down(id, *index)?;
                 self.choose_in_drop_down(&path)?;
@@ -762,6 +763,10 @@ impl ScenarioTarget for HeadlessTarget {
         Ok(self.widget(id)?.chrome.posted_messages.clone())
     }
 
+    fn web_failures(&mut self, id: WidgetId, _at_least: u32) -> Result<u32, String> {
+        Ok(self.widget(id)?.chrome.failures)
+    }
+
     fn context_menu_items(&self, window: WindowId) -> Result<Option<Vec<String>>, String> {
         Ok(self
             .ui
@@ -816,6 +821,7 @@ impl ScenarioTarget for HeadlessTarget {
                 button_style: format!("{:?}", w.button_style),
                 indeterminate: w.indeterminate,
                 opacity: w.opacity,
+                scroll_bars: w.chrome.scroll_bars,
             },
         ))
     }
@@ -850,6 +856,7 @@ pub(crate) struct FieldValues {
     pub button_style: String,
     pub indeterminate: bool,
     pub opacity: f32,
+    pub scroll_bars: aluminium_core::protocol::ScrollBars,
 }
 
 /// `field` of a widget of `kind`: `None` where the field does not apply to
@@ -877,6 +884,9 @@ pub(crate) fn field_of(kind: WidgetKind, field: Field, v: FieldValues) -> Option
         Field::ButtonStyle => (kind == K::Button).then_some(v.button_style),
         Field::Indeterminate => (kind == K::ProgressBar).then(|| v.indeterminate.to_string()),
         Field::Opacity => (kind == K::Surface).then(|| opacity_text(v.opacity)),
+        Field::ScrollBars => {
+            matches!(kind, K::Scroll | K::TextArea).then(|| format!("{:?}", v.scroll_bars))
+        }
     }
 }
 

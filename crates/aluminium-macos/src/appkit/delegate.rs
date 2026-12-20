@@ -21,6 +21,7 @@ use objc2_foundation::{NSNotification, NSObject, NSObjectProtocol};
 
 use super::app::Shared;
 use super::text::{AluTextView, Settled};
+use super::toolbar::ToolbarDelegate;
 use super::widget::{NativeWidget, WidgetEntry};
 
 pub(super) struct DelegateIvars {
@@ -54,7 +55,7 @@ define_class!(
             let Some(shared) = self.ivars().shared.upgrade() else {
                 return;
             };
-            if shared.refuse_under_app_alert() {
+            if shared.refuse_action(sender) {
                 shared.restore_control_value(sender);
                 return;
             }
@@ -80,9 +81,9 @@ define_class!(
                         id,
                         value: switch.state() == NSControlStateValueOn,
                     },
-                    NativeWidget::Slider(slider) => Event::ValueChanged {
-                        id,
-                        value: slider.doubleValue(),
+                    NativeWidget::Slider(slider) => match slider.settle() {
+                        Some(value) => Event::ValueChanged { id, value },
+                        None => return, // still on the step it was on
                     },
                     // A text field's action fires on Enter.
                     NativeWidget::TextInput(_) | NativeWidget::SecureInput(_) => Event::Submitted { id },
@@ -144,7 +145,7 @@ define_class!(
                 (id, index, *selected, buttons.clone())
             };
             let (id, index, selected, buttons) = picked;
-            if shared.refuse_under_app_alert() {
+            if shared.refuse_action(sender) {
                 super::choice::reflect_radio_selection(&buttons, selected);
                 return;
             }
@@ -175,7 +176,7 @@ define_class!(
             let Some(shared) = self.ivars().shared.upgrade() else {
                 return;
             };
-            let refused = shared.refuse_under_app_alert();
+            let refused = shared.refuse_action(sender);
             let stepped = {
                 let st = shared.state.borrow();
                 if st.applying {
@@ -227,7 +228,7 @@ define_class!(
             let Some(shared) = self.ivars().shared.upgrade() else { return };
             let id = {
                 let st = shared.state.borrow();
-                if st.applying { return; }
+                if st.applying || st.timers_held { return; }
                 st.timer_by_ptr
                     .get(&(sender as *const AnyObject as usize))
                     .copied()
@@ -274,6 +275,13 @@ define_class!(
         // Quit menu item: ask the core to close every window; it responds
         // with `CloseWindow`s and a final `Quit`.
         // SAFETY: signature matches a standard `-(void)action:(id)sender`.
+        #[unsafe(method(aluActiveChanged:))]
+        fn alu_active_changed(&self, _notification: &NSNotification) {
+            if let Some(shared) = self.ivars().shared.upgrade() {
+                shared.level_notices();
+            }
+        }
+
         #[unsafe(method(aluQuit:))]
         fn alu_quit(&self, _sender: &AnyObject) {
             let Some(shared) = self.ivars().shared.upgrade() else {
@@ -310,7 +318,7 @@ define_class!(
             };
             // An edit no text view was asked about (a secure field's
             // editor, an assistive app setting a field's value).
-            if shared.refuse_under_app_alert() {
+            if shared.refuse_action(&object) {
                 shared.restore_text(&object);
                 return;
             }
@@ -551,7 +559,7 @@ define_class!(
             let Some(window) = id else {
                 return false.into();
             };
-            if shared.refuse_under_app_alert() {
+            if shared.refuse_input(Some(sender.retain())) {
                 return false.into();
             }
             // Closing drops the controller's reference to the window; keep
@@ -674,12 +682,15 @@ impl AluDelegate {
         if field.isKindOfClass(NSSecureTextField::class()) {
             return None;
         }
-        // This backend's fields have this object as their delegate.
+        // This backend's fields have this object as their delegate, and its
+        // toolbars' search fields their toolbar's.
         let delegate = field.delegate()?;
-        if !std::ptr::eq(
+        let ours = std::ptr::eq(
             Retained::as_ptr(&delegate).cast::<u8>(),
             (self as *const Self).cast::<u8>(),
-        ) {
+        );
+        let delegate: &AnyObject = (*delegate).as_ref();
+        if !ours && delegate.downcast_ref::<ToolbarDelegate>().is_none() {
             return None;
         }
         let editor = shared

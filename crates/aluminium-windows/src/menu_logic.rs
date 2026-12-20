@@ -174,6 +174,8 @@ pub(crate) fn item_at_path<'a>(menu: &'a NativeMenu, path: &[&str]) -> Option<&'
 pub(crate) struct CommandIds {
     first: u16,
     next: u16,
+    /// The first id past the tree's range.
+    end: u16,
     items: Vec<MenuItemId>,
 }
 
@@ -181,19 +183,25 @@ impl CommandIds {
     /// A fresh allocation starting at `first` (non-zero: `0` means "no
     /// command" to `TrackPopupMenuEx`).
     pub(crate) fn starting_at(first: u16) -> Self {
-        debug_assert!(first != 0);
+        Self::within(first..u16::MAX)
+    }
+
+    /// The same, with ids from `range` only.
+    pub(crate) fn within(range: std::ops::Range<u16>) -> Self {
+        debug_assert!(range.start != 0);
         CommandIds {
-            first,
-            next: first,
+            first: range.start,
+            next: range.start,
+            end: range.end,
             items: Vec::new(),
         }
     }
 
-    /// The command id for `item`, allocating one; `None` once the 16-bit
-    /// space is used up (the item is then shown but cannot be chosen).
+    /// The command id for `item`, allocating one; `None` once the range
+    /// is used up (the item is then shown but cannot be chosen).
     pub(crate) fn allocate(&mut self, item: MenuItemId) -> Option<u16> {
         let id = self.next;
-        if id == u16::MAX {
+        if id >= self.end {
             return None;
         }
         self.next += 1;
@@ -430,6 +438,10 @@ mod tests {
         assert_eq!(ids.command(MenuItemId(40)), Some(0x8000));
         assert_eq!(ids.item(0x7FFF), None);
         assert_eq!(ids.item(0x8002), None);
+        let mut two = CommandIds::within(5..7);
+        let given = [1, 2, 3].map(|id| two.allocate(MenuItemId(id)));
+        assert_eq!(given, [Some(5), Some(6), None]);
+
         let mut full = CommandIds::starting_at(u16::MAX - 1);
         assert!(full.allocate(MenuItemId(1)).is_some());
         assert_eq!(full.allocate(MenuItemId(2)), None);

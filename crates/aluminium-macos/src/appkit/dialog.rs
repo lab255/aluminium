@@ -6,11 +6,14 @@
 //!
 //! * a request waits while an earlier request for its window waits or is on
 //!   screen, as a sheet or app-modal ("one at a time per window, in
-//!   order");
+//!   order"), except that one that blocks does not wait for a
+//!   `NonBlocking` alert;
 //! * an app-modal request also waits while another app-modal dialog runs
 //!   (they nest otherwise); sheets on other windows do not wait for it.
 //!
-//! An app-modal dialog runs `runModal`, a nested loop in which events,
+//! A `Block` alert of a window is a sheet. The others, which are no
+//! sheets, are panels of their own: see `app_alert.rs`. An app-modal file
+//! panel runs `runModal`, a nested loop in which events,
 //! timers and posts keep reaching the core; a sheet begins and returns at
 //! once, and holds its window's place until AppKit has detached it, when
 //! its result is reported (see [`Shared::begin_sheet`]). Closing a dialog's
@@ -21,41 +24,44 @@
 //! `respond_to_next_file_dialog`); a timer in the run loop's common modes,
 //! which include the modal-panel mode, answers each dialog once it is on
 //! screen, through the dialog's own buttons where it can. A held alert
-//! (`hold_next_alert`) gets no answer: as a sheet it stays up until its
-//! window closes, so a test can read it back and capture it.
+//! (`hold_next_alert`) gets no answer: it stays up until its window closes
+//! (or the driver is dropped), so a test can read it back and capture it.
 
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::ptr::NonNull;
 use std::rc::{Rc, Weak};
 
-use super::app_alert::EventMonitor;
+use super::app_alert::{EventMonitor, PanelAlert};
 use aluminium_core::protocol::{
-    AlertButton, AlertStyle, ButtonRole, DialogPresentation, Event, FileDialogKind,
-    FileDialogOptions, FileDialogResult, Key, Modifiers, WindowId,
+    AlertBehavior, AlertButton, AlertStyle, AlertSuppression, ButtonRole, DialogPresentation,
+    Event, FileDialogKind, FileDialogOptions, FileDialogResult, Key, Modifiers, WindowId,
 };
 use block2::{RcBlock, StackBlock};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSAlert, NSAlertFirstButtonReturn, NSAlertStyle, NSApplication, NSButton, NSModalResponse,
-    NSModalResponseAbort, NSModalResponseOK, NSOpenPanel, NSSavePanel, NSWindow,
+    NSAlert, NSAlertFirstButtonReturn, NSAlertStyle, NSApplication, NSButton,
+    NSControlStateValueOff, NSControlStateValueOn, NSModalResponse, NSModalResponseAbort,
+    NSModalResponseOK, NSOpenPanel, NSSavePanel, NSWindow,
 };
 use objc2_foundation::{NSArray, NSRunLoop, NSRunLoopCommonModes, NSString, NSTimer, NSURL};
 
 use super::app::Shared;
 
-/// A queued `ShowAlert` or `ShowFileDialog`.
+/// A queued `ShowAlert`, `ShowAppAlert` or `ShowFileDialog`.
 pub(super) enum DialogRequest {
     Alert {
         id: u64,
-        window: WindowId,
+        /// `None` for a `ShowAppAlert`.
+        window: Option<WindowId>,
         style: AlertStyle,
         title: String,
         message: String,
         buttons: Vec<AlertButton>,
-        presentation: DialogPresentation,
+        behavior: AlertBehavior,
+        suppression: Option<AlertSuppression>,
     },
     File {
         id: u64,
@@ -63,32 +69,29 @@ pub(super) enum DialogRequest {
         kind: FileDialogKind,
         options: FileDialogOptions,
     },
-    /// A `ShowAppAlert`: an alert with no window (see `app_alert.rs`).
-    App {
-        id: u64,
-        style: AlertStyle,
-        title: String,
-        message: String,
-        buttons: Vec<AlertButton>,
-    },
 }
 
 impl DialogRequest {
     /// The window the dialog belongs to; `None` for an app alert.
     fn window(&self) -> Option<WindowId> {
         match self {
-            Self::Alert { window, .. } | Self::File { window, .. } => Some(*window),
-            Self::App { .. } => None,
+            Self::Alert { window, .. } => *window,
+            Self::File { window, .. } => Some(*window),
         }
     }
 
+    /// Whether it blocks nothing.
+    fn non_blocking(&self) -> bool {
+        matches!(self, Self::Alert { behavior, .. } if *behavior == AlertBehavior::NonBlocking)
+    }
+
     fn sheet(&self) -> bool {
-        let presentation = match self {
-            Self::Alert { presentation, .. } => *presentation,
-            Self::File { options, .. } => options.presentation,
-            Self::App { .. } => return false,
-        };
-        presentation == DialogPresentation::Sheet
+        match self {
+            Self::Alert {
+                window, behavior, ..
+            } => window.is_some() && *behavior == AlertBehavior::Block,
+            Self::File { options, .. } => options.presentation == DialogPresentation::Sheet,
+        }
     }
 }
 
@@ -106,16 +109,14 @@ pub(super) struct SheetUp {
     unanswered: Rc<Cell<bool>>,
     host: Retained<NSWindow>,
     answerer: Option<Answerer>,
-    /// An alert's buttons (an app alert over the sheet disables them).
+    /// An alert's buttons and checkbox (an app alert over the sheet disables them).
     pub(super) buttons: Vec<Retained<NSButton>>,
     _escape: Option<EventMonitor>,
 }
 
-/// The app-modal dialog running, if any.
+/// The app-modal file panel running, if any.
 pub(super) struct ModalUp {
     window: WindowId,
-    /// The alert's title; `None` for a file panel.
-    alert: Option<String>,
     silent: Rc<Cell<bool>>,
 }
 
@@ -130,22 +131,35 @@ pub(super) enum AlertAnswer {
     Dismiss,
     /// Press this key in the alert's window.
     Key(Key),
-    /// Leave the alert up, unanswered. Only a sheet can be held: an
-    /// app-modal alert would block the run loop, so it is ended with no
-    /// button.
+    /// Leave the alert up, unanswered.
     Hold,
 }
 
 /// What a dialog's result is reported as.
 enum Outcome {
-    Alert { id: u64, button: Option<usize> },
-    File { id: u64, paths: Vec<PathBuf> },
+    Alert {
+        id: u64,
+        button: Option<usize>,
+        suppressed: bool,
+    },
+    File {
+        id: u64,
+        paths: Vec<PathBuf>,
+    },
 }
 
 impl Outcome {
     fn event(self) -> Event {
         match self {
-            Self::Alert { id, button } => Event::AlertCompleted { id, button },
+            Self::Alert {
+                id,
+                button,
+                suppressed,
+            } => Event::AlertCompleted {
+                id,
+                button,
+                suppressed,
+            },
             Self::File { id, paths } => Event::FileDialogFinished(FileDialogResult::new(id, paths)),
         }
     }
@@ -244,6 +258,25 @@ fn alert_key_equivalent(index: usize, buttons: &[AlertButton]) -> &'static str {
     }
 }
 
+/// Whether the alert's "Don't ask again" checkbox is checked; `false` for
+/// an alert without one.
+pub(super) fn suppression_checked(alert: &NSAlert) -> bool {
+    alert.showsSuppressionButton()
+        && alert
+            .suppressionButton()
+            .is_some_and(|checkbox| checkbox.state() == NSControlStateValueOn)
+}
+
+/// What the user can press in an alert: its buttons and its checkbox, if
+/// it has one.
+pub(super) fn alert_controls(alert: &NSAlert) -> Vec<Retained<NSButton>> {
+    let mut controls = alert.buttons().to_vec();
+    if alert.showsSuppressionButton() {
+        controls.extend(alert.suppressionButton());
+    }
+    controls
+}
+
 fn has_cancel(buttons: &[AlertButton]) -> bool {
     buttons.iter().any(|b| b.role == ButtonRole::Cancel)
 }
@@ -255,7 +288,6 @@ fn native_answer(
     alert: &NSAlert,
     order: &[usize],
     cancellable: bool,
-    holdable: bool,
 ) -> Option<Answer> {
     match answer {
         AlertAnswer::Key(key) => Some(Answer::Key(key)),
@@ -268,16 +300,7 @@ fn native_answer(
             },
         ),
         // A held alert gets no answer and stays up.
-        AlertAnswer::Hold if holdable => None,
-        AlertAnswer::Hold => {
-            if cfg!(debug_assertions) {
-                eprintln!(
-                    "aluminium-macos test driver: an app-modal alert cannot be \
-                     held (it would block the run loop); dismissing it"
-                );
-            }
-            Some(Answer::End(NSModalResponseAbort))
-        }
+        AlertAnswer::Hold => None,
     }
 }
 
@@ -297,18 +320,36 @@ impl Shared {
             let Some(request) = self.next_ready_dialog() else {
                 return false;
             };
-            if let DialogRequest::App {
-                id,
-                style,
-                title,
-                message,
-                buttons,
-            } = request
-            {
-                self.present_app_alert(id, style, &title, &message, &buttons);
-                continue;
-            }
             let sheet = request.sheet();
+            let request = match request {
+                DialogRequest::Alert {
+                    id,
+                    window,
+                    style,
+                    title,
+                    message,
+                    buttons,
+                    behavior,
+                    suppression,
+                } if !sheet => {
+                    let alert = PanelAlert {
+                        id,
+                        owner: window,
+                        style,
+                        title,
+                        message,
+                        buttons,
+                        suppression,
+                    };
+                    if behavior == AlertBehavior::NonBlocking {
+                        self.present_notice(alert);
+                    } else {
+                        self.present_app_alert(alert);
+                    }
+                    continue;
+                }
+                other => other,
+            };
             let Some(built) = self.build_dialog(request) else {
                 continue; // its window closed
             };
@@ -325,7 +366,7 @@ impl Shared {
     /// Take the first queued request that is ready.
     fn next_ready_dialog(&self) -> Option<DialogRequest> {
         let mut st = self.state.borrow_mut();
-        // An app alert (no window) is app-modal: nothing else is presented
+        // An app alert is app-modal: nothing else is presented
         // while it is up. It waits for the app-modal dialog running, if
         // any; sheets on windows do not hold it back.
         if st.app_alert.is_some() {
@@ -334,8 +375,26 @@ impl Shared {
         let modal_window = st.modal_up.as_ref().map(|modal| modal.window);
         let mut blocked = Vec::new();
         let mut app_blocked = false;
+        // Where a `NonBlocking` alert waits already.
+        let mut noticed: Vec<Option<WindowId>> = Vec::new();
         let mut ready = None;
         for (index, request) in st.pending_dialogs.iter().enumerate() {
+            if request.non_blocking() {
+                // It waits for every dialog of its window before it; none
+                // that blocks waits for it.
+                let owner = request.window();
+                let busy = modal_window.is_some()
+                    || owner.is_some_and(|w| blocked.contains(&w) || st.sheets_up.contains_key(&w))
+                    || (owner.is_none() && app_blocked)
+                    || noticed.contains(&owner)
+                    || st.notices.iter().any(|up| up.owner == owner);
+                if busy {
+                    noticed.push(owner);
+                    continue;
+                }
+                ready = Some(index);
+                break;
+            }
             let Some(window) = request.window() else {
                 // App alerts go in order, once no app-modal dialog runs.
                 if st.modal_up.is_some() || app_blocked {
@@ -367,7 +426,6 @@ impl Shared {
     /// `None` when its window is no longer open.
     fn build_dialog(&self, request: DialogRequest) -> Option<Built> {
         let window = request.window()?;
-        let sheet = request.sheet();
         let (mtm, host) = {
             let st = self.state.borrow();
             (st.mtm, st.windows.get(&window)?.window.clone())
@@ -379,21 +437,27 @@ impl Shared {
                 title,
                 message,
                 buttons,
+                suppression,
                 ..
             } => {
                 let (alert, order, answer) =
-                    self.build_alert(mtm, style, &title, &message, &buttons, sheet);
+                    self.build_alert(mtm, style, &title, &message, &buttons, suppression.as_ref());
                 let answerer: Answerer = {
                     let (alert, order) = (alert.clone(), order.clone());
                     let cancellable = has_cancel(&buttons);
-                    Rc::new(move |answer| native_answer(answer, &alert, &order, cancellable, sheet))
+                    Rc::new(move |answer| native_answer(answer, &alert, &order, cancellable))
                 };
+                let read = alert.clone();
                 let finish = Box::new(move |response: NSModalResponse| {
                     let native = response - NSAlertFirstButtonReturn;
                     let button = usize::try_from(native)
                         .ok()
                         .and_then(|native| order.get(native).copied());
-                    Outcome::Alert { id, button }
+                    Outcome::Alert {
+                        id,
+                        button,
+                        suppressed: suppression_checked(&read),
+                    }
                 });
                 Some(Built {
                     window,
@@ -490,15 +554,12 @@ impl Shared {
                     escapes: false,
                 })
             }
-            // Presented by `present_app_alert`, never built here.
-            DialogRequest::App { .. } => None,
         }
     }
 
     /// An `NSAlert` for `buttons` in AppKit's order, with the driver's
     /// armed answer: the alert, the order (native position to index into
-    /// `buttons`) and the answer. A `holdable` alert (a sheet, or an app
-    /// alert, neither of which blocks the run loop) can be held up.
+    /// `buttons`) and the answer.
     pub(super) fn build_alert(
         &self,
         mtm: MainThreadMarker,
@@ -506,7 +567,7 @@ impl Shared {
         title: &str,
         message: &str,
         buttons: &[AlertButton],
-        holdable: bool,
+        suppression: Option<&AlertSuppression>,
     ) -> (Retained<NSAlert>, Vec<usize>, Option<Answer>) {
         let alert = NSAlert::new(mtm);
         alert.setMessageText(&NSString::from_str(title));
@@ -516,6 +577,16 @@ impl Shared {
             AlertStyle::Critical => NSAlertStyle::Critical,
             _ => NSAlertStyle::Informational,
         });
+        if let Some(suppression) = suppression {
+            alert.setShowsSuppressionButton(true);
+            if let Some(checkbox) = alert.suppressionButton() {
+                checkbox.setTitle(&NSString::from_str(&suppression.title));
+                checkbox.setState(match suppression.checked {
+                    true => NSControlStateValueOn,
+                    false => NSControlStateValueOff,
+                });
+            }
+        }
         let order = native_order(buttons);
         for &index in &order {
             let button = &buttons[index];
@@ -531,24 +602,25 @@ impl Shared {
         let cancellable = has_cancel(buttons);
         let answer = self
             .take_alert_answer()
-            .and_then(|answer| native_answer(answer, &alert, &order, cancellable, holdable));
+            .and_then(|answer| native_answer(answer, &alert, &order, cancellable));
         if self.state.borrow().test_driver {
             self.state.borrow_mut().last_alert = Some(alert.clone());
         }
         (alert, order, answer)
     }
 
-    /// The titles of the alerts on screen for `window`: its sheet's and
-    /// the app-modal one's, front first.
+    /// The titles of the alerts on screen for `window`: the app-modal
+    /// one's, its sheet's and the `NonBlocking` one's, front first.
     pub(super) fn alert_titles(&self, window: WindowId) -> Vec<String> {
         let st = self.state.borrow();
-        let modal = st
-            .modal_up
-            .as_ref()
-            .filter(|up| up.window == window)
-            .and_then(|up| up.alert.clone());
+        let app = st.app_alert.as_ref().filter(|up| up.owner == Some(window));
         let sheet = st.sheets_up.get(&window).and_then(|up| up.alert.clone());
-        modal.into_iter().chain(sheet).collect()
+        let notices = st.notices.iter().filter(|up| up.owner == Some(window));
+        let app = app.map(|up| up.title.clone());
+        app.into_iter()
+            .chain(sheet)
+            .chain(notices.map(|up| up.title.clone()))
+            .collect()
     }
 
     fn take_alert_answer(&self) -> Option<AlertAnswer> {
@@ -579,6 +651,7 @@ impl Shared {
             .values()
             .any(|up| up.armed && !up.unanswered.get())
             || st.app_alert.as_ref().is_some_and(|up| up.armed())
+            || st.notices.iter().any(|up| up.armed())
             || st.alert_reports > 0
     }
 
@@ -624,7 +697,6 @@ impl Shared {
             }
             st.modal_up = Some(ModalUp {
                 window: built.window,
-                alert: built.dialog.alert_title(),
                 silent: silent.clone(),
             });
             // The nested loop may quit the core (see `stop_event_loop`).
@@ -634,14 +706,10 @@ impl Shared {
             .answer
             .clone()
             .map(|answer| answer_dialog(built.dialog.window(), DialogHost::Modal, answer));
-        let mtm = self.state.borrow().mtm;
-        let _escape = built.escapes.then(|| {
-            self.escape_monitor(&built.dialog.window(), move || {
-                NSApplication::sharedApplication(mtm).stopModalWithCode(NSModalResponseAbort)
-            })
-        });
         let response = match &built.dialog {
-            Dialog::Alert(alert) => alert.runModal(),
+            // Never an alert: one that blocks the app is a panel of its
+            // own (`present_app_alert`).
+            Dialog::Alert(_) => NSModalResponseAbort,
             Dialog::Panel(panel) => panel.runModal(),
         };
         if let Some(timer) = timer {
@@ -708,9 +776,11 @@ impl Shared {
                         st.sheets_up.remove(&window);
                     }
                 }
+                shared.remember_control_values();
                 if ended.get() || shared.state.borrow().quit {
                     return;
                 }
+                shared.report_hovers();
                 shared.dispatch(finish(response).event());
             });
         });
@@ -724,7 +794,7 @@ impl Shared {
             )
         });
         let buttons = match &built.dialog {
-            Dialog::Alert(alert) => alert.buttons().to_vec(),
+            Dialog::Alert(alert) => alert_controls(alert),
             Dialog::Panel(_) => Vec::new(),
         };
         let escape = built.escapes.then(|| {
@@ -756,6 +826,7 @@ impl Shared {
             },
         );
         drop(st);
+        self.remember_control_values();
         match &built.dialog {
             Dialog::Alert(alert) => {
                 alert.beginSheetModalForWindow_completionHandler(&built.host, Some(&handler))
@@ -768,7 +839,7 @@ impl Shared {
 
     /// The window `id` is closing (`host` is its native window): end its
     /// dialog silently and drop its queued requests.
-    pub(super) fn close_dialogs_of(&self, id: WindowId, host: &NSWindow) {
+    pub(super) fn close_dialogs_of(self: &Rc<Self>, id: WindowId, host: &NSWindow) {
         let (sheet, modal) = {
             let mut st = self.state.borrow_mut();
             st.pending_dialogs
@@ -781,6 +852,7 @@ impl Shared {
                 .map(|up| up.silent.clone());
             (sheet, modal)
         };
+        self.close_panels_of(id);
         if let Some(up) = sheet {
             up.silent.set(true);
             if let Some(timer) = &up.answer {
@@ -904,8 +976,8 @@ pub(super) enum DialogHost {
     /// A sheet on this window,
     /// with the flag set when a key left it up.
     Sheet(Retained<NSWindow>, Rc<Cell<bool>>),
-    /// An app alert (no window, `app_alert.rs`): up while its window is
-    /// visible, ended by calling `end` with the response.
+    /// An alert in a panel of its own (`app_alert.rs`): up while its
+    /// window is visible, ended by calling `end` with the response.
     App(Rc<dyn Fn(NSModalResponse)>),
 }
 

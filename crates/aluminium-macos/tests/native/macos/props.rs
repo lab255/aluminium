@@ -1,21 +1,29 @@
 //! The presentation props: `ButtonStyle`, `ControlSize`, and a label's
 //! `LineLimit`, `Truncation` and `Selectable`.
 
-use aluminium_core::inspect::BackendTestDriver;
+use std::collections::HashMap;
+
+use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::{Mutation, Prop};
-use aluminium_core::{WidgetKind, WindowId};
+use aluminium_core::{ButtonRole, Rect, WidgetId, WidgetKind, WindowId};
+use aluminium_macos::MacosTestDriver;
 
 use objc2::rc::Retained;
+use objc2::{sel, MainThreadOnly};
 use objc2_app_kit::{
     NSBorderType, NSButton, NSColor, NSControl, NSControlSize, NSFocusRingType, NSLineBreakMode,
     NSScrollView, NSTextField, NSTextView, NSView,
 };
-use objc2_foundation::NSObjectProtocol;
+use objc2_foundation::{NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
 
-use super::common::{driver, find_text, only, SETTLE};
+use super::common::{driver, find_text, force_appearance, make_key, only, QUIET, SETTLE};
 
 pub const TESTS: &[(&str, fn())] = &[
+    (
+        "props::prominent_and_destructive_buttons_are_filled_and_readable",
+        prominent_and_destructive_buttons_are_filled_and_readable,
+    ),
     (
         "props::radio_rows_fit_their_control_size_when_built_and_rebuilt",
         radio_rows_fit_their_control_size_when_built_and_rebuilt,
@@ -339,4 +347,189 @@ fn a_surface_change_never_frames_a_borderless_editor() {
         "still borderless after the surface changed"
     );
     assert!(!field.drawsBackground());
+}
+
+/// The fill and the text of a button as drawn: the colour of most of its
+/// inner pixels, and the one furthest from it.
+fn fill_and_text(driver: &MacosTestDriver, id: WidgetId) -> ([f64; 3], [f64; 3]) {
+    fill_and_text_in(driver, driver.snapshot(id).unwrap().frame)
+}
+
+/// The same of whatever button is drawn in `frame`.
+fn fill_and_text_in(driver: &MacosTestDriver, frame: Rect) -> ([f64; 3], [f64; 3]) {
+    let capture = driver.capture_window(WindowId(1)).expect("a capture");
+    let scale = capture.width as f32 / {
+        let window = driver.window(WindowId(1)).unwrap();
+        window.contentView().unwrap().bounds().size.width as f32
+    };
+    let px = |v: f32| (v * scale).round() as usize;
+    let mut counts: HashMap<[u8; 3], usize> = HashMap::new();
+    for y in px(frame.y + 4.0)..px(frame.y + frame.height - 4.0) {
+        for x in px(frame.x + 6.0)..px(frame.x + frame.width - 6.0) {
+            let i = (y * capture.width as usize + x) * 4;
+            let p = &capture.rgba[i..i + 3];
+            *counts.entry([p[0], p[1], p[2]]).or_default() += 1;
+        }
+    }
+    let unit = |c: [u8; 3]| c.map(|v| f64::from(v) / 255.0);
+    let (&fill, _) = counts.iter().max_by_key(|(_, n)| **n).expect("pixels");
+    let text = counts
+        .keys()
+        .copied()
+        .max_by(|a, b| {
+            let contrast = |c: &[u8; 3]| contrast(unit(*c), unit(fill));
+            contrast(a).total_cmp(&contrast(b))
+        })
+        .unwrap();
+    (unit(fill), unit(text))
+}
+
+/// WCAG contrast of two sRGB colours.
+fn contrast(a: [f64; 3], b: [f64; 3]) -> f64 {
+    let luminance = |c: [f64; 3]| {
+        let [r, g, b] = c.map(|v| {
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        });
+        0.2126 * r + 0.7152 * g + 0.0722 * b
+    };
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// How far apart two colours are, in their furthest channel.
+fn apart(a: [f64; 3], b: [f64; 3]) -> f64 {
+    (0..3).map(|i| (a[i] - b[i]).abs()).fold(0.0, f64::max)
+}
+
+/// What a user sees, read from the drawn window. In the key window a
+/// prominent button has the fill and the text of AppKit's own default
+/// button, whatever the user's accent colour (on yellow the text is black),
+/// and a destructive one is red: its text, or the fill of a prominent one.
+/// Disabled, they look like any other disabled button, whose title can
+/// still be made out, and enabling them brings the colour back. In a window
+/// that is not key they look like any other button. (The fill used
+/// to be the pale blue of selected text, under dark text, and
+/// `hasDestructiveAction` alone changes nothing outside an alert.)
+fn prominent_and_destructive_buttons_are_filled_and_readable() {
+    let app = App::new().window(
+        Window::new("Tints", || {
+            let on = signal(true);
+            let button = move |text: &str| Button::new(text).enabled(move || on.get());
+            Column::new()
+                .align(Align::Start)
+                .padding(16.0)
+                .gap(8.0)
+                .child(button("Standard"))
+                .child(button("Prominent").button_style(ButtonStyle::Prominent))
+                .child(button("Delete").role(ButtonRole::Destructive))
+                .child(
+                    button("Delete all")
+                        .role(ButtonRole::Destructive)
+                        .button_style(ButtonStyle::Prominent),
+                )
+                .child(Button::new("Switch").on_click(move || on.update(|on| *on = !*on)))
+                .into()
+        })
+        .size(240.0, 260.0),
+    );
+    let app = app.window(Window::new("Other", || Text::new("key").into()).size(200.0, 100.0));
+    let mut driver = driver(app);
+    let names = ["Standard", "Prominent", "Delete", "Delete all"];
+    let ids = names.map(|name| find_text(&driver, name));
+    let styles = |driver: &MacosTestDriver| ids.map(|id| driver.button_style(id).unwrap());
+    let expected = [
+        ButtonStyle::Bordered,
+        ButtonStyle::Prominent,
+        ButtonStyle::Bordered,
+        ButtonStyle::Prominent,
+    ];
+    if !button(driver.view(ids[0]).unwrap()).respondsToSelector(sel!(setTintProminence:)) {
+        return; // before macOS 26: `button_styles_set_the_bezel_and_tint`
+    }
+    let white = [1.0; 3];
+    // AppKit's own primary button, in the same window: a default button.
+    let reference = {
+        let content = driver.window(WindowId(1)).unwrap().contentView().unwrap();
+        // SAFETY: no target or action.
+        let native = unsafe {
+            NSButton::buttonWithTitle_target_action(
+                &NSString::from_str("Prominent"),
+                None,
+                None,
+                content.mtm(),
+            )
+        };
+        native.setKeyEquivalent(&NSString::from_str("\r"));
+        let ours = driver.snapshot(ids[1]).unwrap().frame;
+        // Beside ours, at its size.
+        native.setFrame(NSRect::new(
+            NSPoint::new(f64::from(ours.x + ours.width) + 16.0, f64::from(ours.y)),
+            NSSize::new(f64::from(ours.width), f64::from(ours.height)),
+        ));
+        content.addSubview(&native);
+        Rect::new(ours.x + ours.width + 16.0, ours.y, ours.width, ours.height)
+    };
+    for name in ["NSAppearanceNameAqua", "NSAppearanceNameDarkAqua"] {
+        let window = make_key(&mut driver, WindowId(1));
+        force_appearance(&window, name);
+        driver.run_for(QUIET);
+        let look = |driver: &MacosTestDriver| ids.map(|id| fill_and_text(driver, id));
+        assert!(window.isKeyWindow(), "{name}: the window is key");
+
+        let [standard, prominent, delete, delete_all] = look(&driver);
+        let native = fill_and_text_in(&driver, reference);
+        assert!(
+            apart(prominent.0, native.0) < 0.02 && apart(prominent.1, native.1) < 0.02,
+            "{name}: {prominent:?}, AppKit's own is {native:?}"
+        );
+        assert!(
+            apart(native.0, standard.0) > 0.2,
+            "{name}: the reference is drawn as a primary button: {native:?}"
+        );
+        let red = |c: [f64; 3]| c[0] > 0.8 && c[1] < 0.5 && c[2] < 0.5;
+        assert!(red(delete.1), "{name}: Delete's text is {:?}", delete.1);
+        assert!(
+            red(delete_all.0) && apart(delete_all.1, white) < 0.12,
+            "{name}: a prominent Delete is {delete_all:?}"
+        );
+        assert!(
+            contrast(standard.0, standard.1) > 4.5,
+            "{name}: {standard:?}"
+        );
+        assert_eq!(styles(&driver), expected, "{name}");
+
+        driver.perform(find_text(&driver, "Switch"), NativeAction::Click);
+        driver.run_for(QUIET);
+        let disabled = look(&driver);
+        for (what, look) in names.iter().zip(disabled) {
+            assert!(
+                apart(look.0, disabled[0].0) < 0.02 && contrast(look.0, look.1) > 1.5,
+                "{name}: {what} disabled is {look:?}, a standard button {:?}",
+                disabled[0]
+            );
+        }
+        assert_eq!(styles(&driver), expected, "{name}, disabled");
+        driver.perform(find_text(&driver, "Switch"), NativeAction::Click);
+        driver.run_for(QUIET);
+        assert_eq!(
+            look(&driver),
+            [standard, prominent, delete, delete_all],
+            "{name}: enabled again"
+        );
+
+        make_key(&mut driver, WindowId(2));
+        driver.run_for(QUIET);
+        assert!(!window.isKeyWindow(), "{name}: the window is not key");
+        let idle = look(&driver);
+        for (what, look) in names.iter().zip(idle) {
+            assert!(
+                apart(look.0, idle[0].0) < 0.02 && contrast(look.0, look.1) > 4.5,
+                "{name}: {what} in a window that is not key is {look:?}"
+            );
+        }
+    }
 }

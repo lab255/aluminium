@@ -291,7 +291,7 @@ fn an_interrupted_corner_animation_continues_from_where_it_is() {
     let start = shape(&mask);
     change(&mut driver, CornerRadii::new(30.0, 2.0, 30.0, 2.0));
     let target = shape(&mask);
-    driver.pump(std::time::Duration::from_millis(300));
+    driver.run_for(std::time::Duration::from_millis(300));
     change(&mut driver, CornerRadii::new(12.0, 10.0, 10.0, 10.0));
     // SAFETY: the key names the mask's own path animation; it is only read.
     let animation = unsafe { mask.animationForKey(&NSString::from_str("path")) }

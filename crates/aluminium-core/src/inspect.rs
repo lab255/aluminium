@@ -196,7 +196,8 @@ pub enum NativeAction {
     Toggle,
     /// Move a slider, or type and commit a number-input value.
     SetValue(f64),
-    /// Click a number input's up (`true`) or down (`false`) arrow.
+    /// Click a number input's up (`true`) or down (`false`) arrow, or press
+    /// the arrow key that moves a slider with a `Prop::Step` by one.
     Step(bool),
     /// Pick an option in a select or radio group.
     Select(usize),

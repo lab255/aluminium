@@ -1,0 +1,10 @@
+platform accent #0078D4
+window 1 "Counter" 360x220
+  Scroll #1 [0,0 360x220]
+    Label #2 "0" [168,53 25x53]
+    Surface #3 [102,136 41x32]
+      Label #4 "−1" [12,6 17x19]
+    Surface #5 [151,136 59x32] disabled
+      Label #6 "Reset" [12,6 35x19]
+    Surface #7 [218,136 41x32]
+      Label #8 "+1" [12,6 17x19]

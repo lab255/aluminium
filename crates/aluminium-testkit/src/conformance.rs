@@ -557,6 +557,7 @@ pub fn scenarios() -> Vec<Scenario> {
         tooltips(),
         line_limit(),
         truncation(),
+        list_rows(),
         selectable(),
         ime_commit(),
         ime_tab(),
@@ -584,6 +585,7 @@ pub fn scenarios() -> Vec<Scenario> {
         surface_roles(),
         split_view(),
         web_view(),
+        web_view_failure(),
         log_view(),
         window_insets(),
         toolbar(),
@@ -594,8 +596,12 @@ pub fn scenarios() -> Vec<Scenario> {
         open_url_intercepted(),
         scroll_to_visible(),
         accessibility_states(),
+        tab_bar(),
         backdrop(),
         pointer_scrolled(),
+        // Phase 5b-5: typed overrides.
+        slider_steps(),
+        no_standard_menu_bar(),
         pointer_split_pane(),
         menu_item_state(),
         context_menu_closed_by_rebuild(),
@@ -604,6 +610,11 @@ pub fn scenarios() -> Vec<Scenario> {
         themed_select(),
         window_focus(),
         app_alert(),
+        // Phase 5b-7: popovers.
+        popover_in_scroll(),
+        popover_focus_return(),
+        // Phase 5d-1: the scroll bar presentation.
+        scroll_bars(),
     ]
     .into_iter()
     .chain(
@@ -1434,6 +1445,59 @@ fn truncation() -> Scenario {
     .expect_field("Not truncated", Field::Truncation, Some("None"))
 }
 
+/// List rows whose title and subtitle are far longer than the window: both
+/// keep to one line and end in an ellipsis, and the row's button is whole,
+/// inside the window and pressable with the pointer. A row that asks for
+/// every line of its subtitle still keeps its button.
+fn list_rows() -> Scenario {
+    use aluminium_core::components::{List, ListRow};
+    const LONG: &str = "Copied 1,204 files to the backup drive, skipped 18 that were open in \
+                        another app, and left 3 for you to look at because their names differ \
+                        only in case, which the drive cannot store side by side in one folder";
+    Scenario::new("list-rows", || {
+        App::new().window(
+            Window::new("List rows", || {
+                let pressed = signal("nothing".to_string());
+                Column::new()
+                    .child(Text::dynamic(move || format!("pressed {}", pressed.get())))
+                    .child(List::new(
+                        || vec!["one", "all"],
+                        |id| *id,
+                        move |id| {
+                            let id = *id;
+                            ListRow::new(format!("{id}: {LONG}"))
+                                .subtitle(format!("{id} detail: {LONG}"))
+                                .subtitle_lines(if id == "all" { 0 } else { 1 })
+                                .accessory(
+                                    Button::new(format!("Open {id}"))
+                                        .on_click(move || pressed.set(id.to_string())),
+                                )
+                        },
+                    ))
+                    .into()
+            })
+            .size(420.0, 320.0),
+        )
+    })
+    .expect_field(format!("one: {LONG}").as_str(), Field::LineLimit, Some("1"))
+    .expect_field(
+        format!("one detail: {LONG}").as_str(),
+        Field::Truncation,
+        Some("End"),
+    )
+    .expect_field(
+        format!("all detail: {LONG}").as_str(),
+        Field::LineLimit,
+        Some("0"),
+    )
+    .expect_pointer_in_view("Open one")
+    .expect_pointer_in_view("Open all")
+    .click("Open one")
+    .expect_shown("pressed one")
+    .click("Open all")
+    .expect_shown("pressed all")
+}
+
 /// `Selectable` labels, read back, including after the text changes.
 fn selectable() -> Scenario {
     Scenario::new("selectable", || {
@@ -2232,6 +2296,7 @@ fn split_view() -> Scenario {
 /// `WebViewTitleChanged`, `WebViewMessage` and `PostWebMessage`.
 /// A page every web engine loads without the network.
 const PAGE: &str = "about:blank?page";
+const SECOND_PAGE: &str = "about:blank?second";
 
 fn web_view() -> Scenario {
     Scenario::new("web-view", || {
@@ -2274,6 +2339,111 @@ fn web_view() -> Scenario {
     .click("Post")
     // The page received the app's message.
     .expect_web_messages(Locator::nth(WidgetKind::WebView, 0), &["hello page"])
+}
+
+/// `MaxRestarts`, `WebViewLoadFailed` and `ReloadWebView`: a page whose
+/// host does not exist is reported, the page before it stays usable, a
+/// reload after the failure tries that address again, and a reload of a
+/// page that loaded is no failure.
+fn web_view_failure() -> Scenario {
+    let web = || Locator::nth(WidgetKind::WebView, 0);
+    Scenario::new("web-view-failure", || {
+        window("Web", || {
+            let (last, failures) = (signal(String::from("none")), signal(0));
+            let handle = WebViewHandle::new();
+            let h = handle.clone();
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(Text::dynamic(move || {
+                    format!("failed {} at {}", failures.get(), last.get())
+                }))
+                .child(Button::new("Reload").on_click(move || {
+                    h.reload();
+                }))
+                .child(
+                    WebView::new("about:blank")
+                        .on_navigated(move |url| last.set(url))
+                        .on_load_failed(move |_| failures.update(|n| *n += 1))
+                        .max_restarts(1)
+                        .handle(&handle)
+                        .height(200.0),
+                )
+                .into()
+        })
+    })
+    .web_navigate(web(), PAGE)
+    .expect_shown(&format!("failed 0 at {PAGE}"))
+    .web_navigate(web(), "https://aluminium.invalid/")
+    .expect_web_failures(web(), 1)
+    .expect_shown(&format!("failed 1 at {PAGE}"))
+    // A reload loads the failed address again, which fails again: a real
+    // engine reports it later, so the click's step waits for it before
+    // its tree is compared with the reference's.
+    .click_awaiting_web_failures("Reload", web(), 2)
+    .expect_web_failures(web(), 2)
+    .expect_shown(&format!("failed 2 at {PAGE}"))
+    .web_navigate(web(), SECOND_PAGE)
+    .expect_shown(&format!("failed 2 at {SECOND_PAGE}"))
+    // A page that loaded reloads with no failure (the count stays).
+    .click_awaiting_web_failures("Reload", web(), 2)
+    .expect_web_failures(web(), 2)
+    .expect_shown(&format!("failed 2 at {SECOND_PAGE}"))
+}
+
+/// `Step` on a slider: a value between two steps goes to the nearer, and
+/// the slider's own increment is one step, up to the end of the range.
+fn slider_steps() -> Scenario {
+    let slider = || Locator::nth(WidgetKind::Slider, 0);
+    let level = || Locator::test_id("level");
+    Scenario::new("slider-steps", || {
+        window("Steps", || {
+            let level = signal(0.0);
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(Text::dynamic(move || format!("level {}", level.get())).test_id("level"))
+                .child(Slider::new(0.0, 100.0).step(30.0).bind(level))
+                .into()
+        })
+    })
+    .set_value(slider(), 40.0)
+    .expect_text(level(), "level 30")
+    .spin(slider(), true)
+    .expect_text(level(), "level 60")
+    .set_value(slider(), 88.0)
+    .expect_text(level(), "level 90")
+    .spin(slider(), true)
+    .expect_text(level(), "level 100")
+    .spin(slider(), false)
+    .expect_text(level(), "level 90")
+}
+
+/// `SetStandardMenuBar`: without the platform's standard menu bar, the
+/// app's own works as it does with it.
+fn no_standard_menu_bar() -> Scenario {
+    Scenario::new("no-standard-menu-bar", || {
+        let saved = signal(0);
+        App::new()
+            .standard_menu_bar(StandardMenuBar::None)
+            .window(
+                Window::new("Menus", move || {
+                    Column::new()
+                        .padding(16.0)
+                        .child(Text::dynamic(move || format!("saved {}", saved.get())))
+                        .into()
+                })
+                .size(420.0, 640.0),
+            )
+            .menu_bar(move || {
+                MenuBar::new().menu(
+                    Menu::new("File")
+                        .item(MenuItem::new("Save", move || saved.update(|n| *n += 1))),
+                )
+            })
+    })
+    .choose_menu_item(&["File", "Save"])
+    .expect_shown("saved 1")
 }
 
 /// `MaxLines`, `FollowTail` and `AppendText`: appended lines, capped.
@@ -2522,6 +2692,121 @@ fn scroll_to_visible() -> Scenario {
     .expect_scrolled_into_view("far", true)
 }
 
+/// `ScrollBars` (wire 15, phase 5d-1): a scroll view with the classic bar
+/// still scrolls a far widget into view, and a text area with overlay bars
+/// takes text. Each shows the presentation it was given
+/// ([`Field::ScrollBars`]), and the scroll view's follows a signal. A
+/// backend that honours neither presentation is not asked.
+fn scroll_bars() -> Scenario {
+    Scenario::new("scroll-bars", || {
+        let bars = signal(ScrollBars::Classic);
+        window("Scroll bars", move || {
+            let handle = FocusHandle::new();
+            let h = handle.clone();
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(Button::new("Overlay bars").on_click(move || bars.set(ScrollBars::Overlay)))
+                .child(
+                    TextArea::new()
+                        .a11y_label("Notes")
+                        .height(80.0)
+                        .scroll_bars(ScrollBars::Overlay),
+                )
+                .child(
+                    Scroll::new(
+                        Column::new()
+                            .padding(16.0)
+                            .child(Button::new("Jump").on_click(move || h.scroll_to_visible()))
+                            .child(Spacer::fixed(2000.0))
+                            .child(Button::new("far").focus_handle(&handle)),
+                    )
+                    .scroll_bars(bars),
+                )
+                .into()
+        })
+    })
+    .expect_field(
+        Locator::nth(WidgetKind::Scroll, 0),
+        Field::ScrollBars,
+        Some("Classic"),
+    )
+    .expect_field(
+        Locator::Label("Notes".into()),
+        Field::ScrollBars,
+        Some("Overlay"),
+    )
+    .expect_scrolled_into_view("far", false)
+    .click("Jump")
+    .expect_scrolled_into_view("far", true)
+    .click("Overlay bars")
+    .expect_field(
+        Locator::nth(WidgetKind::Scroll, 0),
+        Field::ScrollBars,
+        Some("Overlay"),
+    )
+}
+
+/// A popover anchored to a button far down a scrolled view opens at the
+/// button on screen: the core reads the native scroll offset
+/// (`NativeGeometry`), so the panel's frames match the reference's, which
+/// scrolled the same way.
+fn popover_in_scroll() -> Scenario {
+    Scenario::new("popover-in-scroll", || {
+        window("Scroll", || {
+            let handle = FocusHandle::new();
+            let (h, anchor) = (handle.clone(), handle.clone());
+            Scroll::new(
+                Column::new()
+                    .padding(16.0)
+                    .child(Button::new("Jump").on_click(move || h.scroll_to_visible()))
+                    .child(Spacer::fixed(2000.0))
+                    .child(Button::new("far").focus_handle(&handle).on_click(move || {
+                        aluminium_core::Popover::new(|| {
+                            Text::new("Details").test_id("details").into()
+                        })
+                        .anchor(&anchor)
+                        .show();
+                    })),
+            )
+            .into()
+        })
+    })
+    .click("Jump")
+    .expect_scrolled_into_view("far", true)
+    .click("far")
+    .expect_shown("Details")
+}
+
+/// A popover gives focus back to its anchor when it closes (phase 5b-7):
+/// a field with a popover of its own, dismissed with Escape from a field
+/// inside it.
+fn popover_focus_return() -> Scenario {
+    Scenario::new("popover-focus-return", || {
+        window("Popover focus", || {
+            let handle = FocusHandle::new();
+            let anchor = handle.clone();
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(TextInput::new().placeholder("Query").focus_handle(&handle))
+                .child(Button::new("Suggest").on_click(move || {
+                    aluminium_core::Popover::new(|| {
+                        TextInput::new().placeholder("Filter").autofocus().into()
+                    })
+                    .anchor(&anchor)
+                    .show();
+                }))
+                .into()
+        })
+    })
+    .click("Suggest")
+    .expect_focused(Locator::placeholder("Filter"), true)
+    .key(Key::Escape)
+    .expect_absent(Locator::placeholder("Filter"))
+    .expect_focused(Locator::placeholder("Query"), true)
+}
+
 /// `AccessibilitySelected` and `AccessibilityRequired`, in the platform
 /// accessibility tree.
 fn accessibility_states() -> Scenario {
@@ -2536,6 +2821,27 @@ fn accessibility_states() -> Scenario {
         })
     })
     .a11y("selected and required")
+}
+
+/// A drawn tab bar in the platform accessibility tree: a named radio group
+/// whose options are radio buttons, the current one selected, before and
+/// after another is chosen.
+fn tab_bar() -> Scenario {
+    use aluminium_core::components::shell::{Tab, Tabs, TabsStyle};
+    Scenario::new("tab-bar", || {
+        window("Tab bar", || {
+            Tabs::new(signal(0u8))
+                .style(TabsStyle::Bar)
+                .label("Sections")
+                .tab(Tab::new(0, "One", || Text::new("first page")))
+                .tab(Tab::new(1, "Two", || Text::new("second page")))
+                .into()
+        })
+    })
+    .a11y("the first tab selected")
+    .click(Locator::Label("Two".into()))
+    .expect_shown("second page")
+    .a11y("the second tab selected")
 }
 
 /// `Backdrop`: a section background (a grid cell behind the cells over

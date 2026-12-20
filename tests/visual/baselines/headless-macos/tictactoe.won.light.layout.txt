@@ -22,5 +22,5 @@ window 1 "Tic-Tac-Toe" 380x480
       Label #42 "" [38,22 4x37]
     Surface #43 [238,270 80x80]
       Label #44 "" [38,22 4x37]
-    Label #21 "X 1 · O 0 · Draws 0" [20,437 148x19]
+    Label #21 "X 1 · O 0 · Draws 0" [18,437 148x19]
     Button #22 "New Round" [268,433 92x27]

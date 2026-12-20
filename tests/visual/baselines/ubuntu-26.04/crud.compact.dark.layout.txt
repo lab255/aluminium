@@ -1,0 +1,22 @@
+platform accent not reported
+platform font Adwaita Sans 11
+window 1 "Contacts" 360x440
+  Scroll #1 [0,0 360x440]
+    TextInput #20 "" [12,24 336x34]
+    Surface #21 [12,64 336x274]
+      Scroll #22 [0,0 336x274]
+        Surface #23 [2,2 332x54]
+          Label #24 "John Doe" [6,19 320x16]
+        Surface #25 [2,56 332x54]
+          Label #26 "Emil Hans" [6,19 320x16]
+        Surface #27 [2,110 332x54]
+          Label #28 "Erika Mustermann" [6,19 320x16]
+        Surface #29 [2,164 332x54]
+          Label #30 "Max Mustermann" [6,19 320x16]
+        Surface #31 [2,218 332x54]
+          Label #32 "Roman Tisch" [6,19 320x16]
+      Label #33 "No Results" [0,0 0x0] hidden
+      Label #34 "No surname starts with that." [0,0 0x0] hidden
+    Label #35 "No Contact Selected" [88,386 184x22]
+    Label #36 "Select a contact to edit it." [100,414 161x16]
+    Button #37 "New Contact" [128,436 104x34]

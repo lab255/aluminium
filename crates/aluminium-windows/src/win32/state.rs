@@ -8,7 +8,7 @@ use std::rc::Rc;
 use aluminium_core::protocol::{
     AccessibilityRole, Appearance, ButtonRole, ColorValue, CursorKind, Event, ImageFit,
     NativeParent, PointerButton, PointerMask, Rect, Rgba, Shortcut, Size, TextAlign, Truncation,
-    WidgetId, WidgetKind, WindowAppearance, WindowId, WindowInsets, WindowStyle,
+    WidgetId, WidgetKind, WindowActivation, WindowAppearance, WindowId, WindowInsets, WindowStyle,
 };
 use aluminium_core::{AluError, UiCore};
 
@@ -61,6 +61,16 @@ pub(super) struct WindowData {
     /// The subtitle (`CreateWindow`, `SetWindowSubtitle`), drawn after the
     /// title in a custom title band (`chrome.rs`).
     pub(super) subtitle: String,
+    /// The toolbar's command bar (`SetToolbar`; `command_bar.rs`).
+    pub(super) bar: Option<super::command_bar::CommandBar>,
+    /// What the user may do to the window (`CreateWindow`'s `controls`):
+    /// its style bits, the system menu's Close and the `WM_SYSCOMMAND`s it
+    /// takes (`procs.rs`).
+    pub(super) controls: aluminium_core::protocol::WindowControls,
+    /// Where it opened (`CreateWindow`'s `placement`) and the window that
+    /// chose its display, for placing it again when the command bar
+    /// changes its height before it is shown (`command_bar.rs`).
+    pub(super) placement: (aluminium_core::protocol::WindowPlacement, HWND),
 }
 
 /// Extra bookkeeping for `Scroll` widgets.
@@ -83,6 +93,13 @@ pub(super) struct ImageData {
     /// Pixel size `hbitmap` was rendered at; a SetFrame that changes it
     /// (including via a DPI switch) triggers a re-render.
     pub(super) size_px: (i32, i32),
+    /// The colour `hbitmap` was composed over: what lies behind changing
+    /// (a card's fill) triggers a re-render too.
+    pub(super) behind: Option<aluminium_core::protocol::Rgba>,
+    /// A symbol name (`Prop::Symbol`), drawn in place of a file.
+    pub(super) symbol: Option<String>,
+    /// The symbol's colour (`Prop::ImageTint`); the label colour if unset.
+    pub(super) tint: Option<aluminium_core::protocol::ColorValue>,
 }
 
 /// Extra bookkeeping for `RadioGroup` widgets.
@@ -112,6 +129,20 @@ pub(super) struct NumberData {
 /// re-converted when the DPI changes.
 pub(super) struct WidgetData {
     pub(super) hwnd: HWND,
+    /// The core's chrome around a text editor (`Prop::FieldChrome`): it
+    /// draws Fluent's bottom stroke (`field_frame.rs`), and its editor's
+    /// window stays inside its border (`frames.rs`).
+    pub(super) field_chrome: bool,
+    /// A scroll view's or text area's drawn overlay scroll bar
+    /// (`overlay_scroll.rs`), made when its content first overflows.
+    pub(super) indicator: HWND,
+    /// `ScrollBars::Classic`: a scroll view or text area with the themed
+    /// `WS_VSCROLL` bar (and, for a scroll view, its gutter) in place of
+    /// the overlay one.
+    pub(super) classic_bars: bool,
+    /// The presentation asked for (`Prop::ScrollBars`, unknown as `Auto`):
+    /// a text area keeps the one it was created with.
+    pub(super) scroll_bars: aluminium_core::protocol::ScrollBars,
     pub(super) kind: WidgetKind,
     pub(super) parent: NativeParent,
     /// Owning top-level window (DPI source), even for scroll children.
@@ -127,6 +158,11 @@ pub(super) struct WidgetData {
     pub(super) min: f64,
     pub(super) max: f64,
     pub(super) value: f64,
+    /// A Slider's `Prop::Step`; 0: every value (`procs.rs`, `WM_HSCROLL`).
+    pub(super) slider_step: f64,
+    /// A Select's chosen item, for a choice that is refused (`procs.rs`);
+    /// -1 for none.
+    pub(super) selection: isize,
     /// ProgressBar marquee mode (`Value` is parked while it is on).
     pub(super) indeterminate: bool,
     pub(super) scroll: Option<ScrollData>,
@@ -302,16 +338,20 @@ pub(super) struct State {
     /// `ScrollToVisible` requests of the batch being applied, revealed
     /// once its frames are flushed (`frames::scroll_to_visible`).
     pub(super) reveal: Vec<WidgetId>,
-    /// Top-level widgets lifted above the earlier siblings they overlap
+    /// Widgets that overlap earlier siblings, and so paint over them
     /// (`order::stack_overlaps`).
     pub(super) lifted: std::collections::HashSet<u64>,
-    /// Each window's top-level widgets in document (core) order, kept by
-    /// `order::place`; their z-order may differ once overlaps are lifted.
-    pub(super) top_order: HashMap<u32, Vec<WidgetId>>,
-    /// Windows whose top-level geometry, visibility or order changed since
+    /// The parts of their windows that widgets leave to lifted siblings
+    /// after them (their window regions' holes, in their own pixels).
+    pub(super) cuts: HashMap<u64, Vec<(i32, i32, i32, i32)>>,
+    /// The widgets under each native parent in document (core) order, kept
+    /// by `order::place`; their z-order may differ once overlaps are
+    /// lifted.
+    pub(super) top_order: HashMap<NativeParent, Vec<WidgetId>>,
+    /// Native parents whose children's geometry, visibility or order changed since
     /// overlaps were last stacked (`order::stack_overlaps`).
-    pub(super) restack: std::collections::HashSet<u32>,
-    /// How many times a window's overlaps were recomputed (for tests).
+    pub(super) restack: std::collections::HashSet<NativeParent>,
+    /// How many times a parent's overlaps were recomputed (for tests).
     pub(super) stack_passes: u64,
     /// Requests the backend refused, with the reason, each logged once
     /// (`chrome::note`).
@@ -323,10 +363,23 @@ pub(super) struct State {
     pub(super) light_face_brush: HBRUSH,
     pub(super) dark_face_brush: HBRUSH,
     pub(super) dark_control_brush: HBRUSH,
+    /// Brushes of other colours controls lie on, by `COLORREF`
+    /// (`behind::brush_behind`). Owned.
+    pub(super) brushes: std::cell::RefCell<HashMap<u32, HBRUSH>>,
+    /// The surfaces with a shadow under each native parent.
+    pub(super) shadowed: HashMap<NativeParent, BTreeSet<u64>>,
+    /// What the surfaces shown over other content cover (`behind.rs`).
+    pub(super) snapshots: super::behind::Snapshots,
 }
 
 impl Drop for State {
     fn drop(&mut self) {
+        for (_, brush) in self.brushes.borrow_mut().drain() {
+            // SAFETY: as below.
+            unsafe {
+                let _ = DeleteObject(brush.into());
+            }
+        }
         for brush in [
             self.light_face_brush,
             self.dark_face_brush,
@@ -365,6 +418,8 @@ pub(super) struct Shared {
     /// Non-zero while a programmatic `SetWindowTextW` is in flight, so the
     /// synchronous `EN_CHANGE` echo is not reported back to the core.
     pub(super) suppress: Cell<u32>,
+    /// Windows are being printed into a snapshot (`behind.rs`).
+    pub(super) printing: Cell<bool>,
     /// True while an event is being handled / a batch applied; events raised
     /// re-entrantly during that time are queued in `pending`.
     pub(super) dispatching: Cell<bool>,
@@ -372,8 +427,11 @@ pub(super) struct Shared {
     /// Windows created by the batch currently being applied. They are
     /// created hidden and shown only after the whole batch (including their
     /// first layout) has been applied — for every batch, not just `init`.
-    pub(super) pending_show: RefCell<Vec<WindowId>>,
+    pub(super) pending_show: RefCell<Vec<(WindowId, WindowActivation)>>,
     pub(super) quit: Cell<bool>,
+    /// The test driver holds the core's timers (`hold_timers`): what they
+    /// tick meanwhile is dropped.
+    pub(super) timers_held: Cell<bool>,
     /// The first panic caught in one of this session's window or subclass
     /// procedures, until its loop (or the test driver) takes it. Per
     /// session, so another session on the thread neither consumes it nor
@@ -405,6 +463,9 @@ pub(super) struct Shared {
     pub(super) window_focus_requests: RefCell<Vec<WindowId>>,
     /// The widget last reported focused with `FocusChanged` (`focus.rs`).
     pub(super) reported_focus: Cell<Option<WidgetId>>,
+    /// A pointer press is being delivered (`focus::PointerPress`): the
+    /// focus it moves is not revealed (R5-W1).
+    pub(super) pointer_press: Cell<bool>,
     /// The size of the font the core measures text with when a widget sets
     /// none: the installed metrics' body font. Widgets start with it.
     pub(super) body_size: f32,
@@ -432,9 +493,12 @@ pub(super) struct Shared {
     /// The menu bar and context menus (`menus.rs`).
     pub(super) menus: RefCell<super::menus::MenuState>,
     /// Test driver sessions only: the answers armed for the next context
-    /// menus, in order: the path of the item to choose, or `None` to
-    /// dismiss. A menu that opens with none armed is dismissed.
-    pub(super) context_responses: RefCell<Option<VecDeque<Option<Vec<String>>>>>,
+    /// menus, in order. A menu that opens with none armed is dismissed.
+    pub(super) context_responses: RefCell<Option<VecDeque<super::menus::ArmedMenu>>>,
+    /// Test driver sessions only: the items armed for the next command bar
+    /// overflow menus, in order, by title (`None` dismisses). A menu that
+    /// opens with none armed is dismissed.
+    pub(super) bar_menu_responses: RefCell<Option<super::command_bar::OverflowAnswers>>,
     /// Alerts waiting or on screen (`alerts.rs`).
     pub(super) alerts: RefCell<super::alerts::AlertState>,
     /// Test driver sessions only: the buttons armed for the next alerts,

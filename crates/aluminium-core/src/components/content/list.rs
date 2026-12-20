@@ -13,7 +13,7 @@ use super::slot::{self, tagged, tags, Bound, Slot};
 use super::style;
 use crate::protocol::{
     AccessibilityRole, ColorValue, ControlSize, Icon, Key, Modifiers, PointerButton, PointerEvent,
-    PointerPhase, Prop,
+    PointerPhase, Prop, Truncation,
 };
 use crate::reactive::{effect, memo, on_cleanup, signal, untrack, Memo, Signal};
 use crate::runtime::FocusHandle;
@@ -204,6 +204,12 @@ pub struct List<K: 'static> {
     /// The [`List::new`] adapter: mounts the list from app values instead
     /// of `props.items`.
     adapter: Option<Adapter<K>>,
+    /// While this is false the list draws no row selected, whatever its
+    /// selection holds (a sidebar while another destination, the settings
+    /// page, is shown).
+    selection_shown: Option<Rc<dyn Fn() -> bool>>,
+    /// [`List::invoke`].
+    invoke: Option<Rc<dyn Fn()>>,
 }
 
 /// A data row's accessory, by key (see [`List::accessory`]).
@@ -225,6 +231,8 @@ struct Parts<K: 'static> {
     on_activate: Option<Rc<dyn Fn(Vec<K>)>>,
     context_menu: Option<Rc<dyn Fn(Vec<K>) -> Menu>>,
     empty: Option<Slot>,
+    selection_shown: Option<Rc<dyn Fn() -> bool>>,
+    invoke: Option<Rc<dyn Fn()>>,
 }
 
 impl<K: Eq + Hash + Clone + 'static> List<K> {
@@ -245,7 +253,26 @@ impl<K: Eq + Hash + Clone + 'static> List<K> {
             empty: None,
             accessory: None,
             adapter: None,
+            selection_shown: None,
+            invoke: None,
         }
+    }
+
+    /// Make each row a button for `f`, as a destination entry is: a click,
+    /// the row's default accessibility action (UIA's Invoke, through the
+    /// clickable row) and Enter or Space while the list has the focus call
+    /// it, selected or not (review r1 #5: the Settings entry had lost
+    /// them when it became a pane row).
+    pub(crate) fn invoke(mut self, f: impl Fn() + 'static) -> Self {
+        self.invoke = Some(Rc::new(f));
+        self
+    }
+
+    /// Draw the selection only while `shown` is true (see
+    /// [`List::selection_shown`]).
+    pub(crate) fn selection_shown(mut self, shown: impl Fn() -> bool + 'static) -> Self {
+        self.selection_shown = Some(Rc::new(shown));
+        self
     }
 
     /// A list of app values `items`, keyed by `key`, each shown as the row
@@ -284,6 +311,11 @@ impl<K: Eq + Hash + Clone + 'static> List<K> {
     pub fn gap(mut self, gap: impl Into<Length>) -> Self {
         self.props.gap = Some(gap.into());
         self
+    }
+
+    /// Another name for [`gap`](Self::gap).
+    pub fn spacing(self, spacing: impl Into<Length>) -> Self {
+        self.gap(spacing)
     }
 
     /// The accessible name of the list.
@@ -347,15 +379,57 @@ impl<K: Eq + Hash + Clone + 'static> List<K> {
     }
 }
 
+/// Where a [`ListRow`]'s subtitle goes for assistive technology, so it
+/// is read with the row ([`ListRow::subtitle_accessibility`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[non_exhaustive]
+pub enum SubtitleAccessibility {
+    /// The platform's way, which reads it right after the title: in the
+    /// name on macOS and Windows, as VoiceOver reads a table row's texts
+    /// and Narrator a list item's; the description on Linux, as
+    /// libadwaita's action rows give their subtitle, which Orca reads
+    /// after the name.
+    #[default]
+    Auto,
+    /// After the title in the accessible name, `"Title, subtitle"`.
+    Name,
+    /// The accessible description (`AccessibilityHelp`): AT-SPI's
+    /// description, UI Automation's help text, a VoiceOver hint (which
+    /// VoiceOver reads after a pause, or only on request).
+    Description,
+    /// Not exposed: the title alone is the row's name.
+    Hidden,
+}
+
+impl SubtitleAccessibility {
+    /// [`Auto`](Self::Auto) resolved for `platform`.
+    pub fn resolve(self, platform: crate::theme::Platform) -> Self {
+        match self {
+            Self::Auto if platform == crate::theme::Platform::Linux => Self::Description,
+            Self::Auto => Self::Name,
+            other => other,
+        }
+    }
+}
+
 /// The props of a [`ListRow`].
-#[derive(Clone, PartialEq, Debug, Default)]
+#[derive(Clone, PartialEq, Debug)]
 #[non_exhaustive]
 pub struct ListRowProps {
     /// The row's title, and its accessible name.
     pub title: String,
-    /// A second line in the secondary colour, and the row's accessible
-    /// description.
+    /// A second line in the secondary colour, read with the row as
+    /// [`subtitle_accessibility`](Self::subtitle_accessibility) says.
     pub subtitle: Option<String>,
+    /// Where the subtitle goes for assistive technology: by default the
+    /// platform's way of reading it with the title.
+    pub subtitle_accessibility: SubtitleAccessibility,
+    /// The most lines the title shows; what does not fit is cut with an
+    /// ellipsis. One by default, `0` for every line.
+    pub title_lines: u32,
+    /// The most lines the subtitle shows, as
+    /// [`title_lines`](Self::title_lines).
+    pub subtitle_lines: u32,
     /// The icon at the leading edge, at the row icon size.
     pub icon: Option<RowIcon>,
     /// Whether the row is shown but unavailable: dimmed, never selected
@@ -365,6 +439,28 @@ pub struct ListRowProps {
     pub disabled: bool,
     /// A stable identifier for UI tests on the row. Never read aloud.
     pub test_id: Option<String>,
+    /// A short text at the trailing edge (a count, a date), in the
+    /// subtitle's colour in every state: secondary at rest, the selection's
+    /// text on a selected row, so it reads on the selection fill (high
+    /// contrast's system Highlight included). Read on its own after the
+    /// row, as an accessory is.
+    pub detail: Option<String>,
+}
+
+impl Default for ListRowProps {
+    fn default() -> Self {
+        Self {
+            title: String::new(),
+            subtitle: None,
+            subtitle_accessibility: SubtitleAccessibility::Auto,
+            title_lines: 1,
+            subtitle_lines: 1,
+            icon: None,
+            disabled: false,
+            test_id: None,
+            detail: None,
+        }
+    }
 }
 
 impl ListRowProps {
@@ -377,6 +473,27 @@ impl ListRowProps {
 
     pub fn subtitle(mut self, subtitle: impl Into<String>) -> Self {
         self.subtitle = Some(subtitle.into());
+        self
+    }
+
+    /// Where the subtitle goes for assistive technology (see
+    /// [`SubtitleAccessibility`]).
+    pub fn subtitle_accessibility(mut self, place: SubtitleAccessibility) -> Self {
+        self.subtitle_accessibility = place;
+        self
+    }
+
+    /// Show up to `lines` lines of the title, `0` for all of them (see
+    /// [`ListRowProps::title_lines`]).
+    pub fn title_lines(mut self, lines: u32) -> Self {
+        self.title_lines = lines;
+        self
+    }
+
+    /// Show up to `lines` lines of the subtitle, `0` for all of them (see
+    /// [`ListRowProps::title_lines`]).
+    pub fn subtitle_lines(mut self, lines: u32) -> Self {
+        self.subtitle_lines = lines;
         self
     }
 
@@ -403,6 +520,13 @@ impl ListRowProps {
     /// the semantic set lacks (an SF Symbol name on macOS).
     pub fn symbol(mut self, name: impl Into<String>) -> Self {
         self.icon = Some(RowIcon::Symbol(name.into()));
+        self
+    }
+
+    /// A short trailing text that follows the selection (see
+    /// [`ListRowProps::detail`]).
+    pub fn detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = Some(detail.into());
         self
     }
 }
@@ -489,11 +613,49 @@ fn row_icon(
         .a11y_hidden(true)
         .into()
     };
+    // The bundled set's icon (the drawing where the backend has no
+    // `icons`; its icon otherwise, a GTK row's fallback for a symbol) in
+    // the theme's secondary colour. Under a kit that marks the selection
+    // with an indicator (Fluent's pill), a drawing is stroked in the row's
+    // title colour instead, as a native icon is tinted, so it reads on a
+    // selected row's fill (R5-W10); other kits keep the secondary colour
+    // (review r1 #6: GTK's fallback had lost the theme's colour).
+    let follows_row = untrack(|| look.with(|l| l.indicator.is_some()));
     let drawn = |icon: Icon| -> View {
-        crate::view::icon(icon)
-            .size(size)
-            .color(ColorToken::SecondaryLabel)
-            .into()
+        // A row that follows the title takes the drawing's stroke as a
+        // template, so it is built static (a token colour makes the stroke
+        // dynamic and there would be none to take: the regression run
+        // 50301968422 showed); the colour is replaced below.
+        let color: crate::theme::Color = if follows_row {
+            crate::protocol::SystemColor::SecondaryLabel.into()
+        } else {
+            ColorToken::SecondaryLabel.into()
+        };
+        let mut view: View = crate::view::icon(icon).size(size).color(color).into();
+        if !follows_row {
+            return view;
+        }
+        if let crate::view::ViewNode::Element(el) = &mut view.node {
+            let stroke = el.props.iter().find_map(|p| match p {
+                Prop::Stroke(Some(s)) => Some(*s),
+                _ => None,
+            });
+            debug_assert!(
+                stroke.is_some() || el.kind != crate::view::ElementKind::Shape,
+                "a drawn row icon has a static stroke to follow the row with"
+            );
+            if let Some(stroke) = stroke {
+                let row_state = row_state.clone();
+                el.push_dyn_prop(
+                    Prop::Stroke(None),
+                    Rc::new(move || {
+                        let color = look.with(|l| l.paint(row_state()).title);
+                        Prop::Stroke(Some(crate::protocol::Stroke { color, ..stroke }))
+                    }),
+                );
+            }
+        }
+        view
     };
     match icon {
         RowIcon::Icon(i) if caps.icons => native(Prop::Icon(Some(*i))),
@@ -513,6 +675,11 @@ fn row_icon(
 
 /// One row of a [`List`]: an optional icon, a title, an optional subtitle,
 /// and an optional trailing accessory (a checkbox, a badge, a button).
+///
+/// The accessory is always whole: the texts take the width it leaves. Each
+/// is one line, cut with an ellipsis, unless
+/// [`title_lines`](Self::title_lines) or
+/// [`subtitle_lines`](Self::subtitle_lines) gives it more.
 pub struct ListRow {
     /// The row's props.
     pub props: ListRowProps,
@@ -536,6 +703,29 @@ impl ListRow {
         self
     }
 
+    /// Where the subtitle goes for assistive technology: by default
+    /// ([`SubtitleAccessibility::Auto`]) the platform's way of reading it
+    /// with the title, in the name on macOS and Windows and the
+    /// description on Linux.
+    pub fn subtitle_accessibility(mut self, place: SubtitleAccessibility) -> Self {
+        self.props.subtitle_accessibility = place;
+        self
+    }
+
+    /// Show up to `lines` lines of the title and cut the rest with an
+    /// ellipsis: one by default, `0` for every line. The row grows to fit.
+    pub fn title_lines(mut self, lines: u32) -> Self {
+        self.props.title_lines = lines;
+        self
+    }
+
+    /// Show up to `lines` lines of the subtitle and cut the rest with an
+    /// ellipsis: one by default, `0` for every line. The row grows to fit.
+    pub fn subtitle_lines(mut self, lines: u32) -> Self {
+        self.props.subtitle_lines = lines;
+        self
+    }
+
     /// The leading icon (see [`ListRowProps::icon`]).
     pub fn icon(mut self, icon: impl Into<RowIcon>) -> Self {
         self.props.icon = Some(icon.into());
@@ -545,6 +735,15 @@ impl ListRow {
     /// A platform symbol as the leading icon (see [`ListRowProps::symbol`]).
     pub fn symbol(mut self, name: impl Into<String>) -> Self {
         self.props.icon = Some(RowIcon::Symbol(name.into()));
+        self
+    }
+
+    /// A short trailing text that follows the selection, before any
+    /// accessory (see [`ListRowProps::detail`]). Prefer it to a
+    /// secondary-coloured text accessory, which does not read on a
+    /// selected row under high contrast.
+    pub fn detail(mut self, detail: impl Into<String>) -> Self {
+        self.props.detail = Some(detail.into());
         self
     }
 
@@ -608,6 +807,11 @@ struct State<K: 'static> {
     /// The primary modifier of the backend's platform, which the events
     /// carry (Command on macOS, Control elsewhere).
     primary: Modifiers,
+    /// [`List::selection_shown`]: while it is false, choosing the selected
+    /// row sets the selection again, since the row shows as unselected.
+    selection_shown: Option<Rc<dyn Fn() -> bool>>,
+    /// [`List::invoke`].
+    invoke: Option<Rc<dyn Fn()>>,
 }
 
 /// How long a pause in typing ends a type-to-select search, in
@@ -703,16 +907,17 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
     /// disabled rows.
     fn select(&self, keys: Vec<K>) {
         let keys = self.enabled_only(keys);
+        let hidden = untrack(|| self.selection_shown.as_ref().is_some_and(|shown| !shown()));
         match self.selection {
             Selection::None => {}
             Selection::Single(sig) => {
                 let next = keys.into_iter().next_back();
-                if untrack(|| sig.get()) != next {
+                if hidden || untrack(|| sig.get()) != next {
                     sig.set(next);
                 }
             }
             Selection::Multiple(sig) => {
-                if untrack(|| sig.with(|cur| *cur != keys)) {
+                if hidden || untrack(|| sig.with(|cur| *cur != keys)) {
                     sig.set(keys);
                 }
             }
@@ -810,6 +1015,12 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
     /// handled it, so the key goes no further: Return only when it
     /// activated rows (otherwise the window's default button has it).
     fn key_down(&self, key: Key, modifiers: Modifiers) -> bool {
+        if let Some(invoke) = &self.invoke {
+            if modifiers.is_empty() && matches!(key, Key::Enter | Key::Character(' ')) {
+                invoke();
+                return true;
+            }
+        }
         let count = untrack(|| self.keys.with(Vec::len));
         let mode = self.mode();
         match key {
@@ -1133,6 +1344,8 @@ impl<K: Eq + Hash + Clone + 'static> From<List<K>> for View {
             empty,
             accessory,
             adapter,
+            selection_shown,
+            invoke,
         } = list;
         let ListProps {
             label,
@@ -1151,6 +1364,8 @@ impl<K: Eq + Hash + Clone + 'static> From<List<K>> for View {
             on_activate,
             context_menu,
             empty,
+            selection_shown,
+            invoke,
         };
         scoped(move || match adapter {
             Some(adapter) => adapter(parts),
@@ -1186,6 +1401,8 @@ fn mount<T: 'static, K: Eq + Hash + Clone + 'static>(
         on_activate,
         context_menu,
         empty,
+        selection_shown,
+        invoke,
     } = parts;
     let theme = use_theme();
     let look = {
@@ -1199,11 +1416,17 @@ fn mount<T: 'static, K: Eq + Hash + Clone + 'static>(
         let (items, key) = (items.clone(), key.clone());
         memo(move || items().iter().map(|item| key(item)).collect::<Vec<K>>())
     };
-    let selected = memo(move || -> HashSet<K> {
-        match selection {
-            Selection::None => HashSet::new(),
-            Selection::Single(sig) => sig.with(|s| s.iter().cloned().collect()),
-            Selection::Multiple(sig) => sig.with(|v| v.iter().cloned().collect()),
+    let selected = memo({
+        let selection_shown = selection_shown.clone();
+        move || -> HashSet<K> {
+            if selection_shown.as_ref().is_some_and(|shown| !shown()) {
+                return HashSet::new();
+            }
+            match selection {
+                Selection::None => HashSet::new(),
+                Selection::Single(sig) => sig.with(|s| s.iter().cloned().collect()),
+                Selection::Multiple(sig) => sig.with(|v| v.iter().cloned().collect()),
+            }
         }
     });
     let state = Rc::new(State {
@@ -1224,6 +1447,8 @@ fn mount<T: 'static, K: Eq + Hash + Clone + 'static>(
         on_activate,
         context_selects: list_style != ListStyle::Sidebar,
         primary: Modifiers::primary_for(crate::runtime::keyboard_platform()),
+        selection_shown,
+        invoke,
     });
 
     {
@@ -1392,7 +1617,12 @@ struct RowLook {
     /// token styles on every row.
     inset_horizontal: f32,
     inset_vertical: f32,
+    /// The vertical inset of a row with a subtitle.
+    subtitle_inset_vertical: f32,
     gap: f32,
+    /// The selection indicator's width, height and corner radius, if the
+    /// theme draws one ([`Components::row_indicator`](crate::theme::Components)).
+    indicator: Option<(f32, f32, f32)>,
     rest: RowPaint,
     selected: RowPaint,
     unfocused: RowPaint,
@@ -1410,6 +1640,8 @@ struct RowPaint {
     border: ColorValue,
     border_width: f32,
     radius: f32,
+    /// The selection indicator's colour (clear where it is not shown).
+    indicator: ColorValue,
 }
 
 /// The height of a sidebar row
@@ -1426,6 +1658,14 @@ impl RowLook {
                 t.space(Space::Sm),
                 t.space(Space::Xxs),
                 t.space(Space::Control),
+                // Windows lists give a two-line row WinUI's 12pt margin
+                // above and below its lines (R5-W16); elsewhere a row keeps
+                // its one inset.
+                if t.idiom.platform == crate::theme::Platform::Windows {
+                    t.space(Space::Md)
+                } else {
+                    t.space(Space::Xxs)
+                },
             );
             let styles = style::content_styles(t);
             (
@@ -1441,7 +1681,34 @@ impl RowLook {
             )
         });
         let icon = theme.with(|t| t.layout.row_icon_size);
+        let marker = theme.with(|t| t.components.row_indicator);
+        let indicator = theme.with(|t| {
+            let rest = marker.rest;
+            let w = rest.width.map(|w| w.resolve(t))?;
+            let h = rest.height.map_or(w, |h| h.resolve(t));
+            Some((w, h, rest.radius.map_or(0.0, |r| r.resolve(t))))
+        });
+        // A sidebar's selection keeps its indicator when the pane does not
+        // have the focus, as WinUI's navigation pane does.
+        let marker_state = |state: ControlState| match (list_style, state) {
+            (ListStyle::Sidebar, ControlState::Pressed) => ControlState::Selected,
+            _ => state,
+        };
+        // Under high contrast the selection fill is the system's selection
+        // colour: the accent may equal it and a stroke may not read on it,
+        // so a pill on it takes the system's text on the selection, the
+        // pair `CONTRAST_PAIRS` holds to 4.5:1 (a graphic needs 3:1;
+        // R5-W10, WCAG 1.4.11). Tracked.
+        let high = theme
+            .with(|t| t.contrast)
+            .is_high(theme.increase_contrast());
         let paint = |state: ControlState, subtitle: ColorToken| {
+            let m = marker.resolve(marker_state(state));
+            let mark = match m.background {
+                Some(_) if high => Color::Token(ColorToken::SelectedLabel),
+                Some(color) => color,
+                None => Color::Rgba(style::CLEAR),
+            };
             let s = style.resolve(state);
             let (border_width, radius) = theme.with(|t| {
                 (
@@ -1456,6 +1723,7 @@ impl RowLook {
                 border: theme.resolve(s.border.unwrap_or(Color::Rgba(style::CLEAR))),
                 border_width,
                 radius,
+                indicator: theme.resolve(mark),
             }
         };
         Self {
@@ -1463,10 +1731,22 @@ impl RowLook {
             icon,
             inset_horizontal: spaces.0,
             inset_vertical: spaces.1,
+            subtitle_inset_vertical: spaces.3,
             gap: spaces.2,
+            indicator,
             rest: paint(ControlState::Rest, ColorToken::SecondaryLabel),
             selected: paint(ControlState::Selected, ColorToken::SelectedLabel),
-            unfocused: paint(ControlState::Pressed, ColorToken::SecondaryLabel),
+            // A style whose unfocused selection takes the selected text
+            // (Fluent's) gives the subtitle that colour too under high
+            // contrast, on the system's selection fill.
+            unfocused: paint(
+                ControlState::Pressed,
+                if high && style.pressed.foreground == Some(ColorToken::SelectedLabel.into()) {
+                    ColorToken::SelectedLabel
+                } else {
+                    ColorToken::SecondaryLabel
+                },
+            ),
             focused: paint(ControlState::Focused, ColorToken::SecondaryLabel),
             disabled: RowPaint {
                 // The style's own disabled colour, else the dimmed label.
@@ -1497,7 +1777,9 @@ impl RowLook {
             icon: self.icon,
             inset_horizontal: self.inset_horizontal,
             inset_vertical: self.inset_vertical,
+            subtitle_inset_vertical: self.subtitle_inset_vertical,
             gap: self.gap,
+            indicator: self.indicator,
         }
     }
 }
@@ -1510,7 +1792,9 @@ struct RowMetrics {
     icon: f32,
     inset_horizontal: f32,
     inset_vertical: f32,
+    subtitle_inset_vertical: f32,
     gap: f32,
+    indicator: Option<(f32, f32, f32)>,
 }
 
 /// A reactive prop on `el` from the row's paint in its current state.
@@ -1558,6 +1842,76 @@ fn gap_before<K: Eq + Hash + Clone + 'static>(
         .into()
 }
 
+/// How much more readily the gap before a row's accessory shrinks than the
+/// accessory, per point of width, and the texts than the gap: enough that
+/// the share of any shortage the next one takes is far below a device
+/// pixel. So the texts give up their whole width, then the gap its own,
+/// and only an accessory wider than the room beside the icon is narrowed.
+const GAP_SHRINK: f32 = 1e6;
+const TEXT_SHRINK: f32 = GAP_SHRINK * GAP_SHRINK;
+
+/// `accessory` free to be narrowed below its content's width, but not
+/// below a minimum the app gave it: the row's surface clips that.
+fn shrinkable(accessory: View) -> View {
+    crate::components::layout::edit_style(accessory, |s| {
+        if s.min_width == crate::style::Dim::Auto {
+            s.min_width = crate::style::Dim::Px(0.0);
+        }
+    })
+}
+
+/// A row's texts with a [`shrinkable`] `accessory` after them, `gap` apart.
+fn beside_accessory(mut texts: Column, gap: f32, accessory: View) -> Row {
+    texts.el_mut().style.flex_shrink = TEXT_SHRINK;
+    let spacer = Column::new()
+        .width(gap)
+        .min_width(0.0)
+        .flex_shrink(GAP_SHRINK);
+    Row::new()
+        .grow()
+        .min_width(0.0)
+        .align(Align::Center)
+        .child(texts)
+        .child(spacer)
+        .child(accessory)
+}
+
+/// `text` showing at most `lines` lines, the last cut with an ellipsis
+/// when there is more (`0`: every line).
+fn limit_lines(text: Text, lines: u32) -> Text {
+    let text = text.line_limit(lines);
+    match lines {
+        0 => text.wrap(),
+        1 => text.truncation(Truncation::End),
+        _ => text.wrap().truncation(Truncation::End),
+    }
+}
+
+/// The selection indicator (Fluent's pill) of a row: `(width, height,
+/// radius)`, at the row's leading edge and centred on its height, out of
+/// the row's layout so its content does not move. Clear unless the row is
+/// selected.
+fn selection_indicator(
+    (width, height, radius): (f32, f32, f32),
+    look: Memo<RowLook>,
+    row_state: &Rc<dyn Fn() -> ControlState>,
+) -> View {
+    let pill = Surface::new().width(width).height(height).a11y_hidden(true);
+    let mut pill = row_prop(
+        pill,
+        Prop::Background(style::CLEAR.into()),
+        look,
+        row_state,
+        |p| Prop::Background(p.indicator),
+    );
+    pill.el_mut().push_static_prop(Prop::CornerRadius(radius));
+    let mut column = Column::new()
+        .justify(crate::style::Justify::Center)
+        .child(slot::tagged(pill, tags::ROW_INDICATOR));
+    column.el_mut().style.absolute = Some([Some(0.0), Some(0.0), None, Some(0.0)]);
+    column.into()
+}
+
 fn row_view<K: Eq + Hash + Clone + 'static>(
     state: &Rc<State<K>>,
     key: K,
@@ -1565,7 +1919,10 @@ fn row_view<K: Eq + Hash + Clone + 'static>(
     (look, metrics): (Memo<RowLook>, Memo<RowMetrics>),
     context_menu: Option<Rc<dyn Fn(Vec<K>) -> Menu>>,
 ) -> View {
-    let ListRow { props, accessory } = row;
+    let ListRow {
+        mut props,
+        accessory,
+    } = row;
     state
         .titles
         .borrow_mut()
@@ -1585,7 +1942,7 @@ fn row_view<K: Eq + Hash + Clone + 'static>(
         Rc::new(move || state.row_state(&key))
     };
     let sample = Prop::TextColor(None);
-    let title = Text::new(props.title.clone())
+    let title = limit_lines(Text::new(props.title.clone()), props.title_lines)
         .text_style(TextRole::Body)
         .a11y_hidden(true);
     let mut texts: Vec<View> = vec![row_prop(title, sample.clone(), look, &row_state, |p| {
@@ -1593,7 +1950,7 @@ fn row_view<K: Eq + Hash + Clone + 'static>(
     })
     .into()];
     if let Some(subtitle) = &props.subtitle {
-        let subtitle = Text::new(subtitle.clone())
+        let subtitle = limit_lines(Text::new(subtitle.clone()), props.subtitle_lines)
             .text_style(TextRole::Footnote)
             .a11y_hidden(true);
         texts.push(
@@ -1603,12 +1960,54 @@ fn row_view<K: Eq + Hash + Clone + 'static>(
             .into(),
         );
     }
+    // The detail in the subtitle's colour, which follows the row's state,
+    // before any accessory (review r1 #4).
+    let accessory = match (props.detail.take(), accessory) {
+        (None, accessory) => accessory,
+        (Some(detail), accessory) => {
+            let detail: View = row_prop(
+                Text::new(detail),
+                Prop::TextColor(None),
+                look,
+                &row_state,
+                |p| Prop::TextColor(Some(p.subtitle)),
+            )
+            .into();
+            Some(match accessory {
+                None => detail,
+                Some(accessory) => Row::new()
+                    .align(Align::Center)
+                    .gap(l.gap)
+                    .child(detail)
+                    .child(accessory)
+                    .into(),
+            })
+        }
+    };
+    let inset_vertical = match props.subtitle {
+        Some(_) => l.subtitle_inset_vertical,
+        None => l.inset_vertical,
+    };
     let mut surface = Surface::new()
-        .padding((l.inset_horizontal, l.inset_vertical))
+        .padding((l.inset_horizontal, inset_vertical))
         .min_height(l.height)
         .justify(crate::style::Justify::Center)
-        .a11y_role(AccessibilityRole::ListItem)
-        .a11y_label(props.title);
+        .a11y_role(AccessibilityRole::ListItem);
+    // The name, and the description when the subtitle goes there, by the
+    // accessibility platform: the installed metrics' (the backend's, or a
+    // headless preset's), not the emulated keyboard's.
+    let platform = crate::runtime::with_current_host(|host, _, _| host.platform())
+        .unwrap_or_else(crate::runtime::host_platform);
+    let place = props.subtitle_accessibility.resolve(platform);
+    surface = match (&props.subtitle, place) {
+        (Some(subtitle), SubtitleAccessibility::Name) => {
+            surface.a11y_label(format!("{}, {subtitle}", props.title))
+        }
+        (Some(subtitle), SubtitleAccessibility::Description) => {
+            surface.a11y_label(props.title).a11y_help(subtitle.clone())
+        }
+        _ => surface.a11y_label(props.title),
+    };
     surface = if props.icon.is_none() && accessory.is_none() {
         // The common row is the surface and its texts: no layout node more
         // than it needs, since a list has hundreds of rows.
@@ -1618,26 +2017,31 @@ fn row_view<K: Eq + Hash + Clone + 'static>(
         if let Some(icon) = &props.icon {
             content = content.child(row_icon(icon, l.icon, look, &row_state));
         }
-        content = content.child(Column::new().grow().children(texts));
-        if let Some(accessory) = accessory {
-            // Rows are built in one scope, so the row's state is context of
-            // a scope of the accessory's own.
-            let drawn = DrawnState(row_state.clone());
-            content = content.child(super::scoped(move || {
-                crate::reactive::provide_context(drawn);
-                accessory
-            }));
-        }
+        let texts = Column::new().grow().min_width(0.0).children(texts);
+        content = match accessory {
+            Some(accessory) => {
+                // Rows are built in one scope, so the row's state is context
+                // of a scope of the accessory's own.
+                let drawn = DrawnState(row_state.clone());
+                let accessory = super::scoped(move || {
+                    crate::reactive::provide_context(drawn);
+                    shrinkable(accessory)
+                });
+                content.child(beside_accessory(texts, l.gap, accessory))
+            }
+            None => content.child(texts),
+        };
         surface.child(content)
     };
-    if let Some(subtitle) = props.subtitle {
-        surface = surface.a11y_help(subtitle);
-    }
     if props.disabled {
         surface.el_mut().push_static_prop(Prop::Enabled(false));
     }
     if let Some(id) = props.test_id {
         surface = surface.test_id(id);
+    }
+    if let Some(invoke) = state.invoke.clone() {
+        // The list keeps the keyboard focus, as for any row.
+        surface = surface.on_click(move || invoke()).focusable(false);
     }
     {
         let (state, key) = (state.clone(), key.clone());
@@ -1692,5 +2096,8 @@ fn row_view<K: Eq + Hash + Clone + 'static>(
     surface = row_prop(surface, Prop::BorderWidth(0.0), look, &row_state, |p| {
         Prop::BorderWidth(p.border_width)
     });
+    if let Some(size) = l.indicator {
+        surface = surface.child(selection_indicator(size, look, &row_state));
+    }
     tagged(surface, tags::LIST_ROW).into()
 }

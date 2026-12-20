@@ -18,6 +18,7 @@
 //!   translates `Mutation`s to Win32 calls.
 //! * `widgets` — widget creation, props and destruction.
 //! * `frames` — frames and scrolling.
+//! * `behind` — what lies behind a child window, so it can paint it.
 //! * `images` — WIC decoding for `Image`.
 //! * `text` — fonts and the text measurer.
 //! * `procs` and `subclass` — window procedures and `EDIT` subclasses.
@@ -47,15 +48,26 @@ mod a11y;
 mod alerts;
 mod appearance;
 mod appliance;
+mod behind;
 mod capture;
 mod chrome;
 mod comctl;
+mod command_bar;
+mod command_bar_uia;
 mod dialogs;
 mod dispatch;
+mod divider;
 mod draw;
+mod drawn_alert;
+mod drawn_alert_uia;
 pub(crate) mod driver;
+mod driver_alerts;
+mod driver_fiber;
+mod driver_front;
 pub(crate) mod driver_kinds;
+pub(crate) mod driver_toolbar;
 mod environment;
+mod field_frame;
 mod focus;
 mod frames;
 mod images;
@@ -65,10 +77,15 @@ mod lifecycle;
 pub(crate) mod log_view;
 mod menus;
 mod metrics;
+mod notices;
 mod order;
+mod overlay_scroll;
+mod placeholder;
 mod pointer;
 mod procs;
+mod radio_paint;
 mod services;
+mod spin;
 mod state;
 mod subclass;
 mod surface_acc;
@@ -76,11 +93,27 @@ mod switch;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_alert_behavior;
+#[cfg(test)]
+mod tests_alert_suppression;
+#[cfg(test)]
 mod tests_alerts;
 #[cfg(test)]
 mod tests_appearance;
 #[cfg(test)]
 mod tests_chrome;
+#[cfg(test)]
+mod tests_colours;
+#[cfg(test)]
+mod tests_command_bar;
+#[cfg(test)]
+mod tests_command_bar_input;
+#[cfg(test)]
+mod tests_drawing;
+#[cfg(test)]
+mod tests_drawn_alert_rules;
+#[cfg(test)]
+mod tests_drawn_alerts;
 #[cfg(test)]
 mod tests_hooks;
 #[cfg(test)]
@@ -92,7 +125,11 @@ mod tests_log_view;
 #[cfg(test)]
 mod tests_menus;
 #[cfg(test)]
+mod tests_pointer_cover;
+#[cfg(test)]
 mod tests_primitives;
+#[cfg(test)]
+mod tests_standard_and_steps;
 #[cfg(test)]
 mod tests_states;
 #[cfg(test)]
@@ -101,12 +138,19 @@ mod tests_tray;
 mod tests_type;
 #[cfg(test)]
 mod tests_web_view;
+#[cfg(test)]
+mod tests_web_view_failures;
+#[cfg(test)]
+mod tests_window_controls;
 mod text;
 mod tooltip;
 mod transactions;
 mod tray;
+mod ui_thread;
 mod uia;
+mod uia_choice;
 mod uia_provider;
+mod uia_scroll;
 mod util;
 mod web_view;
 mod widgets;
@@ -282,6 +326,7 @@ impl Session {
                 backdrops: HashMap::new(),
                 reveal: Vec::new(),
                 lifted: Default::default(),
+                cuts: Default::default(),
                 top_order: Default::default(),
                 restack: Default::default(),
                 stack_passes: 0,
@@ -292,12 +337,17 @@ impl Session {
                 // SAFETY: as above.
                 dark_face_brush: unsafe { CreateSolidBrush(colorref(appearance::DARK_FACE)) },
                 dark_control_brush: unsafe { CreateSolidBrush(colorref(appearance::DARK_CONTROL)) },
+                brushes: Default::default(),
+                shadowed: HashMap::new(),
+                snapshots: Default::default(),
             }),
             suppress: Cell::new(0),
+            printing: Cell::new(false),
             dispatching: Cell::new(false),
             pending: RefCell::new(VecDeque::new()),
             pending_show: RefCell::new(Vec::new()),
             quit: Cell::new(false),
+            timers_held: Cell::new(false),
             panic: RefCell::new(None),
             error: RefCell::new(None),
             wic: RefCell::new(None),
@@ -309,6 +359,7 @@ impl Session {
             focus_request: Cell::new(None),
             window_focus_requests: RefCell::new(Vec::new()),
             reported_focus: Cell::new(None),
+            pointer_press: Cell::new(false),
             body_size,
             acc_props: RefCell::new(None),
             com: RefCell::new(None),
@@ -318,12 +369,16 @@ impl Session {
             dialog_responses: RefCell::new(None),
             menus: RefCell::new(Default::default()),
             context_responses: RefCell::new(None),
+            bar_menu_responses: RefCell::new(None),
             alerts: RefCell::new(Default::default()),
             alert_responses: RefCell::new(None),
             environment: Cell::new(Default::default()),
             environment_override: Cell::new(None),
             appliance: Default::default(),
         });
+        // Where a scroll view shows its content, for the core's popover
+        // and scroll-to-visible placement (`frames::Win32Geometry`).
+        core.set_native_geometry(frames::Win32Geometry(Rc::downgrade(&shared)));
         let session = Session { shared, styles };
 
         // A message-only owner lets timers exist before window creation and
@@ -480,11 +535,13 @@ fn close_open_windows(shared: &Rc<Shared>) {
 /// controls and their `Rc<Shared>` references with it.
 fn release_leftovers(shared: &Rc<Shared>) {
     shared.quit.set(true);
+    notices::take_all_down(shared);
     // The Appliance kinds' native resources: web view controllers and the
     // WebView2 environment (COM, released before COM goes below), and the
     // tray icons, which would otherwise outlive the process in the
     // notification area until the pointer passes over them.
     web_view::release_all(shared);
+    behind::release_all(shared);
     tray::remove_all(shared);
     // The session's COM interfaces (decoded images the core never
     // destroyed included: a vetoed close, a panicking cleanup), then the
@@ -543,6 +600,26 @@ fn release_leftovers(shared: &Rc<Shared>) {
 /// dispatched as usual. Focus changes are reported afterwards. A panic caught in any window procedure becomes the
 /// session's error and stops the loop.
 fn process_message(shared: &Rc<Shared>, msg: &MSG) {
+    // R5-W1: the focus a pointer press moves is not revealed; any other
+    // (a key, UI Automation) is, when it is reported (`focus.rs`).
+    let _press = focus::PointerPress::enter(shared, focus::is_pointer_press(msg.message));
+    // An alert drawn inside its window is a dialog of its own, with no
+    // modal loop: its keys go through the dialog manager here.
+    if let Some(popup) = drawn_alert::popup_of(shared, msg) {
+        use windows::Win32::UI::WindowsAndMessaging::{WM_KEYFIRST, WM_KEYLAST};
+        if !((WM_KEYFIRST..=WM_KEYLAST).contains(&msg.message)
+            && drawn_alert::route_key(shared, popup, msg))
+        {
+            // SAFETY: msg came from GetMessageW/PeekMessageW on this thread.
+            unsafe {
+                let _ = TranslateMessage(msg);
+                DispatchMessageW(msg);
+            }
+        }
+        pump(shared);
+        absorb_panic(shared);
+        return;
+    }
     let dialog = (!msg.hwnd.0.is_null())
         .then(|| {
             // SAFETY: plain window-manager query.
@@ -644,6 +721,17 @@ fn register_classes(hinstance: HINSTANCE) -> Result<(), AluError> {
     register(
         chrome::CAPTION_CLASS,
         chrome::caption_proc,
+        HBRUSH::default(),
+    )?;
+    register(
+        overlay_scroll::INDICATOR_CLASS,
+        overlay_scroll::indicator_proc,
+        HBRUSH::default(),
+    )?;
+    // The bar paints its whole client area in WM_PAINT and skips erasing.
+    register(
+        command_bar::BAR_CLASS,
+        command_bar::bar_proc,
         HBRUSH::default(),
     )?;
     Ok(())

@@ -161,9 +161,14 @@ impl Page {
     }
 
     /// The gap between children: a [`Space`] or points.
-    pub fn spacing(mut self, spacing: impl Into<Length>) -> Self {
-        self.props.spacing = spacing.into();
+    pub fn gap(mut self, gap: impl Into<Length>) -> Self {
+        self.props.spacing = gap.into();
         self
+    }
+
+    /// Another name for [`gap`](Self::gap).
+    pub fn spacing(self, spacing: impl Into<Length>) -> Self {
+        self.gap(spacing)
     }
 
     /// When the page scrolls.
@@ -256,6 +261,21 @@ thread_local! {
 /// shown (another tab's) leaves it, and a page that goes (removed, or its
 /// title moved into the content) gives the window back the title it had.
 fn page_title(title: String, test_id: Option<&str>) -> View {
+    title_view(std::rc::Rc::new(move || title.clone()), test_id)
+}
+
+/// A page title that changes: the heading follows `title` (tracked), as a
+/// tabbed settings page names its current pane (review r1 minor). Placed
+/// as the first child of a [`Page`] without a title, it is that page's
+/// title. In the title bar, the title is `title` when the page claims it.
+pub(crate) fn dynamic_page_title(
+    title: impl Fn() -> String + 'static,
+    test_id: Option<&str>,
+) -> View {
+    title_view(std::rc::Rc::new(title), test_id)
+}
+
+fn title_view(title: std::rc::Rc<dyn Fn() -> String>, test_id: Option<&str>) -> View {
     let test_id = test_id.map(|id| format!("{id}.title"));
     View {
         node: ViewNode::Scoped(ScopedView {
@@ -276,7 +296,7 @@ fn page_title(title: String, test_id: Option<&str>) -> View {
                             let active =
                                 !in_content.get() && shown.as_ref().is_none_or(|s| s.get());
                             if active && !claiming.get() {
-                                window.claim_title(claimant, title.clone());
+                                window.claim_title(claimant, crate::reactive::untrack(|| title()));
                             } else if !active && claiming.get() {
                                 window.release_title(claimant);
                             }
@@ -289,8 +309,12 @@ fn page_title(title: String, test_id: Option<&str>) -> View {
                         }
                     });
                 }
-                let mut heading = Text::new(title)
+                // One line, cut short with an ellipsis where the pane is
+                // narrower than the title (large text at a small window),
+                // as a WinUI page header is.
+                let mut heading = Text::dynamic(move || title())
                     .text_style(TextRole::Title1)
+                    .truncation(crate::protocol::Truncation::End)
                     .hidden(move || !in_content.get());
                 if let Some(id) = test_id {
                     heading = heading.test_id(id);

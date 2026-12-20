@@ -31,6 +31,7 @@ objc2 = { workspace = true }
 aluminium-windows = { workspace = true }
 windows = { workspace = true, features = [
     "Win32_Foundation",
+    "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Security",
     "Win32_Storage_Xps",
@@ -69,6 +70,12 @@ harness = false
 # (GNOME's idiom). GTK needs the main thread: its own harness.
 [[test]]
 name = "native_shadow"
+harness = false
+
+# The Windows and GNOME presets' control metrics against the backend's
+# measured ones (GTK must run on the main thread).
+[[test]]
+name = "preset_metrics"
 harness = false
 
 [dev-dependencies]

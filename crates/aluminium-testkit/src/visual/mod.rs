@@ -26,6 +26,7 @@ mod diff;
 mod image;
 pub mod report;
 pub mod scenes;
+pub mod sheets;
 
 pub use diff::{ciede2000, diff, srgb_to_lab, Diff, Tolerance};
 pub use image::Image;
@@ -89,6 +90,17 @@ impl Outcome {
             | Outcome::NotCaptured(_)
             | Outcome::UnexpectedPass(_) => true,
             Outcome::Pixels(d) => d.failed,
+        }
+    }
+
+    /// Whether the capture is not what its baseline holds: it differs
+    /// beyond the tolerance, or there is no baseline. Blessing it would
+    /// change a baseline file.
+    pub fn changed(&self) -> bool {
+        match self {
+            Outcome::New | Outcome::LayoutChanged(_) => true,
+            Outcome::Pixels(d) => d.failed,
+            _ => false,
         }
     }
 
@@ -267,13 +279,13 @@ pub fn gates(headless: bool, value: Option<&str>) -> Result<bool, String> {
     }
 }
 
-/// The files in the headless baseline directory `dir` that are the baseline
-/// of no scene in `scenes` (full names, `counter.light`): a renamed or
-/// removed scene's, which nothing compares any more, or anything but a
-/// layout. A headless run captures no pixels, so an image there, even a
-/// known scene's, would be compared with nothing. Sorted; empty if `dir`
-/// does not exist.
-pub fn orphans(dir: &Path, scenes: &[String]) -> Vec<String> {
+/// The files in the baseline directory `dir` that are the baseline of no
+/// scene in `scenes` (full names, `counter.light`): a renamed or removed
+/// scene's, which nothing compares any more, or anything but a layout and,
+/// where the run captures `pixels` (natively), a PNG. A headless run
+/// captures no pixels, so an image there, even a known scene's, would be
+/// compared with nothing. Sorted; empty if `dir` does not exist.
+pub fn orphans(dir: &Path, scenes: &[String], pixels: bool) -> Vec<String> {
     let mut out: Vec<String> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
@@ -281,7 +293,9 @@ pub fn orphans(dir: &Path, scenes: &[String]) -> Vec<String> {
         .filter_map(|entry| entry.file_name().into_string().ok())
         .filter(|file| !file.starts_with('.'))
         .filter(|file| {
-            let scene = file.strip_suffix(".layout.txt");
+            let scene = file
+                .strip_suffix(".layout.txt")
+                .or_else(|| file.strip_suffix(".png").filter(|_| pixels));
             !scene.is_some_and(|scene| scenes.iter().any(|s| s == scene))
         })
         .collect();
@@ -321,34 +335,67 @@ pub const MANIFEST: &str = "manifest.txt";
 /// scenes 2
 /// captured counter.light
 /// missing counter.dark
+/// changed counter.light
 /// ```
+///
+/// After the list, a `changed <scene>` line for each captured scene that
+/// differs from its baseline or has none ([`Outcome::changed`]): what the
+/// rebaseline check (`.github/scripts/rebaseline-check.sh`) requires a
+/// pull request with the `rebaseline` label to name.
 pub fn manifest(revision: &str, scenes: &[String], results: &[SceneResult]) -> String {
     let mut out = format!("revision {revision}\nscenes {}\n", scenes.len());
+    let captured = |scene: &String| {
+        results.iter().any(|r| {
+            r.capture.name == *scene && !r.outcome.broken() && !r.capture.layout.trim().is_empty()
+        })
+    };
     for scene in scenes {
         // Whether it was captured, not whether it matches its baseline: a
         // run that fails only on differences is the one to bless from.
-        let captured = results.iter().any(|r| {
-            r.capture.name == *scene && !r.outcome.broken() && !r.capture.layout.trim().is_empty()
-        });
-        let state = if captured { "captured" } else { "missing" };
+        let state = if captured(scene) {
+            "captured"
+        } else {
+            "missing"
+        };
         out.push_str(&format!("{state} {scene}\n"));
+    }
+    for scene in scenes.iter().filter(|s| captured(s)) {
+        if results
+            .iter()
+            .any(|r| r.capture.name == *scene && r.outcome.changed())
+        {
+            out.push_str(&format!("changed {scene}\n"));
+        }
     }
     out
 }
 
-/// Capture the headless layouts of `scenes` `runs` times with
-/// `capture(scene, directory)`, which writes `<scene>.layout.txt` there, and
-/// return what differs between the first run and the others, one line each.
-/// Every run has a directory of its own under `dir`, so a capture that wrote
+/// What [`repeated`] found: the captures that differ from the first
+/// run's (a layout that is not byte for byte the same, or pixels beyond
+/// the tolerance), and those whose pixels differ within it, one line each.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Repeat {
+    pub different: Vec<String>,
+    pub inexact: Vec<String>,
+}
+
+/// Capture `scenes` `runs` times with `capture(scene, directory)`, which
+/// writes `<scene>.layout.txt` there and, natively, `<scene>.png`, and
+/// compare every run with the first: layouts byte for byte, and pixels,
+/// where the first run has them, with `tolerance` (a failing diff is a
+/// difference; any other pixel that is not the same is `inexact`, which
+/// the gate tolerates but a steady capture should not need). Every run
+/// has a directory of its own under `dir`, so a capture that wrote
 /// nothing is an error and not the previous run's file read again.
 pub fn repeated(
     scenes: &[String],
     dir: &Path,
     runs: usize,
+    tolerance: &Tolerance,
     mut capture: impl FnMut(&str, &Path) -> Result<(), String>,
-) -> Result<Vec<String>, String> {
-    let mut first: Vec<String> = Vec::new();
-    let mut different = Vec::new();
+) -> Result<Repeat, String> {
+    let mut first: Vec<(String, Option<Image>)> = Vec::new();
+    let mut found = Repeat::default();
     for run in 0..runs {
         let out = dir.join(format!("repeat{run}"));
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -359,16 +406,45 @@ pub fn repeated(
             capture(scene, &out).map_err(failed)?;
             let layout = std::fs::read_to_string(out.join(format!("{scene}.layout.txt")))
                 .map_err(|e| failed(format!("no layout was written: {e}")))?;
-            match first.get(index) {
-                None => first.push(layout),
-                Some(expected) if *expected != layout => {
-                    different.push(format!("run {run}: {scene}: differs from run 0"));
+            let png = out.join(format!("{scene}.png"));
+            let image = if png.exists() {
+                Some(Image::load(&png).map_err(failed)?)
+            } else {
+                None
+            };
+            let Some((expected, pixels)) = first.get(index) else {
+                first.push((layout, image));
+                continue;
+            };
+            if *expected != layout {
+                found
+                    .different
+                    .push(format!("run {run}: {scene}: layout differs from run 0"));
+                continue;
+            }
+            match (pixels, &image) {
+                (None, _) => {}
+                (Some(_), None) => found.different.push(format!(
+                    "run {run}: {scene}: no pixels, where run 0 has them"
+                )),
+                (Some(a), Some(b)) => {
+                    let d = diff(a, b, tolerance);
+                    if d.failed {
+                        found.different.push(format!(
+                            "run {run}: {scene}: pixels differ from run 0: {}",
+                            d.summary()
+                        ));
+                    } else if a != b {
+                        found.inexact.push(format!(
+                            "run {run}: {scene}: pixels within the tolerance of run 0: {}",
+                            d.summary()
+                        ));
+                    }
                 }
-                Some(_) => {}
             }
         }
     }
-    Ok(different)
+    Ok(found)
 }
 
 /// The runner image the baselines are keyed by: `ALUMINIUM_RUNNER_IMAGE`
@@ -796,7 +872,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("alu-visual-orphans-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let scenes = ["a.light".to_string(), "a.dark".to_string()];
-        assert_eq!(orphans(&dir, &scenes), Vec::<String>::new());
+        assert_eq!(orphans(&dir, &scenes, false), Vec::<String>::new());
         std::fs::create_dir_all(&dir).unwrap();
         for file in [
             "a.light.layout.txt",
@@ -807,8 +883,14 @@ mod tests {
             std::fs::write(dir.join(file), "").unwrap();
         }
         assert_eq!(
-            orphans(&dir, &scenes),
+            orphans(&dir, &scenes, false),
             ["a.gone.light.layout.txt", "a.light.png", "notes.md"]
+        );
+        // Natively a known scene's image is its pixel baseline.
+        std::fs::write(dir.join("a.gone.light.png"), "").unwrap();
+        assert_eq!(
+            orphans(&dir, &scenes, true),
+            ["a.gone.light.layout.txt", "a.gone.light.png", "notes.md"]
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -822,7 +904,7 @@ mod tests {
         let runs = |write: &dyn Fn(usize) -> Option<&'static str>| {
             let _ = std::fs::remove_dir_all(&dir);
             let mut run = 0;
-            let result = repeated(&scenes, &dir, 3, |scene, out| {
+            let result = repeated(&scenes, &dir, 3, &Tolerance::default(), |scene, out| {
                 if let Some(layout) = write(run) {
                     std::fs::write(out.join(format!("{scene}.layout.txt")), layout).unwrap();
                 }
@@ -830,7 +912,7 @@ mod tests {
                 Ok(())
             });
             let _ = std::fs::remove_dir_all(&dir);
-            result
+            result.map(|r| r.different)
         };
         assert_eq!(runs(&|_| Some("same")), Ok(Vec::new()));
         let error = runs(&|run| (run != 1).then_some("same")).expect_err("run 1 wrote nothing");
@@ -840,8 +922,60 @@ mod tests {
         );
         assert_eq!(
             runs(&|run| Some(if run == 2 { "other" } else { "same" })),
-            Ok(vec!["run 2: a.light: differs from run 0".to_string()])
+            Ok(vec!["run 2: a.light: layout differs from run 0".to_string()])
         );
+    }
+
+    /// Natively the pixels are compared too: a run whose pixels fail the
+    /// tolerance against the first differs, one within it is inexact, and
+    /// one with no pixels where the first had them differs.
+    #[test]
+    fn a_repeated_run_compares_pixels_with_the_first() {
+        let dir = std::env::temp_dir().join(format!("alu-visual-repeat-px-{}", std::process::id()));
+        let scenes = ["a.light".to_string()];
+        let runs = |pixels: &dyn Fn(usize) -> Option<Image>| {
+            let _ = std::fs::remove_dir_all(&dir);
+            let mut run = 0;
+            let result = repeated(&scenes, &dir, 2, &Tolerance::default(), |scene, out| {
+                std::fs::write(out.join(format!("{scene}.layout.txt")), "same").unwrap();
+                if let Some(image) = pixels(run) {
+                    image.save(&out.join(format!("{scene}.png"))).unwrap();
+                }
+                run += 1;
+                Ok(())
+            });
+            let _ = std::fs::remove_dir_all(&dir);
+            result.unwrap()
+        };
+        let base = content();
+        assert_eq!(runs(&|_| Some(base.clone())), Repeat::default());
+        let mut faint = base.clone();
+        let [r, g, b, a] = faint.pixel(5, 5);
+        faint.set_pixel(5, 5, [r.saturating_sub(1), g, b, a]);
+        let found = runs(&|run| {
+            Some(if run == 1 {
+                faint.clone()
+            } else {
+                base.clone()
+            })
+        });
+        assert!(found.different.is_empty(), "{found:?}");
+        assert_eq!(found.inexact.len(), 1, "{found:?}");
+        let mut moved = base.clone();
+        moved.fill_rect(0, 0, 10, 10, [0, 0, 0, 255]);
+        let found = runs(&|run| {
+            Some(if run == 1 {
+                moved.clone()
+            } else {
+                base.clone()
+            })
+        });
+        assert!(
+            found.different[0].contains("pixels differ from run 0"),
+            "{found:?}"
+        );
+        let found = runs(&|run| (run == 0).then(|| base.clone()));
+        assert!(found.different[0].contains("no pixels"), "{found:?}");
     }
 
     /// A differing scene was captured (its run is the one to bless from); a
@@ -867,7 +1001,7 @@ mod tests {
         assert_eq!(
             manifest("abc", &scenes, &results),
             "revision abc\nscenes 6\ncaptured same\ncaptured changed\ncaptured new\n\
-             missing broken\nmissing empty\nmissing filtered\n"
+             missing broken\nmissing empty\nmissing filtered\nchanged changed\nchanged new\n"
         );
     }
 

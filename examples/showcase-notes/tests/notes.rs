@@ -48,22 +48,20 @@ fn notes_app() -> (Notes, App) {
 }
 
 /// The titles the note list's rows show, top to bottom, read from the
-/// rendered rows (a note row has a subtitle; a sidebar row has none): each
-/// row's topmost label.
+/// rendered rows: each row's topmost label. A note row has a subtitle,
+/// read in the row's name after the title (macOS, Windows) or as its
+/// description (GNOME); a sidebar row has none, so its name is its title
+/// and it has no description.
 fn list_titles(ui: &HeadlessUi) -> Vec<String> {
     let mut rows: Vec<(f32, WidgetId)> = ui
         .widgets
         .iter()
-        .filter(|(id, w)| {
-            ui.core().polish_tag(**id) == Some("list.row")
-                && w.a11y_help.is_some()
-                && !ui.is_hidden(**id)
-        })
+        .filter(|(id, _)| ui.core().polish_tag(**id) == Some("list.row") && !ui.is_hidden(**id))
         .map(|(id, _)| (ui.absolute_frame(*id).y, *id))
         .collect();
     rows.sort_by(|a, b| a.0.total_cmp(&b.0));
     rows.iter()
-        .map(|(_, row)| {
+        .filter_map(|(_, row)| {
             let r = ui.absolute_frame(*row);
             let inside = |f: aluminium::Rect| {
                 f.x >= r.x - 0.5
@@ -80,11 +78,10 @@ fn list_titles(ui: &HeadlessUi) -> Vec<String> {
                 .map(|(f, t)| (f.y, t))
                 .collect();
             labels.sort_by(|a, b| a.0.total_cmp(&b.0));
-            labels
-                .into_iter()
-                .next()
-                .map(|(_, t)| t)
-                .unwrap_or_default()
+            let title = labels.into_iter().next().map(|(_, t)| t)?;
+            let widget = ui.widget(*row);
+            let name = widget.a11y_label.clone().unwrap_or_default();
+            (name != title || widget.a11y_help.is_some()).then_some(title)
         })
         .collect()
 }
@@ -128,12 +125,16 @@ fn visible(ui: &HeadlessUi, text: &str) -> bool {
 
 /// The list row (a sidebar destination or a note) titled `title`.
 fn row(ui: &HeadlessUi, title: &str) -> WidgetId {
+    // Its name is the title, followed by the subtitle where it has one.
+    let subtitled = format!("{title}, ");
     let mut hits: Vec<(u64, WidgetId)> = ui
         .widgets
         .iter()
         .filter(|(id, w)| {
             ui.core().polish_tag(**id) == Some("list.row")
-                && w.a11y_label.as_deref() == Some(title)
+                && w.a11y_label
+                    .as_deref()
+                    .is_some_and(|l| l == title || l.starts_with(&subtitled))
                 && !ui.is_hidden(**id)
         })
         .map(|(id, w)| (w.order, *id))
@@ -211,10 +212,37 @@ fn toolbar_click(ui: &mut HeadlessUi, title: &str) {
     });
 }
 
-/// The delete confirmation is showing (the suppression checkbox makes it
-/// an in-window dialog on every platform).
+/// The delete confirmation, the platform's own alert, if it is showing.
+fn alert(ui: &HeadlessUi) -> Option<u64> {
+    ui.front_alert(WINDOW)
+}
+
 fn alert_shown(ui: &HeadlessUi) -> bool {
-    visible(ui, "Don’t ask again")
+    alert(ui).is_some()
+}
+
+fn alert_title(ui: &HeadlessUi) -> Option<String> {
+    alert(ui).map(|id| ui.alerts[&id].title.clone())
+}
+
+/// Click the alert's button titled `title`.
+fn click_alert(ui: &mut HeadlessUi, title: &str) {
+    let id = alert(ui).expect("an alert");
+    let button = ui.alerts[&id].buttons.iter().position(|b| b.title == title);
+    let button = button.unwrap_or_else(|| panic!("no alert button {title:?}"));
+    ui.complete_alert(id, Some(button));
+}
+
+/// Click the alert's "Don’t ask again".
+fn toggle_dont_ask(ui: &mut HeadlessUi) {
+    let id = alert(ui).expect("an alert");
+    ui.toggle_alert_suppression(id);
+}
+
+/// Press `key` in the alert; whether that closed it.
+fn press_in_alert(ui: &mut HeadlessUi, key: Key) -> bool {
+    let id = alert(ui).expect("an alert");
+    ui.press_alert_key(id, key)
 }
 
 #[test]
@@ -288,11 +316,12 @@ fn create_search_delete_confirm_and_undo_under_every_idiom() {
         // Delete it: the toolbar's Delete asks first.
         toolbar_click(&mut ui, "Delete");
         assert!(alert_shown(&ui), "{}", at("Delete asks"));
-        assert!(visible(&ui, "Delete “Zebra crossing”?"), "{}", at("titled"));
+        let named = Some("Delete “Zebra crossing”?".to_string());
+        assert_eq!(alert_title(&ui), named, "{}", at("titled"));
         assert_eq!(list_titles(&ui).len(), 1, "{}", at("not deleted yet"));
 
         // Confirm.
-        click_button(&mut ui, "Delete");
+        click_alert(&mut ui, "Delete");
         assert!(!alert_shown(&ui), "{}", at("alert closed"));
         assert!(list_titles(&ui).is_empty(), "{}", at("after delete"));
         assert_eq!(selected_title(&state), None, "{}", at("nothing left"));
@@ -338,7 +367,7 @@ fn delete_is_never_the_default_and_escape_cancels() {
         assert!(alert_shown(&ui), "{preset}: Delete asks");
 
         // Return chooses the default action, and there is none.
-        press(&mut ui, Key::Enter, Modifiers::NONE);
+        assert!(!press_in_alert(&mut ui, Key::Enter));
         assert_eq!(
             list_titles(&ui).len(),
             5,
@@ -346,10 +375,7 @@ fn delete_is_never_the_default_and_escape_cancels() {
         );
 
         // Escape chooses Cancel.
-        if !alert_shown(&ui) {
-            toolbar_click(&mut ui, "Delete");
-        }
-        press(&mut ui, Key::Escape, Modifiers::NONE);
+        press_in_alert(&mut ui, Key::Escape);
         assert!(!alert_shown(&ui), "{preset}: Escape closes the alert");
         assert_eq!(list_titles(&ui).len(), 5, "{preset}: Escape cancels");
         assert_eq!(
@@ -360,20 +386,39 @@ fn delete_is_never_the_default_and_escape_cancels() {
 
         // The Delete button is drawn destructive and is not the default.
         toolbar_click(&mut ui, "Delete");
-        let delete = ui
-            .widgets
-            .iter()
-            .filter(|(id, w)| {
-                w.kind == WidgetKind::Button && w.text == "Delete" && !ui.is_hidden(**id)
-            })
-            .max_by_key(|(_, w)| w.order)
-            .map(|(id, _)| *id)
-            .expect("the dialog's Delete");
+        let buttons = &ui.alerts[&alert(&ui).expect("an alert")].buttons;
+        let delete = buttons.iter().find(|b| b.title == "Delete");
         assert_eq!(
-            ui.widgets[&delete].button_role,
+            delete.expect("the alert's Delete").role,
             aluminium::ButtonRole::Destructive,
             "{preset}: Delete is destructive, so never the default"
         );
+    }
+}
+
+/// Where the platform's alert has no "Don't ask again" box, the delete
+/// confirmation is drawn in the window with it: Notes offers the checkbox
+/// on every backend.
+#[test]
+fn dont_ask_again_is_offered_where_the_platform_alert_has_no_box() {
+    for preset in Preset::ALL {
+        let (state, app) = notes_app();
+        let mut caps = headless_capabilities();
+        caps.alert_suppression = false;
+        let mut ui = mount_with_capabilities(app, preset, caps);
+        toolbar_click(&mut ui, "Delete");
+        assert!(!alert_shown(&ui), "{preset}: drawn, not the platform's");
+        assert!(visible(&ui, "Don’t ask again"), "{preset}: the checkbox");
+        ui.toggle("Don’t ask again");
+        click_button(&mut ui, "Delete");
+        assert_eq!(list_titles(&ui).len(), 4, "{preset}: deleted");
+        assert!(
+            !aluminium::untrack(|| state.confirm_delete.get()),
+            "{preset}: the setting follows the checkbox"
+        );
+        press(&mut ui, Key::Delete, Modifiers::NONE);
+        assert!(!visible(&ui, "Don’t ask again"), "{preset}: no longer asks");
+        assert_eq!(list_titles(&ui).len(), 3, "{preset}: second delete");
     }
 }
 
@@ -383,8 +428,8 @@ fn dont_ask_again_skips_the_alert_and_still_offers_undo() {
         let (state, app) = notes_app();
         let mut ui = mount(app, preset);
         toolbar_click(&mut ui, "Delete");
-        ui.toggle("Don’t ask again");
-        click_button(&mut ui, "Delete");
+        toggle_dont_ask(&mut ui);
+        click_alert(&mut ui, "Delete");
         assert_eq!(list_titles(&ui).len(), 4, "{preset}: first delete");
         // Let the first toast go.
         ui.advance_timers(aluminium::components::shell::DEFAULT_TOAST_TIMEOUT_MS);
@@ -708,7 +753,6 @@ fn every_scene_reaches_its_state() {
         ("empty-folder", "No Notes"),
         ("search", "Search Results"),
         ("search-empty", "No Results for “zzz”"),
-        ("delete-alert", "Delete “Design review”?"),
         ("delete-toast", "Note moved to Trash"),
         ("settings", "Confirm before deleting"),
         ("compact", "Release notes"),
@@ -723,6 +767,9 @@ fn every_scene_reaches_its_state() {
                 ui.texts().join("\n")
             );
         }
+        let ui = scene("delete-alert", preset);
+        let named = Some("Delete “Design review”?".to_string());
+        assert_eq!(alert_title(&ui), named, "{preset}");
         let ui = scene("context-menu", preset);
         assert!(ui.context_menu_item(&["Delete"]).is_some(), "{preset}");
     }
@@ -801,11 +848,12 @@ fn the_alert_deletes_the_note_it_names_even_if_the_selection_changes() {
         let (state, app) = notes_app();
         let mut ui = mount(app, preset);
         toolbar_click(&mut ui, "Delete");
-        assert!(visible(&ui, "Delete “Design review”?"), "{preset}");
+        let named = Some("Delete “Design review”?".to_string());
+        assert_eq!(alert_title(&ui), named, "{preset}");
         // A new note is selected while the alert is open.
         toolbar_click(&mut ui, "New Note");
         assert_eq!(selected_title(&state).as_deref(), Some("New Note"));
-        click_button(&mut ui, "Delete");
+        click_alert(&mut ui, "Delete");
         assert_eq!(
             folder_of(&state, "Design review"),
             Some(notes::TRASH),
@@ -827,22 +875,22 @@ fn dont_ask_again_counts_only_when_delete_is_confirmed() {
         let confirm = || aluminium::untrack(|| state.confirm_delete.get());
         // Checked, then Escape.
         toolbar_click(&mut ui, "Delete");
-        ui.toggle("Don’t ask again");
-        press(&mut ui, Key::Escape, Modifiers::NONE);
+        toggle_dont_ask(&mut ui);
+        press_in_alert(&mut ui, Key::Escape);
         assert!(!alert_shown(&ui), "{preset}: Escape closes");
         assert!(confirm(), "{preset}: Escape keeps asking");
         toolbar_click(&mut ui, "Delete");
         assert!(alert_shown(&ui), "{preset}: it asks again after Escape");
         // Checked, then Cancel.
-        ui.toggle("Don’t ask again");
-        click_button(&mut ui, "Cancel");
+        toggle_dont_ask(&mut ui);
+        click_alert(&mut ui, "Cancel");
         assert!(confirm(), "{preset}: Cancel keeps asking");
         toolbar_click(&mut ui, "Delete");
         assert!(alert_shown(&ui), "{preset}: it asks again after Cancel");
         assert_eq!(list_titles(&ui).len(), 5, "{preset}: nothing deleted");
         // Checked, then Delete.
-        ui.toggle("Don’t ask again");
-        click_button(&mut ui, "Delete");
+        toggle_dont_ask(&mut ui);
+        click_alert(&mut ui, "Delete");
         assert!(!confirm(), "{preset}: a confirmed delete stops the asking");
     }
 }
@@ -891,7 +939,7 @@ fn undo_shows_the_restored_note_after_changing_folder() {
         let (state, app) = notes_app();
         let mut ui = mount(app, preset);
         toolbar_click(&mut ui, "Delete");
-        click_button(&mut ui, "Delete");
+        click_alert(&mut ui, "Delete");
         click_row(&mut ui, "Recipes");
         click_button(&mut ui, "Undo");
         assert_eq!(selected_title(&state).as_deref(), Some("Design review"));
@@ -913,13 +961,14 @@ fn deleting_from_the_trash_cannot_be_undone_and_offers_no_undo() {
     let (state, app) = notes_app();
     let mut ui = mount(app, Preset::MacOS);
     toolbar_click(&mut ui, "Delete");
-    click_button(&mut ui, "Delete");
+    click_alert(&mut ui, "Delete");
     ui.advance_timers(aluminium::components::shell::DEFAULT_TOAST_TIMEOUT_MS);
     click_row(&mut ui, "Trash");
     click_row(&mut ui, "Design review");
     toolbar_click(&mut ui, "Delete");
-    assert!(visible(&ui, "You can’t undo this action."));
-    click_button(&mut ui, "Delete");
+    let shown = &ui.alerts[&alert(&ui).expect("an alert")];
+    assert_eq!(shown.message, "You can’t undo this action.");
+    click_alert(&mut ui, "Delete");
     assert_eq!(folder_of(&state, "Design review"), None, "deleted for good");
     assert!(visible(&ui, "Note deleted"));
     assert!(!visible(&ui, "Undo"), "nothing offers to undo it");
@@ -930,12 +979,12 @@ fn undo_cannot_bring_back_a_note_deleted_for_good_while_its_toast_is_up() {
     let (state, app) = notes_app();
     let mut ui = mount(app, Preset::MacOS);
     toolbar_click(&mut ui, "Delete");
-    click_button(&mut ui, "Delete");
+    click_alert(&mut ui, "Delete");
     // The first toast stays up: no timer runs out in this test.
     click_row(&mut ui, "Trash");
     click_row(&mut ui, "Design review");
     toolbar_click(&mut ui, "Delete");
-    click_button(&mut ui, "Delete");
+    click_alert(&mut ui, "Delete");
     assert_eq!(folder_of(&state, "Design review"), None, "deleted for good");
     assert!(visible(&ui, "Note moved to Trash"), "the first toast is up");
     click_button(&mut ui, "Undo");
@@ -980,10 +1029,10 @@ fn every_dialog_disposes_its_draft_state_when_it_closes() {
     // The delete alert, cancelled and confirmed.
     toolbar_click(&mut ui, "Delete");
     assert_eq!((open(), drafts_alive()), (1, 1));
-    press(&mut ui, Key::Escape, Modifiers::NONE);
+    press_in_alert(&mut ui, Key::Escape);
     assert_eq!((open(), drafts_alive()), (0, 0));
     toolbar_click(&mut ui, "Delete");
-    click_button(&mut ui, "Delete");
+    click_alert(&mut ui, "Delete");
     assert_eq!(
         (open(), drafts_alive()),
         (0, 0),

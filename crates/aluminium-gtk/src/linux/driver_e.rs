@@ -19,6 +19,26 @@ use std::time::{Duration, Instant};
 /// How long a D-Bus round trip or a page script may take.
 const ROUND_TRIP: Duration = Duration::from_secs(5);
 
+/// A style on the display that hides overlay scroll bars, until dropped.
+pub(super) struct ScrollBarsHidden(gtk4::gdk::Display, gtk4::CssProvider);
+
+impl ScrollBarsHidden {
+    fn new() -> Option<Self> {
+        let display = gtk4::gdk::Display::default()?;
+        let css = gtk4::CssProvider::new();
+        css.load_from_string("scrollbar.overlay-indicator { opacity: 0; transition: none; }");
+        let priority = gtk4::STYLE_PROVIDER_PRIORITY_USER + 1;
+        gtk4::style_context_add_provider_for_display(&display, &css, priority);
+        Some(Self(display, css))
+    }
+}
+
+impl Drop for ScrollBarsHidden {
+    fn drop(&mut self) {
+        gtk4::style_context_remove_provider_for_display(&self.0, &self.1);
+    }
+}
+
 /// What a log view did, for tests that check only appended text is ever
 /// inserted.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -72,6 +92,96 @@ impl GtkTestDriver {
             .map(|e| &e.native)
         {
             return web.uri();
+        }
+        let _ = id;
+        None
+    }
+
+    /// `WebViewLoadFailed`s web view `id` has sent (0 for another widget,
+    /// or without the `webkit` feature).
+    pub fn web_view_failures_reported(&self, id: WidgetId) -> u32 {
+        #[cfg(feature = "webkit")]
+        if let Some(Native::Web(web)) = self
+            .shared
+            .state
+            .borrow()
+            .widgets
+            .get(&id)
+            .map(|e| &e.native)
+        {
+            return web.failures_reported();
+        }
+        let _ = id;
+        0
+    }
+
+    /// Navigations of web view `id`'s page the core refused (0 for another
+    /// widget, or without the `webkit` feature).
+    pub fn web_view_navigations_refused(&self, id: WidgetId) -> u32 {
+        #[cfg(feature = "webkit")]
+        if let Some(Native::Web(web)) = self
+            .shared
+            .state
+            .borrow()
+            .widgets
+            .get(&id)
+            .map(|e| &e.native)
+        {
+            return web.navigations_refused();
+        }
+        let _ = id;
+        0
+    }
+
+    /// Stand in `calm` for the minute a loaded page must stay up before its
+    /// web process's next end counts as the first again (`None`: the real
+    /// minute), so a test need not wait it out. Nothing without `webkit`.
+    pub fn set_web_view_calm(&mut self, calm: Option<std::time::Duration>) {
+        #[cfg(feature = "webkit")]
+        super::web_view::set_calm(calm);
+        #[cfg(not(feature = "webkit"))]
+        let _ = calm;
+    }
+
+    /// End web view `id`'s web process, as a crash would (WebKit reports
+    /// it `TerminatedByApi`). `false` for another widget, or without the
+    /// `webkit` feature.
+    pub fn end_web_process(&mut self, id: WidgetId) -> bool {
+        #[cfg(feature = "webkit")]
+        {
+            let view = match self
+                .shared
+                .state
+                .borrow()
+                .widgets
+                .get(&id)
+                .map(|e| &e.native)
+            {
+                Some(Native::Web(web)) => Some(web.view.clone()),
+                _ => None,
+            };
+            if let Some(view) = view {
+                webkit6::prelude::WebViewExt::terminate_web_process(&view);
+                return true;
+            }
+        }
+        let _ = id;
+        false
+    }
+
+    /// Whether web view `id` is loading a page (`None` for another widget,
+    /// or without the `webkit` feature).
+    pub fn web_view_loading(&self, id: WidgetId) -> Option<bool> {
+        #[cfg(feature = "webkit")]
+        if let Some(Native::Web(web)) = self
+            .shared
+            .state
+            .borrow()
+            .widgets
+            .get(&id)
+            .map(|e| &e.native)
+        {
+            return Some(webkit6::prelude::WebViewExt::is_loading(&web.view));
         }
         let _ = id;
         None
@@ -236,6 +346,32 @@ impl GtkTestDriver {
             Native::Log(log) => Some(log.scrolled.vadjustment()),
             _ => None,
         }
+    }
+
+    /// Hold the core's timers (`true`), or let them run again: while they
+    /// are held no `Event::Tick` reaches the core, so a toast stays up and
+    /// an app's clock stands still however long a slow machine takes. Ticks
+    /// that fall due meanwhile are dropped, not saved up. An indeterminate
+    /// progress bar's marquee stands still too, and overlay scroll bars
+    /// are hidden, as they are at rest: GTK shows one for a second after
+    /// its content changes and fades it out. (Shown from the next frame:
+    /// pump before a capture.) The test kit holds them for
+    /// a visual capture.
+    pub fn hold_timers(&mut self, held: bool) {
+        if held && !self.shared.timers_held.get() {
+            super::props::hold_marquees(&self.shared);
+        }
+        self.shared.timers_held.set(held);
+        if !held {
+            self.bars_hidden = None;
+        } else if self.bars_hidden.is_none() {
+            self.bars_hidden = ScrollBarsHidden::new();
+        }
+    }
+
+    /// Whether [`hold_timers`](Self::hold_timers) holds them.
+    pub fn timers_held(&self) -> bool {
+        self.shared.timers_held.get()
     }
 
     /// Turn the real mouse wheel `clicks` notches (`up`, or down) with the
@@ -423,6 +559,42 @@ impl GtkTestDriver {
             Some((0i32, 0i32).to_variant()),
         )
         .map(drop)
+    }
+
+    /// Click status item `id` as a tray host does, saying the click was at
+    /// `(x, y)` on the root window (device pixels).
+    pub fn click_status_item_at(
+        &mut self,
+        id: StatusItemId,
+        (x, y): (i32, i32),
+    ) -> aluminium_core::inspect::DriverResult {
+        if !self.shared.status_supported.get() {
+            return Err(aluminium_core::inspect::missing_hook("click_status_item"));
+        }
+        self.call_status_item(
+            id,
+            status_item::ITEM_PATH,
+            status_item::ITEM_IFACE,
+            "Activate",
+            Some((x, y).to_variant()),
+        )
+        .map(drop)
+    }
+
+    /// Where a status item's popover window `window` went as it mapped;
+    /// `None` for another window, or one not mapped yet.
+    pub fn status_popover_placement(
+        &self,
+        window: aluminium_core::protocol::WindowId,
+    ) -> Option<super::status_popover::StatusPopoverPlacement> {
+        self.shared.status_popovers.borrow().get(&window).copied()
+    }
+
+    /// Where `window`'s top-left corner is on the X root window, in device
+    /// pixels; `None` off X11.
+    pub fn window_origin(&self, window: aluminium_core::protocol::WindowId) -> Option<(i32, i32)> {
+        let surface = gtk4::prelude::NativeExt::surface(&self.window(window)?)?;
+        super::xtest::window_origin(&surface)
     }
 
     pub(super) fn simulate_quit_request_e(

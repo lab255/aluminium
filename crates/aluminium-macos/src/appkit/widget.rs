@@ -7,7 +7,8 @@
 use std::rc::Rc;
 
 use aluminium_core::protocol::{
-    ButtonRole, ControlSize, NativeParent, PointerMask, Prop, Shortcut, WidgetId, WidgetKind,
+    ButtonRole, ButtonStyle, ControlSize, NativeParent, PointerMask, Prop, Shortcut, WidgetId,
+    WidgetKind,
 };
 use aluminium_core::style::DEFAULT_FONT_SIZE;
 
@@ -16,8 +17,8 @@ use objc2::runtime::AnyObject;
 use objc2::{sel, Message};
 use objc2_app_kit::{
     NSAccessibility, NSBox, NSButton, NSControl, NSControlSize, NSPopUpButton, NSProgressIndicator,
-    NSScrollView, NSSecureTextField, NSSlider, NSStepper, NSSwitch, NSTextField, NSTextView,
-    NSView, NSWindowOrderingMode,
+    NSScrollView, NSSecureTextField, NSStepper, NSSwitch, NSTextField, NSTextView, NSView,
+    NSWindowOrderingMode,
 };
 use objc2_foundation::NSArray;
 
@@ -36,7 +37,7 @@ pub(super) enum NativeWidget {
     TextInput(Retained<NSTextField>),
     SecureInput(Retained<NSSecureTextField>),
     Checkbox(Retained<NSButton>),
-    Slider(Retained<NSSlider>),
+    Slider(Retained<super::range::AluSlider>),
     Scroll {
         scroll: Retained<NSScrollView>,
         /// Flipped document view that scroll children are parented into.
@@ -127,6 +128,7 @@ pub(super) struct WidgetEntry {
     /// window's keyboard dispatch (`keyboard.rs`).
     pub(super) key_equivalent: Option<Shortcut>,
     pub(super) button_role: ButtonRole,
+    pub(super) button_style: ButtonStyle,
     /// `ControlSize`, kept so a radio group's rebuilt rows get it too.
     pub(super) control_size: ControlSize,
     /// A label's `Wrap`, `LineLimit` and `Truncation`, which together
@@ -293,6 +295,7 @@ impl Shared {
             a11y_hidden: false,
             key_equivalent: None,
             button_role: ButtonRole::Normal,
+            button_style: ButtonStyle::Bordered,
             control_size: ControlSize::Regular,
             lines: text::Lines::default(),
             context_menu: false,
@@ -636,7 +639,10 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
             entry.button_role = role;
             button::apply_role(entry);
         }
-        Prop::ButtonStyle(style) => button::apply_style(entry, style),
+        Prop::ButtonStyle(style) => {
+            entry.button_style = style;
+            button::apply_style(entry);
+        }
         Prop::ControlSize(size) => {
             entry.control_size = size;
             apply_control_size(entry);
@@ -738,7 +744,7 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
             NativeWidget::SplitView(_) => {}
         },
         // WS-1 Phase D's web and log view props.
-        prop @ Prop::Url(_) => super::web_view::apply_prop(entry, prop),
+        prop @ (Prop::Url(_) | Prop::MaxRestarts(_)) => super::web_view::apply_prop(entry, prop),
         prop @ (Prop::MaxLines(_) | Prop::FollowTail(_)) => {
             super::log_view::apply_prop(entry, prop)
         }
@@ -844,6 +850,8 @@ fn apply_enabled(entry: &mut WidgetEntry, enabled: bool) {
             if let Some(control) = entry.control() {
                 control.setEnabled(enabled);
             }
+            // A disabled button's tint differs.
+            button::apply_style(entry);
         }
     }
 }

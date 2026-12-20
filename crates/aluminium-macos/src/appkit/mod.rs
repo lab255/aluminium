@@ -68,6 +68,7 @@ mod shape;
 mod sidebar;
 mod split;
 mod status_item;
+mod status_popover;
 mod surface;
 mod surface_role;
 mod text;
@@ -76,6 +77,7 @@ mod wake;
 mod web_view;
 mod widget;
 mod window;
+mod window_controls;
 
 pub use app::MacosBackend;
 pub use driver::MacosTestDriver;

@@ -38,10 +38,11 @@ window "Notes — Work"
   group
     group "Preferences" focusable focused
       text "Preferences"
-      button "General" selected focusable
-        text "General"
-      button "Editor" focusable
-        text "Editor"
+      radio-group "Tabs" selected=""
+        radio-button "General" selected
+          text "General"
+        radio-button "Editor"
+          text "Editor"
       text "Default folder"
       pop-up-button "Default folder" id="settings.default-folder" selected="Work"
       separator

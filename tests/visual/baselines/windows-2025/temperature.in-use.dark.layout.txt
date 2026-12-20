@@ -1,0 +1,33 @@
+platform accent #0078D4
+window 1 "Temperature" 440x220
+  Scroll #1 [0,0 440x220]
+    Surface #2 [24,24 392x72]
+    Surface #3 [24,24 0x0] hidden
+    Label #4 "Celsius" [24,30 44x19]
+    Label #5 "Celsius" [99,24 0x0] hidden
+    Label #6 "Celsius" [99,24 0x0] hidden
+    Surface #7 [99,24 317x32]
+      TextInput #8 "100" [8,1 301x29]
+    Shape #9 [99,24 0x0] hidden
+    Label #10 "" [99,24 0x0] hidden
+    Shape #11 [24,24 0x0] hidden
+    Label #12 "" [24,24 0x0] hidden
+    Divider #13 [24,56 0x0] hidden
+    Surface #14 [24,24 0x0] hidden
+    Label #15 "Fahrenheit" [24,71 67x19]
+    Label #16 "Fahrenheit" [99,64 0x0] hidden
+    Label #17 "Fahrenheit" [99,64 0x0] hidden
+    Surface #18 [99,64 317x32]
+      TextInput #19 "212" [8,1 301x29]
+    Shape #20 [99,64 0x0] hidden
+    Label #21 "" [99,64 0x0] hidden
+    Shape #22 [24,24 0x0] hidden
+    Label #23 "" [24,24 0x0] hidden
+    Surface #24 [149,126 52x32]
+      Label #25 "0 °C" [12,7 28x19]
+    Surface #26 [209,126 65x32]
+      Label #27 "100 °C" [12,7 41x19]
+    Surface #28 [282,126 69x32]
+      Label #29 "98.6 °F" [12,7 45x19]
+    Surface #30 [359,126 57x32]
+      Label #31 "−40°" [12,7 33x19]

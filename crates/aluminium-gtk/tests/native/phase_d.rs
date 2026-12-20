@@ -245,7 +245,7 @@ fn an_app_modal_alert_gives_back_a_windows_own_insensitivity() {
                             show_alert(
                                 AlertOptions::new("Existing sheet")
                                     .button(AlertButton::new("Sheet choice"))
-                                    .presentation(DialogPresentation::Sheet),
+                                    .behavior(AlertBehavior::Block),
                                 |_| {},
                             );
                         })
@@ -259,7 +259,7 @@ fn an_app_modal_alert_gives_back_a_windows_own_insensitivity() {
                         .on_click(|| {
                             show_alert(
                                 AlertOptions::new("Global alert")
-                                    .presentation(DialogPresentation::Modal)
+                                    .behavior(AlertBehavior::BlockApp)
                                     .button(AlertButton::new("Modal choice")),
                                 |_| {},
                             );

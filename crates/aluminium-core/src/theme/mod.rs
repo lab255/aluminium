@@ -45,7 +45,9 @@ mod preset_tests;
 mod tests;
 
 pub use color::{Color, ColorToken, Palette, PaletteOverrides, MAX_TOKEN_ALIASES};
-pub use components::{ButtonStyles, ComponentStyle, Components, ControlState, StateStyle};
+pub use components::{
+    BannerAnatomy, ButtonStyles, ComponentStyle, Components, ControlState, StateStyle,
+};
 pub use idiom::{
     ButtonOrder, FormContext, FormStyle, Idiom, LabelAlignment, MenuPlacement, Platform, ReturnKey,
     SettingsPresentation,

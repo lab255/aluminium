@@ -19,6 +19,11 @@ use objc2_foundation::NSString;
 /// How long a test lets the loop settle after an action.
 pub const SETTLE: Duration = Duration::from_millis(200);
 
+/// How long a test watches for something that must not happen:
+/// `run_for(QUIET)`, then check. `pump(SETTLE)` proves nothing there, as it
+/// returns at the first moment with nothing to do.
+pub const QUIET: Duration = Duration::from_millis(200);
+
 /// Run the loop until `done` holds, and fail, saying `what` never came,
 /// after ten seconds. For anything that takes AppKit time, such as a sheet
 /// going away: `pump(max)` is no wait for `max`, it returns at the first
@@ -42,19 +47,67 @@ pub fn driver(app: App) -> MacosTestDriver {
     driver
 }
 
+/// This app's visible windows. Status items are windows too ("Item-0", an
+/// `NSStatusBarWindow`).
+fn shown_windows() -> Vec<Retained<NSWindow>> {
+    let mtm = MainThreadMarker::new().expect("main thread");
+    NSApplication::sharedApplication(mtm)
+        .windows()
+        .iter()
+        .filter(|w| w.isVisible())
+        .collect()
+}
+
+fn describe(window: &NSWindow) -> String {
+    let class = window.class().name().to_string_lossy();
+    format!("{} ({class})", window.title())
+}
+
+/// The titles and classes of this app's visible windows.
+pub fn visible_windows() -> Vec<String> {
+    shown_windows().iter().map(|w| describe(w)).collect()
+}
+
+/// The windows tests left on screen, each reported once.
+#[derive(Default)]
+pub struct Leftovers {
+    /// Kept alive, so that no later window has the address of one of them.
+    known: Vec<Retained<NSWindow>>,
+}
+
+impl Leftovers {
+    /// The visible windows that were not there at the last call: what the
+    /// test that just ended left behind.
+    pub fn new_ones(&mut self) -> Vec<String> {
+        let mut new = Vec::new();
+        for window in shown_windows() {
+            if !self.known.iter().any(|w| std::ptr::eq(&**w, &*window)) {
+                new.push(describe(&window));
+                self.known.push(window);
+            }
+        }
+        new
+    }
+}
+
 /// Activate the app and make `window` key, as a user clicking it would.
 /// Key equivalents and nil-targeted menu actions go to the key window, which
 /// only an active app has.
 pub fn make_key(driver: &mut MacosTestDriver, window: WindowId) -> Retained<NSWindow> {
     let mtm = MainThreadMarker::new().expect("main thread");
     let app = NSApplication::sharedApplication(mtm);
-    #[allow(deprecated)]
-    app.activateIgnoringOtherApps(true);
     let native = driver.window(window).expect("window");
-    native.makeKeyAndOrderFront(None);
-    driver.pump(SETTLE);
-    assert!(native.isKeyWindow(), "window {window:?} did not become key");
-    native
+    // Another app on the machine may take the focus just then: try again.
+    for _ in 0..5 {
+        #[allow(deprecated)]
+        app.activateIgnoringOtherApps(true);
+        native.makeKeyAndOrderFront(None);
+        driver.pump(SETTLE);
+        if native.isKeyWindow() {
+            return native;
+        }
+    }
+    panic!("window {window:?} did not become key");
 }
 
 /// The widget whose native snapshot has this text.
@@ -223,4 +276,38 @@ pub fn force_appearance(window: &NSWindow, name: &str) {
     let appearance = NSAppearance::appearanceNamed(&NSString::from_str(name));
     assert!(appearance.is_some(), "no appearance named {name}");
     window.setAppearance(appearance.as_deref());
+}
+
+/// Click `control` with the pointer, at its middle, through the event
+/// queue: for native controls that are no widget of ours (an alert's).
+pub fn click_native(driver: &mut MacosTestDriver, control: &objc2_app_kit::NSView) {
+    use objc2_app_kit::{NSApplication, NSEvent, NSEventModifierFlags, NSEventType};
+    let window = control.window().expect("its window");
+    let bounds = control.bounds();
+    let middle = objc2_foundation::NSPoint::new(
+        bounds.origin.x + bounds.size.width / 2.0,
+        bounds.origin.y + bounds.size.height / 2.0,
+    );
+    let at = control.convertPoint_toView(middle, None);
+    let mtm = objc2::MainThreadMarker::new().expect("the main thread");
+    let app = NSApplication::sharedApplication(mtm);
+    for (kind, pressure) in [
+        (NSEventType::LeftMouseDown, 1.0),
+        (NSEventType::LeftMouseUp, 0.0),
+    ] {
+        let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+            kind,
+            at,
+            NSEventModifierFlags::empty(),
+            objc2_foundation::NSProcessInfo::processInfo().systemUptime(),
+            window.windowNumber(),
+            None,
+            0,
+            1,
+            pressure,
+        )
+        .expect("a mouse event");
+        app.postEvent_atStart(&event, false);
+    }
+    driver.run_for(SETTLE);
 }

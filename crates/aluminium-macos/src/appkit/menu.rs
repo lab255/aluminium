@@ -27,6 +27,11 @@
 //! answers for its items from the model's `enabled`, the responder chain for
 //! nil-targeted ones, and a role item the app disabled has no action.
 //!
+//! **Neither** (`StandardMenuBar::None`): the standard bar and the items
+//! AppKit's app menu gets on its own are left out. The editing shortcuts
+//! stay, in a hidden menu, since a web page and a save panel's name field
+//! have them from the Edit menu alone.
+//!
 //! Every item built from a model, in the bar or in a context menu (see
 //! `context_menu.rs`), is registered by its `MenuItemId`, so
 //! `SetMenuItemState` finds it.
@@ -35,7 +40,7 @@ use std::rc::Rc;
 
 use aluminium_core::protocol::{
     Event, Key, MenuItemId, MenuRole, Modifiers, NativeMenu, NativeMenuEntry, NativeMenuItem,
-    Shortcut, SubmenuRole, WindowId,
+    Shortcut, StandardMenuBar, SubmenuRole, WindowId,
 };
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
@@ -97,15 +102,14 @@ pub(super) fn install_main_menu(
     add_standard_quit(mtm, &app_menu, &name, delegate);
 
     let edit = add_submenu(mtm, &menubar, "Edit");
-    add_item(mtm, &edit, "Undo", sel!(undo:), "z");
-    // An uppercase key equivalent implies Shift: Shift-Cmd-Z.
-    add_item(mtm, &edit, "Redo", sel!(redo:), "Z");
-    edit.addItem(&NSMenuItem::separatorItem(mtm));
-    add_item(mtm, &edit, "Cut", sel!(cut:), "x");
-    add_item(mtm, &edit, "Copy", sel!(copy:), "c");
-    add_item(mtm, &edit, "Paste", sel!(paste:), "v");
-    add_item(mtm, &edit, "Delete", sel!(delete:), "");
-    add_item(mtm, &edit, "Select All", sel!(selectAll:), "a");
+    for (section, items) in edit_items().into_iter().enumerate() {
+        if section > 0 {
+            edit.addItem(&NSMenuItem::separatorItem(mtm));
+        }
+        for (title, _, action, key) in items {
+            add_item(mtm, &edit, title, action, key);
+        }
+    }
 
     let window = add_submenu(mtm, &menubar, "Window");
     add_item(mtm, &window, "Close", sel!(performClose:), "w");
@@ -125,6 +129,77 @@ pub(super) fn install_main_menu(
     app.setHelpMenu(Some(&help));
 
     app.setMainMenu(Some(&menubar));
+}
+
+/// The standard Edit menu's items, by section: the title, the role an
+/// app's own item for it has, the selector and the key equivalent. An
+/// uppercase key equivalent implies Shift: Shift-Cmd-Z.
+fn edit_items() -> [Vec<(&'static str, MenuRole, Sel, &'static str)>; 2] {
+    [
+        vec![
+            ("Undo", MenuRole::Undo, sel!(undo:), "z"),
+            ("Redo", MenuRole::Redo, sel!(redo:), "Z"),
+        ],
+        vec![
+            ("Cut", MenuRole::Cut, sel!(cut:), "x"),
+            ("Copy", MenuRole::Copy, sel!(copy:), "c"),
+            ("Paste", MenuRole::Paste, sel!(paste:), "v"),
+            ("Delete", MenuRole::Delete, sel!(delete:), ""),
+            ("Select All", MenuRole::SelectAll, sel!(selectAll:), "a"),
+        ],
+    ]
+}
+
+/// `StandardMenuBar::None` without a bar of the app's: the app menu AppKit
+/// always shows, empty, and the editing shortcuts.
+fn install_bare_menu(mtm: MainThreadMarker, app: &NSApplication) {
+    let menubar = NSMenu::new(mtm);
+    add_submenu(mtm, &menubar, &app_name());
+    add_hidden_editing(mtm, &menubar, &[]);
+    app.setServicesMenu(None);
+    app.setWindowsMenu(None);
+    app.setHelpMenu(None);
+    app.setMainMenu(Some(&menubar));
+}
+
+/// Add a hidden menu to `menubar` for the editing shortcuts that `menus`, the
+/// app's bar, has no item for. The window sends them to our own text
+/// fields (`keyboard.rs`), but a web page and a save panel's name field
+/// have them from the Edit menu alone. A
+/// menu of their own, because AppKit adds AutoFill, Dictation and Emoji to
+/// the menu it finds them in.
+fn add_hidden_editing(mtm: MainThreadMarker, menubar: &NSMenu, menus: &[NativeMenu]) {
+    let menu = add_submenu(mtm, menubar, "Edit");
+    let shown = menubar.itemArray().lastObject();
+    if let Some(shown) = &shown {
+        shown.setHidden(true);
+    }
+    let items: Vec<&NativeMenuItem> = menus.iter().flat_map(NativeMenu::items).collect();
+    for (title, role, action, key) in edit_items().into_iter().flatten() {
+        let Some(letter) = key.chars().next() else {
+            continue; // the Delete key is the field's own
+        };
+        let shift = match letter.is_uppercase() {
+            true => Modifiers::SHIFT,
+            false => Modifiers::NONE,
+        };
+        let shortcut = Shortcut::new(
+            Key::Character(letter.to_ascii_lowercase()),
+            Modifiers::META | shift,
+        );
+        if items
+            .iter()
+            .any(|item| item.role == Some(role) || item.shortcut == Some(shortcut))
+        {
+            continue;
+        }
+        let item = add_item(mtm, &menu, title, action, key);
+        item.setHidden(true);
+        item.setAllowsKeyEquivalentWhenHidden(true);
+    }
+    if let Some(unused) = shown.filter(|_| menu.numberOfItems() == 0) {
+        menubar.removeItem(&unused);
+    }
 }
 
 /// The name the app menu and its items use.
@@ -438,9 +513,10 @@ fn tidy_separators(entries: Vec<NativeMenuEntry>) -> Vec<NativeMenuEntry> {
 impl Shared {
     /// `SetMenuBar`: install the app's bar, or the standard one for `None`.
     pub(super) fn set_menu_bar(self: &Rc<Self>, menus: Option<Vec<NativeMenu>>) {
-        let (mtm, delegate) = {
+        let (mtm, delegate, bare) = {
             let st = self.state.borrow();
-            (st.mtm, st.delegate.clone())
+            let bare = st.standard_menu_bar == StandardMenuBar::None;
+            (st.mtm, st.delegate.clone(), bare)
         };
         let Some(delegate) = delegate else { return };
         let app = NSApplication::sharedApplication(mtm);
@@ -458,7 +534,10 @@ impl Shared {
         });
         let Some(menus) = menus else {
             self.state.borrow_mut().menu_bar = None;
-            install_main_menu(mtm, &app, &delegate);
+            match bare {
+                true => install_bare_menu(mtm, &app),
+                false => install_main_menu(mtm, &app, &delegate),
+            }
             return;
         };
         let name = app_menu_name(&menus);
@@ -505,8 +584,9 @@ impl Shared {
         if let Some(settings) = find(MenuRole::Settings) {
             sections.push(vec![builder.item(settings)]);
         }
-        sections.push(vec![match find(MenuRole::Services) {
-            Some(services) => builder.item(services),
+        match find(MenuRole::Services) {
+            Some(services) => sections.push(vec![builder.item(services)]),
+            None if bare => app.setServicesMenu(None),
             None => {
                 let services =
                     NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str("Services"));
@@ -514,9 +594,9 @@ impl Shared {
                 let item = NSMenuItem::new(mtm);
                 item.setTitle(&NSString::from_str("Services"));
                 item.setSubmenu(Some(&services));
-                item
+                sections.push(vec![item]);
             }
-        }]);
+        }
         let mut hide_group = Vec::new();
         for (role, title, action, key, mask) in [
             (
@@ -543,6 +623,7 @@ impl Shared {
         ] {
             hide_group.push(match find(role) {
                 Some(item) => builder.item_titled(item, &titled(item, role)),
+                None if bare => continue,
                 None => {
                     // SAFETY: a standard action sent to a nil target.
                     let item = unsafe {
@@ -558,7 +639,9 @@ impl Shared {
                 }
             });
         }
-        sections.push(hide_group);
+        if !hide_group.is_empty() {
+            sections.push(hide_group);
+        }
         let quit = find(MenuRole::Quit)
             .map(|item| builder.item_titled(item, &titled(item, MenuRole::Quit)));
         for (i, section) in sections.iter().enumerate() {
@@ -569,9 +652,12 @@ impl Shared {
                 app_menu.addItem(item);
             }
         }
-        app_menu.addItem(&NSMenuItem::separatorItem(mtm));
+        if !sections.is_empty() && (quit.is_some() || !bare) {
+            app_menu.addItem(&NSMenuItem::separatorItem(mtm));
+        }
         match quit {
             Some(quit) => app_menu.addItem(&quit),
+            None if bare => {}
             None => add_standard_quit(mtm, &app_menu, &name, &delegate),
         }
 
@@ -589,6 +675,10 @@ impl Shared {
                 Some(other) => aluminium_core::unhandled!("appkit", "SubmenuRole", &other),
                 None => {}
             }
+        }
+        if bare {
+            // Last: an Edit menu of the app's comes before it.
+            add_hidden_editing(mtm, &menubar, &menus);
         }
         let built = std::mem::take(&mut builder.built);
         drop(builder);
@@ -679,10 +769,15 @@ impl Shared {
         Some((id, entry.opening))
     }
 
-    /// The app's window that is key, if one is.
+    /// The app's window that is key, if one is. Under a `NonBlocking`
+    /// alert, which leaves the app usable, the one it would be without it:
+    /// the main window.
     pub(super) fn key_window_id(&self) -> Option<WindowId> {
-        let mtm = self.state.borrow().mtm;
-        let key = NSApplication::sharedApplication(mtm).keyWindow()?;
+        let app = NSApplication::sharedApplication(self.state.borrow().mtm);
+        let mut key = app.keyWindow()?;
+        if self.is_notice(&key) {
+            key = app.mainWindow()?;
+        }
         let st = self.state.borrow();
         st.window_by_ptr
             .get(&(Retained::as_ptr(&key) as usize))

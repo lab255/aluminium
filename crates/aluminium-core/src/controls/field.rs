@@ -31,6 +31,15 @@ use crate::view::{
 };
 use std::rc::Rc;
 
+/// Provided by a [`Field`](crate::components::content::Field) with an
+/// error around its control: whether the field is in error now (tracked).
+/// A themed field's chrome built in its scope paints the theme's
+/// [`Components::field_error`](crate::theme::Components) over its rest,
+/// hover and pressed states while it is (R5-W8); focus keeps the focus
+/// ring.
+#[derive(Clone)]
+pub(crate) struct FieldInvalid(pub(crate) Rc<dyn Fn() -> bool>);
+
 /// Chrome around the native editor `el` (a text, secure or number input).
 pub(super) fn from_element(kind: ControlKind, el: Element) -> View {
     let native = match kind {
@@ -66,9 +75,23 @@ fn chrome(
     };
     let machine = Machine::new(enabled);
     let m = machine.clone();
+    let styled: Rc<dyn Fn(&Theme) -> ComponentStyle> =
+        match crate::reactive::use_context::<FieldInvalid>() {
+            Some(FieldInvalid(invalid)) => Rc::new(move |t: &Theme| {
+                let mut style = pick(t);
+                if invalid() {
+                    let error = t.components.field_error;
+                    style.rest = error.or(style.rest);
+                    style.hover = error.or(style.hover);
+                    style.pressed = error.or(style.pressed);
+                }
+                style
+            }),
+            None => Rc::new(pick),
+        };
     let painter = Painter {
         theme: theme.clone(),
-        pick: Rc::new(pick),
+        pick: styled,
         flags: Rc::new(move || m.flags(false)),
         cap: super::state::control_cap(editor.style.control_size),
     };
@@ -351,6 +374,9 @@ impl From<SearchField> for View {
 
         scoped(move || {
             let theme = use_theme();
+            // Clear shows, and acts, only while a section's gate allows it
+            // too (review r1 #2).
+            let enabled = super::state::gated(enabled);
             let machine = Machine::new(Rc::new(|| true));
             let m = machine.clone();
             let secondary = Painter {

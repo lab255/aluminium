@@ -924,6 +924,15 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "The gap between children (the theme's default when unset).",
+          "name": "gap",
+          "names": [],
+          "stream": false,
+          "type": "Length"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "Another name for `gap`.",
           "name": "spacing",
           "names": [],
           "stream": false,
@@ -1003,6 +1012,15 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "The gap between children (the theme's default when unset).",
+          "name": "gap",
+          "names": [],
+          "stream": false,
+          "type": "Length"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "Another name for `gap`.",
           "name": "spacing",
           "names": [],
           "stream": false,
@@ -1091,7 +1109,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "The gap between rows and columns.",
-          "name": "spacing",
+          "name": "gap",
           "names": [],
           "stream": false,
           "type": "Length"
@@ -1100,7 +1118,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "The gap between rows.",
-          "name": "rowSpacing",
+          "name": "rowGap",
           "names": [],
           "stream": false,
           "type": "Length"
@@ -1109,6 +1127,33 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "The gap between columns.",
+          "name": "columnGap",
+          "names": [],
+          "stream": false,
+          "type": "Length"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "Another name for `gap`.",
+          "name": "spacing",
+          "names": [],
+          "stream": false,
+          "type": "Length"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "Another name for `rowGap`.",
+          "name": "rowSpacing",
+          "names": [],
+          "stream": false,
+          "type": "Length"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "Another name for `columnGap`.",
           "name": "columnSpacing",
           "names": [],
           "stream": false,
@@ -1196,6 +1241,15 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "The gap between children (the idiom's when unset).",
+          "name": "gap",
+          "names": [],
+          "stream": false,
+          "type": "Length"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "Another name for `gap`.",
           "name": "spacing",
           "names": [],
           "stream": false,
@@ -1442,6 +1496,15 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "The gap between children (the theme's when unset).",
+          "name": "gap",
+          "names": [],
+          "stream": false,
+          "type": "Length"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "Another name for `gap`.",
           "name": "spacing",
           "names": [],
           "stream": false,
@@ -1468,13 +1531,15 @@ export const schema = {
         {
           "bound": false,
           "default": null,
-          "doc": "The rows: records with a `key` (its index when unset), `title`, `subtitle` and `icon`.",
+          "doc": "The rows: records with a `key` (its index when unset), `title`, `subtitle` and `icon`, and `titleLines` and `subtitleLines` (numbers) where a row differs from the list's.",
           "name": "items",
           "names": [
             "key",
             "title",
             "subtitle",
-            "icon"
+            "icon",
+            "titleLines",
+            "subtitleLines"
           ],
           "stream": false,
           "type": "Records"
@@ -1518,6 +1583,42 @@ export const schema = {
           "names": [],
           "stream": false,
           "type": "TextList"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The gap between rows (the theme's when unset).",
+          "name": "gap",
+          "names": [],
+          "stream": false,
+          "type": "Length"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "Another name for `gap`.",
+          "name": "spacing",
+          "names": [],
+          "stream": false,
+          "type": "Length"
+        },
+        {
+          "bound": false,
+          "default": 1,
+          "doc": "The most lines a row's title shows, the rest cut with an ellipsis (0 for every line).",
+          "name": "titleLines",
+          "names": [],
+          "stream": false,
+          "type": "Int"
+        },
+        {
+          "bound": false,
+          "default": 1,
+          "doc": "The most lines a row's subtitle shows, the rest cut with an ellipsis (0 for every line).",
+          "name": "subtitleLines",
+          "names": [],
+          "stream": false,
+          "type": "Int"
         }
       ],
       "slots": [
@@ -1822,11 +1923,12 @@ export const schema = {
     },
     {
       "builder": "view::WebView",
-      "doc": "A web page. Reports `Navigated`, `TitleChanged` and `Message` (from the page's script). Each write to `postMessage` sends its text to the page (dropped while the page is not shown, as `WebViewHandle::post_message`).",
+      "doc": "A web page. Reports `Navigated`, `TitleChanged`, `LoadFailed` and `Message` (from the page's script). Each write to `postMessage` sends its text to the page (dropped while the page is not shown, as `WebViewHandle::post_message`).",
       "events": [
         "Navigated",
         "TitleChanged",
-        "Message"
+        "Message",
+        "LoadFailed"
       ],
       "name": "WebView",
       "props": [
@@ -1881,6 +1983,15 @@ export const schema = {
           "default": true,
           "doc": "Keep the newest line in view.",
           "name": "followTail",
+          "names": [],
+          "stream": false,
+          "type": "Bool"
+        },
+        {
+          "bound": false,
+          "default": true,
+          "doc": "Wrap long lines at the view's width, or keep each on one line and scroll sideways. Decided when the log is first shown.",
+          "name": "wrap",
           "names": [],
           "stream": false,
           "type": "Bool"
@@ -2215,13 +2326,21 @@ export const schema = {
       "wrap": false
     },
     "windowOptions": {
+      "activation": "Auto",
       "appearance": "System",
       "autosave": "",
       "background": "Default",
+      "controls": {
+        "closable": true,
+        "minimizable": true,
+        "resizable": true,
+        "zoomable": true
+      },
       "height": 360.0,
       "min_height": 150.0,
       "min_width": 200.0,
       "movable_by_background": false,
+      "placement": "Auto",
       "style": "Plain",
       "subtitle": "",
       "title": "",
@@ -2261,7 +2380,8 @@ export const schema = {
     "SplitChanged",
     "Navigated",
     "TitleChanged",
-    "Message"
+    "Message",
+    "LoadFailed"
   ],
   "nodeIdReserved": "9223372036854775808",
   "nodeKinds": [
@@ -2353,9 +2473,11 @@ export const schema = {
     "Backdrop",
     "Modal",
     "FieldChrome",
-    "Borderless"
+    "Borderless",
+    "MaxRestarts",
+    "ScrollBars"
   ],
-  "protocolVersion": 11,
+  "protocolVersion": 15,
   "registry": {
     "AccessibilityRole": {
       "ENUM": {
@@ -2433,6 +2555,19 @@ export const schema = {
         },
         "9": {
           "ProgressIndicator": "UNIT"
+        }
+      }
+    },
+    "AlertPresentation": {
+      "ENUM": {
+        "0": {
+          "Auto": "UNIT"
+        },
+        "1": {
+          "Native": "UNIT"
+        },
+        "2": {
+          "InWindow": "UNIT"
         }
       }
     },
@@ -3290,6 +3425,22 @@ export const schema = {
         }
       }
     },
+    "MenuPresentation": {
+      "ENUM": {
+        "0": {
+          "Auto": "UNIT"
+        },
+        "1": {
+          "Drawn": "UNIT"
+        },
+        "2": {
+          "Native": "UNIT"
+        },
+        "3": {
+          "Unknown": "UNIT"
+        }
+      }
+    },
     "Modifiers": {
       "NEWTYPESTRUCT": "U8"
     },
@@ -3372,6 +3523,23 @@ export const schema = {
         "16": {
           "Message": {
             "NEWTYPE": "STR"
+          }
+        },
+        "17": {
+          "LoadFailed": {
+            "STRUCT": [
+              {
+                "url": "STR"
+              },
+              {
+                "reason": {
+                  "TYPENAME": "WebViewFailureReason"
+                }
+              },
+              {
+                "detail": "STR"
+              }
+            ]
           }
         },
         "2": {
@@ -4389,6 +4557,18 @@ export const schema = {
             "NEWTYPE": "BOOL"
           }
         },
+        "66": {
+          "MaxRestarts": {
+            "NEWTYPE": "U32"
+          }
+        },
+        "67": {
+          "ScrollBars": {
+            "NEWTYPE": {
+              "TYPENAME": "ScrollBars"
+            }
+          }
+        },
         "7": {
           "Bold": {
             "NEWTYPE": "BOOL"
@@ -4450,6 +4630,22 @@ export const schema = {
           "a": "U8"
         }
       ]
+    },
+    "ScrollBars": {
+      "ENUM": {
+        "0": {
+          "Auto": "UNIT"
+        },
+        "1": {
+          "Overlay": "UNIT"
+        },
+        "2": {
+          "Classic": "UNIT"
+        },
+        "3": {
+          "Unknown": "UNIT"
+        }
+      }
     },
     "Shadow": {
       "STRUCT": [
@@ -4557,6 +4753,16 @@ export const schema = {
         }
       ]
     },
+    "StandardMenuBar": {
+      "ENUM": {
+        "0": {
+          "Auto": "UNIT"
+        },
+        "1": {
+          "None": "UNIT"
+        }
+      }
+    },
     "StatusColors": {
       "STRUCT": [
         {
@@ -4580,6 +4786,9 @@ export const schema = {
           }
         }
       ]
+    },
+    "StatusItemId": {
+      "NEWTYPESTRUCT": "U64"
     },
     "Stroke": {
       "STRUCT": [
@@ -4844,8 +5053,46 @@ export const schema = {
         }
       }
     },
+    "WebViewFailureReason": {
+      "ENUM": {
+        "0": {
+          "HostNotFound": "UNIT"
+        },
+        "1": {
+          "Unreachable": "UNIT"
+        },
+        "2": {
+          "TimedOut": "UNIT"
+        },
+        "3": {
+          "Certificate": "UNIT"
+        },
+        "4": {
+          "ProcessEnded": "UNIT"
+        },
+        "5": {
+          "EngineUnavailable": "UNIT"
+        },
+        "6": {
+          "Other": "UNIT"
+        }
+      }
+    },
     "WidgetId": {
       "NEWTYPESTRUCT": "U64"
+    },
+    "WindowActivation": {
+      "ENUM": {
+        "0": {
+          "Auto": "UNIT"
+        },
+        "1": {
+          "Always": "UNIT"
+        },
+        "2": {
+          "Never": "UNIT"
+        }
+      }
     },
     "WindowAppearance": {
       "ENUM": {
@@ -4876,6 +5123,22 @@ export const schema = {
           "Glass": "UNIT"
         }
       }
+    },
+    "WindowControls": {
+      "STRUCT": [
+        {
+          "resizable": "BOOL"
+        },
+        {
+          "minimizable": "BOOL"
+        },
+        {
+          "zoomable": "BOOL"
+        },
+        {
+          "closable": "BOOL"
+        }
+      ]
     },
     "WindowEventKind": {
       "ENUM": {
@@ -4954,8 +5217,56 @@ export const schema = {
         },
         {
           "autosave": "STR"
+        },
+        {
+          "activation": {
+            "TYPENAME": "WindowActivation"
+          }
+        },
+        {
+          "controls": {
+            "TYPENAME": "WindowControls"
+          }
+        },
+        {
+          "placement": {
+            "TYPENAME": "WindowPlacement"
+          }
         }
       ]
+    },
+    "WindowPlacement": {
+      "ENUM": {
+        "0": {
+          "Auto": "UNIT"
+        },
+        "1": {
+          "Centered": "UNIT"
+        },
+        "2": {
+          "At": {
+            "STRUCT": [
+              {
+                "x": "F32"
+              },
+              {
+                "y": "F32"
+              }
+            ]
+          }
+        },
+        "3": {
+          "StatusItem": {
+            "STRUCT": [
+              {
+                "id": {
+                  "TYPENAME": "StatusItemId"
+                }
+              }
+            ]
+          }
+        }
+      }
     },
     "WindowStyle": {
       "ENUM": {

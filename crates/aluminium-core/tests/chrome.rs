@@ -246,6 +246,163 @@ fn a_toolbar_action_runs_its_handler_and_a_disabled_item_does_not() {
     assert_eq!(*log.borrow(), ["add", "delete"]);
 }
 
+/// An open overflow menu is a snapshot (#84): an item it showed enabled
+/// runs when chosen, though the app disabled it meanwhile. Once the menu
+/// has closed, and for an item it showed disabled, the item's state now
+/// decides.
+#[test]
+fn a_toolbar_item_disabled_since_its_overflow_menu_opened_still_runs() {
+    let log = log();
+    let on = Rc::new(Cell::new(None));
+    let slot = on.clone();
+    let mut ui = HeadlessUi::new(
+        App::new().window(
+            Window::new("Main", move || {
+                slot.set(Some((signal(true), signal(false))));
+                Text::new("content").into()
+            })
+            .toolbar({
+                let (log, on) = (log.clone(), on.clone());
+                move || {
+                    let (l, m) = (log.clone(), log.clone());
+                    let (run, other) = on.get().unwrap();
+                    Toolbar::new()
+                        .item(
+                            ToolbarItem::button("Run")
+                                .placement(ToolbarPlacement::Secondary)
+                                .enabled(run)
+                                .on_action(move || l.borrow_mut().push("run".into())),
+                        )
+                        .item(
+                            ToolbarItem::button("Other")
+                                .placement(ToolbarPlacement::Secondary)
+                                .enabled(other)
+                                .on_action(move || m.borrow_mut().push("other".into())),
+                        )
+                }
+            }),
+        ),
+    );
+    let window = WindowId(1);
+    let run = ui.toolbar_item(window, "Run").unwrap().id;
+    let other = ui.toolbar_item(window, "Other").unwrap().id;
+    let (run_on, other_on) = on.get().unwrap();
+    ui.deliver(Event::ToolbarOverflowShown { window, open: true });
+    run_on.set(false);
+    other_on.set(true);
+    ui.flush();
+    assert!(!ui.toolbar_item(window, "Run").unwrap().enabled);
+    ui.deliver(Event::ToolbarAction { window, item: run });
+    assert_eq!(*log.borrow(), ["run"], "shown enabled: runs");
+    ui.deliver(Event::ToolbarOverflowShown {
+        window,
+        open: false,
+    });
+    ui.deliver(Event::ToolbarAction { window, item: run });
+    assert_eq!(*log.borrow(), ["run"], "closed: disabled now, nothing");
+    // A click on the item enabled since runs, as ever.
+    ui.deliver(Event::ToolbarAction {
+        window,
+        item: other,
+    });
+    assert_eq!(*log.borrow(), ["run", "other"]);
+}
+
+/// The same for a toolbar the app replaced while the menu was open, however
+/// often: the toolbar the menu showed is kept until it closes, its items'
+/// handlers and the reactive state its builder made (a handler reads a
+/// signal of it). Toolbars built and replaced meanwhile were never shown in
+/// it, and go at once; once the menu closes, so does the one it showed, and
+/// with the window closed nothing runs.
+#[test]
+fn a_replaced_toolbars_item_still_runs_from_an_open_overflow_menu() {
+    let log = log();
+    let generation = Rc::new(Cell::new(None));
+    let slot = generation.clone();
+    let mut ui = HeadlessUi::new(
+        App::new().window(
+            Window::new("Main", move || {
+                slot.set(Some(signal(0u32)));
+                Text::new("content").into()
+            })
+            .toolbar({
+                let (log, generation) = (log.clone(), generation.clone());
+                move || {
+                    let n = generation.get().unwrap().get();
+                    // State of this toolbar's own, read by its handler.
+                    let mine = signal(n * 10);
+                    let l = log.clone();
+                    Toolbar::new().item(
+                        ToolbarItem::button("Run")
+                            .placement(ToolbarPlacement::Secondary)
+                            .on_action(move || {
+                                l.borrow_mut().push(format!("run {n} {}", mine.get()))
+                            }),
+                    )
+                }
+            }),
+        ),
+    );
+    let window = WindowId(1);
+    let first = ui.toolbar_item(window, "Run").unwrap().id;
+    let generation = generation.get().unwrap();
+
+    // Without an open menu a replaced toolbar's item runs nothing.
+    generation.set(1);
+    ui.flush();
+    ui.deliver(Event::ToolbarAction {
+        window,
+        item: first,
+    });
+    assert!(log.borrow().is_empty());
+
+    let shown = ui.toolbar_item(window, "Run").unwrap().id;
+    ui.deliver(Event::ToolbarOverflowShown { window, open: true });
+    let mut between = Vec::new();
+    for n in 2..=41 {
+        generation.set(n);
+        ui.flush();
+        between.push(ui.toolbar_item(window, "Run").unwrap().id);
+    }
+    let last = between.pop().unwrap();
+    ui.deliver(Event::ToolbarAction {
+        window,
+        item: shown,
+    });
+    assert_eq!(
+        *log.borrow(),
+        ["run 1 10"],
+        "40 toolbars later, with its state"
+    );
+    for item in &between {
+        ui.deliver(Event::ToolbarAction {
+            window,
+            item: *item,
+        });
+    }
+    assert_eq!(log.borrow().len(), 1, "never shown in the menu: nothing");
+    ui.deliver(Event::ToolbarOverflowShown {
+        window,
+        open: false,
+    });
+    ui.deliver(Event::ToolbarAction {
+        window,
+        item: shown,
+    });
+    assert_eq!(log.borrow().len(), 1, "the menu closed: gone");
+    ui.deliver(Event::ToolbarAction { window, item: last });
+    assert_eq!(
+        *log.borrow(),
+        ["run 1 10", "run 41 410"],
+        "the toolbar shown"
+    );
+
+    ui.deliver(Event::ToolbarOverflowShown { window, open: true });
+    ui.deliver(Event::WindowCloseRequested { window });
+    ui.deliver(Event::ToolbarAction { window, item: last });
+    assert_eq!(log.borrow().len(), 2, "the window closed: nothing");
+}
+
 #[test]
 fn a_toolbar_search_field_reports_its_text() {
     let log = log();
@@ -739,6 +896,13 @@ fn a_focus_handle_scrolls_its_widget_into_view() {
     ui.click("Jump");
     let far = ui.find_by_text("far").unwrap();
     assert_eq!(ui.chrome.scrolled_into_view, [far]);
+    // And the reference scrolled, the least distance: "far" ends at the
+    // viewport's bottom.
+    let scroll = ui.widgets[&far].parent.container().unwrap();
+    let f = ui.absolute_frame(far);
+    let viewport = ui.absolute_frame(scroll);
+    assert!(ui.scroll_offset(scroll).1 > 0.0);
+    assert_eq!(f.y + f.height, viewport.y + viewport.height);
 }
 
 // ---- web views and log views -------------------------------------------------
@@ -977,33 +1141,177 @@ fn a_status_item_with_a_menu_opens_it_instead_of_reporting_a_click() {
     assert_eq!(*events.borrow(), ["plain Primary", "plain Secondary"]);
 }
 
-#[test]
-fn a_popover_shown_from_a_windowless_status_item_is_a_no_op() {
-    use aluminium_core::inspect::BackendTestDriver;
-    use aluminium_core::{ActivationPolicy, PointerButton, StatusItem};
-    let shown: Rc<RefCell<Option<bool>>> = Rc::default();
-    let s = shown.clone();
-    let mut ui = HeadlessUi::new(
+/// An accessory app with no window and one status item, "Appliance",
+/// whose click shows a popover dismissed as `dismissal` says. The handle
+/// and how many times `on_dismiss` ran are returned for the test to read.
+#[allow(clippy::type_complexity)]
+fn status_popover_app(
+    caps: aluminium_core::Capabilities,
+    dismissal: aluminium_core::Dismissal,
+) -> (
+    HeadlessUi,
+    aluminium_core::protocol::StatusItemId,
+    Rc<RefCell<Option<aluminium_core::OverlayHandle>>>,
+    Rc<Cell<u32>>,
+) {
+    use aluminium_core::{ActivationPolicy, StatusItem};
+    let handle: Rc<RefCell<Option<aluminium_core::OverlayHandle>>> = Rc::default();
+    let dismissed = Rc::new(Cell::new(0));
+    let (h, d) = (handle.clone(), dismissed.clone());
+    let core = UiCore::new(
         App::new()
             .activation_policy(ActivationPolicy::Accessory)
             .status_item(move || {
-                let s = s.clone();
-                StatusItem::new("Appliance").on_click(move |_| {
-                    let handle =
-                        aluminium_core::Popover::new(|| Text::new("Details").into()).show();
-                    *s.borrow_mut() = Some(handle.is_open());
-                    handle.close();
-                })
+                let (h, d) = (h.clone(), d.clone());
+                StatusItem::new("Appliance")
+                    .tooltip("Appliance status")
+                    .on_click(move |_| {
+                        let (d, slot) = (d.clone(), h.clone());
+                        let shown = aluminium_core::Popover::new(move || {
+                            let slot = slot.clone();
+                            aluminium_core::view::Column::new()
+                                .child(Text::new("Details"))
+                                .child(TextInput::new().test_id("note"))
+                                .child(Button::new("Done").on_click(move || {
+                                    let shown = slot.borrow().clone();
+                                    if let Some(shown) = shown {
+                                        shown.close();
+                                    }
+                                }))
+                                .into()
+                        })
+                        .dismissal(dismissal)
+                        .size(280.0, 160.0)
+                        .on_dismiss(move || d.set(d.get() + 1))
+                        .show();
+                        *h.borrow_mut() = Some(shown);
+                    })
             }),
     );
+    core.set_measurer(aluminium_core::HeuristicMeasurer);
+    let mut ui = HeadlessUi::from_core(core, caps);
+    let batch = ui.core().init();
+    ui.apply_mutations(batch);
     let (id, _) = ui.status_item("Appliance").unwrap();
+    (ui, id, handle, dismissed)
+}
+
+/// The one open window, the status item's popover.
+fn popover_window(ui: &HeadlessUi) -> WindowId {
+    let open: Vec<WindowId> = ui
+        .windows
+        .iter()
+        .filter(|(_, w)| w.open)
+        .map(|(id, _)| *id)
+        .collect();
+    assert_eq!(open.len(), 1, "one window open: {open:?}");
+    open[0]
+}
+
+#[test]
+fn a_popover_shown_from_a_status_item_hangs_from_it_in_a_window_of_its_own() {
+    use aluminium_core::inspect::BackendTestDriver;
+    use aluminium_core::protocol::{WindowActivation, WindowPlacement};
+    use aluminium_core::{Dismissal, PointerButton};
+    let (mut ui, id, handle, dismissed) =
+        status_popover_app(headless_capabilities(), Dismissal::OutsideOrEscape);
     BackendTestDriver::click_status_item(&mut ui, id, PointerButton::Primary).unwrap();
-    assert_eq!(
-        *shown.borrow(),
-        Some(false),
-        "the handler ran on, holding a closed handle"
+    let window = popover_window(&ui);
+    let w = &ui.windows[&window];
+    assert_eq!(w.placement, WindowPlacement::StatusItem { id });
+    assert_eq!((w.width, w.height), (280.0, 160.0), "Popover::size");
+    assert_eq!(w.title, "Appliance status", "named by the item's tooltip");
+    assert_eq!(w.activation, WindowActivation::Always);
+    assert!(!w.controls.resizable && !w.controls.minimizable && !w.controls.zoomable);
+    assert!(w.controls.closable, "a click outside dismisses: closable");
+    assert!(ui.find_by_text("Details").is_some());
+    assert!(handle.borrow().as_ref().unwrap().is_open());
+    assert_eq!(dismissed.get(), 0);
+}
+
+#[test]
+fn a_status_items_popover_closes_when_it_loses_the_keyboard_and_the_app_runs_on() {
+    use aluminium_core::inspect::BackendTestDriver;
+    use aluminium_core::{Dismissal, PointerButton};
+    let (mut ui, id, handle, dismissed) =
+        status_popover_app(headless_capabilities(), Dismissal::OutsideOrEscape);
+    BackendTestDriver::click_status_item(&mut ui, id, PointerButton::Primary).unwrap();
+    let window = popover_window(&ui);
+    ui.resign_key(window);
+    assert!(!ui.windows[&window].open, "a click outside closed it");
+    assert!(!handle.borrow().as_ref().unwrap().is_open());
+    assert_eq!(dismissed.get(), 1, "on_dismiss ran once");
+    assert!(
+        !ui.is_quit(),
+        "a popover's window closing is not the app's last window closing"
     );
+    // Again, and this time Escape from the text field in it.
+    BackendTestDriver::click_status_item(&mut ui, id, PointerButton::Primary).unwrap();
+    let window = popover_window(&ui);
+    let note = ui.find_by_test_id("note").unwrap();
+    ui.focus(note);
+    ui.press_key(window, Key::Escape, Modifiers::NONE);
+    assert!(!ui.windows[&window].open, "Escape closed it");
+    assert_eq!(dismissed.get(), 2);
     assert!(!ui.is_quit());
+}
+
+#[test]
+fn a_status_items_popover_is_dismissed_only_as_its_dismissal_says() {
+    use aluminium_core::inspect::BackendTestDriver;
+    use aluminium_core::{Dismissal, PointerButton};
+    // Escape only: losing the keyboard leaves it open (and the user has no
+    // close button to reach for), Escape closes it.
+    let (mut ui, id, _, dismissed) =
+        status_popover_app(headless_capabilities(), Dismissal::EscapeOnly);
+    BackendTestDriver::click_status_item(&mut ui, id, PointerButton::Primary).unwrap();
+    let window = popover_window(&ui);
+    assert!(!ui.windows[&window].controls.closable);
+    ui.resign_key(window);
+    assert!(ui.windows[&window].open, "a click outside does not dismiss");
+    ui.press_key(window, Key::Escape, Modifiers::NONE);
+    assert!(!ui.windows[&window].open, "Escape does");
+    assert_eq!(dismissed.get(), 1);
+    // Explicit: neither; the app closes it.
+    let (mut ui, id, handle, dismissed) =
+        status_popover_app(headless_capabilities(), Dismissal::Explicit);
+    BackendTestDriver::click_status_item(&mut ui, id, PointerButton::Primary).unwrap();
+    let window = popover_window(&ui);
+    ui.resign_key(window);
+    ui.press_key(window, Key::Escape, Modifiers::NONE);
+    assert!(
+        ui.windows[&window].open,
+        "neither a click outside nor Escape"
+    );
+    ui.click("Done");
+    assert!(!ui.windows[&window].open, "the app closed it");
+    assert!(!handle.borrow().as_ref().unwrap().is_open());
+    assert_eq!(dismissed.get(), 1, "once, however it went");
+    assert!(!ui.is_quit());
+}
+
+#[test]
+fn a_status_items_popover_is_a_popover_panel_only_where_the_backend_has_one() {
+    use aluminium_core::inspect::BackendTestDriver;
+    use aluminium_core::protocol::SurfaceRole;
+    use aluminium_core::{Dismissal, PointerButton};
+    let role = |popover: bool| {
+        let mut caps = headless_capabilities();
+        caps.surface_roles = true;
+        caps.status_item_popover = popover;
+        let (mut ui, id, ..) = status_popover_app(caps, Dismissal::OutsideOrEscape);
+        BackendTestDriver::click_status_item(&mut ui, id, PointerButton::Primary).unwrap();
+        let window = popover_window(&ui);
+        let roles: Vec<SurfaceRole> = ui
+            .widgets
+            .iter()
+            .filter(|(id, _)| ui.window_of(**id) == window)
+            .filter_map(|(_, w)| w.chrome.surface_role)
+            .collect();
+        roles
+    };
+    assert_eq!(role(true), vec![SurfaceRole::Popover]);
+    assert_eq!(role(false), Vec::new(), "a small ordinary window");
 }
 
 #[test]
@@ -1856,6 +2164,298 @@ fn a_wide_popover_near_the_window_edge_stays_inside_it() {
         f.x >= 0.0 && f.x + f.width <= 400.0,
         "{f:?} leaves the 400-point window"
     );
+}
+
+/// A popover anchored to "Info", with a field outside it ("other") and,
+/// inside, buttons that focus that field and close, or just close.
+fn focus_popover_app(
+    focus_on_close: Option<aluminium_core::FocusOnClose>,
+    anchored: bool,
+) -> HeadlessUi {
+    HeadlessUi::new(
+        App::new().window(
+            Window::new("Popover", move || {
+                let anchor = FocusHandle::new();
+                let other = FocusHandle::new();
+                let (a, o) = (anchor.clone(), other.clone());
+                let focus_on_close = focus_on_close.clone();
+                let button = Button::new("Info")
+                    .focus_handle(&anchor)
+                    .test_id("anchor")
+                    .on_click(move || {
+                        let slot: Rc<RefCell<Option<aluminium_core::OverlayHandle>>> =
+                            Rc::default();
+                        let (s1, s2, o) = (slot.clone(), slot.clone(), o.clone());
+                        let mut popover = aluminium_core::Popover::new(move || {
+                            let (s1, s2, o) = (s1.clone(), s2.clone(), o.clone());
+                            Column::new()
+                                .child(TextInput::new().test_id("inside").autofocus())
+                                .child(Button::new("Elsewhere").on_click(move || {
+                                    o.focus();
+                                    s1.borrow().as_ref().unwrap().close();
+                                }))
+                                .child(Button::new("Done").on_click(move || {
+                                    s2.borrow().as_ref().unwrap().close();
+                                }))
+                                .into()
+                        });
+                        if anchored {
+                            popover = popover.anchor(&a);
+                        }
+                        if let Some(f) = focus_on_close.clone() {
+                            popover = popover.focus_on_close(f);
+                        }
+                        *slot.borrow_mut() = Some(popover.show());
+                    });
+                Column::new()
+                    .child(TextInput::new().focus_handle(&other).test_id("other"))
+                    .child(button)
+                    .into()
+            })
+            .size(400.0, 300.0),
+        ),
+    )
+}
+
+#[test]
+fn closing_a_popover_gives_focus_back_to_its_anchor() {
+    let window = WindowId(1);
+    // Escape, a click outside, and the app closing it from a button inside.
+    for how in ["escape", "outside", "app"] {
+        let mut ui = focus_popover_app(None, true);
+        let anchor = ui.find_by_test_id("anchor").unwrap();
+        ui.click("Info");
+        let inside = ui.find_by_test_id("inside").unwrap();
+        assert_eq!(ui.focused(), Some(inside), "{how}: the popover took focus");
+        match how {
+            "escape" => {
+                ui.press_key(window, Key::Escape, Modifiers::NONE);
+            }
+            "outside" => {
+                let scrim = ui.hit_test(window, 390.0, 290.0).unwrap();
+                ui.click_id(scrim);
+            }
+            _ => ui.click("Done"),
+        }
+        assert_eq!(ui.find_by_test_id("inside"), None, "{how}: closed");
+        assert_eq!(
+            ui.focused(),
+            Some(anchor),
+            "{how}: focus is back on the anchor"
+        );
+    }
+}
+
+/// #96's review: the anchor removed while its popover is open gets no focus
+/// when the popover closes, then or later: remounted after the user put the
+/// focus elsewhere, it does not take it.
+#[test]
+fn a_popovers_removed_anchor_does_not_take_focus_when_it_comes_back() {
+    let window = WindowId(1);
+    let present = Rc::new(Cell::new(None));
+    let slot = present.clone();
+    let mut ui = HeadlessUi::new(
+        App::new().window(
+            Window::new("Gone", move || {
+                let anchor = FocusHandle::new();
+                let present = signal(true);
+                slot.set(Some(present));
+                let (a, b) = (anchor.clone(), anchor.clone());
+                Column::new()
+                    .child(Button::new("Info").on_click(move || {
+                        aluminium_core::Popover::new(|| {
+                            TextInput::new().autofocus().test_id("inside").into()
+                        })
+                        .anchor(&a)
+                        .show();
+                    }))
+                    .child(Dyn::new(move || {
+                        if present.get() {
+                            Button::new("Anchor")
+                                .focus_handle(&b)
+                                .test_id("anchor")
+                                .into()
+                        } else {
+                            Text::new("gone").into()
+                        }
+                    }))
+                    .child(TextInput::new().test_id("other"))
+                    .into()
+            })
+            .size(400.0, 300.0),
+        ),
+    );
+    let present = present.get().unwrap();
+    ui.click("Info");
+    let inside = ui.find_by_test_id("inside").unwrap();
+    assert_eq!(ui.focused(), Some(inside));
+    present.set(false);
+    ui.flush();
+    ui.press_key(window, Key::Escape, Modifiers::NONE);
+    assert_eq!(ui.find_by_test_id("inside"), None, "closed");
+    let other = ui.find_by_test_id("other").unwrap();
+    ui.focus(other);
+    present.set(true);
+    ui.flush();
+    assert!(ui.find_by_test_id("anchor").is_some(), "back");
+    assert_eq!(
+        ui.focused(),
+        Some(other),
+        "the focus stays where the user put it"
+    );
+}
+
+#[test]
+fn focus_moved_on_purpose_stays_where_it_was_moved_when_a_popover_closes() {
+    let mut ui = focus_popover_app(None, true);
+    ui.click("Info");
+    ui.click("Elsewhere");
+    assert_eq!(ui.find_by_test_id("inside"), None);
+    assert_eq!(ui.focused(), ui.find_by_test_id("other"));
+}
+
+#[test]
+fn a_popover_closes_with_focus_where_its_override_says() {
+    use aluminium_core::FocusOnClose;
+    let window = WindowId(1);
+    let mut ui = focus_popover_app(Some(FocusOnClose::Leave), true);
+    ui.click("Info");
+    ui.press_key(window, Key::Escape, Modifiers::NONE);
+    assert_eq!(ui.focused(), None, "Leave: on nothing");
+
+    // Without an anchor: back to what had focus when it opened.
+    let mut ui = focus_popover_app(None, false);
+    let other = ui.find_by_test_id("other").unwrap();
+    ui.focus(other);
+    ui.click("Info");
+    assert_ne!(ui.focused(), Some(other));
+    ui.press_key(window, Key::Escape, Modifiers::NONE);
+    assert_eq!(ui.focused(), Some(other), "the opener");
+}
+
+/// #93's review: in a 300 pt window, a button 600 pt down a scroll view
+/// scrolled by 560 pt is on screen at y = 40; its popover opened at the
+/// button's layout position (y = 554 and below), outside the window.
+#[test]
+fn a_popover_anchored_in_a_scrolled_view_opens_at_the_anchor_on_screen() {
+    let mut ui = HeadlessUi::new(
+        App::new().window(
+            Window::new("Scrolled", move || {
+                let anchor = FocusHandle::new();
+                let a = anchor.clone();
+                Scroll::new(
+                    Column::new()
+                        .child(Spacer::fixed(600.0))
+                        .child(
+                            Button::new("Deep")
+                                .focus_handle(&anchor)
+                                .test_id("anchor")
+                                .on_click(move || {
+                                    aluminium_core::Popover::new(|| {
+                                        Text::new("Details").test_id("details").into()
+                                    })
+                                    .anchor(&a)
+                                    .show();
+                                }),
+                        )
+                        .child(Spacer::fixed(600.0)),
+                )
+                .test_id("scroll")
+                .into()
+            })
+            .size(400.0, 300.0),
+        ),
+    );
+    let scroll = ui.find_by_test_id("scroll").unwrap();
+    let anchor = ui.find_by_test_id("anchor").unwrap();
+    ui.scroll_to(scroll, 0.0, 560.0);
+    let a = ui.absolute_frame(anchor);
+    assert_eq!(a.y, 40.0, "the anchor is near the top of the window");
+    ui.click("Deep");
+    let d = ui.absolute_frame(ui.find_by_test_id("details").expect("shown"));
+    assert!(
+        d.y >= a.y + a.height + aluminium_core::view::POPOVER_GAP && d.y + d.height <= 300.0,
+        "{d:?} just below the anchor on screen {a:?}, inside the window"
+    );
+    assert!(d.y < 150.0, "{d:?} not at the anchor's unscrolled place");
+}
+
+/// A popover anchored to a widget scrolled out of view does not open,
+/// whether the anchor is below the visible region or scrolled above it: a
+/// visible trigger asking for it gets a closed handle, and no scrim covers
+/// the window. Scrolled back into view, it opens at the anchor.
+#[test]
+fn a_popover_whose_anchor_is_scrolled_out_of_view_does_not_open() {
+    let shown: Rc<RefCell<Vec<aluminium_core::OverlayHandle>>> = Rc::default();
+    let dismissed = Rc::new(Cell::new(0));
+    let (s, d) = (shown.clone(), dismissed.clone());
+    let mut ui = HeadlessUi::new(
+        App::new().window(
+            Window::new("Scrolled", move || {
+                let anchor = FocusHandle::new();
+                let (a, s, d) = (anchor.clone(), s.clone(), d.clone());
+                Column::new()
+                    .child(Button::new("Open").test_id("open").on_click(move || {
+                        let d = d.clone();
+                        let handle = aluminium_core::Popover::new(|| {
+                            Text::new("Details").test_id("details").into()
+                        })
+                        .anchor(&a)
+                        .on_dismiss(move || d.set(d.get() + 1))
+                        .show();
+                        s.borrow_mut().push(handle);
+                    }))
+                    .child(
+                        Scroll::new(
+                            Column::new()
+                                .child(Spacer::fixed(600.0))
+                                .child(Button::new("Far").focus_handle(&anchor).test_id("far"))
+                                .child(Spacer::fixed(600.0)),
+                        )
+                        .grow()
+                        .test_id("scroll"),
+                    )
+                    .into()
+            })
+            .size(400.0, 300.0),
+        ),
+    );
+    let scroll = ui.find_by_test_id("scroll").unwrap();
+    let open = ui.find_by_test_id("open").unwrap();
+    let o = ui.absolute_frame(open);
+    let (x, y) = (o.x + o.width / 2.0, o.y + o.height / 2.0);
+    let decline = |ui: &mut HeadlessUi, case: &str| {
+        ui.click("Open");
+        let handle = shown.borrow().last().cloned().unwrap();
+        assert!(!handle.is_open(), "{case}: a closed handle");
+        assert!(
+            ui.find_by_test_id("details").is_none(),
+            "{case}: nothing shown"
+        );
+        assert_eq!(
+            ui.hit_test(WindowId(1), x, y),
+            Some(open),
+            "{case}: no scrim"
+        );
+    };
+    // Below the visible region, never scrolled to.
+    decline(&mut ui, "below");
+    // Scrolled past: above the visible region (the reviewer's y = -373).
+    ui.scroll_to(scroll, 0.0, 1000.0);
+    let far = ui.absolute_frame(ui.find_by_test_id("far").unwrap());
+    assert!(
+        far.y + far.height < o.y + o.height,
+        "{far:?} above the view"
+    );
+    decline(&mut ui, "above");
+    assert_eq!(dismissed.get(), 0, "never shown, never dismissed");
+    // In view: it opens below the anchor.
+    ui.scroll_to(scroll, 0.0, 560.0);
+    ui.click("Open");
+    assert!(shown.borrow().last().unwrap().is_open());
+    let far = ui.absolute_frame(ui.find_by_test_id("far").unwrap());
+    let d = ui.absolute_frame(ui.find_by_test_id("details").expect("shown"));
+    assert!(d.y >= far.y + far.height, "{d:?} below {far:?}");
 }
 
 #[test]

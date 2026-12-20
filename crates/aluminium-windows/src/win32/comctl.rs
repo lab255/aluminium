@@ -154,19 +154,14 @@ impl Comctl32 {
     pub(super) unsafe fn task_dialog_indirect(
         &self,
         config: &windows::Win32::UI::Controls::TASKDIALOGCONFIG,
-    ) -> Option<(HRESULT, i32)> {
+    ) -> Option<(HRESULT, i32, bool)> {
         let f = self.task_dialog_indirect?;
         let mut button = 0i32;
+        // The verification checkbox's state as the dialog closed.
+        let mut verified = windows::core::BOOL(0);
         // SAFETY: forwarded to the caller; the out-pointers are valid.
-        let hr = unsafe {
-            f(
-                config,
-                &mut button,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-            )
-        };
-        Some((hr, button))
+        let hr = unsafe { f(config, &mut button, std::ptr::null_mut(), &mut verified) };
+        Some((hr, button, verified.as_bool()))
     }
 
     /// The loaded comctl32's `(major, minor)` version from `DllGetVersion`.
@@ -239,6 +234,29 @@ impl VisualStyles {
     #[cfg(test)]
     pub(super) fn thread_context() -> Option<HANDLE> {
         THREAD_STYLES.with(|t| t.borrow().context.map(|(handle, _)| handle))
+    }
+}
+
+/// This thread's activation, for a fiber of it (`driver_fiber.rs`): each
+/// fiber has an activation stack of its own. Ends with the guard, which
+/// must be dropped on the fiber.
+pub(super) fn on_this_fiber() -> Option<FiberStyles> {
+    let handle = THREAD_STYLES.with(|t| t.borrow().context.map(|(handle, _)| handle))?;
+    let mut cookie = 0usize;
+    // SAFETY: the live context the thread's sessions share; cookie is valid
+    // for writes.
+    unsafe { ActivateActCtx(Some(handle), &mut cookie) }.ok()?;
+    Some(FiberStyles(cookie))
+}
+
+pub(super) struct FiberStyles(usize);
+
+impl Drop for FiberStyles {
+    fn drop(&mut self) {
+        // SAFETY: the cookie from `on_this_fiber`, on the same fiber.
+        unsafe {
+            let _ = DeactivateActCtx(0, self.0);
+        }
     }
 }
 

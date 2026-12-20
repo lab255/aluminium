@@ -7,7 +7,9 @@ use crate::protocol::{ButtonStyle, TextAlign};
 use crate::reactive::memo;
 use crate::style::{Align, Justify};
 use crate::theme::{use_theme, Color, ColorToken, ControlState, Insets, Space, TextRole};
-use crate::view::{Button, Column, Dyn, Image, ProgressBar, Row, Surface, Text, View};
+use crate::view::{
+    Button, Column, Dyn, ElementBuilder, Image, ProgressBar, Row, Surface, Text, View,
+};
 use std::rc::Rc;
 
 // ---------------------------------------------------------------------------
@@ -179,8 +181,19 @@ pub struct BannerProps {
     /// The title of the action's button.
     pub action: Option<String>,
     /// The title of the dismiss button, shown when there is an
-    /// `on_dismiss` handler. Apps localise it.
+    /// `on_dismiss` handler. Apps localise it. Under the
+    /// [`InfoBar`](crate::theme::BannerAnatomy::InfoBar) anatomy it names
+    /// the close glyph.
     pub dismiss_title: String,
+    /// A test identifier: the dismiss control's is `<id>.dismiss`, in
+    /// every anatomy.
+    pub test_id: Option<String>,
+    /// What assistive technology announces as the banner's severity, as
+    /// the group's description under the
+    /// [`InfoBar`](crate::theme::BannerAnatomy::InfoBar) anatomy, whose
+    /// colour and glyph carry it otherwise: `None` for the severity's
+    /// English name ([`Severity::name`]). Apps localise it.
+    pub severity_label: Option<String>,
 }
 
 /// A persistent inline message with a severity, an optional action and an
@@ -222,6 +235,8 @@ impl Banner {
                 icon: None,
                 action: None,
                 dismiss_title: "Dismiss".to_string(),
+                test_id: None,
+                severity_label: None,
             },
             on_action: None,
             on_dismiss: None,
@@ -252,6 +267,20 @@ impl Banner {
         self
     }
 
+    /// A test identifier for the banner's parts (see
+    /// [`BannerProps::test_id`]).
+    pub fn test_id(mut self, id: impl Into<String>) -> Self {
+        self.props.test_id = Some(id.into());
+        self
+    }
+
+    /// What assistive technology announces as the severity (see
+    /// [`BannerProps::severity_label`]).
+    pub fn severity_label(mut self, label: impl Into<String>) -> Self {
+        self.props.severity_label = Some(label.into());
+        self
+    }
+
     /// The dismiss button's title ("Dismiss" by default).
     pub fn dismiss_title(mut self, title: impl Into<String>) -> Self {
         self.props.dismiss_title = title.into();
@@ -259,58 +288,217 @@ impl Banner {
     }
 }
 
+impl Severity {
+    /// The severity's English name, which a banner's group announces
+    /// under the [`InfoBar`](crate::theme::BannerAnatomy::InfoBar)
+    /// anatomy unless the app gives its own
+    /// ([`Banner::severity_label`]): WinUI's InfoBar names its severity
+    /// the same way.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Severity::Info => "Information",
+            Severity::Success => "Success",
+            Severity::Warning => "Warning",
+            Severity::Error => "Error",
+        }
+    }
+
+    /// The glyph an [`InfoBar`](crate::theme::BannerAnatomy::InfoBar)
+    /// banner shows for this severity.
+    pub const fn icon(self) -> crate::protocol::Icon {
+        use crate::protocol::Icon;
+        match self {
+            Severity::Info => Icon::Info,
+            Severity::Success => Icon::Success,
+            Severity::Warning => Icon::Warning,
+            Severity::Error => Icon::Error,
+        }
+    }
+}
+
 impl From<Banner> for View {
     fn from(banner: Banner) -> View {
-        let Banner {
-            props,
-            on_action,
-            on_dismiss,
-        } = banner;
-        let severity = props.severity.color();
-        let mut row = Row::new().align(Align::Center).gap(Space::Control);
-        if let Some(icon) = props.icon {
-            row = row.child(Image::symbol(icon).tint(severity));
-        }
-        let mut text = Column::new()
-            .grow()
-            .gap(Space::Xxs)
-            .child(Text::new(props.title.clone()).text_style(TextRole::Headline));
-        if let Some(message) = props.message {
-            text = text.child(Text::new(message).text_style(TextRole::Callout).wrap());
-        }
-        row = row.child(text);
-        if let (Some(title), Some(on_action)) = (props.action, on_action) {
-            row = row.child(tagged(
-                Button::new(title).on_click(move || on_action()),
-                tags::BANNER_ACTION,
-            ));
-        }
-        if let Some(on_dismiss) = on_dismiss {
-            row = row.child(tagged(
+        // The theme's anatomy, followed live: a kit switched at run time
+        // (the theme playground's) rebuilds the banner in its anatomy, and
+        // only a change of anatomy does (review r1 minor).
+        // Read where the banner mounts, so a banner built outside a
+        // `ThemeScope` takes the scope's theme.
+        scoped(move || {
+            let theme = use_theme();
+            let anatomy = memo(move || theme.with(|t| t.components.banner_anatomy));
+            Dyn::new(move || match anatomy.get() {
+                crate::theme::BannerAnatomy::InfoBar => info_bar(banner.clone()),
+                _ => standard_banner(banner.clone()),
+            })
+            .into()
+        })
+    }
+}
+
+/// `button` with the test id `<id>.dismiss` when the banner has one.
+fn with_test_id(button: Button, id: Option<&str>) -> Button {
+    match id {
+        Some(id) => button.test_id(format!("{id}.dismiss")),
+        None => button,
+    }
+}
+
+/// [`BannerAnatomy::Standard`](crate::theme::BannerAnatomy::Standard).
+fn standard_banner(banner: Banner) -> View {
+    let Banner {
+        props,
+        on_action,
+        on_dismiss,
+    } = banner;
+    let severity = props.severity.color();
+    let mut row = Row::new().align(Align::Center).gap(Space::Control);
+    if let Some(icon) = props.icon {
+        row = row.child(Image::symbol(icon).tint(severity));
+    }
+    let mut text = Column::new()
+        .grow()
+        .gap(Space::Xxs)
+        .child(Text::new(props.title.clone()).text_style(TextRole::Headline));
+    if let Some(message) = props.message {
+        text = text.child(Text::new(message).text_style(TextRole::Callout).wrap());
+    }
+    row = row.child(text);
+    if let (Some(title), Some(on_action)) = (props.action, on_action) {
+        row = row.child(tagged(
+            Button::new(title).on_click(move || on_action()),
+            tags::BANNER_ACTION,
+        ));
+    }
+    if let Some(on_dismiss) = on_dismiss {
+        row = row.child(tagged(
+            with_test_id(
                 Button::new(props.dismiss_title)
                     .button_style(ButtonStyle::Plain)
                     .on_click(move || on_dismiss()),
-                tags::BANNER_DISMISS,
-            ));
-        }
-        let surface = Surface::new()
-            .padding(Insets::ROW)
-            .a11y_label(props.title)
-            .child(row);
-        // The theme's banner, filled and bordered in the severity's colours.
-        let background = props.severity.background();
-        let tinted = move |c: &ContentStyles| {
-            let mut style = c.banner;
-            style.rest.background = Some(Color::Token(background));
-            style.rest.border = Some(Color::Token(severity));
-            style
-        };
-        tagged(
-            style::paint(surface, tinted, || ControlState::Rest),
-            tags::BANNER,
-        )
-        .into()
+                props.test_id.as_deref(),
+            ),
+            tags::BANNER_DISMISS,
+        ));
     }
+    let surface = Surface::new()
+        .padding(Insets::ROW)
+        .a11y_label(props.title)
+        .child(row);
+    // The theme's banner, filled and bordered in the severity's colours.
+    let background = props.severity.background();
+    let tinted = move |c: &ContentStyles| {
+        let mut style = c.banner;
+        style.rest.background = Some(Color::Token(background));
+        style.rest.border = Some(Color::Token(severity));
+        style
+    };
+    tagged(
+        style::paint(surface, tinted, || ControlState::Rest),
+        tags::BANNER,
+    )
+    .into()
+}
+
+/// [`BannerAnatomy::InfoBar`](crate::theme::BannerAnatomy::InfoBar):
+/// WinUI's `InfoBar`.
+fn info_bar(banner: Banner) -> View {
+    let Banner {
+        props,
+        on_action,
+        on_dismiss,
+    } = banner;
+    let severity = props.severity.color();
+    let theme = use_theme();
+    // The glyph is the height of the title's line, as InfoBar's 16px icon
+    // beside its 20px line.
+    let body = crate::reactive::untrack(|| theme.type_style(TextRole::Body));
+    let glyph_size = body.size + 2.0; // InfoBar's 16px icon beside 14px text: no token
+    let target = crate::reactive::untrack(|| theme.with(|t| t.layout.min_hit_target));
+    let mut row = Row::new().align(Align::Start).gap(Space::Control);
+    let glyph: View = match props.icon {
+        Some(icon) => Image::symbol(icon)
+            .tint(severity)
+            .width(glyph_size)
+            .height(glyph_size)
+            .into(),
+        None => crate::view::icons::icon(props.severity.icon())
+            .size(glyph_size)
+            .color(severity)
+            .into(),
+    };
+    // Centred on the title's line.
+    row = row.child(tagged(
+        Surface::new()
+            .a11y_hidden(true)
+            .min_height(body.line_height)
+            .justify(Justify::Center)
+            .child(glyph),
+        tags::BANNER_ICON,
+    ));
+    // A semibold title over a regular message.
+    let mut text = Column::new().grow().gap(Space::Xxs).child(
+        Text::new(props.title.clone())
+            .text_style(TextRole::Headline)
+            .wrap(),
+    );
+    if let Some(message) = props.message {
+        text = text.child(Text::new(message).text_style(TextRole::Body).wrap());
+    }
+    row = row.child(text);
+    if let (Some(title), Some(on_action)) = (props.action, on_action) {
+        row = row.child(tagged(
+            Button::new(title).on_click(move || on_action()),
+            tags::BANNER_ACTION,
+        ));
+    }
+    if let Some(on_dismiss) = on_dismiss {
+        let close = Surface::new()
+            .a11y_role(crate::protocol::AccessibilityRole::Button)
+            .a11y_label(props.dismiss_title.clone())
+            .tooltip(props.dismiss_title)
+            .min_width(target)
+            .min_height(target)
+            .align(Align::Center)
+            .justify(Justify::Center)
+            .on_click(move || on_dismiss())
+            .child(
+                crate::view::icons::icon(crate::protocol::Icon::Close)
+                    .size(glyph_size)
+                    .color(ColorToken::Label),
+            );
+        let close = match &props.test_id {
+            Some(id) => close.test_id(format!("{id}.dismiss")),
+            None => close,
+        };
+        let mut close = tagged(close, tags::BANNER_DISMISS);
+        // Pulled up to the title's line by half what the target is taller.
+        close.el_mut().style.margin.top = (body.line_height - target).min(0.0) / 2.0;
+        row = row.child(close);
+    }
+    // The severity reaches assistive technology as the group's
+    // description: its colour and glyph are hidden (review r1 #7).
+    let severity_label = props
+        .severity_label
+        .unwrap_or_else(|| props.severity.name().to_string());
+    let surface = Surface::new()
+        .padding(Insets::ROW)
+        .a11y_label(props.title)
+        .a11y_help(severity_label)
+        .child(row);
+    // Filled in the severity's background, edged with the card stroke as
+    // InfoBar is; the glyph carries the severity.
+    let background = props.severity.background();
+    let tinted = move |c: &ContentStyles| {
+        let mut style = c.banner;
+        style.rest.background = Some(Color::Token(background));
+        style.rest.border = Some(Color::Token(ColorToken::GroupBorder));
+        style
+    };
+    tagged(
+        style::paint(surface, tinted, || ControlState::Rest),
+        tags::BANNER,
+    )
+    .into()
 }
 
 // ---------------------------------------------------------------------------
@@ -457,10 +645,14 @@ impl From<ProgressView> for View {
                     .color(ColorToken::SecondaryLabel),
             );
         }
-        Column::new()
-            .gap(Space::Related)
-            .child(heading)
-            .child(bar)
-            .into()
+        // The label's text, not its frame, starts at the bar's edge, and
+        // the value's text ends at its end.
+        crate::components::layout::aligning_visible_edges(
+            Column::new()
+                .gap(Space::Related)
+                .child(heading)
+                .child(bar)
+                .into(),
+        )
     }
 }

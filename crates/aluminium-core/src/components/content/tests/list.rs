@@ -1,13 +1,15 @@
 //! `List` and `ListRow`.
 
 use super::{run, tagged, IDIOMS};
-use crate::components::content::{tags, EmptyState, List, ListRow, TYPEAHEAD_TIMEOUT_MS};
+use crate::components::content::{
+    tags, EmptyState, List, ListRow, SubtitleAccessibility, TYPEAHEAD_TIMEOUT_MS,
+};
 use crate::headless::HeadlessUi;
-use crate::protocol::{Event, Key, Modifiers, Mutation, PointerButton, WidgetId};
+use crate::protocol::{Event, Key, Modifiers, Mutation, PointerButton, WidgetId, WidgetKind};
 use crate::reactive::{signal, Signal};
 use crate::runtime::UiCore;
 use crate::theme::Theme;
-use crate::view::{Menu, MenuItem, View};
+use crate::view::{Button, Menu, MenuItem, View};
 use crate::{App, Window};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -67,10 +69,18 @@ fn single_list(items: Signal<Vec<Vm>>, selection: Signal<Option<u32>>, log: Shar
         .into()
 }
 
+/// The row titled `title`: its accessible name is the title, followed by
+/// the subtitle where the platform reads it there.
 fn row_widget(ui: &HeadlessUi, title: &str) -> WidgetId {
+    let subtitled = format!("{title}, ");
     tagged(ui, tags::LIST_ROW)
         .into_iter()
-        .find(|id| ui.widgets[id].a11y_label.as_deref() == Some(title))
+        .find(|id| {
+            ui.widgets[id]
+                .a11y_label
+                .as_deref()
+                .is_some_and(|l| l == title || l.starts_with(&subtitled))
+        })
         .unwrap_or_else(|| panic!("no row {title:?}"))
 }
 
@@ -258,14 +268,10 @@ fn the_list_and_its_rows_have_list_roles() {
         lines.contains(&r#"list "Virtual machines" focusable"#),
         "{tree}"
     );
-    assert!(
-        lines.contains(&r#"list-item "vm 1" help="Running""#),
-        "{tree}"
-    );
-    assert!(
-        lines.contains(&r#"list-item "vm 2" help="Stopped""#),
-        "{tree}"
-    );
+    // The reference's keyboard is macOS': the subtitle is read with the
+    // title, in the name.
+    assert!(lines.contains(&r#"list-item "vm 1, Running""#), "{tree}");
+    assert!(lines.contains(&r#"list-item "vm 2, Stopped""#), "{tree}");
     // The row's own texts are folded into it.
     assert!(
         !lines.iter().any(|l| l.starts_with(r#"text "vm 1""#)),
@@ -280,7 +286,12 @@ fn rows_show_the_selection_and_whether_the_list_has_focus() {
     let mut ui = ui_for(Theme::system(), move || {
         single_list(items, selection, Shared::default())
     });
-    let bg = |ui: &HeadlessUi, title: &str| ui.widgets[&row_widget(ui, title)].background;
+    // A row's fill and its selection indicator's, where the theme draws
+    // one (Fluent shows focus on the indicator, not the fill).
+    let bg = |ui: &HeadlessUi, title: &str| {
+        let row = row_widget(ui, title);
+        (ui.widgets[&row].background, indicator_colour(ui, row))
+    };
     let rest = bg(&ui, "vm 1");
     let unfocused = bg(&ui, "vm 2");
     assert_ne!(rest, unfocused, "selected without focus");
@@ -1511,4 +1522,750 @@ fn a_disabled_row_has_no_context_menu() {
     assert!(ui.context_menu.is_none(), "no menu shown");
     ui.request_context_menu(row_widget(&ui, "vm 1"), 4.0, 4.0);
     assert_eq!(log.borrow().menus, vec![vec![1]]);
+}
+
+// ---------------------------------------------------------------------------
+// Long text (wave 5, phase 5b-1)
+
+/// 400 characters of words.
+fn long_words() -> String {
+    "Waiting for the build host to answer. "
+        .chars()
+        .cycle()
+        .take(400)
+        .collect()
+}
+
+/// The window widths long rows are checked at.
+const WIDTHS: [f32; 3] = [320.0, 720.0, 1200.0];
+
+/// One `row` in a list `width` points wide.
+fn one_row(theme: Theme, width: f32, row: impl Fn() -> ListRow + 'static) -> HeadlessUi {
+    let row = Rc::new(row);
+    run(theme, width, 400.0, move || {
+        let row = row.clone();
+        List::new(|| vec![1u32], |i| *i, move |_| row()).into()
+    })
+}
+
+/// The only button's frame, and whether all of it is inside the window.
+fn button_frame(ui: &HeadlessUi) -> crate::protocol::Rect {
+    let mut buttons = ui
+        .widgets
+        .iter()
+        .filter(|(_, w)| w.kind == WidgetKind::Button);
+    let (&id, _) = buttons.next().expect("a button");
+    assert!(buttons.next().is_none(), "one button");
+    ui.absolute_frame(id)
+}
+
+/// The label showing `text`.
+fn label<'a>(ui: &'a HeadlessUi, text: &str) -> (&'a crate::headless::FakeWidget, f32) {
+    let (id, widget) = ui
+        .widgets
+        .iter()
+        .find(|(_, w)| w.kind == WidgetKind::Label && w.text == text)
+        .expect("a label with the text");
+    (widget, ui.absolute_frame(*id).x)
+}
+
+/// Appliance's bug: a long title or subtitle pushed the row's accessory
+/// out of the window. The accessory keeps the width it has in a short
+/// row, inside the window, and the texts end before it.
+#[test]
+fn long_text_never_moves_or_narrows_a_rows_accessory() {
+    // A path or a hash has nowhere to break.
+    for (what, text) in [("words", long_words()), ("one word", "x".repeat(400))] {
+        for (name, theme) in IDIOMS {
+            for width in WIDTHS {
+                for icon in [false, true] {
+                    for lines in [1, 3, 0] {
+                        let build = move |title: String, subtitle: String| {
+                            let row = ListRow::new(title)
+                                .subtitle(subtitle)
+                                .title_lines(lines)
+                                .subtitle_lines(lines)
+                                .accessory(Button::new("Connect"));
+                            if icon {
+                                row.icon(crate::protocol::Icon::Settings)
+                            } else {
+                                row
+                            }
+                        };
+                        let short = one_row(theme(), width, move || {
+                            build("Build host".into(), "Ready".into())
+                        });
+                        let expected = button_frame(&short);
+                        let case = format!("{name} {width}pt icon={icon} lines={lines} {what}");
+                        assert!(expected.x + expected.width <= width, "{case}");
+                        for (title, subtitle) in [
+                            (text.clone(), "Ready".to_string()),
+                            ("Build host".to_string(), text.clone()),
+                            (text.clone(), text.clone()),
+                        ] {
+                            let (t, s) = (title.clone(), subtitle.clone());
+                            let ui = one_row(theme(), width, move || build(t.clone(), s.clone()));
+                            let button = button_frame(&ui);
+                            assert_eq!(
+                                (button.x, button.width),
+                                (expected.x, expected.width),
+                                "{case}: the accessory is whole and where a short row has it"
+                            );
+                            for shown in [&title, &subtitle] {
+                                let (widget, x) = label(&ui, shown);
+                                assert!(
+                                    x + widget.frame.width <= button.x,
+                                    "{case}: the text ends before the accessory"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The texts give up all their width, then the gap before the accessory its
+/// own: an accessory that fits the row is whole. One wider than the row's
+/// content is narrowed to it, unless the app gave it a minimum width.
+#[test]
+fn an_accessory_is_whole_until_it_is_wider_than_its_row() {
+    for (name, theme) in IDIOMS {
+        for icon in [false, true] {
+            // The row's content box, and what an icon takes of it.
+            let row = |accessory: Option<(f32, f32)>| {
+                one_row(theme(), 320.0, move || {
+                    let mut row = ListRow::new("x".repeat(400));
+                    if icon {
+                        row = row.icon(crate::protocol::Icon::Settings);
+                    }
+                    match accessory {
+                        Some((width, min)) => {
+                            let button = Button::new("Go").width(width);
+                            row.accessory(match min > 0.0 {
+                                true => button.min_width(min),
+                                false => button,
+                            })
+                        }
+                        None => row,
+                    }
+                })
+            };
+            let (title, x) = {
+                let ui = row(None);
+                let (title, x) = label(&ui, &"x".repeat(400));
+                (title.frame.width, x)
+            };
+            let (start, room, end) = (x, title, x + title);
+            let case = |what: &str| format!("{name} icon={icon}: {what}");
+            // Wider than the room less the gap, and exactly the room.
+            for width in [room - 2.0, room] {
+                let button = button_frame(&row(Some((width, 0.0))));
+                assert!((button.width - width).abs() <= 1.0, "{}", case("whole"));
+                assert!(
+                    (button.x + button.width - end).abs() <= 1.0,
+                    "{}",
+                    case("at the end")
+                );
+            }
+            let wide = button_frame(&row(Some((room + 80.0, 0.0))));
+            assert!(
+                (wide.x - start).abs() <= 1.0,
+                "{} {wide:?}",
+                case("from the start")
+            );
+            assert!(
+                (wide.width - room).abs() <= 1.0,
+                "{} {wide:?}",
+                case("limited")
+            );
+            // So is one whose own content is wider: a label does not wrap,
+            // so its automatic minimum is all of its text.
+            let badge = "9".repeat(400);
+            let ui = {
+                let badge = badge.clone();
+                one_row(theme(), 320.0, move || {
+                    let mut row = ListRow::new("x".repeat(400));
+                    if icon {
+                        row = row.icon(crate::protocol::Icon::Settings);
+                    }
+                    row.accessory(crate::view::Text::new(badge.clone()))
+                })
+            };
+            let (long, x) = label(&ui, &badge);
+            assert!(
+                x + long.frame.width <= end + 3.0 && long.frame.width > 0.0,
+                "{} {:?}",
+                case("a long label"),
+                long.frame
+            );
+            // Forced: it keeps the minimum, and the row clips it.
+            let forced = button_frame(&row(Some((room + 80.0, room + 80.0))));
+            assert!(
+                (forced.x - start).abs() <= 1.0,
+                "{} {forced:?}",
+                case("forced")
+            );
+            assert!(
+                (forced.width - room - 80.0).abs() <= 1.0,
+                "{}",
+                case("forced")
+            );
+        }
+    }
+}
+
+/// Without an accessory the texts still stay inside the row.
+#[test]
+fn long_text_stays_inside_a_row_without_an_accessory() {
+    for (name, theme) in IDIOMS {
+        for width in WIDTHS {
+            for icon in [false, true] {
+                let text = long_words();
+                let t = text.clone();
+                let ui = one_row(theme(), width, move || {
+                    let row = ListRow::new(t.clone());
+                    if icon {
+                        row.icon(crate::protocol::Icon::Settings)
+                    } else {
+                        row
+                    }
+                });
+                let (widget, x) = label(&ui, &text);
+                assert!(
+                    x + widget.frame.width <= width,
+                    "{name} {width}pt icon={icon}"
+                );
+            }
+        }
+    }
+}
+
+/// Title and subtitle are one line each, cut with an ellipsis, unless the
+/// row asks for more; 0 is every line.
+#[test]
+fn a_rows_texts_take_the_lines_they_are_given() {
+    use crate::protocol::Truncation;
+    for (name, theme) in IDIOMS {
+        for accessory in [false, true] {
+            let heights = |title_lines: Option<u32>, subtitle_lines: Option<u32>| {
+                let (title, subtitle) = (long_words(), format!("{}.", long_words()));
+                let (t, s) = (title.clone(), subtitle.clone());
+                let ui = one_row(theme(), 320.0, move || {
+                    let mut row = ListRow::new(t.clone()).subtitle(s.clone());
+                    if let Some(n) = title_lines {
+                        row = row.title_lines(n);
+                    }
+                    if let Some(n) = subtitle_lines {
+                        row = row.subtitle_lines(n);
+                    }
+                    if accessory {
+                        row = row.accessory(Button::new("Connect"));
+                    }
+                    row
+                });
+                for (text, lines) in [(&title, title_lines), (&subtitle, subtitle_lines)] {
+                    let (widget, _) = label(&ui, text);
+                    let lines = lines.unwrap_or(1);
+                    assert_eq!(widget.line_limit, lines, "{name}");
+                    let cut = if lines == 0 {
+                        Truncation::None
+                    } else {
+                        Truncation::End
+                    };
+                    assert_eq!(widget.truncation, cut, "{name}: {lines} lines");
+                }
+                (
+                    label(&ui, &title).0.frame.height,
+                    label(&ui, &subtitle).0.frame.height,
+                )
+            };
+            let (title, subtitle) = heights(None, None);
+            assert_eq!(heights(Some(1), Some(1)), (title, subtitle), "{name}");
+            assert_eq!(heights(Some(2), None), (2.0 * title, subtitle), "{name}");
+            assert_eq!(heights(None, Some(3)), (title, 3.0 * subtitle), "{name}");
+            let all = heights(Some(0), Some(0));
+            assert!(
+                all.0 > 3.0 * title && all.1 > 3.0 * subtitle,
+                "{name}: 0 shows every line: {all:?}"
+            );
+        }
+    }
+}
+
+/// A line break in the text does not make a one-line title taller.
+#[test]
+fn a_line_break_does_not_add_a_line_to_a_row() {
+    let height = |text: &'static str| {
+        let ui = one_row(Theme::system(), 320.0, move || ListRow::new(text));
+        label(&ui, text).0.frame.height
+    };
+    assert_eq!(height("First\nSecond\nThird"), height("First"));
+}
+
+/// With room for both, an accessory that grows takes only what the texts'
+/// natural width leaves: nothing is cut while there is space.
+#[test]
+fn a_growing_accessory_does_not_cut_a_title_that_fits() {
+    let title = "A title that fits in the row";
+    let natural = {
+        let ui = run(Theme::system(), 720.0, 400.0, move || {
+            crate::view::Row::new()
+                .child(crate::view::Text::new(title).text_style(crate::theme::TextRole::Body))
+                .into()
+        });
+        let width = label(&ui, title).0.frame.width;
+        width
+    };
+    let ui = one_row(Theme::system(), 360.0, move || {
+        ListRow::new(title).accessory(Button::new("Connect").grow())
+    });
+    let width = label(&ui, title).0.frame.width;
+    assert!(width >= natural, "{width} of {natural}");
+}
+
+/// The headless default metrics, reporting `platform`.
+struct MetricsOf(crate::theme::Platform);
+
+impl crate::metrics::PlatformMetrics for MetricsOf {
+    fn control_metrics(
+        &self,
+        kind: crate::protocol::WidgetKind,
+        size: crate::protocol::ControlSize,
+    ) -> crate::metrics::ControlMetrics {
+        crate::metrics::DefaultMetrics.control_metrics(kind, size)
+    }
+    fn body_font(&self) -> crate::protocol::TextStyle {
+        crate::metrics::DefaultMetrics.body_font()
+    }
+    fn system_color(
+        &self,
+        color: crate::protocol::SystemColor,
+        appearance: crate::protocol::Appearance,
+    ) -> crate::protocol::Rgba {
+        crate::metrics::DefaultMetrics.system_color(color, appearance)
+    }
+    fn platform(&self) -> crate::theme::Platform {
+        self.0
+    }
+}
+
+/// The a11y line of the row titled `vm 1` with `platform` as the
+/// accessibility platform (and another keyboard), its subtitle placed by
+/// `place`.
+fn row_line(platform: crate::theme::Platform, place: Option<SubtitleAccessibility>) -> String {
+    let app = App::new().window(Window::new("Rows", move || {
+        List::new(
+            || vec![1u32],
+            |id| *id,
+            move |_| {
+                let row = ListRow::new("vm 1").subtitle("Running");
+                match place {
+                    Some(place) => row.subtitle_accessibility(place),
+                    None => row,
+                }
+            },
+        )
+        .into()
+    }));
+    let core = UiCore::new(app);
+    core.set_metrics(MetricsOf(platform));
+    // The keyboard emulates another platform: the accessibility platform
+    // is the metrics' (#96's review: GNOME snapshots under macOS keys).
+    core.set_keyboard_platform(if platform == crate::theme::Platform::Linux {
+        crate::theme::Platform::MacOS
+    } else {
+        crate::theme::Platform::Linux
+    });
+    let mut ui = HeadlessUi::from_core(core, crate::headless::headless_capabilities());
+    let batch = ui.core().init();
+    ui.apply_mutations(batch);
+    let tree = ui.a11y_tree();
+    tree.lines()
+        .map(str::trim)
+        .find(|l| l.starts_with("list-item"))
+        .unwrap_or_else(|| panic!("no row in {tree}"))
+        .to_string()
+}
+
+/// A row's subtitle is read with it: in the name on macOS and Windows (not
+/// as help, which VoiceOver reads late and Narrator on request), the
+/// description on Linux (as AdwActionRow's subtitle), unless the app
+/// places it otherwise.
+#[test]
+fn a_rows_subtitle_is_read_with_it_the_platforms_way() {
+    use crate::theme::Platform;
+    assert_eq!(
+        row_line(Platform::MacOS, None),
+        r#"list-item "vm 1, Running""#
+    );
+    assert_eq!(
+        row_line(Platform::Windows, None),
+        r#"list-item "vm 1, Running""#
+    );
+    assert_eq!(
+        row_line(Platform::Linux, None),
+        r#"list-item "vm 1" help="Running""#
+    );
+    let place = |p| row_line(Platform::MacOS, Some(p));
+    assert_eq!(
+        place(SubtitleAccessibility::Description),
+        r#"list-item "vm 1" help="Running""#
+    );
+    assert_eq!(place(SubtitleAccessibility::Hidden), r#"list-item "vm 1""#);
+    assert_eq!(
+        row_line(Platform::Linux, Some(SubtitleAccessibility::Name)),
+        r#"list-item "vm 1, Running""#
+    );
+}
+
+/// The background of the selection indicator inside `row`, if it has one.
+fn indicator_colour(ui: &HeadlessUi, row: WidgetId) -> Option<crate::protocol::Rgba> {
+    let f = ui.absolute_frame(row);
+    tagged(ui, tags::ROW_INDICATOR)
+        .into_iter()
+        .find(|id| {
+            let p = ui.absolute_frame(*id);
+            p.y >= f.y && p.y < f.y + f.height
+        })
+        .and_then(|id| ui.widgets[&id].background)
+}
+
+/// R5-W5: Windows marks the selected row with WinUI's 3 x 16 accent pill at
+/// its leading edge, centred on the row; grey while the list has no focus.
+/// A row keeps one fill, focused or not, and the pill moves nothing.
+#[test]
+fn fluent_rows_mark_the_selection_with_a_leading_pill() {
+    use crate::theme::ColorToken as T;
+    let (theme, rgba) = super::distinct(
+        Theme::fluent(),
+        &[T::Accent, T::StrongBorder, T::SelectedBackground],
+    );
+    let items = signal(vms(3));
+    let selection = signal(Some(2));
+    let mut ui = ui_for(theme, move || {
+        single_list(items, selection, Shared::default())
+    });
+    let (row, other) = (row_widget(&ui, "vm 2"), row_widget(&ui, "vm 1"));
+    let pills = tagged(&ui, tags::ROW_INDICATOR);
+    assert_eq!(pills.len(), 3, "one indicator per row");
+    let pill = ui.absolute_frame(pills[1]);
+    let f = ui.absolute_frame(row);
+    assert_eq!((pill.width, pill.height), (3.0, 16.0));
+    assert_eq!(pill.x, f.x, "at the row's leading edge");
+    assert!(
+        ((pill.y + pill.height / 2.0) - (f.y + f.height / 2.0)).abs() <= 0.5,
+        "centred: {pill:?} in {f:?}"
+    );
+    assert_eq!(indicator_colour(&ui, row), Some(rgba(T::StrongBorder)));
+    assert_eq!(
+        indicator_colour(&ui, other),
+        Some(crate::protocol::Rgba::new(0, 0, 0, 0))
+    );
+    let unfocused = ui.widgets[&row].background;
+    assert_eq!(unfocused, Some(rgba(T::SelectedBackground)));
+    ui.focus(list_widget(&ui));
+    ui.flush();
+    assert_eq!(indicator_colour(&ui, row), Some(rgba(T::Accent)));
+    assert_eq!(ui.widgets[&row].background, unfocused, "one fill");
+    // The row's texts sit where they would without the pill.
+    let mut plain = Theme::fluent();
+    plain.components.row_indicator = crate::theme::ComponentStyle::default();
+    let items = signal(vms(3));
+    let selection = signal(Some(2));
+    let bare = ui_for(plain, move || {
+        single_list(items, selection, Shared::default())
+    });
+    assert!(tagged(&bare, tags::ROW_INDICATOR).is_empty());
+    assert_eq!(
+        super::frame_of(&ui, "vm 2"),
+        super::frame_of(&bare, "vm 2"),
+        "the pill is out of the row's layout"
+    );
+}
+
+/// The other idioms' themes draw no indicator.
+#[test]
+fn only_fluent_draws_a_selection_indicator() {
+    for theme in [Theme::macos(), Theme::adwaita()] {
+        let items = signal(vms(3));
+        let selection = signal(Some(2));
+        let ui = ui_for(theme, move || {
+            single_list(items, selection, Shared::default())
+        });
+        assert!(tagged(&ui, tags::ROW_INDICATOR).is_empty());
+    }
+}
+
+/// R5-W16: a row with a subtitle on Windows has WinUI's 12pt margin above
+/// and below its two lines, at least 56pt, not the one-line inset.
+#[test]
+fn windows_two_line_rows_have_room_around_their_lines() {
+    let items = signal(vms(2));
+    let selection = signal(None);
+    let ui = ui_for(Theme::fluent(), move || {
+        single_list(items, selection, Shared::default())
+    });
+    let row = ui.absolute_frame(row_widget(&ui, "vm 1"));
+    assert!(row.height >= 56.0, "{row:?}");
+    let title = super::frame_of(&ui, "vm 1");
+    assert!((title.y - row.y - 12.0).abs() < 0.5, "{title:?} in {row:?}");
+    for theme in [Theme::macos(), Theme::adwaita()] {
+        let items = signal(vms(2));
+        let selection = signal(None);
+        let ui = ui_for(theme, move || {
+            single_list(items, selection, Shared::default())
+        });
+        let row = ui.absolute_frame(row_widget(&ui, "vm 1"));
+        let title = super::frame_of(&ui, "vm 1");
+        assert!(
+            title.y - row.y < 12.0,
+            "unchanged elsewhere: {title:?} in {row:?}"
+        );
+    }
+}
+
+/// Under more contrast the Fluent selection fill is the system's
+/// selection colour, focused or not, so a selected row's title and
+/// subtitle take the system's text on it, not the plain label colours,
+/// which do not read on it (R5-W10, `gallery.lists-high-contrast`).
+/// Without more contrast the unfocused selection keeps the label colours.
+#[test]
+fn a_fluent_selection_takes_the_selected_text_under_more_contrast() {
+    use crate::protocol::{Appearance, Environment, SystemColor};
+    let items = signal(vms(3));
+    let selection = signal(Some(1u32));
+    let mut ui = ui_for(Theme::fluent(), move || {
+        single_list(items, selection, Shared::default())
+    });
+    ui.set_appearance(Appearance::Dark);
+    let colours = |ui: &HeadlessUi| {
+        // The topmost label with this text: vm 1's row (vm 3 is also
+        // Running).
+        let text = |t: &str| {
+            ui.widgets
+                .iter()
+                .filter(|(_, w)| w.kind == WidgetKind::Label && w.text == t && !w.hidden)
+                .min_by(|a, b| {
+                    let (fa, fb) = (ui.absolute_frame(*a.0), ui.absolute_frame(*b.0));
+                    fa.y.partial_cmp(&fb.y).unwrap()
+                })
+                .and_then(|(_, w)| w.text_color)
+                .unwrap()
+        };
+        (text("vm 1"), text("Running"))
+    };
+    assert_eq!(
+        colours(&ui),
+        (
+            SystemColor::Label.placeholder_rgba(),
+            SystemColor::SecondaryLabel.placeholder_rgba()
+        ),
+        "an unfocused selection keeps the label colours"
+    );
+    ui.set_environment(Environment {
+        increase_contrast: true,
+        ..Default::default()
+    });
+    ui.flush();
+    let on_selection = SystemColor::SelectedContentText.placeholder_rgba();
+    assert_eq!(colours(&ui), (on_selection, on_selection));
+}
+
+/// The selection pill (a non-text indicator, 3:1 against its row) is the
+/// accent when the list is focused and a strong stroke when not; under
+/// more contrast the selection fill is the system's selection colour,
+/// which the accent may equal and the stroke may not read on, so the pill
+/// takes the system's text on the selection instead, focused or not
+/// (R5-W10, WCAG 1.4.11).
+#[test]
+fn a_fluent_selection_pill_reads_on_the_selection_under_more_contrast() {
+    use crate::protocol::{Appearance, Environment, SystemColor};
+    let items = signal(vms(3));
+    let selection = signal(Some(1u32));
+    let mut ui = ui_for(Theme::fluent(), move || {
+        single_list(items, selection, Shared::default())
+    });
+    ui.set_appearance(Appearance::Dark);
+    // The pill: the 3-point-wide surface in vm 1's row.
+    let pill = |ui: &HeadlessUi| {
+        let row = ui.absolute_frame(row_widget(ui, "vm 1"));
+        ui.widgets
+            .iter()
+            .filter(|(_, w)| w.kind == WidgetKind::Surface && !w.hidden)
+            .map(|(&id, w)| (ui.absolute_frame(id), w))
+            .find(|(f, _)| f.width == 3.0 && f.y >= row.y && f.y + f.height <= row.y + row.height)
+            .and_then(|(_, w)| w.background)
+            .expect("vm 1's pill")
+    };
+    let theme = Theme::fluent();
+    let token = |t| match theme.resolve(t, Appearance::Dark) {
+        crate::protocol::ColorValue::Rgba(c) => c,
+        crate::protocol::ColorValue::System(c) => c.placeholder_rgba(),
+    };
+    use crate::theme::ColorToken as T;
+    assert_eq!(pill(&ui), token(T::StrongBorder), "unfocused: the stroke");
+    ui.set_environment(Environment {
+        increase_contrast: true,
+        ..Default::default()
+    });
+    ui.flush();
+    let on_selection = SystemColor::SelectedContentText.placeholder_rgba();
+    assert_eq!(pill(&ui), on_selection, "unfocused, more contrast");
+    click(&mut ui, "vm 1", Modifiers::NONE, 1);
+    assert_eq!(pill(&ui), on_selection, "focused, more contrast");
+    ui.set_environment(Environment::default());
+    ui.flush();
+    assert_eq!(pill(&ui), token(T::Accent), "focused: the accent");
+}
+
+/// A row's detail text takes the subtitle's colour in each state: the
+/// secondary colour at rest and the selection's text on a focused
+/// selection, and under more contrast on an unfocused one too, so a
+/// count reads on the selection fill (review r1 #4: a secondary-coloured
+/// accessory was 2.3:1 on the high-contrast selection).
+#[test]
+fn a_rows_detail_follows_the_selection() {
+    use crate::protocol::{Environment, SystemColor};
+    let selection = signal(Some("inbox"));
+    let mut ui = ui_for(Theme::fluent(), move || {
+        List::new(
+            || vec![("inbox", "Inbox", "12"), ("sent", "Sent", "3")],
+            |m| m.0,
+            |m| ListRow::new(m.1).detail(m.2),
+        )
+        .label("Mailboxes")
+        .selection(selection)
+        .into()
+    });
+    let colour = |ui: &HeadlessUi, t: &str| {
+        let (_, w) = ui
+            .widgets
+            .iter()
+            .find(|(_, w)| w.kind == WidgetKind::Label && w.text == t && !w.hidden)
+            .expect("the detail");
+        w.text_color.unwrap()
+    };
+    let secondary = SystemColor::SecondaryLabel.placeholder_rgba();
+    let on_selection = SystemColor::SelectedContentText.placeholder_rgba();
+    assert_eq!(colour(&ui, "3"), secondary, "at rest");
+    assert_eq!(colour(&ui, "12"), secondary, "an unfocused selection");
+    click(&mut ui, "Inbox", Modifiers::NONE, 1);
+    assert_eq!(selection.get(), Some("inbox"));
+    assert_eq!(
+        colour(&ui, "12"),
+        colour(&ui, "Inbox"),
+        "focused: the selection's text"
+    );
+    assert_eq!(colour(&ui, "3"), secondary);
+    ui.set_environment(Environment {
+        increase_contrast: true,
+        ..Default::default()
+    });
+    ui.flush();
+    assert_eq!(colour(&ui, "12"), on_selection, "more contrast");
+}
+
+/// Fluent's radio dot is text on the accent, as its switch knob is, not a
+/// fixed white, which measured 2.40:1 on the dark appearance's light
+/// accent shade (review r1 #4); the other presets keep theirs.
+#[test]
+fn a_fluent_radio_dot_is_text_on_the_accent() {
+    use crate::theme::{ColorToken, ControlState};
+    let dot = |t: Theme| {
+        t.components
+            .radio
+            .resolve(ControlState::Selected)
+            .foreground
+    };
+    assert_eq!(dot(Theme::fluent()), Some(ColorToken::OnAccent.into()));
+    assert_ne!(dot(Theme::aluminium()), Some(ColorToken::OnAccent.into()));
+}
+
+/// Probe of a GTK-like backend (`icons` but no `symbol_images`): a row's
+/// symbol falls back to the bundled icon, which the backend draws as its
+/// own image, tinted in the theme's secondary colour as before the
+/// Fluent pill change, not the raw system colour (review r1 #6). Under
+/// Fluent the drawing follows the row's title colour (R5-W10).
+#[test]
+fn a_gtk_rows_fallback_icon_keeps_the_themes_secondary_colour() {
+    use crate::theme::ColorToken;
+    let mut caps = crate::headless::headless_capabilities();
+    caps.icons = true;
+    caps.symbol_images = false;
+    let theme = Theme::adwaita().with_color(
+        ColorToken::SecondaryLabel,
+        crate::protocol::Rgba::rgb(10, 120, 30),
+    );
+    let ui = HeadlessUi::with_capabilities(
+        App::new()
+            .window(
+                Window::new("t", || {
+                    List::from_items(vec![crate::components::content::ListItem::new(
+                        1u8,
+                        crate::components::content::ListRowProps::new("Row").symbol("no.such"),
+                    )])
+                    .into()
+                })
+                .size(300.0, 200.0),
+            )
+            .theme(theme),
+        caps,
+    );
+    let tints: Vec<_> = ui
+        .widgets
+        .values()
+        .filter(|w| w.kind == WidgetKind::Image)
+        .map(|w| w.image_tint)
+        .collect();
+    assert_eq!(tints, vec![Some(crate::protocol::Rgba::rgb(10, 120, 30))]);
+}
+
+/// Under Fluent a row's drawn icon (a backend without `icons`, Win32)
+/// follows the row's title colour: the label colour at rest and the
+/// system's text on the selection under more contrast (R5-W10). The
+/// review-r1 #6 change gave the drawing a theme token, which made its
+/// stroke dynamic, and the row then found no stroke to follow and left
+/// every icon secondary (`gallery.text` on Windows, run 50301968422).
+#[test]
+fn a_fluent_rows_drawn_icon_follows_the_rows_title_colour() {
+    use crate::components::content::{ListItem, ListRowProps};
+    use crate::protocol::{Environment, SystemColor};
+    let selection = signal(Some(2u8));
+    let mut ui = ui_for(Theme::fluent(), move || {
+        List::from_items(vec![
+            ListItem::new(1u8, ListRowProps::new("One").icon("play")),
+            ListItem::new(2u8, ListRowProps::new("Two").icon("play")),
+        ])
+        .selection(selection)
+        .into()
+    });
+    let strokes = |ui: &HeadlessUi| -> Vec<_> {
+        let mut shapes: Vec<_> = ui
+            .widgets
+            .iter()
+            .filter(|(_, w)| w.kind == WidgetKind::Shape && !w.hidden)
+            .map(|(&id, w)| (ui.absolute_frame(id).y, w.stroke.map(|s| s.color)))
+            .collect();
+        shapes.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+        shapes.into_iter().map(|(_, c)| c).collect()
+    };
+    let label = Some(SystemColor::Label.placeholder_rgba().into());
+    assert_eq!(
+        strokes(&ui),
+        vec![label, label],
+        "at rest: the label colour"
+    );
+    ui.set_environment(Environment {
+        increase_contrast: true,
+        ..Default::default()
+    });
+    ui.flush();
+    let on_selection = Some(SystemColor::SelectedContentText.placeholder_rgba().into());
+    assert_eq!(
+        strokes(&ui),
+        vec![label, on_selection],
+        "more contrast: the selected row's icon is text on the selection"
+    );
 }

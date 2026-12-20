@@ -707,7 +707,17 @@ fn palette(
     }
     if kit.accent == Accent::System {
         palette.set(ColorToken::Accent, SystemColor::Accent);
-        palette.set(ColorToken::OnAccent, WHITE);
+        // White on the accent, as AppKit and libadwaita draw it; on
+        // Windows the backend's text on its accent fill, which is black on
+        // the dark theme's light accent shade (R5-W17).
+        let (on_accent, on_selection): (Color, Color) = match platform {
+            Platform::Windows => (
+                SystemColor::TextOnAccent.into(),
+                SystemColor::SelectedContentText.into(),
+            ),
+            _ => (WHITE.into(), WHITE.into()),
+        };
+        palette.set(ColorToken::OnAccent, on_accent);
         palette.set(ColorToken::Link, SystemColor::Link);
         // The platform preset's mapping of accent text (WAVE4B §2.2):
         // AppKit draws it with the accent itself; Windows and GNOME have a
@@ -724,7 +734,7 @@ fn palette(
             ColorToken::SelectedBackground,
             SystemColor::SelectedContentBackground,
         );
-        palette.set(ColorToken::SelectedLabel, WHITE);
+        palette.set(ColorToken::SelectedLabel, on_selection);
         if kit.focus_ring.color.is_none() {
             palette.set(ColorToken::FocusRing, SystemColor::Accent);
         }

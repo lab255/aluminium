@@ -17,6 +17,25 @@ use gtk4::prelude::*;
 use std::rc::Rc;
 use std::time::Duration;
 
+/// Stop every running marquee where it is about to start: GTK keeps a pulsing
+/// bar moving between pulses, at the pace of the last two, so holding the
+/// next pulse alone leaves it moving. Restarted from one pulse, it has no
+/// pace and stands still until the timer pulses it again.
+pub(super) fn hold_marquees(shared: &super::Shared) {
+    let state = shared.state.borrow();
+    for entry in state.widgets.values() {
+        if let Native::Progress {
+            bar,
+            pulse: Some(_),
+            ..
+        } = &entry.native
+        {
+            bar.set_fraction(0.0);
+            bar.pulse();
+        }
+    }
+}
+
 /// Resolve a protocol colour to sRGB: system colours from the GTK theme,
 /// for the appearance the windows render (see [`super::palette`]).
 pub(super) fn resolve_color(color: ColorValue) -> Rgba {
@@ -92,7 +111,12 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
             _ => {}
         },
         Prop::Value(value) => match &mut entry.native {
-            Native::Scale { scale, .. } => scale.set_value(value),
+            Native::Scale { scale, steps, .. } => {
+                // Shown as it is, on a step or not.
+                steps.applying.set(true);
+                scale.set_value(value);
+                steps.applying.set(false);
+            }
             // GTK clamps to the adjustment's range, matching the headless
             // reference.
             Native::Spin(field) => field.set_value(value),
@@ -112,8 +136,11 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
             _ => {}
         },
         Prop::Range { min, max } => match &mut entry.native {
-            Native::Scale { scale, .. } => {
+            Native::Scale { scale, steps, .. } => {
+                // A narrowed range moves the value as the app's own change.
+                steps.applying.set(true);
                 scale.set_range(min, max);
+                steps.applying.set(false);
                 // Arrow keys move 1% and Page keys 10% of the real range.
                 let span = max - min;
                 if span > 0.0 {
@@ -146,6 +173,8 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
                 // A disabled widget cannot keep focus; the loss is
                 // reported when the batch ends.
                 super::focus::clear_inside(&entry.native.root());
+                // Its value is kept from the end of the batch on.
+                shared.any_disabled.set(true);
             }
             apply_enabled(entry, enabled)
         }
@@ -353,10 +382,15 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
                         // keep it moving from a timer.
                         bar.pulse();
                         let bar = bar.clone();
+                        let weak = Rc::downgrade(shared);
                         *pulse = Some(glib::timeout_add_local(
                             Duration::from_millis(100),
                             move || {
-                                bar.pulse();
+                                // Held for a capture: the marquee stays
+                                // where the first pulse put it.
+                                if !weak.upgrade().is_some_and(|s| s.timers_held.get()) {
+                                    bar.pulse();
+                                }
                                 glib::ControlFlow::Continue
                             },
                         ));
@@ -410,13 +444,22 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
             }
             _ => {}
         },
-        Prop::Step(step) => {
-            if let Native::Spin(field) = &entry.native {
+        Prop::Step(step) => match &entry.native {
+            Native::Spin(field) => {
                 // Arrows and arrow keys move one step, Page keys ten; the
                 // step also sizes the field (see `number`).
                 field.set_step(step);
             }
-        }
+            // Applying it moves nothing (`native::ScaleSteps`).
+            Native::Scale { steps, .. } => {
+                steps.step.set(if step.is_finite() && step > 0.0 {
+                    step
+                } else {
+                    0.0
+                });
+            }
+            _ => {}
+        },
         Prop::Background(value) => update_surface(shared, id, entry, |style| {
             style.background = Some(gdk_rgba(resolve_color(value)))
         }),
@@ -515,6 +558,15 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
                 if let Some(class) = role.and_then(super::adw::role_class) {
                     canvas.add_css_class(class);
                 }
+                // Nothing inside covers a popover's rounded corners, as in
+                // GTK's own.
+                canvas.set_overflow(
+                    if role == Some(aluminium_core::protocol::SurfaceRole::Popover) {
+                        gtk4::Overflow::Hidden
+                    } else {
+                        gtk4::Overflow::Visible
+                    },
+                );
             }
         }
         Prop::SplitPanes(panes) => {
@@ -561,6 +613,13 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
             }
             let _ = url;
         }
+        Prop::MaxRestarts(max) => {
+            #[cfg(feature = "webkit")]
+            if let Native::Web(web) = &entry.native {
+                web.set_max_restarts(max);
+            }
+            let _ = max;
+        }
         Prop::MaxLines(max) => {
             if let Native::Log(log) = &entry.native {
                 log.set_max_lines(max);
@@ -602,12 +661,10 @@ fn apply_enabled(entry: &WidgetEntry, enabled: bool) {
             view.set_editable(enabled);
             view.set_can_focus(enabled);
             view.set_cursor_visible(enabled);
-            // The view stays sensitive, so GTK would still report it
-            // enabled to assistive technology.
-            view.update_state(&[gtk4::accessible::State::Disabled(!enabled)]);
         }
         _ => {}
     }
+    super::a11y::sync_disabled(&entry.native.root());
 }
 
 /// The CSS classes `ControlSize` selects (`css::BASE_RULES` styles them).
@@ -1014,6 +1071,7 @@ fn rebuild_radio_rows(
     entry.font_applied = None;
     refresh_font(shared, entry);
     native::place_radio_rows(shared, entry);
+    super::a11y::sync_disabled(&entry.native.root());
 }
 
 /// Apply the widget's [`FontState`](super::font::FontState) if it changed:

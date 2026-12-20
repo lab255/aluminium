@@ -21,13 +21,17 @@ name: CI
 #                 draft, re-run its CI (or push) to run them.
 #                 Also the polish checks on layouts read back natively
 #                 (blocking) and the visual snapshots on the native backend
-#                 (report-only, uploaded as visual-<image>).
+#                 (blocking on macOS and Linux, report-only on Windows;
+#                 uploaded as visual-<image>).
 #   bench         criterion benchmarks (1,000-row list) against the base
 #                 branch, failing above +50%, and a seeded 2x slowdown that
 #                 must fail (.github/scripts/bench-compare.sh)
 #   msrv          cargo check at the workspace's declared rust-version
 #   deny          cargo deny: advisories, licenses, bans, sources
 #   typescript    tsc type-check and JS reactive tests (Node, Bun) for WS-8
+#   rebaseline    a pull request changes a native golden only with the
+#                 `rebaseline` label and a linked before/after report
+#                 (.github/scripts/rebaseline-check.sh)
 #   ci-ok         one aggregate result: the only check branch protection needs.
 #                 Always runs; every job must succeed, except that native may
 #                 be skipped when check decided so (.github/scripts/ci-ok.sh)
@@ -58,6 +62,9 @@ permissions:
   # The native decision reads the pull request's current draft state and
   # labels.
   pull-requests: read
+  # The rebaseline rule checks that the run a pull request links holds the
+  # visual reports.
+  actions: read
 
 # A new push to a pull request cancels its running CI.
 concurrency:
@@ -176,6 +183,15 @@ jobs:
         if: ${{ !cancelled() }}
         run: cargo build --workspace --bins --locked
 
+      # The hosted Windows runner leaves windows of its own on the desktop
+      # (a Windows Terminal on windows-2025 as of December 2026), which
+      # can cover the native tests' windows. Log every visible top-level
+      # window, then minimise all but the shell's.
+      - name: Minimise the runner's own windows (Windows)
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        shell: pwsh
+        run: .github/scripts/minimise-runner-windows.ps1
+
       # Includes aluminium-testkit: golden mutation streams and layout
       # snapshots for every example, the scenario runners, and the
       # reconciler oracle (1,000 cases, compared strictly; its time is in
@@ -225,7 +241,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p conformance-bin
-          for test in conformance visual polish_native native_shadow; do
+          for test in conformance visual polish_native native_shadow preset_metrics; do
             exe=$(cargo test -p aluminium-testkit --test "$test" --no-run --locked \
                     --message-format=json \
                   | jq -r --arg t "$test" 'select(.reason == "compiler-artifact" and .target.name == $t
@@ -276,6 +292,11 @@ jobs:
         if: ${{ !cancelled() && runner.os == 'Linux' }}
         shell: bash
         run: .github/scripts/test-ci-ok.sh
+
+      - name: Rebaseline rule self-test
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        shell: bash
+        run: .github/scripts/test-rebaseline-check.sh
 
       # Every example on the headless backend: full startup with the
       # protocol contract validated on every batch, no display needed.
@@ -427,6 +448,15 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libgtk-4-1 libadwaita-1-0 libwebkitgtk-6.0-4 xvfb at-spi2-core dbus fonts-cantarell
 
+      # The hosted Windows runner leaves windows of its own on the desktop
+      # (a Windows Terminal on windows-2025 as of December 2026), which
+      # can cover the native tests' windows. Log every visible top-level
+      # window, then minimise all but the shell's.
+      - name: Minimise the runner's own windows (Windows)
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        shell: pwsh
+        run: .github/scripts/minimise-runner-windows.ps1
+
       - name: Run every example natively until its smoke timer quits it
         shell: bash
         env:
@@ -501,6 +531,21 @@ jobs:
             conformance-bin/native_shadow
           fi
 
+      # Each preset's control metrics against what the backend measures
+      # (crates/aluminium-testkit/tests/preset_metrics.rs): a difference the
+      # preset does not declare fails. It needs a display, so `check` skips
+      # it; macOS's preset is the core's own metrics.
+      - name: Preset metrics against the backend (Linux, Windows)
+        if: ${{ !cancelled() && runner.os != 'macOS' }}
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            dbus-run-session -- xvfb-run --auto-servernum -s "-screen 0 1920x1080x24" \
+              conformance-bin/preset_metrics
+          else
+            conformance-bin/preset_metrics
+          fi
+
       # The same binary as plain GTK (D1): ALUMINIUM_GTK_ADWAITA=0 turns
       # the libadwaita path off at run time.
       - name: Run the conformance scenarios natively without libadwaita (Linux)
@@ -533,8 +578,13 @@ jobs:
             conformance-bin/polish_native
           fi
 
-      # Report-only (decision D6): a differing scene is listed in the
-      # report, not failed. Pixels come from the backend's
+      # Blocking on macOS and Linux (WS-7 Phase E): a scene whose layout or
+      # pixels differ from its golden, one with no golden, and a golden of
+      # no scene fail the job; a pull request that means the change takes
+      # the new goldens from this report with tests/visual/bless-native.sh
+      # and needs the `rebaseline` label (the rebaseline job). Windows
+      # reports differences without failing until its captures have been
+      # stable for a wave (D6). Pixels come from the backend's
       # BackendTestDriver::capture when it has one, else from in-process
       # rendering (AppKit layer caching, a GTK widget paintable, Win32
       # PrintWindow), compared with tests/visual/baselines/<image>/. The
@@ -559,13 +609,16 @@ jobs:
           cat "$dir/gtk-4.0/settings.ini"
           echo "GTK_CAPTURE_CONFIG=$dir" >> "$GITHUB_ENV"
 
-      - name: Visual snapshots on the native backend (report-only)
+      - name: Visual snapshots on the native backend
         if: ${{ !cancelled() }}
         shell: bash
         env:
           ALUMINIUM_VISUAL: native
+          ALUMINIUM_VISUAL_GATE: ${{ runner.os == 'Windows' && '0' || '1' }}
           ALUMINIUM_RUNNER_IMAGE: ${{ matrix.os }}
           ALUMINIUM_VISUAL_REPORT: ${{ github.workspace }}/visual-report
+          # Recorded in the report's manifest, for bless-native.sh.
+          ALUMINIUM_VISUAL_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
           ALUMINIUM_TEST_OPAQUE_MATERIALS: "1"
           GSK_RENDERER: cairo
         run: |
@@ -787,11 +840,44 @@ jobs:
         if: hashFiles('packages/aluminium-ts/package.json') != ''
         run: bun packages/aluminium-ts/test/reactive.test.mjs
 
+  # The rebaseline rule (docs/TESTING.md, "Changing a native golden"): a
+  # pull request that changes a native golden (tests/visual/baselines/
+  # {macos-26,ubuntu-26.04,windows-2025}/) needs the `rebaseline` label, and
+  # with it a "## Rebaseline" section in its description that links the CI
+  # run whose visual reports show the change and names every scene it
+  # changes. The labels and description are read now, not from the event,
+  # so a re-run after editing them sees the edit. Seconds on Linux; on
+  # anything but a pull request there is nothing to check.
+  rebaseline:
+    name: rebaseline rule
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The pull request's merge commit and its base, for the change
+          # list.
+          fetch-depth: 2
+
+      - name: Native goldens change only with the label and a report
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          PR: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          state=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json labels,body)
+          LABELS=$(jq -r '.labels[].name' <<<"$state")
+          BODY=$(jq -r '.body // ""' <<<"$state")
+          CHANGED=$(git diff --name-only HEAD^1 HEAD)
+          export LABELS BODY CHANGED
+          .github/scripts/rebaseline-check.sh
+
   # Always runs, so branch protection never sees it skipped.
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [check, native, bench, msrv, deny, typescript]
+    needs: [check, native, bench, msrv, deny, typescript, rebaseline]
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:

@@ -1,6 +1,6 @@
 # Mutation stream of calc-rs: init, then its scenario.
 > init
-CreateWindow { window: WindowId(1), title: "Calculator", width: 300.0, height: 420.0, min_width: 260.0, min_height: 380.0, titlebar_transparent: false, background: Default, movable_by_background: false, appearance: System, style: Plain, subtitle: "", autosave: "" }
+CreateWindow { window: WindowId(1), title: "Calculator", width: 300.0, height: 420.0, min_width: 260.0, min_height: 380.0, titlebar_transparent: false, background: Default, movable_by_background: false, appearance: System, style: Plain, subtitle: "", autosave: "", activation: Auto, controls: WindowControls { resizable: true, minimizable: true, zoomable: true, closable: true }, placement: Auto }
 Create { id: WidgetId(1), kind: Scroll, parent: Window(WindowId(1)), props: [], before: None }
 Create { id: WidgetId(2), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Align(End), AccessibilityHidden(true), AccessibilityIdentifier("pending"), Text(""), TextColor(Some(System(SecondaryLabel)))], before: None }
 Create { id: WidgetId(3), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Align(End), AccessibilityLabel("Display"), AccessibilityIdentifier("display"), Text("0"), FontSize(26.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
@@ -45,7 +45,7 @@ Create { id: WidgetId(41), kind: Label, parent: SurfaceContent(WidgetId(40)), pr
 Create { id: WidgetId(42), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [AccessibilityRole(Button), PointerEvents(PointerMask(1)), AccessibilityIdentifier("key-="), Clickable(true), Focusable(true), Hoverable(true), Background(System(Accent)), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 0 })), BorderWidth(0.0), CornerRadius(6.0), Shadow(None), Enabled(true), AccessibilityLabel("=")], before: None }
 Create { id: WidgetId(43), kind: Label, parent: SurfaceContent(WidgetId(42)), props: [AccessibilityHidden(true), Text("="), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System), TextColor(Some(System(TextOnAccent)))], before: None }
 SetFrame { id: WidgetId(1), frame: Rect { x: 0.0, y: 0.0, width: 300.0, height: 420.0 } }
-SetScrollContentSize { id: WidgetId(1), width: 304.0, height: 420.0 }
+SetScrollContentSize { id: WidgetId(1), width: 300.0, height: 420.0 }
 SetFrame { id: WidgetId(2), frame: Rect { x: 18.0, y: 20.0, width: 264.0, height: 19.0 } }
 SetFrame { id: WidgetId(3), frame: Rect { x: 18.0, y: 45.0, width: 264.0, height: 37.0 } }
 SetFrame { id: WidgetId(4), frame: Rect { x: 20.0, y: 90.0, width: 59.0, height: 56.0 } }

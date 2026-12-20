@@ -45,13 +45,14 @@ use objc2_app_kit::{
     NSAccessibility, NSApplication, NSButton, NSButtonType, NSControl, NSControlStateValueOff,
     NSControlStateValueOn, NSControlTextEditingDelegate, NSEventType, NSMenuItem, NSResponder,
     NSSearchField, NSSearchFieldDelegate, NSSearchToolbarItem, NSSplitView, NSTextField,
-    NSTextFieldDelegate, NSToolbar, NSToolbarDelegate, NSToolbarDisplayMode,
-    NSToolbarFlexibleSpaceItemIdentifier, NSToolbarItem, NSToolbarItemIdentifier,
-    NSToolbarItemVisibilityPriorityLow, NSToolbarSidebarTrackingSeparatorItemIdentifier,
-    NSToolbarSpaceItemIdentifier, NSTrackingSeparatorToolbarItem, NSView, NSWindowTitleVisibility,
+    NSTextFieldDelegate, NSTextInputClient, NSTextView, NSToolbar, NSToolbarDelegate,
+    NSToolbarDisplayMode, NSToolbarFlexibleSpaceItemIdentifier, NSToolbarItem,
+    NSToolbarItemIdentifier, NSToolbarItemVisibilityPriorityLow,
+    NSToolbarSidebarTrackingSeparatorItemIdentifier, NSToolbarSpaceItemIdentifier,
+    NSTrackingSeparatorToolbarItem, NSView, NSWindow, NSWindowTitleVisibility,
 };
 use objc2_foundation::{
-    NSArray, NSNotification, NSObject, NSObjectProtocol, NSRange, NSSet, NSString,
+    NSArray, NSNotification, NSNumber, NSObject, NSObjectProtocol, NSRange, NSSet, NSString,
 };
 
 use super::app::Shared;
@@ -76,10 +77,20 @@ pub(super) struct ToolbarIvars {
     model: RefCell<Vec<NativeToolbarItem>>,
     /// The native items, by identifier, built with the toolbar.
     items: RefCell<HashMap<String, Retained<NSToolbarItem>>>,
-    /// The identifiers in display order.
+    /// The identifiers in the order the app's model puts them.
+    declared: RefCell<Vec<Retained<NSString>>>,
+    /// The identifiers in display order: the declared one, unless a search
+    /// is revealed (`arranged`).
     order: RefCell<Vec<Retained<NSString>>>,
     /// The search fields' text as last reported, by item.
     search_text: RefCell<HashMap<u64, String>>,
+    /// The text the app wrote into a search field during a composition in
+    /// it, by item, held until that ends (`input_call_ended`).
+    held: RefCell<HashMap<u64, String>>,
+    /// The search items brought out of the overflow menu (`reveal`), the
+    /// one on screen last. Those before it hold a query: they come back
+    /// when its search is over.
+    revealed: RefCell<Vec<u64>>,
     /// Set while this backend changes an item, so AppKit's echo is not
     /// reported.
     quiet: Cell<bool>,
@@ -170,6 +181,18 @@ define_class!(
             self.activate(ToolbarItemId(tag as u64));
         }
 
+        /// See [`ToolbarDelegate::conceal`].
+        #[unsafe(method(aluConcealSearches:))]
+        fn alu_conceal_searches(&self, _: Option<&AnyObject>) {
+            self.conceal_now();
+        }
+
+        /// See [`ToolbarDelegate::input_call_ended`].
+        #[unsafe(method(aluSettleSearch:))]
+        fn alu_settle_search(&self, id: &NSNumber) {
+            self.input_call_ended(ToolbarItemId(id.as_u64()), false);
+        }
+
         /// The search field's action: Return, or the clear button.
         #[unsafe(method(aluToolbarSearch:))]
         fn alu_toolbar_search(&self, sender: &NSSearchField) {
@@ -222,7 +245,18 @@ define_class!(
             else {
                 return;
             };
-            self.search_edited(ToolbarItemId(field.tag() as u64), &field.stringValue().to_string());
+            let id = ToolbarItemId(field.tag() as u64);
+            // An input method's edit is reported once its call returns.
+            if marked_editor(&field).is_none() && !super::text::in_search_call(self, id) {
+                self.search_edited(id, &field.stringValue().to_string());
+            }
+        }
+
+        /// A search field lost the focus: with no text, its search is over.
+        // SAFETY: the signature matches the protocol method.
+        #[unsafe(method(controlTextDidEndEditing:))]
+        fn control_text_did_end_editing(&self, _notification: &NSNotification) {
+            self.conceal();
         }
     }
 
@@ -238,6 +272,14 @@ fn identifier(id: ToolbarItemId) -> String {
 }
 
 const TRACKING_IDENTIFIER: &str = "aluminium.tracking-separator";
+
+/// `field`'s editor, if an input method is composing in it.
+fn marked_editor(field: &NSSearchField) -> Option<Retained<NSTextView>> {
+    field
+        .currentEditor()
+        .and_then(|editor| editor.downcast::<NSTextView>().ok())
+        .filter(|editor| editor.hasMarkedText())
+}
 
 /// A tracking separator bound to `split`'s first divider, and its
 /// identifier.
@@ -278,8 +320,11 @@ impl ToolbarDelegate {
             window,
             model: RefCell::new(Vec::new()),
             items: RefCell::new(HashMap::new()),
+            declared: RefCell::new(Vec::new()),
             order: RefCell::new(Vec::new()),
             search_text: RefCell::new(HashMap::new()),
+            held: RefCell::new(HashMap::new()),
+            revealed: RefCell::new(Vec::new()),
             quiet: Cell::new(false),
             tracked: Cell::new(0),
             system: Cell::new(false),
@@ -305,6 +350,11 @@ impl ToolbarDelegate {
             .cloned()
     }
 
+    /// Whether an alert blocks this toolbar's window.
+    fn refused(&self, shared: &Shared) -> bool {
+        shared.refuse_input(shared.native_window(self.ivars().window))
+    }
+
     /// Report `ToolbarAction` for an enabled item of this toolbar.
     fn activate(&self, id: ToolbarItemId) {
         if self.ivars().quiet.get() {
@@ -317,7 +367,7 @@ impl ToolbarDelegate {
             return;
         }
         let shared = self.ivars().shared.upgrade();
-        if shared.is_some_and(|shared| shared.refuse_under_app_alert()) {
+        if shared.is_some_and(|shared| self.refused(&shared)) {
             if let Some(checked) = item.checked {
                 self.show_checked(id, checked);
             }
@@ -353,7 +403,7 @@ impl ToolbarDelegate {
             return;
         }
         let shared = self.ivars().shared.upgrade();
-        if shared.is_some_and(|shared| shared.refuse_under_app_alert()) {
+        if shared.is_some_and(|shared| self.refused(&shared)) {
             let last = self.ivars().search_text.borrow().get(&id.0).cloned();
             self.set_search_text(id, &last.unwrap_or_default());
             return;
@@ -467,6 +517,7 @@ impl ToolbarDelegate {
         order.extend(take(5));
         *self.ivars().model.borrow_mut() = model;
         *self.ivars().items.borrow_mut() = items;
+        *self.ivars().declared.borrow_mut() = order.clone();
         *self.ivars().order.borrow_mut() = order;
         *self.ivars().search_text.borrow_mut() = search_text;
     }
@@ -505,7 +556,7 @@ impl ToolbarDelegate {
         let sidebar = unsafe { NSToolbarSidebarTrackingSeparatorItemIdentifier };
         let at = self
             .ivars()
-            .order
+            .declared
             .borrow()
             .iter()
             .position(|i| **i == *custom || **i == *sidebar);
@@ -533,10 +584,9 @@ impl ToolbarDelegate {
             return;
         }
         if let Some(at) = at {
-            self.ivars().order.borrow_mut().remove(at);
+            self.ivars().declared.borrow_mut().remove(at);
             self.ivars().items.borrow_mut().remove(TRACKING_IDENTIFIER);
-            // No borrow held: AppKit may call back into the delegate.
-            toolbar.removeItemAtIndex(at as isize);
+            self.rearrange(toolbar);
         }
         // After the sidebar toggles, which lead the order.
         let at = self
@@ -560,18 +610,21 @@ impl ToolbarDelegate {
             }
             Tracking::Sidebar(_) => sidebar.retain(),
         };
-        self.ivars().order.borrow_mut().insert(at, id.clone());
-        toolbar.insertItemWithItemIdentifier_atIndex(&id, at as isize);
+        self.ivars().declared.borrow_mut().insert(at, id);
+        self.rearrange(toolbar);
     }
 
-    /// The principal items' identifiers.
+    /// The principal items' identifiers, less the search items while those
+    /// are away at the toolbar's end.
     fn centred(&self) -> Vec<Retained<NSString>> {
+        let away = !self.ivars().revealed.borrow().is_empty();
         self.ivars()
             .model
             .borrow()
             .iter()
             .filter(|i| {
                 i.placement == ToolbarPlacement::Principal
+                    && !(away && matches!(i.kind, ToolbarItemKind::Search { .. }))
                     && !matches!(
                         i.kind,
                         ToolbarItemKind::FlexibleSpace | ToolbarItemKind::Separator
@@ -744,13 +797,28 @@ impl ToolbarDelegate {
     /// `SetToolbarSearchText`: the field shows `text`, as the app wrote
     /// it, with the insertion point at the end, and the write is not
     /// reported back (the last reported text becomes `text`, so only the
-    /// user's next edit is news). An id that is not a search item is
-    /// ignored.
+    /// user's next edit is news). While an input method composes in the
+    /// field, replacing its text would cancel the composition under the
+    /// user's fingers: the write is held until that ends
+    /// ([`input_call_ended`](Self::input_call_ended)). An id that is not a
+    /// search item is ignored.
     fn set_search_text(&self, id: ToolbarItemId, text: &str) {
         let Some(item) = self.search_item_of(id) else {
             return;
         };
         let field = item.searchField();
+        if marked_editor(&field).is_some() || super::text::in_search_call(self, id) {
+            self.ivars()
+                .held
+                .borrow_mut()
+                .insert(id.0, text.to_string());
+            self.ivars()
+                .search_text
+                .borrow_mut()
+                .insert(id.0, text.to_string());
+            return;
+        }
+        self.ivars().held.borrow_mut().remove(&id.0);
         self.ivars()
             .search_text
             .borrow_mut()
@@ -760,25 +828,233 @@ impl ToolbarDelegate {
         if let Some(editor) = field.currentEditor() {
             let end = editor.string().length();
             editor.setSelectedRange(NSRange::new(end, 0));
+        } else {
+            self.conceal();
         }
         self.ivars().quiet.set(quiet);
+    }
+
+    /// An input method's call on search item `id`'s field returned
+    /// ([`AluTextView::input_call`](super::text::AluTextView)). While it
+    /// composes, its provisional text is not reported, as the event for a
+    /// search field has no way to say that it is. A write the app made
+    /// meanwhile settles when the composition ends, as a text input's does
+    /// (the contract's "Text input and IME composition"). Committed, the
+    /// user's text wins and is reported, and the held write is dropped;
+    /// `cancelled`, the app's write stands and the field shows it.
+    pub(super) fn input_call_ended(&self, id: ToolbarItemId, cancelled: bool) {
+        let (Some(item), Some(shared)) = (self.search_item_of(id), self.ivars().shared.upgrade())
+        else {
+            return;
+        };
+        let field = item.searchField();
+        if marked_editor(&field).is_some() {
+            return;
+        }
+        // The core hears nothing while a batch is applied (one that moves
+        // the focus ends a composition): settle after it.
+        if shared.state.try_borrow().map_or(true, |st| st.applying) {
+            // SAFETY: the method is defined on this class and takes an
+            // object; the run loop retains both until then.
+            unsafe {
+                let _: () = msg_send![
+                    self,
+                    performSelector: sel!(aluSettleSearch:),
+                    withObject: &*NSNumber::new_u64(id.0),
+                    afterDelay: 0.0f64
+                ];
+            }
+            return;
+        }
+        let held = self.ivars().held.borrow_mut().remove(&id.0);
+        match held.filter(|_| cancelled) {
+            Some(text) => self.set_search_text(id, &text),
+            None => self.search_edited(id, &field.stringValue().to_string()),
+        }
+    }
+
+    /// The order to show the items in. While no search is revealed, the
+    /// declared one. Else the search items come after all the others, the
+    /// revealed one first: AppKit (26 and 27) finds room for a search field
+    /// in any window only there, by showing it as a button that widens when
+    /// focused, and does it only for the first search item.
+    fn arranged(&self) -> Vec<Retained<NSString>> {
+        let declared = self.ivars().declared.borrow().clone();
+        let revealed = self.ivars().revealed.borrow();
+        if revealed.is_empty() {
+            return declared;
+        }
+        let searches: Vec<String> = self
+            .ivars()
+            .model
+            .borrow()
+            .iter()
+            .filter(|i| matches!(i.kind, ToolbarItemKind::Search { .. }))
+            .map(|i| identifier(i.id))
+            .collect();
+        let shown: Vec<String> = revealed
+            .iter()
+            .rev()
+            .map(|&id| identifier(ToolbarItemId(id)))
+            .collect();
+        let (mut away, mut order): (Vec<_>, Vec<_>) = declared
+            .into_iter()
+            .partition(|i| searches.contains(&i.to_string()));
+        // Stable: the searches that are not revealed keep their order.
+        away.sort_by_key(|i| {
+            let name = i.to_string();
+            shown.iter().position(|s| *s == name).unwrap_or(shown.len())
+        });
+        order.extend(away);
+        order
+    }
+
+    /// Move the native items into the order they should be in now
+    /// ([`arranged`](Self::arranged)), touching no item that need not move.
+    fn rearrange(&self, toolbar: &NSToolbar) {
+        // No borrow held over a call to AppKit, which calls back.
+        let order = || self.ivars().order.borrow().clone();
+        let remove = |at: usize| {
+            self.ivars().order.borrow_mut().remove(at);
+            toolbar.removeItemAtIndex(at as isize);
+        };
+        let target = self.arranged();
+        if order() == target {
+            return;
+        }
+        // An item leaving the centre leaves the centred items first; one
+        // coming back joins them last.
+        if !self.ivars().revealed.borrow().is_empty() {
+            self.centre(toolbar);
+        }
+        let mut at = 0;
+        while at < target.len() {
+            let now = order();
+            if now.get(at) == Some(&target[at]) {
+                at += 1;
+            } else if at + 1 < now.len() && now[at + 1] == target[at] {
+                remove(at); // it goes, or goes further on
+            } else {
+                if let Some(from) = now.iter().skip(at).position(|i| *i == target[at]) {
+                    remove(at + from);
+                }
+                self.ivars()
+                    .order
+                    .borrow_mut()
+                    .insert(at, target[at].clone());
+                toolbar.insertItemWithItemIdentifier_atIndex(&target[at], at as isize);
+                at += 1;
+            }
+        }
+        while order().len() > target.len() {
+            remove(target.len());
+        }
+        self.centre(toolbar);
+    }
+
+    /// Whether search item `id`'s field has text.
+    fn has_query(&self, id: u64) -> bool {
+        self.search_item_of(ToolbarItemId(id))
+            .is_some_and(|item| !item.searchField().stringValue().is_empty())
+    }
+
+    /// Bring search item `id` out of the overflow menu, where its field is
+    /// in no window and cannot have focus, by moving it
+    /// ([`arranged`](Self::arranged)); a higher visibility priority or fewer
+    /// items elsewhere bring nothing back. (Choosing the item in the
+    /// overflow menu widens the window for good instead, past the screen's
+    /// edge or a fixed size if need be, which is no thing for an app's
+    /// `focus()` to do.) It stays there until its search is over
+    /// ([`conceal`](Self::conceal)).
+    ///
+    /// One search is revealed at a time. Another one's goes back, or if it
+    /// holds a query, comes next: in the window where there is room, else in
+    /// the overflow menu, until this search is over.
+    fn reveal(&self, id: ToolbarItemId, window: &NSWindow, toolbar: &NSToolbar) {
+        let mut revealed = self.ivars().revealed.borrow().clone();
+        revealed.retain(|&other| other != id.0 && self.has_query(other));
+        revealed.push(id.0);
+        *self.ivars().revealed.borrow_mut() = revealed;
+        self.rearrange(toolbar);
+        window.layoutIfNeeded();
+    }
+
+    /// Put the revealed search items back in their places once their
+    /// search is over: the field is empty and without the focus. Later than
+    /// now, as a field may be in the middle of losing the focus.
+    fn conceal(&self) {
+        if self.ivars().revealed.borrow().is_empty() {
+            return;
+        }
+        // SAFETY: the method is defined on this class and takes an object
+        // or nil; the run loop retains this until then.
+        unsafe {
+            let _: () = msg_send![
+                self,
+                performSelector: sel!(aluConcealSearches:),
+                withObject: None::<&AnyObject>,
+                afterDelay: 0.0f64
+            ];
+        }
+    }
+
+    fn conceal_now(&self) {
+        let Some(shared) = self.ivars().shared.upgrade() else {
+            return;
+        };
+        // Replaced since: the new toolbar has items of its own.
+        let Some(toolbar) = shared.native_toolbar(self.ivars().window).filter(|_| {
+            shared
+                .toolbar_delegate(self.ivars().window)
+                .is_some_and(|d| std::ptr::eq(&*d, self))
+        }) else {
+            return;
+        };
+        // Moving an item ends the editing in its field: wait for the end
+        // of that.
+        let editing = self.model().iter().any(|i| {
+            self.search_item_of(i.id)
+                .is_some_and(|item| item.searchField().currentEditor().is_some())
+        });
+        if editing {
+            return;
+        }
+        let mut revealed = self.ivars().revealed.borrow().clone();
+        revealed.retain(|&id| self.has_query(id));
+        *self.ivars().revealed.borrow_mut() = revealed;
+        self.rearrange(&toolbar);
+    }
+
+    /// Centre the principal items (macOS 13 and later).
+    fn centre(&self, toolbar: &NSToolbar) {
+        if !super::availability::responds(toolbar, sel!(setCenteredItemIdentifiers:)) {
+            return;
+        }
+        let centred = self.centred();
+        let refs: Vec<&NSString> = centred.iter().map(|s| &**s).collect();
+        toolbar.setCenteredItemIdentifiers(&NSSet::from_slice(&refs));
     }
 
     /// `FocusToolbarItem`: the search item's field takes keyboard focus.
     /// The field becomes its window's first responder, as
     /// `Mutation::Focus` does for a widget, and AppKit widens an item it
-    /// had squeezed. Only a field that is in no window needs
-    /// `beginSearchInteraction` to bring it on screen, as for an item that
-    /// AppKit shows as a search button. (For one in the overflow menu it
-    /// does nothing on macOS 26 and 27.) It is used only in the key window,
+    /// had squeezed. A field in the overflow menu is in no window, and is
+    /// first brought back into the toolbar ([`reveal`](Self::reveal)). Only
+    /// one that is still in no window then needs `beginSearchInteraction`
+    /// to bring it on screen. It is used only in the key window,
     /// as it makes its window key, and focus never activates. It is not
     /// used otherwise because it focuses the field again when its animation
     /// ends, about 0.2 s later; [`ToolbarSearchField`] stops that from
-    /// undoing a later choice. An id that is not a search item is ignored.
+    /// undoing a later choice. An id that is not a search item, or whose
+    /// item is disabled, is ignored.
     fn focus_search(&self, id: ToolbarItemId) {
         let Some(item) = self.search_item_of(id) else {
             return;
         };
+        // A disabled field takes no focus: leave the toolbar as it is.
+        if self.model_item(id).is_none_or(|i| !i.enabled) {
+            return;
+        }
         // The toolbar's window: a field that is not on screen has none.
         let Some(window) = self
             .ivars()
@@ -792,6 +1068,11 @@ impl ToolbarDelegate {
         let ours = window.downcast_ref::<super::window::AluWindow>();
         if let Some(ours) = ours {
             ours.search_reveal_over();
+        }
+        if field.window().is_none() {
+            if let Some(toolbar) = window.toolbar() {
+                self.reveal(id, &window, &toolbar);
+            }
         }
         if (field.window().is_none() || REVEAL_ALWAYS.get()) && window.isKeyWindow() {
             if let Some(ours) = ours {
@@ -831,6 +1112,8 @@ impl ToolbarDelegate {
         }
         if let Some(search) = native.downcast_ref::<NSSearchToolbarItem>() {
             search.searchField().setEnabled(enabled);
+            // Disabling it may have ended a search with no word of it.
+            self.conceal();
         }
         if let Some(checked) = checked {
             self.show_checked(id, checked);
@@ -886,11 +1169,7 @@ impl Shared {
         // label). An item without an icon shows its title in its button.
         toolbar.setDisplayMode(NSToolbarDisplayMode::IconOnly);
         toolbar.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-        let centred = delegate.centred();
-        if !centred.is_empty() {
-            let refs: Vec<&NSString> = centred.iter().map(|s| &**s).collect();
-            toolbar.setCenteredItemIdentifiers(&NSSet::from_slice(&refs));
-        }
+        delegate.centre(&toolbar);
         native.setTitleVisibility(title_visibility(delegate.hides_title()));
         // `setToolbar:` keeps the frame's height in step with the toolbar's
         // whole height, but a unified toolbar takes in the title bar, so the

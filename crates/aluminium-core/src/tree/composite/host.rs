@@ -1438,7 +1438,8 @@ fn mask_of(kind: &NodeEventKind) -> EventMask {
         NodeEventKind::SplitChanged(_)
         | NodeEventKind::Navigated(_)
         | NodeEventKind::TitleChanged(_)
-        | NodeEventKind::Message(_) => EventMask::CONTENT,
+        | NodeEventKind::Message(_)
+        | NodeEventKind::LoadFailed { .. } => EventMask::CONTENT,
     }
 }
 

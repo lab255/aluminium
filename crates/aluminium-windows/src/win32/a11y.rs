@@ -70,6 +70,7 @@ fn msaa_role(role: AccessibilityRole) -> i32 {
         AccessibilityRole::Button => 43,                                // ROLE_SYSTEM_PUSHBUTTON
         AccessibilityRole::Link => 30,                                  // ROLE_SYSTEM_LINK
         AccessibilityRole::Checkbox | AccessibilityRole::Switch => 44,  // ROLE_SYSTEM_CHECKBUTTON
+        AccessibilityRole::RadioButton => 45,                           // ROLE_SYSTEM_RADIOBUTTON
         AccessibilityRole::Slider => 51,                                // ROLE_SYSTEM_SLIDER
         AccessibilityRole::ProgressIndicator => 48,                     // ROLE_SYSTEM_PROGRESSBAR
         AccessibilityRole::PopUpButton => 46,                           // ROLE_SYSTEM_COMBOBOX
@@ -124,6 +125,8 @@ pub(super) fn is_state_prop(kind: WidgetKind, prop: &Prop) -> bool {
 
 /// Apply a state prop ([`is_state_prop`]) to widget `id`.
 pub(super) fn apply_state(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
+    let selection = matches!(prop, Prop::Selected(_));
+    let mut options = false;
     {
         let mut st = shared.state.borrow_mut();
         let Some(w) = st.widgets.get_mut(&id.0) else {
@@ -137,12 +140,21 @@ pub(super) fn apply_state(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
             Prop::Checked(on) => a.themed.checked = on,
             Prop::Value(v) => a.themed.value = Some(v),
             Prop::Range { min, max } => a.themed.range = Some((min, max)),
-            Prop::Items(items) => a.themed.items = items,
+            Prop::Items(items) => {
+                options = a.themed.items != items;
+                a.themed.items = items;
+            }
             Prop::Selected(index) => a.themed.selected = index,
             _ => return,
         }
     }
     refresh(shared, id);
+    if options {
+        super::uia_choice::options_changed(shared, id);
+    }
+    if selection {
+        super::uia_choice::selection_changed(shared, id);
+    }
 }
 
 /// The MSAA state bits (`STATE_SYSTEM_*`) widget annotations carry: a
@@ -175,6 +187,11 @@ pub(super) fn annotated_state(
     }
     if a.selected {
         state |= SELECTED | SELECTABLE;
+        // Which of a radio group's options is chosen is their checked
+        // state, as a native radio button has it.
+        if kind == WidgetKind::Surface && role == Some(AccessibilityRole::RadioButton) {
+            state |= CHECKED;
+        }
     }
     state
 }
@@ -503,6 +520,14 @@ fn names_itself(kind: WidgetKind) -> bool {
         kind,
         WidgetKind::Label | WidgetKind::Button | WidgetKind::Checkbox
     )
+}
+
+/// Give a window that is not a widget (the command bar's search field) an
+/// accessible name.
+pub(super) fn name_window(shared: &Shared, hwnd: HWND, name: &str) {
+    if let Some(services) = services(shared) {
+        set_str(&services, hwnd, PROPID_ACC_NAME, non_empty(name));
+    }
 }
 
 fn non_empty(s: &str) -> Option<&str> {

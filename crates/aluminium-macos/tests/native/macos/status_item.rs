@@ -15,9 +15,21 @@ use objc2::MainThreadMarker;
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSPasteboard, NSStatusItem};
 use objc2_foundation::{NSDate, NSRunLoop};
 
-use super::common::{driver, find_text, wait_for, SETTLE};
+use super::common::{driver, find_text, visible_windows, wait_for, QUIET, SETTLE};
 
 pub const TESTS: &[(&str, fn())] = &[
+    (
+        "status_item::the_stop_icon_is_not_an_empty_square",
+        the_stop_icon_is_not_an_empty_square,
+    ),
+    (
+        "status_item::an_armed_status_menu_answer_belongs_to_its_driver",
+        an_armed_status_menu_answer_belongs_to_its_driver,
+    ),
+    (
+        "status_item::a_held_app_leaves_no_status_item_or_armed_answer_behind",
+        a_held_app_leaves_no_status_item_or_armed_answer_behind,
+    ),
     (
         "status_item::a_status_item_shows_its_title_tooltip_and_template_symbol",
         a_status_item_shows_its_title_tooltip_and_template_symbol,
@@ -300,7 +312,7 @@ fn a_disabled_status_menu_item_cannot_be_chosen() {
     driver
         .click_status_item(id, PointerButton::Primary)
         .expect("the menu opens");
-    driver.pump(SETTLE);
+    driver.run_for(QUIET);
     assert_eq!(pinged.get(), 0, "a disabled item is not chosen");
 
     // `SetMenuItemState` reaches the status menu's item.
@@ -396,6 +408,51 @@ fn dropping_the_driver_removes_its_status_items() {
     );
 }
 
+/// Whatever still holds the dropped driver's app, its items leave the menu
+/// bar with the driver. Left behind, an item is a visible window of this
+/// process, which the next test would take for its own app's; and an answer
+/// armed for a menu that never opened would answer the next test's.
+fn a_held_app_leaves_no_status_item_or_armed_answer_behind() {
+    let before = visible_windows();
+    let mut first = driver(app_with(|| StatusItem::new("Held")));
+    assert_ne!(visible_windows(), before, "the item is a window");
+    let held = first.applier();
+    let answered = Rc::new(Cell::new(false));
+    let a = answered.clone();
+    first.act_on_next_status_menu(move || {
+        a.set(true);
+        true
+    });
+    drop(first);
+    assert_eq!(visible_windows(), before, "the item went with its driver");
+    assert_eq!(Rc::strong_count(&answered), 1, "the answer went too");
+    drop(held);
+}
+
+/// An armed answer is its driver's: another driver's end leaves it armed,
+/// and another driver's menu does not take it.
+fn an_armed_status_menu_answer_belongs_to_its_driver() {
+    let app = || {
+        app_with(|| StatusItem::new("Mine").menu(Menu::new("").item(MenuItem::new("Ping", || {}))))
+    };
+    let mut first = driver(app());
+    let answered = Rc::new(Cell::new(false));
+    let a = answered.clone();
+    first.respond_to_next_status_menu_after(None, move || a.set(true));
+    {
+        let mut second = driver(app());
+        let (id, _) = only_item(&second);
+        let _ = second.click_status_item(id, PointerButton::Primary);
+        assert!(!answered.get(), "the other driver's menu took the answer");
+    }
+    assert_eq!(Rc::strong_count(&answered), 2, "still armed");
+    let (id, _) = only_item(&first);
+    first
+        .click_status_item(id, PointerButton::Primary)
+        .expect("the menu opens");
+    assert!(answered.get(), "its own menu is answered");
+}
+
 fn every_icon_has_an_sf_symbol() {
     let missing: Vec<String> = Icon::ALL
         .iter()
@@ -409,6 +466,15 @@ fn every_icon_has_an_sf_symbol() {
         })
         .collect();
     assert!(missing.is_empty(), "no SF Symbol for {missing:?}");
+}
+
+/// The outlined `stop` symbol is an empty square, which reads as an empty
+/// checkbox (design decision D8): Stop is the filled one.
+fn the_stop_icon_is_not_an_empty_square() {
+    assert_eq!(
+        MacosTestDriver::sf_symbol_name(Icon::Stop),
+        Some("stop.fill")
+    );
 }
 
 fn an_accessory_app_has_no_dock_icon_until_the_driver_drops() {
@@ -1107,17 +1173,22 @@ fn an_alert_with_no_window_blocks_sheets_and_accessibility_presses() {
     );
     assert!(driver.attached_sheet(WindowId(1)).is_some(), "still up");
 
-    // Answered, it blocks nothing any more.
+    // Answered, it blocks nothing any more; the sheet still does.
     driver.press_app_alert_button("OK").expect("the button");
     driver.run_for(SETTLE);
     press.accessibilityPerformPress();
     check.accessibilityPerformPress();
+    driver.run_for(SETTLE);
+    assert!(log.borrow().is_empty(), "the sheet blocks its window");
     click(&mut driver);
     // Reported once AppKit has taken the sheet away.
     wait_for(&mut driver, "the sheet's answer", |_| {
-        log.borrow().len() >= 3
+        !log.borrow().is_empty()
     });
-    assert_eq!(*log.borrow(), ["press", "check true", "sheet Some(0)"]);
+    press.accessibilityPerformPress();
+    check.accessibilityPerformPress();
+    wait_for(&mut driver, "the presses", |_| log.borrow().len() >= 3);
+    assert_eq!(*log.borrow(), ["sheet Some(0)", "press", "check true"]);
 }
 
 /// Nor do the windows under an alert with no window follow the pointer. A

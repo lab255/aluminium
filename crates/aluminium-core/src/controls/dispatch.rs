@@ -371,6 +371,7 @@ fn clone_control(el: &Element) -> Element {
         on_navigated: h.on_navigated.clone(),
         on_title_changed: h.on_title_changed.clone(),
         on_message: h.on_message.clone(),
+        on_load_failed: h.on_load_failed.clone(),
         polish_tag: h.polish_tag,
     };
     let i = &el.interaction;
@@ -382,6 +383,7 @@ fn clone_control(el: &Element) -> Element {
         autofocus: i.autofocus,
         focus_handle: i.focus_handle.clone(),
         restyle: i.restyle.clone(),
+        shown_width: el.interaction.shown_width,
     };
     copy
 }

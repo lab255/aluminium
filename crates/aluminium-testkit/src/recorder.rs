@@ -14,13 +14,15 @@
 use crate::headless::{field_of, tab_direction, Armed, FieldValues};
 use crate::scenario::{refuse_if_disabled, Field, Input, ScenarioTarget, WindowAction};
 use crate::tree::{document_positions, state_snapshot, NodeInfo, Tree, WindowInfo};
-use aluminium_core::headless::headless_capabilities;
 use aluminium_core::headless::HEADLESS_TITLEBAR_INSETS;
+use aluminium_core::headless::{headless_capabilities, never_resolves};
 use aluminium_core::inspect::{NativeAction, WidgetSnapshot};
 use aluminium_core::protocol::{
-    split_pane_offsets_in, split_shown_sizes, NativeStatusItem, NativeToolbar, SplitPane,
-    StatusItemId, ToolbarItemId, ToolbarItemKind, SPLIT_DIVIDER_THICKNESS,
+    next_step, snap_to_step, split_pane_offsets_in, split_shown_sizes, NativeStatusItem,
+    NativeToolbar, SplitPane, StatusItemId, ToolbarItemId, ToolbarItemKind,
+    SPLIT_DIVIDER_THICKNESS,
 };
+use aluminium_core::protocol::{WebViewFailure, WebViewFailureReason};
 use aluminium_core::{
     App, Appearance, ButtonRole, Environment, Event, FileDialogResult, HeuristicMeasurer, Key,
     MenuItemId, MenuRole, Modifiers, Mutation, NativeMenu, NativeMenuEntry, NativeMenuItem,
@@ -52,6 +54,8 @@ pub struct MirrorWidget {
     pub selected: usize,
     /// `Prop::Hidden` as applied to this widget (see [`Mirror::is_hidden`]).
     pub hidden: bool,
+    /// A scroll view's content size (`SetScrollContentSize`).
+    pub scroll_content: Option<(f32, f32)>,
     /// `Prop::Focusable`, which makes a surface keyboard-focusable.
     pub focusable: bool,
     /// `Prop::Clickable`.
@@ -64,6 +68,11 @@ pub struct MirrorWidget {
     pub a11y_role: Option<aluminium_core::AccessibilityRole>,
     /// The messages the core posted to a web view's page.
     pub posted_messages: Vec<String>,
+    /// A web view's address whose load failed last, which a reload loads
+    /// again; `None` once a page loads.
+    pub failed_url: Option<String>,
+    /// How many load failures a web view reported.
+    pub failures: u32,
     pub key_equivalent: Option<Shortcut>,
     pub button_role: ButtonRole,
     /// `Prop::Modal`: a surface that keeps the keyboard to itself.
@@ -82,6 +91,8 @@ pub struct MirrorWidget {
     pub button_style: ButtonStyle,
     pub indeterminate: bool,
     pub opacity: f32,
+    /// `Prop::ScrollBars` (an unknown presentation as `Auto`).
+    pub scroll_bars: aluminium_core::protocol::ScrollBars,
     /// `Prop::ContextMenu`.
     pub context_menu: bool,
     /// `Prop::PointerEvents`.
@@ -125,6 +136,8 @@ pub struct MirrorWindow {
     /// title bar for a full-size-content window, when the core was told
     /// the backend reports insets).
     pub insets: WindowInsets,
+    /// Whether the user may resize it.
+    pub resizable: bool,
 }
 
 /// A validating model of the native tree, built only from mutations.
@@ -159,6 +172,9 @@ pub struct Mirror {
     pub alerts: BTreeMap<u64, (Option<WindowId>, Vec<ButtonRole>)>,
     /// Windows the core asked to bring forward (`FocusWindow`), in order.
     pub window_focus_requests: Vec<WindowId>,
+    /// Whether each alert's "Don't ask again" checkbox is checked, by id, of
+    /// those that have one.
+    pub alert_suppressed: BTreeMap<u64, bool>,
     /// Each alert's title, by id, while it is in [`Mirror::alerts`].
     pub alert_titles: BTreeMap<u64, String>,
     /// The widget holding the pointer capture.
@@ -174,6 +190,8 @@ pub struct Mirror {
     pub window_insets: bool,
     /// Insets to report after the batch (`WindowInsetsChanged`).
     inset_reports: Vec<(WindowId, WindowInsets)>,
+    /// Failed addresses a `ReloadWebView` loads again, after the batch.
+    reload_retries: Vec<(WidgetId, String)>,
     /// Each window's native toolbar.
     pub toolbars: BTreeMap<WindowId, NativeToolbar>,
     /// The text of each toolbar search field: what the app wrote
@@ -193,6 +211,22 @@ pub struct Mirror {
     next_navigation: u64,
     /// Widgets the core asked to scroll into view.
     pub scrolled_into_view: Vec<WidgetId>,
+    /// Those of them to scroll to after the batch.
+    pending_scrolls: Vec<WidgetId>,
+    /// How far each scroll view is scrolled, shared with the core as its
+    /// `NativeGeometry`, as the headless reference keeps it.
+    scroll_offsets: ScrollOffsets,
+}
+
+type ScrollOffsets = std::rc::Rc<std::cell::RefCell<HashMap<WidgetId, (f32, f32)>>>;
+
+/// The mirror's answers to the core's `NativeGeometry` questions.
+struct MirrorGeometry(ScrollOffsets);
+
+impl aluminium_core::NativeGeometry for MirrorGeometry {
+    fn scroll_offset(&self, scroll: WidgetId) -> Option<(f32, f32)> {
+        self.0.borrow().get(&scroll).copied()
+    }
 }
 
 /// A context menu on screen, as the headless reference keeps it.
@@ -230,6 +264,7 @@ impl Mirror {
                     height,
                     appearance,
                     style,
+                    controls,
                     ..
                 } => {
                     assert!(
@@ -247,6 +282,7 @@ impl Mirror {
                             appearance: *appearance,
                             effective,
                             insets: WindowInsets::ZERO,
+                            resizable: controls.resizable,
                         },
                     );
                     reports.push((*window, effective));
@@ -289,17 +325,24 @@ impl Mirror {
                         value: 0.0,
                         min: 0.0,
                         max: 1.0,
-                        step: 1.0,
+                        // A slider has steps only once told of them.
+                        step: match kind {
+                            WidgetKind::Slider => 0.0,
+                            _ => 1.0,
+                        },
                         enabled: true,
                         items: Vec::new(),
                         selected: 0,
                         hidden: false,
+                        scroll_content: None,
                         focusable: false,
                         clickable: false,
                         test_id: None,
                         a11y_label: None,
                         a11y_role: None,
                         posted_messages: Vec::new(),
+                        failed_url: None,
+                        failures: 0,
                         key_equivalent: None,
                         button_role: ButtonRole::Normal,
                         modal: false,
@@ -314,6 +357,7 @@ impl Mirror {
                         button_style: ButtonStyle::default(),
                         indeterminate: false,
                         opacity: 1.0,
+                        scroll_bars: aluminium_core::protocol::ScrollBars::Auto,
                         context_menu: false,
                         pointer_events: PointerMask::NONE,
                         max_lines: 0,
@@ -339,8 +383,10 @@ impl Mirror {
                 Mutation::SetFrame { id, frame } => {
                     self.widget_mut(*id, "SetFrame").frame = Some(*frame);
                 }
-                Mutation::SetScrollContentSize { id, .. } => {
-                    let kind = self.widget_mut(*id, "SetScrollContentSize").kind;
+                Mutation::SetScrollContentSize { id, width, height } => {
+                    let w = self.widget_mut(*id, "SetScrollContentSize");
+                    let kind = w.kind;
+                    w.scroll_content = Some((*width, *height));
                     assert_eq!(
                         kind,
                         WidgetKind::Scroll,
@@ -358,6 +404,7 @@ impl Mirror {
                         inside.is_empty(),
                         "contract: Destroy {id} while children {inside:?} still exist"
                     );
+                    self.scroll_offsets.borrow_mut().remove(id);
                     let gone = self.widgets.remove(id);
                     let gone =
                         gone.unwrap_or_else(|| panic!("contract: Destroy for unknown widget {id}"));
@@ -471,9 +518,13 @@ impl Mirror {
                     window,
                     buttons,
                     title,
+                    suppression,
                     ..
                 } => {
                     self.alert_titles.insert(*id, title.clone());
+                    if let Some(checkbox) = suppression {
+                        self.alert_suppressed.insert(*id, checkbox.checked);
+                    }
                     assert!(
                         self.windows.get(window).is_some_and(|w| w.open),
                         "contract: ShowAlert {id} for a window that is not open: {window:?}"
@@ -493,9 +544,16 @@ impl Mirror {
                     );
                 }
                 Mutation::ShowAppAlert {
-                    id, buttons, title, ..
+                    id,
+                    buttons,
+                    title,
+                    suppression,
+                    ..
                 } => {
                     self.alert_titles.insert(*id, title.clone());
+                    if let Some(checkbox) = suppression {
+                        self.alert_suppressed.insert(*id, checkbox.checked);
+                    }
                     assert!(
                         !buttons.is_empty(),
                         "contract: ShowAppAlert {id} without buttons"
@@ -597,6 +655,19 @@ impl Mirror {
                     }
                 },
                 Mutation::SetActivationPolicy { .. } => {}
+                Mutation::SetStandardMenuBar { .. } => {}
+                Mutation::ReloadWebView { id } => {
+                    let w = self.widget_mut(*id, "ReloadWebView");
+                    assert_eq!(
+                        w.kind,
+                        WidgetKind::WebView,
+                        "contract: ReloadWebView for {id}, which is not a web view"
+                    );
+                    // The failed address is loaded again, as headless does.
+                    if let Some(url) = w.failed_url.take() {
+                        self.reload_retries.push((*id, url));
+                    }
+                }
                 Mutation::SetClipboardText { text } => self.clipboard = Some(text.clone()),
                 Mutation::OpenUrl { url } => {
                     assert!(!url.is_empty(), "contract: OpenUrl without a URL");
@@ -605,6 +676,7 @@ impl Mirror {
                 Mutation::ScrollToVisible { id } => {
                     self.widget_mut(*id, "ScrollToVisible");
                     self.scrolled_into_view.push(*id);
+                    self.pending_scrolls.push(*id);
                 }
                 // An announcement is spoken, not shown: the mirror checks
                 // the window it names is open. (A toast sends one.)
@@ -674,8 +746,55 @@ impl Mirror {
         std::mem::take(&mut self.closed_menus)
     }
 
-    /// A widget's frame in its window's content coordinates (scroll views
-    /// taken as scrolled to the top), as the headless reference computes it.
+    /// Scroll to the widgets the batch asked for, as the headless
+    /// reference does (`HeadlessUi`'s `ScrollToVisible`).
+    pub fn scroll_pending(&mut self) {
+        for id in std::mem::take(&mut self.pending_scrolls) {
+            let Some(w) = self.widgets.get(&id) else {
+                continue;
+            };
+            let mut rect = w.frame.unwrap_or_default();
+            let mut parent = w.parent;
+            while let Some(container) = crate::tree::container_of(parent) {
+                let Some(cw) = self.widgets.get(&container) else {
+                    break;
+                };
+                let (cframe, cparent) = (cw.frame.unwrap_or_default(), cw.parent);
+                let (ox, oy) = if let NativeParent::ScrollContent(scroll) = parent {
+                    let (x, value) = self.scroll_offset(scroll);
+                    let page = cframe.height;
+                    let content = cw.scroll_content.map_or(page, |(_, h)| h);
+                    let to = aluminium_core::protocol::least_scroll(
+                        value,
+                        page,
+                        rect.y,
+                        rect.height,
+                        content,
+                    );
+                    self.scroll_offsets.borrow_mut().insert(scroll, (x, to));
+                    (-x, -to)
+                } else {
+                    self.content_origin(parent)
+                };
+                rect.x += cframe.x + ox;
+                rect.y += cframe.y + oy;
+                parent = cparent;
+            }
+        }
+    }
+
+    /// How far `scroll` is scrolled; `(0, 0)` until it is.
+    pub fn scroll_offset(&self, scroll: WidgetId) -> (f32, f32) {
+        self.scroll_offsets
+            .borrow()
+            .get(&scroll)
+            .copied()
+            .unwrap_or((0.0, 0.0))
+    }
+
+    /// A widget's frame in its window's content coordinates, less the
+    /// offsets of the scroll views it is in, as the headless reference
+    /// computes it.
     pub fn absolute_frame(&self, id: WidgetId) -> Rect {
         let w = &self.widgets[&id];
         let mut frame = w.frame.unwrap_or_default();
@@ -701,6 +820,10 @@ impl Mirror {
                 let width = w.frame.map_or(0.0, |f| f.width);
                 let offsets = split_pane_offsets_in(&w.split_panes, width);
                 (offsets.get(pane as usize).copied().unwrap_or(0.0), 0.0)
+            }
+            NativeParent::ScrollContent(scroll) => {
+                let (x, y) = self.scroll_offset(scroll);
+                (-x, -y)
             }
             _ => (0.0, 0.0),
         }
@@ -1026,6 +1149,7 @@ fn apply_prop(w: &mut MirrorWidget, prop: &Prop) {
         Prop::ButtonStyle(style) => w.button_style = *style,
         Prop::Indeterminate(on) => w.indeterminate = *on,
         Prop::Opacity(o) => w.opacity = *o,
+        Prop::ScrollBars(bars) => w.scroll_bars = bars.known(),
         Prop::ContextMenu(on) => w.context_menu = *on,
         Prop::PointerEvents(mask) => w.pointer_events = *mask,
         Prop::MaxLines(n) => {
@@ -1033,6 +1157,7 @@ fn apply_prop(w: &mut MirrorWidget, prop: &Prop) {
             trim_lines(w);
         }
         Prop::SplitPanes(panes) => w.split_panes = panes.clone(),
+        Prop::Url(_) => w.failed_url = None,
         // Recorded in the mutation log; not observed by scenarios.
         _ => {}
     }
@@ -1101,6 +1226,7 @@ impl RecordingTarget {
             window_insets: capabilities.window_insets,
             ..Mirror::default()
         };
+        core.set_native_geometry(MirrorGeometry(mirror.scroll_offsets.clone()));
         let mut target = RecordingTarget {
             core,
             mirror,
@@ -1157,7 +1283,13 @@ impl RecordingTarget {
                 match self.armed.answer_alert(id, &roles)? {
                     Some(button) => {
                         self.mirror.alerts.remove(&id);
-                        self.event(Event::AlertCompleted { id, button });
+                        let suppressed =
+                            self.mirror.alert_suppressed.remove(&id).unwrap_or_default();
+                        self.event(Event::AlertCompleted {
+                            id,
+                            button,
+                            suppressed,
+                        });
                     }
                     // Left up: it waits for the next armed answer.
                     None => return Ok(()),
@@ -1557,10 +1689,7 @@ impl RecordingTarget {
                             format!("the core did not decide navigation {navigation}")
                         })?;
                     if allow {
-                        self.event(Event::WebViewNavigated {
-                            id: *id,
-                            url: url.clone(),
-                        });
+                        self.load(*id, url.clone());
                     }
                 }
             }
@@ -1696,6 +1825,7 @@ impl RecordingTarget {
             }
         }
         let reports = self.mirror.apply(&batch);
+        self.mirror.scroll_pending();
         let focus_requests = self.mirror.take_focus_requests();
         self.mirror
             .assert_document_order(self.core.document_order());
@@ -1752,6 +1882,12 @@ impl RecordingTarget {
         for (window, appearance) in reports {
             self.event(Event::WindowAppearanceChanged { window, appearance });
         }
+        // Reloads of a failed address, as headless retries them.
+        for (id, url) in std::mem::take(&mut self.mirror.reload_retries) {
+            if self.mirror.widgets.contains_key(&id) {
+                self.load(id, url);
+            }
+        }
         for (window, insets) in std::mem::take(&mut self.mirror.inset_reports) {
             self.event(Event::WindowInsetsChanged { window, insets });
         }
@@ -1783,6 +1919,28 @@ impl RecordingTarget {
             }
             self.mirror.focused = Some(id);
             self.event(Event::FocusChanged { id, focused: true });
+        }
+    }
+
+    /// Web view `id` loads `url`, as the headless reference does: one
+    /// under `.invalid` fails, any other loads.
+    fn load(&mut self, id: WidgetId, url: String) {
+        if let Some(w) = self.mirror.widgets.get_mut(&id) {
+            if never_resolves(&url) {
+                w.failed_url = Some(url.clone());
+                w.failures += 1;
+            } else {
+                w.failed_url = None;
+            }
+        }
+        if never_resolves(&url) {
+            self.event(Event::WebViewLoadFailed(WebViewFailure::new(
+                id,
+                url.as_str(),
+                WebViewFailureReason::HostNotFound,
+            )));
+        } else {
+            self.event(Event::WebViewNavigated { id, url });
         }
     }
 
@@ -1991,19 +2149,42 @@ impl RecordingTarget {
         if !self.mirror.windows.get(&window).is_some_and(|w| w.open) {
             return;
         }
-        let buttons: Vec<WidgetId> = self
+        let in_order: Vec<WidgetId> = self
             .widgets_in_order(window)
             .into_iter()
             .filter(|id| {
                 let w = &self.mirror.widgets[id];
-                w.kind == WidgetKind::Button
-                    && w.enabled
+                w.enabled
                     && !self.mirror.is_hidden(*id)
                     && modal.is_none_or(|modal| self.is_inside(*id, modal))
             })
             .collect();
+        let kind = |id: &WidgetId| self.mirror.widgets[id].kind;
+        // Clickable surfaces take key equivalents (themed buttons) and,
+        // with a role, Return or Escape before any button, the topmost
+        // first (a popover's scrim), as in `HeadlessUi::press_key`.
+        let clickable_surface =
+            |id: &WidgetId| kind(id) == WidgetKind::Surface && self.mirror.widgets[id].clickable;
+        let role_surfaces: Vec<WidgetId> = in_order
+            .iter()
+            .rev()
+            .copied()
+            .filter(|id| {
+                clickable_surface(id) && self.mirror.widgets[id].button_role != ButtonRole::Normal
+            })
+            .collect();
+        let equivalents: Vec<WidgetId> = in_order
+            .iter()
+            .copied()
+            .filter(|id| kind(id) == WidgetKind::Button || clickable_surface(id))
+            .collect();
+        let buttons: Vec<WidgetId> = in_order
+            .iter()
+            .copied()
+            .filter(|id| kind(id) == WidgetKind::Button)
+            .collect();
         let shortcut = Shortcut::new(key, modifiers);
-        let by_equivalent = buttons
+        let by_equivalent = equivalents
             .iter()
             .copied()
             .find(|id| self.mirror.widgets[id].key_equivalent == Some(shortcut));
@@ -2013,8 +2194,9 @@ impl RecordingTarget {
                 (Key::Escape, true) => ButtonRole::Cancel,
                 _ => return None,
             };
-            buttons
+            role_surfaces
                 .iter()
+                .chain(&buttons)
                 .copied()
                 .find(|id| self.mirror.widgets[id].button_role == role)
         };
@@ -2081,8 +2263,11 @@ impl ScenarioTarget for RecordingTarget {
             },
             NativeAction::SetValue(value) => match w.kind {
                 K::Slider => {
-                    w.value = *value;
-                    Some(Event::ValueChanged { id, value: *value })
+                    w.value = match w.step > 0.0 {
+                        true => snap_to_step(*value, w.min, w.max, w.step),
+                        false => *value,
+                    };
+                    Some(Event::ValueChanged { id, value: w.value })
                 }
                 K::NumberInput => {
                     w.value = value.clamp(w.min, w.max);
@@ -2095,6 +2280,14 @@ impl ScenarioTarget for RecordingTarget {
                 K::NumberInput => {
                     let delta = if *up { w.step } else { -w.step };
                     let value = (w.value + delta).clamp(w.min, w.max);
+                    (value != w.value).then(|| {
+                        w.value = value;
+                        Event::ValueChanged { id, value }
+                    })
+                }
+                // With a step of its own; else the amount is the platform's.
+                K::Slider if w.step > 0.0 => {
+                    let value = next_step(w.value, w.min, w.max, w.step, *up);
                     (value != w.value).then(|| {
                         w.value = value;
                         Event::ValueChanged { id, value }
@@ -2280,6 +2473,14 @@ impl ScenarioTarget for RecordingTarget {
             .ok_or_else(|| format!("{id} is not mounted"))
     }
 
+    fn web_failures(&mut self, id: WidgetId, _at_least: u32) -> Result<u32, String> {
+        self.mirror
+            .widgets
+            .get(&id)
+            .map(|w| w.failures)
+            .ok_or_else(|| format!("{id} is not mounted"))
+    }
+
     fn context_menu_items(&self, window: WindowId) -> Result<Option<Vec<String>>, String> {
         Ok(self
             .mirror
@@ -2329,6 +2530,7 @@ impl ScenarioTarget for RecordingTarget {
                 button_style: format!("{:?}", w.button_style),
                 indeterminate: w.indeterminate,
                 opacity: w.opacity,
+                scroll_bars: w.scroll_bars,
             },
         ))
     }
@@ -2340,6 +2542,8 @@ impl ScenarioTarget for RecordingTarget {
             .get_mut(&window)
             .ok_or_else(|| format!("no window {}", window.0))?;
         let event = match action {
+            // The user cannot resize a window that is not resizable.
+            WindowAction::Resize { .. } if !w.resizable => return self.answer_pending(),
             WindowAction::Resize { width, height } => {
                 w.width = *width;
                 w.height = *height;

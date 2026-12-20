@@ -66,7 +66,7 @@ fn look(shared: &Shared, hwnd: HWND) -> ToggleLook {
         pressed: state & BST_PUSHED != 0,
         focused: state & BST_FOCUS != 0 && ui & UISF_HIDEFOCUS == 0,
         palette,
-        accent: super::appearance::accent(),
+        accent: palette.accent(),
         dpi,
     }
 }
@@ -159,7 +159,11 @@ pub(super) unsafe extern "system" fn switch_proc(
             LRESULT(0)
         }
         WM_PRINTCLIENT => {
-            if paint(&shared, hwnd, HDC(wparam.0 as *mut _)) {
+            let mut rect = RECT::default();
+            // SAFETY: plain query on a live window.
+            let _ = unsafe { GetClientRect(hwnd, &mut rect) };
+            let hdc = HDC(wparam.0 as *mut _);
+            if super::behind::buffered(hdc, &rect, |hdc| paint(&shared, hwnd, hdc)) {
                 LRESULT(0)
             } else {
                 // SAFETY: standard forwarding along the subclass chain.

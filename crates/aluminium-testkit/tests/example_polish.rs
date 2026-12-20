@@ -77,9 +77,6 @@ struct Known {
 /// * `hit_targets` on the segmented control's segments (WS-2 / WS-7): each
 ///   segment is a clickable surface 23pt tall inside the 32pt (Fluent) or
 ///   34pt (GNOME) control, which is the hit target.
-/// * `no_clipped_text` in crud's list at 200% text (WS-10): a `ListRow`
-///   title neither wraps nor truncates, so a long name runs past the
-///   sidebar.
 /// * `window_margin` on counter's leading and top edges (WS-7): the
 ///   page's growing, centring `VStack` is not a native view, so the
 ///   assertion takes the content's union (centred in the page) for the
@@ -90,26 +87,18 @@ struct Known {
 ///   WS-10): `Page` clamps its content to the preset's 600pt and centres
 ///   it, which the assertion does not allow for (and `Page` has no way to
 ///   opt a sidebar layout out of the clamp).
-/// * Labels 2pt (their AppKit alignment inset) off the edge (core layout,
-///   alignment rects, WS-10): a primitive outsets only its direct
-///   children, and only on its cross axis, so a label leading a row
-///   (tictactoe's score line) keeps its frame, not its text, on the edge:
-///   `window_margin` measures the text.
 const KNOWN: &[Known] = &[
     Known {
         example: "crud-rs",
         assertion: "spacing_on_scale",
-        contains: "and Label #17 \"No Contact Selected\"",
+        // By the label's text, not its id: a Fluent list row's selection
+        // pill (5d-2) is a widget, which shifts the Windows ids.
+        contains: "\"No Contact Selected\" [[",
     },
     Known {
         example: "colors-rs",
         assertion: "hit_targets",
         contains: "x23]] in window 1 is",
-    },
-    Known {
-        example: "crud-rs",
-        assertion: "no_clipped_text",
-        contains: "Mustermann",
     },
     Known {
         example: "counter-rs",
@@ -125,21 +114,6 @@ const KNOWN: &[Known] = &[
         example: "crud-rs",
         assertion: "window_margin",
         contains: "leading inset is 20, not exactly the window margin 12",
-    },
-    Known {
-        example: "tictactoe-rs",
-        assertion: "window_margin",
-        contains: "leading inset is 22, not exactly the window margin 20",
-    },
-    Known {
-        example: "tictactoe-rs",
-        assertion: "window_margin",
-        contains: "leading inset is 26, not exactly the window margin 24",
-    },
-    Known {
-        example: "tictactoe-rs",
-        assertion: "window_margin",
-        contains: "leading inset is 14, not exactly the window margin 12",
     },
 ];
 
@@ -909,4 +883,84 @@ fn every_rebuilt_example_has_capture_scenes() {
             "{name} has no capture scene"
         );
     }
+}
+
+/// Every text on a selected list row reads on the row's fill (4.5:1) in
+/// each high-contrast visual scene, under every preset, light and dark
+/// (review r1 #4). The theme's token pairs (`CONTRAST_PAIRS`) hold the
+/// selection's own text to the selection; this catches a role an app or
+/// a component puts on a selected row that does not follow it, such as a
+/// count in the secondary colour.
+#[test]
+fn a_selected_rows_texts_read_on_the_selection_under_more_contrast() {
+    use aluminium_core::AccessibilityRole;
+    use aluminium_testkit::polish::{contrast_ratio, PresetMetrics};
+    use aluminium_testkit::visual::scenes;
+    let mut failures = Vec::new();
+    let mut rows = 0;
+    let all = scenes::all().expect("the visual scenes load");
+    for scene in all.iter().filter(|s| s.name().ends_with("-high-contrast")) {
+        for preset in Preset::ALL {
+            for appearance in [Appearance::Light, Appearance::Dark] {
+                let scenario = scene.scenario();
+                let mut target = HeadlessTarget::with_metrics(
+                    scenario.app(),
+                    scenario.reference_capabilities(),
+                    std::rc::Rc::new(PresetMetrics::new(preset)),
+                );
+                if appearance == Appearance::Dark {
+                    let mut switch = scene.scenario();
+                    switch.steps.clear();
+                    let switch = switch.system_appearance(appearance);
+                    run(&switch, &mut target).expect("the appearance switches");
+                }
+                run(&scenario, &mut target).expect("the scene runs");
+                let ui = &target.ui;
+                for (&row, w) in &ui.widgets {
+                    if w.a11y_role != Some(AccessibilityRole::ListItem)
+                        || !w.chrome.a11y_selected
+                        || ui.is_hidden(row)
+                    {
+                        continue;
+                    }
+                    // An opaque selection (the system's, under high
+                    // contrast); a translucent fill's colour depends on
+                    // what is behind it, which the contrast check over
+                    // the whole layout covers.
+                    let Some(fill) = w.background.filter(|b| b.a == 255) else {
+                        continue;
+                    };
+                    rows += 1;
+                    let r = ui.absolute_frame(row);
+                    for (&id, t) in &ui.widgets {
+                        if t.kind != WidgetKind::Label || t.text.is_empty() || ui.is_hidden(id) {
+                            continue;
+                        }
+                        let f = ui.absolute_frame(id);
+                        let (x, y) = (f.x + f.width / 2.0, f.y + f.height / 2.0);
+                        if x < r.x || x > r.x + r.width || y < r.y || y > r.y + r.height {
+                            continue;
+                        }
+                        let Some(color) = t.text_color else { continue };
+                        let ratio = contrast_ratio(color, fill);
+                        if ratio < 4.5 {
+                            failures.push(format!(
+                                "{} {preset} {appearance:?}: {:?} {color:?} on {fill:?} \
+                                 is {ratio:.2}:1",
+                                scene.name(),
+                                t.text
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(rows > 0, "the high-contrast scenes show a selected row");
+    assert!(
+        failures.is_empty(),
+        "{} texts do not read on their selection:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
 }

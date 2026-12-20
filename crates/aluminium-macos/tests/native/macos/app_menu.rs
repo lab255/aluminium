@@ -15,7 +15,7 @@ use objc2::MainThreadMarker;
 use objc2_app_kit::{NSApplication, NSControlStateValueOn, NSMenu, NSTextView};
 use objc2_foundation::NSProcessInfo;
 
-use super::common::{driver, make_key, only, SETTLE};
+use super::common::{driver, make_key, only, wait_for, QUIET, SETTLE};
 
 pub const TESTS: &[(&str, fn())] = &[
     (
@@ -233,7 +233,7 @@ fn choosing_an_item_runs_its_handler() {
 fn a_disabled_item_runs_nothing_until_enabled_and_checks_show() {
     let mut driver = driver(app(false));
     assert!(driver.choose_menu_item(&["File", "Export"]).is_err());
-    driver.pump(SETTLE);
+    driver.run_for(QUIET);
     assert_eq!(chosen(), 0);
     let check = submenu(1).itemAtIndex(2).expect("Show Hidden");
     assert_ne!(check.state(), NSControlStateValueOn);
@@ -264,7 +264,7 @@ fn a_shortcut_chooses_its_item_once() {
     driver
         .key_press(WindowId(1), Key::Character('n'), Modifiers::PRIMARY)
         .expect("key press");
-    driver.pump(SETTLE);
+    driver.run_for(QUIET);
     assert_eq!(chosen(), 1);
 }
 
@@ -274,7 +274,7 @@ fn a_disabled_items_shortcut_does_nothing() {
     driver
         .key_press(WindowId(1), Key::Character('e'), Modifiers::PRIMARY)
         .expect("key press");
-    driver.pump(SETTLE);
+    driver.run_for(QUIET);
     assert_eq!(chosen(), 0);
 }
 
@@ -296,7 +296,7 @@ fn a_focused_text_field_keeps_its_editing_shortcut() {
     driver
         .key_press(WindowId(1), Key::Character('a'), Modifiers::PRIMARY)
         .expect("key press");
-    driver.pump(SETTLE);
+    driver.run_for(QUIET);
     assert_eq!(editor.selectedRange().length, "Ada Lovelace".len());
     assert_eq!(chosen(), 0, "Archive ran while the field was focused");
     window.makeFirstResponder(None);
@@ -332,7 +332,7 @@ fn a_button_key_equivalent_comes_before_a_menu_shortcut() {
     driver
         .key_press(WindowId(1), Key::Character('n'), Modifiers::PRIMARY)
         .expect("key press");
-    driver.pump(SETTLE);
+    driver.run_for(QUIET);
     assert_eq!(clicks.get(), 1);
     assert_eq!(chosen(), 0);
 }
@@ -345,7 +345,10 @@ fn with_no_windows_menu_items_still_run() {
         .window(WindowId(1))
         .expect("window")
         .performClose(None);
-    driver.pump(SETTLE);
+    wait_for(&mut driver, "the window closed", |d| {
+        d.window(WindowId(1)).is_none()
+    });
+    driver.run_for(QUIET);
     assert!(driver.window(WindowId(1)).is_none());
     assert!(!driver.is_quit());
     driver
@@ -363,7 +366,7 @@ fn the_quit_role_closes_windows_through_the_core() {
     driver
         .choose_menu_item(&[&name, &format!("Quit {name}")])
         .expect("Quit is enabled");
-    driver.pump(SETTLE);
+    wait_for(&mut driver, "the app quit", |d| d.is_quit());
     assert!(driver.is_quit());
 }
 

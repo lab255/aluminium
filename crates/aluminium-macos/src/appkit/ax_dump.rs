@@ -38,6 +38,7 @@ fn role_name(role: &str, subrole: Option<&str>) -> Option<&'static str> {
         ("AXCheckBox", Some("AXSwitch")) => "switch",
         ("AXCheckBox", _) => "checkbox",
         ("AXRadioGroup", _) => "radio-group",
+        ("AXRadioButton", _) => "radio-button",
         ("AXSlider", _) => "slider",
         // An indeterminate spinner reports itself as busy.
         ("AXProgressIndicator" | "AXBusyIndicator", _) => "progress",

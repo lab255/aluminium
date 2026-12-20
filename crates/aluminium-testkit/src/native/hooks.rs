@@ -30,6 +30,7 @@
 //! | `fn button_style(&self, id: WidgetId) -> Option<ButtonStyle>` | [`Field::ButtonStyle`] |
 //! | `fn indeterminate(&self, id: WidgetId) -> Option<bool>` | [`Field::Indeterminate`] |
 //! | `fn opacity(&self, id: WidgetId) -> Option<f64>` | [`Field::Opacity`] (or `f32`) |
+//! | `fn scroll_bars(&self, id: WidgetId) -> Option<ScrollBars>` | [`Field::ScrollBars`] (only for a backend that honours `Overlay` or `Classic`) |
 //! | `fn type_in_toolbar_search(&mut self, window: WindowId, item: ToolbarItemId, text: &str) -> Result<(), String>` | [`Step::TypeInToolbarSearch`](crate::Step::TypeInToolbarSearch) on a native toolbar (through the `by_name!` adapter) |
 //!
 //! The readback hooks return `None` when the property does not apply to
@@ -150,6 +151,13 @@ pub trait DriverHooks {
     fn opacity(&self, id: WidgetId) -> Result<Option<f32>, String> {
         let _ = id;
         Err(missing_readback(Field::Opacity))
+    }
+    fn scroll_bars(
+        &self,
+        id: WidgetId,
+    ) -> Result<Option<aluminium_core::protocol::ScrollBars>, String> {
+        let _ = id;
+        Err(missing_readback(Field::ScrollBars))
     }
     /// Type `text` into the native toolbar search field `item` of
     /// `window`, as the user would ([`Step::TypeInToolbarSearch`](crate::Step::TypeInToolbarSearch)).
@@ -441,6 +449,11 @@ impl FieldText for ButtonStyle {
         format!("{self:?}")
     }
 }
+impl FieldText for aluminium_core::protocol::ScrollBars {
+    fn field_text(&self) -> String {
+        format!("{:?}", self.known())
+    }
+}
 
 /// A hook's readback, as text.
 pub fn field_text<T: FieldText>(
@@ -572,6 +585,7 @@ macro_rules! hooked_methods {
                 Field::ButtonStyle => field_text(self.$inner.button_style(id).into_hook()),
                 Field::Indeterminate => field_text(self.$inner.indeterminate(id).into_hook()),
                 Field::Opacity => field_text(self.$inner.opacity(id).into_hook()),
+                Field::ScrollBars => field_text(self.$inner.scroll_bars(id).into_hook()),
             }
         }
     };

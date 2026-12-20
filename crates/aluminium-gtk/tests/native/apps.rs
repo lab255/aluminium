@@ -304,6 +304,17 @@ pub fn surface() -> App {
     }))
 }
 
+/// A label stacked over a button, both at the start of one column.
+pub fn label_over_button() -> App {
+    App::new().window(Window::new("Edge", || {
+        VStack::new()
+            .align(Align::Start)
+            .child(Text::new("Name"))
+            .child(Button::new("Save"))
+            .into()
+    }))
+}
+
 /// A window with a fixed appearance override.
 pub fn dark_window() -> App {
     App::new()

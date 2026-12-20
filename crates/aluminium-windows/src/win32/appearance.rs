@@ -27,9 +27,8 @@
 //!   colour, edits the dark control colour, and labels without a colour
 //!   draw light text (`WM_CTLCOLOR*`).
 //!
-//! Check box and radio labels keep the theme's text colour, which some
-//! Windows versions draw dark on dark (a known limit of the visual-styles
-//! check box; unverified visually).
+//! A check box's label is light with its dark theme; a radio button's is
+//! not, so the group draws its rows itself (`radio_paint.rs`).
 //!
 //! **High contrast** paints with the system colours (`GetSysColor`)
 //! everywhere and turns the dark title bar and dark themes off.
@@ -187,6 +186,15 @@ pub(super) fn accent() -> Rgba {
     user_accent().unwrap_or(DEFAULT_ACCENT)
 }
 
+/// WinUI's `AccentFillColorDefault` in the dark theme: the accent's light
+/// shade (40% white over the accent), which takes black text. Every accent
+/// fill in a dark window uses it (the drawn alert's Default button, the
+/// core's prominent buttons, selection and badges through
+/// `SystemColor::Accent`), so dark has one accent treatment (R5-W17).
+pub(super) fn dark_accent_fill() -> Rgba {
+    super::widgets::composite(Rgba::new(255, 255, 255, 102), accent())
+}
+
 /// The user's accent colour as the registry has it, if it does.
 pub(super) fn user_accent() -> Option<Rgba> {
     // AccentColor is 0xAABBGGRR.
@@ -221,6 +229,17 @@ impl Palette {
             Palette::Dark => DARK_FACE,
             Palette::Light => LIGHT_FACE,
             Palette::HighContrast => sys_color(COLOR_BTNFACE),
+        }
+    }
+
+    /// The accent as a fill in this palette: `Highlight` in a contrast
+    /// theme, the user's accent in light, and its light shade in dark
+    /// (`AccentFillColorDefault`, [`dark_accent_fill`]).
+    pub(super) fn accent(self) -> Rgba {
+        match self {
+            Palette::HighContrast => sys_color(COLOR_HIGHLIGHT),
+            Palette::Light => accent(),
+            Palette::Dark => dark_accent_fill(),
         }
     }
 
@@ -290,12 +309,12 @@ pub(super) fn system_rgba(color: SystemColor, palette: Palette) -> Rgba {
             S::TertiaryLabel => Rgba::new(255, 255, 255, 135),
             S::PlaceholderText => Rgba::new(255, 255, 255, 197),
             S::Link => Rgba::rgb(153, 235, 255),
-            S::Accent => accent(),
+            S::Accent => dark_accent_fill(),
             S::WindowBackground => DARK_FACE,
             S::ControlBackground => DARK_CONTROL,
             S::Separator => Rgba::new(255, 255, 255, 41),
-            S::SelectedContentBackground => accent(),
-            S::TextOnAccent | S::SelectedContentText => crate::logic::text_on(accent()),
+            S::SelectedContentBackground => dark_accent_fill(),
+            S::TextOnAccent | S::SelectedContentText => crate::logic::text_on(dark_accent_fill()),
             other => {
                 aluminium_core::unhandled!("win32", "SystemColor", &other);
                 other.placeholder_rgba()
@@ -543,6 +562,10 @@ fn restyle(shared: &Rc<Shared>, window: WindowId, hwnd: HWND, palette: Palette) 
             RDW_ERASE | RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN,
         );
     }
+    super::behind::changed(&mut shared.state.borrow_mut(), None);
+    if !shared.dispatching.get() {
+        super::behind::refresh(shared);
+    }
 }
 
 /// Give `hwnd` and every window inside it the dark (or default) theme for
@@ -598,6 +621,9 @@ pub(super) fn style_progress_bar(hwnd: HWND, palette: Palette) {
     }
     let track =
         super::widgets::composite(system_rgba(SystemColor::Separator, palette), palette.face());
+    // AccentFillColorDefault, like every accent fill: the light shade in
+    // dark (R5-W17).
+    let fill = palette.accent();
     // SAFETY: hwnd is a live progress bar; empty theme names turn visual
     // styles off for it.
     unsafe {
@@ -606,7 +632,7 @@ pub(super) fn style_progress_bar(hwnd: HWND, palette: Palette) {
             hwnd,
             PBM_SETBARCOLOR,
             None,
-            Some(LPARAM(colorref(accent()).0 as isize)),
+            Some(LPARAM(colorref(fill).0 as isize)),
         );
         SendMessageW(
             hwnd,

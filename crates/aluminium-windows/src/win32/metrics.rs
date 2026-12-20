@@ -12,6 +12,7 @@
 
 use std::ffi::c_void;
 
+use aluminium_core::metrics::ContentPlacement;
 use aluminium_core::protocol::{
     Appearance, ControlSize, Rgba, Size, SystemColor, TextStyle, WidgetKind,
 };
@@ -47,6 +48,13 @@ const SAMPLE: &str = "Sample";
 /// at 96 DPI.
 const STOCK_MESSAGE_EM: f32 = 12.0;
 
+/// Fluent's standard control height (WinUI 3's `ControlHeight`, 32), in
+/// logical points.
+pub(crate) const FLUENT_CONTROL_HEIGHT: f32 = 32.0;
+
+/// WinUI's drop-down chevron column, which a select's chrome is at least.
+const SELECT_CHEVRON_AREA: f32 = 32.0;
+
 /// Metrics measured once from the system font and real controls.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Win32Metrics {
@@ -62,8 +70,6 @@ pub(crate) struct Win32Metrics {
     pub(crate) switch: Size,
     /// Drop-down list: borders, arrow button and item padding.
     pub(crate) select: Size,
-    /// Single-line edit height at the body font.
-    pub(crate) edit_height: f32,
     /// Text line height per point of font size, for edit heights at other
     /// font sizes.
     pub(crate) line_per_point: f32,
@@ -98,7 +104,6 @@ impl Win32Metrics {
             check: d(WidgetKind::Checkbox).chrome,
             switch: fluent_switch(),
             select: d(WidgetKind::Select).chrome,
-            edit_height: edit.default_height.unwrap_or(24.0),
             line_per_point: edit.height_per_font_point,
         }
     }
@@ -109,22 +114,53 @@ impl PlatformMetrics for Win32Metrics {
         // Win32 controls come in one size (`control_sizes` is unsupported).
         let base = DefaultMetrics.control_metrics(kind, size);
         let chrome = |s: Size| ControlMetrics::chrome(s.width, s.height);
+        // One line of body text, as the measurer gives it.
+        let line = self.line_per_point * self.body;
+        // Fluent's control height (WinUI 3's 32): push buttons, drop-downs,
+        // text and number fields and sliders are drawn at it, the text
+        // centred in it (R5-W3). The chrome is what the frame adds to the
+        // line, so a text-measured control lands on 32 at the body size.
+        let fluent = |m: ControlMetrics| {
+            m.with_default_size(m.default_width, Some(FLUENT_CONTROL_HEIGHT))
+                .with_text_inset(((FLUENT_CONTROL_HEIGHT - line) / 2.0).max(0.0))
+                .with_content_placement(ContentPlacement::Center)
+        };
         match kind {
             // A STATIC draws exactly the DrawTextW extent the measurer
             // returns; one pixel each side absorbs rounding between logical
             // points and pixels, so SS_ENDELLIPSIS never fires on text that
             // fits.
             WidgetKind::Label => ControlMetrics::chrome(2.0, 0.0),
-            WidgetKind::Button => chrome(self.button),
+            WidgetKind::Button => fluent(chrome(Size::new(
+                self.button.width,
+                (FLUENT_CONTROL_HEIGHT - line).max(self.button.height),
+            ))),
             WidgetKind::Checkbox | WidgetKind::RadioGroup => chrome(self.check),
-            WidgetKind::Select => chrome(self.select),
+            // WinUI's drop-down reserves 32 for its chevron area (R5-W2);
+            // the combobox's own arrow and borders measure less, and the
+            // rest is room between the text and the arrow.
+            WidgetKind::Select => fluent(chrome(Size::new(
+                self.select.width.max(SELECT_CHEVRON_AREA),
+                (FLUENT_CONTROL_HEIGHT - line).max(self.select.height),
+            ))),
             WidgetKind::Switch => ControlMetrics::fixed(self.switch.width, self.switch.height),
             WidgetKind::TextInput | WidgetKind::SecureInput | WidgetKind::NumberInput => {
+                // The EDIT centres its line in the field (`subclass.rs`).
                 let width = base.default_width.unwrap_or(180.0);
-                ControlMetrics::fixed(width, self.edit_height)
-                    .with_chrome(base.chrome.width, (self.edit_height - self.body).max(0.0))
-                    .with_height_per_font_point(self.line_per_point)
+                fluent(
+                    ControlMetrics::fixed(width, FLUENT_CONTROL_HEIGHT)
+                        .with_chrome(base.chrome.width, (FLUENT_CONTROL_HEIGHT - line).max(0.0))
+                        .with_height_per_font_point(self.line_per_point)
+                        .with_min_size(0.0, FLUENT_CONTROL_HEIGHT),
+                )
             }
+            // The trackbar centres its channel and thumb in the frame.
+            WidgetKind::Slider => base
+                .with_default_size(base.default_width, Some(FLUENT_CONTROL_HEIGHT))
+                .with_min_size(
+                    base.min_size.map_or(24.0, |s| s.width),
+                    FLUENT_CONTROL_HEIGHT,
+                ),
             _ => base,
         }
     }
@@ -327,12 +363,6 @@ impl Sampler {
         };
         let switch = fluent_switch();
         let select = self.select_chrome(text).unwrap_or(defaults.select);
-        // A bordered single-line edit is its text line plus the 3D edge
-        // above and below plus a pixel of padding each side, as a dialog
-        // edit box (23px for Segoe UI 9pt at 96 DPI).
-        // SAFETY: plain metric query.
-        let edge = unsafe { GetSystemMetricsForDpi(SM_CYEDGE, self.dpi) };
-        let edit_height = to_pt(text.cy + 2 * edge + 3, self.dpi);
         let line = to_pt(text.cy, self.dpi);
         Win32Metrics {
             body,
@@ -340,7 +370,6 @@ impl Sampler {
             check,
             switch,
             select,
-            edit_height,
             line_per_point: if body > 0.0 {
                 line / body
             } else {
@@ -396,11 +425,8 @@ impl Drop for Sampler {
     }
 }
 
-/// A Fluent toggle switch's size: its track and the focus visual's room.
+/// A Fluent toggle switch's size, the focus visual's room included.
 fn fluent_switch() -> Size {
-    use super::draw::{TOGGLE_MARGIN, TOGGLE_TRACK};
-    Size::new(
-        TOGGLE_TRACK.0 + 2.0 * TOGGLE_MARGIN,
-        TOGGLE_TRACK.1 + 2.0 * TOGGLE_MARGIN,
-    )
+    use super::draw::{TOGGLE_MARGIN, TOGGLE_TRACK, TOGGLE_WIDTH};
+    Size::new(TOGGLE_WIDTH, TOGGLE_TRACK.1 + 2.0 * TOGGLE_MARGIN)
 }

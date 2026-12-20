@@ -2,19 +2,19 @@ window 1 "Temperature" 440x220
   Scroll #1 [0,0 440x220]
     Surface #2 [20,20 400x78]
     Surface #3 [20,20 0x0] hidden
-    Label #4 "Celsius" [43,24 57x19]
-    Label #5 "Celsius" [108,20 0x0] hidden
-    Label #6 "Celsius" [108,20 0x0] hidden
-    TextInput #7 "abc" [108,20 312x24]
-    Label #8 "Not a number. Fahrenheit keeps its last value." [108,20 0x0] hidden
-    Label #9 "Not a number. Fahrenheit keeps its last value." [108,50 312x16]
+    Label #4 "Celsius" [41,24 57x19]
+    Label #5 "Celsius" [104,20 0x0] hidden
+    Label #6 "Celsius" [104,20 0x0] hidden
+    TextInput #7 "abc" [104,20 316x24]
+    Label #8 "Not a number. Fahrenheit keeps its last value." [104,20 0x0] hidden
+    Label #9 "Not a number. Fahrenheit keeps its last value." [102,50 320x16]
     Divider #10 [20,44 0x0] hidden
     Surface #11 [20,20 0x0] hidden
-    Label #12 "Fahrenheit" [20,78 80x19]
-    Label #13 "Fahrenheit" [108,52 0x0] hidden
-    Label #14 "Fahrenheit" [108,52 0x0] hidden
-    TextInput #15 "-40" [108,74 312x24]
-    Label #16 "" [108,52 0x0] hidden
+    Label #12 "Fahrenheit" [18,78 80x19]
+    Label #13 "Fahrenheit" [104,52 0x0] hidden
+    Label #14 "Fahrenheit" [104,52 0x0] hidden
+    TextInput #15 "-40" [104,74 316x24]
+    Label #16 "" [104,52 0x0] hidden
     Label #17 "" [20,20 0x0] hidden
     Button #18 "0 °C" [127,118 55x27]
     Button #19 "100 °C" [194,118 70x27]

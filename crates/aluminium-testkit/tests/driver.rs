@@ -912,3 +912,86 @@ fn a_window_that_never_rests_is_captured_only_where_the_scene_says_so() {
     let image = declared.image.expect("captured in motion");
     assert_eq!(image.source.as_deref(), Some("(still changing)"));
 }
+
+/// Below 600 points wide the app builds another tree, as Notes collapses
+/// its sidebar in a compact window.
+fn breakpoint() -> App {
+    App::new().window(
+        Window::new("Breakpoint", || {
+            let size = aluminium_core::responsive::use_window_size();
+            Column::new()
+                .child(Text::new("Always"))
+                .child(show(
+                    move || size.get().width < 600.0,
+                    || Text::new("Compact").into(),
+                ))
+                .into()
+        })
+        .size(800.0, 500.0),
+    )
+}
+
+/// A platform that keeps a window on its screen: moved to a display of
+/// another scale, the window is made smaller (Windows on a 1024 × 768
+/// runner screen at 2x: 1000 points are 2000 pixels).
+struct Clamping(HeadlessDriver);
+impl BackendTestDriver for Clamping {
+    fn pump(&mut self, max: Duration) {
+        self.0.pump(max);
+    }
+    fn snapshot(&self, id: WidgetId) -> Option<WidgetSnapshot> {
+        self.0.snapshot(id)
+    }
+    fn perform(&mut self, id: WidgetId, action: NativeAction) {
+        self.0.perform(id, action);
+    }
+}
+impl TestDriverExt for Clamping {
+    fn perform_window(&mut self, window: WindowId, action: &WindowAction) {
+        self.0.perform_window(window, action);
+    }
+    fn window(&self, window: WindowId) -> WindowReadback {
+        self.0.window(window)
+    }
+    fn core_order(&self) -> Option<aluminium_testkit::CoreOrder> {
+        self.0.core_order()
+    }
+    fn window_scale(&self, window: WindowId) -> f32 {
+        self.0.window_scale(window)
+    }
+    fn input(&mut self, input: &Input) -> Result<(), String> {
+        self.0.input(input)?;
+        if let Input::Scale { window, scale } = input {
+            let fits = 1024.0 / scale;
+            self.0.perform_window(
+                *window,
+                &WindowAction::Resize {
+                    width: fits.min(800.0),
+                    height: 384.0,
+                },
+            );
+        }
+        Ok(())
+    }
+}
+
+/// The Notes 2x step (#97): a scale change after which the platform made
+/// the window smaller must leave the reference with the same window, so
+/// both build the compact tree and their ids name the same widgets.
+#[test]
+fn the_reference_takes_the_size_the_platform_gives_after_a_scale_change() {
+    let mut target = DriverTarget::new(Clamping(HeadlessDriver::new(breakpoint())), breakpoint());
+    target.compare = false;
+    let scenario = Scenario::new("scaled", breakpoint)
+        .scale(2.0)
+        .expect_shown("Compact")
+        .capture("scaled");
+    let report = run(&scenario, &mut target).unwrap_or_else(|e| panic!("{e}"));
+    let layout = &report.captures[0].layout;
+    assert!(layout.contains("512x384"), "{layout}");
+    let window = &target.shadow.ui.windows[&WindowId(1)];
+    assert_eq!(
+        (window.width, window.height, window.scale),
+        (512.0, 384.0, 2.0)
+    );
+}

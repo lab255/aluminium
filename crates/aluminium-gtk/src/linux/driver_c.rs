@@ -171,6 +171,25 @@ impl GtkTestDriver {
         Ok(())
     }
 
+    /// Give `window`'s X11 window this size, whatever the content needs, as
+    /// a tiling window manager may (X11 only): GTK then shows only part of
+    /// the content. Pump afterwards, and ask again with another size if the
+    /// window did not change: GTK first goes back to its own minimum.
+    pub fn squeeze_window(
+        &mut self,
+        window: WindowId,
+        width: u32,
+        height: u32,
+    ) -> Result<(), String> {
+        let window = self.window(window).ok_or("no such window")?;
+        let pointer =
+            real_pointer(window.upcast_ref()).ok_or("the display takes no injected input")?;
+        let surface = window.surface().ok_or("the window has no surface")?;
+        let xid = super::xtest::xid(&surface).ok_or("not an X11 window")?;
+        pointer.resize_window(xid, width, height);
+        Ok(())
+    }
+
     /// The visible windows of GTK's own file choosers (no portal), with
     /// their titles.
     pub fn file_chooser_windows(&self) -> Vec<gtk4::Window> {
@@ -385,6 +404,19 @@ impl GtkTestDriver {
             .clone()
     }
 
+    /// How often the app asked for the focus for a window it brought to the
+    /// front. What comes of it is the window manager's decision.
+    pub fn activations(&self) -> u32 {
+        self.shared.activations.get()
+    }
+
+    /// The `_NET_WM_USER_TIME` of window `id`, which tells an X11 window
+    /// manager whether to focus it when it maps (0: not).
+    pub fn window_user_time(&self, id: WindowId) -> Option<u32> {
+        use gtk4::prelude::*;
+        super::xtest::user_time(&self.window(id)?.surface()?)
+    }
+
     /// The widget that draws alert `id` while it is on screen: libadwaita's
     /// dialog (inside the alert's window), or GTK's dialog window.
     pub fn alert_widget(&self, id: u64) -> Option<gtk4::Widget> {
@@ -486,6 +518,49 @@ impl GtkTestDriver {
         move_pointer_to_point(&pointer, &root, (x, y));
         deliver(&root.display());
         Ok(())
+    }
+
+    /// Move the real pointer to `(x, y)` in `widget`'s coordinates: a GTK
+    /// widget the core has no id for (a window's header bar).
+    pub fn pointer_move_over(
+        &mut self,
+        widget: &gtk4::Widget,
+        x: f32,
+        y: f32,
+    ) -> Result<(), String> {
+        let pointer = real_pointer(widget).ok_or("the display takes no injected input")?;
+        move_pointer_to_point(&pointer, widget, (x, y));
+        deliver(&widget.display());
+        Ok(())
+    }
+
+    /// What `window` asked the window manager for (maximise, full screen,
+    /// minimise) while `during` ran, seen on the root window as a window
+    /// manager sees it; an error off X11.
+    pub fn window_manager_requests(
+        &mut self,
+        window: WindowId,
+        during: impl FnOnce(&mut Self),
+    ) -> Result<Vec<super::xtest::WmRequest>, String> {
+        let gtk_window = self.window(window).ok_or("unknown window")?;
+        let display = WidgetExt::display(&gtk_window);
+        if display.type_().name() != "GdkX11Display" {
+            return Err("not X11".into());
+        }
+        let xid = gtk_window
+            .surface()
+            .and_then(|s| super::xtest::xid(&s))
+            .ok_or("not an X11 window")?;
+        let watch = super::xtest::WmWatch::open(&display.name()).ok_or("no X connection")?;
+        watch.drain();
+        during(self);
+        deliver(&display);
+        Ok(watch
+            .drain()
+            .into_iter()
+            .filter(|(w, _)| *w == xid)
+            .map(|(_, r)| r)
+            .collect())
     }
 
     /// Press (or release) X button `button` (1 primary, 2 middle, 3

@@ -26,8 +26,8 @@ window "Notes — Recipes"
       text "Recipes"
       list "Notes" focusable
         scroll-area
-          list-item "Sourdough" help="Wed · 500 g flour, 350 g water, 100 g starter, 10 g salt. Fold every 30 minutes."
-          list-item "Weeknight dal" help="20 Nov · Red lentils, turmeric, cumin, a tin of tomatoes, lemon at the end."
+          list-item "Sourdough, Wed · 500 g flour, 350 g water, 100 g starter, 10 g salt. Fold every 30 minutes."
+          list-item "Weeknight dal, 20 Nov · Red lentils, turmeric, cumin, a tin of tomatoes, lemon at the end."
       image
       text "No Note Selected"
       text "Select a note, or create a new one."

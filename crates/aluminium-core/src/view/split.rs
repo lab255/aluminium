@@ -235,7 +235,10 @@ impl From<SplitView> for View {
         });
         el.style.flex_grow = 1.0;
         el.style.align_self = Some(Align::Stretch);
-        el.style.gap = SPLIT_DIVIDER_THICKNESS;
+        // A native split draws its dividers in the gap; without one a
+        // divider line (as thick as the gap) stands between the panes
+        // (R5-W13: Win32's nested split had nothing between its panes).
+        el.style.gap = if native { SPLIT_DIVIDER_THICKNESS } else { 0.0 };
         // Growing alone leaves flexbox's content-sized minimum, which kept
         // the split as tall as its tallest pane (so a long page never
         // scrolled). It fills its parent and no more.
@@ -287,7 +290,15 @@ impl From<SplitView> for View {
                 pane_el.style.flex_grow = 1.0;
                 pane_el.style.flex_shrink = 1.0;
                 pane_el.style.flex_basis = Dim::Px(0.0);
-                pane_el.style.min_width = Dim::Px(specs[i].0);
+                // Its minimum holds beside another pane. Shown alone, it
+                // yields to the window like any single page, so a window
+                // narrower than the minimum is not overflowed.
+                let min = specs[i].0;
+                pane_el.style.min_width = Dim::Px(min);
+                pane_el.interaction.restyle = Some(Rc::new(move |style| {
+                    let alone = state.with(|s| s[..i].iter().all(|p| p.collapsed));
+                    style.min_width = Dim::Px(if alone { 0.0 } else { min });
+                }));
             } else {
                 // The preferred size is the basis; a window too narrow for
                 // every pane at its preferred size shrinks the panes toward
@@ -303,6 +314,15 @@ impl From<SplitView> for View {
             pane_el.interaction.hidden = Some(super::Reactive::Dynamic(Rc::new(move || {
                 state.with(|s| s[i].collapsed)
             })));
+            if i > 0 && !native {
+                // Before this pane while it and some pane before it show,
+                // so a collapsed pane between two shown ones still leaves
+                // one divider between them.
+                let divider = super::Divider::new().hidden(move || {
+                    state.with(|s| s[i].collapsed || s[..i].iter().all(|p| p.collapsed))
+                });
+                el.children.push(divider.into());
+            }
             el.children.push(column.into());
         }
 

@@ -99,9 +99,15 @@ pub const CONTRAST_PAIRS: &[(ColorToken, ColorToken, ContrastClass)] = {
         (T::SecondaryLabel, T::WindowBackground, C::SecondaryText),
         (T::SecondaryLabel, T::ControlBackground, C::SecondaryText),
         (T::SecondaryLabel, T::GroupBackground, C::SecondaryText),
+        // R5-W19: placeholder text in an empty field, at 4.5:1 on the
+        // field in every appearance and contrast.
+        (T::Placeholder, T::ControlBackground, C::SecondaryText),
         (T::Link, T::WindowBackground, C::SecondaryText),
         (T::Link, T::ControlBackground, C::SecondaryText),
         (T::OnAccent, T::Accent, C::TextOnFill),
+        // Also the selection pill under high contrast, a graphic (3:1) that
+        // takes the text colour on the selection there (R5-W10): held to
+        // the text's 4.5:1, it needs no row of its own.
         (T::SelectedLabel, T::SelectedBackground, C::TextOnFill),
         (T::FocusRing, T::WindowBackground, C::Graphic),
         (T::FocusRing, T::ControlBackground, C::Graphic),
@@ -130,6 +136,11 @@ pub struct ContrastIssue {
     pub appearance: Appearance,
     /// Whether the theme was resolved at high contrast.
     pub high_contrast: bool,
+    /// At high contrast, whether system colours had the platform's
+    /// contrast-theme values (`true`) or its ordinary ones (`false`: the
+    /// app or the environment asked for more contrast while the system
+    /// shows no contrast theme, which on Windows only an app can do).
+    pub system_contrast: bool,
     pub class: ContrastClass,
     /// The measured ratio, after compositing translucent colours.
     pub ratio: f64,
@@ -144,10 +155,10 @@ impl std::fmt::Display for ContrastIssue {
             self.foreground,
             self.background,
             self.appearance,
-            if self.high_contrast {
-                ", high contrast"
-            } else {
-                ""
+            match (self.high_contrast, self.system_contrast) {
+                (true, true) => ", high contrast",
+                (true, false) => ", high contrast without a system contrast theme",
+                _ => "",
             },
             self.ratio,
             self.minimum,
@@ -185,13 +196,24 @@ impl Theme {
     /// (see [`reference_system_color`]); translucent colours are composited
     /// over what they sit on (a background over the window background, the
     /// window background over white or black).
+    ///
+    /// On Windows high contrast is checked twice: with a contrast theme's
+    /// system colours, and with the ordinary ones, since an app (or a test
+    /// driver) can ask for more contrast while Windows shows no contrast
+    /// theme, and the theme's high-contrast colours then meet the user's
+    /// accent and the WinUI fills (R5-W10).
     pub fn contrast_report(&self, platform: Platform) -> ContrastReport {
         let mut report = ContrastReport::default();
         let native = (self.native_palette == Some(platform)).then(|| Theme::for_platform(platform));
-        for high in [false, true] {
+        let mut models = vec![(false, false), (true, true)];
+        if platform == Platform::Windows {
+            models.push((true, false));
+        }
+        for (high, system) in models {
             for appearance in [Appearance::Light, Appearance::Dark] {
                 for &(fg, bg, class) in CONTRAST_PAIRS {
-                    let (fg_color, bg_color) = measured(self, platform, appearance, high, fg, bg);
+                    let (fg_color, bg_color) =
+                        measured(self, platform, appearance, (high, system), fg, bg);
                     let ratio = contrast_ratio(fg_color, bg_color);
                     let minimum = class.minimum(high);
                     // A hair of tolerance for 8-bit rounding.
@@ -209,7 +231,7 @@ impl Theme {
                         };
                         same_token(fg)
                             && same_token(bg)
-                            && measured(preset, platform, appearance, high, fg, bg)
+                            && measured(preset, platform, appearance, (high, system), fg, bg)
                                 == (fg_color, bg_color)
                     });
                     let native_exception = NATIVE_EXCEPTIONS.iter().find(|e| {
@@ -224,6 +246,7 @@ impl Theme {
                         background: bg,
                         appearance,
                         high_contrast: high,
+                        system_contrast: system,
                         class,
                         ratio,
                         minimum,
@@ -242,19 +265,20 @@ impl Theme {
 /// A pair's colours as `theme` shows them on `platform`: system colours at
 /// their reference values, the window background over white or black, any
 /// other background over the window, and the foreground over its
-/// background.
+/// background. `(high, system)`: the theme at high contrast, and the
+/// system colours at their contrast-theme values.
 fn measured(
     theme: &Theme,
     platform: Platform,
     appearance: Appearance,
-    high: bool,
+    (high, system): (bool, bool),
     fg: ColorToken,
     bg: ColorToken,
 ) -> (Rgba, Rgba) {
     let concrete = |token: ColorToken| match crate::theme::Color::Token(token)
         .resolve_at(theme, appearance, high)
     {
-        ColorValue::System(s) => reference_system_color(platform, s, appearance, high),
+        ColorValue::System(s) => reference_system_color(platform, s, appearance, system),
         ColorValue::Rgba(c) => c,
     };
     let base = match appearance {
@@ -305,9 +329,22 @@ const NATIVE_EXCEPTION_TABLE: &[NativeException] = {
         exception(MacOS, T::AccentText, T::WindowBackground, MAC_ACCENT_TEXT),
         exception(MacOS, T::AccentText, T::ControlBackground, MAC_ACCENT_TEXT),
         exception(MacOS, T::AccentText, T::GroupBackground, MAC_ACCENT_TEXT),
+        // R5-W19: AppKit draws a field's placeholder in its own colour.
+        exception(
+            MacOS,
+            T::Placeholder,
+            T::ControlBackground,
+            "NSColor.placeholderTextColor (25% of the label colour): 1.8:1 light, 2.3:1 dark on the control background",
+        ),
         exception(Linux, T::SecondaryLabel, T::WindowBackground, ADW_SECONDARY),
         exception(Linux, T::SecondaryLabel, T::ControlBackground, ADW_SECONDARY),
         exception(Linux, T::SecondaryLabel, T::GroupBackground, ADW_SECONDARY),
+        exception(
+            Linux,
+            T::Placeholder,
+            T::ControlBackground,
+            "libadwaita's entry placeholder (40% of the foreground): 2.85:1 on the light view background",
+        ),
         exception(
             Linux,
             T::OnAccent,
@@ -325,8 +362,9 @@ const NATIVE_EXCEPTION_TABLE: &[NativeException] = {
 ///   contrast, labels, separators and links strengthened the way "Increase
 ///   contrast" does.
 /// * Windows: the WinUI text and stroke colours the Win32 backend reports,
-///   with the default accent (#0078D4); at high contrast, the "Aquatic"
-///   contrast theme (Windows 11's default), whichever the appearance.
+///   with the default accent (#0078D4, its light shade as a fill in dark);
+///   at high contrast, the "Aquatic" contrast theme (Windows 11's
+///   default), whichever the appearance.
 /// * Linux: libadwaita 1.5's colours; at high contrast, its high-contrast
 ///   stylesheet's.
 pub fn reference_system_color(
@@ -358,12 +396,19 @@ pub fn reference_system_color(
             }
             S::TertiaryLabel => ad(Rgba::new(0, 0, 0, 114), Rgba::new(255, 255, 255, 135)),
             S::Link => ad(Rgba::rgb(0, 95, 184), Rgba::rgb(153, 235, 255)),
-            S::Accent | S::SelectedContentBackground => Rgba::rgb(0, 120, 212),
+            // Dark: AccentFillColorDefault, the accent's light shade (40%
+            // white over #0078D4), which takes black text (R5-W17).
+            S::Accent | S::SelectedContentBackground => {
+                ad(Rgba::rgb(0, 120, 212), Rgba::rgb(102, 174, 229))
+            }
             S::WindowBackground => ad(Rgba::rgb(243, 243, 243), Rgba::rgb(32, 32, 32)),
             S::ControlBackground => ad(Rgba::rgb(255, 255, 255), Rgba::rgb(43, 43, 43)),
             S::Separator => ad(Rgba::new(0, 0, 0, 41), Rgba::new(255, 255, 255, 41)),
-            // WS-1D2: white on the (fixed) accent fill in both appearances.
-            S::TextOnAccent | S::SelectedContentText => Rgba::rgb(255, 255, 255),
+            // WS-1D2: white on the accent fill in light, black on its light
+            // shade in dark.
+            S::TextOnAccent | S::SelectedContentText => {
+                ad(Rgba::rgb(255, 255, 255), Rgba::rgb(0, 0, 0))
+            }
         },
         Platform::Linux => match color {
             S::Label if high_contrast => ad(Rgba::rgb(0, 0, 0), Rgba::rgb(255, 255, 255)),

@@ -6,7 +6,10 @@ use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::WidgetKind;
 
+use super::driver::Win32TestDriver;
 use super::tests::{native, nth, screen_rect, serial, start, window, SETTLE};
+use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus, VK_TAB};
 
 /// Themed controls in every state the UI Automation tree must expose:
 /// checked, value with range, selected item, disabled.
@@ -92,6 +95,38 @@ fn selected_and_required_reach_ui_automation() {
     assert_eq!(tree, HeadlessUi::new(native(app())).a11y_tree());
 }
 
+/// A list row's subtitle reaches UI Automation in the row's name, which
+/// Narrator reads at once, not as its help text (phase 5b-7); the app can
+/// make it the help instead.
+#[test]
+fn a_list_rows_subtitle_is_in_its_ui_automation_name() {
+    let _serial = serial();
+    let app = || {
+        window(|| {
+            List::new(
+                || vec![1u32, 2, 3],
+                |id| *id,
+                |id| match id {
+                    1 => ListRow::new("vm 1").subtitle("Running"),
+                    2 => ListRow::new("vm 2")
+                        .subtitle("Stopped")
+                        .subtitle_accessibility(SubtitleAccessibility::Description),
+                    _ => ListRow::new("vm 3"),
+                },
+            )
+            .label("Machines")
+            .into()
+        })
+    };
+    let driver = start(app());
+    let tree = driver.a11y_tree().expect("UI Automation dump");
+    let has = |line: &str| tree.lines().any(|l| l.trim() == line);
+    assert!(has(r#"list-item "vm 1, Running""#), "{tree}");
+    assert!(has(r#"list-item "vm 2" help="Stopped""#), "{tree}");
+    assert!(has(r#"list-item "vm 3""#), "{tree}");
+    assert_eq!(tree, HeadlessUi::new(native(app())).a11y_tree());
+}
+
 #[test]
 fn scroll_to_visible_scrolls_the_least_distance_after_the_batch() {
     let _serial = serial();
@@ -136,6 +171,279 @@ fn scroll_to_visible_scrolls_the_least_distance_after_the_batch() {
         "scrolled further than needed: {after:?} in {view:?}"
     );
     let _ = handle;
+}
+
+/// R5-W1: a window with a native button above a scroll view whose text
+/// field lies below the fold, in a theme whose field has 10 points of
+/// chrome above and below its editor (so revealing only the editor leaves
+/// the field's bottom 10 points under the fold). The button focuses the
+/// field when pressed, if `focus_on_click`.
+fn field_below_the_fold(focus_on_click: bool) -> Win32TestDriver {
+    let handle = FocusHandle::new();
+    let target = handle.clone();
+    let app = window(move || {
+        let handle = target.clone();
+        let rows = Column::new().child(Surface::new().height(600.0)).child(
+            TextInput::new()
+                .a11y_label("Below")
+                .width(200.0)
+                .focus_handle(&handle),
+        );
+        let focus = handle.clone();
+        Column::new()
+            // Native, so the test can focus and press it (a themed button
+            // is drawn).
+            .child(
+                Button::new("Before")
+                    .control_style(ControlStyle::Native)
+                    .on_click(move || {
+                        if focus_on_click {
+                            focus.focus();
+                        }
+                    }),
+            )
+            .child(Scroll::new(rows).height(200.0))
+            .into()
+    })
+    .theme(ThemeSource::computed(|| {
+        use_theme().with(|t| {
+            let mut t = t.clone().with_control_style(ControlStyle::Themed);
+            let padding = t
+                .components
+                .text_field
+                .rest
+                .padding
+                .get_or_insert(Insets::all(0.0));
+            padding.top = aluminium_core::theme::Length::Points(10.0);
+            padding.bottom = aluminium_core::theme::Length::Points(10.0);
+            t
+        })
+    }));
+    let mut driver = Win32TestDriver::new(app).expect("start the Win32 backend");
+    driver.pump(SETTLE);
+    driver
+}
+
+/// The field around the editor, out of view to begin with.
+fn field_out_of_view(driver: &Win32TestDriver) -> (HWND, HWND, RECT) {
+    use windows::Win32::UI::WindowsAndMessaging::GetParent;
+    let scroll = nth(driver, WidgetKind::Scroll, 0);
+    let editor = driver.hwnd(nth(driver, WidgetKind::TextInput, 0)).unwrap();
+    // SAFETY: a plain query on a live window.
+    let field = unsafe { GetParent(editor) }.unwrap();
+    assert!(
+        driver
+            .session()
+            .shared
+            .state
+            .borrow()
+            .widgets
+            .values()
+            .any(|w| w.hwnd == field && w.field_chrome),
+        "the editor is not in a field's chrome"
+    );
+    let view = screen_rect(driver.hwnd(scroll).unwrap());
+    assert!(
+        screen_rect(field).top >= view.bottom,
+        "the field starts out of view"
+    );
+    (editor, field, view)
+}
+
+/// The whole field, chrome and all, is in view, its bottom on the view's.
+fn assert_whole_field_shown(editor: HWND, field: HWND, view: RECT, how: &str) {
+    let after = screen_rect(field);
+    let inner = screen_rect(editor);
+    // SAFETY: a plain query.
+    let scale = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(field) } as f32 / 96.0;
+    assert!(
+        after.bottom - inner.bottom >= (8.0 * scale) as i32,
+        "{how}: the editor {inner:?} is not well inside its field {after:?}"
+    );
+    assert!(
+        after.top >= view.top && after.bottom <= view.bottom,
+        "{how}: the field {after:?} is not in {view:?}"
+    );
+    assert!(
+        (after.bottom - view.bottom).abs() <= 1,
+        "{how}: {after:?} in {view:?}"
+    );
+}
+
+/// R5-W1: Tab onto a text field below the fold brings the whole field
+/// into view (border and bottom stroke), not only the editor inside its
+/// chrome, with no app code asking for it.
+#[test]
+fn tab_onto_a_field_below_the_fold_reveals_its_whole_chrome() {
+    let _serial = serial();
+    let mut driver = field_below_the_fold(false);
+    let (editor, field, view) = field_out_of_view(&driver);
+    let before = nth(&driver, WidgetKind::Button, 0);
+    // SAFETY: a live window of this thread; focused directly, so nothing
+    // is revealed on the way.
+    unsafe {
+        let _ = SetFocus(Some(driver.hwnd(before).unwrap()));
+    }
+    driver.pump(SETTLE);
+    driver.press_key(before, VK_TAB.0);
+    driver.pump(SETTLE);
+    // SAFETY: a plain query.
+    assert_eq!(unsafe { GetFocus() }, editor, "Tab did not reach the field");
+    assert_whole_field_shown(editor, field, view, "Tab");
+}
+
+/// R5-W1: focus the app moves (`FocusHandle::focus`) reveals the whole
+/// field as keyboard focus does.
+#[test]
+fn focusing_a_field_below_the_fold_reveals_its_whole_chrome() {
+    let _serial = serial();
+    let mut driver = field_below_the_fold(true);
+    let (editor, field, view) = field_out_of_view(&driver);
+    driver.perform(nth(&driver, WidgetKind::Button, 0), NativeAction::Click);
+    driver.pump(SETTLE);
+    // SAFETY: a plain query.
+    assert_eq!(unsafe { GetFocus() }, editor, "the field was not focused");
+    assert_whole_field_shown(editor, field, view, "FocusHandle::focus");
+}
+
+/// R5-W1: focus that moves with no key, no pointer and no app code
+/// reveals the whole field too. An assistive technology's focus comes so:
+/// UI Automation's `SetFocus` on a standard control, through the system's
+/// accessible object (`accSelect` with `SELFLAG_TAKEFOCUS`), ends in a
+/// plain `SetFocus` on the control, as the driver's `Focus` does.
+#[test]
+fn focus_from_outside_the_app_on_a_field_below_the_fold_reveals_its_whole_chrome() {
+    let _serial = serial();
+    let mut driver = field_below_the_fold(false);
+    let (editor, field, view) = field_out_of_view(&driver);
+    driver.perform(nth(&driver, WidgetKind::TextInput, 0), NativeAction::Focus);
+    driver.pump(SETTLE);
+    // SAFETY: a plain query.
+    assert_eq!(unsafe { GetFocus() }, editor, "the field was not focused");
+    assert_whole_field_shown(editor, field, view, "Focus");
+}
+
+/// R5-W1: a pointer press focuses what is under the pointer and does not
+/// scroll: a field half under the fold, pressed where it shows, stays put.
+#[test]
+fn pressing_a_field_half_under_the_fold_does_not_scroll_it() {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_LBUTTONDOWN, WM_LBUTTONUP};
+    let _serial = serial();
+    let mut driver = field_below_the_fold(false);
+    let shared = driver.session().shared.clone();
+    let scroll = nth(&driver, WidgetKind::Scroll, 0);
+    let editor = driver.hwnd(nth(&driver, WidgetKind::TextInput, 0)).unwrap();
+    let view = screen_rect(driver.hwnd(scroll).unwrap());
+    // Scrolled until the editor's middle is on the fold: its top half in
+    // view, its bottom half and the field's bottom chrome under it.
+    let shown = screen_rect(editor);
+    let at = super::frames::snapshot_scroll(&shared, scroll).unwrap().0;
+    super::frames::scroll_to(
+        &shared,
+        scroll,
+        at + (shown.top + shown.bottom) / 2 - view.bottom,
+    );
+    driver.pump(SETTLE);
+    let shown = screen_rect(editor);
+    assert!(
+        shown.top < view.bottom && shown.bottom > view.bottom,
+        "the editor {shown:?} is not half under the fold of {view:?}"
+    );
+    let offset = || super::frames::snapshot_scroll(&shared, scroll).unwrap().0;
+    let before = offset();
+    // Pressed two pixels into its visible part, through the message loop
+    // as a user's click is delivered.
+    let at = LPARAM((2 | (2 << 16)) as isize);
+    // SAFETY: posting to a live window of this thread.
+    unsafe {
+        let _ = PostMessageW(
+            Some(editor),
+            WM_LBUTTONDOWN,
+            WPARAM(1), /* MK_LBUTTON */
+            at,
+        );
+        let _ = PostMessageW(Some(editor), WM_LBUTTONUP, WPARAM(0), at);
+    }
+    driver.pump(SETTLE);
+    // SAFETY: a plain query.
+    assert_eq!(
+        unsafe { GetFocus() },
+        editor,
+        "the press did not focus the field"
+    );
+    assert_eq!(offset(), before, "the press scrolled the field into view");
+}
+
+/// An overlay scroll view (the Fluent default, no `WS_VSCROLL`) keeps UI
+/// Automation's Scroll pattern: percentages and view size from its state,
+/// and `SetScrollPercent` and `Scroll` move it.
+#[test]
+fn an_overlay_scroll_view_has_the_ui_automation_scroll_pattern() {
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+    use windows::Win32::UI::Accessibility::{
+        CUIAutomation, IUIAutomation, IUIAutomationScrollPattern, ScrollAmount_LargeIncrement,
+        ScrollAmount_NoAmount, UIA_ScrollPatternId, UIA_ScrollPatternNoScroll,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::WS_VSCROLL;
+    let _serial = serial();
+    let driver = start(window(|| {
+        Scroll::new((0..40).fold(Column::new(), |c, i| {
+            c.child(Text::new(format!("Row {i}")).height(20.0))
+        }))
+        .into()
+    }));
+    let shared = driver.session().shared.clone();
+    let id = nth(&driver, WidgetKind::Scroll, 0);
+    let hwnd = driver.hwnd(id).unwrap();
+    // SAFETY: a plain query on a live window.
+    let style = unsafe {
+        windows::Win32::UI::WindowsAndMessaging::GetWindowLongW(
+            hwnd,
+            windows::Win32::UI::WindowsAndMessaging::GWL_STYLE,
+        )
+    } as u32;
+    assert_eq!(style & WS_VSCROLL.0, 0, "not an overlay scroll view");
+    let offset = || super::frames::snapshot_scroll(&shared, id).unwrap();
+    let _com = super::util::ComGuard::init();
+    // SAFETY: COM on this thread; standard in-process activation and
+    // calls on live objects.
+    unsafe {
+        let automation: IUIAutomation =
+            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).expect("UIA");
+        let element = automation.ElementFromHandle(hwnd).expect("the view");
+        let scroll: IUIAutomationScrollPattern = element
+            .GetCurrentPatternAs(UIA_ScrollPatternId)
+            .expect("the Scroll pattern");
+        assert!(scroll.CurrentVerticallyScrollable().unwrap().as_bool());
+        assert!(!scroll.CurrentHorizontallyScrollable().unwrap().as_bool());
+        assert_eq!(scroll.CurrentVerticalScrollPercent().unwrap(), 0.0);
+        assert_eq!(
+            scroll.CurrentHorizontalScrollPercent().unwrap(),
+            UIA_ScrollPatternNoScroll
+        );
+        let (_, _, page, max) = offset();
+        let size = scroll.CurrentVerticalViewSize().unwrap();
+        let want = 100.0 * page as f64 / (page + max) as f64;
+        assert!((size - want).abs() < 0.01, "view size {size}, not {want}");
+        scroll
+            .SetScrollPercent(UIA_ScrollPatternNoScroll, 50.0)
+            .expect("SetScrollPercent");
+        let (at, _, _, max) = offset();
+        assert!((at - max / 2).abs() <= 1, "50% is {at} of {max}");
+        assert!((scroll.CurrentVerticalScrollPercent().unwrap() - 50.0).abs() < 1.0);
+        scroll
+            .Scroll(ScrollAmount_NoAmount, ScrollAmount_LargeIncrement)
+            .expect("Scroll");
+        let (after, _, page, _) = offset();
+        assert_eq!(after, (at + page).min(max), "a page down");
+        assert!(
+            scroll
+                .SetScrollPercent(10.0, UIA_ScrollPatternNoScroll)
+                .is_err(),
+            "a horizontal request is not refused"
+        );
+    }
 }
 
 /// The `RangeValue` pattern (minimum, maximum, value) of the element named
@@ -571,4 +879,472 @@ fn a_disabled_themed_surface_is_disabled_natively() {
     .expect("apply");
     assert!(driver.snapshot(surface).unwrap().enabled, "enabled again");
     assert!(uia_enabled(), "UIA reports it enabled");
+}
+
+/// A themed segmented control and a themed radio group are groups with the
+/// Selection pattern, and their options radio buttons with SelectionItem:
+/// an assistive technology reads which one is selected and chooses another,
+/// through the app, unless the control is disabled.
+#[test]
+fn a_themed_choice_exposes_its_options_to_ui_automation() {
+    use aluminium_core::controls::Segmented;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use windows::core::BSTR;
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+    use windows::Win32::System::Variant::VARIANT;
+    use windows::Win32::UI::Accessibility::{
+        CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationSelectionItemPattern,
+        IUIAutomationSelectionPattern, TreeScope_Children, TreeScope_Descendants,
+        UIA_NamePropertyId, UIA_RadioButtonControlTypeId, UIA_SelectionItemPatternId,
+        UIA_SelectionPatternId,
+    };
+    let _serial = serial();
+    let chosen = Rc::new(RefCell::new(Vec::<(&str, usize)>::new()));
+    let c = chosen.clone();
+    let mut driver = start(window(move || {
+        let view = signal(0usize);
+        let size = signal(1usize);
+        let (c1, c2, c3) = (c.clone(), c.clone(), c.clone());
+        ThemeScope::control_style(
+            ControlStyle::Themed,
+            Column::new()
+                .padding(8.0)
+                .gap(8.0)
+                .child(
+                    Segmented::new(["Day", "Week", "Month"])
+                        .selected(move || view.get())
+                        .on_select(move |i| {
+                            c1.borrow_mut().push(("View", i));
+                            view.set(i);
+                        })
+                        .a11y_label("View"),
+                )
+                .child(
+                    RadioGroup::new(["Small", "Large"])
+                        .selected(move || size.get())
+                        .on_select(move |i| {
+                            c2.borrow_mut().push(("Size", i));
+                            size.set(i);
+                        })
+                        .a11y_label("Size"),
+                )
+                .child(
+                    Segmented::new(["On", "Off"])
+                        .selected(|| 0)
+                        .on_select(move |i| c3.borrow_mut().push(("Locked", i)))
+                        .enabled(|| false)
+                        .a11y_label("Locked"),
+                ),
+        )
+        .into()
+    }));
+    let window = driver.window_hwnd(driver.windows()[0]).expect("window");
+    let _com = super::util::ComGuard::init();
+    // SAFETY: COM on this thread; standard in-process activation and
+    // calls on live objects, here and below.
+    let automation: IUIAutomation =
+        unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }.expect("UIA");
+    let group = |name: &str| unsafe {
+        let condition = automation
+            .CreatePropertyCondition(UIA_NamePropertyId, &VARIANT::from(BSTR::from(name)))
+            .expect("condition");
+        automation
+            .ElementFromHandle(window)
+            .expect("window element")
+            .FindFirst(TreeScope_Descendants, &condition)
+            .unwrap_or_else(|e| panic!("no element named {name}: {e}"))
+    };
+    let options = |name: &str| -> Vec<IUIAutomationElement> {
+        unsafe {
+            let all = automation.CreateTrueCondition().expect("condition");
+            let found = group(name)
+                .FindAll(TreeScope_Children, &all)
+                .expect("children");
+            (0..found.Length().expect("length"))
+                .map(|i| found.GetElement(i).expect("element"))
+                .collect()
+        }
+    };
+    let item = |e: &IUIAutomationElement| -> IUIAutomationSelectionItemPattern {
+        unsafe { e.GetCurrentPatternAs(UIA_SelectionItemPatternId) }.expect("SelectionItem")
+    };
+    // The options' names, the selected one by its own word, and by the group's.
+    let read = |name: &str| unsafe {
+        let names: Vec<String> = options(name)
+            .iter()
+            .map(|e| {
+                assert_eq!(
+                    e.CurrentControlType().unwrap(),
+                    UIA_RadioButtonControlTypeId
+                );
+                let r = e.CurrentBoundingRectangle().unwrap();
+                assert!(r.right > r.left && r.bottom > r.top, "{name}: {r:?}");
+                e.CurrentName().unwrap().to_string()
+            })
+            .collect();
+        let selected: Vec<String> = options(name)
+            .iter()
+            .filter(|e| item(e).CurrentIsSelected().unwrap().as_bool())
+            .map(|e| e.CurrentName().unwrap().to_string())
+            .collect();
+        let pattern: IUIAutomationSelectionPattern = group(name)
+            .GetCurrentPatternAs(UIA_SelectionPatternId)
+            .expect("Selection");
+        assert!(!pattern.CurrentCanSelectMultiple().unwrap().as_bool());
+        let by_group = pattern.GetCurrentSelection().expect("selection");
+        assert_eq!(by_group.Length().unwrap(), 1, "{name}");
+        let by_group = by_group.GetElement(0).unwrap().CurrentName().unwrap();
+        assert_eq!(selected, [by_group.to_string()], "{name}");
+        (names.join(" "), selected.concat())
+    };
+    let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+    assert_eq!(read("View"), pair("Day Week Month", "Day"));
+    assert_eq!(read("Size"), pair("Small Large", "Large"));
+    assert_eq!(read("Locked"), pair("On Off", "On"));
+    // SAFETY: as above.
+    unsafe { item(&options("View")[2]).Select() }.expect("Select");
+    driver.run_for(SETTLE);
+    assert_eq!(read("View"), pair("Day Week Month", "Month"));
+    unsafe { item(&options("Size")[0]).Select() }.expect("Select");
+    driver.run_for(SETTLE);
+    assert_eq!(read("Size"), pair("Small Large", "Small"));
+    let refused = unsafe { item(&options("Locked")[1]).Select() };
+    assert!(refused.is_err(), "a disabled control was changed");
+    driver.run_for(SETTLE);
+    assert_eq!(read("Locked"), pair("On Off", "On"));
+    assert_eq!(*chosen.borrow(), [("View", 2), ("Size", 0)]);
+}
+
+/// A host thread in the multithreaded apartment: COM may call the choice's
+/// provider on any thread of it, here a UI Automation client's own. The
+/// provider does its work on the UI thread all the same: it sees the
+/// group's keyboard focus (which belongs to the UI thread) and its Select
+/// reaches the app.
+#[test]
+fn a_themed_choice_answers_a_client_thread_of_a_multithreaded_host_from_the_ui_thread() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use windows::core::BSTR;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
+        COINIT_MULTITHREADED,
+    };
+    use windows::Win32::System::Variant::VARIANT;
+    use windows::Win32::UI::Accessibility::{
+        CUIAutomation, IUIAutomation, IUIAutomationSelectionItemPattern, TreeScope_Children,
+        TreeScope_Descendants, UIA_NamePropertyId, UIA_SelectionItemPatternId,
+    };
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
+    let _serial = serial();
+    std::thread::spawn(|| {
+        // SAFETY: initialization of this fresh thread's apartment,
+        // balanced below.
+        let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        assert!(hr.is_ok(), "joining the MTA: {hr:?}");
+        {
+            let chosen = Rc::new(RefCell::new(Vec::<usize>::new()));
+            let c = chosen.clone();
+            let mut driver = start(window(move || {
+                let view = signal(0usize);
+                let c = c.clone();
+                ThemeScope::control_style(
+                    ControlStyle::Themed,
+                    Column::new().padding(8.0).child(
+                        RadioGroup::new(["Day", "Week", "Month"])
+                            .selected(move || view.get())
+                            .on_select(move |i| {
+                                c.borrow_mut().push(i);
+                                view.set(i);
+                            })
+                            .a11y_label("View"),
+                    ),
+                )
+                .into()
+            }));
+            let window = driver.window_hwnd(driver.windows()[0]).expect("window");
+            let group = uia_handle(window, "View");
+            // SAFETY: a live window of this thread.
+            unsafe { SetFocus(Some(group)) }.expect("focus the group");
+            driver.run_for(SETTLE);
+            // SAFETY: plain query.
+            assert_eq!(unsafe { GetFocus() }, group, "the group has the focus");
+            let window = window.0 as isize;
+            let client = std::thread::spawn(move || {
+                // SAFETY: this thread's own apartment, balanced below.
+                let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+                assert!(hr.is_ok(), "client joining the MTA: {hr:?}");
+                // SAFETY: standard in-process activation and plain calls
+                // on live objects.
+                let seen = unsafe {
+                    let automation: IUIAutomation =
+                        CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).expect("UIA");
+                    let condition = automation
+                        .CreatePropertyCondition(
+                            UIA_NamePropertyId,
+                            &VARIANT::from(BSTR::from("View")),
+                        )
+                        .expect("condition");
+                    let group = automation
+                        .ElementFromHandle(HWND(window as *mut _))
+                        .expect("window element")
+                        .FindFirst(TreeScope_Descendants, &condition)
+                        .expect("the group");
+                    let all = automation.CreateTrueCondition().expect("condition");
+                    let found = group.FindAll(TreeScope_Children, &all).expect("options");
+                    let options: Vec<_> = (0..found.Length().unwrap())
+                        .map(|i| found.GetElement(i).unwrap())
+                        .collect();
+                    let names: Vec<String> = options
+                        .iter()
+                        .map(|e| e.CurrentName().unwrap().to_string())
+                        .collect();
+                    let focused: Vec<bool> = options
+                        .iter()
+                        .map(|e| e.CurrentHasKeyboardFocus().unwrap().as_bool())
+                        .collect();
+                    let item: IUIAutomationSelectionItemPattern = options[1]
+                        .GetCurrentPatternAs(UIA_SelectionItemPatternId)
+                        .expect("item");
+                    let selected = item.Select().map_err(|e| e.code());
+                    (names, focused, selected)
+                };
+                // SAFETY: balances the call above; every interface is gone.
+                unsafe { CoUninitialize() };
+                seen
+            });
+            let (names, focused, selected) = super::tests::pump_until_joined(&mut driver, client);
+            driver.run_for(SETTLE);
+            assert_eq!(names, ["Day", "Week", "Month"]);
+            assert_eq!(
+                focused,
+                [true, false, false],
+                "the selected option has the group's keyboard focus"
+            );
+            assert_eq!(selected, Ok(()));
+            assert_eq!(*chosen.borrow(), [1]);
+        }
+        // SAFETY: balances the successful call above.
+        unsafe { CoUninitialize() };
+    })
+    .join()
+    .expect("the host thread");
+}
+
+/// An option element a client keeps names one option: once the options
+/// change it is no longer available (its Select clicks nothing), and the
+/// group tells listeners its children changed.
+#[test]
+fn a_kept_option_is_gone_once_the_options_change() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::sync::{Arc, Mutex};
+    use windows::core::{implement, BSTR};
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER, SAFEARRAY};
+    use windows::Win32::System::Variant::VARIANT;
+    use windows::Win32::UI::Accessibility::{
+        CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationSelectionItemPattern,
+        IUIAutomationStructureChangedEventHandler, IUIAutomationStructureChangedEventHandler_Impl,
+        StructureChangeType, StructureChangeType_ChildrenInvalidated, TreeScope_Children,
+        TreeScope_Descendants, TreeScope_Subtree, UIA_NamePropertyId, UIA_SelectionItemPatternId,
+        UIA_E_ELEMENTNOTAVAILABLE,
+    };
+
+    #[implement(IUIAutomationStructureChangedEventHandler)]
+    struct Changes(Arc<Mutex<Vec<StructureChangeType>>>);
+    impl IUIAutomationStructureChangedEventHandler_Impl for Changes_Impl {
+        fn HandleStructureChangedEvent(
+            &self,
+            _sender: windows::core::Ref<IUIAutomationElement>,
+            change: StructureChangeType,
+            _runtime_id: *const SAFEARRAY,
+        ) -> windows::core::Result<()> {
+            self.0.lock().unwrap().push(change);
+            Ok(())
+        }
+    }
+
+    let _serial = serial();
+    let chosen = Rc::new(RefCell::new(Vec::<usize>::new()));
+    let items = signal(vec![
+        "Day".to_string(),
+        "Week".to_string(),
+        "Month".to_string(),
+    ]);
+    let c = chosen.clone();
+    let mut driver = start(window(move || {
+        let c = c.clone();
+        ThemeScope::control_style(
+            ControlStyle::Themed,
+            Column::new().padding(8.0).child(
+                RadioGroup::dynamic(move || items.get())
+                    .selected(|| 0)
+                    .on_select(move |i| c.borrow_mut().push(i))
+                    .a11y_label("View"),
+            ),
+        )
+        .into()
+    }));
+    let window = driver.window_hwnd(driver.windows()[0]).expect("window");
+    let _com = super::util::ComGuard::init();
+    let changes = Arc::new(Mutex::new(Vec::new()));
+    // SAFETY: COM on this thread; in-process activation and plain calls on
+    // live objects, here and below.
+    let (automation, group, kept) = unsafe {
+        let automation: IUIAutomation =
+            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).expect("UIA");
+        let condition = automation
+            .CreatePropertyCondition(UIA_NamePropertyId, &VARIANT::from(BSTR::from("View")))
+            .expect("condition");
+        let group = automation
+            .ElementFromHandle(window)
+            .expect("window element")
+            .FindFirst(TreeScope_Descendants, &condition)
+            .expect("the group");
+        let all = automation.CreateTrueCondition().expect("condition");
+        let kept = group
+            .FindAll(TreeScope_Children, &all)
+            .expect("options")
+            .GetElement(1)
+            .expect("Week");
+        assert_eq!(kept.CurrentName().unwrap().to_string(), "Week");
+        let handler: IUIAutomationStructureChangedEventHandler = Changes(changes.clone()).into();
+        automation
+            .AddStructureChangedEventHandler(&group, TreeScope_Subtree, None, &handler)
+            .expect("listen");
+        (automation, group, kept)
+    };
+    let item: IUIAutomationSelectionItemPattern =
+        // SAFETY: as above.
+        unsafe { kept.GetCurrentPatternAs(UIA_SelectionItemPatternId) }.expect("item");
+    // The same place now holds another option.
+    driver
+        .core()
+        .handle()
+        .setter(&items)
+        .set(vec!["Year".to_string(), "Day".to_string()]);
+    driver.run_for(SETTLE);
+    let now = driver
+        .widgets()
+        .into_iter()
+        .filter_map(|id| driver.snapshot(id))
+        .filter_map(|s| s.text)
+        .collect::<Vec<_>>();
+    assert!(
+        now.iter().any(|t| t == "Year"),
+        "the options changed: {now:?}"
+    );
+    let gone = windows::core::HRESULT(UIA_E_ELEMENTNOTAVAILABLE as i32);
+    // SAFETY: as above.
+    assert_eq!(unsafe { item.Select() }.map_err(|e| e.code()), Err(gone));
+    // SAFETY: as above.
+    assert_eq!(
+        unsafe { kept.CurrentName() }
+            .map(|n| n.to_string())
+            .map_err(|e| e.code()),
+        Err(gone)
+    );
+    driver.run_for(SETTLE);
+    assert_eq!(
+        *chosen.borrow(),
+        [] as [usize; 0],
+        "a kept option clicked another"
+    );
+    // The new options are there to find.
+    // SAFETY: as above.
+    let names: Vec<String> = unsafe {
+        let all = automation.CreateTrueCondition().expect("condition");
+        let found = group.FindAll(TreeScope_Children, &all).expect("options");
+        (0..found.Length().unwrap())
+            .map(|i| {
+                found
+                    .GetElement(i)
+                    .unwrap()
+                    .CurrentName()
+                    .unwrap()
+                    .to_string()
+            })
+            .collect()
+    };
+    assert_eq!(names, ["Year", "Day"]);
+    let invalidated = driver.pump_until(std::time::Duration::from_secs(5), |_| {
+        changes
+            .lock()
+            .unwrap()
+            .contains(&StructureChangeType_ChildrenInvalidated)
+    });
+    // SAFETY: as above.
+    unsafe { automation.RemoveAllEventHandlers() }.expect("stop listening");
+    assert!(
+        invalidated,
+        "no structure change: {:?}",
+        changes.lock().unwrap()
+    );
+}
+
+/// #96's review: Win32 told the core nothing of its scroll offset, so a
+/// popover anchored to a button revealed in a scrolled view opened at the
+/// button's unscrolled layout position, below the window. With the
+/// geometry installed (`frames::Win32Geometry`) it opens beside the button
+/// where Win32 shows it; and the driver reads back whether a widget shows
+/// through its scroll view (`Win32TestDriver::scrolled_into_view`).
+#[test]
+fn a_popover_anchored_in_a_scrolled_view_opens_at_the_anchor_on_screen() {
+    let _serial = serial();
+    let driver_app = App::new().window(
+        Window::new("Scrolled", || {
+            let anchor = FocusHandle::new();
+            let (a, reveal) = (anchor.clone(), anchor.clone());
+            Column::new()
+                .child(Button::new("Reveal").on_click(move || reveal.scroll_to_visible()))
+                .child(
+                    Scroll::new(
+                        Column::new()
+                            .child(Spacer::fixed(600.0))
+                            .child(Button::new("Deep").focus_handle(&anchor).on_click(move || {
+                                Popover::new(|| Text::new("Details").into())
+                                    .anchor(&a)
+                                    .show();
+                            }))
+                            .child(Spacer::fixed(600.0)),
+                    )
+                    .height(240.0),
+                )
+                .into()
+        })
+        .size(400.0, 300.0),
+    );
+    let mut driver = start(driver_app);
+    let button = |driver: &super::driver::Win32TestDriver, text: &str| {
+        (0..3)
+            .map(|n| nth(driver, WidgetKind::Button, n))
+            .find(|id| driver.snapshot(*id).and_then(|s| s.text).as_deref() == Some(text))
+            .unwrap_or_else(|| panic!("no {text:?} button"))
+    };
+    let deep = button(&driver, "Deep");
+    assert_eq!(driver.scrolled_into_view(deep), Some(false), "starts below");
+    driver.perform(button(&driver, "Reveal"), NativeAction::Click);
+    driver.pump(SETTLE);
+    assert_eq!(driver.scrolled_into_view(deep), Some(true), "revealed");
+    let a = driver.window_frame(deep).expect("the anchor's frame");
+    assert!(a.y + a.height <= 300.0, "{a:?} is on screen");
+    driver.perform(deep, NativeAction::Click);
+    driver.pump(SETTLE);
+    let details = (0..4)
+        .map(|n| nth(&driver, WidgetKind::Label, n))
+        .find(|id| driver.snapshot(*id).and_then(|s| s.text).as_deref() == Some("Details"))
+        .expect("the popover opened");
+    let d = driver.window_frame(details).expect("the popover's frame");
+    let gap = aluminium_core::view::POPOVER_GAP;
+    let below = d.y >= a.y + a.height + gap - 1.0;
+    let above = d.y + d.height <= a.y - gap + 1.0;
+    assert!(
+        (below || above) && d.y >= 0.0 && d.y + d.height <= 300.0,
+        "{d:?} beside the anchor on screen {a:?}, inside the window"
+    );
+    assert!(
+        (d.y - (a.y + a.height)).abs() < 120.0 || (a.y - (d.y + d.height)).abs() < 120.0,
+        "{d:?} near the anchor {a:?}, not at its unscrolled place"
+    );
 }

@@ -295,6 +295,10 @@ struct ItemData {
     /// core keeps that item's handler as long.
     retired: RefCell<VecDeque<Layout>>,
     revision: Cell<u32>,
+    /// The xdg-activation token the host gave for this item's next click
+    /// or menu choice (`ProvideXdgActivationToken`), which that action
+    /// alone may use.
+    token: RefCell<Option<String>>,
     /// The next dbusmenu id: ids are never reused while the item is
     /// exported.
     next_id: Cell<i32>,
@@ -644,6 +648,7 @@ fn create(
         held: RefCell::default(),
         retired: RefCell::default(),
         revision: Cell::new(1),
+        token: RefCell::new(None),
         next_id: Cell::new(1),
     });
     data.menu.replace(Layout::build(
@@ -659,9 +664,9 @@ fn create(
     registrations.push(
         connection
             .register_object(ITEM_PATH, &item_info)
-            .method_call(move |_, _, _, _, method, _params, invocation| {
+            .method_call(move |_, _, _, _, method, params, invocation| {
                 invocation.return_value(None);
-                item_method(&weak, &d, method);
+                item_method(&weak, &d, method, &params);
             })
             .property(move |_, _, _, _, property| item_property(&weak_p, &d_p, property))
             .build()?,
@@ -696,9 +701,16 @@ fn create(
     })
 }
 
-/// A host clicked the item.
-fn item_method(shared: &Weak<Shared>, data: &ItemData, method: &str) {
+/// A host clicked the item, or gives the token of the click it reports next.
+fn item_method(shared: &Weak<Shared>, data: &ItemData, method: &str, params: &glib::Variant) {
     let button = match method {
+        // Sent before a click or a menu choice: the user's leave to take
+        // the focus, for the next window the app asks to bring forward.
+        "ProvideXdgActivationToken" => {
+            let token = params.get::<(String,)>().map(|(token,)| token);
+            data.token.replace(token.filter(|token| !token.is_empty()));
+            return;
+        }
         "Activate" => PointerButton::Primary,
         "ContextMenu" => PointerButton::Secondary,
         "SecondaryActivate" => PointerButton::Middle,
@@ -709,13 +721,38 @@ fn item_method(shared: &Weak<Shared>, data: &ItemData, method: &str) {
         return;
     }
     if let Some(shared) = shared.upgrade() {
-        defer_dispatch(
-            &shared,
-            Event::StatusItemClicked {
-                id: data.id,
-                button,
-            },
-        );
+        // Where, for a popover the click opens (`status_popover`).
+        let at = params.get::<(i32, i32)>().unwrap_or((0, 0));
+        shared.status_clicks.borrow_mut().insert(data.id, at);
+        let event = Event::StatusItemClicked {
+            id: data.id,
+            button,
+        };
+        with_token(&shared, data.token.take(), move |shared| {
+            super::dispatch(shared, event)
+        });
+    }
+}
+
+/// Run `action` (a tray click or menu choice and the app's handler for it)
+/// with `token`, the one the host gave for it, as the window activation
+/// token: a `focus()` in the handler uses it, and it is gone once the
+/// handler returns, so another item's click or a later request cannot
+/// spend it. After a batch in progress, if one is.
+fn with_token(
+    shared: &Rc<Shared>,
+    token: Option<String>,
+    action: impl FnOnce(&Rc<Shared>) + 'static,
+) {
+    let run = move |shared: &Rc<Shared>| {
+        shared.activation_token.replace(token);
+        action(shared);
+        shared.activation_token.replace(None);
+    };
+    if shared.suppress.get() {
+        shared.after_batch.borrow_mut().push(Box::new(run));
+    } else {
+        run(shared);
     }
 }
 
@@ -928,16 +965,9 @@ fn menu_event(
     let Some(shared) = shared.upgrade() else {
         return;
     };
-    if shared.suppress.get() {
-        shared
-            .after_batch
-            .borrow_mut()
-            .push(Box::new(move |shared| {
-                super::menu::activate(shared, &item, None)
-            }));
-    } else {
-        super::menu::activate(&shared, &item, None);
-    }
+    with_token(&shared, data.token.take(), move |shared| {
+        super::menu::activate(shared, &item, None)
+    });
     if closes {
         menu_gone(data, connection);
     }

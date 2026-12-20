@@ -15,6 +15,9 @@
 //! --test native -- radio`.
 
 #[cfg(target_os = "linux")]
+#[path = "native/alert_behavior.rs"]
+mod alert_behavior;
+#[cfg(target_os = "linux")]
 #[path = "native/appliance_e.rs"]
 mod appliance_e;
 #[cfg(target_os = "linux")]
@@ -36,6 +39,12 @@ mod conformance;
 #[path = "native/harness.rs"]
 mod harness;
 #[cfg(target_os = "linux")]
+#[path = "native/list_rows.rs"]
+mod list_rows;
+#[cfg(target_os = "linux")]
+#[path = "native/overrides.rs"]
+mod overrides;
+#[cfg(target_os = "linux")]
 #[path = "native/phase_d.rs"]
 mod phase_d;
 #[cfg(target_os = "linux")]
@@ -51,11 +60,17 @@ mod review_c;
 #[path = "native/review_d.rs"]
 mod review_d;
 #[cfg(target_os = "linux")]
+#[path = "native/status_popover.rs"]
+mod status_popover;
+#[cfg(target_os = "linux")]
 #[path = "native/themed_d.rs"]
 mod themed_d;
 #[cfg(target_os = "linux")]
 #[path = "native/tray.rs"]
 mod tray;
+#[cfg(target_os = "linux")]
+#[path = "native/visible_edges.rs"]
+mod visible_edges;
 #[cfg(target_os = "linux")]
 #[path = "native/vocabulary.rs"]
 mod vocabulary;
@@ -76,6 +91,11 @@ fn main() {
             review_d::CASES,
             themed_d::CASES,
             appliance_e::CASES,
+            alert_behavior::CASES,
+            visible_edges::CASES,
+            overrides::CASES,
+            status_popover::CASES,
+            list_rows::CASES,
         ]
         .concat(),
     ));

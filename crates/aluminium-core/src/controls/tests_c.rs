@@ -1481,7 +1481,7 @@ fn an_explicit_themed_theme_keeps_keyboard_buttons_native_where_surfaces_lack_ke
     // AppKit: no surface roles or shortcuts. Win32: roles, no shortcuts.
     for (backend, caps, roles) in [
         ("appkit", super::tests::appkit_like(), Native),
-        ("win32", super::tests::win32(), Themed),
+        ("no keys or state", super::tests::plain_surfaces(), Themed),
     ] {
         let (ok, on_ok) = counter();
         let (cancel, on_cancel) = counter();
@@ -1540,9 +1540,9 @@ fn an_explicit_themed_theme_keeps_keyboard_buttons_native_where_surfaces_lack_ke
     }
 }
 
-/// Review round 2, finding 4 (#47): accessibility beats appearance. On
-/// Win32, whose themed surfaces cannot report a control's state to
-/// assistive technology, `Auto` keeps the checkbox, switch, radio group,
+/// Review round 2, finding 4 (#47): accessibility beats appearance. On a
+/// backend whose themed surfaces cannot report a control's state to
+/// assistive technology (Win32, until it could), `Auto` keeps the checkbox, switch, radio group,
 /// slider, progress bar and select native (a button and a text field are
 /// themed); a theme that names the themed tier still themes them all.
 /// `resolve_tier` says the same.
@@ -1552,7 +1552,7 @@ fn auto_keeps_stateful_controls_native_where_surfaces_cannot_report_state() {
     use crate::protocol::WidgetKind;
     use crate::theme::{ControlStyle, ThemeScope};
     use crate::view::{Checkbox, ProgressBar, RadioGroup, Select, Slider, Switch};
-    let caps = super::tests::win32();
+    let caps = super::tests::plain_surfaces();
     let stateful = [
         ("checkbox", WidgetKind::Checkbox, ControlKind::Checkbox),
         ("switch", WidgetKind::Switch, ControlKind::Switch),
@@ -1842,5 +1842,128 @@ fn a_switch_knob_and_radio_dot_stand_out_on_a_high_contrast_accent() {
     for preset in [Theme::macos(), Theme::fluent(), Theme::adwaita()] {
         let marks = marks(preset, Appearance::Dark, true);
         assert_eq!(marks, (WHITE, WHITE), "a preset's marks stay white");
+    }
+}
+
+/// The Fluent switch is WinUI's ToggleSwitch: a 40 by 20 track (whatever
+/// the small control height, 24 in Fluent) with a 12-point knob, 4 points
+/// of track around it, without a border or a shadow, in the text-on-accent
+/// colour when on and the secondary text colour when off. The standard
+/// knob keeps its own border and white fill (#53).
+#[test]
+fn a_fluent_switch_knob_is_the_winui_knob() {
+    use crate::protocol::{Appearance, WidgetKind};
+    use crate::theme::ColorToken;
+    use crate::view::Switch;
+    let theme = Theme::fluent().with_control_style(crate::theme::ControlStyle::Themed);
+    assert_eq!(
+        theme.components.switch.rest.resolved_size(&theme),
+        (Some(40.0), Some(20.0)),
+        "WinUI's track"
+    );
+    let ui = themed_app(Platform::Windows, theme.clone(), || {
+        Column::new()
+            .child(
+                Switch::new()
+                    .checked(|| true)
+                    .a11y_label("On")
+                    .test_id("on"),
+            )
+            .child(Switch::new().a11y_label("Off").test_id("off"))
+            .into()
+    });
+    let resolve = |t: ColorToken| match theme.resolve(t, Appearance::Light) {
+        crate::protocol::ColorValue::Rgba(c) => c,
+        // The headless backend's stand-in for a system colour.
+        crate::protocol::ColorValue::System(c) => c.placeholder_rgba(),
+    };
+    for (id, fill) in [
+        ("on", ColorToken::OnAccent),
+        ("off", ColorToken::SecondaryLabel),
+    ] {
+        let switch = ui.absolute_frame(ui.find_by_test_id(id).unwrap());
+        let knobs: Vec<_> = ui
+            .widgets
+            .iter()
+            .filter(|(_, w)| w.kind == WidgetKind::Surface && !w.hidden)
+            .filter(|(_, w)| w.background == Some(resolve(fill)))
+            .map(|(&wid, w)| (ui.absolute_frame(wid), w))
+            .filter(|(f, _)| {
+                f.width < switch.width / 2.0
+                    && f.y >= switch.y
+                    && f.y + f.height <= switch.y + switch.height
+            })
+            .collect();
+        assert_eq!(
+            knobs.len(),
+            1,
+            "{id}: one knob in the text colour on its track"
+        );
+        let (f, knob) = knobs[0];
+        assert_eq!((f.width, f.height), (12.0, 12.0), "{id}: WinUI's knob");
+        let track = ui
+            .widgets
+            .keys()
+            .map(|&wid| ui.absolute_frame(wid))
+            .find(|t| {
+                (t.width, t.height) == (40.0, 20.0)
+                    && t.x <= f.x
+                    && f.x + f.width <= t.x + t.width
+                    && t.y <= f.y
+                    && f.y + f.height <= t.y + t.height
+            })
+            .unwrap_or_else(|| panic!("{id}: a 40 by 20 track around the knob"));
+        assert_eq!(
+            f.y - track.y,
+            4.0,
+            "{id}: 4 points of track around the knob"
+        );
+        let end = if id == "on" {
+            track.x + track.width - (f.x + f.width)
+        } else {
+            f.x - track.x
+        };
+        assert_eq!(end, 4.0, "{id}: the knob 4 points from its end");
+        assert_eq!(knob.border_width, 0.0, "{id}: no border");
+        assert!(knob.shadow.is_none(), "{id}: no shadow");
+    }
+}
+
+/// A themed switch is as wide as its own track, whatever the native
+/// switch's width on the platform and the kit's control height, and is not
+/// squeezed below it; the app's own width wins.
+#[test]
+fn a_themed_switch_is_as_wide_as_its_track() {
+    use crate::theme::kit::DesignKit;
+    use crate::view::{Row, Switch};
+    for height in [24.0, 32.0, 40.0, 56.0] {
+        let theme = DesignKit::aluminium().control_height(height).build();
+        let track = theme.components.switch.rest.resolved_size(&theme);
+        let (track, tall) = (track.0.unwrap(), track.1.unwrap());
+        for platform in [Platform::MacOS, Platform::Windows, Platform::Linux] {
+            let ui = themed_app(platform, theme.clone(), || {
+                Column::new()
+                    .child(Switch::new().a11y_label("Free").test_id("free"))
+                    .child(
+                        Row::new()
+                            .width(30.0)
+                            .child(Switch::new().a11y_label("Tight").test_id("tight"))
+                            .child(Button::new("A button that is wide")),
+                    )
+                    .child(Switch::new().a11y_label("App").width(200.0).test_id("app"))
+                    .into()
+            });
+            let frame = |t: &str| ui.absolute_frame(ui.find_by_test_id(t).unwrap());
+            let name = format!("{platform:?}, control height {height}");
+            for t in ["free", "tight"] {
+                let f = frame(t);
+                assert!(
+                    (f.width - track).abs() < 0.51,
+                    "{name}, {t}: {f:?}, {track}"
+                );
+                assert!(f.height + 0.51 >= tall, "{name}, {t}: {f:?}, {tall}");
+            }
+            assert_eq!(frame("app").width, 200.0, "{name}");
+        }
     }
 }

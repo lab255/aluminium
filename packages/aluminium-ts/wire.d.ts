@@ -33,6 +33,11 @@ export type AccessibilityRole =
   | 'RadioButton'
   | 'Status';
 
+export type AlertPresentation =
+  | 'Auto'
+  | 'Native'
+  | 'InWindow';
+
 export type AppEvent =
   | { Node: {
     id: NodeId;
@@ -315,6 +320,12 @@ export type Material =
   | 'Sidebar'
   | 'Popover';
 
+export type MenuPresentation =
+  | 'Auto'
+  | 'Drawn'
+  | 'Native'
+  | 'Unknown';
+
 export type Modifiers = number;
 
 export interface MotionStyle {
@@ -351,7 +362,12 @@ export type NodeEventKind =
   | { SplitChanged: SplitChange }
   | { Navigated: string }
   | { TitleChanged: string }
-  | { Message: string };
+  | { Message: string }
+  | { LoadFailed: {
+    url: string;
+    reason: WebViewFailureReason;
+    detail: string;
+  } };
 
 export type NodeId = number;
 
@@ -580,7 +596,9 @@ export type Prop =
   | { Backdrop: boolean }
   | { Modal: boolean }
   | { FieldChrome: boolean }
-  | { Borderless: boolean };
+  | { Borderless: boolean }
+  | { MaxRestarts: number }
+  | { ScrollBars: ScrollBars };
 
 export interface RadiusScale {
   base: number;
@@ -598,6 +616,12 @@ export interface Rgba {
   b: number;
   a: number;
 }
+
+export type ScrollBars =
+  | 'Auto'
+  | 'Overlay'
+  | 'Classic'
+  | 'Unknown';
 
 export interface Shadow {
   color: ColorValue;
@@ -637,12 +661,18 @@ export interface SplitPane {
   role: PaneRole;
 }
 
+export type StandardMenuBar =
+  | 'Auto'
+  | 'None';
+
 export interface StatusColors {
   danger: string | null;
   warning: string | null;
   success: string | null;
   info: string | null;
 }
+
+export type StatusItemId = number;
 
 export interface Stroke {
   color: ColorValue;
@@ -720,7 +750,21 @@ export type Value =
   | { List: Value[] }
   | { Record: [string, Value][] };
 
+export type WebViewFailureReason =
+  | 'HostNotFound'
+  | 'Unreachable'
+  | 'TimedOut'
+  | 'Certificate'
+  | 'ProcessEnded'
+  | 'EngineUnavailable'
+  | 'Other';
+
 export type WidgetId = number;
+
+export type WindowActivation =
+  | 'Auto'
+  | 'Always'
+  | 'Never';
 
 export type WindowAppearance =
   | 'System'
@@ -731,6 +775,13 @@ export type WindowBackground =
   | 'Default'
   | { Solid: ColorValue }
   | 'Glass';
+
+export interface WindowControls {
+  resizable: boolean;
+  minimizable: boolean;
+  zoomable: boolean;
+  closable: boolean;
+}
 
 export type WindowEventKind =
   | 'CloseRequested'
@@ -756,7 +807,21 @@ export interface WindowOptions {
   style: WindowStyle;
   subtitle: string;
   autosave: string;
+  activation: WindowActivation;
+  controls: WindowControls;
+  placement: WindowPlacement;
 }
+
+export type WindowPlacement =
+  | 'Auto'
+  | 'Centered'
+  | { At: {
+    x: number;
+    y: number;
+  } }
+  | { StatusItem: {
+    id: StatusItemId;
+  } };
 
 export type WindowStyle =
   | 'Plain'

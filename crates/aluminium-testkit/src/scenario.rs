@@ -500,6 +500,20 @@ pub enum Step {
         target: Locator,
         messages: Vec<String>,
     },
+    /// The located web view has reported `count` load failures in all
+    /// ([`ScenarioTarget::web_failures`]). A real web engine reports a
+    /// failure when its load gives up, so this waits for it.
+    ExpectWebFailures { target: Locator, count: u32 },
+    /// Click `target`, then wait for the web view `web` to have reported
+    /// `count` load failures in all before the step ends (and its native
+    /// tree is compared with the reference's): for a click that makes a
+    /// real web engine fail later, as a reload of a failed address does.
+    /// The step fails if it has not by then.
+    ClickAwaitingWebFailures {
+        target: Locator,
+        web: Locator,
+        count: u32,
+    },
     /// `window` shows an alert titled `title` (an alert is not a widget,
     /// so [`Step::Expect`] cannot find it): give
     /// [`AlertResponse::Hold`] before the step that opens it
@@ -518,6 +532,18 @@ pub enum Step {
     /// label with the text, such as a list's unused empty slot, does not
     /// count.
     ExpectShown(String),
+    /// Expect widgets showing exactly this text to exist, and every one of
+    /// them to be hidden (its own state, or an ancestor's): a collapsed
+    /// sidebar, say, whose rows stay mounted.
+    ExpectHiddenText(String),
+    /// Expect a visible widget showing exactly this text in the window a
+    /// [`Step::Capture`] of this scenario would take
+    /// ([`Scenario::capture_newest_window`]).
+    ExpectCaptured(String),
+    /// Expect the window a [`Step::Capture`] of this scenario would take to
+    /// have a content size of at most this. Not exactly: a platform does not
+    /// make a window narrower than its content, which its font decides.
+    ExpectCapturedAtMost { width: f32, height: f32 },
 }
 
 /// A pointer press: WS-1D's `inspect::PointerPress`, mirrored until that
@@ -566,8 +592,8 @@ pub enum AlertResponse {
     /// Leave the alert up, unanswered, as a user who has not answered yet:
     /// it stays on screen for [`Step::ExpectAlert`] and captures, until a
     /// later armed answer completes it. Natively, AppKit holds a sheet
-    /// (`MacosTestDriver::hold_next_alert`); a driver without that hook
-    /// fails the step as a missing hook (`hold_next_alert`).
+    /// (`MacosTestDriver::hold_next_alert`), GTK its dialog, and Win32 its
+    /// task dialog (`Win32TestDriver::hold_next_alert`).
     Hold,
 }
 
@@ -690,6 +716,15 @@ impl fmt::Display for Step {
             Step::ExpectWebMessages { target, messages } => {
                 write!(f, "expect {target}'s page to have received {messages:?}")
             }
+            Step::ExpectWebFailures { target, count } => {
+                write!(f, "expect {target} to have reported {count} load failures")
+            }
+            Step::ClickAwaitingWebFailures { target, web, count } => {
+                write!(
+                    f,
+                    "click {target}, then await {count} load failures of {web}"
+                )
+            }
             Step::ExpectAlert { window, title } => {
                 write!(f, "expect an alert {title:?} in window {}", window.0)
             }
@@ -700,6 +735,14 @@ impl fmt::Display for Step {
             // goldens record.
             Step::ExpectShown(text) => {
                 write!(f, "expect {text:?} {:?}", Expect::Text(text.clone()))
+            }
+            Step::ExpectHiddenText(text) => write!(f, "expect {text:?} hidden"),
+            Step::ExpectCaptured(text) => write!(f, "expect {text:?} in the captured window"),
+            Step::ExpectCapturedAtMost { width, height } => {
+                write!(
+                    f,
+                    "expect the captured window to be at most {width}x{height}"
+                )
             }
         }
     }
@@ -716,6 +759,7 @@ pub struct Scenario {
     capabilities: Option<aluminium_core::Capabilities>,
     /// Whether the windows it captures come to rest.
     motion: Motion,
+    newest_window: bool,
 }
 
 /// Whether a window a scenario captures comes to rest
@@ -742,6 +786,7 @@ impl Scenario {
             steps: Vec::new(),
             capabilities: None,
             motion: Motion::ComesToRest,
+            newest_window: false,
         }
     }
 
@@ -750,6 +795,15 @@ impl Scenario {
     /// ([`Motion::Continuous`]).
     pub fn continuous_motion(mut self) -> Self {
         self.motion = Motion::Continuous;
+        self
+    }
+
+    /// Declare that [`capture`](Self::capture) takes the window opened last
+    /// of those still open, rather than the main window: a Settings window,
+    /// say, which is one on macOS and Windows and a dialog in the main
+    /// window under GNOME.
+    pub fn capture_newest_window(mut self) -> Self {
+        self.newest_window = true;
         self
     }
 
@@ -798,6 +852,21 @@ impl Scenario {
         self.act(target, NativeAction::Click)
     }
 
+    /// Click `target` and wait for `web` to have reported `count` load
+    /// failures ([`Step::ClickAwaitingWebFailures`]).
+    pub fn click_awaiting_web_failures(
+        self,
+        target: impl Into<Locator>,
+        web: impl Into<Locator>,
+        count: u32,
+    ) -> Self {
+        self.step(Step::ClickAwaitingWebFailures {
+            target: target.into(),
+            web: web.into(),
+            count,
+        })
+    }
+
     pub fn type_text(self, target: impl Into<Locator>, text: impl Into<String>) -> Self {
         self.act(target, NativeAction::SetText(text.into()))
     }
@@ -814,7 +883,8 @@ impl Scenario {
         self.act(target, NativeAction::SetValue(value))
     }
 
-    /// Click a number input's up (`true`) or down (`false`) arrow.
+    /// Click a number input's up (`true`) or down (`false`) arrow, or move a
+    /// slider one step, as its keys and assistive technology do.
     pub fn spin(self, target: impl Into<Locator>, up: bool) -> Self {
         self.act(target, NativeAction::Step(up))
     }
@@ -863,6 +933,28 @@ impl Scenario {
     /// ([`Step::ExpectShown`]).
     pub fn expect_shown(self, text: &str) -> Self {
         self.step(Step::ExpectShown(text.to_string()))
+    }
+
+    /// [`Step::ExpectHiddenText`].
+    pub fn expect_hidden_text(self, text: &str) -> Self {
+        self.step(Step::ExpectHiddenText(text.to_string()))
+    }
+
+    /// [`Step::ExpectCaptured`].
+    pub fn expect_captured(self, text: &str) -> Self {
+        self.step(Step::ExpectCaptured(text.to_string()))
+    }
+
+    /// [`Step::ExpectCapturedAtMost`].
+    pub fn expect_captured_at_most(self, width: f32, height: f32) -> Self {
+        self.step(Step::ExpectCapturedAtMost { width, height })
+    }
+
+    /// The window a capture of `window` takes: that one, or the one opened
+    /// last and still open ([`capture_newest_window`](Self::capture_newest_window)).
+    fn captured_window(&self, tree: &Tree, window: WindowId) -> WindowId {
+        let newest = tree.windows.iter().filter(|w| w.open).map(|w| w.id).max();
+        newest.filter(|_| self.newest_window).unwrap_or(window)
     }
 
     pub fn expect_absent(self, target: impl Into<Locator>) -> Self {
@@ -1190,6 +1282,15 @@ impl Scenario {
         })
     }
 
+    /// Expect `target` to have reported `count` load failures in all
+    /// ([`Step::ExpectWebFailures`]).
+    pub fn expect_web_failures(self, target: impl Into<Locator>, count: u32) -> Self {
+        self.step(Step::ExpectWebFailures {
+            target: target.into(),
+            count,
+        })
+    }
+
     pub fn expect_opened_urls(self, urls: &[&str]) -> Self {
         self.step(Step::ExpectOpenedUrls(
             urls.iter().map(|u| u.to_string()).collect(),
@@ -1369,10 +1470,16 @@ pub enum Field {
     /// `Surface`: the opacity the platform composites it with (the native
     /// view's alpha), two decimals.
     Opacity,
+    /// `Scroll` and `TextArea`: the scroll bar presentation the backend
+    /// was given and shows (`Auto`, `Overlay` or `Classic`). A backend
+    /// that honours neither `Overlay` nor `Classic` draws only the
+    /// platform's own bars, so there is nothing to read: its driver
+    /// target takes the reference's value.
+    ScrollBars,
 }
 
 impl Field {
-    pub const ALL: [Field; 8] = [
+    pub const ALL: [Field; 9] = [
         Field::Tooltip,
         Field::Selectable,
         Field::LineLimit,
@@ -1381,6 +1488,7 @@ impl Field {
         Field::ButtonStyle,
         Field::Indeterminate,
         Field::Opacity,
+        Field::ScrollBars,
     ];
 
     pub fn name(self) -> &'static str {
@@ -1393,6 +1501,7 @@ impl Field {
             Field::ButtonStyle => "button_style",
             Field::Indeterminate => "indeterminate",
             Field::Opacity => "opacity",
+            Field::ScrollBars => "scroll_bars",
         }
     }
 }
@@ -1482,6 +1591,14 @@ pub trait ScenarioTarget {
     fn web_messages(&self, id: WidgetId) -> Result<Vec<String>, String> {
         let _ = id;
         Err(crate::native::hooks::missing_readback_named("web_messages"))
+    }
+
+    /// How many load failures web view `id` has reported, waiting, on a
+    /// real backend, until there are `at_least` or its loads give up
+    /// ([`Step::ExpectWebFailures`]). The default cannot read them back.
+    fn web_failures(&mut self, id: WidgetId, at_least: u32) -> Result<u32, String> {
+        let _ = (id, at_least);
+        Err(crate::native::hooks::missing_readback_named("web_failures"))
     }
 
     /// The item titles of the context menu open in `window`, in order
@@ -1849,6 +1966,25 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
                     .resolve_action(&tree, action)
                     .and_then(|(id, action)| target.perform(id, &action))
             }
+            Step::ClickAwaitingWebFailures {
+                target: locator,
+                web,
+                count,
+            } => (|| {
+                let tree = target.tree();
+                let (id, action) = locator.resolve_action(&tree, &NativeAction::Click)?;
+                target.perform(id, &action)?;
+                let web = web.resolve(&target.tree())?;
+                let have = target.web_failures(web, *count)?;
+                if have == *count {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "expected {web} to have reported {count} load failures after the \
+                         click, but it has {have}"
+                    ))
+                }
+            })(),
             Step::Window { window, action } => target.window_action(*window, action),
             Step::Wait { ms } => {
                 target.wait(*ms);
@@ -2055,14 +2191,7 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
             })(),
             Step::ExpectShown(text) => {
                 let tree = target.tree();
-                let showing: Vec<WidgetId> = tree
-                    .nodes
-                    .iter()
-                    .filter(|n| {
-                        n.state.as_ref().and_then(|s| s.text.as_deref()) == Some(text.as_str())
-                    })
-                    .map(|n| n.id)
-                    .collect();
+                let showing = tree.showing(text);
                 if showing.is_empty() {
                     Err(format!(
                         "no widget matches {}",
@@ -2110,6 +2239,20 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
                 } else {
                     Err(format!(
                         "expected {id}'s page to have received {messages:?}, but it has {have:?}"
+                    ))
+                }
+            })(),
+            Step::ExpectWebFailures {
+                target: locator,
+                count,
+            } => (|| {
+                let id = locator.resolve(&target.tree())?;
+                let have = target.web_failures(id, *count)?;
+                if have == *count {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "expected {id} to have reported {count} load failures, but it has {have}"
                     ))
                 }
             })(),
@@ -2224,8 +2367,57 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
             Step::A11y { name } => target.a11y().map(|dump| {
                 report.a11y.push((name.clone(), dump));
             }),
+            Step::ExpectHiddenText(text) => {
+                let tree = target.tree();
+                let showing = tree.showing(text);
+                let visible: Vec<_> = showing
+                    .iter()
+                    .filter(|id| !tree.effectively_hidden(**id))
+                    .collect();
+                if showing.is_empty() {
+                    Err(format!(
+                        "no widget matches {}",
+                        Locator::text(text.as_str())
+                    ))
+                } else if !visible.is_empty() {
+                    Err(format!(
+                        "expected {text:?} hidden, but it shows: {visible:?}"
+                    ))
+                } else {
+                    Ok(())
+                }
+            }
+            Step::ExpectCaptured(text) => {
+                let tree = target.tree();
+                let window = scenario.captured_window(&tree, MAIN_WINDOW);
+                let shown = tree
+                    .showing(text)
+                    .into_iter()
+                    .any(|id| !tree.effectively_hidden(id) && tree.window_of(id) == Some(window));
+                if shown {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "window {}, which the capture takes, does not show {text:?}",
+                        window.0
+                    ))
+                }
+            }
+            Step::ExpectCapturedAtMost { width, height } => {
+                let tree = target.tree();
+                let window = scenario.captured_window(&tree, MAIN_WINDOW);
+                match tree.windows.iter().find(|w| w.id == window) {
+                    None => Err(format!("there is no window {} to capture", window.0)),
+                    Some(w) if w.width > width + 0.5 || w.height > height + 0.5 => Err(format!(
+                        "window {}, which the capture takes, is {}x{}, more than {width}x{height}",
+                        window.0, w.width, w.height
+                    )),
+                    Some(_) => Ok(()),
+                }
+            }
             Step::Capture { name, window } => {
                 let tree = target.tree();
+                let window = &scenario.captured_window(&tree, *window);
                 match tree.windows.iter().find(|w| w.id == *window) {
                     None => Err(format!("there is no window {} to capture", window.0)),
                     Some(w) if !w.verified => Err(format!(

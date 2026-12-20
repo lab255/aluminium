@@ -1,0 +1,21 @@
+platform accent #007AFF
+window 2 "General" 600x480
+  Scroll #64 [0,0 600x480]
+    Surface #65 [20,20 560x122]
+    Surface #66 [20,20 0x0] hidden
+    Label #67 "Default folder" [20,20 0x0] hidden
+    Label #68 "Default folder" [32,20 0x0] hidden
+    Label #69 "Default folder" [30,32 87x16]
+    Select #70 [467,28 101x24] selected=0
+    Divider #71 [32,60 548x1]
+    Surface #72 [20,20 0x0] hidden
+    Label #73 "Sort notes by" [20,20 0x0] hidden
+    Label #74 "Sort notes by" [32,61 0x0] hidden
+    Label #75 "Sort notes by" [30,73 86x16]
+    Select #76 [439,69 129x24] selected=0
+    Divider #77 [32,101 548x1]
+    Surface #78 [20,20 0x0] hidden
+    Label #79 "Confirm before deleting" [20,20 0x0] hidden
+    Label #80 "Confirm before deleting" [32,102 0x0] hidden
+    Label #81 "Confirm before deleting" [30,114 148x16]
+    Switch #82 [514,110 54x24] checked

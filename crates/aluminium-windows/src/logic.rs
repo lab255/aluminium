@@ -556,6 +556,54 @@ pub(crate) fn lerp_u8(a: u8, b: u8, p: f32) -> u8 {
         .clamp(0.0, 255.0) as u8
 }
 
+/// A new window's measuring DPI and the backing scale its creation still
+/// owes the core, given the DPI it was created at and the one it has once
+/// placed. A placement on a display of another DPI already reported its
+/// scale (`WM_DPICHANGED`, during the placement): the window measures at
+/// the display's DPI and nothing older is reported after it. Otherwise a
+/// scale other than 1 is reported once, as the contract asks.
+pub(crate) fn creation_scale(created_dpi: u32, placed_dpi: u32) -> (u32, Option<f32>) {
+    let report = (placed_dpi == created_dpi && placed_dpi != 96).then(|| placed_dpi as f32 / 96.0);
+    (placed_dpi, report)
+}
+
+/// The top of a window's visible frame after it grew to `height` (its menu
+/// bar attached), given its top before and the work area's `(top,
+/// bottom)`: where it was, unless it was inside the work area and now
+/// reaches past its bottom; then up by as much, never above its top.
+pub(crate) fn grown_top(top: i32, bottom_before: i32, height: i32, work: (i32, i32)) -> i32 {
+    let (work_top, work_bottom) = work;
+    if bottom_before > work_bottom || top + height <= work_bottom {
+        return top;
+    }
+    (work_bottom - height).max(work_top).min(top)
+}
+
+/// A rectangle in screen pixels: `(left, top, right, bottom)`.
+pub(crate) type PxRect = (i32, i32, i32, i32);
+
+/// Where a status item's popover window's visible frame goes, `size`
+/// pixels, for the tray icon at `icon` on a monitor whose whole area is
+/// `monitor` and whose work area is `work`: its left edge at the icon's,
+/// above the icon when the icon is in the monitor's lower half (a taskbar
+/// at the bottom), below it otherwise, and then inside the work area (a
+/// window larger than it keeps its top-left corner there). A taskbar at
+/// the left or right edge puts the window beside it, by the same clamp.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn status_popover_origin(
+    icon: PxRect,
+    size: (i32, i32),
+    monitor: PxRect,
+    work: PxRect,
+) -> (i32, i32) {
+    let (w, h) = size;
+    let lower_half = icon.1 + icon.3 > monitor.1 + monitor.3;
+    let y = if lower_half { icon.1 - h } else { icon.3 };
+    let x = icon.0.min(work.2 - w).max(work.0);
+    let y = y.min(work.3 - h).max(work.1);
+    (x, y)
+}
+
 /// `NumberInput` cases shared by the reference-backend comparisons here and
 /// in the native tests: a typed value, the range and the step.
 #[cfg(test)]
@@ -574,6 +622,97 @@ pub(crate) const NUMBER_CASES: [(f64, f64, f64, f64); 10] = [
 
 #[cfg(test)]
 mod tests {
+    /// A status item's popover sits on the taskbar's side of the work area,
+    /// its left edge at the icon's, wherever the taskbar is.
+    #[test]
+    fn a_status_popover_hangs_from_its_tray_icon_inside_the_work_area() {
+        use super::status_popover_origin as origin;
+        let monitor = (0, 0, 1920, 1080);
+        let size = (320, 240);
+        // Taskbar at the bottom, 48 px: above the icon, at the work area's
+        // bottom edge.
+        let work = (0, 0, 1920, 1032);
+        assert_eq!(
+            origin((1500, 1040, 1524, 1064), size, monitor, work),
+            (1500, 792)
+        );
+        // An icon near the right edge: kept inside.
+        assert_eq!(
+            origin((1880, 1040, 1904, 1064), size, monitor, work),
+            (1600, 792)
+        );
+        // Taskbar at the top: below the icon.
+        let work = (0, 48, 1920, 1080);
+        assert_eq!(
+            origin((1500, 12, 1524, 36), size, monitor, work),
+            (1500, 48)
+        );
+        // Taskbar at the right edge: beside it, at the icon's height.
+        let work = (0, 0, 1872, 1080);
+        assert_eq!(
+            origin((1884, 900, 1908, 924), size, monitor, work),
+            (1552, 660)
+        );
+        assert_eq!(
+            origin((1884, 100, 1908, 124), size, monitor, work),
+            (1552, 124)
+        );
+        // A second monitor to the left, with negative coordinates.
+        let (monitor, work) = ((-1280, 0, 0, 1024), (-1280, 0, 0, 976));
+        assert_eq!(
+            origin((-200, 984, -176, 1008), size, monitor, work),
+            (-320, 736)
+        );
+        // A window larger than the work area keeps its top-left corner in.
+        let work = (0, 0, 1920, 1032);
+        assert_eq!(
+            origin(
+                (1500, 1040, 1524, 1064),
+                (2000, 1200),
+                monitor_of(work),
+                work
+            ),
+            (0, 0)
+        );
+    }
+
+    fn monitor_of(work: super::PxRect) -> super::PxRect {
+        (work.0, work.1, work.2, work.3 + 48)
+    }
+
+    /// Placed on a display of another DPI during creation: the scale the
+    /// placement reported is the last word, and the window measures at
+    /// the display's DPI (not the DPI it was created at).
+    #[test]
+    fn a_window_placed_on_another_dpi_keeps_the_placed_scale() {
+        use super::creation_scale;
+        assert_eq!(creation_scale(144, 96), (96, None), "150% to 100%");
+        assert_eq!(creation_scale(96, 144), (144, None), "100% to 150%");
+        assert_eq!(creation_scale(120, 144), (144, None), "125% to 150%");
+        assert_eq!(
+            creation_scale(144, 144),
+            (144, Some(1.5)),
+            "stayed: reported"
+        );
+        assert_eq!(creation_scale(96, 96), (96, None), "1: nothing to report");
+    }
+
+    /// A window placed flush with the work area's bottom stays inside it
+    /// when its menu bar attaches after it was placed (startup).
+    #[test]
+    fn a_window_growing_for_its_menu_bar_stays_in_the_work_area() {
+        use super::grown_top;
+        let work = (0, 1000);
+        // Flush at the bottom, 300 tall; the bar adds 20.
+        assert_eq!(grown_top(700, 1000, 320, work), 680);
+        // Room below: where it was.
+        assert_eq!(grown_top(100, 400, 320, work), 100);
+        // Already past the bottom (the user's own doing): left alone.
+        assert_eq!(grown_top(800, 1100, 320, work), 800);
+        // Taller than the work area: its top at the work area's.
+        assert_eq!(grown_top(0, 990, 1200, work), 0);
+    }
+
     #[test]
     fn a_destructive_alert_button_is_never_the_default() {
         use aluminium_core::protocol::ButtonRole::{Cancel, Default, Destructive, Normal};

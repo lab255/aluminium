@@ -7,6 +7,7 @@ use crate::components::Page;
 use crate::headless::HeadlessUi;
 use crate::protocol::{Rect, WidgetKind};
 use crate::reactive::signal;
+use crate::theme::Theme;
 use crate::view::{Column, Row, Text, View};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -264,4 +265,142 @@ fn a_progress_view_is_inline_or_labelled() {
         tree.contains(r#"progress "Connecting" value=indeterminate"#),
         "{tree}"
     );
+}
+
+/// R5-W9: under Fluent a banner is WinUI's InfoBar: the severity's glyph at
+/// the leading edge (a different drawing per severity, so they stay apart
+/// in high contrast, where every severity colour is the text colour), the
+/// card stroke as its border, and a close glyph named by the dismiss title.
+#[test]
+fn a_fluent_banner_is_an_info_bar() {
+    use crate::theme::{Color, ColorToken as T, Contrast};
+    let group_border = crate::protocol::Rgba::rgb(9, 8, 7);
+    for contrast in [Contrast::Standard, Contrast::High] {
+        let theme = Theme::fluent()
+            .with_contrast(contrast)
+            .with_color(T::GroupBorder, Color::Rgba(group_border));
+        let mut paths = Vec::new();
+        for severity in [
+            Severity::Info,
+            Severity::Success,
+            Severity::Warning,
+            Severity::Error,
+        ] {
+            let open = signal(true);
+            let mut ui = run(theme.clone(), 480.0, 200.0, move || -> View {
+                crate::view::show(
+                    move || open.get(),
+                    move || {
+                        Banner::new(severity, "Title")
+                            .message("The message.")
+                            .test_id("b")
+                            .on_dismiss(move || open.set(false))
+                            .into()
+                    },
+                )
+            });
+            let what = format!("{contrast:?} {severity:?}");
+            let banner = tagged(&ui, tags::BANNER)[0];
+            let icon = tagged(&ui, tags::BANNER_ICON);
+            assert_eq!(icon.len(), 1, "{what}");
+            let glyph = ui
+                .widgets
+                .iter()
+                .find(|(id, w)| {
+                    w.path.is_some() && {
+                        let f = ui.absolute_frame(**id);
+                        let i = ui.absolute_frame(icon[0]);
+                        f.x >= i.x && f.y >= i.y && f.x < i.x + i.width.max(1.0)
+                    }
+                })
+                .map(|(_, w)| w.path.clone())
+                .expect("the glyph's drawing");
+            paths.push(glyph);
+            let title = frame_of(&ui, "Title");
+            assert!(ui.absolute_frame(icon[0]).x < title.x, "{what}: leads");
+            if contrast == Contrast::Standard {
+                assert_eq!(
+                    ui.widgets[&banner].border_color,
+                    Some(group_border),
+                    "{what}: the card stroke"
+                );
+            }
+            assert!(
+                !ui.has_text("Dismiss"),
+                "{what}: a glyph, not a titled button"
+            );
+            let close = ui.find_by_test_id("b.dismiss").expect("the close glyph");
+            assert_eq!(ui.widgets[&close].a11y_label.as_deref(), Some("Dismiss"));
+            ui.click_id(close);
+            assert!(!ui.has_text("Title"), "{what}: dismissed");
+        }
+        for (i, a) in paths.iter().enumerate() {
+            for b in &paths[i + 1..] {
+                assert_ne!(a, b, "{contrast:?}: each severity has its own glyph");
+            }
+        }
+    }
+}
+
+/// The standard anatomy is unchanged: no glyph unless the app gives one,
+/// and a titled dismiss button.
+#[test]
+fn a_standard_banner_keeps_its_titled_dismiss_button() {
+    for theme in [Theme::macos(), Theme::adwaita()] {
+        let ui = run(theme, 480.0, 200.0, || -> View {
+            Banner::new(Severity::Warning, "Title")
+                .test_id("b")
+                .on_dismiss(|| {})
+                .into()
+        });
+        assert!(tagged(&ui, tags::BANNER_ICON).is_empty());
+        let close = ui.find_by_test_id("b.dismiss").expect("the dismiss button");
+        assert_eq!(ui.widgets[&close].text, "Dismiss");
+    }
+}
+
+/// An InfoBar's colour and glyph are hidden from assistive technology, so
+/// its severity is the group's description: an Error banner and an Info
+/// banner with the same title read differently, and an app's own label
+/// replaces the English name (review r1 #7).
+#[test]
+fn an_info_bars_severity_reaches_accessibility() {
+    let tree = |severity: Severity, label: Option<&'static str>| {
+        let ui = run(Theme::fluent(), 480.0, 200.0, move || -> View {
+            let banner = Banner::new(severity, "Sync paused");
+            match label {
+                Some(l) => banner.severity_label(l).into(),
+                None => banner.into(),
+            }
+        });
+        ui.a11y_tree()
+    };
+    let (error, info) = (tree(Severity::Error, None), tree(Severity::Info, None));
+    assert_ne!(error, info);
+    assert!(error.contains("Error"), "{error}");
+    assert!(info.contains("Information"), "{info}");
+    let own = tree(Severity::Error, Some("Fehler"));
+    assert!(own.contains("Fehler") && !own.contains("Error"), "{own}");
+}
+
+/// A banner follows a kit switched at run time (the theme playground's):
+/// the InfoBar under Fluent, the standard banner after (review r1 minor).
+#[test]
+fn a_banner_follows_a_live_kit_switch() {
+    use crate::theme::ThemeScope;
+    let theme = signal(Theme::fluent());
+    let mut ui = run(Theme::fluent(), 480.0, 200.0, move || -> View {
+        ThemeScope::new(theme, Banner::new(Severity::Warning, "Offline")).into()
+    });
+    assert_eq!(tagged(&ui, tags::BANNER_ICON).len(), 1, "an InfoBar");
+    theme.set(Theme::aluminium());
+    ui.flush();
+    assert_eq!(tagged(&ui, tags::BANNER).len(), 1);
+    assert!(
+        tagged(&ui, tags::BANNER_ICON).is_empty(),
+        "the standard banner"
+    );
+    theme.set(Theme::fluent());
+    ui.flush();
+    assert_eq!(tagged(&ui, tags::BANNER_ICON).len(), 1, "an InfoBar again");
 }

@@ -341,7 +341,7 @@ fn render_icon(shared: &Shared, icon: Icon) -> HICON {
             shared,
             hdc,
             &rect,
-            Rgba::new(0, 0, 0, 0),
+            None,
             Some(&path),
             None,
             Some((ink, stroke, LineCap::Round, LineJoin::Round)),
@@ -781,6 +781,143 @@ pub(super) fn callback_target(shared: &Shared, id: StatusItemId) -> Option<(HWND
     tray.items
         .get(&id)
         .map(|e| (tray.owner, e.icon_id, CALLBACK))
+}
+
+// ---------------------------------------------------------------------------
+// A status item's popover window (`WindowPlacement::StatusItem`)
+// ---------------------------------------------------------------------------
+
+/// Place a status item's popover window `hwnd` at item `id`'s tray icon
+/// (`logic::status_popover_origin`), once: `Centered` where the shell does
+/// not say where the icon is (removed, never added, or in a shell without
+/// a notification area).
+pub(super) fn place_popover(shared: &Rc<Shared>, hwnd: HWND, id: StatusItemId) {
+    use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromRect, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
+    use windows::Win32::UI::Shell::{Shell_NotifyIconGetRect, NOTIFYICONIDENTIFIER};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowRect, SetWindowPos, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+    };
+    let icon = {
+        let tray = shared.appliance.tray.borrow();
+        tray.items
+            .get(&id)
+            .filter(|item| item.added)
+            .map(|item| (tray.owner, item.icon_id))
+    };
+    let at = icon.and_then(|(owner, uid)| {
+        let identifier = NOTIFYICONIDENTIFIER {
+            cbSize: std::mem::size_of::<NOTIFYICONIDENTIFIER>() as u32,
+            hWnd: owner,
+            uID: uid,
+            ..Default::default()
+        };
+        // SAFETY: a local identifier of the right size, for our own icon.
+        let rect = unsafe { Shell_NotifyIconGetRect(&identifier) }.ok()?;
+        (rect.right > rect.left).then_some(rect)
+    });
+    let Some(icon) = at else {
+        super::dispatch::place_window(
+            hwnd,
+            aluminium_core::protocol::WindowPlacement::Centered,
+            HWND::default(),
+        );
+        return;
+    };
+    // SAFETY: plain queries on a live window and a monitor; every out
+    // pointer is a local of the right size.
+    unsafe {
+        let monitor = MonitorFromRect(&icon, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(monitor, &mut info).as_bool() {
+            return;
+        }
+        let mut window = RECT::default();
+        let _ = GetWindowRect(hwnd, &mut window);
+        // The frame the user sees: the extended bounds, without the
+        // invisible resize borders.
+        let mut visible = window;
+        if DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            &mut visible as *mut RECT as *mut c_void,
+            std::mem::size_of::<RECT>() as u32,
+        )
+        .is_err()
+            || visible.right <= visible.left
+        {
+            visible = window;
+        }
+        let rect = |r: RECT| (r.left, r.top, r.right, r.bottom);
+        let (x, y) = crate::logic::status_popover_origin(
+            rect(icon),
+            (visible.right - visible.left, visible.bottom - visible.top),
+            rect(info.rcMonitor),
+            rect(info.rcWork),
+        );
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            x - (visible.left - window.left),
+            y - (visible.top - window.top),
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+}
+
+/// Posted to a status item's popover window when it loses activation, so
+/// the close request goes once the current work is done.
+pub(super) fn popover_deactivated_message() -> u32 {
+    static ID: OnceLock<u32> = OnceLock::new();
+    // SAFETY: a static NUL-terminated name.
+    *ID.get_or_init(|| unsafe { RegisterWindowMessageW(w!("Aluminium.StatusPopoverDeactivated")) })
+}
+
+/// `WM_ACTIVATE` with `WA_INACTIVE` on window `hwnd`: a status item's
+/// popover asks to close (the core closes it when its dismissal takes a
+/// click outside), from the loop.
+pub(super) fn window_deactivated(shared: &Shared, hwnd: HWND) {
+    let popover = shared.state.borrow().windows.values().any(|w| {
+        w.hwnd == hwnd
+            && matches!(
+                w.placement.0,
+                aluminium_core::protocol::WindowPlacement::StatusItem { .. }
+            )
+    });
+    let message = popover_deactivated_message();
+    if popover && message != 0 {
+        // SAFETY: a post to a live window of this thread.
+        unsafe {
+            let _ = PostMessageW(Some(hwnd), message, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+/// The posted message: still open and still not active, it asks to close.
+pub(super) fn on_popover_deactivated(shared: &Rc<Shared>, hwnd: HWND) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    let id = shared
+        .state
+        .borrow()
+        .window_ids
+        .get(&super::util::key(hwnd))
+        .copied();
+    // Active again by now (a bounce), it stays. Another window of the app
+    // (this thread's active window) or of another app (the foreground
+    // one) has the keyboard: it goes.
+    // SAFETY: plain queries.
+    let active = unsafe { GetActiveWindow() == hwnd && GetForegroundWindow() == hwnd };
+    if let (Some(window), false) = (id, active) {
+        dispatch_event(shared, Event::WindowCloseRequested { window });
+    }
 }
 
 #[cfg(test)]

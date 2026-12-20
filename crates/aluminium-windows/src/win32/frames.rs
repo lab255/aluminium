@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use aluminium_core::protocol::{NativeParent, Rect, Size, WidgetId, WidgetKind};
+use aluminium_core::protocol::{NativeGeometry, NativeParent, Rect, Size, WidgetId, WidgetKind};
 
 use super::images::refresh_image;
 use super::state::Shared;
@@ -18,6 +18,23 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetWindowPos, SB_VERT, SCROLLINFO, SIF_PAGE, SIF_POS, SIF_RANGE, SWP_NOACTIVATE, SWP_NOZORDER,
     SW_ERASE, SW_INVALIDATE, SW_SCROLLCHILDREN,
 };
+
+/// The core's questions about native widgets ([`NativeGeometry`]).
+pub(super) struct Win32Geometry(pub(super) std::rc::Weak<Shared>);
+
+impl NativeGeometry for Win32Geometry {
+    /// A scroll view's offset: Win32 scrolls only vertically, by
+    /// `ScrollData::offset_px` device pixels, converted at its window's DPI
+    /// to logical points (`y` down, as the core's).
+    fn scroll_offset(&self, scroll: WidgetId) -> Option<(f32, f32)> {
+        let shared = self.0.upgrade()?;
+        let st = shared.state.try_borrow().ok()?;
+        let w = st.widgets.get(&scroll.0)?;
+        let offset_px = w.scroll.as_ref()?.offset_px;
+        let dpi = st.windows.get(&w.window.0).map_or(96, |d| d.dpi);
+        Some((0.0, to_pt(offset_px, dpi)))
+    }
+}
 
 /// Record a widget's frame (logical points). The native window moves when
 /// the batch ends, in [`flush_frames`], together with every other frame the
@@ -44,6 +61,35 @@ struct Move {
     hwnd: HWND,
     parent: HWND,
     rect: (i32, i32, i32, i32),
+    /// Where the window was, in its parent's pixels.
+    was: Option<(i32, i32, i32, i32)>,
+}
+
+/// Where `hwnd` is in `parent`'s client pixels.
+fn rect_in_parent(hwnd: HWND, parent: HWND) -> Option<(i32, i32, i32, i32)> {
+    let mut r = windows::Win32::Foundation::RECT::default();
+    // SAFETY: plain queries on live windows; the points are valid for
+    // writes.
+    unsafe {
+        windows::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut r).ok()?;
+        let mut corners = [
+            windows::Win32::Foundation::POINT {
+                x: r.left,
+                y: r.top,
+            },
+            windows::Win32::Foundation::POINT {
+                x: r.right,
+                y: r.bottom,
+            },
+        ];
+        windows::Win32::Graphics::Gdi::MapWindowPoints(None, Some(parent), &mut corners);
+        Some((
+            corners[0].x,
+            corners[0].y,
+            corners[1].x - corners[0].x,
+            corners[1].y - corners[0].y,
+        ))
+    }
 }
 
 /// Move every widget whose frame changed since the last flush. Siblings
@@ -63,9 +109,13 @@ pub(super) fn flush_frames(shared: &Rc<Shared>) {
                 let w = st.widgets.get(&id.0)?;
                 let dpi = st.windows.get(&w.window.0).map(|d| d.dpi).unwrap_or(96);
                 // Frames inside a scroll are relative to the (unscrolled)
-                // content origin; subtract the parent's current offset.
+                // content origin; subtract the parent's current offset. A
+                // window's content starts below its command bar.
                 let (parent, scroll_offset_px) = match w.parent {
-                    NativeParent::Window(win) => (st.windows.get(&win.0)?.hwnd, 0),
+                    NativeParent::Window(win) => (
+                        st.windows.get(&win.0)?.hwnd,
+                        -super::command_bar::content_top_px(&st, win),
+                    ),
                     NativeParent::SurfaceContent(s) => (st.widgets.get(&s.0)?.hwnd, 0),
                     NativeParent::ScrollContent(s) => {
                         let p = st.widgets.get(&s.0)?;
@@ -86,15 +136,18 @@ pub(super) fn flush_frames(shared: &Rc<Shared>) {
                 } else {
                     frame.height
                 };
+                let (y, height) =
+                    inside_field_chrome(&st, w, to_px(frame.y, dpi), to_px(height, dpi), dpi);
                 Some(Move {
                     id,
                     hwnd: w.hwnd,
+                    was: w.backdrop.then(|| rect_in_parent(w.hwnd, parent)).flatten(),
                     parent,
                     rect: (
                         to_px(frame.x, dpi),
-                        to_px(frame.y, dpi) - scroll_offset_px,
+                        y - scroll_offset_px,
                         to_px(frame.width, dpi),
-                        to_px(height, dpi),
+                        height,
                     ),
                 })
             })
@@ -112,8 +165,41 @@ pub(super) fn flush_frames(shared: &Rc<Shared>) {
         defer_moves(&group);
     }
     for m in &moves {
-        after_move(shared, m.id, m.hwnd);
+        after_move(shared, m.id, m.hwnd, m.was);
     }
+}
+
+/// An editor's rows (`y`, `height`, pixels in its parent) kept inside its
+/// field chrome's border and bottom stroke: the chrome draws them, and the
+/// editor's window would cover them (WS-5 R5-W3: Fluent's chrome has no
+/// vertical padding, so the editor is as tall as the field). Anything
+/// else is unchanged.
+fn inside_field_chrome(
+    st: &super::state::State,
+    w: &super::state::WidgetData,
+    y: i32,
+    height: i32,
+    dpi: u32,
+) -> (i32, i32) {
+    let NativeParent::SurfaceContent(s) = w.parent else {
+        return (y, height);
+    };
+    let Some(chrome) = st.widgets.get(&s.0).filter(|c| c.field_chrome) else {
+        return (y, height);
+    };
+    let Some((_, border)) = super::behind::border(chrome, dpi) else {
+        return (y, height);
+    };
+    let top = border.round() as i32;
+    // Room for the focused 2-point stroke.
+    let bottom = top.max((2.0 * dpi as f32 / 96.0).round() as i32);
+    let field = to_px(chrome.frame.height, dpi);
+    let from = y.max(top);
+    let to = (y + height).min(field - bottom);
+    if to <= from {
+        return (y, height);
+    }
+    (from, to - from)
 }
 
 /// Move one parent's children in a single deferred pass, falling back to
@@ -148,12 +234,25 @@ fn defer_moves(group: &[&Move]) {
 }
 
 /// Kind-specific work after a widget's native window moved.
-fn after_move(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND) {
+fn after_move(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, was: Option<(i32, i32, i32, i32)>) {
     super::draw::shadow_changed(&shared.state.borrow(), id.0);
+    {
+        let mut st = shared.state.borrow_mut();
+        super::behind::changed(&mut st, Some(id));
+    }
     let Some(kind) = shared.state.borrow().widgets.get(&id.0).map(|w| w.kind) else {
         return;
     };
     match kind {
+        // It paints what is behind it, which is another part now. Windows
+        // would move the old picture along.
+        WidgetKind::Surface | WidgetKind::Shape => {
+            // SAFETY: hwnd is a live window of this thread.
+            unsafe {
+                let _ = windows::Win32::Graphics::Gdi::InvalidateRect(Some(hwnd), None, false);
+            }
+            super::behind::repaint_over(&shared.state.borrow(), id, was);
+        }
         WidgetKind::Scroll => update_scroll_metrics(shared, id),
         // Re-render only when the frame's pixel size actually changed (a
         // pure move keeps the bitmap).
@@ -229,34 +328,32 @@ pub(super) fn snapshot_scroll(shared: &Rc<Shared>, id: WidgetId) -> Option<(i32,
     ))
 }
 
-/// Publish a scroll widget's range/page/pos to its scroll bar and re-clamp
+/// Publish a scroll widget's range/page/pos to its overlay scroll bar and re-clamp
 /// the offset when the content or viewport shrank.
 pub(super) fn update_scroll_metrics(shared: &Rc<Shared>, id: WidgetId) {
     let Some((offset, _line, viewport, max_off)) = snapshot_scroll(shared, id) else {
         return;
     };
-    let hwnd = {
-        let st = shared.state.borrow();
-        match st.widgets.get(&id.0) {
-            Some(w) => w.hwnd,
-            None => return,
+    if let Some(hwnd) = classic_bar(shared, id) {
+        let content = viewport + max_off; // == content_px when it overflows
+        let si = SCROLLINFO {
+            cbSize: std::mem::size_of::<SCROLLINFO>() as u32,
+            fMask: SIF_RANGE | SIF_PAGE | SIF_POS,
+            nMin: 0,
+            nMax: content.max(1) - 1,
+            nPage: viewport.max(0) as u32,
+            nPos: offset,
+            nTrackPos: 0,
+        };
+        // SAFETY: si is valid; the bar hides itself when the page covers
+        // the range. Raises no core-visible events.
+        unsafe {
+            SetScrollInfo(hwnd, SB_VERT, &si, true);
         }
-    };
-    let content = viewport + max_off; // == content_px when it overflows
-    let si = SCROLLINFO {
-        cbSize: std::mem::size_of::<SCROLLINFO>() as u32,
-        fMask: SIF_RANGE | SIF_PAGE | SIF_POS,
-        nMin: 0,
-        nMax: content.max(1) - 1,
-        nPage: viewport.max(0) as u32,
-        nPos: offset,
-        nTrackPos: 0,
-    };
-    // SAFETY: si is valid; the bar hides itself when the page covers the
-    // range. Raises no core-visible events.
-    unsafe {
-        SetScrollInfo(hwnd, SB_VERT, &si, true);
     }
+    // The drawn overlay bar (`overlay_scroll.rs`) shows the new range
+    // (nothing for a classic bar).
+    super::overlay_scroll::update(shared, id);
     if offset > max_off {
         scroll_to(shared, id, max_off);
     }
@@ -299,16 +396,33 @@ pub(super) fn scroll_to(shared: &Rc<Shared>, id: WidgetId, target_px: i32) {
             sc.offset_px = new;
         }
     }
-    let si = SCROLLINFO {
-        cbSize: std::mem::size_of::<SCROLLINFO>() as u32,
-        fMask: SIF_POS,
-        nPos: new,
-        ..Default::default()
-    };
-    // SAFETY: si is valid.
-    unsafe {
-        SetScrollInfo(hwnd, SB_VERT, &si, true);
+    super::behind::changed(&mut shared.state.borrow_mut(), Some(id));
+    if !shared.dispatching.get() {
+        super::behind::refresh(shared); // the wheel or the bar: no batch
     }
+    if let Some(hwnd) = classic_bar(shared, id) {
+        let si = SCROLLINFO {
+            cbSize: std::mem::size_of::<SCROLLINFO>() as u32,
+            fMask: SIF_POS,
+            nPos: new,
+            ..Default::default()
+        };
+        // SAFETY: si is valid.
+        unsafe {
+            SetScrollInfo(hwnd, SB_VERT, &si, true);
+        }
+    }
+    super::overlay_scroll::update(shared, id);
+}
+
+/// The window of scroll view `id` when it shows the classic bar
+/// (`ScrollBars::Classic`).
+fn classic_bar(shared: &Shared, id: WidgetId) -> Option<HWND> {
+    let st = shared.state.borrow();
+    st.widgets
+        .get(&id.0)
+        .filter(|w| w.classic_bars)
+        .map(|w| w.hwnd)
 }
 
 /// `ScrollToVisible { id }`, applied after the batch: scroll every scroll
@@ -354,6 +468,13 @@ pub(super) fn scroll_to_visible(shared: &Rc<Shared>, id: WidgetId) {
                 let Some(w) = st.widgets.get(&surface.0) else {
                     return;
                 };
+                if w.field_chrome {
+                    // An editor in a field's chrome: the whole field comes
+                    // into view, its border and bottom stroke too, not only
+                    // the editor's text box (R5-W1).
+                    top = top.min(0.0);
+                    bottom = bottom.max(w.frame.height);
+                }
                 top += w.frame.y;
                 bottom += w.frame.y;
                 parent = w.parent;

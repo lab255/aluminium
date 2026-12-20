@@ -26,19 +26,30 @@ use aluminium_core::protocol::{Event, TextEdit, WidgetId, WidgetKind};
 
 use super::comctl::comctl32;
 use super::dispatch::dispatch_event;
-use super::procs::{guarded, panicked};
+use super::procs::{guarded, panicked, usable};
 use super::state::Shared;
 use super::widgets::{commit_number_edit, get_window_text};
 
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    ClientToScreen, FillRect, GetDC, GetSysColorBrush, GetTextMetricsW, GetWindowDC, ReleaseDC,
+    SelectObject, COLOR_WINDOW, HBRUSH, HGDIOBJ, TEXTMETRICW,
+};
+use windows::Win32::UI::Controls::{EM_REPLACESEL, EM_UNDO};
 use windows::Win32::UI::Input::Ime::{GCS_COMPSTR, GCS_RESULTSTR};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, VK_CONTROL, VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN, VK_SHIFT,
+    GetKeyState, IsWindowEnabled, VK_CONTROL, VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::Shell::SUBCLASSPROC;
 use windows::Win32::UI::WindowsAndMessaging::{
-    DLGC_WANTMESSAGE, MSG, WM_CHAR, WM_GETDLGCODE, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
-    WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_NCDESTROY,
+    GetClientRect, GetParent, GetWindowLongPtrW, GetWindowRect, SendMessageW, SetWindowPos,
+    DLGC_WANTMESSAGE, ES_MULTILINE, GWL_STYLE, HTBORDER, HTCLIENT, HTNOWHERE, MSG,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WM_CHAR, WM_CLEAR,
+    WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_CUT, WM_ENABLE, WM_GETDLGCODE, WM_GETFONT,
+    WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KILLFOCUS,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCDESTROY,
+    WM_NCHITTEST, WM_NCPAINT, WM_PAINT, WM_PASTE, WM_PRINTCLIENT, WM_SETFOCUS, WM_SETFONT,
+    WM_SETTEXT, WM_SIZE, WM_UNDO, WM_VSCROLL,
 };
 
 /// Whether widget `id`'s input method has marked text.
@@ -136,7 +147,101 @@ unsafe fn edit_subclass(
             OnEnter::Run(f) => Some(f),
             OnEnter::Stock => None,
         };
-        match msg {
+        let result = match msg {
+            // An assistive app's edit (or one still queued) in a window an
+            // alert disabled. The backend's own come under `suppress`, and
+            // what the input method commits is from before the alert.
+            WM_KEYDOWN | WM_SETTEXT | EM_REPLACESEL | WM_CHAR | WM_PASTE | WM_CUT | WM_CLEAR
+            | WM_UNDO | EM_UNDO
+                if !usable(hwnd)
+                    && shared
+                        .as_deref()
+                        .is_some_and(|s| s.suppress.get() == 0 && !is_composing(s, id)) =>
+            {
+                LRESULT(0)
+            }
+            // An editor without a frame is as tall as its field: its one line
+            // of text goes in the middle, which an EDIT cannot do, so the
+            // client area is that line and the rest is painted as a margin.
+            // An editor whose Fluent frame the backend draws
+            // (`field_frame.rs`): the frame is its non-client area, a single
+            // line is centred, and the text is padded as WinUI pads it.
+            WM_NCCALCSIZE | WM_NCPAINT | WM_NCHITTEST | WM_SETFONT | WM_SIZE | WM_SETFOCUS
+            | WM_KILLFOCUS | WM_ENABLE
+                if super::field_frame::drawn_frame(hwnd) =>
+            {
+                // SAFETY: standard forwarding along the subclass chain.
+                let result = unsafe { comctl.def_subclass_proc(hwnd, msg, wparam, lparam) };
+                match msg {
+                    WM_NCCALCSIZE => {
+                        // SAFETY: the message's own parameter.
+                        unsafe { super::field_frame::nc_calcsize(hwnd, lparam, line_height(hwnd)) };
+                        result
+                    }
+                    WM_NCPAINT => {
+                        if let Some(shared) = &shared {
+                            super::field_frame::nc_paint(shared, hwnd);
+                        }
+                        result
+                    }
+                    WM_NCHITTEST
+                        if result.0 == HTNOWHERE as isize || result.0 == HTBORDER as isize =>
+                    {
+                        LRESULT(HTCLIENT as isize)
+                    }
+                    WM_SETFONT => {
+                        // SAFETY: the message's own parameters.
+                        let result = unsafe { centre_line(hwnd, msg, lparam, result) };
+                        super::field_frame::apply_padding(hwnd);
+                        result
+                    }
+                    WM_SIZE => {
+                        super::field_frame::apply_padding(hwnd);
+                        result
+                    }
+                    WM_SETFOCUS | WM_KILLFOCUS | WM_ENABLE => {
+                        super::field_frame::redraw(hwnd);
+                        result
+                    }
+                    _ => result,
+                }
+            }
+            WM_NCCALCSIZE | WM_NCPAINT | WM_NCHITTEST | WM_SETFONT if centres_its_line(hwnd) => {
+                // SAFETY: standard forwarding along the subclass chain.
+                let result = unsafe { comctl.def_subclass_proc(hwnd, msg, wparam, lparam) };
+                // SAFETY: these messages' own parameters.
+                unsafe { centre_line(hwnd, msg, lparam, result) }
+            }
+            // An empty field's placeholder in the palette's placeholder
+            // colour, which the cue banner cannot take (R5-W19,
+            // `placeholder.rs`).
+            WM_PAINT | WM_PRINTCLIENT => {
+                let color = shared.as_deref().and_then(|s| {
+                    let st = s.state.try_borrow().ok()?;
+                    let w = st.widgets.get(&id.0)?;
+                    let palette = super::appearance::Palette::of(&st, w.window);
+                    // SAFETY: a plain query on a live window.
+                    let enabled = unsafe {
+                        windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(hwnd)
+                    }
+                    .as_bool();
+                    Some(super::placeholder::color_for(palette, enabled))
+                });
+                color
+                    .and_then(|c| super::placeholder::paint(hwnd, msg, wparam, c))
+                    // SAFETY: standard forwarding along the subclass chain.
+                    .unwrap_or_else(|| unsafe {
+                        comctl.def_subclass_proc(hwnd, msg, wparam, lparam)
+                    })
+            }
+            // Without WS_VSCROLL an EDIT's own wheel handling is not to be
+            // relied on: scroll it by the user's lines per notch (a screen
+            // for "one screen at a time"), keeping the remainder of small
+            // (touchpad) deltas. Classic bars scroll the same way.
+            WM_MOUSEWHEEL if is_multiline(hwnd) => {
+                wheel_lines(hwnd, wparam);
+                LRESULT(0)
+            }
             WM_GETDLGCODE if enter.is_some() => {
                 // SAFETY: standard forwarding along the subclass chain.
                 let code = unsafe { comctl.def_subclass_proc(hwnd, msg, wparam, lparam) };
@@ -197,8 +302,202 @@ unsafe fn edit_subclass(
             }
             // SAFETY: standard forwarding along the subclass chain.
             _ => unsafe { comctl.def_subclass_proc(hwnd, msg, wparam, lparam) },
+        };
+        if let Some(shared) = &shared {
+            text_area_moved(shared, id, hwnd, msg, wparam);
         }
+        result
     })
+}
+
+/// A multi-line editor has no `WS_VSCROLL` (its scroll bar is the drawn
+/// overlay one, `overlay_scroll.rs`): after anything that can change its
+/// text, size or first visible line, the indicator follows.
+fn text_area_moved(shared: &Rc<Shared>, id: WidgetId, edit: HWND, msg: u32, wparam: WPARAM) {
+    use windows::Win32::UI::Controls::{EM_LINESCROLL, EM_SCROLL, EM_SCROLLCARET, EM_SETSEL};
+    let moves = matches!(
+        msg,
+        WM_KEYDOWN
+            | WM_CHAR
+            | WM_SETTEXT
+            | EM_REPLACESEL
+            | WM_PASTE
+            | WM_CUT
+            | WM_CLEAR
+            | WM_UNDO
+            | EM_UNDO
+            | WM_SIZE
+            | WM_SETFONT
+            | WM_MOUSEWHEEL
+            | WM_VSCROLL
+            | EM_LINESCROLL
+            | EM_SCROLL
+            | EM_SCROLLCARET
+            | EM_SETSEL
+            | WM_LBUTTONDOWN
+            | WM_LBUTTONUP
+    ) || (msg == WM_MOUSEMOVE && wparam.0 & 0x0001 != 0/* MK_LBUTTON */);
+    // SAFETY: a plain query on a live window.
+    if moves && is_multiline(edit) {
+        super::overlay_scroll::update(shared, id);
+    }
+}
+
+/// Whether `edit` is a multi-line editor (a text area).
+fn is_multiline(edit: HWND) -> bool {
+    // SAFETY: a plain query on a live window.
+    unsafe { GetWindowLongPtrW(edit, GWL_STYLE) & ES_MULTILINE as isize != 0 }
+}
+
+/// The wheel delta not yet scrolled, as a window property of the editor.
+const WHEEL_REST: windows::core::PCWSTR = windows::core::w!("AluminiumWheelRest");
+
+/// Scroll multi-line `edit` for a `WM_MOUSEWHEEL` with `wparam`.
+fn wheel_lines(edit: HWND, wparam: WPARAM) {
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::UI::Controls::EM_LINESCROLL;
+    use windows::Win32::UI::WindowsAndMessaging::{GetPropW, SetPropW, WHEEL_DELTA};
+    let delta = (wparam.0 >> 16) as u16 as i16 as i32;
+    let mut client = RECT::default();
+    // SAFETY: a plain query; client is valid for writes.
+    let _ = unsafe { GetClientRect(edit, &mut client) };
+    let visible = (client.bottom - client.top) / line_height(edit).unwrap_or(16).max(1);
+    let per_notch = lines_per_notch(super::procs::wheel_scroll_lines(), visible);
+    // SAFETY: plain properties of a live window, removed with it by the
+    // system; plain messages.
+    unsafe {
+        let total = GetPropW(edit, WHEEL_REST).0 as isize as i32 + delta * per_notch;
+        let lines = total / WHEEL_DELTA as i32;
+        let rest = total - lines * WHEEL_DELTA as i32;
+        let _ = SetPropW(edit, WHEEL_REST, Some(HANDLE(rest as isize as *mut _)));
+        if lines != 0 {
+            SendMessageW(
+                edit,
+                EM_LINESCROLL,
+                Some(WPARAM(0)),
+                Some(LPARAM(-lines as isize)),
+            );
+        }
+    }
+}
+
+/// Lines a text area scrolls per wheel notch: the user's setting, or for
+/// "one screen at a time" (`u32::MAX`) the lines in view less one, so a
+/// line of context stays, as a page key does.
+fn lines_per_notch(setting: u32, visible: i32) -> i32 {
+    match setting {
+        u32::MAX => (visible - 1).max(1),
+        n => n.min(100) as i32,
+    }
+}
+
+/// Whether `edit` is a single-line editor without a frame.
+fn centres_its_line(edit: HWND) -> bool {
+    // SAFETY: a plain query on a live window.
+    let style = unsafe { GetWindowLongPtrW(edit, GWL_STYLE) };
+    style & ES_MULTILINE as isize == 0 && super::procs::frameless(edit)
+}
+
+/// The height of a line of `edit`'s text, pixels.
+pub(super) fn line_height(edit: HWND) -> Option<i32> {
+    // SAFETY: the DC is released and its font restored; tm is valid for
+    // writes.
+    unsafe {
+        let font = SendMessageW(edit, WM_GETFONT, None, None).0;
+        let hdc = GetDC(Some(edit));
+        let old = (font != 0).then(|| SelectObject(hdc, HGDIOBJ(font as *mut _)));
+        let mut tm = TEXTMETRICW::default();
+        let ok = GetTextMetricsW(hdc, &mut tm).as_bool();
+        if let Some(old) = old {
+            SelectObject(hdc, old);
+        }
+        ReleaseDC(Some(edit), hdc);
+        ok.then_some(tm.tmHeight)
+    }
+}
+
+/// What `msg` does for an editor that centres its line, after the EDIT
+/// handled it with `result`.
+///
+/// # Safety
+/// `lparam` must be `msg`'s own.
+unsafe fn centre_line(hwnd: HWND, msg: u32, lparam: LPARAM, result: LRESULT) -> LRESULT {
+    match msg {
+        WM_NCCALCSIZE => {
+            // Either form of the message starts with the proposed client
+            // rectangle.
+            // SAFETY: lparam points at it for the duration of the message.
+            let rect = unsafe { &mut *(lparam.0 as *mut RECT) };
+            let height = rect.bottom - rect.top;
+            if let Some(line) = line_height(hwnd).filter(|line| *line < height) {
+                rect.top += (height - line) / 2;
+                rect.bottom = rect.top + line;
+            }
+            result
+        }
+        WM_NCPAINT => {
+            // SAFETY: the DC is released; the brush is the parent's (or the
+            // system's), used only here.
+            unsafe {
+                let (mut window, mut client) = (RECT::default(), RECT::default());
+                let _ = GetWindowRect(hwnd, &mut window);
+                let _ = GetClientRect(hwnd, &mut client);
+                let mut top = POINT::default();
+                let _ = ClientToScreen(hwnd, &mut top);
+                let hdc = GetWindowDC(Some(hwnd));
+                let ask = if IsWindowEnabled(hwnd).as_bool() {
+                    WM_CTLCOLOREDIT
+                } else {
+                    WM_CTLCOLORSTATIC
+                };
+                let answer = SendMessageW(
+                    GetParent(hwnd).unwrap_or_default(),
+                    ask,
+                    Some(WPARAM(hdc.0 as usize)),
+                    Some(LPARAM(hwnd.0 as isize)),
+                );
+                let brush = if answer.0 != 0 {
+                    HBRUSH(answer.0 as *mut _)
+                } else {
+                    GetSysColorBrush(COLOR_WINDOW)
+                };
+                let (width, height) = (window.right - window.left, window.bottom - window.top);
+                let above = top.y - window.top;
+                for (from, to) in [(0, above), (above + client.bottom, height)] {
+                    let band = RECT {
+                        left: 0,
+                        top: from,
+                        right: width,
+                        bottom: to,
+                    };
+                    FillRect(hdc, &band, brush);
+                }
+                ReleaseDC(Some(hwnd), hdc);
+            }
+            result
+        }
+        // The margins are the editor too: a click there places the caret.
+        WM_NCHITTEST if result.0 == HTNOWHERE as isize || result.0 == HTBORDER as isize => {
+            LRESULT(HTCLIENT as isize)
+        }
+        WM_SETFONT => {
+            // SAFETY: a live window; only its client area is worked out
+            // again.
+            unsafe {
+                let _ = SetWindowPos(
+                    hwnd,
+                    None,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+            result
+        }
+        _ => result,
+    }
 }
 
 /// Record that widget `id`'s input method started (or stopped) composing.
@@ -320,5 +619,19 @@ pub(super) unsafe extern "system" fn text_area_proc(
             dwrefdata,
             OnEnter::Stock,
         )
+    }
+}
+
+#[cfg(test)]
+mod wheel_tests {
+    use super::lines_per_notch;
+
+    /// "One screen at a time" scrolls a screen, not three lines.
+    #[test]
+    fn a_page_setting_scrolls_a_screen_of_lines() {
+        assert_eq!(lines_per_notch(u32::MAX, 12), 11);
+        assert_eq!(lines_per_notch(u32::MAX, 1), 1);
+        assert_eq!(lines_per_notch(3, 12), 3);
+        assert_eq!(lines_per_notch(500, 12), 100);
     }
 }

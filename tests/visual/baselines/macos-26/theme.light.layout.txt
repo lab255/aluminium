@@ -1,152 +1,715 @@
 platform accent #007AFF
-window 1 "Theme" 720x520
-  Surface #1 [0,0 176x520]
-    Label #2 "Sidebar" [16,16 144x20]
-    Label #3 "A ThemeScope with its own accent." [16,46 144x32]
-    Surface #4 [16,88 144x28]
-      Label #5 "Accent" [12,6 120x16]
-    Label #6 "Accent text" [16,126 144x16]
-  Scroll #7 [176,0 544x520]
-    Label #8 "Theme engine" [20,20 504x28]
-    Label #9 "Pick a theme or an appearance: token colours update in place, with no widget rebuilt." [20,56 504x32]
-    Label #10 "Theme" [20,103 46x16]
-    Surface #11 [78,96 116x30]
-      Label #12 "Aluminium" [12,7 72x17]
-      Shape #13 [90,8 14x14]
-    Label #14 "Appearance" [206,103 77x16]
-    Surface #15 [295,96 140x30]
-      Label #16 "Follow system" [12,7 96x17]
-      Shape #17 [114,8 14x14]
-    Surface #18 [20,142 504x1]
-    Label #19 "Colour tokens" [20,159 504x17]
-    Surface #20 [20,184 104x85]
-      Surface #21 [8,8 88x28]
-      Label #22 "Label" [8,42 88x14]
-      Label #23 "#1B1B1B" [8,62 88x15]
-    Surface #24 [132,184 141x85]
-      Surface #25 [8,8 125x28]
-      Label #26 "SecondaryLabel" [8,42 125x14]
-      Label #27 "#56575B" [8,62 125x15]
-    Surface #28 [281,184 124x85]
-      Surface #29 [8,8 108x28]
-      Label #30 "TertiaryLabel" [8,42 108x14]
-      Label #31 "#828388" [8,62 108x15]
-    Surface #32 [413,184 111x85]
-      Surface #33 [8,8 95x28]
-      Label #34 "Accent" [8,42 95x14]
-      Label #35 "#3A5AD8" [8,62 95x15]
-    Surface #36 [20,277 80x85]
-      Surface #37 [8,8 64x28]
-      Label #38 "OnAccent" [8,42 64x14]
-      Label #39 "#FFFFFF" [8,62 64x15]
-    Surface #40 [108,277 134x85]
-      Surface #41 [8,8 118x28]
-      Label #42 "WindowBackground" [8,42 118x14]
-      Label #43 "#F8F8F8" [8,62 118x15]
-    Surface #44 [250,277 130x85]
-      Surface #45 [8,8 114x28]
-      Label #46 "ControlBackground" [8,42 114x14]
-      Label #47 "#FFFFFF" [8,62 114x15]
-    Surface #48 [388,277 136x85]
-      Surface #49 [8,8 120x28]
-      Label #50 "ElevatedBackground" [8,42 120x14]
-      Label #51 "#FFFFFF" [8,62 120x15]
-    Surface #52 [20,370 123x85]
-      Surface #53 [8,8 107x28]
-      Label #54 "Separator" [8,42 107x14]
-      Label #55 "#1B1B1B 14%" [8,62 107x15]
-    Surface #56 [151,370 117x85]
-      Surface #57 [8,8 101x28]
-      Label #58 "FillHover" [8,42 101x14]
-      Label #59 "#1B1B1B 5%" [8,62 101x15]
-    Surface #60 [276,370 123x85]
-      Surface #61 [8,8 107x28]
-      Label #62 "FillPressed" [8,42 107x14]
-      Label #63 "#1B1B1B 10%" [8,62 107x15]
-    Surface #64 [407,370 117x85]
-      Surface #65 [8,8 101x28]
-      Label #66 "FillDisabled" [8,42 101x14]
-      Label #67 "#1B1B1B 3%" [8,62 101x15]
-    Surface #68 [20,463 122x85]
-      Surface #69 [8,8 106x28]
-      Label #70 "FocusRing" [8,42 106x14]
-      Label #71 "#3A5AD8" [8,62 106x15]
-    Surface #72 [150,463 119x85]
-      Surface #73 [8,8 103x28]
-      Label #74 "Danger" [8,42 103x14]
-      Label #75 "#D63331" [8,62 103x15]
-    Surface #76 [277,463 118x85]
-      Surface #77 [8,8 102x28]
-      Label #78 "Warning" [8,42 102x14]
-      Label #79 "#A16500" [8,62 102x15]
-    Surface #80 [403,463 121x85]
-      Surface #81 [8,8 105x28]
-      Label #82 "Success" [8,42 105x14]
-      Label #83 "#00843C" [8,62 105x15]
-    Surface #84 [20,556 92x85]
-      Surface #85 [8,8 76x28]
-      Label #86 "Link" [8,42 76x14]
-      Label #87 "#3A5AD8" [8,62 76x15]
-    Surface #88 [120,556 145x85]
-      Surface #89 [8,8 129x28]
-      Label #90 "SelectedBackground" [8,42 129x14]
-      Label #91 "#3A5AD8" [8,62 129x15]
-    Surface #92 [273,556 112x85]
-      Surface #93 [8,8 96x28]
-      Label #94 "SelectedLabel" [8,42 96x14]
-      Label #95 "#FFFFFF" [8,62 96x15]
-    Surface #96 [393,556 131x85]
-      Surface #97 [8,8 115x28]
-      Label #98 "GroupBackground" [8,42 115x14]
-      Label #99 "#FFFFFF" [8,62 115x15]
-    Surface #100 [20,649 148x85]
-      Surface #101 [8,8 132x28]
-      Label #102 "SidebarBackground" [8,42 132x14]
-      Label #103 "#EEEEEF" [8,62 132x15]
-    Surface #104 [176,649 107x85]
-      Surface #105 [8,8 91x28]
-      Label #106 "Placeholder" [8,42 91x14]
-      Label #107 "#828388" [8,62 91x15]
-    Surface #108 [291,649 128x85]
-      Surface #109 [8,8 112x28]
-      Label #110 "Scrim" [8,42 112x14]
-      Label #111 "#000000 34%" [8,62 112x15]
-    Surface #112 [427,649 97x85]
-      Surface #113 [8,8 81x28]
-      Label #114 "Info" [8,42 81x14]
-      Label #115 "#1475C6" [8,62 81x15]
-    Surface #116 [20,742 122x85]
-      Surface #117 [8,8 106x28]
-      Label #118 "DangerBackground" [8,42 106x14]
-      Label #119 "#FFE9E6" [8,62 106x15]
-    Surface #120 [150,742 127x85]
-      Surface #121 [8,8 111x28]
-      Label #122 "WarningBackground" [8,42 111x14]
-      Label #123 "#FFEBD5" [8,62 111x15]
-    Surface #124 [285,742 127x85]
-      Surface #125 [8,8 111x28]
-      Label #126 "SuccessBackground" [8,42 111x14]
-      Label #127 "#DCF7E1" [8,62 111x15]
-    Surface #128 [420,742 104x85]
-      Surface #129 [8,8 88x28]
-      Label #130 "InfoBackground" [8,42 88x14]
-      Label #131 "#E2F0FF" [8,62 88x15]
-    Surface #132 [20,835 252x85]
-      Surface #133 [8,8 236x28]
-      Label #134 "Border" [8,42 236x14]
-      Label #135 "#1B1B1B 20%" [8,62 236x15]
-    Surface #136 [280,835 244x85]
-      Surface #137 [8,8 228x28]
-      Label #138 "StrongBorder" [8,42 228x14]
-      Label #139 "#828388" [8,62 228x15]
-    Surface #140 [20,936 504x1]
-    Label #141 "Type scale" [20,953 504x17]
-    Label #142 "LargeTitle" [20,976 504x34]
-    Label #143 "Title1" [20,1016 504x28]
-    Label #144 "Title2" [20,1050 504x24]
-    Label #145 "Title3" [20,1080 504x20]
-    Label #146 "Headline" [20,1106 504x17]
-    Label #147 "Body" [20,1129 504x17]
-    Label #148 "Callout" [20,1152 504x16]
-    Label #149 "Footnote" [20,1174 504x15]
-    Label #150 "Caption" [20,1195 504x14]
+window 1 "Kit Playground" 1024x661
+  SplitView #1 [0,0 1024x637]
+    Scroll #2 [0,0 320x637]
+      Surface #3 [20,20 280x122]
+      Surface #4 [20,20 0x0] hidden
+      Label #5 "Preset" [20,20 0x0] hidden
+      Label #6 "Preset" [32,20 0x0] hidden
+      Label #7 "Preset" [30,32 43x16]
+      Select #8 [176,28 112x24] selected=0
+      Divider #9 [32,60 268x1]
+      Surface #10 [20,20 0x0] hidden
+      Label #11 "Appearance" [20,20 0x0] hidden
+      Label #12 "Appearance" [32,61 0x0] hidden
+      Label #13 "Appearance" [30,73 77x16]
+      Surface #14 [115,69 177x24]
+        Surface #15 [2,2 57x20]
+          Label #16 "Auto" [12,2 33x16]
+        Surface #17 [59,2 59x20]
+          Label #18 "Light" [12,2 35x16]
+        Surface #19 [118,2 57x20]
+          Label #20 "Dark" [12,2 33x16]
+      Divider #21 [32,101 268x1]
+      Surface #22 [20,20 0x0] hidden
+      Label #23 "Name" [20,20 0x0] hidden
+      Label #24 "Name" [32,102 0x0] hidden
+      Label #25 "Name" [30,114 40x16]
+      TextInput #26 "Aluminium" [163,110 125x24]
+      Label #27 "Colour" [18,162 284x16]
+      Surface #28 [20,184 280x339]
+      Surface #29 [20,20 0x0] hidden
+      Label #30 "Accent" [20,20 0x0] hidden
+      Label #31 "Accent" [32,184 0x0] hidden
+      Label #32 "Accent" [30,196 47x16]
+      TextInput #33 "#3A5AD8" [163,192 125x24]
+      Label #34 "" [32,184 0x0] hidden
+      Label #35 "" [20,20 0x0] hidden
+      Divider #36 [32,224 268x1]
+      Surface #37 [20,20 0x0] hidden
+      Label #38 "Neutral hue" [20,20 0x0] hidden
+      Label #39 "Neutral hue" [32,225 0x0] hidden
+      Label #40 "Neutral hue" [30,233 49x32]
+      Slider #41 [87,241 162x16] value=250
+      Label #42 "250°" [255,241 35x16]
+      Divider #43 [32,273 268x1]
+      Surface #44 [20,20 0x0] hidden
+      Label #45 "Neutral chroma" [20,20 0x0] hidden
+      Label #46 "Neutral chroma" [32,274 0x0] hidden
+      Label #47 "Neutral chroma" [30,282 50x32]
+      Slider #48 [88,290 155x16] value=0.012000000104308128
+      Label #49 "0.012" [249,290 41x16]
+      Divider #50 [32,322 268x1]
+      Surface #51 [20,20 0x0] hidden
+      Label #52 "Contrast" [20,20 0x0] hidden
+      Label #53 "Contrast" [32,325 0x0] hidden
+      Label #54 "Contrast" [30,333 57x16]
+      Slider #55 [95,333 156x16] value=0.550000011920929
+      Label #56 "0.55" [257,333 33x16]
+      Divider #57 [32,359 268x1]
+      Surface #58 [20,20 0x0] hidden
+      Label #59 "Danger" [20,20 0x0] hidden
+      Label #60 "Danger" [32,360 0x0] hidden
+      Label #61 "Danger" [30,372 49x16]
+      TextInput #62 "" [163,368 125x24]
+      Label #63 "" [32,360 0x0] hidden
+      Label #64 "" [20,20 0x0] hidden
+      Divider #65 [32,400 268x1]
+      Surface #66 [20,20 0x0] hidden
+      Label #67 "Warning" [20,20 0x0] hidden
+      Label #68 "Warning" [32,401 0x0] hidden
+      Label #69 "Warning" [30,413 54x16]
+      TextInput #70 "" [163,409 125x24]
+      Label #71 "" [32,401 0x0] hidden
+      Label #72 "" [20,20 0x0] hidden
+      Divider #73 [32,441 268x1]
+      Surface #74 [20,20 0x0] hidden
+      Label #75 "Success" [20,20 0x0] hidden
+      Label #76 "Success" [32,442 0x0] hidden
+      Label #77 "Success" [30,454 55x16]
+      TextInput #78 "" [163,450 125x24]
+      Label #79 "" [32,442 0x0] hidden
+      Label #80 "" [20,20 0x0] hidden
+      Divider #81 [32,482 268x1]
+      Surface #82 [20,20 0x0] hidden
+      Label #83 "Info" [20,20 0x0] hidden
+      Label #84 "Info" [32,483 0x0] hidden
+      Label #85 "Info" [30,495 27x16]
+      TextInput #86 "" [163,491 125x24]
+      Label #87 "" [32,483 0x0] hidden
+      Label #88 "" [20,20 0x0] hidden
+      Label #89 "Shape" [18,543 284x16]
+      Surface #90 [20,565 280x204]
+      Surface #91 [20,20 0x0] hidden
+      Label #92 "Radius" [20,20 0x0] hidden
+      Label #93 "Radius" [32,567 0x0] hidden
+      Label #94 "Radius" [30,575 45x16]
+      Slider #95 [83,575 172x16] value=8
+      Label #96 "8 pt" [261,575 29x16]
+      Divider #97 [32,601 268x1]
+      Surface #98 [20,20 0x0] hidden
+      Label #99 "Corners" [20,20 0x0] hidden
+      Label #100 "Corners" [32,602 0x0] hidden
+      Label #101 "Corners" [30,614 53x16]
+      Surface #102 [91,610 197x24]
+        Surface #103 [2,2 64x20]
+          Label #104 "Sharp" [12,2 40x16]
+        Surface #105 [66,2 83x20]
+          Label #106 "Rounded" [12,2 59x16]
+        Surface #107 [149,2 46x20]
+          Label #108 "Pill" [12,2 22x16]
+      Divider #109 [32,642 268x1]
+      Surface #110 [20,20 0x0] hidden
+      Label #111 "Stroke" [20,20 0x0] hidden
+      Label #112 "Stroke" [32,645 0x0] hidden
+      Label #113 "Stroke" [30,653 44x16]
+      Slider #114 [82,653 177x16] value=1
+      Label #115 "1.0" [265,653 25x16]
+      Divider #116 [32,679 268x1]
+      Surface #117 [20,20 0x0] hidden
+      Label #118 "Stroke contrast" [20,20 0x0] hidden
+      Label #119 "Stroke contrast" [32,680 0x0] hidden
+      Label #120 "Stroke contrast" [30,688 55x32]
+      Slider #121 [93,696 158x16] value=0.5
+      Label #122 "0.50" [257,696 33x16]
+      Divider #123 [32,728 268x1]
+      Surface #124 [20,20 0x0] hidden
+      Label #125 "Elevation" [20,20 0x0] hidden
+      Label #126 "Elevation" [32,729 0x0] hidden
+      Label #127 "Elevation" [30,741 59x16]
+      Select #128 [191,737 97x24] selected=1
+      Label #129 "Size" [18,789 284x16]
+      Surface #130 [20,811 280x392]
+      Surface #131 [20,20 0x0] hidden
+      Label #132 "Density" [20,20 0x0] hidden
+      Label #133 "Density" [32,811 0x0] hidden
+      Label #134 "Density" [30,823 50x16]
+      Select #135 [164,819 124x24] selected=1
+      Divider #136 [32,851 268x1]
+      Surface #137 [20,20 0x0] hidden
+      Label #138 "Control height" [20,20 0x0] hidden
+      Label #139 "Control height" [32,852 0x0] hidden
+      Label #140 "Control height" [30,860 49x32]
+      Slider #141 [87,868 160x16] value=30
+      Label #142 "30 pt" [253,868 37x16]
+      Divider #143 [32,900 268x1]
+      Surface #144 [20,20 0x0] hidden
+      Label #145 "Fit hit target" [20,20 0x0] hidden
+      Label #146 "Fit hit target" [32,901 0x0] hidden
+      Label #147 "Fit hit target" [30,913 78x16]
+      Switch #148 [234,909 54x24] checked
+      Divider #149 [32,941 268x1]
+      Surface #150 [20,20 0x0] hidden
+      Label #151 "Font" [20,20 0x0] hidden
+      Label #152 "Font" [32,942 0x0] hidden
+      Label #153 "Font" [30,954 32x16]
+      Select #154 [158,950 130x24] selected=0
+      Divider #155 [32,982 268x1]
+      Surface #156 [20,20 0x0] hidden
+      Label #157 "Type base" [20,20 0x0] hidden
+      Label #158 "Type base" [32,983 0x0] hidden
+      Label #159 "Type base" [30,991 34x32]
+      Slider #160 [72,999 175x16] value=14
+      Label #161 "14 pt" [253,999 37x16]
+      Divider #162 [32,1031 268x1]
+      Surface #163 [20,20 0x0] hidden
+      Label #164 "Type ratio" [20,20 0x0] hidden
+      Label #165 "Type ratio" [32,1032 0x0] hidden
+      Label #166 "Type ratio" [30,1040 34x32]
+      Slider #167 [72,1048 179x16] value=1.2000000476837158
+      Label #168 "1.20" [257,1048 33x16]
+      Divider #169 [32,1080 268x1]
+      Surface #170 [20,20 0x0] hidden
+      Label #171 "Body weight" [20,20 0x0] hidden
+      Label #172 "Body weight" [32,1081 0x0] hidden
+      Label #173 "Body weight" [30,1093 79x16]
+      Select #174 [174,1089 114x24] selected=3
+      Divider #175 [32,1121 268x1]
+      Surface #176 [20,20 0x0] hidden
+      Label #177 "Title weight" [20,20 0x0] hidden
+      Label #178 "Title weight" [32,1122 0x0] hidden
+      Label #179 "Title weight" [30,1134 75x16]
+      Select #180 [174,1130 114x24] selected=5
+      Divider #181 [32,1162 268x1]
+      Surface #182 [20,20 0x0] hidden
+      Label #183 "Follow text size" [20,20 0x0] hidden
+      Label #184 "Follow text size" [32,1163 0x0] hidden
+      Label #185 "Follow text size" [30,1175 97x16]
+      Switch #186 [234,1171 54x24] unchecked
+      Label #187 "Focus and motion" [18,1223 284x16]
+      Surface #188 [20,1245 280x298]
+      Surface #189 [20,20 0x0] hidden
+      Label #190 "Ring width" [20,20 0x0] hidden
+      Label #191 "Ring width" [32,1245 0x0] hidden
+      Label #192 "Ring width" [30,1253 38x32]
+      Slider #193 [76,1261 179x16] value=2
+      Label #194 "2 pt" [261,1261 29x16]
+      Divider #195 [32,1293 268x1]
+      Surface #196 [20,20 0x0] hidden
+      Label #197 "Ring offset" [20,20 0x0] hidden
+      Label #198 "Ring offset" [32,1294 0x0] hidden
+      Label #199 "Ring offset" [30,1302 40x32]
+      Slider #200 [78,1310 177x16] value=2
+      Label #201 "2 pt" [261,1310 29x16]
+      Divider #202 [32,1342 268x1]
+      Surface #203 [20,20 0x0] hidden
+      Label #204 "Ring colour" [20,20 0x0] hidden
+      Label #205 "Ring colour" [32,1343 0x0] hidden
+      Label #206 "Ring colour" [30,1355 73x16]
+      TextInput #207 "" [163,1351 125x24]
+      Label #208 "" [32,1343 0x0] hidden
+      Label #209 "" [20,20 0x0] hidden
+      Divider #210 [32,1383 268x1]
+      Surface #211 [20,20 0x0] hidden
+      Label #212 "Ring style" [20,20 0x0] hidden
+      Label #213 "Ring style" [32,1384 0x0] hidden
+      Label #214 "Ring style" [30,1396 64x16]
+      Select #215 [182,1392 106x24] selected=0
+      Divider #216 [32,1424 268x1]
+      Surface #217 [20,20 0x0] hidden
+      Label #218 "Speed" [20,20 0x0] hidden
+      Label #219 "Speed" [32,1427 0x0] hidden
+      Label #220 "Speed" [30,1435 43x16]
+      Slider #221 [81,1435 162x16] value=1
+      Label #222 "1.00×" [249,1435 41x16]
+      Divider #223 [32,1461 268x1]
+      Surface #224 [20,20 0x0] hidden
+      Label #225 "Easing" [20,20 0x0] hidden
+      Label #226 "Easing" [32,1462 0x0] hidden
+      Label #227 "Easing" [30,1474 44x16]
+      Select #228 [155,1470 133x24] selected=4
+      Divider #229 [32,1502 268x1]
+      Surface #230 [20,20 0x0] hidden
+      Label #231 "Contrast mode" [20,20 0x0] hidden
+      Label #232 "Contrast mode" [32,1503 0x0] hidden
+      Label #233 "Contrast mode" [30,1515 94x16]
+      Select #234 [184,1511 104x24] selected=0
+    Surface #235 [207,20 290x24]
+      Surface #236 [2,2 76x20]
+        Label #237 "Preview" [12,2 52x16]
+      Surface #238 [78,2 71x20]
+        Label #239 "Tokens" [12,2 47x16]
+      Surface #240 [149,2 58x20]
+        Label #241 "Type" [12,2 34x16]
+      Surface #242 [207,2 81x20]
+        Label #243 "Contrast" [12,2 57x16]
+    Scroll #244 [20,52 663x565]
+      Label #245 "Platform default" [-2,0 314x16]
+      Label #246 "Theme::system()" [-2,22 314x14]
+      Surface #247 [0,56 310x122]
+      Surface #248 [0,56 0x0] hidden
+      Label #249 "Name" [0,56 0x0] hidden
+      Label #250 "Name" [12,56 0x0] hidden
+      Label #251 "Name" [10,68 40x16]
+      TextInput #252 "Ada" [158,64 140x24]
+      Divider #253 [12,96 298x1]
+      Surface #254 [0,56 0x0] hidden
+      Label #255 "Size" [0,56 0x0] hidden
+      Label #256 "Size" [12,97 0x0] hidden
+      Label #257 "Size" [10,109 30x16]
+      Select #258 [201,105 97x24] selected=1
+      Divider #259 [12,137 298x1]
+      Surface #260 [0,56 0x0] hidden
+      Label #261 "Sync" [0,56 0x0] hidden
+      Label #262 "Sync" [12,138 0x0] hidden
+      Label #263 "Sync" [10,150 34x16]
+      Switch #264 [244,146 54x24] checked
+      Surface #265 [0,198 166x32]
+        Shape #266 [8,10 13x13]
+        TextInput #267 "" [27,4 131x24]
+        Surface #268 [8,4 0x0] hidden
+          Shape #269 [0,0 0x0] hidden
+      Button #270 "Cancel" [178,202 66x24]
+      Button #271 "Save" [256,202 54x24]
+      Checkbox #272 "Check" [0,262 61x16] checked
+      RadioGroup #273 [69,250 57x40] selected=0
+      Slider #274 [134,262 176x16] value=0.6
+      ProgressBar #275 [0,312 186x20] value=0.6
+      Surface #276 [194,310 116x24]
+        Surface #277 [2,2 37x20]
+          Label #278 "A" [12,2 13x16]
+        Surface #279 [39,2 37x20]
+          Label #280 "B" [12,2 13x16]
+        Surface #281 [76,2 38x20]
+          Label #282 "C" [12,2 14x16]
+      Surface #283 [0,354 310x64]
+        Label #284 "Banner" [12,8 207x16]
+        Label #285 "A kit changes appearance, not behaviour." [12,26 207x30]
+        Button #286 "Dismiss" [227,20 71x24]
+      Surface #287 [0,438 310x60]
+        Scroll #288 [0,0 310x60]
+          Surface #289 [2,2 306x28]
+            Label #290 "List row" [8,6 290x16]
+          Surface #291 [2,30 306x28]
+            Label #292 "Selected row" [8,6 290x16]
+      Label #293 "This kit" [328,0 337x16]
+      Label #294 "ThemeScope" [328,22 337x14]
+      Surface #295 [330,56 333x140]
+      Surface #296 [367,56 0x0] hidden
+      Label #297 "Name" [367,56 0x0] hidden
+      Label #298 "Name" [379,56 0x0] hidden
+      Label #299 "Name" [340,71 42x17]
+      Surface #300 [500,64 151x32]
+        TextInput #301 "Ada" [8,4 135x24]
+      Surface #302 [342,104 321x1]
+      Surface #303 [367,56 0x0] hidden
+      Label #304 "Size" [367,56 0x0] hidden
+      Label #305 "Size" [379,105 0x0] hidden
+      Label #306 "Size" [340,120 32x17]
+      Surface #307 [553,113 98x30]
+        Label #308 "Medium" [12,7 56x17]
+        Shape #309 [72,8 14x14]
+      Surface #310 [342,151 321x1]
+      Surface #311 [367,56 0x0] hidden
+      Label #312 "Sync" [367,56 0x0] hidden
+      Label #313 "Sync" [379,154 0x0] hidden
+      Label #314 "Sync" [340,166 36x17]
+      Surface #315 [603,162 48x24]
+        Surface #316 [0,0 48x24]
+          Surface #317 [26,2 20x20]
+      Surface #318 [330,216 184x32]
+        Shape #319 [8,9 14x14]
+        TextInput #320 "" [26,4 150x24]
+        Surface #321 [8,4 0x0] hidden
+          Shape #322 [0,0 0x0] hidden
+      Surface #323 [522,217 73x30]
+        Label #324 "Cancel" [12,7 49x17]
+      Surface #325 [603,217 60x30]
+        Label #326 "Save" [12,7 36x17]
+      Surface #327 [330,280 69x20]
+        Surface #328 [0,0 20x20]
+          Shape #329 [0,0 20x20]
+        Label #330 "Check" [24,2 45x17]
+      Surface #331 [407,268 66x44]
+        Surface #332 [0,0 66x20]
+          Surface #333 [0,0 21x20]
+            Shape #334 [0,0 21x20]
+          Label #335 "Radio" [25,2 41x17]
+        Surface #336 [0,24 66x20]
+          Surface #337 [0,0 21x20]
+            Shape #338 [0,0 0x0] hidden
+          Label #339 "Other" [25,2 41x17]
+      Surface #340 [481,275 182x30]
+        Surface #341 [0,13 97x4]
+        Surface #342 [97,5 20x20]
+        Surface #343 [117,13 65x4]
+      Surface #344 [330,345 207x4]
+        Surface #345 [0,0 0x4]
+        Surface #346 [0,0 124x4]
+        Surface #347 [124,0 83x4]
+      Surface #348 [545,332 118x30]
+        Surface #349 [2,5 38x21]
+          Label #350 "A" [12,2 14x17]
+        Surface #351 [40,5 38x21]
+          Label #352 "B" [12,2 14x17]
+        Surface #353 [78,5 38x21]
+          Label #354 "C" [12,2 14x17]
+      Surface #355 [330,382 333x67]
+        Label #356 "Banner" [12,8 222x17]
+        Label #357 "A kit changes appearance, not behaviour." [12,27 222x32]
+        Surface #358 [242,19 79x30]
+          Label #359 "Dismiss" [12,6 55x17]
+      Surface #360 [330,469 333x76]
+        Scroll #361 [0,0 333x76]
+          Surface #362 [2,2 329x36]
+            Label #363 "List row" [8,10 313x17]
+          Surface #364 [2,38 329x36]
+            Label #365 "Selected row" [8,10 313x17]
+    Scroll #366 [20,52 0x0] hidden
+      Label #367 "Colour tokens" [0,0 0x0] hidden
+      Surface #368 [0,0 0x0] hidden
+        Surface #369 [0,0 0x0] hidden
+        Label #370 "Label" [0,0 0x0] hidden
+        Label #371 "#1B1B1B" [0,0 0x0] hidden
+      Surface #372 [0,0 0x0] hidden
+        Surface #373 [0,0 0x0] hidden
+        Label #374 "SecondaryLabel" [0,0 0x0] hidden
+        Label #375 "#52565B" [0,0 0x0] hidden
+      Surface #376 [0,0 0x0] hidden
+        Surface #377 [0,0 0x0] hidden
+        Label #378 "TertiaryLabel" [0,0 0x0] hidden
+        Label #379 "#656B72" [0,0 0x0] hidden
+      Surface #380 [0,0 0x0] hidden
+        Surface #381 [0,0 0x0] hidden
+        Label #382 "Accent" [0,0 0x0] hidden
+        Label #383 "#3A5AD8" [0,0 0x0] hidden
+      Surface #384 [0,0 0x0] hidden
+        Surface #385 [0,0 0x0] hidden
+        Label #386 "OnAccent" [0,0 0x0] hidden
+        Label #387 "#FFFFFF" [0,0 0x0] hidden
+      Surface #388 [0,0 0x0] hidden
+        Surface #389 [0,0 0x0] hidden
+        Label #390 "WindowBackground" [0,0 0x0] hidden
+        Label #391 "#F7F8F8" [0,0 0x0] hidden
+      Surface #392 [0,0 0x0] hidden
+        Surface #393 [0,0 0x0] hidden
+        Label #394 "ControlBackground" [0,0 0x0] hidden
+        Label #395 "#FFFFFF" [0,0 0x0] hidden
+      Surface #396 [0,0 0x0] hidden
+        Surface #397 [0,0 0x0] hidden
+        Label #398 "ElevatedBackground" [0,0 0x0] hidden
+        Label #399 "#FFFFFF" [0,0 0x0] hidden
+      Surface #400 [0,0 0x0] hidden
+        Surface #401 [0,0 0x0] hidden
+        Label #402 "Separator" [0,0 0x0] hidden
+        Label #403 "#1B1B1B 14%" [0,0 0x0] hidden
+      Surface #404 [0,0 0x0] hidden
+        Surface #405 [0,0 0x0] hidden
+        Label #406 "FillHover" [0,0 0x0] hidden
+        Label #407 "#1B1B1B 5%" [0,0 0x0] hidden
+      Surface #408 [0,0 0x0] hidden
+        Surface #409 [0,0 0x0] hidden
+        Label #410 "FillPressed" [0,0 0x0] hidden
+        Label #411 "#1B1B1B 10%" [0,0 0x0] hidden
+      Surface #412 [0,0 0x0] hidden
+        Surface #413 [0,0 0x0] hidden
+        Label #414 "FillDisabled" [0,0 0x0] hidden
+        Label #415 "#1B1B1B 3%" [0,0 0x0] hidden
+      Surface #416 [0,0 0x0] hidden
+        Surface #417 [0,0 0x0] hidden
+        Label #418 "FocusRing" [0,0 0x0] hidden
+        Label #419 "#3A5AD8" [0,0 0x0] hidden
+      Surface #420 [0,0 0x0] hidden
+        Surface #421 [0,0 0x0] hidden
+        Label #422 "Danger" [0,0 0x0] hidden
+        Label #423 "#D63331" [0,0 0x0] hidden
+      Surface #424 [0,0 0x0] hidden
+        Surface #425 [0,0 0x0] hidden
+        Label #426 "Warning" [0,0 0x0] hidden
+        Label #427 "#A16500" [0,0 0x0] hidden
+      Surface #428 [0,0 0x0] hidden
+        Surface #429 [0,0 0x0] hidden
+        Label #430 "Success" [0,0 0x0] hidden
+        Label #431 "#00843C" [0,0 0x0] hidden
+      Surface #432 [0,0 0x0] hidden
+        Surface #433 [0,0 0x0] hidden
+        Label #434 "Link" [0,0 0x0] hidden
+        Label #435 "#3A5AD8" [0,0 0x0] hidden
+      Surface #436 [0,0 0x0] hidden
+        Surface #437 [0,0 0x0] hidden
+        Label #438 "SelectedBackground" [0,0 0x0] hidden
+        Label #439 "#3A5AD8" [0,0 0x0] hidden
+      Surface #440 [0,0 0x0] hidden
+        Surface #441 [0,0 0x0] hidden
+        Label #442 "SelectedLabel" [0,0 0x0] hidden
+        Label #443 "#FFFFFF" [0,0 0x0] hidden
+      Surface #444 [0,0 0x0] hidden
+        Surface #445 [0,0 0x0] hidden
+        Label #446 "GroupBackground" [0,0 0x0] hidden
+        Label #447 "#FFFFFF" [0,0 0x0] hidden
+      Surface #448 [0,0 0x0] hidden
+        Surface #449 [0,0 0x0] hidden
+        Label #450 "SidebarBackground" [0,0 0x0] hidden
+        Label #451 "#ECEEF0" [0,0 0x0] hidden
+      Surface #452 [0,0 0x0] hidden
+        Surface #453 [0,0 0x0] hidden
+        Label #454 "Placeholder" [0,0 0x0] hidden
+        Label #455 "#656B72" [0,0 0x0] hidden
+      Surface #456 [0,0 0x0] hidden
+        Surface #457 [0,0 0x0] hidden
+        Label #458 "Scrim" [0,0 0x0] hidden
+        Label #459 "#000000 34%" [0,0 0x0] hidden
+      Surface #460 [0,0 0x0] hidden
+        Surface #461 [0,0 0x0] hidden
+        Label #462 "Info" [0,0 0x0] hidden
+        Label #463 "#1375C6" [0,0 0x0] hidden
+      Surface #464 [0,0 0x0] hidden
+        Surface #465 [0,0 0x0] hidden
+        Label #466 "DangerBackground" [0,0 0x0] hidden
+        Label #467 "#FFE9E6" [0,0 0x0] hidden
+      Surface #468 [0,0 0x0] hidden
+        Surface #469 [0,0 0x0] hidden
+        Label #470 "WarningBackground" [0,0 0x0] hidden
+        Label #471 "#FFEBD5" [0,0 0x0] hidden
+      Surface #472 [0,0 0x0] hidden
+        Surface #473 [0,0 0x0] hidden
+        Label #474 "SuccessBackground" [0,0 0x0] hidden
+        Label #475 "#DCF7E1" [0,0 0x0] hidden
+      Surface #476 [0,0 0x0] hidden
+        Surface #477 [0,0 0x0] hidden
+        Label #478 "InfoBackground" [0,0 0x0] hidden
+        Label #479 "#E2F0FF" [0,0 0x0] hidden
+      Surface #480 [0,0 0x0] hidden
+        Surface #481 [0,0 0x0] hidden
+        Label #482 "Border" [0,0 0x0] hidden
+        Label #483 "#1B1B1B 20%" [0,0 0x0] hidden
+      Surface #484 [0,0 0x0] hidden
+        Surface #485 [0,0 0x0] hidden
+        Label #486 "StrongBorder" [0,0 0x0] hidden
+        Label #487 "#7E848A" [0,0 0x0] hidden
+      Surface #488 [0,0 0x0] hidden
+        Surface #489 [0,0 0x0] hidden
+        Label #490 "AccentText" [0,0 0x0] hidden
+        Label #491 "#3A5AD8" [0,0 0x0] hidden
+      Surface #492 [0,0 0x0] hidden
+        Surface #493 [0,0 0x0] hidden
+        Label #494 "GroupBorder" [0,0 0x0] hidden
+        Label #495 "#1B1B1B 14%" [0,0 0x0] hidden
+      Label #496 "Spacing" [0,0 0x0] hidden
+      Surface #497 [0,0 0x0] hidden
+      Label #498 "xxs" [0,0 0x0] hidden
+      Surface #499 [0,0 0x0] hidden
+      Label #500 "xs" [0,0 0x0] hidden
+      Surface #501 [0,0 0x0] hidden
+      Label #502 "sm" [0,0 0x0] hidden
+      Surface #503 [0,0 0x0] hidden
+      Label #504 "md" [0,0 0x0] hidden
+      Surface #505 [0,0 0x0] hidden
+      Label #506 "lg" [0,0 0x0] hidden
+      Surface #507 [0,0 0x0] hidden
+      Label #508 "xl" [0,0 0x0] hidden
+      Surface #509 [0,0 0x0] hidden
+      Label #510 "xxl" [0,0 0x0] hidden
+      Label #511 "Metrics" [0,0 0x0] hidden
+      Label #512 "Radii 4 / 8 / 16 / 24 · controls 24 / 30 / 36 · border 1 · focus ring 2 at 2" [0,0 0x0] hidden
+      Label #513 "Elevation" [0,0 0x0] hidden
+      Surface #514 [0,0 0x0] hidden
+        Label #515 "Flat" [0,0 0x0] hidden
+      Surface #516 [0,0 0x0] hidden
+        Label #517 "Raised" [0,0 0x0] hidden
+      Surface #518 [0,0 0x0] hidden
+        Label #519 "Overlay" [0,0 0x0] hidden
+      Surface #520 [0,0 0x0] hidden
+        Label #521 "Popover" [0,0 0x0] hidden
+    Scroll #522 [20,52 0x0] hidden
+      Label #523 "LargeTitle" [0,0 0x0] hidden
+      Label #524 "29 / 35  600" [0,0 0x0] hidden
+      Label #525 "Title1" [0,0 0x0] hidden
+      Label #526 "24 / 30  600" [0,0 0x0] hidden
+      Label #527 "Title2" [0,0 0x0] hidden
+      Label #528 "20 / 26  600" [0,0 0x0] hidden
+      Label #529 "Title3" [0,0 0x0] hidden
+      Label #530 "17 / 23  600" [0,0 0x0] hidden
+      Label #531 "Headline" [0,0 0x0] hidden
+      Label #532 "14 / 20  600" [0,0 0x0] hidden
+      Label #533 "Body" [0,0 0x0] hidden
+      Label #534 "14 / 20  400" [0,0 0x0] hidden
+      Label #535 "Callout" [0,0 0x0] hidden
+      Label #536 "13 / 18  400" [0,0 0x0] hidden
+      Label #537 "Footnote" [0,0 0x0] hidden
+      Label #538 "12 / 17  400" [0,0 0x0] hidden
+      Label #539 "Caption" [0,0 0x0] hidden
+      Label #540 "11 / 15  400" [0,0 0x0] hidden
+    Scroll #541 [20,52 0x0] hidden
+      Label #542 "Pair" [0,0 0x0] hidden
+      Label #543 "Light" [0,0 0x0] hidden
+      Label #544 "Dark" [0,0 0x0] hidden
+      Label #545 "Light, high" [0,0 0x0] hidden
+      Label #546 "Dark, high" [0,0 0x0] hidden
+      Label #547 "Min" [0,0 0x0] hidden
+      Label #548 "Label / WindowBackground" [0,0 0x0] hidden
+      Label #549 "16.19 ✓" [0,0 0x0] hidden
+      Label #550 "17.81 ✓" [0,0 0x0] hidden
+      Label #551 "19.50 ✓" [0,0 0x0] hidden
+      Label #552 "18.91 ✓" [0,0 0x0] hidden
+      Label #553 "4.5 / 7.0" [0,0 0x0] hidden
+      Label #554 "Label / ControlBackground" [0,0 0x0] hidden
+      Label #555 "17.22 ✓" [0,0 0x0] hidden
+      Label #556 "16.41 ✓" [0,0 0x0] hidden
+      Label #557 "20.75 ✓" [0,0 0x0] hidden
+      Label #558 "17.43 ✓" [0,0 0x0] hidden
+      Label #559 "4.5 / 7.0" [0,0 0x0] hidden
+      Label #560 "Label / ElevatedBackground" [0,0 0x0] hidden
+      Label #561 "17.22 ✓" [0,0 0x0] hidden
+      Label #562 "14.67 ✓" [0,0 0x0] hidden
+      Label #563 "20.75 ✓" [0,0 0x0] hidden
+      Label #564 "15.57 ✓" [0,0 0x0] hidden
+      Label #565 "4.5 / 7.0" [0,0 0x0] hidden
+      Label #566 "Label / GroupBackground" [0,0 0x0] hidden
+      Label #567 "17.22 ✓" [0,0 0x0] hidden
+      Label #568 "16.41 ✓" [0,0 0x0] hidden
+      Label #569 "20.75 ✓" [0,0 0x0] hidden
+      Label #570 "17.43 ✓" [0,0 0x0] hidden
+      Label #571 "4.5 / 7.0" [0,0 0x0] hidden
+      Label #572 "Label / SidebarBackground" [0,0 0x0] hidden
+      Label #573 "14.81 ✓" [0,0 0x0] hidden
+      Label #574 "18.30 ✓" [0,0 0x0] hidden
+      Label #575 "17.84 ✓" [0,0 0x0] hidden
+      Label #576 "19.44 ✓" [0,0 0x0] hidden
+      Label #577 "4.5 / 7.0" [0,0 0x0] hidden
+      Label #578 "Label / DangerBackground" [0,0 0x0] hidden
+      Label #579 "14.80 ✓" [0,0 0x0] hidden
+      Label #580 "13.15 ✓" [0,0 0x0] hidden
+      Label #581 "17.83 ✓" [0,0 0x0] hidden
+      Label #582 "13.97 ✓" [0,0 0x0] hidden
+      Label #583 "4.5 / 7.0" [0,0 0x0] hidden
+      Label #584 "Label / WarningBackground" [0,0 0x0] hidden
+      Label #585 "14.84 ✓" [0,0 0x0] hidden
+      Label #586 "12.92 ✓" [0,0 0x0] hidden
+      Label #587 "17.88 ✓" [0,0 0x0] hidden
+      Label #588 "13.72 ✓" [0,0 0x0] hidden
+      Label #589 "4.5 / 7.0" [0,0 0x0] hidden
+      Label #590 "Label / SuccessBackground" [0,0 0x0] hidden
+      Label #591 "15.12 ✓" [0,0 0x0] hidden
+      Label #592 "12.55 ✓" [0,0 0x0] hidden
+      Label #593 "18.21 ✓" [0,0 0x0] hidden
+      Label #594 "13.33 ✓" [0,0 0x0] hidden
+      Label #595 "4.5 / 7.0" [0,0 0x0] hidden
+      Label #596 "Label / InfoBackground" [0,0 0x0] hidden
+      Label #597 "14.88 ✓" [0,0 0x0] hidden
+      Label #598 "12.86 ✓" [0,0 0x0] hidden
+      Label #599 "17.92 ✓" [0,0 0x0] hidden
+      Label #600 "13.65 ✓" [0,0 0x0] hidden
+      Label #601 "4.5 / 7.0" [0,0 0x0] hidden
+      Label #602 "SecondaryLabel / WindowBackground" [0,0 0x0] hidden
+      Label #603 "6.95 ✓" [0,0 0x0] hidden
+      Label #604 "8.08 ✓" [0,0 0x0] hidden
+      Label #605 "11.22 ✓" [0,0 0x0] hidden
+      Label #606 "12.22 ✓" [0,0 0x0] hidden
+      Label #607 "4.5 / 4.5" [0,0 0x0] hidden
+      Label #608 "SecondaryLabel / ControlBackground" [0,0 0x0] hidden
+      Label #609 "7.39 ✓" [0,0 0x0] hidden
+      Label #610 "7.45 ✓" [0,0 0x0] hidden
+      Label #611 "11.94 ✓" [0,0 0x0] hidden
+      Label #612 "11.26 ✓" [0,0 0x0] hidden
+      Label #613 "4.5 / 4.5" [0,0 0x0] hidden
+      Label #614 "SecondaryLabel / GroupBackground" [0,0 0x0] hidden
+      Label #615 "7.39 ✓" [0,0 0x0] hidden
+      Label #616 "7.45 ✓" [0,0 0x0] hidden
+      Label #617 "11.94 ✓" [0,0 0x0] hidden
+      Label #618 "11.26 ✓" [0,0 0x0] hidden
+      Label #619 "4.5 / 4.5" [0,0 0x0] hidden
+      Label #620 "Placeholder / ControlBackground" [0,0 0x0] hidden
+      Label #621 "5.39 ✓" [0,0 0x0] hidden
+      Label #622 "5.18 ✓" [0,0 0x0] hidden
+      Label #623 "7.30 ✓" [0,0 0x0] hidden
+      Label #624 "7.43 ✓" [0,0 0x0] hidden
+      Label #625 "4.5 / 4.5" [0,0 0x0] hidden
+      Label #626 "Link / WindowBackground" [0,0 0x0] hidden
+      Label #627 "5.43 ✓" [0,0 0x0] hidden
+      Label #628 "5.59 ✓" [0,0 0x0] hidden
+      Label #629 "7.71 ✓" [0,0 0x0] hidden
+      Label #630 "8.52 ✓" [0,0 0x0] hidden
+      Label #631 "4.5 / 4.5" [0,0 0x0] hidden
+      Label #632 "Link / ControlBackground" [0,0 0x0] hidden
+      Label #633 "5.78 ✓" [0,0 0x0] hidden
+      Label #634 "5.15 ✓" [0,0 0x0] hidden
+      Label #635 "8.21 ✓" [0,0 0x0] hidden
+      Label #636 "7.85 ✓" [0,0 0x0] hidden
+      Label #637 "4.5 / 4.5" [0,0 0x0] hidden
+      Label #638 "OnAccent / Accent" [0,0 0x0] hidden
+      Label #639 "5.78 ✓" [0,0 0x0] hidden
+      Label #640 "5.14 ✓" [0,0 0x0] hidden
+      Label #641 "5.78 ✓" [0,0 0x0] hidden
+      Label #642 "5.14 ✓" [0,0 0x0] hidden
+      Label #643 "4.5 / 4.5" [0,0 0x0] hidden
+      Label #644 "SelectedLabel / SelectedBackground" [0,0 0x0] hidden
+      Label #645 "5.78 ✓" [0,0 0x0] hidden
+      Label #646 "5.14 ✓" [0,0 0x0] hidden
+      Label #647 "5.78 ✓" [0,0 0x0] hidden
+      Label #648 "5.14 ✓" [0,0 0x0] hidden
+      Label #649 "4.5 / 4.5" [0,0 0x0] hidden
+      Label #650 "FocusRing / WindowBackground" [0,0 0x0] hidden
+      Label #651 "5.43 ✓" [0,0 0x0] hidden
+      Label #652 "3.65 ✓" [0,0 0x0] hidden
+      Label #653 "5.43 ✓" [0,0 0x0] hidden
+      Label #654 "5.47 ✓" [0,0 0x0] hidden
+      Label #655 "3.0 / 3.0" [0,0 0x0] hidden
+      Label #656 "FocusRing / ControlBackground" [0,0 0x0] hidden
+      Label #657 "5.78 ✓" [0,0 0x0] hidden
+      Label #658 "3.36 ✓" [0,0 0x0] hidden
+      Label #659 "5.78 ✓" [0,0 0x0] hidden
+      Label #660 "5.04 ✓" [0,0 0x0] hidden
+      Label #661 "3.0 / 3.0" [0,0 0x0] hidden
+      Label #662 "Accent / WindowBackground" [0,0 0x0] hidden
+      Label #663 "5.43 ✓" [0,0 0x0] hidden
+      Label #664 "5.00 ✓" [0,0 0x0] hidden
+      Label #665 "5.43 ✓" [0,0 0x0] hidden
+      Label #666 "5.00 ✓" [0,0 0x0] hidden
+      Label #667 "3.0 / 3.0" [0,0 0x0] hidden
+      Label #668 "StrongBorder / ControlBackground" [0,0 0x0] hidden
+      Label #669 "3.78 ✓" [0,0 0x0] hidden
+      Label #670 "3.90 ✓" [0,0 0x0] hidden
+      Label #671 "8.65 ✓" [0,0 0x0] hidden
+      Label #672 "8.55 ✓" [0,0 0x0] hidden
+      Label #673 "3.0 / 3.0" [0,0 0x0] hidden
+      Label #674 "Danger / ControlBackground" [0,0 0x0] hidden
+      Label #675 "4.80 ✓" [0,0 0x0] hidden
+      Label #676 "6.52 ✓" [0,0 0x0] hidden
+      Label #677 "4.80 ✓" [0,0 0x0] hidden
+      Label #678 "6.52 ✓" [0,0 0x0] hidden
+      Label #679 "3.0 / 3.0" [0,0 0x0] hidden
+      Label #680 "Success / ControlBackground" [0,0 0x0] hidden
+      Label #681 "4.81 ✓" [0,0 0x0] hidden
+      Label #682 "7.44 ✓" [0,0 0x0] hidden
+      Label #683 "4.81 ✓" [0,0 0x0] hidden
+      Label #684 "7.44 ✓" [0,0 0x0] hidden
+      Label #685 "3.0 / 3.0" [0,0 0x0] hidden
+      Label #686 "Info / ControlBackground" [0,0 0x0] hidden
+      Label #687 "4.79 ✓" [0,0 0x0] hidden
+      Label #688 "7.03 ✓" [0,0 0x0] hidden
+      Label #689 "4.79 ✓" [0,0 0x0] hidden
+      Label #690 "7.03 ✓" [0,0 0x0] hidden
+      Label #691 "3.0 / 3.0" [0,0 0x0] hidden
+      Label #692 "AccentText / WindowBackground" [0,0 0x0] hidden
+      Label #693 "5.43 ✓" [0,0 0x0] hidden
+      Label #694 "5.59 ✓" [0,0 0x0] hidden
+      Label #695 "7.71 ✓" [0,0 0x0] hidden
+      Label #696 "8.52 ✓" [0,0 0x0] hidden
+      Label #697 "4.5 / 4.5" [0,0 0x0] hidden
+      Label #698 "AccentText / ControlBackground" [0,0 0x0] hidden
+      Label #699 "5.78 ✓" [0,0 0x0] hidden
+      Label #700 "5.15 ✓" [0,0 0x0] hidden
+      Label #701 "8.21 ✓" [0,0 0x0] hidden
+      Label #702 "7.85 ✓" [0,0 0x0] hidden
+      Label #703 "4.5 / 4.5" [0,0 0x0] hidden
+      Label #704 "AccentText / GroupBackground" [0,0 0x0] hidden
+      Label #705 "5.78 ✓" [0,0 0x0] hidden
+      Label #706 "5.15 ✓" [0,0 0x0] hidden
+      Label #707 "8.21 ✓" [0,0 0x0] hidden
+      Label #708 "7.85 ✓" [0,0 0x0] hidden
+      Label #709 "4.5 / 4.5" [0,0 0x0] hidden
+  Surface #710 [0,637 1024x24]
+    Surface #711 [0,0 1024x1]
+    Label #712 "✓ No contrast issues" [12,4 132x16]
+    Label #713 "" [1008,4 4x16]

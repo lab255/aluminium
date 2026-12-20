@@ -9,16 +9,21 @@
 //!   bar resizes the window so its content area keeps its size. `None`
 //!   restores the standard bar, which on Windows is no bar at all.
 //! * **Commands.** Windows carries a menu command in 16 bits, so items get
-//!   small command ids per tree (`menu_logic::CommandIds`): the bar from 1,
-//!   a context menu from `0x8000`. A bar item's `WM_COMMAND` reaches the
+//!   small command ids per tree (`menu_logic::CommandIds`): a context menu
+//!   from `0x8000`, a bar below that, consecutive bars in different halves
+//!   ([`BAR_COMMANDS`]), so that no command of one bar names an item of the
+//!   next. A bar item's `WM_COMMAND` reaches the
 //!   window that owns the bar after the menu has closed, which is the
 //!   contract's order.
 //! * **An open menu is a snapshot.** A change to the bar (`SetMenuBar`, an
 //!   item's state) waits from `WM_ENTERMENULOOP` to `WM_EXITMENULOOP`, and
 //!   then, like every change to a bar, for the commands already in the
 //!   queue: it is applied from a message posted behind them
-//!   ([`post_release`]). A command therefore always meets the bar it was
-//!   chosen from. An open context menu keeps the menu it was opened with.
+//!   ([`post_release`]). A choice from a menu therefore always meets the
+//!   bar it was made from. Changes that come while that message is on its
+//!   way go with it, so an app that never stops changing the bar cannot put
+//!   it off. A command posted with no menu open may then come behind the
+//!   change; it finds no item and does nothing. An open context menu keeps the menu it was opened with.
 //! * **Choosing.** An enabled item with `action: true` reports
 //!   `MenuAction` with the window whose bar it was (the key window). A role
 //!   item without an action performs the platform's behaviour: the editing
@@ -46,13 +51,14 @@
 //!   `ContextMenuClosed`.
 
 use std::collections::HashMap;
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
 use aluminium_core::backend::HeldMenuUpdates;
 use aluminium_core::protocol::{
     Event, Key, MenuItemId, MenuRole, Modifiers, Mutation, NativeMenu, NativeMenuEntry,
-    NativeMenuItem, Shortcut, WidgetId, WindowId,
+    NativeMenuItem, Shortcut, StandardMenuBar, WidgetId, WindowId,
 };
 
 use super::dispatch::{dispatch_event, WINDOW_EX_STYLE_TOP_LEVEL, WINDOW_STYLE_TOP_LEVEL};
@@ -71,15 +77,23 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CheckMenuItem, ChildWindowFromPointEx, CreateMenu, CreatePopupMenu, DestroyMenu,
     DrawMenuBar, EnableMenuItem, EndMenu, GetAncestor, GetClientRect, GetMenu, GetParent,
     GetWindowRect, IsWindowVisible, IsZoomed, PostMessageW, RegisterWindowMessageW, SendMessageW,
-    SetForegroundWindow, SetMenu, SetWindowPos, ShowWindow, TrackPopupMenuEx, CWP_SKIPINVISIBLE,
-    GA_ROOT, HMENU, MENU_ITEM_FLAGS, MF_BYCOMMAND, MF_CHECKED, MF_ENABLED, MF_GRAYED, MF_POPUP,
-    MF_SEPARATOR, MF_STRING, MF_UNCHECKED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SW_MAXIMIZE,
-    SW_MINIMIZE, SW_RESTORE, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_CLEAR, WM_COPY, WM_CUT, WM_NULL,
-    WM_PASTE, WM_UNDO,
+    SetForegroundWindow, SetMenu, SetWindowPos, TrackPopupMenuEx, CWP_SKIPINVISIBLE, GA_ROOT,
+    HMENU, MENU_ITEM_FLAGS, MF_BYCOMMAND, MF_CHECKED, MF_ENABLED, MF_GRAYED, MF_POPUP,
+    MF_SEPARATOR, MF_STRING, MF_UNCHECKED, SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_CLEAR, WM_COPY,
+    WM_CUT, WM_NULL, WM_PASTE, WM_SYSCOMMAND, WM_UNDO,
 };
 
-/// The first command id of the bar's items.
-const BAR_FIRST_COMMAND: u16 = 1;
+/// The command ids of the bars' items: each bar takes the range the one
+/// before it did not. A command in the queue is at most one bar late, as a
+/// change after that one waits behind it ([`post_release`]).
+/// The first starts above the dialog manager's own command ids (`IDOK`
+/// 1 to `IDCONTINUE` 11): `IsDialogMessageW` sends `IDCANCEL` for an
+/// Escape that nothing took (and `IDOK` for a Return), which must not
+/// name an item.
+const BAR_COMMANDS: [Range<u16>; 2] = [FIRST_BAR_COMMAND..0x4000, 0x4000..CONTEXT_FIRST_COMMAND];
+/// The first command id of the first bar's range.
+pub(super) const FIRST_BAR_COMMAND: u16 = 0x100;
 /// The first command id of a context menu's items.
 const CONTEXT_FIRST_COMMAND: u16 = 0x8000;
 /// `EM_SETSEL`, for the `SelectAll` role.
@@ -94,11 +108,17 @@ pub(super) struct MenuState {
     held: HeldMenuUpdates,
     /// The newest release message ([`post_release`]).
     release: usize,
+    /// Whether that message is on its way.
+    releasing: bool,
     /// The app's bar in its Windows form, with each item's current state;
     /// `None` for the standard bar (none on Windows).
     bar: Option<Vec<NativeMenu>>,
     /// The bar's command ids.
     bar_commands: CommandIds,
+    /// Whether the next bar takes the second of [`BAR_COMMANDS`].
+    second_range: bool,
+    /// The range the bar took.
+    bar_range: Range<u16>,
     /// Each open window's bar `HMENU` (destroyed with the window, or when
     /// replaced).
     window_menus: HashMap<u32, HMENU>,
@@ -106,6 +126,9 @@ pub(super) struct MenuState {
     pending: Option<PendingContext>,
     /// The context menu on screen.
     showing: Option<ShowingContext>,
+    /// What the platform adds of its own: with `None`, Ctrl-Q and Ctrl-W
+    /// are the app's ([`set_standard`]).
+    standard: StandardMenuBar,
 }
 
 struct PendingContext {
@@ -116,8 +139,22 @@ struct PendingContext {
     opening: u64,
 }
 
+/// A test driver's armed answer to the next context menu.
+pub(super) enum ArmedMenu {
+    /// Choose the item at this path, or dismiss the menu for `None`.
+    Answer(Option<Vec<String>>),
+    /// Leave it up, until an answer is armed ([`hold_idle`]).
+    Hold,
+}
+
 struct ShowingContext {
     id: WidgetId,
+    /// The window the widget is in.
+    window: WindowId,
+    /// A test driver's menu left up: its loop is left when it is idle.
+    held: bool,
+    /// The menu's own window, once its loop was idle.
+    popup: Option<HWND>,
     opening: u64,
     menu: NativeMenu,
     commands: CommandIds,
@@ -232,6 +269,7 @@ fn attach(hwnd: HWND, dpi: u32, menu: Option<HMENU>) {
 /// pixels with its current menu bar (which may wrap onto several lines:
 /// one correction measures the real result).
 fn keep_client_size(hwnd: HWND, dpi: u32, width: i32, height: i32) {
+    let (before, _) = super::dispatch::visible_frame(hwnd);
     // SAFETY: plain calls on a live top-level window of this thread.
     unsafe {
         let has_menu = !GetMenu(hwnd).0.is_null();
@@ -241,15 +279,17 @@ fn keep_client_size(hwnd: HWND, dpi: u32, width: i32, height: i32) {
             right: width,
             bottom: height,
         };
-        // The window's style does not matter: a window with a menu bar
-        // keeps the standard title bar (`chrome.rs`).
-        let _ = AdjustWindowRectExForDpi(
-            &mut rect,
-            WINDOW_STYLE_TOP_LEVEL,
-            has_menu,
-            WINDOW_EX_STYLE_TOP_LEVEL,
-            dpi,
+        // A window with a menu bar keeps the standard title bar
+        // (`chrome.rs`); its frame is as its controls made it.
+        let style = windows::Win32::UI::WindowsAndMessaging::GetWindowLongPtrW(
+            hwnd,
+            windows::Win32::UI::WindowsAndMessaging::GWL_STYLE,
         );
+        let style = windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(
+            style as u32 & WINDOW_STYLE_TOP_LEVEL.0,
+        );
+        let _ =
+            AdjustWindowRectExForDpi(&mut rect, style, has_menu, WINDOW_EX_STYLE_TOP_LEVEL, dpi);
         let (mut outer_w, mut outer_h) = (rect.right - rect.left, rect.bottom - rect.top);
         let resize = |w: i32, h: i32| {
             let _ = SetWindowPos(
@@ -271,6 +311,31 @@ fn keep_client_size(hwnd: HWND, dpi: u32, width: i32, height: i32) {
                 outer_h += dh;
                 resize(outer_w, outer_h);
             }
+        }
+    }
+    // Grown (a menu bar attached after the window was placed, at
+    // startup): a window that was inside the work area stays inside it.
+    let (after, work) = super::dispatch::visible_frame(hwnd);
+    let top = crate::logic::grown_top(
+        before.top,
+        before.bottom,
+        after.bottom - after.top,
+        (work.top, work.bottom),
+    );
+    if top != after.top {
+        let mut window = RECT::default();
+        // SAFETY: plain calls on a live top-level window of this thread.
+        unsafe {
+            let _ = GetWindowRect(hwnd, &mut window);
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                window.left,
+                window.top + (top - after.top),
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
         }
     }
 }
@@ -298,6 +363,9 @@ pub(super) fn bar_opened(shared: &Rc<Shared>, hwnd: HWND) {
     let shown = {
         let mut state = shared.menus.borrow_mut();
         state.open = Some(key(hwnd));
+        // A choice from this menu comes behind a release on its way: the
+        // end of the menu posts the next.
+        state.releasing = false;
         let mut items = state.bar.iter().flatten().flat_map(|menu| menu.items());
         items.next().map(|item| item.id)
     };
@@ -324,36 +392,36 @@ fn post_release(shared: &Shared) {
         state.release += 1;
         state.release
     };
-    post(shared, release_message(), release, 0);
+    let sent = post(shared, release_message(), release, 0);
+    shared.menus.borrow_mut().releasing = sent;
 }
 
 /// The release message `release`, its first or second `turn`: the bar takes
-/// what was held, unless a newer release is on its way or a menu is open,
-/// whose end posts one.
+/// what was held, unless a menu opened since it was posted, whose end posts
+/// another.
 pub(super) fn release(shared: &Rc<Shared>, release: usize, turn: isize) {
+    let current = |state: &MenuState| state.releasing && state.release == release;
+    if !current(&shared.menus.borrow()) {
+        return;
+    }
+    if turn == 0 && post(shared, release_message(), release, 1) {
+        return;
+    }
     let held = {
         let mut state = shared.menus.borrow_mut();
-        if state.release != release || state.open.is_some() {
-            return;
-        }
-        if turn > 0 {
-            state.held.take()
-        } else {
-            Vec::new()
-        }
+        state.releasing = false;
+        state.held.take()
     };
-    if turn == 0 {
-        post(shared, release_message(), release, 1);
-    }
     for update in held {
         apply_to_bar(shared, update);
     }
 }
 
-/// `Mutation::SetMenuBar`, or a `SetMenuItemState` for the bar. A command of
-/// the bar may be in the queue, whose 16-bit id would name an item of the
-/// next one, so the update takes its place behind it, and waits for a menu
-/// that is open. With no bar there is no such command.
+/// `Mutation::SetMenuBar`, or a `SetMenuItemState` for the bar. A choice
+/// from the bar may be in the queue, so the update takes its place behind
+/// it, and waits for a menu that is open. A choice comes only from a menu,
+/// which ends the release on its way as it opens: without one, that release
+/// will do for this update too. With no bar there is no choice to wait for.
 pub(super) fn update_bar(shared: &Rc<Shared>, update: Mutation) {
     let mut guard = shared.menus.borrow_mut();
     let state = &mut *guard;
@@ -364,7 +432,7 @@ pub(super) fn update_bar(shared: &Rc<Shared>, update: Mutation) {
     let bar = state.bar.as_deref().unwrap_or_default();
     let in_bar = |item| menu_logic::find_item(bar, item).is_some();
     state.held.hold(update, in_bar);
-    let waits = !state.held.is_empty() && state.open.is_none();
+    let waits = !state.held.is_empty() && state.open.is_none() && !state.releasing;
     drop(guard);
     if waits {
         post_release(shared);
@@ -396,10 +464,15 @@ fn set_menu_bar(shared: &Rc<Shared>, menus: Option<Vec<NativeMenu>>) {
     state.bar = menus.map(|menus| menus.iter().map(menu_logic::for_windows).collect());
     state.window_menus.clear();
     let bar = state.bar.clone();
+    if bar.is_some() {
+        state.bar_range = BAR_COMMANDS[usize::from(state.second_range)].clone();
+        state.second_range = !state.second_range;
+    }
+    let range = state.bar_range.clone();
     drop(state);
     for (id, hwnd, dpi) in windows {
         let menu = bar.as_deref().and_then(|menus| {
-            let mut commands = CommandIds::starting_at(BAR_FIRST_COMMAND);
+            let mut commands = CommandIds::within(range.clone());
             let menu = build_bar(menus, &mut commands);
             // Every window's tree allocates the same ids in the same order.
             shared.menus.borrow_mut().bar_commands = commands;
@@ -415,7 +488,7 @@ fn set_menu_bar(shared: &Rc<Shared>, menus: Option<Vec<NativeMenu>>) {
     }
     if bar.is_some() && shared.menus.borrow().window_menus.is_empty() {
         // No window yet: allocate the ids now, for the shortcuts.
-        let mut commands = CommandIds::starting_at(BAR_FIRST_COMMAND);
+        let mut commands = CommandIds::within(range);
         if let Some(menu) = bar.as_deref().and_then(|m| build_bar(m, &mut commands)) {
             // SAFETY: a menu we just created and attached to nothing.
             unsafe {
@@ -428,11 +501,14 @@ fn set_menu_bar(shared: &Rc<Shared>, menus: Option<Vec<NativeMenu>>) {
 
 /// A window was just created: give it the app's bar, if there is one.
 pub(super) fn window_created(shared: &Rc<Shared>, window: WindowId, hwnd: HWND, dpi: u32) {
-    let bar = shared.menus.borrow().bar.clone();
+    let (bar, range) = {
+        let state = shared.menus.borrow();
+        (state.bar.clone(), state.bar_range.clone())
+    };
     let Some(bar) = bar else {
         return;
     };
-    let mut commands = CommandIds::starting_at(BAR_FIRST_COMMAND);
+    let mut commands = CommandIds::within(range);
     if let Some(menu) = build_bar(&bar, &mut commands) {
         attach(hwnd, dpi, Some(menu));
         shared
@@ -580,11 +656,19 @@ fn perform_role(shared: &Rc<Shared>, role: MenuRole, window: Option<WindowId>) {
                 dispatch_event(shared, Event::WindowCloseRequested { window });
             }
         }
+        // Through `WM_SYSCOMMAND`, as the title bar's buttons and its
+        // double-click are: a control the app turned off refuses there
+        // (`procs`), by this route too.
         MenuRole::Minimize => {
             if let Some(hwnd) = window_hwnd() {
                 // SAFETY: a live top-level window of this thread.
                 unsafe {
-                    let _ = ShowWindow(hwnd, SW_MINIMIZE);
+                    SendMessageW(
+                        hwnd,
+                        WM_SYSCOMMAND,
+                        Some(WPARAM(SC_MINIMIZE as usize)),
+                        Some(LPARAM(0)),
+                    );
                 }
             }
         }
@@ -593,11 +677,16 @@ fn perform_role(shared: &Rc<Shared>, role: MenuRole, window: Option<WindowId>) {
                 // SAFETY: as above.
                 unsafe {
                     let command = if IsZoomed(hwnd).as_bool() {
-                        SW_RESTORE
+                        SC_RESTORE
                     } else {
-                        SW_MAXIMIZE
+                        SC_MAXIMIZE
                     };
-                    let _ = ShowWindow(hwnd, command);
+                    SendMessageW(
+                        hwnd,
+                        WM_SYSCOMMAND,
+                        Some(WPARAM(command as usize)),
+                        Some(LPARAM(0)),
+                    );
                 }
             }
         }
@@ -608,9 +697,16 @@ fn perform_role(shared: &Rc<Shared>, role: MenuRole, window: Option<WindowId>) {
     }
 }
 
+/// `Mutation::SetStandardMenuBar`: the standard bar on Windows is no bar,
+/// Ctrl-Q and Ctrl-W, so `None` gives those two keys to the app.
+pub(super) fn set_standard(shared: &Rc<Shared>, bar: StandardMenuBar) {
+    shared.menus.borrow_mut().standard = bar;
+}
+
 /// The contract's menu-shortcut step of keyboard dispatch, for a key
-/// pressed in window `root`: whether a menu item (or, with no app bar, the
-/// standard Ctrl-Q or Ctrl-W) took it.
+/// pressed in window `root`: whether a menu item (or, with no app bar and
+/// the standard bar not turned off, the standard Ctrl-Q or Ctrl-W) took
+/// it.
 pub(super) fn perform_shortcut(
     shared: &Rc<Shared>,
     root: HWND,
@@ -619,7 +715,10 @@ pub(super) fn perform_shortcut(
 ) -> bool {
     let window = shared.state.borrow().window_ids.get(&key(root)).copied();
     let shortcut = Shortcut::new(key_pressed, modifiers);
-    let bar = shared.menus.borrow().bar.clone();
+    let (bar, standard) = {
+        let menus = shared.menus.borrow();
+        (menus.bar.clone(), menus.standard)
+    };
     match bar {
         Some(bar) => match menu_logic::find_shortcut(&bar, shortcut) {
             Some(item) => {
@@ -629,19 +728,21 @@ pub(super) fn perform_shortcut(
             }
             None => false,
         },
-        None if modifiers == Modifiers::CONTROL => match key_pressed {
-            Key::Character('q') => {
-                quit_explicitly(shared);
-                true
-            }
-            Key::Character('w') => {
-                if let Some(window) = window {
-                    dispatch_event(shared, Event::WindowCloseRequested { window });
+        None if modifiers == Modifiers::CONTROL && standard != StandardMenuBar::None => {
+            match key_pressed {
+                Key::Character('q') => {
+                    quit_explicitly(shared);
+                    true
                 }
-                true
+                Key::Character('w') => {
+                    if let Some(window) = window {
+                        dispatch_event(shared, Event::WindowCloseRequested { window });
+                    }
+                    true
+                }
+                _ => false,
             }
-            _ => false,
-        },
+        }
         None => false,
     }
 }
@@ -782,14 +883,12 @@ fn post_context(shared: &Shared) {
     post(shared, context_message(), 0, 0);
 }
 
-fn post(shared: &Shared, message: u32, wparam: usize, lparam: isize) {
+/// Whether the message is on its way.
+fn post(shared: &Shared, message: u32, wparam: usize, lparam: isize) -> bool {
     let hwnd = shared.state.borrow().timer_hwnd;
-    if !hwnd.0.is_null() {
-        // SAFETY: a private message to this session's message-only window.
-        unsafe {
-            let _ = PostMessageW(Some(hwnd), message, WPARAM(wparam), LPARAM(lparam));
-        }
-    }
+    // SAFETY: a private message to this session's message-only window.
+    !hwnd.0.is_null()
+        && unsafe { PostMessageW(Some(hwnd), message, WPARAM(wparam), LPARAM(lparam)) }.is_ok()
 }
 
 /// `Mutation::CloseContextMenu`: take that opening down, waiting or on
@@ -916,17 +1015,31 @@ fn open(shared: &Rc<Shared>, pending: PendingContext) {
         x: rect.left + (x * scale).round() as i32,
         y: rect.top + (y * scale).round() as i32,
     };
+    let armed = shared
+        .context_responses
+        .borrow_mut()
+        .as_mut()
+        .map(|armed| armed.pop_front());
+    // Only a loop the test can leave holds a menu; in another one it is
+    // dismissed.
+    let held = matches!(armed, Some(Some(ArmedMenu::Hold))) && super::driver_fiber::can_yield();
     shared.menus.borrow_mut().showing = Some(ShowingContext {
+        window,
+        held,
+        popup: None,
         id,
         opening,
         menu,
         commands,
         end: None,
     });
-    if let Some(answer) = shared.context_responses.borrow_mut().as_mut() {
+    if let Some(armed) = armed.filter(|_| !held) {
         // A test driver answers from another thread while the menu runs
         // its modal loop on this one.
-        let response = answer.pop_front().flatten();
+        let response = match armed {
+            Some(ArmedMenu::Answer(path)) => path,
+            Some(ArmedMenu::Hold) | None => None,
+        };
         super::driver::answer_context_menu(response);
     }
     // SAFETY: the menu loop runs on this thread; `root` owns the popup.
@@ -988,6 +1101,74 @@ fn open(shared: &Rc<Shared>, pending: PendingContext) {
     }
     if shared.menus.borrow().pending.is_some() {
         post_context(shared);
+    }
+}
+
+/// Whether an armed answer leaves the next context menu up.
+pub(super) fn may_hold(shared: &Shared) -> bool {
+    let armed = shared.context_responses.borrow();
+    armed.iter().flatten().any(|a| matches!(a, ArmedMenu::Hold))
+}
+
+/// `WM_ENTERIDLE` from a menu (`popup` is its window): its loop has
+/// nothing to do, so a held one goes back to the test.
+pub(super) fn hold_idle(shared: &Shared, popup: HWND) {
+    let held = match shared.menus.borrow_mut().showing.as_mut() {
+        Some(s) if s.held => {
+            s.popup.get_or_insert(popup);
+            true
+        }
+        _ => false,
+    };
+    if held {
+        super::driver_fiber::yield_to_test();
+    }
+}
+
+/// The test is about to pump again: the held menu's loop gets a message to
+/// go on with, and the next armed answer.
+pub(super) fn resume_held(shared: &Shared) {
+    let popup = match shared.menus.borrow().showing.as_ref() {
+        Some(s) if s.held => s.popup,
+        _ => return,
+    };
+    let answer = {
+        let mut armed = shared.context_responses.borrow_mut();
+        let armed = armed.get_or_insert_with(Default::default);
+        match armed.front() {
+            Some(ArmedMenu::Answer(_)) => armed.pop_front(),
+            _ => None,
+        }
+    };
+    if let Some(ArmedMenu::Answer(path)) = answer {
+        if let Some(s) = shared.menus.borrow_mut().showing.as_mut() {
+            s.held = false;
+        }
+        super::driver::answer_context_menu(path);
+    }
+    // SAFETY: a post, which accepts any handle.
+    unsafe {
+        let _ = PostMessageW(popup, WM_NULL, WPARAM(0), LPARAM(0));
+    }
+}
+
+/// The window of the context menu held over `window`.
+pub(super) fn held_popup(shared: &Shared, window: WindowId) -> Option<HWND> {
+    let state = shared.menus.borrow();
+    let showing = state.showing.as_ref()?;
+    showing
+        .popup
+        .filter(|_| showing.held && showing.window == window)
+}
+
+/// Take the held menu down, unreported (the session ends).
+pub(super) fn end_held(shared: &Shared) {
+    if let Some(s) = shared.menus.borrow_mut().showing.as_mut() {
+        s.end.get_or_insert(ContextEnd::Silent);
+        // SAFETY: ends this thread's menu loop, once it runs again.
+        unsafe {
+            let _ = EndMenu();
+        }
     }
 }
 

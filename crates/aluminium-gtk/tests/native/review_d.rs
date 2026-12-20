@@ -8,7 +8,7 @@ use aluminium_core::headless::HeadlessUi;
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
 use aluminium_core::view::{show_modal_overlay, OverlayHandle, OverlayPlacement};
-use aluminium_core::{HeuristicMeasurer, WidgetId, WindowId};
+use aluminium_core::{Event, HeuristicMeasurer, WidgetId, WindowId};
 use aluminium_gtk::GtkTestDriver;
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -19,6 +19,10 @@ const SETTLE: Duration = Duration::from_millis(400);
 const MAIN: WindowId = WindowId(1);
 
 pub const CASES: &[Case] = &[
+    (
+        "a_small_window_opens_at_its_size_or_minimum",
+        a_small_window_opens_at_its_size_or_minimum,
+    ),
     (
         "keys_stay_in_a_modal_overlay_dialog",
         keys_stay_in_a_modal_overlay_dialog,
@@ -221,4 +225,41 @@ fn an_action_a_widget_does_not_take_is_refused() {
         unknown.as_ref().is_err_and(|e| e.contains("#9999")),
         "{unknown:?}"
     );
+}
+/// A window opens with the content size asked for, no smaller than its
+/// minimum, whichever of the two its minimum stretches: GTK's decorations
+/// take their frame out of both.
+fn a_small_window_opens_at_its_size_or_minimum() {
+    // (asked, minimum, opened); `None` is the default minimum, 200x150.
+    let cases = [
+        ((400.0, 300.0), None, (400.0, 300.0)),
+        ((240.0, 120.0), None, (240.0, 150.0)),
+        ((100.0, 300.0), None, (200.0, 300.0)),
+        ((40.0, 40.0), None, (200.0, 150.0)),
+        ((240.0, 120.0), Some((180.0, 100.0)), (240.0, 120.0)),
+    ];
+    for (asked, min, opened) in cases {
+        let app = App::new().window({
+            let window = Window::new("Small", || Text::new("hi").into()).size(asked.0, asked.1);
+            match min {
+                Some((w, h)) => window.min_size(w, h),
+                None => window,
+            }
+        });
+        let mut driver = GtkTestDriver::new(app).expect("GTK driver");
+        driver.pump(SETTLE);
+        let sizes: Vec<(f32, f32)> = driver
+            .events()
+            .iter()
+            .filter_map(|event| match event {
+                Event::WindowResized { width, height, .. } => Some((*width, *height)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            sizes.last(),
+            Some(&opened),
+            "asked {asked:?}, at least {min:?}: {sizes:?}"
+        );
+    }
 }

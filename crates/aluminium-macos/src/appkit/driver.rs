@@ -12,8 +12,8 @@ use aluminium_core::inspect::{
     WidgetSnapshot, WindowCapture, WindowSnapshot,
 };
 use aluminium_core::protocol::{
-    Appearance, ButtonStyle, ControlSize, CursorKind, Event, Key, Modifiers, Mutation,
-    PointerButton, Rect, TextMeasurer, ToolbarItemId, Truncation, WidgetId, WindowId, WindowInsets,
+    Appearance, ButtonStyle, ControlSize, CursorKind, Key, Modifiers, Mutation, PointerButton,
+    Rect, TextMeasurer, ToolbarItemId, Truncation, WidgetId, WindowId, WindowInsets,
 };
 use aluminium_core::{AluError, App, UiCore};
 
@@ -80,6 +80,8 @@ pub struct MacosTestDriver {
     /// Buttons whose release the driver already delivered inside a native
     /// control's own tracking loop (see `send_mouse`).
     released_in_tracking: Vec<PointerButton>,
+    /// The answers armed for the next status item menus, in order.
+    pub(super) status_menu_answers: VecDeque<super::driver_kinds::StatusMenuAnswer>,
 }
 
 impl MacosTestDriver {
@@ -141,6 +143,7 @@ impl MacosTestDriver {
             compositions: HashMap::new(),
             held: Vec::new(),
             released_in_tracking: Vec::new(),
+            status_menu_answers: VecDeque::new(),
             appearance_simulated: false,
         })
     }
@@ -253,6 +256,20 @@ impl MacosTestDriver {
         while Instant::now() < deadline {
             self.pump_slice(deadline - Instant::now());
         }
+    }
+
+    /// Hold the core's timers (`true`), or let them run again: while they
+    /// are held no `Event::Tick` reaches the core, so a toast stays up and
+    /// an app's clock stands still however long a slow machine takes. Ticks
+    /// that fall due meanwhile are dropped, not saved up. The test kit holds
+    /// them for a visual capture.
+    pub fn hold_timers(&mut self, held: bool) {
+        self.shared.state.borrow_mut().timers_held = held;
+    }
+
+    /// Whether [`hold_timers`](Self::hold_timers) holds them.
+    pub fn timers_held(&self) -> bool {
+        self.shared.state.borrow().timers_held
     }
 
     /// Run the loop for at most `max`, handling every event that arrives.
@@ -970,10 +987,8 @@ impl MacosTestDriver {
     }
 
     /// Arm the next alert to stay up, unanswered, so a test can read it
-    /// back (`alert_titles`) and capture it. A sheet can be held, and
-    /// an alert with no window (a panel that does not block the run loop);
-    /// an app-modal alert of a window would block it, so it is ended with
-    /// no button. A held sheet ends when its window closes.
+    /// back (`alert_titles`) and capture it, or use the app under it. A
+    /// held alert ends when its window closes, or with the driver.
     pub fn hold_next_alert(&mut self) {
         self.shared
             .state
@@ -1260,9 +1275,10 @@ impl MacosTestDriver {
         })
     }
 
-    /// A button's style, from how it is drawn: bordered with an accent
-    /// bezel is `Prominent`, bordered `Bordered`, borderless with a tint
-    /// (the link colour) `Link`, borderless `Plain`.
+    /// A button's style, from how it is drawn: bordered with a tinted
+    /// bezel is `Prominent`, bordered `Bordered` (a destructive
+    /// button's faint red too), borderless with a tint (the link colour)
+    /// `Link`, borderless `Plain`.
     pub fn button_style(&self, id: WidgetId) -> Option<ButtonStyle> {
         self.with_entry(id, |entry| {
             let NativeWidget::Button(button) = &entry.widget else {
@@ -1270,14 +1286,17 @@ impl MacosTestDriver {
             };
             let tinted = button.respondsToSelector(objc2::sel!(contentTintColor))
                 && button.contentTintColor().is_some();
-            Some(
-                match (button.isBordered(), button.bezelColor().is_some(), tinted) {
-                    (true, true, _) => ButtonStyle::Prominent,
-                    (true, false, _) => ButtonStyle::Bordered,
-                    (false, _, true) => ButtonStyle::Link,
-                    (false, _, false) => ButtonStyle::Plain,
-                },
-            )
+            // macOS 26: a secondary tint is a destructive button's, at any
+            // other the fill is that of a primary action.
+            let faint = button.respondsToSelector(objc2::sel!(tintProminence))
+                && button.tintProminence() == objc2_app_kit::NSTintProminence::Secondary;
+            let filled = button.bezelColor().is_some() && !faint;
+            Some(match (button.isBordered(), filled, tinted) {
+                (true, true, _) => ButtonStyle::Prominent,
+                (true, false, _) => ButtonStyle::Bordered,
+                (false, _, true) => ButtonStyle::Link,
+                (false, _, false) => ButtonStyle::Plain,
+            })
         })
     }
 }
@@ -1396,7 +1415,7 @@ fn clusters(text: &[u16], start: usize, end: usize) -> (usize, usize) {
 }
 
 impl Drop for MacosTestDriver {
-    /// Close every window through the core, as the user closing each one
+    /// Close every window through the core, as the app closing each one
     /// would, while the controller is still alive: the core disposes each
     /// window's reactive scope (running its `on_cleanup`s) and the backend
     /// applies the resulting teardown. Then close natively whatever is left
@@ -1413,13 +1432,16 @@ impl Drop for MacosTestDriver {
                 self.shared.state.borrow().windows.keys().copied().collect();
             open.sort();
             for window in open {
-                self.shared.dispatch(Event::WindowCloseRequested { window });
+                // As the app closes a window: its `on_close_requested` and
+                // `closable` are for the user.
+                let batch = self.shared.core.take_down_window(window);
+                self.shared.apply(batch);
             }
         }
         // An alert with no window belongs to none of them; nor do those
         // queued behind it.
         self.shared.state.borrow_mut().pending_dialogs.clear();
-        self.shared.close_app_alert_silently();
+        self.shared.close_panels_silently();
         self.shared.stop_all_timers();
         if self.appearance_simulated {
             NSApplication::sharedApplication(self.mtm).setAppearance(None);
@@ -1434,6 +1456,10 @@ impl Drop for MacosTestDriver {
             window.orderOut(None);
             window.close();
         }
+        // The status items too, which are windows the next test would find:
+        // `Shared` takes them away when it goes, but something may hold it
+        // for longer (an `applier`, a timer AppKit has yet to release).
+        self.shared.remove_status_items();
     }
 }
 
@@ -1557,11 +1583,18 @@ impl BackendTestDriver for MacosTestDriver {
     }
 
     /// `setContentSize:`, after which AppKit sends `windowDidResize:` to
-    /// the backend's delegate.
+    /// the backend's delegate. It stands for the user, who can do nothing to
+    /// a window of fixed size.
     fn resize_window(&mut self, window: WindowId, width: f32, height: f32) -> DriverResult {
         let native = self
             .window(window)
             .ok_or_else(|| format!("no window {}", window.0))?;
+        if !native
+            .styleMask()
+            .contains(objc2_app_kit::NSWindowStyleMask::Resizable)
+        {
+            return Ok(());
+        }
         super::window::set_content_size(
             &native,
             objc2_foundation::NSSize::new(f64::from(width), f64::from(height)),
@@ -1906,6 +1939,12 @@ impl BackendTestDriver for MacosTestDriver {
                 // SAFETY: sending a control's own action to its own target
                 // is what a click does.
                 unsafe { control.sendAction_to(control.action(), control.target().as_deref()) };
+            }
+            (Target::Control(control), NativeAction::Step(up)) => {
+                control
+                    .downcast_ref::<super::range::AluSlider>()
+                    .unwrap_or_else(|| panic!("Step on non-slider {id}"))
+                    .step_by_one(up);
             }
             (Target::Control(control), NativeAction::Select(index)) => {
                 let popup = control
@@ -2514,6 +2553,32 @@ impl MacosTestDriver {
     }
 }
 
+impl MacosTestDriver {
+    /// Run `draw` with the glass under `view` hidden. macOS 26 caches glass as
+    /// opaque white, in a dark appearance too, where the text on it is white: a
+    /// capture of an alert or a menu leaves it out and has the opaque window
+    /// background instead. `NSGlassView` is an AppKit class, matched by name;
+    /// macOS 27 has none there.
+    pub fn without_glass<T>(view: &NSView, draw: impl FnOnce() -> T) -> T {
+        fn visible_glass(view: &NSView, out: &mut Vec<Retained<NSView>>) {
+            for sub in view.subviews().iter().filter(|v| !v.isHidden()) {
+                if sub.class().name().to_string_lossy().contains("NSGlassView") {
+                    out.push(sub);
+                } else {
+                    visible_glass(&sub, out);
+                }
+            }
+        }
+        let mut glass = Vec::new();
+        visible_glass(view, &mut glass);
+        glass.iter().for_each(|v| v.setHidden(true));
+        view.displayIfNeeded();
+        let drawn = draw();
+        glass.iter().for_each(|v| v.setHidden(false));
+        drawn
+    }
+}
+
 /// A whole window (its frame view: a menu's, a panel's) as AppKit draws
 /// it, composited over its background colour.
 pub(super) fn render_window(native: &NSWindow) -> Result<WindowCapture, String> {
@@ -2522,7 +2587,7 @@ pub(super) fn render_window(native: &NSWindow) -> Result<WindowCapture, String> 
         .ok_or("the window has no content view")?;
     // SAFETY: `superview` is a weak property; the window is on screen.
     let frame = unsafe { content.superview() }.unwrap_or(content);
-    render_view(native, &frame, true)
+    MacosTestDriver::without_glass(&frame, || render_view(native, &frame, true))
 }
 
 /// `view` of `native` rendered with `cacheDisplayInRect:toBitmapImageRep:`,

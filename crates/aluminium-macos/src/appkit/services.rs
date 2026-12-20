@@ -123,6 +123,7 @@ impl Shared {
                 allow,
             } => self.decide_navigation(id, navigation, allow),
             Mutation::PostWebMessage { id, message } => self.post_web_message(id, message),
+            Mutation::ReloadWebView { id } => self.reload_web_view(id),
             other => aluminium_core::unhandled!("appkit", "Mutation", &other),
         }
     }

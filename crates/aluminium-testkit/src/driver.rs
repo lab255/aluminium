@@ -215,6 +215,14 @@ pub trait TestDriverExt: BackendTestDriver {
         None
     }
 
+    /// How many load failures web view `id` has reported, pumping until
+    /// there are `at_least` or `timeout` passes. `None` (the default): the
+    /// driver cannot tell.
+    fn web_failures(&mut self, id: WidgetId, at_least: u32, timeout: Duration) -> Option<u32> {
+        let _ = (id, at_least, timeout);
+        None
+    }
+
     /// Read `field` of `id` back from the native widget: `Ok(None)` when it
     /// does not apply to the widget's kind. The default refuses as a
     /// missing readback.
@@ -283,7 +291,7 @@ pub trait TestDriverExt: BackendTestDriver {
     }
 
     /// The environment the driver holds its app in, where the harness
-    /// pinned one (`native::steady_for_capture`: reduced motion). The
+    /// pinned one (`native::launch_for_capture`: reduced motion). The
     /// shadow is given the same, since a view may build other widgets
     /// under it. `None` (the default): nothing is pinned.
     fn held_environment(&self) -> Option<aluminium_core::Environment> {
@@ -320,6 +328,10 @@ const REST_FRAMES: usize = 4;
 const REST_LIMIT: usize = 120;
 /// How long a pressed drop-down's menu may take to open.
 const MENU_LIMIT: Duration = Duration::from_secs(2);
+/// How long [`Step::ExpectWebFailures`](crate::Step::ExpectWebFailures)
+/// waits for a native load to give up: a name that never resolves can take
+/// the resolver's whole timeout.
+const WEB_FAILURE_WAIT: Duration = Duration::from_secs(20);
 /// How many wheel notches may bring a widget into view.
 const WHEEL_LIMIT: usize = 200;
 
@@ -489,6 +501,35 @@ impl<D: TestDriverExt> DriverTarget<D> {
                     self.shadow.ui.set_scale(window, scale);
                 }
             }
+        }
+    }
+
+    /// Resize the shadow's `window` to the content size the platform gave
+    /// it, where the driver reads one back and it differs. Only after a
+    /// scale change: the platform may then resize the window on its own
+    /// (Windows keeps a window inside the screen, so 1000 points at 2x on a
+    /// 1024-pixel screen come back about half as wide), and the app sees
+    /// that size, so the reference must too, or one side builds a compact
+    /// tree the other does not and their ids name different widgets. Any
+    /// other size difference stays a comparison problem.
+    fn follow_platform_size(&mut self, window: WindowId) {
+        let WindowReadback::Native {
+            width,
+            height,
+            open: true,
+            ..
+        } = self.driver.window(window)
+        else {
+            return;
+        };
+        let differs = self
+            .shadow
+            .ui
+            .windows
+            .get(&window)
+            .is_some_and(|w| w.open && (w.width != width || w.height != height));
+        if differs && width > 0.0 && height > 0.0 {
+            self.shadow.ui.resize(window, width, height);
         }
     }
 
@@ -752,7 +793,14 @@ impl<D: TestDriverExt> DriverTarget<D> {
         } else if self.check_ids {
             if let Some(native) = self.driver.core_order() {
                 let reference = self.shadow.ui.core().document_order();
-                tree.problems.extend(id_differences(&native, &reference));
+                let describe = |id: WidgetId| {
+                    self.driver.snapshot(id).map(|w| match w.text {
+                        Some(text) => format!("{:?} {text:?}", w.kind),
+                        None => format!("{:?}", w.kind),
+                    })
+                };
+                tree.problems
+                    .extend(id_differences(&native, &reference, describe));
             }
         }
         tree
@@ -769,8 +817,13 @@ fn core_ids(driver: &impl TestDriverExt) -> Option<BTreeSet<WidgetId>> {
 /// Where the driver's core and the shadow's hold different widgets: one
 /// problem naming the first native parent (in the reference's order) whose
 /// children differ, or none. The ids after the first difference are shifted
-/// too, so listing every parent would only repeat it.
-fn id_differences(native: &CoreOrder, reference: &CoreOrder) -> Option<String> {
+/// too, so listing every parent would only repeat it. The widgets only the
+/// backend has are named by what `describe` says of them natively.
+fn id_differences(
+    native: &CoreOrder,
+    reference: &CoreOrder,
+    describe: impl Fn(WidgetId) -> Option<String>,
+) -> Option<String> {
     let children = |order: &CoreOrder, parent: NativeParent| -> Vec<WidgetId> {
         order
             .iter()
@@ -789,10 +842,23 @@ fn id_differences(native: &CoreOrder, reference: &CoreOrder) -> Option<String> {
                     let ids: Vec<String> = ids.iter().map(ToString::to_string).collect();
                     format!("[{}]", ids.join(", "))
                 };
+                let only: Vec<String> = have
+                    .iter()
+                    .filter(|id| !want.contains(id))
+                    .map(|id| match describe(*id) {
+                        Some(what) => format!("{id} is {what}"),
+                        None => format!("{id} has no native widget"),
+                    })
+                    .collect();
+                let only = if only.is_empty() {
+                    String::new()
+                } else {
+                    format!(" (only the backend's: {})", only.join(", "))
+                };
                 format!(
                     "the reference does not build what the backend's core builds: under \
                      {parent:?} the backend has {}, the reference {}, so their ids name \
-                     different widgets",
+                     different widgets{only}",
                     list(&have),
                     list(&want)
                 )
@@ -981,6 +1047,9 @@ impl<D: TestDriverExt> ScenarioTarget for DriverTarget<D> {
         self.driver.input(input).map_err(refused)?;
         self.shadow.input(input)?;
         self.driver.pump(self.settle);
+        if let Input::Scale { window, .. } = input {
+            self.follow_platform_size(*window);
+        }
         self.retire();
         Ok(())
     }
@@ -1097,6 +1166,23 @@ impl<D: TestDriverExt> ScenarioTarget for DriverTarget<D> {
             .ok_or_else(|| crate::native::hooks::missing_readback_named("web_messages"))
     }
 
+    /// Natively ([`TestDriverExt::web_failures`]), waiting for a load to
+    /// give up; the shadow's count must be the same.
+    fn web_failures(&mut self, id: WidgetId, at_least: u32) -> Result<u32, String> {
+        let have = self
+            .driver
+            .web_failures(id, at_least, WEB_FAILURE_WAIT)
+            .ok_or_else(|| crate::native::hooks::missing_readback_named("web_failures"))?;
+        let reference = self.shadow.web_failures(id, at_least)?;
+        if have == reference {
+            Ok(have)
+        } else {
+            Err(format!(
+                "{id} reported {have} load failures natively, {reference} in the reference"
+            ))
+        }
+    }
+
     /// The URLs the driver intercepted, if they equal the shadow's.
     fn opened_urls(&self) -> Result<Vec<String>, String> {
         let want = self.shadow.opened_urls()?;
@@ -1113,6 +1199,16 @@ impl<D: TestDriverExt> ScenarioTarget for DriverTarget<D> {
     /// The driver's value, if it equals the shadow's.
     fn read_field(&self, id: WidgetId, field: Field) -> Result<Option<String>, String> {
         let want = self.shadow.read_field(id, field)?;
+        // A backend that honours neither presentation draws only the
+        // platform's bars: nothing to read back (`Field::ScrollBars`).
+        if field == Field::ScrollBars
+            && self
+                .driver
+                .capabilities()
+                .is_some_and(|c| !c.overlay_scroll_bars && !c.classic_scroll_bars)
+        {
+            return Ok(want);
+        }
         let have = self.driver.read_field(id, field)?;
         if have == want {
             Ok(have)
@@ -1390,6 +1486,10 @@ impl TestDriverExt for HeadlessDriver {
 
     fn web_messages(&self, id: WidgetId) -> Option<Vec<String>> {
         self.target.web_messages(id).ok()
+    }
+
+    fn web_failures(&mut self, id: WidgetId, at_least: u32, _: Duration) -> Option<u32> {
+        self.target.web_failures(id, at_least).ok()
     }
 
     fn opened_urls(&self) -> Result<Vec<String>, String> {

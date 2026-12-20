@@ -35,6 +35,23 @@ pub struct WidgetChrome {
     /// navigation went.
     pub current_url: String,
     pub page_title: String,
+    /// `Prop::ScrollBars` of a scroll view or text area (`Auto` until
+    /// sent).
+    pub scroll_bars: crate::protocol::ScrollBars,
+    /// `Prop::MaxRestarts`; `None` until sent (then the default).
+    pub max_restarts: Option<u32>,
+    /// A web view shows no page: its process ended more often than it may
+    /// start again.
+    pub page_lost: bool,
+    /// How often a web view loaded its page again (`ReloadWebView`).
+    pub reloads: u32,
+    /// The address whose load failed last, which a reload loads again;
+    /// `None` once a page loads.
+    pub failed_url: Option<String>,
+    /// How many load failures a web view reported.
+    pub failures: u32,
+    /// Restarts in a row, and the clock at the last one.
+    restarts: (u32, u64),
     /// Messages the core posted to the page, in order.
     pub posted_messages: Vec<String>,
     /// A log view's line cap (0: none).
@@ -59,6 +76,9 @@ pub struct AppChrome {
     /// The status menu a click opened, as it was then.
     pub open_status_menu: Option<(StatusItemId, NativeMenu)>,
     pub activation_policy: ActivationPolicy,
+    pub standard_menu_bar: StandardMenuBar,
+    /// Time passed with [`HeadlessUi::advance_timers`].
+    pub(super) clock_ms: u64,
     pub clipboard: Option<String>,
     /// URLs the core asked to open, in order.
     pub opened_urls: Vec<String>,
@@ -71,11 +91,15 @@ pub struct AppChrome {
     toolbar_ids_seen: HashSet<ToolbarItemId>,
     /// Widgets the core asked to scroll into view, in order.
     pub scrolled_into_view: Vec<WidgetId>,
+    /// Those of them still to scroll to, once the batch is applied.
+    pub(super) pending_scrolls: Vec<WidgetId>,
     /// Windows the core asked to bring to the front and focus
     /// (`FocusWindow`), in order.
     pub focus_requests: Vec<WindowId>,
     /// Insets to report after the batch.
     pub(super) inset_reports: Vec<(WindowId, WindowInsets)>,
+    /// Failed addresses a `ReloadWebView` loads again, after the batch.
+    pub(super) reload_retries: Vec<(WidgetId, String)>,
     /// Answers a [`BackendTestDriver`] armed for menus and dialogs not
     /// shown yet, used in order as they appear.
     armed: Armed,
@@ -144,6 +168,19 @@ pub(super) fn apply_prop(w: &mut FakeWidget, prop: Prop) {
             expect_kind(w, "Url", &[WidgetKind::WebView]);
             w.chrome.current_url = url.clone();
             w.chrome.url = url;
+            w.chrome.page_lost = false;
+            w.chrome.failed_url = None;
+            w.chrome.restarts = (0, 0);
+        }
+        Prop::ScrollBars(bars) => {
+            expect_kind(w, "ScrollBars", &[WidgetKind::Scroll, WidgetKind::TextArea]);
+            // A presentation this build does not know is `Auto`, as a
+            // real backend reads it.
+            w.chrome.scroll_bars = bars.known();
+        }
+        Prop::MaxRestarts(max) => {
+            expect_kind(w, "MaxRestarts", &[WidgetKind::WebView]);
+            w.chrome.max_restarts = Some(max);
         }
         Prop::MaxLines(max) => {
             expect_kind(w, "MaxLines", &[WidgetKind::LogView]);
@@ -203,6 +240,17 @@ pub(super) fn trim_lines(w: &mut FakeWidget) {
     }
 }
 
+/// Whether `url`'s host is under `.invalid`, the top-level name reserved
+/// for hosts that never exist (RFC 2606): the one load the headless
+/// reference knows to fail in a web engine.
+pub fn never_resolves(url: &str) -> bool {
+    let Some((_, rest)) = url.split_once("://") else {
+        return false;
+    };
+    let host = rest.split(['/', '?', '#', ':']).next().unwrap_or_default();
+    host.rsplit('.').next() == Some("invalid")
+}
+
 impl HeadlessUi {
     /// Apply a Phase D mutation (the `apply` arms for the variants added
     /// by WS-1 Phase D).
@@ -220,6 +268,7 @@ impl HeadlessUi {
                     "SetToolbar for a window that is not open: {window:?}"
                 );
                 if let Some(toolbar) = &toolbar {
+                    self.check_menu_presentation(toolbar.overflow, "toolbar overflow");
                     for item in &toolbar.items {
                         assert!(
                             self.chrome.toolbar_ids_seen.insert(item.id),
@@ -331,6 +380,27 @@ impl HeadlessUi {
             Mutation::SetActivationPolicy { policy } => {
                 self.chrome.activation_policy = policy;
             }
+            Mutation::SetStandardMenuBar { bar } => {
+                assert!(
+                    self.core.capabilities().standard_menu_bar,
+                    "SetStandardMenuBar sent to a backend without `standard_menu_bar`"
+                );
+                self.chrome.standard_menu_bar = bar;
+            }
+            Mutation::ReloadWebView { id } => {
+                let w = self
+                    .widgets
+                    .get_mut(&id)
+                    .expect("ReloadWebView for an unknown widget");
+                assert_eq!(w.kind, WidgetKind::WebView, "{id} is not a web view");
+                w.chrome.page_lost = false;
+                w.chrome.restarts = (0, 0);
+                w.chrome.reloads += 1;
+                // A failed address is loaded again: it may fail again.
+                if let Some(url) = w.chrome.failed_url.take() {
+                    self.chrome.reload_retries.push((id, url));
+                }
+            }
             Mutation::SetClipboardText { text } => {
                 self.chrome.clipboard = Some(text);
             }
@@ -350,6 +420,7 @@ impl HeadlessUi {
                     "ScrollToVisible for unknown widget {id}"
                 );
                 self.chrome.scrolled_into_view.push(id);
+                self.chrome.pending_scrolls.push(id);
             }
             Mutation::OpenUrl { url } => {
                 assert!(!url.is_empty(), "OpenUrl without a URL");
@@ -374,6 +445,9 @@ impl HeadlessUi {
     /// Report the insets queued while applying a batch, then answer any
     /// menu or dialog on screen that a driver armed an answer for.
     pub(super) fn report_insets(&mut self) {
+        for id in std::mem::take(&mut self.chrome.pending_scrolls) {
+            self.scroll_now(id);
+        }
         for (window, insets) in std::mem::take(&mut self.chrome.inset_reports) {
             self.event(Event::WindowInsetsChanged { window, insets });
         }
@@ -427,11 +501,12 @@ impl HeadlessUi {
         }
     }
 
-    /// The earliest alert that is in front in its window.
+    /// The earliest alert that is in front in its window and takes input.
     fn oldest_front_alert(&self) -> Option<u64> {
         let mut ids: Vec<u64> = self.alerts.keys().copied().collect();
         ids.sort();
         ids.into_iter()
+            .filter(|&id| self.alert_takes_input(id))
             .find(|&id| self.front_alert_in(self.alerts[&id].window) == Some(id))
     }
 
@@ -466,7 +541,44 @@ impl HeadlessUi {
                 let offsets = split_pane_offsets_in(&w.chrome.split_panes, w.frame.width);
                 (offsets.get(pane as usize).copied().unwrap_or(0.0), 0.0)
             }
+            NativeParent::ScrollContent(scroll) => {
+                let (x, y) = self.scroll_offset(scroll);
+                (-x, -y)
+            }
             _ => (0.0, 0.0),
+        }
+    }
+
+    /// `ScrollToVisible`, as the native backends do it: every scroll view
+    /// containing `id`, innermost first, scrolls the least distance
+    /// (vertically: scroll views scroll only that way) that shows the
+    /// widget's frame; one taller than the view shows its top.
+    fn scroll_now(&mut self, id: WidgetId) {
+        let Some(w) = self.widgets.get(&id) else {
+            return;
+        };
+        let mut rect = w.frame;
+        let mut parent = w.parent;
+        while let Some(container) = parent.container() {
+            let Some(cw) = self.widgets.get(&container) else {
+                return;
+            };
+            let (cframe, cparent) = (cw.frame, cw.parent);
+            let (ox, oy) = if let NativeParent::ScrollContent(scroll) = parent {
+                let (x, value) = self.scroll_offset(scroll);
+                let page = cframe.height;
+                let content = cw.scroll_content.map_or(page, |(_, h)| h);
+                let to = crate::protocol::least_scroll(value, page, rect.y, rect.height, content);
+                if to != value {
+                    self.scroll_offsets.borrow_mut().insert(scroll, (x, to));
+                }
+                (-x, -to)
+            } else {
+                self.content_origin(parent)
+            };
+            rect.x += cframe.x + ox;
+            rect.y += cframe.y + oy;
+            parent = cparent;
         }
     }
 
@@ -651,7 +763,8 @@ impl HeadlessUi {
     /// The page in a web view navigates to `url` (a link, a form, a
     /// redirect, or a page asking for a new window): headless asks the core
     /// and follows its decision. Returns whether navigation was allowed. An
-    /// allowed navigation in place loads and reports `WebViewNavigated`.
+    /// allowed navigation in place loads and reports `WebViewNavigated`;
+    /// one to a name that [`never_resolves`] fails, as in every engine.
     pub fn navigate(
         &mut self,
         id: WidgetId,
@@ -683,14 +796,70 @@ impl HeadlessUi {
             .unwrap_or_else(|| panic!("the core did not decide navigation {navigation}"));
         // An allowed request for a new window loads in the same view: a web
         // view never opens windows itself.
-        if allow {
-            self.widgets.get_mut(&id).expect("live").chrome.current_url = url.to_string();
+        if allow && never_resolves(url) {
+            self.fail_load(id, url, WebViewFailureReason::HostNotFound);
+        } else if allow {
+            let w = self.widgets.get_mut(&id).expect("live");
+            w.chrome.current_url = url.to_string();
+            w.chrome.failed_url = None;
             self.event(Event::WebViewNavigated {
                 id,
                 url: url.to_string(),
             });
         }
         allow
+    }
+
+    /// The web view fails to load `url`: the page shown before stays.
+    pub fn fail_load(&mut self, id: WidgetId, url: &str, reason: WebViewFailureReason) {
+        let w = self.widgets.get_mut(&id).expect("unknown widget");
+        assert_eq!(w.kind, WidgetKind::WebView);
+        w.chrome.failed_url = Some(url.to_string());
+        w.chrome.failures += 1;
+        self.event(Event::WebViewLoadFailed(WebViewFailure::new(
+            id, url, reason,
+        )));
+    }
+
+    /// Load again the failed addresses that `ReloadWebView`s asked for in
+    /// the batch just applied: one under `.invalid` fails again, any other
+    /// loads.
+    pub(super) fn retry_reloads(&mut self) {
+        for (id, url) in std::mem::take(&mut self.chrome.reload_retries) {
+            let Some(w) = self.widgets.get_mut(&id) else {
+                continue; // destroyed in the same batch
+            };
+            if never_resolves(&url) {
+                self.fail_load(id, &url, WebViewFailureReason::HostNotFound);
+            } else {
+                w.chrome.current_url = url.clone();
+                self.event(Event::WebViewNavigated { id, url });
+            }
+        }
+    }
+
+    /// The process showing a web view's page ends. The view starts it
+    /// again, as often in a row as `Prop::MaxRestarts` says (a minute of
+    /// [`advance_timers`](Self::advance_timers) without such an end begins
+    /// a new row), and is then left blank and says so. Returns whether the
+    /// page is shown again.
+    pub fn end_page_process(&mut self, id: WidgetId) -> bool {
+        let now = self.chrome.clock_ms;
+        let w = self.widgets.get_mut(&id).expect("unknown widget");
+        assert_eq!(w.kind, WidgetKind::WebView, "{id} is not a web view");
+        assert!(!w.chrome.page_lost, "{id} has no page to lose");
+        let (mut count, last) = w.chrome.restarts;
+        if now - last > 60_000 {
+            count = 0;
+        }
+        if count < w.chrome.max_restarts.unwrap_or(DEFAULT_WEB_VIEW_RESTARTS) {
+            w.chrome.restarts = (count + 1, now);
+            return true;
+        }
+        w.chrome.page_lost = true;
+        let url = w.chrome.current_url.clone();
+        self.fail_load(id, &url, WebViewFailureReason::ProcessEnded);
+        false
     }
 
     /// The page in a web view changes its title.

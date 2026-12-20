@@ -5,8 +5,8 @@
 
 use super::menu::{self, MenuBar, MenuOwner, RegisteredItem};
 use crate::protocol::{
-    AlertOptions, AnimationCurve, Capabilities, Environment, MenuItemId, Mutation, WidgetId,
-    WindowId,
+    AlertAnswer, AlertOptions, AlertPresentation, AnimationCurve, Capabilities, Environment,
+    MenuItemId, Mutation, WidgetId, WindowId,
 };
 use crate::reactive::{
     batch, create_scope, dispose_scope, effect, on_cleanup, run_in_scope, scope_is_alive, signal,
@@ -32,6 +32,9 @@ pub(crate) trait PresentationHost {
     /// A live widget's box in window coordinates, laying the tree out
     /// first if it changed (a resize in this batch, say).
     fn widget_rect(&mut self, id: WidgetId) -> Option<crate::protocol::Rect>;
+    /// Whether a live, laid-out widget is scrolled out of view: outside
+    /// the visible region of a scroll view it is in.
+    fn widget_scrolled_out(&mut self, id: WidgetId) -> bool;
     /// An open window's content size.
     fn window_size(&self, window: WindowId) -> Option<crate::protocol::Size>;
     /// An open window's content-size signal (it changes as the window
@@ -53,8 +56,8 @@ pub(crate) trait PresentationHost {
 /// the core later.
 pub(crate) type HostHandle = Rc<dyn Fn(&mut dyn FnMut(&mut dyn PresentationHost))>;
 
-/// What an alert reports when it completes: the chosen button's index.
-pub(crate) type AlertCallback = Box<dyn FnOnce(Option<usize>)>;
+/// What an alert reports when it completes.
+pub(crate) type AlertCallback = Box<dyn FnOnce(AlertAnswer)>;
 
 /// A queued alert's callback, keyed by alert id.
 struct PendingAlert {
@@ -62,6 +65,9 @@ struct PendingAlert {
     window: Option<WindowId>,
     buttons: usize,
     callback: AlertCallback,
+    /// It asked for a checkbox the backend cannot show: whatever comes
+    /// back, nobody ticked a box (`suppressed` is `false`).
+    unshown: bool,
 }
 
 /// The context menu currently shown: one opening of a widget's menu. Its
@@ -337,7 +343,7 @@ pub(crate) fn install_menu_bar(handle: HostHandle, builder: Rc<dyn Fn() -> MenuB
                 };
                 let mut items = Vec::new();
                 let menus = bar
-                    .menus
+                    .into_menus()
                     .into_iter()
                     .map(|m| menu::lower(m, MenuOwner::Bar, &ids, &handle, &mut items))
                     .collect::<Vec<_>>();
@@ -566,7 +572,7 @@ pub(crate) fn window_closed(host: &mut dyn PresentationHost, window: WindowId) -
 }
 
 /// Queue an alert for `window` and emit its `ShowAlert`, or, with no
-/// window, its `ShowAppAlert` (always app-modal). When the backend does not
+/// window, its `ShowAppAlert`. When the backend does not
 /// support it, nothing is shown and the callback is owed a `None`
 /// completion after the current event.
 pub(crate) fn request_alert(
@@ -589,8 +595,12 @@ pub(crate) fn request_alert(
         }
     };
     if !supported {
+        let answer = AlertAnswer {
+            button: None,
+            suppressed: options.suppression.is_some_and(|s| s.checked),
+        };
         host.presentation()
-            .defer_in(window, Box::new(move || callback(None)));
+            .defer_in(window, Box::new(move || callback(answer)));
         return;
     }
     let AlertOptions {
@@ -598,8 +608,39 @@ pub(crate) fn request_alert(
         title,
         message,
         mut buttons,
+        behavior,
         presentation,
+        suppression,
     } = options;
+    let in_window = match (window, presentation) {
+        (None, _) | (_, AlertPresentation::Native) => false,
+        (_, AlertPresentation::InWindow) => super::chrome::require(
+            host,
+            capabilities.in_window_alerts,
+            "in_window_alerts",
+            "an alert drawn inside its window",
+        ),
+        (_, AlertPresentation::Auto) => {
+            capabilities.in_window_alerts && host.platform() == crate::theme::Platform::Windows
+        }
+    };
+    let presentation = match in_window {
+        true => AlertPresentation::InWindow,
+        false => AlertPresentation::Native,
+    };
+    let (suppression, unshown) = match suppression {
+        Some(_)
+            if !super::chrome::require(
+                host,
+                capabilities.alert_suppression,
+                "alert_suppression",
+                "an alert's suppression checkbox",
+            ) =>
+        {
+            (None, true)
+        }
+        suppression => (suppression, false),
+    };
     if buttons.is_empty() {
         buttons.push(
             crate::protocol::AlertButton::new("OK").role(crate::protocol::ButtonRole::Default),
@@ -614,6 +655,7 @@ pub(crate) fn request_alert(
             window,
             buttons: buttons.len(),
             callback,
+            unshown,
         },
     );
     host.emit(match window {
@@ -624,7 +666,9 @@ pub(crate) fn request_alert(
             title,
             message,
             buttons,
+            behavior,
             presentation,
+            suppression,
         },
         None => Mutation::ShowAppAlert {
             id,
@@ -632,6 +676,8 @@ pub(crate) fn request_alert(
             title,
             message,
             buttons,
+            behavior,
+            suppression,
         },
     });
 }
@@ -658,16 +704,21 @@ pub(crate) fn alert_window(host: &mut dyn PresentationHost, id: u64) -> Option<W
     host.presentation().alerts.get(&id).and_then(|a| a.window)
 }
 
-/// Take a completed alert's callback with the button to report: an index
-/// out of range reports `None`. `None` when the alert is unknown (already
+/// Take a completed alert's callback with the answer to report: a button
+/// index out of range reports `None`. `None` when the alert is unknown (already
 /// completed, or its window closed).
 pub(crate) fn take_alert(
     host: &mut dyn PresentationHost,
     id: u64,
     button: Option<usize>,
-) -> Option<(AlertCallback, Option<usize>)> {
+    suppressed: bool,
+) -> Option<(AlertCallback, AlertAnswer)> {
     let alert = host.presentation().alerts.remove(&id)?;
-    Some((alert.callback, button.filter(|b| *b < alert.buttons)))
+    let answer = AlertAnswer {
+        button: button.filter(|b| *b < alert.buttons),
+        suppressed: suppressed && !alert.unshown,
+    };
+    Some((alert.callback, answer))
 }
 
 /// The environment signal (created by [`init_app`]; gone after shutdown).

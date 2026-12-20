@@ -62,6 +62,7 @@ fn index_node_event_kind(value: &NodeEventKind) -> u8 {
         NodeEventKind::Navigated(..) => 14,
         NodeEventKind::TitleChanged(..) => 15,
         NodeEventKind::Message(..) => 16,
+        NodeEventKind::LoadFailed { .. } => 17,
     }
 }
 
@@ -164,6 +165,8 @@ fn index_mutation(value: &Mutation) -> u8 {
         Mutation::FocusToolbarItem { .. } => 35,
         Mutation::FocusWindow { .. } => 36,
         Mutation::ShowAppAlert { .. } => 37,
+        Mutation::ReloadWebView { .. } => 38,
+        Mutation::SetStandardMenuBar { .. } => 39,
     }
 }
 
@@ -207,6 +210,8 @@ fn index_event(value: &Event) -> u8 {
         Event::QuitRequested => 35,
         Event::StatusMenuShown { .. } => 36,
         Event::MenuBarShown { .. } => 37,
+        Event::WebViewLoadFailed(..) => 38,
+        Event::ToolbarOverflowShown { .. } => 39,
     }
 }
 
@@ -278,6 +283,8 @@ fn index_prop(value: &Prop) -> u8 {
         Prop::Modal(..) => 63,
         Prop::FieldChrome(..) => 64,
         Prop::Borderless(..) => 65,
+        Prop::MaxRestarts(..) => 66,
+        Prop::ScrollBars(..) => 67,
     }
 }
 
@@ -532,6 +539,22 @@ fn index_alert_style(value: &AlertStyle) -> u8 {
     }
 }
 
+fn index_alert_behavior(value: &AlertBehavior) -> u8 {
+    match value {
+        AlertBehavior::Block => 0,
+        AlertBehavior::BlockApp => 1,
+        AlertBehavior::NonBlocking => 2,
+    }
+}
+
+fn index_window_activation(value: &WindowActivation) -> u8 {
+    match value {
+        WindowActivation::Auto => 0,
+        WindowActivation::Always => 1,
+        WindowActivation::Never => 2,
+    }
+}
+
 fn index_dialog_presentation(value: &DialogPresentation) -> u8 {
     match value {
         DialogPresentation::Modal => 0,
@@ -678,6 +701,60 @@ fn index_activation_policy(value: &ActivationPolicy) -> u8 {
     }
 }
 
+fn index_window_placement(value: &WindowPlacement) -> u8 {
+    match value {
+        WindowPlacement::Auto => 0,
+        WindowPlacement::Centered => 1,
+        WindowPlacement::At { .. } => 2,
+        WindowPlacement::StatusItem { .. } => 3,
+    }
+}
+
+fn index_alert_presentation(value: &AlertPresentation) -> u8 {
+    match value {
+        AlertPresentation::Auto => 0,
+        AlertPresentation::Native => 1,
+        AlertPresentation::InWindow => 2,
+    }
+}
+
+fn index_web_view_failure_reason(value: &WebViewFailureReason) -> u8 {
+    match value {
+        WebViewFailureReason::HostNotFound => 0,
+        WebViewFailureReason::Unreachable => 1,
+        WebViewFailureReason::TimedOut => 2,
+        WebViewFailureReason::Certificate => 3,
+        WebViewFailureReason::ProcessEnded => 4,
+        WebViewFailureReason::EngineUnavailable => 5,
+        WebViewFailureReason::Other => 6,
+    }
+}
+
+fn index_standard_menu_bar(value: &StandardMenuBar) -> u8 {
+    match value {
+        StandardMenuBar::Auto => 0,
+        StandardMenuBar::None => 1,
+    }
+}
+
+fn index_scroll_bars(value: &ScrollBars) -> u8 {
+    match value {
+        ScrollBars::Auto => 0,
+        ScrollBars::Overlay => 1,
+        ScrollBars::Classic => 2,
+        ScrollBars::Unknown => 3,
+    }
+}
+
+fn index_menu_presentation(value: &MenuPresentation) -> u8 {
+    match value {
+        MenuPresentation::Auto => 0,
+        MenuPresentation::Drawn => 1,
+        MenuPresentation::Native => 2,
+        MenuPresentation::Unknown => 3,
+    }
+}
+
 /// `Icon` has too many variants to list twice: its tags must follow
 /// `Icon::ALL`, which a protocol test keeps in declaration order.
 #[test]
@@ -809,8 +886,13 @@ fn every_variant_encodes_as_its_declaration_index() {
         NodeEventKind::Navigated(String::new()),
         NodeEventKind::TitleChanged(String::new()),
         NodeEventKind::Message(String::new()),
+        NodeEventKind::LoadFailed {
+            url: String::new(),
+            reason: WebViewFailureReason::Other,
+            detail: String::new(),
+        },
     ];
-    assert_eq!(samples.len(), 17, "one sample per variant of NodeEventKind");
+    assert_eq!(samples.len(), 18, "one sample per variant of NodeEventKind");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_node_event_kind(value) as usize,
@@ -949,6 +1031,9 @@ fn every_variant_encodes_as_its_declaration_index() {
             style: WindowStyle::Plain,
             subtitle: String::new(),
             autosave: String::new(),
+            activation: WindowActivation::Auto,
+            controls: WindowControls::ALL,
+            placement: WindowPlacement::Auto,
         },
         Mutation::SetWindowTitle {
             window: WindowId(1),
@@ -1020,7 +1105,9 @@ fn every_variant_encodes_as_its_declaration_index() {
             title: String::new(),
             message: String::new(),
             buttons: Vec::new(),
-            presentation: DialogPresentation::Modal,
+            behavior: AlertBehavior::Block,
+            presentation: AlertPresentation::Native,
+            suppression: None,
         },
         Mutation::Transaction {
             duration_ms: 1,
@@ -1091,9 +1178,15 @@ fn every_variant_encodes_as_its_declaration_index() {
             title: String::new(),
             message: String::new(),
             buttons: Vec::new(),
+            behavior: AlertBehavior::Block,
+            suppression: None,
+        },
+        Mutation::ReloadWebView { id: WidgetId(1) },
+        Mutation::SetStandardMenuBar {
+            bar: StandardMenuBar::None,
         },
     ];
-    assert_eq!(samples.len(), 38, "one sample per variant of Mutation");
+    assert_eq!(samples.len(), 40, "one sample per variant of Mutation");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_mutation(value) as usize,
@@ -1174,6 +1267,7 @@ fn every_variant_encodes_as_its_declaration_index() {
         Event::AlertCompleted {
             id: 1,
             button: None,
+            suppressed: false,
         },
         Event::FileDialogFinished(FileDialogResult::cancelled(1)),
         Event::Pointer(PointerEvent::new(WidgetId(1), PointerPhase::Down, 0.0, 0.0)),
@@ -1221,8 +1315,17 @@ fn every_variant_encodes_as_its_declaration_index() {
         Event::MenuBarShown {
             item: MenuItemId(1),
         },
+        Event::WebViewLoadFailed(WebViewFailure::new(
+            WidgetId(1),
+            "",
+            WebViewFailureReason::Other,
+        )),
+        Event::ToolbarOverflowShown {
+            window: WindowId(1),
+            open: true,
+        },
     ];
-    assert_eq!(samples.len(), 38, "one sample per variant of Event");
+    assert_eq!(samples.len(), 40, "one sample per variant of Event");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_event(value) as usize,
@@ -1304,8 +1407,10 @@ fn every_variant_encodes_as_its_declaration_index() {
         Prop::Modal(false),
         Prop::FieldChrome(false),
         Prop::Borderless(false),
+        Prop::MaxRestarts(0),
+        Prop::ScrollBars(ScrollBars::Auto),
     ];
-    assert_eq!(samples.len(), 66, "one sample per variant of Prop");
+    assert_eq!(samples.len(), 68, "one sample per variant of Prop");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_prop(value) as usize,
@@ -1774,6 +1879,46 @@ fn every_variant_encodes_as_its_declaration_index() {
             "AlertStyle tag of {value:?}"
         );
     }
+    let samples: Vec<AlertBehavior> = vec![
+        AlertBehavior::Block,
+        AlertBehavior::BlockApp,
+        AlertBehavior::NonBlocking,
+    ];
+    assert_eq!(samples.len(), 3, "one sample per variant of AlertBehavior");
+    for (i, value) in samples.iter().enumerate() {
+        assert_eq!(
+            index_alert_behavior(value) as usize,
+            i,
+            "AlertBehavior samples are in declaration order"
+        );
+        assert_eq!(
+            tag(value),
+            index_alert_behavior(value),
+            "AlertBehavior tag of {value:?}"
+        );
+    }
+    let samples: Vec<WindowActivation> = vec![
+        WindowActivation::Auto,
+        WindowActivation::Always,
+        WindowActivation::Never,
+    ];
+    assert_eq!(
+        samples.len(),
+        3,
+        "one sample per variant of WindowActivation"
+    );
+    for (i, value) in samples.iter().enumerate() {
+        assert_eq!(
+            index_window_activation(value) as usize,
+            i,
+            "WindowActivation samples are in declaration order"
+        );
+        assert_eq!(
+            tag(value),
+            index_window_activation(value),
+            "WindowActivation tag of {value:?}"
+        );
+    }
     let samples: Vec<DialogPresentation> =
         vec![DialogPresentation::Modal, DialogPresentation::Sheet];
     assert_eq!(
@@ -2048,6 +2193,126 @@ fn every_variant_encodes_as_its_declaration_index() {
             tag(value),
             index_surface_role(value),
             "SurfaceRole tag of {value:?}"
+        );
+    }
+    let samples: Vec<WindowPlacement> = vec![
+        WindowPlacement::Auto,
+        WindowPlacement::Centered,
+        WindowPlacement::At { x: 0.0, y: 0.0 },
+        WindowPlacement::StatusItem {
+            id: StatusItemId(1),
+        },
+    ];
+    for (i, value) in samples.iter().enumerate() {
+        assert_eq!(index_window_placement(value) as usize, i);
+        assert_eq!(tag(value), index_window_placement(value), "{value:?}");
+    }
+    let samples: Vec<AlertPresentation> = vec![
+        AlertPresentation::Auto,
+        AlertPresentation::Native,
+        AlertPresentation::InWindow,
+    ];
+    assert_eq!(
+        samples.len(),
+        3,
+        "one sample per variant of AlertPresentation"
+    );
+    for (i, value) in samples.iter().enumerate() {
+        assert_eq!(
+            index_alert_presentation(value) as usize,
+            i,
+            "AlertPresentation samples are in declaration order"
+        );
+        assert_eq!(
+            tag(value),
+            index_alert_presentation(value),
+            "AlertPresentation tag of {value:?}"
+        );
+    }
+    let samples: Vec<WebViewFailureReason> = vec![
+        WebViewFailureReason::HostNotFound,
+        WebViewFailureReason::Unreachable,
+        WebViewFailureReason::TimedOut,
+        WebViewFailureReason::Certificate,
+        WebViewFailureReason::ProcessEnded,
+        WebViewFailureReason::EngineUnavailable,
+        WebViewFailureReason::Other,
+    ];
+    assert_eq!(
+        samples.len(),
+        7,
+        "one sample per variant of WebViewFailureReason"
+    );
+    for (i, value) in samples.iter().enumerate() {
+        assert_eq!(
+            index_web_view_failure_reason(value) as usize,
+            i,
+            "WebViewFailureReason samples are in declaration order"
+        );
+        assert_eq!(
+            tag(value),
+            index_web_view_failure_reason(value),
+            "WebViewFailureReason tag of {value:?}"
+        );
+    }
+    let samples: Vec<MenuPresentation> = vec![
+        MenuPresentation::Auto,
+        MenuPresentation::Drawn,
+        MenuPresentation::Native,
+        MenuPresentation::Unknown,
+    ];
+    assert_eq!(
+        samples.len(),
+        4,
+        "one sample per variant of MenuPresentation"
+    );
+    for (i, value) in samples.iter().enumerate() {
+        assert_eq!(
+            index_menu_presentation(value) as usize,
+            i,
+            "MenuPresentation samples are in declaration order"
+        );
+        assert_eq!(
+            tag(value),
+            index_menu_presentation(value),
+            "MenuPresentation tag of {value:?}"
+        );
+    }
+    let samples: Vec<ScrollBars> = vec![
+        ScrollBars::Auto,
+        ScrollBars::Overlay,
+        ScrollBars::Classic,
+        ScrollBars::Unknown,
+    ];
+    assert_eq!(samples.len(), 4, "one sample per variant of ScrollBars");
+    for (i, value) in samples.iter().enumerate() {
+        assert_eq!(
+            index_scroll_bars(value) as usize,
+            i,
+            "ScrollBars samples are in declaration order"
+        );
+        assert_eq!(
+            tag(value),
+            index_scroll_bars(value),
+            "ScrollBars tag of {value:?}"
+        );
+    }
+    let samples: Vec<StandardMenuBar> = vec![StandardMenuBar::Auto, StandardMenuBar::None];
+    assert_eq!(
+        samples.len(),
+        2,
+        "one sample per variant of StandardMenuBar"
+    );
+    for (i, value) in samples.iter().enumerate() {
+        assert_eq!(
+            index_standard_menu_bar(value) as usize,
+            i,
+            "StandardMenuBar samples are in declaration order"
+        );
+        assert_eq!(
+            tag(value),
+            index_standard_menu_bar(value),
+            "StandardMenuBar tag of {value:?}"
         );
     }
     let samples: Vec<NavigationKind> = vec![

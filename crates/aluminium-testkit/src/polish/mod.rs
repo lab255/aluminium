@@ -285,7 +285,10 @@ fn on_scale(gap: f32, values: &[f32]) -> bool {
 }
 
 /// **`spacing_on_scale`**: every gap between adjacent tagged frames is a
-/// value of the theme's spacing ([`on_scale_values`]).
+/// value of the theme's spacing ([`on_scale_values`]). Gaps and insets are
+/// measured between visible edges ([`Node::alignment_rect`]): a label's
+/// frame stands out of its column by its text inset, so its text, not its
+/// frame, is where the gap starts, as the layout primitives space it.
 ///
 /// Adjacent is defined the way a stack lays things out. The tagged frames
 /// of one native parent are grouped into **rows**: frames whose vertical
@@ -333,20 +336,20 @@ pub fn spacing_on_scale(layout: &Layout) -> Vec<Violation> {
             return false;
         };
         siblings(first).into_iter().chain([*first]).any(|n| {
-            let (s, e) = span(&n.frame);
+            let (s, e) = span(&n.alignment_rect());
             n.tags.is_empty()
                 && e - s > EPSILON
                 && s >= end - EPSILON
                 && e <= start + EPSILON
                 && across.is_none_or(|(a, b)| {
-                    let (y0, y1) = vertical(&n.frame);
+                    let (y0, y1) = vertical(&n.alignment_rect());
                     y0 < b - EPSILON && a < y1 - EPSILON
                 })
         })
     };
     let mut out = Vec::new();
     for group in layout.sibling_groups(|n| !n.tags.is_empty()) {
-        let rows = bands(&group, vertical);
+        let rows = bands(&group, Node::alignment_rect, vertical);
         for pair in rows.windows(2) {
             let gap = pair[1].start - pair[0].end;
             if gap > EPSILON
@@ -366,7 +369,7 @@ pub fn spacing_on_scale(layout: &Layout) -> Vec<Violation> {
         }
         for row in &rows {
             let members: Vec<&Node> = row.nodes.iter().map(|id| layout.node(*id)).collect();
-            let columns = bands(&members, horizontal);
+            let columns = bands(&members, Node::alignment_rect, horizontal);
             for pair in columns.windows(2) {
                 let gap = pair[1].start - pair[0].end;
                 if gap > EPSILON
@@ -401,8 +404,9 @@ pub fn spacing_on_scale(layout: &Layout) -> Vec<Violation> {
         |inset: f32| inset.abs() < EPSILON || values.iter().any(|v| (inset - v).abs() < EPSILON);
     let insets = |node: &Node, container: &Node| {
         (
-            node.frame.x - container.frame.x,
-            container.frame.x + container.frame.width - (node.frame.x + node.frame.width),
+            node.alignment_rect().x - container.alignment_rect().x,
+            container.alignment_rect().x + container.alignment_rect().width
+                - (node.alignment_rect().x + node.alignment_rect().width),
         )
     };
     // Each side's inset in every resized layout, or `None` once a frame is
@@ -430,51 +434,67 @@ pub fn spacing_on_scale(layout: &Layout) -> Vec<Violation> {
             continue;
         };
         let (leading, trailing) = insets(node, container);
-        let solid = |n: &Node| n.frame.width > EPSILON && n.frame.height > EPSILON;
+        let solid =
+            |n: &Node| n.alignment_rect().width > EPSILON && n.alignment_rect().height > EPSILON;
         // The insets of `of`'s row in the container: from the leading edge
         // of the first sibling beside it to the trailing edge of the last
         // (siblings whose vertical spans overlap its own; not a backdrop
         // behind it).
         let row_insets = |of: &Node| -> (f32, f32) {
-            let (b0, b1) = vertical(&of.frame);
-            let (mut x0, mut x1) = (of.frame.x, of.frame.x + of.frame.width);
+            let (b0, b1) = vertical(&of.alignment_rect());
+            let (mut x0, mut x1) = (
+                of.alignment_rect().x,
+                of.alignment_rect().x + of.alignment_rect().width,
+            );
             for n in siblings(of).into_iter().filter(|n| solid(n)) {
-                let (a0, a1) = vertical(&n.frame);
-                if a0 < b1 - EPSILON && b0 < a1 - EPSILON && !contains(&n.frame, &of.frame) {
-                    x0 = x0.min(n.frame.x);
-                    x1 = x1.max(n.frame.x + n.frame.width);
+                let (a0, a1) = vertical(&n.alignment_rect());
+                if a0 < b1 - EPSILON
+                    && b0 < a1 - EPSILON
+                    && !contains(&n.alignment_rect(), &of.alignment_rect())
+                {
+                    x0 = x0.min(n.alignment_rect().x);
+                    x1 = x1.max(n.alignment_rect().x + n.alignment_rect().width);
                 }
             }
             (
-                x0 - container.frame.x,
-                container.frame.x + container.frame.width - x1,
+                x0 - container.alignment_rect().x,
+                container.alignment_rect().x + container.alignment_rect().width - x1,
             )
         };
         let (row_leading, row_trailing) = row_insets(node);
         let others: Vec<&Node> = siblings(node)
             .into_iter()
-            .filter(|n| solid(n) && !contains(&n.frame, &node.frame))
+            .filter(|n| solid(n) && !contains(&n.alignment_rect(), &node.alignment_rect()))
             .collect();
         // The row's edge lines up with another sibling's edge whose own row
         // inset fits: a column of a grid, a cell of a stack.
         let leading_lined_up = others.iter().any(|n| {
-            (n.frame.x - container.frame.x - row_leading).abs() < EPSILON && fits(row_insets(n).0)
+            (n.alignment_rect().x - container.alignment_rect().x - row_leading).abs() < EPSILON
+                && fits(row_insets(n).0)
         });
         let trailing_lined_up = others.iter().any(|n| {
-            (container.frame.x + container.frame.width - (n.frame.x + n.frame.width) - row_trailing)
+            (container.alignment_rect().x + container.alignment_rect().width
+                - (n.alignment_rect().x + n.alignment_rect().width)
+                - row_trailing)
                 .abs()
                 < EPSILON
                 && fits(row_insets(n).1)
         });
+        // Against the resized layouts' frames, so from this one's frames.
+        let framed = (
+            node.frame.x - container.frame.x,
+            container.frame.x + container.frame.width - (node.frame.x + node.frame.width),
+        );
         let moved = |side: fn((f32, f32)) -> f32| {
             resized_insets(node, container)
                 .iter()
-                .any(|r| r.is_none_or(|r| (side(r) - side((leading, trailing))).abs() > 0.01))
+                .any(|r| r.is_none_or(|r| (side(r) - side(framed)).abs() > 0.01))
         };
         let centred = (leading - trailing).abs() < 1.0
             && others.iter().any(|n| {
                 let (l, t) = row_insets(n);
-                n.frame.width > node.frame.width + EPSILON && (fits(l) || fits(t))
+                n.alignment_rect().width > node.alignment_rect().width + EPSILON
+                    && (fits(l) || fits(t))
             });
         // Both sides follow the window: centred in a growing container.
         // (One side alone does whenever the widget is aligned to the other,
@@ -504,13 +524,18 @@ struct Band {
     nodes: Vec<usize>,
 }
 
-/// Merge `nodes` into bands along the axis `span` reads, in order.
-fn bands(nodes: &[&Node], span: impl Fn(&Rect) -> (f32, f32)) -> Vec<Band> {
+/// Merge `nodes` into bands along the axis `span` reads of each node's
+/// `rect` (its frame, or its visible edges), in order.
+fn bands(
+    nodes: &[&Node],
+    rect: impl Fn(&Node) -> Rect,
+    span: impl Fn(&Rect) -> (f32, f32),
+) -> Vec<Band> {
     let mut sorted: Vec<&&Node> = nodes.iter().collect();
-    sorted.sort_by(|a, b| span(&a.frame).0.total_cmp(&span(&b.frame).0));
+    sorted.sort_by(|a, b| span(&rect(a)).0.total_cmp(&span(&rect(b)).0));
     let mut out: Vec<Band> = Vec::new();
     for node in sorted {
-        let (start, end) = span(&node.frame);
+        let (start, end) = span(&rect(node));
         match out.last_mut() {
             Some(band) if start < band.end - EPSILON => {
                 band.end = band.end.max(end);
@@ -887,7 +912,7 @@ pub fn forms(layout: &Layout) -> Vec<(String, Vec<&Node>)> {
             let mut current: Vec<(WindowId, Rect)> = Vec::new();
             let across =
                 |a: &Rect, b: &Rect| a.x < b.x + b.width - EPSILON && b.x < a.x + a.width - EPSILON;
-            for band in bands(&siblings, vertical) {
+            for band in bands(&siblings, |n| n.frame, vertical) {
                 let nodes: Vec<&Node> = band.nodes.iter().map(|i| layout.node(*i)).collect();
                 if !nodes.iter().any(|n| in_group(n)) {
                     spans.append(&mut current);
@@ -1083,28 +1108,91 @@ pub fn no_clipped_text(layout: &Layout) -> Vec<Violation> {
 // ---------------------------------------------------------------------------
 // hit_targets
 
-/// **`hit_targets`**: every visible interactive widget is at least the
-/// theme's `min_hit_target` in both dimensions.
+/// **`hit_targets`**: every visible interactive widget is large enough to
+/// hit. A push button, field or other control is at least the theme's
+/// `min_hit_target` in both dimensions (the platform's control height:
+/// 34 on GNOME, 32 under Fluent, 20 on macOS). An indicator control (a
+/// check box, radio group or switch) is held to WCAG 2.5.8 instead, as the
+/// platforms draw them below their button height (GTK: a 26 pt check row,
+/// a 46 × 26 switch; AppKit: a 19 pt check row): at least
+/// [`WCAG_TARGET`] in both dimensions, or, under WCAG's spacing exception,
+/// a circle of that diameter at its centre meets no other target's frame
+/// nor another undersized indicator's circle. Where a platform wants a
+/// larger target the row gives it (an Adwaita action row is 50 pt), and
+/// the row is checked as the row.
 pub fn hit_targets(layout: &Layout) -> Vec<Violation> {
     let min = layout.theme.layout.min_hit_target;
-    layout
+    let targets: Vec<&Node> = layout
         .nodes
         .iter()
         .filter(|n| n.visible && n.interactive)
-        .filter(|n| n.frame.width < min - EPSILON || n.frame.height < min - EPSILON)
+        .collect();
+    let indicator = |n: &Node| {
+        matches!(
+            n.kind,
+            WidgetKind::Checkbox | WidgetKind::RadioGroup | WidgetKind::Switch
+        )
+    };
+    let undersized =
+        |n: &Node| n.frame.width < WCAG_TARGET - EPSILON || n.frame.height < WCAG_TARGET - EPSILON;
+    let centre = |n: &Node| {
+        (
+            n.frame.x + n.frame.width / 2.0,
+            n.frame.y + n.frame.height / 2.0,
+        )
+    };
+    let radius = WCAG_TARGET / 2.0;
+    // Whether `n`'s circle is clear of every other target.
+    let spaced = |n: &Node| {
+        let (cx, cy) = centre(n);
+        targets
+            .iter()
+            .filter(|o| o.id != n.id && o.window == n.window)
+            .all(|o| {
+                let f = o.frame;
+                let dx = cx - cx.clamp(f.x, f.x + f.width);
+                let dy = cy - cy.clamp(f.y, f.y + f.height);
+                let clear_of_frame = dx * dx + dy * dy >= radius * radius - EPSILON;
+                let clear_of_circle = !(indicator(o) && undersized(o)) || {
+                    let (ox, oy) = centre(o);
+                    (cx - ox).hypot(cy - oy) >= WCAG_TARGET - EPSILON
+                };
+                clear_of_frame && clear_of_circle
+            })
+    };
+    targets
+        .iter()
+        .filter(|n| {
+            if indicator(n) {
+                undersized(n) && !spaced(n)
+            } else {
+                n.frame.width < min - EPSILON || n.frame.height < min - EPSILON
+            }
+        })
         .map(|n| {
-            violation(
-                "hit_targets",
+            let message = if indicator(n) {
+                format!(
+                    "{} is {}x{}, below WCAG 2.5.8's {WCAG_TARGET} pt target, and too close \
+                     to another target for its spacing exception",
+                    layout.describe(n),
+                    n.frame.width,
+                    n.frame.height
+                )
+            } else {
                 format!(
                     "{} is {}x{}, below the minimum hit target {min}",
                     layout.describe(n),
                     n.frame.width,
                     n.frame.height
-                ),
-            )
+                )
+            };
+            violation("hit_targets", message)
         })
         .collect()
 }
+
+/// WCAG 2.5.8 (Target Size, Minimum): 24 CSS pixels, a point here.
+pub const WCAG_TARGET: f32 = 24.0;
 
 // ---------------------------------------------------------------------------
 // pixel_grid

@@ -57,6 +57,8 @@ fn all_tagged(ui: &HeadlessUi) -> Vec<WidgetId> {
 ///   (a grouped row's control), where the gap is the line's slack.
 /// - A tagged widget inside a tagged container that draws (a background
 ///   or a border): its leading or its trailing inset.
+///
+/// Gaps and insets are measured between visible edges ([`visible`]).
 pub(super) fn spacing_on_scale(ui: &HeadlessUi, theme: &Theme) -> Result<(), String> {
     let scale = scale(theme);
     let tagged = all_tagged(ui);
@@ -123,7 +125,7 @@ pub(super) fn spacing_on_scale(ui: &HeadlessUi, theme: &Theme) -> Result<(), Str
             })
         };
         for pair in &pairs {
-            let (a, b) = (ui.absolute_frame(pair[0]), ui.absolute_frame(pair[1]));
+            let (a, b) = (visible(ui, pair[0]), visible(ui, pair[1]));
             let below = b.y >= a.y + a.height - EPSILON && !divided(a, b);
             let overlap_x = b.x < a.x + a.width && a.x < b.x + b.width;
             let beside = b.x >= a.x + a.width - EPSILON;
@@ -155,7 +157,7 @@ pub(super) fn spacing_on_scale(ui: &HeadlessUi, theme: &Theme) -> Result<(), Str
         let Some(container) = enclosing(ui, &tagged, *id).filter(|c| draws(*c)) else {
             continue;
         };
-        let (f, outer) = (ui.absolute_frame(*id), ui.absolute_frame(container));
+        let (f, outer) = (visible(ui, *id), visible(ui, container));
         let leading = f.x - outer.x;
         let trailing = (outer.x + outer.width) - (f.x + f.width);
         if !on_scale(leading, &scale) && !on_scale(trailing, &scale) {
@@ -171,6 +173,23 @@ pub(super) fn spacing_on_scale(ui: &HeadlessUi, theme: &Theme) -> Result<(), Str
     } else {
         Err(failures.join("\n"))
     }
+}
+
+/// A widget's visible part in window coordinates: its frame less its
+/// kind's alignment insets under the default metrics (a label's text is
+/// inside its frame). Gaps and insets are measured between these.
+fn visible(ui: &HeadlessUi, id: WidgetId) -> crate::protocol::Rect {
+    use crate::metrics::{DefaultMetrics, PlatformMetrics};
+    let i = DefaultMetrics
+        .control_metrics(ui.widgets[&id].kind, crate::protocol::ControlSize::Regular)
+        .alignment_insets;
+    let f = ui.absolute_frame(id);
+    crate::protocol::Rect::new(
+        f.x + i.left,
+        f.y + i.top,
+        f.width - i.left - i.right,
+        f.height - i.top - i.bottom,
+    )
 }
 
 /// The tagged container `id` is drawn in: its native parent if that is a
@@ -263,13 +282,16 @@ pub(super) fn form_columns_align(ui: &HeadlessUi, layout: FormLayout) -> Result<
             };
             edges(&labels, &|id| ui.absolute_frame(id).x - group_of(id).x)?;
             edges(&controls, &|id| {
-                let (f, g) = (ui.absolute_frame(id), group_of(id));
-                (g.x + g.width) - (f.x + f.width)
+                let g = group_of(id);
+                (g.x + g.width) - super::visible_edges(ui, id).1
             })?;
         }
         FormLayout::Stacked => {
-            let label_edge = edges(&labels, &|id| ui.absolute_frame(id).x)?;
-            let control_edge = edges(&controls, &|id| ui.absolute_frame(id).x)?;
+            // Visible edges, as the testkit's check compares them: a
+            // label's text is inside its frame.
+            let visible = |id: WidgetId| super::visible_edges(ui, id).0;
+            let label_edge = edges(&labels, &visible)?;
+            let control_edge = edges(&controls, &visible)?;
             if (label_edge - control_edge).abs() > EPSILON {
                 return Err(format!(
                     "stacked labels at {label_edge}, controls at {control_edge}"

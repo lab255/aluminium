@@ -182,19 +182,6 @@ const KNOWN: &[(&str, &str, &str, &str, usize)] = &[
         "gives a control 34 tall",
         1,
     ),
-    // As in tests/polish.rs: the core's default (AppKit) metrics make a
-    // check box row one line tall, 19pt at the 13pt body font, against
-    // macOS's 20pt minimum hit target (DESIGN_SYSTEM.md §6.1, recalled,
-    // not measured). The measured metrics (WS-4 Phase D) or the measured
-    // target (WS-9) moves.
-    (
-        "macos",
-        "settings",
-        "hit_targets",
-        "\"Send me product news\"",
-        1,
-    ),
-    ("macos", "stack", "hit_targets", "\"Show previews\"", 1),
     // As in tests/polish.rs: `SecondaryLabel` text is 3.84:1 on the window
     // background through the core's static stand-ins, under WCAG AA.
     // WS-9 Phase C / WS-2.

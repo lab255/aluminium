@@ -9,7 +9,7 @@
 //! not installed): the one XTEST request needed, FakeInput, is written
 //! with libX11's own request buffer (`_XGetRequest`).
 
-use std::ffi::{c_char, c_int, c_uint, c_ulong, c_void, CStr, CString};
+use std::ffi::{c_char, c_int, c_long, c_uint, c_ulong, c_void, CStr, CString};
 
 extern "C" {
     fn dlopen(filename: *const c_char, flags: c_int) -> *mut c_void;
@@ -49,6 +49,7 @@ type Sync = unsafe extern "C" fn(*mut XDisplay, c_int) -> c_int;
 type SetInputFocus = unsafe extern "C" fn(*mut XDisplay, c_ulong, c_int, c_ulong) -> c_int;
 type RaiseWindow = unsafe extern "C" fn(*mut XDisplay, c_ulong) -> c_int;
 type MoveWindow = unsafe extern "C" fn(*mut XDisplay, c_ulong, c_int, c_int) -> c_int;
+type ResizeWindow = unsafe extern "C" fn(*mut XDisplay, c_ulong, c_uint, c_uint) -> c_int;
 type GetRequest = unsafe extern "C" fn(*mut XDisplay, u8, usize) -> *mut u8;
 type KeysymToKeycode = unsafe extern "C" fn(*mut XDisplay, c_ulong) -> u8;
 type QueryPointer = unsafe extern "C" fn(
@@ -77,6 +78,7 @@ struct Xlib {
     set_input_focus: SetInputFocus,
     raise_window: RaiseWindow,
     move_window: MoveWindow,
+    resize_window: ResizeWindow,
 }
 
 /// The function `name` in `lib`, as the function pointer type `F`.
@@ -112,6 +114,7 @@ impl Xlib {
                 set_input_focus: symbol(lib, c"XSetInputFocus")?,
                 raise_window: symbol(lib, c"XRaiseWindow")?,
                 move_window: symbol(lib, c"XMoveWindow")?,
+                resize_window: symbol(lib, c"XResizeWindow")?,
             })
         }
     }
@@ -235,6 +238,17 @@ impl Pointer {
         }
     }
 
+    /// Resize X window `window`, frame included, as a window manager that
+    /// minds no minimum size (a tiling one) would.
+    pub(super) fn resize_window(&self, window: c_ulong, width: u32, height: u32) {
+        // SAFETY: a valid display; an unknown window only makes the server
+        // send an error, which Xlib reports without aborting the request.
+        unsafe {
+            (self.xlib.resize_window)(self.display, window, width, height);
+            (self.xlib.sync)(self.display, 0);
+        }
+    }
+
     /// Move X window `window` to `(x, y)` on the root window, as a window
     /// manager (or the user dragging it) would.
     pub(super) fn move_window(&self, window: c_ulong, x: i32, y: i32) {
@@ -314,9 +328,289 @@ pub(super) fn server_time(surface: &gtk4::gdk::Surface) -> Option<u32> {
     }
 }
 
+/// Date the last user interaction with `surface`'s window
+/// (`gdk_x11_surface_set_user_time`: `_NET_WM_USER_TIME`); 0 asks the
+/// window manager not to focus it when it maps. Nothing off X11.
+pub(super) fn set_user_time(surface: &gtk4::gdk::Surface, time: u32) {
+    use gtk4::glib::translate::ToGlibPtr;
+    use gtk4::prelude::*;
+    type SetTime = unsafe extern "C" fn(*mut c_void, u32);
+    if surface.display().type_().name() != "GdkX11Display" {
+        return;
+    }
+    // SAFETY: as in `server_time`.
+    unsafe {
+        let set: Option<SetTime> = symbol(std::ptr::null_mut(), c"gdk_x11_surface_set_user_time");
+        if let Some(set) = set {
+            let ptr: *mut gtk4::gdk::ffi::GdkSurface = surface.to_glib_none().0;
+            set(ptr.cast(), time);
+        }
+    }
+}
+
+/// The time [`set_user_time`] left on `surface`'s window, as the window
+/// manager reads it; `None` without one, or off X11.
+pub(super) fn user_time(surface: &gtk4::gdk::Surface) -> Option<u32> {
+    type Intern = unsafe extern "C" fn(*mut XDisplay, *const c_char, c_int) -> c_ulong;
+    type GetProperty = unsafe extern "C" fn(
+        *mut XDisplay,
+        c_ulong,
+        c_ulong,
+        c_long,
+        c_long,
+        c_int,
+        c_ulong,
+        *mut c_ulong,
+        *mut c_int,
+        *mut c_ulong,
+        *mut c_ulong,
+        *mut *mut c_ulong,
+    ) -> c_int;
+    type Free = unsafe extern "C" fn(*mut c_void) -> c_int;
+    let window = xid(surface)?;
+    let xlib = Xlib::load()?;
+    // SAFETY: documented libX11 signatures, a connection of our own closed
+    // at the end, and a live window of this process; a CARDINAL property
+    // comes back as an array of longs.
+    unsafe {
+        let intern: Intern = symbol(std::ptr::null_mut(), c"XInternAtom")?;
+        let get: GetProperty = symbol(std::ptr::null_mut(), c"XGetWindowProperty")?;
+        let free: Free = symbol(std::ptr::null_mut(), c"XFree")?;
+        let display = (xlib.open_display)(std::ptr::null());
+        if display.is_null() {
+            return None;
+        }
+        let atom = intern(display, c"_NET_WM_USER_TIME".as_ptr(), 0);
+        let (mut kind, mut format, mut items, mut after) = (0, 0, 0, 0);
+        let mut data: *mut c_ulong = std::ptr::null_mut();
+        // 6: XA_CARDINAL.
+        let status = get(
+            display,
+            window,
+            atom,
+            0,
+            1,
+            0,
+            6,
+            &mut kind,
+            &mut format,
+            &mut items,
+            &mut after,
+            &mut data,
+        );
+        let time = (status == 0 && items == 1 && !data.is_null()).then(|| *data as u32);
+        if !data.is_null() {
+            free(data.cast());
+        }
+        (xlib.close_display)(display);
+        time
+    }
+}
+
+/// Move `surface`'s X window so its top-left corner is at `(x, y)` on the
+/// root window, in device pixels, on a connection of our own. Nothing off
+/// X11. Without a window manager (Xvfb) the window goes there; with one,
+/// the window manager is asked, as for any client's move.
+pub(super) fn move_window(surface: &gtk4::gdk::Surface, (x, y): (i32, i32)) -> bool {
+    use gtk4::prelude::*;
+    if surface.display().type_().name() != "GdkX11Display" {
+        return false;
+    }
+    let Some(window) = xid(surface) else {
+        return false;
+    };
+    let Some(xlib) = Xlib::load() else {
+        return false;
+    };
+    let Ok(name) = CString::new(surface.display().name().as_str()) else {
+        return false;
+    };
+    // SAFETY: documented libX11 signatures, a connection of our own closed
+    // at the end, and a live window of this process.
+    unsafe {
+        let display = (xlib.open_display)(name.as_ptr());
+        if display.is_null() {
+            return false;
+        }
+        (xlib.move_window)(display, window, x, y);
+        (xlib.sync)(display, 0);
+        (xlib.close_display)(display);
+    }
+    true
+}
+
+/// Where `surface`'s X window's top-left corner is on the root window, in
+/// device pixels; `None` off X11.
+pub(crate) fn window_origin(surface: &gtk4::gdk::Surface) -> Option<(i32, i32)> {
+    use gtk4::prelude::*;
+    type Translate = unsafe extern "C" fn(
+        *mut XDisplay,
+        c_ulong,
+        c_ulong,
+        c_int,
+        c_int,
+        *mut c_int,
+        *mut c_int,
+        *mut c_ulong,
+    ) -> c_int;
+    if surface.display().type_().name() != "GdkX11Display" {
+        return None;
+    }
+    let window = xid(surface)?;
+    let xlib = Xlib::load()?;
+    let name = CString::new(surface.display().name().as_str()).ok()?;
+    // SAFETY: as in `move_window`.
+    unsafe {
+        let translate: Translate = symbol(std::ptr::null_mut(), c"XTranslateCoordinates")?;
+        let display = (xlib.open_display)(name.as_ptr());
+        if display.is_null() {
+            return None;
+        }
+        let root = (xlib.default_root_window)(display);
+        let (mut x, mut y, mut child) = (0, 0, 0);
+        let ok = translate(display, window, root, 0, 0, &mut x, &mut y, &mut child);
+        (xlib.close_display)(display);
+        (ok != 0).then_some((x, y))
+    }
+}
+
+/// The work area of `monitor` on X11 (`gdk_x11_monitor_get_workarea`, looked
+/// up as in [`xid`]): its geometry less panels, in logical pixels. `None`
+/// off X11.
+pub(super) fn monitor_workarea(monitor: &gtk4::gdk::Monitor) -> Option<gtk4::gdk::Rectangle> {
+    use gtk4::glib::translate::{from_glib_none, ToGlibPtr};
+    use gtk4::prelude::*;
+    type Workarea = unsafe extern "C" fn(*mut c_void, *mut gtk4::gdk::ffi::GdkRectangle);
+    if monitor.display().type_().name() != "GdkX11Display" {
+        return None;
+    }
+    // SAFETY: as in `xid`; the monitor belongs to an X11 display, and the
+    // rectangle is filled in by the call.
+    unsafe {
+        let get: Workarea = symbol(std::ptr::null_mut(), c"gdk_x11_monitor_get_workarea")?;
+        let ptr: *mut gtk4::gdk::ffi::GdkMonitor = monitor.to_glib_none().0;
+        let mut rect = std::mem::zeroed::<gtk4::gdk::ffi::GdkRectangle>();
+        get(ptr.cast(), &mut rect);
+        Some(from_glib_none(&rect as *const _))
+    }
+}
+
 impl Drop for Pointer {
     fn drop(&mut self) {
         // SAFETY: the display was opened by `open` and is closed once.
+        unsafe {
+            (self.xlib.close_display)(self.display);
+        }
+    }
+}
+
+/// What a window asked the window manager for (see
+/// `GtkTestDriver::window_manager_requests`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WmRequest {
+    /// `_NET_WM_STATE` add `_NET_WM_STATE_MAXIMIZED_*`.
+    Maximize,
+    /// `_NET_WM_STATE` add `_NET_WM_STATE_FULLSCREEN`.
+    Fullscreen,
+    /// `WM_CHANGE_STATE` to `IconicState` (`XIconifyWindow`).
+    Minimize,
+}
+
+/// A connection of its own listening on the root window for the client
+/// messages a window sends the window manager (as a window manager would),
+/// so a test without one (Xvfb) can still see a maximise or minimise
+/// being asked for.
+pub(crate) struct WmWatch {
+    xlib: Xlib,
+    display: *mut XDisplay,
+    pending: unsafe extern "C" fn(*mut XDisplay) -> c_int,
+    next: unsafe extern "C" fn(*mut XDisplay, *mut c_long) -> c_int,
+    atoms: [c_ulong; 6],
+}
+
+impl WmWatch {
+    pub(crate) fn open(name: &str) -> Option<Self> {
+        type Intern = unsafe extern "C" fn(*mut XDisplay, *const c_char, c_int) -> c_ulong;
+        type Select = unsafe extern "C" fn(*mut XDisplay, c_ulong, c_long) -> c_int;
+        let xlib = Xlib::load()?;
+        let name = CString::new(name).ok()?;
+        // SAFETY: documented libX11 signatures and a connection of our own,
+        // closed on drop.
+        unsafe {
+            let intern: Intern = symbol(std::ptr::null_mut(), c"XInternAtom")?;
+            let select: Select = symbol(std::ptr::null_mut(), c"XSelectInput")?;
+            let pending = symbol(std::ptr::null_mut(), c"XPending")?;
+            let next = symbol(std::ptr::null_mut(), c"XNextEvent")?;
+            let display = (xlib.open_display)(name.as_ptr());
+            if display.is_null() {
+                return None;
+            }
+            let atoms = [
+                c"_NET_WM_STATE",
+                c"_NET_WM_STATE_MAXIMIZED_VERT",
+                c"_NET_WM_STATE_MAXIMIZED_HORZ",
+                c"_NET_WM_STATE_FULLSCREEN",
+                c"WM_CHANGE_STATE",
+                c"_NET_WM_STATE_HIDDEN",
+            ]
+            .map(|a| intern(display, a.as_ptr(), 0));
+            // SubstructureNotifyMask: client messages sent to the root
+            // for the window manager reach this connection too.
+            select(display, (xlib.default_root_window)(display), 1 << 19);
+            (xlib.sync)(display, 0);
+            Some(Self {
+                xlib,
+                display,
+                pending,
+                next,
+                atoms,
+            })
+        }
+    }
+
+    /// The requests made since the last call, with the X window each is
+    /// for.
+    pub(crate) fn drain(&self) -> Vec<(c_ulong, WmRequest)> {
+        const CLIENT_MESSAGE: c_long = 33;
+        const ICONIC_STATE: c_long = 3;
+        let [state, max_v, max_h, full, change, _] = self.atoms.map(|a| a as c_long);
+        let mut out = Vec::new();
+        // SAFETY: an `XEvent` is a union of 24 longs; a ClientMessage
+        // keeps its window at long 4, its type at 5 and its data at 7...
+        unsafe {
+            (self.xlib.sync)(self.display, 0);
+            while (self.pending)(self.display) > 0 {
+                let mut event = [0 as c_long; 24];
+                (self.next)(self.display, event.as_mut_ptr());
+                if event[0] as c_int as c_long != CLIENT_MESSAGE {
+                    continue;
+                }
+                let (window, kind, data) = (event[4] as c_ulong, event[5], &event[7..12]);
+                let request = if kind == state && data[0] == 1 {
+                    if data[1] == max_v || data[1] == max_h || data[2] == max_v {
+                        Some(WmRequest::Maximize)
+                    } else if data[1] == full {
+                        Some(WmRequest::Fullscreen)
+                    } else {
+                        None
+                    }
+                } else if kind == change && data[0] == ICONIC_STATE {
+                    Some(WmRequest::Minimize)
+                } else {
+                    None
+                };
+                if let Some(request) = request {
+                    out.push((window, request));
+                }
+            }
+        }
+        out
+    }
+}
+
+impl Drop for WmWatch {
+    fn drop(&mut self) {
+        // SAFETY: opened in `open`, closed once.
         unsafe {
             (self.xlib.close_display)(self.display);
         }

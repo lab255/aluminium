@@ -7,8 +7,7 @@ use std::rc::Rc;
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::{
-    AlertButton, AlertOptions, AlertStyle, ButtonRole, DialogPresentation, Event, WidgetKind,
-    WindowId,
+    AlertBehavior, AlertButton, AlertOptions, AlertStyle, ButtonRole, Event, WidgetKind, WindowId,
 };
 use aluminium_core::show_alert;
 
@@ -129,10 +128,9 @@ fn an_alert_whose_window_closed_first_never_opens_or_reports() {
                     Button::new("Ask and close")
                         .on_click(move || {
                             let results = results.clone();
-                            show_alert(
-                                options(true).presentation(DialogPresentation::Sheet),
-                                move |b| results.borrow_mut().push(b),
-                            );
+                            show_alert(options(true).behavior(AlertBehavior::Block), move |b| {
+                                results.borrow_mut().push(b)
+                            });
                             WindowHandle::current().unwrap().close();
                         })
                         .into()
@@ -167,10 +165,9 @@ fn a_modal_alert_completes_and_enables_the_other_windows_again() {
                     Button::new("Ask")
                         .on_click(move || {
                             let seen = seen.clone();
-                            show_alert(
-                                options(true).presentation(DialogPresentation::Modal),
-                                move |b| *seen.borrow_mut() = Some(b),
-                            );
+                            show_alert(options(true).behavior(AlertBehavior::BlockApp), move |b| {
+                                *seen.borrow_mut() = Some(b)
+                            });
                         })
                         .into()
                 })
@@ -222,10 +219,9 @@ fn a_window_opened_under_a_modal_alert_is_disabled_until_it_closes() {
                 Button::new("Ask")
                     .on_click(move || {
                         let s = s.clone();
-                        show_alert(
-                            options(true).presentation(DialogPresentation::Modal),
-                            move |b| s.borrow_mut().push(b),
-                        );
+                        show_alert(options(true).behavior(AlertBehavior::BlockApp), move |b| {
+                            s.borrow_mut().push(b)
+                        });
                     })
                     .into()
             })
@@ -286,13 +282,13 @@ fn escape_without_a_cancel_button_closes_the_alert_with_no_button() {
     let mut driver = start(
         App::new().window(
             Window::new("Alerts", move || {
-                let ask = |title, presentation| {
+                let ask = |title, behavior| {
                     let r = r.clone();
                     Button::new(title).on_click(move || {
                         let r = r.clone();
                         show_alert(
                             AlertOptions::new("Delete the file?")
-                                .presentation(presentation)
+                                .behavior(behavior)
                                 .button(AlertButton::new("Delete").role(ButtonRole::Destructive))
                                 .button(AlertButton::new("Keep")),
                             move |b| r.borrow_mut().push(b),
@@ -300,8 +296,8 @@ fn escape_without_a_cancel_button_closes_the_alert_with_no_button() {
                     })
                 };
                 Column::new()
-                    .child(ask("Sheet", DialogPresentation::Sheet))
-                    .child(ask("Modal", DialogPresentation::Modal))
+                    .child(ask("Sheet", AlertBehavior::Block))
+                    .child(ask("Modal", AlertBehavior::BlockApp))
                     .into()
             })
             .size(300.0, 160.0),
@@ -318,11 +314,22 @@ fn escape_without_a_cancel_button_closes_the_alert_with_no_button() {
     }
 }
 
+/// "Ask" (the first button) shows an alert, and Return typed into it
+/// answers nothing and leaves it up.
+fn return_leaves_it_up(driver: &mut super::driver::Win32TestDriver, results: &Results) {
+    use aluminium_core::inspect::AlertResponse;
+    use aluminium_core::protocol::Key;
+    BackendTestDriver::respond_to_next_alert(driver, AlertResponse::Key(Key::Enter)).unwrap();
+    driver.perform(nth(driver, WidgetKind::Button, 0), NativeAction::Click);
+    driver.run_for(SETTLE * 4);
+    assert!(results.borrow().is_empty(), "Return answered the alert");
+    assert!(driver.alert_dialog().is_some(), "Return closed the alert");
+}
+
 /// Blocker from review: for [Delete (Destructive), Cancel (Cancel)] with
 /// no Default, Windows would default to Delete, the first button, and
 /// Return would delete. The contract: Return, typed into the dialog,
-/// presses neither and the dialog stays up (the driver gives up on the key
-/// after a while and ends it with no button); Escape answers Cancel.
+/// presses neither and the dialog stays up; Escape then answers Cancel.
 #[test]
 fn on_a_destructive_alert_without_a_default_return_does_nothing_and_escape_cancels() {
     use aluminium_core::inspect::AlertResponse;
@@ -350,14 +357,12 @@ fn on_a_destructive_alert_without_a_default_return_does_nothing_and_escape_cance
             .size(300.0, 160.0),
         ),
     );
-    for key in [Key::Enter, Key::Escape] {
-        BackendTestDriver::respond_to_next_alert(&mut driver, AlertResponse::Key(key)).unwrap();
-        driver.perform(nth(&driver, WidgetKind::Button, 0), NativeAction::Click);
-        driver.pump(SETTLE * 4);
-    }
+    return_leaves_it_up(&mut driver, &results);
+    BackendTestDriver::respond_to_next_alert(&mut driver, AlertResponse::Key(Key::Escape)).unwrap();
+    driver.pump(SETTLE * 4);
     assert_eq!(
         *results.borrow(),
-        [None, Some(1)],
+        [Some(1)],
         "Return pressed nothing; Escape chose Cancel"
     );
     assert!(driver.alert_dialog().is_none());
@@ -365,8 +370,8 @@ fn on_a_destructive_alert_without_a_default_return_does_nothing_and_escape_cance
 
 /// Blocker from review, round 2: an alert whose only button is
 /// Destructive has no default, through the real task dialog: Return does
-/// not press Delete (the dialog gives up and closes with no button), and
-/// Escape closes it with no button.
+/// not press Delete (the dialog stays up), and Escape closes it with no
+/// button.
 #[test]
 fn return_on_a_destructive_only_alert_presses_nothing() {
     use aluminium_core::inspect::AlertResponse;
@@ -393,14 +398,12 @@ fn return_on_a_destructive_only_alert_presses_nothing() {
             .size(300.0, 160.0),
         ),
     );
-    for key in [Key::Enter, Key::Escape] {
-        BackendTestDriver::respond_to_next_alert(&mut driver, AlertResponse::Key(key)).unwrap();
-        driver.perform(nth(&driver, WidgetKind::Button, 0), NativeAction::Click);
-        driver.pump(SETTLE * 4);
-    }
+    return_leaves_it_up(&mut driver, &results);
+    BackendTestDriver::respond_to_next_alert(&mut driver, AlertResponse::Key(Key::Escape)).unwrap();
+    driver.pump(SETTLE * 4);
     assert_eq!(
         *results.borrow(),
-        [None, None],
+        [None],
         "neither Return nor Escape pressed Delete"
     );
     assert!(driver.alert_dialog().is_none());
@@ -437,19 +440,31 @@ fn return_on_delete_then_keep_presses_nothing() {
             .size(300.0, 160.0),
         ),
     );
-    for response in [
-        AlertResponse::Key(Key::Enter),
-        AlertResponse::Key(Key::Escape),
-        AlertResponse::Button(1),
-    ] {
-        BackendTestDriver::respond_to_next_alert(&mut driver, response).unwrap();
-        driver.perform(nth(&driver, WidgetKind::Button, 0), NativeAction::Click);
-        driver.pump(SETTLE * 4);
-    }
+    return_leaves_it_up(&mut driver, &results);
+    BackendTestDriver::respond_to_next_alert(&mut driver, AlertResponse::Key(Key::Escape)).unwrap();
+    driver.pump(SETTLE * 4);
+    assert_eq!(*results.borrow(), [None], "Escape closed it");
+    BackendTestDriver::respond_to_next_alert(&mut driver, AlertResponse::Button(1)).unwrap();
+    driver.perform(nth(&driver, WidgetKind::Button, 0), NativeAction::Click);
+    driver.pump(SETTLE * 4);
     assert_eq!(
         *results.borrow(),
-        [None, None, Some(1)],
+        [None, Some(1)],
         "Return and Escape pressed nothing; a click on Keep answered Keep"
     );
     assert!(driver.alert_dialog().is_none());
 }
+
+super::tests::with_task_dialogs_too!(
+    buttons_are_shown_in_windows_order_and_reported_as_sent,
+    an_alert_reports_the_pressed_button_once,
+    dismissing_chooses_the_cancel_button_or_reports_none,
+    alerts_from_one_handler_show_one_at_a_time_in_request_order,
+    an_alert_whose_window_closed_first_never_opens_or_reports,
+    a_modal_alert_completes_and_enables_the_other_windows_again,
+    a_window_opened_under_a_modal_alert_is_disabled_until_it_closes,
+    escape_without_a_cancel_button_closes_the_alert_with_no_button,
+    on_a_destructive_alert_without_a_default_return_does_nothing_and_escape_cancels,
+    return_on_a_destructive_only_alert_presses_nothing,
+    return_on_delete_then_keep_presses_nothing,
+);

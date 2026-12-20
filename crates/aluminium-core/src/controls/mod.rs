@@ -99,12 +99,14 @@ mod tests_text;
 
 pub use button::ButtonProps;
 pub(crate) use dispatch::dispatch;
+pub(crate) use field::FieldInvalid;
 pub use field::{SearchField, SearchFieldProps};
 pub use indicator::{RadioProps, ToggleProps};
 pub use progress::ProgressProps;
 pub use segmented::{Segmented, SegmentedProps};
 pub use select::SelectProps;
 pub use slider::SliderProps;
+pub(crate) use state::EnabledGate;
 
 use crate::protocol::Capabilities;
 use crate::theme::ControlStyle;

@@ -1,0 +1,57 @@
+window 1 "General" 820x600
+  SplitView #1 [0,0 820x600]
+    Surface #2 [0,0 220x600]
+      Scroll #3 [0,0 220x600]
+        Surface #4 [4,4 212x32]
+          Surface #5 [2,2 208x28]
+            Shape #6 [8,6 16x16]
+            Label #7 "Notifications" [32,5 168x19]
+    Scroll #20 [0,0 599x600]
+      Label #21 "Startup" [18,20 61x19]
+      Surface #22 [20,45 559x146]
+      Surface #23 [20,20 0x0] hidden
+      Label #24 "Language" [20,20 0x0] hidden
+      Label #25 "Language" [32,45 0x0] hidden
+      Label #26 "Language" [30,57 65x19]
+      Select #27 [474,53 93x27] selected=0
+      Divider #28 [32,88 547x1]
+      Surface #29 [20,20 0x0] hidden
+      Label #30 "Start page" [20,20 0x0] hidden
+      Label #31 "Start page" [32,89 0x0] hidden
+      Label #32 "Start page" [30,101 80x19]
+      Surface #33 [379,97 188x27]
+        Surface #34 [2,2 59x23]
+          Label #35 "Home" [12,2 35x19]
+        Surface #36 [61,2 74x23]
+          Label #37 "Recent" [12,2 50x19]
+        Surface #38 [135,2 51x23]
+          Label #39 "New" [12,2 27x19]
+      Divider #40 [32,132 547x1]
+      Surface #41 [20,20 0x0] hidden
+      Label #42 "Open at login" [20,20 0x0] hidden
+      Label #43 "Open at login" [32,133 0x0] hidden
+      Label #44 "Open at login" [30,144 103x19]
+      Switch #45 [513,141 54x24] checked
+      Label #46 "Start in the background when you sign in." [30,167 539x16]
+      Label #47 "Start in the background when you sign in." [20,20 0x0] hidden
+      Label #48 "Updates" [18,211 61x19]
+      Surface #49 [20,236 559x174]
+      Surface #50 [20,20 0x0] hidden
+      Label #51 "Check automatically" [20,20 0x0] hidden
+      Label #52 "Check automatically" [32,236 0x0] hidden
+      Label #53 "Check automatically" [30,247 148x19]
+      Switch #54 [513,244 54x24] checked
+      Divider #55 [32,276 547x1]
+      Surface #56 [20,20 0x0] hidden
+      Label #57 "Channel" [20,20 0x0] hidden
+      Label #58 "Channel" [32,277 0x0] hidden
+      Label #59 "Channel" [30,285 57x19]
+      RadioGroup #60 [492,285 75x73] selected=0
+      Divider #61 [32,366 547x1]
+      Surface #62 [20,20 0x0] hidden
+      Label #63 "Last checked" [20,20 0x0] hidden
+      Label #64 "Last checked" [32,367 0x0] hidden
+      Label #65 "Last checked" [30,379 95x19]
+      Label #66 "Today, 09:41" [374,379 95x19]
+      Button #67 "Check Now" [475,375 92x27]
+      Label #68 "Updates are downloaded in the background." [30,416 266x16]

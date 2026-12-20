@@ -42,7 +42,7 @@ use super::{dispatch, Shared};
 use aluminium_core::backend::HeldMenuUpdates;
 use aluminium_core::protocol::{
     Event, Key, MenuItemId, MenuRole, Modifiers, Mutation, NativeMenu, NativeMenuEntry,
-    NativeMenuItem, Shortcut, WidgetId, WindowId,
+    NativeMenuItem, Shortcut, StandardMenuBar, WidgetId, WindowId,
 };
 use gtk4::gdk;
 use gtk4::gio;
@@ -77,6 +77,14 @@ pub(crate) struct Menus {
     context: Option<Rc<Context>>,
     /// A `ShowContextMenu` of the current batch, shown once it is applied.
     pending: Option<PendingContext>,
+    /// `SetStandardMenuBar`: with `None`, Ctrl-Q and Ctrl-W are the app's.
+    standard: StandardMenuBar,
+}
+
+/// `Mutation::SetStandardMenuBar`: GTK's standard bar is no bar, Ctrl-Q
+/// and Ctrl-W, so `None` gives those two keys to the app.
+pub(super) fn set_standard(shared: &Shared, bar: StandardMenuBar) {
+    shared.menus.borrow_mut().standard = bar;
 }
 
 /// A `ShowContextMenu` waiting for the end of its batch.
@@ -350,8 +358,11 @@ pub(super) fn watch_bar(shared: &Rc<Shared>, window: WindowId) {
     };
     for popover in popovers.into_iter().flatten() {
         let weak = Rc::downgrade(shared);
-        popover.connect_map(move |_| {
+        popover.connect_map(move |popover| {
             let Some(shared) = weak.upgrade() else { return };
+            if super::refuse::keep_closed(&shared, popover) {
+                return;
+            }
             let item = {
                 let menus = shared.menus.borrow();
                 let mut items = menus.bar.iter().flatten().flat_map(NativeMenu::items);
@@ -532,9 +543,9 @@ fn find_item_mut(menu: &mut NativeMenu, id: MenuItemId) -> Option<&mut NativeMen
 
 /// Keyboard dispatch's menu step (between key equivalents and button
 /// roles): the first enabled bar item, depth first, whose shortcut matches
-/// exactly is chosen as if clicked. Without an app bar, the standard
-/// shortcuts: Ctrl-Q quits and Ctrl-W closes `window`. `true` when the key
-/// was consumed.
+/// exactly is chosen as if clicked. Without an app bar, and unless the app
+/// turned the standard bar off, the standard shortcuts: Ctrl-Q quits and
+/// Ctrl-W closes `window`. `true` when the key was consumed.
 pub(super) fn shortcut(
     shared: &Rc<Shared>,
     window: WindowId,
@@ -542,7 +553,7 @@ pub(super) fn shortcut(
     modifiers: Modifiers,
 ) -> bool {
     let shortcut = Shortcut::new(key, modifiers);
-    let (has_bar, item) = {
+    let (has_bar, standard, item) = {
         let menus = shared.menus.borrow();
         // Menu order from the model, state from the latest updates.
         let item = menus
@@ -553,14 +564,14 @@ pub(super) fn shortcut(
             .filter_map(|item| menus.bar_items.get(&item.id))
             .find(|item| item.enabled && item.shortcut == Some(shortcut))
             .cloned();
-        (menus.bar.is_some(), item)
+        (menus.bar.is_some(), menus.standard, item)
     };
     if let Some(item) = item {
         // As if clicked.
         activate(shared, &item, Some(window));
         return true;
     }
-    if has_bar {
+    if has_bar || standard == StandardMenuBar::None {
         return false;
     }
     let role = if shortcut == Shortcut::primary('q') {
@@ -576,16 +587,23 @@ pub(super) fn shortcut(
 
 /// Perform a role item's standard behaviour.
 fn perform_role(shared: &Rc<Shared>, role: MenuRole, window: Option<WindowId>) {
-    let (gtk_window, editor) = window
+    if window.is_some_and(|window| super::refuse::window_blocked(shared, window)) {
+        return;
+    }
+    let (gtk_window, rest) = window
         .and_then(|w| {
-            shared
-                .state
-                .borrow()
-                .windows
-                .get(&w)
-                .map(|entry| (entry.window.clone(), entry.menu.editor.upgrade()))
+            shared.state.borrow().windows.get(&w).map(|entry| {
+                (
+                    entry.window.clone(),
+                    (entry.menu.editor.upgrade(), entry.controls),
+                )
+            })
         })
         .unzip();
+    let (editor, controls) = rest.unzip();
+    // A control the app turned off is off by this route too: the role
+    // item, and its shortcut, do nothing.
+    let controls = controls.unwrap_or(aluminium_core::protocol::WindowControls::ALL);
     let editor = editor.flatten();
     let edit = |name: &str| {
         // The focus, unless it is in the menu the user just used: then
@@ -618,12 +636,12 @@ fn perform_role(shared: &Rc<Shared>, role: MenuRole, window: Option<WindowId>) {
             }
         }
         MenuRole::Minimize => {
-            if let Some(w) = &gtk_window {
+            if let Some(w) = gtk_window.as_ref().filter(|_| controls.minimizable) {
                 w.minimize();
             }
         }
         MenuRole::Zoom => {
-            if let Some(w) = &gtk_window {
+            if let Some(w) = gtk_window.as_ref().filter(|_| controls.zoomable) {
                 if w.is_maximized() {
                     w.unmaximize();
                 } else {
@@ -869,6 +887,10 @@ fn finish(shared: &Rc<Shared>, context: &Rc<Context>) {
     }
     let chosen = context.chosen.take();
     let window = Some(context.window).filter(|w| shared.state.borrow().windows.contains_key(w));
+    // Chosen under an alert that came up over the menu: refused, so it only
+    // closed.
+    let refused = window.is_some_and(|window| super::refuse::window_blocked(shared, window));
+    let chosen = chosen.filter(|_| !refused);
     match chosen {
         Some(item) if item.action => activate(shared, &item, window),
         other => {

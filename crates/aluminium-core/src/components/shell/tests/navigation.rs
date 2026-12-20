@@ -378,7 +378,12 @@ fn a_collapsed_sidebar_over_the_content_keeps_the_settings_entry() {
         1,
         "the entry is over the content too"
     );
-    ui.click("Settings");
+    // Windows' entry is a pane row (R5-W14), chosen by the pointer.
+    let entry = ui.find_by_test_id("sidebar.settings").expect("the entry");
+    let f = ui.absolute_frame(entry);
+    let (x, y) = (f.x + f.width / 2.0, f.y + f.height / 2.0);
+    ui.pointer_down(W, x, y, crate::protocol::PointerButton::Primary);
+    ui.pointer_up(W, x, y, crate::protocol::PointerButton::Primary);
     assert_eq!(visible(&ui, "general pane"), 1);
     assert_eq!(
         visible(&ui, "Inbox"),
@@ -1057,4 +1062,788 @@ fn a_selected_rows_count_reads_on_its_fill_in_a_kit() {
     let (unfocused, focused) = looks(preset, Appearance::Light);
     assert_eq!(unfocused.0, Rgba::rgb(1, 2, 3));
     assert_eq!(focused.0, Rgba::rgb(1, 2, 3));
+}
+
+/// Each pane's content can read the width it is shown at, which is the
+/// width it is laid out at: beside the sidebar, after the divider moves,
+/// in a narrower window, and while a pane is hidden.
+#[test]
+fn a_pane_knows_the_width_it_is_shown_at() {
+    use crate::components::shell::use_pane_width;
+    use crate::reactive::Memo;
+    // A view as wide as its pane, saying how wide that is meant to be.
+    fn pane(id: &'static str, slot: Signal<Option<Memo<f32>>>) -> Column {
+        slot.set(Some(use_pane_width()));
+        Column::new()
+            .grow()
+            .child(TextInput::new().width_percent(100.0).test_id(id))
+    }
+    for (name, platform) in PLATFORMS {
+        for caps in CAPS {
+            for detail in [false, true] {
+                let current = signal(Some("inbox"));
+                let shown = signal(false);
+                let slots: [Signal<Option<Memo<f32>>>; 4] = std::array::from_fn(|_| signal(None));
+                let ids = ["sidebar", "content", "detail", "inspector"];
+                let app = App::new().window(
+                    Window::new("Panes", move || {
+                        let _ = current;
+                        let mut split = NavigationSplit::new(
+                            move || pane(ids[0], slots[0]),
+                            move || pane(ids[1], slots[1]),
+                        )
+                        .inspector(Inspector::new(move || pane(ids[3], slots[3])));
+                        if detail {
+                            split = split
+                                .detail(move || pane(ids[2], slots[2]))
+                                .detail_shown(shown);
+                        }
+                        split.into()
+                    })
+                    .size(1400.0, 500.0),
+                );
+                let mut ui = mount(app, platform, caps);
+                let check = |ui: &HeadlessUi, when: &str| {
+                    for (i, id) in ids.into_iter().enumerate() {
+                        let Some(width) = slots[i].get() else {
+                            assert!(!detail && i == 2, "{id} was built");
+                            continue;
+                        };
+                        let widget = ui.find_by_test_id(id).expect(id);
+                        let want = match ui.is_hidden(widget) {
+                            true => 0.0,
+                            false => ui.absolute_frame(widget).width,
+                        };
+                        assert!(
+                            (width.get() - want).abs() <= 1.0,
+                            "{name} {caps:?} detail {detail} {when}: {id} reads {}, is {want}",
+                            width.get()
+                        );
+                    }
+                };
+                check(&ui, "at open");
+                if caps != Caps::NoToolbarsOrSplits {
+                    let split = ui.only(WidgetKind::SplitView);
+                    ui.drag_divider(split, 0, 300.0).unwrap();
+                    check(&ui, "after a drag");
+                }
+                // The inspector hides, then the sidebar.
+                ui.resize(W, 900.0, 500.0);
+                check(&ui, "at a medium width");
+                ui.resize(W, 500.0, 500.0);
+                check(&ui, "at compact width");
+                shown.set(true);
+                ui.flush();
+                check(&ui, "with the detail over the content");
+                ui.resize(W, 1400.0, 500.0);
+                check(&ui, "wide again");
+            }
+        }
+    }
+}
+
+/// Outside a split it is the window's width, and a split inside a pane
+/// shares that pane's.
+#[test]
+fn a_pane_width_is_of_the_innermost_split() {
+    use crate::components::shell::use_pane_width;
+    let read = signal(None);
+    let app = App::new().window(
+        Window::new("Nested", move || {
+            let window = use_pane_width();
+            assert_eq!(window.get(), 1400.0);
+            NavigationSplit::new(
+                || Text::new("outer"),
+                move || {
+                    NavigationSplit::new(
+                        || Text::new("inner"),
+                        move || {
+                            read.set(Some(use_pane_width()));
+                            TextInput::new().width_percent(100.0)
+                        },
+                    )
+                },
+            )
+            .into()
+        })
+        .size(1400.0, 500.0),
+    );
+    let ui = mount(app, Platform::Windows, Caps::Full);
+    let field = ui.absolute_frame(ui.only(WidgetKind::TextInput));
+    assert_eq!(read.get().expect("built").get(), field.width);
+}
+
+/// Content that keeps its pane wider than its ideal: what the panes read
+/// is what layout gave them, not the ideal widths.
+#[test]
+fn a_pane_kept_wide_by_its_content_knows_it() {
+    use crate::components::shell::use_pane_width;
+    for (name, platform) in PLATFORMS {
+        for caps in CAPS {
+            let read = [signal(None), signal(None)];
+            let app = App::new().window(
+                Window::new("t", move || {
+                    NavigationSplit::new(
+                        || Text::new("sidebar"),
+                        move || {
+                            read[0].set(Some(use_pane_width()));
+                            TextInput::new().width_percent(100.0).test_id("list")
+                        },
+                    )
+                    .detail(move || {
+                        read[1].set(Some(use_pane_width()));
+                        Column::new()
+                            .min_width(400.0)
+                            .child(TextInput::new().width_percent(100.0).test_id("detail"))
+                    })
+                    .into()
+                })
+                .size(800.0, 500.0),
+            );
+            let mut ui = mount(app, platform, caps);
+            for width in [800.0, 760.0, 1200.0] {
+                ui.resize(W, width, 500.0);
+                for (read, id) in read.iter().zip(["list", "detail"]) {
+                    let shown = ui.absolute_frame(ui.find_by_test_id(id).expect(id)).width;
+                    let read = read.get().expect("built").get();
+                    assert!(
+                        (read - shown).abs() <= 1.0,
+                        "{name} {caps:?} at {width}: {id} reads {read}, is {shown}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The sidebar shown over the content at compact width is its own pane.
+#[test]
+fn a_sidebar_over_the_content_knows_its_own_width() {
+    use crate::components::shell::use_pane_width;
+    // Beside room to spare, and in a window narrower than the panel, which
+    // is then narrower than it asks to be.
+    for ((name, platform), window) in PLATFORMS.into_iter().flat_map(|p| [(p, 500.0), (p, 150.0)]) {
+        let read = signal(None);
+        let app = App::new().window(
+            Window::new("t", move || {
+                NavigationSplit::new(
+                    move || {
+                        read.set(Some(use_pane_width()));
+                        TextInput::new().width_percent(100.0).test_id("sidebar")
+                    },
+                    || Text::new("content"),
+                )
+                .into()
+            })
+            .size(window, 500.0),
+        );
+        let mut ui = mount(app, platform, Caps::NoToolbarsOrSplits);
+        ui.click_id(tagged(&ui, tags::SIDEBAR_SHOW)[0]);
+        let shown = ui
+            .widgets
+            .iter()
+            .filter(|(id, w)| w.kind == WidgetKind::TextInput && !ui.is_hidden(**id))
+            .map(|(id, _)| ui.absolute_frame(*id).width)
+            .next()
+            .expect("the sidebar is shown");
+        let read = read.get().expect("built").get();
+        assert!(
+            (read - shown).abs() <= 1.0,
+            "{name} in {window}: {read}, is {shown}"
+        );
+        assert!(read <= window, "{name} in {window}: {read}");
+    }
+}
+
+/// What reads a pane's width is settled in the batch that changes it: one
+/// call leaves the view that fits, and a second has nothing to add.
+#[test]
+fn a_pane_width_settles_in_the_batch_that_changes_it() {
+    use crate::components::shell::use_pane_width;
+    let builds = signal(0u32);
+    let app = App::new().window(
+        Window::new("t", move || {
+            NavigationSplit::new(
+                || Text::new("sidebar"),
+                move || {
+                    let width = use_pane_width();
+                    Dyn::new(move || {
+                        builds.set_untracked(builds.get_untracked() + 1);
+                        match width.get() < 700.0 {
+                            true => Text::new("narrow").into(),
+                            false => Text::new("wide").into(),
+                        }
+                    })
+                },
+            )
+            .into()
+        })
+        .size(1000.0, 500.0),
+    );
+    let mut ui = mount(app, Platform::MacOS, Caps::Full);
+    assert!(ui.has_text("wide"));
+    let split = ui.only(WidgetKind::SplitView);
+    ui.drag_divider(split, 0, 320.0).unwrap();
+    assert!(ui.has_text("narrow"), "after the drag");
+    let before = builds.get_untracked();
+    ui.flush();
+    assert_eq!(builds.get_untracked(), before, "nothing was left to settle");
+}
+
+/// Phase 5b-7: only settled frames leave the core. A resize lays the pane
+/// out at the new width, the content reads it and changes, and the pane is
+/// laid out again; the frames of the first pass are not the batch's. Each
+/// widget gets at most one frame, its settled one.
+#[test]
+fn a_batch_that_settles_a_pane_width_sends_each_widget_its_settled_frame_only() {
+    use crate::components::shell::use_pane_width;
+    use crate::protocol::{Event, Mutation, Rect, WidgetId};
+    use crate::view::{Row, Surface};
+    let app = App::new().window(
+        Window::new("t", move || {
+            NavigationSplit::new(
+                || Text::new("sidebar"),
+                move || {
+                    let width = use_pane_width();
+                    Dyn::new(move || {
+                        // Narrow panes give the side column less.
+                        let side = if width.get() < 700.0 { 100.0 } else { 300.0 };
+                        Row::new()
+                            .child(Column::new().min_width(side).child(Text::new("side")))
+                            .child(Surface::new().grow().test_id("probe"))
+                            .into()
+                    })
+                },
+            )
+            .into()
+        })
+        .size(1100.0, 500.0),
+    );
+    let mut ui = mount(app, Platform::MacOS, Caps::Full);
+    let probe = ui.find_by_test_id("probe").expect("probe");
+    let batch = ui.core().handle_event(Event::WindowResized {
+        window: WindowId(1),
+        width: 800.0,
+        height: 500.0,
+    });
+    let mut frames: std::collections::HashMap<WidgetId, Vec<Rect>> = Default::default();
+    for m in &batch {
+        if let Mutation::SetFrame { id, frame } = m {
+            frames.entry(*id).or_default().push(*frame);
+        }
+    }
+    ui.apply_mutations(batch);
+    let probe = ui.find_by_test_id("probe").unwrap_or(probe);
+    let twice: Vec<_> = frames.iter().filter(|(_, f)| f.len() > 1).collect();
+    assert!(twice.is_empty(), "widgets framed more than once: {twice:?}");
+    assert_eq!(
+        frames.get(&probe).and_then(|f| f.last()),
+        Some(&ui.widgets[&probe].frame),
+        "the probe's one frame is its settled one"
+    );
+    // Nothing left: the next flush sends no frame.
+    let again = ui.core().flush();
+    assert!(!again.iter().any(|m| matches!(m, Mutation::SetFrame { .. })));
+}
+
+/// Content that changes its own pane's width by what it reads never
+/// settles: the core lays it out a bounded number of times and stops, and
+/// later calls that change nothing do not start again.
+#[test]
+fn a_pane_whose_content_changes_its_width_does_not_loop() {
+    use crate::components::shell::use_pane_width;
+    let reads = signal(0u32);
+    let app = App::new().window(
+        Window::new("t", move || {
+            NavigationSplit::new(|| Text::new("sidebar"), || Text::new("list"))
+                .detail(move || {
+                    let width = use_pane_width();
+                    Dyn::new(move || {
+                        reads.set_untracked(reads.get_untracked() + 1);
+                        // Wide asks for less, narrow for more.
+                        let min = if width.get() > 450.0 { 100.0 } else { 500.0 };
+                        Column::new()
+                            .min_width(min)
+                            .child(Text::new("detail"))
+                            .into()
+                    })
+                })
+                .into()
+        })
+        .size(800.0, 500.0),
+    );
+    let mut ui = mount(app, Platform::MacOS, Caps::Full);
+    let after_mount = reads.get_untracked();
+    assert!((3..=8).contains(&after_mount), "{after_mount} builds");
+    for _ in 0..3 {
+        ui.flush();
+    }
+    assert_eq!(
+        reads.get_untracked(),
+        after_mount,
+        "an idle core stays idle"
+    );
+}
+
+/// A tab bar is a named choice of one: a radio group of radio buttons, as
+/// the segmented strip is, rather than buttons that do not say they are
+/// alternatives.
+#[test]
+fn a_tab_bar_is_a_named_group_of_options() {
+    use crate::protocol::AccessibilityRole;
+    for (name, platform) in PLATFORMS {
+        let current = signal(0u8);
+        let app = App::new().window(Window::new("t", move || {
+            Tabs::new(current)
+                .style(crate::components::shell::TabsStyle::Bar)
+                .label("Sections")
+                .tab(Tab::new(0, "One", || Text::new("one")))
+                .tab(Tab::new(1, "Two", || Text::new("two")))
+                .into()
+        }));
+        let mut ui = mount(app, platform, Caps::Full);
+        let tabs = tagged(&ui, tags::TAB);
+        assert_eq!(tabs.len(), 2, "{name}");
+        for (i, &tab) in tabs.iter().enumerate() {
+            let widget = ui.widget(tab);
+            assert_eq!(
+                widget.a11y_role,
+                Some(AccessibilityRole::RadioButton),
+                "{name}"
+            );
+            assert!(widget.focusable, "{name}: the keyboard reaches it");
+            assert_eq!(widget.chrome.a11y_selected, i == 0, "{name}");
+        }
+        let group = ui
+            .widgets
+            .iter()
+            .find(|(_, w)| w.a11y_label.as_deref() == Some("Sections"))
+            .map(|(id, _)| *id)
+            .unwrap_or_else(|| panic!("{name}: the strip is named"));
+        assert_eq!(
+            ui.widget(group).a11y_role,
+            Some(AccessibilityRole::RadioGroup),
+            "{name}"
+        );
+        ui.click_id(tabs[1]);
+        assert_eq!(current.get(), 1, "{name}");
+        assert!(ui.widget(tabs[1]).chrome.a11y_selected, "{name}");
+    }
+}
+
+/// R5-W5: Windows' navigation pane keeps the accent pill on its selected
+/// item while the pane has no focus (it seldom has), and starts a section
+/// header at the items' icon edge.
+#[test]
+fn the_windows_pane_marks_its_selection_and_aligns_its_headers() {
+    use crate::components::content::tags as content;
+    use crate::theme::ColorToken as T;
+    let current = signal(Some("inbox"));
+    let theme = crate::theme::Theme::fluent()
+        .with_color(T::Accent, crate::protocol::Rgba::rgb(1, 2, 3))
+        .with_layout(crate::theme::LayoutMetrics::for_platform(Platform::Windows))
+        .with_idiom(crate::theme::Idiom::for_platform(Platform::Windows));
+    let mut ui = mount_themed(mail(current, false).theme(theme), Platform::Windows, Caps::Full);
+    ui.flush();
+    let rows = tagged(&ui, content::LIST_ROW);
+    let pills = tagged(&ui, content::ROW_INDICATOR);
+    assert_eq!(pills.len(), rows.len());
+    let inbox = rows
+        .iter()
+        .copied()
+        .find(|r| ui.widgets[r].a11y_label.as_deref() == Some("Inbox"))
+        .expect("the Inbox row");
+    let f = ui.absolute_frame(inbox);
+    let pill = pills
+        .iter()
+        .copied()
+        .find(|p| {
+            let p = ui.absolute_frame(*p);
+            p.y >= f.y && p.y < f.y + f.height
+        })
+        .expect("Inbox's pill");
+    assert_eq!(
+        ui.widgets[&pill].background,
+        Some(crate::protocol::Rgba::rgb(1, 2, 3)),
+        "the accent, without the focus"
+    );
+    // The header's text starts where the rows' icons (or, without one,
+    // their titles' insets) start.
+    let header = tagged(&ui, tags::SIDEBAR_HEADER)[0];
+    let header_x = ui.absolute_frame(header).x;
+    let title = ui
+        .widgets
+        .iter()
+        .find(|(id, w)| w.kind == WidgetKind::Label && w.text == "Inbox" && !ui.is_hidden(**id))
+        .map(|(id, _)| *id)
+        .expect("the Inbox title");
+    let title_x = ui.absolute_frame(title).x;
+    assert_eq!(
+        header_x, title_x,
+        "header at the rows' leading content edge"
+    );
+}
+
+/// The header stays where it was on the other platforms.
+#[test]
+fn other_panes_keep_their_header_inset() {
+    for platform in [Platform::MacOS, Platform::Linux] {
+        let current = signal(Some("inbox"));
+        let ui = mount(mail(current, false), platform, Caps::Full);
+        let header = tagged(&ui, tags::SIDEBAR_HEADER)[0];
+        assert_eq!(ui.absolute_frame(header).x, 4.0, "{platform:?}");
+    }
+}
+
+/// R5-W14: Fluent's tab bar is a selector bar: no tile behind the current
+/// tab, an accent underline under it, and none under the others.
+#[test]
+fn fluent_tabs_underline_the_current_tab() {
+    use crate::theme::ColorToken as T;
+    let accent = crate::protocol::Rgba::rgb(1, 2, 3);
+    let theme = crate::theme::Theme::fluent()
+        .with_color(T::Accent, accent)
+        .with_layout(crate::theme::LayoutMetrics::for_platform(Platform::Windows))
+        .with_idiom(crate::theme::Idiom::for_platform(Platform::Windows));
+    let current = signal(0u8);
+    let app = App::new().window(Window::new("t", move || {
+        Tabs::new(current)
+            .style(crate::components::shell::TabsStyle::Bar)
+            .tab(Tab::new(0, "One", || Text::new("one")))
+            .tab(Tab::new(1, "Two", || Text::new("two")))
+            .into()
+    }));
+    let mut ui = mount_themed(app.theme(theme), Platform::Windows, Caps::Full);
+    let lines = |ui: &HeadlessUi| -> Vec<Option<crate::protocol::Rgba>> {
+        tagged(ui, tags::TAB_INDICATOR)
+            .into_iter()
+            .map(|id| ui.widgets[&id].background.filter(|c| c.a > 0))
+            .collect()
+    };
+    assert_eq!(lines(&ui), [Some(accent), None]);
+    let tabs = tagged(&ui, tags::TAB);
+    for &tab in &tabs {
+        assert!(
+            ui.widgets[&tab].background.is_none_or(|c| c.a == 0),
+            "no tile"
+        );
+        let line = tagged(&ui, tags::TAB_INDICATOR)[0];
+        let (t, l) = (ui.absolute_frame(tab), ui.absolute_frame(line));
+        assert!(l.height > 0.0 && l.width < t.width, "a short line: {l:?}");
+    }
+    ui.click_id(tabs[1]);
+    assert_eq!(lines(&ui), [None, Some(accent)]);
+}
+
+/// Other presets keep their tab bar without an underline.
+#[test]
+fn other_tab_bars_have_no_underline() {
+    for (name, platform) in PLATFORMS {
+        let current = signal(0u8);
+        let app = App::new().window(Window::new("t", move || {
+            Tabs::new(current)
+                .style(crate::components::shell::TabsStyle::Bar)
+                .tab(Tab::new(0, "One", || Text::new("one")))
+                .tab(Tab::new(1, "Two", || Text::new("two")))
+                .into()
+        }));
+        let ui = mount(app, platform, Caps::Full);
+        assert!(tagged(&ui, tags::TAB_INDICATOR).is_empty(), "{name}");
+    }
+}
+
+/// A split with an inspector nested in the content pane of another whose
+/// sidebar is `outer` wide, in a window `width` wide (above the
+/// inspector's 1000-point threshold).
+fn nested_inspector(width: f32, outer: f32) -> App {
+    use crate::components::shell::Inspector;
+    App::new().window(
+        Window::new("Nested", move || {
+            NavigationSplit::new(
+                || Text::new("outer"),
+                move || {
+                    NavigationSplit::new(
+                        || Text::new("inner"),
+                        || TextInput::new().width_percent(100.0).test_id("content"),
+                    )
+                    .inspector(Inspector::new(|| {
+                        Text::new("inspector").test_id("inspector")
+                    }))
+                },
+            )
+            .sidebar_width(crate::theme::WidthRange::new(outer, outer, outer))
+            .into()
+        })
+        .size(width, 500.0),
+    )
+}
+
+/// R5-W13: where a split is too narrow for its sidebar, content and
+/// inspector, the inspector hides, deciding on the width the split's panes
+/// are actually given, so nothing passes the window's far edge: a shown
+/// inspector ends inside the window and the content beside it keeps 240
+/// points; with no room even for the content, it yields rather than
+/// overflowing (review round 1, finding 1).
+#[test]
+fn a_nested_inspector_hides_before_the_content_is_cut() {
+    for (name, platform) in PLATFORMS {
+        let frame = |ui: &HeadlessUi, id: &str| ui.absolute_frame(ui.find_by_test_id(id).unwrap());
+        let check = |window: f32, outer: f32| {
+            let ui = mount(nested_inspector(window, outer), platform, Caps::Full);
+            let what = format!("{name}, window {window}, outer sidebar {outer}");
+            let content = frame(&ui, "content");
+            assert!(
+                content.x + content.width <= window + 0.5,
+                "{what}: the content ends at {}",
+                content.x + content.width
+            );
+            let shown = visible(&ui, "inspector") == 1;
+            if shown {
+                let inspector = frame(&ui, "inspector");
+                assert!(
+                    inspector.x + inspector.width <= window + 0.5,
+                    "{what}: the inspector ends at {}",
+                    inspector.x + inspector.width
+                );
+                assert!(content.width >= 240.0, "{what}: {}", content.width);
+            }
+            shown
+        };
+        // 599 points beside the outer sidebar: no room for an inspector.
+        assert!(!check(1100.0, 500.0), "{name}: hidden");
+        // The review's fixture: 779 points beside the outer sidebar.
+        check(1100.0, 320.0);
+        // Wide enough for all three at their ideal widths.
+        assert!(check(2400.0, 320.0), "{name}: room for it");
+        // Every width in between keeps the far edge.
+        for window in (700..2400).step_by(50) {
+            check(window as f32, 320.0);
+        }
+        // No room even for the content: it yields.
+        check(200.0, 320.0);
+    }
+}
+
+/// R5-W13: without native split views (Win32) a divider line stands
+/// between the sidebar and the content, as the native divider does; a
+/// collapsed sidebar takes it away.
+#[test]
+fn a_drawn_split_has_a_divider_between_its_panes() {
+    let dividers = |ui: &HeadlessUi| -> Vec<crate::protocol::WidgetId> {
+        ui.widgets
+            .iter()
+            .filter(|(id, w)| w.kind == WidgetKind::Divider && !ui.is_hidden(**id))
+            .map(|(id, _)| *id)
+            .collect()
+    };
+    let app = |width: f32| {
+        App::new().window(
+            Window::new("t", move || {
+                NavigationSplit::new(|| Text::new("sidebar"), || Text::new("content")).into()
+            })
+            .size(width, 500.0),
+        )
+    };
+    let ui = mount(app(900.0), Platform::Windows, Caps::NoToolbarsOrSplits);
+    let lines = dividers(&ui);
+    assert_eq!(lines.len(), 1, "one divider");
+    let line = ui.absolute_frame(lines[0]);
+    let sidebar = ui.absolute_frame(ui.find_by_text("sidebar").unwrap());
+    let content = ui.absolute_frame(ui.find_by_text("content").unwrap());
+    assert!(sidebar.x < line.x && line.x < content.x, "{line:?}");
+    assert!(line.height > 400.0, "the pane's height: {line:?}");
+    // A native split draws its own.
+    let ui = mount(app(900.0), Platform::Windows, Caps::Full);
+    assert!(dividers(&ui).is_empty());
+    // Collapsed: no pane before the content, no divider.
+    let ui = mount(app(500.0), Platform::Windows, Caps::NoToolbarsOrSplits);
+    assert!(dividers(&ui).is_empty());
+}
+
+/// A drawn split puts a divider between every two panes that show, also
+/// around a collapsed pane between them (review round 1: with the middle
+/// of three collapsed, the outer two touched).
+#[test]
+fn a_drawn_divider_stands_between_the_panes_around_a_collapsed_one() {
+    use crate::view::{Pane, SplitView};
+    let app = App::new().window(
+        Window::new("t", || {
+            SplitView::new()
+                .pane(Pane::new(Text::new("one")).size(200.0))
+                .pane(Pane::new(Text::new("two")).size(200.0).collapsed())
+                .pane(Pane::new(Text::new("three")))
+                .into()
+        })
+        .size(900.0, 500.0),
+    );
+    let ui = mount(app, Platform::Windows, Caps::NoToolbarsOrSplits);
+    let lines: Vec<_> = ui
+        .widgets
+        .iter()
+        .filter(|(id, w)| w.kind == WidgetKind::Divider && !ui.is_hidden(**id))
+        .map(|(id, _)| ui.absolute_frame(*id))
+        .collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let one = ui.absolute_frame(ui.find_by_text("one").unwrap());
+    let three = ui.absolute_frame(ui.find_by_text("three").unwrap());
+    assert!(one.x < lines[0].x && lines[0].x < three.x, "{lines:?}");
+}
+
+/// The last pane keeps its minimum beside the others, and yields it when
+/// it is the only pane showing, so a window narrower than that minimum is
+/// not overflowed (review round 1, finding 1).
+#[test]
+fn the_last_pane_yields_its_minimum_when_it_shows_alone() {
+    use crate::view::{Pane, SplitView};
+    let app = |width: f32| {
+        App::new().window(
+            Window::new("t", || {
+                SplitView::new()
+                    .pane(Pane::new(Text::new("side")).size(200.0).collapsible())
+                    .pane(
+                        Pane::new(TextInput::new().width_percent(100.0).test_id("last"))
+                            .limits(400.0, f32::INFINITY),
+                    )
+                    .collapse_below(600.0)
+                    .into()
+            })
+            .size(width, 500.0),
+        )
+    };
+    for caps in [Caps::Full, Caps::NoToolbarsOrSplits] {
+        let ui = mount(app(300.0), Platform::Windows, caps);
+        let last = ui.absolute_frame(ui.find_by_test_id("last").unwrap());
+        assert!(last.x + last.width <= 300.5, "{last:?}");
+        let ui = mount(app(800.0), Platform::Windows, caps);
+        let last = ui.absolute_frame(ui.find_by_test_id("last").unwrap());
+        assert!(last.width >= 400.0, "beside the side pane: {last:?}");
+    }
+}
+
+/// Windows' Settings entry, a pane row (R5-W14), opens the page as the
+/// button it replaced did: Enter or Space while its list has the focus,
+/// and its default accessibility action (UIA Invoke, a click on the
+/// clickable row), not only a pointer press (review r1 #5).
+#[test]
+fn the_settings_entry_opens_settings_from_the_keyboard_and_its_default_action() {
+    use crate::components::shell::{Settings, SettingsPane};
+    use crate::protocol::{AccessibilityRole, Key, Modifiers};
+    let app = || {
+        App::new()
+            .settings(|| {
+                Settings::new().pane(SettingsPane::new(
+                    "General",
+                    crate::protocol::Icon::Settings,
+                    || Text::new("general pane"),
+                ))
+            })
+            .window(
+                Window::new("Mail", move || {
+                    NavigationSplit::new(
+                        move || {
+                            Sidebar::new(signal(Some(1u8))).section(
+                                SidebarSection::new("Mail").item(SidebarItem::new(1, "Inbox")),
+                            )
+                        },
+                        || Text::new("document"),
+                    )
+                    .into()
+                })
+                .size(900.0, 500.0),
+            )
+    };
+    for key in [Key::Enter, Key::Character(' ')] {
+        let mut ui = mount(app(), Platform::Windows, Caps::Full);
+        assert_eq!(visible(&ui, "general pane"), 0);
+        let list = *ui
+            .widgets
+            .iter()
+            .find(|(_, w)| {
+                w.a11y_role == Some(AccessibilityRole::List)
+                    && w.a11y_label.as_deref() == Some("Settings")
+            })
+            .expect("the entry's list")
+            .0;
+        ui.focus(list);
+        ui.key_down(list, key, Modifiers::NONE);
+        assert_eq!(visible(&ui, "general pane"), 1, "{key:?} opens settings");
+    }
+    let mut ui = mount(app(), Platform::Windows, Caps::Full);
+    let entry = ui.find_by_test_id("sidebar.settings").expect("the entry");
+    ui.click_id(entry);
+    assert_eq!(
+        visible(&ui, "general pane"),
+        1,
+        "the default action opens settings"
+    );
+}
+
+/// A tab bar follows a kit switched at run time (the theme playground's):
+/// Fluent's underline appears and goes with the kit (review r1 minor).
+#[test]
+fn a_tab_bar_follows_a_live_kit_switch() {
+    use crate::theme::ThemeScope;
+    let theme = signal(crate::theme::Theme::aluminium());
+    let current = signal(0u8);
+    let app = App::new().window(Window::new("t", move || {
+        ThemeScope::new(
+            theme,
+            Tabs::new(current)
+                .style(crate::components::shell::TabsStyle::Bar)
+                .tab(Tab::new(0, "One", || Text::new("one")))
+                .tab(Tab::new(1, "Two", || Text::new("two"))),
+        )
+        .into()
+    }));
+    let mut ui = mount(app, Platform::Windows, Caps::Full);
+    assert!(tagged(&ui, tags::TAB_INDICATOR).is_empty());
+    theme.set(crate::theme::Theme::fluent());
+    ui.flush();
+    assert_eq!(
+        tagged(&ui, tags::TAB_INDICATOR).len(),
+        2,
+        "Fluent's underline"
+    );
+    assert_eq!(tagged(&ui, tags::TAB).len(), 2);
+    theme.set(crate::theme::Theme::aluminium());
+    ui.flush();
+    assert!(tagged(&ui, tags::TAB_INDICATOR).is_empty());
+}
+
+/// Left and Right (and Up and Down) move along a tab bar, selecting and
+/// focusing the tab they reach, and wrap at the ends, as a radio group
+/// and WinUI's SelectorBar do (review r1 minor).
+#[test]
+fn arrow_keys_move_along_a_tab_bar() {
+    use crate::protocol::{Key, Modifiers};
+    let current = signal(0u8);
+    let app = move || {
+        App::new().window(Window::new("t", move || {
+            Tabs::new(current)
+                .style(crate::components::shell::TabsStyle::Bar)
+                .tab(Tab::new(0, "One", || Text::new("one")))
+                .tab(Tab::new(1, "Two", || Text::new("two")))
+                .tab(Tab::new(2, "Three", || Text::new("three")))
+                .into()
+        }))
+    };
+    for (platform, caps) in [
+        (Platform::Windows, Caps::Full),
+        (Platform::Linux, Caps::Full),
+    ] {
+        current.set(0);
+        let mut ui = mount(app(), platform, caps);
+        let tabs = tagged(&ui, tags::TAB);
+        ui.focus(tabs[0]);
+        ui.key_down(tabs[0], Key::ArrowRight, Modifiers::NONE);
+        assert_eq!(current.get(), 1, "{platform:?}");
+        assert_eq!(ui.focused(), Some(tabs[1]), "{platform:?}");
+        ui.key_down(tabs[1], Key::ArrowDown, Modifiers::NONE);
+        assert_eq!(current.get(), 2);
+        ui.key_down(tabs[2], Key::ArrowRight, Modifiers::NONE);
+        assert_eq!(current.get(), 0, "wraps");
+        ui.key_down(tabs[0], Key::ArrowLeft, Modifiers::NONE);
+        assert_eq!(current.get(), 2, "wraps back");
+        assert_eq!(ui.focused(), Some(tabs[2]));
+    }
 }

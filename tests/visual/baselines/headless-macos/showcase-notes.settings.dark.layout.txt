@@ -1,0 +1,20 @@
+window 2 "General" 600x480
+  Scroll #64 [0,0 600x480]
+    Surface #65 [20,20 560x128]
+    Surface #66 [20,20 0x0] hidden
+    Label #67 "Default folder" [20,20 0x0] hidden
+    Label #68 "Default folder" [32,20 0x0] hidden
+    Label #69 "Default folder" [30,32 110x19]
+    Select #70 [475,28 93x27] selected=0
+    Divider #71 [32,63 548x1]
+    Surface #72 [20,20 0x0] hidden
+    Label #73 "Sort notes by" [20,20 0x0] hidden
+    Label #74 "Sort notes by" [32,64 0x0] hidden
+    Label #75 "Sort notes by" [30,76 103x19]
+    Select #76 [445,72 123x27] selected=0
+    Divider #77 [32,107 548x1]
+    Surface #78 [20,20 0x0] hidden
+    Label #79 "Confirm before deleting" [20,20 0x0] hidden
+    Label #80 "Confirm before deleting" [32,108 0x0] hidden
+    Label #81 "Confirm before deleting" [30,119 178x19]
+    Switch #82 [514,116 54x24] checked

@@ -1,14 +1,16 @@
 //! Which path produces a capture's pixels (`DESIGN_SYSTEM.md` §9.2).
 //!
-//! The backend's own [`BackendTestDriver::capture`] comes first on every
-//! platform. Only when it returns `None` (the backend cannot read pixels
+//! On AppKit and Win32 the backend's own [`BackendTestDriver::capture`]
+//! comes first. Only when it returns `None` (the backend cannot read pixels
 //! back yet) does the test kit render the window in process itself:
-//! AppKit's `cacheDisplayInRect:`, GTK's widget paintable, Win32's
-//! `PrintWindow`. The image records which one it was ([`Image::source`]),
+//! AppKit's `cacheDisplayInRect:`, Win32's `PrintWindow`. On GTK it always
+//! does, through a widget paintable of the window: the backend's capture is
+//! what the app drew, without the window's background and without the alert
+//! libadwaita draws over it. The image records which one it was ([`Image::source`]),
 //! and the report shows it beside the capture and the baseline.
 //!
 //! The native drivers call [`driver_first`] from inside their caret
-//! hiding, so whichever path renders, the caret is hidden and no state
+//! hiding (GTK's renders from inside its own), so whichever path renders, the caret is hidden and no state
 //! changes.
 
 use super::Image;

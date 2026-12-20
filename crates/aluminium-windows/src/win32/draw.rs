@@ -2,14 +2,15 @@
 //! surface shadows, surface opacity and `Shape`.
 //!
 //! * **Rounded surfaces** (`CornerRadius`, `CornerRadii`). A surface with
-//!   any radius paints itself with Direct2D, antialiased: its parent's
-//!   colour in the corners, then its fill and border as one rounded path
+//!   any radius paints itself with Direct2D, antialiased: what is behind
+//!   it (`behind.rs`), then its fill and border as one rounded path
 //!   (radii fitted as CSS does, `logic::fit_radii`). Native child windows
 //!   are clipped to the surface's rectangle, not to its rounded corners.
 //! * **Shadows** (`Shadow`). A child window cannot draw outside its
 //!   bounds, so the *parent* draws each child surface's shadow when it
 //!   paints its own background (a surface's `WM_PAINT`, a window's or
-//!   scroll view's `WM_ERASEBKGND`), under the child: the surface's rounded
+//!   scroll view's `WM_ERASEBKGND`), under the child, and so do the
+//!   siblings the surface lies over (a card): the surface's rounded
 //!   shape offset and blurred, approximated by stacked translucent layers
 //!   (`logic::shadow_layers`). Moving, hiding or restyling a surface with a
 //!   shadow repaints its parent.
@@ -22,27 +23,26 @@
 //!   shape draws its own opacity as a Direct2D layer, so shapes always
 //!   have it. Opacity 0 is drawn at 1/255 so the surface keeps taking
 //!   pointer input, as the contract asks.
-//! * **Shapes.** A `Shape` is a surface-class window that paints its
-//!   parent's colour, then the path (`ID2D1PathGeometry`, the view box
+//! * **Shapes.** A `Shape` is a surface-class window that paints what is
+//!   behind it, then the path (`ID2D1PathGeometry`, the view box
 //!   scaled to the frame on each axis; stroke widths are points, not
 //!   scaled) filled, then stroked, inside a layer at the shape's opacity.
-//!   Because the window paints its parent's colour behind the path, a
-//!   shape over a sibling (an image, say) hides the sibling's pixels in its
-//!   rectangle.
 //!
 //! This is Direct2D drawing into each window's DC (an `ID2D1DCRenderTarget`
 //! the session keeps), not a DirectComposition visual tree.
 
 use aluminium_core::protocol::{
     ColorValue, CornerRadii, FillRule, LineCap, LineJoin, PathCommand, Rgba, ShapePath, Stroke,
+    WidgetId,
 };
 
 use super::appearance::{resolve, Palette};
+use super::behind::Behind;
 use super::state::{Shared, State, WidgetData};
 use crate::logic::{fit_radii, shadow_layers};
 
 use windows::core::Result;
-use windows::Win32::Foundation::{HWND, POINT, RECT};
+use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BEZIER_SEGMENT, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED,
     D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D1_FILL_MODE_ALTERNATE, D2D1_FILL_MODE_WINDING,
@@ -52,18 +52,18 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1CreateFactory, ID2D1DCRenderTarget, ID2D1Factory, ID2D1GeometrySink, ID2D1PathGeometry,
     ID2D1RenderTarget, ID2D1StrokeStyle, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ARC_SEGMENT,
     D2D1_ARC_SIZE_SMALL, D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_SQUARE,
-    D2D1_DASH_STYLE_SOLID, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT,
-    D2D1_LAYER_OPTIONS_NONE, D2D1_LAYER_PARAMETERS, D2D1_LINE_JOIN_BEVEL,
-    D2D1_LINE_JOIN_MITER_OR_BEVEL, D2D1_LINE_JOIN_ROUND, D2D1_QUADRATIC_BEZIER_SEGMENT,
-    D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_RENDER_TARGET_USAGE_NONE,
-    D2D1_STROKE_STYLE_PROPERTIES, D2D1_SWEEP_DIRECTION_CLOCKWISE,
+    D2D1_COMBINE_MODE_INTERSECT, D2D1_DASH_STYLE_SOLID, D2D1_DEFAULT_FLATTENING_TOLERANCE,
+    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT, D2D1_LAYER_OPTIONS_NONE,
+    D2D1_LAYER_PARAMETERS, D2D1_LINE_JOIN_BEVEL, D2D1_LINE_JOIN_MITER_OR_BEVEL,
+    D2D1_LINE_JOIN_ROUND, D2D1_QUADRATIC_BEZIER_SEGMENT, D2D1_RENDER_TARGET_PROPERTIES,
+    D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_STROKE_STYLE_PROPERTIES,
+    D2D1_SWEEP_DIRECTION_CLOCKWISE,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
-use windows::Win32::Graphics::Gdi::{InvalidateRect, MapWindowPoints, HDC};
+use windows::Win32::Graphics::Gdi::{InvalidateRect, HDC};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, GetParent, GetWindowLongPtrW, GetWindowRect, IsWindowVisible,
-    SetLayeredWindowAttributes, SetWindowLongPtrW, GWL_EXSTYLE, LWA_ALPHA, WINDOW_EX_STYLE,
-    WS_CHILD, WS_EX_LAYERED, WS_POPUP,
+    CreateWindowExW, DestroyWindow, GetParent, GetWindowLongPtrW, SetLayeredWindowAttributes,
+    SetWindowLongPtrW, GWL_EXSTYLE, LWA_ALPHA, WINDOW_EX_STYLE, WS_CHILD, WS_EX_LAYERED, WS_POPUP,
 };
 use windows_numerics::Vector2 as D2D_POINT_2F;
 
@@ -84,7 +84,7 @@ pub(super) struct D2d {
 /// `D2DERR_RECREATE_TARGET`: the render target must be created again.
 const RECREATE_TARGET: i32 = 0x8899_000Cu32 as i32;
 
-fn color(c: Rgba, opacity: f32) -> D2D1_COLOR_F {
+pub(super) fn color(c: Rgba, opacity: f32) -> D2D1_COLOR_F {
     D2D1_COLOR_F {
         r: f32::from(c.r) / 255.0,
         g: f32::from(c.g) / 255.0,
@@ -93,14 +93,14 @@ fn color(c: Rgba, opacity: f32) -> D2D1_COLOR_F {
     }
 }
 
-fn point(x: f32, y: f32) -> D2D_POINT_2F {
+pub(super) fn point(x: f32, y: f32) -> D2D_POINT_2F {
     D2D_POINT_2F { X: x, Y: y }
 }
 
 /// Paint into `hdc` (whose client area is `rect`, pixels) with `draw`,
 /// on the session's render target. Returns false when Direct2D is not
 /// available, so the caller can paint with GDI instead.
-fn with_target(
+pub(super) fn with_target(
     shared: &Shared,
     hdc: HDC,
     rect: &RECT,
@@ -170,7 +170,7 @@ fn with_target(
 }
 
 /// A rounded rectangle path in `rect` (pixels) with radii already fitted.
-fn rounded_path(
+pub(super) fn rounded_path(
     factory: &ID2D1Factory,
     rect: D2D_RECT_F,
     r: [f32; 4],
@@ -212,7 +212,7 @@ fn rounded_path(
     }
 }
 
-fn radii_px(radii: CornerRadii, dpi: u32) -> [f32; 4] {
+pub(super) fn radii_px(radii: CornerRadii, dpi: u32) -> [f32; 4] {
     let s = dpi as f32 / 96.0;
     [
         radii.top_left * s,
@@ -222,7 +222,7 @@ fn radii_px(radii: CornerRadii, dpi: u32) -> [f32; 4] {
     ]
 }
 
-fn has_radius(radii: CornerRadii) -> bool {
+pub(super) fn has_radius(radii: CornerRadii) -> bool {
     [
         radii.top_left,
         radii.top_right,
@@ -238,113 +238,197 @@ pub(super) fn paints_with_d2d(w: &WidgetData) -> bool {
     w.shape.is_some() || has_radius(w.radii)
 }
 
-/// What a surface paints: resolved in `paint_surface` from its state.
+/// What a surface paints over what is behind it, resolved from its state.
 pub(super) struct SurfacePaint {
-    pub(super) behind: Rgba,
-    pub(super) fill: Rgba,
+    pub(super) behind: Behind,
+    /// As the app gave it, alpha included; `None` draws nothing.
+    pub(super) fill: Option<Rgba>,
     pub(super) border: Option<(Rgba, f32)>,
-    pub(super) radii: CornerRadii,
-    pub(super) dpi: u32,
+    pub(super) radii: [f32; 4],
+    /// The shadows that fall on it.
+    pub(super) shadows: Vec<ChildShadow>,
+    /// A text field's bottom stroke, colour and width in pixels, over its
+    /// border (`field_frame.rs`).
+    pub(super) underline: Option<(Rgba, f32)>,
 }
 
-/// Paint a rounded surface: `behind` (its parent's colour) in the
-/// corners, then its fill and border, then its children's shadows.
-pub(super) fn paint_rounded_surface(
-    shared: &Shared,
-    hwnd: HWND,
-    hdc: HDC,
-    rect: &RECT,
-    paint: &SurfacePaint,
-) -> bool {
-    let shadows = child_shadows(shared, hwnd);
-    with_target(shared, hdc, rect, |factory, target| {
-        // SAFETY: drawing between BeginDraw and EndDraw on this thread.
-        unsafe {
-            target.Clear(Some(&color(paint.behind, 1.0)));
-            let (w, h) = (
-                (rect.right - rect.left) as f32,
-                (rect.bottom - rect.top) as f32,
-            );
-            let r = fit_radii(radii_px(paint.radii, paint.dpi), w, h);
-            let outer = D2D_RECT_F {
-                left: 0.0,
-                top: 0.0,
-                right: w,
-                bottom: h,
-            };
-            let fill = target.CreateSolidColorBrush(&color(paint.fill, 1.0), None)?;
-            target.FillGeometry(&rounded_path(factory, outer, r)?, &fill, None);
-            if let Some((border, width)) = paint.border {
-                let half = width / 2.0;
-                let inset = D2D_RECT_F {
-                    left: half,
-                    top: half,
-                    right: w - half,
-                    bottom: h - half,
-                };
-                let inner = fit_radii(r.map(|r| (r - half).max(0.0)), w - width, h - width);
-                let brush = target.CreateSolidColorBrush(&color(border, 1.0), None)?;
-                target.DrawGeometry(&rounded_path(factory, inset, inner)?, &brush, width, None);
-            }
-            draw_shadows(factory, target, &shadows)?;
+/// One surface in `rect`: its fill, its border, the shadows on it.
+fn draw_surface(
+    factory: &ID2D1Factory,
+    target: &ID2D1RenderTarget,
+    rect: D2D_RECT_F,
+    radii: [f32; 4],
+    fill: Option<Rgba>,
+    border: Option<(Rgba, f32)>,
+    shadows: &[ChildShadow],
+) -> Result<()> {
+    let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
+    let r = fit_radii(radii, w, h);
+    // SAFETY: drawing between BeginDraw and EndDraw on this thread.
+    unsafe {
+        if let Some(fill) = fill {
+            let brush = target.CreateSolidColorBrush(&color(fill, 1.0), None)?;
+            target.FillGeometry(&rounded_path(factory, rect, r)?, &brush, None);
         }
-        Ok(())
+        if let Some((border, width)) = border {
+            let half = width / 2.0;
+            let inset = D2D_RECT_F {
+                left: rect.left + half,
+                top: rect.top + half,
+                right: rect.right - half,
+                bottom: rect.bottom - half,
+            };
+            let inner = fit_radii(r.map(|r| (r - half).max(0.0)), w - width, h - width);
+            let brush = target.CreateSolidColorBrush(&color(border, 1.0), None)?;
+            target.DrawGeometry(&rounded_path(factory, inset, inner)?, &brush, width, None);
+        }
+    }
+    draw_shadows(factory, target, shadows)
+}
+
+/// The layers of what is behind a window, over the base painted already.
+fn draw_layers(
+    factory: &ID2D1Factory,
+    target: &ID2D1RenderTarget,
+    layers: &[super::behind::Layer],
+) -> Result<()> {
+    for l in layers {
+        draw_surface(
+            factory, target, l.rect, l.radii, l.fill, l.border, &l.shadows,
+        )?;
+    }
+    Ok(())
+}
+
+/// Paint what is behind a window over all of `rect`.
+pub(super) fn paint_layers(shared: &Shared, hdc: HDC, rect: &RECT, behind: &Behind) -> bool {
+    behind.paint_base(hdc, rect);
+    behind.layers.is_empty()
+        || with_target(shared, hdc, rect, |factory, target| {
+            draw_layers(factory, target, &behind.layers)
+        })
+}
+
+/// Paint a surface: what is behind it, its fill and border, then the
+/// shadows that fall on it.
+pub(super) fn paint_surface(shared: &Shared, hdc: HDC, rect: &RECT, paint: &SurfacePaint) -> bool {
+    paint.behind.paint_base(hdc, rect);
+    with_target(shared, hdc, rect, |factory, target| {
+        draw_layers(factory, target, &paint.behind.layers)?;
+        let all = D2D_RECT_F {
+            left: 0.0,
+            top: 0.0,
+            right: (rect.right - rect.left) as f32,
+            bottom: (rect.bottom - rect.top) as f32,
+        };
+        draw_surface(
+            factory,
+            target,
+            all,
+            paint.radii,
+            paint.fill,
+            paint.border,
+            &paint.shadows,
+        )?;
+        match paint.underline {
+            Some(line) => {
+                let r = fit_radii(paint.radii, all.right, all.bottom);
+                draw_underline(factory, target, all, r, line)
+            }
+            None => Ok(()),
+        }
     })
 }
 
-/// One child surface's shadow, resolved for painting by its parent.
-pub(super) struct ChildShadow {
-    /// The child's rectangle in the parent's client pixels.
+/// A field's bottom stroke: the band `width` pixels high at the bottom of
+/// `rect`, inside its rounded shape (`r`, fitted), so it follows the
+/// bottom corners as WinUI's does.
+fn draw_underline(
+    factory: &ID2D1Factory,
+    target: &ID2D1RenderTarget,
     rect: D2D_RECT_F,
-    radii: [f32; 4],
-    color: Rgba,
-    offset: (f32, f32),
-    blur: f32,
+    r: [f32; 4],
+    (line, width): (Rgba, f32),
+) -> Result<()> {
+    if width <= 0.0 {
+        return Ok(());
+    }
+    // SAFETY: COM calls between BeginDraw and EndDraw on this thread; the
+    // sink is closed before the geometry is used.
+    unsafe {
+        let shape = rounded_path(factory, rect, r)?;
+        let band = factory.CreateRectangleGeometry(&D2D_RECT_F {
+            top: (rect.bottom - width).max(rect.top),
+            ..rect
+        })?;
+        let out = factory.CreatePathGeometry()?;
+        let sink = out.Open()?;
+        shape.CombineWithGeometry(
+            &band,
+            D2D1_COMBINE_MODE_INTERSECT,
+            None,
+            D2D1_DEFAULT_FLATTENING_TOLERANCE,
+            &sink,
+        )?;
+        sink.Close()?;
+        let brush = target.CreateSolidColorBrush(&color(line, 1.0), None)?;
+        target.FillGeometry(&out, &brush, None);
+    }
+    Ok(())
 }
 
-/// The shadows of `parent`'s visible child surfaces, in the parent's
-/// client pixels.
-pub(super) fn child_shadows(shared: &Shared, parent: HWND) -> Vec<ChildShadow> {
-    let st = shared.state.borrow();
-    st.widgets
-        .values()
-        .filter_map(|w| {
-            let shadow = w.shadow?;
-            // SAFETY: plain window-manager queries on live windows.
-            unsafe {
-                if GetParent(w.hwnd).ok()? != parent || !IsWindowVisible(w.hwnd).as_bool() {
-                    return None;
-                }
-            }
-            let mut rect = RECT::default();
-            // SAFETY: rect is valid for writes; two RECT corners are two
-            // POINTs.
-            unsafe {
-                GetWindowRect(w.hwnd, &mut rect).ok()?;
-                let points =
-                    std::slice::from_raw_parts_mut(&mut rect as *mut RECT as *mut POINT, 2);
-                MapWindowPoints(None, Some(parent), points);
-            }
-            let dpi = st.windows.get(&w.window.0).map_or(96, |d| d.dpi);
-            let s = dpi as f32 / 96.0;
-            let (width, height) = (
-                (rect.right - rect.left) as f32,
-                (rect.bottom - rect.top) as f32,
-            );
-            Some(ChildShadow {
-                rect: D2D_RECT_F {
-                    left: rect.left as f32,
-                    top: rect.top as f32,
-                    right: rect.right as f32,
-                    bottom: rect.bottom as f32,
-                },
-                radii: fit_radii(radii_px(w.radii, dpi), width, height),
-                color: resolve(shadow.color, Palette::of(&st, w.window)),
-                offset: (shadow.offset_x * s, shadow.offset_y * s),
-                blur: shadow.blur * s,
-            })
-        })
-        .collect()
+/// A drawn text box frame over all of `rect` (`field_frame.rs`): `border`
+/// round the rounded shape of `radius` pixels, then the bottom stroke.
+/// Paints nothing else: the caller has filled the field.
+pub(super) fn paint_field_strokes(
+    shared: &Shared,
+    hdc: HDC,
+    rect: &RECT,
+    radius: f32,
+    border: Option<(Rgba, f32)>,
+    bottom: (Rgba, f32),
+) -> bool {
+    with_target(shared, hdc, rect, |factory, target| {
+        let all = D2D_RECT_F {
+            left: 0.0,
+            top: 0.0,
+            right: (rect.right - rect.left) as f32,
+            bottom: (rect.bottom - rect.top) as f32,
+        };
+        draw_surface(factory, target, all, [radius; 4], None, border, &[])?;
+        let r = fit_radii([radius; 4], all.right, all.bottom);
+        draw_underline(factory, target, all, r, bottom)
+    })
+}
+
+/// One surface's shadow, resolved for painting by what it falls on.
+pub(super) struct ChildShadow {
+    /// The surface's rectangle in the client pixels of the window painted.
+    pub(super) rect: D2D_RECT_F,
+    pub(super) radii: [f32; 4],
+    pub(super) color: Rgba,
+    pub(super) offset: (f32, f32),
+    pub(super) blur: f32,
+}
+
+impl ChildShadow {
+    pub(super) fn offset_by(&mut self, x: f32, y: f32) {
+        self.rect.left += x;
+        self.rect.right += x;
+        self.rect.top += y;
+        self.rect.bottom += y;
+    }
+
+    /// The rectangle the shadow may draw in.
+    pub(super) fn reach(&self) -> D2D_RECT_F {
+        let spread = self.blur / 2.0;
+        D2D_RECT_F {
+            left: self.rect.left + self.offset.0 - spread,
+            top: self.rect.top + self.offset.1 - spread,
+            right: self.rect.right + self.offset.0 + spread,
+            bottom: self.rect.bottom + self.offset.1 + spread,
+        }
+    }
 }
 
 fn draw_shadows(
@@ -380,45 +464,31 @@ fn draw_shadows(
     Ok(())
 }
 
-/// Paint `parent`'s children's shadows over the background it just
-/// filled with `behind` (a window's or scroll view's `WM_ERASEBKGND`).
-/// Returns false (and paints nothing) when no child has a shadow.
-pub(super) fn paint_background_with_shadows(
-    shared: &Shared,
-    parent: HWND,
-    hdc: HDC,
-    rect: &RECT,
-    behind: Rgba,
-) -> bool {
-    let shadows = child_shadows(shared, parent);
-    if shadows.is_empty() {
-        return false;
-    }
-    with_target(shared, hdc, rect, |factory, target| {
-        // SAFETY: drawing between BeginDraw and EndDraw on this thread.
-        unsafe {
-            target.Clear(Some(&color(behind, 1.0)));
-        }
-        draw_shadows(factory, target, &shadows)
-    })
-}
-
-/// Paint shape `hwnd`: `behind` (its parent's colour), then its path.
+/// Paint a shape: what is behind it (`None`: nothing, for a bitmap with
+/// transparency), then its path.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn paint_shape(
     shared: &Shared,
     hdc: HDC,
     rect: &RECT,
-    behind: Rgba,
+    behind: Option<&Behind>,
     path: Option<&ShapePath>,
     fill: Option<Rgba>,
     stroke: Option<(Rgba, f32, LineCap, LineJoin)>,
     opacity: f32,
 ) -> bool {
+    if let Some(behind) = behind {
+        behind.paint_base(hdc, rect);
+    }
     with_target(shared, hdc, rect, |factory, target| {
+        if let Some(behind) = behind {
+            draw_layers(factory, target, &behind.layers)?;
+        }
         // SAFETY: drawing between BeginDraw and EndDraw on this thread.
         unsafe {
-            target.Clear(Some(&color(behind, 1.0)));
+            if behind.is_none() {
+                target.Clear(Some(&color(Rgba::new(0, 0, 0, 0), 1.0)));
+            }
             let Some(path) = path else {
                 return Ok(());
             };
@@ -490,6 +560,89 @@ fn stroke_style(factory: &ID2D1Factory, cap: LineCap, join: LineJoin) -> Result<
     }
 }
 
+/// `path` stroked in `line` (`width` pixels, round caps and joins) into a
+/// `w_px` x `h_px` opaque top-down BGRA buffer filled with `bg`, its view
+/// box fitted (contained, centred) in it: a symbol image (`images.rs`).
+pub(super) fn render_path_pixels(
+    shared: &Shared,
+    path: &ShapePath,
+    line: Rgba,
+    width: f32,
+    w_px: i32,
+    h_px: i32,
+    bg: Rgba,
+) -> Option<Vec<u8>> {
+    use windows::Win32::Graphics::Gdi::{
+        CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, SelectObject, BITMAPINFO,
+        BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
+    };
+    if w_px <= 0 || h_px <= 0 {
+        return None;
+    }
+    let bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w_px,
+            biHeight: -h_px,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let len = w_px as usize * h_px as usize * 4;
+    // SAFETY: a memory DC and a DIB section made, used and deleted here;
+    // `bits` is the section's own w_px * h_px * 4 bytes while it lives.
+    unsafe {
+        let dc = CreateCompatibleDC(None);
+        if dc.is_invalid() {
+            return None;
+        }
+        let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+        let Ok(dib) = CreateDIBSection(Some(dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) else {
+            let _ = DeleteDC(dc);
+            return None;
+        };
+        let old = SelectObject(dc, dib.into());
+        let pixels = std::slice::from_raw_parts_mut(bits as *mut u8, len);
+        for px in pixels.as_chunks_mut::<4>().0 {
+            px.copy_from_slice(&[bg.b, bg.g, bg.r, 255]);
+        }
+        let rect = RECT {
+            left: 0,
+            top: 0,
+            right: w_px,
+            bottom: h_px,
+        };
+        let drawn = with_target(shared, dc, &rect, |factory, target| {
+            let side = w_px.min(h_px) as f32;
+            let inset = width / 2.0;
+            let box_side = (side - width).max(1.0);
+            let origin = (
+                (w_px as f32 - side) / 2.0 + inset,
+                (h_px as f32 - side) / 2.0 + inset,
+            );
+            let geometry = shape_geometry_at(factory, path, origin, box_side, box_side)?;
+            let style = stroke_style(factory, LineCap::Round, LineJoin::Round)?;
+            let brush = target.CreateSolidColorBrush(&color(line, 1.0), None)?;
+            target.DrawGeometry(&geometry, &brush, width, &style);
+            Ok(())
+        });
+        let out = drawn.then(|| {
+            let mut out = pixels.to_vec();
+            for px in out.as_chunks_mut::<4>().0 {
+                px[3] = 255;
+            }
+            out
+        });
+        SelectObject(dc, old);
+        let _ = DeleteObject(dib.into());
+        let _ = DeleteDC(dc);
+        out
+    }
+}
+
 /// `path` scaled from its view box to `width` x `height` pixels.
 fn shape_geometry(
     factory: &ID2D1Factory,
@@ -497,9 +650,21 @@ fn shape_geometry(
     width: f32,
     height: f32,
 ) -> Result<ID2D1PathGeometry> {
+    shape_geometry_at(factory, path, (0.0, 0.0), width, height)
+}
+
+/// `path` scaled from its view box to `width` x `height` pixels, its
+/// origin at `origin`.
+fn shape_geometry_at(
+    factory: &ID2D1Factory,
+    path: &ShapePath,
+    origin: (f32, f32),
+    width: f32,
+    height: f32,
+) -> Result<ID2D1PathGeometry> {
     let sx = width / path.view_box.width;
     let sy = height / path.view_box.height;
-    let p = |x: f32, y: f32| point(x * sx, y * sy);
+    let p = |x: f32, y: f32| point(origin.0 + x * sx, origin.1 + y * sy);
     // SAFETY: COM calls on objects of this thread; the sink is closed
     // before the geometry is used.
     unsafe {
@@ -578,22 +743,29 @@ fn shape_geometry(
     }
 }
 
-/// Repaint the parent of `hwnd` (where its shadow is drawn).
-pub(super) fn invalidate_shadow(hwnd: HWND) {
+/// Surface `id`'s shadow, or where it falls, changed: repaint what it
+/// falls on, its parent and the siblings it lies over.
+pub(super) fn repaint_shadow(st: &State, id: u64) {
+    let Some(w) = st.widgets.get(&id) else {
+        return;
+    };
     // SAFETY: plain window-manager calls on live windows.
     unsafe {
-        if let Ok(parent) = GetParent(hwnd) {
+        if let Ok(parent) = GetParent(w.hwnd) {
             let _ = InvalidateRect(Some(parent), None, true);
+        }
+        for below in super::behind::siblings_below(st, WidgetId(id)) {
+            if let Some(b) = st.widgets.get(&below.0) {
+                let _ = InvalidateRect(Some(b.hwnd), None, false);
+            }
         }
     }
 }
 
-/// After a change that moves or reshapes widget `w`'s shadow.
+/// After a change that moves or reshapes widget `id`'s shadow.
 pub(super) fn shadow_changed(st: &State, id: u64) {
-    if let Some(w) = st.widgets.get(&id) {
-        if w.shadow.is_some() {
-            invalidate_shadow(w.hwnd);
-        }
+    if st.widgets.get(&id).is_some_and(|w| w.shadow.is_some()) {
+        repaint_shadow(st, id);
     }
 }
 
@@ -781,6 +953,12 @@ pub(super) const TOGGLE_TRACK: (f32, f32) = (40.0, 20.0);
 /// Room for the focus visual around the track, in points per side.
 pub(super) const TOGGLE_MARGIN: f32 = 3.0;
 
+/// The switch's width, in points. The core lays a themed switch out at the
+/// native one's width, and a child window cannot draw outside its parent:
+/// this holds the track with its focus ring (40 + 2 × 3) and a themed
+/// track up to 48 wide (the Fluent preset's is 40, as WinUI's).
+pub(super) const TOGGLE_WIDTH: f32 = 48.0;
+
 /// What a toggle switch shows.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct ToggleLook {
@@ -838,13 +1016,10 @@ pub(super) fn toggle_colors(
             (None, Some(sys(COLOR_GRAYTEXT)), sys(COLOR_GRAYTEXT))
         }
         (_, true, true) => {
-            // AccentFillColorDefault: the accent in light, a lighter
-            // shade in dark; hover and pressed fade it.
-            let fill = if dark {
-                super::widgets::composite(Rgba::new(255, 255, 255, 102), look.accent)
-            } else {
-                look.accent
-            };
+            // AccentFillColorDefault: the palette's accent (a lighter
+            // shade in dark, `Palette::accent`); hover and pressed
+            // fade it.
+            let fill = look.accent;
             let opacity = if look.pressed {
                 0.8
             } else if look.hot {
@@ -978,6 +1153,158 @@ pub(super) fn paint_toggle(shared: &Shared, hdc: HDC, rect: &RECT, look: &Toggle
                 target.DrawGeometry(&ring(outer / 2.0)?, &brush, outer, None);
                 let brush = target.CreateSolidColorBrush(&inner_color, None)?;
                 target.DrawGeometry(&ring(outer + inner / 2.0)?, &brush, inner, None);
+            }
+        }
+        Ok(())
+    })
+}
+
+/// One thing a drawn control paints (the command bar, `command_bar.rs`),
+/// in the client pixels of the DC it paints.
+pub(super) enum Mark {
+    /// A rounded fill.
+    Fill {
+        rect: D2D_RECT_F,
+        radius: f32,
+        color: Rgba,
+    },
+    /// A rounded outline `width` pixels wide, inside `rect`.
+    Outline {
+        rect: D2D_RECT_F,
+        radius: f32,
+        color: Rgba,
+        width: f32,
+    },
+    /// A straight line.
+    Line {
+        from: (f32, f32),
+        to: (f32, f32),
+        color: Rgba,
+        width: f32,
+    },
+    /// An icon drawing (`aluminium_core::view::fallback_path`) stroked in
+    /// `rect`, `width` pixels wide, with round caps and joins.
+    Icon {
+        rect: D2D_RECT_F,
+        path: ShapePath,
+        color: Rgba,
+        width: f32,
+    },
+    /// Fluent's focus visual just inside `rect`.
+    Focus {
+        rect: D2D_RECT_F,
+        radius: f32,
+        palette: Palette,
+        dpi: u32,
+    },
+}
+
+/// Paint `marks`, in order, into `hdc`, whose client area is `rect`.
+/// False when Direct2D is not available.
+pub(super) fn paint_marks(shared: &Shared, hdc: HDC, rect: &RECT, marks: &[Mark]) -> bool {
+    if marks.is_empty() {
+        return true;
+    }
+    with_target(shared, hdc, rect, |factory, target| {
+        for mark in marks {
+            // SAFETY: drawing between BeginDraw and EndDraw on this thread.
+            unsafe {
+                match mark {
+                    Mark::Fill {
+                        rect,
+                        radius,
+                        color: c,
+                    } => {
+                        let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
+                        let r = fit_radii([*radius; 4], w, h);
+                        let brush = target.CreateSolidColorBrush(&color(*c, 1.0), None)?;
+                        target.FillGeometry(&rounded_path(factory, *rect, r)?, &brush, None);
+                    }
+                    Mark::Outline {
+                        rect,
+                        radius,
+                        color: c,
+                        width,
+                    } => {
+                        let half = width / 2.0;
+                        let inset = D2D_RECT_F {
+                            left: rect.left + half,
+                            top: rect.top + half,
+                            right: rect.right - half,
+                            bottom: rect.bottom - half,
+                        };
+                        let (w, h) = (inset.right - inset.left, inset.bottom - inset.top);
+                        let r = fit_radii([(radius - half).max(0.0); 4], w, h);
+                        let brush = target.CreateSolidColorBrush(&color(*c, 1.0), None)?;
+                        target.DrawGeometry(
+                            &rounded_path(factory, inset, r)?,
+                            &brush,
+                            *width,
+                            None,
+                        );
+                    }
+                    Mark::Line {
+                        from,
+                        to,
+                        color: c,
+                        width,
+                    } => {
+                        let brush = target.CreateSolidColorBrush(&color(*c, 1.0), None)?;
+                        target.DrawLine(
+                            point(from.0, from.1),
+                            point(to.0, to.1),
+                            &brush,
+                            *width,
+                            None,
+                        );
+                    }
+                    Mark::Icon {
+                        rect,
+                        path,
+                        color: c,
+                        width,
+                    } => {
+                        let geometry = shape_geometry_at(
+                            factory,
+                            path,
+                            (rect.left, rect.top),
+                            rect.right - rect.left,
+                            rect.bottom - rect.top,
+                        )?;
+                        let brush = target.CreateSolidColorBrush(&color(*c, 1.0), None)?;
+                        let style = stroke_style(factory, LineCap::Round, LineJoin::Round)?;
+                        target.DrawGeometry(&geometry, &brush, *width, &style);
+                    }
+                    Mark::Focus {
+                        rect,
+                        radius,
+                        palette,
+                        dpi,
+                    } => {
+                        let (outer_color, inner_color) = focus_colors(*palette);
+                        let s = *dpi as f32 / 96.0;
+                        let outer = (2.0 * s).round().max(2.0);
+                        let inner = s.round().max(1.0);
+                        let ring = |inset: f32| {
+                            let r = D2D_RECT_F {
+                                left: rect.left + inset,
+                                top: rect.top + inset,
+                                right: rect.right - inset,
+                                bottom: rect.bottom - inset,
+                            };
+                            let radii = fit_radii(
+                                [(radius - inset).max(0.0); 4],
+                                r.right - r.left,
+                                r.bottom - r.top,
+                            );
+                            rounded_path(factory, r, radii)
+                        };
+                        let brush = target.CreateSolidColorBrush(&outer_color, None)?;
+                        target.DrawGeometry(&ring(outer / 2.0)?, &brush, outer, None);
+                        let brush = target.CreateSolidColorBrush(&inner_color, None)?;
+                        target.DrawGeometry(&ring(outer + inner / 2.0)?, &brush, inner, None);
+                    }
+                }
             }
         }
         Ok(())

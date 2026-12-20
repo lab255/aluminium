@@ -3,7 +3,7 @@
 use super::{
     Column, Element, ElementBuilder, ElementKind, IntoReactive, Scroll, Text, View, ViewNode,
 };
-use crate::protocol::{NavigationRequest, Prop};
+use crate::protocol::{NavigationRequest, Prop, WebViewFailure};
 use crate::reactive::signal;
 use crate::runtime::FocusHandle;
 #[allow(unused_imports)]
@@ -31,6 +31,18 @@ impl WebViewHandle {
         let message = message.into();
         self.0
             .emit(|id| crate::protocol::Mutation::PostWebMessage { id, message })
+    }
+
+    /// Load the page again: the one shown, or the one that failed to load
+    /// or lost its process. The app's own load, as its URL is: never put
+    /// to [`WebView::on_navigation`]. Returns `false`, doing nothing, while the web
+    /// view is not mounted and on a backend without
+    /// [`Capabilities::web_view_failures`](crate::Capabilities::web_view_failures).
+    pub fn reload(&self) -> bool {
+        self.0.emit_if(
+            |caps| caps.web_view_failures,
+            |id| crate::protocol::Mutation::ReloadWebView { id },
+        )
     }
 }
 
@@ -69,7 +81,9 @@ impl WebView {
     }
 
     /// Decide each navigation the page starts: `true` allows it. Runs in
-    /// the event's batch; the core answers the backend at once.
+    /// the event's batch; the core answers the backend at once. The app's
+    /// own loads (its URL, [`WebViewHandle::reload`]) and the toolkit's
+    /// restarts after the page's process ended are not asked about.
     pub fn on_navigation(mut self, f: impl Fn(&NavigationRequest) -> bool + 'static) -> Self {
         self.el.handlers.on_navigation = Some(Rc::new(f));
         self
@@ -84,6 +98,45 @@ impl WebView {
     /// Run `f` with the page's title when it changes.
     pub fn on_title_changed(mut self, f: impl Fn(String) + 'static) -> Self {
         self.el.handlers.on_title_changed = Some(Rc::new(f));
+        self
+    }
+
+    /// Run `f` when a page cannot be loaded, or the process showing it
+    /// ended and [`max_restarts`](Self::max_restarts) is used up: show
+    /// something in the web view's place, or try again with
+    /// [`WebViewHandle::reload`]. A navigation the app refused, or another
+    /// one replaced, is no failure, and neither is a page the server
+    /// answered with an HTTP error.
+    ///
+    /// Needs [`Capabilities::web_view_failures`](crate::Capabilities::web_view_failures);
+    /// without it the core warns once and `f` never runs.
+    pub fn on_load_failed(mut self, f: impl Fn(WebViewFailure) + 'static) -> Self {
+        super::chrome::supports(
+            |c| c.web_view_failures,
+            "web_view_failures",
+            "hearing of a web view's failures",
+        );
+        self.el.handlers.on_load_failed = Some(Rc::new(f));
+        self
+    }
+
+    /// How many times in a row the web view starts its page again after
+    /// the process showing it ended (a crash, or the system short of
+    /// memory): 3 by default. After that, or at once with `0`, it stays
+    /// blank and [`on_load_failed`](Self::on_load_failed) runs. The count
+    /// begins again only after a page has loaded and stayed up a minute
+    /// (a restart whose page never loads does not), with a new URL and
+    /// with [`WebViewHandle::reload`]. A restart is never put to
+    /// [`on_navigation`](Self::on_navigation).
+    pub fn max_restarts(mut self, restarts: u32) -> Self {
+        if super::chrome::supports(
+            |c| c.web_view_failures,
+            "web_view_failures",
+            "a web view's restarts",
+        ) {
+            self.el.props.retain(|p| !matches!(p, Prop::MaxRestarts(_)));
+            self.el.push_static_prop(Prop::MaxRestarts(restarts));
+        }
         self
     }
 

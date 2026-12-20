@@ -41,11 +41,11 @@ mod macos;
 mod windows;
 
 #[cfg(target_os = "linux")]
-pub use gtk::{launch, launch_production, steady_for_capture, NativeDriver};
+pub use gtk::{launch, launch_for_capture, launch_production, NativeDriver};
 #[cfg(target_os = "macos")]
-pub use macos::{launch, launch_production, steady_for_capture, NativeDriver};
+pub use macos::{launch, launch_for_capture, launch_production, NativeDriver};
 #[cfg(target_os = "windows")]
-pub use windows::{launch, launch_production, steady_for_capture, NativeDriver};
+pub use windows::{launch, launch_for_capture, launch_production, NativeDriver};
 
 /// The environment a visual capture holds: reduced motion, no accent
 /// override, normal contrast, text at 1x.

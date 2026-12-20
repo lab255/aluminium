@@ -56,9 +56,10 @@ scene navigation
   key n
   expect-shown "Tabs"
 
-# The inspector needs an expanded window (1000 points or more).
+# The inspector needs an expanded window (1000 points or more): 1024, a
+# width the Windows runner's 1024-pixel screen gives (R5-W13).
 scene navigation-inspector
-  resize 1200 640
+  resize 1024 640
   focus label "Components"
   key n
   expect-shown "Inspector"
@@ -97,21 +98,60 @@ scene compact
   focus label "Components"
   key l
   resize 480 400
+  expect-at-most 480 400
+  expect-hidden "Components"
   expect-shown "Single selection"
 
-# These pass headless but cannot be captured natively yet (each line:
-# the scene's steps, then why). Restore each when its owner fixes it.
-#
-# TODO(WS-7): dialogs-alert and dialogs-alert-destructive (`focus label
-#   "Components"`, `key d`, `click id dialogs.alert` or
-#   `dialogs.alert-destructive`, `expect-shown "Chose Cancel"`): no native
-#   driver holds an alert up for the capture, and on the macOS runner the
-#   alert's answer does not reliably reach the app before the capture, so
-#   the expectation fails. Headless, the alert path is covered by
-#   examples/gallery-rs/tests/shell.rs (dont_ask_again_does_not_ask_again).
-# TODO(WS-7D, WS-4D, WS-6): search (`toolbar-search "li"`, `expect-absent
-#   "Forms"`: the toolbar's search field filters the sidebar): AppKit's
-#   driver has no type_in_toolbar_search, GTK's composed toolbar search has
-#   no native widget, and Win32 has no toolbars; it waits for WS-7D's native
-#   visual-scene expected-fail list. Headless, the filter is covered by
-#   examples/gallery-rs/tests/shell.rs.
+# The platform's own alert, left up for the capture.
+scene dialogs-alert
+  focus label "Components"
+  key d
+  alert hold
+  click id dialogs.alert
+  expect-alert "Save changes to “Report”?"
+
+scene dialogs-alert-destructive
+  focus label "Components"
+  key d
+  alert hold
+  click id dialogs.alert-destructive
+  expect-alert "Delete “Report”?"
+
+# The toolbar's search field filters the sidebar.
+scene search
+  toolbar-search "Search" "li"
+  expect-shown "Lists"
+  expect-absent "Forms"
+
+# The high-contrast subset (WS-7 Phase E): the environment asks for more
+# contrast. What Aluminium draws turns high contrast; native controls follow
+# where the platform reads the simulated setting.
+scene controls-high-contrast
+  high-contrast
+  expect-shown "Buttons"
+
+scene forms-error-high-contrast
+  high-contrast
+  focus label "Components"
+  key f
+  type id forms.email.error "not-an-email"
+  expect-shown "Enter a valid email address."
+
+scene lists-high-contrast
+  high-contrast
+  focus label "Components"
+  key l
+  expect-shown "Single selection"
+
+scene dialogs-dialog-high-contrast
+  high-contrast
+  focus label "Components"
+  key d
+  click id dialogs.dialog
+  expect-shown "New Project"
+
+scene feedback-high-contrast
+  high-contrast
+  focus label "Components"
+  key End
+  expect-shown "Banners"

@@ -141,6 +141,141 @@ pub enum WindowBackground {
     Glass,
 }
 
+/// Whether opening a window activates the app: brings it forward, taking
+/// the keyboard from the app the user is in. Set with
+/// [`Window::activation`](crate::app::Window::activation). See "Window focus
+/// and activation" in `docs/BACKEND_CONTRACT.md`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
+pub enum WindowActivation {
+    /// The windows of the app's launch activate it, and every window of an
+    /// [`ActivationPolicy::Accessory`] app. A window a regular app opens
+    /// later does not: it may come from background work. The default.
+    #[default]
+    Auto,
+    /// Opening the window activates the app, within what the platform
+    /// allows. An [`ActivationPolicy::Prohibited`] app is never activated.
+    Always,
+    /// Opening the window never activates the app. It still opens in front
+    /// and focused when the app is already the active one.
+    Never,
+}
+
+/// What the user may do to a window: resize, minimise, zoom and close it.
+/// Set with [`Window::resizable`](crate::app::Window::resizable) and its
+/// siblings; everything is on by default. What is off is off by every path:
+/// the window's edges and title-bar buttons, the menus, the keyboard and
+/// assistive technology. The app itself is not bound by it: it can always
+/// close the window. See "Window controls" in `docs/BACKEND_CONTRACT.md`.
+///
+/// ```
+/// use aluminium_core::protocol::WindowControls;
+/// let fixed = WindowControls::ALL.resizable(false);
+/// assert!(!fixed.effective().zoomable, "a window of fixed size cannot be zoomed");
+/// assert!(fixed.closable);
+/// ```
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
+pub struct WindowControls {
+    /// The user can change its size: drag its edges, tile or snap it to
+    /// part of the screen.
+    pub resizable: bool,
+    /// The user can minimise it.
+    pub minimizable: bool,
+    /// The user can zoom or maximise it, or put it in full screen. Never
+    /// on in a window that is not `resizable`, as sent by the core.
+    pub zoomable: bool,
+    /// The user can close it.
+    pub closable: bool,
+}
+
+impl WindowControls {
+    /// Everything on: the default.
+    pub const ALL: Self = Self {
+        resizable: true,
+        minimizable: true,
+        zoomable: true,
+        closable: true,
+    };
+
+    /// Whether the user can resize the window.
+    pub fn resizable(mut self, on: bool) -> Self {
+        self.resizable = on;
+        self
+    }
+
+    /// Whether the user can minimise the window.
+    pub fn minimizable(mut self, on: bool) -> Self {
+        self.minimizable = on;
+        self
+    }
+
+    /// Whether the user can zoom or maximise the window, or put it in full
+    /// screen. Has no effect in a window that is not resizable.
+    pub fn zoomable(mut self, on: bool) -> Self {
+        self.zoomable = on;
+        self
+    }
+
+    /// Whether the user can close the window.
+    pub fn closable(mut self, on: bool) -> Self {
+        self.closable = on;
+        self
+    }
+
+    /// These controls as they apply: a window of fixed size is not
+    /// zoomable, whatever its field says.
+    pub fn effective(self) -> Self {
+        Self {
+            zoomable: self.zoomable && self.resizable,
+            ..self
+        }
+    }
+}
+
+impl Default for WindowControls {
+    fn default() -> Self {
+        Self::ALL
+    }
+}
+
+/// Where a window opens. Set with
+/// [`Window::placement`](crate::app::Window::placement). A frame restored
+/// under the window's `autosave` name comes first: the user put the window
+/// there. See "Window placement" in `docs/BACKEND_CONTRACT.md`.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
+pub enum WindowPlacement {
+    /// Where the platform puts a new window. The default.
+    #[default]
+    Auto,
+    /// In the middle of the display's work area (the display less its menu
+    /// bar, Dock or taskbar). The display, here and for `At`, is the one
+    /// holding the app's key window, or, with none, the primary display.
+    Centered,
+    /// With its top-left corner, title bar included, `x` points right of
+    /// and `y` points below the top-left corner of the display's work area.
+    /// A window that would leave the work area, even in part, is moved back
+    /// just inside it.
+    At { x: f32, y: f32 },
+    /// Hanging from status item `id`, as its popover: below the item in a
+    /// menu bar or a tray at the top of the display, above it in a taskbar
+    /// at the bottom, its leading edge at the item's, kept inside the work
+    /// area. A window placed so is transient: the backend sends
+    /// `WindowCloseRequested` when it stops being the key (active) window,
+    /// even when it is not closable, and the core decides. Where the item
+    /// cannot be found (it is hidden, or the platform does not say where
+    /// it is) the window is `Centered`. Needs only
+    /// [`Capabilities::status_items`], not `window_placement`; with
+    /// [`Capabilities::status_item_popover`] the window is shown as the
+    /// item's popover. See "Status item popovers" in
+    /// `docs/BACKEND_CONTRACT.md`. Added in version 14.
+    StatusItem { id: StatusItemId },
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 #[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
@@ -910,8 +1045,8 @@ pub struct Capabilities {
     /// Presents `Mutation::ShowAlert` natively (otherwise every alert
     /// completes at once with no button).
     pub alerts: bool,
-    /// Presents `DialogPresentation::Sheet` alerts and file panels as sheets
-    /// on their window.
+    /// Presents `AlertBehavior::Block` alerts and
+    /// `DialogPresentation::Sheet` file panels as sheets on their window.
     pub sheets: bool,
     /// Honours `FileDialogOptions::multiple`.
     pub file_dialog_multiple: bool,
@@ -1040,6 +1175,82 @@ pub struct Capabilities {
     /// Without it the core completes such an alert at once with no
     /// button, as for an app without `alerts`.
     pub windowless_alerts: bool,
+    /// Honours `CreateWindow`'s `activation`. Without it the core sends
+    /// [`WindowActivation::Auto`] for every window.
+    // Appended in protocol version 12.
+    pub window_activation: bool,
+    /// Honours `CreateWindow`'s `controls` by every path the user has.
+    /// Without it the core sends [`WindowControls::ALL`], the window keeps
+    /// the platform's buttons, and the core alone refuses a user's close of
+    /// a window that is not closable.
+    // Appended in protocol version 13, as are those below.
+    pub window_controls: bool,
+    /// Honours `CreateWindow`'s `placement`. Without it (a Wayland session,
+    /// whose compositor places windows) the core sends
+    /// [`WindowPlacement::Auto`] for every window.
+    pub window_placement: bool,
+    /// Draws `ShowAlert`'s `AlertPresentation::InWindow` inside the window,
+    /// with the rules of a native alert. Without it the core sends
+    /// `Native` for every alert.
+    pub in_window_alerts: bool,
+    /// Shows `ShowAlert`'s and `ShowAppAlert`'s `suppression` checkbox for
+    /// every alert that has one (any behaviour, window or size) and reports
+    /// its state; never `suppressed: true` for a box the user could not
+    /// see. Without it the core sends none and shows its own in-window
+    /// dialog with the checkbox in place of the native alert.
+    pub alert_suppression: bool,
+    /// Reports `Event::WebViewLoadFailed`, starts a page whose process
+    /// ended again as `Prop::MaxRestarts` says, and honours
+    /// `Mutation::ReloadWebView`. Without it the core sends neither, and
+    /// the app hears of no failure.
+    pub web_view_failures: bool,
+    /// Honours `Mutation::SetStandardMenuBar`. Without it the core does
+    /// not send it and the platform's standard bar and shortcuts stay.
+    pub standard_menu_bar: bool,
+    /// Honours `Prop::Step` on a `Slider`, for every way the user has to
+    /// move it. Without it the core rounds the values the app gets, and
+    /// the thumb may rest between two steps.
+    pub slider_step: bool,
+    /// Draws a menu whose `presentation` is [`MenuPresentation::Drawn`]
+    /// (and a toolbar's overflow menu, by its `overflow`) itself, in the
+    /// app's theme. No backend has it yet. Without it the core sends
+    /// `Native` for every menu, and warns once if the app asked for
+    /// `Drawn`.
+    pub drawn_menus: bool,
+    /// Shows a window placed at [`WindowPlacement::StatusItem`] as the
+    /// status item's popover: no title bar, the platform's popover
+    /// material and corners, attached under the item, out of the window
+    /// list and the window cycle, announced as a dialog of the app that
+    /// assistive apps reach from the item. Closing it gives the keyboard
+    /// back to the app that had it before. Without it such a window is a
+    /// small ordinary one near the item. See "Status item popovers" in
+    /// `docs/BACKEND_CONTRACT.md`.
+    pub status_item_popover: bool,
+    /// Draws [`ScrollBars::Overlay`]: a bar over the content's edge that
+    /// takes no room. Without it `Overlay` shows as `Auto` (the platform's
+    /// own bars).
+    pub overlay_scroll_bars: bool,
+    /// Honours [`ScrollBars::Classic`]: a bar beside the content, in a
+    /// gutter the layout reserves. Without it `Classic` shows as `Auto`.
+    pub classic_scroll_bars: bool,
+    /// Follows a `TextArea`'s [`Prop::ScrollBars`] after the text area is
+    /// created. Without it a text area keeps the presentation it was
+    /// created with (a Win32 `EDIT` reads its scroll bar style once); a
+    /// scroll view follows changes wherever the presentation is honoured.
+    pub text_area_scroll_bars_after_creation: bool,
+}
+
+impl Capabilities {
+    /// Whether `bars` shows as asked, not as `Auto`: `Auto` always does,
+    /// `Overlay` with [`overlay_scroll_bars`](Self::overlay_scroll_bars),
+    /// `Classic` with [`classic_scroll_bars`](Self::classic_scroll_bars).
+    pub fn honours_scroll_bars(&self, bars: ScrollBars) -> bool {
+        match bars.known() {
+            ScrollBars::Overlay => self.overlay_scroll_bars,
+            ScrollBars::Classic => self.classic_scroll_bars,
+            _ => true,
+        }
+    }
 }
 
 /// A settable property of a native widget.
@@ -1050,7 +1261,7 @@ pub struct Capabilities {
 /// * `Button`: `Text`, `FontSize`, `Enabled`
 /// * `TextInput`: `Text`, `Placeholder`, `FontSize`, `Enabled`, `Borderless`
 /// * `Checkbox`: `Text`, `Checked`, `FontSize`, `Enabled`
-/// * `Slider`: `Value`, `Range`, `Enabled`
+/// * `Slider`: `Value`, `Range`, `Step`, `Enabled`
 /// * `Scroll`: none
 /// * `TextArea`: `Text`, `FontSize`, `Enabled`, `Borderless`
 /// * `Image`: `Source`, `Symbol`, `ImageTint`, `Fit`
@@ -1077,14 +1288,18 @@ pub struct Capabilities {
 ///
 /// Added by WS-1 Phase D: `Label` takes `FontWeight` and `LineHeight`;
 /// `Image` takes `Icon`; `Surface` takes `SurfaceRole`; `SplitView` takes
-/// `SplitPanes` and `SplitAutosave`; `WebView` takes `Url`; `LogView` takes
-/// `Text` (replacing everything), `FontSize`, `MaxLines` and `FollowTail`.
+/// `SplitPanes` and `SplitAutosave`; `WebView` takes `Url` and (wave 5)
+/// `MaxRestarts`; `LogView` takes `Text` (replacing everything),
+/// `FontSize`, `MaxLines` and `FollowTail`.
 ///
 /// Added in wave 5 (Phase B1): `LogView` takes `Wrap` (`false`: long lines
 /// stay on one line and the view scrolls sideways).
 ///
 /// Added by WS-2 Phase C2: `Surface` takes `FieldChrome`; `TextInput`,
 /// `SecureInput` and `TextArea` take `Borderless`.
+///
+/// Added in wave 5 (phase 5d-1, wire 15): `Scroll` and `TextArea` take
+/// `ScrollBars`.
 ///
 /// Backends must ignore props that don't apply to a widget's kind.
 #[derive(Clone, PartialEq, Debug)]
@@ -1295,6 +1510,122 @@ pub enum Prop {
     /// `Capabilities::borderless_text`. `TextInput`, `SecureInput` and
     /// `TextArea` take it.
     Borderless(bool),
+    /// How many times in a row a `WebView` starts its page again after the
+    /// process showing it ended, before it gives up and reports
+    /// [`WebViewFailureReason::ProcessEnded`]; `0`: at once. Defaults to
+    /// [`DEFAULT_WEB_VIEW_RESTARTS`]. See "Web views" in the contract.
+    MaxRestarts(u32),
+    /// How a `Scroll` or `TextArea` shows its scroll bars
+    /// ([`ScrollBars`]); `Auto` when never sent.
+    ScrollBars(ScrollBars),
+}
+
+/// How a scroll view or text area shows its scroll bars
+/// ([`Prop::ScrollBars`]).
+///
+/// The default, `Auto`, is the platform's: Fluent's overlay bars on
+/// Windows, which float over the content and take no room; the system's
+/// setting on macOS and GNOME. `Overlay` and `Classic` are honoured where
+/// the backend can draw both (Win32); elsewhere they read as `Auto`. More
+/// may be added, so the wire leaves room: a value this build does not know
+/// reads as `Auto`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub enum ScrollBars {
+    /// As the platform shows them. The default.
+    #[default]
+    Auto,
+    /// Thin bars over the content's edge, shown while it overflows; the
+    /// content keeps its whole width.
+    Overlay,
+    /// A classic bar beside the content, in a gutter of its own that the
+    /// layout reserves (Win32: the themed `WS_VSCROLL` bar).
+    Classic,
+    /// A value from a newer peer that this build does not know. Never
+    /// sent; read as `Auto` ([`known`](Self::known)). Stays last: new
+    /// variants go before it.
+    #[doc(hidden)]
+    #[cfg_attr(feature = "wire", serde(other))]
+    Unknown,
+}
+
+impl ScrollBars {
+    /// This value, or `Auto` for one this build does not know, warning
+    /// once (in debug builds) when it is so.
+    pub fn known(self) -> Self {
+        if self != Self::Unknown {
+            return self;
+        }
+        static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) && cfg!(debug_assertions) {
+            eprintln!(
+                "aluminium: a scroll bar presentation this build does not know was read as `Auto`"
+            );
+        }
+        Self::Auto
+    }
+
+    /// The presentation `props` set (the last `ScrollBars`), else `Auto`.
+    pub fn of(props: &[Prop]) -> Self {
+        props
+            .iter()
+            .rev()
+            .find_map(|p| match p {
+                Prop::ScrollBars(b) => Some(b.known()),
+                _ => None,
+            })
+            .unwrap_or_default()
+    }
+}
+
+/// [`Prop::MaxRestarts`] of a web view the app set none for.
+pub const DEFAULT_WEB_VIEW_RESTARTS: u32 = 3;
+
+/// `value` as a slider from `min` to `max` in steps of `step` takes it from
+/// the user: the nearest of `min`, `min + step`, `min + 2 * step`... and
+/// `max`, which can always be reached even when the steps miss it. A `step`
+/// that is not a positive number means no steps.
+pub fn snap_to_step(value: f64, min: f64, max: f64, step: f64) -> f64 {
+    let max = max.max(min);
+    let value = if value.is_nan() {
+        min
+    } else {
+        value.clamp(min, max)
+    };
+    if !(step.is_finite() && step > 0.0) {
+        return value;
+    }
+    let count = ((value - min) / step).round();
+    let mut snapped = min + count * step;
+    if snapped > max {
+        snapped = min + (count - 1.0) * step;
+    }
+    if max - value < (value - snapped).abs() {
+        max
+    } else {
+        snapped.clamp(min, max)
+    }
+}
+
+/// Where one step up (`up`) or down takes a slider at `value`: to the next
+/// value a user can choose ([`snap_to_step`]) in that direction, also from
+/// a value the app set between two. `step` must be positive.
+pub fn next_step(value: f64, min: f64, max: f64, step: f64, up: bool) -> f64 {
+    let max = max.max(min);
+    // A value this close to a step is on it: `0.1 + 0.2` is not `0.3`.
+    let at = (value.clamp(min, max) - min) / step;
+    let near = if (at - at.round()).abs() < 1e-6 {
+        at.round()
+    } else {
+        at
+    };
+    let next = if up {
+        near.floor() + 1.0
+    } else {
+        near.ceil() - 1.0
+    };
+    (min + next * step).clamp(min, max)
 }
 
 /// Where a native widget is attached and what its frames are relative to.
@@ -1397,6 +1728,16 @@ pub enum Mutation {
         /// window opens at `width` and `height` and nothing is saved.
         /// Appended in protocol version 10.
         autosave: String,
+        /// Whether opening it activates the app, with
+        /// `Capabilities::window_activation`.
+        activation: WindowActivation,
+        /// What the user may do to the window, with
+        /// `Capabilities::window_controls`. `zoomable` is never on without
+        /// `resizable`. This and `placement` are from protocol version 13.
+        controls: WindowControls,
+        /// Where it opens when no frame is restored under `autosave`, with
+        /// `Capabilities::window_placement`.
+        placement: WindowPlacement,
     },
     SetWindowTitle {
         window: WindowId,
@@ -1522,7 +1863,14 @@ pub enum Mutation {
         title: String,
         message: String,
         buttons: Vec<AlertButton>,
-        presentation: DialogPresentation,
+        behavior: AlertBehavior,
+        /// `Native` or `InWindow`, never `Auto`: the core has decided.
+        /// `InWindow` only with `Capabilities::in_window_alerts`. This and
+        /// `suppression` are from protocol version 13.
+        presentation: AlertPresentation,
+        /// The "Don't ask again" checkbox to show; `None` without
+        /// `Capabilities::alert_suppression`.
+        suppression: Option<AlertSuppression>,
     },
     /// Animate: the frame and animatable prop changes after this mutation
     /// in the same batch, up to the next `Transaction`, move to their new
@@ -1659,10 +2007,11 @@ pub enum Mutation {
         window: WindowId,
     },
     /// After the batch is applied, present an alert that belongs to no
-    /// window, then report exactly one `AlertCompleted { id }`. It is
-    /// app-modal (the app's windows take no input until it is answered)
-    /// but leaves status-item menus working. `buttons` is never empty.
-    /// Presented in turn with the app-modal alerts, one at a time. Needs
+    /// window, then report exactly one `AlertCompleted { id }`. `behavior`
+    /// says what it blocks: every window of the app (`Block` and
+    /// `BlockApp`; those show one at a time in the app) or nothing
+    /// (`NonBlocking`). Status-item menus keep working under each.
+    /// `buttons` is never empty. Needs
     /// `Capabilities::windowless_alerts`. Destructure with `..`: fields
     /// may be added. Appended in protocol version 10.
     ShowAppAlert {
@@ -1671,6 +2020,24 @@ pub enum Mutation {
         title: String,
         message: String,
         buttons: Vec<AlertButton>,
+        behavior: AlertBehavior,
+        /// As in `ShowAlert`. Such an alert has no presentation: with no
+        /// window to be drawn in it is native.
+        suppression: Option<AlertSuppression>,
+    },
+    /// Load web view `id`'s page again, as the user's Reload would: the
+    /// page shown, or the one that failed to load or lost its process
+    /// (whose count of restarts begins again). The app's own load, so the
+    /// core is not asked. Needs `Capabilities::web_view_failures`.
+    ReloadWebView {
+        id: WidgetId,
+    },
+    /// Whether the platform adds a menu bar, menu items and shortcuts of
+    /// its own. Sent once, first in `init`'s batch, when the app asked for
+    /// [`StandardMenuBar::None`]; see "The standard bar" in the contract.
+    /// Needs `Capabilities::standard_menu_bar`.
+    SetStandardMenuBar {
+        bar: StandardMenuBar,
     },
 }
 
@@ -1795,10 +2162,13 @@ pub enum Event {
         opening: u64,
     },
     /// The alert `id` closed: `button` is the index of the chosen button,
-    /// or `None` when it closed without one.
+    /// or `None` when it closed without one. `suppressed` is the state of
+    /// its suppression checkbox then, whichever way it closed; `false` for
+    /// an alert without one.
     AlertCompleted {
         id: u64,
         button: Option<usize>,
+        suppressed: bool,
     },
     /// A file dialog's result, with every chosen path. Supersedes
     /// `FileDialogCompleted`, which means the same with at most one path.
@@ -1895,6 +2265,23 @@ pub enum Event {
     /// without items.
     MenuBarShown {
         item: MenuItemId,
+    },
+    /// A web view could not load a page, or lost the one it showed for
+    /// good. Not for a navigation that was refused, stopped or replaced by
+    /// another, nor for a page the server answered with an HTTP error: that
+    /// is a page.
+    WebViewLoadFailed(WebViewFailure),
+    /// A toolbar overflow menu the backend draws itself (a snapshot of the
+    /// toolbar as it opened, as Win32's command bar shows) opened or
+    /// closed. While it is open the core keeps the toolbar it showed, its
+    /// items' handlers and reactive state, however often the app rebuilds
+    /// the toolbar, and runs a `ToolbarAction` for an item it showed
+    /// enabled. The backend reports the item chosen from it before the
+    /// closing. Not sent by a backend whose overflow menu is built from the
+    /// live toolbar (AppKit's), nor one without an overflow menu.
+    ToolbarOverflowShown {
+        window: WindowId,
+        open: bool,
     },
 }
 
@@ -2046,6 +2433,15 @@ pub trait TextMeasurer {
         0.0
     }
 
+    /// [`scrollbar_inset`](Self::scrollbar_inset) for a scroll view whose
+    /// bars are `bars` ([`Prop::ScrollBars`]). The default ignores the
+    /// presentation; a backend that draws overlay bars by default and
+    /// classic ones on request (Win32) answers per presentation.
+    fn scrollbar_inset_for(&self, bars: ScrollBars) -> f32 {
+        let _ = bars;
+        self.scrollbar_inset()
+    }
+
     /// Whether the backend renders `family` (the default says yes). For a
     /// family it does not support, the backend leaves the native font as it
     /// is, so the core keeps measuring with the previous family (the system
@@ -2083,6 +2479,24 @@ pub trait TextMeasurer {
             line_gap: line - glyphs,
         }
     }
+}
+
+/// What the core asks a backend about its native widgets while it handles
+/// an event, synchronously and outside the wire (like [`TextMeasurer`]).
+/// Installed with [`UiCore::set_native_geometry`](crate::UiCore::set_native_geometry);
+/// without one, every answer is `None` and the core uses its own layout.
+///
+/// The core calls it only from inside `handle_event` or `flush`, so a
+/// backend must not hold a borrow of its own state across those calls
+/// (the backends here release theirs before dispatching).
+pub trait NativeGeometry {
+    /// How far the `Scroll` widget `scroll` is scrolled: the point of its
+    /// content at the viewport's top-left corner, in logical points (`x`
+    /// to the right, `y` down). `None` when the widget is unknown or not a
+    /// scroll view, which the core takes as `(0, 0)`. The core subtracts
+    /// it from the frames of what is inside, so an overlay anchored to a
+    /// widget in a scrolled view opens at the widget's on-screen box.
+    fn scroll_offset(&self, scroll: WidgetId) -> Option<(f32, f32)>;
 }
 
 /// Character-metrics approximation used by the headless backend and as a
@@ -2352,6 +2766,63 @@ pub struct NativeMenu {
     pub title: String,
     pub entries: Vec<NativeMenuEntry>,
     pub role: Option<SubmenuRole>,
+    /// How the menu is drawn: `Native` or `Drawn`, never `Auto`, the same
+    /// for a menu and all its submenus; `Drawn` only with
+    /// [`Capabilities::drawn_menus`]. A backend that reads a value it does
+    /// not know takes it as [`MenuPresentation::known`] says. From protocol
+    /// version 13.
+    pub presentation: MenuPresentation,
+}
+
+/// How a menu is drawn: by the platform, or by Aluminium in the app's
+/// theme. Set for the whole app with
+/// [`App::menu_presentation`](crate::App::menu_presentation), and for one
+/// menu with [`MenuBar::presentation`](crate::MenuBar::presentation),
+/// [`Menu::presentation`](crate::Menu::presentation) or
+/// [`Toolbar::overflow_presentation`](crate::Toolbar::overflow_presentation).
+/// The items, their shortcuts, roles and state and what assistive
+/// technology hears do not depend on it.
+///
+/// No backend draws menus yet ([`Capabilities::drawn_menus`] is off
+/// everywhere), so every menu is native for now; on Windows `Auto` becomes
+/// drawn once a backend can. More ways may be added, so the wire leaves
+/// room: a value this build does not know reads as `Auto`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub enum MenuPresentation {
+    /// As menus look on the platform: drawn on Windows, with
+    /// [`Capabilities::drawn_menus`]; native on macOS and GTK. For one
+    /// menu: as the app says. The default.
+    #[default]
+    Auto,
+    /// Drawn by Aluminium, in the app's theme, on a backend with
+    /// [`Capabilities::drawn_menus`]; native on any other.
+    Drawn,
+    /// The platform's own menu: an `NSMenu`, a Win32 `HMENU`, a GTK
+    /// `PopoverMenu`.
+    Native,
+    /// A value from a newer peer that this build does not know. Never
+    /// sent; read as `Auto` ([`known`](Self::known)). Stays last: new
+    /// variants go before it.
+    #[doc(hidden)]
+    #[cfg_attr(feature = "wire", serde(other))]
+    Unknown,
+}
+
+impl MenuPresentation {
+    /// This value, or `Auto` for one this build does not know, warning
+    /// once (in debug builds) when it is so.
+    pub fn known(self) -> Self {
+        if self != Self::Unknown {
+            return self;
+        }
+        static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) && cfg!(debug_assertions) {
+            eprintln!("aluminium: a menu presentation this build does not know was read as `Auto`");
+        }
+        Self::Auto
+    }
 }
 
 impl NativeMenu {
@@ -2434,18 +2905,102 @@ impl AlertButton {
     }
 }
 
-/// Where a dialog appears.
+/// What an alert keeps the user from using until it is answered, set with
+/// [`AlertOptions::behavior`]. See "Alerts" in `docs/BACKEND_CONTRACT.md`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub enum AlertBehavior {
+    /// Blocks what the alert is about: its window, or every window of the
+    /// app for an alert with no window. The app's status-item menus keep
+    /// working. The default.
+    #[default]
+    Block,
+    /// Blocks every window of the app, also when the alert belongs to one
+    /// of them.
+    BlockApp,
+    /// Blocks nothing. The alert stays above its window (or above the
+    /// app's windows) until it is answered, while the user goes on
+    /// working. An alert that blocks does not wait for it.
+    NonBlocking,
+}
+
+/// How an alert is drawn, set with [`AlertOptions::presentation`]. It is the
+/// same alert either way: what it blocks ([`AlertBehavior`]), Return and
+/// Escape, the order of its buttons and what assistive technology hears do
+/// not depend on it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub enum AlertPresentation {
+    /// As alerts look on the platform: the native alert on macOS and GTK,
+    /// [`InWindow`](Self::InWindow) on Windows. The default.
+    #[default]
+    Auto,
+    /// The platform's own alert: an `NSAlert`, a task dialog, an
+    /// `AdwAlertDialog`.
+    Native,
+    /// Drawn inside its window, in the app's theme, on a backend with
+    /// [`Capabilities::in_window_alerts`]; native on any other, and for an
+    /// alert with no window to be drawn in.
+    InWindow,
+}
+
+/// The "Don't ask again" checkbox of an alert, set with
+/// [`AlertOptions::suppression`]: the suppression button of an `NSAlert`,
+/// the verification box of a task dialog, a check button in an
+/// `AdwAlertDialog`.
+#[derive(Clone, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub struct AlertSuppression {
+    pub title: String,
+    /// Whether it is checked as the alert opens.
+    pub checked: bool,
+}
+
+impl AlertSuppression {
+    /// A checkbox titled `title`, not checked.
+    pub fn new(title: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            checked: false,
+        }
+    }
+
+    /// Whether it is checked as the alert opens.
+    pub fn checked(mut self, checked: bool) -> Self {
+        self.checked = checked;
+        self
+    }
+}
+
+/// How an alert was answered, for [`crate::show_alert_with_answer`].
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[non_exhaustive]
+pub struct AlertAnswer {
+    /// The index of the chosen button in [`AlertOptions::buttons`], or
+    /// `None` when the alert closed without one.
+    pub button: Option<usize>,
+    /// Whether the alert's [`suppression`](AlertOptions::suppression)
+    /// checkbox was checked as it closed, whichever way it closed; `false`
+    /// without one, and on a backend that shows no checkbox (never `true`
+    /// for a box the user could not see).
+    pub suppressed: bool,
+}
+
+/// Where a file dialog appears.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 #[non_exhaustive]
 #[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub enum DialogPresentation {
     /// App-modal, centred on its window: every window of the app is
-    /// blocked until it is answered. The default for file dialogs.
+    /// blocked until it is answered. The default.
     #[default]
     Modal,
     /// Attached to its window and modal to that window only (an AppKit
     /// sheet; a dialog owned by the window that disables just it on
-    /// Windows and GTK). The default for alerts ([`AlertOptions`]).
+    /// Windows and GTK).
     /// [`Capabilities::sheets`] says whether it is drawn attached to the
     /// window (AppKit) or as a dialog over it.
     Sheet,
@@ -2455,11 +3010,12 @@ pub enum DialogPresentation {
 /// into a [`Mutation::ShowAlert`], or a [`Mutation::ShowAppAlert`] when
 /// there is no window.
 ///
-/// The default presentation is [`DialogPresentation::Sheet`]: an alert
-/// with a window is modal to that window only (see "Alerts" in
-/// `docs/BACKEND_CONTRACT.md`). Choose [`DialogPresentation::Modal`] to
-/// block the whole app.
-#[derive(Clone, PartialEq, Eq, Debug)]
+/// The default [`behavior`](AlertOptions::behavior) is
+/// [`AlertBehavior::Block`]: an alert blocks what it is about, its window
+/// or, with no window, the app's windows. Choose
+/// [`AlertBehavior::BlockApp`] to block the whole app from a window's
+/// alert, [`AlertBehavior::NonBlocking`] to block nothing.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
 #[non_exhaustive]
 #[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub struct AlertOptions {
@@ -2470,20 +3026,12 @@ pub struct AlertOptions {
     /// In display order. Empty means a single "OK" button with the
     /// `Default` role.
     pub buttons: Vec<AlertButton>,
-    /// Ignored for an alert with no window, which is always app-modal.
-    pub presentation: DialogPresentation,
-}
-
-impl Default for AlertOptions {
-    fn default() -> Self {
-        Self {
-            style: AlertStyle::default(),
-            title: String::new(),
-            message: String::new(),
-            buttons: Vec::new(),
-            presentation: DialogPresentation::Sheet,
-        }
-    }
+    /// What the alert blocks until it is answered.
+    pub behavior: AlertBehavior,
+    /// How it is drawn.
+    pub presentation: AlertPresentation,
+    /// Its "Don't ask again" checkbox, if it has one.
+    pub suppression: Option<AlertSuppression>,
 }
 
 impl AlertOptions {
@@ -2510,8 +3058,29 @@ impl AlertOptions {
         self
     }
 
-    pub fn presentation(mut self, presentation: DialogPresentation) -> Self {
+    /// What the alert blocks until it is answered
+    /// ([`AlertBehavior::Block`] by default).
+    pub fn behavior(mut self, behavior: AlertBehavior) -> Self {
+        self.behavior = behavior;
+        self
+    }
+
+    /// How the alert is drawn ([`AlertPresentation::Auto`] by default).
+    pub fn presentation(mut self, presentation: AlertPresentation) -> Self {
         self.presentation = presentation;
+        self
+    }
+
+    /// Give the alert a "Don't ask again" checkbox. Its state arrives in
+    /// [`AlertAnswer::suppressed`]
+    /// ([`show_alert_with_answer`](crate::show_alert_with_answer)); not
+    /// asking again is up to the app. Needs
+    /// [`Capabilities::alert_suppression`]: without it the alert shows
+    /// without the checkbox and [`AlertAnswer::suppressed`] is `false`.
+    /// `components::shell::Alert::suppression` offers the checkbox on every
+    /// backend (its own dialog where the native alert has none).
+    pub fn suppression(mut self, suppression: AlertSuppression) -> Self {
+        self.suppression = Some(suppression);
         self
     }
 }
@@ -3143,11 +3712,18 @@ impl NativeToolbarItem {
 #[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub struct NativeToolbar {
     pub items: Vec<NativeToolbarItem>,
+    /// How the menu of items that do not fit is drawn, as a
+    /// [`NativeMenu::presentation`]: `Native` or `Drawn`, never `Auto`.
+    /// From protocol version 13.
+    pub overflow: MenuPresentation,
 }
 
 impl NativeToolbar {
     pub fn new(items: Vec<NativeToolbarItem>) -> Self {
-        Self { items }
+        Self {
+            items,
+            overflow: MenuPresentation::Auto,
+        }
     }
 }
 
@@ -3310,6 +3886,23 @@ pub fn split_shown_sizes(panes: &[SplitPane], extent: f32) -> Vec<f32> {
     let used: f32 = fixed.iter().map(|&i| shown[i]).sum();
     shown[last] = (extent - dividers - used).max(panes[last].min);
     shown
+}
+
+/// `ScrollToVisible`'s rule, for one scroll view: the offset that shows
+/// `[start, start + extent]` of the content in a viewport of `page` points
+/// now at `value`, moving the least (none when it is shown already); a
+/// span taller than the viewport shows its start. Clamped to
+/// `[0, content - page]`. Backends and the references share it.
+pub fn least_scroll(value: f32, page: f32, start: f32, extent: f32, content: f32) -> f32 {
+    let end = start + extent;
+    let to = if start < value {
+        start
+    } else if end > value + page {
+        (end - page).min(start)
+    } else {
+        value
+    };
+    to.clamp(0.0, (content - page).max(0.0))
 }
 
 /// [`split_pane_offsets`] for the sizes the panes show in a split view
@@ -3770,6 +4363,65 @@ impl NavigationRequest {
     }
 }
 
+/// Why a web view shows no page, in a [`WebViewFailure`].
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub enum WebViewFailureReason {
+    /// The address's host has no known address: a wrong name, or no
+    /// network to ask.
+    HostNotFound,
+    /// The host refused the connection or dropped it, or the network is
+    /// down.
+    Unreachable,
+    /// The host did not answer in time.
+    TimedOut,
+    /// No secure connection could be made: a certificate that is not
+    /// trusted, expired, or for another host.
+    Certificate,
+    /// The process showing the page ended, and the view has used the
+    /// restarts it may ([`Prop::MaxRestarts`]). It stays blank until the
+    /// app reloads it or sets another URL.
+    ProcessEnded,
+    /// The platform's web engine is missing or cannot start.
+    EngineUnavailable,
+    /// Anything else (a file that is not there, an address the engine
+    /// cannot read): see [`WebViewFailure::detail`].
+    #[default]
+    Other,
+}
+
+/// A page a web view could not load, or lost
+/// ([`Event::WebViewLoadFailed`]). Build it with [`WebViewFailure::new`].
+#[derive(Clone, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub struct WebViewFailure {
+    pub id: WidgetId,
+    /// The address that failed.
+    pub url: String,
+    pub reason: WebViewFailureReason,
+    /// The engine's own words, for a log; not for the user, and not to
+    /// match on. May be empty.
+    pub detail: String,
+}
+
+impl WebViewFailure {
+    pub fn new(id: WidgetId, url: impl Into<String>, reason: WebViewFailureReason) -> Self {
+        Self {
+            id,
+            url: url.into(),
+            reason,
+            detail: String::new(),
+        }
+    }
+
+    pub fn detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = detail.into();
+        self
+    }
+}
+
 // ---- Status items and app activation -------------------------------------------
 
 /// Identifies a status (menu-bar or tray) item. Allocated by the core.
@@ -3827,4 +4479,24 @@ pub enum ActivationPolicy {
     /// `Accessory`, without foreground requests. Appended in protocol
     /// version 10.
     Prohibited,
+}
+
+/// What the platform adds of its own to the menu bar and the keyboard: see
+/// [`Mutation::SetStandardMenuBar`].
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub enum StandardMenuBar {
+    /// What apps have on the platform. macOS: without a menu bar of the
+    /// app's, About, Services, Hide, Quit, Edit, Window and Help with
+    /// their shortcuts; with one, Services, Hide and Quit in its app menu.
+    /// Windows and GTK: no bar, Ctrl+Q quits and Ctrl+W closes the window.
+    #[default]
+    Auto,
+    /// Nothing: the menus, items and shortcuts are the app's own or none.
+    /// macOS still shows the app's name in the menu bar, and the editing
+    /// shortcuts (copy, paste, undo...) still work in text fields. The
+    /// system's own ways to quit or close (the Dock, the taskbar, the
+    /// title bar, Alt+F4) stay: give the user one in the app too.
+    None,
 }

@@ -438,12 +438,13 @@ fn dont_ask_again_does_not_ask_again() {
     let mut ui = mount();
     go(&mut ui, Destination::Dialogs);
     ui.click("Show Alert with Suppression");
-    assert!(
-        ui.find_by_text("Empty the Trash?").is_some(),
-        "it asks first"
-    );
-    ui.toggle("Don’t ask again");
-    ui.click("Empty Trash");
+    let window = aluminium::WindowId(1);
+    let alert = ui.front_alert(window).expect("it asks first");
+    assert_eq!(ui.alerts[&alert].title, "Empty the Trash?");
+    ui.toggle_alert_suppression(alert);
+    let buttons = &ui.alerts[&alert].buttons;
+    let empty = buttons.iter().position(|b| b.title == "Empty Trash");
+    ui.complete_alert(alert, empty);
     let result = |ui: &aluminium::headless::HeadlessUi| {
         let id = ui
             .find_by_test_id("dialogs.alert-suppression.result")
@@ -452,10 +453,7 @@ fn dont_ask_again_does_not_ask_again() {
     };
     assert_eq!(result(&ui), "Chose Empty Trash, won’t ask again");
     ui.click("Show Alert with Suppression");
-    assert!(
-        ui.find_by_text("Empty the Trash?").is_none(),
-        "it asked again"
-    );
+    assert_eq!(ui.front_alert(window), None, "it asked again");
     assert_eq!(result(&ui), "Chose Empty Trash without asking");
 }
 

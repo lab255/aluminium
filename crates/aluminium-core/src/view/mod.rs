@@ -181,6 +181,11 @@ macro_rules! container_methods {
                 self.el.style.set_gap(gap.into());
                 self
             }
+            /// Another name for [`gap`](Self::gap): the last call of either
+            /// wins.
+            pub fn spacing(self, spacing: impl Into<$crate::theme::Length>) -> Self {
+                self.gap(spacing)
+            }
             /// Cross-axis alignment of children.
             pub fn align(mut self, a: Align) -> Self {
                 self.el.style.align_items = Some(a);
@@ -270,8 +275,10 @@ pub use icons::{fallback_path, icon, IconView};
 pub use inputs::{Button, NumberInput, SecureInput, Slider, TextArea, TextInput};
 pub use media::{Divider, Image, ProgressBar};
 pub use menu::{Menu, MenuBar, MenuItem};
+pub(crate) use overlay::key_surface;
 pub use overlay::{
-    show_modal_overlay, show_overlay, Edge, OverlayHandle, OverlayPlacement, Popover, POPOVER_GAP,
+    show_modal_overlay, show_overlay, Dismissal, Edge, FocusOnClose, OverlayHandle,
+    OverlayPlacement, Popover, POPOVER_GAP,
 };
 pub use presentation::Animation;
 pub use primitives::{PathBuilder, Shape};

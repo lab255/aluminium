@@ -9,9 +9,28 @@
 
 use super::native::Native;
 use super::{Shared, WidgetId};
-use aluminium_core::protocol::Rect;
+use aluminium_core::protocol::{NativeGeometry, Rect};
 use gtk4::prelude::*;
 use std::rc::Rc;
+
+/// The core's questions about native widgets ([`NativeGeometry`]).
+pub(super) struct GtkGeometry(pub(super) std::rc::Weak<Shared>);
+
+impl NativeGeometry for GtkGeometry {
+    /// The scrolled window's adjustments: their values are the content
+    /// point at the viewport's top-left, `y` down, as the core's.
+    fn scroll_offset(&self, scroll: WidgetId) -> Option<(f32, f32)> {
+        let shared = self.0.upgrade()?;
+        let state = shared.state.try_borrow().ok()?;
+        match &state.widgets.get(&scroll)?.native {
+            Native::Scroll { scrolled, .. } => Some((
+                scrolled.hadjustment().value() as f32,
+                scrolled.vadjustment().value() as f32,
+            )),
+            _ => None,
+        }
+    }
+}
 
 /// Scroll `id` into view once its window has laid out the current batch.
 pub(super) fn scroll_to_visible(shared: &Rc<Shared>, id: WidgetId) {

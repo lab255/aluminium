@@ -57,20 +57,6 @@ const KNOWN: &[Known] = &[
         contains: &["device pixels at 1.5x"],
         why: SINCE_9D_MERGE,
     },
-    // A list row's subtitle (the date and the note's first line) is clipped
-    // where it used to be truncated; at 200% text, its title too.
-    Known {
-        preset: None,
-        assertion: "no_clipped_text",
-        contains: &[" · "],
-        why: SINCE_9D_MERGE,
-    },
-    Known {
-        preset: None,
-        assertion: "no_clipped_text",
-        contains: &["at 200% text: Label #"],
-        why: SINCE_9D_MERGE,
-    },
     // Sidebar badges: secondary text on the accent colour.
     Known {
         preset: None,
@@ -143,31 +129,6 @@ const KNOWN: &[Known] = &[
             "(Dark)",
         ],
         why: "WS-9D: the boxed list's last row in the polish model's GNOME dark",
-    },
-    // The delete alert, composed in the window by `Alert`.
-    Known {
-        preset: None,
-        assertion: "button_order",
-        contains: &["the destructive button", "\"Delete\"", "default position"],
-        why: "WS-10B / WS-7: Alert puts the destructive action in the default position",
-    },
-    Known {
-        preset: None,
-        assertion: "button_order",
-        contains: &["no button has the Default role"],
-        why: "WS-10B / WS-7: an alert whose actions are destructive and cancel",
-    },
-    Known {
-        preset: None,
-        assertion: "hit_targets",
-        contains: &["Surface #", "is 0x0"],
-        why: "WS-10B: Alert's zero-size surface",
-    },
-    Known {
-        preset: Some("macos"),
-        assertion: "hit_targets",
-        contains: &["Checkbox #", "Don’t ask again"],
-        why: "WS-10B: Alert's suppression checkbox is 19pt tall",
     },
     // A centred empty state's insets are whatever centring leaves.
     Known {

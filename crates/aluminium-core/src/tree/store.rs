@@ -5,8 +5,8 @@ use super::{EventMask, NodeId, OpError};
 use crate::layout::{self, MeasureCtx};
 use crate::metrics::{DefaultMetrics, PlatformMetrics};
 use crate::protocol::{
-    FontFamily, FontWeight, HeuristicMeasurer, Mutation, NativeParent, Prop, Rect, Size,
-    TextMeasurer, Truncation, WidgetId, WidgetKind, WindowId,
+    FontFamily, FontWeight, HeuristicMeasurer, Mutation, NativeGeometry, NativeParent, Prop, Rect,
+    Size, TextMeasurer, Truncation, WidgetId, WidgetKind, WindowId,
 };
 use crate::style::Style;
 use crate::view::ElementKind;
@@ -87,6 +87,12 @@ pub(crate) struct TreeWindow {
     pub scale: f32,
     /// Opened by the ops client (it hears the window's events).
     pub client: bool,
+    /// The user may close it (`WindowControls::closable`). A request to
+    /// close one that is not goes no further than the core.
+    pub closable: bool,
+    /// A status item's popover (`WindowPlacement::StatusItem`): it does
+    /// not keep the app running, nor does closing it quit the app.
+    pub transient: bool,
 }
 
 /// IME state of one composing text input, from `TextEdit::composing`.
@@ -152,6 +158,20 @@ pub(crate) struct Tree {
     /// a client's numeric weight or line height is lowered without
     /// `font_weights` or `line_height`.
     pub capabilities: crate::protocol::Capabilities,
+    /// The app's policy is `ActivationPolicy::Prohibited`, and the backend
+    /// has no `activation_policy` to keep it by: what would activate the app
+    /// is lowered in `finish`.
+    pub never_activated: bool,
+    /// How the app's menus are drawn when a menu does not say, set from
+    /// `App::menu_presentation` at startup.
+    pub menu_presentation: crate::protocol::MenuPresentation,
+    /// The core has warned that `drawn_menus` is missing.
+    warned_drawn_menus: bool,
+    /// Whether the warning that `window_placement` is missing was given.
+    warned_placement: bool,
+    /// Without `slider_step`: each live slider's range and step, which the
+    /// backend is not sent and [`Tree::stepped`] applies instead.
+    core_stepped: HashMap<WidgetId, (f64, f64, f64)>,
     /// Client node ids that were removed; ids are never reused.
     pub retired: HashSet<NodeId>,
     pub mutations: Vec<Mutation>,
@@ -159,7 +179,11 @@ pub(crate) struct Tree {
     /// `set_prop` calls merge into it in O(1). Cleared when a batch drains.
     pub pending_creates: HashMap<WidgetId, usize>,
     pub layout_dirty: bool,
+    /// How many times the windows were laid out.
+    pub layouts: u64,
     pub measurer: Rc<dyn TextMeasurer>,
+    /// The backend's answers about its native widgets (scroll offsets).
+    pub geometry: Option<Rc<dyn NativeGeometry>>,
     pub metrics: Rc<dyn PlatformMetrics>,
     pub next_widget: u64,
     pub next_timer: u64,
@@ -250,7 +274,7 @@ fn is_measured(kind: WidgetKind) -> bool {
             | WidgetKind::RadioGroup
             | WidgetKind::Select
             | WidgetKind::Shape
-    )
+    ) || layout::fills_its_space(kind)
 }
 
 pub(crate) fn is_editable(kind: ElementKind) -> bool {
@@ -333,8 +357,35 @@ fn lower_prop(caps: &crate::protocol::Capabilities, prop: Prop) -> Option<Prop> 
     match prop {
         Prop::FontWeight(weight) if !caps.font_weights => Some(Prop::Bold(weight.is_bold())),
         Prop::LineHeight(_) if !caps.line_height => None,
+        Prop::MaxRestarts(_) if !caps.web_view_failures => None,
         prop => Some(prop),
     }
+}
+
+/// `mutation` as a backend that does not know the app is
+/// [`ActivationPolicy::Prohibited`](crate::protocol::ActivationPolicy::Prohibited)
+/// receives it: no window asks for the foreground, whatever its own
+/// `activation` says, and none is focused, which would activate the app.
+fn without_activation(
+    caps: &crate::protocol::Capabilities,
+    mut mutation: Mutation,
+) -> Option<Mutation> {
+    match &mut mutation {
+        Mutation::FocusWindow { .. } => return None,
+        Mutation::CreateWindow { activation, .. } if caps.window_activation => {
+            *activation = crate::protocol::WindowActivation::Never;
+        }
+        _ => {}
+    }
+    Some(mutation)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How often the missing `window_placement` was warned of on this
+    /// thread.
+    pub(crate) static PLACEMENT_WARNINGS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
 }
 
 /// `mutation` as a backend with `caps` receives it (see [`lower_prop`]);
@@ -376,6 +427,9 @@ fn lower_mutation(caps: &crate::protocol::Capabilities, mutation: Mutation) -> O
             mut style,
             mut subtitle,
             mut autosave,
+            mut activation,
+            mut controls,
+            mut placement,
         } => {
             if !caps.window_styles {
                 style = crate::protocol::WindowStyle::Plain;
@@ -383,6 +437,20 @@ fn lower_mutation(caps: &crate::protocol::Capabilities, mutation: Mutation) -> O
             }
             if !caps.window_frame_autosave {
                 autosave = String::new();
+            }
+            if !caps.window_activation {
+                activation = crate::protocol::WindowActivation::Auto;
+            }
+            if !caps.window_controls {
+                controls = crate::protocol::WindowControls::ALL;
+            }
+            // A status item's popover needs only the item.
+            let status = matches!(
+                placement,
+                crate::protocol::WindowPlacement::StatusItem { .. }
+            );
+            if (status && !caps.status_items) || (!status && !caps.window_placement) {
+                placement = crate::protocol::WindowPlacement::Auto;
             }
             Mutation::CreateWindow {
                 window,
@@ -398,6 +466,9 @@ fn lower_mutation(caps: &crate::protocol::Capabilities, mutation: Mutation) -> O
                 style,
                 subtitle,
                 autosave,
+                activation,
+                controls,
+                placement,
             }
         }
         other => other,
@@ -431,11 +502,18 @@ impl Tree {
             windows: Vec::new(),
             used_windows: HashSet::new(),
             capabilities: crate::protocol::Capabilities::default(),
+            never_activated: false,
+            menu_presentation: crate::protocol::MenuPresentation::Auto,
+            warned_drawn_menus: false,
+            warned_placement: false,
+            core_stepped: HashMap::new(),
             retired: HashSet::new(),
             mutations: Vec::new(),
             pending_creates: HashMap::new(),
             layout_dirty: false,
+            layouts: 0,
             measurer: Rc::new(HeuristicMeasurer),
+            geometry: None,
             metrics: Rc::new(DefaultMetrics),
             next_widget: 1,
             next_timer: 1,
@@ -463,22 +541,96 @@ impl Tree {
     }
 
     /// A live widget's box in its window's coordinates, from the last
-    /// layout (scroll offsets are not applied). For anchoring overlays.
+    /// layout, less the offset of every scroll view it is in as the backend
+    /// reports it ([`NativeGeometry`]): where it is on screen. For
+    /// anchoring overlays.
     pub(crate) fn window_rect(&self, widget: WidgetId) -> Option<crate::protocol::Rect> {
         let mut key = *self.widget_lookup.get(&widget)?;
         let size = self.taffy.layout(self.nodes.get(key)?.taffy).ok()?.size;
         let (mut x, mut y) = (0.0, 0.0);
+        let mut first = true;
         loop {
             let node = self.nodes.get(key)?;
             let location = self.taffy.layout(node.taffy).ok()?.location;
             x += location.x;
             y += location.y;
+            // What is inside a scroll view moves up and left as it scrolls;
+            // the scroll view itself does not.
+            if !first && node.kind == ElementKind::Scroll {
+                let offset = node
+                    .widget
+                    .zip(self.geometry.as_ref())
+                    .and_then(|(w, g)| g.scroll_offset(w));
+                if let Some((ox, oy)) = offset {
+                    x -= ox;
+                    y -= oy;
+                }
+            }
+            first = false;
             match node.parent {
                 Some(parent) => key = parent,
                 None => break,
             }
         }
         Some(crate::protocol::Rect::new(x, y, size.width, size.height))
+    }
+
+    /// Whether the live widget `widget` is scrolled out of view: its box
+    /// on screen ([`Self::window_rect`]) misses the box of a scroll view it
+    /// is in, which is that scroll view's visible region. A widget not laid
+    /// out is not.
+    pub(crate) fn scrolled_out(&self, widget: WidgetId) -> bool {
+        let (Some(rect), Some(&start)) =
+            (self.window_rect(widget), self.widget_lookup.get(&widget))
+        else {
+            return false;
+        };
+        let misses = |view: crate::protocol::Rect| {
+            rect.x >= view.x + view.width
+                || rect.x + rect.width <= view.x
+                || rect.y >= view.y + view.height
+                || rect.y + rect.height <= view.y
+        };
+        let mut key = self.nodes.get(start).and_then(|n| n.parent);
+        while let Some(k) = key {
+            let Some(node) = self.nodes.get(k) else {
+                return false;
+            };
+            if node.kind == ElementKind::Scroll {
+                if let Some(view) = node.widget.and_then(|w| self.window_rect(w)) {
+                    if misses(view) {
+                        return true;
+                    }
+                }
+            }
+            key = node.parent;
+        }
+        false
+    }
+
+    /// Whether no window is open but status items' popovers: the app's
+    /// last window has closed.
+    pub(crate) fn no_lasting_windows(&self) -> bool {
+        self.windows.iter().all(|w| w.transient)
+    }
+
+    /// Whether the live widget `widget` is `ancestor` or inside it.
+    pub(crate) fn widget_within(&self, widget: WidgetId, ancestor: NodeId) -> bool {
+        let (Some(mut key), Some(&target)) = (
+            self.widget_lookup.get(&widget).copied(),
+            self.ids.get(&ancestor),
+        ) else {
+            return false;
+        };
+        loop {
+            if key == target {
+                return true;
+            }
+            match self.nodes.get(key).and_then(|n| n.parent) {
+                Some(parent) => key = parent,
+                None => return false,
+            }
+        }
     }
 
     pub(crate) fn node_of(&self, widget: WidgetId) -> Option<NodeId> {
@@ -549,7 +701,9 @@ impl Tree {
             // Reserve the platform's permanent scrollbar gutter (0 on
             // overlay-scroller platforms) so content never lays out under
             // the bar.
-            taffy_style.scrollbar_width = self.measurer.scrollbar_inset();
+            taffy_style.scrollbar_width = self
+                .measurer
+                .scrollbar_inset_for(crate::protocol::ScrollBars::of(&props));
         }
         if kind == ElementKind::Divider {
             layout::divider_axis(&mut taffy_style, style, false);
@@ -603,6 +757,8 @@ impl Tree {
             if is_measured(wkind) {
                 let text = props
                     .iter()
+                    // A log's text can be long, and does not size it.
+                    .filter(|_| !layout::fills_its_space(wkind))
                     .find_map(|p| match p {
                         Prop::Text(t) => Some(t.clone()),
                         _ => None,
@@ -1010,6 +1166,14 @@ impl Tree {
             }
         }
 
+        // A scroll view's bars decide its permanent gutter.
+        if kind == ElementKind::Scroll && matches!(prop, Prop::ScrollBars(_)) {
+            self.refresh_layout_style(key);
+            let taffy_node = self.nodes[key].taffy;
+            self.taffy.mark_dirty(taffy_node).expect("taffy mark_dirty");
+            self.layout_dirty = true;
+        }
+
         // Line limits and truncation change a label's measured size.
         if self.update_text_policy(key, &prop) {
             let taffy_node = self.nodes[key].taffy;
@@ -1168,7 +1332,8 @@ impl Tree {
             .is_some_and(|p| self.nodes[p].kind == ElementKind::Row);
         let mut style = layout::to_taffy(kind, &node.style, &*self.metrics);
         if kind == ElementKind::Scroll {
-            style.scrollbar_width = self.measurer.scrollbar_inset();
+            let bars = crate::protocol::ScrollBars::of(&node.applied_props);
+            style.scrollbar_width = self.measurer.scrollbar_inset_for(bars);
         }
         if kind == ElementKind::Divider {
             layout::divider_axis(&mut style, &node.style, parent_is_row);
@@ -1419,6 +1584,13 @@ impl Tree {
         client: bool,
     ) {
         self.used_windows.insert(window);
+        let controls = options.controls.effective();
+        // A window of fixed size has that size for its minimum, so no
+        // backend grows it to a minimum the app never thought about.
+        let (min_width, min_height) = match controls.resizable {
+            true => (options.min_width, options.min_height),
+            false => (options.width, options.height),
+        };
         // Lowered for a backend without `window_styles` in `finish`.
         let (style, subtitle) = (options.style, options.subtitle.clone());
         self.mutations.push(Mutation::CreateWindow {
@@ -1426,8 +1598,8 @@ impl Tree {
             title: options.title.clone(),
             width: options.width,
             height: options.height,
-            min_width: options.min_width,
-            min_height: options.min_height,
+            min_width,
+            min_height,
             titlebar_transparent: options.titlebar_transparent,
             background: options.background,
             movable_by_background: options.movable_by_background,
@@ -1435,6 +1607,9 @@ impl Tree {
             style,
             subtitle,
             autosave: options.autosave.clone(),
+            activation: options.activation,
+            controls,
+            placement: options.placement,
         });
         self.nodes[root].is_root = true;
         self.windows.push(TreeWindow {
@@ -1444,9 +1619,22 @@ impl Tree {
             last_layout_size: None,
             scale: 1.0,
             client,
+            closable: controls.closable,
+            transient: matches!(
+                options.placement,
+                crate::protocol::WindowPlacement::StatusItem { .. }
+            ),
         });
         self.attach(root, NativeParent::Window(window), window);
         self.layout_dirty = true;
+    }
+
+    /// Whether the user may close `window` (`WindowControls::closable`).
+    pub(crate) fn user_may_close(&self, window: WindowId) -> bool {
+        self.windows
+            .iter()
+            .find(|w| w.id == window)
+            .is_none_or(|w| w.closable)
     }
 
     /// Remove a window and its root (which should have no children left
@@ -1463,6 +1651,7 @@ impl Tree {
     }
 
     /// Relayout if needed, append focus requests, and drain the batch.
+    /// Only settled frames leave: see [`settled_frames_only`].
     pub(crate) fn finish(&mut self) -> Vec<Mutation> {
         self.relayout_if_dirty();
         // Focus requests go last, after the frames that place their targets.
@@ -1474,10 +1663,160 @@ impl Tree {
         }
         self.pending_creates.clear();
         let caps = self.capabilities;
-        std::mem::take(&mut self.mutations)
+        let never_activated = self.never_activated;
+        let mut mutations = std::mem::take(&mut self.mutations);
+        settled_frames_only(&mut mutations);
+        if !caps.slider_step {
+            mutations.retain_mut(|m| self.keep_step(m));
+        }
+        for m in &mut mutations {
+            self.resolve_menus(m);
+        }
+        if !caps.window_placement && !self.warned_placement {
+            let placed = mutations.iter().any(|m| {
+                matches!(m, Mutation::CreateWindow { placement, .. }
+                    if !matches!(placement, crate::protocol::WindowPlacement::Auto
+                        | crate::protocol::WindowPlacement::StatusItem { .. }))
+            });
+            if placed {
+                self.warned_placement = true;
+                #[cfg(test)]
+                PLACEMENT_WARNINGS.with(|w| w.set(w.get() + 1));
+                if cfg!(debug_assertions) {
+                    eprintln!(
+                        "aluminium: a window's placement needs `Capabilities::window_placement`, \
+                         which this backend does not declare; the platform places the window"
+                    );
+                }
+            }
+        }
+        mutations
             .into_iter()
             .filter_map(|m| lower_mutation(&caps, m))
+            .filter_map(|m| match never_activated {
+                true => without_activation(&caps, m),
+                false => Some(m),
+            })
             .collect()
+    }
+
+    /// Decide how each menu in `mutation` is drawn: `Native` or `Drawn`,
+    /// never `Auto`, the same for a menu and its submenus. A menu's `Auto`
+    /// takes the app's; the app's `Auto` is `Drawn` on Windows. `Drawn`
+    /// needs `drawn_menus`, and becomes `Native` without it, with one
+    /// warning.
+    fn resolve_menus(&mut self, mutation: &mut Mutation) {
+        use crate::protocol::MenuPresentation as P;
+        let windows = self.metrics.platform() == crate::theme::Platform::Windows;
+        let drawn = self.capabilities.drawn_menus;
+        let app = self.menu_presentation.known();
+        let mut asked_drawn = false;
+        let mut resolve = |own: P| -> P {
+            let wanted = match (own.known(), app) {
+                (P::Auto, P::Auto) if windows => P::Drawn,
+                (P::Auto, P::Auto) => P::Native,
+                (P::Auto, app) => app,
+                (own, _) => own,
+            };
+            match wanted {
+                P::Drawn if drawn => P::Drawn,
+                P::Drawn => {
+                    // Asked for by the app, not by the platform's default.
+                    asked_drawn |= own.known() == P::Drawn || app == P::Drawn;
+                    P::Native
+                }
+                _ => P::Native,
+            }
+        };
+        fn set(menu: &mut crate::protocol::NativeMenu, to: P) {
+            menu.presentation = to;
+            for entry in &mut menu.entries {
+                if let crate::protocol::NativeMenuEntry::Submenu(sub) = entry {
+                    set(sub, to);
+                }
+            }
+        }
+        let mut menu = |menu: &mut crate::protocol::NativeMenu| {
+            let to = resolve(menu.presentation);
+            set(menu, to);
+        };
+        match mutation {
+            Mutation::SetMenuBar { menus: Some(menus) } => menus.iter_mut().for_each(&mut menu),
+            Mutation::ShowContextMenu { menu: m, .. } => menu(m),
+            Mutation::SetStatusItem {
+                item: Some(crate::protocol::NativeStatusItem { menu: Some(m), .. }),
+                ..
+            } => menu(m),
+            Mutation::SetToolbar {
+                toolbar: Some(toolbar),
+                ..
+            } => toolbar.overflow = resolve(toolbar.overflow),
+            _ => {}
+        }
+        if asked_drawn && !self.warned_drawn_menus {
+            self.warned_drawn_menus = true;
+            if cfg!(debug_assertions) {
+                eprintln!(
+                    "aluminium: a drawn menu needs `Capabilities::drawn_menus`, which this \
+                     backend does not declare; the menu is native"
+                );
+            }
+        }
+    }
+
+    /// Without `slider_step`: take a slider's `Step` out of `mutation` and
+    /// remember it. Whether anything of the mutation is left to send.
+    fn keep_step(&mut self, mutation: &mut Mutation) -> bool {
+        let apply = |at: &mut (f64, f64, f64), prop: &Prop| match prop {
+            Prop::Range { min, max } => (at.0, at.1) = (*min, *max),
+            Prop::Step(step) => at.2 = *step,
+            _ => {}
+        };
+        match mutation {
+            Mutation::Create {
+                id,
+                kind: WidgetKind::Slider,
+                props,
+                ..
+            } => {
+                let mut at = (0.0, 1.0, 0.0);
+                props.iter().for_each(|p| apply(&mut at, p));
+                props.retain(|p| !matches!(p, Prop::Step(_)));
+                self.core_stepped.insert(*id, at);
+            }
+            Mutation::SetProp { id, prop } => {
+                if let Some(at) = self.core_stepped.get_mut(id) {
+                    apply(at, prop);
+                    return !matches!(prop, Prop::Step(_));
+                }
+            }
+            Mutation::Destroy { id } => {
+                self.core_stepped.remove(id);
+            }
+            _ => {}
+        }
+        true
+    }
+
+    /// The value the app gets for `value` from widget `id`: on a step,
+    /// where the backend cannot keep a slider to its steps. A value off its
+    /// step puts the thumb on the step too, bound to a signal or not.
+    pub(crate) fn stepped(&mut self, id: WidgetId, value: f64) -> f64 {
+        let stepped = self.step_of(id, value);
+        if stepped != value {
+            self.mutations.push(Mutation::SetProp {
+                id,
+                prop: Prop::Value(stepped),
+            });
+        }
+        stepped
+    }
+
+    fn step_of(&self, id: WidgetId, value: f64) -> f64 {
+        match self.core_stepped.get(&id) {
+            Some(&(min, max, step)) => crate::protocol::snap_to_step(value, min, max, step),
+            None => value,
+        }
     }
 
     /// The native widgets of every open window in document order, grouped
@@ -1579,4 +1918,32 @@ pub(crate) fn clamp_radius(prop: Prop, frame: Option<&crate::protocol::Rect>) ->
         )),
         prop => prop,
     }
+}
+
+/// Keep each widget's last `SetFrame` of a batch, where it stands, and drop
+/// its earlier ones: a batch laid out more than once (a pane laid out again
+/// for the width it published, `UiCore::settle_widths`) sends a backend the
+/// settled frames only. The last one comes after the widget's `Create` and
+/// any move to another parent, as every one did.
+fn settled_frames_only(mutations: &mut Vec<Mutation>) {
+    let mut last: HashMap<WidgetId, usize> = HashMap::new();
+    let mut frames = 0;
+    for (i, m) in mutations.iter().enumerate() {
+        if let Mutation::SetFrame { id, .. } = m {
+            last.insert(*id, i);
+            frames += 1;
+        }
+    }
+    if frames == last.len() {
+        return;
+    }
+    let mut i = 0;
+    mutations.retain(|m| {
+        let keep = match m {
+            Mutation::SetFrame { id, .. } => last.get(id) == Some(&i),
+            _ => true,
+        };
+        i += 1;
+        keep
+    });
 }

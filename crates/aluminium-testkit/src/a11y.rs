@@ -79,6 +79,12 @@ pub const ROLES: &[RoleRow] = &[
         "Group of RadioButton",
         "RADIO_GROUP",
     ),
+    RoleRow::new(
+        "radio-button",
+        "AXRadioButton",
+        "RadioButton with SelectionItemPattern",
+        "RADIO_BUTTON",
+    ),
     RoleRow::new("slider", "AXSlider", "Slider", "SLIDER"),
     RoleRow::new(
         "progress",

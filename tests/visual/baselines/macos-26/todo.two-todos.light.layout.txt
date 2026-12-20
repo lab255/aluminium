@@ -1,0 +1,18 @@
+platform accent #007AFF
+window 1 "Todos" 400x520
+  Scroll #1 [0,0 400x520]
+    TextInput #2 "" [20,20 303x24] focused
+    Button #3 "Add" [331,20 49x24] disabled
+    Surface #4 [20,52 360x416]
+      Scroll #5 [0,0 360x416]
+        Surface #11 [2,2 356x28]
+          Label #12 "Buy milk" [8,6 278x16]
+          Checkbox #13 "Done" [294,6 54x16] unchecked
+        Surface #14 [2,30 356x28]
+          Label #15 "Walk" [8,6 278x16]
+          Checkbox #16 "Done" [294,6 54x16] unchecked
+      Image #6 [154,158 52x52] hidden
+      Label #7 "Nothing to Do" [125,216 110x20] hidden
+      Label #8 "Add a task above to get started." [81,242 198x16] hidden
+    Label #9 "2 todos left" [18,480 74x16]
+    Button #10 "Clear Completed" [254,476 126x24] disabled

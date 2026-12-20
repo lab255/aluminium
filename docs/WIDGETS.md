@@ -110,17 +110,58 @@ The callback runs exactly once, with the index of the chosen button in the
 order given, or `None` if the alert closed without one (also on a backend
 that cannot show alerts, after the current handler returns). An alert with
 no buttons gets a single default "OK". Several alerts in a window are shown
-one at a time, in order. Like the file dialogs, `show_alert` must
-be called while building a window or handling one of its events (a menu
-item's handler counts: it runs in the key window) and panics otherwise. If the
-window closes first, the callback is dropped without running.
-`.presentation(DialogPresentation::Sheet)` attaches the alert to the window.
+one at a time, in order. `show_alert` must be called while the app
+runs (from a window's content, a handler, an effect, a timer or `on_start`) and
+panics otherwise. While a window is being built, or
+handles one of its events (a menu item's handler counts: it runs in the key
+window), the alert belongs to that window; from a status item's menu,
+`on_start` or a timer it started it belongs to none. If its window closes
+first, the callback is dropped without running.
+
+By default an alert blocks what it is about: its window, or, when it was
+asked for with no window current (from a status item's menu, say), all of
+the app's windows. `.behavior(…)` chooses otherwise:
+
+| `AlertBehavior` | The user cannot use |
+|---|---|
+| `Block` (default) | the alert's window; with no window, every window |
+| `BlockApp` | every window of the app |
+| `NonBlocking` | nothing is blocked; the alert stays above its window, or above the app's windows, until it is answered |
+
+Status item menus keep working under all three.
+
+`.suppression(AlertSuppression::new("Don't ask again"))` adds the platform's
+own checkbox, under any behaviour. `show_alert_with_answer` reports it: its
+callback gets an `AlertAnswer { button, suppressed }`. Where the backend has
+no such checkbox (`Capabilities::alert_suppression`) the alert shows without
+it, and `suppressed` is what `checked` was.
+
+`.presentation(…)` chooses how the alert is drawn, and nothing else about
+it: `AlertPresentation::Auto`, the default, is the platform's own alert on
+macOS and GTK and one drawn inside the window on Windows; `Native` and
+`InWindow` ask for either. Only the Windows backend draws alerts in the
+window (`Capabilities::in_window_alerts`), as WinUI's `ContentDialog` in the
+window's light or dark look; elsewhere all three are the native alert.
 
 ## Menus
 
 `App::menu_bar` gives the app its menu bar. Without one, the platform's
 standard bar is used (on macOS: the app menu with Quit, Edit, Window and
-Help).
+Help). `App::standard_menu_bar(StandardMenuBar::None)` leaves that out, with
+its shortcuts (Command-Q and Command-W; Ctrl+Q and Ctrl+W elsewhere), and
+adds nothing to a bar of the app's own: then give the user another way to
+quit. Editing shortcuts in text fields always work.
+
+`App::menu_presentation(…)` chooses how the app's menus are drawn: the menu
+bar, context menus, status item menus and a toolbar's overflow menu.
+`MenuPresentation::Auto`, the default, is the platform's own menus on macOS
+and GTK and menus drawn in the app's theme on Windows; `Native` and `Drawn`
+ask for either. `MenuBar::presentation`, `Menu::presentation` and
+`Toolbar::overflow_presentation` override it for one bar, one menu (with its
+submenus) or one toolbar. Only the looks change: items, shortcuts and what
+assistive technology hears stay the same. **Not yet:** no backend draws
+menus (`Capabilities::drawn_menus`), so every menu is native for now, on
+Windows too.
 
 ```rust
 App::new()
@@ -269,7 +310,8 @@ All widgets except `Spacer` and `Dyn` have the style methods (`width`,
 `Column`, `Row` and `Surface` additionally have the container methods:
 `child`, `children` (any iterator of things that convert into a `View`:
 builders, strings or views), `gap`, `align` (cross-axis), `justify`
-(main-axis). `Scroll` does **not** — it takes exactly one content view in
+(main-axis). In Rust, `spacing` is another name for `gap`, on these and on
+every component that has either; the last one called wins. `Scroll` does **not** — it takes exactly one content view in
 its constructor.
 
 Every builder, virtual containers and `Spacer` included, has
@@ -422,6 +464,7 @@ TS: one overloaded factory — `Text('static')` or `Text(() => dynamic)`.
 | `min_lines(n)` | no | reserve at least `n` text line boxes |
 | `color(Rgba)` | no | TS `color('#rrggbb')` — 6-digit hex only, no alpha |
 | `wrap()` | no | allow multi-line word wrap |
+| `padding(p)` | no | space around the text; the label itself keeps its size inside it, and its baseline is still its text's. Earlier versions ignored it, so remove any inset you added to make up for that |
 | `align_text(TextAlign)` | no | `Start`/`Center`/`End`; TS `textAlign('start' \| 'center' \| 'end')` |
 
 Events: none.
@@ -654,8 +697,9 @@ Row(Text('Advanced options'), Spacer(), Switch().bind(advanced))
   .gap(8).align('center')
 ```
 
-Nothing measures a switch; its intrinsic size is a fixed 54×24 on every
-platform (the natural `NSSwitch` footprint). When the native control's own
+Nothing measures a native switch; its intrinsic size is a fixed 54×24 on
+every platform (the natural `NSSwitch` footprint). A themed one is as wide
+as the track its design kit draws, at least 24 tall. When the native control's own
 size differs from the frame, the backend may center it at its natural size
 rather than stretch it — AppKit does exactly that, since a stretched
 `NSSwitch` draws distorted.
@@ -675,8 +719,15 @@ Slider::new(min: f64, max: f64)   // horizontal, continuous; note f64
 |---|---|---|
 | `bind(Signal<f64>)` | yes | two-way |
 | `value(f)` | yes | `Fn() -> f64`. TS: `value(() => number)` |
-| `on_change(f)` | — | `Fn(f64)`, fires continuously during drag. TS: `onChange` |
+| `step(f64)` | no | the user can choose only `min`, every `step` from it, and `max`. Default `0.0`: every value. No TS builder yet |
+| `on_change(f)` | — | `Fn(f64)`, fires continuously during drag; with a step, once for each step. TS: `onChange` |
 | `enabled(v)` | either | `bool`, closure or signal |
+
+With a `step`, a drag goes to the nearest step, and an arrow key or an
+assistive app's increment to the next, on a native and on a themed slider
+alike; no tick marks are drawn. A value the app sets is shown as it is. Where
+the backend has no stepped slider (`Capabilities::slider_step`) the values
+are the same, but the thumb may rest between two steps.
 
 No `font_size` — a slider renders no text. Values are `f64`, unlike the
 `f32` used for all layout lengths.
@@ -1246,6 +1297,28 @@ Window::new("Library", || SafeArea::new(content()).into())
 
 * `WindowStyle::Plain | Unified | FullSizeContent`. A full-size-content
   window extends the content under the title bar.
+* `.activation(…)` chooses whether opening the window brings the app to the
+  front. `WindowActivation::Auto`, the default, does for the windows the app
+  launches with and for every window of an `Accessory` app (a menu-bar app),
+  but not for a window a regular app opens later, which may be in the
+  background. `Always` and `Never` override that for one window. Backends
+  without `Capabilities::window_activation` use `Auto`.
+* `.resizable(…)`, `.minimizable(…)`, `.zoomable(…)` and `.closable(…)`, all
+  `true` by default, say what the user can do to the window, by any means:
+  its edges and buttons, the menus, the keyboard, assistive technology. A
+  window that is not resizable opens at exactly its `size`, and cannot be
+  zoomed either. The app can always close a window itself. They are fixed
+  when the window opens: to keep a window open while it saves, answer
+  `on_close_requested` with `CloseDecision::Cancel` until it is done,
+  rather than making it not closable. Backends without `Capabilities::window_controls`
+  leave all four on.
+* `.placement(…)` chooses where the window opens: `WindowPlacement::Auto`,
+  the default, is the platform's choice; `Centered` and `At { x, y }` are
+  measured in the work area of the display holding the app's key window, or
+  of the primary display when there is none. A place partly off it is moved
+  back just inside. A frame saved under the window's
+  `.autosave(…)` name comes first. Backends without
+  `Capabilities::window_placement` use `Auto`.
 * `use_window_insets()` returns a reactive reader of the area the title bar
   covers. `SafeArea::new(child)` pads its child by those insets.
 * A toolbar item's `enabled` can be a signal. Disabled items do nothing.
@@ -1292,7 +1365,19 @@ Button::new("Info").focus_handle(&anchor).on_click(move || {
   first.
 * A `Popover` shows its content in a popover surface next to its anchor,
   flipping to the other side when there is no room. A click outside it,
-  Escape or `close()` dismisses it, and `on_dismiss` runs once.
+  Escape or `close()` dismisses it, and `on_dismiss` runs once. Its anchor
+  is placed where it is on screen, inside any scroll view. An anchor
+  scrolled out of view gets no popover: `show()` returns a closed handle,
+  nothing covers the window and `on_dismiss` does not run.
+* `.dismissal(…)`, on a `Popover` and a `Dialog`, chooses which of these the
+  user has. `Dismissal::OutsideOrEscape`, the default, is both;
+  `EscapeOnly` keeps it open under a click outside, for one with work in it;
+  `Explicit` leaves neither, so its own buttons, or `close()`, are the only
+  way out: give it one. A `Dialog` with `Explicit` and no action traps the
+  user, and debug builds say so once. The core cannot see what a popover's
+  content does, so for a popover with `Explicit` it says nothing: a button
+  in it that calls `close()` is yours to add. What does not dismiss a
+  panel does not reach the content beneath it either.
 * Call both while building a window or handling one of its events.
 
 ## Surface roles and icons
@@ -1328,6 +1413,18 @@ WebView::new("https://example.com")
   page loads in the same view.
 * `page.post_message(text)` calls `window.aluminium.onmessage` in the
   page; the page calls `window.aluminium.postMessage(text)` to send back.
+* `.on_load_failed(|failure| …)` hears of a page that could not be loaded,
+  with a typed `failure.reason` (`HostNotFound`, `Unreachable`, `TimedOut`,
+  `Certificate`, `ProcessEnded`, `EngineUnavailable`, `Other`), its `url`
+  and the engine's own words in `detail`. The page before it stays.
+  `page.reload()` tries again.
+* A page whose process ends (a crash) is loaded again by itself, up to three
+  times in a row; `.max_restarts(n)` chooses how often, `0` never. After that
+  the view is blank and `on_load_failed` runs with `ProcessEnded`.
+* It fills the space it is given, as a `Scroll` does: the width of its
+  column, and the height left to it when it grows (`.grow()`). Where
+  nothing gives it a height (a page that scrolls) it has its default one.
+  `.width(..)`, `.height(..)` and the minimums override either.
 * Without the capability, the URL is shown as text.
 
 ## LogView
@@ -1341,6 +1438,18 @@ log.append("server started\n");
 * Appends cross the protocol once. Text already shown is never resent.
 * The oldest lines beyond `max_lines` are dropped.
 * `follow_tail` keeps the end in view unless the user has scrolled up.
+* It fills the space it is given, as a `WebView` does, whatever is
+  appended to it; `.width(..)` and `.height(..)` override that.
+* Lines wrap at its width. `.wrap(false)` (`wrap: false` in the TypeScript
+  schema) keeps each on one line and scrolls sideways, for columns of
+  output. Set it when building the view: Win32 ignores a later change.
+* `log.sender()` is a `LogSender`, which is `Send` and `Clone`: append from
+  any thread, and the lines reach the view on the UI thread.
+
+```rust
+let sender = log.sender();
+std::thread::spawn(move || sender.append("from a worker\n"));
+```
 
 ## App-level operations
 

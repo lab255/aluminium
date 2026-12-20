@@ -136,12 +136,15 @@ pub(super) fn present(shared: &Rc<Shared>, request: DialogRequest) {
         if shared.state.borrow_mut().dialogs.remove(&id).is_none() {
             // Already completed: its window closed, or the backend shut
             // down, and the panel was cancelled and completed then.
+            super::alerts::pump_all(&shared);
             return;
         }
         dispatch(
             &shared,
             Event::FileDialogFinished(FileDialogResult::new(id, paths)),
         );
+        // `NonBlocking` alerts waited for it.
+        super::alerts::pump_all(&shared);
     };
     let one = |result: Result<gio::File, gtk4::glib::Error>| {
         result

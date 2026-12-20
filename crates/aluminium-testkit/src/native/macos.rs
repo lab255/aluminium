@@ -99,13 +99,24 @@ impl DriverHooks for MacosTestDriver {
             // observation, a message through the bridge's
             // `window.aluminium.postMessage`.
             Input::WebNavigate { id, url } => {
+                // Counted before the script, whose answer is pumped for.
+                let failed = self.web_view_failures_reported(*id);
+                let refused = self.web_view_navigations_refused(*id);
                 self.run_in_page(*id, &format!("location.href = {}", js_string(url)))?;
                 let target = url.clone();
                 let id = *id;
-                self.pump_until(WEB_SETTLE, |d| {
-                    d.web_view_url(id).as_deref() == Some(&target)
+                // Until the page has loaded, or its load has failed: WebKit
+                // shows the new URL as soon as the load starts, and a host
+                // that never resolves can take the resolver seconds to
+                // give up on (CI's does).
+                // A navigation the app refused ends it too: nothing loads.
+                let ended = self.pump_until(WEB_LOAD_WAIT, |d| {
+                    (d.web_view_url(id).as_deref() == Some(&target)
+                        && d.web_view_loading(id) == Some(false))
+                        || d.web_view_failures_reported(id) != failed
+                        || d.web_view_navigations_refused(id) != refused
                 });
-                Ok(())
+                web_load_ended(ended, id, &target)
             }
             Input::WebSetPageTitle { id, title } => {
                 self.run_in_page(*id, &format!("document.title = {}", js_string(title)))?;
@@ -135,6 +146,22 @@ impl DriverHooks for MacosTestDriver {
 
 /// How long a page event may take to reach the core.
 const WEB_SETTLE: Duration = Duration::from_millis(2000);
+
+/// How long a navigation may take to arrive or fail.
+const WEB_LOAD_WAIT: Duration = Duration::from_secs(20);
+
+/// The outcome of a navigation's wait: a load that neither ended, failed
+/// nor was refused in time is a failure of its own.
+fn web_load_ended(ended: bool, id: WidgetId, url: &str) -> Result<(), String> {
+    if ended {
+        Ok(())
+    } else {
+        Err(format!(
+            "the page in {id} neither loaded {url:?}, failed nor was refused in {} s",
+            WEB_LOAD_WAIT.as_secs()
+        ))
+    }
+}
 
 /// `text` as a JavaScript string literal (JSON's escaping is valid
 /// JavaScript).
@@ -209,11 +236,26 @@ pub fn launch(app: App) -> Result<NativeDriver, String> {
 /// user. Its frames differ from the headless reference's, so a target over
 /// it does not compare against a shadow (visual snapshots).
 pub fn launch_production(app: App) -> Result<NativeDriver, String> {
+    start_production(app, false)
+}
+
+/// [`launch_production`], made steady for a visual capture
+/// (`steady_for_capture`), with the lines recorded with each capture. The
+/// core's timers are held from before the app first runs, so none has
+/// ticked when the scene starts.
+pub fn launch_for_capture(app: App) -> Result<(NativeDriver, String), String> {
+    let mut native = start_production(app, true)?;
+    let lines = steady_for_capture(&mut native);
+    Ok((native, lines))
+}
+
+fn start_production(app: App, hold_timers: bool) -> Result<NativeDriver, String> {
     let mtm = MainThreadMarker::new().ok_or("AppKit must run on the main thread")?;
     // SAFETY: a constant of AppKit's.
     let aqua = NSAppearance::appearanceNamed(unsafe { NSAppearanceNameAqua });
     NSApplication::sharedApplication(mtm).setAppearance(aqua.as_deref());
     let mut driver = MacosTestDriver::new(app).map_err(|e| e.to_string())?;
+    driver.hold_timers(hold_timers);
     super::start_light!(driver);
     driver.pump(super::STARTUP);
     Ok(NativeDriver {
@@ -229,7 +271,7 @@ pub fn launch_production(app: App) -> Result<NativeDriver, String> {
 /// the theme's own accent. Returns the line recorded with each capture:
 /// the platform's accent, which native controls still draw with, so a
 /// runner with another accent shows up as a layout difference.
-pub fn steady_for_capture(native: &mut NativeDriver) -> String {
+fn steady_for_capture(native: &mut NativeDriver) -> String {
     let accent = native.driver.platform_environment().accent;
     let environment = super::steady_environment();
     native.driver.simulate_environment(Some(environment));
@@ -271,6 +313,10 @@ impl TestDriverExt for NativeDriver {
     /// menu open while a test goes on.
     fn context_menu_items(&self, window: WindowId) -> Option<Option<Vec<String>>> {
         Some(self.driver.held_context_menu_items(window))
+    }
+
+    fn wheel(&mut self, window: WindowId, at: (f32, f32), notches: i32) -> Result<(), String> {
+        self.driver.wheel(window, at, notches)
     }
 
     fn watch_context_menus(&mut self) -> Result<(), String> {
@@ -352,6 +398,22 @@ impl TestDriverExt for NativeDriver {
         #[allow(unused_imports)]
         use super::hooks::DriverHooks as _;
         self.driver.page_messages(id)
+    }
+
+    /// The failures the backend reported, waiting for a load to give up.
+    fn web_failures(
+        &mut self,
+        id: WidgetId,
+        at_least: u32,
+        timeout: std::time::Duration,
+    ) -> Option<u32> {
+        let driver = &mut self.driver;
+        driver.pump_until(timeout, |d| {
+            d.web_view_failures_reported(id).unwrap_or(0) >= at_least
+        });
+        // A failure more than asked for arrives too.
+        driver.pump(std::time::Duration::from_millis(200));
+        driver.web_view_failures_reported(id)
     }
 
     /// The URLs `OpenUrl` asked to open, as the driver recorded them
@@ -459,9 +521,13 @@ impl TestDriverExt for NativeDriver {
         }
     }
 
-    /// Run the real event loop for that long, so timers fire on their own.
+    /// Run the real event loop for that long, so timers fire on their own:
+    /// the one time they do in a capture (`steady_for_capture`).
     fn advance(&mut self, ms: u64) {
+        let held = self.driver.timers_held();
+        self.driver.hold_timers(false);
         self.driver.run_for(Duration::from_millis(ms));
+        self.driver.hold_timers(held);
     }
 
     /// Every widget whose `NSView` is in one of `windows`, parented to the
@@ -672,8 +738,9 @@ fn draw_sheet(
     let sheet_content = sheet.contentView().ok_or("the sheet has no content view")?;
     // SAFETY: `superview` is a weak property; the sheet is on screen.
     let frame_view = unsafe { sheet_content.superview() }.unwrap_or(sheet_content);
-    frame_view.displayIfNeeded();
-    let mut top = cache_display(&frame_view, frame_view.bounds())?;
+    let mut top = aluminium_macos::MacosTestDriver::without_glass(&frame_view, || {
+        cache_display(&frame_view, frame_view.bounds())
+    })?;
     // An alert's window is clear behind its material; the material's
     // opaque fallback is the window background, as under its parent.
     top.flatten_over(background_of(window));

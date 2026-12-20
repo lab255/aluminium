@@ -451,6 +451,7 @@ fn completing_an_alert_drops_its_callback_after_releasing_the_core() {
         core.handle_event(Event::AlertCompleted {
             id: alert,
             button: Some(0),
+            suppressed: false,
         })
     });
     assert!(dropped.get());
@@ -706,6 +707,7 @@ fn dropping_a_clone_of_the_core_leaves_the_session_running() {
     core.handle_event(Event::AlertCompleted {
         id: alert,
         button: Some(0),
+        suppressed: false,
     });
     assert_eq!(answer.get(), Some(0));
 }

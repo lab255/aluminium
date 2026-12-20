@@ -4,15 +4,17 @@ use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
-use aluminium_core::protocol::{Event, WindowId, WindowInsets, WindowStyle};
+use aluminium_core::protocol::{
+    Event, WindowActivation, WindowControls, WindowId, WindowInsets, WindowPlacement, WindowStyle,
+};
 
 use objc2::rc::Retained;
-use objc2::runtime::ProtocolObject;
-use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly, Message};
+use objc2::runtime::{AnyObject, ProtocolObject};
+use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly, Message};
 use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
-    NSBackingStoreType, NSColor, NSColorSpace, NSEvent, NSEventType, NSResponder, NSView, NSWindow,
-    NSWindowStyleMask, NSWindowTitleVisibility, NSWindowToolbarStyle,
+    NSBackingStoreType, NSColor, NSColorSpace, NSEvent, NSEventType, NSMenuItem, NSResponder,
+    NSView, NSWindow, NSWindowStyleMask, NSWindowTitleVisibility, NSWindowToolbarStyle,
 };
 use objc2_foundation::{NSArray, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
 
@@ -42,6 +44,13 @@ pub(super) struct WindowEntry {
     pub(super) sidebar: Option<super::sidebar::SidebarHost>,
     /// The name its frame is saved under; empty when it is not saved.
     pub(super) autosave: String,
+    /// Whether opening it activates the app.
+    pub(super) activation: WindowActivation,
+    /// Where to put it as it first shows: `Auto` once a saved frame has
+    /// been restored.
+    pub(super) placement: WindowPlacement,
+    /// A status item's popover panel (`status_popover.rs`).
+    pub(super) status_popover: Option<super::status_popover::StatusPopover>,
 }
 
 impl Shared {
@@ -125,6 +134,9 @@ impl Shared {
         window_style: WindowStyle,
         subtitle: &str,
         autosave_name: &str,
+        activation: WindowActivation,
+        controls: WindowControls,
+        placement: WindowPlacement,
     ) {
         let (mtm, delegate, autosave, cascade_from) = {
             let st = self.state.borrow();
@@ -139,15 +151,27 @@ impl Shared {
             NSPoint::new(0.0, 0.0),
             NSSize::new(f64::from(size.0), f64::from(size.1)),
         );
-        let mut style = NSWindowStyleMask::Titled
-            | NSWindowStyleMask::Closable
-            | NSWindowStyleMask::Miniaturizable
-            | NSWindowStyleMask::Resizable;
+        let popover_of = match placement {
+            WindowPlacement::StatusItem { id } => Some(id),
+            _ => None,
+        };
+        let mut style = super::window_controls::style_mask(controls);
         let full_size = window_style == WindowStyle::FullSizeContent;
         if transparent || full_size {
             style |= NSWindowStyleMask::FullSizeContentView;
         }
-        let window = AluWindow::create(mtm, Rc::downgrade(self), content_rect, style);
+        if popover_of.is_some() {
+            // No title bar: the core's popover surface is the whole panel.
+            style = NSWindowStyleMask::Borderless;
+        }
+        let window = AluWindow::create(
+            mtm,
+            Rc::downgrade(self),
+            content_rect,
+            style,
+            controls,
+            popover_of.is_some(),
+        );
         // SAFETY: Required for windows created outside a window controller so
         // that closing does not free the object behind our back.
         unsafe { window.setReleasedWhenClosed(false) };
@@ -161,6 +185,7 @@ impl Shared {
             window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
         }
         apply_window_style(&window, window_style);
+        super::window_controls::apply(&window, controls);
         if !subtitle.is_empty() {
             window.setSubtitle(&NSString::from_str(subtitle));
         }
@@ -187,6 +212,16 @@ impl Shared {
             other => aluminium_core::unhandled!("appkit", "WindowBackground", &other),
         }
         apply_window_appearance(&window, appearance);
+        let status_popover = popover_of.map(|item| {
+            super::status_popover::style(&window, title);
+            // The app the user is in, before showing the panel activates
+            // this one.
+            let current = objc2_app_kit::NSRunningApplication::currentApplication();
+            let previous = objc2_app_kit::NSWorkspace::sharedWorkspace()
+                .frontmostApplication()
+                .filter(|app| app.processIdentifier() != current.processIdentifier());
+            super::status_popover::StatusPopover { item, previous }
+        });
 
         // A flipped content view makes the core's y-down frames map directly
         // onto `setFrame:` with no coordinate conversion.
@@ -217,9 +252,14 @@ impl Shared {
             window.setFrameAutosaveName(&name) && window.setFrameUsingName(&name)
         };
         if restored {
-            clamp_to_min_content_size(&window, min_size);
+            if controls.resizable {
+                clamp_to_min_content_size(&window, min_size);
+            } else {
+                // Only its place: the size is the app's.
+                restore_content_size(&window, content_rect.size);
+            }
         }
-        let cascade_from = if restored {
+        let cascade_from = if restored || status_popover.is_some() {
             // Leave the user's frame alone and keep cascading from the
             // last placed window.
             cascade_from
@@ -250,11 +290,18 @@ impl Shared {
                 content_size: size,
                 toolbar: None,
                 sidebar: None,
+                activation,
+                placement: if restored {
+                    WindowPlacement::Auto
+                } else {
+                    placement
+                },
                 autosave: if autosave {
                     autosave_name.to_string()
                 } else {
                     String::new()
                 },
+                status_popover,
             },
         );
         // Shown after the whole batch so the first paint is fully laid out.
@@ -376,6 +423,10 @@ impl Shared {
         {
             self.state.borrow_mut().focused = None;
         }
+        let mut entry = entry;
+        if let Some(popover) = entry.status_popover.take() {
+            self.status_popover_closed(&entry.window, popover);
+        }
         // Detach first so closing produces no further delegate callbacks.
         entry.window.setDelegate(None);
         let editor = self
@@ -433,11 +484,18 @@ fn clamp_to_min_content_size(window: &NSWindow, min_size: (f32, f32)) {
     let content = window.contentRectForFrameRect(frame);
     let width = content.size.width.max(f64::from(min_size.0));
     let height = content.size.height.max(f64::from(min_size.1));
-    if width == content.size.width && height == content.size.height {
+    restore_content_size(window, NSSize::new(width, height));
+}
+
+/// Give a window whose frame was restored the content size `size`,
+/// keeping its top-left corner.
+fn restore_content_size(window: &NSWindow, size: NSSize) {
+    let frame = window.frame();
+    let content = window.contentRectForFrameRect(frame);
+    if content.size == size {
         return;
     }
-    let grown =
-        window.frameRectForContentRect(NSRect::new(content.origin, NSSize::new(width, height)));
+    let grown = window.frameRectForContentRect(NSRect::new(content.origin, size));
     // y-up: keep the top edge where it was.
     let top = frame.origin.y + frame.size.height;
     let origin = NSPoint::new(frame.origin.x, top - grown.size.height);
@@ -615,6 +673,8 @@ impl FlippedView {
 
 pub(super) struct AluWindowIvars {
     shared: Weak<Shared>,
+    /// What the user may do to the window (`window_controls.rs`).
+    controls: WindowControls,
     /// The last key-down this window dispatched, so the same event
     /// arriving again through another route (`performKeyEquivalent:`, then
     /// `sendEvent:`) goes straight to AppKit. Holding it keeps its address
@@ -628,6 +688,9 @@ pub(super) struct AluWindowIvars {
     /// The toolbar search field AppKit is revealing, if one is (see
     /// [`AluWindow::search_reveal_began`]).
     reveal: RefCell<Option<SearchReveal>>,
+    /// A status item's popover panel: borderless, yet it becomes key
+    /// (`status_popover.rs`).
+    popover: bool,
 }
 
 /// A toolbar search field `beginSearchInteraction` is bringing on screen.
@@ -677,6 +740,49 @@ define_class!(
             made
         }
 
+        // The zoom button, a double click on the title bar, the Zoom menu
+        // item and assistive apps all end here.
+        // SAFETY: as above.
+        #[unsafe(method(zoom:))]
+        fn zoom_window(&self, sender: Option<&AnyObject>) {
+            if self.ivars().controls.zoomable {
+                // SAFETY: the superclass implementation, same argument.
+                let _: () = unsafe { msg_send![super(self), zoom: sender] };
+            }
+        }
+
+        // SAFETY: as above.
+        #[unsafe(method(performZoom:))]
+        fn perform_zoom(&self, sender: Option<&AnyObject>) {
+            if self.ivars().controls.zoomable {
+                // SAFETY: the superclass implementation, same argument.
+                let _: () = unsafe { msg_send![super(self), performZoom: sender] };
+            } else {
+                objc2_app_kit::NSBeep(); // as `performClose:` refuses
+            }
+        }
+
+        // `performMiniaturize:` refuses by the style mask; this one, which
+        // an assistive app's "minimized" reaches, does not.
+        // SAFETY: as above.
+        #[unsafe(method(miniaturize:))]
+        fn miniaturize_window(&self, sender: Option<&AnyObject>) {
+            if self.ivars().controls.minimizable {
+                // SAFETY: the superclass implementation, same argument.
+                let _: () = unsafe { msg_send![super(self), miniaturize: sender] };
+            }
+        }
+
+        // SAFETY: as above.
+        #[unsafe(method(validateMenuItem:))]
+        fn validate_menu_item(&self, item: &NSMenuItem) -> bool {
+            if !self.ivars().controls.zoomable && item.action() == Some(sel!(performZoom:)) {
+                return false.into();
+            }
+            // SAFETY: the superclass implementation, same argument.
+            unsafe { msg_send![super(self), validateMenuItem: item] }
+        }
+
         // SAFETY: as above.
         #[unsafe(method(resignKeyWindow))]
         fn resign_key_window(&self) {
@@ -684,7 +790,31 @@ define_class!(
             let _: () = unsafe { msg_send![super(self), resignKeyWindow] };
             if let Some(shared) = self.ivars().shared.upgrade() {
                 shared.window_resigned_key(self);
+                if self.ivars().popover {
+                    shared.status_popover_resigned_key(self);
+                }
             }
+        }
+
+        // A borderless window cannot become key unless it says so.
+        // SAFETY: as above.
+        #[unsafe(method(canBecomeKeyWindow))]
+        fn can_become_key_window(&self) -> bool {
+            if self.ivars().popover {
+                return true.into();
+            }
+            // SAFETY: the superclass implementation takes no arguments.
+            unsafe { msg_send![super(self), canBecomeKeyWindow] }
+        }
+
+        // SAFETY: as above.
+        #[unsafe(method(canBecomeMainWindow))]
+        fn can_become_main_window(&self) -> bool {
+            if self.ivars().popover {
+                return false.into();
+            }
+            // SAFETY: the superclass implementation takes no arguments.
+            unsafe { msg_send![super(self), canBecomeMainWindow] }
         }
 
         // SAFETY: as above.
@@ -811,12 +941,16 @@ impl AluWindow {
         shared: Weak<Shared>,
         content_rect: NSRect,
         style: NSWindowStyleMask,
+        controls: WindowControls,
+        popover: bool,
     ) -> Retained<NSWindow> {
         let this = Self::alloc(mtm).set_ivars(AluWindowIvars {
             shared,
+            controls,
             seen: RefCell::new(None),
             responder_depth: Cell::new(0),
             reveal: RefCell::new(None),
+            popover,
         });
         // SAFETY: NSWindow's designated initializer; we disable
         // release-when-closed in `create_window` so the `Retained` we hold

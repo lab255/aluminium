@@ -418,12 +418,19 @@ mod imp {
                     }
                 }
                 // Whatever a child draws outside its frame is clipped: the
-                // frame is the contract, not a hint.
+                // frame is the contract, not a hint. A native popover's
+                // shadow and hairline are outside its frame by design (its
+                // own content is clipped to its outline).
+                let reach = if widget.has_css_class("alu-role-popover") {
+                    crate::linux::adw::POPOVER_REACH
+                } else {
+                    0.0
+                };
                 snapshot.push_clip(&graphene::Rect::new(
-                    frame.x,
-                    frame.y,
-                    frame.width.max(0.0),
-                    paint_height(&widget, frame.height.max(0.0)),
+                    frame.x - reach,
+                    frame.y - reach,
+                    frame.width.max(0.0) + 2.0 * reach,
+                    paint_height(&widget, frame.height.max(0.0)) + 2.0 * reach,
                 ));
                 obj.snapshot_child(&widget, snapshot);
                 snapshot.pop();

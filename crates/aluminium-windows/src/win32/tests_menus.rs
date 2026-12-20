@@ -15,9 +15,9 @@ use super::tests::{nth, serial, start, UiProbe, SETTLE};
 
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClientRect, GetMenu, GetMenuItemCount, GetMenuState, GetMenuStringW, GetSubMenu,
-    PostMessageW, SendMessageW, MF_BYPOSITION, MF_CHECKED, MF_GRAYED, SC_KEYMENU, WM_CLOSE,
-    WM_COMMAND, WM_CONTEXTMENU, WM_ENTERMENULOOP, WM_SYSCOMMAND,
+    GetClientRect, GetMenu, GetMenuItemCount, GetMenuItemID, GetMenuState, GetMenuStringW,
+    GetSubMenu, IsWindowVisible, PostMessageW, SendMessageW, MF_BYPOSITION, MF_CHECKED, MF_GRAYED,
+    SC_KEYMENU, WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_ENTERMENULOOP, WM_SYSCOMMAND,
 };
 
 type Log = Rc<RefCell<Vec<String>>>;
@@ -179,8 +179,8 @@ fn a_bar_choice_on_its_way_runs_the_item_chosen() {
     assert!(driver.take_error().is_none());
 }
 
-/// Every bar's command ids start at 1. A command posted with no menu open,
-/// as a script does, must not run the item that took its place either.
+/// A command posted with no menu open, as a script does, must not run the
+/// item that took its place either.
 #[test]
 fn a_command_of_an_old_bar_never_runs_an_item_of_the_new_one() {
     let _serial = serial();
@@ -191,11 +191,81 @@ fn a_command_of_an_old_bar_never_runs_an_item_of_the_new_one() {
     let hwnd = driver.window_hwnd(WindowId(1)).unwrap();
     set.set(false);
     // SAFETY: posting to a live window of this thread.
-    unsafe { PostMessageW(Some(hwnd), WM_COMMAND, WPARAM(1), LPARAM(0)) }.unwrap();
+    unsafe {
+        PostMessageW(
+            Some(hwnd),
+            WM_COMMAND,
+            WPARAM(usize::from(super::menus::FIRST_BAR_COMMAND)),
+            LPARAM(0),
+        )
+    }
+    .unwrap();
     driver.pump(SETTLE);
     assert!(!log.borrow().contains(&"Start".into()), "{:?}", log);
     assert_eq!(first_menu(&driver, WindowId(1)), ["Start"]);
     assert!(driver.take_error().is_none());
+}
+
+/// The same wherever the command stands to the messages of a release that
+/// was on its way already, for another change: it runs the item it was
+/// posted for or nothing.
+#[test]
+fn a_command_among_release_messages_never_runs_an_item_of_the_next_bar() {
+    use aluminium_core::protocol::{
+        MenuItemId, Mutation, NativeMenu, NativeMenuEntry, NativeMenuItem,
+    };
+    let _serial = serial();
+    for handled in 0..6 {
+        let log = Log::default();
+        let mut driver = start(server_app(&log, signal(true)));
+        let shared = driver.session().shared.clone();
+        let hwnd = driver.window_hwnd(WindowId(1)).unwrap();
+        let bar = |id, title: &str| {
+            let mut menu = NativeMenu::new("Server");
+            let item = NativeMenuItem::new(MenuItemId(id), title);
+            menu.entries.push(NativeMenuEntry::Item(item));
+            let menus = Some(vec![menu]);
+            Mutation::SetMenuBar { menus }
+        };
+        let command = || {
+            // SAFETY: plain queries on live menus.
+            unsafe { GetMenuItemID(GetSubMenu(GetMenu(hwnd), 0), 0) }
+        };
+        let (stop, start) = (9001, 9002);
+        super::menus::update_bar(&shared, bar(stop, "Stop"));
+        driver.pump(SETTLE);
+        assert_eq!(first_menu(&driver, WindowId(1)), ["Stop"]);
+        driver.take_events();
+        // A release is on its way, for a check mark.
+        super::menus::update_bar(
+            &shared,
+            Mutation::SetMenuItemState {
+                item: MenuItemId(stop),
+                enabled: true,
+                checked: Some(true),
+            },
+        );
+        for _ in 0..handled {
+            driver.pump(std::time::Duration::ZERO); // one message
+        }
+        let posted = command();
+        // SAFETY: posting to a live window of this thread.
+        unsafe { PostMessageW(Some(hwnd), WM_COMMAND, WPARAM(posted as usize), LPARAM(0)) }
+            .unwrap();
+        super::menus::update_bar(&shared, bar(start, "Start"));
+        driver.pump(SETTLE);
+        let ran: Vec<u64> = driver
+            .take_events()
+            .iter()
+            .filter_map(|event| match event {
+                Event::MenuAction { item, .. } => Some(item.0),
+                _ => None,
+            })
+            .collect();
+        assert!(!ran.contains(&start), "{handled} messages on: ran {ran:?}");
+        assert_eq!(first_menu(&driver, WindowId(1)), ["Start"]);
+        assert_ne!(command(), posted, "the next bar has other ids");
+    }
 }
 
 /// A control's posted notification is a `WM_COMMAND` too. One ahead of the
@@ -221,6 +291,37 @@ fn a_control_notification_ahead_of_a_bar_choice_changes_nothing() {
     driver.pump(SETTLE);
     assert_eq!(*log.borrow(), ["Stop"]);
     assert_eq!(first_menu(&driver, WindowId(1)), ["Start"]);
+}
+
+/// An app that changes its bar at every turn of the loop does not put the
+/// change off for as long as it keeps going.
+#[test]
+fn a_bar_that_changes_at_every_turn_still_changes() {
+    let _serial = serial();
+    let n = signal(0u32);
+    let mut driver = start(
+        App::new()
+            .window(Window::new("Menus", || Text::new("menus").into()).size(360.0, 220.0))
+            .menu_bar(move || {
+                let item = MenuItem::new(format!("Run {}", n.get()), || {});
+                MenuBar::new().menu(Menu::new("Server").item(item))
+            }),
+    );
+    let set = driver.core().handle().setter(&n);
+    let mut bars = first_menu(&driver, WindowId(1));
+    for i in 1..=100 {
+        set.set(i);
+        // One message.
+        driver.pump(std::time::Duration::ZERO);
+        bars.extend(first_menu(&driver, WindowId(1)));
+    }
+    bars.dedup();
+    // Every change adds messages faster than this loop takes them, so each
+    // release waits behind more than the one before.
+    assert!(bars.len() > 3, "the bars on screen: {bars:?}");
+    driver.pump(SETTLE);
+    assert_eq!(first_menu(&driver, WindowId(1)), ["Run 100"]);
+    assert!(driver.take_error().is_none());
 }
 
 /// Open the first menu of window 1's bar for real, run `meanwhile` on
@@ -631,4 +732,108 @@ fn a_disabled_context_menu_item_cannot_be_chosen() {
         .filter(|e| matches!(e, Event::ContextMenuClosed { id, .. } if *id == row))
         .count();
     assert_eq!(closed, 1, "{events:?}");
+}
+
+/// A held context menu is on screen when `pump` returns: its items can be
+/// read, and the next answer armed goes to it.
+#[test]
+fn a_held_context_menu_can_be_read_until_it_is_answered() {
+    let _serial = serial();
+    let log = Log::default();
+    let mut driver = start(context_app(log.clone(), 2));
+    let one = WindowId(1);
+    let row = nth(&driver, WidgetKind::Surface, 1);
+    let closed = |driver: &mut Win32TestDriver| {
+        driver
+            .take_events()
+            .into_iter()
+            .filter(|e| matches!(e, Event::ContextMenuClosed { .. }))
+            .count()
+    };
+    assert_eq!(driver.held_context_menu_items(one), None);
+    // An empty path names no item: it dismisses the menu, as `None` does.
+    for answer in [
+        Some(&["Open"][..]),
+        Some(&["More", "Delete"][..]),
+        Some(&[][..]),
+        None,
+    ] {
+        log.borrow_mut().clear();
+        driver.hold_next_context_menu();
+        right_click(&driver, row);
+        driver.pump(SETTLE);
+        for _ in 0..2 {
+            assert_eq!(
+                driver.held_context_menu_items(one).as_deref(),
+                Some(&["Open".to_string(), "More ▸".into(), "Disabled".into()][..]),
+                "{answer:?}"
+            );
+            driver.run_for(SETTLE);
+        }
+        let menu = driver.held_context_menu(one).expect("up");
+        // SAFETY: a plain query.
+        assert!(unsafe { IsWindowVisible(menu) }.as_bool(), "{answer:?}");
+        assert!(log.borrow().is_empty() && closed(&mut driver) == 0);
+        driver.respond_to_next_context_menu(answer);
+        driver.run_for(SETTLE * 4);
+        assert_eq!(driver.held_context_menu(one), None, "{answer:?}");
+        let expected: &[&str] = match answer {
+            Some(["Open"]) => &["open 1"],
+            Some([]) | None => &[],
+            Some(_) => &["delete 1"],
+        };
+        assert_eq!(*log.borrow(), expected, "{answer:?}");
+        // A choice reports its action instead.
+        let dismissed = usize::from(answer.is_none_or(|path| path.is_empty()));
+        assert_eq!(closed(&mut driver), dismissed, "{answer:?}");
+    }
+    assert!(driver.take_error().is_none());
+}
+
+/// A held context menu nobody answers ends with the driver, unreported, and
+/// the next driver's menus work.
+#[test]
+fn a_held_context_menu_ends_with_the_driver() {
+    let _serial = serial();
+    let log = Log::default();
+    let mut driver = start(context_app(log.clone(), 1));
+    driver.hold_next_context_menu();
+    right_click(&driver, nth(&driver, WidgetKind::Surface, 0));
+    driver.pump(SETTLE);
+    let menu = driver.held_context_menu(WindowId(1)).expect("up");
+    drop(driver);
+    // SAFETY: a plain query; any handle is accepted.
+    assert!(!unsafe { IsWindowVisible(menu) }.as_bool(), "left up");
+    assert!(log.borrow().is_empty());
+
+    let mut driver = start(context_app(log.clone(), 1));
+    driver.respond_to_next_context_menu(Some(&["Open"]));
+    right_click(&driver, nth(&driver, WidgetKind::Surface, 0));
+    driver.pump(SETTLE * 4);
+    assert_eq!(*log.borrow(), ["open 0"]);
+}
+
+/// An Escape (or a shifted Return) that nothing in the window takes goes on
+/// to the dialog manager, which sends `IDCANCEL` (`IDOK`) as a command:
+/// that is no bar item's (the second item used to be command 2, so Escape
+/// ran it).
+#[test]
+fn an_escape_nothing_takes_runs_no_menu_item() {
+    let _serial = serial();
+    let log = Log::default();
+    let mut driver = start(menu_app(log.clone(), signal(true), signal(false)));
+    driver
+        .key_press(WindowId(1), Key::Escape, Modifiers::NONE)
+        .unwrap();
+    driver
+        .key_press(WindowId(1), Key::Enter, Modifiers::SHIFT)
+        .unwrap();
+    driver.pump(SETTLE);
+    assert!(log.borrow().is_empty(), "no item ran: {:?}", log.borrow());
+    let events = driver.take_events();
+    assert!(
+        !events.iter().any(|e| matches!(e, Event::MenuAction { .. })),
+        "no menu action: {events:?}"
+    );
+    assert!(driver.take_error().is_none());
 }

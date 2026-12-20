@@ -212,7 +212,7 @@ pub(super) struct SurfaceViewIvars {
     focusable: Cell<bool>,
     hoverable: Cell<bool>,
     /// Whether the pointer is over it, and what was last reported: they
-    /// differ only under an app alert (`app_alert.rs`).
+    /// differ only under an alert that blocks its window (`app_alert.rs`).
     hovered: Cell<bool>,
     reported_hover: Cell<bool>,
     pressed: Cell<bool>,
@@ -311,10 +311,16 @@ define_class!(
         fn is_flipped(&self) -> bool { true }
 
         /// Layers keep the static colours they were given; resolve the
-        /// background and border again for the new appearance.
+        /// background, border and shadow again for the new appearance.
+        /// AppKit has also just set the layer's `shadowOpacity` to 0 (it
+        /// applies the view's own `shadow`, which is nil), so the shadow
+        /// is put back.
         #[unsafe(method(viewDidChangeEffectiveAppearance))]
         fn view_did_change_effective_appearance(&self) {
             let _: () = unsafe { msg_send![super(self), viewDidChangeEffectiveAppearance] };
+            if let (Some(_), Some(layer)) = (self.effective_shadow(), self.layer()) {
+                layer.setShadowOpacity(1.0);
+            }
             self.refresh_colors();
         }
 
@@ -649,6 +655,12 @@ impl SurfaceView {
 
     fn update_control(&self, f: impl FnOnce(&mut ControlState)) {
         f(&mut self.ivars().control.borrow_mut());
+        self.control_changed();
+    }
+
+    /// Tell assistive technology that the value a control's role reports
+    /// may have changed.
+    pub(super) fn control_changed(&self) {
         if self.has_control_role() {
             // SAFETY: posting a notification about this element, with an
             // AppKit notification constant, on the main thread.
@@ -676,7 +688,8 @@ impl SurfaceView {
     /// The value a themed control reports, by its role, as its native twin
     /// does: a checkbox or switch 1 or 0 (2 when mixed), a slider, spin
     /// button or progress indicator its number (none while indeterminate),
-    /// a pop-up button or radio group the selected item's text.
+    /// a radio button 1 while selected, a pop-up button or radio group the
+    /// selected item's text.
     pub(super) fn control_value(&self) -> Option<Retained<AnyObject>> {
         let control = self.ivars().control.borrow();
         match self.ivars().explicit_role.get()? {
@@ -692,6 +705,10 @@ impl SurfaceView {
             AccessibilityRole::Slider
             | AccessibilityRole::SpinButton
             | AccessibilityRole::ProgressIndicator => Some(NSNumber::new_f64(control.value).into()),
+            // As AppKit's own radio buttons and tabs report it.
+            AccessibilityRole::RadioButton => {
+                Some(NSNumber::new_i32(i32::from(self.isAccessibilitySelected())).into())
+            }
             AccessibilityRole::PopUpButton | AccessibilityRole::RadioGroup => {
                 let item = control.items.get(control.selected)?;
                 Some(NSString::from_str(item).into())
@@ -1166,7 +1183,7 @@ impl SurfaceView {
             return;
         }
         if let Some(shared) = self.ivars().shared.upgrade() {
-            if shared.refuse_under_app_alert() {
+            if shared.refuse_input(self.window()) {
                 return;
             }
             shared.dispatch(Event::Clicked {
@@ -1175,13 +1192,13 @@ impl SurfaceView {
         }
     }
 
-    /// The pointer came or went. Under an app alert the report waits until
-    /// the alert is gone.
+    /// The pointer came or went. Under an alert that blocks the window the
+    /// report waits until the alert is gone.
     pub(super) fn dispatch_hover(&self, hovered: bool) {
         self.ivars().hovered.set(hovered);
         if self.ivars().hoverable.get() {
             if let Some(shared) = self.ivars().shared.upgrade() {
-                if shared.state.borrow().app_alert.is_some() {
+                if shared.is_blocked(self.window()) {
                     return;
                 }
                 self.ivars().reported_hover.set(hovered);
@@ -1193,7 +1210,7 @@ impl SurfaceView {
         }
     }
 
-    /// Report the hover state if an app alert kept a change of it back.
+    /// Report the hover state if an alert kept a change of it back.
     pub(super) fn report_hover(&self) {
         let hovered = self.ivars().hovered.get();
         if hovered != self.ivars().reported_hover.get() {

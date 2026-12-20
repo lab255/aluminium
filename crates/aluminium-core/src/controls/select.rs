@@ -43,7 +43,8 @@ pub(super) fn from_element(mut el: Element) -> View {
 fn build(props: SelectProps, events: ChoiceEvents, mut common: Common) -> View {
     let theme = use_theme();
     let enabled = reader(props.enabled);
-    let machine = Machine::new(enabled.clone());
+    let machine = Machine::new(enabled);
+    let gate = machine.enabled.clone();
     let choice = Choice::new(props.items, props.selected, events);
     let m = machine.clone();
     let painter = Painter {
@@ -86,7 +87,8 @@ fn build(props: SelectProps, events: ChoiceEvents, mut common: Common) -> View {
         };
         let y = super::frame_of(widget).map_or(0.0, |f| f.height);
         let choice = open_choice.clone();
-        let enabled = enabled.clone();
+        // The section's gate as well as its own (review r1 #2).
+        let enabled = gate.clone();
         let source = crate::view::presentation::ContextMenuSource {
             build: Rc::new(move || {
                 let items = (choice.items)();

@@ -413,9 +413,11 @@ fn native_exceptions_are_explicit_and_only_for_the_platform_preset() {
         ColorToken::SecondaryLabel,
         ColorToken::WindowBackground
     ));
-    let kit = DesignKit::new("System accent")
-        .accent(Accent::System)
-        .build();
+    // Built for Linux whatever the host: the kit is compared with
+    // Adwaita's pair and checked as Linux (on Windows a system-accent kit
+    // takes the system's text-on-accent colour instead).
+    let system_accent = DesignKit::new("System accent").accent(Accent::System);
+    let kit = system_accent.build_for(Platform::Linux);
     assert_eq!(
         Color::Token(ColorToken::OnAccent).terminal(&kit, false),
         Color::Token(ColorToken::OnAccent).terminal(&Theme::adwaita(), false),
@@ -427,6 +429,16 @@ fn native_exceptions_are_explicit_and_only_for_the_platform_preset() {
         .issues
         .iter()
         .any(|i| i.foreground == ColorToken::OnAccent && i.background == ColorToken::Accent));
+    // And on every platform, its own: a kit never claims its preset's
+    // exceptions, whatever colours it shares with the preset.
+    for platform in [Platform::MacOS, Platform::Linux, Platform::Windows] {
+        let report = system_accent.build_for(platform).contrast_report(platform);
+        assert!(
+            report.native_exceptions.is_empty(),
+            "{platform:?}: {:?}",
+            report.native_exceptions
+        );
+    }
 }
 
 /// The contrast check composites translucent colours before measuring, so
@@ -701,9 +713,12 @@ mod serialisation {
 }
 
 /// Review finding: `validate()` names a failing pair itself (not only
-/// `Theme::contrast_issues`). A system accent is a real case: white on
-/// Windows' high-contrast accent (Aquatic's #8EE3F0) is 1.46:1, and a kit
-/// cannot know the platform's foreground for it until the protocol has one.
+/// `Theme::contrast_issues`). A system accent is a real case: the kit's
+/// light-mode link colours are tuned for a light window, so on Windows'
+/// high-contrast (Aquatic, dark) window the system link colour beside them
+/// is 1.33:1. Text on the system accent used to be the other case (white on
+/// Aquatic's #8EE3F0, 1.46:1); on Windows the kit now takes the platform's
+/// text-on-accent colour (R5-W10), so that pair passes.
 #[test]
 fn validate_reports_a_failing_pair_of_a_system_accent_kit() {
     let kit = DesignKit::aluminium().accent(Accent::System);
@@ -712,18 +727,24 @@ fn validate_reports_a_failing_pair_of_a_system_accent_kit() {
         .iter()
         .find_map(|w| match w {
             KitWarning::Contrast(i)
-                if i.foreground == ColorToken::OnAccent && i.background == ColorToken::Accent =>
+                if i.foreground == ColorToken::Link
+                    && i.background == ColorToken::WindowBackground =>
             {
                 Some(*i)
             }
             _ => None,
         })
-        .unwrap_or_else(|| panic!("no OnAccent on Accent warning: {warnings:?}"));
+        .unwrap_or_else(|| panic!("no Link on WindowBackground warning: {warnings:?}"));
     assert!(issue.high_contrast);
-    assert!((issue.ratio - 1.46).abs() < 0.01, "{issue}");
+    assert!((issue.ratio - 1.33).abs() < 0.01, "{issue}");
     assert!(
         issue.native_exception.is_none(),
         "kits never get exceptions"
+    );
+    assert!(
+        !warnings.iter().any(|w| matches!(w, KitWarning::Contrast(i)
+            if i.foreground == ColorToken::OnAccent && i.background == ColorToken::Accent)),
+        "text on the system accent is the platform's: {warnings:?}"
     );
     // The same kit with its own accent passes.
     let seeded = DesignKit::aluminium().validate_for(Platform::Windows);
@@ -872,4 +893,117 @@ fn a_native_exception_needs_the_presets_composited_colours() {
     assert!((issue.ratio - 1.0).abs() < 0.01, "{issue}");
     assert!(issue.native_exception.is_none());
     assert!(!report.native_exceptions.iter().any(|i| pair(&i)));
+}
+
+// R5-W10: high contrast must not lower contrast on Windows when the app
+// (or a test driver) asks for it with no system contrast theme shown.
+
+#[test]
+fn windows_high_contrast_is_also_checked_without_a_contrast_theme() {
+    // Text on the accent mapped to the window colour: readable on a
+    // contrast theme's Highlight (Aquatic), 4.0:1 on the user's accent.
+    let theme = Theme::fluent().with_high_contrast_color(
+        ColorToken::OnAccent,
+        Color::System(crate::protocol::SystemColor::WindowBackground),
+    );
+    let issues = theme.contrast_issues(Platform::Windows);
+    assert!(
+        issues.iter().any(|i| i.foreground == ColorToken::OnAccent
+            && i.background == ColorToken::Accent
+            && i.high_contrast
+            && !i.system_contrast),
+        "{issues:?}"
+    );
+    assert!(
+        !issues
+            .iter()
+            .any(|i| i.foreground == ColorToken::OnAccent && i.system_contrast),
+        "a contrast theme pairs it fine: {issues:?}"
+    );
+    // The other platforms have one high-contrast model.
+    assert!(theme
+        .contrast_report(Platform::MacOS)
+        .issues
+        .iter()
+        .chain(&theme.contrast_report(Platform::MacOS).native_exceptions)
+        .all(|i| !i.high_contrast || i.system_contrast));
+}
+
+/// The selection pill takes the text colour on the selection under high
+/// contrast, so the checker holds that pair: a theme that puts the plain
+/// text colour there (the pill's colour before R5-W10's fix, about 2.4:1 on
+/// the dark accent shade) is reported on Windows without a contrast theme.
+/// The Fluent preset's own pair passes in every model.
+#[test]
+fn the_selection_pill_pair_is_checked_at_high_contrast() {
+    let pair = |theme: &Theme| {
+        theme
+            .contrast_issues(Platform::Windows)
+            .into_iter()
+            .filter(|i| {
+                i.foreground == ColorToken::SelectedLabel
+                    && i.background == ColorToken::SelectedBackground
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(pair(&Theme::fluent()), vec![]);
+    let plain = Theme::fluent().with_high_contrast_color(
+        ColorToken::SelectedLabel,
+        Color::System(crate::protocol::SystemColor::Label),
+    );
+    let issues = pair(&plain);
+    assert!(
+        issues.iter().any(|i| i.high_contrast && !i.system_contrast),
+        "{issues:?}"
+    );
+}
+
+#[test]
+fn fluent_text_on_accent_and_selection_stays_the_systems_at_high_contrast() {
+    use crate::protocol::SystemColor;
+    let theme = Theme::fluent().with_contrast(crate::theme::Contrast::High);
+    for (token, system) in [
+        (ColorToken::OnAccent, SystemColor::TextOnAccent),
+        (ColorToken::SelectedLabel, SystemColor::SelectedContentText),
+    ] {
+        for appearance in [Appearance::Light, Appearance::Dark] {
+            assert_eq!(
+                Color::Token(token).resolve_at(&theme, appearance, true),
+                crate::protocol::ColorValue::System(system),
+                "{token:?} {appearance:?}"
+            );
+        }
+    }
+}
+
+/// Wave 5 R5-W19: placeholder text is checked on the field it sits in, at
+/// 4.5:1. Comctl32's fixed cue-banner grey (#575757), measured at 1.6:1 to
+/// 1.9:1 on Windows' dark fields, is reported; Fluent's own placeholder
+/// (`TextFillColorSecondary`, `GrayText` in a contrast theme) passes in
+/// light, dark and high contrast.
+#[test]
+fn a_placeholder_that_fades_into_its_field_is_reported() {
+    let pair = |theme: &Theme| -> Vec<_> {
+        theme
+            .contrast_issues(Platform::Windows)
+            .into_iter()
+            .filter(|i| {
+                i.foreground == ColorToken::Placeholder
+                    && i.background == ColorToken::ControlBackground
+            })
+            .collect()
+    };
+    assert_eq!(pair(&Theme::fluent()), vec![]);
+    let grey = Theme::fluent().with_color(ColorToken::Placeholder, Rgba::rgb(87, 87, 87));
+    let issues = pair(&grey);
+    assert!(
+        issues
+            .iter()
+            .any(|i| i.appearance == Appearance::Dark && !i.high_contrast && i.ratio < 2.0),
+        "{issues:?}"
+    );
+    assert!(
+        issues.iter().any(|i| i.high_contrast),
+        "and under high contrast: {issues:?}"
+    );
 }

@@ -361,6 +361,8 @@ mod style {
                 justify: c.justify.map(from_align),
                 behind: c.behind,
             }),
+            // The grid that read it cleared it: it is never on a node.
+            shares_cell: false,
             grid_floor: s.grid_floor.map(|[leave, less]| GridFloor { leave, less }),
         }))
     }
@@ -671,7 +673,7 @@ mod tests {
                     Op::RemoveNode { id: NodeId(300) },
                 ])
                 .unwrap(),
-                "0b030001030301020004ac02",
+                "0f030001030301020004ac02",
             ),
             // SetProp(1) id 2, Prop::Text(0) "hi"; Listen(5) mask 1.
             (
@@ -686,7 +688,7 @@ mod tests {
                     },
                 ])
                 .unwrap(),
-                "0b02010200026869050201",
+                "0f02010200026869050201",
             ),
             // SetText(10) id 7 "a" seq 3.
             (
@@ -696,7 +698,7 @@ mod tests {
                     seq: 3,
                 })
                 .unwrap(),
-                "0b0a07016103",
+                "0f0a07016103",
             ),
             // AppEvent::Node(0) id 3 seq 0 Clicked(0); Timer(2) 9.
             (
@@ -709,7 +711,7 @@ mod tests {
                     AppEvent::Timer { id: 9 },
                 ])
                 .unwrap(),
-                "0b02000300000209",
+                "0f02000300000209",
             ),
             // AppEvent::Rejected(3), OpError::UnknownNode(0) 4.
             (
@@ -717,16 +719,16 @@ mod tests {
                     error: OpError::UnknownNode(NodeId(4)),
                 })
                 .unwrap(),
-                "0b030004",
+                "0f030004",
             ),
             // Mutation::Destroy(6) 5; Event::Clicked(2) 5.
             (
                 encode(&Mutation::Destroy { id: WidgetId(5) }).unwrap(),
-                "0b0605",
+                "0f0605",
             ),
             (
                 encode(&Event::Clicked { id: WidgetId(5) }).unwrap(),
-                "0b0205",
+                "0f0205",
             ),
         ];
         for (bytes, want) in cases {
@@ -748,7 +750,7 @@ mod tests {
                     kind: NodeKind::Composite(button),
                 })
                 .unwrap(),
-                "0b00011491b5a09c03",
+                "0f00011491b5a09c03",
             ),
             // SetCompositeProp(12) id 1 "label" Value::Text(4) "Go";
             // InsertSlotChild(13) 1 "control" 2 None; SetTheme(14)
@@ -772,7 +774,7 @@ mod tests {
                     },
                 ])
                 .unwrap(),
-                "0b030c01056c6162656c0402476f0d0107636f6e74726f6c02000e02010201",
+                "0f030c01056c6162656c0402476f0d0107636f6e74726f6c02000e02010201",
             ),
             // Value::Color(5) Token(1) "Accent"; Value::Length(6)
             // Space(1) "Control" 2.0.
@@ -782,7 +784,7 @@ mod tests {
                     Value::Length(LengthSpec::Space("Control".into(), 2.0)),
                 ])
                 .unwrap(),
-                "0b02050106416363656e74060107436f6e74726f6c00000040",
+                "0f02050106416363656e74060107436f6e74726f6c00000040",
             ),
             // AppEvent::Node(0) id 1 seq 0 Invoked(9).
             (
@@ -792,7 +794,7 @@ mod tests {
                     kind: NodeEventKind::Invoked,
                 })
                 .unwrap(),
-                "0b00010009",
+                "0f00010009",
             ),
         ];
         for (bytes, want) in cases {
@@ -857,7 +859,7 @@ mod tests {
         // semantics, all None.
         assert_eq!(
             hex(&encode(&full_style()).unwrap()),
-            "0b0100002041020000484200010000803f020000c84201000000400000803f\
+            "0f0100002041020000484200010000803f020000c84201000000400000803f\
              00000000020000c8410000803f0000004000004040000080400000a0400000\
              c0400000e04000000041000010410103010501010100005041010101ff0080\
              ff01010000000000"
@@ -881,12 +883,241 @@ mod tests {
         let want: Vec<String> = (0..6)
             .map(|tag| {
                 format!(
-                    "0b000000000000000000000000803f00000000000000000000000000000000\
+                    "0f000000000000000000000000803f00000000000000000000000000000000\
                      0000000000000000000000000000000000000000000001{tag:02x}000000000000000100000000"
                 )
             })
             .collect();
         assert_eq!(tags, want);
+    }
+
+    /// A menu presentation from a newer peer is not refused: it reads as
+    /// `Unknown`, which a backend takes as `Auto`.
+    #[test]
+    fn an_unknown_menu_presentation_decodes_and_reads_as_auto() {
+        use crate::protocol::*;
+        let menu: NativeMenu =
+            decode(&[PROTOCOL_VERSION as u8, 0, 0, 0, 7]).expect("a later presentation");
+        assert_eq!(menu.presentation, MenuPresentation::Unknown);
+        assert_eq!(menu.presentation.known(), MenuPresentation::Auto);
+        let toolbar: NativeToolbar =
+            decode(&[PROTOCOL_VERSION as u8, 0, 200, 1]).expect("a later presentation");
+        assert_eq!(toolbar.overflow.known(), MenuPresentation::Auto);
+    }
+
+    /// Version 15: a scroll bar presentation this build does not know
+    /// decodes, and reads as `Auto`.
+    #[test]
+    fn an_unknown_scroll_bar_presentation_decodes_and_reads_as_auto() {
+        use crate::protocol::*;
+        // SetProp-free: the prop alone, ScrollBars(67 = 0x43), variant 9.
+        let prop: Prop = decode(&[PROTOCOL_VERSION as u8, 67, 9]).expect("a later presentation");
+        assert_eq!(prop, Prop::ScrollBars(ScrollBars::Unknown));
+        assert_eq!(ScrollBars::of(&[prop]), ScrollBars::Auto);
+        assert_eq!(
+            hex(&encode(&Prop::ScrollBars(ScrollBars::Classic)).unwrap()),
+            "0f4302"
+        );
+    }
+
+    /// Version 13's families: window controls and placement, alert
+    /// presentation and suppression, web view failures, the standard menu
+    /// bar, and the two props.
+    #[test]
+    fn typed_override_golden_bytes() {
+        use crate::protocol::*;
+        let cases: Vec<(Vec<u8>, &str)> = vec![
+            // Four bools: resizable, minimizable, zoomable, closable.
+            (
+                encode(&WindowControls::ALL.resizable(false).closable(false)).unwrap(),
+                "0f00010100",
+            ),
+            (encode(&WindowPlacement::Centered).unwrap(), "0f01"),
+            // At(2), then x 1.0 and y -2.0 as f32.
+            (
+                encode(&WindowPlacement::At { x: 1.0, y: -2.0 }).unwrap(),
+                "0f020000803f000000c0",
+            ),
+            // ShowAlert: id 1, window 2, style 0, "a", "", no buttons,
+            // Block(0), InWindow(2), Some "b" checked.
+            (
+                encode(&Mutation::ShowAlert {
+                    id: 1,
+                    window: WindowId(2),
+                    style: AlertStyle::Informational,
+                    title: "a".into(),
+                    message: String::new(),
+                    buttons: Vec::new(),
+                    behavior: AlertBehavior::Block,
+                    presentation: AlertPresentation::InWindow,
+                    suppression: Some(AlertSuppression::new("b").checked(true)),
+                })
+                .unwrap(),
+                "0f1301020001610000000201016201",
+            ),
+            // ShowAppAlert(37 = 0x25): the same, with no window nor
+            // presentation.
+            (
+                encode(&Mutation::ShowAppAlert {
+                    id: 1,
+                    style: AlertStyle::Informational,
+                    title: "a".into(),
+                    message: String::new(),
+                    buttons: Vec::new(),
+                    behavior: AlertBehavior::Block,
+                    suppression: Some(AlertSuppression::new("b")),
+                })
+                .unwrap(),
+                "0f250100016100000001016200",
+            ),
+            // AlertCompleted(20 = 0x14): id 1, button Some(0), suppressed.
+            (
+                encode(&Event::AlertCompleted {
+                    id: 1,
+                    button: Some(0),
+                    suppressed: true,
+                })
+                .unwrap(),
+                "0f1401010001",
+            ),
+            // ReloadWebView(38 = 0x26) 5; SetStandardMenuBar(39) None(1).
+            (
+                encode(&vec![
+                    Mutation::ReloadWebView { id: WidgetId(5) },
+                    Mutation::SetStandardMenuBar {
+                        bar: StandardMenuBar::None,
+                    },
+                ])
+                .unwrap(),
+                "0f0226052701",
+            ),
+            // WebViewLoadFailed(38): widget 5, "u", ProcessEnded(4), "d".
+            (
+                encode(&Event::WebViewLoadFailed(
+                    WebViewFailure::new(WidgetId(5), "u", WebViewFailureReason::ProcessEnded)
+                        .detail("d"),
+                ))
+                .unwrap(),
+                "0f26050175040164",
+            ),
+            // NodeEventKind::LoadFailed(17 = 0x11): "u", Certificate(3), "".
+            (
+                encode(&NodeEventKind::LoadFailed {
+                    url: "u".into(),
+                    reason: WebViewFailureReason::Certificate,
+                    detail: String::new(),
+                })
+                .unwrap(),
+                "0f1101750300",
+            ),
+            // MaxRestarts(66 = 0x42) 300 (varint ac 02).
+            (encode(&Prop::MaxRestarts(300)).unwrap(), "0f42ac02"),
+            // A context menu "", no entries, no role, Drawn(1).
+            (
+                encode(&{
+                    let mut menu = NativeMenu::new("");
+                    menu.presentation = MenuPresentation::Drawn;
+                    menu
+                })
+                .unwrap(),
+                "0f00000001",
+            ),
+            // A toolbar: no items, overflow Native(2).
+            (
+                encode(&{
+                    let mut toolbar = NativeToolbar::new(Vec::new());
+                    toolbar.overflow = MenuPresentation::Native;
+                    toolbar
+                })
+                .unwrap(),
+                "0f0002",
+            ),
+        ];
+        let got: Vec<String> = cases.iter().map(|(bytes, _)| hex(bytes)).collect();
+        let want: Vec<&str> = cases.iter().map(|(_, want)| *want).collect();
+        assert_eq!(got, want);
+    }
+
+    /// A message of version 12, whose alerts and windows are shorter, is
+    /// refused by its version, in both directions.
+    #[test]
+    fn a_version_12_message_is_refused() {
+        let refused = WireError::Version { found: 12 };
+        let open = Op::OpenWindow {
+            window: WindowId(1),
+            options: WindowOptions::new("Old client"),
+            root: NodeId(1),
+        };
+        let mut old = encode(&vec![open]).unwrap();
+        old[0] = 12;
+        assert_eq!(decode::<Vec<Op>>(&old), Err(refused.clone()));
+        // AlertCompleted as version 12 had it: id 1, button Some(0).
+        let old = [12, 0x14, 1, 1, 0];
+        assert_eq!(decode::<Event>(&old), Err(refused));
+        // Even under the current version's number its bytes are not
+        // misread.
+        let old = [PROTOCOL_VERSION as u8, 0x14, 1, 1, 0];
+        assert!(matches!(
+            decode::<Event>(&old),
+            Err(WireError::Malformed(_))
+        ));
+    }
+
+    /// Version 14's addition: a window hanging from a status item.
+    #[test]
+    fn status_item_popover_golden_bytes() {
+        use crate::protocol::*;
+        // StatusItem(3), then the item's id 5 as a varint.
+        assert_eq!(
+            hex(&encode(&WindowPlacement::StatusItem {
+                id: StatusItemId(5)
+            })
+            .unwrap()),
+            "0f0305"
+        );
+        let mut options = WindowOptions::new("");
+        options.placement = WindowPlacement::StatusItem {
+            id: StatusItemId(300),
+        };
+        let bytes = encode(&options).unwrap();
+        assert_eq!(
+            hex(&bytes[bytes.len() - 3..]),
+            "03ac02",
+            "the window's options end with the placement"
+        );
+        assert_eq!(decode::<WindowOptions>(&bytes).unwrap(), options);
+    }
+
+    /// `Event::ToolbarOverflowShown` (39), appended in version 14: the
+    /// window's id as a varint, then the flag.
+    #[test]
+    fn toolbar_overflow_shown_golden_bytes() {
+        use crate::protocol::*;
+        let event = Event::ToolbarOverflowShown {
+            window: WindowId(300),
+            open: true,
+        };
+        let bytes = encode(&event).unwrap();
+        assert_eq!(hex(&bytes), "0f27ac0201");
+        assert_eq!(decode::<Event>(&bytes).unwrap(), event);
+    }
+
+    /// A message of version 13, which had no status item placement, is
+    /// refused by its version, in both directions.
+    #[test]
+    fn a_version_13_message_is_refused() {
+        let refused = WireError::Version { found: 13 };
+        let open = Op::OpenWindow {
+            window: WindowId(1),
+            options: WindowOptions::new("Old client"),
+            root: NodeId(1),
+        };
+        let mut old = encode(&vec![open]).unwrap();
+        old[0] = 13;
+        assert_eq!(decode::<Vec<Op>>(&old), Err(refused.clone()));
+        let mut old = encode(&Event::Clicked { id: WidgetId(5) }).unwrap();
+        old[0] = 13;
+        assert_eq!(decode::<Event>(&old), Err(refused));
     }
 
     /// The format is unreleased, so `TextEdit::cancelled` did not bump
@@ -1116,6 +1347,7 @@ mod tests {
                 .map(Box::new),
                 semantics: self.bool().then(|| {
                     Box::new(LayoutSemantics {
+                        shares_cell: false,
                         alignment_rects: self.bool(),
                         grid: self.bool().then(|| GridTemplate {
                             columns: (0..self.below(4))
@@ -1330,7 +1562,7 @@ mod tests {
                 0 => AppEvent::Node {
                     id: self.node(),
                     seq: self.next(),
-                    kind: match self.below(17) {
+                    kind: match self.below(18) {
                         0 => NodeEventKind::Clicked,
                         1 => NodeEventKind::TextChanged {
                             text: self.string(),
@@ -1361,7 +1593,12 @@ mod tests {
                         )),
                         14 => NodeEventKind::Navigated(self.string()),
                         15 => NodeEventKind::TitleChanged(self.string()),
-                        _ => NodeEventKind::Message(self.string()),
+                        16 => NodeEventKind::Message(self.string()),
+                        _ => NodeEventKind::LoadFailed {
+                            url: self.string(),
+                            reason: crate::protocol::WebViewFailureReason::TimedOut,
+                            detail: self.string(),
+                        },
                     },
                 },
                 1 => AppEvent::Window {

@@ -28,9 +28,9 @@
 
 use aluminium::components::layout::{ControlSizeScope, Grid, GridColumn, GridItem, PageWidth};
 use aluminium::components::shell::{
-    Alert, AlertAction, Command, CommandButton, CommandGroup, CommandMenu, Commands, Dialog,
-    Inspector, NavigationSplit, Sidebar, SidebarItem, SidebarSection, StatusBar, Tab, Tabs, Toast,
-    Toolbar as ShellToolbar, ToolbarItem as ShellToolbarItem,
+    use_pane_width, Alert, AlertAction, Command, CommandButton, CommandGroup, CommandMenu,
+    Commands, Dialog, Inspector, NavigationSplit, Sidebar, SidebarItem, SidebarSection, StatusBar,
+    Tab, Tabs, Toast, Toolbar as ShellToolbar, ToolbarItem as ShellToolbarItem,
 };
 use aluminium::controls::{SearchField, Segmented};
 use aluminium::prelude::*;
@@ -424,7 +424,8 @@ pub fn page(gallery: Gallery, destination: Destination) -> View {
     // title's heading carries a polish tag, and its label's 2pt alignment
     // inset then reads as an off-scale inset (core layout, alignment
     // rects): switch once that is fixed.
-    let mut page = Page::new().width(width).child(
+    // Sections a group gap apart, as a settings page's (R5-W16).
+    let mut page = Page::new().width(width).gap(Space::Group).child(
         Text::new(destination.title())
             .text_style(TextRole::Title1)
             .test_id(format!("nav.{}", destination.id())),
@@ -481,6 +482,27 @@ fn pair(left: impl Fn() -> View + 'static, right: impl Fn() -> View + 'static) -
                 .align(Align::Start)
                 .child(Column::new().grow().child(left()))
                 .child(Column::new().grow().child(right()))
+                .into()
+        }
+    })
+    .into()
+}
+
+/// [`pair`] in equal halves, whatever the length of the text in each: a
+/// column that grows from its content's width gives a long line the room
+/// of the other.
+fn halves(left: impl Fn() -> View + 'static, right: impl Fn() -> View + 'static) -> View {
+    let breakpoint = use_breakpoint();
+    Dyn::new(move || {
+        let grid = Grid::new().spacing(Space::Group);
+        if breakpoint.get() == Breakpoint::Compact {
+            grid.columns([GridColumn::fill()])
+                .row([left()])
+                .row([right()])
+                .into()
+        } else {
+            grid.columns([GridColumn::fill(), GridColumn::fill()])
+                .row([left(), right()])
                 .into()
         }
     })
@@ -576,23 +598,15 @@ const MATRIX_LEADING: f32 = 110.0;
 const STATE_COLUMN: f32 = 118.0;
 
 /// How many of a matrix's `states` fit side by side in the detail pane:
-/// all, else [`COMPACT_STATES`], else one. The pane is the window less the
-/// sidebar beside it (at its platform's ideal width, which it opens at;
-/// the split reports no width the app could follow while it is dragged)
-/// and the page's margins. A memo: the matrix rebuilds only when the count changes.
+/// all, else [`COMPACT_STATES`], else one. The room is the pane's width
+/// ([`use_pane_width`]), which follows the sidebar's divider, less the
+/// page's margins. A memo: the matrix rebuilds only when the count changes.
 fn states_per_row(states: usize) -> Memo<usize> {
-    let size = use_window_size();
+    let pane = use_pane_width();
     let theme = use_theme();
     memo(move || {
-        let width = size.get().width;
-        let (sidebar, margin) =
-            theme.with(|t| (t.layout.sidebar_width.ideal, t.space(Space::WindowMargin)));
-        let beside = if Breakpoint::from_width(width) == Breakpoint::Compact {
-            0.0
-        } else {
-            sidebar
-        };
-        let room = width - beside - 2.0 * margin - MATRIX_LEADING;
+        let margin = theme.with(|t| t.space(Space::WindowMargin));
+        let room = pane.get() - 2.0 * margin - MATRIX_LEADING;
         let fit = (room / STATE_COLUMN).floor().max(1.0) as usize;
         [states, COMPACT_STATES, 1]
             .into_iter()
@@ -1166,10 +1180,6 @@ impl ListsState {
 }
 
 /// The single-selection specimen's rows: key, title, icon, unread count.
-///
-/// TODO(WS-10): WAVE4B §3.2 shows Archive disabled (a row that cannot be
-/// selected); `ListRow` has no disabled state yet, so it is an ordinary
-/// row until the List owner adds one.
 const MAILBOXES: [(&str, &str, Icon, &str); 4] = [
     ("inbox", "Inbox", Icon::Mail, "12"),
     ("drafts", "Drafts", Icon::Edit, "3"),
@@ -1185,10 +1195,18 @@ const FILES: [(&str, &str, Icon); 4] = [
     ("budget", "Budget.xlsx", Icon::Grid),
 ];
 
-/// The detail rows: key, title, subtitle, icon.
+/// The detail rows: key, title, subtitle, icon. The second's subtitle is
+/// longer than any row: it keeps to one line, and the row its chevron.
 const EVENTS: [(&str, &str, &str, Icon); 3] = [
     ("review", "Design review", "Tomorrow, 10:00", Icon::Calendar),
-    ("notes", "Release notes", "Draft", Icon::Document),
+    (
+        "notes",
+        "Release notes",
+        "Draft. Covers the new list rows, pane widths and text padding, and \
+         still needs the migration steps, a screenshot from each platform and \
+         a last read by whoever is on release duty this week",
+        Icon::Document,
+    ),
     ("sync", "Weekly sync", "Friday, 14:30", Icon::Users),
 ];
 
@@ -1198,11 +1216,15 @@ fn lists_page(state: ListsState) -> Vec<View> {
             || MAILBOXES.to_vec(),
             |m| m.0,
             |m| {
-                let row = ListRow::new(m.1).icon(m.2);
+                // The spec's disabled row (WAVE4B §3.2).
+                let row = ListRow::new(m.1).icon(m.2).disabled(m.0 == "archive");
                 if m.3.is_empty() {
                     row
                 } else {
-                    row.accessory(Text::new(m.3).color(ColorToken::SecondaryLabel))
+                    // A count follows the selection (review r1 #4): a
+                    // secondary-coloured accessory did not read on the
+                    // high-contrast selection.
+                    row.detail(m.3)
                 }
             },
         )
@@ -1257,12 +1279,13 @@ fn lists_page(state: ListsState) -> Vec<View> {
             )
             .into()
     };
+    // Both rows in equal halves, so their columns line up (R5-W16).
     vec![
-        pair(
+        halves(
             move || specimen("Single selection", single()).into(),
             move || specimen("Multiple selection", multiple()).into(),
         ),
-        pair(
+        halves(
             move || specimen("Rows with detail", detail()).into(),
             move || specimen("Empty", empty()).into(),
         ),
@@ -1540,15 +1563,22 @@ fn navigation_page(gallery: Gallery) -> Vec<View> {
                     })
                 },
             )
-            .inspector(Inspector::new(|| {
-                Column::new()
-                    .padding(Space::Md)
-                    .gap(Space::Related)
-                    .child(Text::new("Inspector").text_style(TextRole::Headline))
-                    .child(note(
-                        "Shown in an expanded window; hidden below 1000 points.",
-                    ))
-            })),
+            // Narrower panes than a window's, so the three fit in the page:
+            // the inspector hides below 1000 points of window, or where the
+            // content would be narrower than 240.
+            .sidebar_width(aluminium::theme::WidthRange::new(140.0, 160.0, 200.0))
+            .inspector(
+                Inspector::new(|| {
+                    Column::new()
+                        .padding(Space::Md)
+                        .gap(Space::Related)
+                        .child(Text::new("Inspector").text_style(TextRole::Headline))
+                        .child(note(
+                            "Shown in an expanded window; hidden below 1000 points.",
+                        ))
+                })
+                .width(aluminium::theme::WidthRange::new(160.0, 160.0, 200.0)),
+            ),
         );
 
     let placements = Group::new("Toolbar placements").child(note(
@@ -1674,7 +1704,9 @@ fn feedback_page(state: FeedbackState) -> Vec<View> {
                 .value_label("60%"),
         )
         .child(ProgressView::indeterminate().label("Syncing…"))
-        .child(ProgressView::new(0.25));
+        // Labelled like the others, so it does not read as Syncing's
+        // second bar (R5-W16).
+        .child(ProgressView::new(0.25).label("Uploading…"));
 
     let toast = state.toast;
     // The window's toast queue, taken while the page is built (a click
@@ -1978,8 +2010,18 @@ fn kits() -> Vec<(&'static str, Theme)> {
 /// The Design kit page's specimens: the platform's controls and each kit's.
 const KIT_SPECIMENS: usize = 5;
 
+/// A design kit's specimens under its name: a `Title3`, above the groups'
+/// own headlines, so the kit's name does not read as one of them
+/// (R5-W16).
+fn kit(title: &str, content: impl Into<View>) -> VStack {
+    VStack::new()
+        .spacing(Space::SectionHeader)
+        .child(Text::new(title).wrap().text_style(TextRole::Title3))
+        .child(content)
+}
+
 fn kit_page(state: [ControlsState; KIT_SPECIMENS]) -> Vec<View> {
-    let mut views: Vec<View> = vec![specimen(
+    let mut views: Vec<View> = vec![kit(
         "Platform",
         VStack::new()
             .spacing(Space::Group)
@@ -1989,7 +2031,7 @@ fn kit_page(state: [ControlsState; KIT_SPECIMENS]) -> Vec<View> {
     for (i, (name, theme)) in kits().into_iter().enumerate() {
         let kit_state = state[i + 1];
         views.push(
-            specimen(
+            kit(
                 name,
                 ThemeScope::new_with(theme, move || {
                     let prefix = format!("kit.{}", name.to_lowercase());

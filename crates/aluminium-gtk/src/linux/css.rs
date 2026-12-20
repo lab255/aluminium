@@ -12,13 +12,15 @@ use gtk4::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 
+/// A label's horizontal padding per side, in pixels: its text area is its
+/// frame less this (as AppKit's label cell pads its text). It is inside the
+/// allocation, so the frame still equals the allocation. [`super::metrics`]
+/// reports it to the core as the label's chrome and alignment insets, so
+/// what lines up is the text.
+pub(super) const LABEL_PADDING_X: u8 = 2;
+
 /// Rules that apply to every Aluminium widget of a kind, whatever its props.
 const BASE_RULES: &str = "\
-/* A label's text area is its frame minus 2px each side: the core measures
-   labels with a 4px chrome inset (AppKit's label cell padding). Padding is
-   inside the allocation, so the frame still equals the allocation. */
-label.alu-label { padding: 0 2px; }
-
 /* The core sizes a button or drop-down at its text plus the measured
    chrome. Themes also give the content a minimum width (Adwaita 16px), so
    for text narrower than that (empty, x or +) GTK's minimum was above the
@@ -44,12 +46,19 @@ checkbutton.alu-size-large check, .alu-size-large checkbutton radio {
 .alu-size-small switch slider { min-width: 16px; min-height: 16px; }
 .alu-size-large switch slider { min-width: 28px; min-height: 28px; }
 .alu-size-small scale slider { min-width: 16px; min-height: 16px; }
+/* The trough is as tall as the knob less its margins (Adwaita's -8px), so
+   the small knob would leave it no height, and nothing to slide along. */
+.alu-size-small scale trough { min-height: 4px; }
 .alu-size-large scale slider { min-width: 24px; min-height: 24px; }
 
 /* A borderless text area (`Prop::Borderless`): its text sits on the
    content behind it, so the view paints no background of its own. (A
    borderless entry takes the theme's own `.flat` class.) */
 textview.alu-plain, textview.alu-plain > text { background: none; }
+
+/* A disabled surface is a themed control, and the core paints its text and
+   icons in the theme's disabled colours. GTK would fade them again. */
+alu-canvas:disabled > label, alu-canvas:disabled > picture { opacity: 1; filter: none; }
 
 /* A focusable surface draws the platform focus ring while it has keyboard
    focus. */
@@ -147,7 +156,8 @@ impl AppCss {
         if !self.dirty.replace(false) {
             return;
         }
-        let mut sheet = String::from(BASE_RULES);
+        let mut sheet = format!("label.alu-label {{ padding: 0 {LABEL_PADDING_X}px; }}\n");
+        sheet.push_str(BASE_RULES);
         sheet.push_str(&self.theme_rules.borrow());
         for (class, declarations) in self.rules.borrow().iter() {
             // Font properties inherit, but themes set fonts on some inner

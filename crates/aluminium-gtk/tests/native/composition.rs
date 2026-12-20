@@ -55,6 +55,10 @@ pub const CASES: &[Case] = &[
         a_timer_panic_ends_run_with_its_message,
     ),
     (
+        "the_driver_holds_the_cores_timers",
+        the_driver_holds_the_cores_timers,
+    ),
+    (
         "a_builder_panic_ends_run_with_its_message",
         a_builder_panic_ends_run_with_its_message,
     ),
@@ -379,6 +383,36 @@ fn expect_panic_error(result: Result<(), AluError>, message: &str) {
         ),
         other => panic!("expected the panic as the error, got {other:?}"),
     }
+}
+
+/// `GtkTestDriver::hold_timers`: no tick reaches the app while they are
+/// held, and they tick again after.
+fn the_driver_holds_the_cores_timers() {
+    let ticks = std::rc::Rc::new(std::cell::Cell::new(0));
+    let counted = ticks.clone();
+    let app = App::new().window(Window::new("Ticks", move || {
+        let counted = counted.clone();
+        interval(20, move || counted.set(counted.get() + 1)).detach();
+        Text::new("Ticks").into()
+    }));
+    let mut driver = GtkTestDriver::new(app).expect("driver");
+    let pump_for = |driver: &mut GtkTestDriver, ms, done: &dyn Fn() -> bool| {
+        let until = std::time::Instant::now() + Duration::from_millis(ms);
+        while !done() && std::time::Instant::now() < until {
+            driver.pump(Duration::from_millis(10));
+        }
+        done()
+    };
+    assert!(pump_for(&mut driver, 10_000, &|| ticks.get() > 0), "a tick");
+    driver.hold_timers(true);
+    let held = ticks.get();
+    pump_for(&mut driver, 300, &|| false);
+    assert_eq!(ticks.get(), held, "a held timer ticked");
+    driver.hold_timers(false);
+    assert!(
+        pump_for(&mut driver, 10_000, &|| ticks.get() > held),
+        "a tick after the hold"
+    );
 }
 
 /// A timer callback (app code run from a real GLib timeout) that panics

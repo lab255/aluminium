@@ -34,6 +34,7 @@ use std::rc::Rc;
 
 use aluminium_core::protocol::{ActivationPolicy, Event, WidgetId, WidgetKind};
 
+use super::notices;
 use super::state::{Shared, State};
 use super::util::key;
 
@@ -46,6 +47,60 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetWindowPos, ShowWindow, GA_ROOT, HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
     SW_RESTORE, SW_SHOWNOACTIVATE,
 };
+
+/// While held, focus changes are reported as a pointer press's, which
+/// does not reveal what it focused (R5-W1). Held across delivering the
+/// press and the focus reports that follow it.
+pub(super) struct PointerPress<'a> {
+    shared: &'a Shared,
+    previous: bool,
+}
+
+impl<'a> PointerPress<'a> {
+    /// Hold it if `pressing`; otherwise leave the state as it is.
+    pub(super) fn enter(shared: &'a Shared, pressing: bool) -> Self {
+        let previous = shared.pointer_press.get();
+        shared.pointer_press.set(previous || pressing);
+        PointerPress { shared, previous }
+    }
+}
+
+impl Drop for PointerPress<'_> {
+    fn drop(&mut self) {
+        self.shared.pointer_press.set(self.previous);
+    }
+}
+
+/// Whether `message` is a pointer button going down (in the client or the
+/// non-client area), the press that may move the focus.
+pub(super) fn is_pointer_press(message: u32) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_MBUTTONDBLCLK, WM_MBUTTONDOWN, WM_NCLBUTTONDBLCLK,
+        WM_NCLBUTTONDOWN, WM_NCMBUTTONDBLCLK, WM_NCMBUTTONDOWN, WM_NCRBUTTONDBLCLK,
+        WM_NCRBUTTONDOWN, WM_NCXBUTTONDBLCLK, WM_NCXBUTTONDOWN, WM_POINTERDOWN, WM_RBUTTONDBLCLK,
+        WM_RBUTTONDOWN, WM_XBUTTONDBLCLK, WM_XBUTTONDOWN,
+    };
+    matches!(
+        message,
+        WM_LBUTTONDOWN
+            | WM_LBUTTONDBLCLK
+            | WM_RBUTTONDOWN
+            | WM_RBUTTONDBLCLK
+            | WM_MBUTTONDOWN
+            | WM_MBUTTONDBLCLK
+            | WM_XBUTTONDOWN
+            | WM_XBUTTONDBLCLK
+            | WM_NCLBUTTONDOWN
+            | WM_NCLBUTTONDBLCLK
+            | WM_NCRBUTTONDOWN
+            | WM_NCRBUTTONDBLCLK
+            | WM_NCMBUTTONDOWN
+            | WM_NCMBUTTONDBLCLK
+            | WM_NCXBUTTONDOWN
+            | WM_NCXBUTTONDBLCLK
+            | WM_POINTERDOWN
+    )
+}
 
 /// Whether a widget of `kind` takes keyboard focus at all (when enabled
 /// and visible). A surface does only with `Focusable(true)`.
@@ -166,6 +221,15 @@ pub(super) fn next_focus_event(shared: &Rc<Shared>) -> Option<Event> {
             let _ = SetFocus(Some(root));
         }
     }
+    // R5-W1: focus that comes to a widget any way but a pointer press
+    // (Tab, a mnemonic, UI Automation's SetFocus, the app) brings it into
+    // view, once the batch its report answers is applied. A press focuses
+    // what is already under the pointer.
+    if let Event::FocusChanged { id, focused: true } = event {
+        if !shared.pointer_press.get() {
+            shared.state.borrow_mut().reveal.push(id);
+        }
+    }
     Some(event)
 }
 
@@ -217,6 +281,8 @@ pub(super) fn apply_focus_request(shared: &Rc<Shared>) {
         }
         let _ = SetFocus(Some(hwnd));
     }
+    // R5-W1: focus moved by the app is revealed as keyboard focus is.
+    super::frames::scroll_to_visible(shared, id);
 }
 
 /// `FocusWindow`, once the batch's windows are shown: bring each window to
@@ -271,8 +337,10 @@ pub(super) fn bring_to_front(shared: &Shared, hwnd: HWND) {
             hwnd
         } else {
             let popup = GetLastActivePopup(hwnd);
-            match shared.alerts.borrow().dialog {
-                Some(alert) if popup == hwnd => alert,
+            // A `NonBlocking` alert may be the one last active, or none.
+            let blocking = shared.alerts.borrow().dialog;
+            match blocking {
+                Some(alert) if popup == hwnd || notices::dialogs(shared).contains(&popup) => alert,
                 _ => popup,
             }
         };

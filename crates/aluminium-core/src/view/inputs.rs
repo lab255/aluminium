@@ -196,6 +196,20 @@ impl Slider {
         Self { el, tier: None }
     }
 
+    /// Move in steps of `step` from `min`: the user can choose `min`,
+    /// `min + step` and so on, and `max`, also when the steps miss it, by
+    /// dragging, with the arrow keys (one step a press) and through
+    /// assistive technology. By default, and with a step that is not a
+    /// positive number, every value can be chosen. A value the app sets is
+    /// shown as it is. There are no tick marks.
+    pub fn step(mut self, step: f64) -> Self {
+        self.el.props.retain(|p| !matches!(p, Prop::Step(_)));
+        if step.is_finite() && step > 0.0 {
+            self.el.push_static_prop(Prop::Step(step));
+        }
+        self
+    }
+
     /// Two-way bind to an f64 signal. Composes with `on_change` in either
     /// call order — the write-back runs first, then the user handler.
     pub fn bind(mut self, s: Signal<f64>) -> Self {
@@ -236,6 +250,24 @@ impl TextArea {
         }
     }
 
+    /// How the scroll bars show ([`ScrollBars`](crate::protocol::ScrollBars)):
+    /// the platform's by default (Fluent's overlay bars on Windows, which
+    /// take no room); `Classic` for a bar in a gutter of its own beside the
+    /// content.
+    ///
+    /// On Windows a text area's bars are fixed when it is created: a native
+    /// `EDIT` reads its scroll bar style once, so a later change is ignored
+    /// (a scroll view follows changes). Query it with
+    /// [`Capabilities::text_area_scroll_bars_after_creation`](crate::Capabilities::text_area_scroll_bars_after_creation),
+    /// and which presentations show as asked with
+    /// [`Capabilities::honours_scroll_bars`](crate::Capabilities::honours_scroll_bars).
+    pub fn scroll_bars(
+        mut self,
+        bars: impl super::IntoReactive<crate::protocol::ScrollBars>,
+    ) -> Self {
+        self.el.push_reactive(bars, Prop::ScrollBars);
+        self
+    }
     /// A plain editor with no frame or background: the text sits on the
     /// content behind it, as a note's body does. Needs
     /// `Capabilities::borderless_text` (else the editor keeps its frame).

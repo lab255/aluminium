@@ -18,7 +18,7 @@ use super::tree::TextOutcome;
 use super::UiCore;
 use crate::protocol::{
     Appearance, Environment, Event, FileDialogResult, Key, Modifiers, Mutation, NavigationRequest,
-    PointerEvent, Size, SplitChange, TextEdit, WidgetId, WindowId, WindowInsets,
+    PointerEvent, Size, SplitChange, TextEdit, WebViewFailure, WidgetId, WindowId, WindowInsets,
 };
 use crate::reactive::batch;
 use crate::view::Handlers;
@@ -115,9 +115,11 @@ impl UiCore {
             | Event::NavigationRequested(NavigationRequest { id, .. })
             | Event::WebViewNavigated { id, .. }
             | Event::WebViewTitleChanged { id, .. }
-            | Event::WebViewMessage { id, .. } => self.window_of_widget(*id),
+            | Event::WebViewMessage { id, .. }
+            | Event::WebViewLoadFailed(WebViewFailure { id, .. }) => self.window_of_widget(*id),
             Event::WindowInsetsChanged { window, .. }
             | Event::ToolbarAction { window, .. }
+            | Event::ToolbarOverflowShown { window, .. }
             | Event::ToolbarSearchChanged { window, .. }
             | Event::WindowAppearanceChanged { window, .. }
             | Event::WindowResized { window, .. }
@@ -163,11 +165,14 @@ impl UiCore {
                 |h| (h.toggle_writeback.clone(), h.on_toggle.clone()),
                 value,
             ),
-            Event::ValueChanged { id, value } => self.call_bound(
-                id,
-                |h| (h.change_writeback.clone(), h.on_change.clone()),
-                value,
-            ),
+            Event::ValueChanged { id, value } => {
+                let value = self.inner.borrow_mut().tree.stepped(id, value);
+                self.call_bound(
+                    id,
+                    |h| (h.change_writeback.clone(), h.on_change.clone()),
+                    value,
+                )
+            }
             Event::SelectionChanged { id, index } => self.call_bound(
                 id,
                 |h| (h.select_writeback.clone(), h.on_select.clone()),
@@ -200,7 +205,11 @@ impl UiCore {
             Event::MenuAction { item, .. } => self.menu_action(item),
             Event::ContextMenuRequested { id, x, y } => self.context_menu_requested(id, x, y),
             Event::ContextMenuClosed { id, opening } => self.context_menu_closed(id, opening),
-            Event::AlertCompleted { id, button } => self.alert_completed(id, button),
+            Event::AlertCompleted {
+                id,
+                button,
+                suppressed,
+            } => self.alert_completed(id, button, suppressed),
             Event::Pointer(pointer) => {
                 let id = pointer.id;
                 self.call(id, |h| h.on_pointer.clone(), |f| f(pointer))
@@ -216,6 +225,14 @@ impl UiCore {
             }
             Event::ToolbarAction { item, .. } => {
                 chrome::toolbar_action(&super::context::host_handle(&self.inner), item);
+                Flow::Finish
+            }
+            Event::ToolbarOverflowShown { window, open } => {
+                chrome::toolbar_overflow_shown(
+                    &super::context::host_handle(&self.inner),
+                    window,
+                    open,
+                );
                 Flow::Finish
             }
             Event::ToolbarSearchChanged { item, text, .. } => {
@@ -236,6 +253,9 @@ impl UiCore {
             }
             Event::WebViewMessage { id, message } => {
                 self.call(id, |h| h.on_message.clone(), |f| f(message))
+            }
+            Event::WebViewLoadFailed(failure) => {
+                self.call(failure.id, |h| h.on_load_failed.clone(), |f| f(failure))
             }
             Event::StatusItemClicked { id, button } => {
                 chrome::status_item_clicked(&super::context::host_handle(&self.inner), id, button);
@@ -444,7 +464,12 @@ impl UiCore {
     /// The batch is finished either way: a handler that vetoes the close
     /// may still have done something (opened a save dialog, say).
     fn window_close_requested(&self, window: WindowId) -> Flow {
-        self.request_close(window);
+        // The user may not close it, however the request came about: a
+        // backend without `window_controls` still has its close button.
+        // Quitting does not pass here (`quit_requested`).
+        if self.inner.borrow().tree.user_may_close(window) {
+            self.request_close(window);
+        }
         Flow::Finish
     }
 
@@ -503,11 +528,11 @@ impl UiCore {
         Flow::Finish
     }
 
-    fn alert_completed(&self, id: u64, button: Option<usize>) -> Flow {
-        let done = presentation::take_alert(&mut *self.inner.borrow_mut(), id, button);
+    fn alert_completed(&self, id: u64, button: Option<usize>, suppressed: bool) -> Flow {
+        let done = presentation::take_alert(&mut *self.inner.borrow_mut(), id, button, suppressed);
         super::context::release_parked(&self.inner);
-        if let Some((callback, button)) = done {
-            batch(|| callback(button));
+        if let Some((callback, answer)) = done {
+            batch(|| callback(answer));
         }
         Flow::Finish
     }

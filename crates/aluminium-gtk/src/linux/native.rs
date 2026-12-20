@@ -4,7 +4,7 @@
 use super::canvas::Canvas;
 use super::font::FontState;
 use super::number::NumberField;
-use super::{dispatch, props, Shared, WidgetEntry, WidgetState};
+use super::{dispatch, props, refuse, Shared, WidgetEntry, WidgetState};
 use aluminium_core::layout::RADIO_ROW_GAP;
 use aluminium_core::protocol::{Event, NativeParent, Prop, Rect, WidgetId, WidgetKind};
 use gtk4::glib;
@@ -35,6 +35,8 @@ pub(crate) enum Native {
     Scale {
         wrapper: Canvas,
         scale: gtk4::Scale,
+        /// `Prop::Step` and what it needs ([`ScaleSteps`]).
+        steps: Rc<ScaleSteps>,
     },
     Scroll {
         scrolled: gtk4::ScrolledWindow,
@@ -238,6 +240,11 @@ pub(super) fn create(
     if kind == WidgetKind::Shape {
         super::a11y::sync_hidden(&mut entry);
     }
+    // Created inside a disabled surface.
+    let root = entry.native.root();
+    if !root.is_sensitive() {
+        super::a11y::sync_disabled(&root);
+    }
     shared.state.borrow_mut().widgets.insert(id, entry);
 }
 
@@ -298,6 +305,7 @@ fn build(
         WidgetKind::TextInput => {
             let entry = gtk4::Entry::new();
             connect_editable(shared, id, &entry);
+            refuse::guard_text(shared, id, &entry);
             let weak = Rc::downgrade(shared);
             entry.connect_activate(move |_| {
                 if let Some(shared) = weak.upgrade() {
@@ -310,6 +318,7 @@ fn build(
             let entry = gtk4::PasswordEntry::new();
             entry.set_show_peek_icon(true);
             connect_editable(shared, id, &entry);
+            refuse::guard_text(shared, id, &entry);
             let weak = Rc::downgrade(shared);
             entry.connect_activate(move |_| {
                 if let Some(shared) = weak.upgrade() {
@@ -342,8 +351,14 @@ fn build(
             // Placeholder range; the contract sends `Range` at create time.
             let scale = gtk4::Scale::with_range(gtk4::Orientation::Horizontal, 0.0, 1.0, 0.01);
             scale.set_draw_value(false);
+            let steps = Rc::new(ScaleSteps::default());
+            steps.connect(&scale);
             let weak = Rc::downgrade(shared);
+            let st = steps.clone();
             scale.connect_value_changed(move |scale| {
+                if st.settle(scale) {
+                    return; // put on a step: reported as that change
+                }
                 if let Some(shared) = weak.upgrade() {
                     dispatch(
                         &shared,
@@ -356,7 +371,11 @@ fn build(
             });
             let wrapper = Canvas::new();
             wrapper.put(&scale, Rect::default());
-            Native::Scale { wrapper, scale }
+            Native::Scale {
+                wrapper,
+                scale,
+                steps,
+            }
         }
         WidgetKind::Scroll => {
             let scrolled = gtk4::ScrolledWindow::new();
@@ -376,6 +395,7 @@ fn build(
             // Text areas are input fields; the frame makes them read as one.
             scrolled.set_has_frame(true);
             scrolled.set_child(Some(&view));
+            refuse::guard_buffer(shared, id, &view);
             let weak = Rc::downgrade(shared);
             view.buffer().connect_changed(move |buffer| {
                 if let Some(shared) = weak.upgrade() {
@@ -425,6 +445,16 @@ fn build(
             // directly.
             let drop_down = gtk4::DropDown::new(Some(model.clone()), gtk4::Expression::NONE);
             drop_down.add_css_class("alu-select");
+            // Its button, then its list.
+            let list = drop_down.last_child().and_downcast::<gtk4::Popover>();
+            if let Some(list) = list {
+                let weak = Rc::downgrade(shared);
+                list.connect_map(move |list| {
+                    if let Some(shared) = weak.upgrade() {
+                        refuse::keep_closed(&shared, list);
+                    }
+                });
+            }
             let weak = Rc::downgrade(shared);
             // `notify::selected` also fires for programmatic `set_selected`
             // and model splices, but those happen under `suppress`, so only
@@ -480,11 +510,13 @@ fn build(
         },
         WidgetKind::NumberInput => {
             let weak = Rc::downgrade(shared);
-            Native::Spin(NumberField::new(move |value| {
+            let field = NumberField::new(move |value| {
                 if let Some(shared) = weak.upgrade() {
                     dispatch(&shared, Event::ValueChanged { id, value });
                 }
-            }))
+            });
+            refuse::guard_text(shared, id, field.widget());
+            Native::Spin(field)
         }
         // The orientation is provisional: every `SetFrame` re-infers it
         // from the frame's aspect, per contract.
@@ -571,7 +603,7 @@ pub(super) fn frame_changed(shared: &Shared, entry: &WidgetEntry, frame: Rect) {
                 ),
             );
         }
-        Native::Scale { wrapper, scale } => {
+        Native::Scale { wrapper, scale, .. } => {
             let width = frame.width.round() as i32;
             let (_, height, _, _) = scale.measure(gtk4::Orientation::Vertical, width);
             wrapper.set_frame(
@@ -592,8 +624,12 @@ pub(super) fn frame_changed(shared: &Shared, entry: &WidgetEntry, frame: Rect) {
 /// Place a radio group's rows per contract (finding M2): row `i` starts at
 /// `i × (row_h + RADIO_ROW_GAP)`, where `row_h` is the row height the core
 /// measured the group with (the text line plus the per-row chrome from the
-/// platform metrics). Each check button sits at its natural size, centred
-/// in its row on an integer offset and left-aligned. Rows are top-aligned:
+/// platform metrics). Each check button sits at its natural height, centred
+/// in its row on an integer offset, and left-aligned. It is at least as wide
+/// as the core measured it (its text plus the row chrome): a size class
+/// changes how wide the radio is only once GTK next updates styles, and a
+/// row measured before then would be too narrow for its text (right to
+/// left, the text would run out past its leading edge). Rows are top-aligned:
 /// slack in a taller frame stays at the bottom.
 pub(super) fn place_radio_rows(shared: &Shared, entry: &WidgetEntry) {
     use aluminium_core::metrics::PlatformMetrics;
@@ -604,21 +640,23 @@ pub(super) fn place_radio_rows(shared: &Shared, entry: &WidgetEntry) {
         .layout_measurer
         .measure("", &entry.font.text_style(), None)
         .height;
-    let chrome_h = shared
+    let chrome = shared
         .metrics
         .control_metrics(WidgetKind::RadioGroup, entry.state.control_size)
-        .chrome
-        .height;
-    let row_h = line_h + chrome_h;
-    for (index, (row, _)) in rows.iter().enumerate() {
-        let (_, width, _, _) = row.measure(gtk4::Orientation::Horizontal, -1);
+        .chrome;
+    let row_h = line_h + chrome.height;
+    let style = entry.font.text_style();
+    for (index, (row, label)) in rows.iter().enumerate() {
+        let (_, natural, _, _) = row.measure(gtk4::Orientation::Horizontal, -1);
+        let text = shared
+            .layout_measurer
+            .measure(&label.text(), &style, None)
+            .width;
+        let width = (natural as f32).max((text + chrome.width).ceil());
         let (_, height, _, _) = row.measure(gtk4::Orientation::Vertical, -1);
         let top = index as f32 * (row_h + RADIO_ROW_GAP);
         let offset = ((row_h - height as f32) / 2.0).round();
-        canvas.set_frame(
-            row,
-            Rect::new(0.0, top + offset, width as f32, height as f32),
-        );
+        canvas.set_frame(row, Rect::new(0.0, top + offset, width, height as f32));
     }
 }
 
@@ -656,6 +694,16 @@ pub(super) fn decide_navigation(shared: &Shared, id: WidgetId, navigation: u64, 
     }
 }
 
+/// `Mutation::ReloadWebView` for web view `id`.
+pub(super) fn reload_web_view(shared: &Shared, id: WidgetId) {
+    let state = shared.state.borrow();
+    match state.widgets.get(&id).map(|e| &e.native) {
+        #[cfg(feature = "webkit")]
+        Some(Native::Web(web)) => web.reload(),
+        _ => debug_assert!(false, "ReloadWebView for {id}, not a web view"),
+    }
+}
+
 /// `Mutation::PostWebMessage` for web view `id`.
 pub(super) fn post_web_message(shared: &Shared, id: WidgetId, message: String) {
     let state = shared.state.borrow();
@@ -675,5 +723,115 @@ pub(super) fn append_text(shared: &Shared, id: WidgetId, text: &str) {
     match state.widgets.get(&id).map(|e| &e.native) {
         Some(Native::Log(log)) => log.append(text),
         _ => debug_assert!(false, "AppendText for {id}, not a log view"),
+    }
+}
+
+/// A slider's `Prop::Step` on its `GtkScale` (the contract's slider
+/// rules). The user's own changes come as `change-value`: a key, a Page
+/// key or the wheel goes one step from the value shown (also from one the
+/// app set between two), a drag or a click in the trough to the nearest
+/// step, Home and End to the ends. Any other change that is not the app's
+/// own `Value` (assistive technology's, through AT-SPI) is put on a step
+/// as it arrives.
+#[derive(Default)]
+pub(crate) struct ScaleSteps {
+    /// `Prop::Step`; 0: every value.
+    pub step: std::cell::Cell<f64>,
+    /// The app's `Value` is being applied: shown as it is.
+    pub applying: std::cell::Cell<bool>,
+    /// The value shown after the last change.
+    last: std::cell::Cell<f64>,
+    /// A pointer button is down on the scale (a drag, not the wheel).
+    pressed: std::cell::Cell<bool>,
+}
+
+impl ScaleSteps {
+    fn range(scale: &gtk4::Scale) -> (f64, f64) {
+        let adjustment = scale.adjustment();
+        (adjustment.lower(), adjustment.upper())
+    }
+
+    fn connect(self: &Rc<Self>, scale: &gtk4::Scale) {
+        use aluminium_core::protocol::{next_step, snap_to_step};
+        use gtk4::ScrollType as S;
+        let raw = gtk4::EventControllerLegacy::new();
+        raw.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        let st = Rc::downgrade(self);
+        raw.connect_event(move |_, event| {
+            if let Some(st) = st.upgrade() {
+                match event.event_type() {
+                    gtk4::gdk::EventType::ButtonPress => st.pressed.set(true),
+                    gtk4::gdk::EventType::ButtonRelease => st.pressed.set(false),
+                    _ => {}
+                }
+            }
+            gtk4::glib::Propagation::Proceed
+        });
+        scale.add_controller(raw);
+        let st = Rc::downgrade(self);
+        scale.connect_change_value(move |scale, kind, value| {
+            let Some(st) = st.upgrade() else {
+                return gtk4::glib::Propagation::Proceed;
+            };
+            let step = st.step.get();
+            if step <= 0.0 {
+                return gtk4::glib::Propagation::Proceed;
+            }
+            let (min, max) = Self::range(scale);
+            let was = scale.value();
+            let target = match kind {
+                S::StepBackward
+                | S::StepLeft
+                | S::StepDown
+                | S::PageBackward
+                | S::PageLeft
+                | S::PageDown => next_step(was, min, max, step, false),
+                S::StepForward
+                | S::StepRight
+                | S::StepUp
+                | S::PageForward
+                | S::PageRight
+                | S::PageUp => next_step(was, min, max, step, true),
+                S::Start => min,
+                S::End => max,
+                _ => {
+                    let snapped = snap_to_step(value, min, max, step);
+                    if snapped == was && value != was && !st.pressed.get() {
+                        // The wheel, less than half a step: one step.
+                        next_step(was, min, max, step, value > was)
+                    } else {
+                        snapped
+                    }
+                }
+            };
+            if target != was {
+                scale.set_value(target);
+            }
+            gtk4::glib::Propagation::Stop
+        });
+    }
+
+    /// A change arrived: whether it was off a step and has been put on one
+    /// (a second change, which reports itself). The app's own `Value` is
+    /// shown as it is.
+    fn settle(&self, scale: &gtk4::Scale) -> bool {
+        use aluminium_core::protocol::snap_to_step;
+        let now = scale.value();
+        let step = self.step.get();
+        let was = self.last.replace(now);
+        if step <= 0.0 || self.applying.get() {
+            return false;
+        }
+        let (min, max) = Self::range(scale);
+        let snapped = snap_to_step(now, min, max, step);
+        if (snapped - now).abs() < 1e-9 {
+            return false;
+        }
+        // An absolute value (assistive technology's) goes to the nearest
+        // step, however near the value before it was: a write is never
+        // read as an increment.
+        self.last.set(was);
+        scale.set_value(snapped);
+        true
     }
 }

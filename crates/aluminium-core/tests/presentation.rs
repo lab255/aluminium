@@ -57,7 +57,7 @@ fn an_alerts_completion_reaches_its_callback_exactly_once() {
     assert_eq!(alert.style, AlertStyle::Warning);
     // An alert with a window is modal to that window only by default
     // (wave 5 B2's modality rule).
-    assert_eq!(alert.presentation, DialogPresentation::Sheet);
+    assert_eq!(alert.behavior, AlertBehavior::Block);
     let titles: Vec<&str> = alert.buttons.iter().map(|b| b.title.as_str()).collect();
     assert_eq!(titles, ["Delete", "Cancel"]);
     assert_eq!(alert.buttons[0].role, ButtonRole::Destructive);
@@ -69,7 +69,8 @@ fn an_alerts_completion_reaches_its_callback_exactly_once() {
     assert_eq!(
         ui.deliver(Event::AlertCompleted {
             id,
-            button: Some(0)
+            button: Some(0),
+            suppressed: false
         }),
         0
     );
@@ -187,6 +188,7 @@ fn an_out_of_range_button_from_the_backend_reads_as_none() {
     ui.deliver(Event::AlertCompleted {
         id,
         button: Some(7),
+        suppressed: false,
     });
     assert_eq!(*answers.borrow(), [None]);
 }
@@ -205,7 +207,7 @@ fn closing_an_alerts_window_first_drops_the_callback_without_a_panic() {
                 *h.borrow_mut() = Rc::downgrade(&token);
                 let r = r.clone();
                 show_alert(
-                    AlertOptions::new("Sheet").presentation(DialogPresentation::Sheet),
+                    AlertOptions::new("Sheet").behavior(AlertBehavior::Block),
                     move |_| {
                         let _keep = &token;
                         r.set(true);
@@ -217,7 +219,7 @@ fn closing_an_alerts_window_first_drops_the_callback_without_a_panic() {
     ui.click("Ask");
     let (id, alert) = ui.only_alert();
     assert_eq!(alert.window, Some(WindowId(2)));
-    assert_eq!(alert.presentation, DialogPresentation::Sheet);
+    assert_eq!(alert.behavior, AlertBehavior::Block);
     assert!(
         held.borrow().upgrade().is_some(),
         "the core holds the callback"
@@ -234,7 +236,8 @@ fn closing_an_alerts_window_first_drops_the_callback_without_a_panic() {
     assert_eq!(
         ui.deliver(Event::AlertCompleted {
             id,
-            button: Some(0)
+            button: Some(0),
+            suppressed: false
         }),
         0
     );
@@ -257,10 +260,12 @@ fn alerts_get_distinct_ids_and_complete_independently() {
     ui.deliver(Event::AlertCompleted {
         id: ids[1],
         button: Some(0),
+        suppressed: false,
     });
     ui.deliver(Event::AlertCompleted {
         id: ids[0],
         button: None,
+        suppressed: false,
     });
     assert_eq!(*answers.borrow(), [Some(0), None]);
 }

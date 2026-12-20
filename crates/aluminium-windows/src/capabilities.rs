@@ -67,9 +67,10 @@ pub(crate) fn declared(alerts: bool, surface_opacity: bool, web_view: bool) -> C
     c.modal_surfaces = true;
     // `Prop::Borderless`: an EDIT created without `WS_BORDER` (`widgets.rs`).
     c.borderless_text = true;
-    // Off, so the core composes them: Win32 has no native toolbar or
-    // navigation pane worth using (DESIGN_REVIEW WS-5 Phase D).
-    c.toolbars = false;
+    // The toolbar is drawn as a Fluent command bar (`command_bar.rs`,
+    // phase 5b-6), with a two-way search field.
+    c.toolbars = true;
+    c.toolbar_search_control = true;
     // The Appliance kinds (WS-5 Phase E): WebView2 when the runtime is
     // there (`web_view.rs`), a read-only EDIT log (`log_view.rs`), tray
     // icons (`tray.rs`), the clipboard, `ShellExecuteW` and an owned
@@ -86,11 +87,58 @@ pub(crate) fn declared(alerts: bool, surface_opacity: bool, web_view: bool) -> C
     c.window_focus = true;
     // An alert with no owner, over every window of the app.
     c.windowless_alerts = alerts;
+    // `CreateWindow`'s activation, within what Windows allows the app.
+    c.window_activation = true;
     // Off: windows open at their `size`, placed by Windows; no frame is
     // saved (the contract's "Window frames").
     c.window_frame_autosave = false;
     // Off: Windows has no Dock icon to click, and a second launch is a
     // second process the backend does not hand over to the first.
     c.reopen = false;
+    // Phase 5b-5: `CreateWindow`'s controls (style bits, the system menu's
+    // Close and the `WM_SYSCOMMAND`s refused; `dispatch.rs`, `procs.rs`,
+    // `chrome.rs`) and placement (`dispatch::place_window`).
+    c.window_controls = true;
+    c.window_placement = true;
+    // The task dialog's verification checkbox (`alerts.rs`).
+    c.alert_suppression = alerts;
+    // Phase 5b-6: an alert with a window is drawn inside it, the default
+    // on Windows (`drawn_alert.rs`); the task dialog stays for `Native`.
+    c.in_window_alerts = alerts;
+    // `WebViewLoadFailed`, `MaxRestarts` and `ReloadWebView` (`web_view.rs`).
+    c.web_view_failures = web_view;
+    // `SetStandardMenuBar` (`menus::set_standard`): Ctrl-Q and Ctrl-W.
+    c.standard_menu_bar = true;
+    // `Prop::Step` on a trackbar (`procs::stepped_slider`).
+    c.slider_step = true;
+    // Phase 5d-1: SF Symbol names drawn from the core's icon paths
+    // (`images::symbol_icon`); an unmapped name draws nothing, as on
+    // macOS.
+    c.symbol_images = true;
+    // Phase 5d-1: the drawn overlay bar (`overlay_scroll.rs`) and the
+    // classic WS_VSCROLL bar in its gutter. A text area's is fixed when it
+    // is created: an EDIT reads WS_VSCROLL once.
+    c.overlay_scroll_bars = true;
+    c.classic_scroll_bars = true;
+    c.text_area_scroll_bars_after_creation = false;
     c
+}
+
+#[cfg(test)]
+mod tests {
+    use super::declared;
+    use aluminium_core::protocol::ScrollBars;
+
+    /// Phase 5d-1: Win32 draws symbols, honours both scroll bar
+    /// presentations, and says a text area's is fixed at creation.
+    #[test]
+    fn win32_declares_symbols_and_scroll_bar_presentations() {
+        let c = declared(true, true, true);
+        assert!(c.symbol_images);
+        assert!(c.overlay_scroll_bars && c.classic_scroll_bars);
+        assert!(!c.text_area_scroll_bars_after_creation);
+        for bars in [ScrollBars::Auto, ScrollBars::Overlay, ScrollBars::Classic] {
+            assert!(c.honours_scroll_bars(bars), "{bars:?}");
+        }
+    }
 }

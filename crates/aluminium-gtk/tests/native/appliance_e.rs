@@ -26,6 +26,8 @@ use gtk4::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub const CASES: &[Case] = &[
@@ -164,6 +166,14 @@ pub const CASES: &[Case] = &[
         log_a_backlog_lets_redraw_priority_work_run_before_it_ends,
     ),
     (
+        "wake_every_post_runs_behind_a_redraw_that_never_ends",
+        wake_every_post_runs_behind_a_redraw_that_never_ends,
+    ),
+    (
+        "log_a_steady_producer_lets_the_window_draw",
+        log_a_steady_producer_lets_the_window_draw,
+    ),
+    (
         "log_following_and_trimming_keep_the_horizontal_offset_the_user_chose",
         log_following_and_trimming_keep_the_horizontal_offset_the_user_chose,
     ),
@@ -261,8 +271,8 @@ pub const CASES: &[Case] = &[
         status_a_rebuilt_item_keeps_its_name_and_a_removed_one_leaves_the_bus,
     ),
     (
-        "status_a_windowless_popover_from_a_status_item_is_a_no_op",
-        status_a_windowless_popover_from_a_status_item_is_a_no_op,
+        "status_a_windowless_popover_from_a_status_item_opens_its_own_window",
+        status_a_windowless_popover_from_a_status_item_opens_its_own_window,
     ),
     (
         "status_a_status_item_app_stays_running_and_quits_from_its_menu",
@@ -293,6 +303,26 @@ pub const CASES: &[Case] = &[
     (
         "popover_shows_on_its_preferred_edge_and_a_click_outside_dismisses_it",
         popover_shows_on_its_preferred_edge_and_a_click_outside_dismisses_it,
+    ),
+    (
+        "popover_has_its_shadow_on_every_side",
+        popover_has_its_shadow_on_every_side,
+    ),
+    (
+        "popover_stays_in_the_window_at_every_edge",
+        popover_stays_in_the_window_at_every_edge,
+    ),
+    (
+        "popover_larger_than_its_window_neither_grows_it_nor_sticks",
+        popover_larger_than_its_window_neither_grows_it_nor_sticks,
+    ),
+    (
+        "popover_takes_the_focus_in_and_gives_it_back_to_its_anchor",
+        popover_takes_the_focus_in_and_gives_it_back_to_its_anchor,
+    ),
+    (
+        "popover_a_drop_down_in_it_opens_and_closes_by_itself",
+        popover_a_drop_down_in_it_opens_and_closes_by_itself,
     ),
     (
         "popover_without_room_below_flips_above_its_anchor",
@@ -1429,14 +1459,20 @@ fn status_the_tray_cases_never_touch_the_desktops_bus() {
         .expect("its address");
     let address = address.trim().to_owned();
     let desktop = Watcher::start_on(Some(address.clone()));
+    let runtime = std::env::temp_dir().join(format!("aluminium-tray-{}", std::process::id()));
+    std::fs::create_dir_all(&runtime).expect("a runtime directory");
     let output = std::process::Command::new(std::env::current_exe().expect("this binary"))
         .args([
             "status_without_a_host_status_items_are_off_and_nothing_is_exported",
             "status_an_item_registers_with_the_watcher_and_shows_its_title_tooltip_and_icon",
         ])
         .env("DBUS_SESSION_BUS_ADDRESS", &address)
+        // The accessibility bus its bus starts keeps its socket here: in
+        // this run's directory it would replace this run's, and remove it.
+        .env("XDG_RUNTIME_DIR", &runtime)
         .output()
         .expect("the child run");
+    let _ = std::fs::remove_dir_all(&runtime);
     let owner_alive = {
         let bus = gio::DBusConnection::for_address_sync(
             &address,
@@ -2093,14 +2129,14 @@ fn status_a_menu_held_open_through_many_rebuilds_runs_the_item_seen() {
 /// Escape closes an alert that has no Cancel-role button and reports no
 /// button: in its window, over the app, and with no window.
 fn alert_escape_without_a_cancel_button_reports_no_button() {
-    use aluminium_core::{AlertButton, AlertOptions, ButtonRole, DialogPresentation};
+    use aluminium_core::{AlertBehavior, AlertButton, AlertOptions, ButtonRole};
     let answers: Rc<RefCell<Vec<Option<usize>>>> = Rc::default();
     let (a, b) = (answers.clone(), answers.clone());
-    let ask = |answers: &Rc<RefCell<Vec<Option<usize>>>>, presentation| {
+    let ask = |answers: &Rc<RefCell<Vec<Option<usize>>>>, behavior| {
         let answers = answers.clone();
         aluminium_core::show_alert(
             AlertOptions::new("Erase?")
-                .presentation(presentation)
+                .behavior(behavior)
                 .button(AlertButton::new("Erase").role(ButtonRole::Destructive)),
             move |button| answers.borrow_mut().push(button),
         );
@@ -2113,17 +2149,17 @@ fn alert_escape_without_a_cancel_button_reports_no_button() {
                     Column::new()
                         .child(
                             Button::new("Sheet")
-                                .on_click(move || ask(&sheet, DialogPresentation::Sheet)),
+                                .on_click(move || ask(&sheet, AlertBehavior::Block)),
                         )
                         .child(
                             Button::new("Modal")
-                                .on_click(move || ask(&modal, DialogPresentation::Modal)),
+                                .on_click(move || ask(&modal, AlertBehavior::BlockApp)),
                         )
                         .into()
                 })
                 .size(640.0, 480.0),
             )
-            .on_start(move |_| ask(&b, DialogPresentation::Sheet)),
+            .on_start(move |_| ask(&b, AlertBehavior::Block)),
     );
     let escape = |driver: &mut GtkTestDriver, n: usize| {
         driver.pump(SETTLE);
@@ -2330,11 +2366,11 @@ fn status_a_rebuilt_item_keeps_its_name_and_a_removed_one_leaves_the_bus() {
     assert!(!name_has_owner(&name), "the item left the bus with the app");
 }
 
-/// The windowless popover stays a logged no-op (the overlay contract
-/// needs a window to draw in): showing one from a status item's click
-/// returns a closed handle and nothing breaks. No companion window is
-/// shown, and this does not test one.
-fn status_a_windowless_popover_from_a_status_item_is_a_no_op() {
+/// A popover shown from a status item's click, which has no window, is
+/// the item's own small window (phase 5b-7; `status_popover.rs` tests its
+/// placement and dismissal): the handle is open, the window shows the
+/// content, and the app runs on.
+fn status_a_windowless_popover_from_a_status_item_opens_its_own_window() {
     let _watcher = Watcher::start();
     let shown = Rc::new(Cell::new(None::<bool>));
     let s = shown.clone();
@@ -2352,7 +2388,11 @@ fn status_a_windowless_popover_from_a_status_item_is_a_no_op() {
     driver
         .click_status_item(ITEM, PointerButton::Primary)
         .expect("click");
-    assert_eq!(shown.get(), Some(false), "a closed handle, no panic");
+    driver.pump(SETTLE);
+    assert_eq!(shown.get(), Some(true), "an open handle");
+    let window = driver.window(WindowId(1)).expect("the popover's window");
+    assert_eq!(window.title().as_deref(), Some("Appliance"));
+    assert!(find_text(&driver, "Details").is_some(), "its content");
     assert!(!driver.is_quit());
 }
 
@@ -2691,6 +2731,286 @@ fn popover_shows_on_its_preferred_edge_and_a_click_outside_dismisses_it() {
     assert_eq!(dismissed.get(), 2, "Escape dismissed it once");
 }
 
+/// The shadow shows on every side of a shown popover, the anchor's side
+/// included: none of the overlay's layers cuts it off.
+fn popover_has_its_shadow_on_every_side() {
+    let mut driver = boot(popover_app(Edge::Bottom, Rc::default(), false));
+    if !driver.capabilities().surface_roles {
+        return;
+    }
+    let before = driver.capture(W).expect("a capture");
+    let info = find_text(&driver, "Info").expect("Info");
+    click(&mut driver, info);
+    // The content is 12 points in from the panel's edges.
+    let text = window_frame(&driver, details(&driver).expect("popover shown"));
+    let after = driver.capture(W).expect("a capture");
+    let changed = |x: f32, y: f32| {
+        let at = (x.round() as usize, y.round() as usize);
+        before.pixel(at.0, at.1) != after.pixel(at.0, at.1)
+    };
+    let (left, top) = (text.x - 12.0, text.y - 12.0);
+    let (right, bottom) = (text.x + text.width + 12.0, text.y + text.height + 12.0);
+    // Clear of the anchor, which covers part of the near side.
+    let (x, y) = (right - 16.0, (top + bottom) / 2.0);
+    let sides = [
+        ("near", changed(x, top - 3.0)),
+        ("far", changed(x, bottom + 3.0)),
+        ("leading", changed(left - 3.0, y)),
+        ("trailing", changed(right + 3.0, y)),
+    ];
+    assert!(sides.iter().all(|(_, shadow)| *shadow), "{sides:?}");
+}
+
+/// The window's content, in points (a test display has scale 1).
+fn content_size(driver: &GtkTestDriver) -> (f32, f32) {
+    let c = driver.capture(W).expect("a capture");
+    (c.width as f32, c.height as f32)
+}
+
+/// The popover-role surface in the window's content, hairline and shadow
+/// left out.
+fn panel_frame(driver: &GtkTestDriver) -> aluminium_core::protocol::Rect {
+    // 12 points of padding round the content.
+    let content = window_frame(driver, details(driver).expect("popover shown"));
+    aluminium_core::protocol::Rect::new(
+        content.x - 12.0,
+        content.y - 12.0,
+        content.width + 24.0,
+        content.height + 24.0,
+    )
+}
+
+/// An anchor against each edge of the window, its popover asked for on that
+/// side: it flips to the other, and stays inside the window, with its
+/// margin, through a resize both ways.
+fn popover_stays_in_the_window_at_every_edge() {
+    const MARGIN: f32 = 8.0;
+    for edge in [Edge::Top, Edge::Bottom, Edge::Leading, Edge::Trailing] {
+        let mut driver = boot(
+            App::new().window(
+                Window::new("Popover", move || {
+                    let anchor = FocusHandle::new();
+                    let a = anchor.clone();
+                    let open = move || {
+                        Popover::new(|| Text::new("Details").into())
+                            .anchor(&a)
+                            .edge(edge)
+                            .show();
+                    };
+                    let button = Button::new("Info").focus_handle(&anchor).on_click(open);
+                    // In the middle of its edge.
+                    let across = |v: View| Row::new().child(Spacer::new()).child(v);
+                    let column = Column::new().grow();
+                    match edge {
+                        Edge::Top => column.child(across(button.into()).child(Spacer::new())),
+                        Edge::Bottom => column
+                            .child(Spacer::new())
+                            .child(across(button.into()).child(Spacer::new())),
+                        Edge::Leading => column
+                            .child(Spacer::new())
+                            .child(Row::new().child(button).child(Spacer::new()))
+                            .child(Spacer::new()),
+                        Edge::Trailing => column
+                            .child(Spacer::new())
+                            .child(across(button.into()))
+                            .child(Spacer::new()),
+                        other => panic!("{other:?}"),
+                    }
+                    .into()
+                })
+                .size(400.0, 300.0),
+            ),
+        );
+        let info = find_text(&driver, "Info").expect("Info");
+        click(&mut driver, info);
+        for (width, height) in [(400.0, 300.0), (640.0, 480.0), (300.0, 220.0)] {
+            driver.resize_window(W, width, height).expect("resize");
+            driver.pump(Duration::from_millis(600));
+            assert_eq!(content_size(&driver), (width, height), "{edge:?}");
+            let (a, p) = (window_frame(&driver, info), panel_frame(&driver));
+            let at = format!("{edge:?} at {width}x{height}: {p:?}, its anchor {a:?}");
+            assert!(
+                match edge {
+                    Edge::Top => p.y >= a.y + a.height,
+                    Edge::Bottom => p.y + p.height <= a.y,
+                    Edge::Leading => p.x >= a.x + a.width,
+                    Edge::Trailing => p.x + p.width <= a.x,
+                    _ => false,
+                },
+                "flipped, {at}"
+            );
+            assert!(
+                p.x >= MARGIN
+                    && p.y >= MARGIN
+                    && p.x + p.width <= width - MARGIN
+                    && p.y + p.height <= height - MARGIN,
+                "inside, {at}"
+            );
+        }
+    }
+}
+
+/// A popover that has no room in its window (an overlay cannot reach past
+/// the edge, as a `GtkPopover` can): the window keeps its size, the popover
+/// keeps its near corner in view, and a click outside and Escape both still
+/// dismiss it.
+fn popover_larger_than_its_window_neither_grows_it_nor_sticks() {
+    let dismissed = Rc::new(Cell::new(0));
+    let count = dismissed.clone();
+    let mut driver = boot(
+        App::new().window(
+            Window::new("Small", move || {
+                let anchor = FocusHandle::new();
+                let (a, count) = (anchor.clone(), count.clone());
+                let open = move || {
+                    let count = count.clone();
+                    let big = || {
+                        Surface::new()
+                            .width(500.0)
+                            .height(400.0)
+                            .child(Text::new("Details"))
+                            .into()
+                    };
+                    Popover::new(big)
+                        .anchor(&a)
+                        .on_dismiss(move || count.set(count.get() + 1))
+                        .show();
+                };
+                Column::new()
+                    .padding(20.0)
+                    .child(
+                        Row::new()
+                            .child(Button::new("Info").focus_handle(&anchor).on_click(open))
+                            .child(Spacer::new()),
+                    )
+                    .into()
+            })
+            .size(260.0, 200.0),
+        ),
+    );
+    let info = find_text(&driver, "Info").expect("Info");
+    let size = content_size(&driver);
+    for (n, by_key) in [(1, false), (2, true)] {
+        click(&mut driver, info);
+        let p = panel_frame(&driver);
+        assert_eq!(content_size(&driver), size, "the window keeps its size");
+        let a = window_frame(&driver, info);
+        assert!(
+            (0.0..=a.x).contains(&p.x) && p.y >= a.y + a.height && p.y < size.1,
+            "{p:?} below {a:?}"
+        );
+        if by_key {
+            key(&mut driver, Key::Escape);
+        } else {
+            click_at(&mut driver, a.x + a.width + 20.0, a.y + 4.0);
+        }
+        assert!(details(&driver).is_none(), "dismissed ({n})");
+        assert_eq!(dismissed.get(), n);
+    }
+}
+
+/// Tab goes into the popover's controls. Once it goes, the focus goes back
+/// to its anchor, as GTK's own popover gives it back to what had it before
+/// (the core does it, for every backend, since phase 5b-7), and Tab goes on
+/// from there.
+fn popover_takes_the_focus_in_and_gives_it_back_to_its_anchor() {
+    let mut driver = boot(
+        App::new().window(
+            Window::new("Focus", || {
+                let anchor = FocusHandle::new();
+                let a = anchor.clone();
+                let open = move || {
+                    Popover::new(|| TextInput::new().width(120.0).into())
+                        .anchor(&a)
+                        .show();
+                };
+                Column::new()
+                    .padding(20.0)
+                    .child(Button::new("Other"))
+                    .child(Button::new("Edit").focus_handle(&anchor).on_click(open))
+                    .into()
+            })
+            .size(400.0, 300.0),
+        ),
+    );
+    let edit = find_text(&driver, "Edit").expect("Edit");
+    driver.perform(edit, NativeAction::Focus);
+    driver.pump(SETTLE);
+    key(&mut driver, Key::Space);
+    let field = only(&driver, WidgetKind::TextInput);
+    key(&mut driver, Key::Tab);
+    assert_eq!(driver.focused(), Some(field), "Tab goes to its field");
+    driver.type_text(W, "hi");
+    driver.pump(SETTLE);
+    let typed = driver.snapshot(field).and_then(|s| s.text);
+    assert_eq!(typed.as_deref(), Some("hi"));
+    key(&mut driver, Key::Escape);
+    assert_eq!(driver.focused(), Some(edit), "back to its anchor");
+    let other = find_text(&driver, "Other").expect("Other");
+    key(&mut driver, Key::Tab);
+    assert_eq!(driver.focused(), Some(other), "Tab goes on from it");
+}
+
+/// A drop-down in a popover opens its list (a popup of GTK's own) above it.
+/// Escape closes the list alone, and choosing an item leaves the popover.
+fn popover_a_drop_down_in_it_opens_and_closes_by_itself() {
+    let dismissed = Rc::new(Cell::new(0));
+    let chosen = Rc::new(RefCell::new(Vec::new()));
+    let (count, choose) = (dismissed.clone(), chosen.clone());
+    let mut driver = boot(
+        App::new().window(
+            Window::new("Choice", move || {
+                let (count, choose) = (count.clone(), choose.clone());
+                let open = move || {
+                    let (count, choose) = (count.clone(), choose.clone());
+                    let choice = move || {
+                        let choose = choose.clone();
+                        Select::new(["One", "Two", "Three"])
+                            .selected(|| 0)
+                            .on_select(move |i| choose.borrow_mut().push(i))
+                            .width(120.0)
+                            .into()
+                    };
+                    Popover::new(choice)
+                        .on_dismiss(move || count.set(count.get() + 1))
+                        .show();
+                };
+                Column::new()
+                    .child(Button::new("Open").on_click(open))
+                    .into()
+            })
+            .size(400.0, 300.0),
+        ),
+    );
+    let open = find_text(&driver, "Open").expect("Open");
+    click(&mut driver, open);
+    let select = only(&driver, WidgetKind::Select);
+    let native = driver.native_widget(select).expect("the drop-down");
+    fn list(widget: &gtk4::Widget) -> Option<gtk4::Widget> {
+        if widget.is::<gtk4::Popover>() {
+            return Some(widget.clone());
+        }
+        std::iter::successors(widget.first_child(), |w| w.next_sibling()).find_map(|w| list(&w))
+    }
+    let list = list(&native).expect("its list");
+    let at = window_frame(&driver, select);
+    let (x, y) = (at.x + at.width / 2.0, at.y + at.height / 2.0);
+    click_at(&mut driver, x, y);
+    assert!(pump_until(&mut driver, Duration::from_secs(2), |_| list.is_mapped()));
+    key(&mut driver, Key::Escape);
+    assert!(pump_until(&mut driver, Duration::from_secs(2), |_| !list.is_mapped()));
+    assert_eq!(dismissed.get(), 0, "Escape closed the list alone");
+    click_at(&mut driver, x, y);
+    assert!(pump_until(&mut driver, Duration::from_secs(2), |_| list.is_mapped()));
+    key(&mut driver, Key::ArrowDown);
+    key(&mut driver, Key::Enter);
+    assert!(pump_until(&mut driver, Duration::from_secs(2), |_| !list.is_mapped()));
+    assert_eq!(*chosen.borrow(), [1]);
+    assert_eq!(dismissed.get(), 0, "the popover is still open");
+    key(&mut driver, Key::Escape);
+    assert_eq!(dismissed.get(), 1, "now Escape is the popover's");
+}
+
 fn popover_without_room_below_flips_above_its_anchor() {
     let mut driver = boot(popover_app(Edge::Bottom, Rc::default(), true));
     let info = find_text(&driver, "Info").expect("Info");
@@ -2994,6 +3314,82 @@ fn log_a_backlog_lets_redraw_priority_work_run_before_it_ends() {
         "redraw-priority work first ran with {} of {TOTAL} shown",
         seen.get()
     );
+}
+
+/// A producer that always has a little more to say (each post appends a
+/// line, well under the log's batch, and posts the next) keeps a wake
+/// pending for good. The window is still drawn, every few wakes.
+fn log_a_steady_producer_lets_the_window_draw() {
+    let mut log = open_log(LogView::new, "");
+    log.driver.pump(SETTLE);
+    let widget = log.driver.native_widget(log.id).expect("a log");
+    let frames = Rc::new(Cell::new(0u32));
+    let f = frames.clone();
+    widget
+        .frame_clock()
+        .expect("a realized window")
+        .connect_after_paint(move |_| f.set(f.get() + 1));
+    let (wakes, stop) = (
+        Arc::new(AtomicUsize::new(0)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    struct Producer {
+        handle: aluminium_core::UiHandle,
+        sender: aluminium_core::view::LogSender,
+        wakes: Arc<AtomicUsize>,
+        stop: Arc<AtomicBool>,
+    }
+    fn produce(p: Producer) {
+        if p.stop.load(Ordering::SeqCst) {
+            return;
+        }
+        p.wakes.fetch_add(1, Ordering::SeqCst);
+        p.sender.append("a line of output\n");
+        let handle = p.handle.clone();
+        let _ = handle.run_on_ui(move || produce(p));
+    }
+    let producer = Producer {
+        handle: log.driver.core().handle(),
+        sender: log.handle.sender(),
+        wakes: wakes.clone(),
+        stop: stop.clone(),
+    };
+    std::thread::spawn(move || produce(producer))
+        .join()
+        .unwrap();
+    log.driver.pump(Duration::from_secs(1));
+    let (drawn, posts) = (frames.get(), wakes.load(Ordering::SeqCst));
+    stop.store(true, Ordering::SeqCst);
+    log.driver.pump(SETTLE);
+    println!("{drawn} frames in {posts} posts");
+    assert!(posts > 100, "the producer kept producing: {posts}");
+    assert!(drawn >= 10, "{drawn} frames drawn in 1 s of {posts} posts");
+}
+
+/// A source that is always ready at GDK's redraw priority (a window that
+/// redraws without end) holds no posted work back for good: ten callbacks
+/// posted from another thread all run, in order.
+fn wake_every_post_runs_behind_a_redraw_that_never_ends() {
+    let mut driver = boot(App::new().window(Window::new("Busy", || Text::new("busy").into())));
+    let busy = glib::idle_add_local_full(glib::Priority::from(120), || glib::ControlFlow::Continue);
+    // One post at a time, each from another thread, each its own wake.
+    let ran = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let handle = driver.core().handle();
+    for n in 0..10 {
+        let (r, handle) = (ran.clone(), handle.clone());
+        std::thread::spawn(move || handle.run_on_ui(move || r.lock().unwrap().push(n)))
+            .join()
+            .unwrap()
+            .expect("posted");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while ran.lock().unwrap().len() <= n && Instant::now() < deadline {
+            glib::MainContext::default().iteration(false);
+        }
+    }
+    busy.remove();
+    let ran = ran.lock().unwrap().clone();
+    assert_eq!(ran, (0..10).collect::<Vec<_>>(), "every post ran, in order");
+    driver.pump(SETTLE);
 }
 
 /// Following the tail moves the view down only, and a trim while the user

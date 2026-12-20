@@ -5,8 +5,8 @@ use std::ffi::c_void;
 use std::rc::Rc;
 
 use aluminium_core::protocol::{
-    ActivationPolicy, DialogPresentation, Event, Mutation, Size, WindowAppearance,
-    WindowBackground, WindowId, WindowStyle,
+    ActivationPolicy, Event, Mutation, Size, WindowActivation, WindowAppearance, WindowBackground,
+    WindowControls, WindowId, WindowPlacement, WindowStyle,
 };
 use aluminium_core::AluError;
 
@@ -25,17 +25,21 @@ use super::transactions;
 use super::util::{key, wide};
 use super::widgets::{apply_prop, create_widget, destroy_widget, set_text};
 use super::ALU_WINDOW_CLASS;
-use crate::logic::{timer_interval, to_pt, to_px};
+use crate::logic::{timer_interval, to_px};
 
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Gdi::UpdateWindow;
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
+use windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, GetClientRect, KillTimer, SetTimer, SetWindowPos, ShowWindow,
-    CW_USEDEFAULT, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOW,
-    SW_SHOWNA, WINDOW_EX_STYLE, WINDOW_STYLE, WS_CLIPCHILDREN, WS_EX_CONTROLPARENT,
-    WS_OVERLAPPEDWINDOW,
+    CreateWindowExW, DestroyWindow, EnableMenuItem, GetClientRect, GetForegroundWindow,
+    GetSystemMenu, GetWindowRect, GetWindowThreadProcessId, KillTimer, SetTimer, SetWindowPos,
+    ShowWindow, CW_USEDEFAULT, MF_BYCOMMAND, MF_GRAYED, SC_CLOSE, SHOW_WINDOW_CMD,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOW, SW_SHOWNA,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WS_CLIPCHILDREN, WS_EX_CONTROLPARENT, WS_MAXIMIZEBOX,
+    WS_MINIMIZEBOX, WS_OVERLAPPEDWINDOW, WS_THICKFRAME,
 };
 
 // ---------------------------------------------------------------------------
@@ -132,10 +136,71 @@ pub(super) const WINDOW_EX_STYLE_TOP_LEVEL: WINDOW_EX_STYLE = WS_EX_CONTROLPAREN
 // ---------------------------------------------------------------------------
 
 pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(), AluError> {
+    // The windows whose content the batch changes: an alert drawn over one
+    // prints it again; one over another window, or a batch that changes
+    // nothing on screen, prints nothing.
+    let mut touched: Vec<WindowId> = Vec::new();
     for mutation in batch {
         if !shared.state.borrow_mut().skipped.admit(&mutation) {
             continue;
         }
+        note_change(shared, &mutation);
+        if let Some(window) = window_touched(&shared.state.borrow(), &mutation) {
+            if !touched.contains(&window) {
+                touched.push(window);
+            }
+        }
+        let created = match &mutation {
+            Mutation::Create { id, .. } => Some(*id),
+            _ => None,
+        };
+        apply_one(shared, mutation)?;
+        // A new widget's window is known once it exists.
+        if let Some(window) = created.and_then(|id| {
+            let st = shared.state.borrow();
+            st.widgets.get(&id.0).map(|w| w.window)
+        }) {
+            if !touched.contains(&window) {
+                touched.push(window);
+            }
+        }
+    }
+    finish_batch(shared, &touched)
+}
+
+/// The window whose content `mutation` changes, as it stands before it is
+/// applied (a widget's, or the window it names); `None` for one that
+/// changes no window's content (a timer, a menu, the clipboard, an alert)
+/// or creates a widget (known once it exists).
+fn window_touched(st: &super::state::State, mutation: &Mutation) -> Option<WindowId> {
+    match mutation {
+        Mutation::CreateWindow { window, .. }
+        | Mutation::SetWindowTitle { window, .. }
+        | Mutation::CloseWindow { window }
+        | Mutation::SetWindowAppearance { window, .. }
+        | Mutation::SetWindowSubtitle { window, .. }
+        | Mutation::SetWindowBackground { window, .. }
+        | Mutation::SetToolbar { window, .. }
+        | Mutation::SetToolbarItemState { window, .. }
+        | Mutation::SetToolbarSearchText { window, .. }
+        | Mutation::FocusToolbarItem { window, .. }
+        | Mutation::FocusWindow { window } => Some(*window),
+        Mutation::SetProp { id, .. }
+        | Mutation::SetFrame { id, .. }
+        | Mutation::SetScrollContentSize { id, .. }
+        | Mutation::Destroy { id }
+        | Mutation::Reorder { id, .. }
+        | Mutation::Focus { id }
+        | Mutation::AppendText { id, .. }
+        | Mutation::ScrollToVisible { id }
+        | Mutation::PostWebMessage { id, .. }
+        | Mutation::ReloadWebView { id } => st.widgets.get(&id.0).map(|w| w.window),
+        _ => None,
+    }
+}
+
+fn apply_one(shared: &Rc<Shared>, mutation: Mutation) -> Result<(), AluError> {
+    {
         match mutation {
             Mutation::CreateWindow {
                 window,
@@ -148,6 +213,9 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
                 appearance,
                 style,
                 subtitle,
+                activation,
+                controls,
+                placement,
                 ..
             } => create_window(
                 shared,
@@ -156,10 +224,13 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
                 Size::new(width, height),
                 Size::new(min_width, min_height),
                 WindowLook {
+                    activation,
                     background,
                     appearance,
                     style,
                     subtitle,
+                    controls,
+                    placement,
                 },
             )?,
             Mutation::SetWindowTitle { window, title } => {
@@ -271,7 +342,9 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
                 title,
                 message,
                 buttons,
+                behavior,
                 presentation,
+                suppression,
                 ..
             } => super::alerts::request(
                 shared,
@@ -282,7 +355,9 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
                     title,
                     message,
                     buttons,
-                    presentation,
+                    behavior,
+                    suppression,
+                    in_window: super::drawn_alert::draws(presentation),
                 },
             ),
             Mutation::ShowAppAlert {
@@ -291,6 +366,8 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
                 title,
                 message,
                 buttons,
+                behavior,
+                suppression,
                 ..
             } => super::alerts::request(
                 shared,
@@ -301,7 +378,10 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
                     title,
                     message,
                     buttons,
-                    presentation: DialogPresentation::Modal,
+                    behavior,
+                    suppression,
+                    // No window to be drawn in: always the task dialog.
+                    in_window: false,
                 },
             ),
             Mutation::FocusWindow { window } => {
@@ -336,6 +416,7 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
                 navigation,
                 allow,
             } => super::web_view::decide(shared, id, navigation, allow),
+            Mutation::ReloadWebView { id } => super::web_view::reload(shared, id),
             Mutation::PostWebMessage { id, message } => {
                 super::web_view::post_message(shared, id, message)
             }
@@ -348,19 +429,49 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
                 super::services::set_clipboard_text(shared, text)
             }
             Mutation::OpenUrl { url } => super::services::open_url(shared, url),
+            Mutation::SetToolbar { window, toolbar } => {
+                super::command_bar::set_toolbar(shared, window, toolbar)
+            }
+            Mutation::SetToolbarItemState {
+                window,
+                item,
+                enabled,
+                checked,
+            } => super::command_bar::set_item_state(shared, window, item, enabled, checked),
+            Mutation::SetToolbarSearchText { window, item, text } => {
+                super::command_bar::set_search_text(shared, window, item, &text)
+            }
+            Mutation::FocusToolbarItem { window, item } => {
+                super::command_bar::focus_item(shared, window, item)
+            }
+            Mutation::SetStandardMenuBar { bar } => menus::set_standard(shared, bar),
             other => aluminium_core::unhandled!("win32", "Mutation", &other),
         }
     }
+    Ok(())
+}
+
+/// After a batch's mutations: frames, stacking, overlays, emphasis, then
+/// the alerts drawn over the windows in `touched`, then focus.
+fn finish_batch(shared: &Rc<Shared>, touched: &[WindowId]) -> Result<(), AluError> {
     flush_frames(shared);
     super::order::stack_overlaps(shared);
+    // Once everything else is in place: what overlays cover, and what
+    // images are composed over.
+    super::behind::refresh(shared);
+    super::images::refresh_changed(shared);
     // A modal surface shown or hidden moves the default emphasis.
     super::keyboard::sync_default_emphasis(shared);
+    super::command_bar::raise_bars(shared);
+    super::overlay_scroll::update_all(shared);
     super::chrome::raise_captions(shared);
     let reveal = std::mem::take(&mut shared.state.borrow_mut().reveal);
     for id in reveal {
         super::frames::scroll_to_visible(shared, id);
     }
     transactions::end_batch(shared);
+    // What the batch changed under an alert drawn inside its window.
+    super::drawn_alert::refresh(shared, touched);
     // A window created by this batch is shown (and activated) afterwards,
     // which would undo a focus set now: `show_created_windows` applies it.
     if shared.pending_show.borrow().is_empty() {
@@ -370,13 +481,181 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
     Ok(())
 }
 
+/// `mutation` may change what an overlay covers (`behind.rs`).
+fn note_change(shared: &Shared, mutation: &Mutation) {
+    use aluminium_core::protocol::NativeParent as P;
+    let mut st = shared.state.borrow_mut();
+    match mutation {
+        Mutation::SetProp { id, .. }
+        | Mutation::SetFrame { id, .. }
+        | Mutation::SetScrollContentSize { id, .. }
+        | Mutation::Reorder { id, .. }
+        | Mutation::ScrollToVisible { id }
+        | Mutation::AppendText { id, .. }
+        | Mutation::Destroy { id } => super::behind::changed(&mut st, Some(*id)),
+        Mutation::Create {
+            parent: P::SurfaceContent(p) | P::ScrollContent(p),
+            ..
+        } => super::behind::changed(&mut st, Some(*p)),
+        Mutation::Create { .. } | Mutation::SetWindowAppearance { .. } => {
+            super::behind::changed(&mut st, None)
+        }
+        _ => {}
+    }
+}
+
 /// How a new window looks: `CreateWindow`'s background, appearance and
 /// title bar style.
 pub(super) struct WindowLook {
+    /// Not its look, but asked for with it: whether it activates the app.
+    pub(super) activation: WindowActivation,
     pub(super) background: WindowBackground,
     pub(super) appearance: WindowAppearance,
     pub(super) style: WindowStyle,
     pub(super) subtitle: String,
+    /// What the user may do to it (its style bits and system menu).
+    pub(super) controls: WindowControls,
+    /// Where it opens.
+    pub(super) placement: WindowPlacement,
+}
+
+/// A top-level window's style for `controls`: without a sizing frame, a
+/// minimise or a maximise box for what is off. Without `WS_THICKFRAME`
+/// Windows neither resizes nor snaps the window; without the boxes it
+/// neither minimises nor maximises it from the title bar, a double click
+/// or Win+arrow, and hides or disables their buttons.
+pub(super) fn top_level_style(controls: WindowControls) -> WINDOW_STYLE {
+    let mut style = WINDOW_STYLE_TOP_LEVEL.0;
+    if !controls.resizable {
+        style &= !WS_THICKFRAME.0;
+    }
+    if !controls.minimizable {
+        style &= !WS_MINIMIZEBOX.0;
+    }
+    if !controls.zoomable {
+        style &= !WS_MAXIMIZEBOX.0;
+    }
+    WINDOW_STYLE(style)
+}
+
+/// The style a top-level window of this session was created with, for
+/// frame arithmetic (`AdjustWindowRectExForDpi`).
+pub(super) fn window_style(shared: &Shared, hwnd: HWND) -> WINDOW_STYLE {
+    let st = shared.state.borrow();
+    st.window_ids
+        .get(&key(hwnd))
+        .and_then(|id| st.windows.get(&id.0))
+        .map_or(WINDOW_STYLE_TOP_LEVEL, |w| top_level_style(w.controls))
+}
+
+/// Move the new window `hwnd` where `placement` says, on the display of
+/// `anchor` (the app's active window as it opened), or with none on the
+/// primary display: `Centered` in the work area, `At` that far from its
+/// top-left corner, the visible frame kept inside the work area.
+/// `hwnd`'s visible frame on the screen (DWM's extended frame bounds;
+/// its window rectangle without them) and its monitor's work area.
+pub(super) fn visible_frame(hwnd: HWND) -> (RECT, RECT) {
+    use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
+    let mut window = RECT::default();
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: plain queries on a live window and its monitor; every out
+    // pointer is a local of the right size.
+    unsafe {
+        let _ = GetWindowRect(hwnd, &mut window);
+        let mut visible = window;
+        if DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            &mut visible as *mut RECT as *mut c_void,
+            std::mem::size_of::<RECT>() as u32,
+        )
+        .is_err()
+            || visible.right <= visible.left
+        {
+            visible = window;
+        }
+        let _ = GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut info);
+        (visible, info.rcWork)
+    }
+}
+
+pub(super) fn place_window(hwnd: HWND, placement: WindowPlacement, anchor: HWND) {
+    use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
+    };
+    use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+    let at = match placement {
+        WindowPlacement::Centered => None,
+        WindowPlacement::At { x, y } => Some((x, y)),
+        _ => return,
+    };
+    // SAFETY: plain queries on live windows and monitors; every out
+    // pointer is a local of the right size.
+    unsafe {
+        let monitor = if anchor.0.is_null() {
+            MonitorFromPoint(
+                windows::Win32::Foundation::POINT { x: 0, y: 0 },
+                MONITOR_DEFAULTTOPRIMARY,
+            )
+        } else {
+            MonitorFromWindow(anchor, MONITOR_DEFAULTTOPRIMARY)
+        };
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(monitor, &mut info).as_bool() {
+            return;
+        }
+        let work = info.rcWork;
+        let (mut dpi_x, mut dpi_y) = (96u32, 96u32);
+        let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y);
+        let mut window = RECT::default();
+        let _ = GetWindowRect(hwnd, &mut window);
+        // The window's rectangle includes resize borders the DWM draws
+        // nothing in; the frame the user sees is its extended bounds.
+        let mut visible = window;
+        if DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            &mut visible as *mut RECT as *mut c_void,
+            std::mem::size_of::<RECT>() as u32,
+        )
+        .is_err()
+            || visible.right <= visible.left
+        {
+            visible = window;
+        }
+        let (left, top) = (visible.left - window.left, visible.top - window.top);
+        let (w, h) = (visible.right - visible.left, visible.bottom - visible.top);
+        let (x, y) = match at {
+            None => (
+                work.left + (work.right - work.left - w) / 2,
+                work.top + (work.bottom - work.top - h) / 2,
+            ),
+            Some((x, y)) => (work.left + to_px(x, dpi_x), work.top + to_px(y, dpi_x)),
+        };
+        // Back inside the work area; a window larger than it keeps its
+        // top-left corner there.
+        let x = x.min(work.right - w).max(work.left);
+        let y = y.min(work.bottom - h).max(work.top);
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            x - left,
+            y - top,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
 }
 
 pub(super) fn create_window(
@@ -388,11 +667,18 @@ pub(super) fn create_window(
     look: WindowLook,
 ) -> Result<(), AluError> {
     let WindowLook {
+        activation,
         background,
         appearance,
         style,
         subtitle,
+        controls,
+        placement,
     } = look;
+    let window_style = top_level_style(controls);
+    // The display a placed window opens on: the app's active window's.
+    // SAFETY: plain query.
+    let anchor = unsafe { GetActiveWindow() };
     let (width, height) = (size.width, size.height);
     let (min_width, min_height) = (min_size.width, min_size.height);
     let title_w = wide(title);
@@ -410,7 +696,7 @@ pub(super) fn create_window(
         &mut rect,
         style,
         false,
-        WINDOW_STYLE_TOP_LEVEL,
+        window_style,
         WINDOW_EX_STYLE_TOP_LEVEL,
         sys_dpi,
     );
@@ -424,7 +710,7 @@ pub(super) fn create_window(
             WINDOW_EX_STYLE_TOP_LEVEL,
             ALU_WINDOW_CLASS,
             PCWSTR(title_w.as_ptr()),
-            WINDOW_STYLE_TOP_LEVEL,
+            window_style,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             rect.right - rect.left,
@@ -469,7 +755,7 @@ pub(super) fn create_window(
             &mut r,
             style,
             false,
-            WINDOW_STYLE_TOP_LEVEL,
+            window_style,
             WINDOW_EX_STYLE_TOP_LEVEL,
             dpi,
         );
@@ -506,6 +792,9 @@ pub(super) fn create_window(
                 caption_buttons: Default::default(),
                 caption: HWND::default(),
                 subtitle,
+                bar: None,
+                controls,
+                placement: (placement, anchor),
             },
         );
         st.window_ids.insert(key(hwnd), id);
@@ -528,6 +817,29 @@ pub(super) fn create_window(
     }
     // The app's menu bar, if it has one (resizes for the bar).
     menus::window_created(shared, id, hwnd, dpi);
+    if !controls.closable {
+        // Greys Close in the system menu, which greys the title bar's
+        // close button; Alt+F4 and the taskbar's Close are refused as
+        // `WM_SYSCOMMAND`s (`procs.rs`).
+        // SAFETY: hwnd is live; its own system menu.
+        unsafe {
+            let menu = GetSystemMenu(hwnd, false);
+            let _ = EnableMenuItem(menu, SC_CLOSE, MF_BYCOMMAND | MF_GRAYED);
+        }
+    }
+    // Where the app placed it, once its frame is final. A move to a
+    // display of another DPI resizes the window (`WM_DPICHANGED`), so it
+    // is kept inside the work area again at the new size.
+    // A status item's popover goes at its tray icon (`tray.rs`), once.
+    let place = |hwnd| match placement {
+        WindowPlacement::StatusItem { id } => super::tray::place_popover(shared, hwnd, id),
+        _ => place_window(hwnd, placement, anchor),
+    };
+    place(hwnd);
+    // SAFETY: hwnd is live.
+    if placement != WindowPlacement::Auto && unsafe { GetDpiForWindow(hwnd) } != dpi {
+        place(hwnd);
+    }
     // An accessory app's windows have no taskbar button (`services.rs`).
     super::services::window_created(shared, hwnd);
     apply_backdrop(hwnd, background);
@@ -537,21 +849,74 @@ pub(super) fn create_window(
     // Style the window for its appearance and report it (queued: the
     // batch creating the window is still applying).
     update_window(shared, id, None);
-    // Measure at the DPI this window will draw at.
-    shared.measure_dpi.set(dpi);
-    if dpi != 96 {
+    // Measure at the DPI this window will draw at: the DPI of the display
+    // it was placed on (`WM_DPICHANGED` recorded it, and reported its
+    // scale, during the placement).
+    let placed_dpi = shared
+        .state
+        .borrow()
+        .windows
+        .get(&id.0)
+        .map_or(dpi, |w| w.dpi);
+    let (measure, report) = crate::logic::creation_scale(dpi, placed_dpi);
+    shared.measure_dpi.set(measure);
+    if let Some(scale) = report {
         // Contract: report a backing scale other than 1.0 after creation
         // (queued; the batch creating the window is still applying).
-        dispatch_event(
-            shared,
-            Event::WindowScaleChanged {
-                window: id,
-                scale: dpi as f32 / 96.0,
-            },
-        );
+        dispatch_event(shared, Event::WindowScaleChanged { window: id, scale });
     }
-    shared.pending_show.borrow_mut().push(id);
+    shared.pending_show.borrow_mut().push((id, activation));
     Ok(())
+}
+
+/// How to show a new window, and whether to ask for the foreground for it.
+/// Windows itself keeps a regular app's `SW_SHOW` from taking the
+/// foreground of another app while the user works there.
+fn showing(
+    policy: ActivationPolicy,
+    activation: WindowActivation,
+    active: bool,
+) -> (SHOW_WINDOW_CMD, bool) {
+    match (policy, activation) {
+        // A background app's windows show without activating.
+        (ActivationPolicy::Prohibited, _) => (SW_SHOWNA, false),
+        (_, WindowActivation::Never) if !active => (SW_SHOWNA, false),
+        (_, WindowActivation::Never) => (SW_SHOW, false),
+        (_, WindowActivation::Always) => (SW_SHOW, true),
+        // An accessory app is not the active one when its tray menu opens a
+        // window, so it asks for the foreground.
+        (policy, _) => (SW_SHOW, policy == ActivationPolicy::Accessory),
+    }
+}
+
+/// Whether one of the app's windows or alerts is in the foreground.
+fn app_is_active(shared: &Shared) -> bool {
+    // SAFETY: plain queries.
+    let (front, ours) = unsafe {
+        let front = GetForegroundWindow();
+        let ours = GetWindowThreadProcessId(front, None) == GetCurrentThreadId();
+        (front, ours)
+    };
+    ours || super::notices::dialogs(shared).contains(&front)
+}
+
+#[cfg(test)]
+#[test]
+fn a_new_window_activates_as_its_override_says() {
+    use ActivationPolicy::{Accessory, Prohibited, Regular};
+    use WindowActivation::{Always, Auto, Never};
+    for active in [false, true] {
+        assert_eq!(showing(Regular, Auto, active), (SW_SHOW, false));
+        assert_eq!(showing(Accessory, Auto, active), (SW_SHOW, true));
+        assert_eq!(showing(Regular, Always, active), (SW_SHOW, true));
+        assert_eq!(showing(Accessory, Always, active), (SW_SHOW, true));
+        for activation in [Auto, Always, Never] {
+            assert_eq!(showing(Prohibited, activation, active), (SW_SHOWNA, false));
+        }
+        let quiet = if active { SW_SHOW } else { SW_SHOWNA };
+        assert_eq!(showing(Regular, Never, active), (quiet, false));
+        assert_eq!(showing(Accessory, Never, active), (quiet, false));
+    }
 }
 
 /// Show every window created by the batch that just finished applying, then
@@ -563,11 +928,12 @@ pub(super) fn show_created_windows(shared: &Rc<Shared>) {
     if shared.quit.get() {
         return;
     }
-    let created: Vec<WindowId> = shared.pending_show.borrow_mut().drain(..).collect();
+    let created: Vec<(WindowId, WindowActivation)> =
+        shared.pending_show.borrow_mut().drain(..).collect();
     if created.is_empty() {
         return;
     }
-    for id in created {
+    for (id, activation) in created {
         let hwnd = {
             let st = shared.state.borrow();
             match st.windows.get(&id.0) {
@@ -575,39 +941,33 @@ pub(super) fn show_created_windows(shared: &Rc<Shared>) {
                 None => continue, // closed within its creating batch
             }
         };
-        // A background app's windows show without activating; an accessory
-        // app is not the active one when its tray menu opens a window, so
-        // it asks for the foreground.
         let policy = shared.appliance.services.borrow().policy;
-        let show = match policy {
-            ActivationPolicy::Prohibited => SW_SHOWNA,
-            _ => SW_SHOW,
-        };
+        let (show, to_front) = showing(policy, activation, app_is_active(shared));
         // SAFETY: hwnd is a live window created by the batch.
         unsafe {
             let _ = ShowWindow(hwnd, show);
             let _ = UpdateWindow(hwnd);
         }
         super::alerts::window_shown(shared, hwnd);
-        if policy == ActivationPolicy::Accessory {
+        if to_front {
             bring_to_front(shared, hwnd);
         }
         let mut rect = RECT::default();
         // SAFETY: rect is valid for writes.
         if unsafe { GetClientRect(hwnd, &mut rect) }.is_ok() {
-            let dpi = shared
-                .state
-                .borrow()
-                .windows
-                .get(&id.0)
-                .map(|w| w.dpi)
-                .unwrap_or(96);
+            // The content is the client area below the command bar.
+            let (width, height) = super::command_bar::content_size(
+                &shared.state.borrow(),
+                id,
+                rect.right - rect.left,
+                rect.bottom - rect.top,
+            );
             dispatch_event(
                 shared,
                 Event::WindowResized {
                     window: id,
-                    width: to_pt(rect.right - rect.left, dpi),
-                    height: to_pt(rect.bottom - rect.top, dpi),
+                    width,
+                    height,
                 },
             );
         }
@@ -624,7 +984,10 @@ pub(super) fn close_window(shared: &Rc<Shared>, id: WindowId) {
             Some(w) => {
                 st.window_ids.remove(&key(w.hwnd));
                 st.closed_windows.insert(id.0);
-                st.top_order.remove(&id.0);
+                st.top_order
+                    .remove(&aluminium_core::protocol::NativeParent::Window(id));
+                st.shadowed
+                    .remove(&aluminium_core::protocol::NativeParent::Window(id));
                 w.hwnd
             }
             None => {
@@ -644,6 +1007,7 @@ pub(super) fn close_window(shared: &Rc<Shared>, id: WindowId) {
         stop_win_timer(shared, timer);
     }
     menus::window_closed(shared, id, hwnd);
+    super::notices::window_closed(shared, id);
     // SAFETY: hwnd is a live top-level window; the core has already
     // destroyed all widgets parented to it (leaf-first contract).
     unsafe {

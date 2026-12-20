@@ -4,11 +4,11 @@ use std::ffi::c_void;
 use std::rc::Rc;
 use std::time::SystemTime;
 
-use aluminium_core::protocol::{ImageFit, Rgba, WidgetId};
+use aluminium_core::protocol::{Icon, ImageFit, Rgba, SystemColor, WidgetId};
 
-use super::appearance::Palette;
 use super::state::Shared;
 use super::util::{session_com, wide};
+use super::widgets::composite;
 use crate::logic::to_px;
 
 use windows::core::PCWSTR;
@@ -117,7 +117,7 @@ pub(super) fn wic_factory(shared: &Rc<Shared>) -> Option<IWICImagingFactory> {
 /// unchanged pixel size (Source/Fit changes); SetFrame passes `false` so
 /// pure moves keep the bitmap. A source that fails to load renders empty.
 pub(super) fn refresh_image(shared: &Rc<Shared>, id: WidgetId, force: bool) {
-    let (hwnd, source, fit, w_px, h_px, bg) = {
+    let (hwnd, source, fit, w_px, h_px, bg, symbol) = {
         let st = shared.state.borrow();
         let Some(w) = st.widgets.get(&id.0) else {
             return;
@@ -127,13 +127,25 @@ pub(super) fn refresh_image(shared: &Rc<Shared>, id: WidgetId, force: bool) {
         };
         let dpi = st.windows.get(&w.window.0).map(|d| d.dpi).unwrap_or(96);
         let (w_px, h_px) = (to_px(w.frame.width, dpi), to_px(w.frame.height, dpi));
-        if !force && (w_px, h_px) == img.size_px {
+        let bg = super::behind::color_behind(&st, id);
+        if !force && (w_px, h_px) == img.size_px && img.behind == Some(bg) {
             return;
         }
-        let bg = Palette::of(&st, w.window).face();
-        (w.hwnd, img.source.clone(), img.fit, w_px, h_px, bg)
+        let palette = super::appearance::Palette::of(&st, w.window);
+        let symbol = img.symbol.clone().map(|name| {
+            let tint = img.tint.map_or_else(
+                || super::appearance::system_rgba(SystemColor::Label, palette),
+                |c| super::appearance::resolve(c, palette),
+            );
+            (name, composite(tint, bg))
+        });
+        (w.hwnd, img.source.clone(), img.fit, w_px, h_px, bg, symbol)
     };
-    let hbitmap = if !source.is_empty() && w_px > 0 && h_px > 0 {
+    let hbitmap = if let Some((name, tint)) = symbol.filter(|_| w_px > 0 && h_px > 0) {
+        render_symbol(shared, &name, tint, w_px, h_px, bg)
+            .and_then(|pixels| create_frame_dib(w_px, h_px, &pixels))
+            .unwrap_or_default()
+    } else if !source.is_empty() && w_px > 0 && h_px > 0 {
         wic_factory(shared)
             .and_then(|factory| render_image_pixels(shared, &factory, &source, fit, w_px, h_px, bg))
             .and_then(|pixels| create_frame_dib(w_px, h_px, &pixels))
@@ -147,6 +159,7 @@ pub(super) fn refresh_image(shared: &Rc<Shared>, id: WidgetId, force: bool) {
             return;
         };
         img.size_px = (w_px, h_px);
+        img.behind = Some(bg);
         std::mem::replace(&mut img.hbitmap, hbitmap)
     };
     // SAFETY: STM_SETIMAGE swaps the displayed bitmap and raises no
@@ -168,6 +181,27 @@ pub(super) fn refresh_image(shared: &Rc<Shared>, id: WidgetId, force: bool) {
         if !old.0.is_null() && old != prev && old != hbitmap {
             let _ = DeleteObject(old.into());
         }
+    }
+}
+
+/// Every image whose size or background changed since it was rendered
+/// renders again (after a batch or an animation step: a card under a
+/// transparent image may have changed colour).
+pub(super) fn refresh_changed(shared: &Rc<Shared>) {
+    let images: Vec<WidgetId> = {
+        let st = shared.state.borrow();
+        st.widgets
+            .iter()
+            .filter(|(_, w)| {
+                w.image
+                    .as_ref()
+                    .is_some_and(|i| !i.source.is_empty() || i.symbol.is_some())
+            })
+            .map(|(id, _)| WidgetId(*id))
+            .collect()
+    };
+    for id in images {
+        refresh_image(shared, id, false);
     }
 }
 
@@ -282,6 +316,77 @@ pub(super) fn render_image_pixels(
             None
         }
     }
+}
+
+/// The bundled drawing standing in for the SF Symbol `name` (what
+/// `Image::symbol` and an empty state's icon name), or `None` for a name
+/// this backend does not know, which draws nothing. Suffixes are dropped
+/// from the end until a name matches (`folder.badge.plus` is a folder,
+/// `tray.fill` a tray).
+pub(super) fn symbol_icon(name: &str) -> Option<Icon> {
+    let mut name = name;
+    loop {
+        let icon = match name {
+            "magnifyingglass" => Some(Icon::Search),
+            "folder" => Some(Icon::Folder),
+            "doc" | "doc.text" | "note.text" | "note" => Some(Icon::Document),
+            "square.and.pencil" | "pencil" | "square.pencil" => Some(Icon::Edit),
+            // An empty inbox or list: Fluent's mail glyph.
+            "tray" | "envelope" | "tray.full" => Some(Icon::Mail),
+            "square.dashed" | "square.grid.2x2" => Some(Icon::Grid),
+            "trash" => Some(Icon::Delete),
+            "plus" => Some(Icon::Add),
+            "gear" | "gearshape" => Some(Icon::Settings),
+            "star" => Some(Icon::Star),
+            "heart" => Some(Icon::Heart),
+            "bell" => Some(Icon::Bell),
+            "bookmark" => Some(Icon::Bookmark),
+            "flag" => Some(Icon::Flag),
+            "tag" => Some(Icon::Tag),
+            "person" => Some(Icon::User),
+            "person.2" => Some(Icon::Users),
+            "house" => Some(Icon::Home),
+            "info" => Some(Icon::Info),
+            "exclamationmark.triangle" => Some(Icon::Warning),
+            "xmark.octagon" => Some(Icon::Error),
+            "checkmark.circle" => Some(Icon::Success),
+            "questionmark.circle" => Some(Icon::Help),
+            "photo" => Some(Icon::Image),
+            "calendar" => Some(Icon::Calendar),
+            "clock" => Some(Icon::Clock),
+            "lock" => Some(Icon::Lock),
+            "globe" => Some(Icon::Globe),
+            "link" => Some(Icon::Link),
+            "paperclip" => Some(Icon::Attachment),
+            "bubble.left" => Some(Icon::Chat),
+            "list.bullet" => Some(Icon::List),
+            "cloud" => Some(Icon::Cloud),
+            "sidebar.left" => Some(Icon::Sidebar),
+            _ => None,
+        };
+        if icon.is_some() {
+            return icon;
+        }
+        name = &name[..name.rfind('.')?];
+    }
+}
+
+/// `name`'s drawing (`symbol_icon`) in `tint` over `bg`, filling a
+/// `w_px` x `h_px` frame. Fluent's large glyphs are drawn thin: the
+/// stroke is 1/24 of the side (the bundled drawings' own weight is 2/24),
+/// at least 1.5 pixels.
+fn render_symbol(
+    shared: &Rc<Shared>,
+    name: &str,
+    tint: Rgba,
+    w_px: i32,
+    h_px: i32,
+    bg: Rgba,
+) -> Option<Vec<u8>> {
+    let icon = symbol_icon(name)?;
+    let path = aluminium_core::view::fallback_path(icon);
+    let width = (w_px.min(h_px) as f32 / 24.0).max(1.5);
+    super::draw::render_path_pixels(shared, &path, tint, width, w_px, h_px, bg)
 }
 
 /// Wrap a pixel buffer from `render_image_pixels` in a DIB section.

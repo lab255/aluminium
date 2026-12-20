@@ -13,8 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClientRect, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, IsWindow, IsWindowVisible,
-    PostMessageW, SetWindowPos, SC_CLOSE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, WM_SYSCOMMAND,
+    GetWindowRect, IsWindow, IsWindowVisible, PostMessageW, SC_CLOSE, WM_SYSCOMMAND,
 };
 
 /// The adapters from the test kit's inputs to the methods
@@ -33,13 +32,17 @@ impl DriverHooks for Win32TestDriver {
                 self.respond_to_next_context_menu(path.as_deref());
                 Ok(())
             }
+            Input::HoldNextContextMenu => {
+                self.hold_next_context_menu();
+                Ok(())
+            }
             Input::RespondToNextAlert(response) => {
                 // Win32TestDriver answers Return and Escape typed into the
                 // task dialog (WS-5D).
                 use aluminium_core::inspect::AlertResponse as Core;
                 if *response == AlertResponse::Hold {
-                    // The driver answers every alert; it cannot leave one up.
-                    return Err(aluminium_core::inspect::missing_hook("hold_next_alert"));
+                    self.hold_next_alert();
+                    return Ok(());
                 }
                 BackendTestDriver::respond_to_next_alert(
                     self,
@@ -88,13 +91,39 @@ impl DriverHooks for Win32TestDriver {
             // the page asynchronously after the widget is created: wait for
             // it to load (as the backend's own web view tests do) before
             // handing the event to the driver, which refuses a web view with
-            // no page yet.
-            Input::WebNavigate { id, .. }
-            | Input::WebSetPageTitle { id, .. }
-            | Input::WebPostFromPage { id, .. } => {
+            // no page yet, and say so if it does not.
+            // A navigation then waits for its load to end at the new
+            // address or fail: a name that never resolves can take the
+            // resolver's whole timeout.
+            Input::WebNavigate { id, url } => {
+                let id = *id;
+                if self.web_view_unavailable() {
+                    return super::hooks::by_name!(self, input)
+                        .unwrap_or_else(|| refuse_unified(input));
+                }
+                self.wait_for_web_page(id, WEB_PAGE_WAIT)?;
+                // A navigation the app refused ends it too: nothing loads.
+                let failures = self.web_view_failures_reported(id);
+                let refused = self.web_view_navigations_refused(id);
+                super::hooks::by_name!(self, input).unwrap_or_else(|| refuse_unified(input))?;
+                let ended = self.pump_until(WEB_LOAD_WAIT, |driver| {
+                    driver.web_view_failures_reported(id) != failures
+                        || driver.web_view_navigations_refused(id) != refused
+                        || (driver.web_view_url(id).as_deref() == Some(url.as_str())
+                            && driver.web_view_idle(id))
+                });
+                if !ended {
+                    return Err(format!(
+                        "the page in {id} neither loaded {url:?}, failed nor was refused in {} s",
+                        WEB_LOAD_WAIT.as_secs()
+                    ));
+                }
+                Ok(())
+            }
+            Input::WebSetPageTitle { id, .. } | Input::WebPostFromPage { id, .. } => {
                 let id = *id;
                 if !self.web_view_unavailable() {
-                    self.pump_until(WEB_PAGE_WAIT, |driver| driver.web_view_idle(id));
+                    self.wait_for_web_page(id, WEB_PAGE_WAIT)?;
                 }
                 super::hooks::by_name!(self, input).unwrap_or_else(|| refuse_unified(input))
             }
@@ -106,8 +135,15 @@ impl DriverHooks for Win32TestDriver {
 }
 
 /// How long a page event waits for WebView2 to load the web view's first
-/// page.
-const WEB_PAGE_WAIT: Duration = Duration::from_secs(10);
+/// page: the backend's own worst case, every start missing its deadlines,
+/// then the load. It ends as soon as the page has loaded, or the view has
+/// given up and said why. The `web-view` scenario usually takes 2 to 4 s on
+/// CI, all told; the first WebView2 start on a fresh runner took 21 s once
+/// in eighteen.
+const WEB_PAGE_WAIT: Duration = Win32TestDriver::WEB_PAGE_WAIT;
+
+/// How long a page navigation waits for its load to end or fail.
+const WEB_LOAD_WAIT: Duration = Duration::from_secs(20);
 
 /// The Win32 driver, with window actions through the top-level `HWND`.
 pub struct NativeDriver {
@@ -265,7 +301,22 @@ fn pin_native(app: App) -> App {
 /// Its frames differ from the headless reference's, so a target over it
 /// does not compare against a shadow (visual snapshots).
 pub fn launch_production(app: App) -> Result<NativeDriver, String> {
+    start_production(app, false)
+}
+
+/// [`launch_production`], made steady for a visual capture
+/// (`steady_for_capture`), with the lines recorded with each capture. The
+/// core's timers are held from before the app first runs, so none has
+/// ticked when the scene starts.
+pub fn launch_for_capture(app: App) -> Result<(NativeDriver, String), String> {
+    let mut native = start_production(app, true)?;
+    let lines = steady_for_capture(&mut native);
+    Ok((native, lines))
+}
+
+fn start_production(app: App, hold_timers: bool) -> Result<NativeDriver, String> {
     let mut driver = Win32TestDriver::new(app).map_err(|e| e.to_string())?;
+    driver.hold_timers(hold_timers);
     super::start_light!(driver);
     driver.pump(super::STARTUP);
     Ok(NativeDriver {
@@ -293,7 +344,7 @@ pub fn launch_production(app: App) -> Result<NativeDriver, String> {
 /// left (the driver's `Hover(false)`, a posted `WM_MOUSELEAVE`, which does
 /// not depend on the desktop delivering input), and from then on the
 /// driver drops the moves Windows generates itself.
-pub fn steady_for_capture(native: &mut NativeDriver) -> String {
+fn steady_for_capture(native: &mut NativeDriver) -> String {
     native.park_cursor();
     let environment = super::steady_environment();
     native.driver.simulate_environment(Some(environment));
@@ -425,6 +476,15 @@ impl TestDriverExt for NativeDriver {
         Ok(())
     }
 
+    fn alert_titles(&self, window: WindowId) -> Option<Vec<String>> {
+        Some(self.driver.alert_titles(window))
+    }
+
+    /// The held menu's, off the menu on screen.
+    fn context_menu_items(&self, window: WindowId) -> Option<Option<Vec<String>>> {
+        Some(self.driver.held_context_menu_items(window))
+    }
+
     fn watch_context_menus(&mut self) -> Result<(), String> {
         self.menu_watch = Some(MenuWatch::start());
         Ok(())
@@ -440,6 +500,12 @@ impl TestDriverExt for NativeDriver {
     /// The metrics the backend's core lays out with (`UiCore::metrics`).
     fn installed_metrics(&self) -> Option<std::rc::Rc<dyn aluminium_core::PlatformMetrics>> {
         Some(self.driver.core().metrics())
+    }
+
+    /// Whether any of the widget shows through every scroll view around
+    /// it (the driver's `scrolled_into_view`).
+    fn scrolled_into_view(&self, id: WidgetId) -> Option<bool> {
+        self.driver.scrolled_into_view(id)
     }
 
     /// Win32 maps the widget's rectangle into its window's client area
@@ -460,6 +526,20 @@ impl TestDriverExt for NativeDriver {
         #[allow(unused_imports)]
         use super::hooks::DriverHooks as _;
         self.driver.page_messages(id)
+    }
+
+    /// The failures the backend reported, waiting for a load to give up.
+    fn web_failures(
+        &mut self,
+        id: WidgetId,
+        at_least: u32,
+        timeout: std::time::Duration,
+    ) -> Option<u32> {
+        let driver = &mut self.driver;
+        driver.pump_until(timeout, |d| d.web_view_failures_reported(id) >= at_least);
+        // A failure more than asked for arrives too.
+        driver.pump(std::time::Duration::from_millis(200));
+        Some(driver.web_view_failures_reported(id))
     }
 
     /// The insets Win32 reported to its core (its Fluent caption's), from
@@ -515,9 +595,9 @@ impl TestDriverExt for NativeDriver {
         )
     }
 
-    /// Resize the outer window so the client area gets the requested size
-    /// (`SetWindowPos`, which sends `WM_SIZE` as a user's drag does), and
-    /// close with the system menu's Close command (`WM_SYSCOMMAND` /
+    /// Resize the window through the backend (`SetWindowPos`, which sends
+    /// `WM_SIZE` as a user's drag does) so the content gets the requested
+    /// size, and close with the system menu's Close command (`WM_SYSCOMMAND` /
     /// `SC_CLOSE`), which is what the close button sends.
     fn perform_window(&mut self, window: WindowId, action: &WindowAction) {
         let Some(hwnd) = self.hwnd(window) else {
@@ -525,29 +605,9 @@ impl TestDriverExt for NativeDriver {
         };
         match action {
             WindowAction::Resize { width, height } => {
-                // The scale the backend works at (a simulated one included), not
-                // the monitor's.
-                let scale = self.driver.window_scale(window);
-                let (mut outer, mut client) = (RECT::default(), RECT::default());
-                // SAFETY: plain queries and a resize on a live window of
-                // this thread.
-                unsafe {
-                    let _ = GetWindowRect(hwnd, &mut outer);
-                    let _ = GetClientRect(hwnd, &mut client);
-                    let extra_w = (outer.right - outer.left) - (client.right - client.left);
-                    let extra_h = (outer.bottom - outer.top) - (client.bottom - client.top);
-                    let w = (width * scale).round() as i32 + extra_w;
-                    let h = (height * scale).round() as i32 + extra_h;
-                    let _ = SetWindowPos(
-                        hwnd,
-                        None,
-                        0,
-                        0,
-                        w,
-                        h,
-                        SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
-                    );
-                }
+                // The backend sizes the content (a command bar comes on
+                // top) at the scale it works at, a simulated one included.
+                let _ = self.driver.resize_window(window, *width, *height);
             }
             WindowAction::RequestClose => {
                 // SAFETY: posting to a live window of this thread.
@@ -564,41 +624,41 @@ impl TestDriverExt for NativeDriver {
     }
 
     fn window(&self, window: WindowId) -> WindowReadback {
-        let Some(hwnd) = self.hwnd(window) else {
+        if self.hwnd(window).is_none() {
             return WindowReadback::Native {
                 title: String::new(),
                 width: 0.0,
                 height: 0.0,
                 open: false,
             };
-        };
-        let scale = self.driver.window_scale(window);
-        let mut client = RECT::default();
-        // SAFETY: plain queries on a live window; the buffer is valid for
-        // its length.
-        let (title, open) = unsafe {
-            let _ = GetClientRect(hwnd, &mut client);
-            let len = GetWindowTextLengthW(hwnd).max(0) as usize;
-            let mut buffer = vec![0u16; len + 1];
-            let copied = GetWindowTextW(hwnd, &mut buffer).max(0) as usize;
-            (
-                String::from_utf16_lossy(&buffer[..copied]),
-                IsWindowVisible(hwnd).as_bool(),
-            )
-        };
-        WindowReadback::Native {
-            title,
-            width: (client.right - client.left) as f32 / scale,
-            height: (client.bottom - client.top) as f32 / scale,
-            open,
+        }
+        // The backend's readback: the content's size (without a command
+        // bar above it).
+        match self.driver.window_snapshot(window) {
+            Some(snapshot) => WindowReadback::Native {
+                title: snapshot.title,
+                width: snapshot.width,
+                height: snapshot.height,
+                open: snapshot.open,
+            },
+            None => WindowReadback::Native {
+                title: String::new(),
+                width: 0.0,
+                height: 0.0,
+                open: false,
+            },
         }
     }
 
+    /// Timers run during it, also in a capture (`steady_for_capture`).
     fn advance(&mut self, ms: u64) {
+        let held = self.driver.timers_held();
+        self.driver.hold_timers(false);
         let deadline = std::time::Instant::now() + Duration::from_millis(ms);
         while std::time::Instant::now() < deadline {
             self.driver.pump(deadline - std::time::Instant::now());
         }
+        self.driver.hold_timers(held);
     }
 
     /// The backend driver's capture (`BackendTestDriver::capture`), or,
@@ -609,6 +669,9 @@ impl TestDriverExt for NativeDriver {
     /// occluded window still captures.
     /// The capture changes no state: focus stays where it is, and the
     /// caret, which blinks, is hidden for the capture only.
+    /// A held alert or context menu is a window of its own over this one: it
+    /// is printed the same way, frame included, and drawn where it is on
+    /// screen.
     fn capture(&mut self, window: WindowId) -> Result<crate::visual::Image, String> {
         use windows::Win32::UI::WindowsAndMessaging::{HideCaret, ShowCaret};
         let hwnd = self
@@ -632,10 +695,90 @@ impl TestDriverExt for NativeDriver {
             // SAFETY: undoes the HideCaret above.
             let _ = unsafe { ShowCaret(None) };
         }
-        image
+        let mut image = image?;
+        // Front first, so drawn last. An alert the backend draws inside the
+        // window is rendered by the backend, whole: printed, a part of it
+        // off the screen would come back black, never painted.
+        for dialog in self.driver.alert_dialogs(window).into_iter().rev() {
+            match self.driver.drawn_alert_image(dialog) {
+                Some(drawn) => draw_drawn_alert(&mut image, hwnd, dialog, drawn)?,
+                None => draw_dialog(&mut image, hwnd, dialog)?,
+            }
+        }
+        if let Some(menu) = self.driver.held_context_menu(window) {
+            draw_dialog(&mut image, hwnd, menu)?;
+        }
+        Ok(image)
     }
 
     hooked_methods!(driver);
+}
+
+/// Draw `drawn`, the backend's render of the client area of `dialog`, an
+/// alert drawn inside `window`, over `image`, the capture of `window`'s
+/// client area, where it is on screen.
+fn draw_drawn_alert(
+    image: &mut crate::visual::Image,
+    window: windows::Win32::Foundation::HWND,
+    dialog: windows::Win32::Foundation::HWND,
+    drawn: aluminium_core::inspect::WindowCapture,
+) -> Result<(), String> {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::ClientToScreen;
+    let (mut at, mut origin) = (POINT::default(), POINT::default());
+    // SAFETY: plain queries on live windows into valid out-pointers.
+    unsafe {
+        if !ClientToScreen(dialog, &mut at).as_bool()
+            || !ClientToScreen(window, &mut origin).as_bool()
+        {
+            return Err("the alert has no place on screen".into());
+        }
+    }
+    let drawn = crate::visual::capture::from_driver(drawn, image.scale);
+    image.draw_over(&drawn, (at.x - origin.x).into(), (at.y - origin.y).into());
+    Ok(())
+}
+
+/// Draw `dialog` over `image`, the capture of `window`'s client area, where
+/// it is on screen. Its window reaches past the frame a user sees by the
+/// invisible resize border, which is left out, as is its shadow.
+fn draw_dialog(
+    image: &mut crate::visual::Image,
+    window: windows::Win32::Foundation::HWND,
+    dialog: windows::Win32::Foundation::HWND,
+) -> Result<(), String> {
+    use windows::Win32::Foundation::{POINT, RECT};
+    use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
+    use windows::Win32::Graphics::Gdi::ClientToScreen;
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+    let (mut outer, mut seen, mut origin) = (RECT::default(), RECT::default(), POINT::default());
+    // SAFETY: plain queries on live windows into valid out-pointers.
+    unsafe {
+        GetWindowRect(dialog, &mut outer).map_err(|e| e.to_string())?;
+        DwmGetWindowAttribute(
+            dialog,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            (&raw mut seen).cast(),
+            std::mem::size_of::<RECT>() as u32,
+        )
+        .map_err(|e| e.to_string())?;
+        if !ClientToScreen(window, &mut origin).as_bool() {
+            return Err("the window has no place on screen".into());
+        }
+    }
+    let whole = print_window(dialog, image.scale, true)?;
+    let top = whole.crop(
+        (seen.left - outer.left).max(0) as u32,
+        (seen.top - outer.top).max(0) as u32,
+        (seen.right - seen.left) as u32,
+        (seen.bottom - seen.top) as u32,
+    );
+    image.draw_over(
+        &top,
+        (seen.left - origin.x).into(),
+        (seen.top - origin.y).into(),
+    );
+    Ok(())
 }
 
 /// The client area of `hwnd` printed into memory (see `capture`).
@@ -643,19 +786,37 @@ fn print(
     hwnd: windows::Win32::Foundation::HWND,
     scale: f32,
 ) -> Result<crate::visual::Image, String> {
+    print_window(hwnd, scale, false)
+}
+
+/// The client area of `hwnd`, or all of it with its frame.
+fn print_window(
+    hwnd: windows::Win32::Foundation::HWND,
+    scale: f32,
+    frame: bool,
+) -> Result<crate::visual::Image, String> {
     use windows::Win32::Foundation::RECT;
     use windows::Win32::Graphics::Gdi::{
         CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, SelectObject, BITMAPINFO,
         BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
     };
     use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS, PW_CLIENTONLY};
-    use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, PW_RENDERFULLCONTENT};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetClientRect, GetWindowRect, PW_RENDERFULLCONTENT,
+    };
     let mut client = RECT::default();
     // SAFETY: plain query on a live window.
-    unsafe { GetClientRect(hwnd, &mut client) }.map_err(|e| e.to_string())?;
+    unsafe {
+        if frame {
+            GetWindowRect(hwnd, &mut client)
+        } else {
+            GetClientRect(hwnd, &mut client)
+        }
+    }
+    .map_err(|e| e.to_string())?;
     let (w, h) = (client.right - client.left, client.bottom - client.top);
     if w <= 0 || h <= 0 {
-        return Err(format!("the client area is {w}x{h}"));
+        return Err(format!("there is nothing to print: {w}x{h}"));
     }
     let info = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
@@ -684,7 +845,8 @@ fn print(
             }
         };
         let old = SelectObject(dc, bitmap.into());
-        let flags = PRINT_WINDOW_FLAGS(PW_CLIENTONLY.0 | PW_RENDERFULLCONTENT);
+        let part = if frame { 0 } else { PW_CLIENTONLY.0 };
+        let flags = PRINT_WINDOW_FLAGS(part | PW_RENDERFULLCONTENT);
         let printed = PrintWindow(hwnd, dc, flags).as_bool();
         let data = std::slice::from_raw_parts(bits as *const u8, (w * h * 4) as usize);
         // B, G, R, x: GDI leaves the fourth byte undefined, and the

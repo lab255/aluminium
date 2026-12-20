@@ -110,6 +110,22 @@ impl FocusHandle {
         }
     }
 
+    /// [`Self::focus`] if the handle is bound now (to a live widget, or
+    /// attached to something focusable); otherwise nothing, and no request
+    /// waits for a later mount. For focus the core gives back on its own,
+    /// which must not land later on a widget remounted meanwhile.
+    pub(crate) fn focus_if_mounted(&self) {
+        let live = self
+            .slot
+            .target
+            .borrow()
+            .as_ref()
+            .is_some_and(|(_, core)| core.upgrade().is_some());
+        if live || self.slot.action.borrow().is_some() {
+            self.focus();
+        }
+    }
+
     /// Attach the handle to something that is not a widget, focused by
     /// `focus` (a native toolbar search field); `None` detaches it. A
     /// focus request made while neither is attached runs when one is.
@@ -137,6 +153,16 @@ impl FocusHandle {
     /// handler set) run first, so their mutations precede this one, as in
     /// the program.
     pub(crate) fn emit(&self, make: impl FnOnce(WidgetId) -> crate::protocol::Mutation) -> bool {
+        self.emit_if(|_| true, make)
+    }
+
+    /// [`emit`](Self::emit), where the widget's backend has what `has`
+    /// asks for; `false` (and nothing sent) where it has not.
+    pub(crate) fn emit_if(
+        &self,
+        has: impl FnOnce(&crate::protocol::Capabilities) -> bool,
+        make: impl FnOnce(WidgetId) -> crate::protocol::Mutation,
+    ) -> bool {
         crate::reactive::flush_queued();
         let target = self.slot.target.borrow().clone();
         let Some((id, core)) = target.and_then(|(id, core)| Some((id, core.upgrade()?))) else {
@@ -145,6 +171,9 @@ impl FocusHandle {
         let Ok(mut inner) = core.try_borrow_mut() else {
             return false;
         };
+        if !has(&inner.capabilities) {
+            return false;
+        }
         inner.tree.mutations.push(make(id));
         true
     }

@@ -10,7 +10,7 @@ use aluminium_macos::MacosTestDriver;
 use objc2_app_kit::{NSEventTrackingRunLoopMode, NSModalPanelRunLoopMode};
 use objc2_foundation::{NSDate, NSRunLoop, NSString};
 
-use super::common::{driver, only};
+use super::common::{driver, only, wait_for};
 
 pub const TESTS: &[(&str, fn())] = &[
     (
@@ -20,6 +20,10 @@ pub const TESTS: &[(&str, fn())] = &[
     (
         "timer::a_timer_ticks_while_the_loop_runs_in_modal_panel_mode",
         a_timer_ticks_while_the_loop_runs_in_modal_panel_mode,
+    ),
+    (
+        "timer::the_driver_holds_the_cores_timers",
+        the_driver_holds_the_cores_timers,
     ),
 ];
 
@@ -82,4 +86,17 @@ fn a_timer_ticks_while_the_loop_runs_in_event_tracking_mode() {
 fn a_timer_ticks_while_the_loop_runs_in_modal_panel_mode() {
     // SAFETY: an immutable NSString constant exported by AppKit.
     assert_ticks_in(unsafe { NSModalPanelRunLoopMode });
+}
+
+/// `MacosTestDriver::hold_timers`: no tick reaches the app while they are
+/// held, and they tick again after.
+fn the_driver_holds_the_cores_timers() {
+    let mut driver = driver(ticker());
+    wait_for(&mut driver, "a tick", |d| ticks(d) > 0);
+    driver.hold_timers(true);
+    let held = ticks(&driver);
+    driver.run_for(Duration::from_millis(300));
+    assert_eq!(ticks(&driver), held, "a held timer ticked");
+    driver.hold_timers(false);
+    wait_for(&mut driver, "a tick after the hold", |d| ticks(d) > held);
 }

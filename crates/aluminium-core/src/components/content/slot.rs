@@ -174,6 +174,11 @@ pub mod tags {
     pub const FORM_HELP: &str = "form.help";
     /// A field's error text.
     pub const FORM_ERROR: &str = "form.error";
+    /// A field's error glyph and text, where the idiom marks the message
+    /// with a glyph (Windows).
+    pub const FORM_ERROR_ROW: &str = "form.error.row";
+    /// The error glyph before a field's error text (Windows).
+    pub const FORM_ERROR_GLYPH: &str = "form.error.glyph";
     /// A section's header.
     pub const FORM_SECTION_HEADER: &str = "form.section.header";
     /// A section's footer.
@@ -195,6 +200,8 @@ pub mod tags {
     pub const LIST: &str = "list";
     /// A list row's surface.
     pub const LIST_ROW: &str = "list.row";
+    /// A list row's selection indicator (Fluent's pill).
+    pub const ROW_INDICATOR: &str = "list.row.indicator";
     /// An empty state's title.
     pub const EMPTY_TITLE: &str = "empty.title";
     /// An empty state's message.
@@ -205,6 +212,8 @@ pub mod tags {
     pub const EMPTY_ACTION: &str = "empty.action";
     /// A banner's action button.
     pub const BANNER_ACTION: &str = "banner.action";
+    /// A banner's severity glyph (the InfoBar anatomy).
+    pub const BANNER_ICON: &str = "banner.icon";
     /// A banner's dismiss button.
     pub const BANNER_DISMISS: &str = "banner.dismiss";
     /// A progress view's label.
@@ -420,6 +429,17 @@ pub(crate) fn gate_enabled(view: &mut View, gate: &Rc<dyn Fn() -> bool>) {
             let build = std::mem::replace(&mut sv.build, Box::new(unreachable_view));
             let gate = gate.clone();
             sv.build = Box::new(move || {
+                // A themed control built in this scope paints its state
+                // from the gate too, under any outer gate.
+                let outer = crate::reactive::use_context::<crate::controls::EnabledGate>();
+                let inner = gate.clone();
+                let both: Rc<dyn Fn() -> bool> = match outer {
+                    Some(crate::controls::EnabledGate(outer)) => {
+                        Rc::new(move || outer() && inner())
+                    }
+                    None => inner,
+                };
+                crate::reactive::provide_context(crate::controls::EnabledGate(both));
                 let mut view = build();
                 gate_enabled(&mut view, &gate);
                 view
@@ -433,6 +453,71 @@ pub(crate) fn gate_enabled(view: &mut View, gate: &Rc<dyn Fn() -> bool>) {
             kv.driver = Rc::new(std::cell::RefCell::new(gated));
         }
         _ => {}
+    }
+}
+
+/// Mark the themed text fields in `view` as in error while `invalid` is
+/// true (a [`Field`](super::Field)'s error, R5-W8): each field's chrome,
+/// built when it mounts, finds [`FieldInvalid`](crate::controls::FieldInvalid)
+/// in its scope and paints the theme's `field_error` over its state.
+pub(crate) fn mark_invalid(view: &mut View, invalid: &Rc<dyn Fn() -> bool>) {
+    match &mut view.node {
+        ViewNode::Element(el) => {
+            for child in &mut el.children {
+                mark_invalid(child, invalid);
+            }
+        }
+        ViewNode::Dyn(dv) => {
+            let (inner, invalid) = (dv.builder.clone(), invalid.clone());
+            dv.builder = Rc::new(move || {
+                let mut view = inner();
+                mark_invalid(&mut view, &invalid);
+                view
+            });
+        }
+        ViewNode::Scoped(sv) => {
+            let build = std::mem::replace(&mut sv.build, Box::new(unreachable_view));
+            let invalid = invalid.clone();
+            // A scoped view builds in a scope of its own, so the context
+            // reaches only what it builds.
+            sv.build = Box::new(move || {
+                crate::reactive::provide_context(crate::controls::FieldInvalid(invalid.clone()));
+                let mut view = build();
+                mark_invalid(&mut view, &invalid);
+                view
+            });
+        }
+        // A keyed list's rows, as they are built (review r1 minor: a
+        // field's keyed children kept their plain border).
+        ViewNode::Keyed(kv) => {
+            let marked = InvalidRows {
+                inner: kv.driver.clone(),
+                invalid: invalid.clone(),
+            };
+            kv.driver = Rc::new(std::cell::RefCell::new(marked));
+        }
+        _ => {}
+    }
+}
+
+/// A keyed list whose rows are marked invalid as they are built (see
+/// [`mark_invalid`]).
+struct InvalidRows {
+    inner: Rc<std::cell::RefCell<dyn crate::view::KeyedDriver>>,
+    invalid: Rc<dyn Fn() -> bool>,
+}
+
+impl crate::view::KeyedDriver for InvalidRows {
+    fn plan(&mut self) -> Vec<(Option<usize>, View)> {
+        let mut rows = self.inner.borrow_mut().plan();
+        for (_, view) in &mut rows {
+            mark_invalid(view, &self.invalid);
+        }
+        rows
+    }
+
+    fn rows_are_boundaries(&self) -> bool {
+        self.inner.borrow().rows_are_boundaries()
     }
 }
 

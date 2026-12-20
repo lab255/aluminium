@@ -8,7 +8,7 @@ use crate::headless::HeadlessUi;
 use crate::protocol::WidgetKind;
 use crate::reactive::{signal, Signal};
 use crate::theme::{FormContext, FormStyle, Theme};
-use crate::view::{Select, Text, TextInput, View};
+use crate::view::{Column, Select, Text, TextInput, View};
 use crate::{App, Window};
 use std::rc::Rc;
 
@@ -133,8 +133,10 @@ fn grouped_rows_use_the_row_insets_and_row_height() {
         let cards = theme.idiom.platform == crate::theme::Platform::Windows;
         let ui = reference_ui(theme, FormContext::Page, Settings::new());
         let group = ui.absolute_frame(group_surfaces(&ui)[0]);
+        // The label's text, not its frame, at the row inset.
         let label = frame_of(&ui, "Name");
-        assert_eq!(label.x - group.x, layout.row_inset_horizontal, "{name}");
+        let text = text_edges(&ui, "Name").0;
+        assert_eq!(text - group.x, layout.row_inset_horizontal, "{name}");
         // The line's top: the label centres on its control, so whichever
         // of the two is taller.
         let input = ui.absolute_frame(ui.only(WidgetKind::TextInput));
@@ -437,9 +439,9 @@ fn a_theme_change_that_keeps_the_presenter_moves_frames_only() {
     let mut after: Vec<_> = ui.widgets.keys().copied().collect();
     after.sort();
     assert_eq!(before, after, "no widget created or destroyed");
-    let label = frame_of(&ui, "Name");
+    let text = text_edges(&ui, "Name").0;
     let group = ui.absolute_frame(group_surfaces(&ui)[0]);
-    assert_eq!(label.x - group.x, windows().layout.row_inset_horizontal);
+    assert_eq!(text - group.x, windows().layout.row_inset_horizontal);
 }
 
 #[test]
@@ -487,7 +489,9 @@ fn a_group_titles_its_content_on_the_group_surface() {
         );
         let first = frame_of(&ui, "Connected");
         let second = frame_of(&ui, "Wi-Fi");
-        assert_eq!(first.x - surface.x, layout.row_inset_horizontal, "{name}");
+        // Its text, not its frame, at the row inset.
+        let text = text_edges(&ui, "Connected").0;
+        assert_eq!(text - surface.x, layout.row_inset_horizontal, "{name}");
         assert_eq!(first.y - surface.y, layout.row_inset_vertical, "{name}");
         assert_eq!(
             second.y - (first.y + first.height),
@@ -785,10 +789,11 @@ fn a_long_label_wraps_and_leaves_its_control_room() {
         }
         form_columns_align(&ui, FormLayout::Columns).unwrap_or_else(|e| panic!("{what}: {e}"));
         let form_width = width - 2.0 * margin;
+        let (start, end) = text_edges(&ui, LONG_LABEL);
         assert!(
-            long.width <= (form_width * LABEL_COLUMN_SHARE).floor() + 0.5,
+            end - start <= (form_width * LABEL_COLUMN_SHARE).floor() + 0.5,
             "{what}: the label column is capped ({})",
-            long.width
+            end - start
         );
         for c in &controls {
             let f = ui.absolute_frame(*c);
@@ -864,7 +869,9 @@ fn a_label_shares_its_controls_first_baseline_whatever_its_help() {
                 h.y >= input.y + input.height,
                 "the help is under the control"
             );
-            assert!((h.x - input.x).abs() < 0.5, "at the control's edge");
+            // Its text, not its frame, which is 2pt wider on each side.
+            let text = text_edges(&ui, help).0;
+            assert!((text - input.x).abs() < 0.5, "at the control's edge");
         }
     }
 }
@@ -1249,9 +1256,15 @@ fn a_checkbox_row_aligns_to_the_control_column() {
             );
             match style {
                 FormStyle::Columns => assert_eq!(checkbox.x, input.x, "{what}"),
+                FormStyle::Stacked => {
+                    // The label's text, not its frame.
+                    let label = text_edges(&ui, "Name").0;
+                    assert_eq!(checkbox.x, label, "{what}: at the leading edge");
+                }
                 _ => {
-                    let label = frame_of(&ui, "Name");
-                    assert_eq!(checkbox.x, label.x, "{what}: at the leading edge");
+                    // The label's text, not its frame.
+                    let label = text_edges(&ui, "Name").0;
+                    assert_eq!(checkbox.x, label, "{what}: at the leading edge");
                 }
             }
             assert!(checkbox.y >= input.y + input.height, "{what}: below");
@@ -1271,18 +1284,21 @@ fn a_grouped_sections_footer_sits_inside_the_group_inset() {
                     .child(reference(s, FormContext::Page).style(style))
                     .into()
             });
-            let footer = ui.absolute_frame(tagged(&ui, tags::FORM_SECTION_FOOTER)[0]);
-            let label = frame_of(&ui, "Name");
+            let footer_id = tagged(&ui, tags::FORM_SECTION_FOOTER)[0];
+            let footer = ui.absolute_frame(footer_id);
+            // Text edges, not frames.
+            let (footer_start, footer_end) = super::visible_edges(&ui, footer_id);
+            let label = text_edges(&ui, "Name").0;
             if style == FormStyle::Grouped {
                 let group = ui.absolute_frame(group_surfaces(&ui)[0]);
                 assert_eq!(
-                    footer.x - group.x,
+                    footer_start - group.x,
                     inset,
                     "{name}: the footer starts at the row inset"
                 );
-                assert_eq!(footer.x, label.x, "{name}: with the rows' text");
+                assert_eq!(footer_start, label, "{name}: with the rows' text");
                 assert!(
-                    footer.x + footer.width <= group.x + group.width - inset + 0.01,
+                    footer_end <= group.x + group.width - inset + 0.01,
                     "{name}: and wraps inside the trailing inset"
                 );
             } else {
@@ -1317,13 +1333,16 @@ fn a_long_grouped_footer_wraps_inside_the_trailing_inset() {
                 )
                 .into()
         });
-        let footer = ui.absolute_frame(tagged(&ui, tags::FORM_SECTION_FOOTER)[0]);
+        let footer_id = tagged(&ui, tags::FORM_SECTION_FOOTER)[0];
+        let footer = ui.absolute_frame(footer_id);
+        // Its text, not its frame.
+        let (start, end) = super::visible_edges(&ui, footer_id);
         let group = ui.absolute_frame(group_surfaces(&ui)[0]);
         let line = frame_of(&ui, "Open at login").height;
         assert!(footer.height > line * 1.5, "{name}: it wraps");
-        assert_eq!(footer.x - group.x, inset, "{name}: the leading inset");
+        assert_eq!(start - group.x, inset, "{name}: the leading inset");
         assert!(
-            footer.x + footer.width <= group.x + group.width - inset + 0.01,
+            end <= group.x + group.width - inset + 0.01,
             "{name}: inside the trailing inset: footer {footer:?}, group {group:?}"
         );
     }
@@ -1787,15 +1806,548 @@ fn a_long_label_wraps_inside_its_share() {
             width,
         );
         let controls = tagged(&ui, tags::FORM_CONTROL);
-        let label = frame_of(&ui, LABEL);
+        // Its text (the frame stands out of the column by its insets).
+        let (start, end) = text_edges(&ui, LABEL);
         let share = ((width - 2.0 * margin) * 0.4).floor();
         assert!(!stacked_above(&ui, LABEL, controls[1]), "{name}: stacked");
         assert!(
-            label.width <= share + 0.5,
+            end - start <= share + 0.5,
             "{name}: a {} pt label beside its control (share {share})",
-            label.width
+            end - start
         );
         no_clipped_text(&ui).unwrap_or_else(|e| panic!("{name}: {e}"));
         form_columns_align(&ui, FormLayout::Columns).unwrap_or_else(|e| panic!("{name}: {e}"));
     }
+}
+
+/// A grouped row's label starts its text at the row inset, where a
+/// grouped list's text does (it sat 2 pt further in on macOS and GNOME),
+/// and the row's trailing control ends at the inset (part A: rows space
+/// visible edges).
+#[test]
+fn a_grouped_rows_label_text_starts_at_the_row_inset() {
+    for (name, theme) in IDIOMS {
+        let t = theme();
+        let ui = run(theme(), 560.0, 400.0, move || {
+            Page::new()
+                .child(
+                    Form::new()
+                        .style(FormStyle::Grouped)
+                        .section(Section::untitled().field(Field::new("Name", TextInput::new))),
+                )
+                .into()
+        });
+        let group = ui.absolute_frame(group_surfaces(&ui)[0]);
+        let label = text_edges(&ui, "Name");
+        assert_eq!(
+            label.0 - group.x,
+            t.layout.row_inset_horizontal,
+            "{name}: the label's text at the row inset"
+        );
+    }
+}
+
+/// The visible edges of the label showing `text`.
+fn text_edges(ui: &HeadlessUi, text: &str) -> (f32, f32) {
+    super::visible_edges(ui, visible_text(ui, text))
+}
+
+/// A trailing value's text ends at the row inset, where a pop-up's or a
+/// field's bezel in the next row does, not 2pt short of it: alone, and as
+/// the unit after a number.
+#[test]
+fn a_trailing_value_ends_at_the_row_inset() {
+    use crate::components::HStack;
+    use crate::view::NumberInput;
+    for (name, theme) in IDIOMS {
+        let theme = theme();
+        let inset = theme.layout.row_inset_horizontal;
+        let ui = run(theme, 560.0, 400.0, || {
+            Page::new()
+                .child(
+                    Form::new().style(FormStyle::Grouped).section(
+                        Section::new("About")
+                            .content(LabeledContent::new("Version", || Text::new("2.1")))
+                            .field(Field::new("Delay", || {
+                                HStack::new()
+                                    .child(NumberInput::new(0.0, 60.0))
+                                    .child(Text::new("minutes"))
+                            }))
+                            .field(Field::new("Size", || Select::new(["Small", "Large"]))),
+                    ),
+                )
+                .into()
+        });
+        let group = ui.absolute_frame(group_surfaces(&ui)[0]);
+        let select = ui.absolute_frame(ui.only(WidgetKind::Select));
+        let end = group.x + group.width - inset;
+        assert_eq!(select.x + select.width, end, "{name}");
+        assert_eq!(text_edges(&ui, "2.1").1, end, "{name}");
+        assert_eq!(text_edges(&ui, "minutes").1, end, "{name}");
+    }
+}
+
+/// A stacked label, its control, and the help under it start at one edge.
+#[test]
+fn a_stacked_label_starts_at_its_controls_edge() {
+    for (name, theme) in IDIOMS {
+        let ui = run(theme(), 400.0, 400.0, || {
+            Form::new()
+                .style(FormStyle::Stacked)
+                .field(Field::new("Name", TextInput::new).help("Your full name."))
+                .into()
+        });
+        let input = ui_input(&ui).x;
+        assert_eq!(text_edges(&ui, "Name").0, input, "{name}");
+        assert_eq!(text_edges(&ui, "Your full name.").0, input, "{name}");
+    }
+}
+
+/// A number with a unit after it still draws a line of text, so the row's
+/// label meets the number's baseline as it does a number's alone, rather
+/// than centring on the stack. A slider with its value keeps its label on
+/// the value's line, and a row of things without text centres.
+#[test]
+fn a_label_meets_the_baseline_of_a_number_with_a_unit() {
+    use crate::components::HStack;
+    // Taller text than the label's, as a number is against its label in
+    // the Windows and GNOME metrics: centring and the baseline differ.
+    let number = || crate::view::NumberInput::new(0.0, 60.0).font_size(28.0);
+    for (name, theme) in IDIOMS {
+        for style in [FormStyle::Grouped, FormStyle::Columns] {
+            let offset = |unit: bool| {
+                let ui = run(theme(), 560.0, 400.0, move || {
+                    Page::new()
+                        .child(Form::new().style(style).field(Field::new(
+                            "Delay",
+                            move || -> View {
+                                if unit {
+                                    HStack::new()
+                                        .child(number())
+                                        .child(Text::new("minutes"))
+                                        .into()
+                                } else {
+                                    number().into()
+                                }
+                            },
+                        )))
+                        .into()
+                });
+                let input = ui.absolute_frame(ui.only(WidgetKind::NumberInput));
+                if unit {
+                    let (label, unit) = (frame_of(&ui, "Delay"), frame_of(&ui, "minutes"));
+                    assert!((label.y - unit.y).abs() <= 1.0, "{name}: one line");
+                }
+                frame_of(&ui, "Delay").y - input.y
+            };
+            let (alone, with_unit) = (offset(false), offset(true));
+            assert!(
+                (alone - with_unit).abs() <= 1.0,
+                "{name} {style:?}: label {with_unit} below the number, {alone} alone"
+            );
+        }
+    }
+}
+
+/// A label column too narrow for a label's widest word stacks its labels,
+/// and they look as `FormStyle::Stacked`'s do: each starts at its
+/// control's edge, `Space::Related` above it, wherever the idiom puts the
+/// labels of a column. A section's keyed rows too.
+#[test]
+fn labels_stacked_by_a_narrow_grid_start_at_their_controls() {
+    const WORD: &str = "Datenschutzeinstellungen";
+    for (name, theme) in IDIOMS {
+        for keyed in [false, true] {
+            let theme = theme();
+            let related = theme.layout.related;
+            let ui = run(theme, 380.0, 400.0, move || {
+                let section = Section::untitled();
+                let section = if keyed {
+                    section.rows_keyed(
+                        || vec![WORD],
+                        |w| *w,
+                        |w| Field::new(*w, TextInput::new).into(),
+                    )
+                } else {
+                    section.field(Field::new(WORD, TextInput::new))
+                };
+                Column::new()
+                    .width(330.0)
+                    .child(Form::new().style(FormStyle::Columns).section(section))
+                    .into()
+            });
+            let (label, input) = (frame_of(&ui, WORD), ui_input(&ui));
+            let what = format!("{name} keyed {keyed}");
+            assert_eq!(text_edges(&ui, WORD).0, input.x, "{what}: leading edge");
+            assert_eq!(input.y - (label.y + label.height), related, "{what}: gap");
+        }
+    }
+}
+
+/// A label that fits beside its control keeps to one line, the widest of
+/// its column included (it wrapped when the column was measured without
+/// the gap after it).
+#[test]
+fn the_widest_label_of_a_column_keeps_to_one_line() {
+    for (name, theme) in IDIOMS {
+        let ui = run(theme(), 560.0, 400.0, || {
+            Form::new()
+                .style(FormStyle::Columns)
+                .field(Field::new("Error *", TextInput::new))
+                .into()
+        });
+        let line = run(theme(), 560.0, 400.0, || Text::new("Error *").into());
+        assert_eq!(
+            frame_of(&ui, "Error *").height,
+            frame_of(&line, "Error *").height,
+            "{name}"
+        );
+    }
+}
+
+/// A slider centred on its value has no line of its own: its label, also
+/// one that wraps, centres on it and the row stays as tall as its content.
+#[test]
+fn a_label_centres_on_a_row_that_centres() {
+    use crate::components::HStack;
+    use crate::view::Slider;
+    for (name, theme) in IDIOMS {
+        let ui = run(theme(), 280.0, 400.0, || {
+            Form::new()
+                .style(FormStyle::Grouped)
+                .field(Field::new("Neutral chroma amount", || {
+                    HStack::new()
+                        .align(crate::style::Align::Center)
+                        .child(Slider::new(0.0, 1.0).min_width(120.0))
+                        .child(Text::new("0.012"))
+                }))
+                .into()
+        });
+        let (label, slider) = (
+            frame_of(&ui, "Neutral chroma amount"),
+            ui.absolute_frame(ui.only(WidgetKind::Slider)),
+        );
+        let centre = |r: crate::protocol::Rect| r.y + r.height / 2.0;
+        assert!(label.height > slider.height, "{name}: the label wraps");
+        assert!(
+            (centre(label) - centre(slider)).abs() <= 1.0,
+            "{name}: {label:?} {slider:?}"
+        );
+    }
+}
+
+/// A group's title meets its card's edge, and its content and a label
+/// column's labels its padding's edge, by their text: a label's text is
+/// inside its frame by the text inset, so the frame stands out by as much
+/// (they sat 2 pt inside on macOS and GNOME, phase 5b-7). The label's text
+/// ends `Space::Control` before its control.
+#[test]
+fn a_groups_title_content_and_label_column_meet_their_edges_by_their_text() {
+    use super::visible_edges;
+    use crate::theme::Space;
+    for (name, theme) in IDIOMS {
+        let t = theme();
+        let ui = run(theme(), 560.0, 560.0, move || {
+            Page::new()
+                .child(
+                    Group::new("Title").child(Text::new("inside")).child(
+                        Form::new()
+                            .style(FormStyle::Columns)
+                            .section(Section::untitled().field(Field::new("Name", TextInput::new))),
+                    ),
+                )
+                .into()
+        });
+        let card = ui.absolute_frame(tagged(&ui, tags::GROUP)[0]);
+        let content = ui.absolute_frame(group_surfaces(&ui)[0]).x;
+        let title = visible_edges(&ui, tagged(&ui, tags::GROUP_TITLE)[0]);
+        let inside = visible_edges(&ui, visible_text(&ui, "inside"));
+        let label = visible_edges(&ui, visible_text(&ui, "Name"));
+        let field = ui.absolute_frame(tagged(&ui, tags::FORM_CONTROL)[0]);
+        assert_eq!(
+            title.0, card.x,
+            "{name}: the title's text at the card's edge"
+        );
+        assert_eq!(
+            inside.0, content,
+            "{name}: content text at the padding's edge"
+        );
+        assert_eq!(
+            label.0, content,
+            "{name}: a label's text at the column's edge"
+        );
+        assert_eq!(
+            field.x - label.1,
+            t.space(Space::Control),
+            "{name}: the label's text ends the control gap before the field"
+        );
+    }
+}
+
+/// R5-W8: on Windows a field in error is marked on the field (the theme's
+/// critical border on its chrome) and by a glyph before its message, so the
+/// error survives high contrast, where the critical colour is the text's.
+#[test]
+fn a_windows_field_in_error_is_marked_on_the_field_and_by_a_glyph() {
+    use crate::protocol::NativeParent;
+    use crate::theme::{Color, ColorToken as T, ControlStyle};
+    let danger = crate::protocol::Rgba::rgb(200, 1, 2);
+    let theme = Theme::fluent().with_color(T::Danger, Color::Rgba(danger));
+    let error = signal(None::<String>);
+    let mut ui = run(theme, 400.0, 300.0, move || {
+        Form::new()
+            .field(
+                Field::new("Email", || {
+                    TextInput::new().control_style(ControlStyle::Themed)
+                })
+                .error(error),
+            )
+            .field(Field::new("Name", || {
+                TextInput::new().control_style(ControlStyle::Themed)
+            }))
+            .into()
+    });
+    let chrome_of = |ui: &HeadlessUi, label: &str| {
+        let editor = ui
+            .widgets
+            .iter()
+            .find(|(_, w)| {
+                w.kind == WidgetKind::TextInput && w.a11y_label.as_deref() == Some(label)
+            })
+            .map(|(id, _)| *id)
+            .expect("the editor");
+        let NativeParent::SurfaceContent(chrome) = ui.widgets[&editor].parent else {
+            panic!("a themed editor sits in its chrome");
+        };
+        ui.widgets[&chrome].border_color
+    };
+    let valid = chrome_of(&ui, "Email");
+    assert_ne!(valid, Some(danger));
+    assert!(tagged(&ui, tags::FORM_ERROR_GLYPH).is_empty());
+    error.set(Some("Enter a valid email address.".to_string()));
+    ui.flush();
+    assert_eq!(chrome_of(&ui, "Email"), Some(danger), "the critical border");
+    assert_eq!(chrome_of(&ui, "Name"), valid, "only the field in error");
+    let glyph = tagged(&ui, tags::FORM_ERROR_GLYPH);
+    assert_eq!(glyph.len(), 1);
+    let message = frame_of(&ui, "Enter a valid email address.");
+    let g = ui.absolute_frame(glyph[0]);
+    assert!(
+        g.x + g.width <= message.x,
+        "the glyph leads: {g:?} {message:?}"
+    );
+    assert_eq!(g.y, message.y, "on the message's first line");
+    assert_eq!(
+        ui.widgets[&glyph[0]].stroke.as_ref().map(|s| s.color),
+        Some(danger.into())
+    );
+    error.set(None);
+    ui.flush();
+    assert_eq!(chrome_of(&ui, "Email"), valid, "cleared with the error");
+    assert!(tagged(&ui, tags::FORM_ERROR_GLYPH).is_empty());
+}
+
+/// The other idioms keep an error to its message.
+#[test]
+fn other_idioms_show_an_error_by_its_message_only() {
+    use crate::theme::ControlStyle;
+    for theme in [Theme::macos(), Theme::adwaita()] {
+        let ui = run(theme, 400.0, 300.0, move || {
+            Form::new()
+                .field(
+                    Field::new("Email", || {
+                        TextInput::new().control_style(ControlStyle::Themed)
+                    })
+                    .error("Enter a valid email address."),
+                )
+                .into()
+        });
+        assert!(tagged(&ui, tags::FORM_ERROR_GLYPH).is_empty());
+        assert!(tagged(&ui, tags::FORM_ERROR_ROW).is_empty());
+        assert_eq!(tagged(&ui, tags::FORM_ERROR).len(), 1);
+    }
+}
+
+/// A section's `enabled` disables its themed controls as their own
+/// `enabled(false)` does, look included: a themed switch that is on in a
+/// disabled section paints its disabled track and knob, not the accent
+/// (R5-W6; the gate used to reach only the element, which the native
+/// controls read).
+#[test]
+fn a_disabled_section_paints_its_themed_controls_disabled() {
+    use crate::theme::ControlStyle;
+    use crate::view::Switch;
+    let allow = signal(false);
+    let mut ui = run(Theme::fluent(), 400.0, 300.0, move || {
+        let switch = || {
+            Switch::new()
+                .checked(|| true)
+                .control_style(ControlStyle::Themed)
+        };
+        Form::new()
+            .section(
+                Section::untitled()
+                    .enabled(allow)
+                    .field(Field::new("Gated", move || switch().test_id("gated"))),
+            )
+            .section(Section::untitled().field(Field::new("Own", move || {
+                switch().enabled(|| false).test_id("own")
+            })))
+            .section(Section::untitled().field(Field::new("On", move || switch().test_id("on"))))
+            .into()
+    });
+    // The fills inside the switch, top to bottom and leading to trailing.
+    let painted = |ui: &HeadlessUi, id: &str| {
+        let s = ui.absolute_frame(ui.find_by_test_id(id).unwrap());
+        let mut fills: Vec<_> = ui
+            .widgets
+            .iter()
+            .filter(|(_, w)| w.kind == WidgetKind::Surface && !w.hidden)
+            .map(|(&wid, w)| (ui.absolute_frame(wid), w))
+            .filter(|(f, _)| {
+                f.x >= s.x
+                    && f.y >= s.y
+                    && f.x + f.width <= s.x + s.width
+                    && f.y + f.height <= s.y + s.height
+            })
+            .map(|(f, w)| {
+                (
+                    (f.x - s.x, f.y - s.y, f.width),
+                    w.background,
+                    w.border_color,
+                )
+            })
+            .collect();
+        // Whole entries: two surfaces share the track's frame.
+        fills.sort_by_key(|f| format!("{f:?}"));
+        fills
+    };
+    assert!(
+        !painted(&ui, "own").is_empty(),
+        "a themed switch paints surfaces"
+    );
+    assert_eq!(painted(&ui, "gated"), painted(&ui, "own"), "gated off");
+    allow.set(true);
+    ui.flush();
+    assert_eq!(painted(&ui, "gated"), painted(&ui, "on"), "gated on again");
+}
+
+/// Every path inside a section that acts later checks the section's gate
+/// too, not only the control's own `enabled` (review r1 #2): a themed
+/// select's menu opened before the section turns off commits nothing,
+/// and a search field's Clear neither shows nor clears under the gate.
+#[test]
+fn a_disabled_section_refuses_a_pending_select_choice_and_clear() {
+    use crate::controls::SearchField;
+    use crate::protocol::{AccessibilityRole, PointerButton};
+    use crate::theme::ControlStyle;
+    let allow = signal(true);
+    let pick = signal(0usize);
+    let query = signal(String::from("cats"));
+    let mut ui = run(Theme::fluent(), 400.0, 300.0, move || {
+        Form::new()
+            .section(
+                Section::untitled()
+                    .enabled(allow)
+                    .field(Field::new("Letter", move || {
+                        Select::new(["A", "B"])
+                            .bind(pick)
+                            .control_style(ControlStyle::Themed)
+                    }))
+                    .field(Field::new("Find", move || {
+                        SearchField::new().bind(query).a11y_label("Search")
+                    })),
+            )
+            .into()
+    });
+    let select = *ui
+        .widgets
+        .iter()
+        .find(|(_, w)| w.role() == AccessibilityRole::PopUpButton)
+        .expect("a themed select")
+        .0;
+    let clear = *ui
+        .widgets
+        .iter()
+        .find(|(_, w)| w.accessible_name() == Some("Clear"))
+        .expect("a clear button")
+        .0;
+    assert!(!ui.is_hidden(clear), "Clear shows while the section allows");
+
+    // The menu opens while the section is on; it turns off; B is chosen.
+    let f = ui.absolute_frame(select);
+    let (x, y) = (f.x + f.width / 2.0, f.y + f.height / 2.0);
+    let window = ui.window_of(select);
+    ui.pointer_down(window, x, y, PointerButton::Primary);
+    ui.pointer_up(window, x, y, PointerButton::Primary);
+    allow.set(false);
+    ui.flush();
+    let _ = ui.choose_context_menu_item(&["B"]);
+    assert_eq!(pick.get(), 0, "the section is off: nothing is chosen");
+
+    assert!(ui.is_hidden(clear), "no Clear while the section is off");
+    ui.click_id(clear);
+    assert_eq!(
+        query.get(),
+        "cats",
+        "the section is off: nothing is cleared"
+    );
+
+    // On again, both work.
+    allow.set(true);
+    ui.flush();
+    ui.pointer_down(window, x, y, PointerButton::Primary);
+    ui.pointer_up(window, x, y, PointerButton::Primary);
+    ui.choose_context_menu_item(&["B"]).unwrap();
+    assert_eq!(pick.get(), 1);
+    ui.click_id(clear);
+    assert_eq!(query.get(), "");
+}
+
+/// A field's error marks the themed fields its keyed children build too,
+/// as it marks its direct ones (review r1 minor: `mark_invalid` skipped a
+/// keyed list).
+#[test]
+fn a_fields_error_marks_its_keyed_children() {
+    use crate::protocol::NativeParent;
+    use crate::theme::{Color, ColorToken as T, ControlStyle};
+    let danger = crate::protocol::Rgba::rgb(200, 1, 2);
+    let theme = Theme::fluent().with_color(T::Danger, Color::Rgba(danger));
+    let error = signal(None::<String>);
+    let mut ui = run(theme, 400.0, 300.0, move || {
+        Form::new()
+            .field(
+                Field::new("Emails", || {
+                    crate::view::list_keyed(
+                        || vec!["a", "b"],
+                        |k| *k,
+                        |_, k| {
+                            TextInput::new()
+                                .a11y_label(*k)
+                                .control_style(ControlStyle::Themed)
+                                .into()
+                        },
+                    )
+                })
+                .error(error),
+            )
+            .into()
+    });
+    let borders = |ui: &HeadlessUi| -> Vec<_> {
+        ui.widgets
+            .values()
+            .filter(|w| w.kind == WidgetKind::TextInput)
+            .map(|w| {
+                let NativeParent::SurfaceContent(chrome) = w.parent else {
+                    panic!("a themed editor sits in its chrome");
+                };
+                ui.widgets[&chrome].border_color
+            })
+            .collect()
+    };
+    assert_eq!(borders(&ui).len(), 2);
+    assert!(borders(&ui).iter().all(|b| *b != Some(danger)));
+    error.set(Some("Enter valid addresses.".to_string()));
+    ui.flush();
+    assert_eq!(borders(&ui), vec![Some(danger); 2], "the critical border");
 }

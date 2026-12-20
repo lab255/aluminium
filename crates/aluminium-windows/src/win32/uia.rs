@@ -108,6 +108,44 @@ pub(super) fn dump(shared: &Shared, value_of: ValueOf<'_>) -> windows::core::Res
     Ok(out)
 }
 
+/// The title a task dialog shows: the text of its main instruction.
+pub(super) fn main_instruction(dialog: HWND) -> Result<String, String> {
+    // Declared first, so dropped after every interface below.
+    let _com = ComGuard::init();
+    let failed = |e: windows::core::Error| e.to_string();
+    // SAFETY: standard in-process activation of a system COM class, then
+    // plain COM calls on it and on a live window of this process.
+    let (walker, root) = unsafe {
+        let automation: IUIAutomation =
+            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).map_err(failed)?;
+        let root = automation.ElementFromHandle(dialog).map_err(failed)?;
+        (automation.RawViewWalker().map_err(failed)?, root)
+    };
+    let mut seen = Vec::new();
+    let mut next = vec![root];
+    while let Some(element) = next.pop() {
+        // SAFETY: plain COM property reads and tree steps; no element where
+        // the tree ends.
+        unsafe {
+            let id = element
+                .CurrentAutomationId()
+                .unwrap_or_default()
+                .to_string();
+            let name = element.CurrentName().unwrap_or_default().to_string();
+            if id == "MainInstruction" {
+                return Ok(name);
+            }
+            seen.push(format!("{id}={name:?}"));
+            let mut child = walker.GetFirstChildElement(&element).ok();
+            while let Some(c) = child {
+                child = walker.GetNextSiblingElement(&c).ok();
+                next.push(c);
+            }
+        }
+    }
+    Err(format!("no main instruction among {}", seen.join(", ")))
+}
+
 struct Dumper<'a> {
     shared: &'a Shared,
     walker: IUIAutomationTreeWalker,
@@ -237,10 +275,12 @@ impl Dumper<'_> {
                 let _ = write!(out, " selected={value:?}");
             }
             Some(AccessibilityRole::RadioGroup) => {
-                let value = self
-                    .selected_row(element)
-                    .or_else(|| legacy_value(element))
-                    .unwrap_or_default();
+                // A themed group's options are elements too
+                // (`uia_choice.rs`). A surface the app made a group of, with
+                // options of its own, reports no choice.
+                let own = kind == WidgetKind::Surface && !self.has_items(id);
+                let row = (!own).then(|| self.selected_row(element)).flatten();
+                let value = row.or_else(|| legacy_value(element)).unwrap_or_default();
                 let _ = write!(out, " selected={value:?}");
             }
             _ => {}
@@ -337,6 +377,7 @@ impl Dumper<'_> {
             ct::HYPERLINK => R::Link,
             ct::LIST => R::List,
             ct::LIST_ITEM => R::ListItem,
+            ct::RADIO_BUTTON => R::RadioButton,
             _ => return Ok(None),
         }))
     }
@@ -354,6 +395,13 @@ impl Dumper<'_> {
             child = unsafe { self.walker.GetNextSiblingElement(&element) }.ok();
         }
         rows
+    }
+
+    /// Whether widget `id` was given its options (`Prop::Items`).
+    fn has_items(&self, id: WidgetId) -> bool {
+        let st = self.shared.state.borrow();
+        let w = st.widgets.get(&id.0);
+        w.is_some_and(|w| !w.a11y.themed.items.is_empty())
     }
 
     fn has_radio_rows(&self, group: &IUIAutomationElement) -> bool {

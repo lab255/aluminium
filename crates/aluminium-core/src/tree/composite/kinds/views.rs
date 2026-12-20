@@ -117,12 +117,19 @@ pub(crate) static WEB_VIEW: CompositeSpec = CompositeSpec::new("WebView", "view:
         .on_navigated(c.emitter_with(NodeEventKind::Navigated))
         .on_title_changed(c.emitter_with(NodeEventKind::TitleChanged))
         .on_message(c.emitter_with(NodeEventKind::Message))
+        .on_load_failed(c.emitter_with(|f: crate::protocol::WebViewFailure| {
+            NodeEventKind::LoadFailed {
+                url: f.url,
+                reason: f.reason,
+                detail: f.detail,
+            }
+        }))
         .into()
 })
 .doc(
-    "A web page. Reports `Navigated`, `TitleChanged` and `Message` (from the \
-     page's script). Each write to `postMessage` sends its text to the page \
-     (dropped while the page is not shown, as `WebViewHandle::post_message`).",
+    "A web page. Reports `Navigated`, `TitleChanged`, `LoadFailed` and \
+     `Message` (from the page's script). Each write to `postMessage` sends \
+     its text to the page (dropped while the page is not shown, as `WebViewHandle::post_message`).",
 )
 .props(&[
     PropSpec::text("url", "The page's address."),
@@ -132,7 +139,7 @@ pub(crate) static WEB_VIEW: CompositeSpec = CompositeSpec::new("WebView", "view:
     )
     .stream(),
 ])
-.events(&["Navigated", "TitleChanged", "Message"]);
+.events(&["Navigated", "TitleChanged", "Message", "LoadFailed"]);
 
 pub(crate) static LOG_VIEW: CompositeSpec = CompositeSpec::new("LogView", "view::LogView", |c| {
     // Kept across renders: it holds what was appended before the log was
@@ -146,7 +153,9 @@ pub(crate) static LOG_VIEW: CompositeSpec = CompositeSpec::new("LogView", "view:
             }
         });
     }
-    let mut log = LogView::new(&handle).follow_tail(c.flag("followTail"));
+    let mut log = LogView::new(&handle)
+        .follow_tail(c.flag("followTail"))
+        .wrap(c.flag("wrap"));
     if c.number("maxLines") > 0.0 {
         log = log.max_lines(c.number("maxLines") as u32);
     }
@@ -168,6 +177,12 @@ pub(crate) static LOG_VIEW: CompositeSpec = CompositeSpec::new("LogView", "view:
         "Drop the oldest lines past this many (0 for no limit).",
     ),
     PropSpec::flag("followTail", true, "Keep the newest line in view."),
+    PropSpec::flag(
+        "wrap",
+        true,
+        "Wrap long lines at the view's width, or keep each on one line and scroll sideways. \
+         Decided when the log is first shown.",
+    ),
 ]);
 
 // --- Icons and surfaces -----------------------------------------------------------

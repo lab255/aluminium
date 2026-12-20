@@ -52,6 +52,10 @@ pub const ALL: &[Case] = &[
         surface_border_does_not_shift_children,
     ),
     (
+        "a_labels_text_starts_at_its_columns_edge",
+        a_labels_text_starts_at_its_columns_edge,
+    ),
+    (
         "window_appearance_is_reported_at_startup",
         window_appearance_is_reported_at_startup,
     ),
@@ -574,6 +578,31 @@ fn surface_border_does_not_shift_children() {
     assert_eq!(inner.x() - outer.x(), frame.x);
     assert_eq!(inner.y() - outer.y(), frame.y);
     assert_eq!(frame.x, 10.0);
+    assert_allocations_exact(&driver);
+}
+
+/// The stylesheet pads a label, and the core is told by how much: the text,
+/// not the padding, stands at the edge of the control under it.
+fn a_labels_text_starts_at_its_columns_edge() {
+    let driver = boot(apps::label_over_button());
+    let root = driver
+        .window(WindowId(1))
+        .and_then(|w| w.child())
+        .expect("root canvas");
+    let label = driver
+        .native_widget(find_text(&driver, "Name"))
+        .and_downcast::<gtk4::Label>()
+        .expect("a label");
+    // A widget's coordinates start inside its padding, and the layout's
+    // offset is from there.
+    let text = label
+        .compute_point(&root, &gtk4::graphene::Point::zero())
+        .expect("in the window")
+        .x()
+        + label.layout_offsets().0 as f32;
+    let button = driver.frame(only(&driver, WidgetKind::Button));
+    let edge = button.expect("button frame").x;
+    assert!((text - edge).abs() <= 0.5, "text at {text}, edge at {edge}");
     assert_allocations_exact(&driver);
 }
 
@@ -1361,7 +1390,7 @@ fn file_dialog_is_cancelled_when_its_window_closes() {
     assert_eq!(driver.open_file_dialogs(), 1);
     assert_eq!(visible_panels(), 1, "the panel is on screen");
     driver.clear_events();
-    driver.request_close(WindowId(1));
+    driver.close_as_the_app(WindowId(1));
     driver.pump(SETTLE);
     assert!(driver.window(WindowId(1)).is_none(), "window 1 closed");
     assert!(driver.window(WindowId(2)).is_some(), "window 2 stays");

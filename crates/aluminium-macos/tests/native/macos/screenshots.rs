@@ -50,7 +50,7 @@ fn front(driver: &mut MacosTestDriver) {
     let window = driver.window(WindowId(1)).expect("window");
     window.center();
     window.makeKeyAndOrderFront(None);
-    driver.pump(Duration::from_millis(600));
+    driver.run_for(Duration::from_millis(600));
 }
 
 fn capture_window(driver: &MacosTestDriver, path: &Path) -> bool {
@@ -140,7 +140,7 @@ fn popover(dir: &Path) -> bool {
     front(&mut driver);
     let details = find_text(&driver, "Details…");
     driver.perform(details, NativeAction::Click);
-    driver.pump(Duration::from_millis(600));
+    driver.run_for(Duration::from_millis(600));
     capture_window(&driver, &dir.join("popover.png"))
 }
 
@@ -198,7 +198,7 @@ fn web_view(dir: &Path) -> bool {
     eprintln!("web view loaded: {loaded}");
     let post = find_text(&driver, "Post hello");
     driver.perform(post, NativeAction::Click);
-    driver.pump(Duration::from_millis(800));
+    driver.run_for(Duration::from_millis(800));
     let ok = capture_window(&driver, &dir.join("web-view.png"));
     let _ = std::fs::remove_file(page);
     ok
@@ -248,7 +248,7 @@ fn status_menu(dir: &Path) -> bool {
         NSRunLoop::currentRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes);
         button.performClick(None);
     }
-    driver.pump(Duration::from_millis(300));
+    driver.run_for(Duration::from_millis(300));
     let ok = path.exists();
     eprintln!("{}: {}", path.display(), if ok { "ok" } else { "FAILED" });
     ok

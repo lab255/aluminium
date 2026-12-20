@@ -67,6 +67,21 @@ mod native {
             "the_ids_agree_where_the_platform_adds_a_widget",
             the_ids_agree_where_the_platform_adds_a_widget,
         ),
+        (
+            "a_capture_starts_before_any_timer_ticks",
+            a_capture_starts_before_any_timer_ticks,
+        ),
+        (
+            "a_capture_shows_the_alert_that_is_up",
+            a_capture_shows_the_alert_that_is_up,
+        ),
+        // `Win32TestDriver` cannot hold a context menu yet (the expected
+        // failure `context-menu-held`).
+        #[cfg(not(target_os = "windows"))]
+        (
+            "a_capture_shows_the_context_menu_that_is_held",
+            a_capture_shows_the_context_menu_that_is_held,
+        ),
         #[cfg(target_os = "linux")]
         (
             "the_settings_shortcut_opens_gnomes_dialog_on_both_sides",
@@ -81,6 +96,11 @@ mod native {
         (
             "a_capture_waits_for_a_pending_layout",
             linux::a_capture_waits_for_a_pending_layout,
+        ),
+        #[cfg(target_os = "linux")]
+        (
+            "a_capture_of_a_squeezed_window_is_what_it_shows",
+            linux::a_capture_of_a_squeezed_window_is_what_it_shows,
         ),
     ];
 
@@ -139,13 +159,217 @@ mod native {
         Ok(())
     }
 
+    /// No timer of the app's has ticked when a captured scene starts, however
+    /// long the platform took to start: they are held from the launch.
+    fn a_capture_starts_before_any_timer_ticks() -> Result<(), String> {
+        let ticks = std::rc::Rc::new(std::cell::Cell::new(0));
+        let counted = ticks.clone();
+        let app = App::new().window(Window::new("Main", move || {
+            let counted = counted.clone();
+            interval(1, move || counted.set(counted.get() + 1)).detach();
+            Text::new("Main").into()
+        }));
+        let (mut driver, _) = aluminium_testkit::native::launch_for_capture(app)?;
+        if ticks.get() > 0 {
+            return Err(format!("the timer ticked {} times", ticks.get()));
+        }
+        // It is a timer that ticks once it may.
+        TestDriverExt::advance(&mut driver, 500);
+        if ticks.get() == 0 {
+            return Err("the timer never ticks, so this proves nothing".into());
+        }
+        Ok(())
+    }
+
+    /// The platform may draw an alert in a window of its own or inside the
+    /// app's, outside what the app drew (libadwaita's `AdwAlertDialog`):
+    /// either way a capture of the window shows it, and what it says can be
+    /// read. The GTK alert scenes were once captured without their alert,
+    /// and passed; the dark ones of macOS 26 had its white text on white.
+    ///
+    /// So this compares captures of alerts that differ in one text only, in
+    /// the order of its words, which leaves the panel and every other widget
+    /// where they were: the pictures must differ clearly, in one line, and
+    /// title, message and button in that order from the top.
+    fn a_capture_shows_the_alert_that_is_up() -> Result<(), String> {
+        const TITLE: &str = "Keep or drop?";
+        const MESSAGE: &str = "It all goes now.";
+        const ACTION: &str = "Drop All";
+        for appearance in [Appearance::Light, Appearance::Dark] {
+            let case = || -> Result<(), String> {
+                let base = capture_an_alert(appearance, TITLE, MESSAGE, ACTION)?;
+                if base.pixels.as_chunks::<4>().0.iter().any(|p| p[3] < 255) {
+                    return Err("the capture leaves out the window's background".into());
+                }
+                let mut above = 0;
+                for (what, title, message, action) in [
+                    ("title", "drop or Keep?", MESSAGE, ACTION),
+                    ("message", TITLE, "now goes all It.", ACTION),
+                    ("button", TITLE, MESSAGE, "All Drop"),
+                ] {
+                    let other = capture_an_alert(appearance, title, message, action)?;
+                    let line = changed_line(&base, &other).map_err(|e| format!("{what}: {e}"))?;
+                    if line.start < above {
+                        return Err(format!(
+                            "the {what} is at {line:?}, above the text before it"
+                        ));
+                    }
+                    above = line.end;
+                }
+                Ok(())
+            };
+            case().map_err(|e| format!("{appearance:?}: {e}"))?;
+        }
+        Ok(())
+    }
+
+    /// The rows in which two captures differ by a legible amount. An error:
+    /// they do not, or in more than a line of text.
+    fn changed_line(
+        one: &aluminium_testkit::visual::Image,
+        other: &aluminium_testkit::visual::Image,
+    ) -> Result<std::ops::Range<u32>, String> {
+        if (one.width, one.height) != (other.width, other.height) {
+            return Err("the captures differ in size".into());
+        }
+        let mut rows = Vec::new();
+        for y in 0..one.height {
+            for x in 0..one.width {
+                let (a, b) = (one.pixel(x, y), other.pixel(x, y));
+                if (0..3).any(|c| a[c].abs_diff(b[c]) >= 64) {
+                    rows.push(y);
+                }
+            }
+        }
+        if rows.len() < 40 {
+            return Err(format!(
+                "its text is changed, but only {} pixels of the capture are: it cannot be read",
+                rows.len()
+            ));
+        }
+        let lines = rows[0]..rows[rows.len() - 1] + 1;
+        if (lines.end - lines.start) as f32 > 30.0 * one.scale {
+            return Err(format!(
+                "more than one line of text changed: rows {lines:?}"
+            ));
+        }
+        Ok(lines)
+    }
+
+    fn capture_an_alert(
+        appearance: Appearance,
+        title: &'static str,
+        message: &'static str,
+        action: &'static str,
+    ) -> Result<aluminium_testkit::visual::Image, String> {
+        use aluminium_core::components::shell::{Alert, AlertAction};
+        use aluminium_testkit::{AlertResponse, Locator, Scenario};
+        let scenario = Scenario::new("alert", move || {
+            App::new().window(
+                Window::new("Main", move || {
+                    // Enough down the left that the capture does not count
+                    // as blank without its alert.
+                    Column::new()
+                        .padding(16.0)
+                        .gap(4.0)
+                        .children((0..12).map(|_| View::from(Text::new("Left of the middle"))))
+                        .child(Row::new().child(Button::new("Ask").test_id("ask").on_click(
+                            move || {
+                                Alert::new(title)
+                                    .message(message)
+                                    .action(AlertAction::destructive(action))
+                                    .action(AlertAction::cancel())
+                                    .show();
+                            },
+                        )))
+                        .into()
+                })
+                .size(640.0, 480.0),
+            )
+        })
+        .system_appearance(appearance)
+        .respond_to_next_alert(AlertResponse::Hold)
+        .click(Locator::test_id("ask"))
+        .expect_alert(title);
+        captured(&scenario)
+    }
+
+    /// The main window after `scenario`, as a visual scene captures it.
+    fn captured(
+        scenario: &aluminium_testkit::Scenario,
+    ) -> Result<aluminium_testkit::visual::Image, String> {
+        use aluminium_testkit::{run, Motion, ScenarioTarget};
+        let (driver, _) = aluminium_testkit::native::launch_for_capture(scenario.app())?;
+        let mut target = DriverTarget::new(driver, scenario.app());
+        target.settle = std::time::Duration::from_millis(250);
+        target.compare = false;
+        run(scenario, &mut target).map_err(|e| e.to_string())?;
+        target.capture(aluminium_core::WindowId(1), Motion::ComesToRest)
+    }
+
+    /// As for an alert: the items of a held context menu can be read in a
+    /// capture, in both appearances. The dark menu of macOS 26 was once
+    /// white on white.
+    #[cfg(not(target_os = "windows"))]
+    fn a_capture_shows_the_context_menu_that_is_held() -> Result<(), String> {
+        for appearance in [Appearance::Light, Appearance::Dark] {
+            let case = || -> Result<(), String> {
+                let base = capture_a_menu(appearance, "Keep or drop", "Move it all")?;
+                let first = capture_a_menu(appearance, "drop or Keep", "Move it all")?;
+                let first = changed_line(&base, &first).map_err(|e| format!("first item: {e}"))?;
+                let last = capture_a_menu(appearance, "Keep or drop", "all it Move")?;
+                let last = changed_line(&base, &last).map_err(|e| format!("last item: {e}"))?;
+                if last.start < first.end {
+                    return Err(format!("the items are at {first:?} and {last:?}"));
+                }
+                Ok(())
+            };
+            case().map_err(|e| format!("{appearance:?}: {e}"))?;
+        }
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    fn capture_a_menu(
+        appearance: Appearance,
+        first: &'static str,
+        last: &'static str,
+    ) -> Result<aluminium_testkit::visual::Image, String> {
+        use aluminium_testkit::{Locator, Scenario};
+        let scenario = Scenario::new("context menu", move || {
+            App::new().window(
+                Window::new("Main", move || {
+                    Column::new()
+                        .padding(16.0)
+                        .gap(4.0)
+                        .child(Surface::new().height(40.0).test_id("card").context_menu(
+                            move || {
+                                Menu::new("")
+                                    .item(MenuItem::new(first, || {}))
+                                    .separator()
+                                    .item(MenuItem::new(last, || {}))
+                            },
+                        ))
+                        .children((0..12).map(|_| View::from(Text::new("Left of the middle"))))
+                        .into()
+                })
+                .size(640.0, 480.0),
+            )
+        })
+        .system_appearance(appearance)
+        .hold_next_context_menu()
+        .secondary_click(Locator::test_id("card"), 200.0, 12.0)
+        .expect_context_menu(&[first, last]);
+        captured(&scenario)
+    }
+
     #[cfg(target_os = "linux")]
     mod linux {
         use super::*;
         use aluminium_core::components::content::{Form, Section};
         use aluminium_core::components::shell::{Alert, AlertAction};
         use aluminium_core::AlertStyle;
-        use aluminium_testkit::{run, Locator, Scenario};
+        use aluminium_testkit::{run, AlertResponse, Scenario};
         use std::time::Duration;
 
         /// The scenario with production metrics, as a visual capture
@@ -208,6 +432,53 @@ mod native {
             Ok(())
         }
 
+        /// A window made smaller than its content needs, as a tiling window
+        /// manager may: GTK keeps the content's size and lets it run over
+        /// the edges. The capture is the part on screen, and no transparent
+        /// rows or columns of what is not.
+        pub fn a_capture_of_a_squeezed_window_is_what_it_shows() -> Result<(), String> {
+            let app = App::new().window(
+                Window::new("Main", || {
+                    let lines = (0..20).map(|i| View::from(Text::new(format!("Line {i}"))));
+                    Column::new().padding(16.0).children(lines).into()
+                })
+                .size(500.0, 480.0)
+                .min_size(400.0, 440.0),
+            );
+            let (mut driver, _) = aluminium_testkit::native::launch_for_capture(app)?;
+            let window = aluminium_core::WindowId(1);
+            let native = driver.driver.window(window).ok_or("no window")?;
+            let width = || gtk4::prelude::WidgetExt::width(&native);
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            // GTK answers the first request with its own minimum and gives
+            // in to the next, so each differs from the one before.
+            let mut heights = [240, 239].into_iter().cycle();
+            while width() > 300 {
+                if std::time::Instant::now() > deadline {
+                    return Err(format!("the window stayed {} wide", width()));
+                }
+                let height = heights.next().unwrap_or(240);
+                driver.driver.squeeze_window(window, 300, height)?;
+                aluminium_core::inspect::BackendTestDriver::pump(
+                    &mut driver,
+                    Duration::from_millis(100),
+                );
+            }
+            let image = TestDriverExt::capture(&mut driver, window)?;
+            if image.width > 300 || image.height > 240 {
+                return Err(format!(
+                    "the window is 300x240, the capture {}x{}",
+                    image.width, image.height
+                ));
+            }
+            let clear = image.pixels.as_chunks::<4>().0;
+            let clear = clear.iter().filter(|p| p[3] < 255).count();
+            if clear > 0 {
+                return Err(format!("{clear} pixels of the capture are see-through"));
+            }
+            Ok(())
+        }
+
         pub fn the_settings_shortcut_opens_gnomes_dialog_on_both_sides() -> Result<(), String> {
             let scenario = Scenario::new("settings", || {
                 App::new()
@@ -225,10 +496,9 @@ mod native {
             run_production(&scenario)
         }
 
-        /// #51's delete-toast path: the composed alert's destructive button,
-        /// located by role in the shadow, is a widget GTK has. (In this small
-        /// app the ids agree on either idiom; the settings case above is the
-        /// one a default-platform shadow fails.)
+        /// #51's delete-toast path: an alert with a suppression checkbox,
+        /// answered with its destructive button, deletes. (It was drawn in
+        /// the window until phase 5b-5, and its button found by role.)
         pub fn a_click_on_a_suppression_alerts_destructive_button_reaches_gtk() -> Result<(), String>
         {
             let scenario = Scenario::new("delete", || {
@@ -259,9 +529,11 @@ mod native {
                     .size(640.0, 480.0),
                 )
             })
+            // The alert is GTK's own since phase 5b-5: its destructive
+            // button is answered there, not found in the window. GNOME
+            // sends Cancel first (`alert_order`), so Delete is button 1.
+            .respond_to_next_alert(AlertResponse::Button(1))
             .click("Delete")
-            .expect_shown("Don't ask again")
-            .click(Locator::Role(ButtonRole::Destructive))
             .expect_shown("deleted");
             run_production(&scenario)
         }

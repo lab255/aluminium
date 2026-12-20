@@ -1,0 +1,78 @@
+platform accent #0078D4
+window 1 "Notes — Work" 400x480
+  Surface #1 [0,0 320x565] hidden
+    Surface #2 [0,0 320x525] hidden
+      Scroll #3 [0,0 320x525] hidden
+        Label #4 "Library" [14,4 302x16] hidden
+        Surface #5 [4,26 312x148] hidden
+          Surface #6 [2,2 308x36] hidden
+            Shape #7 [8,10 16x16] hidden
+            Label #8 "All Notes" [32,9 240x19] hidden
+            Surface #9 [280,8 20x20] hidden
+              Label #10 "11" [4,2 12x16] hidden
+            Surface #11 [0,10 3x16] hidden
+          Surface #12 [2,38 308x36] hidden
+            Shape #13 [8,10 16x16] hidden
+            Label #14 "Work" [32,9 244x19] hidden
+            Surface #15 [284,8 16x20] hidden
+              Label #16 "5" [4,2 8x16] hidden
+            Surface #17 [0,10 3x16] hidden
+          Surface #18 [2,74 308x36] hidden
+            Shape #19 [8,10 16x16] hidden
+            Label #20 "Personal" [32,9 244x19] hidden
+            Surface #21 [284,8 16x20] hidden
+              Label #22 "4" [4,2 8x16] hidden
+            Surface #23 [0,10 3x16] hidden
+          Surface #24 [2,110 308x36] hidden
+            Shape #25 [8,10 16x16] hidden
+            Label #26 "Recipes" [32,9 244x19] hidden
+            Surface #27 [284,8 16x20] hidden
+              Label #28 "2" [4,2 8x16] hidden
+            Surface #29 [0,10 3x16] hidden
+        Surface #30 [4,180 312x40] hidden
+          Surface #31 [2,2 308x36] hidden
+            Shape #32 [8,10 16x16] hidden
+            Label #33 "Trash" [32,9 244x19] hidden
+            Surface #34 [284,8 16x20] hidden
+              Label #35 "0" [4,2 8x16] hidden
+            Surface #36 [0,10 3x16] hidden
+    Surface #37 [4,529 95x32] hidden
+      Label #38 "New Folder" [12,7 71x19] hidden
+  Surface #39 [4,569 312x40] hidden
+    Surface #40 [2,2 308x36] hidden
+      Shape #41 [8,10 16x16] hidden
+      Label #42 "Settings" [32,9 268x19] hidden
+      Surface #43 [0,10 3x16] hidden
+  Divider #44 [320,0 1x613] hidden
+  Label #82 "Work" [11,4 373x19]
+  Surface #83 [0,39 400x414]
+    Scroll #84 [0,0 400x414]
+      Surface #85 [2,2 396x59]
+        Label #86 "Design review" [8,12 380x19]
+        Label #87 "Yesterday · Agenda for Thursday" [8,31 380x16]
+        Surface #88 [0,22 3x16]
+      Surface #89 [2,61 396x59]
+        Label #90 "Release notes" [8,12 380x19]
+        Label #91 "Mon · Draft of the 0.4 notes: shell components, platform defaults, the gallery." [8,31 380x16]
+        Surface #92 [0,22 3x16]
+      Surface #93 [2,120 396x59]
+        Label #94 "Offsite ideas" [8,12 380x19]
+        Label #95 "3 Dec · A boat. No laptops. Someone else cooks." [8,31 380x16]
+        Surface #96 [0,22 3x16]
+      Surface #97 [2,179 396x59]
+        Label #98 "Hiring loop" [8,12 380x19]
+        Label #99 "26 Nov · Two design engineers, one Windows specialist." [8,31 380x16]
+        Surface #100 [0,22 3x16]
+      Surface #101 [2,238 396x59]
+        Label #102 "Quarterly goals" [8,12 380x19]
+        Label #103 "2 Nov · Ship wave 4. Bindings for Node and Bun. Fewer flaky tests." [8,31 380x16]
+        Surface #104 [0,22 3x16]
+    Image #105 [0,0 0x0] hidden
+    Label #106 "No Notes" [0,0 0x0] hidden
+    Label #107 "Notes in this folder appear here." [0,0 0x0] hidden
+    Surface #108 [0,0 0x0] hidden
+      Label #109 "New Note" [0,0 0x0] hidden
+  Surface #78 [0,453 400x27]
+    Surface #79 [0,0 400x1]
+    Label #80 "5 notes" [16,4 48x19]
+    Label #81 "Edited 12 December 2026" [225,4 159x19]

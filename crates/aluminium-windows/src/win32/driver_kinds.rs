@@ -140,6 +140,20 @@ impl Win32TestDriver {
         Ok(())
     }
 
+    /// Hold the core's timers (`true`), or let them run again: while they
+    /// are held no `Event::Tick` reaches the core, so a toast stays up and
+    /// an app's clock stands still however long a slow machine takes. Ticks
+    /// that fall due meanwhile are dropped, not saved up. The test kit holds
+    /// them for a visual capture.
+    pub fn hold_timers(&mut self, held: bool) {
+        self.shared().timers_held.set(held);
+    }
+
+    /// Whether [`hold_timers`](Self::hold_timers) holds them.
+    pub fn timers_held(&self) -> bool {
+        self.shared().timers_held.get()
+    }
+
     /// Ask the app to quit as Windows does at logoff: `WM_QUERYENDSESSION`
     /// to the session's broadcast window. Returns whether it agreed.
     pub fn quit_request(&mut self) -> bool {
@@ -233,6 +247,43 @@ impl Win32TestDriver {
     /// pending.
     pub fn web_view_idle(&self, id: WidgetId) -> bool {
         super::web_view::is_idle(self.shared(), id)
+    }
+
+    /// The longest a web view takes to show its first page, giving up
+    /// included: every start WebView2 may need, each missing its
+    /// deadlines, then the page's load. A wait this long ends because the
+    /// page loaded or the view gave up and said why.
+    pub const WEB_PAGE_WAIT: Duration = super::web_view::PAGE_WITHIN;
+
+    /// Wait until web view `id` has loaded its page; an error says how far
+    /// it had come, and what WebView2 refused, which ends the wait early.
+    pub fn wait_for_web_page(&mut self, id: WidgetId, timeout: Duration) -> Result<(), String> {
+        let start = Instant::now();
+        self.pump_until(timeout, |driver| {
+            driver.web_view_idle(id) || super::web_view::refusal(driver.shared(), id).is_some()
+        });
+        if self.web_view_idle(id) {
+            return Ok(());
+        }
+        let refused = super::web_view::refusal(self.shared(), id)
+            .map(|what| format!(" ({what})"))
+            .unwrap_or_default();
+        Err(format!(
+            "the web view has no page after {:.1} s of at most {} s: {}{refused}",
+            start.elapsed().as_secs_f32(),
+            timeout.as_secs(),
+            super::web_view::stage(self.shared(), id),
+        ))
+    }
+
+    /// How many navigations of web view `id`'s page the core refused.
+    pub fn web_view_navigations_refused(&self, id: WidgetId) -> u32 {
+        super::web_view::navigations_refused(self.shared(), id)
+    }
+
+    /// How many load failures web view `id` has reported.
+    pub fn web_view_failures_reported(&self, id: WidgetId) -> u32 {
+        super::web_view::failures_reported(self.shared(), id)
     }
 
     /// The URL web view `id` shows, as WebView2 reports it.

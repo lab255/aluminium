@@ -79,9 +79,14 @@ macro_rules! stack {
             }
 
             /// The gap between children: a [`Space`] or points.
-            pub fn spacing(mut self, spacing: impl Into<Length>) -> Self {
-                self.props.spacing = spacing.into();
+            pub fn gap(mut self, gap: impl Into<Length>) -> Self {
+                self.props.spacing = gap.into();
                 self
+            }
+
+            /// Another name for [`gap`](Self::gap).
+            pub fn spacing(self, spacing: impl Into<Length>) -> Self {
+                self.gap(spacing)
             }
 
             /// Padding around the children: a [`Space`], an
@@ -181,7 +186,10 @@ stack!(
 stack!(
     /// A horizontal stack with semantic spacing: a [`Row`] whose gap is
     /// [`Space::Control`] unless set, its children's first baselines
-    /// aligned unless set.
+    /// aligned unless set. The gap, the default or one set with
+    /// `spacing`, runs between the children's visible edges (a label's
+    /// text, a field's bezel), not their frames; a raw [`Row`] spaces
+    /// frames.
     ///
     /// ```
     /// use aluminium_core::prelude::*;

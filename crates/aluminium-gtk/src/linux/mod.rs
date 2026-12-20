@@ -65,6 +65,7 @@ mod driver;
 mod driver_c;
 mod driver_d;
 mod driver_e;
+mod edges;
 mod focus;
 mod font;
 mod icons;
@@ -80,12 +81,14 @@ mod number;
 mod palette;
 mod pointer;
 mod props;
+mod refuse;
 mod scroll;
 mod services;
 mod shape;
 mod sheets;
 mod split;
 mod status_item;
+mod status_popover;
 mod test_im;
 mod waker;
 mod web_view;
@@ -98,11 +101,13 @@ pub use driver_d::SplitFrames;
 pub use driver_e::LogCounters;
 #[cfg(feature = "libadwaita")]
 pub use layout::adw::Sources as LayoutSources;
+pub use status_popover::StatusPopoverPlacement;
+pub use xtest::WmRequest;
 
 use aluminium_core::protocol::{
-    AccessibilityRole, Appearance, ButtonRole, ButtonStyle, Capabilities, ControlSize,
-    DialogPresentation, Event, FileDialogResult, FontFamily, Mutation, Prop, Rect, Shortcut, Size,
-    TextMeasurer, TextStyle, Truncation, WidgetId, WidgetKind, WindowAppearance, WindowId,
+    AccessibilityRole, Appearance, ButtonRole, ButtonStyle, Capabilities, ControlSize, Event,
+    FileDialogResult, FontFamily, Mutation, Prop, Rect, Shortcut, Size, TextMeasurer, TextStyle,
+    Truncation, WidgetId, WidgetKind, WindowActivation, WindowAppearance, WindowControls, WindowId,
     WindowStyle,
 };
 use aluminium_core::{AluError, UiCore};
@@ -146,6 +151,9 @@ pub(crate) struct Shared {
     /// (from a report's own batch) leaves the work to the running loop.
     syncing_appearance: Cell<bool>,
     quit: Cell<bool>,
+    /// The test driver holds the core's timers (`hold_timers`): what they
+    /// tick meanwhile is dropped.
+    timers_held: Cell<bool>,
     /// Every event delivered to the core, when the test driver asks.
     event_log: RefCell<Option<Vec<Event>>>,
     frame_check: Rc<check::FrameCheck>,
@@ -160,6 +168,13 @@ pub(crate) struct Shared {
     focus_reported: Cell<Option<WidgetId>>,
     /// True while [`focus::sync`] is delivering reports.
     syncing_focus: Cell<bool>,
+    /// The tray host's xdg-activation token for the tray click or menu
+    /// choice being handled, while its handler runs, until a window uses it
+    /// (see `status_item::with_token`, `focus::bring_to_front`).
+    activation_token: RefCell<Option<String>>,
+    /// Requests for the focus for a window the app brings to the front,
+    /// for the test driver.
+    activations: Cell<u32>,
     /// A button's role, visibility or enablement changed: GTK's default
     /// widget is recomputed at the end of the batch.
     defaults_dirty: Cell<bool>,
@@ -177,6 +192,13 @@ pub(crate) struct Shared {
     alerts: RefCell<alerts::Alerts>,
     /// Sheet groups, and what app-modal dialogs block.
     sheets: RefCell<sheets::Sheets>,
+    /// What the controls of blocked windows, and disabled controls, held
+    /// before the block (or being disabled), or were given by the app since
+    /// (see `refuse`).
+    kept_values: RefCell<HashMap<WidgetId, Prop>>,
+    /// Whether a control may be disabled: set when one is, cleared when
+    /// `refuse::sync` finds none.
+    any_disabled: Cell<bool>,
     /// The environment last reported to the core.
     environment: Cell<aluminium_core::protocol::Environment>,
     /// The transaction in force while a batch is applied.
@@ -195,6 +217,11 @@ pub(crate) struct Shared {
     /// the items shown (`status_item`).
     status_supported: Cell<bool>,
     status_items: RefCell<status_item::StatusItems>,
+    /// Where each status item was last clicked, as the tray host said
+    /// (root-window pixels; 0, 0 when it did not say).
+    status_clicks: RefCell<HashMap<aluminium_core::protocol::StatusItemId, (i32, i32)>>,
+    /// Where each status item's popover window went (`status_popover`).
+    status_popovers: RefCell<HashMap<WindowId, status_popover::StatusPopoverPlacement>>,
 }
 
 impl Drop for Shared {
@@ -234,6 +261,8 @@ pub(crate) struct WindowEntry {
     menu: menu::WindowMenu,
     /// The header bar, title, toolbar and insets.
     chrome: chrome::Chrome,
+    /// The controls the user has (effective: zoom never without resize).
+    controls: WindowControls,
     /// The window's requested appearance.
     appearance: WindowAppearance,
     /// When `appearance` was last set to an override.
@@ -321,6 +350,9 @@ pub(crate) struct ControlState {
     pub(crate) indeterminate: bool,
     pub(crate) items: Vec<String>,
     pub(crate) selected: usize,
+    /// Whether the choice is in the accessible description (see
+    /// `a11y::sync_selected`), so nothing else's is reset.
+    described: bool,
 }
 
 /// What this backend supports beyond the base protocol.
@@ -358,6 +390,10 @@ fn capabilities() -> Capabilities {
     caps.windowless_alerts = true;
     // `gtk_window_present`, as far as the desktop lets an app take focus.
     caps.window_focus = true;
+    // On X11 the window manager is told whether a new window wants the
+    // focus. On Wayland the compositor decides alone.
+    caps.window_activation = gtk4::gdk::Display::default()
+        .is_some_and(|display| display.type_().name() == "GdkX11Display");
     // Off: no frame is saved, and GTK 4 cannot place a window.
     caps.window_frame_autosave = false;
     // A sheet is a modal dialog transient for its window, the contract's
@@ -406,6 +442,20 @@ fn capabilities() -> Capabilities {
     caps.clipboard_write = true;
     caps.open_url = true;
     caps.quit_requests = true;
+    // Phase 5b-5. "Don't ask again" is a check button in an
+    // `AdwAlertDialog` (`alerts.rs`); a `GtkAlertDialog` has no room for
+    // one. Placement stays off: GTK 4 cannot place a window (Wayland
+    // leaves it to the compositor, and GTK 4 dropped `gtk_window_move`).
+    caps.alert_suppression = adw::enabled();
+    // `WebViewLoadFailed` from `load-failed`, restarts after
+    // `web-process-terminated`, `ReloadWebView` (`web_view.rs`).
+    caps.web_view_failures = web_view::AVAILABLE;
+    // `SetStandardMenuBar` (`menu::set_standard`): Ctrl-Q and Ctrl-W.
+    caps.standard_menu_bar = true;
+    // `Prop::Step` on a `GtkScale` (`native::ScaleSteps`).
+    caps.slider_step = true;
+    // `CreateWindow`'s controls (`create_window`, `chrome::set_controls`).
+    caps.window_controls = true;
     caps
 }
 
@@ -515,6 +565,7 @@ impl Shared {
             override_seq: Cell::new(0),
             syncing_appearance: Cell::new(false),
             quit: Cell::new(false),
+            timers_held: Cell::new(false),
             event_log: RefCell::new(None),
             dialog_script: RefCell::new(None),
             compositions: RefCell::new(HashMap::new()),
@@ -523,15 +574,21 @@ impl Shared {
             style_handlers: RefCell::new(Vec::new()),
             focus_reported: Cell::new(None),
             syncing_focus: Cell::new(false),
+            activation_token: RefCell::new(None),
+            activations: Cell::new(0),
             defaults_dirty: Cell::new(false),
             metrics,
             waker_id: Cell::new(0),
             services: RefCell::new(services::Services::default()),
             status_supported: Cell::new(status_item::supported()),
             status_items: RefCell::new(status_item::StatusItems::default()),
+            status_clicks: RefCell::default(),
+            status_popovers: RefCell::default(),
             menus: RefCell::new(menu::Menus::default()),
             alerts: RefCell::new(alerts::Alerts::default()),
             sheets: RefCell::new(sheets::Sheets::default()),
+            kept_values: RefCell::default(),
+            any_disabled: Cell::default(),
             environment: Cell::new(aluminium_core::protocol::Environment::default()),
             after_batch: RefCell::new(Vec::new()),
             transaction: Cell::new(None),
@@ -548,6 +605,8 @@ impl Shared {
         self.core
             .set_measurer(MeasurerHandle(self.layout_measurer.clone()));
         self.core.set_metrics(self.metrics.clone());
+        self.core
+            .set_native_geometry(scroll::GtkGeometry(Rc::downgrade(self)));
         // Work posted through a `UiHandle` from any thread wakes the loop.
         self.waker_id.set(waker::install(self));
         let mut handlers = Vec::new();
@@ -683,9 +742,10 @@ pub(crate) fn run(core: UiCore, application_id: Option<&str>) -> Result<(), AluE
 
 /// Translate one backend event into a core round-trip. Every GTK signal
 /// handler funnels through here; the `suppress` check drops programmatic
-/// echoes emitted while a batch is being applied.
+/// echoes emitted while a batch is being applied, and `refuse` the input of
+/// a window under an alert.
 pub(crate) fn dispatch(shared: &Rc<Shared>, event: Event) {
-    if shared.suppress.get() {
+    if shared.suppress.get() || refuse::refuses(shared, &event) {
         return;
     }
     if let Some(log) = shared.event_log.borrow_mut().as_mut() {
@@ -700,7 +760,7 @@ pub(crate) fn dispatch(shared: &Rc<Shared>, event: Event) {
 /// Work that waits for the end of a batch.
 #[derive(Default)]
 struct AfterBatch {
-    to_show: Vec<gtk4::ApplicationWindow>,
+    to_show: Vec<(gtk4::ApplicationWindow, WindowActivation)>,
     /// `Focus` requests, applied in order once everything else is.
     focus: Vec<WidgetId>,
     /// `FocusWindow` requests, applied once the batch's windows show.
@@ -729,6 +789,9 @@ pub(crate) fn apply(shared: &Rc<Shared>, batch: Vec<Mutation>) {
     shared.css.flush();
     keys::refresh_defaults(shared);
     shared.suppress.set(false);
+    if shared.sheets.borrow().any() || shared.any_disabled.get() {
+        refuse::sync(shared);
+    }
 
     run_after_batch(shared);
     // Exactly one completion per request, even when its window closed.
@@ -747,9 +810,9 @@ pub(crate) fn apply(shared: &Rc<Shared>, batch: Vec<Mutation>) {
     // GTK's initial focus, given and taken back here, is never reported.
     let quiet = shared.syncing_focus.replace(true);
     let presented = !after.to_show.is_empty();
-    for window in after.to_show {
+    for (window, activation) in after.to_show {
         menu::fit_default_size(shared, &window);
-        window.present();
+        focus::show_new(shared, &window, activation);
         // GTK focuses the first focusable widget of a window it shows.
         // The contract has no such initial focus (the core asks for one
         // with `Focus`, for `.autofocus()`), so take it back before
@@ -770,7 +833,7 @@ pub(crate) fn apply(shared: &Rc<Shared>, batch: Vec<Mutation>) {
             state.windows.get(&id).map(|w| w.window.clone())
         };
         if let Some(window) = window {
-            focus::bring_to_front(&window);
+            focus::bring_to_front(shared, &window);
         }
     }
     for id in after.focus {
@@ -788,6 +851,8 @@ pub(crate) fn apply(shared: &Rc<Shared>, batch: Vec<Mutation>) {
     for request in after.alerts {
         alerts::request(shared, request);
     }
+    // A window that closed may have taken a block with it.
+    alerts::pump_all(shared);
     menu::after_batch(shared);
     status_item::after_batch(shared);
 }
@@ -804,6 +869,9 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
             appearance,
             style,
             subtitle,
+            activation,
+            controls,
+            placement,
             ..
         } => {
             let gtk_window = create_window(
@@ -812,9 +880,13 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
                 (&title, &subtitle, style),
                 (width, height),
                 (min_width, min_height),
-                appearance,
+                (appearance, controls),
             );
-            after.to_show.push(gtk_window);
+            // GTK places no other window (`window_placement` is off).
+            if let aluminium_core::protocol::WindowPlacement::StatusItem { id } = placement {
+                status_popover::attach(shared, window, &gtk_window, id, (width, height));
+            }
+            after.to_show.push((gtk_window, activation));
         }
         Mutation::SetWindowTitle { window, title } => {
             match shared.state.borrow().windows.get(&window) {
@@ -941,10 +1013,11 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
             after
                 .cancelled_dialogs
                 .extend(dialogs::cancel_for_window(shared, window));
+            shared.status_popovers.borrow_mut().remove(&window);
             let removed = shared.state.borrow_mut().windows.remove(&window);
             // Opened and closed in one batch: never shown.
             if let Some(entry) = &removed {
-                after.to_show.retain(|w| w != &entry.window);
+                after.to_show.retain(|(w, _)| w != &entry.window);
             }
             match removed {
                 // `destroy()` (not `close()`): `close()` would re-emit
@@ -978,7 +1051,9 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
                 let Some(shared) = weak.upgrade() else {
                     return glib::ControlFlow::Break;
                 };
-                dispatch(&shared, Event::Tick { id });
+                if !shared.timers_held.get() {
+                    dispatch(&shared, Event::Tick { id });
+                }
                 glib::ControlFlow::Continue
             });
             shared.state.borrow_mut().timers.insert(id, source);
@@ -1006,7 +1081,8 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
             title,
             message,
             buttons,
-            presentation,
+            behavior,
+            suppression,
             ..
         } => after.alerts.push(alerts::AlertRequest {
             id,
@@ -1015,7 +1091,8 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
             title,
             message,
             buttons,
-            sheet: presentation == DialogPresentation::Sheet,
+            behavior,
+            suppression,
         }),
         Mutation::ShowAppAlert {
             id,
@@ -1023,7 +1100,8 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
             title,
             message,
             buttons,
-            ..
+            behavior,
+            suppression,
         } => after.alerts.push(alerts::AlertRequest {
             id,
             window: None,
@@ -1031,7 +1109,8 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
             title,
             message,
             buttons,
-            sheet: false,
+            behavior,
+            suppression,
         }),
         Mutation::FocusWindow { window } => after.focus_windows.push(window),
         update @ Mutation::SetMenuBar { .. } => menu::update_bar(shared, update),
@@ -1060,6 +1139,8 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
             allow,
         } => native::decide_navigation(shared, id, navigation, allow),
         Mutation::PostWebMessage { id, message } => native::post_web_message(shared, id, message),
+        Mutation::ReloadWebView { id } => native::reload_web_view(shared, id),
+        Mutation::SetStandardMenuBar { bar } => menu::set_standard(shared, bar),
         Mutation::AppendText { id, text } => native::append_text(shared, id, &text),
         Mutation::SetStatusItem { id, item } => status_item::set(shared, id, item),
         Mutation::SetClipboardText { text } => services::set_clipboard_text(shared, text),
@@ -1169,7 +1250,7 @@ fn create_window(
     (title, subtitle, style): (&str, &str, WindowStyle),
     (width, height): (f32, f32),
     (min_width, min_height): (f32, f32),
-    appearance: WindowAppearance,
+    (appearance, controls): (WindowAppearance, WindowControls),
 ) -> gtk4::ApplicationWindow {
     debug_assert!(
         !shared.state.borrow().windows.contains_key(&id),
@@ -1194,19 +1275,38 @@ fn create_window(
     let layout = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
     layout.append(&root);
     let window_chrome = chrome::build(&window, &layout, title, subtitle, style);
+    // Phase 5b-5's controls: what is off, GTK does not offer (the title
+    // bar's buttons, the edges, the window manager's menu); a close the
+    // user still asks for (Alt+F4) the core refuses.
+    let controls = controls.effective();
+    window.set_resizable(controls.resizable);
+    window.set_deletable(controls.closable);
+    window_chrome.set_controls(controls);
+    chrome::enforce_controls(&window, &window_chrome.header(), controls);
     let window_menu = menu::WindowMenu::new(&window);
     let weak = Rc::downgrade(shared);
     // The content size asked for, until the first allocation: client-side
     // decorations (always, with libadwaita) take their frame out of the
     // default size, so the first allocation is short by it. That is
     // corrected once by growing the default size by the difference.
-    let requested = Cell::new(Some((width.round() as i32, height.round() as i32)));
+    // The minimum comes first on each axis.
+    let requested = Cell::new(Some((
+        width.max(min_width).round() as i32,
+        height.max(min_height).round() as i32,
+    )));
     let gtk_window = window.downgrade();
     root.connect_resized(move |w, h| {
         if let (Some((want_w, want_h)), Some(window)) = (requested.take(), gtk_window.upgrade()) {
-            let (dw, dh) = (want_w - w, want_h - h);
-            let frame = |d: i32| (0..=MAX_DECORATION).contains(&d);
-            if (dw, dh) != (0, 0) && frame(dw) && frame(dh) {
+            // Each axis by itself: a minimum may stretch only one.
+            let short = |d: i32| {
+                if (1..=MAX_DECORATION).contains(&d) {
+                    d
+                } else {
+                    0
+                }
+            };
+            let (dw, dh) = (short(want_w - w), short(want_h - h));
+            if (dw, dh) != (0, 0) {
                 let (default_w, default_h) = window.default_size();
                 window.set_default_size(default_w + dw, default_h + dh);
             }
@@ -1254,6 +1354,7 @@ fn create_window(
             root,
             menu: window_menu,
             chrome: window_chrome,
+            controls,
             appearance,
             override_seq,
             reported: None,

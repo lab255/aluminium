@@ -36,8 +36,8 @@ window 1 "Controls" 960x640
             Label #34 "Design kit" [32,5 168x19]
     Scroll #35 [0,0 739x640]
       Label #36 "Controls" [18,20 703x31]
-      Label #37 "Buttons" [20,59 699x19]
-      Surface #38 [20,84 699x175]
+      Label #37 "Buttons" [18,71 703x19]
+      Surface #38 [20,96 699x175]
         Label #39 "" [10,8 4x19]
         Label #40 "Rest" [101,11 144x14]
         Label #41 "Focused*" [249,11 144x14]
@@ -63,8 +63,8 @@ window 1 "Controls" 960x640
         Button #61 "Delete" [251,140 70x27]
         Button #62 "Delete" [399,140 70x27] disabled
         Button #63 "Delete" [547,140 70x27]
-      Label #64 "Toggles" [20,267 699x19]
-      Surface #65 [20,292 699x234]
+      Label #64 "Toggles" [18,291 703x19]
+      Surface #65 [20,316 699x234]
         Label #66 "" [10,8 4x19]
         Label #67 "Rest" [109,11 142x14]
         Label #68 "Focused*" [255,11 142x14]
@@ -95,8 +95,8 @@ window 1 "Controls" 960x640
         RadioGroup #93 [257,153 60x73] selected=0
         RadioGroup #94 [403,153 60x73] disabled selected=0
         RadioGroup #95 [549,153 60x73] selected=0
-      Label #96 "Selection and range" [20,534 699x19]
-      Surface #97 [20,559 699x196]
+      Label #96 "Selection and range" [18,570 703x19]
+      Surface #97 [20,595 699x196]
         Label #98 "" [10,8 4x19]
         Label #99 "Rest" [86,11 148x14]
         Label #100 "Focused*" [238,11 148x14]
@@ -151,8 +151,8 @@ window 1 "Controls" 960x640
         Label #149 "" [238,169 148x19]
         Label #150 "" [390,169 147x19]
         ProgressBar #151 [543,173 144x12] value=0
-      Label #152 "Text entry" [20,763 699x19]
-      Surface #153 [20,788 699x297]
+      Label #152 "Text entry" [18,811 703x19]
+      Surface #153 [20,836 699x297]
         Label #154 "" [10,8 4x19]
         Label #155 "Rest" [109,11 142x14]
         Label #156 "Focused*" [255,11 142x14]
@@ -196,13 +196,13 @@ window 1 "Controls" 960x640
         TextArea #194 "A few lines of notes." [549,139 138x96]
         Surface #195 [12,243 675x46]
         Surface #196 [12,243 0x0] hidden
-        Label #197 "Error *" [12,247 57x19]
-        Label #198 "Error *" [77,243 0x0] hidden
-        Label #199 "Error *" [77,243 0x0] hidden
-        TextInput #200 "" [77,243 610x24]
-        Label #201 "Enter a name." [77,243 0x0] hidden
-        Label #202 "Enter a name." [77,273 610x16]
-      Label #203 "* Only one control can have keyboard focus at a time, so the Focused column looks like Rest here; each family is captured focused in a scene of its own (controls-focus-buttons, controls-focus-text)." [18,1093 703x32]
+        Label #197 "Error *" [10,247 57x19]
+        Label #198 "Error *" [73,243 0x0] hidden
+        Label #199 "Error *" [73,243 0x0] hidden
+        TextInput #200 "" [73,243 614x24]
+        Label #201 "Enter a name." [73,243 0x0] hidden
+        Label #202 "Enter a name." [71,273 618x16]
+      Label #203 "* Only one control can have keyboard focus at a time, so the Focused column looks like Rest here; each family is captured focused in a scene of its own (controls-focus-buttons, controls-focus-text)." [18,1153 703x32]
 
 ## dark
 window 1 "Controls" 960x640
@@ -242,8 +242,8 @@ window 1 "Controls" 960x640
             Label #34 "Design kit" [32,5 168x19]
     Scroll #35 [0,0 739x640]
       Label #36 "Controls" [18,20 703x31]
-      Label #37 "Buttons" [20,59 699x19]
-      Surface #38 [20,84 699x175]
+      Label #37 "Buttons" [18,71 703x19]
+      Surface #38 [20,96 699x175]
         Label #39 "" [10,8 4x19]
         Label #40 "Rest" [101,11 144x14]
         Label #41 "Focused*" [249,11 144x14]
@@ -269,8 +269,8 @@ window 1 "Controls" 960x640
         Button #61 "Delete" [251,140 70x27]
         Button #62 "Delete" [399,140 70x27] disabled
         Button #63 "Delete" [547,140 70x27]
-      Label #64 "Toggles" [20,267 699x19]
-      Surface #65 [20,292 699x234]
+      Label #64 "Toggles" [18,291 703x19]
+      Surface #65 [20,316 699x234]
         Label #66 "" [10,8 4x19]
         Label #67 "Rest" [109,11 142x14]
         Label #68 "Focused*" [255,11 142x14]
@@ -301,8 +301,8 @@ window 1 "Controls" 960x640
         RadioGroup #93 [257,153 60x73] selected=0
         RadioGroup #94 [403,153 60x73] disabled selected=0
         RadioGroup #95 [549,153 60x73] selected=0
-      Label #96 "Selection and range" [20,534 699x19]
-      Surface #97 [20,559 699x196]
+      Label #96 "Selection and range" [18,570 703x19]
+      Surface #97 [20,595 699x196]
         Label #98 "" [10,8 4x19]
         Label #99 "Rest" [86,11 148x14]
         Label #100 "Focused*" [238,11 148x14]
@@ -357,8 +357,8 @@ window 1 "Controls" 960x640
         Label #149 "" [238,169 148x19]
         Label #150 "" [390,169 147x19]
         ProgressBar #151 [543,173 144x12] value=0
-      Label #152 "Text entry" [20,763 699x19]
-      Surface #153 [20,788 699x297]
+      Label #152 "Text entry" [18,811 703x19]
+      Surface #153 [20,836 699x297]
         Label #154 "" [10,8 4x19]
         Label #155 "Rest" [109,11 142x14]
         Label #156 "Focused*" [255,11 142x14]
@@ -402,13 +402,13 @@ window 1 "Controls" 960x640
         TextArea #194 "A few lines of notes." [549,139 138x96]
         Surface #195 [12,243 675x46]
         Surface #196 [12,243 0x0] hidden
-        Label #197 "Error *" [12,247 57x19]
-        Label #198 "Error *" [77,243 0x0] hidden
-        Label #199 "Error *" [77,243 0x0] hidden
-        TextInput #200 "" [77,243 610x24]
-        Label #201 "Enter a name." [77,243 0x0] hidden
-        Label #202 "Enter a name." [77,273 610x16]
-      Label #203 "* Only one control can have keyboard focus at a time, so the Focused column looks like Rest here; each family is captured focused in a scene of its own (controls-focus-buttons, controls-focus-text)." [18,1093 703x32]
+        Label #197 "Error *" [10,247 57x19]
+        Label #198 "Error *" [73,243 0x0] hidden
+        Label #199 "Error *" [73,243 0x0] hidden
+        TextInput #200 "" [73,243 614x24]
+        Label #201 "Enter a name." [73,243 0x0] hidden
+        Label #202 "Enter a name." [71,273 618x16]
+      Label #203 "* Only one control can have keyboard focus at a time, so the Focused column looks like Rest here; each family is captured focused in a scene of its own (controls-focus-buttons, controls-focus-text)." [18,1153 703x32]
 
 ## compact
 window 1 "Controls" 480x400
@@ -448,8 +448,8 @@ window 1 "Controls" 480x400
             Label #34 "Design kit" [32,5 168x19]
     Scroll #35 [0,0 480x400]
       Label #36 "Controls" [18,20 444x31]
-      Label #37 "Buttons" [20,59 440x19]
-      Surface #38 [20,84 440x342]
+      Label #37 "Buttons" [18,71 444x19]
+      Surface #38 [20,96 440x342]
         Label #39 "" [10,8 4x19]
         Label #40 "Rest" [101,11 163x14]
         Label #41 "Focused*" [268,11 162x14]
@@ -480,8 +480,8 @@ window 1 "Controls" 480x400
         Label #228 "Destructive" [10,311 87x19]
         Button #229 "Delete" [103,307 70x27] disabled
         Button #230 "Delete" [270,307 70x27]
-      Label #64 "Toggles" [20,434 440x19]
-      Surface #65 [20,459 440x460]
+      Label #64 "Toggles" [18,458 444x19]
+      Surface #65 [20,483 440x460]
         Label #66 "" [10,8 4x19]
         Label #67 "Rest" [109,11 159x14]
         Label #68 "Focused*" [272,11 158x14]
@@ -518,8 +518,8 @@ window 1 "Controls" 480x400
         Label #261 "Radio" [10,406 42x19]
         RadioGroup #262 [111,379 60x73] disabled selected=0
         RadioGroup #263 [274,379 60x73] selected=0
-      Label #96 "Selection and range" [20,927 440x19]
-      Surface #97 [20,952 440x384]
+      Label #96 "Selection and range" [18,963 444x19]
+      Surface #97 [20,988 440x384]
         Label #98 "" [10,8 4x19]
         Label #99 "Rest" [86,11 170x14]
         Label #100 "Focused*" [260,11 170x14]
@@ -580,8 +580,8 @@ window 1 "Controls" 480x400
         Label #318 "Progress" [10,357 65x19]
         Label #319 "" [86,357 170x19]
         ProgressBar #320 [262,361 166x12] value=0
-      Label #152 "Text entry" [20,1344 440x19]
-      Surface #153 [20,1369 440x532]
+      Label #152 "Text entry" [18,1392 444x19]
+      Surface #153 [20,1417 440x532]
         Label #154 "" [10,8 4x19]
         Label #155 "Rest" [109,11 159x14]
         Label #156 "Focused*" [272,11 158x14]
@@ -630,11 +630,11 @@ window 1 "Controls" 480x400
         TextArea #363 "A few lines of notes." [274,374 154x96]
         Surface #195 [12,478 416x46]
         Surface #196 [12,243 0x0] hidden
-        Label #197 "Error *" [12,482 57x19]
-        Label #198 "Error *" [77,243 0x0] hidden
-        Label #199 "Error *" [77,243 0x0] hidden
-        TextInput #200 "" [77,478 351x24]
-        Label #201 "Enter a name." [77,243 0x0] hidden
-        Label #202 "Enter a name." [77,508 351x16]
-      Label #203 "* Only one control can have keyboard focus at a time, so the Focused column looks like Rest here; each family is captured focused in a scene of its own (controls-focus-buttons, controls-focus-text)." [18,1909 444x48]
+        Label #197 "Error *" [10,482 57x19]
+        Label #198 "Error *" [73,243 0x0] hidden
+        Label #199 "Error *" [73,243 0x0] hidden
+        TextInput #200 "" [73,478 355x24]
+        Label #201 "Enter a name." [73,243 0x0] hidden
+        Label #202 "Enter a name." [71,508 359x16]
+      Label #203 "* Only one control can have keyboard focus at a time, so the Focused column looks like Rest here; each family is captured focused in a scene of its own (controls-focus-buttons, controls-focus-text)." [18,1969 444x48]
 

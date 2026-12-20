@@ -34,20 +34,20 @@ window 1 "Contacts" 640x440
           Label #25 "Roman Tisch" [8,5 200x19]
       Label #15 "No Results" [0,0 0x0] hidden
       Label #16 "No surname starts with that." [0,0 0x0] hidden
-    Label #26 "Name" [260,20 37x19]
+    Label #26 "Name" [258,20 37x19]
     Surface #27 [260,45 360x99]
     Surface #28 [260,20 0x0] hidden
     Label #29 "First name" [260,20 0x0] hidden
     Label #30 "First name" [272,45 0x0] hidden
-    Label #31 "First name" [272,57 80x19]
-    TextInput #32 "Ada" [444,53 164x24]
+    Label #31 "First name" [270,57 80x19]
+    TextInput #32 "Ada" [443,53 165x24]
     Divider #33 [272,85 348x1]
     Surface #34 [260,20 0x0] hidden
     Label #35 "Surname" [260,20 0x0] hidden
     Label #36 "Surname" [272,86 0x0] hidden
-    Label #37 "Surname" [272,98 57x19]
-    TextInput #38 "Lovelace" [444,94 164x24]
-    Label #39 "Used to sort and filter the list." [272,120 336x16]
+    Label #37 "Surname" [270,98 57x19]
+    TextInput #38 "Lovelace" [443,94 165x24]
+    Label #39 "Used to sort and filter the list." [270,120 340x16]
     Label #40 "Used to sort and filter the list." [260,20 0x0] hidden
     Button #41 "Delete…" [260,393 77x27]
     Button #42 "New" [424,393 47x27]

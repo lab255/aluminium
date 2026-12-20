@@ -43,6 +43,8 @@ pub struct GtkTestDriver {
     /// the pointer was before; un-hovering (or dropping the driver) moves
     /// it back.
     hover_return: Option<(WidgetId, Option<(i32, i32)>)>,
+    /// Overlay scroll bars are hidden while the timers are held.
+    pub(super) bars_hidden: Option<super::driver_e::ScrollBarsHidden>,
 }
 
 impl GtkTestDriver {
@@ -81,6 +83,7 @@ impl GtkTestDriver {
             shared,
             a11y_recorder: None,
             hover_return: None,
+            bars_hidden: None,
         })
     }
 
@@ -279,6 +282,22 @@ impl GtkTestDriver {
     /// afterwards to see the events it caused.
     pub fn a11y_do_action(&mut self, id: WidgetId, index: i32) -> Result<bool, String> {
         a11y::atspi::do_action(&self.shared, id, index)
+    }
+
+    /// Set `id`'s value over AT-SPI, as a screen reader does.
+    pub fn a11y_set_value(&mut self, id: WidgetId, value: f64) -> Result<(), String> {
+        a11y::atspi::set_value(&self.shared, id, value)
+    }
+
+    /// Replace `id`'s text over AT-SPI, as a screen reader does.
+    pub fn a11y_set_text(&mut self, id: WidgetId, text: &str) -> Result<(), String> {
+        a11y::atspi::set_text(&self.shared, id, text)
+    }
+
+    /// Perform over AT-SPI the first action of the object named `name`, in
+    /// any window of the app, its dialogs included.
+    pub fn a11y_press_named(&mut self, name: &str) -> Result<(), String> {
+        a11y::atspi::press_named(name)
     }
 
     /// The layout metrics this backend gives the core.
@@ -631,7 +650,21 @@ impl GtkTestDriver {
             (NativeAction::Toggle, NativeHandles::Switch(switch)) => {
                 switch.set_active(!switch.is_active())
             }
-            (NativeAction::SetValue(value), NativeHandles::Scale(scale)) => scale.set_value(value),
+            (NativeAction::SetValue(value), NativeHandles::Scale(scale)) => {
+                // As a drag ends: GTK's `change-value` with a jump, which
+                // a `Step` puts on the nearest step.
+                let _ =
+                    scale.emit_by_name::<bool>("change-value", &[&gtk4::ScrollType::Jump, &value]);
+            }
+            (NativeAction::Step(up), NativeHandles::Scale(scale)) => {
+                // The arrow keys' own keybinding signal.
+                let kind = if up {
+                    gtk4::ScrollType::StepRight
+                } else {
+                    gtk4::ScrollType::StepLeft
+                };
+                scale.emit_by_name::<()>("move-slider", &[&kind]);
+            }
             (NativeAction::SetValue(value), NativeHandles::Spin(spin)) => {
                 // Typed and committed, as Enter would.
                 spin.set_text(&props::format_number(value));
@@ -686,6 +719,16 @@ impl GtkTestDriver {
     /// Whether a `Quit` has been applied.
     pub fn is_quit(&self) -> bool {
         self.shared.quit.get()
+    }
+
+    /// Close `window` as the app does it (`WindowHandle::close`), which works
+    /// while an alert or a panel blocks it: [`request_close`] does not.
+    ///
+    /// [`request_close`]: Self::request_close
+    pub fn close_as_the_app(&mut self, window: WindowId) {
+        let close = Event::WindowCloseRequested { window };
+        let batch = self.shared.core.handle_event(close);
+        super::apply(&self.shared, batch);
     }
 
     /// Ask to close a window the way the window manager does: through
@@ -784,6 +827,11 @@ impl BackendTestDriver for GtkTestDriver {
         // disabled, though it takes no input (see `try_perform`).
         snapshot.enabled = root.get_sensitive();
         snapshot.hidden = hidden_in_window(&root);
+        // With the core's default metrics (a substituted measurer) nothing
+        // is laid out by GTK's edges, so they say nothing about the layout.
+        if self.shared.metrics.are_measured() {
+            snapshot.alignment_rect = super::edges::visible_rect(&entry.native, frame);
+        }
         snapshot.focused = focus::current(&self.shared) == Some(id);
         snapshot.a11y_role = Some(format!("{:?}", a11y::node(&entry.native).accessible_role()));
         snapshot.a11y_label = entry.state.a11y_label.clone().or_else(|| {
@@ -1103,8 +1151,9 @@ pub(super) fn deliver(display: &gtk4::gdk::Display) {
 }
 
 /// Move the X pointer to the centre of `widget`, checking where GDK sees
-/// it: without a window manager a toplevel sits at the root origin, and any
-/// other placement is corrected from GDK's reading.
+/// it: a toplevel is where its X window is (without a window manager, the
+/// root origin unless the backend moved it), and any other placement is
+/// corrected from GDK's reading.
 pub(super) fn move_pointer_to(pointer: &xtest::Pointer, widget: &gtk4::Widget) {
     let centre = (widget.width() as f32 / 2.0, widget.height() as f32 / 2.0);
     move_pointer_to_point(pointer, widget, centre);
@@ -1143,6 +1192,12 @@ pub(super) fn move_pointer_to_point(
         }
     }
     let scale = f64::from(surface.scale_factor());
+    // A toplevel moved off the origin (a status item's popover window,
+    // which goes where the tray was clicked).
+    if let Some((x, y)) = xtest::window_origin(&toplevel) {
+        absolute.0 += f64::from(x) / scale;
+        absolute.1 += f64::from(y) / scale;
+    }
     let device_px = |logical: f64| (logical * scale).round() as i32;
     pointer.move_to(device_px(absolute.0), device_px(absolute.1));
     let mut on_target = false;

@@ -1,0 +1,37 @@
+platform accent #007AFF
+window 1 "Contacts" 640x440
+  Scroll #1 [0,0 640x440]
+    TextInput #2 "" [20,20 220x24]
+    Surface #3 [20,52 220x368] focused
+      Scroll #4 [0,0 220x368]
+        Surface #5 [2,2 216x28]
+          Label #6 "John Doe" [8,6 200x16]
+        Surface #7 [2,30 216x28]
+          Label #8 "Emil Hans" [8,6 200x16]
+        Surface #9 [2,58 216x28]
+          Label #10 "Erika Mustermann" [8,6 200x16]
+        Surface #11 [2,86 216x28]
+          Label #12 "Max Mustermann" [8,6 200x16]
+        Surface #13 [2,114 216x28]
+          Label #14 "Roman Tisch" [8,6 200x16]
+      Label #15 "No Results" [0,0 0x0] hidden
+      Label #16 "No surname starts with that." [0,0 0x0] hidden
+    Label #20 "Name" [258,20 42x16]
+    Surface #21 [260,42 360x97]
+    Surface #22 [260,20 0x0] hidden
+    Label #23 "First name" [260,20 0x0] hidden
+    Label #24 "First name" [272,42 0x0] hidden
+    Label #25 "First name" [270,54 68x16]
+    TextInput #26 "John" [443,50 165x24]
+    Divider #27 [272,82 348x1]
+    Surface #28 [260,20 0x0] hidden
+    Label #29 "Surname" [260,20 0x0] hidden
+    Label #30 "Surname" [272,83 0x0] hidden
+    Label #31 "Surname" [270,95 58x16]
+    TextInput #32 "Doe" [443,91 165x24]
+    Label #33 "Used to sort and filter the list." [270,117 340x14]
+    Label #34 "Used to sort and filter the list." [260,20 0x0] hidden
+    Button #35 "Delete…" [260,396 74x24]
+    Button #36 "New" [426,396 51x24]
+    Button #37 "Save" [489,396 54x24] disabled
+    Button #38 "Create" [555,396 65x24] disabled

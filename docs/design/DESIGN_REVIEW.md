@@ -352,6 +352,10 @@ Added for wave 4b:
 14. **Also read** `docs/design/WAVE4B.md`: §1 and §2 for WS-9 Phase D, §3 for WS-11 Phase C, §4 for anyone in wave 4a.
 15. **Recalled values are confirmed, not trusted.** A platform value in `WAVE4B.md` §2 marked *confirm* is implemented as written and listed in the PR with what it was checked against (a backend metric test, a measurement, or a side-by-side capture). If the check disagrees, the measured value wins and the PR says so.
 
+Added for wave 5 (owner's decision, 2026-12-15):
+
+16. **Sane defaults, with an explicit typed override.** Every behaviour the toolkit chooses for the app has a default that is right for most apps, and a typed way for the app to choose otherwise (an enum or a builder method, not a string or an environment variable). A default holds fully: in every window, by mouse, keyboard and accessibility, on every backend. A platform that cannot honour an override says so through `Capabilities`, with a documented fallback. A phase that adds or changes a behaviour without an override adds one, or lists the gap in its PR. `AlertBehavior` and `WindowActivation` are the pattern.
+
 ### Ownership map
 
 | Area | Wave 0 | Wave 1 | Wave 2 | Wave 3+ |
@@ -1044,7 +1048,7 @@ Tasks (each with a native test and its capability turned on):
 1. **WebView** on WebKitGTK 6 behind a cargo feature that is on by default, with the same contract as WS-4 E. Without the feature the capability is off.
 2. **LogView**: a read-only monospace `GtkTextView` with `AppendText`, the line cap and follow-tail, 10,000 lines without re-sending the text.
 3. **Status item** as a StatusNotifierItem over D-Bus, with the menu from the menu model. Stock GNOME has no host for it: where none is registered the capability is off and the app is told so, which is the polite-guest rule of decision D3.
-4. **Popover** on `GtkPopover`, anchored to a widget with a preferred edge.
+4. **Popover**, anchored to a widget with a preferred edge. Planned on `GtkPopover`; decided in wave 5 to stay on the core's overlay, painted with libadwaita's popover look (see "The GTK popover" below).
 5. **Clipboard write** on `GdkClipboard` and **open URL** through the portal (`GtkUriLauncher`), stubbed in tests.
 6. **`request_quit` and `QuitRequested`**, with close vetoes honoured.
 
@@ -1448,10 +1452,12 @@ Dependencies: WS-10 Phase B's API on `main` to start, and its implementation to 
 | **3b** | WS-1 Phase D · WS-2 Phase B · WS-4 Phase C · WS-5 Phase C · WS-6 Phase C · WS-7 Phase C · WS-8 Phase B · WS-9 Phase B · WS-9 Phase C · WS-10 Phase A · WS-11 Phase A | native chrome; shell components; composites below the seam; Node and Bun |
 | **4a** | WS-1 Phase D2 · WS-2 Phase C · WS-3 Phase B · WS-4 Phase D · WS-4 Phase E · WS-5 Phase D · WS-6 Phase D · WS-7 Phase D · WS-8 Phase C · WS-10 Phase B · WS-11 Phase B | the gallery and sample apps; the Windows themed default; Appliance on macOS |
 | **4b** (starts when WS-10 Phase B's API is on `main`) | WS-9 Phase D · WS-11 Phase C (four agents) · WS-5 Phase E · WS-6 Phase E | the polish gate; the design system in TypeScript |
-| **5** | WS-7 Phase E · WS-8 Phase D | virtualised lists (wave 6) |
-| **6** (outline only) | WS-1 Phase E and backend phases for a virtualised list and table behind the `List` API | — |
+| **5-0** (first) | W5-B1 (`LogSender`, log wrapping) · W5-B2 (window autosave, focus and activation; an open menu is a snapshot) · W5-B3 (`AlertBehavior`, `WindowActivation`) | Appliance, the first app built on the toolkit |
+| **5a** and **5b** (side by side) | 5a: a trustworthy test harness (WS-7, with driver hooks from WS-4, WS-5 and WS-6) · 5b: widget fixes on AppKit, Win32, GTK and in the core layout, and WS-2 Phase C2 | the polish gate; wave 6 builds on 5b's list and form fixes |
+| **5c** | WS-7 Phase E, the polish gate | wave 6 |
+| **6** | Seventeen phases, two at a time: the virtualised list and table, the date and colour pickers, the terminal cell grid, form-row icon and subtitle, and WS-8 Phase D. See [`WAVE6.md`](WAVE6.md) §9. | — |
 
-Rows for waves 3 onwards were re-planned on 2026-12-12 (`DESIGN_SYSTEM.md` §10 explains the changes). The original plan had WS-2 B, the three backend Phase Cs, WS-7 C and WS-8 B in wave 3, and WS-8 C alone in wave 4.
+Rows for waves 3 onwards were re-planned on 2026-12-12 (`DESIGN_SYSTEM.md` §10 explains the changes), and waves 5 and 6 on 2026-12-15 by the owner (see "Wave 5" and "Wave 6" below). The original plan had WS-2 B, the three backend Phase Cs, WS-7 C and WS-8 B in wave 3, and WS-8 C alone in wave 4.
 
 Merge order inside wave 1: WS-1 Phase B first among the core workstreams, then WS-2 Phase A. The three backend phases, WS-7 and WS-8 are file-disjoint and merge in any order.
 
@@ -1463,6 +1469,24 @@ Merge order inside wave 4a: WS-1 Phase D2's task 1 first, since WS-4 Phase E and
 
 Merge order inside wave 4b: WS-2 Phase C before WS-9 Phase D (the `components.rs` token swap). WS-9 Phase D before the WS-11 Phase C agents finish, so their captures show the new defaults; they start without it. WS-4 Phase E before the companion starts. The four WS-11 C agents are file-disjoint except for one line each in the workspace manifest and `docs/EXAMPLES.md`. Wave 4b was planned on 2026-12-13; the original plan had WS-11 Phase C in wave 5 and no WS-9 Phase D.
 
+**Wave 5** (the owner's order, 2026-12-15). It starts from `wave4-done` and has three steps. Its phases were written by the coordinator; agents run two at a time.
+
+- **5-0, blockers.** What Appliance, a windowless macOS menu-bar app, could not work without. B1: text can be appended to a log from any thread, and a log can leave long lines unwrapped. B2: a window's saved frame is named by the app and is opt-in, windows can be focused, and a menu that is open is a snapshot that runs what it showed. B3: what an alert blocks, and whether opening a window activates the app, are typed choices with defaults that hold fully (rule 16 in §4.0).
+- **5a, a trustworthy harness.** The production-driver reference uses the driver's platform metrics. Drivers hold alerts open and type into toolbar search. The parked scenes are back. Expected failures are a checked list with owners. The headless baselines block merges on all three platforms.
+- **5b, widget fixes.** Per backend: macOS 26 button styles and text measurement; a drawn Fluent command bar, segmented-control accessibility and alert keys on Win32; popovers (see "The GTK popover" below) and split-view accessibility on GTK. In the core: list rows that cut their text with an ellipsis and keep the accessory whole, nested split views, baselines and alignment, `.grow()` on log and web views. WS-2 Phase C2 makes containers use elevations.
+- **5c, the polish gate.** WS-7 Phase E as specified in §4, once 5a is done. It ends with the owner's sign-off and the tag `wave5-done`.
+
+WS-8 Phase D was in wave 5 and is now in wave 6.
+
+**The GTK popover** (decided 2026-12-16, phase 5b-4). A popover on GTK is a surface in the window's overlay layer, not a `GtkPopover`.
+
+- *Why.* A `GtkPopover` is a popup surface, which the window system stacks above everything drawn in its window, and `AdwAlertDialog` is drawn in the window. An alert asked for while a popover is open would be under it. Tested with GTK 4.22.4 and libadwaita 1.9.1: the alert is hidden on X11 and on Wayland, and on X11 a real click on the part that is covered does nothing. (Whether the click is lost on Wayland too is not known: none could be injected there.) An alert has to be readable and answerable whatever is open, and hiding the popover while one is up would lose what the user was doing.
+- *What it looks like.* The `Popover` surface role paints libadwaita's own popover: background, 15-point corners, hairline and shadow. A test compares it with a real `GtkPopover` in light and dark. It has no arrow.
+- *The cost.* A popover cannot reach past its window's edge, so one larger than a small window is cut off. The popup of a drop-down inside it is GTK's own and can.
+- *When to look again.* When GTK or libadwaita lets an alert stack above an open popover.
+
+**Wave 6.** The design is in [`WAVE6.md`](WAVE6.md): the widgets in §3 to §7, the phases with their order, owned files and acceptance in §9. The shared protocol phase comes first, so the wire version rises once. WS-8 Phase D keeps the specification in §4; `WAVE6.md` §8 brings it up to date, splits it in two, and wins where they differ.
+
 **Critical path.** WS-1 A → WS-1 B → WS-3 A → WS-8 B → WS-8 C for bindings, unchanged. WS-9 A → WS-10 A → WS-10 B → WS-11 C for the default look, with WS-9 D beside WS-11 C from wave 4b. WS-5 C → WS-5 D, with WS-2 B beside it, for Windows. Windows is still the longest and riskiest chain, and now also carries the platform-default look there; if agent capacity is limited, staff it first.
 
 **What a user can see after each wave.**
@@ -1472,9 +1496,12 @@ Merge order inside wave 4b: WS-2 Phase C before WS-9 Phase D (the `components.rs
 - After wave 3: menus, alerts, animation and the themed tier on all three platforms, with rounded, antialiased Fluent controls on Windows; examples that fill their windows, follow dark mode and use the type ramp; grouped forms, real lists and empty states; the design kit; a first visual diff report; TypeScript at parity on QuickJS for primitives.
 - After wave 4a: toolbars, sidebars, split views and unified title bars on all three platforms; Fluent themed controls as the Windows default; libadwaita on Linux; the seven small examples rebuilt with no hand-tuned numbers; a windowless menu-bar app with a web view, a log view and a popover on macOS; Node and Bun.
 - After wave 4b: a gallery with a page per area and every control state; a Notes app and a Settings app that look like each platform's own; the kit playground with four built-in kits; a menu-bar companion on all three platforms; group, card and accent colours, form rows and margins tuned per platform; captures of about 55 scenes in light and dark on three platforms, report-only.
-- After wave 5: the same scenes as blocking visual goldens, with three-platform contact sheets and a scored design review; the design system in TypeScript.
+- After wave 5: logs, windows, menus and alerts that a background app can rely on; the widget faults found in wave 4 fixed; the same scenes as blocking visual goldens, with three-platform contact sheets and a scored design review.
+- After wave 6: tables of a million rows, and lists too where the app asks for it; date and colour pickers; a terminal grid; icons and subtitles on form rows; the design system, with commands, toolbars and alerts, in TypeScript.
 
-**Not in this plan** (each is a later workstream once the above lands): a virtualised list and table as native kinds (outlined as wave 6; the `List` component's first version is not virtualised); popovers and the remaining missing kinds in H16 (date and colour pickers); right-to-left layout (new APIs already use leading and trailing); bundled-resource images; app packaging and signing; iOS and Android; a WinUI 3 backend; a Qt backend for KDE. Moved into the plan by the 2026-12-12 amendment: tabs, split view and toolbar (WS-1 D, WS-10 B), overlay layout (WS-1 D), and a cross-platform icon set (WS-1 D).
+**Not in this plan** (each is a later workstream once the above lands): drag and drop, and with it dragging rows to reorder them; right-to-left layout (new APIs already use leading and trailing); bundled-resource images; iOS and Android; a WinUI 3 backend; a Qt backend for KDE. Moved into the plan by the 2026-12-12 amendment: tabs, split view and toolbar (WS-1 D, WS-10 B), overlay layout (WS-1 D), and a cross-platform icon set (WS-1 D). Moved into the plan on 2026-12-15: the virtualised list and table, and the date and colour pickers (wave 6); popovers arrived in waves 3 and 4.
+
+**Not Aluminium's job:** packaging, signing, distributing and updating apps. Appliance does that: it is the runtime, packaging and distribution layer on top of Aluminium, for apps in general. Aluminium builds no packaging tool. Appliance may later ask for the hooks it needs from the toolkit, such as the bundle id, the manifest and resource paths.
 
 ---
 

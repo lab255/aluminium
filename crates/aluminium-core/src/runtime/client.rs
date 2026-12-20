@@ -93,12 +93,23 @@ impl UiCore {
         // Composites build views: the core is current while they do.
         let _current_core = CurrentCoreGuard::enter(&self.inner);
         for op in ops {
-            let closes = matches!(op, Op::CloseWindow { .. });
+            // A status item's popover closing is not the app's last
+            // window closing.
+            let closes = match &op {
+                Op::CloseWindow { window } => !self
+                    .inner
+                    .borrow()
+                    .tree
+                    .windows
+                    .iter()
+                    .any(|w| w.id == *window && w.transient),
+                _ => false,
+            };
             super::tree::composite::host::apply_op(&self.inner, op.clone())?;
             // Each close that leaves no window open ends the app (under the
             // policy), wherever it falls in the batch.
             let mut inner = self.inner.borrow_mut();
-            if closes && inner.tree.windows.is_empty() && inner.quit_on_last_window_closed {
+            if closes && inner.tree.no_lasting_windows() && inner.quit_on_last_window_closed {
                 inner.request_quit();
             }
         }
@@ -244,12 +255,14 @@ impl UiCore {
             // ops vocabulary gains them with WS-3 Phase B.
             Event::WindowInsetsChanged { .. }
             | Event::ToolbarAction { .. }
+            | Event::ToolbarOverflowShown { .. }
             | Event::ToolbarSearchChanged { .. }
             | Event::SplitChanged(_)
             | Event::NavigationRequested(_)
             | Event::WebViewNavigated { .. }
             | Event::WebViewTitleChanged { .. }
             | Event::WebViewMessage { .. }
+            | Event::WebViewLoadFailed(_)
             | Event::StatusItemClicked { .. }
             | Event::StatusMenuShown { .. }
             | Event::MenuBarShown { .. }

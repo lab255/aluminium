@@ -13,6 +13,8 @@
 #[cfg(target_os = "macos")]
 mod macos {
     mod a11y;
+    mod alert_behavior;
+    mod alert_suppression;
     mod animation;
     mod app_menu;
     mod appearance;
@@ -39,13 +41,16 @@ mod macos {
     mod screenshots;
     mod sidebar;
     mod status_item;
+    mod status_popover;
     mod surface;
     mod text;
     mod themed;
     mod threading;
     mod timer;
+    mod typed_overrides;
     mod web_view;
     mod window;
+    mod window_controls;
 
     use std::panic::{catch_unwind, AssertUnwindSafe};
 
@@ -54,6 +59,8 @@ mod macos {
     fn tests() -> Vec<Test> {
         let mut tests = Vec::new();
         tests.extend_from_slice(a11y::TESTS);
+        tests.extend_from_slice(alert_behavior::TESTS);
+        tests.extend_from_slice(alert_suppression::TESTS);
         tests.extend_from_slice(animation::TESTS);
         tests.extend_from_slice(app_menu::TESTS);
         tests.extend_from_slice(appearance::TESTS);
@@ -77,13 +84,16 @@ mod macos {
         tests.extend_from_slice(sidebar::TESTS);
         tests.extend_from_slice(menu_choice::TESTS);
         tests.extend_from_slice(status_item::TESTS);
+        tests.extend_from_slice(status_popover::TESTS);
         tests.extend_from_slice(surface::TESTS);
         tests.extend_from_slice(text::TESTS);
         tests.extend_from_slice(themed::TESTS);
         tests.extend_from_slice(threading::TESTS);
         tests.extend_from_slice(timer::TESTS);
+        tests.extend_from_slice(typed_overrides::TESTS);
         tests.extend_from_slice(web_view::TESTS);
         tests.extend_from_slice(window::TESTS);
+        tests.extend_from_slice(window_controls::TESTS);
         // Last: it runs the real event loop to completion.
         tests.extend_from_slice(lifecycle::TESTS);
         tests
@@ -119,13 +129,20 @@ mod macos {
 
         println!("\nrunning {} native tests", selected.len());
         let mut failed = Vec::new();
+        let mut leftovers = common::Leftovers::default();
         for (name, test) in &selected {
-            match catch_unwind(AssertUnwindSafe(test)) {
-                Ok(()) => println!("test {name} ... ok"),
-                Err(_) => {
-                    println!("test {name} ... FAILED");
-                    failed.push(*name);
-                }
+            let passed = catch_unwind(AssertUnwindSafe(test)).is_ok();
+            // Its driver is gone, and so must everything it put on screen
+            // be: the next tests ask AppKit for this app's windows.
+            let left = leftovers.new_ones();
+            if !left.is_empty() {
+                println!("test {name} left windows on screen: {left:?}");
+            }
+            if passed && left.is_empty() {
+                println!("test {name} ... ok");
+            } else {
+                println!("test {name} ... FAILED");
+                failed.push(*name);
             }
         }
         let passed = selected.len() - failed.len();

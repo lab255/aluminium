@@ -97,6 +97,7 @@ pub(crate) struct Handlers {
     /// A web view's navigation policy: allow or deny. Without one, the
     /// default policy allows navigation in place and denies new windows.
     pub on_navigation: Option<NavigationPolicy>,
+    pub on_load_failed: Option<Rc<dyn Fn(crate::protocol::WebViewFailure)>>,
     pub on_navigated: Option<Rc<dyn Fn(String)>>,
     pub on_title_changed: Option<Rc<dyn Fn(String)>>,
     pub on_message: Option<Rc<dyn Fn(String)>>,
@@ -139,6 +140,10 @@ pub(crate) struct Interaction {
     /// theme tokens are resolved, so the node moves (keeping its widgets)
     /// when what it reads changes. Used by `SafeArea` and split panes.
     pub restyle: Option<Restyle>,
+    /// Set to the width layout gave the node, before the batch that
+    /// changed it is sent (`UiCore::settle_widths`); 0 while it is hidden.
+    /// Used by `NavigationSplit`'s panes.
+    pub shown_width: Option<crate::reactive::Signal<f32>>,
 }
 
 /// A web view's navigation policy: `true` allows.

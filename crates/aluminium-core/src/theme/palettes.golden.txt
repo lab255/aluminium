@@ -44,7 +44,7 @@ preset Windows
   SecondaryLabel: SecondaryLabel, SecondaryLabel | SecondaryLabel, SecondaryLabel
   TertiaryLabel: TertiaryLabel, TertiaryLabel | TertiaryLabel, TertiaryLabel
   Accent: Accent, Accent | Accent, Accent
-  OnAccent: TextOnAccent, TextOnAccent | ControlBackground, ControlBackground
+  OnAccent: TextOnAccent, TextOnAccent | TextOnAccent, TextOnAccent
   WindowBackground: #F3F3F3, #202020 | WindowBackground, WindowBackground
   ControlBackground: #FFFFFFB3, #FFFFFF0F | ControlBackground, ControlBackground
   ElevatedBackground: #F9F9F9, #2C2C2C | ControlBackground, ControlBackground
@@ -57,8 +57,8 @@ preset Windows
   Warning: #9D5D00, #FCE100 | Label, Label
   Success: #0F7B0F, #6CCB5F | Label, Label
   Link: Link, Link | Link, Link
-  SelectedBackground: #00000009, #FFFFFF0F | SelectedContentBackground, SelectedContentBackground
-  SelectedLabel: Label, Label | ControlBackground, ControlBackground
+  SelectedBackground: #0000000A, #FFFFFF0F | SelectedContentBackground, SelectedContentBackground
+  SelectedLabel: Label, Label | SelectedContentText, SelectedContentText
   GroupBackground: #FFFFFFB3, #FFFFFF0D | ControlBackground, ControlBackground
   SidebarBackground: #F3F3F3, #202020 | WindowBackground, WindowBackground
   Placeholder: PlaceholderText, PlaceholderText | PlaceholderText, PlaceholderText

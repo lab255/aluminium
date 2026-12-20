@@ -42,14 +42,14 @@ pub use dialog::{
     alert_order, ActionRole, Alert, AlertAction, AlertProps, Dialog, DialogHandle, DialogProps,
 };
 pub use navigation::{
-    Inspector, InspectorProps, NavigationSplit, NavigationSplitProps, Sidebar, SidebarItem,
-    SidebarItemProps, SidebarSection, Tab, TabProps, Tabs, TabsStyle, COMPACT_WIDTH,
+    use_pane_width, Inspector, InspectorProps, NavigationSplit, NavigationSplitProps, Sidebar,
+    SidebarItem, SidebarItemProps, SidebarSection, Tab, TabProps, Tabs, TabsStyle, COMPACT_WIDTH,
     INSPECTOR_WIDTH,
 };
 pub use reachability::{command_reachability, declared_commands};
 pub use settings::{
-    open_settings, Settings, SettingsNavigation, SettingsPane, SettingsPaneProps,
-    PANE_TEST_ID_PREFIX, SETTINGS_TOOLBAR_MAX_PANES, SETTINGS_WINDOW_SIZE,
+    open_settings, use_settings_page_shown, Settings, SettingsNavigation, SettingsPane,
+    SettingsPaneProps, PANE_TEST_ID_PREFIX, SETTINGS_TOOLBAR_MAX_PANES, SETTINGS_WINDOW_SIZE,
 };
 pub use status::{StatusBar, StatusBarProps};
 pub use toast::{use_toasts, Toast, ToastProps, Toasts, DEFAULT_TOAST_TIMEOUT_MS};
@@ -63,6 +63,8 @@ pub(crate) use navigation::Shown;
 pub mod tags {
     /// A dialog's or in-window alert's action button.
     pub const DIALOG_BUTTON: &str = "dialog.button";
+    /// The band a Fluent dialog's buttons sit in (R5-W17).
+    pub const DIALOG_FOOTER: &str = "dialog.footer";
     /// A dialog's panel.
     pub const DIALOG: &str = "dialog";
     /// A dialog's title.
@@ -77,6 +79,8 @@ pub mod tags {
     pub const SIDEBAR_BADGE: &str = "sidebar.badge";
     /// A tab of a composed tab bar.
     pub const TAB: &str = "tab";
+    /// The current tab's underline (Windows' selector bar).
+    pub const TAB_INDICATOR: &str = "tab.indicator";
     /// A status bar's surface.
     pub const STATUS_BAR: &str = "status.bar";
     /// The button that shows a collapsed sidebar at compact width.

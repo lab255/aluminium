@@ -919,3 +919,43 @@ fn a_resize_resends_only_the_corner_radius_in_effect() {
         "the 4pt radius needs no re-send: {radii:?}"
     );
 }
+
+/// A window placed on a backend without `window_placement` opens where the
+/// platform puts it, and the app is told once.
+#[test]
+fn a_placement_without_the_capability_is_warned_of_once() {
+    use crate::headless::{headless_capabilities, HeadlessUi};
+    use crate::protocol::WindowPlacement;
+    use crate::{App, Window};
+    let mut caps = headless_capabilities();
+    caps.window_placement = false;
+    let before = super::store::PLACEMENT_WARNINGS.with(|w| w.get());
+    let app = App::new()
+        .window(
+            Window::new("a", || crate::view::Text::new("a").into())
+                .placement(WindowPlacement::Centered),
+        )
+        .window(
+            Window::new("b", || crate::view::Text::new("b").into())
+                .placement(WindowPlacement::At { x: 10.0, y: 20.0 }),
+        );
+    let ui = HeadlessUi::with_capabilities(app, caps);
+    assert!(ui
+        .windows
+        .values()
+        .all(|w| w.placement == WindowPlacement::Auto));
+    assert_eq!(
+        super::store::PLACEMENT_WARNINGS.with(|w| w.get()),
+        before + 1
+    );
+    // With the capability, nothing to warn of.
+    let app = App::new().window(
+        Window::new("c", || crate::view::Text::new("c").into())
+            .placement(WindowPlacement::Centered),
+    );
+    let _ui = HeadlessUi::with_capabilities(app, headless_capabilities());
+    assert_eq!(
+        super::store::PLACEMENT_WARNINGS.with(|w| w.get()),
+        before + 1
+    );
+}

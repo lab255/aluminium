@@ -7,7 +7,7 @@ use aluminium_core::metrics::{ContentPlacement, ControlMetrics, DefaultMetrics, 
 use aluminium_core::protocol::{split_pane_offsets_in, NativeToolbar, SplitPane};
 use aluminium_core::theme::{ColorToken, LayoutMetrics, Platform, Theme};
 use aluminium_core::{
-    App, Appearance, ButtonRole, ColorValue, ControlSize, Event, HeuristicMeasurer, MenuBar,
+    App, Appearance, ButtonRole, ColorValue, ControlSize, Edges, Event, HeuristicMeasurer, MenuBar,
     Mutation, NativeMenu, NativeParent, Prop, Rect, Rgba, Shortcut, Size, SystemColor, TextAlign,
     TextMeasurer, TextStyle, Toolbar, Truncation, UiCore, View, WidgetId, WidgetKind, Window,
     WindowAppearance, WindowBackground, WindowId,
@@ -15,15 +15,16 @@ use aluminium_core::{
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
-/// Control sizes for a [`Preset`]: stand-ins until the backends report
-/// measured metrics (their Phase D).
+/// Control sizes for a [`Preset`].
 ///
 /// macOS is the core's [`DefaultMetrics`] (AppKit's regular sizes, what the
-/// headless backend and the AppKit backend use today). Windows and GNOME
-/// take the same widths but their platforms' control heights: 32 for
-/// Fluent (WinUI 3's standard control height) and 34 for Adwaita (its
-/// button and entry height), for push buttons, selects, text fields, check
-/// box and radio rows, switches and sliders. `text_scale` multiplies the
+/// headless backend and the AppKit backend use). Windows and GNOME take
+/// their platforms' control heights (32 for Fluent, 34 for Adwaita) with
+/// the core default's widths, and their backends' visible edges: where the
+/// Win32 and GTK backends say a label's text, a check box's indicator or a
+/// slider's trough is inside its frame (phase 5b-7; a label's is 0 on
+/// Windows and 2 pt on GNOME). `tests/preset_metrics.rs` starts each
+/// backend and checks those edges against it. `text_scale` multiplies the
 /// body font, which is how the 200% text check is laid out (the core does
 /// not scale fonts with `Environment::text_scale` yet).
 ///
@@ -43,7 +44,7 @@ pub struct PresetMetrics {
 /// Which control metrics a [`PresetMetrics`] reports.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Controls {
-    /// The preset's stand-ins (see [`PresetMetrics`]).
+    /// The preset platform's own (see [`PresetMetrics`]).
     #[default]
     Preset,
     /// The core's [`DefaultMetrics`], as a native test driver in heuristic
@@ -59,46 +60,106 @@ impl PresetMetrics {
             controls: Controls::Preset,
         }
     }
+}
 
-    /// The standard control height, `None` for macOS and for the core's
-    /// defaults (keep the defaults).
-    fn control_height(&self) -> Option<f32> {
-        if self.controls == Controls::CoreDefault {
-            return None;
+/// Left and right alignment insets.
+const fn sides(left: f32, right: f32) -> Edges {
+    Edges {
+        left,
+        top: 0.0,
+        right,
+        bottom: 0.0,
+    }
+}
+
+/// The platforms' control heights the presets lay out with: Fluent's
+/// (WinUI 3's standard control height) and Adwaita's (its button and entry
+/// height), for push buttons, selects, text fields, check box and radio
+/// rows, switches and sliders, with the core default's widths.
+fn heights(kind: WidgetKind, base: ControlMetrics, line: f32, h: f32) -> ControlMetrics {
+    match kind {
+        WidgetKind::Button | WidgetKind::Select | WidgetKind::Checkbox | WidgetKind::RadioGroup => {
+            base.with_chrome(base.chrome.width, h - line)
         }
-        match self.preset {
-            Preset::MacOS => None,
-            Preset::Windows => Some(32.0),
-            Preset::Gnome => Some(34.0),
+        WidgetKind::TextInput
+        | WidgetKind::SecureInput
+        | WidgetKind::NumberInput
+        | WidgetKind::Slider => base
+            .with_default_size(base.default_width, Some(h))
+            .with_min_size(base.min_size.map_or(0.0, |s| s.width), h),
+        WidgetKind::Switch => base
+            .with_default_size(Some(40.0), Some(h))
+            .with_min_size(40.0, h),
+        _ => base,
+    }
+}
+
+/// GNOME: Adwaita's 34 pt, and what the GTK backend measures
+/// (`linux/metrics.rs`, regular size; checked by `tests/preset_metrics.rs`).
+/// Visible edges: a label's text 2 pt inside its frame
+/// (`css::LABEL_PADDING_X`), a check box's and a radio button's indicator
+/// 3 pt, a slider's trough 4 pt. Indicator controls at GTK's own sizes, not
+/// button height (phase 5c; `polish::hit_targets` holds them to WCAG
+/// 2.5.8): a 26 pt check row, a 35 pt radio row, a 46 × 26 switch. Chrome
+/// widths as GTK draws them: a check or radio row 30 (indicator and
+/// spacing), a drop-down 42 (its arrow), a text field 18, a spin button 106
+/// (its − and + buttons sit inline).
+fn gnome(kind: WidgetKind, base: ControlMetrics, line: f32) -> ControlMetrics {
+    let sized = heights(kind, base, line, 34.0);
+    let chrome_width = |m: ControlMetrics, w: f32| m.with_chrome(w, m.chrome.height);
+    match kind {
+        WidgetKind::Label => sized
+            .with_chrome(4.0, 0.0)
+            .with_alignment_insets(sides(2.0, 2.0)),
+        WidgetKind::Checkbox => chrome_width(heights(kind, base, line, 26.0), 30.0)
+            .with_alignment_insets(sides(3.0, 3.0)),
+        WidgetKind::RadioGroup => chrome_width(heights(kind, base, line, 35.0), 30.0)
+            .with_alignment_insets(sides(3.0, 3.0)),
+        WidgetKind::Switch => base
+            .with_default_size(Some(46.0), Some(26.0))
+            .with_min_size(46.0, 26.0),
+        WidgetKind::Select => chrome_width(sized, 42.0),
+        WidgetKind::TextInput | WidgetKind::SecureInput => chrome_width(sized, 18.0),
+        WidgetKind::NumberInput => chrome_width(sized, 106.0),
+        WidgetKind::Slider => sized.with_alignment_insets(sides(4.0, 4.0)),
+        _ => sized,
+    }
+}
+
+/// Windows: Fluent's 32 pt, and the Win32 backend's edges
+/// (`win32/metrics.rs`): a label is a STATIC that draws its text at its
+/// frame's edge, with a 2 pt chrome for rounding and no alignment inset.
+///
+/// Indicator controls at Win32's own sizes (phase 5c): a 22 pt check or
+/// radio row with a 19 pt chrome width (the indicator and its gap), a
+/// 48 × 26 switch. A drop-down keeps WinUI's 32 pt chrome (its chevron
+/// area), as the Win32 select does (phase 5d-1).
+fn windows(kind: WidgetKind, base: ControlMetrics, line: f32) -> ControlMetrics {
+    let sized = heights(kind, base, line, 32.0);
+    match kind {
+        WidgetKind::Label => sized
+            .with_chrome(2.0, 0.0)
+            .with_alignment_insets(sides(0.0, 0.0)),
+        WidgetKind::Checkbox | WidgetKind::RadioGroup => {
+            let row = heights(kind, base, line, 22.0);
+            row.with_chrome(19.0, row.chrome.height)
         }
+        WidgetKind::Switch => base
+            .with_default_size(Some(48.0), Some(26.0))
+            .with_min_size(48.0, 26.0),
+        _ => sized,
     }
 }
 
 impl PlatformMetrics for PresetMetrics {
     fn control_metrics(&self, kind: WidgetKind, size: ControlSize) -> ControlMetrics {
         let base = DefaultMetrics.control_metrics(kind, size);
-        let Some(h) = self.control_height() else {
-            return base;
-        };
         // One line of body text, as the heuristic measures it.
         let line = (13.0f32 * 1.4).ceil();
-        match kind {
-            WidgetKind::Button | WidgetKind::Select => {
-                base.with_chrome(base.chrome.width, h - line)
-            }
-            WidgetKind::Checkbox | WidgetKind::RadioGroup => {
-                base.with_chrome(base.chrome.width, h - line)
-            }
-            WidgetKind::TextInput
-            | WidgetKind::SecureInput
-            | WidgetKind::NumberInput
-            | WidgetKind::Slider => base
-                .with_default_size(base.default_width, Some(h))
-                .with_min_size(base.min_size.map_or(0.0, |s| s.width), h),
-            WidgetKind::Switch => base
-                .with_default_size(Some(40.0), Some(h))
-                .with_min_size(40.0, h),
-            _ => base,
+        match (self.controls, self.preset) {
+            (Controls::CoreDefault, _) | (_, Preset::MacOS) => base,
+            (Controls::Preset, Preset::Windows) => windows(kind, base, line),
+            (Controls::Preset, Preset::Gnome) => gnome(kind, base, line),
         }
     }
 
@@ -1106,5 +1167,27 @@ impl Layout {
             color = super::contrast::over(layer, color);
         }
         color
+    }
+}
+
+#[cfg(test)]
+mod preset_tests {
+    use super::*;
+
+    /// Each preset's label sits where its backend draws the text: 2 pt in
+    /// on macOS (AppKit's alignment rect) and GNOME (the label's padding),
+    /// at the frame's edge on Windows (a STATIC).
+    #[test]
+    fn each_presets_label_text_is_where_its_backend_draws_it() {
+        let label = |preset| {
+            PresetMetrics::new(preset).control_metrics(WidgetKind::Label, ControlSize::Regular)
+        };
+        assert_eq!(label(Preset::MacOS).alignment_insets.left, 2.0);
+        assert_eq!(label(Preset::Gnome).alignment_insets.left, 2.0);
+        assert_eq!(label(Preset::Windows).alignment_insets, Edges::all(0.0));
+        assert_eq!(label(Preset::Windows).chrome.width, 2.0);
+        let check = PresetMetrics::new(Preset::Gnome)
+            .control_metrics(WidgetKind::Checkbox, ControlSize::Regular);
+        assert_eq!(check.alignment_insets.left, 3.0);
     }
 }
