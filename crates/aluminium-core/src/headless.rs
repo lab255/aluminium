@@ -796,6 +796,17 @@ impl HeadlessUi {
                     before,
                 } => {
                     assert!(!self.widgets.contains_key(&id), "widget {id} created twice");
+                    // Wave 6's kinds (protocol version 16) have no
+                    // reference behaviour until their phases land.
+                    if matches!(
+                        kind,
+                        WidgetKind::Table
+                            | WidgetKind::DatePicker
+                            | WidgetKind::ColorWell
+                            | WidgetKind::CellGrid
+                    ) {
+                        unreferenced_variant("WidgetKind", &kind);
+                    }
                     match parent {
                         NativeParent::Window(w) => {
                             assert!(

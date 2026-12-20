@@ -1440,6 +1440,13 @@ fn mask_of(kind: &NodeEventKind) -> EventMask {
         | NodeEventKind::TitleChanged(_)
         | NodeEventKind::Message(_)
         | NodeEventKind::LoadFailed { .. } => EventMask::CONTENT,
+        // Wave 6 (protocol version 16).
+        NodeEventKind::Pointer(_) => EventMask::POINTER,
+        NodeEventKind::DateChanged(_) | NodeEventKind::ColorChanged { .. } => EventMask::VALUE,
+        NodeEventKind::SortRequested { .. } | NodeEventKind::ColumnsChanged(_) => EventMask::ROWS,
+        // Always reported: every wanted cell is released exactly once.
+        NodeEventKind::CellsWanted(_) | NodeEventKind::CellsReleased(_) => EventMask::NONE,
+        NodeEventKind::CellInput(_) | NodeEventKind::CellsResized { .. } => EventMask::CELLS,
     }
 }
 

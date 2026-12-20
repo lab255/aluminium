@@ -81,6 +81,68 @@ const EXEMPT_PROPS: &[(&str, &str)] = &[
     // WS-2C2: set by `controls::field` on a themed text field's chrome, a
     // builder-layer composite, until the controls move below the seam.
     ("FieldChrome", "only the builder-layer field chrome sets it"),
+    // Wave 6 (W6-A1, wire 16): the vocabulary lands before the TypeScript
+    // builders, which W6-L2 adds; nothing carries these out until W6-A2.
+    (
+        "TableModel",
+        "WS-8D2 (W6-L2): the Table builder (WAVE6.md §2.1, wire 16)",
+    ),
+    (
+        "TableLook",
+        "WS-8D2 (W6-L2): the Table builder (WAVE6.md §2.1, wire 16)",
+    ),
+    (
+        "TableActivates",
+        "WS-8D2 (W6-L2): the Table builder (WAVE6.md §2.1, wire 16)",
+    ),
+    (
+        "DateValue",
+        "WS-8D2 (W6-L2): the date picker builder (WAVE6.md §2.2, wire 16)",
+    ),
+    (
+        "DateLimits",
+        "WS-8D2 (W6-L2): the date picker builder (WAVE6.md §2.2, wire 16)",
+    ),
+    (
+        "DateParts",
+        "WS-8D2 (W6-L2): the date picker builder (WAVE6.md §2.2, wire 16)",
+    ),
+    (
+        "DateStyle",
+        "WS-8D2 (W6-L2): the date picker builder (WAVE6.md §2.2, wire 16)",
+    ),
+    (
+        "WellColor",
+        "WS-8D2 (W6-L2): the colour well builder (WAVE6.md §2.3, wire 16)",
+    ),
+    (
+        "WellAlpha",
+        "WS-8D2 (W6-L2): the colour well builder (WAVE6.md §2.3, wire 16)",
+    ),
+    (
+        "WellUpdate",
+        "WS-8D2 (W6-L2): the colour well builder (WAVE6.md §2.3, wire 16)",
+    ),
+    (
+        "Gradient",
+        "WS-8D2 (W6-L2): a shape gradient, with the Shape builder (WAVE6.md §2.3, wire 16)",
+    ),
+    (
+        "AccessibilityRange",
+        "WS-8D2 (W6-L2): adjustable surfaces (WAVE6.md §2.3, wire 16)",
+    ),
+    (
+        "CellMetrics",
+        "WS-8D2 (W6-L2): the CellGrid builder (WAVE6.md §2.4, wire 16)",
+    ),
+    (
+        "CellInput",
+        "WS-8D2 (W6-L2): the CellGrid builder (WAVE6.md §2.4, wire 16)",
+    ),
+    (
+        "OptionAsMeta",
+        "WS-8D2 (W6-L2): the CellGrid builder (WAVE6.md §2.4, wire 16)",
+    ),
 ];
 
 /// Props the package has a method for whose sample cannot be mounted,
@@ -109,6 +171,12 @@ const EXEMPT_KINDS: &[(&str, &str)] = &[
         "Composite",
         "WS-8C: composite builders from schema.composites (WS-3B)",
     ),
+    // Wave 6 (W6-A1, wire 16): the vocabulary lands before the TypeScript
+    // builders, which W6-L2 adds; nothing carries these out until W6-A2.
+    (
+        "CellGrid",
+        "WS-8D2 (W6-L2): the CellGrid builder (WAVE6.md §2.5, wire 16)",
+    ),
 ];
 const EXEMPT_EVENTS: &[(&str, &str)] = &[
     ("Invoked", "WS-8C: onInvoked, for composites (WS-3B)"),
@@ -128,6 +196,90 @@ const EXEMPT_EVENTS: &[(&str, &str)] = &[
     (
         "LoadFailed",
         "WS-8C: onLoadFailed, for composites (phase 5b-5)",
+    ),
+    // Wave 6 (W6-A1, wire 16): the vocabulary lands before the TypeScript
+    // builders, which W6-L2 adds; nothing carries these out until W6-A2.
+    (
+        "Pointer",
+        "WS-8D2 (W6-L2): onPointer (WAVE6.md §2.5, wire 16)",
+    ),
+    (
+        "DateChanged",
+        "WS-8D2 (W6-L2): the date picker's handler (WAVE6.md §2.5, wire 16)",
+    ),
+    (
+        "ColorChanged",
+        "WS-8D2 (W6-L2): the colour well's handler (WAVE6.md §2.5, wire 16)",
+    ),
+    (
+        "SortRequested",
+        "WS-8D2 (W6-L2): the Table's handlers (WAVE6.md §2.5, wire 16)",
+    ),
+    (
+        "ColumnsChanged",
+        "WS-8D2 (W6-L2): the Table's handlers (WAVE6.md §2.5, wire 16)",
+    ),
+    (
+        "CellsWanted",
+        "WS-8D2 (W6-L2): hosted table cells (WAVE6.md §2.5, wire 16)",
+    ),
+    (
+        "CellsReleased",
+        "WS-8D2 (W6-L2): hosted table cells (WAVE6.md §2.5, wire 16)",
+    ),
+    (
+        "CellInput",
+        "WS-8D2 (W6-L2): the CellGrid's handlers (WAVE6.md §2.5, wire 16)",
+    ),
+    (
+        "CellsResized",
+        "WS-8D2 (W6-L2): the CellGrid's handlers (WAVE6.md §2.5, wire 16)",
+    ),
+];
+
+/// The JavaScript names each wave 6 exemption would get, by what it is:
+/// the builder of a node kind, a view's prop method, or a view's event
+/// handler (with the names a handler is likely to take). The exemptions
+/// above expire by these, not by the package's `__coverage` table: the
+/// test below fails as soon as the package exports, implements or
+/// declares one, whether or not `__coverage` lists it.
+const WAVE6_PENDING: &[(&str, &str, &[&str])] = &[
+    ("kind", "CellGrid", &["CellGrid"]),
+    ("prop", "TableModel", &["tableModel"]),
+    ("prop", "TableLook", &["tableLook"]),
+    ("prop", "TableActivates", &["tableActivates"]),
+    ("prop", "DateValue", &["dateValue"]),
+    ("prop", "DateLimits", &["dateLimits"]),
+    ("prop", "DateParts", &["dateParts"]),
+    ("prop", "DateStyle", &["dateStyle"]),
+    ("prop", "WellColor", &["wellColor"]),
+    ("prop", "WellAlpha", &["wellAlpha"]),
+    ("prop", "WellUpdate", &["wellUpdate"]),
+    ("prop", "Gradient", &["gradient"]),
+    ("prop", "AccessibilityRange", &["accessibilityRange"]),
+    ("prop", "CellMetrics", &["cellMetrics"]),
+    ("prop", "CellInput", &["cellInput"]),
+    ("prop", "OptionAsMeta", &["optionAsMeta"]),
+    ("event", "Pointer", &["onPointer"]),
+    ("event", "DateChanged", &["onDateChange", "onDateChanged"]),
+    (
+        "event",
+        "ColorChanged",
+        &["onColorChange", "onColorChanged"],
+    ),
+    ("event", "SortRequested", &["onSort", "onSortRequested"]),
+    (
+        "event",
+        "ColumnsChanged",
+        &["onColumnsChange", "onColumnsChanged"],
+    ),
+    ("event", "CellsWanted", &["onCellsWanted"]),
+    ("event", "CellsReleased", &["onCellsReleased"]),
+    ("event", "CellInput", &["onCellInput"]),
+    (
+        "event",
+        "CellsResized",
+        &["onCellsResize", "onCellsResized"],
     ),
 ];
 
@@ -305,6 +457,79 @@ fn every_exempt_prop_is_in_the_schema_with_a_reason() {
             assert!(reason.starts_with("WS-"), "{name} needs an owner");
         }
     }
+}
+
+/// Every wave 6 exemption has its JavaScript names above, and none of them
+/// exists in the package yet: not exported, not a view method, not
+/// declared in `index.d.ts`. When W6-L2 adds one, this fails and names the
+/// exemption to drop, with or without a `__coverage` entry.
+#[test]
+fn a_wave6_exemption_expires_when_the_package_gains_its_name() {
+    let wave6 = |reason: &str| reason.starts_with("WS-8D2 (W6-L2)");
+    for (what, table) in [
+        ("kind", EXEMPT_KINDS),
+        ("prop", EXEMPT_PROPS),
+        ("event", EXEMPT_EVENTS),
+    ] {
+        for (name, reason) in table.iter().filter(|(_, r)| wave6(r)) {
+            assert!(
+                WAVE6_PENDING.iter().any(|(w, n, _)| *w == what && n == name),
+                "{what} {name}: a wave 6 exemption needs its JavaScript names in WAVE6_PENDING ({reason})"
+            );
+        }
+    }
+    let candidates: Vec<&str> = WAVE6_PENDING
+        .iter()
+        .flat_map(|(_, _, names)| names.iter().copied())
+        .collect();
+    let dir = scratch_dir("pending");
+    let path = dir.join("pending.ts");
+    let source = format!(
+        r#"
+import * as alu from 'aluminium';
+import {{ Text, run }} from 'aluminium';
+const names: string[] = {names};
+const proto: any = (alu as any).__coverage.viewPrototype;
+const present = names.filter(n => (alu as any)[n] !== undefined || proto[n] !== undefined);
+run({{ title: 'pending' }}, () => Text(JSON.stringify(present)));
+"#,
+        names = serde_json::to_string(&candidates).expect("names")
+    );
+    std::fs::write(&path, source).expect("write pending.ts");
+    let script = aluminium_js::load_app(&path).expect("load pending.ts");
+    let aluminium_js::ScriptApp { app, errors, .. } = script;
+    let ui = app.headless();
+    assert!(errors.is_empty(), "{:?}", errors.messages());
+    let text = ui
+        .texts()
+        .into_iter()
+        .find(|t| t.starts_with('['))
+        .expect("the report");
+    let present: Vec<String> = serde_json::from_str(&text).expect("report JSON");
+    let dts = package_file("index.d.ts");
+    let declared = |js: &str| {
+        dts.contains(&format!("export function {js}("))
+            || dts.contains(&format!("export function {js}<"))
+            || dts.lines().any(|line| {
+                let line = line.trim_start();
+                line.starts_with(&format!("{js}(")) || line.starts_with(&format!("{js}<"))
+            })
+    };
+    let mut gained = Vec::new();
+    for (what, name, names) in WAVE6_PENDING {
+        for js in *names {
+            if present.iter().any(|p| p == js) {
+                gained.push(format!(
+                    "{what} {name}: the package has {js}; drop the exemption"
+                ));
+            } else if declared(js) {
+                gained.push(format!(
+                    "{what} {name}: index.d.ts declares {js}; drop the exemption"
+                ));
+            }
+        }
+    }
+    assert!(gained.is_empty(), "{}", gained.join("\n"));
 }
 
 #[test]

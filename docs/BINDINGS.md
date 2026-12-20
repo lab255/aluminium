@@ -59,10 +59,51 @@ any failing op (below).
 | `InsertSlotChild { parent, slot, child, before }` | Put `child` in a composite's named slot. |
 | `SetTheme { target, theme }` | Theme the app, a window or a subtree (see [Themes](#themes)). |
 
+### Wave 6 ops (version 16, not carried out yet)
+
+Protocol version 16 adds the app-level requests a binding needs to match
+the Rust shell, and the ops of the cell grid and of hosted table cells.
+They encode today; nothing carries them out yet, so `Ui::apply` and
+`UiCore::apply_ops` refuse each with `OpError::Unsupported("Op::<name>")`
+(and `CreateNode` of `NodeKind::CellGrid` with
+`Unsupported("NodeKind::CellGrid")`). W6-A2 implements them; see
+[`docs/design/WAVE6.md`](design/WAVE6.md) §2.5.
+
+| Op | Effect (once implemented) |
+|---|---|
+| `ShowAlert { id, window, options }` | An alert, answered by `AppEvent::Alert` with the same `id`; `window: None` shows it with no parent window. |
+| `ShowFileDialog { id, window, kind, options }` | An open or save panel, answered by `AppEvent::FileDialog`. |
+| `ShowDialog { id, window, dialog, content }` / `CloseDialog { id }` | A dialog around the detached node `content`, answered by `AppEvent::Dialog`. |
+| `ShowToast { window, toast }` | A toast; its action reports `AppEvent::ToastAction`. |
+| `SetCommands { commands, groups, standard }` | The app's commands and menus, replaced together: what Rust's `Commands` holds. Entries name commands by id; an unknown id fails with `UnknownCommand`. |
+| `SetCommandState { command, enabled, checked }` | Enable, disable or check one command. |
+| `SetToolbar { window, items }` | A window's toolbar. |
+| `SetContextMenu { id, entries }` | A node's context menu (`Separator` is for context menus only). |
+| `SetWindowTitle`, `SetWindowAppearance`, `FocusWindow` | The same as the Rust `WindowHandle` methods. |
+| `UpdateCells { id, frame }` | Ordered edits to a `CellGrid` node's screen (`CellFrame` of `CellEdit`s). A node of another kind fails with `WrongKind`. |
+| `AttachCell { cell, content }` | Mount the detached node `content` in the hosted table cell a `CellsWanted` asked for. |
+
+Spec types (`tree::*Spec`) are the shell components' props as plain data:
+`CommandSpec`, `CommandRoleSpec`, `CommandGroupSpec`, `MenuEntrySpec`,
+`StandardCommandsSpec`, `ToolbarItemSpec`, `ToolbarItemRoleSpec`,
+`DialogSpec`, `DismissalSpec`, `ToastSpec`, `ToastActionSpec`. The `*Spec`
+enums convert to and from the shell's own (`CommandRole`, `CommandGroup`,
+`Dismissal`) variant for variant.
+
+**Callbacks.** `CallbackId(u64)` names one registration of one callback: a
+command's handler, a toast's action, or a hosted cell's factory. The client
+allocates it, never reuses it, and allocates a new one whenever the
+callback is replaced. It keeps the callback until `CallbacksRetired` names
+it; each id is retired once, after every event that can invoke it. An open
+menu is a snapshot: `Command` carries the callback of the item as it was
+shown. Every `cell` of a `CellsWanted` gets exactly one `CellsReleased`,
+before its factory's retirement.
+
 A batch applies in order and stops at the first failing op: that op and the
 rest are not applied, and the error says why (`UnknownNode`,
 `CannotInsert`, `IsWindowRoot`, `RootNotDetached`, `ZeroDuration`,
-`UnknownComposite`, `UnknownProp`, `BadPropValue`, `UnknownSlot`, ...). Ops
+`UnknownComposite`, `UnknownProp`, `BadPropValue`, `UnknownSlot`,
+`UnknownCommand`, `DuplicateRequest`, `WrongKind`, `Unsupported`, ...). Ops
 never panic, whatever their input.
 
 ## App events
@@ -73,6 +114,35 @@ never panic, whatever their input.
 | `Window { window, kind }` | A window the binding opened: `CloseRequested`, `Resized`, `AppearanceChanged`, `ScaleChanged`. |
 | `Timer { id }` | A binding timer fired. A one-shot timer is gone afterwards. |
 | `Rejected { error }` | A batch posted through a `UiHandle` failed (see above). |
+
+Version 16 adds app events for the wave 6 requests (sent once W6-A2
+carries the ops out): `Alert { id, button, suppressed }`, `FileDialog { id,
+paths }`, `Dialog { id, action }`, `Command { id, callback, window }`,
+`CallbacksRetired { callbacks }`, `ToolbarSearch { window, item, text }`,
+`ToolbarChoice { window, item, selected }`, `ToastAction { window, id,
+callback }` and `Undeliverable { event, error }`; and node events `Pointer`, `DateChanged`, `ColorChanged {
+color, committed }`, `SortRequested { column, direction }`,
+`ColumnsChanged`, `CellsWanted(Vec<CellRequest>)`, `CellsReleased`,
+`CellInput` and `CellsResized { columns, rows }`. Their `EventMask` bits are
+`POINTER` (13), `ROWS` (14, sort and columns) and `CELLS` (15, a grid's
+input and size); `DateChanged` and `ColorChanged` use `VALUE`, and
+`CellsWanted` and `CellsReleased` are always sent, since a hosted cell's
+lifetime is not optional.
+
+**Paths.** `FileDialog`'s paths cross as `NativePath`, never lossily: a
+path that is valid Unicode is `Utf8(string)` on every platform, and one
+that is not keeps the host's own units, `Unix(bytes)` or
+`Windows(u16 units)`. In JSON that is `{"Utf8": "/tmp/a.txt"}`,
+`{"Unix": [47, ..., 255, ...]}` or `{"Windows": [67, 58, ...]}`; on the
+wire, tag 0, 1 or 2 and then a postcard string, byte buffer or sequence
+of u16. A binding gives its app a string for `Utf8` and a byte or u16
+buffer otherwise (a `Uint8Array` or `Uint16Array` in TypeScript); passing
+that buffer back to the host's file APIs opens the same file.
+
+**Undeliverable.** No event batch is ever dropped or panics in the
+encoder. An event that cannot be encoded is replaced by `Undeliverable {
+event, error }`, naming its variant and the error, and the rest of the
+batch arrives as usual. It is a bug in the core: log it.
 
 A close request does **not** close the window: the binding decides, and sends
 `CloseWindow` if it agrees. When the binding's last window closes and no other
@@ -377,6 +447,10 @@ Version 4 added the composite ops, their values and errors, the semantic
 node events and their `EventMask` bits (9 to 12), `NodeKind::Shape`, and
 `Style`'s font weight, line height, token spacing and grid and alignment
 semantics.
+Version 16 (wave 6) added the tables, pickers and cell grids of the backend
+protocol, the ops and app events above, `NodeKind::CellGrid`, three
+`EventMask` bits (13 to 15) and four `OpError`s. A version 15 message is
+refused.
 
 ## Checklist for a binding
 

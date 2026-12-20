@@ -271,11 +271,27 @@ pub fn decode_ops(format: u32, bytes: &[u8]) -> Result<Vec<Op>, String> {
     }
 }
 
-/// Encode an event batch in `format`.
+/// Encode an event batch in `format`. Never panics and never drops the
+/// batch: an event that cannot be encoded is delivered as an
+/// [`AppEvent::Undeliverable`] naming it, and the others as they are.
 pub fn encode_events(format: u32, events: &[AppEvent]) -> Vec<u8> {
-    match format {
-        ALU_FORMAT_WIRE => wire::encode(events).expect("events encode"),
-        _ => serde_json::to_vec(events).expect("events serialise"),
+    let encode = |events: &[AppEvent]| match format {
+        ALU_FORMAT_WIRE => wire::encode(events).map_err(|e| e.to_string()),
+        _ => serde_json::to_vec(events).map_err(|e| e.to_string()),
+    };
+    if let Ok(bytes) = encode(events) {
+        return bytes;
+    }
+    let events = AppEvent::deliverable(events, |e| encode(std::slice::from_ref(e)).map(drop));
+    match encode(&events) {
+        Ok(bytes) => bytes,
+        // Unreachable: each event that is left encodes on its own, and an
+        // `Undeliverable` is two strings. Still, never panic across FFI.
+        Err(error) => encode(&[AppEvent::Undeliverable {
+            event: "batch".into(),
+            error,
+        }])
+        .unwrap_or_default(),
     }
 }
 

@@ -27,7 +27,7 @@ use std::fmt::Write as _;
 const ROOTS: [&str; 2] = ["Op", "AppEvent"];
 
 /// Every [`EventMask`] bit, by the name of its constant.
-pub const EVENT_MASK_BITS: [(&str, EventMask); 13] = [
+pub const EVENT_MASK_BITS: [(&str, EventMask); 16] = [
     ("CLICKED", EventMask::CLICKED),
     ("TEXT", EventMask::TEXT),
     ("SUBMITTED", EventMask::SUBMITTED),
@@ -41,6 +41,9 @@ pub const EVENT_MASK_BITS: [(&str, EventMask); 13] = [
     ("ACTIVATED", EventMask::ACTIVATED),
     ("DISMISSED", EventMask::DISMISSED),
     ("CONTENT", EventMask::CONTENT),
+    ("POINTER", EventMask::POINTER),
+    ("ROWS", EventMask::ROWS),
+    ("CELLS", EventMask::CELLS),
 ];
 
 /// Trace the vocabulary into a registry of every named type.
@@ -72,7 +75,10 @@ fn trace_roots(tracer: &mut Tracer, samples: &Samples) -> serde_reflection::Resu
     use aluminium_core::tree::composite::{
         ColorSpec, LengthSpec, ThemePreset, ThemeSpec, ThemeTarget, Value,
     };
-    use aluminium_core::tree::{NodeEventKind, NodeKind, OpError, WindowEventKind};
+    use aluminium_core::tree::{
+        CommandGroupSpec, CommandRoleSpec, DismissalSpec, MenuEntrySpec, NativePath, NodeEventKind,
+        NodeKind, OpError, ToolbarItemRoleSpec, WindowEventKind,
+    };
     macro_rules! roots {
         ($($ty:ty),* $(,)?) => {
             $( tracer.trace_type::<$ty>(samples)?; )*
@@ -134,6 +140,41 @@ fn trace_roots(tracer: &mut Tracer, samples: &Samples) -> serde_reflection::Resu
         mirror::WireAlign,
         mirror::WireJustify,
         mirror::WireColumnWidth,
+        // Wave 6 (protocol version 16): app-level requests and their specs.
+        AlertStyle,
+        AlertBehavior,
+        DialogPresentation,
+        FileDialogKind,
+        DismissalSpec,
+        CommandRoleSpec,
+        CommandGroupSpec,
+        MenuEntrySpec,
+        ToolbarItemRoleSpec,
+        ToolbarPlacement,
+        // Wave 6: a file-dialog path, without loss.
+        NativePath,
+        // Wave 6: pointer events a composite asks for (`EventMask::POINTER`).
+        PointerButton,
+        PointerPhase,
+        // Wave 6: tables.
+        TableSemantics,
+        TableSelection,
+        RowActivation,
+        TableStyle,
+        RowSeparators,
+        SortDirection,
+        // Wave 6: pickers.
+        DateParts,
+        DateStyle,
+        ColorUpdate,
+        // Wave 6: cell grids.
+        CellEdit,
+        CellColor,
+        Ansi,
+        CursorShape,
+        Underline,
+        CellInput,
+        CellPointerAction,
     );
     Ok(())
 }
