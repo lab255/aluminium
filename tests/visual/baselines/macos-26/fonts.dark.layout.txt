@@ -1,0 +1,17 @@
+platform accent #007AFF
+window 1 "Fonts" 560x520
+  Scroll #1 [0,0 560x520]
+    Label #2 "The system font" [18,20 524x16]
+    Label #3 "Sphinx of black quartz, judge my vow: 0123456789" [18,42 524x16]
+    Label #4 "Typable Sans, bundled with the app" [18,78 524x16]
+    Label #5 "Sphinx of black quartz, judge my vow: 0123456789" [18,100 524x17]
+    Label #6 "Weights" [18,137 524x16]
+    Label #7 "Regular 400: Sphinx of black quartz, judge my vow: 0123456789" [18,159 524x17]
+    Label #8 "Medium 500: Sphinx of black quartz, judge my vow: 0123456789" [18,182 524x17]
+    Label #9 "Semibold 600: Sphinx of black quartz, judge my vow: 0123456789" [18,205 524x17]
+    Label #10 "Bold 700: Sphinx of black quartz, judge my vow: 0123456789" [18,228 524x17]
+    Label #11 "Tabular figures" [18,265 524x16]
+    Label #12 "1111 items" [18,291 60x17]
+    Button #13 "Add 1111" [88,287 76x24]
+    Label #14 "A family nobody registered falls back" [18,331 524x16]
+    Label #15 "Sphinx of black quartz, judge my vow: 0123456789" [18,353 524x16]
