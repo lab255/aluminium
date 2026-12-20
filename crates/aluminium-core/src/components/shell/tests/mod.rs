@@ -121,7 +121,12 @@ impl Caps {
 
 /// Mount `app` on `platform` (metrics and theme) with `caps`.
 pub(super) fn mount(app: App, platform: Platform, caps: Caps) -> HeadlessUi {
-    let core = crate::runtime::UiCore::new(app.theme(theme(platform)));
+    mount_themed(app.theme(theme(platform)), platform, caps)
+}
+
+/// [`mount`] with the theme `app` has.
+pub(super) fn mount_themed(app: App, platform: Platform, caps: Caps) -> HeadlessUi {
+    let core = crate::runtime::UiCore::new(app);
     core.set_metrics(On(platform));
     let mut ui = HeadlessUi::from_core(core, caps.capabilities());
     let batch = ui.core().init();

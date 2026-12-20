@@ -5,11 +5,14 @@ use super::button::label_text;
 use super::dispatch::{reader, take_value, Common};
 use super::glyphs;
 use super::shell::{Keys, Shell};
-use super::state::{Machine, Painter};
-use crate::protocol::{AccessibilityRole, ControlSize, Key, Prop, Stroke};
+use super::state::{painted_background, Flags, Machine, Painter};
+use crate::protocol::{
+    AccessibilityRole, Appearance, ColorValue, ControlSize, Key, Prop, Rgba, Stroke, SystemColor,
+};
 use crate::reactive::{effect, signal, untrack, Signal};
 use crate::style::{Align, Dim};
-use crate::theme::{use_theme, ComponentStyle, Space, Theme, ThemeHandle};
+use crate::theme::kit::color_space::{composite, contrast_ratio};
+use crate::theme::{use_theme, Color, ColorToken, ComponentStyle, Space, Theme, ThemeHandle};
 use crate::view::{
     Dyn, Element, ElementBuilder, Reactive, Row, Shape, Spacer, Surface, Text, View,
 };
@@ -129,6 +132,95 @@ pub(super) fn glyph(
     })
 }
 
+/// The colour of an on switch's thumb or a selected radio button's dot,
+/// which the style gives as `color` (white in the shared table), on
+/// `fill`, the colour the part under it paints now
+/// ([`painted_background`]). See [`pick_mark`].
+fn mark_on_accent(
+    handle: &ThemeHandle,
+    theme: &Theme,
+    color: Option<Color>,
+    fill: Option<Color>,
+) -> Option<Color> {
+    let high = theme.contrast.is_high(handle.increase_contrast());
+    pick_mark(theme, handle.appearance(), high, color, fill)
+}
+
+/// A switch's knob or a radio button's dot that stands out on `fill`, the
+/// colour the part under it paints (`None`: it paints nothing, and the
+/// window shows through).
+///
+/// * A system fill is the platform's, and only the platform knows its live
+///   value (a user's accent, a contrast theme, Windows in light mode under
+///   an app asking for more contrast). The mark is then the platform's own
+///   text colour for that fill, which the OS keeps readable in every
+///   palette: `TextOnAccent` on the accent, `SelectedContentText` on a
+///   selection, `Label` on a window or control background. A system fill
+///   with no such pair (a separator or text colour used as a fill) keeps
+///   the style's colour: a known limit.
+/// * A literal fill is measured, composited over the theme's window
+///   background when translucent. The style's own colour stays where it
+///   reads at 3:1 (a kit's white knob on its accent, on a fill the app made
+///   dark); otherwise the mark is the first literal colour of `OnAccent`,
+///   `Label`, white and black that does. White or black always does. The
+///   core does not know the surface a control sits on, so a translucent
+///   fill over a surface other than the window is measured over the window:
+///   a known limit.
+///
+/// A platform preset's marks are its platform's and are left as they are.
+pub(super) fn pick_mark(
+    theme: &Theme,
+    appearance: Appearance,
+    high: bool,
+    color: Option<Color>,
+    fill: Option<Color>,
+) -> Option<Color> {
+    let color = color?;
+    if theme.native_palette.is_some() {
+        return Some(color);
+    }
+    let literal = |c: Color| match theme.resolve_with(c, appearance, high) {
+        ColorValue::Rgba(rgba) => Some(rgba),
+        ColorValue::System(_) => None,
+    };
+    let base = match appearance {
+        Appearance::Dark => Rgba::rgb(0, 0, 0),
+        _ => Rgba::rgb(255, 255, 255),
+    };
+    let window = match theme.resolve_with(ColorToken::WindowBackground, appearance, high) {
+        ColorValue::Rgba(window) => composite(window, base),
+        ColorValue::System(s) => return Some(system_pair(s).map_or(color, Color::System)),
+    };
+    let under = match fill.map(|f| theme.resolve_with(f, appearance, high)) {
+        None => window,
+        Some(ColorValue::Rgba(fill)) => composite(fill, window),
+        Some(ColorValue::System(s)) => return Some(system_pair(s).map_or(color, Color::System)),
+    };
+    let ratio = |mark: Rgba| contrast_ratio(composite(mark, under), under);
+    let candidates = [
+        color,
+        ColorToken::OnAccent.into(),
+        ColorToken::Label.into(),
+        Color::Rgba(Rgba::rgb(255, 255, 255)),
+        Color::Rgba(Rgba::rgb(0, 0, 0)),
+    ];
+    let picked = candidates
+        .into_iter()
+        .find(|&mark| literal(mark).is_some_and(|m| ratio(m) >= 3.0));
+    Some(picked.unwrap_or(color))
+}
+
+/// The platform's text colour for a system fill, which it keeps readable on
+/// that fill in every palette and contrast theme.
+fn system_pair(fill: SystemColor) -> Option<SystemColor> {
+    match fill {
+        SystemColor::Accent => Some(SystemColor::TextOnAccent),
+        SystemColor::SelectedContentBackground => Some(SystemColor::SelectedContentText),
+        SystemColor::WindowBackground | SystemColor::ControlBackground => Some(SystemColor::Label),
+        _ => None,
+    }
+}
+
 fn toggle(props: ToggleProps, events: ToggleEvents, common: Common, switch: bool) -> View {
     let theme = use_theme();
     let machine = Machine::new(reader(props.enabled));
@@ -164,7 +256,19 @@ fn toggle(props: ToggleProps, events: ToggleEvents, common: Common, switch: bool
         }
         let thumb = Painter {
             theme: theme.clone(),
-            pick: Rc::new(thumb_style),
+            pick: {
+                let handle = theme.clone();
+                let track = indicator.clone();
+                Rc::new(move |t: &Theme| {
+                    let mut thumb = thumb_style(t);
+                    // On the colour the track paints when on, which is
+                    // when the knob takes this colour.
+                    let fill = track.selected_background_in(t);
+                    let on = &mut thumb.selected.background;
+                    *on = mark_on_accent(&handle, t, *on, fill);
+                    thumb
+                })
+            },
             flags,
             cap: None,
         };
@@ -490,11 +594,25 @@ fn radio_row(
     };
     let circle = Painter {
         theme: theme.clone(),
-        pick: Rc::new(|t: &Theme| {
-            // The dot is drawn in the foreground; the selected circle keeps
-            // its accent fill.
-            t.components.radio
-        }),
+        pick: {
+            let handle = theme.clone();
+            let flags = flags.clone();
+            Rc::new(move |t: &Theme| {
+                // The dot is drawn in the foreground; the selected circle
+                // keeps its accent fill. The dot, shown only when the
+                // button is selected, is chosen against the colour the
+                // circle paints then.
+                let mut radio = t.components.radio;
+                let on = Flags {
+                    selected: true,
+                    ..flags()
+                };
+                let fill = painted_background(&radio, on, t);
+                let dot = &mut radio.rest.foreground;
+                *dot = mark_on_accent(&handle, t, *dot, fill);
+                radio
+            })
+        },
         flags,
         cap: None,
     };

@@ -1750,6 +1750,640 @@ fn a_switch_knob_and_radio_dot_stay_white_on_a_light_accent() {
     );
 }
 
+/// An on switch's knob and a selected radio button's dot as drawn under
+/// `theme`, themed, in `appearance`, with the platform asking for more
+/// contrast or not.
+fn drawn_marks(
+    theme: Theme,
+    appearance: crate::protocol::Appearance,
+    increase_contrast: bool,
+) -> (crate::protocol::Rgba, crate::protocol::Rgba) {
+    use crate::protocol::{Environment, WidgetKind};
+    use crate::theme::{ControlStyle, ThemeScope};
+    use crate::view::{RadioGroup, Switch};
+    let mut ui = ui(move || {
+        ThemeScope::new(
+            signal(theme.clone()),
+            Column::new()
+                .child(
+                    Switch::new()
+                        .checked(|| true)
+                        .a11y_label("On")
+                        .control_style(ControlStyle::Themed),
+                )
+                .child(
+                    RadioGroup::new(["X", "Y"])
+                        .selected(|| 0)
+                        .a11y_label("R")
+                        .control_style(ControlStyle::Themed),
+                ),
+        )
+        .into()
+    });
+    ui.set_appearance(appearance);
+    ui.set_environment(Environment {
+        increase_contrast,
+        ..Environment::default()
+    });
+    ui.flush();
+    let dot = ui
+        .widgets
+        .values()
+        .find(|w| w.kind == WidgetKind::Shape && w.fill.is_some() && !w.hidden)
+        .and_then(|w| w.fill)
+        .expect("the dot");
+    // The thumb is the shown surface with nothing in it (a Fluent knob
+    // has no border).
+    let knob = ui
+        .widgets
+        .iter()
+        .filter(|(_, w)| w.kind == WidgetKind::Surface && !w.hidden)
+        .filter(|(id, _)| {
+            ui.native_children(crate::protocol::NativeParent::SurfaceContent(**id))
+                .is_empty()
+        })
+        .filter_map(|(_, w)| w.background)
+        .collect::<Vec<_>>();
+    assert_eq!(knob.len(), 1, "one thumb");
+    (knob[0], dot)
+}
+
+/// The knob and dot are measured against the fill they sit on, the
+/// switch's and radio button's own selected background, not the theme's
+/// accent: with both overridden to near-black in a dark kit, white reads
+/// at 19:1 and stays white at high contrast (the accent's dark label
+/// would vanish into the fill).
+#[test]
+fn a_knob_and_dot_are_measured_on_their_controls_own_fill() {
+    use crate::protocol::{Appearance, Rgba};
+    use crate::theme::kit::{color_space::contrast_ratio, DesignKit};
+    use crate::theme::Color;
+    const WHITE: Rgba = Rgba::rgb(255, 255, 255);
+    let fill = Rgba::rgb(0x0D, 0x0D, 0x0D);
+    let mut theme = DesignKit::aluminium().build();
+    for c in [&mut theme.components.switch, &mut theme.components.radio] {
+        c.selected = c.selected.background(Color::Rgba(fill));
+    }
+    for high in [false, true] {
+        let (knob, dot) = drawn_marks(theme.clone(), Appearance::Dark, high);
+        assert_eq!((knob, dot), (WHITE, WHITE), "high {high}");
+        assert!(contrast_ratio(knob, fill) >= 3.0);
+    }
+}
+
+/// Round 2 (#112): a translucent fill is measured as it shows, over the
+/// window. Both selected backgrounds at #FFFFFF1A in the dark Aluminium
+/// kit show as a dark grey (#282929), white reads on it, and the marks stay
+/// white at high contrast rather than taking the accent's dark label
+/// (#0D0D0D, 1.33:1), which opaque white would call for.
+#[test]
+fn a_knob_and_dot_on_a_translucent_fill_are_measured_as_it_shows() {
+    use crate::protocol::{Appearance, Rgba};
+    use crate::theme::kit::DesignKit;
+    use crate::theme::Color;
+    const WHITE: Rgba = Rgba::rgb(255, 255, 255);
+    let mut theme = DesignKit::aluminium().build();
+    for c in [&mut theme.components.switch, &mut theme.components.radio] {
+        c.selected = c
+            .selected
+            .background(Color::Rgba(Rgba::new(255, 255, 255, 0x1A)));
+    }
+    for high in [false, true] {
+        let marks = drawn_marks(theme.clone(), Appearance::Dark, high);
+        assert_eq!(marks, (WHITE, WHITE), "high {high}");
+    }
+}
+
+/// A mounted switch and radio group with every colour the core emitted
+/// for them, as sent: system colours stay system colours, so a test can
+/// give them the values of a live palette the core does not know.
+struct Painted {
+    ui: HeadlessUi,
+    appearance: crate::protocol::Appearance,
+    window: Option<crate::protocol::ColorValue>,
+    background: std::collections::HashMap<crate::protocol::WidgetId, crate::protocol::ColorValue>,
+    fill: std::collections::HashMap<crate::protocol::WidgetId, crate::protocol::ColorValue>,
+}
+
+/// A system palette the platform might report: the guarantees the OS makes
+/// (its text on its accent, on a selection, on a window or control) hold,
+/// the values are its own.
+type Palette = fn(crate::protocol::SystemColor) -> crate::protocol::Rgba;
+
+impl Painted {
+    /// `view` under `theme` (the app's theme, so the window paints the
+    /// theme's background), its window in `appearance`.
+    fn mount(theme: Theme, appearance: crate::protocol::Appearance, view: fn() -> View) -> Self {
+        use crate::protocol::{Event, WindowId};
+        let app = App::new().theme(theme).window(Window::new("t", view));
+        let core = crate::runtime::UiCore::new(app);
+        core.set_measurer(crate::protocol::HeuristicMeasurer);
+        let ui = HeadlessUi::from_core(core, crate::headless::headless_capabilities());
+        let mut painted = Painted {
+            ui,
+            appearance,
+            window: None,
+            background: Default::default(),
+            fill: Default::default(),
+        };
+        let batch = painted.ui.core().init();
+        painted.apply(batch);
+        // Reported here rather than by the headless window, so the batch
+        // it causes is recorded too.
+        let batch = painted
+            .ui
+            .core()
+            .handle_event(Event::WindowAppearanceChanged {
+                window: WindowId(1),
+                appearance,
+            });
+        painted.apply(batch);
+        let batch = painted.ui.core().flush();
+        painted.apply(batch);
+        painted
+    }
+
+    /// Every recorded colour is the one the headless tree holds (system
+    /// colours as its stand-ins): no batch went unrecorded.
+    fn check_recorded(&self) {
+        for (id, c) in &self.background {
+            assert_eq!(
+                self.ui.widgets[id].background,
+                Some(c.placeholder_rgba()),
+                "{id:?}"
+            );
+        }
+        for (id, c) in &self.fill {
+            assert_eq!(
+                self.ui.widgets[id].fill,
+                Some(c.placeholder_rgba()),
+                "{id:?}"
+            );
+        }
+    }
+
+    /// An on switch and a radio group with its first button selected,
+    /// themed.
+    fn toggles() -> View {
+        use crate::theme::ControlStyle;
+        use crate::view::{RadioGroup, Switch};
+        Column::new()
+            .child(
+                Switch::new()
+                    .checked(|| true)
+                    .a11y_label("On")
+                    .control_style(ControlStyle::Themed),
+            )
+            .child(
+                RadioGroup::new(["X", "Y"])
+                    .selected(|| 0)
+                    .a11y_label("R")
+                    .control_style(ControlStyle::Themed),
+            )
+            .into()
+    }
+
+    fn apply(&mut self, batch: Vec<crate::protocol::Mutation>) {
+        use crate::protocol::{Mutation, Prop, WindowBackground};
+        for m in &batch {
+            let mut prop = |id, prop: &Prop| match prop {
+                Prop::Background(v) => {
+                    self.background.insert(id, *v);
+                }
+                Prop::Fill(Some(v)) => {
+                    self.fill.insert(id, *v);
+                }
+                Prop::Fill(None) => {
+                    self.fill.remove(&id);
+                }
+                _ => {}
+            };
+            match m {
+                Mutation::Create { id, props, .. } => props.iter().for_each(|p| prop(*id, p)),
+                Mutation::SetProp { id, prop: p } => prop(*id, p),
+                Mutation::CreateWindow { background, .. }
+                | Mutation::SetWindowBackground { background, .. } => {
+                    self.window = match background {
+                        WindowBackground::Solid(c) => Some(*c),
+                        _ => None,
+                    };
+                }
+                _ => {}
+            }
+        }
+        self.ui.apply_mutations(batch);
+    }
+
+    /// The knob (the shown surface with nothing in it) and the dot (the
+    /// shown shape), and the colours emitted for them.
+    fn marks(&self) -> [(crate::protocol::WidgetId, crate::protocol::ColorValue); 2] {
+        use crate::protocol::{NativeParent, WidgetKind};
+        self.check_recorded();
+        let shown = |id: &crate::protocol::WidgetId| !self.ui.widgets[id].hidden;
+        let knobs: Vec<_> = self
+            .background
+            .iter()
+            .filter(|(id, _)| shown(id) && self.ui.widgets[id].kind == WidgetKind::Surface)
+            .filter(|(id, _)| {
+                self.ui
+                    .native_children(NativeParent::SurfaceContent(**id))
+                    .is_empty()
+            })
+            .map(|(id, c)| (*id, *c))
+            .collect();
+        assert_eq!(knobs.len(), 1, "one knob");
+        let dots: Vec<_> = self
+            .fill
+            .iter()
+            .filter(|(id, _)| shown(id) && self.ui.widgets[id].kind == WidgetKind::Shape)
+            .map(|(id, c)| (*id, *c))
+            .collect();
+        assert_eq!(dots.len(), 1, "one dot");
+        [knobs[0], dots[0]]
+    }
+
+    /// The contrast of the colour emitted for `id` against what shows under
+    /// it: the window, then each enclosing native widget's background, each
+    /// composited over the last, system colours at `palette`'s values.
+    fn contrast(
+        &self,
+        id: crate::protocol::WidgetId,
+        mark: crate::protocol::ColorValue,
+        palette: Palette,
+    ) -> f64 {
+        use crate::protocol::{Appearance, ColorValue, NativeParent, Rgba};
+        use crate::theme::kit::color_space::{composite, contrast_ratio};
+        let rgba = |c: ColorValue| match c {
+            ColorValue::Rgba(c) => c,
+            ColorValue::System(s) => palette(s),
+        };
+        let mut chain = Vec::new();
+        let mut parent = self.ui.widgets[&id].parent;
+        loop {
+            let up = match parent {
+                NativeParent::Window(_) => break,
+                NativeParent::SurfaceContent(p) | NativeParent::ScrollContent(p) => p,
+                NativeParent::SplitPane { split, .. } => split,
+            };
+            chain.push(up);
+            parent = self.ui.widgets[&up].parent;
+        }
+        let base = match self.appearance {
+            Appearance::Dark => Rgba::rgb(0, 0, 0),
+            _ => Rgba::rgb(255, 255, 255),
+        };
+        let mut under = self.window.map_or(base, |w| composite(rgba(w), base));
+        for ancestor in chain.into_iter().rev() {
+            if let Some(&bg) = self.background.get(&ancestor) {
+                under = composite(rgba(bg), under);
+            }
+        }
+        contrast_ratio(composite(rgba(mark), under), under)
+    }
+}
+
+/// Live palettes the core cannot know: Windows light with a user's yellow
+/// accent, Windows dark, the Aquatic contrast theme, macOS light and dark.
+const PALETTES: [(&str, Palette); 5] = [
+    ("windows light, yellow accent", |s| {
+        live(s, LIGHT, (0xFF, 0xB9, 0x00), (0, 0, 0))
+    }),
+    ("windows dark", |s| {
+        live(s, DARK, (0x60, 0xCD, 0xFF), (0, 0, 0))
+    }),
+    ("aquatic", |s| {
+        live(s, DARK, (0x8E, 0xE3, 0xF0), (0x26, 0x3B, 0x50))
+    }),
+    ("macos light", |s| {
+        live(s, LIGHT, (0x00, 0x7A, 0xFF), (255, 255, 255))
+    }),
+    ("macos dark", |s| {
+        live(s, DARK, (0x0A, 0x84, 0xFF), (255, 255, 255))
+    }),
+];
+
+/// (window, control, label) of a light and a dark palette.
+const LIGHT: [(u8, u8, u8); 3] = [(0xF3, 0xF3, 0xF3), (0xFF, 0xFF, 0xFF), (0x1B, 0x1B, 0x1B)];
+const DARK: [(u8, u8, u8); 3] = [(0x20, 0x20, 0x20), (0x2D, 0x2D, 0x2D), (0xFF, 0xFF, 0xFF)];
+
+fn live(
+    s: crate::protocol::SystemColor,
+    [window, control, label]: [(u8, u8, u8); 3],
+    accent: (u8, u8, u8),
+    on_accent: (u8, u8, u8),
+) -> crate::protocol::Rgba {
+    use crate::protocol::{Rgba, SystemColor as S};
+    let rgb = |(r, g, b): (u8, u8, u8)| Rgba::rgb(r, g, b);
+    match s {
+        S::Accent | S::SelectedContentBackground | S::Link => rgb(accent),
+        S::TextOnAccent | S::SelectedContentText => rgb(on_accent),
+        S::WindowBackground => rgb(window),
+        S::ControlBackground => rgb(control),
+        S::Separator => Rgba::new(label.0, label.1, label.2, 40),
+        S::Label | S::SecondaryLabel | S::TertiaryLabel | S::PlaceholderText => rgb(label),
+    }
+}
+
+/// How a test overrides the selected fill of the switch and radio button.
+#[derive(Clone, Copy, Debug)]
+enum FillOverride {
+    /// The theme's own (the accent).
+    Own,
+    /// `selected.background` set to this colour.
+    Selected(crate::theme::Color),
+    /// `selected.background` cleared and `rest.background` set to this
+    /// colour, which the selected state then inherits.
+    Inherited(crate::theme::Color),
+}
+
+fn with_fill(mut theme: Theme, fill: FillOverride) -> Theme {
+    for c in [&mut theme.components.switch, &mut theme.components.radio] {
+        match fill {
+            FillOverride::Own => {}
+            FillOverride::Selected(color) => c.selected.background = Some(color),
+            FillOverride::Inherited(color) => {
+                c.selected.background = None;
+                c.rest.background = Some(color);
+            }
+        }
+    }
+    theme
+}
+
+/// Round 3 (#112), case 1: a selected state that sets no fill inherits the
+/// resting one, and the marks are chosen against what is painted. With the
+/// switch's and radio button's resting fill white and no selected fill,
+/// the painted fill is white, and the marks are not white on it (1.00:1
+/// when chosen against the accent).
+#[test]
+fn a_knob_and_dot_on_an_inherited_fill_read_on_it() {
+    use crate::protocol::{Appearance, Rgba};
+    use crate::theme::kit::DesignKit;
+    use crate::theme::Color;
+    let white = Color::Rgba(Rgba::rgb(255, 255, 255));
+    for appearance in [Appearance::Light, Appearance::Dark] {
+        let theme = with_fill(
+            DesignKit::aluminium().build(),
+            FillOverride::Inherited(white),
+        );
+        let painted = Painted::mount(theme, appearance, Painted::toggles);
+        for (id, mark) in painted.marks() {
+            let ratio = painted.contrast(id, mark, PALETTES[0].1);
+            assert!(ratio >= 3.0, "{appearance:?}: {mark:?} at {ratio:.2}:1");
+        }
+    }
+}
+
+/// Round 3 (#112), case 3: a system fill takes the platform's own text
+/// colour for it, which reads in whatever palette is live. An app asking
+/// for `Contrast::High` while Windows is in ordinary light mode, with the
+/// fills at the system control background, gets `Label` marks: they read
+/// on Windows' light control background, where the contrast theme's
+/// values (a black control) would have kept white ones (1.00:1).
+#[test]
+fn a_knob_and_dot_on_a_system_control_fill_take_its_text_colour() {
+    use crate::protocol::{Appearance, ColorValue, SystemColor};
+    use crate::theme::kit::DesignKit;
+    use crate::theme::{Color, Contrast};
+    let theme = with_fill(
+        DesignKit::fluent()
+            .contrast(Contrast::High)
+            .build_for(Platform::Windows),
+        FillOverride::Selected(Color::System(SystemColor::ControlBackground)),
+    );
+    let painted = Painted::mount(theme, Appearance::Light, Painted::toggles);
+    for (id, mark) in painted.marks() {
+        assert_eq!(mark, ColorValue::System(SystemColor::Label));
+        for (name, palette) in PALETTES {
+            let ratio = painted.contrast(id, mark, palette);
+            assert!(ratio >= 3.0, "{name}: {ratio:.2}:1");
+        }
+    }
+}
+
+/// Round 3 (#112), case 3: on a system accent the marks are the platform's
+/// text on its accent, whatever accent the user picked. With the Windows
+/// system-accent kit and a user's yellow accent (#FFB900), white, which
+/// the reference blue would have kept, reads at 1.6:1; `TextOnAccent`
+/// (black there) reads.
+#[test]
+fn a_knob_and_dot_on_a_system_accent_take_the_platforms_on_accent() {
+    use crate::protocol::{Appearance, ColorValue, SystemColor};
+    use crate::theme::kit::{Accent, DesignKit};
+    use crate::theme::Contrast;
+    for contrast in [Contrast::Standard, Contrast::High] {
+        let theme = DesignKit::aluminium()
+            .accent(Accent::System)
+            .contrast(contrast)
+            .build_for(Platform::Windows);
+        for appearance in [Appearance::Light, Appearance::Dark] {
+            let painted = Painted::mount(theme.clone(), appearance, Painted::toggles);
+            for (id, mark) in painted.marks() {
+                let place = format!("{contrast:?} {appearance:?}");
+                assert_eq!(
+                    mark,
+                    ColorValue::System(SystemColor::TextOnAccent),
+                    "{place}"
+                );
+                for (name, palette) in PALETTES {
+                    let ratio = painted.contrast(id, mark, palette);
+                    assert!(ratio >= 3.0, "{place} {name}: {ratio:.2}:1");
+                }
+            }
+        }
+    }
+}
+
+/// Round 2 (#112): the on-accent rule is for an accent fill only. With
+/// both selected fills at the system control background in the Windows
+/// system-accent kit, the marks are the platform's text on that
+/// background (`Label`), not its text on the accent (black on #202020 in
+/// dark, 1.29:1).
+#[test]
+fn a_knob_and_dot_on_a_non_accent_system_fill_are_not_on_accent() {
+    use crate::protocol::{Appearance, ColorValue, SystemColor};
+    use crate::theme::kit::{Accent, DesignKit};
+    use crate::theme::Color;
+    let theme = with_fill(
+        DesignKit::aluminium()
+            .accent(Accent::System)
+            .build_for(Platform::Windows),
+        FillOverride::Selected(Color::System(SystemColor::ControlBackground)),
+    );
+    for appearance in [Appearance::Light, Appearance::Dark] {
+        let painted = Painted::mount(theme.clone(), appearance, Painted::toggles);
+        for (id, mark) in painted.marks() {
+            assert_eq!(
+                mark,
+                ColorValue::System(SystemColor::Label),
+                "{appearance:?}"
+            );
+            for (name, palette) in PALETTES {
+                let ratio = painted.contrast(id, mark, palette);
+                assert!(ratio >= 3.0, "{appearance:?} {name}: {ratio:.2}:1");
+            }
+        }
+    }
+}
+
+/// Round 3 (#112), case 2, a KNOWN LIMIT (listed in the PR): a
+/// translucent fill on a surface other than the window. The core does not
+/// know the surface a control sits on, so it composites the fill over the
+/// window: #FFFFFF1A in the dark Aluminium kit on a white surface shows
+/// near-white, while the marks are chosen for #282929 (white, 1.00:1).
+/// Ignored until the core can tell a control its backdrop.
+#[test]
+#[ignore = "known limit (#112 round 3, case 2): the core does not know a control's backdrop"]
+fn a_knob_and_dot_on_a_translucent_fill_over_a_white_surface_read_on_it() {
+    use crate::protocol::{Appearance, Rgba};
+    use crate::theme::kit::DesignKit;
+    use crate::theme::{Color, Contrast};
+    use crate::view::Surface;
+    fn on_white() -> View {
+        Surface::new()
+            .background(Color::Rgba(Rgba::rgb(255, 255, 255)))
+            .child(Painted::toggles())
+            .into()
+    }
+    let theme = with_fill(
+        DesignKit::aluminium().contrast(Contrast::High).build(),
+        FillOverride::Selected(Color::Rgba(Rgba::new(255, 255, 255, 0x1A))),
+    );
+    let painted = Painted::mount(theme, Appearance::Dark, on_white);
+    for (id, mark) in painted.marks() {
+        let ratio = painted.contrast(id, mark, PALETTES[0].1);
+        assert!(ratio >= 3.0, "{mark:?} at {ratio:.2}:1");
+    }
+}
+
+/// Whatever the fill under them, the knob and dot a kit draws read at 3:1
+/// against what the mounted tree shows under them, under every live
+/// palette: measured on the emitted colours and the window and enclosing
+/// backgrounds, not with the core's own model. Kits with their own accent
+/// and the system's, on every platform, light and dark, standard and high
+/// contrast; fills: the theme's own, opaque dark, light and mid grey,
+/// translucent white and black, the system accent, selection, control and
+/// window backgrounds, and a white resting fill the selected state
+/// inherits.
+#[test]
+fn a_knob_and_dot_read_at_3_to_1_on_any_fill() {
+    use crate::protocol::{Appearance, Rgba, SystemColor as S};
+    use crate::theme::kit::{Accent, DesignKit};
+    use crate::theme::{Color, Contrast};
+    let rgba = |r, g, b, a| Color::Rgba(Rgba::new(r, g, b, a));
+    let fills = [
+        FillOverride::Own,
+        FillOverride::Selected(rgba(0x0D, 0x0D, 0x0D, 255)),
+        FillOverride::Selected(rgba(0xF4, 0xF4, 0xF4, 255)),
+        FillOverride::Selected(rgba(0x80, 0x80, 0x80, 255)),
+        FillOverride::Selected(rgba(255, 255, 255, 0x1A)),
+        FillOverride::Selected(rgba(0, 0, 0, 0x1A)),
+        FillOverride::Selected(Color::System(S::Accent)),
+        FillOverride::Selected(Color::System(S::SelectedContentBackground)),
+        FillOverride::Selected(Color::System(S::ControlBackground)),
+        FillOverride::Selected(Color::System(S::WindowBackground)),
+        FillOverride::Inherited(rgba(255, 255, 255, 255)),
+    ];
+    let mut failures = Vec::new();
+    for kit in [
+        DesignKit::aluminium(),
+        DesignKit::sorbet(),
+        DesignKit::fluent(),
+    ] {
+        for accent in [None, Some(Accent::System)] {
+            for platform in [Platform::MacOS, Platform::Windows, Platform::Linux] {
+                for contrast in [Contrast::Standard, Contrast::High] {
+                    let mut k = kit.clone().contrast(contrast);
+                    if let Some(a) = accent {
+                        k = k.accent(a);
+                    }
+                    let theme = k.build_for(platform);
+                    for appearance in [Appearance::Light, Appearance::Dark] {
+                        for fill in fills {
+                            let painted = Painted::mount(
+                                with_fill(theme.clone(), fill),
+                                appearance,
+                                Painted::toggles,
+                            );
+                            for (id, mark) in painted.marks() {
+                                for (name, palette) in PALETTES {
+                                    let ratio = painted.contrast(id, mark, palette);
+                                    if ratio < 3.0 {
+                                        failures.push(format!(
+                                            "{} {accent:?} {platform:?} {contrast:?} \
+                                             {appearance:?} {fill:?} under {name}: \
+                                             {mark:?} at {ratio:.2}:1",
+                                            kit.name
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// At high contrast a kit's accent lightens under a dark label, so a white
+/// knob or dot could fall to 2.7:1 on it. There they take the label's
+/// colour; wherever white reads at 3:1, and at standard contrast, they stay
+/// white. Follows the platform's contrast setting without a rebuild.
+#[test]
+fn a_switch_knob_and_radio_dot_stand_out_on_a_high_contrast_accent() {
+    use crate::protocol::{Appearance, ColorValue, Rgba};
+    use crate::theme::kit::{color_space::contrast_ratio, DesignKit};
+    use crate::theme::{ColorToken, Theme};
+    const WHITE: Rgba = Rgba::rgb(255, 255, 255);
+    let marks = drawn_marks;
+    for kit in [
+        DesignKit::aluminium(),
+        DesignKit::fluent(),
+        DesignKit::graphite(),
+        DesignKit::sorbet(),
+        DesignKit::paper(),
+    ] {
+        let theme = kit.build();
+        for appearance in [Appearance::Light, Appearance::Dark] {
+            for high in [false, true] {
+                let color = |token| match theme.resolve_with(token, appearance, high) {
+                    ColorValue::Rgba(c) => c,
+                    other => panic!("{other:?}"),
+                };
+                let accent = color(ColorToken::Accent);
+                let (knob, dot) = marks(theme.clone(), appearance, high);
+                let place = format!("{} {appearance:?} high {high}", kit.name);
+                assert_eq!(knob, dot, "{place}");
+                let ratio = contrast_ratio(knob, accent);
+                assert!(ratio >= 3.0, "{place}: {ratio:.2}:1");
+                let white_reads = contrast_ratio(WHITE, accent) >= 3.0;
+                let want = if white_reads {
+                    WHITE
+                } else {
+                    color(ColorToken::OnAccent)
+                };
+                assert_eq!(knob, want, "{place}");
+                assert_eq!(white_reads, !(high && appearance == Appearance::Dark));
+            }
+        }
+    }
+    // A preset's marks are its platform's, at either contrast: white on
+    // macOS and GNOME, WinUI's text-on-accent knob on Fluent (#102).
+    for (preset, white) in [
+        (Theme::macos(), true),
+        (Theme::fluent(), false),
+        (Theme::adwaita(), true),
+    ] {
+        let high = marks(preset.clone(), Appearance::Dark, true);
+        assert_eq!(high, marks(preset, Appearance::Dark, false));
+        if white {
+            assert_eq!(high, (WHITE, WHITE), "a preset's marks stay white");
+        }
+    }
+}
+
 /// The Fluent switch is WinUI's ToggleSwitch: a 40 by 20 track (whatever
 /// the small control height, 24 in Fluent) with a 12-point knob, 4 points
 /// of track around it, without a border or a shadow, in the text-on-accent
