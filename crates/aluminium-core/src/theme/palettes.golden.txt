@@ -41,7 +41,7 @@ preset MacOS
 preset Windows
   token: light, dark | high contrast light, dark
   Label: Label, Label | Label, Label
-  SecondaryLabel: SecondaryLabel, SecondaryLabel | SecondaryLabel, SecondaryLabel
+  SecondaryLabel: SecondaryLabel, SecondaryLabel | Label, Label
   TertiaryLabel: TertiaryLabel, TertiaryLabel | TertiaryLabel, TertiaryLabel
   Accent: Accent, Accent | Accent, Accent
   OnAccent: TextOnAccent, TextOnAccent | TextOnAccent, TextOnAccent
@@ -61,7 +61,7 @@ preset Windows
   SelectedLabel: Label, Label | SelectedContentText, SelectedContentText
   GroupBackground: #FFFFFFB3, #FFFFFF0D | ControlBackground, ControlBackground
   SidebarBackground: #F3F3F3, #202020 | WindowBackground, WindowBackground
-  Placeholder: PlaceholderText, PlaceholderText | PlaceholderText, PlaceholderText
+  Placeholder: PlaceholderText, PlaceholderText | Label, Label
   Scrim: #0000004D, #0000004D | #0000004D, #0000004D
   Info: #005FB7, #60CDFF | Label, Label
   DangerBackground: #FDE7E9, #442726 | ControlBackground, ControlBackground

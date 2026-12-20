@@ -209,8 +209,28 @@ To resolve a colour yourself, use a `ThemeHandle` (below),
 | `Contrast` | Resolves through |
 |---|---|
 | `Standard` | `colors` only |
-| `High` | `high_contrast` first, then `colors` |
+| `High` | `high_contrast` first, then `colors` (the Windows preset: only while a contrast theme is active, see below) |
 | `System` (default) | `High` while the platform's increase-contrast setting (`Environment::increase_contrast`) is on, else `Standard` |
+
+Apps should normally leave contrast at `System`, the default, which
+follows the user's platform setting. `Standard` and `High` are typed
+overrides. An explicit `Standard` opts out of the platform's contrast
+setting: even under a Windows contrast theme the Fluent preset keeps its
+standard colours (its tokens that are system colours, such as `Label`,
+still take the contrast theme's values).
+
+**The Windows preset and `High`.** The Fluent preset's high-contrast
+colours are a Windows contrast theme's system colours (`Window`,
+`WindowText`, `Highlight`, `HighlightText`, …). Without a contrast theme
+those are the user's ordinary colours: the selection would become the
+solid accent shade, 4.53:1 where the standard selection gives 14.48:1. So
+for that preset `High` applies its high-contrast colours only while the
+platform reports a contrast theme (`Environment::increase_contrast`), and
+resolves the standard colours otherwise: an app that asks for more contrast
+never gets less. `theme.resolve` (no contrast theme) and `ThemeHandle`
+both follow this rule, and so does `theme.resolve_with(color, appearance,
+increase_contrast)`. Every other theme, including the design kits on
+Windows, applies its `High` overrides unconditionally.
 
 `high_contrast` is sparse: a token with no override uses its standard
 colour. `theme.with_high_contrast_color(token, color)` sets one;

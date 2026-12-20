@@ -212,8 +212,40 @@ impl Theme {
         color.into().resolve(self, appearance)
     }
 
+    /// Whether the high-contrast palette applies under `increase_contrast`,
+    /// the platform's report that the user asked for more contrast.
+    ///
+    /// As [`Contrast::is_high`], except for a theme whose high-contrast
+    /// palette is the platform's contrast theme (the Fluent preset, whose
+    /// high-contrast tokens are a Windows contrast theme's system colours).
+    /// There the palette follows whether that contrast theme is active,
+    /// even when the app asks for [`Contrast::High`]: without one, its
+    /// system colours are the ordinary ones, and the selection would turn
+    /// into the solid accent, with less contrast than the standard palette
+    /// gives (14.48:1 to 4.53:1). An app that asks for more contrast never
+    /// gets less. [`Contrast::Standard`] still keeps the standard palette.
+    pub(crate) fn resolves_high(&self, increase_contrast: bool) -> bool {
+        match self.contrast {
+            Contrast::High if self.high_contrast_follows_os() => increase_contrast,
+            contrast => contrast.is_high(increase_contrast),
+        }
+    }
+
+    /// Whether this theme's high-contrast palette is the platform's
+    /// contrast theme rather than colours of its own: the Windows preset.
+    pub(crate) fn high_contrast_follows_os(&self) -> bool {
+        self.native_palette == Some(Platform::Windows)
+    }
+
     /// Resolve `color` in `appearance`, with `increase_contrast` standing for
     /// the platform's contrast setting (see [`Color::resolve_with`]).
+    ///
+    /// The high-contrast colours apply as [`Contrast`] says, with one
+    /// exception: the Windows preset's high-contrast colours are a Windows
+    /// contrast theme's system colours, so for it [`Contrast::High`] applies
+    /// them only while `increase_contrast` is true (a contrast theme is
+    /// active), and resolves the standard colours otherwise. An app that asks
+    /// for more contrast never gets less.
     pub fn resolve_with(
         &self,
         color: impl Into<Color>,
@@ -597,7 +629,7 @@ impl ThemeHandle {
             let high = if color.reads_contrast(theme) {
                 self.increase_contrast()
             } else {
-                theme.contrast.is_high(false)
+                theme.resolves_high(false)
             };
             let appearance = if color.reads_appearance(theme, high) {
                 self.appearance()

@@ -709,3 +709,65 @@ fn the_fallback_theme_is_cached_by_platform_context() {
     let again = fallback();
     assert_eq!(again.native_palette, Some(Platform::current()));
 }
+
+/// Ruling A (W6-S2b): an app that asks for more contrast never gets less.
+/// The Fluent preset's high-contrast palette is the Windows contrast
+/// theme's system colours, so with `Contrast::High` it takes them only
+/// while a contrast theme is active (the platform reports more contrast).
+/// Without one, the selection stays the standard wash under the label
+/// rather than turning into the solid accent; under one it is the theme's
+/// Highlight and HighlightText. A kit's high-contrast colours are its
+/// own, and `Contrast::High` still applies them whatever the platform
+/// reports.
+#[test]
+fn the_fluent_preset_asked_for_high_contrast_follows_the_os_contrast_theme() {
+    use crate::protocol::{Appearance, ColorValue, SystemColor};
+    use crate::theme::kit::DesignKit;
+    use crate::theme::Contrast;
+    let mut fluent = Theme::fluent();
+    fluent.contrast = Contrast::High;
+    let standard = Theme::fluent();
+    for appearance in [Appearance::Light, Appearance::Dark] {
+        for token in [ColorToken::SelectedBackground, ColorToken::SelectedLabel] {
+            assert_eq!(
+                fluent.resolve_with(token, appearance, false),
+                standard.resolve_with(token, appearance, false),
+                "{token:?} {appearance:?}, no contrast theme"
+            );
+        }
+        assert_eq!(
+            fluent.resolve_with(ColorToken::SelectedBackground, appearance, true),
+            ColorValue::System(SystemColor::SelectedContentBackground)
+        );
+        assert_eq!(
+            fluent.resolve_with(ColorToken::SelectedLabel, appearance, true),
+            ColorValue::System(SystemColor::SelectedContentText)
+        );
+    }
+    let kit = DesignKit::fluent()
+        .contrast(Contrast::High)
+        .build_for(Platform::Windows);
+    assert!(
+        kit.resolves_high(false),
+        "a kit's own high contrast applies"
+    );
+    let mut macos = Theme::macos();
+    macos.contrast = Contrast::High;
+    assert!(
+        macos.resolves_high(false),
+        "macOS' increased contrast is the app's to ask for"
+    );
+    // An explicit Standard is the app's override: it opts out of the OS
+    // contrast theme, so its tokens keep their standard entries.
+    let standard = Theme::fluent().with_contrast(Contrast::Standard);
+    assert!(!standard.resolves_high(true));
+    for appearance in [Appearance::Light, Appearance::Dark] {
+        for token in [ColorToken::SelectedBackground, ColorToken::SecondaryLabel] {
+            assert_eq!(
+                standard.resolve_with(token, appearance, true),
+                Theme::fluent().resolve(token, appearance),
+                "{token:?} {appearance:?}"
+            );
+        }
+    }
+}

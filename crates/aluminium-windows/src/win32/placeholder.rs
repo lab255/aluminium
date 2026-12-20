@@ -19,7 +19,8 @@
 //! The colour is the palette's placeholder text (`SystemColor::
 //! PlaceholderText`, which the Fluent preset's placeholder token is):
 //! WinUI's `TextFillColorSecondary` (62% black in light, 77% white in
-//! dark) composited over the field, and the contrast theme's `GrayText`.
+//! dark) composited over the field, and the contrast theme's `WindowText` (the
+//! Fluent preset's placeholder token there, as WinUI maps it).
 //! A disabled field's is dimmer: WinUI's `TextFillColorDisabled` (36%
 //! black in light, 36% white in dark) over the field, and the contrast
 //! theme's `GrayText`. (The parent's answer to a disabled `EDIT`'s
@@ -47,9 +48,16 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_PAINT, WM_PRINTCLIENT,
 };
 
-/// The placeholder colour in `palette`, before compositing over the field.
+/// An enabled field's placeholder colour in `palette`, before compositing
+/// over the field: `TextFillColorSecondary`, `WindowText` in a contrast
+/// theme (as WinUI maps it, and as the core's `Placeholder` token resolves
+/// there). `GrayText` is a contrast theme's disabled text: an enabled
+/// placeholder in it read 6.69:1 where the token promised more.
 pub(super) fn color(palette: Palette) -> Rgba {
-    system_rgba(SystemColor::PlaceholderText, palette)
+    match palette {
+        Palette::HighContrast => system_rgba(SystemColor::Label, palette),
+        _ => system_rgba(SystemColor::PlaceholderText, palette),
+    }
 }
 
 /// A disabled field's placeholder colour in `palette`, before compositing

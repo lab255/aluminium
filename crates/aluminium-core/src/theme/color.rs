@@ -172,7 +172,11 @@ impl Color {
     ///
     /// The theme's [`Theme::contrast`] applies: under
     /// [`Contrast::High`](super::Contrast::High) a token's entry in
-    /// [`Theme::high_contrast`] replaces its palette entry. Under
+    /// [`Theme::high_contrast`] replaces its palette entry, except in the
+    /// Windows preset, whose overrides are a Windows contrast theme's
+    /// system colours: there they apply only while the platform reports a
+    /// contrast theme, so `resolve` (no contrast theme) gives the standard
+    /// colours (see [`Color::resolve_with`]). Under
     /// [`Contrast::System`](super::Contrast::System) this resolves at
     /// standard contrast; the reactive path
     /// ([`ThemeHandle::resolve`](super::ThemeHandle::resolve)) follows the
@@ -184,13 +188,23 @@ impl Color {
     /// Like [`Color::resolve`], with `increase_contrast` standing for the
     /// platform's setting when the theme's contrast is
     /// [`Contrast::System`](super::Contrast::System).
+    ///
+    /// [`Contrast::High`](super::Contrast::High) applies the high-contrast
+    /// colours whatever `increase_contrast` is, except in the Windows preset
+    /// ([`Theme::fluent`]): its high-contrast colours are a Windows contrast
+    /// theme's system colours, which without a contrast theme are the
+    /// user's ordinary colours (the selection would become the solid accent
+    /// shade, 4.53:1 where the standard selection gives 14.48:1). There
+    /// `High` follows `increase_contrast`, as `System` does, so an app that
+    /// asks for more contrast never gets less.
+    /// [`Contrast::Standard`](super::Contrast::Standard) is always standard.
     pub fn resolve_with(
         self,
         theme: &Theme,
         appearance: Appearance,
         increase_contrast: bool,
     ) -> ColorValue {
-        self.resolve_at(theme, appearance, theme.contrast.is_high(increase_contrast))
+        self.resolve_at(theme, appearance, theme.resolves_high(increase_contrast))
     }
 
     /// Resolve with the contrast already decided.
@@ -214,7 +228,7 @@ impl Color {
     /// setting under `theme`: the theme follows the system and some token on
     /// the alias chain has a high-contrast entry.
     pub(crate) fn reads_contrast(self, theme: &Theme) -> bool {
-        theme.contrast == super::Contrast::System
+        theme.resolves_high(false) != theme.resolves_high(true)
             && !theme.high_contrast.is_empty()
             && self.terminal(theme, false) != self.terminal(theme, true)
     }

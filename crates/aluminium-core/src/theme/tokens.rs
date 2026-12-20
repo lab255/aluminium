@@ -548,6 +548,10 @@ impl Elevations {
 
 /// Which colours a theme resolves to: its standard palette, its
 /// high-contrast one, or whichever the platform asks for.
+///
+/// Apps should normally leave this at [`Contrast::System`], the default,
+/// which follows the user's platform setting. [`Contrast::Standard`] and
+/// [`Contrast::High`] are typed overrides.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 #[cfg_attr(
     feature = "wire",
@@ -556,10 +560,22 @@ impl Elevations {
 )]
 #[non_exhaustive]
 pub enum Contrast {
-    /// The standard palette.
+    /// The standard palette, whatever the platform reports. An explicit
+    /// `Standard` opts the app out of the platform's contrast setting: on
+    /// Windows the Fluent preset then keeps its standard colours even under
+    /// an OS contrast theme (its tokens that are system colours, such as
+    /// `Label`, still take the contrast theme's values).
     Standard,
     /// The palette with the theme's high-contrast overrides
     /// ([`Theme::high_contrast`]).
+    ///
+    /// On Windows the Fluent preset's overrides are a Windows contrast
+    /// theme's system colours, which are only high contrast while a
+    /// contrast theme is active; there `High` applies them only while the
+    /// platform reports one ([`Environment::increase_contrast`](crate::Environment)),
+    /// and resolves the standard colours otherwise, so an app that asks for
+    /// more contrast never gets less. Every other theme applies its
+    /// overrides unconditionally.
     High,
     /// High when the platform reports that the user asked for more contrast
     /// ([`Environment::increase_contrast`](crate::Environment)), else
@@ -570,7 +586,9 @@ pub enum Contrast {
 
 impl Contrast {
     /// Whether this resolves to high contrast when the platform's setting is
-    /// `increase_contrast`.
+    /// `increase_contrast`, for a theme with high-contrast colours of its
+    /// own. (The Fluent preset's `High` follows the platform setting; see
+    /// [`Contrast::High`].)
     pub const fn is_high(self, increase_contrast: bool) -> bool {
         match self {
             Contrast::High => true,

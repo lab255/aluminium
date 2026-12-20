@@ -320,6 +320,13 @@ fn fluent_high_contrast() -> PaletteOverrides {
     ] {
         o.set(t, sys(SystemColor::ControlBackground));
     }
+    // Secondary and placeholder text are WindowText, as WinUI's
+    // TextFillColorSecondary is under a contrast theme: GrayText is a
+    // contrast theme's disabled text, and secondary text in it read less
+    // than at standard contrast (6.69:1 against 10.15:1 in dark).
+    for t in [T::SecondaryLabel, T::Placeholder] {
+        o.set(t, sys(SystemColor::Label));
+    }
     for t in [T::Separator, T::Border] {
         o.set(t, sys(SystemColor::Separator));
     }
