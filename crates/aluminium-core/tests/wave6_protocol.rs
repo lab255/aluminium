@@ -1,9 +1,10 @@
 //! Wave 6's shared protocol before anything carries it out (W6-A1,
 //! protocol version 16): every capability is off, the headless reference
 //! refuses each new kind, prop and mutation by name, and the tree refuses
-//! each new op with `OpError::Unsupported` naming it. W6-A2 replaced the
-//! refusals it owns with behaviour (the tests keep their names); the
-//! widget phases replace the rest.
+//! each new op with `OpError::Unsupported` naming it. W6-A2 turned the
+//! refusals it owns into behaviour tests (renamed for what they now
+//! check); what is still refused (a cell grid node, the shell ops in a
+//! tree with no runtime, misdirected mutations) is checked here too.
 
 use aluminium_core::headless::{headless_capabilities, HeadlessUi};
 use aluminium_core::protocol::*;
@@ -47,6 +48,24 @@ fn app() -> HeadlessUi {
     HeadlessUi::new(App::new().window(Window::new("t", || Column::new().into())))
 }
 
+/// An owner outside the tree that answers nothing: a widget it owns is
+/// not in the core's document, as a rows core's are not (W6-A2).
+struct Silent;
+
+impl aluminium_core::runtime::WidgetOwner for Silent {
+    fn event(&self, _event: Event) -> Vec<Mutation> {
+        Vec::new()
+    }
+}
+
+/// A widget id the core will not use, owned by [`Silent`].
+fn owned(ui: &HeadlessUi) -> WidgetId {
+    let id = ui.core().reserve_widget_id();
+    ui.core()
+        .set_widget_owner(id, Some(std::rc::Rc::new(Silent)));
+    id
+}
+
 /// The panic message of `f`, which must panic.
 fn refusal(f: impl FnOnce()) -> String {
     let err = catch_unwind(AssertUnwindSafe(f)).expect_err("refused");
@@ -56,40 +75,54 @@ fn refusal(f: impl FnOnce()) -> String {
         .unwrap_or_default()
 }
 
+/// Each new kind has its reference behaviour (W6-A2; it was refused by
+/// name before): headless creates it, keeps its props, and reports what
+/// the user does with it. Their capabilities stay off until their phases.
 #[test]
-fn headless_refuses_each_new_widget_kind_by_name() {
-    for kind in [
-        WidgetKind::Table,
-        WidgetKind::DatePicker,
-        WidgetKind::ColorWell,
-        WidgetKind::CellGrid,
-    ] {
+fn headless_keeps_each_new_widget_kind() {
+    let date = DateTime::new(
+        Date::new(2026, 1, 15).unwrap(),
+        Time::new(9, 30, 0).unwrap(),
+    );
+    let cases = [
+        (WidgetKind::Table, Prop::TableActivates(true)),
+        (WidgetKind::DatePicker, Prop::DateValue(date)),
+        (WidgetKind::ColorWell, Prop::WellColor(Rgba::rgb(1, 2, 3))),
+        (WidgetKind::CellGrid, Prop::CellInput(true)),
+    ];
+    for (kind, prop) in cases {
         let mut ui = app();
         let window = WindowId(1);
-        let message = refusal(|| {
-            ui.apply_mutations(vec![
-                Mutation::Create {
-                    id: WidgetId(900),
-                    kind,
-                    parent: NativeParent::Window(window),
-                    props: Vec::new(),
-                    before: None,
-                },
-                Mutation::SetFrame {
-                    id: WidgetId(900),
-                    frame: Rect::new(0.0, 0.0, 10.0, 10.0),
-                },
-            ])
-        });
-        assert!(
-            message.contains("no reference behaviour") && message.contains(&format!("{kind:?}")),
-            "{kind:?}: {message}"
-        );
+        let w = owned(&ui);
+        ui.apply_mutations(vec![
+            Mutation::Create {
+                id: w,
+                kind,
+                parent: NativeParent::Window(window),
+                props: vec![prop],
+                before: None,
+            },
+            Mutation::SetFrame {
+                id: w,
+                frame: Rect::new(0.0, 0.0, 10.0, 10.0),
+            },
+        ]);
+        assert_eq!(ui.widget(w).kind, kind);
+        match kind {
+            WidgetKind::Table => assert!(ui.table(w).activates),
+            WidgetKind::DatePicker => assert_eq!(ui.widget(w).wave6.date, Some(date)),
+            WidgetKind::ColorWell => assert_eq!(ui.widget(w).wave6.color, Some(Rgba::rgb(1, 2, 3))),
+            _ => assert!(ui.grid(w).input),
+        }
+        ui.apply_mutations(vec![Mutation::Destroy { id: w }]);
+        assert!(!ui.has_table(w));
     }
 }
 
+/// The new props have reference behaviour (W6-A2); a table or grid
+/// mutation for a widget that is not one is a core bug, refused by name.
 #[test]
-fn headless_refuses_new_props_and_mutations_by_name() {
+fn headless_keeps_new_props_and_refuses_misdirected_mutations() {
     let mut ui = HeadlessUi::new(App::new().window(Window::new("t", || {
         Column::new().child(Text::new("x")).into()
     })));
@@ -97,16 +130,40 @@ fn headless_refuses_new_props_and_mutations_by_name() {
         .native_children(NativeParent::Window(WindowId(1)))
         .first()
         .expect("a native widget");
-    let gradient = Prop::Gradient(Some(LinearGradient::new(
+    let gradient = LinearGradient::new(
         (0.0, 0.0),
         (1.0, 0.0),
         vec![
             GradientStop::new(0.0, Rgba::rgb(0, 0, 0)),
             GradientStop::new(1.0, Rgba::rgb(255, 255, 255)),
         ],
-    )));
-    let message = refusal(|| ui.apply_mutations(vec![Mutation::SetProp { id, prop: gradient }]));
+    );
+    // A gradient applies to a shape only: on a label it is refused by
+    // kind, by name.
+    let message = refusal(|| {
+        ui.apply_mutations(vec![Mutation::SetProp {
+            id,
+            prop: Prop::Gradient(Some(gradient.clone())),
+        }])
+    });
     assert!(message.contains("Gradient"), "{message}");
+
+    let mut ui = app();
+    let shape = owned(&ui);
+    ui.apply_mutations(vec![
+        Mutation::Create {
+            id: shape,
+            kind: WidgetKind::Shape,
+            parent: NativeParent::Window(WindowId(1)),
+            props: vec![Prop::Gradient(Some(gradient.clone()))],
+            before: None,
+        },
+        Mutation::SetFrame {
+            id: shape,
+            frame: Rect::new(0.0, 0.0, 10.0, 10.0),
+        },
+    ]);
+    assert_eq!(ui.widget(shape).wave6.gradient, Some(gradient));
 
     for mutation in [
         Mutation::EditRows {
@@ -126,12 +183,11 @@ fn headless_refuses_new_props_and_mutations_by_name() {
         Mutation::PasteCells { id: WidgetId(900) },
     ] {
         let mut ui = app();
-        let name = format!("{mutation:?}");
-        let name = name.split([' ', '{']).next().unwrap().to_string();
-        let message = refusal(|| ui.apply_mutations(vec![mutation]));
+        let message = refusal(|| ui.apply_mutations(vec![mutation.clone()]));
         assert!(
-            message.contains("no reference behaviour") && message.contains(&name),
-            "{name}: {message}"
+            message.contains("900")
+                && (message.contains("not a table") || message.contains("not a cell grid")),
+            "{mutation:?}: {message}"
         );
     }
 }
@@ -206,7 +262,7 @@ fn new_ops() -> Vec<Op> {
 /// components and are still refused by name, and ops after one are not
 /// applied; the window and cell ops check their targets like any op.
 #[test]
-fn a_standalone_tree_refuses_each_new_op_by_name() {
+fn a_standalone_tree_refuses_the_shell_ops_by_name() {
     for op in new_ops() {
         let mut ui = Ui::new();
         let name = op.name();
@@ -247,7 +303,7 @@ fn a_standalone_tree_refuses_each_new_op_by_name() {
 /// node waits for W6-D, and `UpdateCells` for a node that is not one names
 /// the kind it needs.
 #[test]
-fn the_runtime_refuses_each_new_op_by_name() {
+fn the_runtime_carries_out_each_new_op() {
     let core = UiCore::new(App::new());
     core.apply_ops(&[
         Op::CreateNode {
