@@ -26,6 +26,7 @@ pub mod driver;
 pub mod examples;
 pub mod golden;
 pub mod headless;
+pub mod logical_rows;
 pub mod native;
 pub mod oracle;
 pub mod polish;

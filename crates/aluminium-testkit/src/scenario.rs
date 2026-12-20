@@ -27,7 +27,10 @@
 //! ```
 
 use crate::tree::{frame, NodeInfo, Tree};
-use aluminium_core::inspect::{NativeAction, WidgetSnapshot};
+use aluminium_core::inspect::{
+    CellsSnapshot, FrameTime, NativeAction, PresentedFrame, TableRowSnapshot,
+    TableSelectionSnapshot, WidgetSnapshot,
+};
 use aluminium_core::protocol::{StatusItemId, ToolbarItemId};
 use aluminium_core::{
     App, Appearance, Environment, Key, Modifiers, PointerButton, Rect, WidgetId, WidgetKind,
@@ -544,6 +547,59 @@ pub enum Step {
     /// have a content size of at most this. Not exactly: a platform does not
     /// make a window narrower than its content, which its font decides.
     ExpectCapturedAtMost { width: f32, height: f32 },
+    /// Scroll the located table as the user would until row `top` is at
+    /// its top edge ([`ScenarioTarget::scroll_table`], `WAVE6.md` §2.6).
+    ScrollTable { target: Locator, top: u32 },
+    /// The rows the located table holds, in index order, as `(index,
+    /// title)`: what it was given and has not released
+    /// ([`ScenarioTarget::table_rows`]).
+    ExpectTableRows {
+        target: Locator,
+        rows: Vec<(u32, String)>,
+    },
+    /// The located table's selection, as `(first, count)` index ranges,
+    /// and its lead row ([`ScenarioTarget::table_selection`]).
+    ExpectTableSelection {
+        target: Locator,
+        ranges: Vec<(u32, u32)>,
+        lead: Option<u32>,
+    },
+    /// The newest frame the located table drew since the last frame step:
+    /// each visible row's title, top to bottom, `None` for a placeholder
+    /// ([`ScenarioTarget::presented`]). Reads, so takes, the frames.
+    ExpectLastFrame {
+        target: Locator,
+        rows: Vec<Option<String>>,
+    },
+    /// No frame the located table drew since the last frame step showed a
+    /// placeholder, where §2.1 guarantees none (a first mount, a fling
+    /// through held rows). Reads, so takes, the frames.
+    ExpectNoPlaceholder { target: Locator },
+    /// The text of each visible line of the located cell grid, top to
+    /// bottom, blanks as spaces ([`ScenarioTarget::cells`]).
+    ExpectCellRows { target: Locator, rows: Vec<String> },
+    /// The located cell grid's text as assistive technology reads it
+    /// ([`ScenarioTarget::cell_text`]).
+    ExpectCellText { target: Locator, text: String },
+    /// Click the row of the located list whose key is `key`, with
+    /// `modifiers`: a logical-row operation (`WAVE6.md` §3.9) that runs on
+    /// the composed `List` and on a native table alike. A row's key here is
+    /// its title, the one name of a row both lists show
+    /// ([`crate::logical_rows`]).
+    ClickRow {
+        list: Locator,
+        key: String,
+        modifiers: Modifiers,
+    },
+    /// The state of the located list's row `key` ([`crate::logical_rows`]).
+    ExpectRowState {
+        list: Locator,
+        key: String,
+        state: crate::logical_rows::RowState,
+    },
+    /// The keys of the located list's rows in view, top to bottom
+    /// ([`crate::logical_rows`]).
+    ExpectRowsInView { list: Locator, keys: Vec<String> },
 }
 
 /// A pointer press: WS-1D's `inspect::PointerPress`, mirrored until that
@@ -743,6 +799,43 @@ impl fmt::Display for Step {
                     f,
                     "expect the captured window to be at most {width}x{height}"
                 )
+            }
+            Step::ScrollTable { target, top } => {
+                write!(f, "scroll table {target} to row {top}")
+            }
+            Step::ExpectTableRows { target, rows } => {
+                write!(f, "expect table {target} to hold {rows:?}")
+            }
+            Step::ExpectTableSelection {
+                target,
+                ranges,
+                lead,
+            } => write!(
+                f,
+                "expect table {target} to have selected {ranges:?} with lead {lead:?}"
+            ),
+            Step::ExpectLastFrame { target, rows } => {
+                write!(f, "expect table {target}'s last frame to show {rows:?}")
+            }
+            Step::ExpectNoPlaceholder { target } => {
+                write!(f, "expect no frame of table {target} to show a placeholder")
+            }
+            Step::ExpectCellRows { target, rows } => {
+                write!(f, "expect cell grid {target} to show {rows:?}")
+            }
+            Step::ExpectCellText { target, text } => {
+                write!(f, "expect cell grid {target} to read {text:?}")
+            }
+            Step::ClickRow {
+                list,
+                key,
+                modifiers,
+            } => write!(f, "click row {key:?} of {list} with {modifiers:?}"),
+            Step::ExpectRowState { list, key, state } => {
+                write!(f, "expect row {key:?} of {list} to be {state:?}")
+            }
+            Step::ExpectRowsInView { list, keys } => {
+                write!(f, "expect {list} to show rows {keys:?}")
             }
         }
     }
@@ -1211,6 +1304,101 @@ impl Scenario {
         self.step(Step::InterceptOpenUrl)
     }
 
+    /// Scroll a table until row `top` is at its top ([`Step::ScrollTable`]).
+    pub fn scroll_table(self, target: impl Into<Locator>, top: u32) -> Self {
+        self.step(Step::ScrollTable {
+            target: target.into(),
+            top,
+        })
+    }
+
+    /// Expect a table to hold these `(index, title)` rows
+    /// ([`Step::ExpectTableRows`]).
+    pub fn expect_table_rows(self, target: impl Into<Locator>, rows: &[(u32, &str)]) -> Self {
+        self.step(Step::ExpectTableRows {
+            target: target.into(),
+            rows: rows.iter().map(|(i, t)| (*i, t.to_string())).collect(),
+        })
+    }
+
+    /// Expect a table's selection ([`Step::ExpectTableSelection`]).
+    pub fn expect_table_selection(
+        self,
+        target: impl Into<Locator>,
+        ranges: &[(u32, u32)],
+        lead: Option<u32>,
+    ) -> Self {
+        self.step(Step::ExpectTableSelection {
+            target: target.into(),
+            ranges: ranges.to_vec(),
+            lead,
+        })
+    }
+
+    /// Expect the newest frame of a table to show these rows, `None` for a
+    /// placeholder ([`Step::ExpectLastFrame`]).
+    pub fn expect_last_frame(self, target: impl Into<Locator>, rows: &[Option<&str>]) -> Self {
+        self.step(Step::ExpectLastFrame {
+            target: target.into(),
+            rows: rows.iter().map(|r| r.map(str::to_string)).collect(),
+        })
+    }
+
+    /// Expect no placeholder in a table's frames
+    /// ([`Step::ExpectNoPlaceholder`]).
+    pub fn expect_no_placeholder(self, target: impl Into<Locator>) -> Self {
+        self.step(Step::ExpectNoPlaceholder {
+            target: target.into(),
+        })
+    }
+
+    /// Expect a cell grid's visible lines ([`Step::ExpectCellRows`]).
+    pub fn expect_cell_rows(self, target: impl Into<Locator>, rows: &[&str]) -> Self {
+        self.step(Step::ExpectCellRows {
+            target: target.into(),
+            rows: rows.iter().map(|r| r.to_string()).collect(),
+        })
+    }
+
+    /// Expect a cell grid's accessible text ([`Step::ExpectCellText`]).
+    pub fn expect_cell_text(self, target: impl Into<Locator>, text: &str) -> Self {
+        self.step(Step::ExpectCellText {
+            target: target.into(),
+            text: text.to_string(),
+        })
+    }
+
+    /// Click a list's row by key ([`Step::ClickRow`]).
+    pub fn click_row(self, list: impl Into<Locator>, key: &str, modifiers: Modifiers) -> Self {
+        self.step(Step::ClickRow {
+            list: list.into(),
+            key: key.to_string(),
+            modifiers,
+        })
+    }
+
+    /// Expect a list row's state ([`Step::ExpectRowState`]).
+    pub fn expect_row_state(
+        self,
+        list: impl Into<Locator>,
+        key: &str,
+        state: crate::logical_rows::RowState,
+    ) -> Self {
+        self.step(Step::ExpectRowState {
+            list: list.into(),
+            key: key.to_string(),
+            state,
+        })
+    }
+
+    /// Expect a list's rows in view ([`Step::ExpectRowsInView`]).
+    pub fn expect_rows_in_view(self, list: impl Into<Locator>, keys: &[&str]) -> Self {
+        self.step(Step::ExpectRowsInView {
+            list: list.into(),
+            keys: keys.iter().map(|k| k.to_string()).collect(),
+        })
+    }
+
     pub fn expect_clipboard(self, text: Option<&str>) -> Self {
         self.step(Step::ExpectClipboard(text.map(str::to_string)))
     }
@@ -1644,6 +1832,85 @@ pub trait ScenarioTarget {
     ) -> Result<crate::visual::Image, String> {
         let _ = (window, motion);
         Err("this target has no pixels to capture".to_string())
+    }
+
+    /// The rows table `id` holds, in index order (`WAVE6.md` §2.6,
+    /// `BackendTestDriver::table_rows`). The default cannot read them.
+    fn table_rows(&self, id: WidgetId) -> Result<Vec<TableRowSnapshot>, String> {
+        let _ = id;
+        Err(crate::native::hooks::missing_readback_named("table_rows"))
+    }
+
+    /// Table `id`'s selection (`BackendTestDriver::table_selection`).
+    fn table_selection(&self, id: WidgetId) -> Result<TableSelectionSnapshot, String> {
+        let _ = id;
+        Err(crate::native::hooks::missing_readback_named(
+            "table_selection",
+        ))
+    }
+
+    /// The indexes of the rows table `id` shows now, top to bottom. The
+    /// default cannot read them.
+    fn table_rows_in_view(&self, id: WidgetId) -> Result<Vec<u32>, String> {
+        let _ = id;
+        Err(crate::native::hooks::missing_readback_named(
+            "table_rows_in_view",
+        ))
+    }
+
+    /// Scroll table `id` as the user would until row `top` is at its top
+    /// edge, and let the result settle (`BackendTestDriver::scroll_table`).
+    fn scroll_table(&mut self, id: WidgetId, top: u32) -> Result<(), String> {
+        let _ = (id, top);
+        Err(crate::native::hooks::missing_hook_named("scroll_table"))
+    }
+
+    /// Click row `index` of table `id` with `modifiers`, as the user would,
+    /// and let the result settle. The default refuses as a missing hook.
+    fn click_table_row(
+        &mut self,
+        id: WidgetId,
+        index: u32,
+        modifiers: Modifiers,
+    ) -> Result<(), String> {
+        let _ = (id, index, modifiers);
+        Err(crate::native::hooks::missing_hook_named("click_table_row"))
+    }
+
+    /// The frames table or cell grid `id` drew since the last call
+    /// (`BackendTestDriver::presented`).
+    fn presented(&mut self, id: WidgetId) -> Result<Vec<PresentedFrame>, String> {
+        let _ = id;
+        Err(crate::native::hooks::missing_readback_named("presented"))
+    }
+
+    /// Each frame's timing since the last call
+    /// (`BackendTestDriver::frame_times`). Reported, never gated on.
+    fn frame_times(&mut self) -> Result<Vec<FrameTime>, String> {
+        Err(crate::native::hooks::missing_readback_named("frame_times"))
+    }
+
+    /// Cell grid `id`'s visible state (`BackendTestDriver::cells`).
+    fn cells(&self, id: WidgetId) -> Result<CellsSnapshot, String> {
+        let _ = id;
+        Err(crate::native::hooks::missing_readback_named("cells"))
+    }
+
+    /// Cell grid `id`'s text for assistive technology
+    /// (`BackendTestDriver::cell_text`).
+    fn cell_text(&self, id: WidgetId) -> Result<String, String> {
+        let _ = id;
+        Err(crate::native::hooks::missing_readback_named("cell_text"))
+    }
+
+    /// Whether widget `id` is marked selected for assistive technology
+    /// (`Prop::AccessibilitySelected`): a composed list row's selection.
+    /// The default cannot read it.
+    fn a11y_selected(&self, id: WidgetId) -> Result<bool, String> {
+        let _ = id;
+        Err(crate::native::hooks::missing_readback_named(
+            "a11y_selected",
+        ))
     }
 
     /// Called once before the first step, with all of them. A target that
@@ -2415,6 +2682,143 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
                     Some(_) => Ok(()),
                 }
             }
+            Step::ScrollTable {
+                target: locator,
+                top,
+            } => locator
+                .resolve(&target.tree())
+                .and_then(|id| target.scroll_table(id, *top)),
+            Step::ExpectTableRows {
+                target: locator,
+                rows,
+            } => (|| {
+                let id = locator.resolve(&target.tree())?;
+                let have: Vec<(u32, String)> = target
+                    .table_rows(id)?
+                    .into_iter()
+                    .map(|r| (r.index, r.title))
+                    .collect();
+                if have == *rows {
+                    Ok(())
+                } else {
+                    Err(format!("expected table rows {rows:?}, found {have:?}"))
+                }
+            })(),
+            Step::ExpectTableSelection {
+                target: locator,
+                ranges,
+                lead,
+            } => (|| {
+                let id = locator.resolve(&target.tree())?;
+                let have = target.table_selection(id)?;
+                let have_ranges: Vec<(u32, u32)> =
+                    have.ranges.iter().map(|r| (r.first, r.count)).collect();
+                if have_ranges == *ranges && have.lead == *lead {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "expected the selection {ranges:?} with lead {lead:?}, found \
+                         {have_ranges:?} with lead {:?}",
+                        have.lead
+                    ))
+                }
+            })(),
+            Step::ExpectLastFrame {
+                target: locator,
+                rows,
+            } => (|| {
+                let id = locator.resolve(&target.tree())?;
+                let frame = target
+                    .presented(id)?
+                    .pop()
+                    .ok_or_else(|| format!("{id} drew no frame since the last frame step"))?;
+                let have: Vec<Option<String>> = frame
+                    .rows
+                    .iter()
+                    .map(|r| r.id.map(|_| r.title.clone()))
+                    .collect();
+                if have == *rows {
+                    Ok(())
+                } else {
+                    Err(format!("expected a last frame of {rows:?}, found {have:?}"))
+                }
+            })(),
+            Step::ExpectNoPlaceholder { target: locator } => (|| {
+                let id = locator.resolve(&target.tree())?;
+                let frames = target.presented(id)?;
+                let bad: Vec<String> = frames
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(n, f)| {
+                        f.rows
+                            .iter()
+                            .filter(|r| r.id.is_none())
+                            .map(move |r| format!("frame {n} row {}", r.index))
+                    })
+                    .collect();
+                if bad.is_empty() {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "{} of {} frames showed a placeholder: {}",
+                        frames
+                            .iter()
+                            .filter(|f| f.rows.iter().any(|r| r.id.is_none()))
+                            .count(),
+                        frames.len(),
+                        bad.join(", ")
+                    ))
+                }
+            })(),
+            Step::ExpectCellRows {
+                target: locator,
+                rows,
+            } => (|| {
+                let id = locator.resolve(&target.tree())?;
+                let have = target.cells(id)?.rows;
+                if have == *rows {
+                    Ok(())
+                } else {
+                    Err(format!("expected the lines {rows:?}, found {have:?}"))
+                }
+            })(),
+            Step::ExpectCellText {
+                target: locator,
+                text,
+            } => (|| {
+                let id = locator.resolve(&target.tree())?;
+                let have = target.cell_text(id)?;
+                if have == *text {
+                    Ok(())
+                } else {
+                    Err(format!("expected the text {text:?}, found {have:?}"))
+                }
+            })(),
+            Step::ClickRow {
+                list,
+                key,
+                modifiers,
+            } => list
+                .resolve(&target.tree())
+                .and_then(|id| crate::logical_rows::click_row(&mut *target, id, key, *modifiers)),
+            Step::ExpectRowState { list, key, state } => (|| {
+                let id = list.resolve(&target.tree())?;
+                let have = crate::logical_rows::row_state(&*target, id, key)?;
+                if have == *state {
+                    Ok(())
+                } else {
+                    Err(format!("expected row {key:?} {state:?}, found {have:?}"))
+                }
+            })(),
+            Step::ExpectRowsInView { list, keys } => (|| {
+                let id = list.resolve(&target.tree())?;
+                let have = crate::logical_rows::rows_in_view(&*target, id)?;
+                if have == *keys {
+                    Ok(())
+                } else {
+                    Err(format!("expected rows {keys:?} in view, found {have:?}"))
+                }
+            })(),
             Step::Capture { name, window } => {
                 let tree = target.tree();
                 let window = &scenario.captured_window(&tree, *window);

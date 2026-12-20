@@ -923,6 +923,60 @@ impl HeadlessUi {
         self.event(event);
     }
 
+    /// The user clicks row `index` holding `modifiers`, as a native table
+    /// takes it: Shift extends from the lead row to `index`, the platform's
+    /// primary modifier (⌘, Ctrl elsewhere) adds or removes `index`, both
+    /// only in a multiple selection; anything else is a plain click
+    /// ([`HeadlessUi::click_row`]). The table reports the result as
+    /// `RowSelectionChanged`, with `index` as the lead.
+    pub fn click_row_with(&mut self, id: WidgetId, index: u32, modifiers: Modifiers) {
+        let table = self.table(id);
+        let multiple = table
+            .model
+            .as_ref()
+            .is_some_and(|m| m.selection == TableSelection::Multiple);
+        let extend = modifiers.contains(Modifiers::SHIFT) && table.lead.is_some();
+        let toggle = modifiers.contains(Modifiers::PRIMARY);
+        if !multiple || !(extend || toggle) {
+            return self.click_row(id, index);
+        }
+        assert!(
+            index < table.count,
+            "click on row {index} of {}",
+            table.count
+        );
+        let ranges = if extend {
+            let from = table.lead.unwrap_or(index);
+            let (first, last) = (from.min(index), from.max(index));
+            RowRange::new(first, last - first + 1).into_iter().collect()
+        } else if table.selection.iter().any(|r| r.contains(index)) {
+            let mut kept = Vec::new();
+            for r in &table.selection {
+                if !r.contains(index) {
+                    kept.push(*r);
+                    continue;
+                }
+                kept.extend(RowRange::new(r.first, index - r.first));
+                kept.extend(RowRange::new(index + 1, r.first + r.count - index - 1));
+            }
+            kept
+        } else {
+            let mut all = table.selection.clone();
+            all.extend(RowRange::new(index, 1));
+            normalize(all)
+        };
+        let table = self.table_mut(id);
+        table.selection = ranges.clone();
+        table.lead = Some(index);
+        let event = Event::RowSelectionChanged {
+            id,
+            revision: table.revision,
+            ranges,
+            lead: Some(RowRef::new(index, table.row(index).map(|r| r.id))),
+        };
+        self.event(event);
+    }
+
     /// The user double-clicks row `index`: a click, then the activation.
     pub fn double_click_row(&mut self, id: WidgetId, index: u32) {
         self.click_row(id, index);
