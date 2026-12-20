@@ -536,7 +536,9 @@ fn version_16_backend_families_round_trip() {
 #[test]
 fn version_16_op_families_have_golden_bytes() {
     let mut new_contact = CommandSpec::new("contact.new", "New", CallbackId(1));
-    new_contact.shortcut = Some(Shortcut::primary('n'));
+    // The macOS primary modifier on every host, so the bytes do not depend
+    // on where the test runs.
+    new_contact.shortcut = Some(Shortcut::primary_for('n', crate::theme::Platform::MacOS));
     let ops = vec![
         Op::ShowAlert {
             id: 1,
