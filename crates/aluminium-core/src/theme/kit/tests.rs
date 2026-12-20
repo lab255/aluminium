@@ -8,9 +8,13 @@ use crate::theme::{Color, ColorToken, ControlStyle, Idiom, Platform, Radius};
 
 /// A small deterministic generator (xorshift64*), so the random kits are
 /// the same on every run and a failure names a reproducible seed.
-struct Rng(u64);
+pub(super) struct Rng(u64);
 
 impl Rng {
+    pub(super) fn new(seed: u64) -> Self {
+        Self(seed)
+    }
+
     fn next(&mut self) -> u64 {
         self.0 ^= self.0 >> 12;
         self.0 ^= self.0 << 25;
@@ -28,7 +32,7 @@ impl Rng {
         (self.next() >> 56) as u8
     }
 
-    fn color(&mut self) -> Rgba {
+    pub(super) fn color(&mut self) -> Rgba {
         Rgba::rgb(self.byte(), self.byte(), self.byte())
     }
 
@@ -51,7 +55,7 @@ impl Rng {
 
 /// A random kit. `sane` keeps every parameter in its documented range;
 /// otherwise some are out of range, infinite or NaN.
-fn random_kit(rng: &mut Rng, sane: bool) -> DesignKit {
+pub(super) fn random_kit(rng: &mut Rng, sane: bool) -> DesignKit {
     let mut f = |lo: f32, hi: f32| {
         if sane {
             rng.range(lo, hi)

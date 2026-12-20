@@ -460,7 +460,7 @@ window 1 "Kit Playground" 1028x681
     Surface #458 [0,0 0x0] hidden
       Surface #459 [0,0 0x0] hidden
       Label #460 "SecondaryLabel" [0,0 0x0] hidden
-      Label #461 "#A5AAB0" [0,0 0x0] hidden
+      Label #461 "#B0B6BC" [0,0 0x0] hidden
     Surface #462 [0,0 0x0] hidden
       Surface #463 [0,0 0x0] hidden
       Label #464 "TertiaryLabel" [0,0 0x0] hidden
@@ -492,11 +492,11 @@ window 1 "Kit Playground" 1028x681
     Surface #490 [0,0 0x0] hidden
       Surface #491 [0,0 0x0] hidden
       Label #492 "FillHover" [0,0 0x0] hidden
-      Label #493 "#F8F8F8 7%" [0,0 0x0] hidden
+      Label #493 "#F8F8F8 5%" [0,0 0x0] hidden
     Surface #494 [0,0 0x0] hidden
       Surface #495 [0,0 0x0] hidden
       Label #496 "FillPressed" [0,0 0x0] hidden
-      Label #497 "#F8F8F8 14%" [0,0 0x0] hidden
+      Label #497 "#F8F8F8 10%" [0,0 0x0] hidden
     Surface #498 [0,0 0x0] hidden
       Surface #499 [0,0 0x0] hidden
       Label #500 "FillDisabled" [0,0 0x0] hidden
@@ -508,15 +508,15 @@ window 1 "Kit Playground" 1028x681
     Surface #506 [0,0 0x0] hidden
       Surface #507 [0,0 0x0] hidden
       Label #508 "Danger" [0,0 0x0] hidden
-      Label #509 "#FF7266" [0,0 0x0] hidden
+      Label #509 "#FF8C7F" [0,0 0x0] hidden
     Surface #510 [0,0 0x0] hidden
       Surface #511 [0,0 0x0] hidden
       Label #512 "Warning" [0,0 0x0] hidden
-      Label #513 "#E19000" [0,0 0x0] hidden
+      Label #513 "#EF9D22" [0,0 0x0] hidden
     Surface #514 [0,0 0x0] hidden
       Surface #515 [0,0 0x0] hidden
       Label #516 "Success" [0,0 0x0] hidden
-      Label #517 "#53BE70" [0,0 0x0] hidden
+      Label #517 "#5CC678" [0,0 0x0] hidden
     Surface #518 [0,0 0x0] hidden
       Surface #519 [0,0 0x0] hidden
       Label #520 "Link" [0,0 0x0] hidden
@@ -548,7 +548,7 @@ window 1 "Kit Playground" 1028x681
     Surface #546 [0,0 0x0] hidden
       Surface #547 [0,0 0x0] hidden
       Label #548 "Info" [0,0 0x0] hidden
-      Label #549 "#52A9FE" [0,0 0x0] hidden
+      Label #549 "#69B4FF" [0,0 0x0] hidden
     Surface #550 [0,0 0x0] hidden
       Surface #551 [0,0 0x0] hidden
       Label #552 "DangerBackground" [0,0 0x0] hidden
@@ -689,21 +689,21 @@ window 1 "Kit Playground" 1028x681
     Label #687 "4.5 / 7.0" [606,204 53x19]
     Label #688 "SecondaryLabel / WindowBackground" [0,227 275x19]
     Label #689 "6.95 ✓" [299,227 43x19]
-    Label #690 "8.08 ✓" [371,227 43x19]
-    Label #691 "11.22 ✓" [443,227 45x19]
-    Label #692 "12.22 ✓" [526,227 48x19]
+    Label #690 "9.24 ✓" [371,227 43x19]
+    Label #691 "12.40 ✓" [443,227 48x19]
+    Label #692 "13.88 ✓" [526,227 48x19]
     Label #693 "4.5 / 4.5" [606,227 53x19]
     Label #694 "SecondaryLabel / ControlBackground" [0,250 275x19]
     Label #695 "7.39 ✓" [299,250 43x19]
-    Label #696 "7.45 ✓" [371,250 43x19]
-    Label #697 "11.94 ✓" [443,250 45x19]
-    Label #698 "11.26 ✓" [526,250 45x19]
+    Label #696 "8.52 ✓" [371,250 43x19]
+    Label #697 "13.20 ✓" [443,250 48x19]
+    Label #698 "12.79 ✓" [526,250 48x19]
     Label #699 "4.5 / 4.5" [606,250 53x19]
     Label #700 "SecondaryLabel / GroupBackground" [0,273 275x19]
     Label #701 "7.39 ✓" [299,273 43x19]
-    Label #702 "7.45 ✓" [371,273 43x19]
-    Label #703 "11.94 ✓" [443,273 45x19]
-    Label #704 "11.26 ✓" [526,273 45x19]
+    Label #702 "8.52 ✓" [371,273 43x19]
+    Label #703 "13.20 ✓" [443,273 48x19]
+    Label #704 "12.79 ✓" [526,273 48x19]
     Label #705 "4.5 / 4.5" [606,273 53x19]
     Label #706 "Placeholder / ControlBackground" [0,296 275x19]
     Label #707 "5.39 ✓" [299,296 43x19]
@@ -760,22 +760,22 @@ window 1 "Kit Playground" 1028x681
     Label #758 "8.55 ✓" [526,480 43x19]
     Label #759 "3.0 / 3.0" [606,480 53x19]
     Label #760 "Danger / ControlBackground" [0,503 275x19]
-    Label #761 "4.80 ✓" [299,503 43x19]
-    Label #762 "6.52 ✓" [371,503 43x19]
-    Label #763 "4.80 ✓" [443,503 43x19]
-    Label #764 "6.52 ✓" [526,503 43x19]
+    Label #761 "6.25 ✓" [299,503 43x19]
+    Label #762 "7.73 ✓" [371,503 43x19]
+    Label #763 "9.66 ✓" [443,503 43x19]
+    Label #764 "11.93 ✓" [526,503 45x19]
     Label #765 "3.0 / 3.0" [606,503 53x19]
     Label #766 "Success / ControlBackground" [0,526 275x19]
-    Label #767 "4.81 ✓" [299,526 40x19]
-    Label #768 "7.44 ✓" [371,526 43x19]
-    Label #769 "4.81 ✓" [443,526 40x19]
-    Label #770 "7.44 ✓" [526,526 43x19]
+    Label #767 "6.33 ✓" [299,526 43x19]
+    Label #768 "8.14 ✓" [371,526 40x19]
+    Label #769 "9.67 ✓" [443,526 43x19]
+    Label #770 "12.65 ✓" [526,526 48x19]
     Label #771 "3.0 / 3.0" [606,526 53x19]
     Label #772 "Info / ControlBackground" [0,549 275x19]
-    Label #773 "4.79 ✓" [299,549 43x19]
-    Label #774 "7.03 ✓" [371,549 43x19]
-    Label #775 "4.79 ✓" [443,549 43x19]
-    Label #776 "7.03 ✓" [526,549 43x19]
+    Label #773 "6.28 ✓" [299,549 43x19]
+    Label #774 "7.95 ✓" [371,549 43x19]
+    Label #775 "9.67 ✓" [443,549 43x19]
+    Label #776 "12.17 ✓" [526,549 45x19]
     Label #777 "3.0 / 3.0" [606,549 53x19]
     Label #778 "AccentText / WindowBackground" [0,572 275x19]
     Label #779 "5.93 ✓" [299,572 43x19]

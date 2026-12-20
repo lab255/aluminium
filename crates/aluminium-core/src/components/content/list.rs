@@ -1592,6 +1592,18 @@ fn mount<T: 'static, K: Eq + Hash + Clone + 'static>(
     tagged(surface, tags::LIST).into()
 }
 
+/// The state a row is drawn in, for a view in it (a sidebar's badge) whose
+/// colour depends on the row's fill: context of the accessory's scope.
+#[derive(Clone)]
+pub(crate) struct DrawnState(Rc<dyn Fn() -> ControlState>);
+
+impl DrawnState {
+    /// The state now (tracked).
+    pub(crate) fn get(&self) -> ControlState {
+        (self.0)()
+    }
+}
+
 /// How rows are painted in each state, resolved once per list against
 /// the theme and appearance in scope, so a row's props only pick a value
 /// (rows are many; the theme lookups are not repeated per row).
@@ -1838,20 +1850,23 @@ fn gap_before<K: Eq + Hash + Clone + 'static>(
 const GAP_SHRINK: f32 = 1e6;
 const TEXT_SHRINK: f32 = GAP_SHRINK * GAP_SHRINK;
 
-/// A row's texts with `accessory` after them, `gap` apart. The accessory
-/// may be narrowed below its content's width, but not below a minimum the
-/// app gave it: the row's surface clips that.
+/// `accessory` free to be narrowed below its content's width, but not
+/// below a minimum the app gave it: the row's surface clips that.
+fn shrinkable(accessory: View) -> View {
+    crate::components::layout::edit_style(accessory, |s| {
+        if s.min_width == crate::style::Dim::Auto {
+            s.min_width = crate::style::Dim::Px(0.0);
+        }
+    })
+}
+
+/// A row's texts with a [`shrinkable`] `accessory` after them, `gap` apart.
 fn beside_accessory(mut texts: Column, gap: f32, accessory: View) -> Row {
     texts.el_mut().style.flex_shrink = TEXT_SHRINK;
     let spacer = Column::new()
         .width(gap)
         .min_width(0.0)
         .flex_shrink(GAP_SHRINK);
-    let accessory = crate::components::layout::edit_style(accessory, |s| {
-        if s.min_width == crate::style::Dim::Auto {
-            s.min_width = crate::style::Dim::Px(0.0);
-        }
-    });
     Row::new()
         .grow()
         .min_width(0.0)
@@ -2004,7 +2019,16 @@ fn row_view<K: Eq + Hash + Clone + 'static>(
         }
         let texts = Column::new().grow().min_width(0.0).children(texts);
         content = match accessory {
-            Some(accessory) => content.child(beside_accessory(texts, l.gap, accessory)),
+            Some(accessory) => {
+                // Rows are built in one scope, so the row's state is context
+                // of a scope of the accessory's own.
+                let drawn = DrawnState(row_state.clone());
+                let accessory = super::scoped(move || {
+                    crate::reactive::provide_context(drawn);
+                    shrinkable(accessory)
+                });
+                content.child(beside_accessory(texts, l.gap, accessory))
+            }
             None => content.child(texts),
         };
         surface.child(content)

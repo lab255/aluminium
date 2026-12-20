@@ -36,6 +36,8 @@ mod typography;
 #[cfg(test)]
 mod defaults_tests;
 #[cfg(test)]
+mod golden_tests;
+#[cfg(test)]
 mod layout_tests;
 #[cfg(test)]
 mod preset_tests;
@@ -136,11 +138,15 @@ impl Theme {
     }
 
     /// Replace one colour token, at every contrast: the token's
-    /// high-contrast override, if it had one, is removed. (Editing
-    /// [`Theme::colors`] directly leaves the override in place.)
+    /// high-contrast override, if it had one, is removed, and for `Danger` a
+    /// kit's separate destructive fill ([`ButtonStyles::destructive`]).
+    /// (Editing [`Theme::colors`] directly leaves both in place.)
     pub fn with_color(mut self, token: ColorToken, color: impl Into<Color>) -> Self {
         self.colors.set(token, color);
         self.high_contrast.remove(token);
+        if token == ColorToken::Danger {
+            self.components.button.destructive = StateStyle::default();
+        }
         self
     }
 

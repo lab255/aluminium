@@ -154,7 +154,7 @@ window "Kit Playground"
       group
         group id="swatch.FillPressed"
         text "FillPressed"
-        text "#1B1B1B 10%" id="swatch.FillPressed.value"
+        text "#1B1B1B 7%" id="swatch.FillPressed.value"
       group
         group id="swatch.FillDisabled"
         text "FillDisabled"
@@ -166,19 +166,19 @@ window "Kit Playground"
       group
         group id="swatch.Danger"
         text "Danger"
-        text "#D63331" id="swatch.Danger.value"
+        text "#C0141C" id="swatch.Danger.value"
       group
         group id="swatch.Warning"
         text "Warning"
-        text "#A16500" id="swatch.Warning.value"
+        text "#885500" id="swatch.Warning.value"
       group
         group id="swatch.Success"
         text "Success"
-        text "#00843C" id="swatch.Success.value"
+        text "#006F32" id="swatch.Success.value"
       group
         group id="swatch.Link"
         text "Link"
-        text "#3A5AD8" id="swatch.Link.value"
+        text "#3654D2" id="swatch.Link.value"
       group
         group id="swatch.SelectedBackground"
         text "SelectedBackground"
@@ -206,7 +206,7 @@ window "Kit Playground"
       group
         group id="swatch.Info"
         text "Info"
-        text "#1375C6" id="swatch.Info.value"
+        text "#0062AC" id="swatch.Info.value"
       group
         group id="swatch.DangerBackground"
         text "DangerBackground"
@@ -234,7 +234,7 @@ window "Kit Playground"
       group
         group id="swatch.AccentText"
         text "AccentText"
-        text "#3A5AD8" id="swatch.AccentText.value"
+        text "#3654D2" id="swatch.AccentText.value"
       group
         group id="swatch.GroupBorder"
         text "GroupBorder"
