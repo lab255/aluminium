@@ -85,7 +85,10 @@ const POLISH_CASES: [(&str, Fault); 14] = [
 
 /// Run `body` on a thread named `name` with [`stack`] bytes of stack.
 /// An overflow aborts the program; a panic is returned as an error.
-fn on_small_stack(name: String, body: impl FnOnce() -> Result<(), String> + Send + 'static) -> Result<(), String> {
+fn on_small_stack(
+    name: String,
+    body: impl FnOnce() -> Result<(), String> + Send + 'static,
+) -> Result<(), String> {
     let thread = std::thread::Builder::new()
         .name(name)
         .stack_size(stack())
@@ -102,7 +105,9 @@ fn on_small_stack(name: String, body: impl FnOnce() -> Result<(), String> + Send
 }
 
 fn filter() -> Option<String> {
-    std::env::var("ALUMINIUM_STACK_SCENES").ok().filter(|f| !f.is_empty())
+    std::env::var("ALUMINIUM_STACK_SCENES")
+        .ok()
+        .filter(|f| !f.is_empty())
 }
 
 fn wanted(name: &str) -> bool {
@@ -125,9 +130,11 @@ fn polish_cases_mount_on_a_1mb_stack() {
             let result = on_small_stack(name.clone(), move || {
                 let build = Rc::new(content(scene, fault));
                 let options = MountOptions::new(preset, scenes::SIZE);
-                let layout = native::mount_on_heuristic(options, move || build(), |app| {
-                    Ok(HeadlessDriver::new(app))
-                })?;
+                let layout = native::mount_on_heuristic(
+                    options,
+                    move || build(),
+                    |app| Ok(HeadlessDriver::new(app)),
+                )?;
                 // As tests/polish_native.rs checks it, so its assertions
                 // run on the same stack too.
                 let _ = polish::check_layout(&layout);

@@ -531,7 +531,9 @@ impl UiCore {
 /// `Theme` is about 30 KB, and kept in [`build_window_in`]'s frame it cost
 /// every window's whole mount ~100 KB of stack in a debug build (wave 6 S1).
 #[inline(never)]
-fn system_theme_signal(rc: &Rc<RefCell<CoreInner>>) -> crate::reactive::Signal<crate::theme::Theme> {
+fn system_theme_signal(
+    rc: &Rc<RefCell<CoreInner>>,
+) -> crate::reactive::Signal<crate::theme::Theme> {
     let theme = super::system_theme(&*rc.borrow().tree.metrics);
     crate::reactive::signal(theme)
 }
@@ -583,7 +585,11 @@ fn build_window_in(rc: &Rc<RefCell<CoreInner>>, spec: &Window, root_scope: bool)
     // An app without a theme of its own reads `Theme::system` for the
     // backend's metrics; the window holds it in a signal so that new
     // metrics (`UiCore::set_metrics`) re-theme what reads it.
-    let themed = rc.borrow().app.upgrade().is_some_and(|app| app.theme.is_some());
+    let themed = rc
+        .borrow()
+        .app
+        .upgrade()
+        .is_some_and(|app| app.theme.is_some());
     let make = || {
         create_scope(|| {
             (
