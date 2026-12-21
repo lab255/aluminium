@@ -60,6 +60,8 @@ mod divider;
 mod draw;
 mod drawn_alert;
 mod drawn_alert_uia;
+mod drawn_menu;
+mod drawn_menu_uia;
 pub(crate) mod driver;
 mod driver_alerts;
 mod driver_fiber;
@@ -115,6 +117,8 @@ mod tests_drawing;
 mod tests_drawn_alert_rules;
 #[cfg(test)]
 mod tests_drawn_alerts;
+#[cfg(test)]
+mod tests_drawn_menus;
 #[cfg(test)]
 mod tests_fonts;
 #[cfg(test)]
@@ -371,6 +375,7 @@ impl Session {
             showing_dialog: Cell::new(false),
             dialog_responses: RefCell::new(None),
             menus: RefCell::new(Default::default()),
+            drawn_menus: RefCell::new(Default::default()),
             context_responses: RefCell::new(None),
             bar_menu_responses: RefCell::new(None),
             alerts: RefCell::new(Default::default()),
@@ -537,6 +542,7 @@ fn close_open_windows(shared: &Rc<Shared>) {
 /// controls and their `Rc<Shared>` references with it.
 fn release_leftovers(shared: &Rc<Shared>) {
     shared.quit.set(true);
+    drawn_menu::close(shared, drawn_menu::End::Silent);
     notices::take_all_down(shared);
     // The Appliance kinds' native resources: web view controllers and the
     // WebView2 environment (COM, released before COM goes below), and the
@@ -602,9 +608,16 @@ fn release_leftovers(shared: &Rc<Shared>) {
 /// dispatched as usual. Focus changes are reported afterwards. A panic caught in any window procedure becomes the
 /// session's error and stops the loop.
 fn process_message(shared: &Rc<Shared>, msg: &MSG) {
+    let _delivering = drawn_menu::Delivering::enter();
     // R5-W1: the focus a pointer press moves is not revealed; any other
     // (a key, UI Automation) is, when it is reported (`focus.rs`).
     let _press = focus::PointerPress::enter(shared, focus::is_pointer_press(msg.message));
+    // An open menu that the backend draws has the keyboard and the pointer.
+    if drawn_menu::filter(shared, msg) {
+        pump(shared);
+        absorb_panic(shared);
+        return;
+    }
     // An alert drawn inside its window is a dialog of its own, with no
     // modal loop: its keys go through the dialog manager here.
     if let Some(popup) = drawn_alert::popup_of(shared, msg) {
@@ -734,6 +747,12 @@ fn register_classes(hinstance: HINSTANCE) -> Result<(), AluError> {
     register(
         command_bar::BAR_CLASS,
         command_bar::bar_proc,
+        HBRUSH::default(),
+    )?;
+    // Layered: its content is given to it, never painted.
+    register(
+        drawn_menu::MENU_CLASS,
+        drawn_menu::menu_proc,
         HBRUSH::default(),
     )?;
     Ok(())

@@ -69,8 +69,9 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 
 use aluminium_core::protocol::{
-    Event, Icon, Key, Modifiers, NativeToolbar, NativeToolbarItem, Rgba, ToolbarItemId,
-    ToolbarItemKind, WindowId,
+    Event, Icon, Key, MenuItemId, MenuPresentation, Modifiers, NativeMenu, NativeMenuEntry,
+    NativeMenuItem, NativeToolbar, NativeToolbarItem, Rgba, ToolbarItemId, ToolbarItemKind,
+    WindowId,
 };
 use aluminium_core::theme::ReturnKey;
 
@@ -81,10 +82,12 @@ use super::keyboard::KeyRoute;
 use super::state::{Shared, State};
 use super::util::{colorref, hiword_w, loword_w, signed_x, signed_y, wide};
 use super::widgets::composite;
+use crate::alert_layout::Area;
 use crate::command_bar_logic::{
     self as logic, BarLayout, Look, MenuEntry, Move, Slot, BAR_HEIGHT, BUTTON_HEIGHT,
     CORNER_RADIUS, ICON_LABEL_GAP, ICON_SIZE, SEARCH_HEIGHT, SEPARATOR_HEIGHT,
 };
+use crate::drawn_menu_logic::Anchor;
 use crate::logic::{to_pt, to_px};
 
 use windows::core::{w, PCWSTR, PWSTR};
@@ -167,6 +170,8 @@ pub(super) struct CommandBar {
     tools: usize,
     /// The overflow menu is on screen.
     pub(super) overflow_open: bool,
+    /// How it is drawn.
+    overflow_presentation: MenuPresentation,
     /// The content's focus before the bar took it, for F6.
     pub(super) back_to: HWND,
     /// Counts the toolbars and layouts the bar has had: a UI Automation
@@ -402,6 +407,7 @@ pub(super) fn set_toolbar(shared: &Rc<Shared>, window: WindowId, toolbar: Option
                     return;
                 };
                 bar.items = toolbar.items;
+                bar.overflow_presentation = toolbar.overflow;
                 bar.generation = bar.generation.wrapping_add(1);
                 bar.hover = None;
                 bar.pressed = None;
@@ -538,6 +544,7 @@ fn create(shared: &Rc<Shared>, window: WindowId, hwnd: HWND) -> bool {
             tooltip,
             tools: 0,
             overflow_open: false,
+            overflow_presentation: MenuPresentation::Native,
             back_to: HWND::default(),
             generation: 0,
             font: HFONT::default(),
@@ -2058,7 +2065,7 @@ fn bar_message(
             HWND(lparam.0 as *mut c_void),
         )),
         m if m == overflow_message() => {
-            open_overflow(shared, window);
+            open_overflow(shared, window, wparam.0 != 0);
             Some(LRESULT(0))
         }
         // UI Automation invoked an element of this layout (`wparam` is its
@@ -2386,8 +2393,7 @@ pub(super) fn activate(shared: &Rc<Shared>, window: WindowId, slot: Slot, keyboa
     };
     match slot {
         Slot::Overflow => {
-            let _ = keyboard;
-            post_overflow(shared, window);
+            post_overflow(shared, window, keyboard);
         }
         Slot::Search {
             collapsed: true, ..
@@ -2432,11 +2438,16 @@ fn open_search(shared: &Rc<Shared>, window: WindowId, item: ToolbarItemId) {
 }
 
 /// Open the overflow menu from the loop, once the core is idle.
-fn post_overflow(shared: &Shared, window: WindowId) {
+fn post_overflow(shared: &Shared, window: WindowId, keyboard: bool) {
     if let Some(bar) = bar_of(&shared.state.borrow(), window) {
         // SAFETY: a post to a live window of this thread.
         unsafe {
-            let _ = PostMessageW(Some(bar.hwnd), overflow_message(), WPARAM(0), LPARAM(0));
+            let _ = PostMessageW(
+                Some(bar.hwnd),
+                overflow_message(),
+                WPARAM(keyboard.into()),
+                LPARAM(0),
+            );
         }
     }
 }
@@ -2445,11 +2456,11 @@ fn post_overflow(shared: &Shared, window: WindowId) {
 /// choose, or `None` to dismiss it.
 pub(super) type ArmedOverflow = Option<ToolbarItemId>;
 
-/// Show the overflow menu (`TrackPopupMenuEx`, modal) under the "…"
-/// button, and report the item chosen from it.
-fn open_overflow(shared: &Rc<Shared>, window: WindowId) {
+/// Show the overflow menu under the "…" button, and report the item chosen
+/// from it: drawn (`drawn_menu.rs`), or native (`TrackPopupMenuEx`, modal).
+fn open_overflow(shared: &Rc<Shared>, window: WindowId, keyboard: bool) {
     if shared.dispatching.get() {
-        post_overflow(shared, window);
+        post_overflow(shared, window, keyboard);
         return;
     }
     // Opened from the loop: a modal surface may have come since.
@@ -2471,12 +2482,18 @@ fn open_overflow(shared: &Rc<Shared>, window: WindowId) {
                 anchor,
                 bar.layout.overflow.clone(),
                 bar.items.clone(),
+                bar.overflow_presentation,
             ))
         })
     };
-    let Some((root, bar_hwnd, anchor, entries, items)) = found else {
+    let Some((root, bar_hwnd, anchor, entries, items, presentation)) = found else {
         return;
     };
+    if presentation == MenuPresentation::Drawn {
+        return draw_overflow(
+            shared, window, root, bar_hwnd, anchor, &entries, &items, keyboard,
+        );
+    }
     // SAFETY: plain menu creation; destroyed below.
     let Ok(hmenu) = (unsafe { CreatePopupMenu() }) else {
         return;
@@ -2565,6 +2582,96 @@ fn open_overflow(shared: &Rc<Shared>, window: WindowId) {
                 item: item.id,
             },
         );
+    }
+    dispatch_event(
+        shared,
+        Event::ToolbarOverflowShown {
+            window,
+            open: false,
+        },
+    );
+}
+
+/// Open the overflow menu the backend draws, with the same items.
+#[allow(clippy::too_many_arguments)]
+fn draw_overflow(
+    shared: &Rc<Shared>,
+    window: WindowId,
+    root: HWND,
+    bar: HWND,
+    button: RECT,
+    entries: &[MenuEntry],
+    items: &[NativeToolbarItem],
+    keyboard: bool,
+) {
+    let mut menu = NativeMenu::new("");
+    menu.entries = entries
+        .iter()
+        .map(|entry| match entry {
+            MenuEntry::Separator => NativeMenuEntry::Separator,
+            // Named by its place: two items may have one title.
+            MenuEntry::Item(i) => {
+                let of = &items[*i];
+                let mut item = NativeMenuItem::new(MenuItemId(*i as u64 + 1), of.title.clone());
+                item.enabled = of.enabled;
+                item.checked = of.checked;
+                item.icon = of.icon;
+                NativeMenuEntry::Item(item)
+            }
+        })
+        .collect();
+    let mut at = POINT {
+        x: button.left,
+        y: button.top,
+    };
+    // SAFETY: plain coordinate conversion on a live window.
+    unsafe {
+        let _ = ClientToScreen(bar, &mut at);
+    }
+    let button = Area {
+        x: at.x,
+        y: at.y,
+        w: button.right - button.left,
+        h: button.bottom - button.top,
+    };
+    let armed = shared
+        .bar_menu_responses
+        .borrow_mut()
+        .as_mut()
+        .map(|armed| armed.pop_front().flatten());
+    // An item not in this menu dismisses it.
+    let answer = armed.map(|id| {
+        id.map(|id| {
+            let n = items.iter().position(|i| i.id == id).map_or(0, |i| i + 1);
+            vec![super::driver::MenuPick::Command(n as u32)]
+        })
+    });
+    set_overflow_open(shared, window, true);
+    // The core keeps the toolbar this menu shows until it hears it closed.
+    dispatch_event(shared, Event::ToolbarOverflowShown { window, open: true });
+    super::drawn_menu::open(
+        shared,
+        super::drawn_menu::Request {
+            purpose: super::drawn_menu::Purpose::Overflow {
+                window,
+                items: items.iter().map(|i| i.id).collect(),
+                button,
+            },
+            menu,
+            owner: root,
+            anchor: Anchor::UnderRight(button),
+            keyboard,
+            answer,
+        },
+    );
+}
+
+/// The overflow menu the backend drew ended, with `item` chosen from it.
+/// As with the native one, the core hears the choice before the closing.
+pub(super) fn overflow_ended(shared: &Rc<Shared>, window: WindowId, item: Option<ToolbarItemId>) {
+    set_overflow_open(shared, window, false);
+    if let Some(item) = item {
+        dispatch_event(shared, Event::ToolbarAction { window, item });
     }
     dispatch_event(
         shared,

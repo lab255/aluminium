@@ -137,6 +137,7 @@ fn show_queued(shared: &Rc<Shared>) {
     loop {
         let next = shared.pending_dialogs.borrow_mut().pop_front();
         let Some(dialog) = next else { break };
+        super::drawn_menu::dismiss(shared);
         if shared.quit.get() {
             break;
         }
@@ -332,10 +333,17 @@ fn path_of(item: &IShellItem) -> Option<PathBuf> {
     // copied.
     unsafe {
         let raw = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
-        let path = raw.to_string();
+        let path = path_from_wide(raw.as_wide());
         CoTaskMemFree(Some(raw.0 as *const _));
-        path.ok().map(PathBuf::from)
+        Some(path)
     }
+}
+
+/// The path `wide` names, whatever is in it: a file's name may hold an
+/// unpaired surrogate, which is no Unicode text and yet a name to open.
+fn path_from_wide(wide: &[u16]) -> PathBuf {
+    use std::os::windows::ffi::OsStringExt;
+    std::ffi::OsString::from_wide(wide).into()
 }
 
 /// How long a test driver's helper looks for the dialog it answers.
@@ -656,4 +664,27 @@ fn owned_popup(dialog: HWND) -> Option<HWND> {
         );
     }
     search.found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::path_from_wide;
+    use std::os::windows::ffi::OsStrExt;
+
+    /// A file whose name has an unpaired surrogate used to be dropped from
+    /// what the user chose.
+    #[test]
+    fn a_path_keeps_an_unpaired_surrogate() {
+        let name = |middle: u16| {
+            let mut wide: Vec<u16> = "C:\\notes\\a".encode_utf16().collect();
+            wide.push(middle);
+            wide.extend(".txt".encode_utf16());
+            wide
+        };
+        for middle in [0xD800, 0xDC00, u16::from(b'b')] {
+            let wide = name(middle);
+            let path = path_from_wide(&wide);
+            assert_eq!(path.as_os_str().encode_wide().collect::<Vec<_>>(), wide);
+        }
+    }
 }

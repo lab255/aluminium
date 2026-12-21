@@ -29,7 +29,9 @@ mod components;
 mod idiom;
 pub mod kit;
 mod layout;
+mod menu;
 mod presets;
+mod snapshot;
 mod tokens;
 mod typography;
 
@@ -58,6 +60,8 @@ pub use kit::{
     MotionStyle, Neutral, RadiusScale, RadiusStyle, Stroke as KitStroke, TypeRamp,
 };
 pub use layout::{LayoutMetrics, Space, WidthRange};
+pub use menu::{MenuItemLook, MenuLook};
+pub use snapshot::{ThemePlace, ThemeSnapshot};
 pub use tokens::{
     Contrast, ControlStyle, Easing, Elevation, ElevationLevel, Elevations, FocusRingStyle, Insets,
     Length, MetricToken, Motion, Radii, Radius, Shadow, Spacing, Strokes, ThemeMetrics,
@@ -571,6 +575,17 @@ pub fn use_theme() -> ThemeHandle {
         environment: env.environment,
         platform_body: env.platform_body,
     }
+}
+
+/// The theme in effect in the current reactive scope, copied without
+/// subscribing anything to it: for [`ThemeSnapshot`].
+pub(crate) fn nearest_theme_now() -> Box<Theme> {
+    crate::reactive::untrack(|| nearest_reader().boxed())
+}
+
+/// A copy of `signal`'s theme on the heap, without subscribing to it.
+pub(crate) fn signal_theme_now(signal: Signal<Theme>) -> Box<Theme> {
+    crate::reactive::untrack(|| ThemeReader::Signal(signal).boxed())
 }
 
 /// The control tier from the nearest theme (see [`use_theme`]). Reactive

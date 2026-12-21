@@ -29,6 +29,7 @@ pub(crate) fn declared(alerts: bool, surface_opacity: bool, web_view: bool) -> C
     c.timers = true;
     c.menu_bar = true;
     c.context_menus = true;
+    c.drawn_menus = true;
     // Task dialogs need comctl32 6.0, which the session activates first.
     c.alerts = alerts;
     // Alerts and file dialogs are owned by their window (a sheet, in the

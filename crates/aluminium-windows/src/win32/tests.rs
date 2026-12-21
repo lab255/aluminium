@@ -59,10 +59,56 @@ pub(super) fn window(view: impl Fn() -> View + 'static) -> App {
 /// start goes through here. The app's theme is otherwise the one it would
 /// have had: the computed theme reads the default around it.
 pub(super) fn native(app: App) -> App {
+    let app = if NATIVE_MENUS.get() {
+        app.menu_presentation(MenuPresentation::Native)
+    } else {
+        app
+    };
     app.theme(ThemeSource::computed(|| {
         use_theme().with(|t| t.clone().with_control_style(ControlStyle::Native))
     }))
 }
+
+thread_local! {
+    /// The apps started ask for native menus ([`with_native_menus_too`]).
+    static NATIVE_MENUS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Until dropped, the apps [`start`] starts have native menus
+/// (`App::menu_presentation`).
+pub(super) struct NativeMenus;
+
+impl NativeMenus {
+    pub(super) fn on() -> NativeMenus {
+        NATIVE_MENUS.set(true);
+        NativeMenus
+    }
+}
+
+impl Drop for NativeMenus {
+    fn drop(&mut self) {
+        NATIVE_MENUS.set(false);
+    }
+}
+
+/// Run each of these tests again with native menus
+/// (`MenuPresentation::Native`): by default (`Auto`) the backend draws them
+/// (`drawn_menu.rs`), and both keep the same rules.
+macro_rules! with_native_menus_too {
+    ($($name:ident),* $(,)?) => {
+        /// The same tests with native menus (`MenuPresentation::Native`).
+        mod native_menus {
+            $(
+                #[test]
+                fn $name() {
+                    let _native = super::super::tests::NativeMenus::on();
+                    super::$name();
+                }
+            )*
+        }
+    };
+}
+pub(super) use with_native_menus_too;
 
 pub(super) fn start(app: App) -> Win32TestDriver {
     let mut driver = Win32TestDriver::new(native(app)).expect("start the Win32 backend");

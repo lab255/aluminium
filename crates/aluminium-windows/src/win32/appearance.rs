@@ -114,6 +114,10 @@ pub(super) fn system_appearance(shared: &Shared) -> Appearance {
 
 /// Whether a high-contrast theme is on.
 pub(super) fn high_contrast() -> bool {
+    #[cfg(test)]
+    if CONTRAST_THEME.with(|t| t.get()).is_some() {
+        return true;
+    }
     let mut hc = HIGHCONTRASTW {
         cbSize: std::mem::size_of::<HIGHCONTRASTW>() as u32,
         ..Default::default()
@@ -161,6 +165,12 @@ pub(super) fn registry_dword(subkey: PCWSTR, value: PCWSTR) -> Option<u32> {
 }
 
 pub(super) fn sys_color(index: SYS_COLOR_INDEX) -> Rgba {
+    #[cfg(test)]
+    if let Some(theme) = CONTRAST_THEME.with(|t| t.get()) {
+        if let Some(&(_, rgba)) = theme.iter().find(|(i, _)| *i == index) {
+            return rgba;
+        }
+    }
     // SAFETY: plain query.
     let c = unsafe { GetSysColor(index) };
     Rgba::rgb(
@@ -172,6 +182,13 @@ pub(super) fn sys_color(index: SYS_COLOR_INDEX) -> Rgba {
 
 #[cfg(test)]
 thread_local! {
+    /// Tests: a contrast theme standing in for the system's. While one is
+    /// set, a contrast theme is on and its colours are the system colours
+    /// it lists; the app learns of it as of the real one, by
+    /// `WM_SETTINGCHANGE` with `SPI_SETHIGHCONTRAST`.
+    pub(super) static CONTRAST_THEME:
+        std::cell::Cell<Option<&'static [(SYS_COLOR_INDEX, Rgba)]>> =
+        const { std::cell::Cell::new(None) };
     /// Tests: an accent colour standing in for the user's.
     pub(super) static ACCENT_OVERRIDE: std::cell::Cell<Option<Rgba>> =
         const { std::cell::Cell::new(None) };
@@ -345,7 +362,7 @@ pub(super) fn resolve(color: ColorValue, palette: Palette) -> Rgba {
 }
 
 /// The palette for an effective appearance.
-fn palette_for(appearance: Appearance) -> Palette {
+pub(super) fn palette_for(appearance: Appearance) -> Palette {
     if high_contrast() {
         Palette::HighContrast
     } else if appearance == Appearance::Dark {

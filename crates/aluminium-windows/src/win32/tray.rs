@@ -32,13 +32,16 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 
 use aluminium_core::protocol::{
-    Event, Icon, LineCap, LineJoin, MenuItemId, NativeMenu, NativeStatusItem, PointerButton, Rgba,
-    StatusItemId,
+    Event, Icon, LineCap, LineJoin, MenuItemId, MenuPresentation, NativeMenu, NativeStatusItem,
+    PointerButton, Rgba, StatusItemId,
 };
 
 use super::dispatch::dispatch_event;
+use super::drawn_menu::{self, End};
+use super::driver::MenuPick;
 use super::procs::{guarded, panicked};
 use super::state::Shared;
+use crate::drawn_menu_logic::Anchor;
 use crate::menu_logic::{self, CommandIds};
 
 use windows::core::{w, PCWSTR};
@@ -56,9 +59,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DestroyWindow, EndMenu, GetCursorPos, GetSystemMetrics, GetWindowLongPtrW, LoadIconW,
     PostMessageW, RegisterClassW, RegisterWindowMessageW, SetForegroundWindow, SetWindowLongPtrW,
     TrackPopupMenuEx, CREATESTRUCTW, GWLP_USERDATA, HICON, ICONINFO, IDI_APPLICATION, SM_CXSMICON,
-    SM_CYSMICON, TPM_RETURNCMD, TPM_RIGHTBUTTON, WINDOW_STYLE, WM_APP, WM_CONTEXTMENU,
-    WM_MBUTTONUP, WM_NCCREATE, WM_NCDESTROY, WM_NULL, WM_SETTINGCHANGE, WNDCLASSW,
-    WS_EX_TOOLWINDOW, WS_POPUP,
+    SM_CYSMICON, TPM_RETURNCMD, TPM_RIGHTBUTTON, WA_INACTIVE, WINDOW_STYLE, WM_ACTIVATE, WM_APP,
+    WM_CONTEXTMENU, WM_DISPLAYCHANGE, WM_MBUTTONUP, WM_NCCREATE, WM_NCDESTROY, WM_NULL,
+    WM_SETTINGCHANGE, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 /// The owner window's class.
@@ -219,7 +222,7 @@ unsafe extern "system" fn tray_proc(
     };
     guarded(Some(&shared), || {
         if !panicked(&shared) {
-            if let Some(result) = message(&shared, msg, wparam, lparam) {
+            if let Some(result) = message(&shared, hwnd, msg, wparam, lparam) {
                 return result;
             }
         }
@@ -228,7 +231,13 @@ unsafe extern "system" fn tray_proc(
     })
 }
 
-fn message(shared: &Rc<Shared>, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
+fn message(
+    shared: &Rc<Shared>,
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> Option<LRESULT> {
     match msg {
         CALLBACK => {
             // NOTIFYICON_VERSION_4: the event in the low word, the icon's
@@ -245,7 +254,8 @@ fn message(shared: &Rc<Shared>, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Opt
                 x: (wparam.0 as u32 & 0xFFFF) as u16 as i16 as i32,
                 y: ((wparam.0 as u32 >> 16) & 0xFFFF) as u16 as i16 as i32,
             };
-            clicked(shared, icon, button, Some(at));
+            let keyboard = event == NIN_KEYSELECT;
+            clicked(shared, icon, button, Some(at), keyboard);
             Some(LRESULT(0))
         }
         DEFERRED_CLICK => {
@@ -254,12 +264,23 @@ fn message(shared: &Rc<Shared>, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Opt
                 2 => PointerButton::Middle,
                 _ => PointerButton::Primary,
             };
-            clicked(shared, wparam.0 as u32, button, None);
+            clicked(shared, wparam.0 as u32, button, None, false);
             Some(LRESULT(0))
         }
         WM_SETTINGCHANGE => {
-            // The taskbar may have turned light or dark.
+            // The taskbar may have turned light or dark, and an open menu
+            // with it.
             refresh_icons(shared);
+            drawn_menu::refresh(shared);
+            None
+        }
+        // The user went elsewhere: the menu this window owns closes.
+        WM_ACTIVATE if wparam.0 as u32 & 0xFFFF == WA_INACTIVE => {
+            drawn_menu::owner_changed(shared, hwnd);
+            None
+        }
+        WM_DISPLAYCHANGE => {
+            drawn_menu::owner_changed(shared, hwnd);
             None
         }
         m if m == taskbar_created() && m != 0 => {
@@ -492,6 +513,7 @@ pub(super) fn set_status_item(
             if let Some(entry) = removed {
                 remove_icon(shared, &entry);
             }
+            drawn_menu::end_status(shared, id);
             if shared.appliance.tray.borrow().menu_open == Some(id) {
                 // SAFETY: ends this thread's menu loop.
                 unsafe {
@@ -591,7 +613,19 @@ pub(super) fn set_item_state(
 
 /// Icon `icon_id` was clicked with `button` at `at` (screen pixels; the
 /// cursor when `None`).
-fn clicked(shared: &Rc<Shared>, icon_id: u32, button: PointerButton, at: Option<POINT>) {
+fn clicked(
+    shared: &Rc<Shared>,
+    icon_id: u32,
+    button: PointerButton,
+    at: Option<POINT>,
+    keyboard: bool,
+) {
+    // The drawn menu goes, as an outside press closes a native one, and
+    // then the click is as any other. (The app hears it closed, and may
+    // change the item.)
+    if !shared.dispatching.get() {
+        drawn_menu::dismiss(shared);
+    }
     let (owner, found) = {
         let tray = shared.appliance.tray.borrow();
         let found = tray
@@ -624,7 +658,9 @@ fn clicked(shared: &Rc<Shared>, icon_id: u32, button: PointerButton, at: Option<
         return;
     }
     match menu {
-        Some(menu) if button != PointerButton::Middle => show_menu(shared, owner, id, menu, at),
+        Some(menu) if button != PointerButton::Middle => {
+            show_menu(shared, owner, id, menu, at, keyboard)
+        }
         Some(_) => {}
         None => dispatch_event(shared, Event::StatusItemClicked { id, button }),
     }
@@ -636,6 +672,7 @@ fn show_menu(
     id: StatusItemId,
     menu: NativeMenu,
     at: Option<POINT>,
+    keyboard: bool,
 ) {
     // The core keeps the commands of the menu on screen, however often the
     // menu's own loop delivers a new one.
@@ -645,18 +682,38 @@ fn show_menu(
             return;
         }
     }
-    let mut commands = CommandIds::starting_at(STATUS_FIRST_COMMAND);
-    // SAFETY: plain menu creation; destroyed below.
-    let Ok(hmenu) = (unsafe { CreatePopupMenu() }) else {
-        return;
-    };
-    super::menus::fill(hmenu, &menu, &mut commands);
     let at = at.unwrap_or_else(|| {
         let mut p = POINT::default();
         // SAFETY: p is valid for writes.
         let _ = unsafe { GetCursorPos(&mut p) };
         p
     });
+    if menu.presentation == MenuPresentation::Drawn {
+        let answer = {
+            let mut tray = shared.appliance.tray.borrow_mut();
+            tray.menu_open = Some(id);
+            tray.menus_opened += 1;
+            tray.responses.as_mut().map(|a| a.pop_front().flatten())
+        };
+        let picks = |path: Vec<String>| path.into_iter().map(MenuPick::Title).collect();
+        return drawn_menu::open(
+            shared,
+            drawn_menu::Request {
+                purpose: drawn_menu::Purpose::Status(id),
+                menu: menu_logic::for_windows(&menu),
+                owner,
+                anchor: Anchor::Point(at.x, at.y),
+                keyboard,
+                answer: answer.map(|path| path.map(picks)),
+            },
+        );
+    }
+    let mut commands = CommandIds::starting_at(STATUS_FIRST_COMMAND);
+    // SAFETY: plain menu creation; destroyed below.
+    let Ok(hmenu) = (unsafe { CreatePopupMenu() }) else {
+        return;
+    };
+    super::menus::fill(hmenu, &menu, &mut commands);
     {
         let mut tray = shared.appliance.tray.borrow_mut();
         tray.menu_open = Some(id);
@@ -701,6 +758,19 @@ fn show_menu(
         .and_then(|item| menu_logic::find_item(std::slice::from_ref(&menu), item).cloned());
     if let Some(item) = chosen {
         // The status menu belongs to no window.
+        super::menus::choose(shared, &item, None);
+    }
+}
+
+/// The menu of item `id` that the backend drew ended.
+pub(super) fn menu_ended(shared: &Rc<Shared>, id: StatusItemId, end: End) {
+    let still_there = {
+        let mut tray = shared.appliance.tray.borrow_mut();
+        tray.menu_open = None;
+        tray.items.contains_key(&id)
+    };
+    // Removed while its menu was open: its commands went with it.
+    if let (true, End::Chosen(item)) = (still_there, end) {
         super::menus::choose(shared, &item, None);
     }
 }

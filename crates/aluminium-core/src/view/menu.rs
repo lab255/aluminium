@@ -8,8 +8,8 @@
 use super::presentation::HostHandle;
 use super::value::{IntoReactive, Reactive};
 use crate::protocol::{
-    MenuItemId, MenuPresentation, MenuRole, Mutation, NativeMenu, NativeMenuEntry, NativeMenuItem,
-    Shortcut, SubmenuRole, WidgetId,
+    Icon, MenuItemId, MenuItemStyle, MenuPresentation, MenuRole, Mutation, NativeMenu,
+    NativeMenuEntry, NativeMenuItem, Shortcut, SubmenuRole, WidgetId,
 };
 use crate::reactive::effect;
 use std::cell::Cell;
@@ -186,6 +186,8 @@ pub struct MenuItem {
     role: Option<MenuRole>,
     enabled: Reactive<bool>,
     checked: Option<Reactive<bool>>,
+    icon: Option<Icon>,
+    style: MenuItemStyle,
     on_select: Option<Rc<dyn Fn()>>,
 }
 
@@ -198,6 +200,8 @@ impl MenuItem {
             role: None,
             enabled: Reactive::Static(true),
             checked: None,
+            icon: None,
+            style: MenuItemStyle::Normal,
             on_select: Some(Rc::new(on_select)),
         }
     }
@@ -214,6 +218,8 @@ impl MenuItem {
             role: Some(role),
             enabled: Reactive::Static(true),
             checked: None,
+            icon: None,
+            style: MenuItemStyle::Normal,
             on_select: None,
         }
     }
@@ -242,6 +248,23 @@ impl MenuItem {
     /// Takes a `bool`, a closure or a signal.
     pub fn checked(mut self, checked: impl IntoReactive<bool>) -> Self {
         self.checked = Some(checked.into_reactive());
+        self
+    }
+
+    /// The icon before the title. Drawn menus show it (see
+    /// [`MenuPresentation`]); native menus leave it out for now, on every
+    /// platform.
+    pub fn icon(mut self, icon: Icon) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    /// How the item looks: [`MenuItemStyle::Destructive`] for one that
+    /// destroys data. Drawn menus show it in the theme's destructive colour
+    /// (see [`MenuPresentation`]); native menus show it as an ordinary item
+    /// for now, on every platform.
+    pub fn style(mut self, style: MenuItemStyle) -> Self {
+        self.style = style;
         self
     }
 
@@ -322,6 +345,8 @@ fn lower_item(
         role,
         enabled,
         checked,
+        icon,
+        style,
         on_select,
     } = item;
     // A role the platform always performs never reports an action; About,
@@ -377,6 +402,8 @@ fn lower_item(
     native.checked = checked;
     native.role = role;
     native.action = action;
+    native.icon = icon;
+    native.style = style.known();
     items.push((
         id,
         RegisteredItem {

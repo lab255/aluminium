@@ -324,6 +324,7 @@ pub(super) fn win32() -> Capabilities {
         timers: true,
         menu_bar: true,
         context_menus: true,
+        drawn_menus: true,
         alerts: true,
         sheets: true,
         pointer_events: true,

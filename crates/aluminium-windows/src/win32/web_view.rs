@@ -1328,7 +1328,7 @@ fn controller_ready(
         // Focus moving in or out of the page happens in the browser
         // process: report it now rather than at the next message.
         let _ = controller.add_GotFocus(
-            &FocusChangedEventHandler::create(bare_handler(&weak, id, focus_changed)),
+            &FocusChangedEventHandler::create(bare_handler(&weak, id, got_focus)),
             &mut token,
         );
         let _ = controller.add_LostFocus(
@@ -2048,6 +2048,11 @@ fn move_focus_requested(
             }
         }
     }
+}
+
+fn got_focus(shared: &Rc<Shared>, id: WidgetId) {
+    super::drawn_menu::page_focused(shared);
+    focus_changed(shared, id);
 }
 
 fn focus_changed(shared: &Rc<Shared>, _id: WidgetId) {

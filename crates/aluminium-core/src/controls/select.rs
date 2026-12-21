@@ -114,6 +114,7 @@ fn build(props: SelectProps, events: ChoiceEvents, mut common: Common) -> View {
                 menu
             }),
             owner,
+            mounted: None,
         };
         if let Some(Some(handle)) = crate::runtime::with_current_host(|host, _, handle| {
             host.widget_window(widget).map(|_| handle)

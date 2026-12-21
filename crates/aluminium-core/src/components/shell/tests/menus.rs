@@ -93,7 +93,7 @@ fn sent(app: App, platform: Platform, drawn: bool) -> [P; 5] {
     ]
 }
 
-/// No backend draws menus yet: whatever the app asks, on every platform,
+/// A backend that draws no menus: whatever the app asks, on every platform,
 /// every menu is native.
 #[test]
 fn without_drawn_menus_every_menu_is_native() {

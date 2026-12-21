@@ -69,5 +69,5 @@ fn native_paths_are_tagged_on_the_wire() {
     ])
     .unwrap();
     let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-    assert_eq!(hex, "11030001610102 61ff02026180b003".replace(' ', ""));
+    assert_eq!(hex, "12030001610102 61ff02026180b003".replace(' ', ""));
 }
