@@ -1133,3 +1133,229 @@ fn a_control_in_a_disabled_row_keeps_its_own_disabled_title() {
     });
     assert_eq!(ui.widget(visible_text(&ui, "Own")).text_color, Some(OWN));
 }
+
+/// An icon is decoration: whether the platform draws it or the bundled
+/// one stands in, assistive technology finds no image without a name.
+#[test]
+fn an_icon_is_not_in_the_accessibility_tree() {
+    for native in [true, false] {
+        for style in STYLES.map(|s| s.0) {
+            for icon in [Icon::User.into(), RowIcon::Symbol("bolt".into())] {
+                let mut caps = headless_capabilities();
+                caps.icons = native;
+                caps.symbol_images = native;
+                let ui = HeadlessUi::with_capabilities(
+                    App::new().window(Window::new(
+                        "t",
+                        page(style, move || {
+                            Section::untitled()
+                                .field(
+                                    Field::new("Name", TextInput::new)
+                                        .icon(icon.clone())
+                                        .subtitle("Public name"),
+                                )
+                                .row(NavigableRow::new("Password", || {}).icon(icon.clone()))
+                        }),
+                    )),
+                    caps,
+                );
+                assert_eq!(tagged(&ui, tags::FORM_ICON).len(), 2);
+                let tree = ui.a11y_tree();
+                assert!(tree.contains("Name"), "{tree}");
+                assert!(
+                    !tree.contains("image"),
+                    "native {native} {style:?}:\n{tree}"
+                );
+            }
+        }
+    }
+}
+
+/// `section` in a grouped form `width` wide, with text at 100% under each
+/// idiom's theme and at 200% as each platform reports it, and how many
+/// times larger than normal its text is.
+fn grouped_at(
+    width: f32,
+    section: impl Fn() -> Section + Clone + 'static,
+) -> Vec<(String, f32, HeadlessUi)> {
+    use crate::theme::Platform;
+    let mut out = Vec::new();
+    for (name, theme) in IDIOMS {
+        let ui = run(
+            theme(),
+            width,
+            700.0,
+            page(FormStyle::Grouped, section.clone()),
+        );
+        out.push((format!("{name} 100% at {width}"), 1.0, ui));
+    }
+    for platform in [Platform::MacOS, Platform::Windows, Platform::Linux] {
+        let window = Window::new("t", page(FormStyle::Grouped, section.clone()));
+        let ui = HeadlessUi::with_metrics(
+            App::new().window(window.size(width, 700.0)),
+            Large(platform),
+        );
+        out.push((format!("{platform:?} 200% at {width}"), 2.0, ui));
+    }
+    out
+}
+
+/// The input of the row labelled `label` and whether it is under it.
+fn entry_of(ui: &HeadlessUi, label: &str) -> (Rect, bool) {
+    let l = frame_of(ui, label);
+    let inputs: Vec<Rect> = ui
+        .widgets
+        .iter()
+        .filter(|(_, w)| w.kind == WidgetKind::TextInput)
+        .map(|(id, _)| ui.absolute_frame(*id))
+        .collect();
+    let beside = inputs
+        .iter()
+        .find(|i| i.y < l.y + l.height && l.y < i.y + i.height && i.x >= l.x);
+    if let Some(input) = beside {
+        return (*input, false);
+    }
+    let below = inputs
+        .iter()
+        .filter(|i| i.y >= l.y + l.height)
+        .min_by(|a, b| a.y.total_cmp(&b.y));
+    (*below.expect("an input under the label"), true)
+}
+
+/// A grouped row's entry keeps room for some eight characters whatever its
+/// label, its text size and the icon column take: the row then puts its
+/// label above it, and only that row.
+#[test]
+fn a_grouped_entry_keeps_a_usable_width_or_goes_under_its_label() {
+    const LONG: &str = "Benutzerkontenverwaltung";
+    for icon in [false, true] {
+        for width in [320.0, 480.0, 800.0] {
+            let section = move || {
+                let name = Field::new("Name", TextInput::new);
+                Section::untitled()
+                    .field(Field::new("Authentication", TextInput::new))
+                    .field(if icon { name.icon(Icon::User) } else { name })
+                    .field(Field::new(LONG, TextInput::new))
+            };
+            for (what, scale, ui) in grouped_at(width, section) {
+                let what = format!("{what} icon {icon}");
+                // Four body lines wide: 16 points or more each at 100%.
+                let least = 60.0 * scale;
+                for label in ["Authentication", "Name", LONG] {
+                    let (input, under) = entry_of(&ui, label);
+                    assert!(input.width >= least, "{what} {label}: {input:?}");
+                    assert!(input.x + input.width <= width, "{what} {label}: {input:?}");
+                    if under {
+                        let text = visible_edges(&ui, visible_text(&ui, label)).0;
+                        assert!((input.x - text).abs() <= 0.01, "{what} {label}: one edge");
+                    }
+                }
+                no_clipped_text(&ui).unwrap_or_else(|e| panic!("{what}: {e}"));
+                if scale == 1.0 || width > 320.0 {
+                    assert!(
+                        !entry_of(&ui, "Name").1,
+                        "{what}: a short label stays beside"
+                    );
+                }
+                if width == 800.0 {
+                    assert!(!entry_of(&ui, LONG).1, "{what}: room for both");
+                } else if width == 320.0 && scale == 2.0 {
+                    assert!(entry_of(&ui, "Authentication").1, "{what}: goes under");
+                }
+            }
+        }
+    }
+}
+
+/// A row that crosses the limit as its window is resized moves its frames
+/// and keeps its widgets, both ways.
+#[test]
+fn a_resize_across_the_limit_builds_nothing() {
+    for (name, theme) in IDIOMS {
+        let mut ui = run(
+            theme(),
+            800.0,
+            500.0,
+            page(FormStyle::Grouped, || {
+                Section::untitled().field(Field::new(
+                    "Benutzerkontenverwaltungseinheit",
+                    TextInput::new,
+                ))
+            }),
+        );
+        let label = "Benutzerkontenverwaltungseinheit";
+        let wide = entry_of(&ui, label);
+        let ids = (ui.only(WidgetKind::TextInput), visible_text(&ui, label));
+        assert!(!wide.1, "{name}: beside");
+        ui.resize(crate::protocol::WindowId(1), 280.0, 500.0);
+        ui.flush();
+        assert!(entry_of(&ui, label).1, "{name}: under");
+        assert_eq!(
+            ids,
+            (ui.only(WidgetKind::TextInput), visible_text(&ui, label))
+        );
+        ui.resize(crate::protocol::WindowId(1), 800.0, 500.0);
+        ui.flush();
+        assert_eq!(entry_of(&ui, label), wide, "{name}: back");
+    }
+}
+
+/// A form in a disabled row's content is a scope of its own: its controls
+/// are disabled with the row, its texts keep their colours, an error above
+/// all, also in content built later.
+#[test]
+fn a_disabled_row_leaves_a_nested_forms_text_its_colours() {
+    use crate::Dyn;
+    for (name, theme) in IDIOMS {
+        for late in [false, true] {
+            let enabled = signal(true);
+            let mut ui = run(theme(), 560.0, 500.0, move || {
+                let nested = || -> View {
+                    Form::new()
+                        .field(
+                            Field::new("Inner", TextInput::new)
+                                .help("Inner help")
+                                .error("Bad input"),
+                        )
+                        .row(LabeledContent::new("Inner row", || {
+                            Text::new("Inner value")
+                        }))
+                        .into()
+                };
+                Form::new()
+                    .section(
+                        Section::untitled()
+                            .enabled(enabled)
+                            .row(LabeledContent::new("Outer", move || -> View {
+                                if late {
+                                    Dyn::new(nested).into()
+                                } else {
+                                    nested()
+                                }
+                            })),
+                    )
+                    .into()
+            });
+            let what = format!("{name} late {late}");
+            let texts = ["Inner", "Bad input", "Inner row", "Inner value"];
+            let colours =
+                |ui: &HeadlessUi| texts.map(|t| ui.widget(visible_text(ui, t)).text_color);
+            let (before, outer) = (
+                colours(&ui),
+                ui.widget(visible_text(&ui, "Outer")).text_color,
+            );
+            enabled.set(false);
+            ui.flush();
+            assert_eq!(colours(&ui), before, "{what}");
+            assert_ne!(
+                ui.widget(visible_text(&ui, "Outer")).text_color,
+                outer,
+                "{what}"
+            );
+            assert!(!ui.widget(ui.only(WidgetKind::TextInput)).enabled, "{what}");
+            enabled.set(true);
+            ui.flush();
+            assert_eq!(colours(&ui), before, "{what}: back");
+        }
+    }
+}

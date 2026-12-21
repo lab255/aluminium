@@ -1363,6 +1363,13 @@ impl SemanticPass<'_, '_> {
         }
     }
 
+    /// Whether `node` aligns its children's visible edges to its frame: a
+    /// primitive does, and so does a grid while it is stacked (its cells
+    /// share both edges, whichever column each came from).
+    fn aligns_edges(&self, node: &Node) -> bool {
+        node.style.semantics().is_some_and(|s| s.alignment_rects) || self.is_collapsed(node)
+    }
+
     /// Whether `child` takes part in its parent's baseline alignment.
     fn aligns_baseline(parent: &Node, axis: Axis, child: &Node) -> bool {
         if axis == Axis::Column || child.hidden {
@@ -1521,7 +1528,7 @@ impl SemanticPass<'_, '_> {
             return false;
         }
         let placed = Placed {
-            alignment_rects: node.style.semantics().is_some_and(|s| s.alignment_rects),
+            alignment_rects: self.aligns_edges(node),
             children: Vec::new(),
         };
         let same = self
@@ -1570,7 +1577,7 @@ impl SemanticPass<'_, '_> {
         let nodes = self.nodes;
         let parent = &nodes[key];
         let axis = self.axis(parent);
-        let alignment_rects = parent.style.semantics().is_some_and(|s| s.alignment_rects);
+        let alignment_rects = self.aligns_edges(parent);
         // A row's first and last children in its flow: the row's own edges
         // are its parent's to align; every gap between them is measured
         // between visible edges.
@@ -1918,7 +1925,7 @@ impl SemanticPass<'_, '_> {
                     None => (left, right),
                 }
             }
-            Axis::Column if node.style.semantics().is_none_or(|s| !s.alignment_rects) => {
+            Axis::Column if !self.aligns_edges(node) => {
                 let (left, right) = shown
                     .map(|c| self.side_insets(c, Axis::Column))
                     .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1)))
@@ -1928,6 +1935,31 @@ impl SemanticPass<'_, '_> {
                     Some(Align::End) => (0.0, right),
                     _ => (left, right),
                 }
+            }
+            // Unlike a primitive's, a grid that leaves its edges to its
+            // parent has a row's: its first column's left, its last one's
+            // right (stacked, it aligns them itself: `aligns_edges`).
+            Axis::Grid if !self.aligns_edges(node) => {
+                let last = node
+                    .style
+                    .semantics()
+                    .and_then(|s| s.grid.as_ref())
+                    .map_or(0, |g| g.columns.len().saturating_sub(1));
+                let cell = |c: LKey| nodes[self.through(c)].style.semantics()?.cell;
+                shown
+                    .filter_map(|c| Some((usize::from(cell(c)?.column), c)))
+                    .map(|(column, c)| {
+                        let (left, right) = self.side_insets(c, Axis::Row);
+                        (
+                            if column == 0 { left } else { f32::INFINITY },
+                            if column == last { right } else { f32::INFINITY },
+                        )
+                    })
+                    .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1)))
+                    .map_or((0.0, 0.0), |(l, r)| {
+                        let set = |v: f32| if v.is_finite() { v } else { 0.0 };
+                        (set(l), set(r))
+                    })
             }
             _ => (0.0, 0.0),
         };

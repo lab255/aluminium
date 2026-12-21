@@ -2012,7 +2012,7 @@ fn a_label_centres_on_a_row_that_centres() {
     use crate::components::HStack;
     use crate::view::Slider;
     for (name, theme) in IDIOMS {
-        let ui = run(theme(), 280.0, 400.0, || {
+        let ui = run(theme(), 340.0, 400.0, || {
             Form::new()
                 .style(FormStyle::Grouped)
                 .field(Field::new("Neutral chroma amount", || {
@@ -2029,6 +2029,7 @@ fn a_label_centres_on_a_row_that_centres() {
         );
         let centre = |r: crate::protocol::Rect| r.y + r.height / 2.0;
         assert!(label.height > slider.height, "{name}: the label wraps");
+        assert!(slider.x >= label.x + label.width, "{name}: beside it");
         assert!(
             (centre(label) - centre(slider)).abs() <= 1.0,
             "{name}: {label:?} {slider:?}"

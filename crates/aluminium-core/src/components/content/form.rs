@@ -27,7 +27,7 @@ use crate::components::layout::{
 };
 use crate::protocol::TextAlign;
 use crate::reactive::{memo, signal, Memo, Signal};
-use crate::style::{Align, Dim, GridFloor, Justify};
+use crate::style::{Align, Dim, GridCell, GridFloor, Justify};
 use crate::theme::{
     use_theme, Color, ColorToken, ComponentStyle, ControlState, FormContext, FormStyle, Insets,
     LabelAlignment, Length, Space, TextRole, Theme,
@@ -693,6 +693,9 @@ struct Presentation {
     icon_size: Memo<f32>,
     /// The height of a label's line, which an icon beside it centres on.
     label_line: Memo<f32>,
+    /// The narrowest a grouped row's text entry gets beside its label
+    /// ([`ENTRY_FLOOR_LINES`]).
+    entry_floor: Memo<f32>,
 }
 
 impl Presentation {
@@ -712,6 +715,10 @@ pub(crate) const LABEL_COLUMN_SHARE: f32 = 0.4;
 /// [`LABEL_COLUMN_SHARE`]) stacks its labels instead (`DESIGN_SYSTEM.md`
 /// §6.6).
 pub(crate) const MIN_CONTROL_WIDTH: f32 = 200.0;
+
+/// The narrowest text entry beside a grouped row's label, in body line
+/// heights: room for about eight characters, growing with the text.
+const ENTRY_FLOOR_LINES: f32 = 4.0; // a ratio to the theme's metric, not a size
 
 /// The width a form in a window `width` wide lays out in: the window less
 /// its margins.
@@ -798,6 +805,7 @@ impl From<Form> for View {
                 trailing,
                 icon_size,
                 label_line,
+                entry_floor: memo(move || label_line.get() * ENTRY_FLOOR_LINES),
             };
             present_form(&form, p)
         })
@@ -1309,7 +1317,7 @@ impl IconLook {
             }
             RowIcon::Symbol(_) => semantic(FALLBACK_ICON),
         };
-        tagged_view(view, tags::FORM_ICON)
+        tagged_view(decoration(view), tags::FORM_ICON)
     }
 }
 
@@ -1578,7 +1586,6 @@ fn disclosure(value: Option<&Bound<String>>, enabled: Option<&Gate>) -> View {
             enabled,
         )
     });
-    // Without an accessible name, the icon is decorative.
     let chevron: View = crate::view::icons::icon(crate::protocol::Icon::ChevronRight)
         .color(ColorToken::TertiaryLabel)
         .into();
@@ -1586,8 +1593,17 @@ fn disclosure(value: Option<&Bound<String>>, enabled: Option<&Gate>) -> View {
         .gap(Space::Xs)
         .align(Align::Center)
         .children(value)
-        .child(tagged_view(chevron, tags::FORM_DISCLOSURE))
+        .child(tagged_view(decoration(chevron), tags::FORM_DISCLOSURE))
         .into()
+}
+
+/// `view`, an image, out of the accessibility tree: without a name alone,
+/// one still reads as "image".
+fn decoration(mut view: View) -> View {
+    if let ViewNode::Element(el) = &mut view.node {
+        el.push_static_prop(crate::protocol::Prop::AccessibilityHidden(true));
+    }
+    view
 }
 
 /// `view` with the polish tag `name`, if it is an element.
@@ -1886,6 +1902,11 @@ fn stacked_label_gap(p: Presentation, unlabelled: bool) -> GridItem {
 ///       Column control    [control]; grows for a text entry
 ///       Column filler     not grouped: the rest of the line, so a
 ///                         control keeps its own width
+///     Grid line   in its place for a labelled text entry: grouped, two
+///                 even columns, or the label above where the entry would
+///                 have too little room ([`entry_line`])
+///       Column lead       grouped: [label]
+///       Column control    [control]
 ///     Column              grouped: [subtitle, help, error], Xxs under it
 ///     spacer      grouped: bottom row inset
 ///   spacer        grouped: trailing row inset
@@ -1922,10 +1943,15 @@ fn present_line(line: Line<'_>, control: View, p: Presentation, last: Last) -> R
     // errors go in a row under the line, so the label centres on the
     // control and meets its baseline whatever help there is. Children at
     // their own width, so a label's frame is its text.
+    let stretchy = is_stretchy_entry(&control);
+    // An entry's line has a gap between columns instead (see `entry_line`).
+    let stacks = stretchy && !unlabelled;
     let mut lead = from_zero(Column::new())
         .align(Align::Start)
-        .margin(edge(zero, zero, Space::Control.into(), zero))
         .children((!unlabelled).then(|| label_text(&label, enabled.as_ref())));
+    if !stacks {
+        lead = lead.margin(edge(zero, zero, Space::Control.into(), zero));
+    }
     lead = match (unlabelled, &icon) {
         (false, _) => lead.grow().hidden(stacked),
         // Before a control that shows its own label, the icon alone.
@@ -2003,7 +2029,6 @@ fn present_line(line: Line<'_>, control: View, p: Presentation, last: Last) -> R
             .children(error.as_ref().map(error_text))
             .into()
     });
-    let stretchy = is_stretchy_entry(&control);
     // The label meets a control's first baseline (§6.4); a control that
     // draws no text (a switch, a slider) has none, and centres instead.
     let line_align = if has_first_baseline(&control) {
@@ -2013,22 +2038,27 @@ fn present_line(line: Line<'_>, control: View, p: Presentation, last: Last) -> R
     };
     // By its visible edges, so a value's text (or a unit's, ending a row)
     // ends at the row inset as a field's bezel does.
-    let control = aligning_visible_edges(if stretchy {
-        from_zero(Column::new())
-            .grow()
-            .child(stretch(control))
-            .into()
+    let line: View = if stacks {
+        entry_line(lead, control, line_align, p)
     } else {
-        Column::new().child(control).into()
-    });
-    let filler = Column::new()
-        .grow()
-        .hidden(move || (grouped.get() && !unlabelled) || stretchy);
-    let line = Row::new()
-        .align(line_align)
-        .child(lead)
-        .child(control)
-        .child(filler);
+        let control = aligning_visible_edges(if stretchy {
+            from_zero(Column::new())
+                .grow()
+                .child(stretch(control))
+                .into()
+        } else {
+            Column::new().child(control).into()
+        });
+        let filler = Column::new()
+            .grow()
+            .hidden(move || (grouped.get() && !unlabelled) || stretchy);
+        Row::new()
+            .align(line_align)
+            .child(lead)
+            .child(control)
+            .child(filler)
+            .into()
+    };
 
     // The icon, or its room, before a grouped row's label. The last child
     // of the strut, so a row that gains one keeps its control's widget.
@@ -2128,6 +2158,67 @@ fn present_line(line: Line<'_>, control: View, p: Presentation, last: Last) -> R
         below,
         separator,
     }
+}
+
+/// The line of a labelled text entry: `lead` (its label, shown in grouped
+/// rows) and the entry. In grouped rows the two split the line evenly, the
+/// entry getting more where a long label wraps into less, never less than
+/// [`Presentation::entry_floor`]. Where the label's widest word does not
+/// leave it that much, the line stacks: the label above its entry
+/// ([`GridCollapse::Stack`], decided from the line's own width, so row by
+/// row and whatever took the room: an icon column, large text or a narrow
+/// pane). In the other presenters the entry has the line.
+fn entry_line(lead: Column, control: View, align: Align, p: Presentation) -> View {
+    let grouped = p.grouped;
+    // The floor is the entry's width to grow from, and to shrink from in a
+    // line narrower still: the grid counts it as the least its column
+    // takes, whatever width the entry has of its own.
+    let mut control = Column::new().child(stretch(control)).grow().min_width(0.0);
+    control.el_mut().interaction.restyle = Some(Rc::new(move |style| {
+        style.width = Dim::Px(if grouped.get() {
+            p.entry_floor.get()
+        } else {
+            0.0
+        });
+    }));
+    let cell = |view: View, column| {
+        crate::components::layout::edit_style(view, move |style| {
+            style.semantics_mut().cell = Some(GridCell {
+                row: 0,
+                column,
+                span: 1,
+                row_span: 1,
+                justify: None,
+                behind: false,
+            });
+        })
+    };
+    // A row's element, laid out as a grid, not a `Grid`: a line that takes
+    // another's place (a settings page's, on a tab change) then keeps its
+    // label's widget. And its edges stay its parent's to align.
+    let mut line = Row::new()
+        .align(align)
+        .child(cell(lead.into(), 0))
+        .child(cell(
+            Row::new()
+                .child(aligning_visible_edges(control.into()))
+                .into(),
+            1,
+        ));
+    let el = line.el_mut();
+    el.style.grid_mut().collapse = GridCollapse::Stack;
+    el.style.set_row_gap(Space::Related.into());
+    el.interaction.restyle = Some(Rc::new(move |style| {
+        let grouped = grouped.get();
+        style.grid_mut().columns = if grouped {
+            vec![GridColumn::fill(), GridColumn::fill()]
+        } else {
+            // The label's column is empty, and so takes no width.
+            vec![GridColumn::fit(), GridColumn::fill()]
+        };
+        style.gap = if grouped { p.label_gap.get() } else { 0.0 };
+    }));
+    line.into()
 }
 
 /// The control column's floor in the label column presenter, as a strut
