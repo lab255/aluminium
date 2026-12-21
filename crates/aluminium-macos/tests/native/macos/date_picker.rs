@@ -35,6 +35,14 @@ pub const TESTS: &[(&str, fn())] = &[
         "date_picker::a_typed_day_is_clamped_when_the_focus_leaves",
         a_typed_day_is_clamped_when_the_focus_leaves,
     ),
+    (
+        "date_picker::the_field_is_in_the_regions_own_order",
+        the_field_is_in_the_regions_own_order,
+    ),
+    (
+        "date_picker::an_unavailable_day_is_disabled_and_reachable",
+        an_unavailable_day_is_disabled_and_reachable,
+    ),
 ];
 
 fn day(text: &str) -> Date {
@@ -379,4 +387,101 @@ fn a_typed_day_is_clamped_when_the_focus_leaves() {
     driver.perform(input, NativeAction::Focus);
     driver.run_for(Duration::from_millis(100));
     assert!(has_text(&driver, "due 2024-10-25"));
+}
+
+/// The field follows the region's whole pattern: in Korean the year comes
+/// first, and the half of the day before the hour.
+fn the_field_is_in_the_regions_own_order() {
+    let mut driver = driver(
+        App::new().window(
+            Window::new("Order", || {
+                let at = signal("2026-03-05T21:05:00".parse().unwrap());
+                Column::new()
+                    .padding(20.0)
+                    .child(DateTimePicker::new(at).test_id("due"))
+                    .into()
+            })
+            .size(520.0, 200.0),
+        ),
+    );
+    driver.simulate_locale(Some("ko_KR"));
+    driver.pump(SETTLE);
+    let (l, _) = driver.calendar();
+    assert_eq!(l.date_order, DateOrder::YearMonthDay);
+    assert_eq!(l.hour_cycle, HourCycle::H12);
+    let x = |driver: &MacosTestDriver, part: &str| {
+        let id = find_id(driver, &format!("due.{part}")).unwrap_or_else(|| panic!("no {part}"));
+        let view = driver.view(id).unwrap();
+        view.convertRect_toView(view.bounds(), None).origin.x
+    };
+    let y = |driver: &MacosTestDriver, part: &str| {
+        let id = find_id(driver, &format!("due.{part}")).unwrap();
+        let view = driver.view(id).unwrap();
+        view.convertRect_toView(view.bounds(), None).origin.y
+    };
+    assert!(x(&driver, "year") < x(&driver, "month"), "the year first");
+    assert!(x(&driver, "month") < x(&driver, "day"));
+    let same_line = (y(&driver, "period") - y(&driver, "hour")).abs() < 1.0;
+    assert!(
+        same_line && x(&driver, "period") < x(&driver, "hour"),
+        "오전 before the hour"
+    );
+    driver.simulate_locale(None);
+}
+
+/// A day that cannot be chosen is disabled to assistive technology and
+/// still reached with the arrows; the field's group has the whole date as
+/// its value.
+fn an_unavailable_day_is_disabled_and_reachable() {
+    let mut driver = driver(
+        App::new().window(
+            Window::new("Days", || {
+                let date = signal(day("2026-03-05"));
+                let locale = CalendarLocale::default();
+                Column::new()
+                    .padding(20.0)
+                    .gap(12.0)
+                    .child(
+                        DatePicker::new(date)
+                            .until(day("2026-03-06"))
+                            .locale(locale.clone()),
+                    )
+                    .child(
+                        DatePicker::new(date)
+                            .until(day("2026-03-06"))
+                            .style(DatePickerStyle::Calendar)
+                            .locale(locale)
+                            .test_id("due"),
+                    )
+                    .into()
+            })
+            .size(420.0, 480.0),
+        ),
+    );
+    let window = WindowId(1);
+    let tree = driver.accessibility_tree().expect("a tree");
+    let line = |name: &str| {
+        tree.lines()
+            .find(|l| l.contains(&format!("{name:?}")))
+            .unwrap_or_else(|| panic!("no {name:?} in\n{tree}"))
+            .to_owned()
+    };
+    assert!(line("7 March 2026").contains(" disabled"), "{tree}");
+    assert!(!line("6 March 2026").contains(" disabled"), "{tree}");
+    assert!(
+        tree.lines()
+            .any(|l| l.trim_start().starts_with("group") && l.contains("value=\"5 March 2026\"")),
+        "{tree}"
+    );
+    let six = find_id(&driver, "due.2026-03-06").expect("the 6th");
+    click(&mut driver, window, six);
+    driver
+        .send_key(window, Key::ArrowRight, Modifiers::default())
+        .unwrap();
+    driver.pump(SETTLE);
+    let seven = find_id(&driver, "due.2026-03-07").expect("the 7th");
+    assert!(
+        driver.snapshot(seven).unwrap().focused,
+        "the arrow reaches it"
+    );
 }

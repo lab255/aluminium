@@ -57,22 +57,27 @@ fn read(locale: &NSLocale) -> CalendarLocale {
         calendar.setLocale(Some(locale));
         formatter.setCalendar(Some(calendar));
     }
-    formatter.setDateStyle(NSDateFormatterStyle::ShortStyle);
-    formatter.setTimeStyle(NSDateFormatterStyle::NoStyle);
-    let short = formatter.dateFormat().to_string();
     let template = |template: &NSString| {
         NSDateFormatter::dateFormatFromTemplate_options_locale(template, 0, Some(locale))
             .map(|f| f.to_string())
     };
-    let time = template(ns_string!("j")).unwrap_or_default();
 
     // An identifier's keywords (`en_US@rg=sgzzzz`) are Unicode's, not part
     // of a language tag's words.
     let identifier = locale.localeIdentifier().to_string();
     let language = identifier.split('@').next().unwrap_or_default();
-    let mut read = CalendarLocale::new(language.replace('_', "-"))
-        .with_short_date(&short)
-        .with_time(&time);
+    let mut read = CalendarLocale::new(language.replace('_', "-"));
+    // The region's own patterns, then the user's (System Settings' custom
+    // formats and clock are the current locale's only): one the core
+    // cannot read leaves the region's in place, never a guess.
+    let region = NSLocale::localeWithLocaleIdentifier(&NSString::from_str(&identifier));
+    for from in [&*region, locale] {
+        let [date, time, seconds] = patterns(from);
+        read = read
+            .with_short_date(&date)
+            .with_time(&time)
+            .with_time_and_seconds(&seconds);
+    }
     if let Some(calendar) = &calendar {
         // 1 is Sunday.
         let day = (calendar.firstWeekday() + 5) % 7;
@@ -102,6 +107,30 @@ fn read(locale: &NSLocale) -> CalendarLocale {
         names.month_year = month;
     }
     read
+}
+
+/// `locale`'s short date, short time and medium time (with its seconds)
+/// patterns, in Unicode's letters.
+fn patterns(locale: &NSLocale) -> [String; 3] {
+    let formatter = NSDateFormatter::new();
+    formatter.setLocale(Some(locale));
+    // SAFETY: a constant string Foundation exports.
+    let gregorian = unsafe { NSCalendarIdentifierGregorian };
+    if let Some(calendar) = NSCalendar::calendarWithIdentifier(gregorian) {
+        calendar.setLocale(Some(locale));
+        formatter.setCalendar(Some(&calendar));
+    }
+    let pattern = |date, time| {
+        formatter.setDateStyle(date);
+        formatter.setTimeStyle(time);
+        formatter.dateFormat().to_string()
+    };
+    use NSDateFormatterStyle as Style;
+    [
+        pattern(Style::ShortStyle, Style::NoStyle),
+        pattern(Style::NoStyle, Style::ShortStyle),
+        pattern(Style::NoStyle, Style::MediumStyle),
+    ]
 }
 
 /// Fill `names` from a formatter's list, when it has as many.

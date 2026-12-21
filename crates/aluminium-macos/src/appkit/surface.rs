@@ -271,7 +271,8 @@ pub(super) struct SurfaceViewIvars {
 /// What a surface given a control's role reports as that control, from the
 /// same props as the native kind: `Enabled`, `Checked` and `Indeterminate`
 /// (checkbox, switch), `Value` and `Range` (slider, spin button, progress),
-/// `Items` and `Selected` (pop-up button, radio group).
+/// `Items` and `Selected` (pop-up button, radio group), and `Text` (a
+/// group's value: a date picker's date in words).
 #[derive(Debug, Clone)]
 pub(super) struct ControlState {
     enabled: bool,
@@ -281,6 +282,7 @@ pub(super) struct ControlState {
     range: (f64, f64),
     items: Vec<String>,
     selected: usize,
+    text: String,
 }
 
 impl Default for ControlState {
@@ -293,6 +295,7 @@ impl Default for ControlState {
             range: (0.0, 1.0),
             items: Vec::new(),
             selected: 0,
+            text: String::new(),
         }
     }
 }
@@ -641,6 +644,12 @@ impl SurfaceView {
             && !ivars.clickable.get()
             && !ivars.focusable.get()
             && ivars.pointer.get().is_empty()
+            && ivars.control.borrow().text.is_empty()
+    }
+
+    /// `Text` on a surface: a group's value in words.
+    pub(super) fn set_value_text(&self, text: String) {
+        self.update_control(|c| c.text = text);
     }
 
     /// `Enabled` on a surface: assistive technology reports a disabled
@@ -661,7 +670,8 @@ impl SurfaceView {
     /// Tell assistive technology that the value a control's role reports
     /// may have changed.
     pub(super) fn control_changed(&self) {
-        if self.has_control_role() {
+        let group = self.ivars().explicit_role.get() == Some(AccessibilityRole::Group);
+        if self.has_control_role() || (group && !self.ivars().control.borrow().text.is_empty()) {
             // SAFETY: posting a notification about this element, with an
             // AppKit notification constant, on the main thread.
             unsafe {
@@ -712,6 +722,9 @@ impl SurfaceView {
             AccessibilityRole::PopUpButton | AccessibilityRole::RadioGroup => {
                 let item = control.items.get(control.selected)?;
                 Some(NSString::from_str(item).into())
+            }
+            AccessibilityRole::Group if !control.text.is_empty() => {
+                Some(NSString::from_str(&control.text).into())
             }
             _ => None,
         }
