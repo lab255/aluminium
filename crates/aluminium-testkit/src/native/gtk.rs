@@ -1177,20 +1177,24 @@ mod tests {
     /// return once it is done, with its panic if it had one. GTK belongs to
     /// the thread that initialises it first, and the test harness gives
     /// each test a thread of its own: a second `gtk4::init()` elsewhere
-    /// panics or, at the same moment as the first, aborts the process.
+    /// panics or, at the same moment as the first, aborts the process. Asked
+    /// once, too: without a display a second attempt crashes inside GTK.
     /// Skipped, with a note, without a display.
     fn on_gtk_thread(test: impl FnOnce() + Send + 'static) {
-        type Job = Box<dyn FnOnce() + Send>;
+        type Job = Box<dyn FnOnce(bool) + Send>;
         static JOBS: std::sync::OnceLock<std::sync::mpsc::Sender<Job>> = std::sync::OnceLock::new();
         let jobs = JOBS.get_or_init(|| {
             let (jobs, queue) = std::sync::mpsc::channel::<Job>();
-            std::thread::spawn(move || queue.into_iter().for_each(|job| job()));
+            std::thread::spawn(move || {
+                let display = gtk4::init().is_ok();
+                queue.into_iter().for_each(|job| job(display));
+            });
             jobs
         });
         let (done, finished) = std::sync::mpsc::channel();
-        let job = move || {
+        let job = move |display: bool| {
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                if gtk4::init().is_err() {
+                if !display {
                     eprintln!("no display: skipped");
                     return;
                 }
