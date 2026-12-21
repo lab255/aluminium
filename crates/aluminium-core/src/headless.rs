@@ -17,11 +17,11 @@ use crate::protocol::{
     AccessibilityRole, AlertBehavior, AlertButton, AlertPresentation, AlertStyle, AlertSuppression,
     AnimationCurve, Appearance, ButtonRole, ButtonStyle, Capabilities, ControlSize, CornerRadii,
     CursorKind, Environment, Event, FileDialogKind, FileDialogOptions, FileDialogResult,
-    FontFamily, HeuristicMeasurer, ImageFit, Key, Material, MenuItemId, MenuRole, Modifiers,
-    Mutation, NativeGeometry, NativeMenu, NativeMenuEntry, NativeMenuItem, NativeParent,
-    PointerButton, PointerEvent, PointerMask, PointerPhase, Prop, Rect, Rgba, Shadow, ShapePath,
-    Shortcut, Stroke, TextAlign, TextEdit, TextMeasurer, Truncation, WidgetId, WidgetKind,
-    WindowActivation, WindowAppearance, WindowBackground, WindowControls, WindowId,
+    FontFamily, GdiHeuristicMeasurer, HeuristicMeasurer, ImageFit, Key, Material, MenuItemId,
+    MenuRole, Modifiers, Mutation, NativeGeometry, NativeMenu, NativeMenuEntry, NativeMenuItem,
+    NativeParent, PointerButton, PointerEvent, PointerMask, PointerPhase, Prop, Rect, Rgba, Shadow,
+    ShapePath, Shortcut, Stroke, TextAlign, TextEdit, TextMeasurer, Truncation, WidgetId,
+    WidgetKind, WindowActivation, WindowAppearance, WindowBackground, WindowControls, WindowId,
     WindowPlacement,
 };
 use crate::protocol::{NativeToolbar, WindowInsets, WindowStyle};
@@ -577,9 +577,14 @@ impl HeadlessUi {
     /// Build and initialise `app` with the core laid out and styled by
     /// `metrics` (another platform's control sizes or idiom, say) and the
     /// headless capabilities. The platform it reports also decides the
-    /// headless keyboard conventions ([`UiCore::return_key`]).
+    /// headless keyboard conventions ([`UiCore::return_key`]) and, for
+    /// Windows, that app fonts are measured as GDI draws them
+    /// ([`GdiHeuristicMeasurer`]).
     pub fn with_metrics(app: App, metrics: impl crate::metrics::PlatformMetrics + 'static) -> Self {
         let core = UiCore::new(app);
+        if metrics.platform() == crate::Platform::Windows {
+            core.set_measurer(GdiHeuristicMeasurer);
+        }
         core.set_metrics(metrics);
         let mut ui = HeadlessUi::from_core(core, headless_capabilities());
         let batch = ui.core.init();

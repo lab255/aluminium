@@ -2976,21 +2976,23 @@ pub struct HeuristicMeasurer;
 
 impl TextMeasurer for HeuristicMeasurer {
     /// A registered family ([`FontFamily::Named`]) is measured with its
-    /// face's own metrics (see [`fonts::FontFace::font_metrics`](crate::fonts::FontFace::font_metrics)).
+    /// face's own metrics.
     fn font_metrics(&self, style: &TextStyle) -> FontMetrics {
-        if let Some(face) = crate::fonts::measuring_face(style) {
-            return face.font_metrics(style);
+        let stack = crate::fonts::TextStack::Shaping;
+        if let Some(face) = crate::fonts::measuring_face(style, stack) {
+            return face.font_metrics(style, stack);
         }
         approximate_font_metrics(style, self.measure("", style, None).height)
     }
 
     fn measure(&self, text: &str, style: &TextStyle, max_width: Option<f32>) -> Size {
         // A registered family measures with the real advances and kerning
-        // of the face a static text stack would draw (`fonts::select_face`);
+        // of the instance Core Text and Pango draw (`fonts::select_face`);
         // an unregistered one falls through to the system-font heuristic,
         // as it is drawn in the system font.
-        if let Some(face) = crate::fonts::measuring_face(style) {
-            return face.measure(text, style, max_width);
+        let stack = crate::fonts::TextStack::Shaping;
+        if let Some(face) = crate::fonts::measuring_face(style, stack) {
+            return face.measure(text, style, max_width, stack);
         }
         // The heuristic has no font faces, so MonoDigits intentionally uses
         // the same metrics as System (with stable equal-width characters).
@@ -3038,6 +3040,33 @@ impl TextMeasurer for HeuristicMeasurer {
                 let lines = text.lines().count().max(1) as f32;
                 Size::new(natural.ceil(), (lines * line_h).ceil())
             }
+        }
+    }
+}
+
+/// The [`HeuristicMeasurer`] for Windows: text in a registered family
+/// measures as GDI draws it at 100% scale, in the family's static faces
+/// (tabular figures in its tabular static), with whole-pixel advances, no
+/// kerning, and lines of the font's Windows metrics (`usWinAscent` +
+/// `usWinDescent`). Everything else measures as the [`HeuristicMeasurer`]
+/// has it. `HeadlessUi::with_metrics` installs it for metrics whose
+/// platform is Windows.
+pub struct GdiHeuristicMeasurer;
+
+impl TextMeasurer for GdiHeuristicMeasurer {
+    fn font_metrics(&self, style: &TextStyle) -> FontMetrics {
+        let stack = crate::fonts::TextStack::Gdi;
+        match crate::fonts::measuring_face(style, stack) {
+            Some(face) => face.font_metrics(style, stack),
+            None => HeuristicMeasurer.font_metrics(style),
+        }
+    }
+
+    fn measure(&self, text: &str, style: &TextStyle, max_width: Option<f32>) -> Size {
+        let stack = crate::fonts::TextStack::Gdi;
+        match crate::fonts::measuring_face(style, stack) {
+            Some(face) => face.measure(text, style, max_width, stack),
+            None => HeuristicMeasurer.measure(text, style, max_width),
         }
     }
 }

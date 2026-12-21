@@ -22,18 +22,22 @@
 //!   measures as the system font, with no error and a one-time warning in
 //!   debug builds.
 //! * **Faces.** A family may hold several files: static instances (one per
-//!   weight), a variable font, and a tabular-figures static. Which face a
-//!   backend draws with is [`select_face`]'s answer, so every backend and
-//!   the headless measurer pick alike. Win32 draws with GDI, which only
-//!   uses static instances: a weight maps to the nearest static, and
-//!   [`Figures::Tabular`](crate::protocol::Figures) to the family's
+//!   weight), a variable font, and tabular-figures statics. Which face a
+//!   backend draws with is [`select_face`]'s answer (CSS's weight rule), so
+//!   every backend and the headless measurers pick alike. Win32 draws with
+//!   GDI, which only uses static instances, and draws
+//!   [`Figures::Tabular`](crate::protocol::Figures) in the family's
 //!   tabular static (a face whose name says `Tnum`).
+//! * **One face per slot.** A slot is a family, a weight (a variable
+//!   font's range), a style and figures. Registering into an occupied slot
+//!   replaces the face in it: the last registration wins.
 //!
 //! The registry is process-wide, as font registration is on every
 //! platform (CoreText's process scope, fontconfig's application fonts,
 //! GDI's private fonts). See `docs/FONTS.md`.
 
 mod sfnt;
+mod var;
 
 use crate::protocol::{Figures, FontMetrics, FontWeight, Size, TextStyle};
 use std::collections::{HashMap, HashSet};
@@ -261,6 +265,21 @@ pub struct FaceMetrics {
     /// Below the baseline, positive.
     pub descender: i16,
     pub line_gap: i16,
+    /// GDI's line (`OS/2` `usWinAscent` and `usWinDescent`), both positive.
+    pub win_ascent: u16,
+    pub win_descent: u16,
+}
+
+/// The text stack a headless measurer stands in for: how it picks a face
+/// and what it adds up.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum TextStack {
+    /// Core Text and Pango: any instance of a variable face, `tnum`, pair
+    /// kerning, fractional advances, the typographic line.
+    Shaping,
+    /// GDI at 100% scale: static instances, no OpenType features and no
+    /// kerning, whole-pixel advances and line metrics, the Windows line.
+    Gdi,
 }
 
 /// One registered font file, read once at registration. Backends load it
@@ -314,9 +333,8 @@ impl FontFace {
         &self.face.names.typographic_family
     }
 
-    /// The legacy family (nameID 1), which GDI uses as the face name: a
-    /// static "Medium" instance is usually its own legacy family,
-    /// `Typable Sans Medium`.
+    /// The legacy family (nameID 1): a static "Medium" instance is usually
+    /// its own legacy family, `Typable Sans Medium`.
     pub fn legacy_family_name(&self) -> &str {
         &self.face.names.family
     }
@@ -369,6 +387,8 @@ impl FontFace {
             ascender: m.ascender,
             descender: m.descender,
             line_gap: m.line_gap,
+            win_ascent: m.win_ascent,
+            win_descent: m.win_descent,
         }
     }
 
@@ -377,53 +397,123 @@ impl FontFace {
         self.face.glyphs.glyph(c).is_some()
     }
 
-    /// The natural width of one line of `text` at `size` points: the
-    /// advances of its glyphs plus the font's pair kerning. A character the
-    /// face lacks takes the system font's average advance, as the native
-    /// stacks fall back to a system face for it. No other shaping.
-    pub fn line_width(&self, text: &str, size: f32) -> f32 {
-        let glyphs = &self.face.glyphs;
-        let scale = size / f32::from(self.face.metrics.units_per_em);
-        let mut units = 0i64;
-        let mut fallback = 0.0f32;
-        let mut previous: Option<u16> = None;
-        for c in text.chars() {
-            match glyphs.glyph(c) {
-                Some(g) => {
-                    if let Some(p) = previous {
-                        units += i64::from(glyphs.kerning(p, g));
-                    }
-                    units += i64::from(glyphs.advance(g));
-                    previous = Some(g);
-                }
-                None => {
-                    fallback += size * FALLBACK_ADVANCE;
-                    previous = None;
-                }
+    /// The weight this face draws `want` at, by an instance of its `wght`
+    /// axis when `instances` allows: CSS matches `want` against it.
+    fn weight_for(&self, want: u16, instances: Instances) -> u16 {
+        match self.weight_axis() {
+            Some((min, _, max)) if instances == Instances::Variable => {
+                f32::from(want).clamp(min, max).round() as u16
             }
+            _ => self.face.weight,
         }
-        units as f32 * scale + fallback
     }
 
-    /// One line's natural height at `size` points: ascender, descender and
-    /// line gap.
-    pub fn line_height(&self, size: f32) -> f32 {
+    /// The axis settings a text stack that draws variable instances gives
+    /// this face for text of `size` points at `weight`: (tag, value) for
+    /// each axis it sets. `wght` follows the weight and `opsz` (optical
+    /// size) the size, as CSS and Core Text have it; the other axes stay at
+    /// their defaults. Empty for a static face.
+    pub fn variations(&self, weight: FontWeight, size: f32) -> Vec<([u8; 4], f32)> {
+        self.face
+            .axes
+            .iter()
+            .filter_map(|axis| {
+                let value = match &axis.tag {
+                    b"wght" => f32::from(weight.0),
+                    b"opsz" => size,
+                    _ => return None,
+                };
+                Some((axis.tag, value.clamp(axis.min, axis.max)))
+            })
+            .collect()
+    }
+
+    /// The instance `style` draws, for [`Self::line_width_as`].
+    fn coordinates(&self, style: &TextStyle, stack: TextStack) -> Vec<f32> {
+        if stack == TextStack::Gdi || !self.is_variable() {
+            return Vec::new();
+        }
+        let set = self.variations(style.weight, style.size);
+        self.face.normalize(|axis| {
+            set.iter()
+                .find(|(tag, _)| *tag == axis.tag)
+                .map_or(axis.default, |&(_, value)| value)
+        })
+    }
+
+    /// The natural width of one line of `text` in `style`, as `stack` lays
+    /// it out: the advances of its glyphs plus the font's pair kerning. A
+    /// character the face lacks takes the system font's average advance, as
+    /// the native stacks fall back to a system face for it. No other
+    /// shaping.
+    fn line_width_as(
+        &self,
+        text: &str,
+        style: &TextStyle,
+        coords: &[f32],
+        stack: TextStack,
+    ) -> f32 {
+        let glyphs = &self.face.glyphs;
+        let upem = f32::from(self.face.metrics.units_per_em);
+        let fallback = style.size * FALLBACK_ADVANCE;
+        if stack == TextStack::Gdi {
+            // The em, and every advance, in whole pixels; GDI never kerns.
+            let scale = gdi_em(style.size) / upem;
+            return text
+                .chars()
+                .map(|c| match glyphs.glyph(c) {
+                    Some(g) => (f32::from(glyphs.advance(g)) * scale).round(),
+                    None => fallback,
+                })
+                .sum();
+        }
+        let tabular = style.figures == Figures::Tabular;
+        let scale = style.size / upem;
+        let mut units = 0.0f64;
+        let mut missing = 0u32;
+        let mut previous: Option<u16> = None;
+        for c in text.chars() {
+            let Some(mut g) = glyphs.glyph(c) else {
+                missing += 1;
+                previous = None;
+                continue;
+            };
+            if tabular {
+                g = glyphs.tabular(g);
+            }
+            if let Some(p) = previous {
+                units += f64::from(glyphs.kerning_at(p, g, coords));
+            }
+            units += f64::from(glyphs.advance_at(g, coords));
+            previous = Some(g);
+        }
+        units as f32 * scale + missing as f32 * fallback
+    }
+
+    /// One line's natural ascent, descent and gap at `size` points.
+    fn line_as(&self, size: f32, stack: TextStack) -> (f32, f32, f32) {
         let m = self.face.metrics;
-        let units = i32::from(m.ascender) + i32::from(m.descender) + i32::from(m.line_gap);
-        units as f32 * size / f32::from(m.units_per_em)
+        let upem = f32::from(m.units_per_em);
+        match stack {
+            TextStack::Gdi => {
+                let px = |units: u16| (f32::from(units) * gdi_em(size) / upem).round();
+                (px(m.win_ascent), px(m.win_descent), 0.0)
+            }
+            TextStack::Shaping => {
+                let points = |units: i16| f32::from(units) * size / upem;
+                (points(m.ascender), points(m.descender), points(m.line_gap))
+            }
+        }
     }
 
     /// The face's own metrics at `style`, for a measurer that measures
     /// with it ([`HeuristicMeasurer`](crate::HeuristicMeasurer) does).
-    pub fn font_metrics(&self, style: &TextStyle) -> FontMetrics {
-        let m = self.face.metrics;
-        let scale = style.size / f32::from(m.units_per_em);
-        let ascent = f32::from(m.ascender) * scale;
-        let descent = f32::from(m.descender) * scale;
-        let line = self.measure("", style, None).height;
+    pub(crate) fn font_metrics(&self, style: &TextStyle, stack: TextStack) -> FontMetrics {
+        let (ascent, descent, gap) = self.line_as(style.size, stack);
+        let line = self.measure("", style, None, stack).height;
         // A taller line puts its extra above the glyphs, as AppKit does; a
         // compressed one takes its cut from the ascent.
-        let ascent = (ascent + line - self.line_height(style.size)).clamp(0.0, line);
+        let ascent = (ascent + line - (ascent + descent + gap)).clamp(0.0, line);
         FontMetrics {
             ascent,
             descent,
@@ -435,13 +525,24 @@ impl FontFace {
     /// [`TextMeasurer::measure`](crate::TextMeasurer::measure): lines break
     /// at `\n`; with `max_width` words wrap greedily at spaces, never
     /// narrower than the longest word.
-    pub fn measure(&self, text: &str, style: &TextStyle, max_width: Option<f32>) -> Size {
-        let size = style.size;
-        let line_h = (self.line_height(size) * style.line_height.unwrap_or(1.0)).ceil();
+    pub(crate) fn measure(
+        &self,
+        text: &str,
+        style: &TextStyle,
+        max_width: Option<f32>,
+        stack: TextStack,
+    ) -> Size {
+        let (ascent, descent, gap) = self.line_as(style.size, stack);
+        let natural_line = (ascent + descent + gap) * style.line_height.unwrap_or(1.0);
+        let line_h = match stack {
+            TextStack::Shaping => natural_line.ceil(),
+            TextStack::Gdi => natural_line.round().max(1.0),
+        };
         if text.is_empty() {
             return Size::new(0.0, line_h);
         }
-        let width = |s: &str| self.line_width(s, size);
+        let coords = self.coordinates(style, stack);
+        let width = |s: &str| self.line_width_as(s, style, &coords, stack);
         let natural = text.lines().map(width).fold(0.0f32, f32::max);
         let lines = match max_width {
             Some(max) if natural > max => {
@@ -474,6 +575,11 @@ impl FontFace {
         };
         Size::new(natural.ceil(), (lines as f32 * line_h).ceil())
     }
+}
+
+/// GDI's em for text of `size` points at 100% scale: whole pixels.
+fn gdi_em(size: f32) -> f32 {
+    size.round().max(1.0)
 }
 
 /// The advance, in ems, of a character a registered face lacks: the
@@ -539,6 +645,14 @@ impl FontRegistration {
 /// family's id. Registering the same file under the same family again does
 /// nothing and succeeds.
 ///
+/// A family has one face for each weight (or, of a variable font, weight
+/// range), style (upright or italic) and figures. **The last registration
+/// wins:** another file for the same slot replaces the face there, its
+/// bytes are freed, and text drawn in it is drawn and laid out again.
+///
+/// The whole file is checked first; one that is damaged is an error and
+/// changes nothing.
+///
 /// Callable at any time, from any thread. The core picks a registration up
 /// at its next batch: it re-measures the text that uses the family and
 /// re-sends its font, so register from the UI thread (in
@@ -597,22 +711,34 @@ pub fn register(registration: FontRegistration) -> Result<FamilyId, FontError> {
     }
     let next = registry.next_face;
     registry.next_face += 1;
-    registry
-        .families
-        .entry(id)
-        .or_default()
-        .push(Arc::new(FontFace {
-            id: next,
-            family: id,
-            data,
-            path,
-            tabular,
-            face,
-        }));
+    let face = Arc::new(FontFace {
+        id: next,
+        family: id,
+        data,
+        path,
+        tabular,
+        face,
+    });
+    let faces = registry.families.entry(id).or_default();
+    let slot = face.slot();
+    faces.retain(|f| f.slot() != slot);
+    faces.push(face);
     // Bumped under the registry's lock, so the log stays in order.
     let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
     registry.log.push((generation, id));
     Ok(id)
+}
+
+impl FontFace {
+    /// What the face is in its family; one face is registered for each.
+    /// Weights are a static's `(w, w)` or the range of a `wght` axis.
+    fn slot(&self) -> ((u16, u16), bool, bool) {
+        let weights = match self.weight_axis() {
+            Some((min, _, max)) => (min.round() as u16, max.round() as u16),
+            None => (self.face.weight, self.face.weight),
+        };
+        (weights, self.face.italic, self.tabular)
+    }
 }
 
 /// Whether `name` has the word `Tnum` in it.
@@ -621,14 +747,15 @@ fn says_tnum(name: &str) -> bool {
         .any(|w| w.eq_ignore_ascii_case("tnum"))
 }
 
-/// Counts registrations: it changes whenever a face is added, so a cache
+/// Counts registrations: it changes whenever a face is added or replaced,
+/// so a cache
 /// keyed on family names (a backend's fonts, the core's measurements) can
 /// tell that a family may now draw differently.
 pub fn generation() -> u64 {
     GENERATION.load(Ordering::SeqCst)
 }
 
-/// The families that gained a face after generation `since`, and the
+/// The families that gained a face, or had one replaced, after generation `since`, and the
 /// generation now: what a cache taken at `since` must refresh.
 pub fn changed_since(since: u64) -> (u64, Vec<FamilyId>) {
     let registry = registry();
@@ -666,15 +793,27 @@ pub fn all_faces() -> Vec<Arc<FontFace>> {
     registry().families.values().flatten().cloned().collect()
 }
 
+/// The [`FontFace::id`]s registered now: what a backend that has loaded
+/// others can unload, as they were replaced.
+pub fn current_ids() -> HashSet<u64> {
+    registry()
+        .families
+        .values()
+        .flatten()
+        .map(|f| f.id)
+        .collect()
+}
+
 /// Which instances a text stack can draw.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[non_exhaustive]
 pub enum Instances {
     /// Any weight of a variable face (Core Text, Pango): a variable face
-    /// whose `wght` axis spans the weight is chosen first.
+    /// matches every weight its `wght` axis spans, and comes before a
+    /// static of the same weight.
     Variable,
-    /// Static instances only (GDI): the nearest static weight, and a
-    /// variable face only when the family has no static, at its default.
+    /// Static instances only (GDI): a variable face is used only when the
+    /// family has no static, at its default.
     Static,
 }
 
@@ -686,98 +825,66 @@ pub enum Instances {
 /// [`Figures::Tabular`], and is chosen then if the family has one.
 /// Otherwise the family's ordinary faces serve both, and a backend turns
 /// on their OpenType `tnum` feature for tabular figures.
-/// Among statics the weight is matched as CSS matches it: the exact
+/// The weight is matched as CSS matches it, on every backend: the exact
 /// weight, else for 400–500 the next heavier up to 500, then lighter, then
-/// heavier; below 400 lighter first; above 500 heavier first. Italic faces
-/// are skipped while an upright one exists (Aluminium has no italic yet).
+/// heavier; below 400 lighter first; above 500 heavier first.
+///
+/// An italic face is never chosen: Aluminium's text has no italic yet, and
+/// upright text must not come out slanted. A family of italic faces only
+/// draws in the system font.
 pub fn select_face(
     family: FamilyId,
     weight: FontWeight,
     figures: Figures,
     instances: Instances,
 ) -> Option<Arc<FontFace>> {
-    let all = faces(family);
-    if all.is_empty() {
-        return None;
-    }
-    let upright: Vec<&Arc<FontFace>> = {
-        let up: Vec<_> = all.iter().filter(|f| !f.is_italic()).collect();
-        if up.is_empty() {
-            all.iter().collect()
-        } else {
-            up
-        }
-    };
+    let mut pool = faces(family);
+    pool.retain(|f| !f.is_italic());
     // Only a static stack draws tabular figures from a face of their own;
-    // the others switch the `tnum` feature of the ordinary face.
-    let tabular = instances == Instances::Static
-        && figures == Figures::Tabular
-        && upright.iter().any(|f| f.tabular);
-    let pool: Vec<&Arc<FontFace>> = {
-        let p: Vec<_> = upright
-            .iter()
-            .copied()
-            .filter(|f| f.tabular == tabular)
-            .collect();
-        if p.is_empty() {
-            upright
-        } else {
-            p
-        }
-    };
-    let w = f32::from(weight.0.clamp(1, 1000));
-    if instances == Instances::Variable {
-        if let Some(face) = pool.iter().find(|f| {
-            f.weight_axis()
-                .is_some_and(|(min, _, max)| (min..=max).contains(&w))
-        }) {
-            return Some(Arc::clone(face));
-        }
+    // the others switch the `tnum` feature of the ordinary face. Either
+    // takes the other kind of face when it is all there is.
+    let tabular = instances == Instances::Static && figures == Figures::Tabular;
+    if pool.iter().any(|f| f.tabular == tabular) {
+        pool.retain(|f| f.tabular == tabular);
     }
-    let statics: Vec<&Arc<FontFace>> = pool.iter().copied().filter(|f| !f.is_variable()).collect();
-    let candidates = if statics.is_empty() { pool } else { statics };
-    nearest_weight(&candidates, weight.0.clamp(1, 1000)).map(Arc::clone)
+    if instances == Instances::Static && pool.iter().any(|f| !f.is_variable()) {
+        pool.retain(|f| !f.is_variable());
+    }
+    let want = weight.0.clamp(1, 1000);
+    // Of faces that match alike, a variable one, then the latest.
+    pool.into_iter().rev().min_by_key(|f| {
+        let has = f.weight_for(want, instances);
+        (css_weight_order(want, has), f.weight_axis().is_none())
+    })
 }
 
-/// The CSS font-matching choice of weight.
-fn nearest_weight<'a>(faces: &[&'a Arc<FontFace>], want: u16) -> Option<&'a Arc<FontFace>> {
-    let by = |pred: &dyn Fn(u16) -> bool, heavier_first: bool| {
-        let mut matching: Vec<&'a Arc<FontFace>> = faces
-            .iter()
-            .copied()
-            .filter(|f| pred(f.face.weight))
-            .collect();
-        matching.sort_by_key(|f| {
-            let d = i32::from(f.face.weight) - i32::from(want);
-            if heavier_first {
-                d
-            } else {
-                -d
-            }
-        });
-        matching.first().copied()
+/// CSS's font-matching order for weights: of the weights `has` of a
+/// family's faces, the one with the least key draws `want`.
+fn css_weight_order(want: u16, has: u16) -> (u8, u16) {
+    let distance = has.abs_diff(want);
+    let heavier = has > want;
+    let step = match want {
+        _ if distance == 0 => 0,
+        400..=500 if heavier && has <= 500 => 1,
+        400..=500 if !heavier => 2,
+        400..=500 => 3,
+        ..400 if !heavier => 1,
+        501.. if heavier => 1,
+        _ => 2,
     };
-    if let Some(exact) = faces.iter().copied().find(|f| f.face.weight == want) {
-        return Some(exact);
-    }
-    if (400..=500).contains(&want) {
-        by(&|w| w > want && w <= 500, true)
-            .or_else(|| by(&|w| w < want, false))
-            .or_else(|| by(&|w| w > 500, true))
-    } else if want < 400 {
-        by(&|w| w < want, false).or_else(|| by(&|w| w > want, true))
-    } else {
-        by(&|w| w > want, true).or_else(|| by(&|w| w < want, false))
-    }
+    (step, distance)
 }
 
-/// The face the headless measurer uses for `style`, when its family is a
-/// registered one: statics first, as their advances are the drawn ones
-/// (a variable face's other instances would need its `HVAR` deltas).
-pub(crate) fn measuring_face(style: &TextStyle) -> Option<Arc<FontFace>> {
+/// The face the headless measurer standing in for `stack` uses for
+/// `style`, when its family is a registered one: the one that stack draws.
+pub(crate) fn measuring_face(style: &TextStyle, stack: TextStack) -> Option<Arc<FontFace>> {
+    let instances = match stack {
+        TextStack::Shaping => Instances::Variable,
+        TextStack::Gdi => Instances::Static,
+    };
     match style.family {
         crate::protocol::FontFamily::Named(id) => {
-            select_face(id, style.weight, style.figures, Instances::Static)
+            select_face(id, style.weight, style.figures, instances)
         }
         _ => None,
     }
@@ -794,22 +901,22 @@ pub(crate) fn note_use(family: crate::protocol::FontFamily) {
         return;
     }
     let mut registry = registry();
-    if registry.families.get(&id).is_some_and(|f| !f.is_empty()) {
+    let faces = registry.families.get(&id).map_or(&[][..], Vec::as_slice);
+    if faces.iter().any(|f| !f.is_italic()) {
         return;
     }
+    let problem = if faces.is_empty() {
+        "is not registered"
+    } else {
+        "has only italic faces, which upright text never uses"
+    };
     if registry.warned.insert(id) {
         eprintln!(
-            "aluminium: font family \"{}\" is not registered; drawing it in the system font \
+            "aluminium: font family \"{}\" {problem}; drawing it in the system font \
              (reported once per family)",
             id.name()
         );
     }
-}
-
-/// Whether [`note_use`] has warned about `family` (tests).
-#[cfg(test)]
-pub(crate) fn warned(family: FamilyId) -> bool {
-    registry().warned.contains(&family)
 }
 
 #[cfg(test)]

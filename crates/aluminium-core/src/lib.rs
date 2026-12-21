@@ -52,12 +52,12 @@ pub use protocol::{
     AlertStyle, AlertSuppression, AnimationCurve, Appearance, ButtonRole, ButtonStyle,
     Capabilities, ColorValue, ControlSize, CornerRadii, CursorKind, DialogPresentation,
     Environment, Event, Figures, FileDialogKind, FileDialogOptions, FileDialogResult, FillRule,
-    FontFamily, FontMetrics, HeuristicMeasurer, ImageFit, Key, LineCap, LineJoin, Material,
-    MenuItemId, MenuRole, Modifiers, Mutation, NativeGeometry, NativeMenu, NativeMenuEntry,
-    NativeMenuItem, NativeParent, PathCommand, PointerButton, PointerEvent, PointerMask,
-    PointerPhase, Prop, Rect, Rgba, Shadow, ShapePath, Shortcut, Size, Stroke, SubmenuRole,
-    SystemColor, TextAlign, TextEdit, TextMeasurer, TextStyle, Truncation, WidgetId, WidgetKind,
-    WindowActivation, WindowAppearance, WindowBackground, WindowControls, WindowId,
+    FontFamily, FontMetrics, GdiHeuristicMeasurer, HeuristicMeasurer, ImageFit, Key, LineCap,
+    LineJoin, Material, MenuItemId, MenuRole, Modifiers, Mutation, NativeGeometry, NativeMenu,
+    NativeMenuEntry, NativeMenuItem, NativeParent, PathCommand, PointerButton, PointerEvent,
+    PointerMask, PointerPhase, Prop, Rect, Rgba, Shadow, ShapePath, Shortcut, Size, Stroke,
+    SubmenuRole, SystemColor, TextAlign, TextEdit, TextMeasurer, TextStyle, Truncation, WidgetId,
+    WidgetKind, WindowActivation, WindowAppearance, WindowBackground, WindowControls, WindowId,
     WindowPlacement,
 };
 pub use reactive::{batch, effect, memo, on_cleanup, signal, untrack, Memo, Signal};

@@ -1463,13 +1463,6 @@ impl Tree {
         }
     }
 
-    /// Re-derive what every node took from the metrics and the measurer
-    /// when it was created: its taffy style (control insets, the scroll
-    /// gutter) and its default text size. Called when a backend installs
-    /// new ones, so nodes prepared earlier (an ops client's first batch, sent
-    /// before `run`) or laid out under the old ones (a theme change after
-    /// `init`) follow. Every window is re-measured; the next layout moves
-    /// what changed, with `SetFrame` only.
     /// Pick up font registrations made since the last layout
     /// ([`crate::fonts`]): every widget whose font is a family that gained
     /// a face is measured again, and gets its `FontFamily` sent again so
@@ -1511,6 +1504,13 @@ impl Tree {
         }
     }
 
+    /// Re-derive what every node took from the metrics and the measurer
+    /// when it was created: its taffy style (control insets, the scroll
+    /// gutter) and its default text size. Called when a backend installs
+    /// new ones, so nodes prepared earlier (an ops client's first batch, sent
+    /// before `run`) or laid out under the old ones (a theme change after
+    /// `init`) follow. Every window is re-measured; the next layout moves
+    /// what changed, with `SetFrame` only.
     pub(crate) fn refresh_metrics(&mut self) {
         let keys: Vec<LKey> = self.nodes.keys().collect();
         for key in keys {
