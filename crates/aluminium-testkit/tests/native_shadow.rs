@@ -629,6 +629,7 @@ mod native {
                     if now.size.0 > 0 && nested.is_none() {
                         nested = Some(step.run());
                         let _ = sent.send((nested, platform::shown()));
+                        platform::laid_out();
                     }
                     log(Entry::Run(now));
                 },
@@ -709,40 +710,81 @@ mod native {
         #[cfg(target_os = "macos")]
         mod platform {
             use super::{entries, log, runs, Entry, Now};
-            use block2::RcBlock;
             use objc2::rc::Retained;
-            use objc2::MainThreadMarker;
-            use objc2_app_kit::{NSApplication, NSScrollView, NSView, NSWindow};
-            use objc2_core_foundation::{
-                kCFRunLoopCommonModes, kCFRunLoopDefaultMode, CFRunLoop, CFRunLoopActivity,
-                CFRunLoopObserver,
+            use objc2::{define_class, msg_send, sel, MainThreadMarker, MainThreadOnly};
+            use objc2_app_kit::{
+                NSApplication, NSScrollView, NSView, NSViewBoundsDidChangeNotification,
+                NSViewFrameDidChangeNotification, NSWindow,
             };
-            use objc2_foundation::NSPoint;
+            use objc2_foundation::{
+                NSDate, NSDefaultRunLoopMode, NSNotification, NSNotificationCenter, NSPoint,
+                NSRect, NSRunLoop, NSSize,
+            };
 
-            /// Core Animation commits, and with it AppKit draws, in an
-            /// observer of order 2,000,000 as the main loop is about to
-            /// wait: this one is right before it.
-            pub fn watch_paints() -> Result<(), String> {
-                let paint = RcBlock::new(|_: *mut CFRunLoopObserver, _: CFRunLoopActivity| {
-                    if shown() {
+            define_class!(
+                /// Content of the window that AppKit draws again whenever the
+                /// clip view moves or changes size, as rows on screen are,
+                /// and that logs each draw.
+                #[unsafe(super = NSView)]
+                #[thread_kind = MainThreadOnly]
+                #[name = "RowStepPaintProbe"]
+                struct PaintProbe;
+
+                impl PaintProbe {
+                    #[unsafe(method(drawRect:))]
+                    fn draw_rect(&self, _dirty: NSRect) {
                         log(Entry::Paint(now()));
                     }
-                });
-                // SAFETY: the observer copies the block, which only the main
-                // thread calls, and the mode is an immutable constant.
-                unsafe {
-                    let observer = CFRunLoopObserver::with_handler(
-                        None,
-                        CFRunLoopActivity::BeforeWaiting.0,
-                        true,
-                        1_999_999,
-                        Some(&paint),
-                    )
-                    .ok_or("no run-loop observer")?;
-                    let main = CFRunLoop::main().ok_or("no main run loop")?;
-                    main.add_observer(Some(&observer), kCFRunLoopCommonModes);
+
+                    /// The pointer goes through to what is under it.
+                    #[unsafe(method(hitTest:))]
+                    fn hit_test(&self, _point: NSPoint) -> *mut NSView {
+                        std::ptr::null_mut()
+                    }
+
+                    #[unsafe(method(clipChanged:))]
+                    fn clip_changed(&self, _: &NSNotification) {
+                        self.setNeedsDisplay(true);
+                    }
                 }
+            );
+
+            /// AppKit's own `drawRect:` is the paint. The probe goes into the
+            /// window with the first run that sees it laid out
+            /// ([`laid_out`]).
+            pub fn watch_paints() -> Result<(), String> {
                 Ok(())
+            }
+
+            /// The window is laid out and not on screen yet.
+            pub fn laid_out() {
+                let mtm = MainThreadMarker::new().expect("the main thread");
+                let content = window().and_then(|w| w.contentView()).expect("content");
+                let clip = scroll().expect("a scroll view").contentView();
+                let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(8.0, 8.0));
+                // SAFETY: `NSView`'s designated initializer; the class has no
+                // ivars to set.
+                let probe: Retained<PaintProbe> =
+                    unsafe { msg_send![PaintProbe::alloc(mtm), initWithFrame: frame] };
+                content.addSubview(&probe);
+                clip.setPostsBoundsChangedNotifications(true);
+                clip.setPostsFrameChangedNotifications(true);
+                // SAFETY: the selector is defined on `PaintProbe` and takes
+                // the notification; the centre drops the observer when it
+                // deallocates, and the names are immutable constants.
+                unsafe {
+                    for name in [
+                        NSViewBoundsDidChangeNotification,
+                        NSViewFrameDidChangeNotification,
+                    ] {
+                        NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
+                            &probe,
+                            sel!(clipChanged:),
+                            Some(name),
+                            Some(&clip),
+                        );
+                    }
+                }
             }
 
             fn window() -> Option<Retained<NSWindow>> {
@@ -807,14 +849,27 @@ mod native {
                     return Err("a resized clip view did not run the step".into());
                 }
                 let from = entries(0).len();
-                // SAFETY: an immutable constant.
-                let mode = unsafe { kCFRunLoopDefaultMode };
-                CFRunLoop::run_in_mode(mode, 0.05, false);
-                let turn = entries(from);
-                if !matches!(turn.first(), Some(Entry::Run(_))) {
-                    return Err(format!("the loop drew before the step: {turn:?}"));
+                // The resize left the probe to be drawn: turn the loop until
+                // AppKit has.
+                let painted = |turn: &[Entry]| {
+                    let paint = |e: &Entry| matches!(e, Entry::Paint(_));
+                    turn.iter().position(paint)
+                };
+                for _ in 0..40 {
+                    let until = NSDate::dateWithTimeIntervalSinceNow(0.05);
+                    // SAFETY: an immutable constant.
+                    let mode = unsafe { NSDefaultRunLoopMode };
+                    NSRunLoop::currentRunLoop().runMode_beforeDate(mode, &until);
+                    if painted(&entries(from)).is_some() {
+                        break;
+                    }
                 }
-                Ok(())
+                let turn = entries(from);
+                match painted(&turn) {
+                    None => Err("the loop never drew the resized content".into()),
+                    Some(0) => Err(format!("the loop drew before the step: {turn:?}")),
+                    Some(_) => Ok(()),
+                }
             }
         }
 
@@ -875,6 +930,9 @@ mod native {
                     ours.then(|| scroll_in(&w)).flatten()
                 })
             }
+
+            /// Watched since [`watch_paints`].
+            pub fn laid_out() {}
 
             pub fn shown() -> bool {
                 PAINTED.with(Cell::get)
@@ -1017,6 +1075,9 @@ mod native {
                 }
                 MARKER.with(Cell::get)
             }
+
+            /// Watched since [`watch_paints`].
+            pub fn laid_out() {}
 
             pub fn shown() -> bool {
                 // SAFETY: a plain query.

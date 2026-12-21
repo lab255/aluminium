@@ -83,12 +83,6 @@ harness = false
 # criterion's JSON estimates, not its charts.
 criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
 
-# The run-loop observer that marks AppKit's paints (`tests/native_shadow.rs`);
-# both are already in the tree through aluminium-macos.
-[target.'cfg(target_os = "macos")'.dev-dependencies]
-block2 = { workspace = true }
-objc2-core-foundation = { workspace = true, features = ["CFRunLoop", "block2"] }
-
 # Reconcile and layout of a 1,000-row list; CI compares them with the base
 # branch (.github/scripts/bench-compare.sh).
 [[bench]]
