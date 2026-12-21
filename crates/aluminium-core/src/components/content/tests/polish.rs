@@ -168,10 +168,13 @@ pub(super) fn spacing_on_scale(ui: &HeadlessUi, theme: &Theme) -> Result<(), Str
         let (f, outer) = (visible(ui, *id), visible(ui, container));
         let leading = f.x - outer.x;
         let trailing = (outer.x + outer.width) - (f.x + f.width);
-        // Beside a row's icon (its own, or one whose column its row keeps),
-        // the leading inset is the icon's and this is the gap after it.
+        // Beside a row's icon (its own, or one whose column its section
+        // keeps for every row), the leading inset is the icon's and this
+        // is the gap after it. Another section's icon keeps no room here.
+        let section = section_around(ui, container, theme.layout.row_gap);
         let beside_icon = icons
             .iter()
+            .filter(|i| i.y >= section.y && i.y + i.height <= section.y + section.height)
             .any(|i| on_scale(f.x - (i.x + i.width), &scale));
         if !beside_icon && !on_scale(leading, &scale) && !on_scale(trailing, &scale) {
             failures.push(format!(
@@ -230,6 +233,42 @@ fn enclosing(ui: &HeadlessUi, tagged: &[WidgetId], id: WidgetId) -> Option<Widge
         })
         .min_by(|(_, a), (_, b)| (a.width * a.height).total_cmp(&(b.width * b.height)))
         .map(|(c, _)| c)
+}
+
+/// The part of the window a form section's rows take, given the surface one
+/// of them is on: its group, or in a design that gives each row a card, the
+/// cards that follow each other a row gap apart.
+fn section_around(ui: &HeadlessUi, container: WidgetId, row_gap: f32) -> Rect {
+    let mut section = ui.absolute_frame(container);
+    let cards: Vec<Rect> = super::tagged(ui, tags::FORM_CARD)
+        .into_iter()
+        .map(|id| ui.absolute_frame(id))
+        .filter(|c| c.x == section.x && c.width == section.width)
+        .collect();
+    if ui.core().polish_tag(container) != Some(tags::FORM_CARD) {
+        return section;
+    }
+    // In order, so one pass each way finds them all.
+    let by_y = |a: &&Rect, b: &&Rect| a.y.total_cmp(&b.y);
+    let mut down: Vec<&Rect> = cards.iter().collect();
+    down.sort_by(by_y);
+    for c in down.iter().filter(|c| c.y > section.y).collect::<Vec<_>>() {
+        if c.y - (section.y + section.height) <= row_gap + EPSILON {
+            section.height = c.y + c.height - section.y;
+        }
+    }
+    for c in down
+        .iter()
+        .rev()
+        .filter(|c| c.y < section.y)
+        .collect::<Vec<_>>()
+    {
+        if section.y - (c.y + c.height) <= row_gap + EPSILON {
+            section.height += section.y - c.y;
+            section.y = c.y;
+        }
+    }
+    section
 }
 
 /// How a form lays out its labels, for [`form_columns_align`].
@@ -444,6 +483,39 @@ fn an_off_scale_gap_fails_spacing_on_scale() {
             .into()
     });
     assert!(spacing_on_scale(&off, &theme).is_err());
+}
+
+/// A label out of line by an icon's room fails `spacing_on_scale` in a
+/// section without icons, whatever icons another section of the form has:
+/// only the section that reserves the column has the room.
+#[test]
+fn another_sections_icon_excuses_no_inset() {
+    use crate::components::content::{Field, Form, Section};
+    use crate::protocol::Icon;
+    use crate::view::TextInput;
+    for (name, theme) in super::IDIOMS {
+        let t = theme();
+        let mut ui = run(t.clone(), 480.0, 600.0, || {
+            Form::new()
+                .style(crate::theme::FormStyle::Grouped)
+                .section(
+                    Section::new("With")
+                        .field(Field::new("Name", TextInput::new).icon(Icon::User))
+                        .field(Field::new("Email", TextInput::new)),
+                )
+                .section(Section::new("Without").field(Field::new("Phone", TextInput::new)))
+                .into()
+        });
+        spacing_on_scale(&ui, &t).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let x = |ui: &HeadlessUi, text| ui.absolute_frame(super::visible_text(ui, text)).x;
+        let room = x(&ui, "Name") - x(&ui, "Phone");
+        assert_eq!(x(&ui, "Email"), x(&ui, "Name"), "{name}: one column");
+        assert!(room > 0.0, "{name}");
+        let phone = super::visible_text(&ui, "Phone");
+        ui.widgets.get_mut(&phone).unwrap().frame.x += room;
+        let error = spacing_on_scale(&ui, &t).expect_err(name);
+        assert!(error.contains("insets"), "{name}: {error}");
+    }
 }
 
 /// A label squeezed below its text width fails `no_clipped_text`.
