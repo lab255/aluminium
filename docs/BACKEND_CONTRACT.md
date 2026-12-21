@@ -1139,9 +1139,45 @@ A backend that draws menus follows these rules besides:
   ends it does nothing else, neither by its repeats nor by its release.
 
 **Win32** draws context menus, status item menus and the overflow menu
-(`drawn_menu.rs`), as WinUI's `MenuFlyout` with the default theme. Native
-ones stay available by each of the four overrides. **Not yet:** the menu
-bar's menus are native there even where the core sends `Drawn`.
+(`drawn_menu.rs`), as WinUI's `MenuFlyout` with the default theme, and the
+menu bar (`drawn_menu_bar.rs`) as WinUI's `MenuBar`. Native ones stay
+available by each of the four overrides.
+
+A drawn menu bar follows these rules besides:
+
+* **The bar decides the strip.** The strip of titles is drawn or native by
+  the bar's resolved presentation (`MenuBar::presentation`, else the app's);
+  it is never half of each. In a **native** bar every menu is native, also
+  one that asks for `Drawn`: Windows opens them itself. In a **drawn** bar a
+  menu that asks for `Native` keeps its drawn title and opens as a native
+  popup under it; moving to a neighbouring title, with Left, Right or the
+  pointer, ends that popup and opens the neighbour.
+* **One row.** The strip is one row high at the top of the client area,
+  above the command bar, and never wraps. Titles that do not fit go, in
+  order, into a "…" menu at its end, each as a submenu there; Alt and a
+  title's letter still opens it. The bar never raises the window's minimum
+  width: at the narrowest only "…" is left.
+* **The content keeps its size** when the bar comes, goes, or changes
+  between drawn and native: the window grows or shrinks by the bar's height
+  instead, as it does for a native bar.
+* **The keyboard.** Alt or F10 alone goes to the bar, with its first title
+  highlighted, and again leaves it; Escape leaves it too. Leaving, or a
+  click elsewhere, gives the keyboard focus back to the control that had
+  it, a web page included. Alt and a letter opens that title's menu; Left
+  and Right move between titles, and from an open menu to the neighbour's;
+  Down, Return and Space open; Escape in a menu goes back to its title.
+  Alt+Space still opens the window's system menu; AltGr and Alt+Tab do
+  nothing to the bar.
+* **The pointer.** A press on a title opens its menu and a press on the open
+  title closes it; press, drag and release on an item chooses it; while a
+  menu is open, moving over another title opens that one instead.
+* **Changes wait.** A `SetMenuBar` that arrives while one of its menus is
+  open is applied once that menu has closed and its choice is reported, as
+  for a native bar.
+* **Alerts.** While an alert blocks the window, its strip takes no press,
+  key or UI Automation action, and opens no menu.
+* **Assistive technology** finds a menu bar with one menu item per title
+  (its access key, ExpandCollapse), and hears menu mode start and end.
 
 ### Roles
 
@@ -2534,7 +2570,7 @@ nothing; the headless reference records each message in
 | `overlay_scroll_bars` | `ScrollBars::Overlay`: a bar over the content's edge that takes no room. Without it `Overlay` shows as `Auto`. |
 | `classic_scroll_bars` | `ScrollBars::Classic`: a bar in a gutter the layout reserves (`scrollbar_inset_for`). Without it `Classic` shows as `Auto`. |
 | `text_area_scroll_bars_after_creation` | A `TextArea`'s `ScrollBars` changed after it is created takes effect. Without it (Win32) a text area keeps the presentation it was created with. `Capabilities::honours_scroll_bars` answers for one presentation. |
-| `drawn_menus` | `MenuPresentation::Drawn` on menus and a toolbar's `overflow` ([How a menu is drawn](#how-a-menu-is-drawn)). Win32 has it. |
+| `drawn_menus` | `MenuPresentation::Drawn` on menus, the menu bar and a toolbar's `overflow` ([How a menu is drawn](#how-a-menu-is-drawn)). Win32 has it. |
 | `modal_surfaces` | `Prop::Modal`: key equivalents and button roles stay inside the topmost modal surface (keyboard dispatch). |
 | `borderless_text` | `Prop::Borderless` on `TextInput`, `SecureInput` and `TextArea` (see **Borderless text** above). Without it the editor keeps its frame. |
 
