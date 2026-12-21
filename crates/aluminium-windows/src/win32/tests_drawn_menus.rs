@@ -209,9 +209,19 @@ fn launch() -> (Win32TestDriver, Log) {
     (driver, log)
 }
 
+/// [`raise`] window 1, and leave its menus to the user, as in an app: a
+/// test driver's session dismisses each menu it has no armed answer for.
+fn to_front(driver: &mut Win32TestDriver) {
+    let shared = driver.session().shared.clone();
+    *shared.context_responses.borrow_mut() = None;
+    *shared.bar_menu_responses.borrow_mut() = None;
+    shared.appliance.tray.borrow_mut().responses = None;
+    raise(driver);
+}
+
 /// Window 1 in the foreground, where the keyboard's input goes, and over
 /// every other window, where the pointer's does.
-fn to_front(driver: &mut Win32TestDriver) {
+fn raise(driver: &mut Win32TestDriver) {
     let hwnd = driver.window_hwnd(W).unwrap();
     super::driver_front::bring_to_front(hwnd);
     until(driver, "the window is in front", |_| foreground() == hwnd);
@@ -1178,7 +1188,7 @@ fn each_menu_is_drawn_or_native_as_the_overrides_say() {
                     }),
                 ),
         );
-        to_front(&mut driver);
+        raise(&mut driver);
         let case = (of_app, of_bar, of_menu, of_overflow);
         let seen = Arc::new(Mutex::new(Vec::new()));
         let watch = || {
@@ -1203,7 +1213,7 @@ fn each_menu_is_drawn_or_native_as_the_overrides_say() {
         driver.pump(SETTLE);
         assert_eq!(take(), [menus], "status menu, {case:?}");
 
-        to_front(&mut driver);
+        raise(&mut driver);
         watch();
         driver.respond_to_next_toolbar_overflow(None);
         driver
@@ -1213,7 +1223,9 @@ fn each_menu_is_drawn_or_native_as_the_overrides_say() {
         assert_eq!(take(), [overflow], "overflow, {case:?}");
 
         watch();
-        super::driver::answer_context_menu(None);
+        // Chosen from: one Escape would leave the bar itself waiting for a
+        // key, with the menu gone.
+        super::driver::answer_context_menu(Some(vec!["New".into()]));
         post_alt(&driver, 'f');
         driver.pump(SETTLE * 2);
         assert_eq!(take(), [NATIVE], "menu bar, {case:?}");
@@ -1659,30 +1671,35 @@ fn a_thousand_menus_leave_nothing_behind() {
     let hwnd = row(&driver);
     let at = area_of(hwnd);
     let point = LPARAM(((at.y as isize + 6) << 16) | (at.x as isize + 6));
+    // Until `n` levels are open, one message at a time: waiting for an idle
+    // queue would take minutes for a thousand menus.
+    let levels = |driver: &mut Win32TestDriver, n: usize| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while shown(driver).len() != n {
+            assert!(Instant::now() < deadline, "never {n} levels");
+            driver.pump(Duration::ZERO);
+        }
+    };
     let mut open_and_close = |times: usize| {
         for _ in 0..times {
             // Queued like the user's own, and taken by the same loop: Down
             // three times is More, Right opens it, Escape twice closes both.
-            // SAFETY: posts to a live window of this thread.
-            unsafe {
-                let post = |msg, w: usize, l| {
-                    PostMessageW(Some(hwnd), msg, WPARAM(w), l).unwrap();
-                };
-                post(WM_CONTEXTMENU, hwnd.0 as usize, point);
-                driver.pump(Duration::from_millis(50));
-                assert_eq!(shown(&driver).len(), 1);
-                for vk in [VK_DOWN, VK_DOWN, VK_DOWN, VK_RIGHT] {
-                    post(WM_KEYDOWN, vk.0.into(), LPARAM(1));
-                }
-                driver.pump(Duration::from_millis(50));
-                assert_eq!(shown(&driver).len(), 2);
-                for vk in [VK_ESCAPE, VK_ESCAPE] {
-                    post(WM_KEYDOWN, vk.0.into(), LPARAM(1));
-                }
-                driver.pump(Duration::from_millis(50));
-                assert!(shown(&driver).is_empty());
+            let post = |msg, w: usize, l| {
+                // SAFETY: a post to a live window of this thread.
+                unsafe { PostMessageW(Some(hwnd), msg, WPARAM(w), l) }.unwrap();
+            };
+            post(WM_CONTEXTMENU, hwnd.0 as usize, point);
+            levels(&mut driver, 1);
+            for vk in [VK_DOWN, VK_DOWN, VK_DOWN, VK_RIGHT] {
+                post(WM_KEYDOWN, vk.0.into(), LPARAM(1));
             }
+            levels(&mut driver, 2);
+            for vk in [VK_ESCAPE, VK_ESCAPE] {
+                post(WM_KEYDOWN, vk.0.into(), LPARAM(1));
+            }
+            levels(&mut driver, 0);
         }
+        driver.run_for(Duration::from_millis(50));
         driver.take_events();
     };
     // What the first ones cache (fonts, the UI Automation library) stays.
