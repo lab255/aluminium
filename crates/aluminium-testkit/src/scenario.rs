@@ -583,9 +583,8 @@ pub enum Step {
     ExpectCellText { target: Locator, text: String },
     /// Click the row of the located list whose key is `key`, with
     /// `modifiers`: a logical-row operation (`WAVE6.md` §3.9) that runs on
-    /// the composed `List` and on a native table alike. A row's key here is
-    /// its title, the one name of a row both lists show
-    /// ([`crate::logical_rows`]).
+    /// the composed `List` and on a native table alike. A row's key is its
+    /// test identifier ([`crate::logical_rows`]).
     ClickRow {
         list: Locator,
         key: String,

@@ -4,13 +4,15 @@
 //! core puts, no widget per row). Shared behaviour tests name rows by key
 //! and never by widget, so one test runs on both lists.
 //!
-//! A row's key is its title: on the composed list, the row's accessible
-//! name up to its first `", "` (a subtitle read with the name follows it);
-//! on a table, the first cell's title. App keys never reach the tree, and
-//! the title is the one name both lists show.
+//! A row's key is its test identifier, the one stable name an app gives a
+//! row that reaches the platform on both lists: `ListRow::test_id` on the
+//! composed list, `TableRow::identifier` on a table. A title is never a
+//! key: two rows may show the same one, and it changes with the row's
+//! content.
 
 use crate::scenario::{Input, PointerPress, ScenarioTarget};
 use crate::tree::Tree;
+use aluminium_core::inspect::TableRowSnapshot;
 use aluminium_core::{Modifiers, PointerButton, WidgetId, WidgetKind};
 
 /// What a row shows: whether it is selected and whether it can be.
@@ -38,7 +40,9 @@ impl RowState {
 /// One row of a composed list, as the tree shows it.
 struct ComposedRow {
     id: WidgetId,
-    key: String,
+    /// Its test identifier, if the app gave it one.
+    key: Option<String>,
+    name: String,
     enabled: bool,
 }
 
@@ -62,14 +66,11 @@ fn composed_rows(tree: &Tree, list: WidgetId) -> Vec<ComposedRow> {
     tree.in_order()
         .into_iter()
         .filter(|n| n.a11y_label.is_some() && named_ancestor(n.id) == Some(list))
-        .map(|n| {
-            let name = n.a11y_label.clone().unwrap_or_default();
-            let key = name.split(", ").next().unwrap_or_default().to_string();
-            ComposedRow {
-                id: n.id,
-                key,
-                enabled: n.state.as_ref().is_some_and(|s| s.enabled),
-            }
+        .map(|n| ComposedRow {
+            id: n.id,
+            key: n.test_id.clone(),
+            name: n.a11y_label.clone().unwrap_or_default(),
+            enabled: n.state.as_ref().is_some_and(|s| s.enabled),
         })
         .collect()
 }
@@ -79,29 +80,45 @@ fn is_table(tree: &Tree, list: WidgetId) -> Result<bool, String> {
     Ok(node.state.as_ref().map(|s| s.kind) == Some(WidgetKind::Table))
 }
 
-/// The index of table row `key` among the rows the table holds. A table
-/// only knows the rows it holds: scroll a far row into view first.
-fn table_index(target: &dyn ScenarioTarget, list: WidgetId, key: &str) -> Result<u32, String> {
-    let rows = target.table_rows(list)?;
-    let mut hits = rows.iter().filter(|r| r.title == key);
+/// Table row `key`, among the rows the table holds. A table only knows the
+/// rows it holds: scroll a far row into view first.
+fn table_row(
+    target: &dyn ScenarioTarget,
+    list: WidgetId,
+    key: &str,
+) -> Result<TableRowSnapshot, String> {
+    let mut hits = target
+        .table_rows(list)?
+        .into_iter()
+        .filter(|r| r.identifier == key);
     let hit = hits
         .next()
         .ok_or_else(|| format!("table {list} holds no row {key:?}"))?;
     if hits.next().is_some() {
-        return Err(format!("table {list} holds two rows titled {key:?}"));
+        return Err(format!("table {list} holds two rows with the key {key:?}"));
     }
-    Ok(hit.index)
+    Ok(hit)
+}
+
+/// The key of a row an operation has to name.
+fn key_of(list: WidgetId, name: &str, key: Option<&str>) -> Result<String, String> {
+    match key {
+        Some(key) if !key.is_empty() => Ok(key.to_string()),
+        _ => Err(format!(
+            "row {name:?} of {list} has no test identifier to name it by"
+        )),
+    }
 }
 
 fn composed_row(tree: &Tree, list: WidgetId, key: &str) -> Result<ComposedRow, String> {
     let mut hits = composed_rows(tree, list)
         .into_iter()
-        .filter(|r| r.key == key);
+        .filter(|r| r.key.as_deref() == Some(key));
     let hit = hits
         .next()
         .ok_or_else(|| format!("list {list} has no row {key:?}"))?;
     if hits.next().is_some() {
-        return Err(format!("list {list} has two rows titled {key:?}"));
+        return Err(format!("list {list} has two rows with the key {key:?}"));
     }
     Ok(hit)
 }
@@ -115,7 +132,7 @@ pub fn click_row(
 ) -> Result<(), String> {
     let tree = target.tree();
     if is_table(&tree, list)? {
-        let index = table_index(target, list, key)?;
+        let index = table_row(target, list, key)?.index;
         return target.click_table_row(list, index, modifiers);
     }
     let row = composed_row(&tree, list, key)?;
@@ -144,13 +161,11 @@ pub fn row_state(
 ) -> Result<RowState, String> {
     let tree = target.tree();
     if is_table(&tree, list)? {
-        let index = table_index(target, list, key)?;
+        let row = table_row(target, list, key)?;
         let selection = target.table_selection(list)?;
-        // A table's disabled rows come from the rows core's `row_info`
-        // (W6-B); the reference has no readback for them yet.
         return Ok(RowState {
-            selected: selection.ranges.iter().any(|r| r.contains(index)),
-            enabled: true,
+            selected: selection.ranges.iter().any(|r| r.contains(row.index)),
+            enabled: row.enabled,
         });
     }
     let row = composed_row(&tree, list, key)?;
@@ -171,12 +186,10 @@ pub fn rows_in_view(target: &dyn ScenarioTarget, list: WidgetId) -> Result<Vec<S
         return shown
             .iter()
             .map(|index| {
-                rows.iter()
-                    .find(|r| r.index == *index)
-                    .map(|r| r.title.clone())
-                    .ok_or_else(|| {
-                        format!("table {list} shows row {index}, which it does not hold")
-                    })
+                let row = rows.iter().find(|r| r.index == *index).ok_or_else(|| {
+                    format!("table {list} shows row {index}, which it does not hold")
+                })?;
+                key_of(list, &row.title, Some(&row.identifier))
             })
             .collect();
     }
@@ -191,7 +204,7 @@ pub fn rows_in_view(target: &dyn ScenarioTarget, list: WidgetId) -> Result<Vec<S
             && frame.y + frame.height > bounds.y
             && frame.height > 0.0;
         if meets {
-            keys.push(row.key);
+            keys.push(key_of(list, &row.name, row.key.as_deref())?);
         }
     }
     Ok(keys)

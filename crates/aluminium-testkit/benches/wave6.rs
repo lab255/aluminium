@@ -17,7 +17,7 @@ use aluminium_core::headless::HeadlessUi;
 use aluminium_core::protocol::*;
 use aluminium_core::rows::selection::SelectionModel;
 use aluminium_core::rows::EditLog;
-use aluminium_core::runtime::WidgetOwner;
+use aluminium_core::runtime::{OwnerReply, WidgetOwner};
 use aluminium_core::{App, Column, Window};
 use criterion::{criterion_group, criterion_main, Criterion};
 use std::cell::RefCell;
@@ -56,7 +56,13 @@ fn row(index: u32) -> TableRow {
 }
 
 impl WidgetOwner for Owner {
-    fn event(&self, event: Event) -> Vec<Mutation> {
+    fn event(&self, event: Event) -> OwnerReply {
+        self.reply(event).into()
+    }
+}
+
+impl Owner {
+    fn reply(&self, event: Event) -> Vec<Mutation> {
         let mut m = self.0.borrow_mut();
         let Event::RowsVisible { rows, .. } = event else {
             return Vec::new();

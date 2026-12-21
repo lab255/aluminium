@@ -5,7 +5,7 @@
 
 use aluminium_core::components::{List, ListRow};
 use aluminium_core::protocol::*;
-use aluminium_core::runtime::WidgetOwner;
+use aluminium_core::runtime::{OwnerReply, WidgetOwner};
 use aluminium_core::{signal, App, Column, Window};
 use aluminium_testkit::logical_rows::RowState;
 use aluminium_testkit::scenario::{run, Locator, Scenario, Step};
@@ -21,24 +21,35 @@ const WINDOW: WindowId = WindowId(1);
 struct StandIn {
     table: WidgetId,
     titles: Vec<String>,
+    /// The index of a row that is disabled.
+    disabled: Option<u32>,
     held: BTreeSet<u32>,
 }
 
 impl StandIn {
     fn row(&self, index: u32) -> TableRow {
-        TableRow::new(
+        let mut row = TableRow::new(
             RowId(index as u64 + 1),
             index,
             24.0,
             vec![TableCell::text(self.titles[index as usize].clone())],
-        )
+        );
+        row.identifier = format!("key {index}");
+        row.enabled = self.disabled != Some(index);
+        row
     }
 }
 
 struct Owner(Rc<RefCell<StandIn>>);
 
 impl WidgetOwner for Owner {
-    fn event(&self, event: Event) -> Vec<Mutation> {
+    fn event(&self, event: Event) -> OwnerReply {
+        self.reply(event).into()
+    }
+}
+
+impl Owner {
+    fn reply(&self, event: Event) -> Vec<Mutation> {
         let mut m = self.0.borrow_mut();
         match event {
             Event::RowsVisible { rows, .. } => {
@@ -83,16 +94,22 @@ impl WidgetOwner for Owner {
     }
 }
 
-/// A headless target with a 1,000-row table titled `row N`, 240pt tall,
-/// mounted as its rows core would.
+/// A headless target with a 1,000-row table titled `row N` with the keys
+/// `key N`, 240pt tall, mounted as its rows core would.
 fn table_target() -> (HeadlessTarget, WidgetId) {
+    table_target_of((0..1000).map(|i| format!("row {i}")).collect(), None)
+}
+
+fn table_target_of(titles: Vec<String>, disabled: Option<u32>) -> (HeadlessTarget, WidgetId) {
+    let count = titles.len() as u32;
     let mut target = HeadlessTarget::new(
         App::new().window(Window::new("t", || Column::new().into()).size(400.0, 400.0)),
     );
     let table = target.ui.core().reserve_widget_id();
     let core = Rc::new(RefCell::new(StandIn {
         table,
-        titles: (0..1000).map(|i| format!("row {i}")).collect(),
+        titles,
+        disabled,
         held: BTreeSet::new(),
     }));
     target
@@ -113,7 +130,7 @@ fn table_target() -> (HeadlessTarget, WidgetId) {
             id: table,
             revision: 1,
             edit: RowEdit::Reset {
-                count: 1000,
+                count,
                 held: Vec::new(),
             },
             anchor: AnchorRule::Start,
@@ -158,12 +175,12 @@ fn table_steps_read_rows_frames_and_the_selection_and_scroll() {
         },
         Step::ClickRow {
             list: at.clone(),
-            key: "row 502".into(),
+            key: "key 502".into(),
             modifiers: Modifiers::NONE,
         },
         Step::ClickRow {
             list: at.clone(),
-            key: "row 505".into(),
+            key: "key 505".into(),
             modifiers: Modifiers::SHIFT,
         },
         Step::ExpectTableSelection {
@@ -173,7 +190,7 @@ fn table_steps_read_rows_frames_and_the_selection_and_scroll() {
         },
         Step::ClickRow {
             list: at.clone(),
-            key: "row 503".into(),
+            key: "key 503".into(),
             modifiers: Modifiers::PRIMARY,
         },
         Step::ExpectTableSelection {
@@ -183,17 +200,17 @@ fn table_steps_read_rows_frames_and_the_selection_and_scroll() {
         },
         Step::ExpectRowState {
             list: at.clone(),
-            key: "row 504".into(),
+            key: "key 504".into(),
             state: RowState::SELECTED,
         },
         Step::ExpectRowState {
             list: at.clone(),
-            key: "row 503".into(),
+            key: "key 503".into(),
             state: RowState::UNSELECTED,
         },
         Step::ExpectRowsInView {
             list: at.clone(),
-            keys: (500..510).map(|i| format!("row {i}")).collect(),
+            keys: (500..510).map(|i| format!("key {i}")).collect(),
         },
     ];
     ok(s, &mut target);
@@ -215,11 +232,11 @@ fn a_table_step_fails_on_a_wrong_expectation_and_names_what_it_found() {
     let mut s = Scenario::new("table-far", App::new);
     s.steps = vec![Step::ClickRow {
         list: Locator::Id(table),
-        key: "row 900".into(),
+        key: "key 900".into(),
         modifiers: Modifiers::NONE,
     }];
     let e = run(&s, &mut target).unwrap_err().to_string();
-    assert!(e.contains("holds no row \"row 900\""), "{e}");
+    assert!(e.contains("holds no row \"key 900\""), "{e}");
 }
 
 #[test]
@@ -258,7 +275,7 @@ fn the_same_logical_row_steps_drive_the_composed_list() {
                         List::new(
                             || vec!["Alpha", "Beta", "Gamma", "Delta"],
                             |k| *k,
-                            |k| ListRow::new(*k).disabled(*k == "Delta"),
+                            |k| ListRow::new(*k).test_id(*k).disabled(*k == "Delta"),
                         )
                         .label("Greek")
                         .multi_selection(selected),
@@ -331,7 +348,7 @@ fn rows_in_view_of_a_long_composed_list_are_the_rows_that_meet_its_frame() {
                     List::new(
                         || (0..40).collect::<Vec<u32>>(),
                         |k| *k,
-                        |k| ListRow::new(format!("Item {k}")),
+                        |k| ListRow::new(format!("Item {k}")).test_id(format!("Item {k}")),
                     )
                     .label("Items"),
                 )
@@ -346,4 +363,83 @@ fn rows_in_view_of_a_long_composed_list_are_the_rows_that_meet_its_frame() {
     assert!(keys.len() > 3 && keys.len() < 40, "{keys:?}");
     let want: Vec<String> = (0..keys.len()).map(|i| format!("Item {i}")).collect();
     assert_eq!(keys, want);
+}
+
+/// Two rows with the same title, one with a comma in its title and one
+/// disabled: the key names each, on both lists.
+#[test]
+fn a_row_is_named_by_its_key_whatever_its_title() {
+    let titles = ["Same", "Same", "Paris, Texas", "Off"];
+    let steps = |list: Locator| {
+        let state = |key: &str, state| Step::ExpectRowState {
+            list: list.clone(),
+            key: key.into(),
+            state,
+        };
+        vec![
+            Step::ExpectRowsInView {
+                list: list.clone(),
+                keys: (0..4).map(|i| format!("key {i}")).collect(),
+            },
+            Step::ClickRow {
+                list: list.clone(),
+                key: "key 1".into(),
+                modifiers: Modifiers::NONE,
+            },
+            state("key 0", RowState::UNSELECTED),
+            state("key 1", RowState::SELECTED),
+            Step::ClickRow {
+                list: list.clone(),
+                key: "key 2".into(),
+                modifiers: Modifiers::NONE,
+            },
+            state("key 1", RowState::UNSELECTED),
+            state("key 2", RowState::SELECTED),
+            state("key 3", RowState::DISABLED),
+        ]
+    };
+
+    let (mut target, table) = table_target_of(titles.map(String::from).to_vec(), Some(3));
+    let mut s = Scenario::new("table-keys", App::new);
+    s.steps = steps(Locator::Id(table));
+    ok(s, &mut target);
+
+    let app = App::new().window(
+        Window::new("List", move || {
+            Column::new()
+                .child(
+                    List::new(
+                        || vec![0usize, 1, 2, 3],
+                        |k| *k,
+                        move |k| {
+                            ListRow::new(titles[*k])
+                                .test_id(format!("key {k}"))
+                                .disabled(*k == 3)
+                        },
+                    )
+                    .label("Titles")
+                    .multi_selection(signal(Vec::<usize>::new())),
+                )
+                .into()
+        })
+        .size(300.0, 400.0),
+    );
+    let mut target = HeadlessTarget::new(app);
+    let mut s = Scenario::new("list-keys", App::new);
+    s.steps = steps(Locator::Label("Titles".into()));
+    ok(s, &mut target);
+}
+
+/// Headless frame times are for sequencing: none is a measurement, so no
+/// §1.3 number can come from them.
+#[test]
+fn headless_frame_times_are_never_measurements() {
+    use aluminium_testkit::scenario::ScenarioTarget;
+    let (mut target, table) = table_target();
+    target.scroll_table(table, 300).unwrap();
+    target.scroll_table(table, 600).unwrap();
+    let frames = target.frame_times().unwrap();
+    assert!(frames.len() >= 3, "{frames:?}");
+    assert!(frames.windows(2).all(|p| p[0].presented < p[1].presented));
+    assert!(frames.iter().all(|f| f.measured().is_none()), "{frames:?}");
 }
