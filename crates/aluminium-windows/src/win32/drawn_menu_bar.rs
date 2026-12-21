@@ -63,17 +63,17 @@ use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VIRTUAL_KEY, VK_CONTROL,
     VK_DOWN, VK_ESCAPE, VK_F10, VK_LEFT, VK_LWIN, VK_MENU, VK_RETURN, VK_RIGHT, VK_RWIN, VK_SHIFT,
-    VK_SPACE, VK_UP,
+    VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DestroyMenu, DestroyWindow, EndMenu, FindWindowExW,
     GetClientRect, PostMessageW, RegisterWindowMessageW, SetForegroundWindow, SetWindowPos,
     SetWindowsHookExW, TrackPopupMenuEx, UnhookWindowsHookEx, HMENU, HWND_TOP, MF_POPUP, MSG,
     MSGF_MENU, SWP_NOACTIVATE, SWP_SHOWWINDOW, TPMPARAMS, TPM_LEFTALIGN, TPM_RETURNCMD,
-    TPM_TOPALIGN, TPM_VERTICAL, WH_MSGFILTER, WINDOW_EX_STYLE, WM_ERASEBKGND, WM_GETOBJECT,
-    WM_KEYDOWN, WM_KEYFIRST, WM_KEYLAST, WM_KEYUP, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_MOUSEMOVE,
-    WM_NCLBUTTONDOWN, WM_NULL, WM_PAINT, WM_PRINTCLIENT, WM_SYSKEYDOWN, WM_SYSKEYUP, WS_CHILD,
-    WS_CLIPSIBLINGS, WS_VISIBLE,
+    TPM_RIGHTALIGN, TPM_TOPALIGN, TPM_VERTICAL, WH_MSGFILTER, WINDOW_EX_STYLE, WM_ERASEBKGND,
+    WM_GETOBJECT, WM_KEYDOWN, WM_KEYFIRST, WM_KEYLAST, WM_KEYUP, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
+    WM_MOUSEMOVE, WM_NCLBUTTONDOWN, WM_NULL, WM_PAINT, WM_PRINTCLIENT, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    WS_CHILD, WS_CLIPSIBLINGS, WS_VISIBLE,
 };
 
 /// The strip's class.
@@ -279,9 +279,34 @@ pub(super) fn uia_state(
 }
 
 /// UI Automation expanded a title: its menu opens from the loop, as from
-/// the keyboard.
-pub(super) fn expand(shared: &Shared, window: WindowId, slot: Slot) {
-    post_open(shared, window, slot, OPENED_BY_KEYBOARD, None);
+/// the keyboard. With another title's menu open, it is the same switch as
+/// the pointer's and the keyboard's.
+pub(super) fn expand(shared: &Rc<Shared>, window: WindowId, slot: Slot) {
+    match read_strip(shared, window, |s, _| s.open).flatten() {
+        Some(open) if open == slot => {}
+        Some(_) if tracking_native() => switch_native(slot, OPENED_BY_KEYBOARD),
+        Some(_) => switch(shared, window, slot, true, false),
+        None => post_open(shared, window, slot, OPENED_BY_KEYBOARD, None),
+    }
+}
+
+/// From the open native popup to `to`'s menu: the popup ends and `to`'s
+/// opens from the loop (`how` as [`open_message`]'s).
+fn switch_native(to: Slot, how: isize) {
+    let strip = TRACKING.with(|t| {
+        t.borrow_mut().as_mut().map(|t| {
+            t.switched = true;
+            t.strip
+        })
+    });
+    if let Some(strip) = strip {
+        // SAFETY: a post to a live window of this thread; ends this
+        // thread's menu loop.
+        unsafe {
+            let _ = PostMessageW(Some(strip), open_message(), WPARAM(code(to)), LPARAM(how));
+            let _ = EndMenu();
+        }
+    }
 }
 
 /// The slot `by` places from `from` in window `window`'s strip, round the
@@ -498,7 +523,7 @@ fn text_px(font: HFONT, text: &str) -> i32 {
 
 /// A modal surface came or went: strips smoke over or clear.
 pub(super) fn sync_scrims(shared: &Shared) {
-    let changed: Vec<HWND> = {
+    let (changed, covered): (Vec<HWND>, Vec<HWND>) = {
         let Ok(mut st) = shared.state.try_borrow_mut() else {
             return;
         };
@@ -510,19 +535,31 @@ pub(super) fn sync_scrims(shared: &Shared) {
                 (*id, modal)
             })
             .collect();
-        covered
+        let mut now_covered = Vec::new();
+        let changed = covered
             .into_iter()
             .filter_map(|(id, covered)| {
                 let s = st.windows.get_mut(&id)?.strip.as_mut()?;
                 (s.dimmed != covered).then(|| {
                     s.dimmed = covered;
+                    if covered && (s.mode || s.open.is_some()) {
+                        now_covered.push(s.hwnd);
+                    }
                     s.hwnd
                 })
             })
-            .collect()
+            .collect();
+        (changed, now_covered)
     };
     for hwnd in changed {
         invalidate(hwnd);
+    }
+    // Its menu and bar mode end, from the loop: this runs inside a batch.
+    for hwnd in covered {
+        // SAFETY: a post to a live window of this thread.
+        unsafe {
+            let _ = PostMessageW(Some(hwnd), cover_message(), WPARAM(0), LPARAM(0));
+        }
     }
 }
 
@@ -713,6 +750,19 @@ pub(super) fn open_message() -> u32 {
     })
 }
 
+/// Posted to a strip when a modal surface comes over its window
+/// ([`cover`]).
+fn cover_message() -> u32 {
+    static ID: OnceLock<u32> = OnceLock::new();
+    *ID.get_or_init(|| {
+        // SAFETY: registers (or looks up) a message name; no other effect.
+        match unsafe { RegisterWindowMessageW(w!("Aluminium.MenuBarCovered")) } {
+            0 => WM_NULL,
+            id => id,
+        }
+    })
+}
+
 const OPENED_BY_KEYBOARD: isize = 1;
 const OPENED_BY_PRESS: isize = 2;
 
@@ -755,6 +805,10 @@ fn strip_message(
             Some(LRESULT(0))
         }
         WM_GETOBJECT => super::drawn_menu_bar_uia::get_object(shared, hwnd, wparam, lparam),
+        m if m == cover_message() => {
+            cover(shared, window);
+            Some(LRESULT(0))
+        }
         WM_MOUSEMOVE => {
             let slot = slot_at(shared, window, lparam).filter(|_| !blocked(shared, window));
             let changed = with_strip(shared, window, |s| {
@@ -900,10 +954,20 @@ pub(super) fn open(
     if !super::menus::bar_is_open(shared) {
         super::menus::bar_opened(shared, root);
     }
+    // A hidden menu that asks for `Native`, from "…": natively, as on the
+    // strip (decision 2 holds at every width).
+    if let (Slot::More, Some(i)) = (slot, into) {
+        if menus
+            .get(i)
+            .is_some_and(|m| m.presentation == MenuPresentation::Native)
+        {
+            return open_native(shared, window, root, i, area, slot);
+        }
+    }
     let menu = match slot {
         Slot::Title(i) => match menus.get(i) {
             Some(menu) if menu.presentation == MenuPresentation::Native => {
-                return open_native(shared, window, root, i, area);
+                return open_native(shared, window, root, i, area, slot);
             }
             Some(menu) => menu.clone(),
             None => return finish(shared, window, End::Dismissed),
@@ -970,6 +1034,48 @@ pub(super) fn switch(
     post_open(shared, window, to, how, None);
 }
 
+/// The drawn "…" menu of window `window` is to open its submenu `title`:
+/// whether that is a hidden menu that asks for `Native`, which then opens
+/// as a native popup in place of "…" (from the loop), `keyboard` with its
+/// first item highlighted.
+pub(super) fn native_in_more(
+    shared: &Rc<Shared>,
+    window: WindowId,
+    title: &str,
+    keyboard: bool,
+) -> bool {
+    let Some(menus) = super::menus::bar_menus(shared) else {
+        return false;
+    };
+    let hidden = read_strip(shared, window, |s, _| {
+        logic::in_more(&s.placed, menus.len())
+    });
+    let Some(index) = hidden.and_then(|hidden| {
+        hidden.into_iter().find(|i| {
+            menus[*i].title == title && menus[*i].presentation == MenuPresentation::Native
+        })
+    }) else {
+        return false;
+    };
+    with_strip(shared, window, |s| {
+        s.after = After::Switch;
+        s.open = Some(Slot::More);
+        s.keyed = Some(Slot::More);
+    });
+    drawn_menu::close(shared, End::Silent);
+    let how = if keyboard { OPENED_BY_KEYBOARD } else { 0 };
+    post_open(shared, window, Slot::More, how, Some(index));
+    true
+}
+
+/// Whether the keyboard stays in window `window`'s bar as its open menu
+/// ends: back to its title (Escape), or on to another title's menu.
+pub(super) fn stays_in_bar(shared: &Shared, window: WindowId) -> bool {
+    read_strip(shared, window, |s, _| {
+        matches!(s.after, After::Title | After::Switch)
+    }) == Some(true)
+}
+
 /// Escape in a menu of the strip: it ends, and the keyboard is back on its
 /// title.
 pub(super) fn back_to_title(shared: &Shared, window: WindowId) {
@@ -1008,7 +1114,11 @@ fn finish(shared: &Rc<Shared>, window: WindowId, end: End) {
     let root = shared.state.borrow().windows.get(&window.0).map(|w| w.hwnd);
     if let Some((hwnd, back)) = state {
         invalidate(hwnd);
-        if !back {
+        if back {
+            // The keyboard is on the title again: assistive technology
+            // hears so.
+            super::drawn_menu_bar_uia::focus_changed(shared, window);
+        } else {
             if let Some(root) = root {
                 give_page_back(shared, window, root);
             }
@@ -1018,14 +1128,44 @@ fn finish(shared: &Rc<Shared>, window: WindowId, end: End) {
     if let Some(root) = root {
         super::menus::bar_closed(shared, root);
     }
+    // Nothing is chosen behind a modal surface, whatever got through.
     if let End::Chosen(item) = end {
-        super::menus::choose(shared, &item, Some(window));
+        if !blocked(shared, window) {
+            super::menus::choose(shared, &item, Some(window));
+        }
     }
 }
 
-/// UI Automation collapsed a title: its menu goes.
-pub(super) fn collapse(shared: &Rc<Shared>, window: WindowId) {
+/// A modal surface came over window `window` while its strip was in use:
+/// the open menu ends, choosing nothing, and bar mode with it. (Its window
+/// stays enabled, so nothing else stops the strip's keys and menus.)
+fn cover(shared: &Rc<Shared>, window: WindowId) {
+    if !blocked(shared, window) {
+        return;
+    }
+    with_strip(shared, window, |s| {
+        if s.after == After::Title {
+            s.after = After::Leave;
+        }
+    });
     let open = read_strip(shared, window, |s, _| s.open.is_some()) == Some(true);
+    if open {
+        if TRACKING.with(|t| t.borrow().is_some()) {
+            // SAFETY: ends this thread's menu loop.
+            unsafe {
+                let _ = EndMenu();
+            }
+        } else {
+            drawn_menu::close(shared, End::Dismissed);
+        }
+    }
+    leave(shared, window);
+}
+
+/// UI Automation collapsed title `slot`: its menu goes, if it is the
+/// open one (another title's stays).
+pub(super) fn collapse(shared: &Rc<Shared>, window: WindowId, slot: Slot) {
+    let open = read_strip(shared, window, |s, _| s.open == Some(slot)) == Some(true);
     if !open {
         return;
     }
@@ -1074,7 +1214,17 @@ enum Go {
 /// Open the bar's menu `index` as a native popup under its title at
 /// `area` (the screen), with the bar's command ids, until it ends; Left,
 /// Right and the pointer go on to a neighbour as in a drawn menu.
-fn open_native(shared: &Rc<Shared>, window: WindowId, root: HWND, index: usize, area: Area) {
+///
+/// From "…" (`slot` is [`Slot::More`]) a hidden menu that asks for `Native`
+/// opens so, under "…" in place of its drawn menu, at every width.
+fn open_native(
+    shared: &Rc<Shared>,
+    window: WindowId,
+    root: HWND,
+    index: usize,
+    area: Area,
+    slot: Slot,
+) {
     let Some((bar, popup)) = super::menus::bar_popup(shared, index) else {
         return finish(shared, window, End::Dismissed);
     };
@@ -1090,7 +1240,7 @@ fn open_native(shared: &Rc<Shared>, window: WindowId, root: HWND, index: usize, 
         *t.borrow_mut() = Some(Tracking {
             window,
             strip: strip_hwnd,
-            slot: Slot::Title(index),
+            slot,
             placed,
             top: popup,
             current: HMENU::default(),
@@ -1126,10 +1276,16 @@ fn open_native(shared: &Rc<Shared>, window: WindowId, root: HWND, index: usize, 
     // the posted WM_NULL lets the next click be seen.
     let command = unsafe {
         let _ = SetForegroundWindow(root);
+        // Under "…", at the window's right, its right edge to the slot's.
+        let (align, x) = if slot == Slot::More {
+            (TPM_RIGHTALIGN, area.right())
+        } else {
+            (TPM_LEFTALIGN, area.x)
+        };
         let command = TrackPopupMenuEx(
             popup,
-            (TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN | TPM_VERTICAL).0,
-            area.x,
+            (TPM_RETURNCMD | align | TPM_TOPALIGN | TPM_VERTICAL).0,
+            x,
             area.bottom(),
             root,
             Some(&params),
@@ -1346,7 +1502,7 @@ pub(super) fn key_menu(shared: &Rc<Shared>, root: HWND, lparam: LPARAM) -> bool 
         if in_mode {
             leave(shared, window);
         } else {
-            enter(shared, window, root);
+            enter(shared, window, root, None);
         }
     } else {
         typed(shared, window, root, c);
@@ -1354,13 +1510,14 @@ pub(super) fn key_menu(shared: &Rc<Shared>, root: HWND, lparam: LPARAM) -> bool 
     true
 }
 
-fn enter(shared: &Rc<Shared>, window: WindowId, root: HWND) {
+/// Bar mode starts, the keyboard on `at` (else the first title).
+fn enter(shared: &Rc<Shared>, window: WindowId, root: HWND, at: Option<Slot>) {
     let entered = with_strip(shared, window, |s| {
         if s.mode || s.placed.is_empty() {
             return None;
         }
         s.mode = true;
-        s.keyed = s.placed.first().map(|p| p.slot);
+        s.keyed = at.or_else(|| s.placed.first().map(|p| p.slot));
         s.alt_down = false;
         s.after = After::Leave;
         Some(s.hwnd)
@@ -1476,8 +1633,8 @@ fn typed(shared: &Rc<Shared>, window: WindowId, root: HWND, c: char) {
     if only {
         let into = (!shown).then_some(title);
         open(shared, window, slot, true, false, into);
-    } else {
-        enter(shared, window, root);
+    } else if read_strip(shared, window, |s, _| s.mode) == Some(true) {
+        // Along to the next title with that letter: its focus is heard.
         let hwnd = with_strip(shared, window, |s| {
             s.keyed = Some(slot);
             s.hwnd
@@ -1485,6 +1642,9 @@ fn typed(shared: &Rc<Shared>, window: WindowId, root: HWND, c: char) {
         if let Some(hwnd) = hwnd {
             invalidate(hwnd);
         }
+        super::drawn_menu_bar_uia::focus_changed(shared, window);
+    } else {
+        enter(shared, window, root, Some(slot));
     }
 }
 
@@ -1513,6 +1673,14 @@ pub(super) fn filter(shared: &Rc<Shared>, msg: &MSG) -> bool {
             return true;
         }
     }
+    // The repeats of a key the strip took, held on after it left bar mode
+    // (Escape, say), are its too: not the window's Cancel button's.
+    if matches!(msg.message, WM_KEYDOWN | WM_SYSKEYDOWN) && msg.lParam.0 & REPEATED != 0 {
+        let vk = msg.wParam.0 as u16;
+        if TAKEN.with(|t| t.borrow().contains(&vk)) {
+            return true;
+        }
+    }
     let press = super::focus::is_pointer_press(msg.message);
     if !of_keyboard && !press {
         return false;
@@ -1520,14 +1688,18 @@ pub(super) fn filter(shared: &Rc<Shared>, msg: &MSG) -> bool {
     let Some((window, root, strip)) = in_mode(shared) else {
         return false;
     };
+    // Bar mode under a modal surface ends: the keys are the surface's.
+    if blocked(shared, window) {
+        leave(shared, window);
+        return false;
+    }
     if press {
         if msg.hwnd != strip {
             leave(shared, window);
         }
         return false;
     }
-    keys(shared, window, root, msg);
-    true
+    keys(shared, window, root, msg)
 }
 
 fn take(vk: VIRTUAL_KEY) {
@@ -1539,7 +1711,8 @@ fn take(vk: VIRTUAL_KEY) {
     });
 }
 
-fn keys(shared: &Rc<Shared>, window: WindowId, root: HWND, msg: &MSG) {
+/// Bar mode's keys: whether the strip took `msg`.
+fn keys(shared: &Rc<Shared>, window: WindowId, root: HWND, msg: &MSG) -> bool {
     let vk = VIRTUAL_KEY(msg.wParam.0 as u16);
     let repeated = msg.lParam.0 & REPEATED != 0;
     match msg.message {
@@ -1551,25 +1724,33 @@ fn keys(shared: &Rc<Shared>, window: WindowId, root: HWND, msg: &MSG) {
             {
                 leave(shared, window);
             }
-            return;
+            return true;
         }
         // Characters and the rest are the strip's, typed or not.
-        _ => return,
+        _ => return true,
     }
     if vk == VK_MENU {
         if !repeated {
             with_strip(shared, window, |s| s.alt_down = true);
         }
-        return;
+        return true;
     }
     with_strip(shared, window, |s| s.alt_down = false);
+    // Alt+Space is the window's system menu, in bar mode too: bar mode
+    // ends and the key goes on to the window (`key_menu`).
+    if vk == VK_SPACE && msg.message == WM_SYSKEYDOWN {
+        leave(shared, window);
+        return false;
+    }
     if matches!(vk, VK_SHIFT | VK_CONTROL | VK_LWIN | VK_RWIN) {
-        return;
+        return true;
     }
     take(vk);
     let keyed = read_strip(shared, window, |s, _| s.keyed).flatten();
     match vk {
-        VK_F10 | VK_ESCAPE if !repeated => leave(shared, window),
+        // Tab and Shift+Tab leave as Escape does: the focus is the
+        // content's again, where it was.
+        VK_F10 | VK_ESCAPE | VK_TAB if !repeated => leave(shared, window),
         VK_LEFT | VK_RIGHT => {
             let by = if vk == VK_LEFT { -1 } else { 1 };
             let to = keyed.and_then(|k| neighbour(shared, window, k, by));
@@ -1594,4 +1775,5 @@ fn keys(shared: &Rc<Shared>, window: WindowId, root: HWND, msg: &MSG) {
             }
         }
     }
+    true
 }

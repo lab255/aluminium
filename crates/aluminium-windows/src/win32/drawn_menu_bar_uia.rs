@@ -167,11 +167,10 @@ impl StripRef {
             if super::command_bar::blocked(shared, s.window) {
                 return Err(windows::core::HRESULT(UIA_E_ELEMENTNOTENABLED as i32).into());
             }
-            match (expand, s.open) {
-                (true, Some(open)) if open == index => {}
-                (true, _) => bar::expand(shared, s.window, e.slot),
-                (false, Some(_)) => bar::collapse(shared, s.window),
-                (false, None) => {}
+            if expand {
+                bar::expand(shared, s.window, e.slot);
+            } else {
+                bar::collapse(shared, s.window, e.slot);
             }
             Ok(())
         })
@@ -475,6 +474,12 @@ fn record(name: &str, what: &'static str) {
 
 #[cfg(not(test))]
 fn record(_: &str, _: &'static str) {}
+
+/// A menu of the strip closed with the focus back on the content (for the
+/// tests: the focus event is the drawn menu's, `drawn_menu_uia`).
+pub(super) fn content_focused() {
+    record("content", "Focus");
+}
 
 /// The strip's titles or their places changed.
 pub(super) fn structure_changed(shared: &Rc<Shared>, window: WindowId) {

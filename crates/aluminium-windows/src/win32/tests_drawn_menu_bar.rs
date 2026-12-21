@@ -29,7 +29,7 @@ use super::tests_drawn_menus::{
 
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    VK_DOWN, VK_ESCAPE, VK_F10, VK_LEFT, VK_MENU, VK_RETURN, VK_RIGHT,
+    VK_DOWN, VK_ESCAPE, VK_F10, VK_LEFT, VK_MENU, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClientRect, GetMenu, SendMessageW, SetWindowPos, MINMAXINFO, SWP_NOACTIVATE, SWP_NOMOVE,
@@ -269,6 +269,84 @@ fn a_drawn_bar_opens_a_native_menu_under_its_title() {
     assert!(driver.take_error().is_none());
 }
 
+/// Review round 1, major 3: a menu that asks for `Native` in a drawn bar
+/// is native at every width. On the strip, and in "…" once the window is
+/// too narrow for it, Alt+H opens Help as an `HMENU`, as does opening its
+/// row in "…" with the pointer.
+#[test]
+fn a_native_menu_stays_native_in_more() {
+    let _serial = serial();
+    let log = Log::default();
+    let l = log.clone();
+    let mut driver = start(
+        App::new()
+            .menu_bar(move || {
+                ["Arrangements and Layout", "Configuration", "Development"]
+                    .iter()
+                    .fold(
+                        MenuBar::new().presentation(MenuPresentation::Drawn),
+                        |bar, t| bar.menu(Menu::new(*t).item(MenuItem::new("Item", say(&l, t)))),
+                    )
+                    .menu(
+                        Menu::new("Help")
+                            .item(MenuItem::new("About", say(&l, "about")))
+                            .presentation(MenuPresentation::Native),
+                    )
+            })
+            .window(
+                Window::new("Bar", || {
+                    Column::new()
+                        .child(TextInput::new().a11y_label("Name"))
+                        .into()
+                })
+                .size(720.0, 260.0),
+            ),
+    );
+    to_front(&mut driver);
+    let _rescue = Rescue::start(&driver);
+    focus(&mut driver, WidgetKind::TextInput);
+    let close_all = |driver: &mut Win32TestDriver| {
+        tap(driver, VK_ESCAPE);
+        tap(driver, VK_ESCAPE);
+        until(driver, "all closed", |d| {
+            classes().is_empty() && highlighted(d).is_none()
+        });
+    };
+    assert!(
+        titles(&driver).contains(&"Help".to_string()),
+        "on the strip"
+    );
+    key_alt(&mut driver, 'h');
+    until(&mut driver, "Help natively on the strip", |_| {
+        classes() == [NATIVE]
+    });
+    close_all(&mut driver);
+
+    set_width(&mut driver, 40);
+    assert_eq!(titles(&driver), ["…"], "every title in \"…\"");
+    key_alt(&mut driver, 'h');
+    until(&mut driver, "Help natively from \"…\"", |_| {
+        classes() == [NATIVE]
+    });
+    let popup = area_of(super::driver::popup_menus()[0]);
+    let more = area_of(strip(&driver).unwrap());
+    assert!(popup.y >= more.y + more.h, "under the strip: {popup:?}");
+    close_all(&mut driver);
+
+    // "…" itself is drawn; Help's row in it opens Help natively.
+    let more = title_at(&driver, "…");
+    click(&mut driver, more);
+    until(&mut driver, "\"…\" opens drawn", |_| classes() == [DRAWN]);
+    let help = super::tests_drawn_menus::spot(&driver, 0, "Help");
+    click(&mut driver, help);
+    until(&mut driver, "Help natively from its row", |_| {
+        classes() == [NATIVE]
+    });
+    close_all(&mut driver);
+    assert!(log.borrow().is_empty());
+    assert!(driver.take_error().is_none());
+}
+
 // ---------------------------------------------------------------------------
 // Size and place
 // ---------------------------------------------------------------------------
@@ -501,6 +579,35 @@ fn the_pointer_opens_switches_and_chooses() {
     assert!(driver.take_error().is_none());
 }
 
+/// One stroke across titles: the button goes down on File, the pointer
+/// drags across to Edit, whose menu opens, and the button comes up on an
+/// item of it, which is chosen.
+#[test]
+fn a_press_dragged_to_another_title_chooses_from_its_menu() {
+    let _serial = serial();
+    let (mut driver, log) = launch(MenuPresentation::Auto, MenuPresentation::Auto);
+    let (file, edit) = (title_at(&driver, "File"), title_at(&driver, "Edit"));
+    move_to(&mut driver, file);
+    left(&mut driver, true);
+    until(&mut driver, "File opens on the press", |d| {
+        shown(d).len() == 1
+    });
+    move_to(&mut driver, edit);
+    until(&mut driver, "Edit opens under the held button", |d| {
+        highlighted(d).as_deref() == Some("Edit")
+            && shown(d)
+                .first()
+                .is_some_and(|m| m.rows.iter().any(|r| r.0 == "Undo"))
+    });
+    let undo = super::tests_drawn_menus::spot(&driver, 0, "Undo");
+    move_to(&mut driver, undo);
+    left(&mut driver, false);
+    driver.run_for(SETTLE);
+    assert_eq!(*log.borrow(), ["undo"]);
+    assert!(shown(&driver).is_empty());
+    assert!(driver.take_error().is_none());
+}
+
 // ---------------------------------------------------------------------------
 // Rules
 // ---------------------------------------------------------------------------
@@ -577,9 +684,108 @@ fn an_alert_keeps_the_bar_closed() {
     assert!(log.borrow().is_empty());
 }
 
+/// Review round 1, major 2: an app-drawn modal surface (its window stays
+/// enabled) that comes over an open bar menu closes it, choosing nothing,
+/// and while it is up no key, press or UI Automation action reaches the
+/// strip or runs a command of the bar.
+#[test]
+fn a_modal_surface_closes_the_open_menu_and_keeps_the_strip_from_input() {
+    use aluminium_core::view::{show_modal_overlay, OverlayPlacement};
+    use std::cell::Cell;
+    let _serial = serial();
+    let log = Log::default();
+    let arm = Rc::new(Cell::new(false));
+    let (a, l) = (arm.clone(), log.clone());
+    let mut driver = start(
+        App::new()
+            .menu_bar(move || bar(&l, MenuPresentation::Auto, MenuPresentation::Auto))
+            .window(
+                Window::new("Bar", move || {
+                    let a = a.clone();
+                    // As an app's timer would: the modal comes on its own.
+                    aluminium_core::interval(20, move || {
+                        if a.replace(false) {
+                            let _ = show_modal_overlay(OverlayPlacement::Center, || {
+                                Column::new()
+                                    .padding(16.0)
+                                    .child(TextInput::new().a11y_label("Dialog field"))
+                                    .child(Button::new("OK"))
+                                    .into()
+                            });
+                        }
+                    })
+                    .detach();
+                    Column::new()
+                        .padding(12.0)
+                        .child(TextInput::new().a11y_label("Name"))
+                        .into()
+                })
+                .size(560.0, 320.0),
+            ),
+    );
+    to_front(&mut driver);
+    focus(&mut driver, WidgetKind::TextInput);
+    let file = title_at(&driver, "File");
+    key_alt(&mut driver, 'f');
+    until(&mut driver, "File opens", |d| shown(d).len() == 1);
+    arm.set(true);
+    let shared = driver.session().shared.clone();
+    until(&mut driver, "the modal comes and the menu goes", |d| {
+        super::command_bar::blocked(&shared, W) && shown(d).is_empty()
+    });
+    assert_eq!(highlighted(&driver), None, "out of bar mode");
+    // Return, which the menu would have taken for New, is the modal's.
+    tap(&mut driver, VK_RETURN);
+    // Alt and a letter, F10, a press on a title, UI Automation.
+    key_alt(&mut driver, 'f');
+    tap(&mut driver, VK_F10);
+    driver.run_for(SETTLE);
+    assert!(shown(&driver).is_empty(), "no menu by the keyboard");
+    assert_eq!(highlighted(&driver), None, "no bar mode by the keyboard");
+    click(&mut driver, file);
+    driver.run_for(SETTLE);
+    assert!(shown(&driver).is_empty(), "no menu by the pointer");
+    let strip = strip(&driver).unwrap();
+    assert!(
+        !expand_through_uia(strip, "File"),
+        "UI Automation is refused"
+    );
+    driver.run_for(SETTLE);
+    assert!(shown(&driver).is_empty());
+    assert!(
+        log.borrow().is_empty(),
+        "nothing chosen: {:?}",
+        log.borrow()
+    );
+    assert!(driver.take_error().is_none());
+}
+
 /// ExpandCollapse::Expand on the title `name` of `strip`, as a screen
 /// reader calls it: whether it was accepted.
 fn expand_through_uia(strip: HWND, name: &str) -> bool {
+    on_title(strip, name, |p| unsafe { p.Expand() }.is_ok())
+}
+
+/// Collapse on the title `name` of `strip`: whether it was accepted.
+fn collapse_through_uia(strip: HWND, name: &str) -> bool {
+    on_title(strip, name, |p| unsafe { p.Collapse() }.is_ok())
+}
+
+/// Whether the title `name` of `strip` says it is expanded.
+fn expanded_for_uia(strip: HWND, name: &str) -> bool {
+    use windows::Win32::UI::Accessibility::ExpandCollapseState_Expanded;
+    on_title(strip, name, |p| {
+        unsafe { p.CurrentExpandCollapseState() }.unwrap() == ExpandCollapseState_Expanded
+    })
+}
+
+/// `f` on the ExpandCollapse pattern of the title `name` of `strip`, found
+/// as a screen reader finds it.
+fn on_title<T>(
+    strip: HWND,
+    name: &str,
+    f: impl FnOnce(&windows::Win32::UI::Accessibility::IUIAutomationExpandCollapsePattern) -> T,
+) -> T {
     use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
     use windows::Win32::UI::Accessibility::{
         CUIAutomation, IUIAutomation, IUIAutomationExpandCollapsePattern,
@@ -597,12 +803,59 @@ fn expand_through_uia(strip: HWND, name: &str) -> bool {
             if e.CurrentName().unwrap() == name {
                 let pattern: IUIAutomationExpandCollapsePattern =
                     e.GetCurrentPatternAs(UIA_ExpandCollapsePatternId).unwrap();
-                return pattern.Expand().is_ok();
+                return f(&pattern);
             }
             next = walker.GetNextSiblingElement(&e).ok();
         }
     }
     panic!("no title {name}");
+}
+
+/// Review round 1, major 4: UI Automation's Collapse acts only on the open
+/// title, and Expand of another title while one is open is the same switch
+/// as the pointer's and the keyboard's. What UI Automation says and what
+/// is on the screen agree at each step, and the bar stays held while a
+/// menu of it is open.
+#[test]
+fn ui_automation_expands_and_collapses_only_its_own_title() {
+    let _serial = serial();
+    let (mut driver, log) = launch(MenuPresentation::Auto, MenuPresentation::Auto);
+    let shared = driver.session().shared.clone();
+    let strip = strip(&driver).unwrap();
+    let open_is = |driver: &mut Win32TestDriver, title: &str, row: &str| {
+        let (t, r) = (title.to_string(), row.to_string());
+        until(driver, &format!("{title} is open"), move |d| {
+            highlighted(d).as_deref() == Some(t.as_str())
+                && shown(d).len() == 1
+                && shown(d)[0].rows.iter().any(|x| x.0 == r)
+        });
+    };
+    assert!(expand_through_uia(strip, "File"));
+    open_is(&mut driver, "File", "New");
+    assert!(expanded_for_uia(strip, "File"));
+
+    // Collapse on a title that is not open changes nothing.
+    assert!(collapse_through_uia(strip, "Edit"));
+    driver.run_for(SETTLE);
+    open_is(&mut driver, "File", "New");
+    assert!(expanded_for_uia(strip, "File"));
+    assert!(!expanded_for_uia(strip, "Edit"));
+
+    // Expand on another title switches to it.
+    assert!(expand_through_uia(strip, "Edit"));
+    open_is(&mut driver, "Edit", "Undo");
+    driver.run_for(SETTLE);
+    open_is(&mut driver, "Edit", "Undo");
+    assert!(expanded_for_uia(strip, "Edit"));
+    assert!(!expanded_for_uia(strip, "File"));
+    assert!(super::menus::bar_is_open(&shared), "the bar still held");
+
+    assert!(collapse_through_uia(strip, "Edit"));
+    until(&mut driver, "Edit closes", |d| shown(d).is_empty());
+    assert!(!expanded_for_uia(strip, "Edit"));
+    assert!(!super::menus::bar_is_open(&shared), "the bar released");
+    assert!(log.borrow().is_empty());
+    assert!(driver.take_error().is_none());
 }
 
 /// Assistive technology finds a menu bar of menu items, each with its
@@ -647,10 +900,10 @@ fn assistive_technology_finds_the_titles_and_hears_menu_mode() {
     tap(&mut driver, VK_MENU);
     tap(&mut driver, VK_RIGHT);
     tap(&mut driver, VK_MENU);
-    let raised = super::drawn_menu_bar_uia::take_raised();
-    let raised: Vec<(&str, &str)> = raised.iter().map(|(n, w)| (n.as_str(), *w)).collect();
+    let heard = super::drawn_menu_bar_uia::take_raised();
+    let heard: Vec<(&str, &str)> = heard.iter().map(|(n, w)| (n.as_str(), *w)).collect();
     assert_eq!(
-        raised,
+        heard,
         [
             ("Menu bar", "MenuModeStart"),
             ("File", "Focus"),
@@ -658,6 +911,133 @@ fn assistive_technology_finds_the_titles_and_hears_menu_mode() {
             ("Menu bar", "MenuModeEnd"),
         ]
     );
+
+    // Review round 1, major 5: Escape from File's menu goes back to its
+    // title, and the focus heard is the title's, not the field's.
+    key_alt(&mut driver, 'f');
+    until(&mut driver, "File opens", |d| shown(d).len() == 1);
+    super::drawn_menu_bar_uia::take_raised();
+    tap(&mut driver, VK_ESCAPE);
+    until(&mut driver, "File closes", |d| shown(d).is_empty());
+    assert_eq!(highlighted(&driver).as_deref(), Some("File"));
+    assert_eq!(raised(), [("File".to_string(), "Focus")]);
+    tap(&mut driver, VK_ESCAPE);
+    assert_eq!(raised(), [("Menu bar".to_string(), "MenuModeEnd")]);
+}
+
+/// Whether `input` opens the window's system menu: a watcher closes it
+/// (its loop is Windows' own, and does not go back to the test).
+fn system_menu_opens(
+    driver: &mut Win32TestDriver,
+    input: impl FnOnce(&mut Win32TestDriver),
+) -> bool {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    use std::sync::Arc;
+    let seen = Arc::new(AtomicBool::new(false));
+    let (s, root) = (seen.clone(), driver.window_hwnd(W).unwrap().0 as isize);
+    let watcher = std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            if !super::driver::popup_menus().is_empty() {
+                s.store(true, SeqCst);
+                // SAFETY: a post; any handle is accepted.
+                unsafe {
+                    let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                        Some(HWND(root as *mut _)),
+                        windows::Win32::UI::WindowsAndMessaging::WM_CANCELMODE,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                }
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    });
+    input(driver);
+    driver.run_for(SETTLE);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(6);
+    while !watcher.is_finished() && std::time::Instant::now() < deadline {
+        driver.run_for(std::time::Duration::from_millis(20));
+    }
+    watcher.join().unwrap();
+    seen.load(SeqCst)
+}
+
+/// Review round 1, major 6: in bar mode Tab and Shift+Tab leave it, as
+/// Escape does, with the focus where it was; and Escape held on to leave
+/// it never reaches the window's Cancel button.
+#[test]
+fn tab_and_a_held_escape_leave_bar_mode_and_nothing_else() {
+    let _serial = serial();
+    let log = Log::default();
+    let (l, c) = (log.clone(), log.clone());
+    let mut driver = start(
+        App::new()
+            .menu_bar(move || bar(&l, MenuPresentation::Auto, MenuPresentation::Auto))
+            .window(
+                Window::new("Bar", move || {
+                    let c = c.clone();
+                    Column::new()
+                        .padding(12.0)
+                        .child(TextInput::new().a11y_label("Name"))
+                        .child(TextInput::new().a11y_label("Other"))
+                        .child(
+                            Button::new("Cancel")
+                                .role(ButtonRole::Cancel)
+                                .on_click(move || c.borrow_mut().push("cancel".into())),
+                        )
+                        .into()
+                })
+                .size(480.0, 260.0),
+            ),
+    );
+    to_front(&mut driver);
+    let field = focus(&mut driver, WidgetKind::TextInput);
+    for shift in [false, true] {
+        tap(&mut driver, VK_F10);
+        assert_eq!(highlighted(&driver).as_deref(), Some("File"));
+        if shift {
+            use super::tests_drawn_menus::key_event;
+            key_event(VK_SHIFT, false);
+            tap(&mut driver, VK_TAB);
+            key_event(VK_SHIFT, true);
+        } else {
+            tap(&mut driver, VK_TAB);
+        }
+        driver.run_for(SETTLE);
+        assert_eq!(highlighted(&driver), None, "Tab left (shift: {shift})");
+        assert_eq!(
+            driver.focused(),
+            Some(field),
+            "the focus stayed (shift: {shift})"
+        );
+    }
+
+    // Escape, held: the first press leaves bar mode, its repeats go nowhere.
+    tap(&mut driver, VK_F10);
+    assert_eq!(highlighted(&driver).as_deref(), Some("File"));
+    {
+        use super::tests_drawn_menus::key_event;
+        for _ in 0..5 {
+            key_event(VK_ESCAPE, false);
+            driver.run_for(std::time::Duration::from_millis(40));
+        }
+        key_event(VK_ESCAPE, true);
+    }
+    driver.run_for(SETTLE);
+    assert_eq!(highlighted(&driver), None);
+    assert!(log.borrow().is_empty(), "nothing ran: {:?}", log.borrow());
+    // A plain Escape afterwards is the Cancel button's, as before.
+    tap(&mut driver, VK_ESCAPE);
+    driver.run_for(SETTLE);
+    assert_eq!(*log.borrow(), ["cancel"]);
+    assert!(driver.take_error().is_none());
+}
+
+/// The strip's UI Automation events since the last call.
+fn raised() -> Vec<(String, &'static str)> {
+    super::drawn_menu_bar_uia::take_raised()
 }
 
 /// Alt+Space is still the window's system menu, not the bar's; and Alt
@@ -680,22 +1060,43 @@ fn alt_space_is_the_system_menu_and_a_shared_letter_goes_along() {
             .window(window(false)),
     );
     to_front(&mut driver);
-    let hwnd = driver.window_hwnd(W).unwrap();
-    let shared = driver.session().shared.clone();
-    assert!(!drawn_menu_bar::key_menu(
-        &shared,
-        hwnd,
-        LPARAM(' ' as isize)
-    ));
-    assert_eq!(highlighted(&driver), None);
+    // Review round 1, major 6: through the real message filter, from bar
+    // mode as well as from the content.
+    for from_bar in [false, true] {
+        if from_bar {
+            tap(&mut driver, VK_F10);
+            assert_eq!(highlighted(&driver).as_deref(), Some("File"));
+        }
+        let up = system_menu_opens(&mut driver, |driver| {
+            use super::tests_drawn_menus::key_event;
+            key_event(VK_MENU, false);
+            tap(driver, VK_SPACE);
+            key_event(VK_MENU, true);
+        });
+        assert!(
+            up,
+            "Alt+Space opens the system menu (from the bar: {from_bar})"
+        );
+        driver.run_for(SETTLE);
+        assert_eq!(highlighted(&driver), None, "out of bar mode");
+        assert!(shown(&driver).is_empty(), "no menu of the bar");
+    }
 
     focus(&mut driver, WidgetKind::TextInput);
+    raised();
     key_alt(&mut driver, 'f');
     assert_eq!(highlighted(&driver).as_deref(), Some("File"));
     assert!(shown(&driver).is_empty(), "two titles have F: none opens");
+    let s = |n: &str, w: &'static str| (n.to_string(), w);
+    assert_eq!(
+        raised(),
+        [s("Menu bar", "MenuModeStart"), s("File", "Focus")]
+    );
     letter(&mut driver, 'f');
     driver.run_for(SETTLE);
     assert_eq!(highlighted(&driver).as_deref(), Some("Format"));
+    // Review round 1, major 5: going along is heard.
+    assert_eq!(raised(), [s("Format", "Focus")]);
     letter(&mut driver, 'h');
     until(&mut driver, "Help opens", |d| shown(d).len() == 1);
     tap(&mut driver, VK_RETURN);

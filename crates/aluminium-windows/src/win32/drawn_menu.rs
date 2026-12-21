@@ -858,7 +858,19 @@ pub(super) fn close(shared: &Rc<Shared>, end: End) {
     if let Some(borrowed) = borrowed {
         give_back(shared, owner, borrowed);
     }
-    super::drawn_menu_uia::focus_returned();
+    // A bar's menu that goes back to its title, or on to another title's,
+    // leaves the keyboard in the bar: the strip announces that, not the
+    // control the focus will go back to later.
+    let in_bar = match purpose {
+        Purpose::Bar { window, .. } => Some(super::drawn_menu_bar::stays_in_bar(shared, window)),
+        _ => None,
+    };
+    if in_bar != Some(true) {
+        super::drawn_menu_uia::focus_returned();
+        if in_bar.is_some() {
+            super::drawn_menu_bar_uia::content_focused();
+        }
+    }
     // What was decided first stands.
     report(shared, purpose, ending.unwrap_or(end));
 }
@@ -1156,6 +1168,15 @@ pub(super) fn filter(shared: &Rc<Shared>, msg: &MSG) -> bool {
     if ending {
         close(shared, End::Silent);
         return false;
+    }
+    // A bar's menu under a modal surface that came while it was open (its
+    // window stays enabled) takes nothing: it goes, and the input is the
+    // modal surface's (`drawn_menu_bar::cover` closes it from the loop too).
+    if let Some((window, _)) = bar_of(shared) {
+        if super::command_bar::blocked(shared, window) {
+            close(shared, End::Dismissed);
+            return false;
+        }
     }
     if of_keyboard {
         keyboard(shared, msg)
@@ -1475,6 +1496,13 @@ fn open_submenu(shared: &Rc<Shared>, level: usize, row: usize, into: bool) {
         (sub, already)
     };
     let Some(sub) = sub else { return };
+    // In a bar's "…", a hidden menu that asks for `Native` is native there
+    // too: it opens in place of "…" (`drawn_menu_bar::native_in_more`).
+    if let Some((window, crate::menu_bar_logic::Slot::More)) = bar_of(shared) {
+        if level == 0 && super::drawn_menu_bar::native_in_more(shared, window, &sub.title, into) {
+            return;
+        }
+    }
     if already {
         if into {
             truncate(shared, level + 2);
@@ -1582,7 +1610,7 @@ fn spot_at(open: &Open, at: POINT) -> Option<(usize, Spot)> {
 
 fn pointer(shared: &Rc<Shared>, msg: &MSG) -> bool {
     let at = on_screen(msg);
-    let (hit, moved, on_button, right_too, bar) = {
+    let (hit, moved, on_button, right_too, bar, held) = {
         let menus = shared.drawn_menus.borrow();
         let Some(open) = menus.open.as_ref() else {
             return false;
@@ -1599,7 +1627,14 @@ fn pointer(shared: &Rc<Shared>, msg: &MSG) -> bool {
             Purpose::Bar { window, slot } => Some((window, slot)),
             _ => None,
         };
-        (spot_at(open, at), moved, on_button, right_too, bar)
+        (
+            spot_at(open, at),
+            moved,
+            on_button,
+            right_too,
+            bar,
+            open.pressed,
+        )
     };
     // A bar's menu: the pointer on another title opens that one, and a
     // press on its own title closes it.
@@ -1607,7 +1642,9 @@ fn pointer(shared: &Rc<Shared>, msg: &MSG) -> bool {
         let over = super::drawn_menu_bar::slot_at_screen(shared, window, at);
         match (over, msg.message) {
             (Some(to), WM_MOUSEMOVE | WM_NCMOUSEMOVE) if to != slot && moved => {
-                super::drawn_menu_bar::switch(shared, window, to, false, false);
+                // A press dragged across titles goes along: its release on
+                // an item of the new menu chooses it.
+                super::drawn_menu_bar::switch(shared, window, to, false, held);
                 return true;
             }
             (Some(to), m) if super::focus::is_pointer_press(m) => {
