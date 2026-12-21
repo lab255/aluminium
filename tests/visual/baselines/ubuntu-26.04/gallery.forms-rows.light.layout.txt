@@ -1,0 +1,126 @@
+platform accent not reported
+platform font Adwaita Sans 11
+window 1 "Forms" 960x640
+  SplitView #1 [0,0 960x640]
+    Surface #2 [0,0 240x640]
+      Scroll #3 [0,0 240x640]
+        Label #4 "Components" [4,4 232x13]
+        Surface #5 [4,29 232x256]
+          Surface #6 [2,2 228x36]
+            Image #7 [6,10 16x16]
+            Label #8 "Controls" [28,10 194x16]
+          Surface #9 [2,38 228x36]
+            Image #10 [6,10 16x16]
+            Label #11 "Text" [28,10 194x16]
+          Surface #12 [2,74 228x36]
+            Image #13 [6,10 16x16]
+            Label #14 "Forms" [28,10 194x16]
+          Surface #15 [2,110 228x36]
+            Image #16 [6,10 16x16]
+            Label #17 "Lists" [28,10 194x16]
+          Surface #18 [2,146 228x36]
+            Image #19 [6,10 16x16]
+            Label #20 "Dialogs" [28,10 194x16]
+          Surface #21 [2,182 228x36]
+            Image #22 [6,10 16x16]
+            Label #23 "Navigation" [28,10 194x16]
+          Surface #24 [2,218 228x36]
+            Image #25 [6,10 16x16]
+            Label #26 "Feedback" [28,10 194x16]
+        Label #27 "System" [4,297 232x13]
+        Surface #28 [4,322 232x76]
+          Surface #29 [2,2 228x36]
+            Image #30 [6,10 16x16]
+            Label #31 "Layout" [28,10 194x16]
+          Surface #32 [2,38 228x36]
+            Image #33 [6,10 16x16]
+            Label #34 "Design kit" [28,10 194x16]
+    Scroll #35 [0,0 719x640]
+      Label #36 "Forms" [58,24 604x29]
+      Label #204 "Icons and subtitles" [58,77 125x16]
+      Surface #205 [60,105 600x225]
+      Surface #206 [60,77 0x0] hidden
+      Label #207 "Password" [60,77 0x0] hidden
+      Surface #208 [60,105 600x50]
+        Image #209 [14,17 16x16]
+        Label #210 "Password" [36,2 0x0] hidden
+        Label #211 "Password" [34,10 65x16]
+        Label #212 "Strong" [521,10 45x16]
+        Image #213 [570,10 16x16]
+        Label #214 "Not opened yet" [34,28 554x13]
+      Divider #215 [96,155 564x1]
+      Surface #216 [60,77 0x0] hidden
+      Label #217 "Location" [60,77 0x0] hidden
+      Image #218 [74,177 16x16]
+      Label #219 "Location" [96,156 0x0] hidden
+      Label #220 "Location" [94,169 57x16]
+      Switch #221 [600,164 46x26] checked
+      Label #222 "Used by Maps and Weather" [94,192 554x13]
+      Divider #223 [96,213 564x1]
+      Surface #224 [60,77 0x0] hidden
+      Label #225 "Name" [60,77 0x0] hidden
+      Label #226 "Name" [96,214 0x0] hidden
+      Label #227 "Name" [94,231 41x16]
+      TextInput #228 "Ada Lovelace" [373,222 273x34]
+      Label #229 "Shown to people you share with" [94,258 554x13]
+      Divider #230 [96,279 564x1]
+      Surface #231 [60,77 0x0] hidden
+      Label #232 "Text size" [60,77 0x0] hidden
+      Label #233 "Text size" [96,280 0x0] hidden
+      Label #234 "Text size" [94,297 59x16]
+      Select #235 [554,288 92x34] selected=1
+      Label #236 "Columns" [58,354 320x16]
+      Surface #237 [60,382 316x127]
+      Surface #238 [60,382 0x0] hidden
+      Label #239 "Name" [80,391 41x16]
+      Image #240 [60,392 16x16]
+      Label #241 "Name" [125,382 0x0] hidden
+      Label #242 "Name" [125,382 0x0] hidden
+      TextInput #243 "Ada" [125,382 251x34]
+      Label #244 "Shown to others" [123,422 255x13]
+      Divider #245 [60,435 0x0] hidden
+      Surface #246 [60,382 0x0] hidden
+      Label #247 "Email" [80,450 38x16]
+      Image #248 [60,451 16x16]
+      Label #249 "Email" [125,441 0x0] hidden
+      Label #250 "Email" [125,441 0x0] hidden
+      TextInput #251 "ada@example.com" [125,441 251x34]
+      Label #252 "We never share it." [125,441 0x0] hidden
+      Label #253 "Not verified" [123,481 255x13]
+      Label #254 "We never share it." [123,496 255x13]
+      Label #255 "Stacked" [398,354 264x16]
+      Surface #256 [400,382 260x167]
+      Surface #257 [400,382 0x0] hidden
+      Label #258 "Name" [400,382 0x0] hidden
+      Label #259 "Name" [420,382 242x16]
+      Label #260 "Shown to others" [420,400 242x13]
+      Image #261 [400,383 16x16]
+      Label #262 "Name" [400,419 0x0] hidden
+      TextInput #263 "Ada" [400,419 260x34]
+      Divider #264 [400,453 0x0] hidden
+      Surface #265 [400,382 0x0] hidden
+      Label #266 "Email" [400,382 0x0] hidden
+      Label #267 "Email" [420,459 242x16]
+      Label #268 "Not verified" [420,477 242x13]
+      Image #269 [400,460 16x16]
+      Label #270 "Email" [400,496 0x0] hidden
+      TextInput #271 "ada@example.com" [400,496 260x34]
+      Label #272 "We never share it." [400,459 0x0] hidden
+      Label #273 "We never share it." [398,536 264x13]
+      Label #274 "Disabled" [58,573 60x16]
+      Surface #275 [60,601 600x108]
+      Surface #276 [60,573 0x0] hidden
+      Label #277 "Alerts" [60,573 0x0] hidden
+      Image #278 [74,622 16x16]
+      Label #279 "Alerts" [96,601 0x0] hidden
+      Label #280 "Alerts" [94,614 41x16]
+      Switch #281 [600,609 46x26] disabled unchecked
+      Label #282 "Turned off by your organisation" [94,637 554x13]
+      Divider #283 [96,658 564x1]
+      Surface #284 [60,573 0x0] hidden
+      Label #285 "Storage" [60,573 0x0] hidden
+      Image #286 [74,676 16x16]
+      Label #287 "Storage" [96,661 0x0] hidden
+      Label #288 "Storage" [94,669 53x16]
+      Label #289 "12 GB" [608,669 40x16]
+      Label #290 "Renews in June" [94,687 554x13]
