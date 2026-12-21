@@ -174,7 +174,13 @@ pub(super) fn spacing_on_scale(ui: &HeadlessUi, theme: &Theme) -> Result<(), Str
         let section = section_around(ui, container, theme.layout.row_gap);
         let beside_icon = icons
             .iter()
-            .filter(|i| i.y >= section.y && i.y + i.height <= section.y + section.height)
+            .filter(|i| {
+                // Within it both ways: sections can be side by side.
+                i.x >= section.x
+                    && i.x + i.width <= section.x + section.width
+                    && i.y >= section.y
+                    && i.y + i.height <= section.y + section.height
+            })
             .any(|i| on_scale(f.x - (i.x + i.width), &scale));
         if !beside_icon && !on_scale(leading, &scale) && !on_scale(trailing, &scale) {
             failures.push(format!(
@@ -515,6 +521,61 @@ fn another_sections_icon_excuses_no_inset() {
         ui.widgets.get_mut(&phone).unwrap().frame.x += room;
         let error = spacing_on_scale(&ui, &t).expect_err(name);
         assert!(error.contains("insets"), "{name}: {error}");
+    }
+}
+
+/// Nor does the icon of a section beside this one, at the same height.
+#[test]
+fn a_neighbouring_sections_icon_excuses_no_inset() {
+    use crate::components::content::{Field, Form};
+    use crate::protocol::Icon;
+    use crate::view::{Row, TextInput};
+    for (name, theme) in super::IDIOMS {
+        let t = theme();
+        let form = |label: &'static str, icon: bool| {
+            let field = Field::new(label, TextInput::new);
+            Column::new().width(360.0).child(
+                Form::new()
+                    .style(crate::theme::FormStyle::Grouped)
+                    .field(if icon { field.icon(Icon::User) } else { field }),
+            )
+        };
+        let mut ui = run(t.clone(), 800.0, 400.0, move || {
+            Row::new()
+                .gap(Space::Control)
+                .child(form("With", true))
+                .child(form("Without", false))
+                .into()
+        });
+        spacing_on_scale(&ui, &t).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let icon = ui.absolute_frame(super::tagged(&ui, tags::FORM_ICON)[0]);
+        let id = super::visible_text(&ui, "Without");
+        let (text, group) = (visible(&ui, id), {
+            let groups = super::group_surfaces(&ui);
+            ui.absolute_frame(groups[1])
+        });
+        let scale = scale(&t);
+        // The icon at its own section's trailing edge, near this one.
+        let icon_id = super::tagged(&ui, tags::FORM_ICON)[0];
+        let gap = t.space(Space::Control) + 3.0; // off the scale
+        ui.widgets.get_mut(&icon_id).unwrap().frame.x += group.x - gap - icon.width - icon.x;
+        let icon = ui.absolute_frame(super::tagged(&ui, tags::FORM_ICON)[0]);
+        // This label out of line, off the scale from its group but on it
+        // from the neighbour's icon.
+        let dx = (1..40)
+            .map(|dx| dx as f32)
+            .find(|dx| {
+                let x = text.x + dx;
+                on_scale(x - (icon.x + icon.width), &scale) && !on_scale(x - group.x, &scale)
+            })
+            .expect("a place the neighbour's icon would excuse");
+        ui.widgets.get_mut(&id).unwrap().frame.x += dx;
+        let error = spacing_on_scale(&ui, &t).expect_err(name);
+        // (The icon's own row is out of line too, without its icon.)
+        let this = error
+            .lines()
+            .any(|l| l.contains("insets") && l.contains("Without"));
+        assert!(this, "{name}: {error}");
     }
 }
 
