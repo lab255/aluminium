@@ -26,6 +26,7 @@
 //! Run natively:            cargo run -p gallery-rs
 //! Validate without a GUI:  ALUMINIUM_HEADLESS=1 cargo run -p gallery-rs
 
+use aluminium::components::content::NavigableRow;
 use aluminium::components::layout::{ControlSizeScope, Grid, GridColumn, GridItem, PageWidth};
 use aluminium::components::shell::{
     use_pane_width, Alert, AlertAction, Command, CommandButton, CommandGroup, CommandMenu,
@@ -193,6 +194,9 @@ pub struct Gallery {
     pub mode: Signal<Mode>,
     /// The Layout page's metrics overlay.
     pub overlay: Signal<bool>,
+    /// Whether the Forms page shows its icon and subtitle rows instead of
+    /// the form styles.
+    pub form_rows: Signal<bool>,
     /// What the last sample command did (the context menu's commands).
     pub last_command: Signal<String>,
     controls: ControlsState,
@@ -216,6 +220,7 @@ impl Gallery {
             filter: signal(String::new()),
             mode: signal(Mode::Automatic),
             overlay: signal(false),
+            form_rows: signal(false),
             last_command: signal(String::new()),
             controls: ControlsState::new(),
             kit: std::array::from_fn(|_| ControlsState::new()),
@@ -278,6 +283,19 @@ pub fn commands(gallery: Gallery) -> Commands {
                 .icon(Icon::Grid)
                 .checked_with(move || gallery.overlay.get())
                 .on_invoke(move || gallery.overlay.update(|on| *on = !*on)),
+        )
+        .command(
+            CommandGroup::View,
+            Command::new("view.form-rows", "Show Form Rows")
+                .icon(Icon::List)
+                .help("Show rows with icons and subtitles on the Forms page")
+                .checked_with(move || gallery.form_rows.get())
+                .on_invoke(move || {
+                    gallery.form_rows.update(|on| *on = !*on);
+                    if gallery.form_rows.get() {
+                        gallery.selection.set(Some(Destination::Forms));
+                    }
+                }),
         )
         .group(
             CommandGroup::Custom("Item".to_string()),
@@ -404,6 +422,7 @@ pub fn page(gallery: Gallery, destination: Destination) -> View {
     let body: Vec<View> = match destination {
         Destination::Controls => controls_page(gallery.controls, Destination::Controls.id()),
         Destination::Text => text_page(),
+        Destination::Forms if gallery.form_rows.get() => form_rows_page(gallery.forms),
         Destination::Forms => forms_page(gallery.forms),
         Destination::Lists => lists_page(gallery.lists),
         Destination::Dialogs => dialogs_page(gallery.dialogs),
@@ -1042,6 +1061,8 @@ struct FormsState {
     stacked_name: Signal<String>,
     stacked_email: Signal<String>,
     email: Signal<String>,
+    alerts: Signal<bool>,
+    opened: Signal<String>,
 }
 
 impl FormsState {
@@ -1058,6 +1079,8 @@ impl FormsState {
             stacked_name: signal("Ada".to_string()),
             stacked_email: signal("ada@example.com".to_string()),
             email: signal(String::new()),
+            alerts: signal(false),
+            opened: signal("Not opened yet".to_string()),
         }
     }
 }
@@ -1154,6 +1177,67 @@ fn forms_page(state: FormsState) -> Vec<View> {
             move || specimen("Columns", columns()).into(),
             move || specimen("Stacked", stacked()).into(),
         ),
+    ]
+}
+
+/// Rows with icons and subtitles, in each form style: mixed in the grouped
+/// section, whose labels keep one column; on the row of the other two; and
+/// in a disabled section. Short enough to show whole at the default size on
+/// every platform. Choosing Show Form Rows from the View menu swaps the
+/// Forms page to it.
+fn form_rows_page(state: FormsState) -> Vec<View> {
+    let grouped = Form::new().style(FormStyle::Grouped).section(
+        Section::new("Icons and subtitles")
+            .row(
+                NavigableRow::new("Password", move || {
+                    state.opened.set("Opened just now".to_string());
+                })
+                .icon(Icon::Lock)
+                .icon_color(ColorToken::Accent)
+                .subtitle(state.opened)
+                .value("Strong"),
+            )
+            .field(
+                Field::new("Name", move || TextInput::new().bind(state.name))
+                    .subtitle("Shown to people you share with"),
+            ),
+    );
+    let details = move |style: FormStyle| -> View {
+        Form::new()
+            .style(style)
+            .section(
+                Section::untitled().field(
+                    Field::new("Email", move || TextInput::new().bind(state.column_email))
+                        .icon(Icon::Mail)
+                        .subtitle("Not verified")
+                        .help("We never share it."),
+                ),
+            )
+            .into()
+    };
+    let disabled = Form::new().style(FormStyle::Grouped).section(
+        Section::new("Disabled")
+            .enabled(false)
+            .field(
+                Field::new("Alerts", move || Switch::new().bind(state.alerts))
+                    .icon(Icon::Bell)
+                    .subtitle("Turned off by your organisation"),
+            )
+            .row(
+                LabeledContent::new("Storage", || {
+                    Text::new("12 GB").color(ColorToken::SecondaryLabel)
+                })
+                .icon(Icon::Cloud)
+                .subtitle("Renews in June"),
+            ),
+    );
+    vec![
+        grouped.into(),
+        pair(
+            move || specimen("Columns", details(FormStyle::Columns)).into(),
+            move || specimen("Stacked", details(FormStyle::Stacked)).into(),
+        ),
+        disabled.into(),
     ]
 }
 

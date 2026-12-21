@@ -40,6 +40,12 @@ scene forms-error
   type id forms.email.error "not-an-email"
   expect-shown "Enter a valid email address."
 
+# The rows with an icon and a subtitle, which the View menu's command
+# shows in place of the form styles.
+scene forms-rows
+  menu "View" "Show Form Rows"
+  expect-shown "Icons and subtitles"
+
 scene lists
   focus label "Components"
   key l

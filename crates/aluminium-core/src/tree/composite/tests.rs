@@ -2212,3 +2212,466 @@ fn tabs_show_the_selected_content_and_report_the_users_switch() {
     assert!(shown(&ui, "One") && !shown(&ui, "Two"));
     assert_eq!(ui.find_by_text("One"), Some(one), "kept, not rebuilt");
 }
+
+// ---------------------------------------------------------------------------
+// Form row icons and subtitles
+
+/// A form of the three row types with an icon and a subtitle each, beside
+/// a plain field, with `section` set on the section.
+fn icon_rows_ops(section: Option<(&str, Value)>) -> Vec<Op> {
+    let mut ops = vec![
+        create(1, "Form"),
+        prop(1, "style", text("Grouped")),
+        create(2, "Section"),
+        prop(2, "title", text("Account")),
+        create(3, "NavigableRow"),
+        prop(3, "label", text("Password")),
+        prop(3, "value", text("Set")),
+        prop(3, "icon", text("lock")),
+        prop(3, "subtitle", text("Changed in May")),
+        create(4, "Field"),
+        prop(4, "label", text("Name")),
+        prop(4, "help", text("As on your card.")),
+        prop(4, "icon", text("user")),
+        prop(4, "iconColor", token("Accent")),
+        prop(4, "subtitle", text("Shown to others")),
+        prop(4, "subtitleLines", Value::Int(1)),
+        create(5, "TextInput"),
+        slot(4, "control", 5),
+        create(6, "LabeledContent"),
+        prop(6, "label", text("Plan")),
+        prop(6, "icon", text("star")),
+        prop(6, "subtitle", text("Renews in June")),
+        prop(6, "subtitleLines", Value::Int(0)),
+        create(7, "Field"),
+        prop(7, "label", text("Plain")),
+        create(8, "Switch"),
+        slot(7, "control", 8),
+    ];
+    ops.extend(section.map(|(name, value)| prop(2, name, value)));
+    ops.extend([3, 4, 6, 7].map(|row| slot(2, "rows", row)));
+    ops.extend([
+        slot(1, "sections", 2),
+        create(100, "VStack"),
+        slot(100, "children", 1),
+        Op::Listen {
+            id: NodeId(3),
+            events: EventMask::INVOKED,
+        },
+        open(100),
+    ]);
+    ops
+}
+
+fn token(name: &str) -> Value {
+    Value::Color(ColorSpec::Token(name.into()))
+}
+
+/// The same form in Rust, with `section` applied to its section.
+fn icon_rows_app(section: fn(Section) -> Section) -> HeadlessUi {
+    use crate::components::content::{LabeledContent, NavigableRow};
+    use crate::theme::FormStyle;
+    let mut ui = HeadlessUi::new(
+        App::new().window(
+            Window::new("Settings", move || {
+                let rows = Section::new("Account")
+                    .row(
+                        NavigableRow::new("Password", || {})
+                            .value("Set")
+                            .icon("lock")
+                            .subtitle("Changed in May"),
+                    )
+                    .field(
+                        Field::new("Name", TextInput::new)
+                            .help("As on your card.")
+                            .icon("user")
+                            .icon_color(ColorToken::Accent)
+                            .subtitle("Shown to others")
+                            .subtitle_lines(1),
+                    )
+                    .row(
+                        LabeledContent::new("Plan", Column::new)
+                            .icon("star")
+                            .subtitle("Renews in June")
+                            .subtitle_lines(0),
+                    )
+                    .field(Field::new("Plain", Switch::new));
+                let form = Form::new().style(FormStyle::Grouped).section(section(rows));
+                VStack::new().child(form).into()
+            })
+            .size(480.0, 360.0),
+        ),
+    );
+    ui.flush();
+    ui
+}
+
+/// Every row prop reaches the row its Rust builder makes, and so do the
+/// section's: a client's rows are the same native tree.
+#[test]
+fn rows_with_icons_and_subtitles_are_the_same_from_ops_as_from_rust() {
+    use crate::components::content::IconColumn;
+    type Case = (Option<(&'static str, Value)>, fn(Section) -> Section);
+    let cases: [Case; 3] = [
+        (None, |s| s),
+        (Some(("iconColumn", text("PerRow"))), |s| {
+            s.icon_column(IconColumn::PerRow)
+        }),
+        (Some(("enabled", Value::Bool(false))), |s| s.enabled(false)),
+    ];
+    let mut dumps = Vec::new();
+    for (section, rust) in cases {
+        let what = format!("{section:?}");
+        let ui = client(&icon_rows_ops(section));
+        for shown in ["Changed in May", "Shown to others", "Renews in June"] {
+            assert!(ui.has_text(shown), "{what}: {shown}");
+        }
+        let tree = dump(&ui);
+        assert_eq!(tree, dump(&icon_rows_app(rust)), "{what}");
+        assert!(!dumps.contains(&tree), "{what} must change something");
+        dumps.push(tree);
+    }
+}
+
+/// A navigable row is one button, which reports `Invoked` for its node.
+#[test]
+fn a_navigable_row_reports_its_press() {
+    let mut ui = client(&icon_rows_ops(None));
+    let row = *ui
+        .widgets
+        .iter()
+        .find(|(_, w)| w.a11y_label.as_deref() == Some("Password"))
+        .expect("the row's button")
+        .0;
+    ui.click_id(row);
+    assert_eq!(
+        ui.core().take_app_events(),
+        [AppEvent::Node {
+            id: NodeId(3),
+            seq: 0,
+            kind: NodeEventKind::Invoked,
+        }]
+    );
+}
+
+/// A client's new icon, colour or subtitle leaves the control it has (its
+/// widget, and so its focus and text) and those of the rows after it.
+#[test]
+fn a_rows_icon_and_subtitle_change_without_rebuilding_its_control() {
+    for style in ["Grouped", "Columns", "Stacked"] {
+        let mut ops = icon_rows_ops(None);
+        ops.insert(2, prop(1, "style", text(style)));
+        let mut ui = client(&ops);
+        let input = ui.only(WidgetKind::TextInput);
+        let after = ui.only(WidgetKind::Switch);
+        let help = |ui: &HeadlessUi| ui.widget(input).a11y_help.clone().unwrap_or_default();
+        assert_eq!(help(&ui), "Shown to others. As on your card.");
+        for (name, value, described) in [
+            ("subtitle", text("Hidden"), "Hidden. As on your card."),
+            ("iconColor", token("Danger"), "Hidden. As on your card."),
+            ("icon", text("globe"), "Hidden. As on your card."),
+            ("subtitle", Value::Null, "As on your card."),
+            ("icon", Value::Null, "As on your card."),
+            ("icon", text("user"), "As on your card."),
+            ("subtitle", text("Back"), "Back. As on your card."),
+        ] {
+            ui.core()
+                .apply_ops(&[prop(4, name, value.clone())])
+                .unwrap();
+            ui.flush();
+            let what = format!("{style} {name} {value:?}");
+            assert_eq!(ui.only(WidgetKind::TextInput), input, "{what}");
+            assert_eq!(ui.only(WidgetKind::Switch), after, "{what}");
+            assert_eq!(help(&ui), described, "{what}");
+        }
+    }
+}
+
+/// A client's own label in a disabled row's slot takes the disabled colour
+/// of the row's title, and gets the client's colour back: the one it had,
+/// or the one set while the section was disabled.
+#[test]
+fn a_clients_text_in_a_disabled_row_is_dimmed_with_it() {
+    use crate::protocol::{ColorValue, Rgba};
+    use crate::Prop;
+    const OWN: Rgba = Rgba::rgb(9, 8, 7);
+    const NEW: Rgba = Rgba::rgb(1, 2, 3);
+    let colour = |id: u64, c: Rgba| Op::SetProp {
+        id: NodeId(id),
+        prop: Prop::TextColor(Some(ColorValue::Rgba(c))),
+    };
+    let shown = |ui: &HeadlessUi, t: &str| ui.widget(ui.find_by_text(t).unwrap()).text_color;
+    let row =
+        |id: u64, title: &str| vec![create(id, "LabeledContent"), prop(id, "label", text(title))];
+    let title = |ui: &HeadlessUi| {
+        let ids: Vec<_> = ui
+            .widgets
+            .iter()
+            .filter(|(id, w)| w.text == "Cost" && !ui.is_hidden(**id))
+            .collect();
+        ids[0].1.text_color
+    };
+    for at_first in [true, false] {
+        let mut ui = client(
+            &[
+                vec![
+                    create(1, "Section"),
+                    prop(1, "enabled", Value::Bool(at_first)),
+                ],
+                row(2, "Cost"),
+                label(3, "direct"),
+                vec![slot(2, "content", 3), slot(1, "rows", 2)],
+                // In a primitive of the client's, with a colour of its own,
+                // beside a button's title.
+                row(4, "Nested"),
+                vec![column(5), slot(4, "content", 5), slot(1, "rows", 4)],
+                label(6, "coloured"),
+                vec![colour(6, OWN), insert(5, 6), open(1)],
+            ]
+            .concat(),
+        );
+        let set = |ui: &mut HeadlessUi, on: bool| {
+            ui.core()
+                .apply_ops(&[prop(1, "enabled", Value::Bool(on))])
+                .unwrap();
+            ui.flush();
+        };
+        set(&mut ui, true);
+        assert_eq!(shown(&ui, "direct"), None);
+        assert_eq!(shown(&ui, "coloured"), Some(OWN), "enabled");
+        let enabled_title = title(&ui);
+
+        set(&mut ui, false);
+        let dim = title(&ui);
+        assert_ne!(dim, enabled_title);
+        assert!(dim.is_some());
+        assert_eq!(shown(&ui, "direct"), dim);
+        assert_eq!(shown(&ui, "coloured"), dim);
+
+        // Set and inserted while disabled: shown when it is not.
+        ui.core()
+            .apply_ops(&[vec![colour(6, NEW)], label(7, "late"), vec![insert(5, 7)]].concat())
+            .unwrap();
+        ui.flush();
+        assert_eq!(shown(&ui, "coloured"), dim, "a new colour waits");
+        assert_eq!(shown(&ui, "late"), dim, "inserted while disabled");
+        set(&mut ui, true);
+        assert_eq!(shown(&ui, "coloured"), Some(NEW));
+        assert_eq!(shown(&ui, "direct"), None);
+        assert_eq!(shown(&ui, "late"), None);
+
+        // The colour of an enabled row's text is the client's alone.
+        ui.core().apply_ops(&[colour(6, OWN)]).unwrap();
+        ui.flush();
+        assert_eq!(shown(&ui, "coloured"), Some(OWN));
+    }
+}
+
+/// The dimming reaches a client's text through a composite inside a
+/// client's primitive, and stops at a form of the client's: that form's
+/// sections say how its text looks.
+#[test]
+fn a_disabled_rows_dimming_stops_at_a_clients_nested_form() {
+    for in_stack in [false, true] {
+        let mut ops = vec![
+            create(1, "Section"),
+            create(2, "LabeledContent"),
+            prop(2, "label", text("Cost")),
+            column(3),
+            slot(2, "content", 3),
+            slot(1, "rows", 2),
+            create(4, "VStack"),
+            insert(3, 4),
+        ];
+        ops.extend(label(5, "stacked"));
+        ops.push(slot(4, "children", 5));
+        ops.extend([
+            create(6, "Form"),
+            create(7, "Section"),
+            create(8, "LabeledContent"),
+        ]);
+        ops.push(prop(8, "label", text("Inner")));
+        ops.extend(label(9, "nested"));
+        ops.extend([
+            slot(8, "content", 9),
+            slot(7, "rows", 8),
+            slot(6, "sections", 7),
+            if in_stack {
+                slot(4, "children", 6)
+            } else {
+                insert(3, 6)
+            },
+            prop(1, "enabled", Value::Bool(false)),
+            open(1),
+        ]);
+        let mut ui = client(&ops);
+        let shown = |ui: &HeadlessUi, t: &str| ui.widget(ui.find_by_text(t).unwrap()).text_color;
+        assert!(shown(&ui, "stacked").is_some(), "in a stack: {in_stack}");
+        assert_eq!(shown(&ui, "nested"), None, "in a stack: {in_stack}");
+        // The nested form's own section dims it.
+        ui.core()
+            .apply_ops(&[
+                prop(7, "enabled", Value::Bool(false)),
+                prop(1, "enabled", Value::Bool(true)),
+            ])
+            .unwrap();
+        ui.flush();
+        assert_eq!(shown(&ui, "stacked"), None, "in a stack: {in_stack}");
+        assert!(shown(&ui, "nested").is_some(), "in a stack: {in_stack}");
+    }
+}
+
+/// A disabled row leaves the text of whatever the user operates its own
+/// colour, and dims the rest, alike in what a builder made and in what a
+/// client did with ops.
+#[test]
+fn both_walks_agree_on_what_draws_its_own_disabled_text() {
+    use crate::components::LabeledContent;
+    use crate::protocol::{ColorValue, Rgba};
+    use crate::{Checkbox, Column, Prop, Row, Scroll, Surface, Switch, Text, View};
+    const OWN: Rgba = Rgba::rgb(9, 8, 7);
+    fn own() -> Text {
+        Text::new("own").color(OWN)
+    }
+    type Case = (&'static str, NodeKind, EventMask, fn() -> View, bool);
+    let cases: [Case; 9] = [
+        (
+            "column",
+            NodeKind::Column,
+            EventMask::NONE,
+            || Column::new().child(own()).into(),
+            true,
+        ),
+        (
+            "row",
+            NodeKind::Row,
+            EventMask::NONE,
+            || Row::new().child(own()).into(),
+            true,
+        ),
+        (
+            "scroll",
+            NodeKind::Scroll,
+            EventMask::NONE,
+            || Scroll::new(own()).into(),
+            true,
+        ),
+        (
+            "surface",
+            NodeKind::Surface,
+            EventMask::NONE,
+            || Surface::new().child(own()).into(),
+            true,
+        ),
+        (
+            "hovered surface",
+            NodeKind::Surface,
+            EventMask::HOVER,
+            || Surface::new().on_hover(|_| {}).child(own()).into(),
+            true,
+        ),
+        (
+            "clicked surface",
+            NodeKind::Surface,
+            EventMask::CLICKED,
+            || Surface::new().on_click(|| {}).child(own()).into(),
+            false,
+        ),
+        (
+            "surface with keys",
+            NodeKind::Surface,
+            EventMask::KEY_DOWN,
+            || Surface::new().on_key_down(|_, _| {}).child(own()).into(),
+            false,
+        ),
+        // Leaves: their own text, beside a text that dims.
+        (
+            "checkbox",
+            NodeKind::Checkbox,
+            EventMask::NONE,
+            || {
+                Column::new()
+                    .child(Checkbox::new("title"))
+                    .child(own())
+                    .into()
+            },
+            true,
+        ),
+        (
+            "switch",
+            NodeKind::Switch,
+            EventMask::NONE,
+            || Column::new().child(Switch::new()).child(own()).into(),
+            true,
+        ),
+    ];
+    let shown = |ui: &HeadlessUi| ui.widget(ui.find_by_text("own").unwrap()).text_color;
+    for (name, kind, events, build, dims) in cases {
+        let built = HeadlessUi::new(App::new().window(Window::new("t", move || {
+            Form::new()
+                .section(
+                    Section::untitled()
+                        .enabled(false)
+                        .row(LabeledContent::new("Row", build)),
+                )
+                .into()
+        })));
+        // The same as ops, the listener set before and after.
+        for listen_late in [false, true] {
+            let leaf = matches!(kind, NodeKind::Checkbox | NodeKind::Switch);
+            let mut ops = vec![
+                create(1, "Section"),
+                prop(1, "enabled", Value::Bool(false)),
+                create(2, "LabeledContent"),
+                prop(2, "label", text("Row")),
+                primitive(3, if leaf { NodeKind::Column } else { kind }),
+            ];
+            if leaf {
+                ops.extend([primitive(5, kind), insert(3, 5)]);
+            }
+            ops.extend(label(4, "own"));
+            ops.push(Op::SetProp {
+                id: NodeId(4),
+                prop: Prop::TextColor(Some(ColorValue::Rgba(OWN))),
+            });
+            let listen = Op::Listen {
+                id: NodeId(3),
+                events,
+            };
+            ops.extend([insert(3, 4), slot(2, "content", 3), slot(1, "rows", 2)]);
+            if !listen_late {
+                ops.insert(5, listen.clone());
+            }
+            ops.push(open(1));
+            let mut ui = client(&ops);
+            if listen_late {
+                ui.core().apply_ops(&[listen]).unwrap();
+                ui.flush();
+            }
+            let what = format!("{name}, listening late {listen_late}");
+            assert_eq!(shown(&ui) != Some(OWN), dims, "{what}: the client's");
+            assert_eq!(shown(&built) != Some(OWN), dims, "{what}: the builder's");
+            // A text put into it while disabled is no different.
+            ui.core()
+                .apply_ops(&[label(6, "late"), vec![insert(3, 6)]].concat())
+                .unwrap();
+            ui.flush();
+            let late = ui.widget(ui.find_by_text("late").unwrap()).text_color;
+            assert_eq!(late.is_some(), dims, "{what}: inserted");
+            // Listening to nothing, a surface is only a container.
+            ui.core()
+                .apply_ops(&[Op::Listen {
+                    id: NodeId(3),
+                    events: EventMask::NONE,
+                }])
+                .unwrap();
+            ui.flush();
+            assert_ne!(shown(&ui), Some(OWN), "{what}: no listener");
+            ui.core()
+                .apply_ops(&[prop(1, "enabled", Value::Bool(true))])
+                .unwrap();
+            ui.flush();
+            assert_eq!(shown(&ui), Some(OWN), "{what}: enabled");
+        }
+    }
+}

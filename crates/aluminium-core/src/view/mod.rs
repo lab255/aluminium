@@ -58,7 +58,40 @@ pub(crate) enum AdoptDefault {
     Description(std::rc::Rc<dyn Fn() -> String>),
     /// The control size of every sized control.
     ControlSize(crate::protocol::ControlSize),
+    /// The colour of every text outside a control while it is some (a
+    /// disabled section's), reactively, over the client's own colour.
+    Dim(DimColor),
 }
+
+/// Whether an element of `kind` is a native control.
+pub(crate) fn is_native_control(kind: ElementKind) -> bool {
+    use ElementKind as K;
+    matches!(
+        kind,
+        K::Button
+            | K::TextInput
+            | K::SecureInput
+            | K::TextArea
+            | K::Checkbox
+            | K::Switch
+            | K::Slider
+            | K::Select
+            | K::RadioGroup
+            | K::NumberInput
+    )
+}
+
+/// Whether the user operates an element: a native control, or a surface
+/// that acts as one (it `takes_input`: clicks or keys). Such an element
+/// draws its own disabled state, so a disabled section leaves its text
+/// alone, whether a builder made it (`gate_enabled`) or an ops client did
+/// (the composite host's `redim`).
+pub(crate) fn is_operated(kind: ElementKind, takes_input: bool) -> bool {
+    is_native_control(kind) || (kind == ElementKind::Surface && takes_input)
+}
+
+/// The colour a disabled section draws its text in, while it is disabled.
+pub(crate) type DimColor = std::rc::Rc<dyn Fn() -> Option<crate::protocol::ColorValue>>;
 
 /// Implements [`ElementBuilder`] for a builder struct with an `el: Box<Element>`
 /// field.

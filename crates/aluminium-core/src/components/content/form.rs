@@ -19,21 +19,22 @@
 //! control. Every control keeps its native widget, its value (bound or
 //! not) and its keyboard focus.
 
+use super::list::{limit_lines, RowIcon, FALLBACK_ICON};
 use super::slot::{self, label_control, tagged, tags, Bound, ControlA11y, Slot};
 use super::style::{self, ContentStyles};
 use crate::components::layout::{
     aligning_visible_edges, sharing_cell, ColumnWidth, Grid, GridCollapse, GridColumn, GridItem,
 };
 use crate::protocol::TextAlign;
-use crate::reactive::{memo, Memo, Signal};
-use crate::style::{Align, Dim, GridFloor};
+use crate::reactive::{memo, signal, Memo, Signal};
+use crate::style::{Align, Dim, GridCell, GridFloor, Justify};
 use crate::theme::{
-    use_theme, ColorToken, ComponentStyle, ControlState, FormContext, FormStyle, Insets,
+    use_theme, Color, ColorToken, ComponentStyle, ControlState, FormContext, FormStyle, Insets,
     LabelAlignment, Length, Space, TextRole, Theme,
 };
 use crate::view::{
-    Column, Divider, Dyn, ElementBuilder, ElementKind, Row, ScopedView, Surface, Switch, Text,
-    View, ViewNode,
+    Column, Divider, Dyn, ElementBuilder, ElementKind, Image, Row, ScopedView, Surface, Switch,
+    Text, View, ViewNode,
 };
 use std::rc::Rc;
 
@@ -146,6 +147,21 @@ impl Form {
     }
 }
 
+/// Where a grouped section's labels start when only some of its rows have
+/// an icon ([`Section::icon_column`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[non_exhaustive]
+pub enum IconColumn {
+    /// While any row of the section has an icon, every row's label starts
+    /// after the icons, at one edge, and so do the separators.
+    #[default]
+    Automatic,
+    /// Only a row with an icon leaves room for one: the other rows' labels
+    /// start at the row inset. The separator after a row starts at that
+    /// row's label.
+    PerRow,
+}
+
 /// The props of a [`Section`].
 #[derive(Clone, PartialEq, Debug, Default)]
 #[non_exhaustive]
@@ -156,8 +172,10 @@ pub struct SectionProps {
     pub footer: Option<String>,
     /// Whether the section's rows are enabled: while it is `false` every
     /// control in them is disabled (whatever its own `enabled`) and their
-    /// labels are drawn disabled. `None`: enabled.
+    /// text, errors apart, is drawn disabled. `None`: enabled.
     pub enabled: Option<Bound<bool>>,
+    /// Where the rows' labels start in grouped rows when some have icons.
+    pub icon_column: IconColumn,
 }
 
 /// A titled group of rows in a [`Form`].
@@ -211,9 +229,19 @@ impl Section {
     }
 
     /// Enable or disable the section's rows together (a group of settings
-    /// that depend on a switch above them): a value, or a signal.
+    /// that depend on a switch above them): a value, or a signal. While
+    /// they are disabled, every text of theirs outside a control but an
+    /// error is drawn in the disabled label's colour: labels, subtitles,
+    /// help and values, a [`LabeledContent`]'s own text included.
     pub fn enabled(mut self, enabled: impl Into<Bound<bool>>) -> Self {
         self.props.enabled = Some(enabled.into());
+        self
+    }
+
+    /// Where the rows' labels start in grouped rows when only some rows
+    /// have an icon: at one edge by default ([`IconColumn::Automatic`]).
+    pub fn icon_column(mut self, icon_column: IconColumn) -> Self {
+        self.props.icon_column = icon_column;
         self
     }
 
@@ -263,7 +291,13 @@ impl Section {
                     let after = env.after.clone();
                     let last: Gate =
                         Rc::new(move || !after() && last_key.with(|l| l.as_ref() == Some(&own)));
-                    keyed_row(&row(item), env.p, Last::When(last), env.enabled.clone())
+                    keyed_row(
+                        &row(item),
+                        env.p,
+                        Last::When(last),
+                        env.enabled.clone(),
+                        &env.icons,
+                    )
                 },
             )
         });
@@ -290,7 +324,65 @@ struct KeyedEnv {
     enabled: Option<Gate>,
     /// Whether the section has rows after these, tracked.
     after: Gate,
+    /// The section's icon column.
+    icons: SectionIcons,
 }
+
+/// The most lines a form row's subtitle shows by default. Two, where a
+/// list row shows one: a form row has no fixed height, and its text is read
+/// once rather than scanned.
+const SUBTITLE_LINES: u32 = 2; // a count of lines, not a size: no token
+
+/// The builder methods for what a row shows beside its label, shared by the
+/// three row types. `$props` is the path to the fields.
+macro_rules! row_details {
+    ($row:ident $(, $props:ident)?) => {
+        impl $row {
+            /// An icon beside the label: a semantic
+            /// [`Icon`](crate::protocol::Icon), its name, or a platform
+            /// symbol ([`RowIcon::Symbol`]). It is decoration (assistive
+            /// technology skips it), drawn at
+            /// [`LayoutMetrics::row_icon_size`](crate::theme::LayoutMetrics).
+            ///
+            /// Grouped rows show it at the leading edge, centred on the row;
+            /// the other presenters before the label, on its first line.
+            pub fn icon(mut self, icon: impl Into<RowIcon>) -> Self {
+                self$(.$props)?.icon = Some(icon.into());
+                self
+            }
+
+            /// The icon's colour, `SecondaryLabel` unless set. While the
+            /// row's section is disabled the icon is drawn in
+            /// `TertiaryLabel` whatever its colour, as the label is.
+            pub fn icon_color(mut self, color: impl Into<Color>) -> Self {
+                self$(.$props)?.icon_color = Some(color.into());
+                self
+            }
+
+            /// What the row is, or its state now ("Connected to Home"): a
+            /// string or a signal, not shown while it is empty. It is read
+            /// first in the control's accessible description.
+            ///
+            /// Grouped rows and stacked labels show it under the label; a
+            /// label column under the control.
+            pub fn subtitle(mut self, subtitle: impl Into<Bound<String>>) -> Self {
+                self$(.$props)?.subtitle = Some(subtitle.into());
+                self
+            }
+
+            /// The most lines the subtitle shows, the rest cut with an
+            /// ellipsis: 2 by default, `0` for every line.
+            pub fn subtitle_lines(mut self, lines: u32) -> Self {
+                self$(.$props)?.subtitle_lines = lines;
+                self
+            }
+        }
+    };
+}
+
+row_details!(NavigableRow);
+row_details!(Field, props);
+row_details!(LabeledContent);
 
 /// A row that opens something (a page, a detail, a sheet): its label, an
 /// optional value, and the idiom's disclosure chevron at the trailing
@@ -302,6 +394,14 @@ pub struct NavigableRow {
     pub label: String,
     /// A value shown before the chevron (the current choice, a count).
     pub value: Option<Bound<String>>,
+    /// An icon beside the label.
+    pub icon: Option<RowIcon>,
+    /// The icon's colour (`SecondaryLabel` when unset).
+    pub icon_color: Option<Color>,
+    /// A line under the label saying what the row is or its state.
+    pub subtitle: Option<Bound<String>>,
+    /// The most lines the subtitle shows (2 by default, 0 for every line).
+    pub subtitle_lines: u32,
     /// The row's test id.
     pub test_id: Option<String>,
     /// What activating the row does.
@@ -313,6 +413,10 @@ impl NavigableRow {
         Self {
             label: label.into(),
             value: None,
+            icon: None,
+            icon_color: None,
+            subtitle: None,
+            subtitle_lines: SUBTITLE_LINES,
             test_id: None,
             on_activate: Rc::new(on_activate),
         }
@@ -360,7 +464,7 @@ impl From<LabeledContent> for FormRow {
 }
 
 /// The props of a [`Field`].
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct FieldProps {
     /// The label: shown beside or above the control, and the control's
@@ -380,6 +484,30 @@ pub struct FieldProps {
     /// is its accessible name but is not drawn beside or above it, and the
     /// control sits in the control column.
     pub labels_itself: bool,
+    /// An icon beside the label.
+    pub icon: Option<RowIcon>,
+    /// The icon's colour (`SecondaryLabel` when unset).
+    pub icon_color: Option<Color>,
+    /// A line under the label saying what the row is or its state.
+    pub subtitle: Option<Bound<String>>,
+    /// The most lines the subtitle shows (2 by default, 0 for every line).
+    pub subtitle_lines: u32,
+}
+
+impl Default for FieldProps {
+    fn default() -> Self {
+        Self {
+            label: String::new(),
+            help: None,
+            error: Bound::default(),
+            required: false,
+            labels_itself: false,
+            icon: None,
+            icon_color: None,
+            subtitle: None,
+            subtitle_lines: SUBTITLE_LINES,
+        }
+    }
 }
 
 /// A labelled control: label, control, help, error and a required mark.
@@ -481,6 +609,14 @@ impl Field {
 pub struct LabeledContent {
     /// The label.
     pub label: String,
+    /// An icon beside the label.
+    pub icon: Option<RowIcon>,
+    /// The icon's colour (`SecondaryLabel` when unset).
+    pub icon_color: Option<Color>,
+    /// A line under the label saying what the row is or its state.
+    pub subtitle: Option<Bound<String>>,
+    /// The most lines the subtitle shows (2 by default, 0 for every line).
+    pub subtitle_lines: u32,
     /// The `content` slot.
     pub content: Slot,
 }
@@ -489,6 +625,10 @@ impl LabeledContent {
     pub fn new<V: Into<View>>(label: impl Into<String>, content: impl Fn() -> V + 'static) -> Self {
         Self {
             label: label.into(),
+            icon: None,
+            icon_color: None,
+            subtitle: None,
+            subtitle_lines: SUBTITLE_LINES,
             content: slot::slot(content),
         }
     }
@@ -548,6 +688,22 @@ struct Presentation {
     /// Labels in the label column sit against its trailing edge (the
     /// idiom's [`LabelAlignment`]).
     trailing: Memo<bool>,
+    /// The side of a row's icon
+    /// ([`LayoutMetrics::row_icon_size`](crate::theme::LayoutMetrics)).
+    icon_size: Memo<f32>,
+    /// The height of a label's line, which an icon beside it centres on.
+    label_line: Memo<f32>,
+    /// The narrowest a grouped row's text entry gets beside its label
+    /// ([`ENTRY_FLOOR_LINES`]).
+    entry_floor: Memo<f32>,
+}
+
+impl Presentation {
+    /// The room an icon takes before a grouped row's label: its side and
+    /// the gap after it. Tracked.
+    fn icon_room(&self) -> f32 {
+        self.icon_size.get() + self.label_gap.get()
+    }
 }
 
 /// The share of the form's width the label column may take at most.
@@ -559,6 +715,10 @@ pub(crate) const LABEL_COLUMN_SHARE: f32 = 0.4;
 /// [`LABEL_COLUMN_SHARE`]) stacks its labels instead (`DESIGN_SYSTEM.md`
 /// §6.6).
 pub(crate) const MIN_CONTROL_WIDTH: f32 = 200.0;
+
+/// The narrowest text entry beside a grouped row's label, in body line
+/// heights: room for about eight characters, growing with the text.
+const ENTRY_FLOOR_LINES: f32 = 4.0; // a ratio to the theme's metric, not a size
 
 /// The width a form in a window `width` wide lays out in: the window less
 /// its margins.
@@ -588,6 +748,7 @@ pub(crate) fn scoped(build: impl FnOnce() -> View + 'static) -> View {
 impl From<Form> for View {
     fn from(form: Form) -> View {
         scoped(move || {
+            slot::enter_form();
             let theme = use_theme();
             let props = form.props;
             // The form's width, from its window's (a form built outside a
@@ -626,6 +787,14 @@ impl From<Form> for View {
                 let theme = theme.clone();
                 memo(move || theme.with(|t| t.space(Space::Control)))
             };
+            let icon_size = {
+                let theme = theme.clone();
+                memo(move || theme.with(|t| t.layout.row_icon_size))
+            };
+            let label_line = {
+                let theme = theme.clone();
+                memo(move || theme.type_style(TextRole::Body).line_height)
+            };
             let p = Presentation {
                 grouped,
                 columns: memo(move || presenter.get() == Presenter::Columns),
@@ -634,6 +803,9 @@ impl From<Form> for View {
                 row_gap,
                 label_gap,
                 trailing,
+                icon_size,
+                label_line,
+                entry_floor: memo(move || label_line.get() * ENTRY_FLOOR_LINES),
             };
             present_form(&form, p)
         })
@@ -644,6 +816,13 @@ impl From<Form> for View {
 impl From<Field> for View {
     fn from(field: Field) -> View {
         Form::new().field(field).into()
+    }
+}
+
+/// A navigable row on its own presents as a one-row form.
+impl From<NavigableRow> for View {
+    fn from(row: NavigableRow) -> View {
+        Form::new().row(row).into()
     }
 }
 
@@ -701,6 +880,7 @@ fn present_section(mut grid: Grid, section: &Section, p: Presentation, first: bo
     }
     let enabled: Option<Gate> = section.props.enabled.as_ref().map(|e| e.reader());
     let rows = &section.rows;
+    let icons = SectionIcons::of(section);
     let cells: Vec<Presented> = rows
         .iter()
         .enumerate()
@@ -715,8 +895,15 @@ fn present_section(mut grid: Grid, section: &Section, p: Presentation, first: bo
                         Last::No => Rc::new(|| true),
                         Last::When(last) => Rc::new(move || !last()),
                     },
+                    icons: icons.clone(),
                 }))),
-                row => Presented::Row(Box::new(present_row(row, p, after, enabled.clone()))),
+                row => Presented::Row(Box::new(present_row(
+                    row,
+                    p,
+                    after,
+                    enabled.clone(),
+                    &icons,
+                ))),
             }
         })
         .collect();
@@ -835,6 +1022,66 @@ fn present_section(mut grid: Grid, section: &Section, p: Presentation, first: bo
     grid
 }
 
+impl FormRow {
+    /// Whether the row itself has an icon (keyed rows have their own).
+    fn has_icon(&self) -> bool {
+        match self {
+            FormRow::Field(field) => field.props.icon.is_some(),
+            FormRow::Content(content) => content.icon.is_some(),
+            FormRow::Navigable(row) => row.icon.is_some(),
+            FormRow::Keyed(_) => false,
+        }
+    }
+}
+
+/// Which rows of a section leave room for an icon before their label in
+/// grouped rows ([`IconColumn`]).
+#[derive(Clone)]
+enum SectionIcons {
+    /// A row with an icon only.
+    PerRow,
+    /// Every row, or none: rows known when the section is built decide.
+    Fixed(bool),
+    /// Every row while the count, of the mounted keyed rows with an icon,
+    /// is not zero.
+    Keyed(Signal<usize>),
+}
+
+impl SectionIcons {
+    fn of(section: &Section) -> Self {
+        let rows = &section.rows;
+        if section.props.icon_column == IconColumn::PerRow {
+            SectionIcons::PerRow
+        } else if rows.iter().any(FormRow::has_icon) {
+            SectionIcons::Fixed(true)
+        } else if rows.iter().any(|r| matches!(r, FormRow::Keyed(_))) {
+            SectionIcons::Keyed(signal(0))
+        } else {
+            SectionIcons::Fixed(false)
+        }
+    }
+
+    /// Count a keyed row with an icon while the scope being built lives.
+    fn hold(&self) {
+        if let SectionIcons::Keyed(count) = *self {
+            count.update(|n| *n += 1);
+            crate::reactive::on_cleanup(move || count.update(|n| *n -= 1));
+        }
+    }
+
+    /// Whether a row leaves room for an icon now (tracked), or `None` for
+    /// one that never does. `own`: the row has an icon.
+    fn room(&self, own: bool) -> Option<Gate> {
+        match *self {
+            SectionIcons::PerRow | SectionIcons::Fixed(false) => {
+                own.then(|| Rc::new(|| true) as Gate)
+            }
+            SectionIcons::Fixed(true) => Some(Rc::new(|| true)),
+            SectionIcons::Keyed(count) => Some(Rc::new(move || own || count.get() > 0)),
+        }
+    }
+}
+
 /// A section's row, presented.
 enum Presented {
     Row(Box<RowCells>),
@@ -874,8 +1121,17 @@ enum Last {
 
 /// A keyed row: its own form grid of the label column and the line, with
 /// its card behind it while grouped rows are cards.
-fn keyed_row(row: &FormRow, p: Presentation, last: Last, enabled: Option<Gate>) -> View {
-    let row = present_row(row, p, last, enabled);
+fn keyed_row(
+    row: &FormRow,
+    p: Presentation,
+    last: Last,
+    enabled: Option<Gate>,
+    icons: &SectionIcons,
+) -> View {
+    if row.has_icon() {
+        icons.hold();
+    }
+    let row = present_row(row, p, last, enabled, icons);
     let cards = p.cards;
     let card_rows = 1 + usize::from(row.below.is_some());
     let mut grid = Grid::new()
@@ -1005,31 +1261,159 @@ struct Line<'a> {
     error: Option<Rc<dyn Fn() -> String>>,
     /// The section's enabled state, if it has one.
     enabled: Option<Gate>,
+    /// The row's icon.
+    icon: Option<IconLook>,
+    /// The row's subtitle.
+    subtitle: Option<Subtitle>,
+    /// Whether the row leaves room for an icon before its label in grouped
+    /// rows, tracked (`None`: never).
+    icon_room: Option<Gate>,
     /// A navigable row: the whole row is a button.
     activate: Option<Activate>,
+}
+
+/// A row's icon and its colour.
+#[derive(Clone)]
+struct IconLook {
+    icon: RowIcon,
+    color: Option<Color>,
+    /// The section's enabled state, if it has one.
+    enabled: Option<Gate>,
+}
+
+impl IconLook {
+    fn of(icon: Option<&RowIcon>, color: Option<Color>, enabled: Option<&Gate>) -> Option<Self> {
+        Some(Self {
+            icon: icon?.clone(),
+            color,
+            enabled: enabled.cloned(),
+        })
+    }
+
+    /// The icon, `size` points a side: the platform's where the backend has
+    /// it, the bundled drawing otherwise. Without an accessible name, so
+    /// decoration. Tracks the section's enabled state.
+    fn view(&self, size: f32) -> View {
+        let color = if self.enabled.as_ref().is_none_or(|e| e()) {
+            self.color.unwrap_or(ColorToken::SecondaryLabel.into())
+        } else {
+            slot::DISABLED_TEXT.into()
+        };
+        let semantic = |icon| crate::view::icon(icon).size(size).color(color).into();
+        let view = match &self.icon {
+            RowIcon::Icon(icon) => semantic(*icon),
+            RowIcon::Symbol(name)
+                if crate::view::chrome::supports(
+                    |c| c.symbol_images,
+                    "symbol_images",
+                    "a form row's symbol",
+                ) =>
+            {
+                Image::symbol(name.clone())
+                    .tint(color)
+                    .width(size)
+                    .height(size)
+                    .into()
+            }
+            RowIcon::Symbol(_) => semantic(FALLBACK_ICON),
+        };
+        tagged_view(decoration(view), tags::FORM_ICON)
+    }
+}
+
+/// A row's subtitle: its text, tracked, and the most lines it shows.
+#[derive(Clone)]
+struct Subtitle {
+    read: Rc<dyn Fn() -> String>,
+    text: Bound<String>,
+    lines: u32,
+    /// The section's enabled state, if it has one.
+    enabled: Option<Gate>,
+}
+
+impl Subtitle {
+    fn of(text: Option<&Bound<String>>, lines: u32, enabled: Option<&Gate>) -> Option<Self> {
+        let text = text?.clone();
+        Some(Self {
+            read: text.reader(),
+            text,
+            lines,
+            enabled: enabled.cloned(),
+        })
+    }
+
+    fn view(&self) -> View {
+        tagged(
+            in_section(
+                limit_lines(slot::bound_text(Some(&self.text), None), self.lines)
+                    .text_style(TextRole::Footnote),
+                ColorToken::SecondaryLabel,
+                self.enabled.as_ref(),
+            ),
+            tags::FORM_SUBTITLE,
+        )
+        .into()
+    }
+
+    /// The subtitle where `here` holds, tracked. A row has a place for it in
+    /// each presenter and one widget, which is built where it shows; it is
+    /// hidden while empty, so it leaves no gap and a change of its text
+    /// builds nothing.
+    fn place(&self, here: Gate) -> Column {
+        let (shown, subtitle) = (self.shown(here.clone()), self.clone());
+        Column::new()
+            .hidden(move || !shown())
+            .child(Dyn::new(move || {
+                if here() {
+                    subtitle.view()
+                } else {
+                    Column::new().into()
+                }
+            }))
+    }
+
+    /// Whether the subtitle shows at `here`: it is not empty.
+    fn shown(&self, here: Gate) -> Gate {
+        let read = self.read.clone();
+        Rc::new(move || here() && !read().is_empty())
+    }
 }
 
 /// What makes a row one button.
 struct Activate {
     name: String,
+    /// The accessible description, if the row has one.
+    description: Option<Rc<dyn Fn() -> String>>,
     test_id: Option<String>,
     on_activate: Rc<dyn Fn()>,
 }
 
 /// A form row's grid cells.
-fn present_row(row: &FormRow, p: Presentation, last: Last, enabled: Option<Gate>) -> RowCells {
+fn present_row(
+    row: &FormRow,
+    p: Presentation,
+    last: Last,
+    enabled: Option<Gate>,
+    icons: &SectionIcons,
+) -> RowCells {
+    let icon_room = icons.room(row.has_icon());
     match row {
         FormRow::Field(field) => {
             let FieldProps {
                 label,
                 help,
                 required,
+                icon,
+                icon_color,
+                subtitle,
+                subtitle_lines,
                 ..
             } = &field.props;
+            let subtitle = Subtitle::of(subtitle.as_ref(), *subtitle_lines, enabled.as_ref());
             let error = field.may_err().then(|| field.error_reader());
             let mut control = slot::build(&field.control);
             if let Some(gate) = &enabled {
-                slot::gate_enabled(&mut control, gate);
+                slot::gate_enabled(&mut control, gate, false);
             }
             if let Some(error) = &error {
                 let error = error.clone();
@@ -1039,7 +1423,7 @@ fn present_row(row: &FormRow, p: Presentation, last: Last, enabled: Option<Gate>
                 &mut control,
                 &Rc::new(ControlA11y {
                     label: label.clone(),
-                    description: describe(help.clone(), error.clone()),
+                    description: describe(subtitle.as_ref(), help.clone(), error.clone()),
                     required: *required,
                 }),
             );
@@ -1057,6 +1441,9 @@ fn present_row(row: &FormRow, p: Presentation, last: Last, enabled: Option<Gate>
                 label: shown,
                 help: help.as_deref(),
                 error,
+                icon: IconLook::of(icon.as_ref(), *icon_color, enabled.as_ref()),
+                subtitle,
+                icon_room,
                 enabled,
                 activate: None,
             };
@@ -1065,42 +1452,59 @@ fn present_row(row: &FormRow, p: Presentation, last: Last, enabled: Option<Gate>
         FormRow::Content(content) => {
             let mut view = slot::build(&content.content);
             if let Some(gate) = &enabled {
-                slot::gate_enabled(&mut view, gate);
+                // Its text is the row's value.
+                slot::gate_enabled(&mut view, gate, true);
             }
             let line = Line {
                 label: content.label.clone(),
                 help: None,
                 error: None,
+                icon: IconLook::of(content.icon.as_ref(), content.icon_color, enabled.as_ref()),
+                subtitle: Subtitle::of(
+                    content.subtitle.as_ref(),
+                    content.subtitle_lines,
+                    enabled.as_ref(),
+                ),
+                icon_room,
                 enabled,
                 activate: None,
             };
             present_line(line, view, p, last)
         }
         FormRow::Navigable(row) => {
+            let subtitle =
+                Subtitle::of(row.subtitle.as_ref(), row.subtitle_lines, enabled.as_ref());
+            let chevron = disclosure(row.value.as_ref(), enabled.as_ref());
             let line = Line {
                 label: row.label.clone(),
                 help: None,
                 error: None,
+                icon: IconLook::of(row.icon.as_ref(), row.icon_color, enabled.as_ref()),
+                icon_room,
                 enabled,
                 activate: Some(Activate {
                     name: row.label.clone(),
+                    description: describe(subtitle.as_ref(), None, None),
                     test_id: row.test_id.clone(),
                     on_activate: row.on_activate.clone(),
                 }),
+                subtitle,
             };
-            present_line(line, disclosure(row.value.as_ref()), p, last)
+            present_line(line, chevron, p, last)
         }
         FormRow::Keyed(_) => unreachable!("keyed rows are presented by their section"),
     }
 }
 
-/// The accessible description of a field's control: its error (while
-/// there is one), then its help.
+/// The accessible description of a field's control: its subtitle, then its
+/// error, while there is one of each, then its help.
 fn describe(
+    subtitle: Option<&Subtitle>,
     help: Option<String>,
     error: Option<Rc<dyn Fn() -> String>>,
 ) -> Option<Rc<dyn Fn() -> String>> {
-    match (help, error) {
+    let subtitle = subtitle.map(|s| s.read.clone());
+    let notes: Option<Rc<dyn Fn() -> String>> = match (help, error) {
         (None, None) => None,
         (help, error) => Some(Rc::new(move || {
             let error = error.as_ref().map(|e| e()).unwrap_or_default();
@@ -1110,19 +1514,78 @@ fn describe(
                 (None, _) => error,
             }
         })),
-    }
+    };
+    let Some(subtitle) = subtitle else {
+        return notes;
+    };
+    Some(Rc::new(move || {
+        let (subtitle, notes) = (subtitle(), notes.as_ref().map(|n| n()).unwrap_or_default());
+        if subtitle.is_empty() || notes.is_empty() {
+            return subtitle + &notes;
+        }
+        // A subtitle is a phrase more often than a sentence ("2 devices"):
+        // end it, so speech does not run it into what follows.
+        let ended = subtitle.trim_end().ends_with(['.', '!', '?', '…', ':']);
+        format!("{subtitle}{} {notes}", if ended { "" } else { "." })
+    }))
+}
+
+/// `label` with its row's icon before it, centred on its first line. The
+/// icon is built where `here` holds, over room the label leaves for it: in
+/// the label's own row a long label would not wrap, since a row at the edge
+/// of its container is as wide as its content.
+fn with_icon(icon: Option<&IconLook>, label: View, p: Presentation, here: Gate) -> View {
+    let Some(icon) = icon else {
+        return label;
+    };
+    let mut place = icon_place(icon, p, here).justify(Justify::Center);
+    let el = place.el_mut();
+    // At the leading edge of the first line.
+    el.style.absolute = Some([Some(0.0), Some(0.0), None, None]);
+    el.interaction.restyle = Some(Rc::new(move |style| {
+        style.height = Dim::Px(p.label_line.get().max(p.icon_size.get()));
+    }));
+    // The label first: a column's first baseline is its first child's, and
+    // the label's has to meet the control's.
+    let mut column = Column::new().child(label).child(place);
+    column.el_mut().interaction.restyle = Some(Rc::new(move |style| {
+        style.padding.left = p.icon_room();
+        // An icon taller than the line has half of the rest on each side.
+        let rest = (p.icon_size.get() - p.label_line.get()).max(0.0);
+        style.padding.top = rest / 2.0; // half: a centre, not a size
+        style.padding.bottom = style.padding.top;
+    }));
+    aligning_visible_edges(column.into())
+}
+
+/// The row's icon where `here` holds. A row has a place for it in each
+/// presenter and one widget, which is built where it shows.
+fn icon_place(icon: &IconLook, p: Presentation, here: Gate) -> Column {
+    let (icon, shown) = (icon.clone(), here.clone());
+    let mut place = Column::new()
+        .hidden(move || !shown())
+        .child(Dyn::new(move || {
+            if here() {
+                icon.view(p.icon_size.get())
+            } else {
+                Column::new().into()
+            }
+        }));
+    place.el_mut().style.flex_shrink = 0.0;
+    place
 }
 
 /// A navigable row's trailing content: its value, if any, and the
 /// disclosure chevron (decoration: the row is the button).
-fn disclosure(value: Option<&Bound<String>>) -> View {
+fn disclosure(value: Option<&Bound<String>>, enabled: Option<&Gate>) -> View {
     let value = value.map(|v| {
         let read = v.reader();
-        Text::dynamic(move || read())
-            .text_style(TextRole::Body)
-            .color(ColorToken::SecondaryLabel)
+        in_section(
+            Text::dynamic(move || read()).text_style(TextRole::Body),
+            ColorToken::SecondaryLabel,
+            enabled,
+        )
     });
-    // Without an accessible name, the icon is decorative.
     let chevron: View = crate::view::icons::icon(crate::protocol::Icon::ChevronRight)
         .color(ColorToken::TertiaryLabel)
         .into();
@@ -1130,8 +1593,17 @@ fn disclosure(value: Option<&Bound<String>>) -> View {
         .gap(Space::Xs)
         .align(Align::Center)
         .children(value)
-        .child(tagged_view(chevron, tags::FORM_DISCLOSURE))
+        .child(tagged_view(decoration(chevron), tags::FORM_DISCLOSURE))
         .into()
+}
+
+/// `view`, an image, out of the accessibility tree: without a name alone,
+/// one still reads as "image".
+fn decoration(mut view: View) -> View {
+    if let ViewNode::Element(el) = &mut view.node {
+        el.push_static_prop(crate::protocol::Prop::AccessibilityHidden(true));
+    }
+    view
 }
 
 /// `view` with the polish tag `name`, if it is an element.
@@ -1162,28 +1634,35 @@ fn label_text_in(label: &str, align: Option<TextAlign>, enabled: Option<&Gate>) 
         text = text.align_text(align);
     }
     let mut text = text.wrap();
-    if let Some(enabled) = enabled.cloned() {
-        crate::theme::push_dynamic_color_prop(
-            text.el_mut(),
-            move || {
-                if enabled() {
-                    ColorToken::Label
-                } else {
-                    ColorToken::TertiaryLabel
-                }
-            },
-            |c| crate::protocol::Prop::TextColor(Some(c)),
-        );
+    if enabled.is_some() {
+        text = in_section(text, ColorToken::Label, enabled);
     }
     tagged(text, tags::FORM_LABEL).into()
 }
 
-fn help_text(help: &str) -> View {
+/// `text` in `color`, or in the disabled label's colour while its section's
+/// `enabled` is false.
+fn in_section(text: Text, color: ColorToken, enabled: Option<&Gate>) -> Text {
+    match enabled.cloned() {
+        None => text.color(color),
+        Some(enabled) => text.dynamic_color(move || {
+            if enabled() {
+                color
+            } else {
+                slot::DISABLED_TEXT
+            }
+        }),
+    }
+}
+
+fn help_text(help: &str, enabled: Option<&Gate>) -> View {
     tagged(
-        Text::new(help.to_string())
-            .text_style(TextRole::Footnote)
-            .color(ColorToken::SecondaryLabel)
-            .wrap(),
+        in_section(
+            Text::new(help.to_string()).text_style(TextRole::Footnote),
+            ColorToken::SecondaryLabel,
+            enabled,
+        )
+        .wrap(),
         tags::FORM_HELP,
     )
     .into()
@@ -1336,9 +1815,14 @@ fn edge(left: Length, top: Length, right: Length, bottom: Length) -> Insets {
 /// stacked label starts at its control's edge (the grid places a cell by
 /// its `justify` in columns only). Only text: it is rebuilt when the
 /// alignment changes.
-fn label_cell(label: &str, p: Presentation, enabled: Option<Gate>) -> View {
+fn label_cell(
+    label: &str,
+    icon: Option<&IconLook>,
+    p: Presentation,
+    enabled: Option<Gate>,
+) -> View {
     let zero = Length::Points(0.0);
-    if label.is_empty() {
+    if label.is_empty() && icon.is_none() {
         // Nothing to show: the control column still starts at the column.
         return Column::new().into();
     }
@@ -1362,25 +1846,33 @@ fn label_cell(label: &str, p: Presentation, enabled: Option<Gate>) -> View {
     let cell = cell
         .padding(edge(zero, zero, Space::Control.into(), zero))
         .align(Align::Start)
-        .hidden(move || !columns.get())
-        .child(Dyn::new(move || {
-            let align = if trailing.get() {
-                TextAlign::End
-            } else {
-                TextAlign::Start
-            };
-            Column::new()
-                .child(label_text_aligned(&label, align, enabled.as_ref()))
-                .into()
-        }));
+        .hidden(move || !columns.get());
+    let here: Gate = Rc::new(move || columns.get());
+    let cell = match (label.is_empty(), icon) {
+        // The control shows its own label (a checkbox): the icon alone.
+        (true, Some(icon)) => cell.child(icon_place(icon, p, here)),
+        _ => {
+            let text = Dyn::new(move || {
+                let align = if trailing.get() {
+                    TextAlign::End
+                } else {
+                    TextAlign::Start
+                };
+                Column::new()
+                    .child(label_text_aligned(&label, align, enabled.as_ref()))
+                    .into()
+            });
+            cell.child(with_icon(icon, text.into(), p, here))
+        }
+    };
     aligning_visible_edges(cell.into())
 }
 
 /// The gap under a label the grid stacks above its control: a cell in the
 /// label's place, which beside the control is shorter than the line and
 /// so adds nothing.
-fn stacked_label_gap(label: &str, p: Presentation) -> GridItem {
-    let (columns, unlabelled) = (p.columns, label.is_empty());
+fn stacked_label_gap(p: Presentation, unlabelled: bool) -> GridItem {
+    let columns = p.columns;
     let zero = Length::Points(0.0);
     GridItem::new(sharing_cell(
         Column::new()
@@ -1396,25 +1888,37 @@ fn stacked_label_gap(label: &str, p: Presentation) -> GridItem {
 /// text (bound or not), and its focus.
 ///
 /// ```text
-/// label cell                      columns: [label], capped, wraps
+/// label cell                      columns: [icon, label], capped, wraps
 /// Row field                       align Center
 ///   spacer        grouped: leading row inset
-///   Dyn strut     grouped: the row height
+///   Row strut     grouped: the row height, and the icon (or its room)
 ///   Column body   grow
 ///     spacer      grouped: top row inset
-///     Column above        stacked: [label], Related above the line
+///     Column above        stacked: [icon, [label, subtitle]], Related
+///                         above the line
 ///     Row line
-///       Column lead       grouped: [label, help, error], grows
+///       Column lead       grouped: [label], grows; stacked, for a control
+///                         that shows its own label: [icon]
 ///       Column control    [control]; grows for a text entry
 ///       Column filler     not grouped: the rest of the line, so a
 ///                         control keeps its own width
+///     Grid line   in its place for a labelled text entry: grouped, two
+///                 even columns, or the label above where the entry would
+///                 have too little room ([`entry_line`])
+///       Column lead       grouped: [label]
+///       Column control    [control]
+///     Column              grouped: [subtitle, help, error], Xxs under it
 ///     spacer      grouped: bottom row inset
 ///   spacer        grouped: trailing row inset
-/// Column below    not grouped: [help, error], Related under the line
+/// Column below    not grouped: [subtitle, help, error], Related under the
+///                 line (a stacked label has its subtitle under it instead)
 /// Column separator
 ///   Divider       grouped, between rows
 ///   spacer        not grouped, between rows: Space::Control
 /// ```
+///
+/// The icon and the subtitle have several places and one widget each,
+/// built in the place that shows ([`icon_place`], [`Subtitle::place`]).
 fn present_line(line: Line<'_>, control: View, p: Presentation, last: Last) -> RowCells {
     let (grouped, columns) = (p.grouped, p.columns);
     let stacked = move || !grouped.get();
@@ -1424,37 +1928,58 @@ fn present_line(line: Line<'_>, control: View, p: Presentation, last: Last) -> R
         help,
         error,
         enabled,
+        icon,
+        subtitle,
+        icon_room,
         activate,
     } = line;
     // A control that shows its own label (a checkbox) has none drawn: it
     // starts the line, in the control column.
     let unlabelled = label.is_empty();
+    let in_groups: Gate = Rc::new(move || grouped.get());
+    let in_stack: Gate = Rc::new(move || !grouped.get() && !columns.get());
 
     // The label beside the control in a grouped row, alone: help and
     // errors go in a row under the line, so the label centres on the
     // control and meets its baseline whatever help there is. Children at
     // their own width, so a label's frame is its text.
+    let stretchy = is_stretchy_entry(&control);
+    // An entry's line has a gap between columns instead (see `entry_line`).
+    let stacks = stretchy && !unlabelled;
     let mut lead = from_zero(Column::new())
         .align(Align::Start)
-        .margin(edge(zero, zero, Space::Control.into(), zero))
-        .hidden(move || stacked() || unlabelled)
         .children((!unlabelled).then(|| label_text(&label, enabled.as_ref())));
-    if !unlabelled {
-        lead = lead.grow();
+    if !stacks {
+        lead = lead.margin(edge(zero, zero, Space::Control.into(), zero));
     }
-    let has_notes = help.is_some() || error.is_some();
+    lead = match (unlabelled, &icon) {
+        (false, _) => lead.grow().hidden(stacked),
+        // Before a control that shows its own label, the icon alone.
+        (true, Some(icon)) => {
+            let here = in_stack.clone();
+            lead.child(icon_place(icon, p, in_stack.clone()))
+                .hidden(move || !here())
+        }
+        (true, None) => lead.hidden(|| true),
+    };
+    let has_notes = help.is_some() || error.is_some() || subtitle.is_some();
     let grouped_below = has_notes.then(|| {
         let err = error.clone();
         let has_help = help.is_some();
+        let has_subtitle = subtitle.as_ref().map(|s| s.shown(in_groups.clone()));
         Column::new()
             .gap(Space::Xxs)
             .margin(edge(zero, Space::Xxs.into(), zero, zero))
             // Shown in grouped rows with something to show, so an empty
             // error leaves no gap.
             .hidden(move || {
-                !grouped.get() || (!has_help && err.as_ref().is_none_or(|e| e().is_empty()))
+                !grouped.get()
+                    || (!has_help
+                        && err.as_ref().is_none_or(|e| e().is_empty())
+                        && has_subtitle.as_ref().is_none_or(|shown| !shown()))
             })
-            .children(help.map(help_text))
+            .children(subtitle.as_ref().map(|s| s.place(in_groups.clone())))
+            .children(help.map(|h| help_text(h, enabled.as_ref())))
             .children(error.as_ref().map(error_text))
     });
     // The label's text, not its frame, at the control's edge.
@@ -1462,25 +1987,48 @@ fn present_line(line: Line<'_>, control: View, p: Presentation, last: Last) -> R
         Column::new()
             .margin(edge(zero, zero, zero, Space::Related.into()))
             .hidden(move || unlabelled || grouped.get() || columns.get())
-            .children((!unlabelled).then(|| label_text(&label, enabled.as_ref())))
+            .children((!unlabelled).then(|| {
+                let label = label_text(&label, enabled.as_ref());
+                let label = match &subtitle {
+                    None => label,
+                    Some(subtitle) => aligning_visible_edges(
+                        Column::new()
+                            .gap(Space::Xxs)
+                            .child(label)
+                            .child(subtitle.place(in_stack.clone()))
+                            .into(),
+                    ),
+                };
+                with_icon(icon.as_ref(), label, p, in_stack.clone())
+            }))
             .into(),
     );
-    let below = (help.is_some() || error.is_some()).then(|| {
+    let below = has_notes.then(|| {
         let has_help = help.is_some();
         let err = error.clone();
+        // A stacked label has its subtitle under it.
+        let here: Gate = if unlabelled {
+            Rc::new(stacked)
+        } else {
+            Rc::new(move || columns.get())
+        };
+        let has_subtitle = subtitle.as_ref().map(|s| s.shown(here.clone()));
         Column::new()
             .gap(Space::Xxs)
             .margin(edge(zero, Space::Related.into(), zero, zero))
             // Hidden while there is nothing under the control, so no gap is
             // left for it.
             .hidden(move || {
-                grouped.get() || (!has_help && err.as_ref().is_none_or(|e| e().is_empty()))
+                grouped.get()
+                    || (!has_help
+                        && err.as_ref().is_none_or(|e| e().is_empty())
+                        && has_subtitle.as_ref().is_none_or(|shown| !shown()))
             })
-            .children(help.map(help_text))
+            .children(subtitle.as_ref().map(|s| s.place(here)))
+            .children(help.map(|h| help_text(h, enabled.as_ref())))
             .children(error.as_ref().map(error_text))
             .into()
     });
-    let stretchy = is_stretchy_entry(&control);
     // The label meets a control's first baseline (§6.4); a control that
     // draws no text (a switch, a slider) has none, and centres instead.
     let line_align = if has_first_baseline(&control) {
@@ -1490,30 +2038,51 @@ fn present_line(line: Line<'_>, control: View, p: Presentation, last: Last) -> R
     };
     // By its visible edges, so a value's text (or a unit's, ending a row)
     // ends at the row inset as a field's bezel does.
-    let control = aligning_visible_edges(if stretchy {
-        from_zero(Column::new())
-            .grow()
-            .child(stretch(control))
-            .into()
+    let line: View = if stacks {
+        entry_line(lead, control, line_align, p)
     } else {
-        Column::new().child(control).into()
-    });
-    let filler = Column::new()
-        .grow()
-        .hidden(move || (grouped.get() && !unlabelled) || stretchy);
-    let line = Row::new()
-        .align(line_align)
-        .child(lead)
-        .child(control)
-        .child(filler);
+        let control = aligning_visible_edges(if stretchy {
+            from_zero(Column::new())
+                .grow()
+                .child(stretch(control))
+                .into()
+        } else {
+            Column::new().child(control).into()
+        });
+        let filler = Column::new()
+            .grow()
+            .hidden(move || (grouped.get() && !unlabelled) || stretchy);
+        Row::new()
+            .align(line_align)
+            .child(lead)
+            .child(control)
+            .child(filler)
+            .into()
+    };
 
+    // The icon, or its room, before a grouped row's label. The last child
+    // of the strut, so a row that gains one keeps its control's widget.
+    let icon_cell = icon_room.clone().map(|room| {
+        let mut cell = Column::new().children(
+            icon.as_ref()
+                .map(|icon| icon_place(icon, p, in_groups.clone())),
+        );
+        let style = &mut cell.el_mut().style;
+        style.flex_shrink = 0.0;
+        cell.el_mut().interaction.restyle = Some(Rc::new(move |style| {
+            style.width = Dim::Px(p.icon_room());
+        }));
+        cell.hidden(move || !room())
+    });
     // Hidden outside grouped rows, so the line's first baseline is the
     // control's rather than an empty spacer's.
-    let strut = Column::new()
+    let strut = Row::new()
+        .align(Align::Center)
         .hidden(move || !grouped.get())
         .child(Dyn::new(move || {
             Column::new().min_height(p.row_height.get()).into()
-        }));
+        }))
+        .children(icon_cell);
     // By its visible edges, so a grouped row's label (and a stacked one,
     // and the help under it) starts its text at the row inset or the
     // control's edge, not its frame.
@@ -1547,13 +2116,19 @@ fn present_line(line: Line<'_>, control: View, p: Presentation, last: Last) -> R
 
     let cards = p.cards;
     let separator = (!matches!(last, Last::Yes)).then(|| {
+        // Inset at the leading edge to the labels, like the platforms'
+        // grouped lists: past the icons where the row leaves room for one.
+        let mut divider =
+            Divider::new().margin(edge(Space::RowInsetHorizontal.into(), zero, zero, zero));
+        if let Some(room) = icon_room {
+            divider.el_mut().interaction.restyle = Some(Rc::new(move |style| {
+                if room() {
+                    style.margin.left += p.icon_room();
+                }
+            }));
+        }
         Column::new()
-            // Inset at the leading edge, like the platforms' grouped lists.
-            .child(
-                Divider::new()
-                    .margin(edge(Space::RowInsetHorizontal.into(), zero, zero, zero))
-                    .hidden(move || stacked() || cards.get()),
-            )
+            .child(divider.hidden(move || stacked() || cards.get()))
             // Cards apart.
             .child(
                 Column::new()
@@ -1577,12 +2152,73 @@ fn present_line(line: Line<'_>, control: View, p: Presentation, last: Last) -> R
         Some(activate) => button_row(field, activate, enabled.clone()),
     };
     RowCells {
-        label_gap: stacked_label_gap(&label, p),
-        label: label_cell(&label, p, enabled),
+        label_gap: stacked_label_gap(p, unlabelled && icon.is_none()),
+        label: label_cell(&label, icon.as_ref(), p, enabled),
         line,
         below,
         separator,
     }
+}
+
+/// The line of a labelled text entry: `lead` (its label, shown in grouped
+/// rows) and the entry. In grouped rows the two split the line evenly, the
+/// entry getting more where a long label wraps into less, never less than
+/// [`Presentation::entry_floor`]. Where the label's widest word does not
+/// leave it that much, the line stacks: the label above its entry
+/// ([`GridCollapse::Stack`], decided from the line's own width, so row by
+/// row and whatever took the room: an icon column, large text or a narrow
+/// pane). In the other presenters the entry has the line.
+fn entry_line(lead: Column, control: View, align: Align, p: Presentation) -> View {
+    let grouped = p.grouped;
+    // The floor is the entry's width to grow from, and to shrink from in a
+    // line narrower still: the grid counts it as the least its column
+    // takes, whatever width the entry has of its own.
+    let mut control = Column::new().child(stretch(control)).grow().min_width(0.0);
+    control.el_mut().interaction.restyle = Some(Rc::new(move |style| {
+        style.width = Dim::Px(if grouped.get() {
+            p.entry_floor.get()
+        } else {
+            0.0
+        });
+    }));
+    let cell = |view: View, column| {
+        crate::components::layout::edit_style(view, move |style| {
+            style.semantics_mut().cell = Some(GridCell {
+                row: 0,
+                column,
+                span: 1,
+                row_span: 1,
+                justify: None,
+                behind: false,
+            });
+        })
+    };
+    // A row's element, laid out as a grid, not a `Grid`: a line that takes
+    // another's place (a settings page's, on a tab change) then keeps its
+    // label's widget. And its edges stay its parent's to align.
+    let mut line = Row::new()
+        .align(align)
+        .child(cell(lead.into(), 0))
+        .child(cell(
+            Row::new()
+                .child(aligning_visible_edges(control.into()))
+                .into(),
+            1,
+        ));
+    let el = line.el_mut();
+    el.style.grid_mut().collapse = GridCollapse::Stack;
+    el.style.set_row_gap(Space::Related.into());
+    el.interaction.restyle = Some(Rc::new(move |style| {
+        let grouped = grouped.get();
+        style.grid_mut().columns = if grouped {
+            vec![GridColumn::fill(), GridColumn::fill()]
+        } else {
+            // The label's column is empty, and so takes no width.
+            vec![GridColumn::fit(), GridColumn::fill()]
+        };
+        style.gap = if grouped { p.label_gap.get() } else { 0.0 };
+    }));
+    line.into()
 }
 
 /// The control column's floor in the label column presenter, as a strut
@@ -1612,6 +2248,7 @@ fn control_floor_strut(p: Presentation) -> Column {
 fn button_row(field: Row, activate: Activate, enabled: Option<Gate>) -> View {
     let Activate {
         name,
+        description,
         test_id,
         on_activate,
     } = activate;
@@ -1635,6 +2272,12 @@ fn button_row(field: Row, activate: Activate, enabled: Option<Gate>) -> View {
         .child(field);
     if let Some(id) = test_id {
         surface = surface.test_id(id);
+    }
+    if let Some(description) = description {
+        surface.el_mut().push_dyn_prop(
+            crate::protocol::Prop::AccessibilityHelp(String::new()),
+            Rc::new(move || crate::protocol::Prop::AccessibilityHelp(description())),
+        );
     }
     {
         let on = on.clone();

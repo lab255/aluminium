@@ -1877,7 +1877,7 @@ fn beside_accessory(mut texts: Column, gap: f32, accessory: View) -> Row {
 
 /// `text` showing at most `lines` lines, the last cut with an ellipsis
 /// when there is more (`0`: every line).
-fn limit_lines(text: Text, lines: u32) -> Text {
+pub(super) fn limit_lines(text: Text, lines: u32) -> Text {
     let text = text.line_limit(lines);
     match lines {
         0 => text.wrap(),

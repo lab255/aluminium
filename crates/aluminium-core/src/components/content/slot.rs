@@ -170,6 +170,10 @@ pub mod tags {
     pub const FORM_LABEL: &str = "form.label";
     /// A field's control (unless the app gave it an identifier).
     pub const FORM_CONTROL: &str = "form.control";
+    /// A row's icon.
+    pub const FORM_ICON: &str = "form.icon";
+    /// A row's subtitle.
+    pub const FORM_SUBTITLE: &str = "form.subtitle";
     /// A field's help text.
     pub const FORM_HELP: &str = "form.help";
     /// A field's error text.
@@ -383,45 +387,51 @@ fn unreachable_view() -> View {
     crate::view::Column::new().into()
 }
 
-/// Whether the user operates `el`: a native control, or a surface that
-/// acts as one (it takes clicks or keys).
+/// Whether the user operates `el` (see [`crate::view::is_operated`]).
 fn is_control(el: &Element) -> bool {
-    match el.kind {
-        ElementKind::Button
-        | ElementKind::TextInput
-        | ElementKind::SecureInput
-        | ElementKind::TextArea
-        | ElementKind::Checkbox
-        | ElementKind::Switch
-        | ElementKind::Slider
-        | ElementKind::Select
-        | ElementKind::RadioGroup
-        | ElementKind::NumberInput => true,
-        ElementKind::Surface => el.handlers.on_click.is_some() || el.handlers.on_key_down.is_some(),
-        _ => false,
-    }
+    crate::view::is_operated(
+        el.kind,
+        el.handlers.on_click.is_some() || el.handlers.on_key_down.is_some(),
+    )
+}
+
+/// Whether the scoped view being built is a form: [`gate_enabled`] sets it
+/// to false around each build, and a form's build sets it to true.
+#[derive(Clone, Copy)]
+struct InForm(bool);
+
+/// Called by a form's build, in its scope (see [`InForm`]).
+pub(super) fn enter_form() {
+    crate::reactive::provide_context(InForm(true));
 }
 
 /// Disable every control in `view` while `gate` is false, on top of its
 /// own `enabled` (a section's [`enabled`](super::Section::enabled)). Views
 /// built later (dynamic and scoped, and a keyed list's rows) are gated
-/// when they are built.
-// TODO(wave 5): an adopted client node is not gated.
-pub(crate) fn gate_enabled(view: &mut View, gate: &Rc<dyn Fn() -> bool>) {
+/// when they are built. With `dim`, text outside a control (a row's value)
+/// is drawn in the disabled label's colour too, a client's own text in a
+/// composite included: a control draws its own disabled title. The dimming
+/// stops at a nested form, whose text belongs to its own sections (an
+/// error keeps its colour); its controls are still gated.
+// TODO(WS-3 backlog): a control in an adopted client node is not gated.
+pub(crate) fn gate_enabled(view: &mut View, gate: &Rc<dyn Fn() -> bool>, dim: bool) {
     match &mut view.node {
         ViewNode::Element(el) => {
-            if is_control(el) {
+            let control = is_control(el);
+            if control {
                 gate_element(el, gate.clone());
+            } else if dim && el.kind == ElementKind::Label {
+                dim_element(el, gate.clone());
             }
             for child in &mut el.children {
-                gate_enabled(child, gate);
+                gate_enabled(child, gate, dim && !control);
             }
         }
         ViewNode::Dyn(dv) => {
             let (inner, gate) = (dv.builder.clone(), gate.clone());
             dv.builder = Rc::new(move || {
                 let mut view = inner();
-                gate_enabled(&mut view, &gate);
+                gate_enabled(&mut view, &gate, dim);
                 view
             });
         }
@@ -440,15 +450,28 @@ pub(crate) fn gate_enabled(view: &mut View, gate: &Rc<dyn Fn() -> bool>) {
                     None => inner,
                 };
                 crate::reactive::provide_context(crate::controls::EnabledGate(both));
+                crate::reactive::provide_context(InForm(false));
                 let mut view = build();
-                gate_enabled(&mut view, &gate);
+                let form = crate::reactive::use_context::<InForm>().is_some_and(|f| f.0);
+                gate_enabled(&mut view, &gate, dim && !form);
                 view
             });
+        }
+        ViewNode::Adopt(adopt) if dim => {
+            let (gate, theme) = (gate.clone(), crate::theme::LazyTheme::default());
+            adopt
+                .defaults
+                .push(crate::view::AdoptDefault::Dim(Rc::new(move || {
+                    // On every run: the theme is looked up on the first.
+                    let theme = theme.get();
+                    (!gate()).then(|| theme.resolve(DISABLED_TEXT))
+                })));
         }
         ViewNode::Keyed(kv) => {
             let gated = GatedRows {
                 inner: kv.driver.clone(),
                 gate: gate.clone(),
+                dim,
             };
             kv.driver = Rc::new(std::cell::RefCell::new(gated));
         }
@@ -526,13 +549,14 @@ impl crate::view::KeyedDriver for InvalidRows {
 struct GatedRows {
     inner: Rc<std::cell::RefCell<dyn crate::view::KeyedDriver>>,
     gate: Rc<dyn Fn() -> bool>,
+    dim: bool,
 }
 
 impl crate::view::KeyedDriver for GatedRows {
     fn plan(&mut self) -> Vec<(Option<usize>, View)> {
         let mut rows = self.inner.borrow_mut().plan();
         for (_, view) in &mut rows {
-            gate_enabled(view, &self.gate);
+            gate_enabled(view, &self.gate, self.dim);
         }
         rows
     }
@@ -559,6 +583,38 @@ pub(crate) fn gate_element(el: &mut Element, gate: Rc<dyn Fn() -> bool>) {
         Rc::new(move || Prop::Enabled(own() && gate())),
     );
 }
+
+/// The text `el` in its own colour while `gate` holds, else in the one a
+/// disabled row's label takes.
+fn dim_element(el: &mut Element, gate: Rc<dyn Fn() -> bool>) {
+    let kind = discriminant(&Prop::TextColor(None));
+    let own: Rc<dyn Fn() -> Prop> =
+        if let Some(prop) = el.props.iter().find(|p| discriminant(*p) == kind).cloned() {
+            Rc::new(move || prop.clone())
+        } else if let Some(prop) = el.dyn_props.iter().find(|d| d.kind() == kind).cloned() {
+            Rc::new(move || prop.eval())
+        } else {
+            Rc::new(|| Prop::TextColor(None))
+        };
+    let theme = crate::theme::LazyTheme::default();
+    el.push_dyn_prop(
+        Prop::TextColor(None),
+        Rc::new(move || {
+            // Both on every run: each looks its theme up on the first one,
+            // which must be the mount's.
+            let (theme, own) = (theme.get(), own());
+            if gate() {
+                own
+            } else {
+                Prop::TextColor(Some(theme.resolve(DISABLED_TEXT)))
+            }
+        }),
+    );
+}
+
+/// The colour of every text of a row whose section is disabled (but an
+/// error's): one for all, so none reads stronger than the row's label.
+pub(super) const DISABLED_TEXT: crate::theme::ColorToken = crate::theme::ColorToken::TertiaryLabel;
 
 /// Whether `el` already has a prop of `sample`'s kind, static or reactive.
 fn has_prop(el: &Element, sample: &Prop) -> bool {
