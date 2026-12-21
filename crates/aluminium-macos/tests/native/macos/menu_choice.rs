@@ -673,14 +673,26 @@ fn the_bar_shows_its_changes_once_a_context_menu_has_closed() {
 }
 
 /// The menu of the app's bar stays as it opened, through more rebuilds
-/// than one, and the choice runs its handler; then the newest bar is there.
+/// than one, and the choice runs its handler; then the newest bar is there,
+/// and the handlers of the one that was open are gone, with no other menu
+/// opened.
 fn an_open_bar_menu_is_a_snapshot() {
     let (ran, count) = (Log::default(), signal(0usize));
     let log = ran.clone();
+    // One token per bar, which its item's handler holds.
+    let bars: Rc<RefCell<Vec<std::rc::Weak<()>>>> = Rc::default();
+    let built = bars.clone();
     let host = Window::new("Host", || Text::new("host").into()).size(240.0, 80.0);
     let mut driver = driver(App::new().window(host).menu_bar(move || {
         let title = format!("Item {}", count.get());
-        MenuBar::new().menu(Menu::new("File").item(logs(&title, &log)))
+        let (log, token) = (log.clone(), Rc::new(()));
+        built.borrow_mut().push(Rc::downgrade(&token));
+        let run = move || {
+            let _held = &token;
+            log.borrow_mut().push(title.clone());
+        };
+        let item = MenuItem::new(format!("Item {}", count.get()), run);
+        MenuBar::new().menu(Menu::new("File").item(item))
     }));
     make_key(&mut driver, WindowId(1));
     let set = driver.core().handle().setter(&count);
@@ -694,10 +706,13 @@ fn an_open_bar_menu_is_a_snapshot() {
     };
     let menu = file(&bar()).submenu().expect("its menu");
     let seen = Rc::new(RefCell::new(String::new()));
+    let (opened, alive) = (bars.clone(), Rc::new(Cell::new(false)));
+    let kept = alive.clone();
     let read = seen.clone();
     while_tracking(move |n| {
         if n == CHOICE {
             *read.borrow_mut() = title(&first(&menu));
+            kept.set(opened.borrow()[0].upgrade().is_some());
             first(&menu).accessibilityPerformPress();
         }
         set.set(n);
@@ -710,7 +725,18 @@ fn an_open_bar_menu_is_a_snapshot() {
     wait_for(&mut driver, "the choice", |_| !ran.borrow().is_empty());
     assert_eq!(*seen.borrow(), "Item 0", "the open menu changed");
     assert_eq!(*ran.borrow(), ["Item 0"]);
+    assert!(alive.get(), "the open bar lost its handlers");
     driver.pump(SETTLE);
+    let live = bars
+        .borrow()
+        .iter()
+        .filter(|b| b.upgrade().is_some())
+        .count();
+    assert_eq!(live, 1, "of {} bars", bars.borrow().len());
+    assert!(
+        bars.borrow()[0].upgrade().is_none(),
+        "the closed bar is kept"
+    );
     let after = title(&first(&file(&bar()).submenu().expect("its menu")));
     assert_ne!(after, "Item 0", "the updates were lost");
 }

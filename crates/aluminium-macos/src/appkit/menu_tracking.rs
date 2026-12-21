@@ -215,7 +215,9 @@ impl Shared {
         }
     }
 
-    /// Apply what waited for the menus to close, unless one is open.
+    /// Apply what waited for the menus to close, unless one is open, and
+    /// have the core drop the commands of a bar replaced meanwhile: the
+    /// choice, if any, has been sent.
     pub(super) fn release_menu_updates(self: &Rc<Self>) {
         let held = {
             let mut st = self.state.borrow_mut();
@@ -227,6 +229,10 @@ impl Shared {
         };
         for update in held {
             self.apply_menu_update(update);
+        }
+        let batch = self.core.menu_bar_closed();
+        if !batch.is_empty() {
+            self.apply(batch);
         }
     }
 }

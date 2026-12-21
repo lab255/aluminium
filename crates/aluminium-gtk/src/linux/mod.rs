@@ -1027,6 +1027,8 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
                 Some(entry) => entry.window.destroy(),
                 None => debug_assert!(false, "CloseWindow for unknown {window:?}"),
             }
+            // Its bar's menu may have been open.
+            menu::bar_settled_soon(shared);
             // Zero windows is a running state: timers keep firing until
             // the core stops them (it already sent `StopTimer` for the
             // window's own) or quits.
