@@ -38,8 +38,8 @@ use aluminium_core::headless::headless_capabilities;
 use aluminium_core::prelude::*;
 use aluminium_core::theme::Platform;
 use aluminium_core::{
-    Appearance, HeuristicMeasurer, Length, Mutation, NativeParent, Prop, UiCore, WidgetId,
-    WidgetKind,
+    Appearance, HeuristicMeasurer, Length, Mutation, NativeParent, PlatformMetrics, Prop, UiCore,
+    WidgetId, WidgetKind,
 };
 use aluminium_testkit::examples::{capture_scenes, Example};
 use aluminium_testkit::polish::{
