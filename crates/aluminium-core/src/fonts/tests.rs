@@ -583,87 +583,275 @@ fn pair_subtables(font: &[u8]) -> Vec<(usize, usize)> {
         .collect()
 }
 
-/// `font` with its `cmap` replaced by one Unicode subtable of format 4 with
-/// `segments` (start, end, delta) and the terminator, put at the end.
-fn with_cmap4(font: &[u8], segments: &[(u16, u16, u16)]) -> Vec<u8> {
+/// A format 4 subtable of `segments` (start, end, idDelta, idRangeOffset)
+/// and the terminator, followed by `glyph_ids`.
+fn cmap4_subtable(segments: &[(u16, u16, u16, u16)], glyph_ids: &[u16]) -> Vec<u8> {
     let mut segments = segments.to_vec();
-    segments.push((0xFFFF, 0xFFFF, 1));
+    segments.push((0xFFFF, 0xFFFF, 1, 0));
     let n = segments.len() as u16;
+    let len = 16 + 8 * n + 2 * glyph_ids.len() as u16;
     let mut sub = Vec::new();
-    for v in [4, 16 + 8 * n, 0, 2 * n, 0, 0, 0] {
+    for v in [4, len, 0, 2 * n, 0, 0, 0] {
         sub.extend_from_slice(&v.to_be_bytes());
     }
     for column in 0..4 {
         if column == 1 {
             sub.extend_from_slice(&[0, 0]); // reservedPad
         }
-        for &(start, end, delta) in &segments {
-            let v = [end, start, delta, 0][column];
+        for &(start, end, delta, range) in &segments {
+            sub.extend_from_slice(&[end, start, delta, range][column].to_be_bytes());
+        }
+    }
+    for g in glyph_ids {
+        sub.extend_from_slice(&g.to_be_bytes());
+    }
+    sub
+}
+
+/// A format 12 subtable of `groups` (start, end, first glyph).
+fn cmap12_subtable(groups: &[(u32, u32, u32)]) -> Vec<u8> {
+    let mut sub = vec![0, 12, 0, 0];
+    sub.extend_from_slice(&(16 + 12 * groups.len() as u32).to_be_bytes());
+    sub.extend_from_slice(&[0; 4]);
+    sub.extend_from_slice(&(groups.len() as u32).to_be_bytes());
+    for &(start, end, glyph) in groups {
+        for v in [start, end, glyph] {
             sub.extend_from_slice(&v.to_be_bytes());
         }
     }
-    let mut cmap = vec![0, 0, 0, 1, 0, 3, 0, 1, 0, 0, 0, 12];
-    cmap.extend_from_slice(&sub);
+    sub
+}
+
+/// `font` with its `cmap` replaced by `subtables` (platform, encoding,
+/// subtable), put at the end of the file.
+fn with_cmap(font: &[u8], subtables: &[(u16, u16, Vec<u8>)]) -> Vec<u8> {
+    let mut cmap = vec![0, 0];
+    cmap.extend_from_slice(&(subtables.len() as u16).to_be_bytes());
+    let mut at = 4 + 8 * subtables.len() as u32;
+    for (platform, encoding, sub) in subtables {
+        cmap.extend_from_slice(&platform.to_be_bytes());
+        cmap.extend_from_slice(&encoding.to_be_bytes());
+        cmap.extend_from_slice(&at.to_be_bytes());
+        at += sub.len() as u32;
+    }
+    for (.., sub) in subtables {
+        cmap.extend_from_slice(sub);
+    }
     let mut font = font.to_vec();
-    let at = font.len();
+    let start = font.len();
     font.extend_from_slice(&cmap);
     let record = record_of(&font, b"cmap");
-    font[record + 8..record + 12].copy_from_slice(&(at as u32).to_be_bytes());
+    font[record + 8..record + 12].copy_from_slice(&(start as u32).to_be_bytes());
     font[record + 12..record + 16].copy_from_slice(&(cmap.len() as u32).to_be_bytes());
     font
 }
 
-/// Segments of a format 4 `cmap` are sorted by end, but one may begin
-/// inside the one before: Druk Wide Medium Italic (iMovie's) maps U+0394
-/// and U+03BC each in two segments. A code point belongs to the first
-/// segment that ends at or after it, as in Core Text, FreeType and HarfBuzz.
+/// Glyphs of Typable Sans 0.300 Regular with far-apart advances.
+const GLYPH_W: u16 = 35;
+const GLYPH_I: u16 = 170;
+const GLYPH_M: u16 = 180;
+
+/// The idDelta that maps `c` to `glyph`.
+fn delta(c: char, glyph: u16) -> u16 {
+    glyph.wrapping_sub(c as u16)
+}
+
 #[test]
-fn a_cmap_whose_segments_overlap_maps_each_code_point_by_the_first() {
-    let delta = |c: char, glyph: u16| glyph.wrapping_sub(c as u16);
-    let font = with_cmap4(
+fn the_test_glyphs_are_wide_and_narrow() {
+    let face = parse(REGULAR);
+    assert_eq!(face.glyphs.glyph('W'), Some(GLYPH_W));
+    assert_eq!(face.glyphs.glyph('i'), Some(GLYPH_I));
+    assert_eq!(face.glyphs.glyph('m'), Some(GLYPH_M));
+}
+
+/// Druk Wide Medium Italic (iMovie's) maps U+0394 in two segments of its
+/// only Unicode format 4 cmap. Overlaps that agree (every segment covering
+/// a code point gives it one glyph) are read; that leaves nothing for a
+/// platform to resolve.
+#[test]
+fn overlapping_cmap_segments_that_agree_are_read() {
+    let d = delta('A', GLYPH_W);
+    let font = with_cmap(
         REGULAR,
-        &[
-            ('A' as u16, 'A' as u16, delta('A', 5)),
-            // Begins at A, which the segment before has.
-            ('A' as u16, 'C' as u16, delta('A', 10)),
-            // Ends where the one before does: it maps nothing.
-            ('C' as u16, 'C' as u16, delta('C', 20)),
-            ('E' as u16, 'E' as u16, delta('E', 30)),
-        ],
+        &[(
+            3,
+            1,
+            // A–B, then B–C at the same delta: B twice, alike; then C again,
+            // alike.
+            cmap4_subtable(
+                &[
+                    ('A' as u16, 'B' as u16, d, 0),
+                    ('B' as u16, 'C' as u16, d, 0),
+                    ('C' as u16, 'C' as u16, d, 0),
+                ],
+                &[],
+            ),
+        )],
     );
     let face = parse(&font);
     let glyph = |c| face.glyphs.glyph(c);
-    assert_eq!(glyph('A'), Some(5));
-    assert_eq!(glyph('B'), Some(11));
-    assert_eq!(glyph('C'), Some(12));
+    assert_eq!(glyph('A'), Some(GLYPH_W));
+    assert_eq!(glyph('B'), Some(GLYPH_W + 1));
+    assert_eq!(glyph('C'), Some(GLYPH_W + 2));
     assert_eq!(glyph('D'), None);
-    assert_eq!(glyph('E'), Some(30));
-    register_font("Overlapping Segments", FontSource::bytes(&font)).expect("registers");
-    // Out of order by end is still damage: which segment would a search
-    // find?
-    let unsorted = with_cmap4(
+    register_font("Agreeing Segments", FontSource::bytes(&font)).expect("registers");
+}
+
+/// Overlapping segments that map a code point to two glyphs: Core Text and
+/// FreeType take the first, HarfBuzz (GTK) the other, so layout would
+/// differ by platform. With no other Unicode subtable, the font is refused,
+/// naming the code point.
+#[test]
+fn overlapping_cmap_segments_that_disagree_are_refused() {
+    let font = with_cmap(
         REGULAR,
-        &[
-            ('A' as u16, 'C' as u16, delta('A', 10)),
-            ('A' as u16, 'B' as u16, delta('A', 5)),
-        ],
+        &[(
+            3,
+            1,
+            cmap4_subtable(
+                &[
+                    ('A' as u16, 'B' as u16, delta('A', GLYPH_W), 0),
+                    ('B' as u16, 'B' as u16, delta('B', GLYPH_I), 0),
+                ],
+                &[],
+            ),
+        )],
     );
-    refused(&unsorted, "cmap");
+    let err = register_font("Disagreeing Segments", FontSource::bytes(&font)).unwrap_err();
+    assert!(
+        matches!(&err, FontError::Unsupported { reason } if reason.contains("U+0042")),
+        "{err:?}"
+    );
+    assert!(!is_registered(FamilyId::new("Disagreeing Segments")));
+}
+
+/// Beside an ambiguous format 4, another usable Unicode subtable (a format
+/// 12, or a format 4 without overlaps) is the one read.
+#[test]
+fn another_unicode_subtable_is_read_before_an_ambiguous_one() {
+    let ambiguous = cmap4_subtable(
+        &[
+            ('A' as u16, 'B' as u16, delta('A', GLYPH_W), 0),
+            ('B' as u16, 'B' as u16, delta('B', GLYPH_I), 0),
+        ],
+        &[],
+    );
+    let clean4 = cmap4_subtable(&[('A' as u16, 'B' as u16, delta('A', GLYPH_M), 0)], &[]);
+    let clean12 = cmap12_subtable(&[('A' as u32, 'B' as u32, u32::from(GLYPH_M))]);
+    for clean in [(3, 1, clean4), (3, 10, clean12)] {
+        let font = with_cmap(REGULAR, &[(0, 3, ambiguous.clone()), clean]);
+        let face = parse(&font);
+        assert_eq!(face.glyphs.glyph('A'), Some(GLYPH_M));
+        assert_eq!(face.glyphs.glyph('B'), Some(GLYPH_M + 1));
+    }
+}
+
+/// A format 4 subtable is read within its own declared length, though the
+/// `cmap` table goes on after it.
+#[test]
+fn a_cmap_subtable_is_read_within_its_declared_length() {
+    let mut sub = cmap4_subtable(&[('A' as u16, 'B' as u16, delta('A', GLYPH_W), 0)], &[]);
+    let whole = parse(&with_cmap(REGULAR, &[(3, 1, sub.clone())]));
+    assert_eq!(whole.glyphs.glyph('A'), Some(GLYPH_W));
+    // One word shorter: the terminator's idRangeOffset is outside it.
+    let len = u16::from_be_bytes([sub[2], sub[3]]) - 2;
+    sub[2..4].copy_from_slice(&len.to_be_bytes());
+    refused(&with_cmap(REGULAR, &[(3, 1, sub)]), "cmap");
+}
+
+/// Every segment's glyph indices must lie inside the subtable, including
+/// those of a segment whose code points another covers too.
+#[test]
+fn a_covered_segment_with_glyph_indices_outside_the_subtable_is_refused() {
+    let sub = cmap4_subtable(
+        &[
+            ('A' as u16, 'C' as u16, delta('A', GLYPH_W), 0),
+            // Inside A–C, its glyph indices far past the end.
+            ('B' as u16, 'C' as u16, 0, 0x4000),
+        ],
+        &[],
+    );
+    refused(&with_cmap(REGULAR, &[(3, 1, sub)]), "cmap");
+    // Segments out of order by end are damage too.
+    let unsorted = cmap4_subtable(
+        &[
+            ('A' as u16, 'C' as u16, delta('A', GLYPH_W), 0),
+            ('A' as u16, 'B' as u16, delta('A', GLYPH_W), 0),
+        ],
+        &[],
+    );
+    refused(&with_cmap(REGULAR, &[(3, 1, unsorted)]), "cmap");
+}
+
+/// A font file of `tables`, in this order, each padded to four bytes.
+fn sfnt(tables: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
+    let n = tables.len() as u16;
+    let mut file = vec![0, 1, 0, 0];
+    for v in [n, 0, 0, 0] {
+        file.extend_from_slice(&v.to_be_bytes());
+    }
+    let mut at = 12 + 16 * tables.len();
+    let mut data = Vec::new();
+    for (tag, bytes) in tables {
+        file.extend_from_slice(*tag);
+        file.extend_from_slice(&[0; 4]);
+        file.extend_from_slice(&(at as u32).to_be_bytes());
+        file.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
+        data.extend_from_slice(bytes);
+        data.resize(data.len().next_multiple_of(4), 0);
+        at = 12 + 16 * tables.len() + data.len();
+    }
+    file.extend_from_slice(&data);
+    file
+}
+
+/// Table `tag` of `font`.
+fn table(font: &[u8], tag: &[u8; 4]) -> Vec<u8> {
+    let (at, len) = table_of(font, tag);
+    font[at..at + len].to_vec()
 }
 
 /// An Apple bitmap-only font (NISC18030) has `bhed` where `head` would be,
-/// and no outlines or metrics: it is not damaged, just not a kind this can
-/// measure. Without either table, a font is damaged.
+/// `bdat` and `bloc` for its bitmaps, and no outlines or horizontal metrics:
+/// it is not damaged, just not a kind this can measure. A font with
+/// outlines and no `head` is damaged, whatever else it has.
 #[test]
 fn a_bitmap_only_font_is_unsupported_not_malformed() {
-    let mut bitmap = REGULAR.to_vec();
-    let record = record_of(&bitmap, b"head");
-    bitmap[record..record + 4].copy_from_slice(b"bhed");
+    let shared: Vec<(&[u8; 4], Vec<u8>)> = [b"OS/2", b"cmap", b"maxp", b"name", b"post"]
+        .into_iter()
+        .map(|t| (t, table(REGULAR, t)))
+        .collect();
+    let with = |extra: &[(&[u8; 4], Vec<u8>)]| {
+        let mut tables: Vec<(&[u8; 4], &[u8])> =
+            shared.iter().map(|(t, b)| (*t, b.as_slice())).collect();
+        tables.extend(extra.iter().map(|(t, b)| (*t, b.as_slice())));
+        tables.sort_by_key(|(t, _)| **t);
+        sfnt(&tables)
+    };
+    // The bitmap header is a head; the strike tables need only exist.
+    let bitmap_tables = [
+        (b"bhed", table(REGULAR, b"head")),
+        (b"bdat", vec![0, 2, 0, 0]),
+        (b"bloc", vec![0, 2, 0, 0, 0, 0, 0, 0]),
+    ];
+    let bitmap = with(&bitmap_tables);
     assert!(matches!(
         register_font("Bitmap Only", FontSource::bytes(&bitmap)),
         Err(FontError::Unsupported { reason }) if reason.contains("bitmap-only")
     ));
     assert!(!is_registered(FamilyId::new("Bitmap Only")));
+    // With outlines beside the bitmaps, a missing head is damage.
+    let mut outlined = bitmap_tables.to_vec();
+    outlined.extend([
+        (b"glyf", table(REGULAR, b"glyf")),
+        (b"loca", table(REGULAR, b"loca")),
+    ]);
+    refused(&with(&outlined), "head");
+    // So it is for an outline font whose head is renamed bhed, or gone.
+    let mut renamed = REGULAR.to_vec();
+    let record = record_of(&renamed, b"head");
+    renamed[record..record + 4].copy_from_slice(b"bhed");
+    refused(&renamed, "head");
     refused(&without(REGULAR, b"head"), "head");
 }
 
