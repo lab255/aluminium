@@ -23,7 +23,8 @@ use std::sync::Arc;
 /// Why a font file could not be read.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) enum ParseError {
-    /// Not an sfnt font: WOFF, WOFF2, or something else entirely.
+    /// Not an sfnt font with outlines: WOFF, WOFF2, a bitmap-only font, or
+    /// something else entirely.
     Unsupported(&'static str),
     /// An sfnt whose tables are truncated or inconsistent; what is wrong,
     /// usually the table's name.
@@ -391,6 +392,12 @@ pub(crate) fn parse(data: &[u8]) -> Parsed<Face> {
         table(t, name).ok_or(ParseError::Malformed(name))
     };
 
+    // Apple's bitmap-only fonts (NISC18030) have `bhed`, `bdat` and `bloc`
+    // in place of `head`, outlines and metrics: nothing here can measure or
+    // draw them, but nothing in them is damaged.
+    if !tables.contains_key(&tag(b"head")) && tables.contains_key(&tag(b"bhed")) {
+        return Err(ParseError::Unsupported("a bitmap-only font (bhed)"));
+    }
     let head = required(b"head", "head")?;
     let units_per_em = head.u16(18)?;
     head.ensure((16..=16384).contains(&units_per_em))?;
@@ -664,10 +671,22 @@ fn cmap4(t: Reader<'_>) -> Parsed<HashMap<u32, u16>> {
         if start == 0xFFFF {
             break;
         }
-        // Ascending and apart, so a code point is mapped once.
-        t.ensure(start <= end && previous_end.is_none_or(|p| p < start))?;
+        // Sorted by end, as the format requires. A segment may begin inside
+        // the one before (real fonts do: Druk Wide maps U+0394 in two), and
+        // a code point is the first segment's that ends at or after it, as
+        // in Core Text's, FreeType's and HarfBuzz's binary search; so each
+        // segment maps only what lies after the previous end, and a code
+        // point is mapped once.
+        t.ensure(start <= end && previous_end.is_none_or(|p| p <= end))?;
+        let first = match previous_end {
+            None => Some(start),
+            Some(p) => p.checked_add(1).map(|next| start.max(next)),
+        };
         previous_end = Some(end);
-        for c in start..=end {
+        let Some(first) = first.filter(|&first| first <= end) else {
+            continue;
+        };
+        for c in first..=end {
             let glyph = if range == 0 {
                 c.wrapping_add(delta)
             } else {

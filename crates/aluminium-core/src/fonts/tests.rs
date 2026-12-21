@@ -583,6 +583,90 @@ fn pair_subtables(font: &[u8]) -> Vec<(usize, usize)> {
         .collect()
 }
 
+/// `font` with its `cmap` replaced by one Unicode subtable of format 4 with
+/// `segments` (start, end, delta) and the terminator, put at the end.
+fn with_cmap4(font: &[u8], segments: &[(u16, u16, u16)]) -> Vec<u8> {
+    let mut segments = segments.to_vec();
+    segments.push((0xFFFF, 0xFFFF, 1));
+    let n = segments.len() as u16;
+    let mut sub = Vec::new();
+    for v in [4, 16 + 8 * n, 0, 2 * n, 0, 0, 0] {
+        sub.extend_from_slice(&v.to_be_bytes());
+    }
+    for column in 0..4 {
+        if column == 1 {
+            sub.extend_from_slice(&[0, 0]); // reservedPad
+        }
+        for &(start, end, delta) in &segments {
+            let v = [end, start, delta, 0][column];
+            sub.extend_from_slice(&v.to_be_bytes());
+        }
+    }
+    let mut cmap = vec![0, 0, 0, 1, 0, 3, 0, 1, 0, 0, 0, 12];
+    cmap.extend_from_slice(&sub);
+    let mut font = font.to_vec();
+    let at = font.len();
+    font.extend_from_slice(&cmap);
+    let record = record_of(&font, b"cmap");
+    font[record + 8..record + 12].copy_from_slice(&(at as u32).to_be_bytes());
+    font[record + 12..record + 16].copy_from_slice(&(cmap.len() as u32).to_be_bytes());
+    font
+}
+
+/// Segments of a format 4 `cmap` are sorted by end, but one may begin
+/// inside the one before: Druk Wide Medium Italic (iMovie's) maps U+0394
+/// and U+03BC each in two segments. A code point belongs to the first
+/// segment that ends at or after it, as in Core Text, FreeType and HarfBuzz.
+#[test]
+fn a_cmap_whose_segments_overlap_maps_each_code_point_by_the_first() {
+    let delta = |c: char, glyph: u16| glyph.wrapping_sub(c as u16);
+    let font = with_cmap4(
+        REGULAR,
+        &[
+            ('A' as u16, 'A' as u16, delta('A', 5)),
+            // Begins at A, which the segment before has.
+            ('A' as u16, 'C' as u16, delta('A', 10)),
+            // Ends where the one before does: it maps nothing.
+            ('C' as u16, 'C' as u16, delta('C', 20)),
+            ('E' as u16, 'E' as u16, delta('E', 30)),
+        ],
+    );
+    let face = parse(&font);
+    let glyph = |c| face.glyphs.glyph(c);
+    assert_eq!(glyph('A'), Some(5));
+    assert_eq!(glyph('B'), Some(11));
+    assert_eq!(glyph('C'), Some(12));
+    assert_eq!(glyph('D'), None);
+    assert_eq!(glyph('E'), Some(30));
+    register_font("Overlapping Segments", FontSource::bytes(&font)).expect("registers");
+    // Out of order by end is still damage: which segment would a search
+    // find?
+    let unsorted = with_cmap4(
+        REGULAR,
+        &[
+            ('A' as u16, 'C' as u16, delta('A', 10)),
+            ('A' as u16, 'B' as u16, delta('A', 5)),
+        ],
+    );
+    refused(&unsorted, "cmap");
+}
+
+/// An Apple bitmap-only font (NISC18030) has `bhed` where `head` would be,
+/// and no outlines or metrics: it is not damaged, just not a kind this can
+/// measure. Without either table, a font is damaged.
+#[test]
+fn a_bitmap_only_font_is_unsupported_not_malformed() {
+    let mut bitmap = REGULAR.to_vec();
+    let record = record_of(&bitmap, b"head");
+    bitmap[record..record + 4].copy_from_slice(b"bhed");
+    assert!(matches!(
+        register_font("Bitmap Only", FontSource::bytes(&bitmap)),
+        Err(FontError::Unsupported { reason }) if reason.contains("bitmap-only")
+    ));
+    assert!(!is_registered(FamilyId::new("Bitmap Only")));
+    refused(&without(REGULAR, b"head"), "head");
+}
+
 #[test]
 fn a_truncated_gpos_is_refused_not_read_as_a_shorter_one() {
     let (_, len) = table_of(REGULAR, b"GPOS");
