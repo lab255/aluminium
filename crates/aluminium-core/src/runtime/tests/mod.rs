@@ -15,4 +15,5 @@ mod review;
 mod scale;
 mod select;
 mod shell_ops;
+mod theme_at;
 mod windows;

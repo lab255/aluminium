@@ -1083,6 +1083,8 @@ are `NativeMenuEntry::Item(NativeMenuItem)`, `Submenu(NativeMenu)` or
 | `enabled`  | Whether the item can be chosen. A disabled item is drawn disabled and reports nothing. |
 | `checked`  | `None`: not a checkable item. `Some(state)`: show a check mark when `true`. |
 | `role`     | `Option<MenuRole>`: a standard item. See below. |
+| `icon`     | `Option<Icon>`: the icon before the title (protocol version 18). A drawn menu shows it. **Not yet:** native menus (AppKit, GTK, `HMENU`) leave it out. |
+| `style`    | `MenuItemStyle` (protocol version 18): `Normal`, or `Destructive` for an item that destroys data, which a drawn menu shows in the theme's destructive colour. Open-ended: a tag this build does not know reads as `Normal` (`MenuItemStyle::known()`). **Not yet:** native menus show every item as `Normal`. |
 | `action`   | Whether choosing the item reports `Event::MenuAction`. `false` only for role items the platform performs itself. |
 
 `NativeMenu::role` (`SubmenuRole::Window`, `Help`) marks a submenu the
@@ -1114,8 +1116,32 @@ decodes as `MenuPresentation::Unknown` rather than being refused, and a
 backend reads it with `MenuPresentation::known()`, which is `Auto` (warning
 once); a backend then treats it as `Native`.
 
-**Not yet:** no backend declares `drawn_menus` and none draws menus, so
-every menu is native, on Windows too. Drawn menus on Windows are wave 6.
+A backend that draws menus follows these rules besides:
+
+* **Colours and measures** come from the theme where the menu was asked for:
+  `UiCore::theme_at(ThemePlace::Widget(id))` for a context menu (inside the
+  `ThemeScope`s around its widget), `Window(id)` for a toolbar's overflow
+  menu, `App` for a status item's menu. The answer is a read-only snapshot,
+  resolved for the place's appearance and contrast, whose `menu()` is what a
+  menu needs. It may be asked for at any time, also between the batches of an
+  event. The items of an open menu are a snapshot; its colours are not: ask
+  again after each batch and when the system's settings change, and paint
+  anew when the answer differs.
+* **It never takes the activation** from the window it belongs to, and the
+  focus stays where it was, or goes back there: to the web page, too, if the
+  page had it, unless the page or its window went meanwhile.
+* **It ends** when the user presses elsewhere, goes to another app or
+  window, or its window is moved, resized, disabled (by an alert, say) or
+  closed; and by the snapshot rule below no sooner for any change the app
+  makes.
+* **The keyboard is the menu's** while it is open: the arrows, Home, End,
+  Return, Space, Escape, and the first letters of the titles. A key that
+  ends it does nothing else, neither by its repeats nor by its release.
+
+**Win32** draws context menus, status item menus and the overflow menu
+(`drawn_menu.rs`), as WinUI's `MenuFlyout` with the default theme. Native
+ones stay available by each of the four overrides. **Not yet:** the menu
+bar's menus are native there even where the core sends `Drawn`.
 
 ### Roles
 
@@ -1240,7 +1266,7 @@ submenus included.
   and applies every change to a bar from a message posted behind the
   commands already in the queue, so a command always meets the bar it was
   chosen from. What changes while that message is on its way goes with it.
-  A popup menu (`TrackPopupMenuEx`) is built
+  A popup menu, drawn or `TrackPopupMenuEx`'s, is built
   for each opening.
 * **GTK** holds the bar's while one of its popovers is on screen or a
   choice from it is yet to be reported. A status
@@ -1282,7 +1308,7 @@ when asked for:
    never reused, even for the same widget.
    Show `menu` after the batch is fully applied, as a popup at `(x, y)`
    relative to widget `id` (AppKit `popUpMenuPositioningItem:atLocation:inView:`,
-   GTK a `GtkPopoverMenu` on the widget, Win32 `TrackPopupMenuEx`).
+   GTK a `GtkPopoverMenu` on the widget, Win32 a popup of its own, or `TrackPopupMenuEx` for a native menu).
 3. Each opening ends with exactly one report, once the menu has closed:
    * choosing an app item (`action: true`) reports `MenuAction` as above;
      that also ends the opening for the core, which drops its handlers
@@ -2508,7 +2534,7 @@ nothing; the headless reference records each message in
 | `overlay_scroll_bars` | `ScrollBars::Overlay`: a bar over the content's edge that takes no room. Without it `Overlay` shows as `Auto`. |
 | `classic_scroll_bars` | `ScrollBars::Classic`: a bar in a gutter the layout reserves (`scrollbar_inset_for`). Without it `Classic` shows as `Auto`. |
 | `text_area_scroll_bars_after_creation` | A `TextArea`'s `ScrollBars` changed after it is created takes effect. Without it (Win32) a text area keeps the presentation it was created with. `Capabilities::honours_scroll_bars` answers for one presentation. |
-| `drawn_menus` | `MenuPresentation::Drawn` on menus and a toolbar's `overflow` ([How a menu is drawn](#how-a-menu-is-drawn)). No backend has it yet. |
+| `drawn_menus` | `MenuPresentation::Drawn` on menus and a toolbar's `overflow` ([How a menu is drawn](#how-a-menu-is-drawn)). Win32 has it. |
 | `modal_surfaces` | `Prop::Modal`: key equivalents and button roles stay inside the topmost modal surface (keyboard dispatch). |
 | `borderless_text` | `Prop::Borderless` on `TextInput`, `SecureInput` and `TextArea` (see **Borderless text** above). Without it the editor keeps its frame. |
 
@@ -2547,7 +2573,9 @@ the typed overrides of fixed behaviours: `CreateWindow`'s and
 `presentation` and `NativeToolbar`'s `overflow`, and a capability for each
 (the eight before `modal_surfaces` above), and version 14 (wave 5, phase
 5b-7) added `WindowPlacement::StatusItem` and the `status_item_popover`
-capability, and version 15 (wave 5, phase 5d-1) added `Prop::ScrollBars`.
+capability, and version 15 (wave 5, phase 5d-1) added `Prop::ScrollBars`. Version 18
+(W6-M1) added `NativeMenuItem`'s `icon` and `style`; versions 16 and 17 are
+described with [tables](#tables-pickers-and-cell-grids-wave-6) and fonts.
 A message with any other version is refused
 with a version error.
 

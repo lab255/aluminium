@@ -337,6 +337,7 @@ mod panic;
 mod props;
 mod reconcile;
 pub(crate) mod shell_ops;
+mod theme_at;
 mod windows;
 
 pub use events::{OwnerReply, WidgetOwner};

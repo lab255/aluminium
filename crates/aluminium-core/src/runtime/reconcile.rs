@@ -233,11 +233,12 @@ fn patch_element(
             style,
             props,
             dyn_props,
-            handlers,
+            mut handlers,
             children,
             mut interaction,
             ..
         } = el;
+        super::mount::note_menu_scope(&mut handlers);
         // Rebind events to the new closures, then patch the props.
         {
             let mut inner = rc.borrow_mut();

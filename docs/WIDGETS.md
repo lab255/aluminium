@@ -159,9 +159,11 @@ and GTK and menus drawn in the app's theme on Windows; `Native` and `Drawn`
 ask for either. `MenuBar::presentation`, `Menu::presentation` and
 `Toolbar::overflow_presentation` override it for one bar, one menu (with its
 submenus) or one toolbar. Only the looks change: items, shortcuts and what
-assistive technology hears stay the same. **Not yet:** no backend draws
-menus (`Capabilities::drawn_menus`), so every menu is native for now, on
-Windows too.
+assistive technology hears stay the same. A drawn menu also shows each
+item's icon (`MenuItem::icon`) and its `MenuItemStyle::Destructive`, which a
+command's menu items take from the command; native menus show neither yet.
+`Drawn` is for Windows (`Capabilities::drawn_menus`): on macOS and GTK every
+menu is native. **Not yet:** the menu bar's menus stay native on Windows too.
 
 ```rust
 App::new()

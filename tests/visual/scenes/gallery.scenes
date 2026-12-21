@@ -90,6 +90,20 @@ scene navigation
   key n
   expect-shown "Tabs"
 
+# A context menu with every kind of row, and its submenu open. The key is the
+# submenu's first letter: a menu drawn by Aluminium (Windows) opens it; where
+# the menu is the platform's own, nothing takes the key. The window is a little
+# shorter than the others: Windows puts each new one further down the screen,
+# and there the menu has to open the same way (upwards) wherever it is.
+scene navigation-menu
+  resize 960 560
+  focus label "Components"
+  key n
+  focus id navigation.duplicate
+  context-menu "Secondary-click Report.pdf for its menu" hold
+  expect-context-menu "Duplicate" "Rename…" "Get Info" "Favorite" "Restore Earlier Version" "Share ▸" "Move to Trash"
+  key s
+
 # The inspector needs an expanded window (1000 points or more): 1024, a
 # width the Windows runner's 1024-pixel screen gives (R5-W13).
 scene navigation-inspector
@@ -189,3 +203,12 @@ scene feedback-high-contrast
   focus label "Components"
   key End
   expect-shown "Banners"
+
+scene navigation-menu-high-contrast
+  high-contrast
+  resize 960 560
+  focus label "Components"
+  key n
+  focus id navigation.duplicate
+  context-menu "Secondary-click Report.pdf for its menu" hold
+  key s

@@ -852,6 +852,14 @@ fn index_scroll_bars(value: &ScrollBars) -> u8 {
     }
 }
 
+fn index_menu_item_style(value: &MenuItemStyle) -> u8 {
+    match value {
+        MenuItemStyle::Normal => 0,
+        MenuItemStyle::Destructive => 1,
+        MenuItemStyle::Unknown => 2,
+    }
+}
+
 fn index_menu_presentation(value: &MenuPresentation) -> u8 {
     match value {
         MenuPresentation::Auto => 0,
@@ -2678,6 +2686,24 @@ fn every_variant_encodes_as_its_declaration_index() {
             tag(value),
             index_web_view_failure_reason(value),
             "WebViewFailureReason tag of {value:?}"
+        );
+    }
+    let samples: Vec<MenuItemStyle> = vec![
+        MenuItemStyle::Normal,
+        MenuItemStyle::Destructive,
+        MenuItemStyle::Unknown,
+    ];
+    assert_eq!(samples.len(), 3, "one sample per variant of MenuItemStyle");
+    for (i, value) in samples.iter().enumerate() {
+        assert_eq!(
+            index_menu_item_style(value) as usize,
+            i,
+            "MenuItemStyle samples are in declaration order"
+        );
+        assert_eq!(
+            tag(value),
+            index_menu_item_style(value),
+            "MenuItemStyle tag of {value:?}"
         );
     }
     let samples: Vec<MenuPresentation> = vec![

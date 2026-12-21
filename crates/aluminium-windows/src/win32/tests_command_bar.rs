@@ -626,8 +626,17 @@ fn the_overflow_menu_shows_checked_and_disabled_items() {
     );
     let rows = Arc::new(Mutex::new(Vec::new()));
     let seen = rows.clone();
+    let probe = super::tests::UiProbe::new(&driver);
     super::driver::before_next_menu_answer(move || {
-        seen.lock().unwrap().extend(open_menu_rows());
+        let drawn = probe
+            .ask(|s| super::drawn_menu::rows(s))
+            .unwrap_or_default();
+        let rows = if drawn.is_empty() {
+            open_menu_rows()
+        } else {
+            drawn
+        };
+        seen.lock().unwrap().extend(rows);
     });
     driver.respond_to_next_toolbar_overflow(None);
     driver
@@ -650,7 +659,7 @@ fn the_overflow_menu_shows_checked_and_disabled_items() {
     assert_eq!(row("More"), ("More".to_string(), false, false), "neither");
 }
 
-/// The rows of the popup menu on screen: title, checked, greyed.
+/// The rows of the native popup menu on screen: title, checked, greyed.
 fn open_menu_rows() -> Vec<(String, bool, bool)> {
     use windows::Win32::UI::WindowsAndMessaging::{
         GetMenuItemCount, GetMenuState, GetMenuStringW, HMENU, MF_BYPOSITION, MF_CHECKED,
@@ -1194,4 +1203,14 @@ fn a_placed_window_is_placed_with_its_command_bar() {
     );
     assert!(frame.top >= work.top, "{frame:?} in {work:?}");
     drop(driver);
+}
+
+super::tests::with_native_menus_too! {
+    items_that_do_not_fit_move_to_the_overflow_menu_and_run_from_it,
+    focus_comes_back_to_the_overflow_button_after_its_menu_closes,
+    the_overflow_menu_shows_checked_and_disabled_items,
+    automation_chooses_overflow_items_by_id_not_title,
+    the_overflow_reports_the_item_it_showed_after_the_toolbar_is_replaced,
+    an_overflow_item_disabled_while_its_menu_is_open_still_runs,
+    an_overflow_item_replaced_while_its_menu_is_open_still_runs,
 }

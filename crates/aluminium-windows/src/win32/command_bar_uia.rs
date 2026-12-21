@@ -252,6 +252,7 @@ impl BarRef {
             match act {
                 Act::Collapse => {
                     if open {
+                        super::drawn_menu::dismiss(shared);
                         // SAFETY: ends this thread's menu loop.
                         unsafe {
                             let _ = EndMenu();

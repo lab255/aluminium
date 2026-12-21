@@ -176,6 +176,11 @@ fn native_focus(st: &State) -> Option<Option<WidgetId>> {
 /// delivered. Call only while the core is idle, and deliver the event
 /// before calling again: each report runs app code that may move focus.
 pub(super) fn next_focus_event(shared: &Rc<Shared>) -> Option<Event> {
+    // A page's focus, while a menu has its keys: the page keeps it as far
+    // as the app can tell.
+    if super::drawn_menu::borrows_focus(shared) {
+        return None;
+    }
     let (event, clear_native) = {
         let st = shared.state.try_borrow().ok()?;
         let mut reported = shared.reported_focus.get();

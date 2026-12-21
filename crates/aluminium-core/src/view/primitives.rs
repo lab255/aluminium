@@ -343,6 +343,8 @@ macro_rules! pointer_methods {
                 el.handlers.context_menu = Some(super::presentation::ContextMenuSource {
                     build: Rc::new(menu),
                     owner: crate::reactive::current_scope(),
+                    // Known at mount.
+                    mounted: None,
                 });
                 el.push_static_prop(Prop::ContextMenu(true));
                 self

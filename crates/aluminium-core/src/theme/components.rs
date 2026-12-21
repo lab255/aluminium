@@ -323,6 +323,19 @@ pub struct Components {
     /// its border and corners, `selected` the chosen swatch. Empty for
     /// now; W6-K2 fills it in `theme/swatch.rs`.
     pub swatch: ComponentStyle,
+    /// A menu Aluminium draws (wave 6, W6-M1; see
+    /// [`MenuPresentation::Drawn`](crate::protocol::MenuPresentation::Drawn)):
+    /// its fill, border, corners and shadow. Its padding is also how far a
+    /// highlighted item's fill stays from the menu's sides and from the
+    /// next item's.
+    pub menu: ComponentStyle,
+    /// An item of a drawn menu: `hover` under the pointer, chosen with the
+    /// keyboard or with its submenu open. `height` is the item's share of
+    /// the menu; `radius` and `padding` are the highlight's. A destructive
+    /// item's text is [`ColorToken::Danger`], a shortcut's
+    /// [`ColorToken::SecondaryLabel`], unless the state sets a text colour
+    /// of its own.
+    pub menu_item: ComponentStyle,
 }
 
 /// A cell grid's colours ([`Components::terminal`]): they reach the
@@ -402,6 +415,8 @@ impl Components {
             terminal: TerminalStyle::default(),
             calendar_day: super::date::calendar_day(),
             swatch: ComponentStyle::default(),
+            menu: super::menu::menu(),
+            menu_item: super::menu::menu_item(),
         }
     }
 
@@ -437,6 +452,7 @@ impl Components {
         // appearance's light accent shade (review r1 #4).
         c.radio.rest.foreground = Some(ColorToken::OnAccent.into());
         c.toast_action = crate::protocol::ButtonStyle::Bordered;
+        super::menu::fluent(&mut c);
         for field in [&mut c.text_field, &mut c.search_field] {
             if let Some(padding) = field.rest.padding.as_mut() {
                 padding.top = Length::Points(0.0);

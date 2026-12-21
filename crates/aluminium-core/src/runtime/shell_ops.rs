@@ -1283,6 +1283,7 @@ pub(crate) fn context_menu_source(
             menu
         }),
         owner: None,
+        mounted: None,
     })
 }
 

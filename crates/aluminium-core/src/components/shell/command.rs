@@ -6,7 +6,7 @@
 use super::app::{use_shell, ShellShared};
 use super::dialog::{Alert, AlertProps};
 use crate::components::content::Bound;
-use crate::protocol::{Icon, Key, MenuRole, Modifiers, Shortcut, SubmenuRole};
+use crate::protocol::{Icon, Key, MenuItemStyle, MenuRole, Modifiers, Shortcut, SubmenuRole};
 use crate::theme::{Idiom, MenuPlacement, Platform};
 use crate::view::{Button, ElementBuilder, Menu, MenuBar, MenuItem};
 use std::collections::HashMap;
@@ -816,7 +816,8 @@ pub(crate) fn item(command: &Command, shell: &Rc<ShellShared>) -> MenuItem {
     with_state(it, command, shell)
 }
 
-/// Give `it` the command's reactive state and make it invoke the command.
+/// Give `it` the command's icon, destructive style and reactive state, and
+/// make it invoke the command.
 fn with_state(mut it: MenuItem, command: &Command, shell: &Rc<ShellShared>) -> MenuItem {
     let id = command.props.id.clone();
     shell.reach.borrow_mut().menu_item(&id);
@@ -827,6 +828,12 @@ fn with_state(mut it: MenuItem, command: &Command, shell: &Rc<ShellShared>) -> M
     if command.is_checked_untracked().is_some() {
         let c = command.clone();
         it = it.checked(move || c.is_checked().unwrap_or(false));
+    }
+    if let Some(icon) = command.props.icon {
+        it = it.icon(icon);
+    }
+    if command.props.role == CommandRole::Destructive {
+        it = it.style(MenuItemStyle::Destructive);
     }
     // An open menu is a snapshot: the item runs the command it was built
     // from, even if the app's commands were replaced since (an ops

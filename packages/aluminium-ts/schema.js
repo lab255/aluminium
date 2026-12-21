@@ -3132,7 +3132,7 @@ export const schema = {
     "OptionAsMeta",
     "Figures"
   ],
-  "protocolVersion": 17,
+  "protocolVersion": 18,
   "registry": {
     "AccessibilityRange": {
       "STRUCT": [

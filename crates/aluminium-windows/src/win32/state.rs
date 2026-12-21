@@ -488,6 +488,8 @@ pub(super) struct Shared {
     pub(super) dialog_responses: RefCell<Option<VecDeque<Option<Vec<std::path::PathBuf>>>>>,
     /// The menu bar and context menus (`menus.rs`).
     pub(super) menus: RefCell<super::menus::MenuState>,
+    /// The menu drawn by the backend that is open (`drawn_menu.rs`).
+    pub(super) drawn_menus: RefCell<super::drawn_menu::DrawnMenus>,
     /// Test driver sessions only: the answers armed for the next context
     /// menus, in order. A menu that opens with none armed is dismissed.
     pub(super) context_responses: RefCell<Option<VecDeque<super::menus::ArmedMenu>>>,

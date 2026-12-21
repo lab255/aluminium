@@ -168,7 +168,12 @@ pub(crate) use store::{TextOutcome, Tree};
 /// and `OpError::Font` are new; `FontFamily::Named` selects a registered
 /// family and travels as the family's name; `Prop::Figures` (proportional
 /// or tabular digits) is new, and `TextStyle` gains `figures`.
-pub const PROTOCOL_VERSION: u32 = 17;
+///
+/// Version 18 (wave 6, W6-M1): `NativeMenuItem` ends with `icon` and
+/// `style` (a `MenuItemStyle`: `Normal` or `Destructive`), which drawn
+/// menus show. The ops vocabulary is unchanged: a `CommandSpec` already
+/// carries both.
+pub const PROTOCOL_VERSION: u32 = 18;
 
 /// A node, named by the client. Ids are allocated by the client and never
 /// reused. Ids with the top bit set are reserved for the core's own Rust
