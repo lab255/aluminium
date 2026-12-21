@@ -3380,10 +3380,11 @@ pub struct NativeMenu {
 /// The items, their shortcuts, roles and state and what assistive
 /// technology hears do not depend on it.
 ///
-/// No backend draws menus yet ([`Capabilities::drawn_menus`] is off
-/// everywhere), so every menu is native for now; on Windows `Auto` becomes
-/// drawn once a backend can. More ways may be added, so the wire leaves
-/// room: a value this build does not know reads as `Auto`.
+/// The Win32 backend draws menus ([`Capabilities::drawn_menus`]): context
+/// menus, status item menus and a toolbar's overflow menu. It does not draw
+/// the menu bar's yet: those stay native, whatever this says. More ways may
+/// be added, so the wire leaves room: a value this build does not know reads
+/// as `Auto`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 #[non_exhaustive]
 #[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]

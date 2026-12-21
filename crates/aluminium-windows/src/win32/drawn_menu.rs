@@ -115,6 +115,8 @@ pub(super) struct DrawnMenus {
     /// Test driver sessions only: a helper is choosing from the menu
     /// ([`answer`]).
     answering: Option<Arc<AtomicBool>>,
+    /// The titles of the context menu opened last, for a test driver.
+    last: Option<Vec<String>>,
 }
 
 /// What a menu opens for: who hears how it ends.
@@ -427,6 +429,11 @@ pub(super) fn open(shared: &Rc<Shared>, request: Request) {
     }
     if !add_level(shared, menu, Place::At(anchor), keyboard) {
         return close(shared, End::Dismissed);
+    }
+    // A test driver's session: what opened, for its readback.
+    if shared.context_responses.borrow().is_some() && context_widget(shared).is_some() {
+        let titles = popup_at(shared, 0).and_then(|popup| titles(shared, popup));
+        shared.drawn_menus.borrow_mut().last = titles;
     }
     if let Some(path) = answered {
         answer(shared, path);
@@ -764,8 +771,8 @@ pub(super) fn close(shared: &Rc<Shared>, end: End) {
 }
 
 /// Give a page its focus back, if it is still there, nothing else took it
-/// and its window is still the active one. (Otherwise the window does when it is active
-/// again: `last_focus`.)
+/// and its window is still the active one. (Otherwise the window does when it
+/// is active again: `last_focus`.)
 fn give_back(shared: &Shared, owner: HWND, borrowed: Borrowed) {
     let there = shared.state.try_borrow().is_ok_and(|st| {
         let widget = st.widgets.get(&borrowed.view.0);
@@ -789,6 +796,7 @@ fn report(shared: &Rc<Shared>, purpose: Purpose, end: End) {
             opening,
         } => super::menus::context_ended(shared, id, window, opening, end),
         Purpose::Status(id) => super::tray::menu_ended(shared, id, end),
+        Purpose::Overflow { .. } if matches!(end, End::Silent) => {}
         Purpose::Overflow { window, items, .. } => {
             let item = match end {
                 End::Chosen(item) => usize::try_from(item.id.0)
@@ -858,12 +866,19 @@ pub(super) fn owner_changed(shared: &Rc<Shared>, owner: HWND) {
     }
 }
 
-/// `owner` is about to be destroyed: its popups would go with it, so the
-/// menu ends now, mid-batch or not.
+/// `owner` is about to be destroyed by the core, which drops what belongs
+/// to it: its popups would go with it, so the menu ends now, mid-batch or
+/// not, and nothing is reported.
 pub(super) fn owner_closing(shared: &Rc<Shared>, owner: HWND) {
-    let its = matches!(&shared.drawn_menus.borrow().open, Some(o) if o.owner == owner);
+    let its = match shared.drawn_menus.borrow_mut().open.as_mut() {
+        Some(open) if open.owner == owner => {
+            open.ending = Some(End::Silent);
+            true
+        }
+        _ => false,
+    };
     if its {
-        close(shared, End::Dismissed);
+        close(shared, End::Silent);
     }
 }
 
@@ -2326,6 +2341,14 @@ pub(super) fn titles(shared: &Shared, hwnd: HWND) -> Option<Vec<String>> {
             })
             .collect()
     })
+}
+
+pub(super) fn last_titles(shared: &Shared) -> Option<Vec<String>> {
+    shared.drawn_menus.borrow().last.clone()
+}
+
+pub(super) fn forget_titles(shared: &Shared) {
+    shared.drawn_menus.borrow_mut().last = None;
 }
 
 /// Every open level as it is on the screen, the first below: its picture

@@ -1487,3 +1487,15 @@ fn a_hundred_windowless_popovers_leave_no_live_signal() {
     );
     assert!(details(&driver).is_none());
 }
+
+super::tests::with_native_menus_too! {
+    a_status_item_menu_opens_on_click_and_reports_its_choice,
+    a_disabled_status_menu_item_cannot_be_chosen_until_enabled,
+    an_accessory_apps_windows_come_to_the_front_when_opened_or_focused,
+    a_status_menu_item_disabled_while_the_menu_is_open_still_runs,
+    a_status_menu_changed_while_open_runs_the_item_the_user_saw,
+    a_status_menu_held_open_through_many_rebuilds_runs_the_item_seen,
+    a_choice_from_a_removed_status_items_menu_runs_nothing,
+    the_status_menu_works_while_an_alert_with_no_window_is_up,
+    the_status_menu_quit_item_quits_through_the_core,
+}

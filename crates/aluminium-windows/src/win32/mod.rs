@@ -118,6 +118,8 @@ mod tests_drawn_alert_rules;
 #[cfg(test)]
 mod tests_drawn_alerts;
 #[cfg(test)]
+mod tests_drawn_menus;
+#[cfg(test)]
 mod tests_fonts;
 #[cfg(test)]
 mod tests_hooks;

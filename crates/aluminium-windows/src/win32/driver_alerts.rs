@@ -103,6 +103,19 @@ impl Win32TestDriver {
         super::drawn_menu::pictures(&self.session().shared)
     }
 
+    /// The items of the drawn context menu opened last, as
+    /// [`held_context_menu_items`](Self::held_context_menu_items) gives
+    /// them, also once it is closed.
+    pub fn last_drawn_menu_items(&self) -> Option<Vec<String>> {
+        super::drawn_menu::last_titles(&self.session().shared)
+    }
+
+    /// Forget it: [`last_drawn_menu_items`](Self::last_drawn_menu_items) is
+    /// `None` until another opens.
+    pub fn forget_drawn_menu(&mut self) {
+        super::drawn_menu::forget_titles(&self.session().shared);
+    }
+
     pub(super) fn arm_alert(&mut self, armed: ArmedAlert) {
         let shared = &self.session().shared;
         shared

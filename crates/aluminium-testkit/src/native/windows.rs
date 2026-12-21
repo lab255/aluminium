@@ -486,15 +486,17 @@ impl TestDriverExt for NativeDriver {
     }
 
     fn watch_context_menus(&mut self) -> Result<(), String> {
+        self.driver.forget_drawn_menu();
         self.menu_watch = Some(MenuWatch::start());
         Ok(())
     }
 
     fn opened_context_menu(&mut self) -> Result<Option<Vec<String>>, String> {
-        Ok(self
-            .menu_watch
-            .as_ref()
-            .and_then(|watch| watch.items.lock().unwrap().clone()))
+        // A menu the backend draws is no `HMENU`: the backend tells.
+        Ok(self.menu_watch.as_ref().and_then(|watch| {
+            let native = watch.items.lock().unwrap().clone();
+            native.or_else(|| self.driver.last_drawn_menu_items())
+        }))
     }
 
     /// The metrics the backend's core lays out with (`UiCore::metrics`).
@@ -706,12 +708,39 @@ impl TestDriverExt for NativeDriver {
             }
         }
         if let Some(menu) = self.driver.held_context_menu(window) {
-            draw_dialog(&mut image, hwnd, menu)?;
+            let drawn = self.driver.drawn_menu_images();
+            if drawn.is_empty() {
+                draw_dialog(&mut image, hwnd, menu)?;
+            }
+            // One the backend draws: each level with its shadow.
+            for (level, at) in drawn {
+                draw_at(&mut image, hwnd, level, at)?;
+            }
         }
         Ok(image)
     }
 
     hooked_methods!(driver);
+}
+
+/// Draw `drawn`, whose top left corner is at `at` on the screen, over
+/// `image`, the capture of `window`'s client area.
+fn draw_at(
+    image: &mut crate::visual::Image,
+    window: windows::Win32::Foundation::HWND,
+    drawn: aluminium_core::inspect::WindowCapture,
+    (x, y): (i32, i32),
+) -> Result<(), String> {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::ClientToScreen;
+    let mut origin = POINT::default();
+    // SAFETY: a plain query on a live window into a valid out-pointer.
+    if !unsafe { ClientToScreen(window, &mut origin) }.as_bool() {
+        return Err("the window has no place on screen".into());
+    }
+    let drawn = crate::visual::capture::from_driver(drawn, image.scale);
+    image.draw_over(&drawn, (x - origin.x).into(), (y - origin.y).into());
+    Ok(())
 }
 
 /// Draw `drawn`, the backend's render of the client area of `dialog`, an

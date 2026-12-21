@@ -857,3 +857,14 @@ fn an_escape_nothing_takes_runs_no_menu_item() {
     );
     assert!(driver.take_error().is_none());
 }
+
+super::tests::with_native_menus_too! {
+    a_context_menu_item_disabled_while_the_menu_is_open_still_runs,
+    a_context_menu_item_runs_its_handler_for_the_row_it_was_opened_on,
+    a_context_menu_submenu_item_is_reached_and_chosen,
+    a_dismissed_context_menu_reports_closed_once_and_runs_nothing,
+    a_right_click_on_the_label_inside_a_row_opens_the_row_menu,
+    a_disabled_context_menu_item_cannot_be_chosen,
+    a_held_context_menu_can_be_read_until_it_is_answered,
+    a_held_context_menu_ends_with_the_driver,
+}

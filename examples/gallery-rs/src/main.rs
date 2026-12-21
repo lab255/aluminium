@@ -300,13 +300,27 @@ pub fn commands(gallery: Gallery) -> Commands {
         .group(
             CommandGroup::Custom("Item".to_string()),
             [
-                sample("item.duplicate", "Duplicate", "Duplicated Report.pdf"),
-                sample("item.rename", "Rename…", "Renamed Report.pdf"),
+                sample("item.duplicate", "Duplicate", "Duplicated Report.pdf").icon(Icon::Copy),
+                sample("item.rename", "Rename…", "Renamed Report.pdf").icon(Icon::Edit),
+                sample("item.info", "Get Info", "Showed the info of Report.pdf")
+                    .icon(Icon::Info)
+                    .shortcut(Shortcut::primary('i')),
+                sample("item.favorite", "Favorite", "Report.pdf is a favorite").checked(true),
+                sample(
+                    "item.restore",
+                    "Restore Earlier Version",
+                    "Restored Report.pdf",
+                )
+                .icon(Icon::Clock)
+                .enabled(false),
+                sample("item.mail", "Mail", "Mailed Report.pdf").icon(Icon::Mail),
+                sample("item.link", "Copy Link", "Copied a link to Report.pdf").icon(Icon::Link),
                 sample(
                     "item.trash",
                     "Move to Trash",
                     "Moved Report.pdf to the Trash",
                 )
+                .icon(Icon::Delete)
                 .role(aluminium::components::shell::CommandRole::Destructive),
             ],
         )
@@ -1685,6 +1699,13 @@ fn navigation_page(gallery: Gallery) -> Vec<View> {
                     CommandMenu::new()
                         .command("item.duplicate")
                         .command("item.rename")
+                        .command("item.info")
+                        .command("item.favorite")
+                        .command("item.restore")
+                        .submenu(
+                            "Share",
+                            CommandMenu::new().command("item.mail").command("item.link"),
+                        )
                         .separator()
                         .command("item.trash")
                         .into()
