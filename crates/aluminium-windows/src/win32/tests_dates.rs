@@ -71,7 +71,7 @@ fn a_locale_is_what_windows_says() {
             '.',
             HourCycle::H24,
             "5 декабря 2026 г.",
-            "декабрь 2026 г.",
+            "Декабрь 2026",
         ),
     ] {
         locale::simulate(Some(name));
