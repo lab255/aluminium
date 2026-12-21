@@ -662,6 +662,13 @@ pub trait BackendTestDriver {
 
     /// The render duration and presentation time of each frame since the
     /// last call (`WAVE6.md` §1.3). Reported by CI, never gated on.
+    ///
+    /// Only a native backend measures. The headless reference draws
+    /// nothing: its entries say how many frames there were and in what
+    /// order, each marked [`FrameTime::synthetic`], and
+    /// [`FrameTime::measured`] is `None` for them. A report of render
+    /// durations or dropped frames reads `measured`, so it cannot take a
+    /// number from the headless backend.
     fn frame_times(&mut self) -> DriverResult<Vec<FrameTime>> {
         Err(missing_hook("frame_times"))
     }
@@ -674,18 +681,34 @@ pub struct TableRowSnapshot {
     pub index: u32,
     pub id: RowId,
     pub height: f32,
-    /// The first cell's title.
+    /// The first cell's title. Several rows may have the same.
     pub title: String,
+    /// The row's test identifier (`TableRow::identifier`); empty for none.
+    pub identifier: String,
+    pub enabled: bool,
 }
 
 impl TableRowSnapshot {
+    /// An enabled row with no identifier.
     pub fn new(index: u32, id: RowId, height: f32, title: impl Into<String>) -> Self {
         Self {
             index,
             id,
             height,
             title: title.into(),
+            identifier: String::new(),
+            enabled: true,
         }
+    }
+
+    pub fn identifier(mut self, identifier: impl Into<String>) -> Self {
+        self.identifier = identifier.into();
+        self
+    }
+
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
     }
 }
 
@@ -774,15 +797,39 @@ pub struct PresentedFrame {
 #[non_exhaustive]
 pub struct FrameTime {
     /// UI-thread time from the start to the end of the frame's work, the
-    /// core's included.
+    /// core's included. Zero in a synthetic entry.
     pub render: Duration,
-    /// When it reached the screen, from the driver's start.
+    /// When it reached the screen, from the driver's start. In a synthetic
+    /// entry, only its order means anything.
     pub presented: Duration,
+    /// Nothing was timed: the entry is for sequencing (the headless
+    /// reference).
+    pub synthetic: bool,
 }
 
 impl FrameTime {
+    /// A measured frame.
     pub const fn new(render: Duration, presented: Duration) -> Self {
-        Self { render, presented }
+        Self {
+            render,
+            presented,
+            synthetic: false,
+        }
+    }
+
+    /// The headless reference's `frame`th frame: no measurement.
+    pub const fn sequence(frame: u64) -> Self {
+        Self {
+            render: Duration::ZERO,
+            presented: Duration::from_millis(16 * frame),
+            synthetic: true,
+        }
+    }
+
+    /// `(render, presented)` if they were measured: the only source for a
+    /// §1.3 number.
+    pub fn measured(&self) -> Option<(Duration, Duration)> {
+        (!self.synthetic).then_some((self.render, self.presented))
     }
 }
 

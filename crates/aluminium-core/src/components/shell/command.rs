@@ -142,7 +142,7 @@ pub struct Command {
     /// Rust adapter: `enabled` derived from app state.
     pub(crate) enabled_with: Option<Rc<dyn Fn() -> bool>>,
     /// Rust adapter: `checked` derived from app state.
-    pub(crate) checked_with: Option<Rc<dyn Fn() -> bool>>,
+    pub(crate) checked_with: Option<Rc<dyn Fn() -> Option<bool>>>,
     /// The confirmation's "Don't ask again" state, if it has one.
     pub(crate) confirm_suppressed: Option<crate::reactive::Signal<bool>>,
     /// Rust adapter: the confirmation built as the command is invoked.
@@ -205,6 +205,17 @@ impl Command {
     /// [`Command::checked`] derived from app state.
     pub fn checked_with(mut self, checked: impl Fn() -> bool + 'static) -> Self {
         self.props.checked = Some(Bound::Value(false));
+        self.checked_with = Some(Rc::new(move || Some(checked())));
+        self
+    }
+
+    /// [`Command::checked_with`] for a command that may or may not be a
+    /// toggle just now: `None` shows no check at all (an ops client's
+    /// `SetCommandState`).
+    pub(crate) fn checked_state_with(
+        mut self,
+        checked: impl Fn() -> Option<bool> + 'static,
+    ) -> Self {
         self.checked_with = Some(Rc::new(checked));
         self
     }
@@ -257,7 +268,7 @@ impl Command {
     /// Whether the command is checked now (`None`: not a toggle). Tracked.
     pub(crate) fn is_checked(&self) -> Option<bool> {
         match (&self.checked_with, &self.props.checked) {
-            (Some(f), _) => Some(f()),
+            (Some(f), _) => f(),
             (None, Some(b)) => Some(b.get()),
             (None, None) => None,
         }
@@ -817,12 +828,11 @@ fn with_state(mut it: MenuItem, command: &Command, shell: &Rc<ShellShared>) -> M
         let c = command.clone();
         it = it.checked(move || c.is_checked().unwrap_or(false));
     }
-    let shell = Rc::downgrade(shell);
-    it.on_select(move || {
-        if let Some(command) = shell.upgrade().and_then(|s| s.command(&id)) {
-            invoke_chosen(&command);
-        }
-    })
+    // An open menu is a snapshot: the item runs the command it was built
+    // from, even if the app's commands were replaced since (an ops
+    // client's `SetCommands`, W6-A2).
+    let command = command.clone();
+    it.on_select(move || invoke_chosen(&command))
 }
 
 impl Command {

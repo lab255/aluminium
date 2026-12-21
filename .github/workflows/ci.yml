@@ -677,6 +677,9 @@ jobs:
     env:
       CRITERION_HOME: ${{ github.workspace }}/target/criterion
       BENCH: cargo bench -p aluminium-testkit --bench list --locked --
+      # Head's benches: list, and wave 6's groups rows, cells and controls
+      # (benches/wave6.rs). The base runs wave6 only once it has it.
+      BENCH_HEAD: cargo bench -p aluminium-testkit --bench list --bench wave6 --locked --
     steps:
       - uses: actions/checkout@v4
         with:
@@ -704,21 +707,36 @@ jobs:
         shell: bash
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: .github/scripts/bench-base.sh "$BASE" ../base
+        run: |
+          if [[ -n "$BASE" ]] && git cat-file -e "$BASE:crates/aluminium-testkit/benches/wave6.rs" 2>/dev/null; then
+            echo "BASE_HAS_WAVE6=1" >> "$GITHUB_ENV"
+            BENCH="$BENCH_HEAD" .github/scripts/bench-base.sh "$BASE" ../base
+          else
+            .github/scripts/bench-base.sh "$BASE" ../base
+          fi
 
       - name: Benchmark head against the base (fails above +50%)
         shell: bash
         run: |
           if [[ -d target/criterion ]] && find target/criterion -path '*/base/estimates.json' | grep -q .; then
-            .github/scripts/bench-check.sh base 3
+            if [[ -n "${BASE_HAS_WAVE6:-}" ]]; then
+              BENCH="$BENCH_HEAD" .github/scripts/bench-check.sh base 3
+            else
+              .github/scripts/bench-check.sh base 3
+              cargo bench -p aluminium-testkit --bench wave6 --locked -- --noplot
+              echo "::notice::the base has no wave6 benchmarks; wave6 measured only"
+            fi
           else
-            $BENCH --noplot
+            $BENCH_HEAD --noplot
             echo "::notice::no base benchmarks; head measured only"
           fi
 
-      # The same check, with the same retries, on a seeded 2x slowdown.
+      # The same check, with the same retries, on a seeded 2x slowdown, over
+      # every bench head has.
       - name: Self-test, a seeded 2x slowdown must fail
         shell: bash
+        env:
+          BENCH: ${{ env.BENCH_HEAD }}
         run: |
           rm -rf target/criterion
           $BENCH --save-baseline head --noplot

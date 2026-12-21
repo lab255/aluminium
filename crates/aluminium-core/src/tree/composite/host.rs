@@ -141,6 +141,17 @@ fn epoch(rc: &Rc<RefCell<CoreInner>>) -> Signal<u64> {
 }
 
 impl HostState {
+    /// The reactive scope of a window the ops client opened (W6-A2's
+    /// shell ops run in it).
+    pub(crate) fn window_scope(&self, window: WindowId) -> Option<Scope> {
+        self.window_scopes.get(&window).copied()
+    }
+
+    /// The size of a window the ops client opened.
+    pub(crate) fn client_window_size(&self, window: WindowId) -> Option<Signal<Size>> {
+        self.client_windows.get(&window).map(|(size, _)| *size)
+    }
+
     /// Forget a node the tree removed. Returns slot children to remove with
     /// it (a composite's slots belong to it).
     pub(crate) fn forget_node(&mut self, node: NodeId) -> Vec<NodeId> {
@@ -318,6 +329,10 @@ fn is_host_op(inner: &CoreInner, op: &Op) -> bool {
 /// Apply one client op in the runtime: composite and theme ops here, the
 /// rest in the tree, then expand what got attached.
 pub(crate) fn apply_op(rc: &Rc<RefCell<CoreInner>>, op: Op) -> Result<(), OpError> {
+    // The app shell and the cell ops (W6-A2).
+    if crate::runtime::shell_ops::handles(&op) {
+        return crate::runtime::shell_ops::apply(rc, op);
+    }
     if !is_host_op(&rc.borrow(), &op) {
         return rc.borrow_mut().tree.apply_client_op(op);
     }
@@ -403,6 +418,9 @@ pub(crate) fn apply_op(rc: &Rc<RefCell<CoreInner>>, op: Op) -> Result<(), OpErro
             inner.composite.client_windows.insert(window, signals);
             inner.composite.window_scopes.insert(window, scope);
             drop(inner);
+            // W6-A2: an overlay layer after the client's content, so dialogs
+            // and toasts the client shows have somewhere to go.
+            crate::runtime::overlay::create_layer(rc, window, root);
             expand_attached(rc);
             bump_placed(rc);
             Ok(())
@@ -438,7 +456,7 @@ pub(crate) fn apply_op(rc: &Rc<RefCell<CoreInner>>, op: Op) -> Result<(), OpErro
             Ok(())
         }
         Op::CloseWindow { window } => {
-            let removed = {
+            let stale = {
                 let mut inner = rc.borrow_mut();
                 match inner.tree.window(window) {
                     None => return Err(OpError::UnknownWindow(window)),
@@ -446,9 +464,20 @@ pub(crate) fn apply_op(rc: &Rc<RefCell<CoreInner>>, op: Op) -> Result<(), OpErro
                     Some(_) => {}
                 }
                 inner.composite.forget_window(window);
-                inner.tree.close_window(window)
+                crate::runtime::overlay::forget_window(&mut inner.presentation, window);
+                let removed = inner.tree.close_window(window);
+                inner.forget(removed);
+                // Its alerts, file dialogs and context menu, as for a
+                // window of the builder layer (`UiCore::close_window`): a
+                // completion that still comes is for nobody.
+                inner.park_file_dialogs(window);
+                crate::view::presentation::window_closed(&mut *inner, window)
             };
-            rc.borrow_mut().forget(removed);
+            crate::runtime::shell_ops::forget_window(rc, window);
+            crate::runtime::context::release_parked(rc);
+            for scope in stale {
+                crate::reactive::dispose_scope(scope);
+            }
             crate::runtime::context::release_parked(rc);
             Ok(())
         }

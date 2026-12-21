@@ -576,17 +576,28 @@ fn a_menu_item_disabled_after_the_choice_still_runs() {
 
 /// While a menu of the bar is open the app rebuilds the bar and disables
 /// the item: nothing on screen changes, and the choice runs the handler of
-/// the item the user sees. Closed, the bar is the newest.
+/// the item the user sees. Closed, the bar is the newest, and the handlers
+/// of the one that was open are gone, with no other menu opened.
 fn an_open_bar_menu_is_a_snapshot() {
     let log = log();
     let (n, on) = (signal(0u32), signal(true));
     let l = log.clone();
+    // One token per bar, which its item's handler holds.
+    let bars: Rc<RefCell<Vec<std::rc::Weak<()>>>> = Rc::default();
+    let built = bars.clone();
+    let live = |at: usize| bars.borrow()[at].upgrade().is_some();
     let mut driver = boot(
         App::new()
             .window(Window::new("Menus", || Text::new("x").into()).size(400.0, 240.0))
             .menu_bar(move || {
                 let title = format!("Run {}", n.get());
-                let run = MenuItem::new(title.clone(), push(&l, &title)).enabled(on);
+                let (push, token) = (push(&l, &title), Rc::new(()));
+                built.borrow_mut().push(Rc::downgrade(&token));
+                let run = move || {
+                    let _held = &token;
+                    push();
+                };
+                let run = MenuItem::new(title, run).enabled(on);
                 MenuBar::new().menu(Menu::new("File").item(run))
             }),
     );
@@ -608,6 +619,7 @@ fn an_open_bar_menu_is_a_snapshot() {
     driver.pump(SETTLE);
     assert!(popover.is_mapped(), "the open menu was taken down");
     assert_eq!(driver.menu_bar_lines(MAIN).unwrap(), ["File", "  Run 0"]);
+    assert!(live(0), "the open bar lost its handlers");
     // As GTK does with a click on the item.
     let chosen = (1..200).filter(|id| {
         let action = format!("alu.item-{id}");
@@ -617,17 +629,30 @@ fn an_open_bar_menu_is_a_snapshot() {
     popover.popdown();
     driver.pump(SETTLE);
     assert_eq!(*log.borrow(), ["Run 0"]);
+    assert!(!live(0), "the closed bar is kept");
+    let kept = (0..bars.borrow().len()).filter(|at| live(*at)).count();
+    assert_eq!(kept, 1, "of {} bars", bars.borrow().len());
     assert_eq!(driver.menu_bar_lines(MAIN).unwrap(), ["File", "  Run 40"]);
     assert_eq!(
         driver.menu_item_state(MAIN, &["File", "Run 40"]),
         Some((false, None))
     );
 
-    // A window that goes with its menu open holds nothing back.
-    open(&mut driver);
+    // Closed with no choice.
+    let popover = open(&mut driver);
     n.set(41);
     driver.flush();
-    assert_eq!(driver.menu_bar_lines(MAIN).unwrap(), ["File", "  Run 40"]);
+    popover.popdown();
+    driver.pump(SETTLE);
+    assert_eq!(driver.menu_bar_lines(MAIN).unwrap(), ["File", "  Run 41"]);
+    let kept = (0..bars.borrow().len()).filter(|at| live(*at)).count();
+    assert_eq!(kept, 1, "closed with no choice");
+
+    // A window that goes with its menu open holds nothing back.
+    open(&mut driver);
+    n.set(42);
+    driver.flush();
+    assert_eq!(driver.menu_bar_lines(MAIN).unwrap(), ["File", "  Run 41"]);
 }
 
 /// The choice is reported from the loop, a moment after the menu closed.

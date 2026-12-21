@@ -1030,6 +1030,8 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
                 Some(entry) => entry.window.destroy(),
                 None => debug_assert!(false, "CloseWindow for unknown {window:?}"),
             }
+            // Its bar's menu may have been open.
+            menu::bar_settled_soon(shared);
             // Zero windows is a running state: timers keep firing until
             // the core stops them (it already sent `StopTimer` for the
             // window's own) or quits.
@@ -1265,6 +1267,7 @@ fn create_window(
     pointer::watch_grab(shared, &window);
     focus::watch(shared, &window);
     connect_scale(shared, &window);
+    connect_row_step(shared, &window);
     // GTK's default size is for the whole window (a client-side headerbar
     // included), so the content area may come out smaller than requested.
     // The root canvas's first allocation reports the actual content size
@@ -1385,6 +1388,26 @@ pub(crate) fn window_scale(window: &gtk4::ApplicationWindow) -> f32 {
         }
     }
     window.scale_factor().max(1) as f32
+}
+
+/// The row step (`WAVE6.md` §2.1): in a handler connected after GTK's own
+/// to the frame clock's `layout` signal. A window has no frame clock
+/// before it is realized, so this is after it is presented and before it
+/// is painted; GTK repeats layout before painting when content changes.
+fn connect_row_step(shared: &Rc<Shared>, window: &gtk4::ApplicationWindow) {
+    let weak = Rc::downgrade(shared);
+    window.connect_realize(move |window| {
+        let Some(clock) = window.frame_clock() else {
+            return;
+        };
+        let weak = weak.clone();
+        clock.connect_local("layout", true, move |_| {
+            if let Some(shared) = weak.upgrade() {
+                shared.core.run_row_step();
+            }
+            None
+        });
+    });
 }
 
 /// Report scale changes: the integer factor on every backend, and the

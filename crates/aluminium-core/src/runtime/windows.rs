@@ -461,11 +461,7 @@ impl UiCore {
         // Callbacks and the window's alerts and context menu are dropped
         // once the core is released (their captures' `Drop` may touch the
         // UI); see `view::presentation`.
-        let dialogs: Vec<_> = inner
-            .file_dialogs
-            .extract_if(|_, dialog| dialog.window == window)
-            .collect();
-        inner.presentation.park(dialogs);
+        inner.park_file_dialogs(window);
         let stale = crate::view::presentation::window_closed(&mut *inner, window);
         // A status item's popover closing is not the app's last window
         // closing.

@@ -445,6 +445,42 @@ fn a_window_opened_from_a_worker_thread_appears() {
     );
 }
 
+/// One piece of work opens two windows, and each reports its size as it
+/// shows: the second report is still queued while the first one's batch is
+/// applied. The row step (WAVE6.md §2.1) waits until the queue is empty, so
+/// it never runs with an event left in it.
+#[test]
+fn the_row_step_waits_for_an_empty_queue() {
+    let _serial = serial();
+    let mut driver = start(label_app());
+    let shared = Rc::downgrade(&driver.session().shared);
+    let queued: Rc<RefCell<Vec<usize>>> = Rc::default();
+    let log = queued.clone();
+    aluminium_core::rows::step::set_probe(Some(Box::new(move |_| {
+        if let Some(shared) = shared.upgrade() {
+            log.borrow_mut().push(shared.pending.borrow().len());
+        }
+    })));
+    let handle = driver.core().handle();
+    std::thread::spawn(move || {
+        handle.run_on_ui(|| {
+            for name in ["One", "Two"] {
+                open_window(Window::new(name, || Text::new("hi").into()).size(300.0, 160.0));
+            }
+        })
+    })
+    .join()
+    .unwrap()
+    .expect("the core accepts work");
+    let opened = pump_until(&mut driver, SETTLE * 4, |d| d.windows().len() == 3);
+    driver.pump(SETTLE);
+    aluminium_core::rows::step::set_probe(None);
+    assert!(opened, "no new windows");
+    let queued = queued.borrow();
+    assert!(!queued.is_empty(), "the step never ran");
+    assert!(queued.iter().all(|n| *n == 0), "events queued: {queued:?}");
+}
+
 // ---- Explicit quit ----------------------------------------------------------------
 
 /// A background app (policy off) whose window may veto its close.

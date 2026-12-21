@@ -170,7 +170,7 @@ use metrics::Win32Metrics;
 
 use crate::skipped::SkippedWidgets;
 use comctl::VisualStyles;
-use dispatch::{apply_batch, pump, show_created_windows, Dispatching};
+use dispatch::{apply_batch, pump, Dispatching};
 use procs::{group_proc, scroll_proc, surface_proc, take_panic, window_proc};
 use state::{Shared, State};
 use text::{ui_font_face, Win32Measurer};
@@ -420,15 +420,14 @@ impl Session {
             driver_kinds::arm(&session.shared);
         }
 
-        // Initial batch; `show_created_windows` reveals the windows only
-        // after the whole batch (including the first layout) has been
-        // applied.
+        // Initial batch; `pump` reveals the windows only after the whole
+        // batch (including the first layout) has been applied.
         let shared = &session.shared;
         {
             let _dispatching = Dispatching::enter(shared);
             apply_batch(shared, shared.core.init())?;
         }
-        show_created_windows(shared);
+        pump(shared);
         environment::report_initial(shared);
         // Deliver what the batch queued meanwhile (a window created at
         // another monitor's DPI is rescaled while it applies).

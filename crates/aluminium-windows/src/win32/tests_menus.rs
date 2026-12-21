@@ -342,19 +342,28 @@ fn choose_in_the_open_bar(
 }
 
 /// The bar is rebuilt twice while its menu is open: what the user sees
-/// stays, and the choice runs it. Closed, the bar is the newest.
+/// stays, and the choice runs it. Closed, the bar is the newest, and the
+/// handlers of the one that was open are gone, with no other menu opened.
 #[test]
 fn an_open_bar_menu_is_a_snapshot() {
     let _serial = serial();
     let log = Log::default();
     let (n, on) = (signal(0u32), signal(true));
     let l = log.clone();
+    // One token per bar, which its item's handler holds.
+    let bars: Rc<RefCell<Vec<std::sync::Weak<()>>>> = Rc::default();
+    let built = bars.clone();
     let app = App::new()
         .window(Window::new("Menus", || Text::new("menus").into()).size(360.0, 220.0))
         .menu_bar(move || {
             let title = format!("Run {}", n.get());
             let (l, t) = (l.clone(), title.clone());
-            let run = move || l.borrow_mut().push(t.clone());
+            let token = Arc::new(());
+            built.borrow_mut().push(Arc::downgrade(&token));
+            let run = move || {
+                let _held = &token;
+                l.borrow_mut().push(t.clone());
+            };
             MenuBar::new().menu(Menu::new("Server").item(MenuItem::new(title, run).enabled(on)))
         });
     let mut driver = start(app);
@@ -362,6 +371,9 @@ fn an_open_bar_menu_is_a_snapshot() {
     let (set_n, set_on) = (core.setter(&n), core.setter(&on));
     let (probe, seen) = (UiProbe::new(&driver), Arc::new(Mutex::new(Vec::new())));
     let titles = seen.clone();
+    let first = bars.borrow()[0].clone();
+    let kept = Arc::new(Mutex::new(false));
+    let open = kept.clone();
     let hwnd = driver.window_hwnd(WindowId(1)).unwrap().0 as isize;
     choose_in_the_open_bar(&mut driver, "Run 0", move || {
         for i in 1..=3 {
@@ -375,9 +387,17 @@ fn an_open_bar_menu_is_a_snapshot() {
             menu_titles(unsafe { GetSubMenu(GetMenu(hwnd), 0) })
         });
         titles.lock().unwrap().extend(shown);
+        *open.lock().unwrap() = first.upgrade().is_some();
     });
     assert_eq!(*seen.lock().unwrap(), [["Run 0"]], "while it was open");
+    assert!(*kept.lock().unwrap(), "the open bar lost its handlers");
     assert_eq!(*log.borrow(), ["Run 0"]);
+    let live = bars
+        .borrow()
+        .iter()
+        .filter(|b| b.strong_count() > 0)
+        .count();
+    assert_eq!(live, 1, "of {} bars", bars.borrow().len());
     assert_eq!(first_menu(&driver, WindowId(1)), ["Run 3"]);
     assert!(
         driver

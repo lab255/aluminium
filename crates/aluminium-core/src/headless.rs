@@ -31,8 +31,12 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::time::Duration;
 
+mod cells;
 mod chrome;
+mod table;
+pub use cells::{HeadlessGrid, Wave6Props};
 pub use chrome::{never_resolves, AppChrome, WidgetChrome, HEADLESS_TITLEBAR_INSETS};
+pub use table::{HeadlessTable, RowStepReport, ROW_STEP_ROUNDS};
 
 /// In-memory stand-in for a native widget.
 #[derive(Debug)]
@@ -121,6 +125,9 @@ pub struct FakeWidget {
     /// Weight, line height, icon, surface role, split panes, web view and
     /// log view state (WS-1 Phase D).
     pub chrome: WidgetChrome,
+    /// A date picker's, colour well's, gradient's or accessible range's
+    /// props (wave 6).
+    pub wave6: Wave6Props,
 }
 
 impl FakeWidget {
@@ -191,6 +198,7 @@ impl FakeWidget {
             stroke: None,
             order,
             chrome: WidgetChrome::default(),
+            wave6: Wave6Props::default(),
         }
     }
 
@@ -276,7 +284,12 @@ impl FakeWidget {
             | WidgetKind::Select
             | WidgetKind::Switch
             | WidgetKind::RadioGroup
-            | WidgetKind::NumberInput => self.enabled,
+            | WidgetKind::NumberInput
+            // Wave 6: each takes keyboard focus natively.
+            | WidgetKind::Table
+            | WidgetKind::DatePicker
+            | WidgetKind::ColorWell
+            | WidgetKind::CellGrid => self.enabled,
             _ => false,
         }
     }
@@ -408,6 +421,9 @@ pub struct FakeWindow {
     pub background_updates: usize,
 }
 
+/// A call to make inside a batch ([`HeadlessUi::during_next_batch`]).
+type BatchCall = Box<dyn FnOnce(&mut HeadlessUi)>;
+
 /// Test driver: owns a [`UiCore`] plus the fake native tree.
 pub struct HeadlessUi {
     core: UiCore,
@@ -428,6 +444,9 @@ pub struct HeadlessUi {
     /// The app's menu bar as last set; `None` is the platform's standard
     /// bar (which headless does not model).
     pub menu_bar: Option<Vec<NativeMenu>>,
+    /// The bar as it was when the user opened one of its menus
+    /// ([`HeadlessUi::open_menu_bar`]), until it closes: a snapshot.
+    open_bar: Option<Vec<NativeMenu>>,
     /// The context menu on screen.
     pub context_menu: Option<ShownContextMenu>,
     /// Alerts not answered yet, on screen or waiting, by id.
@@ -443,6 +462,8 @@ pub struct HeadlessUi {
     /// The widget under a pressed button, for the `Clicked` a native
     /// control reports when the press ends over it.
     press_target: Option<WidgetId>,
+    /// The row under a pressed button, when `press_target` is a table.
+    press_row: Option<table::RowPress>,
     /// The pointer buttons held down, in press order.
     buttons_down: Vec<PointerButton>,
     /// Status items, the clipboard, opened URLs and navigation decisions
@@ -451,6 +472,26 @@ pub struct HeadlessUi {
     /// How far each scroll view is scrolled ([`HeadlessUi::scroll_to`]),
     /// shared with the core as its [`NativeGeometry`].
     scroll_offsets: ScrollOffsets,
+    /// Tables and cell grids (wave 6, `headless/table.rs` and
+    /// `headless/cells.rs`).
+    tables: std::collections::BTreeMap<WidgetId, HeadlessTable>,
+    grids: std::collections::BTreeMap<WidgetId, HeadlessGrid>,
+    /// Batches being applied, nested: the row step runs when the
+    /// outermost one ends.
+    apply_depth: u32,
+    /// Calls to make inside the next batch
+    /// ([`HeadlessUi::during_next_batch`]).
+    batch_calls: Vec<BatchCall>,
+    /// The row step's dispatcher is running.
+    dispatching: bool,
+    row_step: RowStepReport,
+    /// The last `LocateRow` request id.
+    next_request: u64,
+    /// Frames drawn, and their times.
+    frame_clock: u64,
+    frame_times: Vec<crate::inspect::FrameTime>,
+    /// Tables that took the focus from a destroyed host.
+    table_focus: Vec<WidgetId>,
 }
 
 type ScrollOffsets = std::rc::Rc<std::cell::RefCell<HashMap<WidgetId, (f32, f32)>>>;
@@ -651,6 +692,7 @@ impl HeadlessUi {
             focused: None,
             composition_base: HashMap::new(),
             menu_bar: None,
+            open_bar: None,
             context_menu: None,
             alerts: HashMap::new(),
             alerts_shown: HashSet::new(),
@@ -659,9 +701,20 @@ impl HeadlessUi {
             environment: Environment::default(),
             capture: None,
             press_target: None,
+            press_row: None,
             buttons_down: Vec::new(),
             chrome: AppChrome::default(),
             scroll_offsets,
+            tables: Default::default(),
+            grids: Default::default(),
+            apply_depth: 0,
+            batch_calls: Vec::new(),
+            dispatching: false,
+            row_step: RowStepReport::default(),
+            next_request: 0,
+            frame_clock: 0,
+            frame_times: Vec::new(),
+            table_focus: Vec::new(),
         }
     }
 
@@ -691,8 +744,34 @@ impl HeadlessUi {
     fn assert_document_order(&self) {
         let expected: HashMap<NativeParent, Vec<WidgetId>> =
             self.core.document_order().into_iter().collect();
+        // A widget with an owner outside the tree (a table's rows core,
+        // W6-A2) and what lives in it are not in the document.
+        let foreign = |id: &WidgetId| self.core.owned_outside_tree(*id);
+        // At any depth: what an owned widget holds may hold more.
+        let in_document = |parent: &NativeParent| {
+            let mut parent = *parent;
+            loop {
+                if matches!(parent, NativeParent::TableCell(_)) {
+                    return false;
+                }
+                let Some(container) = parent.container() else {
+                    return true;
+                };
+                if foreign(&container) {
+                    return false;
+                }
+                match self.widgets.get(&container) {
+                    Some(w) => parent = w.parent,
+                    None => return true,
+                }
+            }
+        };
         for (parent, order) in &expected {
-            let actual = self.children.get(parent).map(Vec::as_slice).unwrap_or(&[]);
+            let actual: Vec<WidgetId> = self
+                .children
+                .get(parent)
+                .map(|c| c.iter().copied().filter(|id| !foreign(id)).collect())
+                .unwrap_or_default();
             assert_eq!(
                 actual,
                 order.as_slice(),
@@ -700,6 +779,9 @@ impl HeadlessUi {
             );
         }
         for (parent, actual) in &self.children {
+            if !in_document(parent) || actual.iter().all(foreign) {
+                continue;
+            }
             assert!(
                 expected.contains_key(parent),
                 "native children {actual:?} in {parent:?} are not in the document"
@@ -707,8 +789,33 @@ impl HeadlessUi {
         }
     }
 
-    /// Apply a mutation batch, validating protocol invariants.
+    /// Apply a mutation batch, validating protocol invariants; when the
+    /// outermost batch ends, run the row step (`headless/table.rs`).
     fn apply(&mut self, batch: Vec<Mutation>) {
+        self.apply_depth += 1;
+        self.apply_batch(batch);
+        for call in std::mem::take(&mut self.batch_calls) {
+            call(self);
+        }
+        self.apply_depth -= 1;
+        if self.apply_depth == 0 {
+            self.run_row_step();
+        }
+    }
+
+    /// One prop of a live widget: a table's, a grid's, another wave 6
+    /// prop, or any other.
+    fn apply_widget_prop(&mut self, id: WidgetId, prop: Prop) {
+        if self.table_prop(id, &prop) || self.grid_prop(id, &prop) {
+            return;
+        }
+        let w = self.widgets.get_mut(&id).expect("live widget");
+        if !cells::wave6_prop(w, &prop) {
+            apply_prop(w, prop);
+        }
+    }
+
+    fn apply_batch(&mut self, batch: Vec<Mutation>) {
         let mut created: Vec<WidgetId> = Vec::new();
         // The `Transaction` in force (a duration of 0 ends animation).
         let mut transaction: Option<(u32, AnimationCurve)> = None;
@@ -802,17 +909,6 @@ impl HeadlessUi {
                     before,
                 } => {
                     assert!(!self.widgets.contains_key(&id), "widget {id} created twice");
-                    // Wave 6's kinds (protocol version 16) have no
-                    // reference behaviour until their phases land.
-                    if matches!(
-                        kind,
-                        WidgetKind::Table
-                            | WidgetKind::DatePicker
-                            | WidgetKind::ColorWell
-                            | WidgetKind::CellGrid
-                    ) {
-                        unreferenced_variant("WidgetKind", &kind);
-                    }
                     match parent {
                         NativeParent::Window(w) => {
                             assert!(
@@ -839,15 +935,19 @@ impl HeadlessUi {
                             assert_eq!(sw.kind, WidgetKind::SplitView);
                             assert!(pane < 3, "split view pane {pane} out of range");
                         }
+                        // Checked in `table_created`.
+                        NativeParent::TableCell(_) => {}
                         #[allow(unreachable_patterns)]
                         other => unreferenced_variant("NativeParent", &other),
                     }
+                    self.table_created(id, kind, parent);
                     self.order += 1;
-                    let mut w = FakeWidget::new(kind, parent, self.order);
+                    self.widgets
+                        .insert(id, FakeWidget::new(kind, parent, self.order));
+                    self.grid_created(id, kind);
                     for p in props {
-                        apply_prop(&mut w, p);
+                        self.apply_widget_prop(id, p);
                     }
-                    self.widgets.insert(id, w);
                     self.insert_child(parent, id, before);
                     created.push(id);
                 }
@@ -869,10 +969,10 @@ impl HeadlessUi {
                     focus_requests.push(id);
                 }
                 Mutation::SetProp { id, prop } => {
-                    let w = self
-                        .widgets
-                        .get_mut(&id)
-                        .unwrap_or_else(|| panic!("SetProp for unknown widget {id}"));
+                    assert!(
+                        self.widgets.contains_key(&id),
+                        "SetProp for unknown widget {id}"
+                    );
                     // A widget created in this batch has no earlier value
                     // to animate from.
                     let animated = transaction
@@ -886,7 +986,7 @@ impl HeadlessUi {
                             curve,
                         });
                     }
-                    apply_prop(w, prop);
+                    self.apply_widget_prop(id, prop);
                 }
                 Mutation::SetFrame { id, frame } => {
                     let w = self
@@ -909,6 +1009,7 @@ impl HeadlessUi {
                     }
                     w.frame = frame;
                     w.has_frame = true;
+                    self.table_frame(id, frame);
                 }
                 Mutation::Transaction { duration_ms, curve } => {
                     // A zero duration ends animation.
@@ -1094,11 +1195,13 @@ impl HeadlessUi {
                     self.scroll_offsets.borrow_mut().remove(&id);
                     // A composing input's pre-composition text goes with it.
                     self.composition_base.remove(&id);
-                    if self.focused == Some(id) {
+                    let was_focused = self.focused == Some(id);
+                    if was_focused {
                         // A destroyed widget loses focus silently: there is
                         // no widget left to report it for.
                         self.focused = None;
                     }
+                    self.table_destroyed(id, &removed, was_focused);
                     // Its context menu closes and its pointer capture ends,
                     // silently: no widget is left to tell.
                     if self.context_menu.as_ref().is_some_and(|c| c.widget == id) {
@@ -1180,6 +1283,8 @@ impl HeadlessUi {
                         },
                     );
                 }
+                // Wave 6's tables and cell grids.
+                other if self.apply_table(&other) || self.apply_grid(&other) => {}
                 // WS-1 Phase D's mutations (`headless/chrome.rs`).
                 other => self.apply_chrome(other),
             }
@@ -2104,6 +2209,30 @@ impl HeadlessUi {
                         return Some(id);
                     }
                 }
+                // Return goes on to the default button unless the table
+                // would activate something with it.
+                WidgetKind::Table => {
+                    if self.table_key(id, key, modifiers) {
+                        return Some(id);
+                    }
+                }
+                // The core decides whose a grid's keys are; what it takes
+                // goes no further, so Return and Escape for the program
+                // press no button.
+                WidgetKind::CellGrid => {
+                    // The text system takes what it can type
+                    // (`HeadlessUi::type_cells`), and never reports it as a
+                    // key too.
+                    let types = matches!(key, Key::Character(_) | Key::Space)
+                        && (plain || modifiers == Modifiers::SHIFT);
+                    if types && self.grid(id).input {
+                        return None;
+                    }
+                    self.event(Event::KeyDown { id, key, modifiers });
+                    if self.core.key_consumed() || self.topmost_modal(window) != modal {
+                        return None;
+                    }
+                }
                 WidgetKind::Slider | WidgetKind::Select | WidgetKind::RadioGroup
                     if matches!(
                         key,
@@ -2586,19 +2715,50 @@ impl HeadlessUi {
         open.first().copied()
     }
 
+    /// The user opens a menu of the bar: `MenuBarShown`. Until
+    /// [`close_menu_bar`](Self::close_menu_bar) or a choice, what is on
+    /// screen stays as it is now, whatever the app does to its menus.
+    pub fn open_menu_bar(&mut self) {
+        if self.open_bar.is_some() {
+            return;
+        }
+        let Some(bar) = self.menu_bar.clone() else {
+            return;
+        };
+        let first = bar.iter().flat_map(NativeMenu::items).next().map(|i| i.id);
+        self.open_bar = Some(bar);
+        if let Some(item) = first {
+            self.event(Event::MenuBarShown { item });
+        }
+    }
+
+    /// The menu the user opened closes, with no choice or after its
+    /// choice was reported, as a backend says with
+    /// [`UiCore::menu_bar_closed`].
+    pub fn close_menu_bar(&mut self) {
+        if self.open_bar.take().is_some() {
+            let batch = self.core.menu_bar_closed();
+            self.apply(batch);
+        }
+    }
+
     /// Simulate the user choosing a menu bar item by its path (see
-    /// [`HeadlessUi::menu_item`]). A disabled item does nothing. Returns
-    /// why nothing happened, if nothing did.
+    /// [`HeadlessUi::menu_item`]): from the menu that is open, as it
+    /// opened, or opening it first. The menu then closes. A disabled item
+    /// does nothing. Returns why nothing happened, if nothing did.
     pub fn choose_menu_item(&mut self, path: &[&str]) -> Result<(), String> {
-        let item = self
-            .menu_item(path)
+        let bar = self.open_bar.as_deref().or(self.menu_bar.as_deref());
+        let item = bar
+            .and_then(|bar| find_by_path(bar, path))
             .cloned()
             .ok_or_else(|| format!("no menu bar item {path:?}"))?;
         if !item.enabled {
             return Err(format!("menu item {path:?} is disabled"));
         }
+        self.open_menu_bar();
         let window = self.key_window();
         self.activate_menu_item(&item, window);
+        self.close_menu_bar();
         Ok(())
     }
 
@@ -3022,7 +3182,9 @@ impl HeadlessUi {
     /// gets `Down` if it reports [`PointerMask::PRESS`], and then holds the
     /// capture until the `Up` of the same button: moves and the `Up` go to
     /// it wherever the pointer is. A press while another button holds the
-    /// capture is ignored. Returns the widget under the pointer.
+    /// capture is ignored. A primary press on a table's row focuses the
+    /// table, and one on a text field in a cell focuses the field. Returns
+    /// the widget under the pointer.
     pub fn pointer_down_with(
         &mut self,
         window: WindowId,
@@ -3032,6 +3194,7 @@ impl HeadlessUi {
         modifiers: Modifiers,
         click_count: u32,
     ) -> Option<WidgetId> {
+        let row_modifiers = modifiers;
         let modifiers = self.platform_modifiers(modifiers);
         if !self.buttons_down.contains(&button) {
             self.buttons_down.push(button);
@@ -3039,12 +3202,27 @@ impl HeadlessUi {
         if self.capture.is_some() {
             return None;
         }
+        if button == PointerButton::Primary {
+            // Whatever an earlier press left goes with this one.
+            self.press_target = None;
+            self.press_row = None;
+        }
         let target = self.hit_test(window, x, y)?;
-        let w = &self.widgets[&target];
         if button == PointerButton::Primary {
             self.press_target = Some(target);
+            // On macOS a Control-click is the context menu's, as in a list.
+            let menu_click = self.core.keyboard_platform() == crate::theme::Platform::MacOS
+                && modifiers.contains(Modifiers::CONTROL);
+            if !menu_click {
+                self.press_row = self.row_press(target, (x, y), row_modifiers, click_count);
+                if self.press_row.is_some() || self.is_hosted_text(target) {
+                    self.focus(target);
+                }
+            }
         }
-        if !w.pointer_events.contains(PointerMask::PRESS) {
+        // The focus may have changed anything.
+        let reports = |w: &FakeWidget| w.pointer_events.contains(PointerMask::PRESS);
+        if !self.widgets.get(&target).is_some_and(reports) {
             return Some(target);
         }
         let (lx, ly) = self.local(target, x, y);
@@ -3108,7 +3286,8 @@ impl HeadlessUi {
     /// widget gets `Up` (with the press's click count) and the capture
     /// ends. A clickable surface that the press started on then reports
     /// `Clicked` if the pointer is still over it, as the native control
-    /// would.
+    /// would, and a table's row is clicked if the release hits that row too:
+    /// selected, and activated as the model's `RowActivation` says.
     pub fn pointer_up(&mut self, window: WindowId, x: f32, y: f32, button: PointerButton) {
         self.buttons_down.retain(|b| *b != button);
         if let Some(capture) = self.capture.filter(|c| c.button == button) {
@@ -3123,6 +3302,7 @@ impl HeadlessUi {
         if button != PointerButton::Primary {
             return;
         }
+        let press_row = self.press_row.take();
         if let Some(pressed) = self.press_target.take() {
             let over = self.widgets.contains_key(&pressed) && {
                 let f = self.absolute_frame(pressed);
@@ -3136,6 +3316,14 @@ impl HeadlessUi {
             if clickable {
                 self.event(Event::Clicked { id: pressed });
             }
+            // A table takes the click itself: it selects, and activates. It
+            // must be what the release hits too, in this window: not a
+            // control in the row, nor something above the table.
+            if let Some(press) = press_row {
+                if self.hit_test(window, x, y) == Some(pressed) {
+                    self.release_row(press, (x, y));
+                }
+            }
         }
     }
 
@@ -3143,6 +3331,7 @@ impl HeadlessUi {
     /// status, a gesture began): the capturing widget gets `Cancel`.
     pub fn pointer_cancel(&mut self) {
         self.press_target = None;
+        self.press_row = None;
         self.buttons_down.clear();
         if let Some(capture) = self.capture.take() {
             let (x, y) = capture.last;

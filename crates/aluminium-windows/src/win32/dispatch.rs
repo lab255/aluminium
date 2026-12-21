@@ -80,8 +80,10 @@ impl Drop for Dispatching<'_> {
     }
 }
 
-/// Drain the pending event queue, one `handle_event` + batch at a time,
-/// then focus reports (`focus.rs`), until there is nothing left.
+/// Drain the pending event queue, one `handle_event` + batch at a time.
+/// With the queue empty, before any message is painted: the row step
+/// (WAVE6.md §2.1), then the windows the batches created, then focus reports
+/// (`focus.rs`), until there is nothing left.
 pub(super) fn pump(shared: &Rc<Shared>) {
     if shared.dispatching.get() {
         return;
@@ -89,37 +91,41 @@ pub(super) fn pump(shared: &Rc<Shared>) {
     let _dispatching = Dispatching::enter(shared);
     while !shared.quit.get() {
         let next = shared.pending.borrow_mut().pop_front();
-        let batch = match next {
-            Some(event) => {
-                if let Some(log) = shared.event_log.borrow_mut().as_mut() {
-                    log.push(event.clone());
-                }
-                shared.core.handle_event(event)
+        let batch = if let Some(event) = next {
+            handle(shared, event)
+        } else if menus::take_bar_ended(shared) {
+            shared.core.menu_bar_closed()
+        } else {
+            shared.core.run_row_step();
+            // Each reports its size, which is queued.
+            show_created_windows(shared);
+            if !shared.pending.borrow().is_empty() {
+                continue;
             }
-            None => {
-                // Idle: report a focus change, one at a time (the reply
-                // decides what is reported next).
-                let Some(event) = next_focus_event(shared) else {
-                    break;
-                };
-                if let Some(log) = shared.event_log.borrow_mut().as_mut() {
-                    log.push(event.clone());
-                }
-                shared.core.handle_event(event)
-            }
+            // Idle: report a focus change, one at a time (the reply
+            // decides what is reported next).
+            let Some(event) = next_focus_event(shared) else {
+                break;
+            };
+            handle(shared, event)
         };
-        match apply_batch(shared, batch) {
-            Ok(()) => show_created_windows(shared),
-            Err(err) => {
-                *shared.error.borrow_mut() = Some(err);
-                shared.quit.set(true);
-                wake_loop(shared);
-            }
+        if let Err(err) = apply_batch(shared, batch) {
+            *shared.error.borrow_mut() = Some(err);
+            shared.quit.set(true);
+            wake_loop(shared);
         }
     }
     if shared.quit.get() {
         shared.pending.borrow_mut().clear();
     }
+}
+
+/// The core's answer to `event`.
+fn handle(shared: &Shared, event: Event) -> Vec<Mutation> {
+    if let Some(log) = shared.event_log.borrow_mut().as_mut() {
+        log.push(event.clone());
+    }
+    shared.core.handle_event(event)
 }
 
 /// Top-level window style. `WS_CLIPCHILDREN` keeps the window's own
@@ -925,12 +931,11 @@ fn a_new_window_activates_as_its_override_says() {
     }
 }
 
-/// Show every window created by the batch that just finished applying, then
-/// report the content size the OS actually granted (contract: send
+/// Show every window created by the batches applied so far, then report the content size the OS actually granted (contract: send
 /// WindowResized after showing; the core diffs, so an equal size is a
 /// no-op). Windows are created hidden so the first layout is already in
-/// place when they appear.
-pub(super) fn show_created_windows(shared: &Rc<Shared>) {
+/// place when they appear; [`pump`] runs the row step before this.
+fn show_created_windows(shared: &Rc<Shared>) {
     if shared.quit.get() {
         return;
     }

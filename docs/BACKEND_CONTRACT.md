@@ -1190,8 +1190,14 @@ A role item behaves like the platform's own standard item:
   Every item id in it is new; the previous bar's ids are dead, and a late
   `MenuAction` for one is ignored by the core. Only the bar the user last
   opened keeps its handlers: report `MenuBarShown { item }`, with any item
-  of the bar, when the user opens one of its menus, and the core keeps that
-  bar's items until you report another.
+  of the bar, when the user opens one of its menus, and call
+  `UiCore::menu_bar_closed` once no menu of the bar is open and the user's
+  choice, if any, was reported; the core keeps that bar's items until then.
+  Apply the batch the call returns. Use the platform's real close signal:
+  on AppKit once the loop that tracked the menu has returned, on GTK after
+  the popover's `closed` and the chosen item's action, on Win32 behind the
+  `WM_COMMAND` that follows `WM_EXITMENULOOP`. Report the close of a menu
+  whose window was destroyed too.
 * **Ordering.** The initial bar comes in `init`'s batch after every
   `CreateWindow`. Later bars come in any batch, when a signal the app's
   menu builder read changes.

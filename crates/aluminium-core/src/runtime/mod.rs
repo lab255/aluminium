@@ -164,6 +164,10 @@ pub(crate) struct CoreInner {
     key_consumed: bool,
     /// Composites, op themes and adopted nodes (WS-3 Phase B).
     composite: tree::composite::host::HostState,
+    /// The components that own wave 6 widgets (W6-A2).
+    owners: events::WidgetOwners,
+    /// The app shell an ops client set with the wave 6 ops (W6-A2).
+    shell_ops: shell_ops::ShellOps,
 }
 
 impl CoreInner {
@@ -184,6 +188,7 @@ impl CoreInner {
             let mut doomed = Vec::new();
             for node in &removed.nodes {
                 doomed.extend(self.composite.forget_node(*node));
+                doomed.extend(self.shell_ops.forget_node(*node));
             }
             doomed.extend(lost);
             for (node, widget) in &removed.detached {
@@ -203,6 +208,16 @@ impl CoreInner {
                 }
             }
         }
+    }
+
+    /// `window` closed: its file dialogs' callbacks are dropped once the
+    /// core is released.
+    pub(crate) fn park_file_dialogs(&mut self, window: WindowId) {
+        let dialogs: Vec<_> = self
+            .file_dialogs
+            .extract_if(|_, dialog| dialog.window == window)
+            .collect();
+        self.presentation.park(dialogs);
     }
 
     fn forget_widgets(&mut self, removed: tree::store::Removed) {
@@ -321,8 +336,10 @@ pub(crate) mod overlay;
 mod panic;
 mod props;
 mod reconcile;
+pub(crate) mod shell_ops;
 mod windows;
 
+pub use events::{OwnerReply, WidgetOwner};
 pub use focus::FocusHandle;
 pub(crate) use focus::{MountObserver, WeakFocusHandle};
 pub use panic::PanicPolicy;
@@ -365,6 +382,9 @@ pub struct UiCore {
     _queue: Rc<client::QueueOwner>,
     inner: Rc<RefCell<CoreInner>>,
     app: Rc<App>,
+    /// The native row step's dispatcher (`rows/step.rs`), outside `inner`
+    /// so a request made while it runs needs no borrow.
+    row_step: Rc<crate::rows::RowStep>,
 }
 
 impl UiCore {
@@ -405,6 +425,8 @@ impl UiCore {
             presentation: Default::default(),
             key_consumed: false,
             composite: Default::default(),
+            owners: Default::default(),
+            shell_ops: Default::default(),
         }));
         UiCore {
             _queue: Rc::new(client::QueueOwner {
@@ -413,6 +435,7 @@ impl UiCore {
             }),
             inner,
             app,
+            row_step: Rc::default(),
         }
     }
 
@@ -632,6 +655,9 @@ impl UiCore {
         if let Some(builder) = app.menu_bar.clone() {
             crate::view::presentation::install_menu_bar(context::host_handle(&self.inner), builder);
         }
+        // What an ops client asked for before now (W6-A2): its commands,
+        // toolbars and alerts.
+        shell_ops::init(&self.inner);
         let app_scope = crate::view::presentation::app_scope(&mut *self.inner.borrow_mut());
         if let Some(app_scope) = app_scope {
             crate::view::chrome::install_status_items(
@@ -783,9 +809,15 @@ impl UiCore {
             pending.delivered = true;
         }
         drop(inner);
+        // The teardown answers the requests still open; the client hears
+        // those with the rest of the last batch, while its sink is there.
+        let panicked = match quitting {
+            true => self.dispose_after_quit(),
+            false => None,
+        };
         self.deliver_app_events();
-        if quitting {
-            self.dispose_after_quit();
+        if let Some(payload) = panicked {
+            std::panic::resume_unwind(payload);
         }
         out
     }
@@ -795,17 +827,19 @@ impl UiCore {
     /// last reference to the core's state goes (effects can keep it alive
     /// until the thread exits). The tree is left as the backend last saw
     /// it; the backend is stopping, so mutations the teardown causes are
-    /// dropped.
-    fn dispose_after_quit(&self) {
+    /// dropped. Returns a panic to raise again under
+    /// `PanicPolicy::Unwind`.
+    fn dispose_after_quit(&self) -> Option<Box<dyn Any + Send>> {
         let panicked = teardown(&self.inner);
         self.drop_pending_mutations();
         if let Some(payload) = panicked {
             if self.inner.borrow().panic_policy == PanicPolicy::Unwind {
-                std::panic::resume_unwind(payload);
+                return Some(payload);
             }
             let message = panic::message(&*payload);
             self.inner.borrow_mut().panic.get_or_insert(message);
         }
+        None
     }
 
     /// The backend is stopping: nothing the teardown caused is sent.
@@ -874,6 +908,7 @@ fn teardown(inner: &Rc<RefCell<CoreInner>>) -> Option<Box<dyn Any + Send>> {
         guarded(&mut || dispose_scope(scope));
     }
     guarded(&mut || shutdown_app_state(inner));
+    guarded(&mut || shell_ops::shutdown(inner));
     // The composite host's scopes: composites, op themes, token styles.
     let host_scopes = inner
         .try_borrow_mut()
