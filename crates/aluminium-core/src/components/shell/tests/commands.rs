@@ -1322,3 +1322,66 @@ fn without_a_menu_bar_a_low_level_toolbar_gets_the_primary_menu() {
         }
     }
 }
+
+/// A command's icon and destructive role reach its menu item in every menu
+/// made from it: the menu bar's or the primary menu's, as a role item too
+/// (About), and a context menu's. Before wire 18 both were dropped.
+#[test]
+fn a_commands_icon_and_destructive_role_reach_its_menu_items() {
+    use crate::protocol::{MenuItemStyle, NativeMenuItem};
+    let app = || {
+        App::new()
+            .name("Contacts")
+            .commands(|| {
+                Commands::standard().group(
+                    CommandGroup::App,
+                    [
+                        Command::new("app.about", "About Contacts")
+                            .icon(Icon::Info)
+                            .role(CommandRole::About),
+                        Command::new("contact.delete", "Delete Contact")
+                            .icon(Icon::Delete)
+                            .role(CommandRole::Destructive),
+                        Command::new("contact.plain", "Plain"),
+                    ],
+                )
+            })
+            .window(Window::new("Contacts", || {
+                crate::view::Surface::new()
+                    .test_id("surface")
+                    .context_menu(|| {
+                        CommandMenu::new()
+                            .command("contact.plain")
+                            .submenu("More", CommandMenu::new().command("contact.delete"))
+                            .into()
+                    })
+                    .into()
+            }))
+    };
+    let look = |item: &NativeMenuItem| (item.icon, item.style);
+    let delete = (Some(Icon::Delete), MenuItemStyle::Destructive);
+    let plain = (None, MenuItemStyle::Normal);
+    for (name, platform) in PLATFORMS {
+        let mut ui = mount(app(), platform, Caps::Full);
+        let items: Vec<_> = ui
+            .menu_bar
+            .iter()
+            .flatten()
+            .flat_map(|menu| menu.items())
+            .map(|item| (item.title.clone(), look(item)))
+            .collect();
+        for (title, want) in [
+            ("About Contacts", (Some(Icon::Info), MenuItemStyle::Normal)),
+            ("Delete Contact", delete),
+            ("Plain", plain),
+        ] {
+            let shown = items.iter().find(|(t, _)| t == title);
+            assert_eq!(shown.map(|(_, l)| *l), Some(want), "{name}: {title}");
+        }
+        let surface = ui.find_by_test_id("surface").expect("the surface");
+        assert!(ui.request_context_menu(surface, 1.0, 1.0));
+        let item = |path: &[&str]| look(ui.context_menu_item(path).expect("the item"));
+        assert_eq!(item(&["Plain"]), plain, "{name}");
+        assert_eq!(item(&["More", "Delete Contact"]), delete, "{name}");
+    }
+}

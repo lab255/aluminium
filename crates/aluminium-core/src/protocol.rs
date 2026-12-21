@@ -3279,6 +3279,49 @@ pub struct NativeMenuItem {
     /// a role item, `false` means the platform's standard behaviour (see
     /// [`MenuRole`]).
     pub action: bool,
+    /// The icon before the title. A drawn menu shows it
+    /// ([`MenuPresentation::Drawn`]); the native menus of every platform
+    /// leave it out for now. From protocol version 18.
+    pub icon: Option<Icon>,
+    /// `Destructive` for an item that destroys data. A drawn menu shows it
+    /// in the theme's destructive colour; the native menus of every
+    /// platform show it as an ordinary item for now. A backend that reads a
+    /// value it does not know takes it as [`MenuItemStyle::known`] says.
+    /// From protocol version 18.
+    pub style: MenuItemStyle,
+}
+
+/// What a menu item's look says about it. It does not change what choosing
+/// the item does, nor its place in the menu.
+///
+/// More styles may be added, so the wire leaves room: a value this build
+/// does not know reads as `Normal`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub enum MenuItemStyle {
+    /// An ordinary item. The default.
+    #[default]
+    Normal,
+    /// The item destroys data, as [`CommandRole::Destructive`](crate::components::shell::CommandRole::Destructive)
+    /// and [`ButtonRole::Destructive`] do.
+    Destructive,
+    /// A value from a newer peer that this build does not know. Never
+    /// sent; read as `Normal` ([`known`](Self::known)). Stays last: new
+    /// variants go before it.
+    #[doc(hidden)]
+    #[cfg_attr(feature = "wire", serde(other))]
+    Unknown,
+}
+
+impl MenuItemStyle {
+    /// This value, or `Normal` for one this build does not know.
+    pub const fn known(self) -> Self {
+        match self {
+            Self::Unknown => Self::Normal,
+            known => known,
+        }
+    }
 }
 
 impl NativeMenuItem {
@@ -3293,6 +3336,8 @@ impl NativeMenuItem {
             checked: None,
             role: None,
             action: true,
+            icon: None,
+            style: MenuItemStyle::Normal,
         }
     }
 }
