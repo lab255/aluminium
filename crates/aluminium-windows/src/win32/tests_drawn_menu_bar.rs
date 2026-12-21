@@ -288,40 +288,64 @@ fn the_command_bar_is_below_the_strip() {
 
 /// Decision 1: one row whatever the width; titles that do not fit go into
 /// "…", in order, and Alt and the letter of one of them opens it there.
-/// The bar never raises the window's minimum width.
+/// The bar never raises the window's minimum width: at the narrowest the
+/// window goes, only "…" is left. (The first title is longer than the
+/// narrowest window, so that none fits there.)
 #[test]
 fn a_narrow_window_keeps_one_row_and_moves_titles_into_more() {
+    const TITLES: [&str; 4] = [
+        "Arrangements and Layout Options",
+        "Configuration",
+        "Development",
+        "Housekeeping",
+    ];
+    let narrow = || {
+        Window::new("Bar", || Text::new("content").into()).size(640.0, 260.0)
+    };
     let _serial = serial();
-    let (mut driver, log) = launch(MenuPresentation::Auto, MenuPresentation::Auto);
+    let log = Log::default();
+    let l = log.clone();
+    let mut driver = start(
+        App::new()
+            .menu_bar(move || {
+                TITLES.iter().fold(MenuBar::new(), |bar, title| {
+                    let item = MenuItem::new(format!("{title} item"), say(&l, title));
+                    bar.menu(Menu::new(*title).item(item))
+                })
+            })
+            .window(narrow()),
+    );
+    to_front(&mut driver);
     let row = area_of(strip(&driver).unwrap()).h;
     let mut seen = Vec::new();
-    for width in [480, 300, 220, 160, 120] {
+    for width in [640, 400, 300, 200, 120, 40] {
         set_width(&mut driver, width);
-        assert_eq!(
-            area_of(strip(&driver).unwrap()).h,
-            row,
-            "one row at {width}"
-        );
+        let shown = area_of(strip(&driver).unwrap());
+        assert_eq!(shown.h, row, "one row at {width}");
         let now = titles(&driver);
+        eprintln!("{width}: strip {} wide: {now:?}", shown.w);
         if now.last().map(String::as_str) == Some("…") {
             let kept = &now[..now.len() - 1];
-            assert_eq!(kept, &["File", "Edit", "View", "Help"][..kept.len()]);
+            assert_eq!(kept, &TITLES[..kept.len()], "in order at {width}");
         }
         seen.push(now);
     }
-    assert_eq!(seen[0], ["File", "Edit", "View", "Help"]);
+    assert_eq!(seen[0], TITLES);
     assert_eq!(seen.last().unwrap(), &["…"], "only \"…\" at the narrowest");
 
-    // Help is in "…": Alt+H opens it there, as a submenu of "…".
-    focus(&mut driver, WidgetKind::TextInput);
+    // Housekeeping is in "…": Alt+H opens it there, as a submenu of "…".
     key_alt(&mut driver, 'h');
-    until(&mut driver, "Help opens", |d| shown(d).len() == 2);
-    assert_eq!(shown(&driver)[0].highlighted.as_deref(), Some("Help"));
+    until(&mut driver, "Housekeeping opens", |d| shown(d).len() == 2);
+    assert_eq!(shown(&driver)[0].highlighted.as_deref(), Some("Housekeeping"));
     tap(&mut driver, VK_RETURN);
-    assert_eq!(*log.borrow(), ["about"]);
+    assert_eq!(*log.borrow(), ["Housekeeping"]);
+    assert!(
+        seen.iter().all(|now| now.len() <= TITLES.len()),
+        "never more than one row's worth"
+    );
 
     // The minimum width is the window's without the bar.
-    let bare = start(App::new().window(window(true)));
+    let bare = start(App::new().window(narrow()));
     assert_eq!(min_width(&driver), min_width(&bare));
     assert!(driver.take_error().is_none());
 }

@@ -1282,12 +1282,10 @@ fn native_input(msg: &MSG) -> bool {
     true
 }
 
-/// Whether a test driver should pump on a fiber: a drawn bar with a native
-/// menu may open one, whose loop goes back to the test when idle.
+/// For the test driver: whether to pump on a fiber, as a drawn bar with a
+/// native menu may open one, whose loop goes back to the test when idle
+/// (`menus::hold_idle`).
 pub(super) fn may_hold(shared: &Shared) -> bool {
-    if shared.context_responses.borrow().is_none() {
-        return false;
-    }
     let drawn = shared
         .state
         .borrow()
