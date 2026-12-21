@@ -509,3 +509,14 @@ pub(super) struct Shared {
     /// services (`appliance.rs`).
     pub(super) appliance: super::appliance::Appliance,
 }
+
+impl WidgetData {
+    /// A calendar's day keeps the keyboard while it cannot be chosen, so
+    /// the arrows pass through it; every other disabled surface is
+    /// disabled natively and takes no focus.
+    pub(super) fn reachable_disabled(&self) -> bool {
+        self.kind == WidgetKind::Surface
+            && self.focusable
+            && self.a11y.role == Some(AccessibilityRole::Cell)
+    }
+}

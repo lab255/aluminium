@@ -141,6 +141,7 @@ pub(super) fn apply(entry: &mut WidgetEntry, prop: &Prop) -> bool {
                     aluminium_core::unhandled!("gtk", "AccessibilityRole change", role);
                 }
                 entry.state.a11y_role = Some(*role);
+                super::props::resync_surface_enabled(entry);
             }
         }
         Prop::AccessibilitySelected(selected) => {

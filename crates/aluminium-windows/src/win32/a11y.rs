@@ -168,7 +168,7 @@ pub(super) fn annotated_state(
     kind: WidgetKind,
     a: &A11yData,
     role: Option<AccessibilityRole>,
-    focusable: bool,
+    reachable: bool,
 ) -> u32 {
     const UNAVAILABLE: u32 = 0x1;
     const SELECTED: u32 = 0x2;
@@ -180,8 +180,8 @@ pub(super) fn annotated_state(
         if !a.themed.enabled {
             state |= UNAVAILABLE;
         }
-        // Disabled and focusable: a calendar's day the arrows reach.
-        if (a.themed.enabled || focusable) && role.is_some_and(|r| r.is_interactive()) {
+        // Disabled and reachable: a calendar's day the arrows reach.
+        if (a.themed.enabled || reachable) && role.is_some_and(|r| r.is_interactive()) {
             state |= FOCUSABLE;
         }
         if a.themed.checked
@@ -348,7 +348,7 @@ pub(super) fn is_presentational(w: &super::state::WidgetData) -> bool {
 /// `Focusable` or `PointerEvents` changes, which decide a surface's
 /// implicit role and whether it is presentational).
 pub(super) fn refresh(shared: &Rc<Shared>, id: WidgetId) {
-    let (hwnd, kind, a, clickable, focusable, updown, hidden, presentational) = {
+    let (hwnd, kind, a, clickable, reachable, updown, hidden, presentational) = {
         let st = shared.state.borrow();
         let Some(w) = st.widgets.get(&id.0) else {
             return;
@@ -358,7 +358,7 @@ pub(super) fn refresh(shared: &Rc<Shared>, id: WidgetId) {
             w.kind,
             w.a11y.clone(),
             w.clickable,
-            w.focusable,
+            w.reachable_disabled(),
             w.number.as_ref().map(|n| n.updown),
             w.a11y.hidden
                 || inherited_hidden(&st, w.parent)
@@ -434,7 +434,7 @@ pub(super) fn refresh(shared: &Rc<Shared>, id: WidgetId) {
     // SelectionItem; its value as the accessible value (the Value and
     // LegacyIAccessible patterns); `required` as UIA's IsRequiredForForm.
     let themed = kind == WidgetKind::Surface && a.themed != ThemedState::default();
-    let state = annotated_state(kind, &a, role, focusable);
+    let state = annotated_state(kind, &a, role, reachable);
     if state != 0 || themed {
         set(
             &services,

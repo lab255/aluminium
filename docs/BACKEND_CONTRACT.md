@@ -235,7 +235,7 @@ debug; ignore in release).
 | `Tooltip`       | every kind                          | Pointer-hover help text; an empty string removes it. |
 | `AccessibilityLabel`, `AccessibilityHelp`, `AccessibilityHidden`, `AccessibilityIdentifier` | every kind | See [Accessibility](#accessibility). |
 | `AccessibilityRole` | Surface, Image                  | See [Accessibility](#accessibility). |
-| `Focusable`     | Surface                             | See [Focus and keyboard](#focus-and-keyboard). With `Enabled(false)` the surface is disabled to assistive technology but still takes focus and keys (an unavailable day in the drawn calendar). |
+| `Focusable`     | Surface                             | See [Focus and keyboard](#focus-and-keyboard). A surface with the `Cell` role and `Enabled(false)` is disabled to assistive technology but still takes focus and keys (an unavailable day in the drawn calendar); any other disabled surface takes neither. |
 | `KeyEquivalent`, `ButtonRole` | Button (`ButtonRole` also on a clickable Surface, with `surface_button_roles`; `KeyEquivalent` with `surface_key_equivalents`) | See [Focus and keyboard](#focus-and-keyboard). |
 | `ButtonStyle`   | Button                              | `Bordered` (default), `Prominent` (accent-filled primary action), `Plain` (borderless), `Link` (hyperlink-styled). AppKit bezel style and tint; GTK CSS classes (`suggested-action`, `flat`, `link`); themed component variant on Win32. |
 | `ControlSize`   | Button, TextInput, SecureInput, Checkbox, Slider, Select, Switch, RadioGroup, NumberInput | `Small`, `Regular` (default), `Large`. AppKit `NSControlSize`; GTK CSS classes; may be a no-op on Win32. Intrinsic sizes per control size come from the platform metrics (WS-2), not from the backend resizing frames. |
@@ -2751,10 +2751,11 @@ capabilities above. From a backend it takes:
 * `Text` on the field's `Group` surface, its whole date in words, exposed
   as the group's value (`accessibilityValue`, UIA `LegacyIAccessible`
   value, the AT-SPI value text), not as help.
-* `Enabled(false)` with `Focusable(true)` on a day the limits or
-  `unavailable` rule out: the platform reports it disabled
-  (`isAccessibilityEnabled`, UIA `IsEnabled`, AT-SPI not sensitive) and it
-  still takes focus, so the arrow keys pass through it.
+* `Enabled(false)` on a `Cell` surface, a day the limits or `unavailable`
+  rule out: the platform reports it disabled (`isAccessibilityEnabled`,
+  UIA `IsEnabled`, the AT-SPI disabled state) and, while it is the
+  focusable day, it still takes focus, so the arrow keys pass through it.
+  Every other disabled surface is disabled natively and takes no focus.
 * The locale's whole short date and time patterns, as the user set them:
   any order of day, month and year, the separators, and where the day
   period and the time separator go. A backend translates its own pattern

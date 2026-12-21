@@ -104,7 +104,12 @@ impl PressableSurface {
                 .get(&key(HWND(hwnd as *mut _)))
                 .and_then(|id| st.widgets.get(&id.0))
                 .map_or(0, |w| {
-                    super::a11y::annotated_state(w.kind, &w.a11y, w.a11y.role, w.focusable)
+                    super::a11y::annotated_state(
+                        w.kind,
+                        &w.a11y,
+                        w.a11y.role,
+                        w.reachable_disabled(),
+                    )
                 })
         })
         .unwrap_or(0)

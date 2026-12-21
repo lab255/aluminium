@@ -1256,7 +1256,13 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
         | Prop::AccessibilityHelp(_)
         | Prop::AccessibilityRole(_)
         | Prop::AccessibilityHidden(_)
-        | Prop::AccessibilityIdentifier(_) => a11y::apply(shared, id, prop),
+        | Prop::AccessibilityIdentifier(_) => {
+            let role = matches!(prop, Prop::AccessibilityRole(_));
+            a11y::apply(shared, id, prop);
+            if role && kind == K::Surface {
+                enable_surface(shared, id);
+            }
+        }
         // Not rendered on Win32 (`Capabilities` says so): the native tier
         // has no button styles or control sizes here (the themed tier will
         // provide them), and a selectable label would have to be a
@@ -2269,7 +2275,7 @@ fn enable_surface(shared: &Rc<Shared>, id: WidgetId) {
         let st = shared.state.borrow();
         st.widgets
             .get(&id.0)
-            .map(|w| (w.hwnd, w.a11y.themed.enabled || w.focusable))
+            .map(|w| (w.hwnd, w.a11y.themed.enabled || w.reachable_disabled()))
     };
     if let Some((hwnd, on)) = found {
         // SAFETY: hwnd is live; raises no core-visible events.

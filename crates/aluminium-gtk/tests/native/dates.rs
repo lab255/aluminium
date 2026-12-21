@@ -37,6 +37,10 @@ pub const CASES: &[Case] = &[
         "an_unavailable_day_is_disabled_and_reachable",
         an_unavailable_day_is_disabled_and_reachable,
     ),
+    (
+        "only_a_day_keeps_the_keyboard_while_disabled",
+        only_a_day_keeps_the_keyboard_while_disabled,
+    ),
 ];
 
 const SETTLE: Duration = Duration::from_millis(300);
@@ -354,4 +358,50 @@ fn an_unavailable_day_is_disabled_and_reachable() {
         "the arrow reaches it"
     );
     assert_eq!(driver.focused(), Some(seven));
+}
+
+/// A clickable surface, focusable as every clickable one is, stays
+/// insensitive and takes no focus while disabled: only a calendar's day
+/// keeps the keyboard then (`an_unavailable_day_is_disabled_and_reachable`).
+fn only_a_day_keeps_the_keyboard_while_disabled() {
+    use aluminium_core::protocol::{Mutation, Prop};
+    use gtk4::prelude::WidgetExt as _;
+    let mut driver = GtkTestDriver::new(
+        App::new().window(
+            Window::new("Disabled", move || {
+                Column::new()
+                    .padding(20.0)
+                    .child(
+                        Surface::new()
+                            .min_width(80.0)
+                            .min_height(40.0)
+                            .on_click(|| {})
+                            .a11y_label("Inner"),
+                    )
+                    .into()
+            })
+            .size(240.0, 160.0),
+        ),
+    )
+    .expect("a driver");
+    driver.pump(SETTLE);
+    let inner = driver
+        .widgets()
+        .into_iter()
+        .map(|(id, _)| id)
+        .find(|id| {
+            driver
+                .snapshot(*id)
+                .is_some_and(|s| s.a11y_label.as_deref() == Some("Inner"))
+        })
+        .expect("the surface");
+    let widget = driver.native_widget(inner).expect("native");
+    assert!(widget.is_focusable(), "a clickable surface is focusable");
+    driver.apply_mutations(vec![Mutation::SetProp {
+        id: inner,
+        prop: Prop::Enabled(false),
+    }]);
+    driver.pump(SETTLE);
+    assert!(!widget.is_sensitive(), "it is insensitive");
+    assert!(!widget.grab_focus(), "it takes no focus");
 }

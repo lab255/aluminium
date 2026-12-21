@@ -337,18 +337,18 @@ fn an_unavailable_day_is_disabled_and_reachable() {
     );
     // From the last day that can be chosen, on to the one after it.
     let day_named = |driver: &Win32TestDriver, name: &str| {
-        ids(driver)
-            .into_iter()
-            .find(|id| {
-                driver
-                    .snapshot(*id)
-                    .is_some_and(|s| s.a11y_label.as_deref() == Some(name))
-            })
-            .unwrap_or_else(|| panic!("no {name:?}"))
+        let st = driver.session().shared.state.borrow();
+        let found = st
+            .widgets
+            .iter()
+            .find(|(_, w)| w.a11y.label == name)
+            .map(|(id, _)| WidgetId(*id));
+        found.unwrap_or_else(|| panic!("no {name:?}"))
     };
     let six = day_named(&driver, "6 March 2026");
     driver.perform(six, NativeAction::Focus);
     driver.pump(SETTLE);
+    assert_eq!(driver.focused(), Some(six), "the 6th has the focus");
     driver
         .send_key(WindowId(1), Key::ArrowRight, Modifiers::NONE)
         .unwrap();
