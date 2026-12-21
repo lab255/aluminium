@@ -1448,10 +1448,18 @@ fn the_final_batch_retires_every_callback_still_registered() {
     let (mut ui, heard) = client_with_sink();
     let mut toast = ToastSpec::new("saved", "Saved");
     toast.action = Some(ToastActionSpec::new("Undo", CallbackId(9)));
+    // Enough of them that no map gives their order by chance.
+    let mut many = commands(21);
+    if let Op::SetCommands { commands, .. } = &mut many {
+        for i in 22..30u64 {
+            let id = format!("more.{i}");
+            commands.push(CommandSpec::new(id, format!("More {i}"), CallbackId(i)));
+        }
+    }
     ops(
         &mut ui,
         vec![
-            commands(7),
+            many,
             Op::SetToolbar {
                 window: W,
                 items: vec![ToolbarItemSpec::new(ToolbarItemRoleSpec::Command(
@@ -1472,9 +1480,12 @@ fn the_final_batch_retires_every_callback_still_registered() {
     ops(&mut ui, vec![Op::CloseWindow { window: W }]);
     let heard = heard.borrow().clone();
     assert_eq!(invoked(&heard).len(), 2);
-    let mut gone = retired(&heard);
-    gone.sort();
-    assert_eq!(gone, [7, 9, 100].map(CallbackId), "{heard:?}");
+    // The toast's with its window, then the rest in the order of the ids,
+    // whatever held each.
+    let mut expected = vec![CallbackId(9)];
+    expected.extend((21..30).map(CallbackId));
+    expected.push(CallbackId(100));
+    assert_eq!(retired(&heard), expected, "{heard:?}");
     let last_use = heard
         .iter()
         .rposition(|e| matches!(e, AppEvent::Command { .. }));
