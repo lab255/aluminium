@@ -45,6 +45,7 @@ pub(super) fn index_op(value: &Op) -> u8 {
         Op::FocusWindow { .. } => 26,
         Op::UpdateCells { .. } => 27,
         Op::AttachCell { .. } => 28,
+        Op::RegisterFont { .. } => 29,
     }
 }
 
@@ -132,6 +133,7 @@ pub(super) fn index_op_error(value: &OpError) -> u8 {
         OpError::DuplicateRequest(..) => 20,
         OpError::WrongKind { .. } => 21,
         OpError::Unsupported(..) => 22,
+        OpError::Font { .. } => 23,
     }
 }
 
@@ -367,6 +369,7 @@ pub(super) fn index_prop(value: &Prop) -> u8 {
         Prop::CellMetrics(..) => 80,
         Prop::CellInput(..) => 81,
         Prop::OptionAsMeta(..) => 82,
+        Prop::Figures(..) => 83,
     }
 }
 
@@ -491,6 +494,14 @@ fn index_font_family(value: &FontFamily) -> u8 {
         FontFamily::System => 0,
         FontFamily::Mono => 1,
         FontFamily::MonoDigits => 2,
+        FontFamily::Named(..) => 3,
+    }
+}
+
+fn index_figures(value: &Figures) -> u8 {
+    match value {
+        Figures::Proportional => 0,
+        Figures::Tabular => 1,
     }
 }
 
@@ -978,8 +989,13 @@ fn every_variant_encodes_as_its_declaration_index() {
             cell: cell_key(),
             content: NodeId(1),
         },
+        Op::RegisterFont {
+            family: String::new(),
+            source: crate::fonts::FontSource::path(""),
+            figures: None,
+        },
     ];
-    assert_eq!(samples.len(), 29, "one sample per variant of Op");
+    assert_eq!(samples.len(), 30, "one sample per variant of Op");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_op(value) as usize,
@@ -1185,8 +1201,12 @@ fn every_variant_encodes_as_its_declaration_index() {
             expected: NodeKind::CellGrid,
         },
         OpError::Unsupported(String::new()),
+        OpError::Font {
+            family: String::new(),
+            reason: String::new(),
+        },
     ];
-    assert_eq!(samples.len(), 23, "one sample per variant of OpError");
+    assert_eq!(samples.len(), 24, "one sample per variant of OpError");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_op_error(value) as usize,
@@ -1786,8 +1806,9 @@ fn every_variant_encodes_as_its_declaration_index() {
         Prop::CellMetrics(CellMetrics::default()),
         Prop::CellInput(false),
         Prop::OptionAsMeta(false),
+        Prop::Figures(Figures::Proportional),
     ];
-    assert_eq!(samples.len(), 83, "one sample per variant of Prop");
+    assert_eq!(samples.len(), 84, "one sample per variant of Prop");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_prop(value) as usize,
@@ -2007,9 +2028,13 @@ fn every_variant_encodes_as_its_declaration_index() {
             "Appearance tag of {value:?}"
         );
     }
-    let samples: Vec<FontFamily> =
-        vec![FontFamily::System, FontFamily::Mono, FontFamily::MonoDigits];
-    assert_eq!(samples.len(), 3, "one sample per variant of FontFamily");
+    let samples: Vec<FontFamily> = vec![
+        FontFamily::System,
+        FontFamily::Mono,
+        FontFamily::MonoDigits,
+        FontFamily::named("Typable Sans"),
+    ];
+    assert_eq!(samples.len(), 4, "one sample per variant of FontFamily");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_font_family(value) as usize,
@@ -2021,6 +2046,16 @@ fn every_variant_encodes_as_its_declaration_index() {
             index_font_family(value),
             "FontFamily tag of {value:?}"
         );
+    }
+    let samples: Vec<Figures> = vec![Figures::Proportional, Figures::Tabular];
+    assert_eq!(samples.len(), 2, "one sample per variant of Figures");
+    for (i, value) in samples.iter().enumerate() {
+        assert_eq!(
+            index_figures(value) as usize,
+            i,
+            "Figures samples are in declaration order"
+        );
+        assert_eq!(tag(value), index_figures(value), "Figures tag of {value:?}");
     }
     let samples: Vec<ImageFit> = vec![ImageFit::Contain, ImageFit::Cover, ImageFit::Stretch];
     assert_eq!(samples.len(), 3, "one sample per variant of ImageFit");

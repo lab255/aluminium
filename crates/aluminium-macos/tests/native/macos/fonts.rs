@@ -1,0 +1,364 @@
+//! App-bundled fonts on AppKit (W6-F1): a registered family is drawn and
+//! measured in its own face, an unknown one in the system font, and a
+//! registration made after mount switches what is on screen.
+
+use aluminium_core::fonts::{register_font, FamilyId, FontSource};
+use aluminium_core::inspect::BackendTestDriver;
+use aluminium_core::prelude::*;
+use aluminium_core::{Figures, FontFamily, FontWeight, HeuristicMeasurer, TextMeasurer, TextStyle};
+use aluminium_macos::MacTextMeasurer;
+
+use objc2::rc::Retained;
+use objc2_app_kit::{NSFont, NSFontVariationAttribute, NSTextField};
+use objc2_foundation::NSNumber;
+
+use super::common::{driver, find_text, SETTLE};
+
+pub const TESTS: &[(&str, fn())] = &[
+    (
+        "fonts::a_registered_family_draws_and_measures_in_its_face",
+        a_registered_family_draws_and_measures_in_its_face,
+    ),
+    (
+        "fonts::headless_and_native_agree_on_a_registered_family",
+        headless_and_native_agree_on_a_registered_family,
+    ),
+    (
+        "fonts::an_unknown_family_draws_and_measures_as_the_system_font",
+        an_unknown_family_draws_and_measures_as_the_system_font,
+    ),
+    (
+        "fonts::registering_after_mount_switches_the_font_and_re_lays_out",
+        registering_after_mount_switches_the_font_and_re_lays_out,
+    ),
+    (
+        "fonts::a_variable_face_draws_the_weight_asked_for",
+        a_variable_face_draws_the_weight_asked_for,
+    ),
+    (
+        "fonts::headless_and_native_agree_on_a_variable_family",
+        headless_and_native_agree_on_a_variable_family,
+    ),
+    (
+        "fonts::a_replaced_face_is_drawn_no_more",
+        a_replaced_face_is_drawn_no_more,
+    ),
+    (
+        "fonts::tabular_figures_keep_the_face_and_give_digits_one_advance",
+        tabular_figures_keep_the_face_and_give_digits_one_advance,
+    ),
+];
+
+macro_rules! font {
+    ($file:literal) => {
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fonts/typable-sans-interim/",
+            $file
+        ))
+    };
+}
+
+const REGULAR: &[u8] = font!("TypableSans-Regular.ttf");
+const BOLD: &[u8] = font!("TypableSans-Bold.ttf");
+const TNUM: &[u8] = font!("TypableSansTnum-Regular.ttf");
+const VARIABLE: &[u8] = font!("TypableSans[wght,opsz,GRAD].ttf");
+
+/// Typable's capitals and figures run wider than the system font's, so
+/// this measures differently in the two (a lowercase run of narrow letters
+/// can come out the same to the point).
+const TEXT: &str = "WAVE 6 BUNDLES TYPABLE 2048";
+
+/// The registry is process-wide: each test registers under a name of its
+/// own.
+fn family(name: &str, files: &[&[u8]]) -> FontFamily {
+    for file in files {
+        register_font(name, FontSource::bytes(file)).expect("registers");
+    }
+    FontFamily::Named(FamilyId::new(name))
+}
+
+fn label_font(driver: &aluminium_macos::MacosTestDriver, text: &str) -> Retained<NSFont> {
+    let field: Retained<NSTextField> = driver
+        .view(find_text(driver, text))
+        .unwrap()
+        .downcast()
+        .unwrap();
+    field.font().expect("a label has a font")
+}
+
+fn width(family: FontFamily, text: &str) -> f32 {
+    MacTextMeasurer::new()
+        .measure(text, &TextStyle::new(13.0).family(family), None)
+        .width
+}
+
+/// Bridged to the CTFont it is, a registered face reports its own family
+/// and PostScript names; the measurer measures with that same font.
+fn a_registered_family_draws_and_measures_in_its_face() {
+    let typable = family("Typable Mac", &[REGULAR, BOLD]);
+    let mut driver = driver(App::new().window(Window::new("Fonts", move || {
+        Row::new()
+            .child(Text::new(TEXT).font_family(typable))
+            .child(Text::new("Bold Typable").font_family(typable).bold())
+            .into()
+    })));
+    let font = label_font(&driver, TEXT);
+    assert_eq!(font.familyName().unwrap().to_string(), "Typable Sans");
+    assert_eq!(font.fontName().to_string(), "TypableSans-Regular");
+    assert_eq!(font.pointSize(), 13.0);
+    let bold = label_font(&driver, "Bold Typable");
+    assert_eq!(bold.fontName().to_string(), "TypableSans-Bold");
+
+    let system = width(FontFamily::System, TEXT);
+    let registered = width(typable, TEXT);
+    assert!(
+        (registered - system).abs() > 2.0,
+        "Typable {registered} vs the system font {system}: no difference"
+    );
+    // The frame the core gave the label holds the text AppKit draws in
+    // that font, to the point.
+    let id = find_text(&driver, TEXT);
+    let field: Retained<NSTextField> = driver.view(id).unwrap().downcast().unwrap();
+    let needed = field.cell().unwrap().cellSize().width as f32;
+    let frame = driver.snapshot(id).unwrap().frame.width;
+    assert!(
+        (frame - needed).abs() <= 1.0,
+        "frame {frame}, the cell needs {needed}"
+    );
+    driver.pump(SETTLE);
+}
+
+/// The headless measurer reads the face's advances and GPOS pair kerning;
+/// Core Text shapes the same face. They agree within a point and 1%.
+fn headless_and_native_agree_on_a_registered_family() {
+    let typable = family("Typable Agree", &[REGULAR, BOLD]);
+    let native = MacTextMeasurer::new();
+    for size in [11.0, 13.0, 17.0, 28.0] {
+        for text in [
+            TEXT,
+            "AVATAR Toyota WAVE",
+            "Typable Sans 0123456789",
+            "The quick brown fox jumps over the lazy dog.",
+        ] {
+            for bold in [false, true] {
+                let style = TextStyle::new(size).bold(bold).family(typable);
+                let headless = HeuristicMeasurer.measure(text, &style, None);
+                let appkit = native.measure(text, &style, None);
+                let tolerance = 1.0f32.max(appkit.width * 0.01);
+                assert!(
+                    (headless.width - appkit.width).abs() <= tolerance,
+                    "{text:?} at {size} bold {bold}: headless {headless:?}, AppKit {appkit:?}"
+                );
+                assert!(
+                    (headless.height - appkit.height).abs() <= 1.0,
+                    "{text:?} at {size} bold {bold}: headless {headless:?}, AppKit {appkit:?}"
+                );
+            }
+        }
+    }
+}
+
+/// No error and no change of layout: a family nobody registered is the
+/// system font, on screen and to the measurer.
+fn an_unknown_family_draws_and_measures_as_the_system_font() {
+    let unknown = FontFamily::named("Nobody Registered Mac Sans");
+    let mut driver = driver(App::new().window(Window::new("Fallback", move || {
+        Row::new()
+            .child(Text::new(TEXT).font_family(unknown))
+            .into()
+    })));
+    let font = label_font(&driver, TEXT);
+    let system = NSFont::systemFontOfSize(13.0);
+    assert_eq!(font.fontName(), system.fontName());
+    assert_eq!(width(unknown, TEXT), width(FontFamily::System, TEXT));
+    driver.pump(SETTLE);
+}
+
+/// A label in a family registered only after it is on screen: the next
+/// batch re-sends its font and its new width.
+fn registering_after_mount_switches_the_font_and_re_lays_out() {
+    let late = FontFamily::named("Late Mac Sans");
+    let mut driver = driver(App::new().window(Window::new("Late", move || {
+        Row::new().child(Text::new(TEXT).font_family(late)).into()
+    })));
+    let id = find_text(&driver, TEXT);
+    let before = driver.snapshot(id).unwrap().frame.width;
+    let system = NSFont::systemFontOfSize(13.0);
+    assert_eq!(label_font(&driver, TEXT).fontName(), system.fontName());
+
+    register_font("Late Mac Sans", FontSource::bytes(REGULAR)).unwrap();
+    let batch = driver.core().flush();
+    driver.apply(batch);
+    driver.pump(SETTLE);
+
+    let font = label_font(&driver, TEXT);
+    assert_eq!(font.fontName().to_string(), "TypableSans-Regular");
+    let after = driver.snapshot(id).unwrap().frame.width;
+    assert!(
+        (after - before).abs() > 2.0,
+        "the frame stayed {before} wide after the registration ({after})"
+    );
+    let field: Retained<NSTextField> = driver.view(id).unwrap().downcast().unwrap();
+    let needed = field.cell().unwrap().cellSize().width as f32;
+    assert!(
+        (after - needed).abs() <= 1.0,
+        "frame {after}, needed {needed}"
+    );
+}
+
+/// A family of one variable font: Core Text draws the weight asked for on
+/// its `wght` axis, and wider for heavier.
+fn a_variable_face_draws_the_weight_asked_for() {
+    let typable = family("Typable Variable Mac", &[VARIABLE]);
+    let style = |w| TextStyle::new(13.0).weight(FontWeight(w)).family(typable);
+    let native = MacTextMeasurer::new();
+    let regular = native.measure(TEXT, &style(400), None).width;
+    let semibold = native.measure(TEXT, &style(600), None).width;
+    let black = native.measure(TEXT, &style(900), None).width;
+    assert!(
+        regular < semibold && semibold < black,
+        "widths at 400, 600, 900: {regular}, {semibold}, {black}"
+    );
+    let mut driver = driver(App::new().window(Window::new("Variable", move || {
+        Row::new()
+            .child(Text::new(TEXT).font_family(typable).weight(FontWeight(600)))
+            .into()
+    })));
+    let font = label_font(&driver, TEXT);
+    driver.pump(SETTLE);
+    let attributes = font.fontDescriptor().fontAttributes();
+    // SAFETY: AppKit's attribute-name constant.
+    let variations = attributes
+        .objectForKey(unsafe { NSFontVariationAttribute })
+        .expect("a variation dictionary");
+    let variations: Retained<objc2_foundation::NSDictionary<NSNumber, NSNumber>> =
+        unsafe { Retained::cast_unchecked(variations) };
+    let wght = variations
+        .objectForKey(&NSNumber::new_u32(u32::from_be_bytes(*b"wght")))
+        .expect("a wght value");
+    assert!(
+        (wght.doubleValue() - 600.0).abs() < 0.5,
+        "wght {}",
+        wght.doubleValue()
+    );
+}
+
+/// The headless measurer interpolates a variable face's advances and
+/// kerning at the weight and optical size Core Text draws.
+fn headless_and_native_agree_on_a_variable_family() {
+    let typable = family("Typable Variable Agree Mac", &[VARIABLE]);
+    let native = MacTextMeasurer::new();
+    for size in [11.0, 13.0, 17.0, 28.0] {
+        for weight in [100, 400, 600, 900] {
+            for text in [
+                TEXT,
+                "AVATAR Toyota WAVE",
+                "Typable Sans 0123456789",
+                // Kerned by pair sets, where the others are by classes.
+                "TřTřTřTřTřTřTřTřTřTřTřTř",
+                "474747474747474747474747",
+            ] {
+                let style = TextStyle::new(size)
+                    .weight(FontWeight(weight))
+                    .family(typable);
+                let headless = HeuristicMeasurer.measure(text, &style, None);
+                let appkit = native.measure(text, &style, None);
+                let tolerance = 1.0f32.max(appkit.width * 0.01);
+                assert!(
+                    (headless.width - appkit.width).abs() <= tolerance
+                        && (headless.height - appkit.height).abs() <= 1.0,
+                    "{text:?} at {size}, weight {weight}: headless {headless:?}, AppKit {appkit:?}"
+                );
+            }
+        }
+    }
+}
+
+/// Another file for the same slot (Bold, calling itself weight 400): the
+/// label on screen switches to it and is laid out again.
+fn a_replaced_face_is_drawn_no_more() {
+    let swapped = family("Typable Swapped Mac", &[REGULAR]);
+    let mut driver = driver(App::new().window(Window::new("Swapped", move || {
+        Row::new()
+            .child(Text::new(TEXT).font_family(swapped))
+            .into()
+    })));
+    let id = find_text(&driver, TEXT);
+    let before = driver.snapshot(id).unwrap().frame.width;
+    let mut heavy = BOLD.to_vec();
+    let be = |at: usize, n: usize| {
+        heavy[at..at + n]
+            .iter()
+            .fold(0, |v, &b| v << 8 | b as usize)
+    };
+    let os2 = (0..be(4, 2))
+        .map(|i| 12 + i * 16)
+        .find(|&at| &heavy[at..at + 4] == b"OS/2")
+        .map(|at| be(at + 8, 4))
+        .expect("an OS/2 table");
+    heavy[os2 + 4..os2 + 6].copy_from_slice(&400u16.to_be_bytes());
+    register_font("Typable Swapped Mac", FontSource::bytes(heavy)).unwrap();
+    let batch = driver.core().flush();
+    driver.apply(batch);
+    driver.pump(SETTLE);
+    let font = label_font(&driver, TEXT);
+    assert_eq!(font.fontName().to_string(), "TypableSans-Bold");
+    let after = driver.snapshot(id).unwrap().frame.width;
+    assert!(after > before + 2.0, "{before} wide, then {after}");
+}
+
+/// `Figures::Tabular` keeps a registered family's face and asks it for
+/// `tnum`: every digit gets one advance, as the system font's do.
+fn tabular_figures_keep_the_face_and_give_digits_one_advance() {
+    let typable = family("Typable Tnum Mac", &[REGULAR, TNUM]);
+    let variable = family("Typable Tnum Var Mac", &[VARIABLE]);
+    let mut driver = driver(App::new().window(Window::new("Tabular", move || {
+        Row::new()
+            .child(
+                Text::new("0123456789")
+                    .font_family(typable)
+                    .figures(Figures::Tabular),
+            )
+            .into()
+    })));
+    let font = label_font(&driver, "0123456789");
+    driver.pump(SETTLE);
+    // The ordinary face draws, with its own `tnum` digits, not the Tnum
+    // static.
+    assert_eq!(font.fontName().to_string(), "TypableSans-Regular");
+    let native = MacTextMeasurer::new();
+    // Ten digits, so a difference in advance outgrows rounding.
+    let width =
+        |style: &TextStyle, digit: &str| native.measure(&digit.repeat(10), style, None).width;
+    for (family, weight) in [
+        (FontFamily::System, 400),
+        (typable, 400),
+        (variable, 400),
+        (variable, 600),
+    ] {
+        let proportional = TextStyle::new(13.0)
+            .weight(FontWeight(weight))
+            .family(family);
+        let tabular = proportional.clone().figures(Figures::Tabular);
+        for digit in ["1", "2", "3", "4", "5", "6", "7", "8", "9"] {
+            assert_eq!(
+                width(&tabular, digit),
+                width(&tabular, "0"),
+                "{family:?} at {weight}: tabular {digit} and 0"
+            );
+        }
+        assert!(
+            width(&proportional, "1") < width(&proportional, "0"),
+            "{family:?} at {weight}: a proportional 1 is narrower than 0"
+        );
+    }
+    // Headless applies `tnum` too.
+    let tabular = TextStyle::new(13.0)
+        .family(typable)
+        .figures(Figures::Tabular);
+    let headless = HeuristicMeasurer
+        .measure("1111111111", &tabular, None)
+        .width;
+    assert!((headless - width(&tabular, "1")).abs() <= 1.0);
+}

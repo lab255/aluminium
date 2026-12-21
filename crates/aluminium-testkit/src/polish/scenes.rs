@@ -109,7 +109,7 @@ pub fn settings(fault: Fault) -> impl Fn() -> View + Clone + 'static {
         // cell's chrome (what a grid's auto column gives).
         let widest = FIELDS
             .iter()
-            .map(|(label, _)| measure(label, &body, None).width)
+            .map(|(label, _)| measure(theme.idiom.platform, label, &body, None).width)
             .fold(0.0f32, f32::max);
         let column = widest + LABEL_CHROME;
         let mut form = VStack::new();
@@ -171,7 +171,7 @@ pub fn settings(fault: Fault) -> impl Fn() -> View + Clone + 'static {
             style.family = role.family;
             // A point narrower than its text, so it clips under any
             // preset's label chrome (4 pt on macOS and GNOME, 2 on Windows).
-            title.width(measure("Account", &style, None).width - 1.0)
+            title.width(measure(theme.idiom.platform, "Account", &style, None).width - 1.0)
         } else {
             title
         };

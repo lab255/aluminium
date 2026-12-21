@@ -164,7 +164,11 @@ pub(crate) use store::{TextOutcome, Tree};
 /// ops (`Op::UpdateCells`, `Op::AttachCell`), `NodeKind::CellGrid`, the
 /// matching `AppEvent`s and `NodeEventKind`s, three `EventMask` bits and
 /// four `OpError`s.
-pub const PROTOCOL_VERSION: u32 = 16;
+/// Version 17 (wave 6, phase F1): app-bundled fonts. `Op::RegisterFont`
+/// and `OpError::Font` are new; `FontFamily::Named` selects a registered
+/// family and travels as the family's name; `Prop::Figures` (proportional
+/// or tabular digits) is new, and `TextStyle` gains `figures`.
+pub const PROTOCOL_VERSION: u32 = 17;
 
 /// A node, named by the client. Ids are allocated by the client and never
 /// reused. Ids with the top bit set are reserved for the core's own Rust
@@ -642,6 +646,19 @@ pub enum Op {
         cell: CellKey,
         content: NodeId,
     },
+    /// Register a font file under `family` for the process
+    /// ([`fonts::register`](crate::fonts::register)), then select it with
+    /// `Prop::FontFamily(FontFamily::Named(..))`, which travels as the
+    /// family's name. Text already using the family is measured and drawn
+    /// again. `figures` says which figures the face has; `None` reads it
+    /// from the font's names (a `Tnum` face is tabular). A file that is
+    /// not a TTF or OTF font, or a path that cannot be read, fails with
+    /// [`OpError::Font`]. Added in version 17.
+    RegisterFont {
+        family: String,
+        source: crate::fonts::FontSource,
+        figures: Option<crate::protocol::Figures>,
+    },
 }
 
 impl Op {
@@ -677,6 +694,7 @@ impl Op {
             Op::FocusWindow { .. } => "Op::FocusWindow",
             Op::UpdateCells { .. } => "Op::UpdateCells",
             Op::AttachCell { .. } => "Op::AttachCell",
+            Op::RegisterFont { .. } => "Op::RegisterFont",
         }
     }
 }
@@ -953,6 +971,9 @@ pub enum OpError {
     /// This tree does not carry out the op (named): a standalone [`Ui`]
     /// has no shell, or this build does not implement it yet.
     Unsupported(String),
+    /// [`Op::RegisterFont`] failed: `reason` says why (see
+    /// [`FontError`](crate::fonts::FontError)). Added in version 17.
+    Font { family: String, reason: String },
 }
 
 impl fmt::Display for OpError {
@@ -993,6 +1014,9 @@ impl fmt::Display for OpError {
                 write!(f, "{id:?} is not a {expected:?}")
             }
             OpError::Unsupported(op) => write!(f, "{op} is not supported here"),
+            OpError::Font { family, reason } => {
+                write!(f, "cannot register font family {family:?}: {reason}")
+            }
         }
     }
 }

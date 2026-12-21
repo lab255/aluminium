@@ -52,7 +52,8 @@ pub(super) fn create_radio_group(mtm: MainThreadMarker, delegate: &AluDelegate) 
 
 /// Apply a choice prop: `Items` and `Selected`. Other props do not apply.
 pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
-    let (font_size, weight, family) = (entry.font_size, entry.weight, entry.family);
+    let (font_size, weight, family, figures) =
+        (entry.font_size, entry.weight, entry.family, entry.figures);
     match prop {
         Prop::Items(items) => match &mut entry.widget {
             NativeWidget::Select(popup) => {
@@ -107,7 +108,7 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
                 }
                 let mtm = container.mtm();
                 let target: &AnyObject = target;
-                let font = system_font(font_size, weight, family);
+                let font = system_font(font_size, weight, family, figures);
                 for title in &items {
                     // SAFETY: `aluRadio:` is defined on `AluDelegate`
                     // (the target), taking a single object argument.

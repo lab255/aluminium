@@ -1,14 +1,13 @@
 //! Fonts and text measurement.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
 use std::ffi::c_void;
 use std::rc::Rc;
 
 use aluminium_core::protocol::{ScrollBars, Size, TextMeasurer, TextStyle};
 use aluminium_core::AluError;
 
-use super::state::FontCache;
+use super::fonts::FontCache;
 use crate::logic::{font_height_px, to_pt};
 
 use windows::core::PCWSTR;
@@ -177,7 +176,6 @@ pub(super) struct Win32Measurer {
     hdc: HDC,
     face: [u16; 32],
     dpi: Rc<Cell<u32>>,
-    /// (size bits, weight, dpi) -> (font, line height in pixels).
     fonts: RefCell<FontCache>,
 }
 
@@ -192,23 +190,33 @@ impl Win32Measurer {
             hdc,
             face,
             dpi,
-            fonts: RefCell::new(HashMap::new()),
+            fonts: RefCell::new(FontCache::default()),
         })
     }
 
     /// Cached (font, line height in pixels) for a text style at `dpi`.
     fn font(&self, style: &TextStyle, dpi: u32) -> (HFONT, i32) {
-        // TODO: select a tabular-figure face for MonoDigits. Omitting family
-        // from this cache/path deliberately falls back to the System face.
-        let cache_key = (style.size.to_bits(), style.weight.0, dpi);
-        if let Some(entry) = self.fonts.borrow().get(&cache_key) {
-            return *entry;
+        // TODO: select a tabular-figure face for MonoDigits. The built-in
+        // families measure in the UI face; a registered family in its own
+        // (`fonts::resolve`), as `widgets::get_font_in` draws it.
+        let mut fonts = self.fonts.borrow_mut();
+        if fonts.needs_sweep() {
+            // No font is selected between measurements.
+            fonts.sweep(&|_| false);
         }
-        let font = create_font(&self.face, style.size, style.weight.0, dpi);
+        let resolved = super::fonts::resolve(style.family, style.weight.0, style.figures);
+        let (face, weight) = resolved
+            .as_ref()
+            .map_or((self.face, style.weight.0), |r| (r.face, r.weight));
+        let cache_key = (style.size.to_bits(), weight, dpi, face);
+        if let Some(entry) = fonts.get(&cache_key) {
+            return entry;
+        }
+        let font = create_font(&face, style.size, weight, dpi);
         let line_px = text_metrics(self.hdc, font)
             .map(|tm| tm.tmHeight)
             .unwrap_or_else(|| (style.size * 1.4 * dpi as f32 / 96.0).ceil() as i32);
-        self.fonts.borrow_mut().insert(cache_key, (font, line_px));
+        fonts.insert(cache_key, font, line_px, resolved.map(|r| r.installed));
         (font, line_px)
     }
 }
@@ -322,14 +330,6 @@ impl TextMeasurer for Win32Measurer {
 
 impl Drop for Win32Measurer {
     fn drop(&mut self) {
-        for (font, _) in self.fonts.borrow().values() {
-            if !font.0.is_null() {
-                // SAFETY: cache-owned fonts, never left selected in hdc.
-                unsafe {
-                    let _ = DeleteObject((*font).into());
-                }
-            }
-        }
         // SAFETY: hdc was created by CreateCompatibleDC and is unused now.
         unsafe {
             let _ = DeleteDC(self.hdc);

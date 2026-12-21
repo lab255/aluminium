@@ -68,6 +68,8 @@ mod driver_e;
 mod edges;
 mod focus;
 mod font;
+mod font_copies;
+mod fonts;
 mod icons;
 mod ime;
 mod keys;
@@ -531,6 +533,7 @@ impl Shared {
         layout_measurer: Option<Rc<dyn TextMeasurer>>,
         frame_check: Rc<check::FrameCheck>,
     ) -> Rc<Self> {
+        font_copies::sweep_once();
         let measurer = measure::GtkMeasurer::new();
         // A substituted measurer (the test driver's heuristic) comes with
         // the core's default metrics, so frames equal the headless

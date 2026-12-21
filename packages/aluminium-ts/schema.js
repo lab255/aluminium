@@ -2662,9 +2662,10 @@ export const schema = {
     "AccessibilityRange",
     "CellMetrics",
     "CellInput",
-    "OptionAsMeta"
+    "OptionAsMeta",
+    "Figures"
   ],
-  "protocolVersion": 16,
+  "protocolVersion": 17,
   "registry": {
     "AccessibilityRange": {
       "STRUCT": [
@@ -4047,6 +4048,19 @@ export const schema = {
     "EventMask": {
       "NEWTYPESTRUCT": "U32"
     },
+    "FamilyId": {
+      "NEWTYPESTRUCT": "STR"
+    },
+    "Figures": {
+      "ENUM": {
+        "0": {
+          "Proportional": "UNIT"
+        },
+        "1": {
+          "Tabular": "UNIT"
+        }
+      }
+    },
     "FileDialogKind": {
       "ENUM": {
         "0": {
@@ -4138,6 +4152,31 @@ export const schema = {
         },
         "2": {
           "MonoDigits": "UNIT"
+        },
+        "3": {
+          "Named": {
+            "NEWTYPE": {
+              "TYPENAME": "FamilyId"
+            }
+          }
+        }
+      }
+    },
+    "FontSource": {
+      "ENUM": {
+        "0": {
+          "Bytes": {
+            "NEWTYPE": {
+              "SEQ": "U8"
+            }
+          }
+        },
+        "1": {
+          "Path": {
+            "NEWTYPE": {
+              "TYPENAME": "NativePath"
+            }
+          }
         }
       }
     },
@@ -5393,6 +5432,27 @@ export const schema = {
             ]
           }
         },
+        "29": {
+          "RegisterFont": {
+            "STRUCT": [
+              {
+                "family": "STR"
+              },
+              {
+                "source": {
+                  "TYPENAME": "FontSource"
+                }
+              },
+              {
+                "figures": {
+                  "OPTION": {
+                    "TYPENAME": "Figures"
+                  }
+                }
+              }
+            ]
+          }
+        },
         "3": {
           "InsertChild": {
             "STRUCT": [
@@ -5631,6 +5691,18 @@ export const schema = {
         "22": {
           "Unsupported": {
             "NEWTYPE": "STR"
+          }
+        },
+        "23": {
+          "Font": {
+            "STRUCT": [
+              {
+                "family": "STR"
+              },
+              {
+                "reason": "STR"
+              }
+            ]
           }
         },
         "3": {
@@ -6381,6 +6453,13 @@ export const schema = {
         "82": {
           "OptionAsMeta": {
             "NEWTYPE": "BOOL"
+          }
+        },
+        "83": {
+          "Figures": {
+            "NEWTYPE": {
+              "TYPENAME": "Figures"
+            }
           }
         },
         "9": {

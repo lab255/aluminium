@@ -24,6 +24,7 @@ pub mod cells;
 pub mod components;
 pub mod controls;
 pub mod error;
+pub mod fonts;
 pub mod headless;
 pub mod inspect;
 pub mod layout;
@@ -52,13 +53,14 @@ pub use protocol::{
     AccessibilityRole, AlertAnswer, AlertBehavior, AlertButton, AlertOptions, AlertPresentation,
     AlertStyle, AlertSuppression, AnimationCurve, Appearance, ButtonRole, ButtonStyle,
     Capabilities, ColorValue, ControlSize, CornerRadii, CursorKind, DialogPresentation,
-    Environment, Event, FileDialogKind, FileDialogOptions, FileDialogResult, FillRule, FontFamily,
-    FontMetrics, HeuristicMeasurer, ImageFit, Key, LineCap, LineJoin, Material, MenuItemId,
-    MenuRole, Modifiers, Mutation, NativeGeometry, NativeMenu, NativeMenuEntry, NativeMenuItem,
-    NativeParent, PathCommand, PointerButton, PointerEvent, PointerMask, PointerPhase, Prop, Rect,
-    Rgba, Shadow, ShapePath, Shortcut, Size, Stroke, SubmenuRole, SystemColor, TextAlign, TextEdit,
-    TextMeasurer, TextStyle, Truncation, WidgetId, WidgetKind, WindowActivation, WindowAppearance,
-    WindowBackground, WindowControls, WindowId, WindowPlacement,
+    Environment, Event, Figures, FileDialogKind, FileDialogOptions, FileDialogResult, FillRule,
+    FontFamily, FontMetrics, GdiHeuristicMeasurer, HeuristicMeasurer, ImageFit, Key, LineCap,
+    LineJoin, Material, MenuItemId, MenuRole, Modifiers, Mutation, NativeGeometry, NativeMenu,
+    NativeMenuEntry, NativeMenuItem, NativeParent, PathCommand, PlatformHeuristicMeasurer,
+    PointerButton, PointerEvent, PointerMask, PointerPhase, Prop, Rect, Rgba, Shadow, ShapePath,
+    Shortcut, Size, Stroke, SubmenuRole, SystemColor, TextAlign, TextEdit, TextMeasurer, TextStyle,
+    Truncation, WidgetId, WidgetKind, WindowActivation, WindowAppearance, WindowBackground,
+    WindowControls, WindowId, WindowPlacement,
 };
 pub use reactive::{batch, effect, memo, on_cleanup, signal, untrack, Memo, Signal};
 pub use responsive::{use_breakpoint, use_window_size, Breakpoint};

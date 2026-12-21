@@ -448,6 +448,12 @@ export type ElevationStyle =
 
 export type EventMask = number;
 
+export type FamilyId = string;
+
+export type Figures =
+  | 'Proportional'
+  | 'Tabular';
+
 export type FileDialogKind =
   | 'Open'
   | 'Save';
@@ -480,7 +486,12 @@ export type FocusRingStyle =
 export type FontFamily =
   | 'System'
   | 'Mono'
-  | 'MonoDigits';
+  | 'MonoDigits'
+  | { Named: FamilyId };
+
+export type FontSource =
+  | { Bytes: number[] }
+  | { Path: NativePath };
 
 export type FontWeight = number;
 
@@ -871,6 +882,11 @@ export type Op =
   | { AttachCell: {
     cell: CellKey;
     content: NodeId;
+  } }
+  | { RegisterFont: {
+    family: string;
+    source: FontSource;
+    figures: Figures | null;
   } };
 
 export type OpError =
@@ -914,7 +930,11 @@ export type OpError =
     id: NodeId;
     expected: NodeKind;
   } }
-  | { Unsupported: string };
+  | { Unsupported: string }
+  | { Font: {
+    family: string;
+    reason: string;
+  } };
 
 export type PaneRole =
   | 'Content'
@@ -1058,7 +1078,8 @@ export type Prop =
   | { AccessibilityRange: AccessibilityRange | null }
   | { CellMetrics: CellMetrics }
   | { CellInput: boolean }
-  | { OptionAsMeta: boolean };
+  | { OptionAsMeta: boolean }
+  | { Figures: Figures };
 
 export interface RadiusScale {
   base: number;

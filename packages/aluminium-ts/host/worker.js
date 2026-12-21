@@ -29,6 +29,8 @@
 import { parentPort, workerData } from 'node:worker_threads';
 import { writeSync } from 'node:fs';
 import { format } from 'node:util';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const { entry, aluminium, adapter, handle, state } = workerData;
 const ERRORS = 0;
@@ -202,6 +204,12 @@ Object.defineProperty(globalThis, Symbol.for('aluminium.host'), {
       }
     },
     report,
+    // A font registered by a relative path is found beside the entry
+    // module, as under `alu run`. Resolved as a path, not as a URL: `#`,
+    // `?` and `%` are ordinary characters in a file's name.
+    resolvePath(path) {
+      return resolve(dirname(fileURLToPath(entry)), path);
+    },
     attach(r) {
       runtime = r;
     },

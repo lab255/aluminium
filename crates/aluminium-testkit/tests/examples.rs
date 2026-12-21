@@ -52,6 +52,34 @@ fn every_example_on_disk_is_compiled_in() {
     assert_eq!(compiled, on_disk);
 }
 
+/// The kit compiles the examples in, not the fonts they show, which would
+/// be a megabyte in every test binary: this binary has every example, and
+/// no piece of the vendored fonts' outlines.
+#[test]
+fn no_example_brings_a_font_into_the_test_kit() {
+    let binary = std::fs::read(std::env::current_exe().unwrap()).unwrap();
+    let fonts = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fonts/typable-sans-interim"
+    );
+    let pieces: Vec<(String, [u8; 16])> = std::fs::read_dir(fonts)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|e| e == "ttf"))
+        .map(|path| {
+            let font = std::fs::read(&path).unwrap();
+            let piece = font[font.len() / 2..][..16].try_into().unwrap();
+            (path.display().to_string(), piece)
+        })
+        .collect();
+    assert!(!pieces.is_empty());
+    for window in binary.windows(16) {
+        if let Some((font, _)) = pieces.iter().find(|(_, piece)| piece == window) {
+            panic!("{font} is compiled into the test kit");
+        }
+    }
+}
+
 #[test]
 fn the_reviewed_examples_have_bespoke_scenarios() {
     for name in REVIEWED_EXAMPLES {

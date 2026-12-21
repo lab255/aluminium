@@ -2193,3 +2193,57 @@ run({ title: 'Baseline', width: 320, height: 200 }, () =>
         "the small label moves down to the large one's baseline: small at {small_y}, large at {large_y}"
     );
 }
+
+/// `registerFont` from TypeScript: a relative path is found beside the
+/// entry module, a registration made from a handler re-lays out the text
+/// already using the family, and a file that cannot be read is reported
+/// without dropping the ops queued around it.
+#[test]
+fn register_font_finds_files_beside_the_module_and_reports_bad_ones() {
+    let dir = scratch("fonts");
+    let fonts = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fonts/typable-sans-interim/TypableSans-Regular.ttf");
+    fs::create_dir_all(dir.join("assets")).expect("assets dir");
+    fs::copy(&fonts, dir.join("assets/Typable.ttf")).expect("copy the font");
+    fs::write(
+        dir.join("app.ts"),
+        r#"
+import { Column, Row, Text, Button, registerFont, run } from 'aluminium';
+
+registerFont('Missing Sans', './assets/nowhere.ttf');
+
+run({ title: 'Fonts', width: 400, height: 200 }, () => {
+  return Column(
+    Row(Text('WWWW MMMM iiii llll').fontFamily('E2E Typable')),
+    Button('Register').onClick(() => registerFont('E2E Typable', './assets/Typable.ttf')),
+    Text('after the bad font'),
+  );
+});
+"#,
+    )
+    .expect("write app.ts");
+    let script = aluminium_js::load_app(&dir.join("app.ts")).expect("load_app");
+    let aluminium_js::ScriptApp { app, errors, .. } = script;
+    let mut ui = app.headless();
+    let messages = errors.messages();
+    assert!(
+        messages.iter().any(|m| m.contains("registerFont()")
+            && m.contains("Missing Sans")
+            && m.contains("nowhere.ttf")),
+        "{messages:?}"
+    );
+    assert!(ui.has_text("after the bad font"), "{:?}", ui.texts());
+    let label = ui
+        .widgets
+        .iter()
+        .find(|(_, w)| w.text.starts_with("WWWW"))
+        .map(|(id, _)| *id)
+        .expect("the label");
+    let before = ui.widgets[&label].frame.width;
+    ui.click("Register");
+    let after = ui.widgets[&label].frame.width;
+    assert!(
+        (after - before).abs() > 2.0,
+        "the label stayed {before} wide after the registration ({after})"
+    );
+}

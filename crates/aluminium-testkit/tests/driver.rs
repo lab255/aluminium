@@ -584,6 +584,55 @@ fn the_reference_runs_on_the_drivers_platform() {
     }
 }
 
+/// Everything headless that is laid out for a platform measures a
+/// registered font as that platform's text stack does: GDI's line of
+/// Typable at 14 pt is 22 pt high with its baseline 16 down, the others' 18.
+#[test]
+fn a_registered_font_is_measured_as_on_the_platform_laid_out_for() {
+    use aluminium_core::fonts::{register_font, FontSource};
+    use aluminium_core::headless::headless_capabilities;
+    use aluminium_core::Platform;
+    use aluminium_testkit::polish::{mount, no_clipped_text, Preset};
+    let file = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fonts/typable-sans-interim/TypableSans-Regular.ttf"
+    );
+    let id = register_font("Platform Sans", FontSource::path(file)).unwrap();
+    let view = move || -> View {
+        Row::new()
+            .child(
+                Text::new("Typable")
+                    .font_family(FontFamily::Named(id))
+                    .font_size(14.0),
+            )
+            .into()
+    };
+    let app = move || App::new().window(Window::new("Fonts", view));
+    let height = |ui: &aluminium_core::headless::HeadlessUi| {
+        ui.absolute_frame(ui.find_by_text("Typable").unwrap())
+            .height
+    };
+    for (platform, preset, line, baseline) in [
+        (Platform::MacOS, Preset::MacOS, 18.0, 14.15),
+        (Platform::Windows, Preset::Windows, 22.0, 16.0),
+        (Platform::Linux, Preset::Gnome, 18.0, 14.15),
+    ] {
+        let driver = HeadlessDriver::on_platform(app(), headless_capabilities(), platform);
+        assert_eq!(height(driver.ui()), line, "{platform:?}, the driver");
+        let target = DriverTarget::new(driver, app());
+        assert_eq!(height(&target.shadow.ui), line, "{platform:?}, its shadow");
+        // A polish layout adds its preset's label chrome to the frame.
+        let layout = mount(preset, (400.0, 300.0), view);
+        let node = layout.nodes.iter().find(|n| n.text == "Typable").unwrap();
+        assert_eq!(node.text_box().height, line, "{platform:?}, measured");
+        let frame = node.frame.height - node.metrics.chrome.height;
+        assert_eq!(frame, line, "{platform:?}, laid out");
+        assert_eq!(no_clipped_text(&layout), []);
+        let ascent = node.first_baseline().unwrap() - node.text_box().y;
+        assert!((ascent - baseline).abs() < 0.01, "{platform:?}: {ascent}");
+    }
+}
+
 /// The environment a harness holds the driver in is held in the reference
 /// too, so a view that builds other widgets under it builds them on both.
 #[test]
