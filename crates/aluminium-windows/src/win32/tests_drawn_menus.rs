@@ -151,7 +151,7 @@ fn app(log: Log) -> App {
     asking_app(log, signal(false))
 }
 
-/// [`app`], which shows an alert once `ask` is set.
+/// [`app`], whose button shows an alert once `ask` is set.
 fn asking_app(log: Log, ask: Signal<bool>) -> App {
     let menu = move |log: &Log| {
         let say = |what: &'static str| {
@@ -173,14 +173,6 @@ fn asking_app(log: Log, ask: Signal<bool>) -> App {
     App::new().window(
         Window::new("Drawn menus", move || {
             let (l, clicked) = (log.clone(), log.clone());
-            aluminium_core::reactive::effect(move || {
-                if ask.get() {
-                    show_alert(
-                        AlertOptions::new("Stop").button(AlertButton::new("OK")),
-                        |_| {},
-                    );
-                }
-            });
             Column::new()
                 .padding(12.0)
                 .gap(8.0)
@@ -191,10 +183,14 @@ fn asking_app(log: Log, ask: Signal<bool>) -> App {
                         .child(Text::new("row"))
                         .context_menu(move || menu(&l)),
                 )
-                .child(
-                    Button::new("Press")
-                        .on_click(move || clicked.borrow_mut().push("press".into())),
-                )
+                .child(Button::new("Press").on_click(move || {
+                    if ask.get() {
+                        let stop = AlertOptions::new("Stop").button(AlertButton::new("OK"));
+                        show_alert(stop, |_| {});
+                    } else {
+                        clicked.borrow_mut().push("press".into());
+                    }
+                }))
                 .child(TextInput::new().a11y_label("Name"))
                 .into()
         })
@@ -239,6 +235,12 @@ fn area_of(hwnd: HWND) -> Area {
         w: r.right - r.left,
         h: r.bottom - r.top,
     }
+}
+
+/// A point in the row, as `WM_CONTEXTMENU` has it for the pointer.
+fn in_row(driver: &Win32TestDriver) -> LPARAM {
+    let at = area_of(row(driver));
+    LPARAM(((at.y as isize + 6) << 16) | (at.x as isize + 6))
 }
 
 fn shown(driver: &Win32TestDriver) -> Vec<Shown> {
@@ -519,7 +521,8 @@ fn the_keyboard_opens_walks_and_leaves_a_menu() {
     assert_eq!(closed_events(&mut driver), 1);
 }
 
-/// Both keys that ask for a context menu, on a focused widget with one.
+/// Both keys that ask for a context menu, on a focused widget with one. The
+/// release of F10 comes with the menu open: it starts no menu mode.
 #[test]
 fn the_menu_key_and_shift_f10_open_a_menu_on_its_first_item() {
     let _serial = serial();
@@ -545,6 +548,7 @@ fn the_menu_key_and_shift_f10_open_a_menu_on_its_first_item() {
         ),
     );
     to_front(&mut driver);
+    let _rescue = Rescue::start(&driver);
     focus(&mut driver, WidgetKind::Button);
     tap(&mut driver, VK_APPS);
     until(&mut driver, "the Menu key", |d| shown(d).len() == 1);
@@ -754,7 +758,7 @@ fn a_menu_leaves_activation_and_focus_where_they_were() {
 fn a_menu_goes_with_what_it_belongs_to() {
     let _serial = serial();
     for what in ["hidden", "removed", "window", "quit"] {
-        let gone = signal("");
+        let (gone, hidden) = (signal(""), signal(false));
         let mut driver = start(
             App::new().quit_on_last_window_closed(false).window(
                 Window::new("Gone", move || {
@@ -763,7 +767,7 @@ fn a_menu_goes_with_what_it_belongs_to() {
                         Surface::new()
                             .padding(8.0)
                             .child(Text::new("row"))
-                            .hidden(move || gone.get() == "hidden")
+                            .hidden(move || hidden.get())
                             .context_menu(menu)
                     };
                     Column::new()
@@ -788,16 +792,22 @@ fn a_menu_goes_with_what_it_belongs_to() {
         match what {
             "window" => driver.request_window_close(W).unwrap(),
             "quit" => handle.run_on_ui(aluminium_core::runtime::quit).unwrap(),
+            "hidden" => handle.setter(&hidden).set(true),
             _ => handle.setter(&gone).set(what),
         }
         driver.run_for(SETTLE);
-        assert!(shown(&driver).is_empty(), "{what}");
-        let hwnd = HWND(popup as *mut _);
-        // SAFETY: a plain query, which any handle may be given.
-        assert!(!unsafe { IsWindow(Some(hwnd)) }.as_bool(), "{what}");
         let reported = usize::from(what == "hidden");
         assert_eq!(closed_events(&mut driver), reported, "{what}");
         assert!(driver.take_error().is_none());
+        if what == "quit" {
+            assert!(driver.is_stopped());
+            drop(driver); // the session ends, with everything it has
+        } else {
+            assert!(shown(&driver).is_empty(), "{what}");
+        }
+        let hwnd = HWND(popup as *mut _);
+        // SAFETY: a plain query, which any handle may be given.
+        assert!(!unsafe { IsWindow(Some(hwnd)) }.as_bool(), "{what}");
     }
 }
 
@@ -848,7 +858,8 @@ fn a_choice_may_take_the_window_or_the_app_away() {
         assert_eq!(ran.get(), 1);
         assert!(shown(&driver).is_empty());
         assert_eq!(driver.is_stopped(), quits);
-        assert!(driver.windows().is_empty());
+        // One that quit keeps its windows until its session ends.
+        assert!(quits || driver.windows().is_empty());
         assert!(driver.take_error().is_none());
     }
 }
@@ -864,7 +875,9 @@ fn an_alert_keeps_menus_closed() {
     open_menu(&mut driver);
     driver.take_events();
     driver.hold_next_alert();
-    driver.core().handle().setter(&ask).set(true);
+    ask.set(true);
+    let button = nth(&driver, WidgetKind::Button, 0);
+    driver.perform(button, NativeAction::Click);
     until(&mut driver, "the alert is up", |d| {
         super::tests_drawn_alerts::drawn(d).is_some()
     });
@@ -884,7 +897,7 @@ fn an_alert_keeps_menus_closed() {
             Some(hwnd),
             windows::Win32::UI::WindowsAndMessaging::WM_CONTEXTMENU,
             WPARAM(hwnd.0 as usize),
-            LPARAM(-1),
+            in_row(&driver),
         )
         .unwrap();
     }
@@ -1064,24 +1077,29 @@ fn a_menu_follows_the_scale_of_its_window() {
 fn an_open_menu_follows_the_theme() {
     let _serial = serial();
     let other = signal(false);
-    let app = App::new()
-        .window(
-            Window::new("Looks", || {
-                Surface::new()
-                    .padding(8.0)
-                    .child(Text::new("row"))
-                    .context_menu(|| Menu::new("").item(MenuItem::new("Open", || {})))
-                    .into()
-            })
-            .size(200.0, 120.0),
-        )
-        .theme(ThemeSource::computed(move || {
+    // Not the app's theme, which the tests' `start` sets: the row's own.
+    let theme = move || {
+        ThemeSource::computed(move || {
             if other.get() {
                 Theme::adwaita()
             } else {
                 Theme::fluent()
             }
-        }));
+        })
+    };
+    let app = App::new().window(
+        Window::new("Looks", move || {
+            ThemeScope::new(
+                theme(),
+                Surface::new()
+                    .padding(8.0)
+                    .child(Text::new("row"))
+                    .context_menu(|| Menu::new("").item(MenuItem::new("Open", || {}))),
+            )
+            .into()
+        })
+        .size(200.0, 120.0),
+    );
     let mut driver = start(app);
     to_front(&mut driver);
     let level = |d: &Win32TestDriver| {
@@ -1189,6 +1207,7 @@ fn each_menu_is_drawn_or_native_as_the_overrides_say() {
                 ),
         );
         raise(&mut driver);
+        let _rescue = Rescue::start(&driver);
         let case = (of_app, of_bar, of_menu, of_overflow);
         let seen = Arc::new(Mutex::new(Vec::new()));
         let watch = || {
@@ -1233,6 +1252,35 @@ fn each_menu_is_drawn_or_native_as_the_overrides_say() {
     }
 }
 
+/// Ends a native menu that waits for a user for too long, so that the test
+/// fails and does not hang: its loop is Windows' own.
+struct Rescue {
+    _done: std::sync::mpsc::Sender<()>,
+}
+
+impl Rescue {
+    fn start(driver: &Win32TestDriver) -> Rescue {
+        let hwnd = driver.window_hwnd(W).unwrap().0 as isize;
+        let (done, wait) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            use std::sync::mpsc::RecvTimeoutError::Timeout;
+            while wait.recv_timeout(Duration::from_secs(30)) == Err(Timeout) {
+                eprintln!("a native menu is still up: cancelled");
+                // SAFETY: a post; any handle is accepted.
+                unsafe {
+                    let _ = PostMessageW(
+                        Some(HWND(hwnd as *mut _)),
+                        windows::Win32::UI::WindowsAndMessaging::WM_CANCELMODE,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                }
+            }
+        });
+        Rescue { _done: done }
+    }
+}
+
 /// Alt and a letter, as the bar hears it.
 fn post_alt(driver: &Win32TestDriver, c: char) {
     use windows::Win32::UI::WindowsAndMessaging::SC_KEYMENU;
@@ -1264,11 +1312,19 @@ fn a_native_bar_menu_and_a_drawn_menu_give_way_to_each_other() {
         MenuBar::new().menu(Menu::new("File").item(new))
     }));
     to_front(&mut driver);
+    let _rescue = Rescue::start(&driver);
     let field = focus(&mut driver, WidgetKind::TextInput);
 
     // The bar over the drawn menu.
     open_menu(&mut driver);
     driver.take_events();
+    // Answered once it is the bar's menu that is up.
+    super::driver::before_next_menu_answer(|| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while classes() != ["#32768"] && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    });
     super::driver::answer_context_menu(Some(vec!["New".into()]));
     post_alt(&driver, 'f');
     driver.pump(SETTLE * 2);
@@ -1279,6 +1335,7 @@ fn a_native_bar_menu_and_a_drawn_menu_give_way_to_each_other() {
 
     // The drawn menu over the bar's, whose modal loop delivers the request.
     let (probe, hwnd) = (UiProbe::new(&driver), row(&driver).0 as isize);
+    let point = in_row(&driver).0;
     let bar_up = Arc::new(AtomicBool::new(false));
     let up = bar_up.clone();
     let helper = std::thread::spawn(move || {
@@ -1290,7 +1347,7 @@ fn a_native_bar_menu_and_a_drawn_menu_give_way_to_each_other() {
                         Some(HWND(hwnd as *mut _)),
                         windows::Win32::UI::WindowsAndMessaging::WM_CONTEXTMENU,
                         WPARAM(hwnd as usize),
-                        LPARAM(-1),
+                        LPARAM(point),
                     )
                 }
                 .is_ok()
@@ -1307,7 +1364,7 @@ fn a_native_bar_menu_and_a_drawn_menu_give_way_to_each_other() {
     assert!(!super::menus::bar_is_open(&driver.session().shared));
     tap(&mut driver, VK_DOWN);
     tap(&mut driver, VK_RETURN);
-    assert_eq!(log.borrow().last().map(String::as_str), Some("rename"));
+    assert_eq!(log.borrow().last().map(String::as_str), Some("open"));
     assert_eq!(driver.focused(), Some(field));
     assert!(driver.take_error().is_none());
 }
@@ -1541,6 +1598,7 @@ fn a_menu_over_a_page_with_the_focus() {
                                     .item(MenuItem::new("Other", || {}))
                             }),
                     )
+                    .child(TextInput::new().a11y_label("Name"))
                     .child(Dyn::new(move || {
                         let url = url.clone();
                         if with_page.get() {
@@ -1570,7 +1628,9 @@ fn a_menu_over_a_page_with_the_focus() {
         driver.take_events();
         open_menu(driver);
         assert!(borrowed(driver), "the menu has the page's focus");
-        assert_eq!(driver.focused(), Some(view), "the app is not told");
+        let events = driver.take_events();
+        let moved = |e: &Event| matches!(e, Event::FocusChanged { .. });
+        assert!(!events.iter().any(moved), "the app is not told: {events:?}");
     };
 
     open_over_page(&mut driver);
@@ -1593,16 +1653,25 @@ fn a_menu_over_a_page_with_the_focus() {
     });
     assert!(typed, "the keys go to the page's field again");
 
-    // A press in the page dismisses the menu: only the page's own process
-    // sees it.
-    open_over_page(&mut driver);
-    driver.take_events();
-    let page = area_of(driver.hwnd(view).unwrap());
-    move_to(&mut driver, (page.right() - 20, page.bottom() - 20));
-    left(&mut driver, true);
-    left(&mut driver, false);
-    until(&mut driver, "the menu closes", |d| shown(d).is_empty());
-    assert_eq!(closed_events(&mut driver), 1);
+    // A press in the page dismisses the menu, whether the page had the
+    // focus or not: only the page's own process sees it.
+    for had_focus in [true, false] {
+        if had_focus {
+            open_over_page(&mut driver);
+        } else {
+            focus(&mut driver, WidgetKind::TextInput);
+            open_menu(&mut driver);
+            assert!(!borrowed(&driver));
+        }
+        driver.take_events();
+        let page = area_of(driver.hwnd(view).unwrap());
+        move_to(&mut driver, (page.right() - 20, page.bottom() - 20));
+        left(&mut driver, true);
+        left(&mut driver, false);
+        let what = format!("the menu closes (the page had the focus: {had_focus})");
+        until(&mut driver, &what, |d| shown(d).is_empty());
+        assert_eq!(closed_events(&mut driver), 1, "{had_focus}");
+    }
 
     // The view goes while the menu is open.
     open_over_page(&mut driver);
@@ -1669,8 +1738,7 @@ fn a_thousand_menus_leave_nothing_behind() {
         }
     };
     let hwnd = row(&driver);
-    let at = area_of(hwnd);
-    let point = LPARAM(((at.y as isize + 6) << 16) | (at.x as isize + 6));
+    let point = in_row(&driver);
     // Until `n` levels are open, one message at a time: waiting for an idle
     // queue would take minutes for a thousand menus.
     let levels = |driver: &mut Win32TestDriver, n: usize| {

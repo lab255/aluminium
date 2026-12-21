@@ -78,14 +78,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DestroyWindow, EndMenu, GetCursorPos, IsWindowVisible,
     KillTimer, LoadCursorW, PostMessageW, RegisterWindowMessageW, SetCursor, SetForegroundWindow,
     SetTimer, SetWindowsHookExW, ShowWindow, SystemParametersInfoW, TranslateMessage,
-    UnhookWindowsHookEx, UpdateLayeredWindow, HHOOK, HTCLIENT, HTTRANSPARENT, IDC_ARROW,
+    UnhookWindowsHookEx, UpdateLayeredWindow, CWPSTRUCT, HHOOK, HTCLIENT, HTTRANSPARENT, IDC_ARROW,
     MA_NOACTIVATE, MSG, PM_REMOVE, SPI_GETMENUSHOWDELAY, SW_SHOWNOACTIVATE,
-    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, ULW_ALPHA, WH_GETMESSAGE, WM_CAPTURECHANGED, WM_CHAR,
-    WM_DESTROY, WM_GETOBJECT, WM_KEYDOWN, WM_KEYFIRST, WM_KEYLAST, WM_KEYUP, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEFIRST, WM_MOUSEHWHEEL, WM_MOUSELAST, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_NCHITTEST, WM_NCMOUSEMOVE, WM_NCXBUTTONDBLCLK, WM_NULL, WM_RBUTTONDOWN,
-    WM_RBUTTONUP, WM_SETCURSOR, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, ULW_ALPHA, WH_CALLWNDPROC, WH_GETMESSAGE,
+    WM_CAPTURECHANGED, WM_CHAR, WM_DESTROY, WM_GETOBJECT, WM_KEYDOWN, WM_KEYFIRST, WM_KEYLAST,
+    WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEFIRST,
+    WM_MOUSEHWHEEL, WM_MOUSELAST, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_NCMOUSEMOVE,
+    WM_NCXBUTTONDBLCLK, WM_NULL, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SYSKEYDOWN,
+    WM_SYSKEYUP, WM_TIMER, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_POPUP,
 };
 
 /// The popups' class.
@@ -305,36 +306,57 @@ impl Drop for Delivering {
     }
 }
 
-/// The hook that sees the messages of loops other than the app's.
-struct Hook(HHOOK);
+/// The hooks of an open menu: the messages of loops other than the app's,
+/// and the focus leaving a window of the thread, whichever it is.
+struct Hook([HHOOK; 2]);
 
 impl Hook {
     fn install(shared: &Rc<Shared>) -> Hook {
         SESSION.with(|s| *s.borrow_mut() = Rc::downgrade(shared));
-        // SAFETY: a hook of this thread alone, whose procedure is in this
-        // module.
-        let hook = unsafe {
-            SetWindowsHookExW(
-                WH_GETMESSAGE,
-                Some(message_hook),
-                None,
-                windows::Win32::System::Threading::GetCurrentThreadId(),
-            )
+        let install = |kind, procedure| {
+            // SAFETY: a hook of this thread alone, whose procedure is in
+            // this module.
+            let hook = unsafe {
+                SetWindowsHookExW(
+                    kind,
+                    Some(procedure),
+                    None,
+                    windows::Win32::System::Threading::GetCurrentThreadId(),
+                )
+            };
+            hook.unwrap_or_default()
         };
-        Hook(hook.unwrap_or_default())
+        Hook([
+            install(WH_GETMESSAGE, message_hook),
+            install(WH_CALLWNDPROC, sent_hook),
+        ])
     }
 }
 
 impl Drop for Hook {
     fn drop(&mut self) {
         SESSION.with(|s| *s.borrow_mut() = Weak::new());
-        if !self.0 .0.is_null() {
+        for hook in self.0.into_iter().filter(|hook| !hook.0.is_null()) {
             // SAFETY: our own hook, removed once.
             unsafe {
-                let _ = UnhookWindowsHookEx(self.0);
+                let _ = UnhookWindowsHookEx(hook);
             }
         }
     }
+}
+
+unsafe extern "system" fn sent_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code >= 0 {
+        // SAFETY: for this hook, lparam is the message being sent.
+        let sent = unsafe { &*(lparam.0 as *const CWPSTRUCT) };
+        if sent.message == WM_KILLFOCUS {
+            if let Some(shared) = SESSION.with(|s| s.borrow().upgrade()) {
+                focus_left(&shared);
+            }
+        }
+    }
+    // SAFETY: passes the hook's own arguments on.
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
 }
 
 unsafe extern "system" fn message_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -935,6 +957,24 @@ pub(super) fn borrows_focus(shared: &Shared) -> bool {
     })
 }
 
+/// A window of this thread lost the focus. A page may have been pressed
+/// (WebView2 does not always say so itself): looked at once the focus is
+/// where it goes.
+fn focus_left(shared: &Shared) {
+    let popup = popup_at(shared, 0);
+    if let Some(popup) = popup {
+        // SAFETY: posting to our own window.
+        unsafe {
+            let _ = PostMessageW(Some(popup), focus_message(), WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+fn focus_message() -> u32 {
+    static ID: OnceLock<u32> = OnceLock::new();
+    private_message(&ID, w!("Aluminium.MenuFocus"))
+}
+
 /// A page got the focus. If it was pressed, whose press only its own
 /// process sees, that was a press outside the menu.
 pub(super) fn page_focused(shared: &Rc<Shared>) {
@@ -1078,8 +1118,12 @@ fn taken_before(shared: &Shared, msg: &MSG) -> bool {
 fn keyboard(shared: &Rc<Shared>, msg: &MSG) -> bool {
     match msg.message {
         WM_KEYDOWN | WM_SYSKEYDOWN => {}
-        // Of a key pressed before the menu opened: the app's.
-        WM_KEYUP | WM_SYSKEYUP => return false,
+        // Of a key pressed before the menu opened: the app's. But for the
+        // two whose release puts the window in menu mode, a modal loop: F10
+        // is still down when Shift+F10 opens a menu.
+        WM_KEYUP | WM_SYSKEYUP => {
+            return matches!(VIRTUAL_KEY(msg.wParam.0 as u16), VK_MENU | VK_F10)
+        }
         // The character of a packet (below). Another one is the end of a
         // key press from before the menu opened.
         WM_CHAR => {
@@ -1612,7 +1656,7 @@ fn track_leave(shared: &Shared, level: usize) {
 }
 
 fn popup_at(shared: &Shared, level: usize) -> Option<HWND> {
-    let menus = shared.drawn_menus.borrow();
+    let menus = shared.drawn_menus.try_borrow().ok()?;
     let open = menus.open.as_ref()?;
     open.levels.get(level).map(|l| l.popup.0)
 }
@@ -1754,6 +1798,10 @@ fn menu_message(
             if ending {
                 close(shared, End::Silent);
             }
+            Some(LRESULT(0))
+        }
+        m if m == focus_message() && m != WM_NULL => {
+            page_focused(shared);
             Some(LRESULT(0))
         }
         m if m == super::drawn_menu_uia::act_message() && m != WM_NULL => {
