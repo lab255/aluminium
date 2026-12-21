@@ -298,7 +298,14 @@ fn headless_and_native_agree_on_a_variable_family() {
     })));
     for size in [11.0, 13.0, 17.0, 28.0] {
         for weight in [100, 400, 600, 900] {
-            for text in [TEXT, "AVATAR Toyota WAVE", "Typable Sans 0123456789"] {
+            for text in [
+                TEXT,
+                "AVATAR Toyota WAVE",
+                "Typable Sans 0123456789",
+                // Kerned by pair sets, where the others are by classes.
+                "TřTřTřTřTřTřTřTřTřTřTřTř",
+                "474747474747474747474747",
+            ] {
                 let style = TextStyle::new(size)
                     .weight(FontWeight(weight))
                     .family(typable);
@@ -356,15 +363,6 @@ fn a_replaced_face_is_drawn_no_more() {
     let needed = natural_width(&now);
     assert!((after - needed).abs() <= 1.0, "{after}, needs {needed}");
     assert!(is_typable(&label(&driver, bystander)));
-    // The old face is gone from the font map.
-    let families: Vec<String> = now
-        .pango_context()
-        .list_families()
-        .iter()
-        .map(|f| f.name().to_string())
-        .collect();
-    let old = first.family().unwrap().to_string();
-    assert!(!families.contains(&old), "{old} is still in fontconfig");
 }
 
 /// Black text in a family whose heaviest face is regular is drawn in that

@@ -11,21 +11,20 @@
 //!   family of its own, so neither another weight nor an installed font of
 //!   the same name can be drawn in its place; the weight Pango is asked for
 //!   is the face's, so it never emboldens a face to make up the difference.
-//! * **Replaced faces go.** When the registry drops a face that was loaded,
-//!   the application fonts are cleared and those still registered are added
-//!   again.
+//! * **The app's own fonts are left alone.** Fontconfig can only take out
+//!   every application font at once, those the app added itself included, so
+//!   nothing is ever taken out: a replaced face stays, under a name nothing
+//!   asks for any more, until the process ends.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
-use std::ffi::{CStr, CString};
+use std::collections::HashMap;
+use std::ffi::CString;
 use std::os::raw::{c_char, c_int, c_void};
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use super::font_copies::{storage, store};
-use aluminium_core::fonts::{
-    all_faces, current_ids, generation, select_face, FamilyId, FontFace, Instances,
-};
+use aluminium_core::fonts::{select_face, FamilyId, FontFace, Instances};
 use aluminium_core::protocol::{Figures, FontWeight};
 
 /// `FcFontSet`.
@@ -43,19 +42,12 @@ const FC_SET_APPLICATION: c_int = 1;
 extern "C" {
     fn FcConfigGetCurrent() -> *mut c_void;
     fn FcConfigAppFontAddFile(config: *mut c_void, file: *const c_char) -> c_int;
-    fn FcConfigAppFontClear(config: *mut c_void);
     fn FcConfigGetFonts(config: *mut c_void, set: c_int) -> *mut FcFontSet;
     fn FcPatternDel(pattern: *mut c_void, object: *const c_char) -> c_int;
     fn FcPatternAddString(
         pattern: *mut c_void,
         object: *const c_char,
         value: *const c_char,
-    ) -> c_int;
-    fn FcPatternGetString(
-        pattern: *mut c_void,
-        object: *const c_char,
-        n: c_int,
-        value: *mut *mut c_char,
     ) -> c_int;
     fn FcPatternGetInteger(
         pattern: *mut c_void,
@@ -104,10 +96,7 @@ impl Resolved {
 }
 
 thread_local! {
-    /// Faces fontconfig has, by [`FontFace::id`].
-    static LOADED: RefCell<HashSet<u64>> = RefCell::new(HashSet::new());
-    /// The registry generation `LOADED` was last compared with.
-    static SEEN: Cell<u64> = const { Cell::new(0) };
+    static LOADED: RefCell<Loaded> = RefCell::default();
     /// The fontconfig configuration the faces were added to.
     static CONFIG: Cell<*mut c_void> = const { Cell::new(std::ptr::null_mut()) };
 }
@@ -122,9 +111,7 @@ pub(crate) fn resolve(
     figures: Figures,
 ) -> Option<Resolved> {
     let face = select_face(family, weight, figures, Instances::Variable)?;
-    if !load(&face) {
-        return None;
-    }
+    let family = load(&face)?;
     let variations = face
         .variations(weight, size)
         .iter()
@@ -136,7 +123,7 @@ pub(crate) fn resolve(
         None => face.weight().0,
     };
     Some(Resolved {
-        family: name_of(&face),
+        family,
         weight,
         variations: (!variations.is_empty()).then_some(variations),
     })
@@ -146,7 +133,7 @@ pub(crate) fn resolve(
 /// the next attempt may draw something else.
 pub(crate) fn failed(family: FamilyId, weight: FontWeight, figures: Figures) -> bool {
     select_face(family, weight, figures, Instances::Variable)
-        .is_some_and(|face| LOADED.with(|l| !l.borrow().contains(&face.id())))
+        .is_some_and(|face| LOADED.with(|l| !l.borrow().faces.contains_key(&face.id())))
 }
 
 /// The fontconfig family that is `face` alone. No comma, which separates
@@ -160,12 +147,10 @@ fn name_of(face: &FontFace) -> String {
     format!("{own} (app font {})", face.id())
 }
 
-/// See that fontconfig has `face`. A face that cannot be added is tried
-/// again the next time it is asked for.
-fn load(face: &FontFace) -> bool {
-    let Some(font_map) = fc_font_map() else {
-        return false;
-    };
+/// See that fontconfig has `face`, and under which family. A face that
+/// cannot be added is tried again the next time it is asked for.
+fn load(face: &FontFace) -> Option<String> {
+    let font_map = fc_font_map()?;
     // SAFETY: `font_map` is a live PangoFcFontMap; without a configuration
     // of its own it uses fontconfig's current one.
     let config = unsafe {
@@ -180,87 +165,64 @@ fn load(face: &FontFace) -> bool {
         let mut loaded = loaded.borrow_mut();
         // GTK makes a new configuration when the system's fonts change, and
         // the application fonts stay behind in the old one.
-        if CONFIG.replace(config) != config || app_fonts(config).len() < loaded.len() {
-            loaded.clear();
+        if CONFIG.replace(config) != config || app_fonts(config).len() < loaded.files.len() {
+            *loaded = Loaded::default();
         }
         if update(config, &mut loaded, face, &storage) {
             // SAFETY: as above. Pango drops what it cached of the
             // configuration.
             unsafe { pango_fc_font_map_config_changed(font_map) };
         }
-        loaded.contains(&face.id())
+        loaded.faces.get(&face.id()).cloned()
     })
 }
 
-/// Add `face` to `config` unless it is there, and take out those that were
-/// replaced. Whether `config` changed.
+/// What fontconfig has of the registry's.
+#[derive(Default)]
+struct Loaded {
+    /// The fontconfig family of each face, by [`FontFace::id`].
+    faces: HashMap<u64, String>,
+    /// The fontconfig family each file was added under. A face registered
+    /// again with the same bytes is not added again.
+    files: HashMap<PathBuf, String>,
+}
+
+/// Add `face` to `config` unless it is there. Whether `config` changed.
+///
+/// Faces that were replaced stay, under names nothing asks for any more:
+/// fontconfig takes application fonts out only all at once, the app's own
+/// among them, and those would come back as today's rules scan them.
 fn update(
     config: *mut c_void,
-    loaded: &mut HashSet<u64>,
+    loaded: &mut Loaded,
     face: &FontFace,
     storage: &dyn Fn() -> Option<PathBuf>,
 ) -> bool {
-    let changed = forget_replaced(config, loaded, storage);
-    if loaded.contains(&face.id()) || !add(config, face, storage) {
-        return changed;
-    }
-    loaded.insert(face.id());
-    true
-}
-
-/// Take faces the registry no longer has out of fontconfig, which can only
-/// remove every application font at once: the others are added again.
-/// Whether anything changed.
-fn forget_replaced(
-    config: *mut c_void,
-    loaded: &mut HashSet<u64>,
-    storage: &dyn Fn() -> Option<PathBuf>,
-) -> bool {
-    let now = generation();
-    if SEEN.replace(now) == now {
+    if loaded.faces.contains_key(&face.id()) {
         return false;
     }
-    let live = current_ids();
-    if loaded.is_subset(&live) {
-        return false;
-    }
-    // Application fonts the app added by itself.
-    let ours = storage();
-    let mut others: Vec<CString> = app_fonts(config)
-        .into_iter()
-        .filter_map(|pattern| string(pattern, c"file"))
-        .filter(|file| {
-            let path = Path::new(std::ffi::OsStr::from_bytes(file.to_bytes()));
-            ours.as_deref().is_none_or(|dir| !path.starts_with(dir))
-        })
-        .collect();
-    others.dedup();
-    // SAFETY: a live configuration; NUL-terminated paths.
-    unsafe {
-        FcConfigAppFontClear(config);
-        for file in &others {
-            FcConfigAppFontAddFile(config, file.as_ptr());
-        }
-    }
-    let keep: Vec<_> = all_faces()
-        .into_iter()
-        .filter(|f| loaded.contains(&f.id()))
-        .collect();
-    loaded.clear();
-    loaded.extend(
-        keep.iter()
-            .filter(|f| add(config, f, storage))
-            .map(|f| f.id()),
-    );
-    true
-}
-
-/// Add `face` to the application fonts under its own family.
-fn add(config: *mut c_void, face: &FontFace, storage: &dyn Fn() -> Option<PathBuf>) -> bool {
     let Some(file) = storage().and_then(|dir| store(&dir, face.data()).ok()) else {
         return false;
     };
-    let Ok(file) = CString::new(file.into_os_string().into_vec()) else {
+    if let Some(family) = loaded.files.get(&file) {
+        loaded.faces.insert(face.id(), family.clone());
+        return false;
+    }
+    let family = name_of(face);
+    if !add(config, &file, &family) {
+        return false;
+    }
+    loaded.files.insert(file, family.clone());
+    loaded.faces.insert(face.id(), family);
+    true
+}
+
+/// Add `file` to the application fonts as `family`.
+fn add(config: *mut c_void, file: &Path, family: &str) -> bool {
+    let (Ok(file), Ok(name)) = (
+        CString::new(file.as_os_str().as_bytes()),
+        CString::new(family),
+    ) else {
         return false;
     };
     let before = app_fonts(config).len();
@@ -268,9 +230,6 @@ fn add(config: *mut c_void, face: &FontFace, storage: &dyn Fn() -> Option<PathBu
     if unsafe { FcConfigAppFontAddFile(config, file.as_ptr()) } == 0 {
         return false;
     }
-    let Ok(name) = CString::new(name_of(face)) else {
-        return false;
-    };
     let unused = c"aluminium: unused named instance";
     // A variable file is added as itself and as each of its named
     // instances (numbered in the index's upper half, 0x8000 being the
@@ -305,17 +264,6 @@ fn app_fonts(config: *mut c_void) -> Vec<*mut c_void> {
             }
             _ => Vec::new(),
         }
-    }
-}
-
-/// The first string a pattern has for `object`.
-fn string(pattern: *mut c_void, object: &CStr) -> Option<CString> {
-    let mut value = std::ptr::null_mut();
-    // SAFETY: a live pattern; on success (0) the string is its own, and is
-    // copied at once.
-    unsafe {
-        (FcPatternGetString(pattern, object.as_ptr(), 0, &mut value) == 0 && !value.is_null())
-            .then(|| CStr::from_ptr(value).to_owned())
     }
 }
 
@@ -377,10 +325,33 @@ mod tests {
     use super::*;
     use aluminium_core::fonts::{faces, register_font, FontSource};
     use aluminium_core::FontFamily;
+    use std::ffi::CStr;
 
     extern "C" {
         fn FcConfigCreate() -> *mut c_void;
         fn FcConfigDestroy(config: *mut c_void);
+        fn FcConfigParseAndLoadFromMemory(
+            config: *mut c_void,
+            buffer: *const c_char,
+            complain: c_int,
+        ) -> c_int;
+        fn FcPatternGetString(
+            pattern: *mut c_void,
+            object: *const c_char,
+            n: c_int,
+            value: *mut *mut c_char,
+        ) -> c_int;
+    }
+
+    /// The first string a pattern has for `object`.
+    fn string(pattern: *mut c_void, object: &CStr) -> Option<CString> {
+        let mut value = std::ptr::null_mut();
+        // SAFETY: a live pattern; on success (0) the string is its own, and is
+        // copied at once.
+        unsafe {
+            (FcPatternGetString(pattern, object.as_ptr(), 0, &mut value) == 0 && !value.is_null())
+                .then(|| CStr::from_ptr(value).to_owned())
+        }
     }
 
     const DIR: &str = concat!(
@@ -396,42 +367,64 @@ mod tests {
             .collect()
     }
 
+    /// Have fonts added to `config` from now on called `family`.
+    fn rename_scanned(config: *mut c_void, family: &str) {
+        let rule = format!(
+            "<fontconfig><match target=\"scan\"><edit name=\"family\" mode=\"assign\">\
+             <string>{family}</string></edit></match></fontconfig>"
+        );
+        let rule = CString::new(rule).unwrap();
+        // SAFETY: a live configuration and a NUL-terminated document.
+        assert_ne!(
+            unsafe { FcConfigParseAndLoadFromMemory(config, rule.as_ptr(), 1) },
+            0
+        );
+    }
+
     /// Against a fontconfig configuration of the test's own: a face that
-    /// could not be added is not taken for loaded, and a replaced one goes
-    /// without the fonts the app added itself.
+    /// could not be added is not taken for loaded, a replacement comes under
+    /// a name of its own, and a font the app added itself is not touched.
     #[test]
-    fn faces_come_and_go_in_fontconfig() {
+    fn faces_come_to_fontconfig_and_leave_the_apps_own_alone() {
         let dir = Scratch::new("config");
         let storage = || Some(dir.0.clone());
-        let register = |file: &str| {
-            register_font("Loaded Sans", FontSource::path(format!("{DIR}{file}"))).unwrap()
+        let register = |source: FontSource| {
+            let id = register_font("Loaded Sans", source).unwrap();
+            faces(id)[0].clone()
         };
-        let id = register("TypableSans-Regular.ttf");
-        let regular = faces(id)[0].clone();
+        let file = |name: &str| std::fs::read(format!("{DIR}{name}")).unwrap();
+        let regular = register(FontSource::bytes(file("TypableSans-Regular.ttf")));
         // SAFETY: a configuration used and destroyed on this thread.
         let config = unsafe { FcConfigCreate() };
-        let mut loaded = HashSet::new();
-        assert!(!update(config, &mut loaded, &regular, &|| None));
-        assert!(loaded.is_empty() && names(config).is_empty());
-        assert!(update(config, &mut loaded, &regular, &storage));
-        assert!(loaded.contains(&regular.id()));
-        assert_eq!(names(config), [name_of(&regular)]);
-        assert!(!update(config, &mut loaded, &regular, &storage));
-        assert_eq!(names(config).len(), 1, "added once");
-
-        // The app's own, by its own name.
+        // The app's own font, as its own rule names it, before any of ours.
+        rename_scanned(config, "Editor Private");
         let own = CString::new(format!("{DIR}TypableSans-Medium.ttf")).unwrap();
         // SAFETY: as above, with a NUL-terminated path.
         unsafe { FcConfigAppFontAddFile(config, own.as_ptr()) };
-        let own_names = names(config).split_off(1);
-        let mut other = std::fs::read(format!("{DIR}TypableSans-Regular.ttf")).unwrap();
+        assert_eq!(names(config), ["Editor Private"]);
+
+        let mut loaded = Loaded::default();
+        assert!(!update(config, &mut loaded, &regular, &|| None));
+        assert!(loaded.faces.is_empty() && names(config).len() == 1);
+        assert!(update(config, &mut loaded, &regular, &storage));
+        assert!(!update(config, &mut loaded, &regular, &storage));
+        assert_eq!(names(config), ["Editor Private", &name_of(&regular)]);
+
+        // The app's rules change, then a face of ours is replaced.
+        rename_scanned(config, "Future scans");
+        let mut other = file("TypableSans-Regular.ttf");
         other.push(0);
-        register_font("Loaded Sans", FontSource::bytes(other)).unwrap();
-        let replacement = faces(id)[0].clone();
+        let replacement = register(FontSource::bytes(other));
         assert!(update(config, &mut loaded, &replacement, &storage));
-        assert_eq!(loaded, HashSet::from([replacement.id()]));
-        let mut expected = own_names;
-        expected.push(name_of(&replacement));
+        let expected = ["Editor Private", &name_of(&regular), &name_of(&replacement)];
+        assert_eq!(names(config), expected);
+        assert_eq!(loaded.faces[&replacement.id()], name_of(&replacement));
+
+        // Back to the first file: a new face, which fontconfig has already.
+        let again = register(FontSource::bytes(file("TypableSans-Regular.ttf")));
+        assert_ne!(again.id(), regular.id());
+        assert!(!update(config, &mut loaded, &again, &storage));
+        assert_eq!(loaded.faces[&again.id()], name_of(&regular));
         assert_eq!(names(config), expected);
         // SAFETY: the configuration is used no more.
         unsafe { FcConfigDestroy(config) };
