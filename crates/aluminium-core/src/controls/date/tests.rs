@@ -1645,6 +1645,46 @@ fn a_date_in_a_form_row_is_readable_when_narrow_and_large() {
     }
 }
 
+/// A form sized by its content asks for its picker's own width, as it does
+/// for a text entry's (#125): the parts stay on one line in a dialog.
+#[test]
+fn a_dialog_is_wide_enough_for_its_picker() {
+    use crate::components::content::Form;
+    use crate::components::shell::{AlertAction, Dialog};
+    use crate::theme::FormStyle;
+    use crate::{Row, Text};
+    for platform in [Platform::MacOS, Platform::Windows, Platform::Linux] {
+        let system = System {
+            platform,
+            ..System::default()
+        };
+        *system.locale.borrow_mut() = us();
+        let picker = || {
+            let v = signal(at("2026-09-30T22:45:00"));
+            DateTimePicker::new(v).seconds(true).test_id("due")
+        };
+        let mut alone = T::on(system.clone(), move || Row::new().child(picker()).into());
+        alone.ui.resize(alone.window, 900.0, 600.0);
+        let own = alone.ui.absolute_frame(alone.id("due"));
+        for style in [FormStyle::Stacked, FormStyle::Columns] {
+            let mut t = T::on(system.clone(), move || {
+                Dialog::new("New", move || {
+                    Form::new().style(style).field(Field::new("Due", picker))
+                })
+                .action(AlertAction::default("OK"))
+                .show();
+                Text::new("beneath").into()
+            });
+            t.ui.resize(t.window, 900.0, 600.0);
+            let f = t.ui.absolute_frame(t.id("due"));
+            assert!(
+                f.width >= own.width - 1.0 && f.height <= own.height + 1.0,
+                "{platform:?} {style:?}: {f:?}, alone {own:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn a_field_is_the_same_however_the_window_got_its_width() {
     let system = large();
