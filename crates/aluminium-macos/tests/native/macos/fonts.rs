@@ -55,6 +55,10 @@ pub const TESTS: &[(&str, fn())] = &[
         "fonts::bold_draws_and_measures_wider_than_regular",
         bold_draws_and_measures_wider_than_regular,
     ),
+    (
+        "fonts::generated_cmaps_measure_alike_headless_and_core_text",
+        generated_cmaps_measure_alike_headless_and_core_text,
+    ),
 ];
 
 macro_rules! font {
@@ -493,4 +497,150 @@ fn bold_draws_and_measures_wider_than_regular() {
     assert!(width(typable, true) > width(typable, false) + 5.0);
     assert_eq!(width(regular_only, true), width(regular_only, false));
     driver.pump(SETTLE);
+}
+
+/// A format 4 `cmap` subtable of `segments` (start, end, idDelta) and the
+/// terminator.
+fn cmap4_subtable(segments: &[(char, char, u16)]) -> Vec<u8> {
+    let mut segments: Vec<(u16, u16, u16)> = segments
+        .iter()
+        .map(|&(start, end, delta)| (start as u16, end as u16, delta))
+        .collect();
+    segments.push((0xFFFF, 0xFFFF, 1));
+    let n = segments.len() as u16;
+    let mut sub = Vec::new();
+    for v in [4, 16 + 8 * n, 0, 2 * n, 0, 0, 0] {
+        sub.extend_from_slice(&v.to_be_bytes());
+    }
+    for column in 0..4 {
+        if column == 1 {
+            sub.extend_from_slice(&[0, 0]);
+        }
+        for &(start, end, delta) in &segments {
+            sub.extend_from_slice(&[end, start, delta, 0][column].to_be_bytes());
+        }
+    }
+    sub
+}
+
+/// A format 12 `cmap` subtable of `groups` (start, end, first glyph).
+fn cmap12_subtable(groups: &[(char, char, u16)]) -> Vec<u8> {
+    let mut sub = vec![0, 12, 0, 0];
+    sub.extend_from_slice(&(16 + 12 * groups.len() as u32).to_be_bytes());
+    sub.extend_from_slice(&[0; 4]);
+    sub.extend_from_slice(&(groups.len() as u32).to_be_bytes());
+    for &(start, end, glyph) in groups {
+        for v in [start as u32, end as u32, u32::from(glyph)] {
+            sub.extend_from_slice(&v.to_be_bytes());
+        }
+    }
+    sub
+}
+
+/// `font` with its `cmap` replaced by `subtables` (platform, encoding,
+/// subtable), put at the end of the file.
+fn with_cmap(font: &[u8], subtables: &[(u16, u16, Vec<u8>)]) -> Vec<u8> {
+    let mut cmap = vec![0, 0];
+    cmap.extend_from_slice(&(subtables.len() as u16).to_be_bytes());
+    let mut at = 4 + 8 * subtables.len() as u32;
+    for (platform, encoding, sub) in subtables {
+        cmap.extend_from_slice(&platform.to_be_bytes());
+        cmap.extend_from_slice(&encoding.to_be_bytes());
+        cmap.extend_from_slice(&at.to_be_bytes());
+        at += sub.len() as u32;
+    }
+    for (.., sub) in subtables {
+        cmap.extend_from_slice(sub);
+    }
+    let mut font = font.to_vec();
+    let start = font.len();
+    font.extend_from_slice(&cmap);
+    let count = usize::from(u16::from_be_bytes([font[4], font[5]]));
+    let record = (0..count)
+        .map(|i| 12 + i * 16)
+        .find(|&at| &font[at..at + 4] == b"cmap")
+        .expect("a cmap");
+    font[record + 8..record + 12].copy_from_slice(&(start as u32).to_be_bytes());
+    font[record + 12..record + 16].copy_from_slice(&(cmap.len() as u32).to_be_bytes());
+    font
+}
+
+/// Glyphs of Typable Sans 0.300 Regular with far-apart advances (920, 233
+/// and 874 units: W, i and m; the core's font tests check them).
+const GLYPH_W: u16 = 35;
+const GLYPH_I: u16 = 170;
+const GLYPH_M: u16 = 180;
+
+/// The idDelta that maps `c` to `glyph`.
+fn delta(c: char, glyph: u16) -> u16 {
+    glyph.wrapping_sub(c as u16)
+}
+
+/// A format 4 cmap whose overlapping segments agree: A–B then B–C, one
+/// delta, so B is W + 1 either way.
+fn agreeing_overlaps() -> Vec<u8> {
+    let d = delta('A', GLYPH_W);
+    with_cmap(
+        REGULAR,
+        &[(3, 1, cmap4_subtable(&[('A', 'B', d), ('B', 'C', d)]))],
+    )
+}
+
+/// A format 12 cmap (A–B as m and the glyph after) beside a format 4 whose
+/// overlapping segments disagree on B (W + 1 against i).
+fn clean_12_beside_ambiguous_4() -> Vec<u8> {
+    let ambiguous = cmap4_subtable(&[
+        ('A', 'B', delta('A', GLYPH_W)),
+        ('B', 'B', delta('B', GLYPH_I)),
+    ]);
+    with_cmap(
+        REGULAR,
+        &[
+            (3, 1, ambiguous),
+            (3, 10, cmap12_subtable(&[('A', 'B', GLYPH_M)])),
+        ],
+    )
+}
+
+/// Fonts with a generated cmap measure natively as headless: overlapping
+/// format 4 segments that agree (any reading gives one glyph), and a
+/// format 12 beside a format 4 whose overlaps disagree (every stack takes
+/// the format 12). The original face measures otherwise, so the generated
+/// cmap is the one in use.
+fn generated_cmaps_measure_alike_headless_and_core_text() {
+    let plain = family("Typable Cmap Plain Mac", &[REGULAR]);
+    let agreeing = agreeing_overlaps();
+    let format12 = clean_12_beside_ambiguous_4();
+    for (name, font, text) in [
+        (
+            "Typable Cmap Agreeing Mac",
+            agreeing.as_slice(),
+            "ABCABCABC",
+        ),
+        (
+            "Typable Cmap Format 12 Mac",
+            format12.as_slice(),
+            "ABABABAB",
+        ),
+    ] {
+        let generated = family(name, &[font]);
+        let style = |family| TextStyle::new(28.0).family(family);
+        let headless = HeuristicMeasurer
+            .measure(text, &style(generated), None)
+            .width;
+        let native = MacTextMeasurer::new()
+            .measure(text, &style(generated), None)
+            .width;
+        assert!(
+            (headless - native).abs() <= 1.0f32.max(native * 0.01),
+            "{name}: headless {headless}, Core Text {native}"
+        );
+        let original = MacTextMeasurer::new()
+            .measure(text, &style(plain), None)
+            .width;
+        assert!(
+            (native - original).abs() > 2.0,
+            "{name}: {native} as wide as the original cmap's {original}"
+        );
+    }
 }
