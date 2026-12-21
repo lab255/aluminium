@@ -1444,6 +1444,28 @@ fn the_focus_ring_shows_on_the_chosen_day() {
     assert!(chosen.1 > 0.0, "the chosen day keeps its outline");
 }
 
+/// The chosen day of a disabled calendar does not look live: its outline is
+/// not the accent colour.
+#[test]
+fn a_disabled_calendars_chosen_day_is_outlined_in_grey() {
+    let enabled = signal(true);
+    let t = T::on(System::default(), move || {
+        DatePicker::new(signal(date("2026-12-15")))
+            .style(DatePickerStyle::Calendar)
+            .enabled(move || enabled.get())
+            .test_id("due")
+            .into()
+    });
+    let mut t = t;
+    let day = t.id("due.2026-12-15");
+    let live = t.ui.widget(day).border_color;
+    enabled.set(false);
+    t.settle();
+    let w = t.ui.widget(day);
+    assert!(w.border_width > 0.0);
+    assert_ne!(w.border_color, live);
+}
+
 /// The chosen day's outline is whole on Windows, where a label is a window
 /// that covers what is under it: the number's stays inside.
 #[test]

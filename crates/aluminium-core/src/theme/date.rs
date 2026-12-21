@@ -14,7 +14,7 @@ use super::{ColorToken as T, MetricToken as M};
 /// hairline.
 ///
 /// A day that cannot be chosen is `disabled`; should it be the value all
-/// the same (the app set it), it keeps a fill that says so.
+/// the same (the app set it), it keeps a fill and a grey outline that say so.
 #[inline(never)]
 pub(super) fn calendar_day() -> ComponentStyle {
     ComponentStyle {
@@ -31,7 +31,8 @@ pub(super) fn calendar_day() -> ComponentStyle {
         disabled: StateStyle::default().foreground(T::TertiaryLabel),
         selected_disabled: StateStyle::default()
             .background(T::FillPressed)
-            .foreground(T::SecondaryLabel),
+            .foreground(T::SecondaryLabel)
+            .border(T::TertiaryLabel, M::FocusRingWidth),
         ..ComponentStyle::default()
     }
 }
