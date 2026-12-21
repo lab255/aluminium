@@ -2170,16 +2170,18 @@ fn present_line(line: Line<'_>, control: View, p: Presentation, last: Last) -> R
 /// pane). In the other presenters the entry has the line.
 fn entry_line(lead: Column, control: View, align: Align, p: Presentation) -> View {
     let grouped = p.grouped;
-    // The floor is the entry's width to grow from, and to shrink from in a
-    // line narrower still: the grid counts it as the least its column
-    // takes, whatever width the entry has of its own.
-    let mut control = Column::new().child(stretch(control)).grow().min_width(0.0);
+    // In grouped rows the floor is the entry's width to grow from, and to
+    // shrink from in a line narrower still: the grid counts it as the
+    // least its column takes, whatever width the entry has of its own.
+    // Elsewhere the entry has the line to itself and grows from nothing,
+    // but its own width is still what the form asks its container for.
+    let mut control = from_zero(Column::new()).child(stretch(control)).grow();
     control.el_mut().interaction.restyle = Some(Rc::new(move |style| {
-        style.width = Dim::Px(if grouped.get() {
-            p.entry_floor.get()
-        } else {
-            0.0
-        });
+        if grouped.get() {
+            style.width = Dim::Px(p.entry_floor.get());
+            style.flex_basis = Dim::Auto;
+            style.min_width = Dim::Px(0.0);
+        }
     }));
     let cell = |view: View, column| {
         crate::components::layout::edit_style(view, move |style| {

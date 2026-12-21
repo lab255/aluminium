@@ -1,7 +1,7 @@
 //! Alerts and dialogs: order by idiom, Return and Escape by role, and a
 //! destructive action never the default.
 
-use super::{mount, theme, Caps, PLATFORMS};
+use super::{mount, mount_themed, theme, Caps, PLATFORMS};
 use crate::components::shell::{alert_order, ActionRole, Alert, AlertAction, Dialog};
 use crate::inspect::{AlertResponse, BackendTestDriver};
 use crate::protocol::{ButtonRole, Key, Modifiers, WindowId};
@@ -753,4 +753,140 @@ fn a_standard_dialog_has_no_footer_band() {
     ui.click("Open");
     assert!(super::tagged(&ui, tags::DIALOG_FOOTER).is_empty());
     assert_eq!(super::tagged(&ui, tags::DIALOG_BUTTON).len(), 2);
+}
+
+/// Every platform's theme, with the platform's own controls and in each
+/// built-in kit, whose controls and dialogs the core draws.
+fn dialog_themes() -> Vec<(String, Platform, crate::Theme)> {
+    let mut themes = Vec::new();
+    for (name, platform) in PLATFORMS {
+        themes.push((name.to_string(), platform, theme(platform)));
+        for kit in crate::theme::kit::built_in_kits() {
+            themes.push((
+                format!("{} on {name}", kit.name),
+                platform,
+                kit.build_for(platform),
+            ));
+        }
+    }
+    themes
+}
+
+/// The frame of the button titled `title`: the widget with the text, or
+/// the drawn button around it.
+fn button_frame(ui: &crate::headless::HeadlessUi, title: &str) -> crate::protocol::Rect {
+    let mut id = *ui
+        .widgets
+        .iter()
+        .find(|(id, w)| w.text == title && !ui.is_hidden(**id))
+        .unwrap_or_else(|| panic!("no button {title}"))
+        .0;
+    while ui.widget(id).role() != crate::protocol::AccessibilityRole::Button {
+        id = match ui.widget(id).parent {
+            crate::protocol::NativeParent::SurfaceContent(parent) => parent,
+            _ => panic!("{title} is in no button"),
+        };
+    }
+    ui.absolute_frame(id)
+}
+
+/// A dialog is never narrower than its buttons and its insets, whatever
+/// little else it has: every title is whole, the buttons keep the insets
+/// on both sides and lie in the footer. Windows' buttons are of one width
+/// where the window has room for it, and keep to the window where it has
+/// not.
+#[test]
+fn a_dialog_is_as_wide_as_its_buttons_and_its_insets() {
+    use crate::components::shell::tags;
+    const LONG: &str = "Replace every one of them";
+    for (name, platform, theme) in dialog_themes() {
+        for (titles, window) in [
+            (["Create", "Cancel"], 900.0),
+            ([LONG, "No"], 900.0),
+            ([LONG, "No"], 400.0),
+        ] {
+            let what = format!("{name}, {titles:?} in {window}");
+            let app = App::new().window(
+                Window::new("t", move || {
+                    Dialog::new("Hi", || crate::view::Text::new("x"))
+                        .action(AlertAction::default(titles[0]))
+                        .action(AlertAction::new(titles[1], ActionRole::Cancel))
+                        .show();
+                    crate::view::Text::new("beneath").into()
+                })
+                .size(window, 600.0),
+            );
+            let inset = theme.space(crate::theme::Space::Group);
+            let ui = mount_themed(app.theme(theme.clone()), platform, Caps::Full);
+            let panel = ui.absolute_frame(super::tagged(&ui, tags::DIALOG)[0]);
+            assert!(
+                panel.x >= 0.0 && panel.x + panel.width <= window,
+                "{what}: {panel:?} in the window"
+            );
+            let buttons = titles.map(|t| button_frame(&ui, t));
+            for (title, b) in titles.iter().zip(&buttons) {
+                assert!(
+                    b.x >= panel.x + inset - 1.0
+                        && b.x + b.width <= panel.x + panel.width - inset + 1.0,
+                    "{what}: {title} {b:?} inside {panel:?}"
+                );
+                for footer in super::tagged(&ui, tags::DIALOG_FOOTER) {
+                    let f = ui.absolute_frame(footer);
+                    assert!(
+                        b.y >= f.y && b.y + b.height <= f.y + f.height,
+                        "{what}: {title} {b:?} in the footer {f:?}"
+                    );
+                }
+            }
+            let mut sides = buttons;
+            sides.sort_by(|a, b| a.x.total_cmp(&b.x));
+            assert!(
+                sides[0].x + sides[0].width < sides[1].x,
+                "{what}: {sides:?} apart"
+            );
+            assert!(
+                buttons[0].width >= titles[0].len() as f32 * 6.0,
+                "{what}: a whole title, {buttons:?}"
+            );
+            if platform == Platform::Windows && window == 900.0 {
+                assert!(
+                    (buttons[0].width - buttons[1].width).abs() <= 1.0,
+                    "{what}: one width, {buttons:?}"
+                );
+            }
+        }
+    }
+}
+
+/// A window with no room for Windows' buttons in one row stacks them, none
+/// cut.
+#[test]
+fn windows_dialog_buttons_stack_in_a_window_narrower_than_their_row() {
+    use crate::components::shell::tags;
+    const LONG: &str = "Replace every one of them";
+    for (name, platform, theme) in dialog_themes() {
+        if platform != Platform::Windows {
+            continue;
+        }
+        let app = App::new().window(
+            Window::new("t", move || {
+                Dialog::new("Hi", || crate::view::Text::new("x"))
+                    .action(AlertAction::default(LONG))
+                    .action(AlertAction::cancel())
+                    .show();
+                crate::view::Text::new("beneath").into()
+            })
+            .size(280.0, 600.0),
+        );
+        let ui = mount_themed(app.theme(theme), platform, Caps::Full);
+        let panel = ui.absolute_frame(super::tagged(&ui, tags::DIALOG)[0]);
+        let (long, cancel) = (button_frame(&ui, LONG), button_frame(&ui, "Cancel"));
+        assert!(cancel.y >= long.y + long.height, "{name}: stacked");
+        for b in [long, cancel] {
+            assert!(
+                b.x >= panel.x && b.x + b.width <= panel.x + panel.width,
+                "{name}: {b:?} inside {panel:?}"
+            );
+        }
+    }
 }

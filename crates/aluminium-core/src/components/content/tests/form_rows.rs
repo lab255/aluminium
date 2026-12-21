@@ -1505,3 +1505,101 @@ fn a_disabled_row_leaves_a_nested_forms_text_its_colours() {
         }
     }
 }
+
+/// The kits' themes on every platform: their entries are drawn, and have a
+/// width of their own.
+fn kit_themes() -> Vec<(String, Theme)> {
+    use crate::theme::Platform;
+    let mut themes = Vec::new();
+    for kit in crate::theme::kit::built_in_kits() {
+        for platform in [Platform::MacOS, Platform::Windows, Platform::Linux] {
+            themes.push((
+                format!("{} on {platform:?}", kit.name),
+                kit.build_for(platform),
+            ));
+        }
+    }
+    themes
+}
+
+/// The widths of the text entries, in creation order.
+fn entry_widths(ui: &HeadlessUi) -> Vec<f32> {
+    let mut entries: Vec<_> = ui
+        .widgets
+        .iter()
+        .filter(|(_, w)| w.kind == WidgetKind::TextInput)
+        .map(|(id, w)| (w.order, ui.absolute_frame(*id).width))
+        .collect();
+    entries.sort_by_key(|e| e.0);
+    entries.into_iter().map(|e| e.1).collect()
+}
+
+/// A form sized by its content asks for its entry's own width: a dialog
+/// with a text field in it is as wide as the field on its own would be,
+/// with the label above or beside it.
+#[test]
+fn a_content_sized_form_asks_for_its_entrys_own_width() {
+    use crate::components::shell::{AlertAction, Dialog};
+    use crate::{Column, Row};
+    for (name, theme) in kit_themes() {
+        let alone = run(theme.clone(), 900.0, 600.0, || {
+            Column::new()
+                .align(crate::Align::Center)
+                .child(Row::new().child(TextInput::new()))
+                .into()
+        });
+        let own = entry_widths(&alone)[0];
+        assert!(own > 100.0, "{name}: a width of its own, {own}");
+        for style in [FormStyle::Stacked, FormStyle::Columns] {
+            let ui = run(theme.clone(), 900.0, 600.0, move || {
+                Dialog::new("New", move || {
+                    Form::new()
+                        .style(style)
+                        .field(Field::new("Name", TextInput::new))
+                })
+                .action(AlertAction::default("OK"))
+                .show();
+                Text::new("beneath").into()
+            });
+            let entry = entry_widths(&ui)[0];
+            assert!(entry >= own - ROUNDING, "{name} {style:?}: {entry} < {own}");
+        }
+    }
+}
+
+/// Two forms side by side, each growing from its content's width, share
+/// the row by it: the entry above whose label stands gets what the entry
+/// beside its label does.
+#[test]
+fn forms_side_by_side_share_the_row_by_their_entries() {
+    use crate::components::HStack;
+    use crate::Column;
+    for (name, theme) in kit_themes() {
+        for styles in [
+            [FormStyle::Columns, FormStyle::Stacked],
+            [FormStyle::Stacked, FormStyle::Columns],
+        ] {
+            let ui = run(theme.clone(), 640.0, 400.0, move || {
+                let form = move |style| {
+                    Column::new().grow().child(
+                        Form::new()
+                            .style(style)
+                            .field(Field::new("Name", TextInput::new))
+                            .field(Field::new("Email address", TextInput::new)),
+                    )
+                };
+                HStack::new()
+                    .spacing(Space::Group)
+                    .child(form(styles[0]))
+                    .child(form(styles[1]))
+                    .into()
+            });
+            let widths = entry_widths(&ui);
+            assert_eq!(widths.len(), 4, "{name}");
+            assert!(
+                widths.iter().all(|w| (w - widths[0]).abs() <= ROUNDING),
+                "{name} {styles:?}: {widths:?}"
+            );
+        }
+    }
+}
