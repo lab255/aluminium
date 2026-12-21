@@ -2212,3 +2212,177 @@ fn tabs_show_the_selected_content_and_report_the_users_switch() {
     assert!(shown(&ui, "One") && !shown(&ui, "Two"));
     assert_eq!(ui.find_by_text("One"), Some(one), "kept, not rebuilt");
 }
+
+// ---------------------------------------------------------------------------
+// Form row icons and subtitles
+
+/// A form of the three row types with an icon and a subtitle each, beside
+/// a plain field, with `section` set on the section.
+fn icon_rows_ops(section: Option<(&str, Value)>) -> Vec<Op> {
+    let mut ops = vec![
+        create(1, "Form"),
+        prop(1, "style", text("Grouped")),
+        create(2, "Section"),
+        prop(2, "title", text("Account")),
+        create(3, "NavigableRow"),
+        prop(3, "label", text("Password")),
+        prop(3, "value", text("Set")),
+        prop(3, "icon", text("lock")),
+        prop(3, "subtitle", text("Changed in May")),
+        create(4, "Field"),
+        prop(4, "label", text("Name")),
+        prop(4, "help", text("As on your card.")),
+        prop(4, "icon", text("user")),
+        prop(4, "iconColor", token("Accent")),
+        prop(4, "subtitle", text("Shown to others")),
+        prop(4, "subtitleLines", Value::Int(1)),
+        create(5, "TextInput"),
+        slot(4, "control", 5),
+        create(6, "LabeledContent"),
+        prop(6, "label", text("Plan")),
+        prop(6, "icon", text("star")),
+        prop(6, "subtitle", text("Renews in June")),
+        prop(6, "subtitleLines", Value::Int(0)),
+        create(7, "Field"),
+        prop(7, "label", text("Plain")),
+        create(8, "Switch"),
+        slot(7, "control", 8),
+    ];
+    ops.extend(section.map(|(name, value)| prop(2, name, value)));
+    ops.extend([3, 4, 6, 7].map(|row| slot(2, "rows", row)));
+    ops.extend([
+        slot(1, "sections", 2),
+        create(100, "VStack"),
+        slot(100, "children", 1),
+        Op::Listen {
+            id: NodeId(3),
+            events: EventMask::INVOKED,
+        },
+        open(100),
+    ]);
+    ops
+}
+
+fn token(name: &str) -> Value {
+    Value::Color(ColorSpec::Token(name.into()))
+}
+
+/// The same form in Rust, with `section` applied to its section.
+fn icon_rows_app(section: fn(Section) -> Section) -> HeadlessUi {
+    use crate::components::content::{LabeledContent, NavigableRow};
+    use crate::theme::FormStyle;
+    let mut ui = HeadlessUi::new(
+        App::new().window(
+            Window::new("Settings", move || {
+                let rows = Section::new("Account")
+                    .row(
+                        NavigableRow::new("Password", || {})
+                            .value("Set")
+                            .icon("lock")
+                            .subtitle("Changed in May"),
+                    )
+                    .field(
+                        Field::new("Name", TextInput::new)
+                            .help("As on your card.")
+                            .icon("user")
+                            .icon_color(ColorToken::Accent)
+                            .subtitle("Shown to others")
+                            .subtitle_lines(1),
+                    )
+                    .row(
+                        LabeledContent::new("Plan", Column::new)
+                            .icon("star")
+                            .subtitle("Renews in June")
+                            .subtitle_lines(0),
+                    )
+                    .field(Field::new("Plain", Switch::new));
+                let form = Form::new().style(FormStyle::Grouped).section(section(rows));
+                VStack::new().child(form).into()
+            })
+            .size(480.0, 360.0),
+        ),
+    );
+    ui.flush();
+    ui
+}
+
+/// Every row prop reaches the row its Rust builder makes, and so do the
+/// section's: a client's rows are the same native tree.
+#[test]
+fn rows_with_icons_and_subtitles_are_the_same_from_ops_as_from_rust() {
+    use crate::components::content::IconColumn;
+    type Case = (Option<(&'static str, Value)>, fn(Section) -> Section);
+    let cases: [Case; 3] = [
+        (None, |s| s),
+        (Some(("iconColumn", text("PerRow"))), |s| {
+            s.icon_column(IconColumn::PerRow)
+        }),
+        (Some(("enabled", Value::Bool(false))), |s| s.enabled(false)),
+    ];
+    let mut dumps = Vec::new();
+    for (section, rust) in cases {
+        let what = format!("{section:?}");
+        let ui = client(&icon_rows_ops(section));
+        for shown in ["Changed in May", "Shown to others", "Renews in June"] {
+            assert!(ui.has_text(shown), "{what}: {shown}");
+        }
+        let tree = dump(&ui);
+        assert_eq!(tree, dump(&icon_rows_app(rust)), "{what}");
+        assert!(!dumps.contains(&tree), "{what} must change something");
+        dumps.push(tree);
+    }
+}
+
+/// A navigable row is one button, which reports `Invoked` for its node.
+#[test]
+fn a_navigable_row_reports_its_press() {
+    let mut ui = client(&icon_rows_ops(None));
+    let row = *ui
+        .widgets
+        .iter()
+        .find(|(_, w)| w.a11y_label.as_deref() == Some("Password"))
+        .expect("the row's button")
+        .0;
+    ui.click_id(row);
+    assert_eq!(
+        ui.core().take_app_events(),
+        [AppEvent::Node {
+            id: NodeId(3),
+            seq: 0,
+            kind: NodeEventKind::Invoked,
+        }]
+    );
+}
+
+/// A client's new icon, colour or subtitle leaves the control it has (its
+/// widget, and so its focus and text) and those of the rows after it.
+#[test]
+fn a_rows_icon_and_subtitle_change_without_rebuilding_its_control() {
+    for style in ["Grouped", "Columns", "Stacked"] {
+        let mut ops = icon_rows_ops(None);
+        ops.insert(2, prop(1, "style", text(style)));
+        let mut ui = client(&ops);
+        let input = ui.only(WidgetKind::TextInput);
+        let after = ui.only(WidgetKind::Switch);
+        let help = |ui: &HeadlessUi| ui.widget(input).a11y_help.clone().unwrap_or_default();
+        assert_eq!(help(&ui), "Shown to others. As on your card.");
+        for (name, value, described) in [
+            ("subtitle", text("Hidden"), "Hidden. As on your card."),
+            ("iconColor", token("Danger"), "Hidden. As on your card."),
+            ("icon", text("globe"), "Hidden. As on your card."),
+            ("subtitle", Value::Null, "As on your card."),
+            ("icon", Value::Null, "As on your card."),
+            ("icon", text("user"), "As on your card."),
+            ("subtitle", text("Back"), "Back. As on your card."),
+        ] {
+            ui.core()
+                .apply_ops(&[prop(4, name, value.clone())])
+                .unwrap();
+            ui.flush();
+            let what = format!("{style} {name} {value:?}");
+            assert_eq!(ui.only(WidgetKind::TextInput), input, "{what}");
+            assert_eq!(ui.only(WidgetKind::Switch), after, "{what}");
+            assert_eq!(help(&ui), described, "{what}");
+        }
+    }
+}
