@@ -1713,7 +1713,7 @@ fn navigation_page(gallery: Gallery) -> Vec<View> {
                 .child(Text::new("Secondary-click Report.pdf for its menu").wrap()),
         )
         .child(trigger(
-            Button::command("item.duplicate"),
+            Button::command("item.duplicate").test_id("navigation.duplicate"),
             Text::dynamic(move || {
                 last.with(|l| {
                     if l.is_empty() {
