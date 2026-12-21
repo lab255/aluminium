@@ -1821,12 +1821,15 @@ impl Tree {
                 }
             }
         }
+        if let Mutation::SetMenuBar { presentation, .. } = mutation {
+            *presentation = resolve(*presentation);
+        }
         let mut menu = |menu: &mut crate::protocol::NativeMenu| {
             let to = resolve(menu.presentation);
             set(menu, to);
         };
         match mutation {
-            Mutation::SetMenuBar { menus: Some(menus) } => menus.iter_mut().for_each(&mut menu),
+            Mutation::SetMenuBar { menus, .. } => menus.iter_mut().flatten().for_each(&mut menu),
             Mutation::ShowContextMenu { menu: m, .. } => menu(m),
             Mutation::SetStatusItem {
                 item: Some(crate::protocol::NativeStatusItem { menu: Some(m), .. }),

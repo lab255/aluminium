@@ -225,7 +225,10 @@ fn a_command_among_release_messages_never_runs_an_item_of_the_next_bar() {
             let item = NativeMenuItem::new(MenuItemId(id), title);
             menu.entries.push(NativeMenuEntry::Item(item));
             let menus = Some(vec![menu]);
-            Mutation::SetMenuBar { menus }
+            Mutation::SetMenuBar {
+                menus,
+                presentation: aluminium_core::protocol::MenuPresentation::Native,
+            }
         };
         let command = || {
             // SAFETY: plain queries on live menus.

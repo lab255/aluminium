@@ -1329,7 +1329,10 @@ fn every_variant_encodes_as_its_declaration_index() {
             before: None,
         },
         Mutation::Focus { id: WidgetId(1) },
-        Mutation::SetMenuBar { menus: None },
+        Mutation::SetMenuBar {
+            menus: None,
+            presentation: MenuPresentation::Drawn,
+        },
         Mutation::SetMenuItemState {
             item: MenuItemId(1),
             enabled: true,

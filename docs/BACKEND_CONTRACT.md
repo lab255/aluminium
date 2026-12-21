@@ -1146,8 +1146,9 @@ available by each of the four overrides.
 A drawn menu bar follows these rules besides:
 
 * **The bar decides the strip.** The strip of titles is drawn or native by
-  the bar's resolved presentation (`MenuBar::presentation`, else the app's);
-  it is never half of each. In a **native** bar every menu is native, also
+  the bar's resolved presentation (`MenuBar::presentation`, else the app's),
+  which `Mutation::SetMenuBar` carries as `presentation` (protocol version
+  19); it is never half of each. In a **native** bar every menu is native, also
   one that asks for `Drawn`: Windows opens them itself. In a **drawn** bar a
   menu that asks for `Native` keeps its drawn title and opens as a native
   popup under it; moving to a neighbouring title, with Left, Right or the
