@@ -6,10 +6,11 @@
 //!
 //! - as the clip view posts that its bounds (the wheel, the scroller, an
 //!   accessibility scroll) or its frame changed, which is before layout;
-//! - in an observer of the main run loop, as the loop is about to wait. Core
-//!   Animation commits from an observer of the same activity, which AppKit's
-//!   layout and drawing are part of; ours has the lower order, so it runs
-//!   first.
+//! - in an observer of the main run loop, as the loop is about to wait and as
+//!   a run of it ends (one that handled a source or only polled never waits).
+//!   Core Animation commits from an observer of the same activities, which
+//!   AppKit's layout and drawing are part of; ours has the lower order, so it
+//!   runs first.
 
 use std::cell::OnceCell;
 use std::rc::Rc;
@@ -42,8 +43,9 @@ impl Drop for RowStepObserver {
     }
 }
 
-/// Run the step as the main loop is about to wait, in every common mode
-/// (live resize, a menu and a modal alert run loops of their own).
+/// Run the step as the main loop is about to wait or a run of it ends, in
+/// every common mode (live resize, a menu and a modal alert run loops of
+/// their own).
 pub(super) fn observe_run_loop(shared: &Rc<Shared>) {
     let Some(main) = CFRunLoop::main() else {
         return;
@@ -59,7 +61,7 @@ pub(super) fn observe_run_loop(shared: &Rc<Shared>) {
     let observer = unsafe {
         CFRunLoopObserver::with_handler(
             None,
-            CFRunLoopActivity::BeforeWaiting.0,
+            (CFRunLoopActivity::BeforeWaiting | CFRunLoopActivity::Exit).0,
             true,
             OBSERVER_ORDER,
             Some(&step),

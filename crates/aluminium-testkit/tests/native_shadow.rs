@@ -848,28 +848,46 @@ mod native {
                 if runs(&entries(from)) == 0 {
                     return Err("a resized clip view did not run the step".into());
                 }
+                // What the notifications left to draw is drawn, so the turns
+                // below have only the loop's own observer to run the step.
+                turn_until_drawn(0.05)?;
+                // Core Animation commits as the loop is about to wait, and as
+                // a run of it ends without waiting, which a run whose time is
+                // up already does.
+                for (turn, seconds) in [("waits", 0.05), ("only polls", -1.0)] {
+                    paint_probe()?.setNeedsDisplay(true);
+                    let drawn = turn_until_drawn(seconds)?;
+                    if !matches!(drawn.first(), Some(Entry::Run(_))) {
+                        return Err(format!(
+                            "a loop that {turn} drew before the step: {drawn:?}"
+                        ));
+                    }
+                }
+                Ok(())
+            }
+
+            fn paint_probe() -> Result<Retained<PaintProbe>, String> {
+                let content = window().and_then(|w| w.contentView());
+                let views = content.ok_or("no content")?.subviews();
+                let probe = views.into_iter().find_map(|v| v.downcast().ok());
+                probe.ok_or_else(|| "no paint probe".into())
+            }
+
+            /// Run the loop, `seconds` at a time, until AppKit has drawn the
+            /// probe; what was logged meanwhile.
+            fn turn_until_drawn(seconds: f64) -> Result<Vec<Entry>, String> {
                 let from = entries(0).len();
-                // The resize left the probe to be drawn: turn the loop until
-                // AppKit has.
-                let painted = |turn: &[Entry]| {
-                    let paint = |e: &Entry| matches!(e, Entry::Paint(_));
-                    turn.iter().position(paint)
-                };
-                for _ in 0..40 {
-                    let until = NSDate::dateWithTimeIntervalSinceNow(0.05);
+                for _ in 0..200 {
+                    let until = NSDate::dateWithTimeIntervalSinceNow(seconds);
                     // SAFETY: an immutable constant.
                     let mode = unsafe { NSDefaultRunLoopMode };
                     NSRunLoop::currentRunLoop().runMode_beforeDate(mode, &until);
-                    if painted(&entries(from)).is_some() {
-                        break;
+                    let turn = entries(from);
+                    if turn.iter().any(|e| matches!(e, Entry::Paint(_))) {
+                        return Ok(turn);
                     }
                 }
-                let turn = entries(from);
-                match painted(&turn) {
-                    None => Err("the loop never drew the resized content".into()),
-                    Some(0) => Err(format!("the loop drew before the step: {turn:?}")),
-                    Some(_) => Ok(()),
-                }
+                Err("the loop never drew the content".into())
             }
         }
 
