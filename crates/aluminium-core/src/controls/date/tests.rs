@@ -185,9 +185,13 @@ impl T {
         }
     }
 
-    /// Let the main loop go round.
+    /// Let the main loop go round. A calendar on screen keeps a timer for
+    /// midnight, hours away: what is due before it runs, and it waits.
     fn settle(&mut self) {
-        self.ui.run_until_idle(Duration::from_secs(1)).unwrap();
+        if let Err(e) = self.ui.run_until_idle(Duration::from_secs(1)) {
+            let midnight = self.ui.next_timer_due().is_some_and(|ms| ms > 60_000);
+            assert!(midnight, "{e}");
+        }
     }
 
     fn centre(&self, id: &str) -> (f32, f32) {
@@ -1599,6 +1603,35 @@ fn typing_follows_the_systems_whole_pattern() {
     }
 }
 
+/// A pattern whose quote never ends cannot be read: the locale's own
+/// order stands, never a guess at the user's. Two quotes in quotes are
+/// one, written as it is.
+#[test]
+fn a_pattern_with_an_open_quote_leaves_the_locales_own() {
+    let system = System::default();
+    *system.locale.borrow_mut() = CalendarLocale::default()
+        .with_short_date("dd.MM.yyyy")
+        .with_short_date("MM/dd/yyyy'broken");
+    let (mut t, due) = due_on(system, |p| p);
+    t.click("due.day");
+    t.type_keys("06032026");
+    t.press(Key::Enter);
+    assert_eq!(due.get(), date("2026-03-06"));
+    assert_eq!(t.reads("due"), "06 . 03 . 2026");
+
+    let system = System::default();
+    *system.locale.borrow_mut() = CalendarLocale::default()
+        .with_time("HH:mm")
+        .with_time("HH 'o''clock' mm");
+    let mut t = T::on(system, move || {
+        TimePicker::new(signal(time("14:15:00")))
+            .test_id("at")
+            .into()
+    });
+    assert_eq!(t.reads("at"), "14 o'clock 15");
+    t.settle();
+}
+
 /// Today moves on at midnight, in an open calendar too.
 #[test]
 fn today_is_the_day_it_is_now() {
@@ -1620,6 +1653,39 @@ fn today_is_the_day_it_is_now() {
         t.help("due.2026-12-23"),
         "Today",
         "and as the pointer moves"
+    );
+}
+
+/// An open calendar left alone moves Today at midnight by the core's
+/// clock, with no key or pointer; its timer goes with it.
+#[test]
+fn today_moves_at_midnight_in_an_idle_calendar() {
+    let system = System::default();
+    let now = system.now.clone();
+    let (mut t, due) = due_on(system, |p| p);
+    due.set(date("2026-12-21"));
+    t.settle();
+    t.click("due.open");
+    assert_eq!(t.help("due.2026-12-21"), "Today");
+    // 10:30 to midnight, on the core's timers (less what settling took).
+    let due_in = t.ui.next_timer_due().expect("a timer for midnight");
+    let half_past_ten = 13 * 3600 * 1000 + 30 * 60 * 1000;
+    assert!(
+        (half_past_ten - 10_000..=half_past_ten).contains(&due_in),
+        "{due_in}"
+    );
+    now.set(at("2026-12-22T00:00:00"));
+    t.ui.advance_timers(due_in);
+    t.ui.flush();
+    assert_eq!(t.help("due.2026-12-22"), "Today");
+    assert_eq!(t.help("due.2026-12-21"), "");
+    // The next is a day on.
+    assert_eq!(t.ui.next_timer_due(), Some(24 * 3600 * 1000));
+    t.press(Key::Escape);
+    t.settle();
+    assert!(
+        t.ui.next_timer_due().is_none_or(|ms| ms < 60_000),
+        "no timer for midnight once it is closed"
     );
 }
 

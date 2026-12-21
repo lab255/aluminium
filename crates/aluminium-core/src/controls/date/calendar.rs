@@ -14,7 +14,7 @@ use crate::protocol::{
     AccessibilityRole, ButtonRole, Date, Icon, Key, Modifiers, PointerMask, PointerPhase, Prop,
     TextAlign,
 };
-use crate::reactive::{effect, memo, signal, untrack, Memo, Signal};
+use crate::reactive::{effect, memo, on_cleanup, signal, untrack, Memo, Signal};
 use crate::style::{Align, Dim, Justify, Style};
 use crate::theme::{
     ColorToken, ComponentStyle, FocusRingStyle, Length, MetricToken, Space, TextRole, Theme,
@@ -23,7 +23,7 @@ use crate::view::overlay::{key_surface, popover_room};
 use crate::view::{
     Column, Dyn, ElementBuilder, FocusHandle, Row, ScopedView, Surface, Text, View, ViewNode,
 };
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 const DAYS: usize = 7;
@@ -107,6 +107,36 @@ struct Month {
     popup: bool,
 }
 
+/// Run `f` at each midnight of the core's clock while the calendar is
+/// shown: one timer at a time, for the next midnight, cancelled with the
+/// calendar.
+fn at_midnight(f: impl Fn() + 'static) {
+    type Next = Rc<RefCell<Option<crate::timer::IntervalHandle>>>;
+    fn schedule(next: &Next, f: &Rc<dyn Fn()>) {
+        let time = now().time;
+        let seconds =
+            u64::from(time.hour) * 3600 + u64::from(time.minute) * 60 + u64::from(time.second);
+        let ms = (24 * 3600 - seconds.min(24 * 3600 - 1)) * 1000;
+        let (again, g) = (Rc::downgrade(next), f.clone());
+        let timer = crate::timer::try_interval(ms, move || {
+            let Some(next) = again.upgrade() else {
+                return;
+            };
+            // Once: the next midnight is a day on, or less if the clock
+            // moved.
+            next.borrow_mut().take();
+            g();
+            schedule(&next, &g);
+        });
+        *next.borrow_mut() = timer.ok();
+    }
+    let next: Next = Rc::new(RefCell::new(None));
+    schedule(&next, &(Rc::new(f) as Rc<dyn Fn()>));
+    on_cleanup(move || {
+        next.borrow_mut().take();
+    });
+}
+
 /// How a day looks and reads, but for the pointer and the focus.
 #[derive(Clone, Copy, PartialEq)]
 struct Look {
@@ -125,9 +155,8 @@ fn build(p: &Rc<Picker>, popup: bool) -> View {
     });
     let q = p.clone();
     let start = memo(move || week_start(first.get(), q.locale.with(|l| l.first_weekday)));
-    // Read again with each key, click and move of the pointer over a day:
-    // a calendar in a page outlives midnight. Not by a timer, which would
-    // keep an app with a calendar in it from ever being idle.
+    // Read again with each key, click and move of the pointer over a day,
+    // and at midnight by the core's clock: a calendar outlives a day.
     let looked = signal(());
     let q = p.clone();
     let today = memo(move || {
@@ -135,6 +164,7 @@ fn build(p: &Rc<Picker>, popup: bool) -> View {
         looked.get();
         now().date
     });
+    at_midnight(move || looked.set(()));
     let q = p.clone();
     let chosen = memo(move || (!q.empty.get()).then(|| q.shown().date));
     let limits = p.limits.clone();

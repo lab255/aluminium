@@ -175,18 +175,26 @@ enum Token {
     Text(String),
 }
 
-fn tokens(pattern: &str) -> Vec<Token> {
+/// `pattern`'s tokens; `None` for one whose quote does not end, which
+/// cannot be read.
+fn tokens(pattern: &str) -> Option<Vec<Token>> {
     let mut out = Vec::new();
     let mut text = String::new();
     let mut chars = pattern.chars().peekable();
     while let Some(c) = chars.next() {
         if c == '\'' {
-            // `''` is a quote; `'text'` is text.
+            // `''` is a quote, outside quotes and in them; `'text'` is text.
             if chars.next_if_eq(&'\'').is_some() {
                 text.push('\'');
                 continue;
             }
-            text.extend(chars.by_ref().take_while(|c| *c != '\''));
+            loop {
+                match chars.next()? {
+                    '\'' if chars.next_if_eq(&'\'').is_some() => text.push('\''),
+                    '\'' => break,
+                    c => text.push(c),
+                }
+            }
             continue;
         }
         if !c.is_ascii_alphabetic() {
@@ -205,7 +213,7 @@ fn tokens(pattern: &str) -> Vec<Token> {
     if !text.is_empty() {
         out.push(Token::Text(text));
     }
-    out
+    Some(out)
 }
 
 /// `pattern`'s letters replaced by the parts of `date` (see
@@ -213,7 +221,7 @@ fn tokens(pattern: &str) -> Vec<Token> {
 fn write_pattern(pattern: &str, date: Date, names: &CalendarNames) -> String {
     let month = usize::from(date.month.clamp(1, 12)) - 1;
     let mut out = String::new();
-    for token in tokens(pattern) {
+    for token in tokens(pattern).unwrap_or_default() {
         let (c, run) = match token {
             Token::Text(text) => {
                 out.push_str(&text);
@@ -263,7 +271,7 @@ pub struct Patterns {
 /// for one with another letter, or with a part twice.
 fn numeric(pattern: &str, part: fn(char, usize) -> Option<Part>) -> Option<Vec<Written>> {
     let mut pieces = Vec::new();
-    for token in tokens(pattern) {
+    for token in tokens(pattern)? {
         let piece = match token {
             Token::Letters(c, run) => Written::Part(part(c, run)?),
             Token::Text(text) => {
@@ -416,6 +424,7 @@ impl CalendarLocale {
             .find(|c| matches!(c, '/' | '.' | '-'))
             .unwrap_or('/');
         let named = tokens(pattern)
+            .unwrap_or_default()
             .iter()
             .any(|t| matches!(t, Token::Letters('M' | 'L', 3..)));
         self.patterns.date = (!named).then_some(Pattern {
@@ -574,6 +583,7 @@ fn time_pattern(pattern: &str) -> Option<(HourCycle, Vec<Written>)> {
     };
     let pieces = numeric(pattern, part)?;
     let twelve = tokens(pattern)
+        .unwrap_or_default()
         .iter()
         .any(|t| matches!(t, Token::Letters('h' | 'K', _)));
     let parts = parts(&pieces);
@@ -648,7 +658,7 @@ mod tests {
         l.names.long_date = "y年M月d日".into();
         assert_eq!(l.long_date(day), "2026年12月5日");
         l.names.long_date = "dd.MM.y 'o''clock' ''".into();
-        assert_eq!(l.long_date(day), "05.12.2026 oclock '");
+        assert_eq!(l.long_date(day), "05.12.2026 o'clock '");
         l.names.long_date = "EEEE d MMMM y G".into();
         assert_eq!(l.long_date(day), "5 December 2026", "unknown letters go");
         l.names.months[11] = "декабря".into();
