@@ -406,13 +406,25 @@ fn is_control(el: &Element) -> bool {
     }
 }
 
+/// Whether the scoped view being built is a form: [`gate_enabled`] sets it
+/// to false around each build, and a form's build sets it to true.
+#[derive(Clone, Copy)]
+struct InForm(bool);
+
+/// Called by a form's build, in its scope (see [`InForm`]).
+pub(super) fn enter_form() {
+    crate::reactive::provide_context(InForm(true));
+}
+
 /// Disable every control in `view` while `gate` is false, on top of its
 /// own `enabled` (a section's [`enabled`](super::Section::enabled)). Views
 /// built later (dynamic and scoped, and a keyed list's rows) are gated
 /// when they are built. With `dim`, text outside a control (a row's value)
-/// is drawn in the disabled label's colour too: a control draws its own
-/// disabled title.
-// TODO(wave 5): an adopted client node is not gated.
+/// is drawn in the disabled label's colour too, a client's own text in a
+/// composite included: a control draws its own disabled title. The dimming
+/// stops at a nested form, whose text belongs to its own sections (an
+/// error keeps its colour); its controls are still gated.
+// TODO(WS-3 backlog): a control in an adopted client node is not gated.
 pub(crate) fn gate_enabled(view: &mut View, gate: &Rc<dyn Fn() -> bool>, dim: bool) {
     match &mut view.node {
         ViewNode::Element(el) => {
@@ -449,10 +461,22 @@ pub(crate) fn gate_enabled(view: &mut View, gate: &Rc<dyn Fn() -> bool>, dim: bo
                     None => inner,
                 };
                 crate::reactive::provide_context(crate::controls::EnabledGate(both));
+                crate::reactive::provide_context(InForm(false));
                 let mut view = build();
-                gate_enabled(&mut view, &gate, dim);
+                let form = crate::reactive::use_context::<InForm>().is_some_and(|f| f.0);
+                gate_enabled(&mut view, &gate, dim && !form);
                 view
             });
+        }
+        ViewNode::Adopt(adopt) if dim => {
+            let (gate, theme) = (gate.clone(), crate::theme::LazyTheme::default());
+            adopt
+                .defaults
+                .push(crate::view::AdoptDefault::Dim(Rc::new(move || {
+                    // On every run: the theme is looked up on the first.
+                    let theme = theme.get();
+                    (!gate()).then(|| theme.resolve(DISABLED_TEXT))
+                })));
         }
         ViewNode::Keyed(kv) => {
             let gated = GatedRows {

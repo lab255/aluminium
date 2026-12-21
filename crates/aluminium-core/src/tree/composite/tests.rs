@@ -2386,3 +2386,137 @@ fn a_rows_icon_and_subtitle_change_without_rebuilding_its_control() {
         }
     }
 }
+
+/// A client's own label in a disabled row's slot takes the disabled colour
+/// of the row's title, and gets the client's colour back: the one it had,
+/// or the one set while the section was disabled.
+#[test]
+fn a_clients_text_in_a_disabled_row_is_dimmed_with_it() {
+    use crate::protocol::{ColorValue, Rgba};
+    use crate::Prop;
+    const OWN: Rgba = Rgba::rgb(9, 8, 7);
+    const NEW: Rgba = Rgba::rgb(1, 2, 3);
+    let colour = |id: u64, c: Rgba| Op::SetProp {
+        id: NodeId(id),
+        prop: Prop::TextColor(Some(ColorValue::Rgba(c))),
+    };
+    let shown = |ui: &HeadlessUi, t: &str| ui.widget(ui.find_by_text(t).unwrap()).text_color;
+    let row =
+        |id: u64, title: &str| vec![create(id, "LabeledContent"), prop(id, "label", text(title))];
+    let title = |ui: &HeadlessUi| {
+        let ids: Vec<_> = ui
+            .widgets
+            .iter()
+            .filter(|(id, w)| w.text == "Cost" && !ui.is_hidden(**id))
+            .collect();
+        ids[0].1.text_color
+    };
+    for at_first in [true, false] {
+        let mut ui = client(
+            &[
+                vec![
+                    create(1, "Section"),
+                    prop(1, "enabled", Value::Bool(at_first)),
+                ],
+                row(2, "Cost"),
+                label(3, "direct"),
+                vec![slot(2, "content", 3), slot(1, "rows", 2)],
+                // In a primitive of the client's, with a colour of its own,
+                // beside a button's title.
+                row(4, "Nested"),
+                vec![column(5), slot(4, "content", 5), slot(1, "rows", 4)],
+                label(6, "coloured"),
+                vec![colour(6, OWN), insert(5, 6), open(1)],
+            ]
+            .concat(),
+        );
+        let set = |ui: &mut HeadlessUi, on: bool| {
+            ui.core()
+                .apply_ops(&[prop(1, "enabled", Value::Bool(on))])
+                .unwrap();
+            ui.flush();
+        };
+        set(&mut ui, true);
+        assert_eq!(shown(&ui, "direct"), None);
+        assert_eq!(shown(&ui, "coloured"), Some(OWN), "enabled");
+        let enabled_title = title(&ui);
+
+        set(&mut ui, false);
+        let dim = title(&ui);
+        assert_ne!(dim, enabled_title);
+        assert!(dim.is_some());
+        assert_eq!(shown(&ui, "direct"), dim);
+        assert_eq!(shown(&ui, "coloured"), dim);
+
+        // Set and inserted while disabled: shown when it is not.
+        ui.core()
+            .apply_ops(&[vec![colour(6, NEW)], label(7, "late"), vec![insert(5, 7)]].concat())
+            .unwrap();
+        ui.flush();
+        assert_eq!(shown(&ui, "coloured"), dim, "a new colour waits");
+        assert_eq!(shown(&ui, "late"), dim, "inserted while disabled");
+        set(&mut ui, true);
+        assert_eq!(shown(&ui, "coloured"), Some(NEW));
+        assert_eq!(shown(&ui, "direct"), None);
+        assert_eq!(shown(&ui, "late"), None);
+
+        // The colour of an enabled row's text is the client's alone.
+        ui.core().apply_ops(&[colour(6, OWN)]).unwrap();
+        ui.flush();
+        assert_eq!(shown(&ui, "coloured"), Some(OWN));
+    }
+}
+
+/// The dimming reaches a client's text through a composite inside a
+/// client's primitive, and stops at a form of the client's: that form's
+/// sections say how its text looks.
+#[test]
+fn a_disabled_rows_dimming_stops_at_a_clients_nested_form() {
+    for in_stack in [false, true] {
+        let mut ops = vec![
+            create(1, "Section"),
+            create(2, "LabeledContent"),
+            prop(2, "label", text("Cost")),
+            column(3),
+            slot(2, "content", 3),
+            slot(1, "rows", 2),
+            create(4, "VStack"),
+            insert(3, 4),
+        ];
+        ops.extend(label(5, "stacked"));
+        ops.push(slot(4, "children", 5));
+        ops.extend([
+            create(6, "Form"),
+            create(7, "Section"),
+            create(8, "LabeledContent"),
+        ]);
+        ops.push(prop(8, "label", text("Inner")));
+        ops.extend(label(9, "nested"));
+        ops.extend([
+            slot(8, "content", 9),
+            slot(7, "rows", 8),
+            slot(6, "sections", 7),
+            if in_stack {
+                slot(4, "children", 6)
+            } else {
+                insert(3, 6)
+            },
+            prop(1, "enabled", Value::Bool(false)),
+            open(1),
+        ]);
+        let mut ui = client(&ops);
+        let shown = |ui: &HeadlessUi, t: &str| ui.widget(ui.find_by_text(t).unwrap()).text_color;
+        assert!(shown(&ui, "stacked").is_some(), "in a stack: {in_stack}");
+        assert_eq!(shown(&ui, "nested"), None, "in a stack: {in_stack}");
+        // The nested form's own section dims it.
+        ui.core()
+            .apply_ops(&[
+                prop(7, "enabled", Value::Bool(false)),
+                prop(1, "enabled", Value::Bool(true)),
+            ])
+            .unwrap();
+        ui.flush();
+        assert_eq!(shown(&ui, "stacked"), None, "in a stack: {in_stack}");
+        assert!(shown(&ui, "nested").is_some(), "in a stack: {in_stack}");
+    }
+}

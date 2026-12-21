@@ -58,7 +58,13 @@ pub(crate) enum AdoptDefault {
     Description(std::rc::Rc<dyn Fn() -> String>),
     /// The control size of every sized control.
     ControlSize(crate::protocol::ControlSize),
+    /// The colour of every text outside a control while it is some (a
+    /// disabled section's), reactively, over the client's own colour.
+    Dim(DimColor),
 }
+
+/// The colour a disabled section draws its text in, while it is disabled.
+pub(crate) type DimColor = std::rc::Rc<dyn Fn() -> Option<crate::protocol::ColorValue>>;
 
 /// Implements [`ElementBuilder`] for a builder struct with an `el: Box<Element>`
 /// field.

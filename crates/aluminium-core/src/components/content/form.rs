@@ -741,6 +741,7 @@ pub(crate) fn scoped(build: impl FnOnce() -> View + 'static) -> View {
 impl From<Form> for View {
     fn from(form: Form) -> View {
         scoped(move || {
+            slot::enter_form();
             let theme = use_theme();
             let props = form.props;
             // The form's width, from its window's (a form built outside a

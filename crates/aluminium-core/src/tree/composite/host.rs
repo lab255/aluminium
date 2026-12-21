@@ -3,8 +3,8 @@
 
 use super::build::{Composite, CompositeState};
 use super::{CompositeKind, ThemeTarget, Value};
-use crate::protocol::Prop;
 use crate::protocol::{Appearance, Size, WidgetId, WindowId};
+use crate::protocol::{ColorValue, Prop};
 use crate::reactive::{
     batch, create_scope, effect, memo, run_in_scope, scope_is_alive, signal, untrack,
     without_scope, Scope, Signal,
@@ -48,6 +48,9 @@ pub(crate) struct HostState {
     /// The defaults each adopted root's latest placement gave (see
     /// [`adopt_defaults`]), re-applied when its subtree changes.
     adopted: HashMap<NodeId, Adopted>,
+    /// The client's texts drawn in a disabled section's colour now, each
+    /// with the client's own `TextColor` to go back to (see [`redim`]).
+    dimmed: HashMap<NodeId, Prop>,
     /// Scopes to dispose once the core is not borrowed.
     dispose: Vec<Scope>,
     /// Scopes owning signals that live composites may still read (a
@@ -144,6 +147,7 @@ impl HostState {
         self.parked.remove(&node);
         self.defaulted.remove(&node);
         self.adopted.remove(&node);
+        self.dimmed.remove(&node);
         self.themes.system_targets.remove(&ThemeTarget::Node(node));
         if let Some(scope) = self.style_scopes.remove(&node) {
             self.dispose.push(scope);
@@ -302,7 +306,9 @@ fn is_host_op(inner: &CoreInner, op: &Op) -> bool {
             composite(id) || style.has_tokens() || inner.composite.style_scopes.contains_key(id)
         }
         Op::Focus { id } | Op::SetText { id, .. } => composite(id),
-        Op::SetProp { id, .. } => inner.composite.defaulted.contains_key(id),
+        Op::SetProp { id, .. } => {
+            inner.composite.defaulted.contains_key(id) || inner.composite.dimmed.contains_key(id)
+        }
         _ => false,
     }
 }
@@ -358,7 +364,9 @@ pub(crate) fn apply_op(rc: &Rc<RefCell<CoreInner>>, op: Op) -> Result<(), OpErro
                     expand_attached(rc);
                     // Into an adopted subtree: the defaults around it reach
                     // the new nodes (and may move to a new first control).
-                    readopt_around(&mut rc.borrow_mut(), child);
+                    let mut inner = rc.borrow_mut();
+                    readopt_around(&mut inner, child);
+                    redim(&mut inner, child);
                     Ok(())
                 }
             };
@@ -449,7 +457,14 @@ pub(crate) fn apply_op(rc: &Rc<RefCell<CoreInner>>, op: Op) -> Result<(), OpErro
             if let Some(kinds) = inner.composite.defaulted.get_mut(&id) {
                 kinds.remove(&discriminant(&prop));
             }
-            inner.tree.apply_client_op(Op::SetProp { id, prop })
+            let color = matches!(prop, Prop::TextColor(_));
+            inner.tree.apply_client_op(Op::SetProp { id, prop })?;
+            // A new colour of the client's own, for when its section is
+            // enabled again.
+            if color && inner.composite.dimmed.remove(&id).is_some() {
+                redim(&mut inner, id);
+            }
+            Ok(())
         }
         Op::Focus { id } => focus(rc, id),
         Op::SetText { id, text, seq } => set_text(rc, id, text, seq),
@@ -1137,6 +1152,7 @@ pub(crate) fn adopt(
         crate::runtime::focus::bind(rc, widget, Some(handle));
     }
     adopt_defaults(rc, &adopt);
+    redim(&mut rc.borrow_mut(), id);
     crate::runtime::context::release_parked(rc);
     expand_attached(rc);
 }
@@ -1146,6 +1162,9 @@ pub(crate) struct Adopted {
     defaults: Vec<AdoptDefault>,
     /// The description's latest text, kept by its effect.
     help: Rc<RefCell<Option<String>>>,
+    /// The latest [`AdoptDefault::Dim`] colour, kept by the same effect;
+    /// `None` without that default.
+    dim: Option<Rc<Cell<Option<ColorValue>>>>,
 }
 
 /// Give an adopted node's subtree the defaults of the components around
@@ -1156,6 +1175,10 @@ pub(crate) struct Adopted {
 pub(crate) fn adopt_defaults(rc: &Rc<RefCell<CoreInner>>, adopt: &AdoptView) {
     let root = adopt.id;
     let help = Rc::new(RefCell::new(None));
+    let dim = adopt.defaults.iter().find_map(|d| match d {
+        AdoptDefault::Dim(color) => Some((color.clone(), Rc::new(Cell::new(None)))),
+        _ => None,
+    });
     {
         let mut inner = rc.borrow_mut();
         if adopt.defaults.is_empty() && !inner.composite.adopted.contains_key(&root) {
@@ -1166,6 +1189,7 @@ pub(crate) fn adopt_defaults(rc: &Rc<RefCell<CoreInner>>, adopt: &AdoptView) {
             Adopted {
                 defaults: adopt.defaults.clone(),
                 help: help.clone(),
+                dim: dim.as_ref().map(|(_, latest)| latest.clone()),
             },
         );
     }
@@ -1173,23 +1197,103 @@ pub(crate) fn adopt_defaults(rc: &Rc<RefCell<CoreInner>>, adopt: &AdoptView) {
         AdoptDefault::Description(text) => Some(text.clone()),
         _ => None,
     });
-    let Some(text) = description else {
+    if description.is_none() && dim.is_none() {
         let mut inner = rc.borrow_mut();
         reapply_defaults(&mut inner, root);
+        redim(&mut inner, root);
         if adopt.defaults.is_empty() {
             inner.composite.adopted.remove(&root);
         }
         return;
-    };
+    }
     let weak = Rc::downgrade(rc);
     effect(move || {
-        *help.borrow_mut() = Some(text());
+        *help.borrow_mut() = description.as_ref().map(|text| text());
+        if let Some((color, latest)) = &dim {
+            latest.set(color());
+        }
         let Some(rc) = weak.upgrade() else { return };
         let Ok(mut inner) = rc.try_borrow_mut() else {
             return;
         };
         reapply_defaults(&mut inner, root);
+        redim(&mut inner, root);
     });
+}
+
+/// Draw the client's own texts in `id`'s subtree in the colour of the
+/// disabled section around each, and give the others their own colour
+/// back. A control's subtree is left alone: it draws its own state.
+fn redim(inner: &mut CoreInner, id: NodeId) {
+    if inner.composite.dimmed.is_empty() && dim_around(inner, id).is_none() {
+        return; // a section further in has seen to its own
+    }
+    let Ok(key) = inner.tree.key(id) else {
+        return;
+    };
+    let mut stack = vec![key];
+    while let Some(key) = stack.pop() {
+        let node = &inner.tree.nodes[key];
+        if is_control(node.kind) {
+            continue;
+        }
+        stack.extend(node.children.iter().copied());
+        // What a composite rendered follows its own component.
+        if node.kind != crate::view::ElementKind::Label || node.id.0 >= NodeId::RESERVED {
+            continue;
+        }
+        let id = node.id;
+        match dim_around(inner, id) {
+            Some(color) => {
+                let node = &inner.tree.nodes[key];
+                let own = node
+                    .applied_props
+                    .iter()
+                    .find(|p| matches!(p, Prop::TextColor(_)))
+                    .cloned()
+                    .unwrap_or(Prop::TextColor(None));
+                inner.composite.dimmed.entry(id).or_insert(own);
+                inner.tree.set_prop(key, Prop::TextColor(Some(color)));
+            }
+            None => {
+                if let Some(own) = inner.composite.dimmed.remove(&id) {
+                    inner.tree.set_prop(key, own);
+                }
+            }
+        }
+    }
+}
+
+/// The colour the nearest section around client node `id` draws its text
+/// in now: up through its parents and the composites whose slots hold
+/// them, to the row that adopted it. A form (or a part of one) on the way
+/// ends the search: its text is its own.
+fn dim_around(inner: &CoreInner, id: NodeId) -> Option<ColorValue> {
+    let mut key = inner.tree.key(id).ok()?;
+    loop {
+        let node = &inner.tree.nodes[key];
+        if let Some(dim) = inner
+            .composite
+            .adopted
+            .get(&node.id)
+            .and_then(|a| a.dim.as_ref())
+        {
+            return dim.get();
+        }
+        let form_part = inner.composite.composites.get(&node.id).is_some_and(|c| {
+            matches!(
+                c.spec.name,
+                "Form" | "Section" | "Field" | "LabeledContent" | "NavigableRow"
+            )
+        });
+        if form_part {
+            return None;
+        }
+        key = match node.slot_owner {
+            Some(owner) => inner.tree.key(owner).ok()?,
+            None => node.parent?,
+        };
+    }
 }
 
 /// Re-apply the defaults of every adopted root around `id` (outermost
@@ -1238,6 +1342,8 @@ fn reapply_defaults(inner: &mut CoreInner, root: NodeId) {
                     wanted.push((control, Prop::AccessibilityHelp(text.clone())));
                 }
             }
+            // The texts, not the control: see `redim`.
+            AdoptDefault::Dim(_) => {}
             AdoptDefault::ControlSize(size) => {
                 for sized in sized_controls(inner, key) {
                     wanted.push((sized, Prop::ControlSize(*size)));
