@@ -6,8 +6,7 @@
 //! * **The bytes drawn are the bytes checked.** Fontconfig adds files, and
 //!   an app's own file can change after the registry read it, so every face
 //!   is added from a copy of the registry's bytes in a directory only this
-//!   user can write ([`storage`]). Copies are named by content, so runs
-//!   share them, and compared with the bytes before use.
+//!   user can write, which goes with the process ([`super::font_copies`]).
 //! * **A name selects exactly one face.** Each face gets a fontconfig
 //!   family of its own, so neither another weight nor an installed font of
 //!   the same name can be drawn in its place; the weight Pango is asked for
@@ -19,13 +18,11 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, CString};
-use std::hash::{Hash, Hasher};
-use std::io::{self, Write};
 use std::os::raw::{c_char, c_int, c_void};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+use super::font_copies::{storage, store};
 use aluminium_core::fonts::{
     all_faces, current_ids, generation, select_face, FamilyId, FontFace, Instances,
 };
@@ -78,10 +75,6 @@ extern "C" {
 #[link(name = "pangocairo-1.0")]
 extern "C" {
     fn pango_cairo_font_map_get_default() -> *mut c_void;
-}
-
-extern "C" {
-    fn geteuid() -> u32;
 }
 
 /// What Pango is asked for to draw a registered family.
@@ -341,73 +334,6 @@ fn fc_font_map() -> Option<*mut c_void> {
     }
 }
 
-/// The directory for the copies: the session's runtime directory, else the
-/// user's cache.
-fn storage() -> Option<PathBuf> {
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute());
-    let cache = gtk4::glib::user_cache_dir();
-    runtime
-        .into_iter()
-        .chain([cache])
-        .map(|base| base.join("aluminium-fonts"))
-        .find(|dir| private_dir(dir).is_ok())
-}
-
-/// Make `dir`, or see that it is one that only this user can write.
-fn private_dir(dir: &Path) -> io::Result<()> {
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)?;
-    // Not through a link: it could lead anywhere.
-    let found = std::fs::symlink_metadata(dir)?;
-    // SAFETY: a plain getter.
-    if !found.is_dir() || found.uid() != unsafe { geteuid() } {
-        return Err(io::ErrorKind::PermissionDenied.into());
-    }
-    if found.permissions().mode() & 0o077 != 0 {
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
-    }
-    Ok(())
-}
-
-/// The file in `dir` that holds exactly `data`, written unless it is there.
-fn store(dir: &Path, data: &[u8]) -> io::Result<PathBuf> {
-    let hash = |salt: u8| {
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        (salt, data).hash(&mut hasher);
-        hasher.finish()
-    };
-    let path = dir.join(format!("{:016x}{:016x}.ttf", hash(0), hash(1)));
-    let holds_it = || -> io::Result<bool> {
-        let regular = std::fs::symlink_metadata(&path)?.is_file();
-        Ok(regular && std::fs::read(&path)? == data)
-    };
-    if !matches!(holds_it(), Ok(true)) {
-        // Written beside, then renamed: another process reading the same
-        // font never sees half a file.
-        let partial = path.with_extension(format!("{}.part", std::process::id()));
-        let _ = std::fs::remove_file(&partial);
-        let written = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&partial)
-            .and_then(|mut file| file.write_all(data))
-            .and_then(|()| std::fs::rename(&partial, &path));
-        if let Err(err) = written {
-            let _ = std::fs::remove_file(&partial);
-            return Err(err);
-        }
-        if !holds_it()? {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-    }
-    Ok(path)
-}
-
 /// Sizes by style and text, each with its style's family: a registration
 /// changes what one family measures, not the others.
 #[derive(Default)]
@@ -447,24 +373,10 @@ impl<V: Copy> SizeCache<V> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::font_copies::tests::Scratch;
     use super::*;
     use aluminium_core::fonts::{faces, register_font, FontSource};
     use aluminium_core::FontFamily;
-
-    /// A directory of the test's own, removed when it is done.
-    struct Scratch(PathBuf);
-    impl Scratch {
-        fn new(name: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!("alu-{name}-{}", std::process::id()));
-            private_dir(&dir).unwrap();
-            Scratch(dir)
-        }
-    }
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
 
     extern "C" {
         fn FcConfigCreate() -> *mut c_void;
@@ -523,39 +435,6 @@ mod tests {
         assert_eq!(names(config), expected);
         // SAFETY: the configuration is used no more.
         unsafe { FcConfigDestroy(config) };
-    }
-
-    #[test]
-    fn a_stored_copy_is_compared_by_content_not_length() {
-        let dir = Scratch::new("store");
-        let path = store(&dir.0, b"the font").unwrap();
-        assert_eq!(std::fs::read(&path).unwrap(), b"the font");
-        assert_eq!(store(&dir.0, b"the font").unwrap(), path);
-        // Of the same length, and not the font.
-        std::fs::write(&path, b"no font!").unwrap();
-        assert_eq!(store(&dir.0, b"the font").unwrap(), path);
-        assert_eq!(std::fs::read(&path).unwrap(), b"the font");
-        assert_ne!(store(&dir.0, b"another!").unwrap(), path);
-        let files = std::fs::read_dir(&dir.0).unwrap().count();
-        assert_eq!(files, 2, "no partial files are left");
-    }
-
-    #[test]
-    fn the_storage_is_private_to_the_user() {
-        let dir = Scratch::new("private");
-        let open = dir.0.join("open");
-        std::fs::create_dir(&open).unwrap();
-        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).unwrap();
-        private_dir(&open).unwrap();
-        let mode = std::fs::metadata(&open).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o700);
-        // A link in its place is refused.
-        let link = dir.0.join("link");
-        std::os::unix::fs::symlink(&open, &link).unwrap();
-        assert!(private_dir(&link).is_err());
-        let file = store(&open, b"the font").unwrap();
-        let mode = std::fs::metadata(file).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600);
     }
 
     #[test]

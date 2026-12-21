@@ -55,6 +55,10 @@ pub const CASES: &[Case] = &[
         "fonts_tabular_figures_give_digits_one_advance",
         tabular_figures_give_digits_one_advance,
     ),
+    (
+        "fonts_copies_go_with_their_process",
+        copies_go_with_their_process,
+    ),
 ];
 
 const SETTLE: Duration = Duration::from_millis(300);
@@ -476,4 +480,63 @@ fn tabular_figures_give_digits_one_advance() {
         .width;
     assert!((headless - width(&tabular, "1")).abs() <= 1.0);
     driver.pump(SETTLE);
+}
+
+/// Set for the child process of [`copies_go_with_their_process`].
+const COPIES_CHILD: &str = "ALUMINIUM_TEST_FONT_COPIES";
+
+/// An app that draws a bundled font removes, as it starts, the copies that
+/// ended processes left in the runtime and in the cache directory, leaves a
+/// running one's alone, and has none of its own left when it has exited.
+fn copies_go_with_their_process() {
+    if let Some(runtime) = std::env::var_os(COPIES_CHILD) {
+        let typable = family("Typable Gtk Copies", &[REGULAR]);
+        let driver = driver(App::new().window(Window::new("Copies", move || {
+            Row::new()
+                .child(Text::new(TEXT).font_family(typable))
+                .into()
+        })));
+        assert!(is_typable(&label(&driver, find_text(&driver, TEXT))));
+        // The test's own, and this process's: a directory and a lock each.
+        assert_eq!(std::fs::read_dir(runtime).unwrap().count(), 4);
+        return;
+    }
+    let scratch = std::env::temp_dir().join(format!("alu-font-copies-{}", std::process::id()));
+    let [runtime, cache] = ["runtime", "cache"].map(|name| scratch.join(name));
+    let [in_runtime, in_cache] = [&runtime, &cache].map(|base| base.join("aluminium-fonts"));
+    // Copies as a process keeps them, here with nobody holding the lock.
+    let plant = |base: &std::path::Path, name: &str| {
+        std::fs::create_dir_all(base.join(name)).unwrap();
+        std::fs::write(base.join(name).join("font.ttf"), REGULAR).unwrap();
+        std::fs::File::create(base.join(format!("{name}.lock"))).unwrap()
+    };
+    drop(plant(&in_runtime, "ended"));
+    drop(plant(&in_cache, "ended"));
+    let running = plant(&in_runtime, "running");
+    running.lock().unwrap();
+    let output = std::process::Command::new(std::env::current_exe().expect("this binary"))
+        .arg("fonts_copies_go_with_their_process")
+        .env(COPIES_CHILD, &in_runtime)
+        .env("XDG_RUNTIME_DIR", &runtime)
+        .env("XDG_CACHE_HOME", &cache)
+        .output()
+        .expect("the child run");
+    let left = |base: &std::path::Path| {
+        let mut names: Vec<_> = std::fs::read_dir(base)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    };
+    let (left_in_runtime, left_in_cache) = (left(&in_runtime), left(&in_cache));
+    let _ = std::fs::remove_dir_all(&scratch);
+    let printed = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && printed.contains("1 passed; 0 failed"),
+        "{printed}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(left_in_runtime, ["running", "running.lock"]);
+    assert!(left_in_cache.is_empty(), "{left_in_cache:?}");
 }
