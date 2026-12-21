@@ -319,7 +319,7 @@ impl Session {
                 window_ids: HashMap::new(),
                 widgets: HashMap::new(),
                 widget_ids: HashMap::new(),
-                fonts: HashMap::new(),
+                fonts: fonts::FontCache::default(),
                 face,
                 timers: HashMap::new(),
                 timer_hwnd: HWND::default(),

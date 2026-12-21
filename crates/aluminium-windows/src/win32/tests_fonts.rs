@@ -1,32 +1,30 @@
 //! Native tests for app-bundled fonts on Win32 (W6-F1): a registered
-//! family's static faces are registered with GDI privately and drawn by
-//! name and weight; an unknown family is the UI face; a registration after
-//! mount switches the label; tabular figures select the Tnum static.
-//!
-//! GDI's private fonts are per process, not per registry family, and the
-//! interim Typable statics all call themselves "Typable Sans" (with
-//! "Typable Sans Medium", "Typable Sans SemiBold" and the same again under
-//! "Typable Sans Tnum"), so every test registers the same files; the
-//! variable font, also "Typable Sans", is left out (GDI draws statics).
+//! family's static faces are installed with GDI privately, one process-wide
+//! installation per file, and GDI draws the outlines of the very file the
+//! weight rule picks; an unknown family is the UI face; a registration
+//! after mount switches the label; a replaced face is removed; tabular
+//! figures select the Tnum static.
 
 use std::cell::Cell;
 use std::rc::Rc;
 
-use aluminium_core::fonts::{register_font, FamilyId, FontSource};
+use aluminium_core::fonts::{faces, register_font, FamilyId, FontSource};
 use aluminium_core::inspect::BackendTestDriver;
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::{
-    Figures, FontFamily, HeuristicMeasurer, TextMeasurer, TextStyle, WidgetKind,
+    Figures, FontFamily, GdiHeuristicMeasurer, TextMeasurer, TextStyle, WidgetKind,
 };
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, DeleteDC, GetObjectW, GetTextFaceW, SelectObject, HGDIOBJ, LOGFONTW,
+    CreateCompatibleDC, DeleteDC, DeleteObject, GetFontData, GetObjectW, GetTextFaceW,
+    SelectObject, HDC, HFONT, HGDIOBJ, LOGFONTW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_GETFONT};
 
+use super::fonts::{installations_of, resolve};
 use super::tests::{nth, serial, start, window, SETTLE};
-use super::text::{ui_font_face, Win32Measurer};
+use super::text::{create_font, ui_font_face, Win32Measurer};
 
 macro_rules! font {
     ($file:literal) => {
@@ -47,12 +45,13 @@ const TNUM: &[u8] = font!("TypableSansTnum-Regular.ttf");
 const TNUM_MEDIUM: &[u8] = font!("TypableSansTnum-Medium.ttf");
 const TNUM_SEMIBOLD: &[u8] = font!("TypableSansTnum-SemiBold.ttf");
 const TNUM_BOLD: &[u8] = font!("TypableSansTnum-Bold.ttf");
+const VARIABLE: &[u8] = font!("TypableSans[wght,opsz,GRAD].ttf");
 
 /// Typable's capitals and figures run wider than Segoe UI's.
 const TEXT: &str = "WAVE 6 BUNDLES TYPABLE 2048";
 
 /// The registry is process-wide: each test registers under a name of its
-/// own (the files are the same; see the module doc).
+/// own.
 fn family(name: &str) -> FontFamily {
     for file in [
         REGULAR,
@@ -74,30 +73,100 @@ fn face_name(face: &[u16]) -> String {
     String::from_utf16_lossy(&face[..len])
 }
 
-/// The font a control draws with: the face it asked GDI for (the LOGFONT)
-/// and the face GDI gave it (`GetTextFaceW`, which names a substitute when
-/// the asked-for face is not installed), and its weight.
-fn drawn(hwnd: HWND) -> (String, String, i32) {
+/// The font GDI draws with.
+struct Drawn {
+    /// The face asked for (the LOGFONT) and the face GDI gave
+    /// (`GetTextFaceW`, which names a substitute when the asked-for face is
+    /// not installed).
+    asked: String,
+    actual: String,
+    weight: i32,
+    /// The font's `glyf` table: the outlines themselves.
+    outlines: Vec<u8>,
+}
+
+impl Drawn {
+    /// GDI draws the outlines of `file`, in the face and at the weight it
+    /// was asked for, so with nothing emboldened.
+    #[track_caller]
+    fn is(&self, file: &[u8], weight: i32) {
+        assert_eq!(self.asked, self.actual);
+        assert_eq!(self.weight, weight);
+        assert!(
+            self.outlines == glyf(file),
+            "{} draws the outlines of another file",
+            self.actual
+        );
+    }
+}
+
+/// The `glyf` table of a font file.
+fn glyf(file: &[u8]) -> &[u8] {
+    let be = |at: usize, n: usize| {
+        file[at..at + n]
+            .iter()
+            .fold(0usize, |v, &b| v << 8 | usize::from(b))
+    };
+    (0..be(4, 2))
+        .map(|i| 12 + i * 16)
+        .find(|&at| &file[at..at + 4] == b"glyf")
+        .map(|at| &file[be(at + 8, 4)..][..be(at + 12, 4)])
+        .expect("a glyf table")
+}
+
+/// The font the control `hwnd` draws with.
+fn drawn(hwnd: HWND) -> Drawn {
+    // SAFETY: a live control.
+    let font = unsafe { SendMessageW(hwnd, WM_GETFONT, Some(WPARAM(0)), Some(LPARAM(0))) };
+    drawn_with(HFONT(font.0 as *mut _))
+}
+
+fn drawn_with(font: HFONT) -> Drawn {
+    let font = HGDIOBJ(font.0);
     let mut lf = LOGFONTW::default();
     let mut actual = [0u16; 32];
-    // SAFETY: a live control and its font; a temporary memory DC, deleted
-    // below, with the previous font restored first.
+    // SAFETY: a live font; a temporary memory DC, deleted below, with the
+    // previous font restored first.
     unsafe {
-        let font = SendMessageW(hwnd, WM_GETFONT, Some(WPARAM(0)), Some(LPARAM(0)));
-        let font = HGDIOBJ(font.0 as *mut _);
         let n = GetObjectW(
             font,
             std::mem::size_of_val(&lf) as i32,
             Some(&mut lf as *mut _ as *mut std::ffi::c_void),
         );
-        assert!(n > 0, "the control has no font");
-        let hdc = CreateCompatibleDC(None);
+        assert!(n > 0, "no font");
+        let hdc: HDC = CreateCompatibleDC(None);
         let prev = SelectObject(hdc, font);
         GetTextFaceW(hdc, Some(&mut actual));
+        let tag = u32::from_le_bytes(*b"glyf");
+        let len = GetFontData(hdc, tag, 0, None, 0);
+        let mut outlines = vec![0u8; if len == u32::MAX { 0 } else { len as usize }];
+        GetFontData(hdc, tag, 0, Some(outlines.as_mut_ptr().cast()), len);
         SelectObject(hdc, prev);
         let _ = DeleteDC(hdc);
+        Drawn {
+            asked: face_name(&lf.lfFaceName),
+            actual: face_name(&actual),
+            weight: lf.lfWeight,
+            outlines,
+        }
     }
-    (face_name(&lf.lfFaceName), face_name(&actual), lf.lfWeight)
+}
+
+/// `file` calling itself weight 400: another file for the regular slot.
+fn as_regular(file: &[u8]) -> Vec<u8> {
+    let mut file = file.to_vec();
+    let be = |at: usize, n: usize| {
+        file[at..at + n]
+            .iter()
+            .fold(0usize, |v, &b| v << 8 | usize::from(b))
+    };
+    let os2 = (0..be(4, 2))
+        .map(|i| 12 + i * 16)
+        .find(|&at| &file[at..at + 4] == b"OS/2")
+        .map(|at| be(at + 8, 4))
+        .expect("an OS/2 table");
+    file[os2 + 4..os2 + 6].copy_from_slice(&400u16.to_be_bytes());
+    file
 }
 
 fn measurer() -> Win32Measurer {
@@ -128,7 +197,7 @@ fn a_registered_family_draws_in_its_static_faces() {
                     .weight(FontWeight::SEMIBOLD),
             )
             .child(Text::new("Bold").font_family(typable).bold())
-            // No static at 650: the nearest (CSS rules) is Bold.
+            // No static at 650: heavier first, so Bold.
             .child(
                 Text::new("Between")
                     .font_family(typable)
@@ -142,19 +211,10 @@ fn a_registered_family_draws_in_its_static_faces() {
             .into()
     }));
     let label = |n| driver.hwnd(nth(&driver, WidgetKind::Label, n)).unwrap();
-    let faces: Vec<_> = (0..4).map(|n| drawn(label(n))).collect();
-    let typable_sans = |w| ("Typable Sans".to_string(), "Typable Sans".to_string(), w);
-    assert_eq!(faces[0], typable_sans(400));
-    assert_eq!(
-        faces[1],
-        (
-            "Typable Sans SemiBold".to_string(),
-            "Typable Sans SemiBold".to_string(),
-            600
-        )
-    );
-    assert_eq!(faces[2], typable_sans(700));
-    assert_eq!(faces[3], typable_sans(700));
+    drawn(label(0)).is(REGULAR, 400);
+    drawn(label(1)).is(SEMIBOLD, 600);
+    drawn(label(2)).is(BOLD, 700);
+    drawn(label(3)).is(BOLD, 700);
 
     // The measurer measures in the same face, so the frame holds the text:
     // the frames differ by what the measurer says the faces differ by.
@@ -180,44 +240,150 @@ fn a_registered_family_draws_in_its_static_faces() {
     );
 }
 
-/// GDI's advances are hinted to whole pixels and the headless measurer's
-/// are not, so they agree within 3 pt and 5% wide (hinting moves small
-/// sizes most: 4% at 11 pt). Heights differ by the
-/// font: GDI's line is the face's usWinAscent + usWinDescent (1.6 em in
-/// the interim build), the headless measurer's, like Core Text's and
-/// Pango's, its typographic line (1.25 em). Layout follows the native
-/// measurer, so what is drawn fits; F2 is to give the Windows metrics the
-/// typographic line.
+/// The headless measurer for Windows adds up what GDI does: static faces
+/// (a variable one at its default), whole-pixel advances without kerning,
+/// lines of the Windows metrics. So they agree to the pixel or two that
+/// hinting moves, in height exactly.
 #[test]
 fn headless_and_gdi_agree_on_a_registered_family() {
     let _serial = serial();
-    let typable = family("Typable Win Agree");
+    let statics = family("Typable Win Agree");
+    let variable = register_font("Typable Win Variable", FontSource::bytes(VARIABLE)).unwrap();
     let gdi = measurer();
-    for size in [11.0, 13.0, 17.0, 28.0] {
-        for text in [
-            TEXT,
-            "AVATAR Toyota WAVE",
-            "Typable Sans 0123456789",
-            "The quick brown fox jumps over the lazy dog.",
-        ] {
-            for bold in [false, true] {
-                let style = TextStyle::new(size).bold(bold).family(typable);
-                let headless = HeuristicMeasurer.measure(text, &style, None);
-                let native = gdi.measure(text, &style, None);
-                let tolerance = 3.0f32.max(native.width * 0.05);
-                assert!(
-                    (headless.width - native.width).abs() <= tolerance,
-                    "{text:?} at {size} bold {bold}: headless {headless:?}, GDI {native:?}"
-                );
-                let win_line = (size * 1.6).ceil();
-                assert!(
-                    (native.height - win_line).abs() <= 1.0,
-                    "{text:?} at {size}: GDI line {} (usWin metrics {win_line})",
-                    native.height
-                );
+    let mut worst = (0.0f32, String::new());
+    for (family, weights) in [
+        (statics, &[400, 500, 600, 700, 900][..]),
+        (FontFamily::Named(variable), &[100, 400, 600, 900][..]),
+    ] {
+        for size in [11.0, 13.0, 14.0, 17.0, 28.0] {
+            for text in [
+                TEXT,
+                "AVATAR Toyota WAVE",
+                "Typable Sans 0123456789",
+                "The quick brown fox jumps over the lazy dog.",
+            ] {
+                for &weight in weights {
+                    let style = TextStyle::new(size)
+                        .weight(FontWeight(weight))
+                        .family(family);
+                    let headless = GdiHeuristicMeasurer.measure(text, &style, None);
+                    let native = gdi.measure(text, &style, None);
+                    let off = (headless.width - native.width).abs();
+                    let what = format!(
+                        "{text:?} at {size}, weight {weight}: headless {headless:?}, GDI {native:?}"
+                    );
+                    assert_eq!(headless.height, native.height, "{what}");
+                    assert!(off <= 1.0f32.max(native.width * 0.01), "{what}");
+                    if off > worst.0 {
+                        worst = (off, what);
+                    }
+                }
             }
         }
     }
+    println!("furthest apart: {} px, {}", worst.0, worst.1);
+}
+
+/// A family of one variable font is drawn in its default instance: GDI is
+/// given the font without what makes it variable, whose named instances it
+/// would list as families of their own.
+#[test]
+fn a_variable_face_is_drawn_at_its_default() {
+    let _serial = serial();
+    let id = register_font("Typable Win Only Variable", FontSource::bytes(VARIABLE)).unwrap();
+    let driver = start(window(move || {
+        Text::new(TEXT)
+            .font_family(FontFamily::Named(id))
+            .bold()
+            .into()
+    }));
+    drawn(driver.hwnd(nth(&driver, WidgetKind::Label, 0)).unwrap()).is(VARIABLE, 400);
+}
+
+/// One installation of a file serves every UI thread and family; it goes
+/// when the last user does.
+#[test]
+fn a_file_is_installed_once_for_all_threads_and_let_go_after_the_last() {
+    let _serial = serial();
+    // A file of this test's own, which nothing else installs.
+    let mut file = REGULAR.to_vec();
+    file.extend_from_slice(b"installed once");
+    let file = &file[..];
+    let families = ["Typable Win Shared", "Typable Win Shared Too"]
+        .map(|name| FontFamily::Named(register_font(name, FontSource::bytes(file)).unwrap()));
+    assert_eq!(installations_of(file), 0, "installed when first drawn");
+    let style = |family| TextStyle::new(13.0).family(family);
+    let first = measurer();
+    first.measure(TEXT, &style(families[0]), None);
+    first.measure(TEXT, &style(families[1]), None);
+    assert_eq!(installations_of(file), 1);
+    let name = || {
+        resolve(families[0], 400, Figures::Proportional)
+            .unwrap()
+            .face
+    };
+    let here = name();
+    std::thread::scope(|threads| {
+        for _ in 0..2 {
+            threads.spawn(|| {
+                let own = measurer();
+                assert_eq!(
+                    own.measure(TEXT, &style(families[0]), None),
+                    GdiHeuristicMeasurer.measure(TEXT, &style(families[0]), None)
+                );
+                assert_eq!(name(), here, "the same installation");
+                assert_eq!(installations_of(file), 1);
+            });
+        }
+    });
+    // The other threads' fonts are gone; this one's still draw.
+    assert_eq!(installations_of(file), 1);
+    let font = create_font(&here, 13.0, 400, 96);
+    drawn_with(font).is(file, 400);
+    drop(first);
+    assert_eq!(installations_of(file), 0);
+    // GDI does not know the name any more.
+    let after = create_font(&here, 13.0, 400, 96);
+    let gone = drawn_with(after);
+    assert_ne!(gone.asked, gone.actual);
+    // SAFETY: fonts made above, selected nowhere.
+    unsafe {
+        let _ = DeleteObject(font.into());
+        let _ = DeleteObject(after.into());
+    }
+}
+
+/// Another file for the same slot: the label on screen switches to it, the
+/// old face is removed from GDI, and its bytes are freed.
+#[test]
+fn a_replaced_face_is_drawn_no_more() {
+    let _serial = serial();
+    let mut old = REGULAR.to_vec();
+    old.extend_from_slice(b"to be replaced");
+    let new = as_regular(BOLD);
+    let id = register_font("Typable Win Swapped", FontSource::bytes(&old)).unwrap();
+    let mut driver = start(window(move || {
+        Row::new()
+            .child(Text::new(TEXT).font_family(FontFamily::Named(id)))
+            .into()
+    }));
+    let label = nth(&driver, WidgetKind::Label, 0);
+    let before = driver.snapshot(label).unwrap().frame.width;
+    let first = drawn(driver.hwnd(label).unwrap());
+    first.is(&old, 400);
+    assert_eq!(installations_of(&old), 1);
+    let bytes = std::sync::Arc::downgrade(faces(id)[0].data());
+
+    register_font("Typable Win Swapped", FontSource::bytes(&new)).unwrap();
+    let batch = driver.core().flush();
+    driver.apply_mutations(batch).unwrap();
+    driver.pump(SETTLE);
+
+    drawn(driver.hwnd(label).unwrap()).is(&new, 400);
+    let after = driver.snapshot(label).unwrap().frame.width;
+    assert!(after > before + 2.0, "{before} wide, then {after}");
+    assert_eq!(installations_of(&old), 0, "the old face is still installed");
+    assert!(bytes.upgrade().is_none(), "the old bytes are still held");
 }
 
 #[test]
@@ -225,9 +391,9 @@ fn an_unknown_family_draws_and_measures_in_the_ui_face() {
     let _serial = serial();
     let unknown = FontFamily::named("Nobody Registered Win Sans");
     let driver = start(window(move || Text::new(TEXT).font_family(unknown).into()));
-    let (asked, _, weight) = drawn(driver.hwnd(nth(&driver, WidgetKind::Label, 0)).unwrap());
-    assert_eq!(asked, face_name(&ui_font_face()));
-    assert_eq!(weight, 400);
+    let label = drawn(driver.hwnd(nth(&driver, WidgetKind::Label, 0)).unwrap());
+    assert_eq!(label.asked, face_name(&ui_font_face()));
+    assert_eq!(label.weight, 400);
     let gdi = measurer();
     let style = |family| TextStyle::new(13.0).family(family);
     assert_eq!(
@@ -247,7 +413,7 @@ fn registering_after_mount_switches_the_font_and_re_lays_out() {
     let id = nth(&driver, WidgetKind::Label, 0);
     let before = driver.snapshot(id).unwrap().frame.width;
     assert_eq!(
-        drawn(driver.hwnd(id).unwrap()).0,
+        drawn(driver.hwnd(id).unwrap()).asked,
         face_name(&ui_font_face())
     );
 
@@ -256,11 +422,7 @@ fn registering_after_mount_switches_the_font_and_re_lays_out() {
     driver.apply_mutations(batch).unwrap();
     driver.pump(SETTLE);
 
-    let (asked, actual, _) = drawn(driver.hwnd(id).unwrap());
-    assert_eq!(
-        (asked.as_str(), actual.as_str()),
-        ("Typable Sans", "Typable Sans")
-    );
+    drawn(driver.hwnd(id).unwrap()).is(REGULAR, 400);
     let after = driver.snapshot(id).unwrap().frame.width;
     assert!(
         (after - before).abs() > 2.0,
@@ -297,11 +459,10 @@ fn tabular_figures_select_the_tnum_static() {
             .into()
     }));
     let label = |n| driver.hwnd(nth(&driver, WidgetKind::Label, n)).unwrap();
-    let face = |name: &str, weight| (name.to_string(), name.to_string(), weight);
-    assert_eq!(drawn(label(0)), face("Typable Sans Tnum", 400));
-    assert_eq!(drawn(label(1)), face("Typable Sans", 400));
-    assert_eq!(drawn(label(2)), face("Typable Sans Tnum Medium", 500));
-    assert_eq!(drawn(label(3)), face("Typable Sans Tnum", 700));
+    drawn(label(0)).is(TNUM, 400);
+    drawn(label(1)).is(REGULAR, 400);
+    drawn(label(2)).is(TNUM_MEDIUM, 500);
+    drawn(label(3)).is(TNUM_BOLD, 700);
 
     let gdi = measurer();
     for weight in [400, 500, 600, 700] {

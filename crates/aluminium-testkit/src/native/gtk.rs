@@ -1173,16 +1173,47 @@ mod tests {
         assert_eq!(menu_items(&lines), ["Copy", "Share ▸", "Rename"]);
     }
 
+    /// Run `test` on the one thread that owns GTK in this process, and
+    /// return once it is done, with its panic if it had one. GTK belongs to
+    /// the thread that initialises it first, and the test harness gives
+    /// each test a thread of its own: a second `gtk4::init()` elsewhere
+    /// panics or, at the same moment as the first, aborts the process.
+    /// Skipped, with a note, without a display.
+    fn on_gtk_thread(test: impl FnOnce() + Send + 'static) {
+        type Job = Box<dyn FnOnce() + Send>;
+        static JOBS: std::sync::OnceLock<std::sync::mpsc::Sender<Job>> = std::sync::OnceLock::new();
+        let jobs = JOBS.get_or_init(|| {
+            let (jobs, queue) = std::sync::mpsc::channel::<Job>();
+            std::thread::spawn(move || queue.into_iter().for_each(|job| job()));
+            jobs
+        });
+        let (done, finished) = std::sync::mpsc::channel();
+        let job = move || {
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                if gtk4::init().is_err() {
+                    eprintln!("no display: skipped");
+                    return;
+                }
+                test();
+            }));
+            let _ = done.send(outcome);
+        };
+        jobs.send(Box::new(job)).expect("the GTK thread runs");
+        if let Err(panic) = finished.recv().expect("the test ran") {
+            std::panic::resume_unwind(panic);
+        }
+    }
+
     /// A tall child of a scroll view inside another: shown only when what
     /// the inner one shows of it is also inside what the outer one shows,
     /// not when it overlaps each on its own. Needs a display; skipped
     /// without one.
     #[test]
     fn a_widget_in_nested_scroll_views_shows_only_through_both() {
-        if gtk4::init().is_err() {
-            eprintln!("no display: skipped");
-            return;
-        }
+        on_gtk_thread(nested_scroll_views);
+    }
+
+    fn nested_scroll_views() {
         // The outer view shows 0..200; the inner one is 100 high, `gap`
         // below the outer content's top; the child is 1200 high, scrolled
         // 500 into the inner view.
@@ -1233,10 +1264,10 @@ mod tests {
     /// stands in for the canvas. Needs a display; skipped without one.
     #[test]
     fn the_root_canvas_is_found_under_a_menu_bar_box() {
-        if gtk4::init().is_err() {
-            eprintln!("no display: skipped");
-            return;
-        }
+        on_gtk_thread(root_canvas_under_a_menu_bar_box);
+    }
+
+    fn root_canvas_under_a_menu_bar_box() {
         let canvas = gtk4::DrawingArea::new();
         let menu_bar = gtk4::Label::new(Some("menu"));
         let layout = gtk4::Box::new(gtk4::Orientation::Vertical, 0);

@@ -16,7 +16,7 @@ use aluminium_core::{AluError, UiCore};
 use crate::skipped::SkippedWidgets;
 
 use windows::Win32::Foundation::{HINSTANCE, HWND};
-use windows::Win32::Graphics::Gdi::{DeleteObject, HBITMAP, HBRUSH, HFONT};
+use windows::Win32::Graphics::Gdi::{DeleteObject, HBITMAP, HBRUSH};
 use windows::Win32::Graphics::Imaging::IWICImagingFactory;
 use windows::Win32::UI::Accessibility::IAccPropServices;
 
@@ -306,12 +306,6 @@ impl Default for ThemedState {
     }
 }
 
-/// Fonts keyed by (size in points as `f32` bits, weight, dpi, face name),
-/// each with its line height (`tmHeight`) in pixels. The face is the UI
-/// face or a registered family's (`fonts::resolve`), so a family that
-/// gains a face after mount resolves to a new entry.
-pub(super) type FontCache = HashMap<(u32, u16, u32, [u16; 32]), (HFONT, i32)>;
-
 /// Mutable maps behind the shared controller.
 pub(super) struct State {
     pub(super) windows: HashMap<u32, WindowData>,
@@ -320,9 +314,9 @@ pub(super) struct State {
     pub(super) widgets: HashMap<u64, WidgetData>,
     /// HWND -> WidgetId reverse lookup.
     pub(super) widget_ids: HashMap<isize, WidgetId>,
-    /// Control fonts cached by (size bits, bold, dpi), each with its line
-    /// height (`tmHeight`) in pixels.
-    pub(super) fonts: FontCache,
+    /// The controls' fonts, deleted when the state drops: any control that
+    /// used them is destroyed by then.
+    pub(super) fonts: super::fonts::FontCache,
     /// UI font face name (NUL-terminated, from NONCLIENTMETRICSW).
     pub(super) face: [u16; 32],
     pub(super) timers: HashMap<u64, HWND>,
@@ -398,15 +392,6 @@ impl Drop for State {
                 // them is gone.
                 unsafe {
                     let _ = DeleteObject(brush.into());
-                }
-            }
-        }
-        for (font, _) in self.fonts.values() {
-            if !font.0.is_null() {
-                // SAFETY: cache-owned fonts; any control that used them is
-                // already destroyed by the time the state drops.
-                unsafe {
-                    let _ = DeleteObject((*font).into());
                 }
             }
         }

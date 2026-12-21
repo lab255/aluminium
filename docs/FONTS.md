@@ -30,7 +30,8 @@ App::new()
 
 * `FontSource::bytes` takes the file's contents (compile it in with
   `include_bytes!` and the app needs nothing installed). `FontSource::path`
-  reads a file when it is registered.
+  reads a file when it is registered; what becomes of the file later makes
+  no difference.
 * `App::font` reports a file it cannot register on standard error and goes
   on: the family draws in the system font. To handle the error yourself,
   call `aluminium::fonts::register_font(family, source)`, which returns a
@@ -38,8 +39,15 @@ App::new()
 * Registration is process-wide and can happen at any time, before or after
   windows open. Text already using the family is measured and laid out
   again, and its widgets switch font, at the next update.
-* Registering the same file twice under the same family does nothing the
-  second time.
+* The whole file is checked before anything is registered. A damaged one
+  (tables cut short, counts that do not fit, axis bounds out of order) is
+  `FontError::Malformed` and changes nothing.
+* **The last registration wins.** A family has one face for each slot: a
+  weight (of a variable font, its weight range), upright or italic, and
+  proportional or tabular figures. Another file for the same slot replaces
+  the face there: its bytes are freed, and text drawn in it is drawn and
+  laid out again in the new one. Registering the same file again does
+  nothing.
 * The family's name is matched without regard to case or surrounding
   spaces. It is the app's own name for the family, not necessarily the
   name inside the file.
@@ -65,11 +73,30 @@ source).figures(Figures::Tabular)` marks a face as having tabular digits
 
 ### Weights
 
-A text style's weight picks a face by CSS's rules: the exact weight if a
-face has it, else the nearest in the direction CSS prescribes (lighter
-below 400, heavier above 500, 400 and 500 trying each other first). On
-Core Text and Pango a variable face whose `wght` axis spans the weight is
-used first, at exactly that weight.
+A text style's weight picks a face by CSS's font-matching rule, on every
+backend and headless alike:
+
+1. the exact weight, if a face has it;
+2. for 400 to 500: the next heavier up to 500, then lighter ones, nearest
+   first, then heavier than 500;
+3. below 400: lighter, nearest first, then heavier;
+4. above 500: heavier, nearest first, then lighter.
+
+So 600 in a family of 400, 500 and 700 is Bold, though 500 is as near. A
+face is drawn as it is: no backend thickens it to make up for a missing
+weight.
+
+On Core Text and Pango a variable face matches every weight its `wght`
+axis spans, is drawn at exactly that weight, and comes before a static
+face that matches as well. Its optical size axis (`opsz`), if it has one,
+follows the text size in points, as in CSS (`font-optical-sizing: auto`);
+its other axes stay at their defaults.
+
+### Italic
+
+Text has no italic style yet, so an italic file can be registered but is
+never drawn: upright text must not come out slanted. A family whose only
+faces are italic draws in the system font, and a debug build says so once.
 
 ### Tabular figures
 
@@ -83,7 +110,7 @@ family's **tabular static** instead (see below).
 Typable Sans has both: the `tnum` feature in every face, and a tabular
 static for each weight (`TypableSansTnum-*.ttf`, family "Typable Sans Tnum").
 Register both kinds under one family name and `Figures::Tabular` works on
-every platform. Headless measures as Windows does, with the tabular static.
+every platform.
 
 ## Fallback
 
@@ -101,42 +128,50 @@ at a fixed fallback advance.
 ## Measuring
 
 Layout measures text with the backend's measurer, in the same face the
-widget draws, so frames hold their text exactly. The headless measurer
-reads the face's own advances and GPOS pair kerning, and its line height
-from its metrics (`hhea`, or `OS/2` typographic metrics when the face
-asks for them), so headless layout follows the font too. Natively the two
-agree within about a point (macOS and GTK: 1 pt or 1%, tested at 11, 13,
-17 and 28 pt).
+widget draws, so frames hold their text exactly. The headless measurers
+read the same file, and add up what the platform's text stack does:
+
+| Measurer | Stands in for | Advances | Kerning | Line height |
+|---|---|---|---|---|
+| `HeuristicMeasurer` | Core Text, Pango | the instance's own, at the text's weight and optical size (`HVAR`, else `gvar`); `tnum` for tabular figures | GPOS pairs, with their variations | `hhea`, or `OS/2` typographic metrics when the face asks for them |
+| `GdiHeuristicMeasurer` | GDI at 100% scale | a static face's, each rounded to whole pixels; the tabular static for tabular figures | none: GDI does not kern | `OS/2` Windows metrics, ascent and descent each rounded |
+
+`HeadlessUi::with_metrics` uses the second when the metrics' platform is
+Windows; `HeadlessUi::new` and the default metrics use the first on every
+host. Each agrees with its native measurers within 1 pt or 1% in width
+(tested at 11, 13, 17 and 28 pt, static weights, and the variable font at
+100, 400, 600 and 900), and in height within 1 pt (macOS, GTK) or exactly
+(Windows).
 
 ## Backends
 
 | Backend | Registration | Drawing |
 |---|---|---|
-| macOS (AppKit) | Core Text, process scope (`CTFontManagerRegisterFontDescriptors`), the first time the family is drawn. | `NSFont` from the face's descriptor, with the `wght` variation and the `tnum` feature setting. |
-| GTK | fontconfig application fonts (`FcConfigAppFontAddFile`); a face from bytes is written once to a file named by its contents under `$XDG_RUNTIME_DIR/aluminium-fonts` (else the temporary directory). | Pango attributes (family, `wght` variation, `tnum`) and CSS. |
-| Windows (Win32) | GDI, private to the process (`AddFontMemResourceEx`), the first time the family is drawn. | GDI, by the face's legacy family name and weight. |
-| Headless | Nothing to register. | Measures with the face's own metrics (static faces, as GDI). |
+| macOS (AppKit) | Core Text, process scope (`CTFontManagerRegisterFontDescriptors`), the first time the face is drawn; unregistered when it is replaced. | `NSFont` from the face's own descriptor, with the `wght` and `opsz` variations and the `tnum` feature setting. |
+| GTK | fontconfig application fonts (`FcConfigAppFontAddFile`), under a family name of the face's own, the first time the face is drawn; taken out when it is replaced. Fontconfig reads files, so the registered bytes are copied to a directory only the user can use, `$XDG_RUNTIME_DIR/aluminium-fonts` (else the user's cache directory), in a file named by its contents and compared with them before use. | Pango attributes (family, the face's weight, `wght` and `opsz` variations, `tnum`) and CSS. |
+| Windows (Win32) | GDI, private to the process (`AddFontMemResourceEx`), under a family name of the face's own, the first time the face is drawn: once for all UI threads, and removed (`RemoveFontMemResourceEx`) when it is replaced or no UI uses it. | GDI, by that name. |
+| Headless | Nothing to register. | Measures with the face's own metrics ([above](#measuring)). |
 
 ### Windows: static faces only
 
 Every Win32 control draws its text with GDI, which knows static faces
 only. So on Windows:
 
-* A registered family is drawn in its **static** face nearest the weight
-  asked for. Register the static instances you want drawn; a family that
+* A registered family is drawn in the **static** face the
+  [weight rule](#weights) picks. Register the static instances you want drawn; a family that
   has only a variable font is drawn at the variable font's default
   instance.
 * Tabular figures select the family's tabular static (a face whose name has
   the word "Tnum", or one registered with `figures(Figures::Tabular)`).
   Without one, digits stay proportional.
-* GDI names a face by its legacy family name (nameID 1, such as "Typable
-  Sans SemiBold"), at most 31 characters.
+* There is no pair kerning, and advances are whole pixels, as in all text
+  GDI draws.
 * GDI's line height comes from the face's Windows metrics
   (`usWinAscent + usWinDescent`), not its typographic ones. The interim
   Typable build's Windows metrics are taller than its typographic line
   (1.6 em against 1.25 em), so its lines are taller on Windows than on
-  macOS, GTK or the headless measurer. Layout uses the Windows measurer,
-  so nothing is clipped.
+  macOS and GTK. Layout uses the Windows measurer, so nothing is clipped,
+  and headless layout with Windows metrics is as tall.
 
 DirectWrite (variable instances, features, colour fonts) is not used yet.
 
@@ -153,7 +188,8 @@ run({ title: 'App' }, () => Text('Hello').fontFamily('Typable Sans').figures('ta
 
 * `registerFont(family, source, { figures })`: `source` is a path or the
   file's bytes (`Uint8Array`, `ArrayBuffer`). A relative path is relative
-  to the app's entry module, under `alu run`, Node and Bun alike.
+  to the app's entry module, under `alu run`, Node and Bun alike. It is a
+  file path, not a URL: `./Acme#2.ttf` is a file of that name.
 * `fontFamily(name)` takes `'system'`, `'mono'`, `'monoDigits'`, or any
   other name, a registered family (`{ named: 'Mono' }` for a family whose
   name a built-in one would shadow).

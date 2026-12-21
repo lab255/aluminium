@@ -1552,11 +1552,13 @@ pub(super) fn get_font_in(
     dpi: u32,
 ) -> Option<(HFONT, i32)> {
     let mut st = shared.state.borrow_mut();
-    let (face, weight) =
-        super::fonts::resolve(family, weight, figures).unwrap_or((st.face, weight));
+    let resolved = super::fonts::resolve(family, weight, figures);
+    let (face, weight) = resolved
+        .as_ref()
+        .map_or((st.face, weight), |r| (r.face, r.weight));
     let cache_key = (size.to_bits(), weight, dpi, face);
     if let Some(entry) = st.fonts.get(&cache_key) {
-        return Some(*entry);
+        return Some(entry);
     }
     let font = create_font(&face, size, weight, dpi);
     if font.0.is_null() {
@@ -1571,7 +1573,8 @@ pub(super) fn get_font_in(
     unsafe {
         let _ = DeleteDC(hdc);
     }
-    st.fonts.insert(cache_key, (font, line_px));
+    st.fonts
+        .insert(cache_key, font, line_px, resolved.map(|r| r.installed));
     Some((font, line_px))
 }
 

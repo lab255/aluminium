@@ -2,8 +2,10 @@
 //! registered once and named wherever text should use it.
 //!
 //! * `App::font` registers each file under the family's name: its four
-//!   static weights, and the same four with tabular figures. The files are compiled
-//!   into the binary, so the app needs nothing installed.
+//!   static weights, and the same four with tabular figures. This example
+//!   reads them from the repository; an app that ships would compile them
+//!   in, with `FontSource::bytes(include_bytes!("fonts/..."))`, and need
+//!   nothing installed.
 //! * `FontFamily::named("Typable Sans")` selects the family on a label;
 //!   weights pick the nearest face (CSS's rules), and the system font is
 //!   one line away for comparison.
@@ -27,16 +29,17 @@ use aluminium::Figures;
 /// The family the example bundles.
 const TYPABLE: &str = "Typable Sans";
 
-/// The interim build's files, compiled in. The path is from the crate's
-/// manifest so the test kit, which compiles this file in from a crate as
+/// The interim build's files, read when the app starts: the test kit
+/// compiles every example into itself, and should not carry their fonts.
+/// The path is from the crate's manifest, so the test kit, a crate as
 /// deep, finds them too.
 macro_rules! typable {
     ($file:literal) => {
-        FontSource::bytes(include_bytes!(concat!(
+        FontSource::path(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../tests/fonts/typable-sans-interim/",
             $file
-        )))
+        ))
     };
 }
 
