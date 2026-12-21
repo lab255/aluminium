@@ -5,11 +5,12 @@
 
 use super::tags;
 use crate::components::content::{slot_tagged, Slot};
+use crate::components::layout::{GridCollapse, GridColumn};
 use crate::protocol::{
     AlertBehavior, AlertButton, AlertOptions, AlertPresentation, AlertStyle, AlertSuppression,
     ButtonRole, Prop,
 };
-use crate::style::{Align, Justify};
+use crate::style::{Align, Dim, GridCell, Justify};
 use crate::theme::{use_theme, ColorToken, Idiom, Platform, Space, TextRole};
 use crate::view::{
     key_surface, show_overlay, Button, Column, Dismissal, ElementBuilder, OverlayHandle,
@@ -641,11 +642,17 @@ impl Dialog {
         let focus = crate::runtime::FocusHandle::default();
         let focus_after = focus.clone();
         let build = move || -> View {
-            let mut buttons = Row::new().gap(Space::Button).justify(match idiom.platform {
-                Platform::Windows => Justify::Start,
-                _ => Justify::End,
+            // Windows' buttons share the row in equal widths.
+            let equal = idiom.platform == Platform::Windows;
+            let mut buttons = Row::new().gap(Space::Button).justify(if equal {
+                Justify::Start
+            } else {
+                Justify::End
             });
-            for &i in &order {
+            if equal {
+                equal_columns(&mut buttons, order.len());
+            }
+            for (column, &i) in (0_u16..).zip(&order) {
                 let choose = choose.clone();
                 // The cancel action's keyboard binding is the scrim's when
                 // the backend takes roles on surfaces: it comes before any
@@ -659,10 +666,15 @@ impl Dialog {
                 let mut button = Button::new(props.actions[i].title.clone())
                     .role(role)
                     .on_click(move || choose(Some(i)));
-                if idiom.platform == Platform::Windows {
-                    // Equal widths: every button grows from the same basis.
-                    button = button.grow();
-                    button.el_mut().style.flex_basis = crate::style::Dim::Px(0.0);
+                if equal {
+                    button.el_mut().style.semantics_mut().cell = Some(GridCell {
+                        row: 0,
+                        column,
+                        span: 1,
+                        row_span: 1,
+                        justify: None,
+                        behind: false,
+                    });
                 }
                 buttons = buttons.child(slot_tagged(button, tags::DIALOG_BUTTON));
             }
@@ -671,9 +683,15 @@ impl Dialog {
             // and Escape, so the window's default button beneath does not
             // answer them.
             let (choose_return, choose_escape) = (choose.clone(), choose.clone());
+            let mut panel = Surface::new();
+            if equal {
+                // No wider than the window: the buttons give up their one
+                // width before the dialog runs out of it.
+                panel.el_mut().style.max_width = Dim::Percent(100.0); // all of it
+            }
             let panel = slot_tagged(
                 crate::components::content::paint_component(
-                    Surface::new()
+                    panel
                         .focusable(true)
                         .focus_handle(&focus)
                         .on_key_press(move |key, modifiers| {
@@ -759,6 +777,20 @@ impl Dialog {
         *slot.borrow_mut() = Some(handle.clone());
         DialogHandle(handle)
     }
+}
+
+/// Lay `buttons` out in `count` columns of one width. A grid rather than
+/// buttons growing from a basis of nothing: those would ask the panel for
+/// no width, and a dialog with little else in it would be narrower than
+/// its buttons. The columns ask for the widest button's width each, so the
+/// panel always has room for the row; in a window without that room they
+/// give up being equal, then stack ([`GridCollapse::Stack`]).
+fn equal_columns(buttons: &mut Row, count: usize) {
+    let style = &mut buttons.el_mut().style;
+    let grid = style.grid_mut();
+    grid.columns = vec![GridColumn::fill(); count];
+    grid.collapse = GridCollapse::Stack;
+    style.set_row_gap(Space::Button.into());
 }
 
 /// A dialog's buttons: on the panel, or, where the theme gives the footer
