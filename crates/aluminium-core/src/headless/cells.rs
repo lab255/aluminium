@@ -234,9 +234,9 @@ impl HeadlessUi {
     }
 
     /// The user types `text` into cell grid `id`. A read-only grid
-    /// (`CellInput(false)`) takes no text.
+    /// (`CellInput(false)`) takes no text, and neither does a disabled one.
     pub fn type_cells(&mut self, id: WidgetId, text: &str) {
-        if !self.grid(id).input {
+        if !self.grid(id).input || !self.widgets[&id].enabled {
             return;
         }
         self.event(Event::CellText {
@@ -245,18 +245,27 @@ impl HeadlessUi {
         });
     }
 
-    /// The user picks date `value` in date picker `id`.
+    /// The user picks date `value` in date picker `id`. A disabled one
+    /// takes no input.
     pub fn set_date(&mut self, id: WidgetId, value: DateTime) {
         super::expect_kind(&self.widgets[&id], "set_date", &[WidgetKind::DatePicker]);
-        self.widgets.get_mut(&id).expect("live").wave6.date = Some(value);
+        let picker = self.widgets.get_mut(&id).expect("live");
+        if !picker.enabled {
+            return;
+        }
+        picker.wave6.date = Some(value);
         self.event(Event::DateChanged { id, value });
     }
 
     /// The user picks colour `color` in colour well `id`; `committed` once
-    /// the pick ends.
+    /// the pick ends. A disabled one takes no input.
     pub fn set_color(&mut self, id: WidgetId, color: Rgba, committed: bool) {
         super::expect_kind(&self.widgets[&id], "set_color", &[WidgetKind::ColorWell]);
-        self.widgets.get_mut(&id).expect("live").wave6.color = Some(color);
+        let well = self.widgets.get_mut(&id).expect("live");
+        if !well.enabled {
+            return;
+        }
+        well.wave6.color = Some(color);
         self.event(Event::ColorChanged {
             id,
             color,
@@ -265,12 +274,15 @@ impl HeadlessUi {
     }
 
     /// An assistive technology sets surface `id`'s accessible range to
-    /// `value`.
+    /// `value`. A disabled one takes no input.
     pub fn adjust_accessibility(&mut self, id: WidgetId, value: f64) {
         assert!(
             self.widgets[&id].wave6.range.is_some(),
             "{id} has no AccessibilityRange"
         );
+        if !self.widgets[&id].enabled {
+            return;
+        }
         self.event(Event::AccessibilityAdjusted { id, value });
     }
 }

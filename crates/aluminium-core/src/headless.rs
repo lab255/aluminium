@@ -459,6 +459,8 @@ pub struct HeadlessUi {
     /// The widget under a pressed button, for the `Clicked` a native
     /// control reports when the press ends over it.
     press_target: Option<WidgetId>,
+    /// The row under a pressed button, when `press_target` is a table.
+    press_row: Option<table::RowPress>,
     /// The pointer buttons held down, in press order.
     buttons_down: Vec<PointerButton>,
     /// Status items, the clipboard, opened URLs and navigation decisions
@@ -693,6 +695,7 @@ impl HeadlessUi {
             environment: Environment::default(),
             capture: None,
             press_target: None,
+            press_row: None,
             buttons_down: Vec::new(),
             chrome: AppChrome::default(),
             scroll_offsets,
@@ -738,9 +741,24 @@ impl HeadlessUi {
         // A widget with an owner outside the tree (a table's rows core,
         // W6-A2) and what lives in it are not in the document.
         let foreign = |id: &WidgetId| self.core.owned_outside_tree(*id);
+        // At any depth: what an owned widget holds may hold more.
         let in_document = |parent: &NativeParent| {
-            !matches!(parent, NativeParent::TableCell(_))
-                && !parent.container().is_some_and(|c| foreign(&c))
+            let mut parent = *parent;
+            loop {
+                if matches!(parent, NativeParent::TableCell(_)) {
+                    return false;
+                }
+                let Some(container) = parent.container() else {
+                    return true;
+                };
+                if foreign(&container) {
+                    return false;
+                }
+                match self.widgets.get(&container) {
+                    Some(w) => parent = w.parent,
+                    None => return true,
+                }
+            }
         };
         for (parent, order) in &expected {
             let actual: Vec<WidgetId> = self
@@ -3168,6 +3186,7 @@ impl HeadlessUi {
         modifiers: Modifiers,
         click_count: u32,
     ) -> Option<WidgetId> {
+        let row_modifiers = modifiers;
         let modifiers = self.platform_modifiers(modifiers);
         if !self.buttons_down.contains(&button) {
             self.buttons_down.push(button);
@@ -3180,7 +3199,11 @@ impl HeadlessUi {
         if button == PointerButton::Primary {
             self.press_target = Some(target);
         }
-        if !w.pointer_events.contains(PointerMask::PRESS) {
+        let reports = w.pointer_events.contains(PointerMask::PRESS);
+        if button == PointerButton::Primary {
+            self.press_row = self.row_press(target, (x, y), row_modifiers, click_count);
+        }
+        if !reports {
             return Some(target);
         }
         let (lx, ly) = self.local(target, x, y);
@@ -3244,7 +3267,8 @@ impl HeadlessUi {
     /// widget gets `Up` (with the press's click count) and the capture
     /// ends. A clickable surface that the press started on then reports
     /// `Clicked` if the pointer is still over it, as the native control
-    /// would.
+    /// would, and a table's row is clicked if the pointer is still over it:
+    /// selected, and activated as the model's `RowActivation` says.
     pub fn pointer_up(&mut self, window: WindowId, x: f32, y: f32, button: PointerButton) {
         self.buttons_down.retain(|b| *b != button);
         if let Some(capture) = self.capture.filter(|c| c.button == button) {
@@ -3271,6 +3295,10 @@ impl HeadlessUi {
                 && !self.is_hidden(pressed);
             if clickable {
                 self.event(Event::Clicked { id: pressed });
+            }
+            // A table takes the click itself: it selects, and activates.
+            if let Some(press) = self.press_row.take().filter(|_| over) {
+                self.release_row(press, (x, y));
             }
         }
     }

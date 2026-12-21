@@ -745,6 +745,16 @@ pub struct RowStepReport {
     pub left_over: bool,
 }
 
+/// A primary press on a row of a table, until its release.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct RowPress {
+    table: WidgetId,
+    /// The revision, the index and, unless it was a placeholder, the id.
+    row: (u64, u32, Option<RowId>),
+    modifiers: Modifiers,
+    count: u32,
+}
+
 impl HeadlessUi {
     /// Table `id`'s state.
     ///
@@ -870,11 +880,27 @@ impl HeadlessUi {
     ) {
         self.tables.remove(&id);
         self.grids.remove(&id);
-        if let NativeParent::TableCell(key) = removed.parent {
-            if was_focused && self.widgets.contains_key(&key.table) {
+        if !was_focused {
+            return;
+        }
+        // The cell it was in, directly or inside other hosted widgets: what
+        // is destroyed goes leaf first, so those are still there.
+        if let Some(key) = self.cell_around(removed.parent) {
+            if self.widgets.contains_key(&key.table) {
                 self.focused = Some(key.table);
                 self.table_focus.push(key.table);
             }
+        }
+    }
+
+    /// The table cell `parent` is or is inside of, at any depth: the
+    /// innermost, for a table inside a table's cell.
+    fn cell_around(&self, mut parent: NativeParent) -> Option<CellKey> {
+        loop {
+            if let NativeParent::TableCell(key) = parent {
+                return Some(key);
+            }
+            parent = self.widgets.get(&parent.container()?)?.parent;
         }
     }
 
@@ -956,25 +982,23 @@ impl HeadlessUi {
         }
     }
 
-    /// Where a widget hosted in a table cell is: its frame in the table's
-    /// coordinates (the row's place plus the frame in its cell), and
-    /// whether it is inside the table's clip. A host whose row is out of
-    /// view stays mapped and is moved outside the clip.
+    /// Where a widget hosted in a table cell is, directly or inside other
+    /// hosted widgets: its frame in the table's coordinates (the row's
+    /// place plus the frame in its cell), and whether its row is inside the
+    /// table's clip. A host whose row is out of view stays mapped and is
+    /// moved outside the clip.
     pub fn host_placement(&self, id: WidgetId) -> Option<(Rect, bool)> {
-        let w = self.widgets.get(&id)?;
-        let NativeParent::TableCell(key) = w.parent else {
-            return None;
-        };
+        let key = self.cell_around(self.widgets.get(&id)?.parent)?;
         let table = self.tables.get(&key.table)?;
         let index = table.index_of(key.row)?;
         let y = table.top_of(index) - table.offset;
         let h = f64::from(table.height_of(index));
         let inside =
             table.visible().is_some_and(|r| r.contains(index)) && y + h > 0.0 && y < table.viewport;
-        let (ox, oy) = self.cell_origin(key);
-        let mut frame = w.frame;
-        frame.x += ox;
-        frame.y += oy;
+        let mut frame = self.absolute_frame(id);
+        let origin = self.absolute_frame(key.table);
+        frame.x -= origin.x;
+        frame.y -= origin.y;
         Some((frame, inside))
     }
 
@@ -1051,8 +1075,120 @@ impl HeadlessUi {
 
     /// The user clicks row `index` (a native selection, reported as
     /// `RowSelectionChanged`). In a table that does not select, the ranges
-    /// are empty and the lead names the row.
+    /// are empty and the lead names the row. With
+    /// `RowActivation::SingleClick` the click then activates the row.
     pub fn click_row(&mut self, id: WidgetId, index: u32) {
+        self.click_row_counted(id, index, Modifiers::NONE, 1);
+    }
+
+    /// The user clicks row `index` holding `modifiers`, as a native table
+    /// takes it: Shift extends from the lead row to `index`, the platform's
+    /// primary modifier (⌘, Ctrl elsewhere) adds or removes `index`, both
+    /// only in a multiple selection; anything else is a plain click
+    /// ([`HeadlessUi::click_row`]). The table reports the result as
+    /// `RowSelectionChanged`, with `index` as the lead.
+    pub fn click_row_with(&mut self, id: WidgetId, index: u32, modifiers: Modifiers) {
+        self.click_row_counted(id, index, modifiers, 1);
+    }
+
+    /// The user double-clicks row `index`: a click, then the activation of
+    /// the row that was clicked, whatever the click's own handler did to
+    /// the model. A table the handler destroyed activates nothing. With
+    /// `RowActivation::SingleClick` the first of the two clicks activates
+    /// it, and the second does not again.
+    pub fn double_click_row(&mut self, id: WidgetId, index: u32) {
+        let count = match self.activation(id) {
+            Some(RowActivation::SingleClick) => 1,
+            _ => 2,
+        };
+        self.click_row_counted(id, index, Modifiers::NONE, count);
+    }
+
+    /// The row a press at `at` in the window starts on, if `id` is a table
+    /// with a row there.
+    pub(super) fn row_press(
+        &self,
+        id: WidgetId,
+        at: (f32, f32),
+        modifiers: Modifiers,
+        count: u32,
+    ) -> Option<RowPress> {
+        let index = self.row_under(id, at)?;
+        Some(RowPress {
+            table: id,
+            row: (self.table(id).revision, index, self.row_id(id, index)),
+            modifiers,
+            count,
+        })
+    }
+
+    /// A press on a row ended at `at`, over its table: a click of the row,
+    /// if it is still the one under the pointer.
+    pub(super) fn release_row(&mut self, press: RowPress, at: (f32, f32)) {
+        let RowPress { table, row, .. } = press;
+        let Some(index) = self.row_under(table, at) else {
+            return;
+        };
+        // A row put or edited meanwhile is known by its id; a placeholder
+        // only by its place at the same revision.
+        let id = self.row_id(table, index);
+        let same = match row {
+            (_, _, Some(pressed)) => id == Some(pressed),
+            (revision, pressed, None) => (revision, pressed) == (self.table(table).revision, index),
+        };
+        if same {
+            self.click_row_counted(table, index, press.modifiers, press.count);
+        }
+    }
+
+    /// The row of table `id` at `at` in the window; none in a gap or below
+    /// the last row.
+    fn row_under(&self, id: WidgetId, at: (f32, f32)) -> Option<u32> {
+        let table = self.tables.get(&id)?;
+        let y = f64::from(self.local(id, at.0, at.1).1) + table.offset;
+        let index = table.index_at(y);
+        let top = table.top_of(index);
+        let inside =
+            index < table.count && (top..top + f64::from(table.height_of(index))).contains(&y);
+        inside.then_some(index)
+    }
+
+    fn row_id(&self, id: WidgetId, index: u32) -> Option<RowId> {
+        self.table(id).row(index).map(|r| r.id)
+    }
+
+    fn activation(&self, id: WidgetId) -> Option<RowActivation> {
+        self.table(id).model.as_ref().map(|m| m.activation)
+    }
+
+    /// The `count`th click in a row on row `index`, however it was made: it
+    /// selects, then activates the row that was clicked if the model
+    /// activates on this click. One held with a modifier only selects. A
+    /// disabled table takes no click.
+    fn click_row_counted(&mut self, id: WidgetId, index: u32, modifiers: Modifiers, count: u32) {
+        if !self.widgets[&id].enabled {
+            return;
+        }
+        let activates = modifiers.is_empty()
+            && match self.activation(id) {
+                Some(RowActivation::SingleClick) => count == 1,
+                Some(_) => count == 2,
+                None => false,
+            };
+        // As the user saw it, before the click's own handler runs.
+        let revision = self.table(id).revision;
+        let row = RowRef::new(index, self.row_id(id, index));
+        self.select_by_click(id, index, modifiers);
+        if activates && self.has_table(id) {
+            self.event(Event::RowsActivated {
+                id,
+                revision,
+                targets: ActivationTargets::Row(row),
+            });
+        }
+    }
+
+    fn select_plainly(&mut self, id: WidgetId, index: u32) {
         let table = self.table_mut(id);
         assert!(
             index < table.count,
@@ -1079,13 +1215,7 @@ impl HeadlessUi {
         self.event(event);
     }
 
-    /// The user clicks row `index` holding `modifiers`, as a native table
-    /// takes it: Shift extends from the lead row to `index`, the platform's
-    /// primary modifier (⌘, Ctrl elsewhere) adds or removes `index`, both
-    /// only in a multiple selection; anything else is a plain click
-    /// ([`HeadlessUi::click_row`]). The table reports the result as
-    /// `RowSelectionChanged`, with `index` as the lead.
-    pub fn click_row_with(&mut self, id: WidgetId, index: u32, modifiers: Modifiers) {
+    fn select_by_click(&mut self, id: WidgetId, index: u32, modifiers: Modifiers) {
         let table = self.table(id);
         let multiple = table
             .model
@@ -1094,7 +1224,7 @@ impl HeadlessUi {
         let extend = modifiers.contains(Modifiers::SHIFT) && table.lead.is_some();
         let toggle = modifiers.contains(Modifiers::PRIMARY);
         if !multiple || !(extend || toggle) {
-            return self.click_row(id, index);
+            return self.select_plainly(id, index);
         }
         assert!(
             index < table.count,
@@ -1133,31 +1263,13 @@ impl HeadlessUi {
         self.event(event);
     }
 
-    /// The user double-clicks row `index`: a click, then the activation of
-    /// the row that was clicked, whatever the click's own handler did to
-    /// the model. A table the handler destroyed activates nothing.
-    pub fn double_click_row(&mut self, id: WidgetId, index: u32) {
-        let table = self.table(id);
-        let revision = table.revision;
-        let row = RowRef::new(index, table.row(index).map(|r| r.id));
-        self.click_row(id, index);
-        if !self.has_table(id) {
-            return;
-        }
-        self.event(Event::RowsActivated {
-            id,
-            revision,
-            targets: ActivationTargets::Row(row),
-        });
-    }
-
     /// The user presses Return in focused table `id`: while
     /// `TableActivates` is true it activates the selected rows, or the row
     /// last clicked in a table that does not select. Returns whether the
     /// table claimed the key.
     pub fn press_return_in_table(&mut self, id: WidgetId) -> bool {
         let table = self.table(id);
-        if !table.activates {
+        if !table.activates || !self.widgets[&id].enabled {
             return false;
         }
         let row = |i: u32| ActivationTargets::Row(RowRef::new(i, table.row(i).map(|r| r.id)));
@@ -1184,7 +1296,7 @@ impl HeadlessUi {
             self.table(id).model.as_ref().is_some_and(|m| {
                 m.header && m.columns.iter().any(|c| c.id == column && c.sortable)
             });
-        if sorts {
+        if sorts && self.widgets[&id].enabled {
             self.event(Event::SortRequested { id, column });
         }
     }
