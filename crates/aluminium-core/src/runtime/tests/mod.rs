@@ -14,4 +14,5 @@ mod rereview;
 mod review;
 mod scale;
 mod select;
+mod shell_ops;
 mod windows;

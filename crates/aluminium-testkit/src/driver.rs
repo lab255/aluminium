@@ -1139,6 +1139,108 @@ impl<D: TestDriverExt> ScenarioTarget for DriverTarget<D> {
             .ok_or_else(|| crate::native::hooks::missing_readback_named("window_insets"))
     }
 
+    /// The native rows, which must equal the reference's.
+    fn table_rows(
+        &self,
+        id: WidgetId,
+    ) -> Result<Vec<aluminium_core::inspect::TableRowSnapshot>, String> {
+        let have = BackendTestDriver::table_rows(&self.driver, id).map_err(refused)?;
+        let want = self.shadow.table_rows(id)?;
+        if have == want {
+            Ok(have)
+        } else {
+            Err(format!(
+                "table {id} holds {have:?} natively, {want:?} in the reference"
+            ))
+        }
+    }
+
+    /// The native selection, which must equal the reference's.
+    fn table_selection(
+        &self,
+        id: WidgetId,
+    ) -> Result<aluminium_core::inspect::TableSelectionSnapshot, String> {
+        let have = BackendTestDriver::table_selection(&self.driver, id).map_err(refused)?;
+        let want = self.shadow.table_selection(id)?;
+        if have == want {
+            Ok(have)
+        } else {
+            Err(format!(
+                "table {id} has selected {have:?} natively, {want:?} in the reference"
+            ))
+        }
+    }
+
+    /// `BackendTestDriver` has no readback of the rows in view: taking
+    /// them from `presented` would take the frames a later
+    /// [`Step::ExpectNoPlaceholder`] reads. A backend phase that needs
+    /// logical rows natively adds the hook.
+    ///
+    /// [`Step::ExpectNoPlaceholder`]: crate::scenario::Step::ExpectNoPlaceholder
+    fn table_rows_in_view(&self, id: WidgetId) -> Result<Vec<u32>, String> {
+        let _ = id;
+        Err(crate::native::hooks::missing_readback_named(
+            "table_rows_in_view",
+        ))
+    }
+
+    fn scroll_table(&mut self, id: WidgetId, top: u32) -> Result<(), String> {
+        self.shadow.scroll_table(id, top)?;
+        BackendTestDriver::scroll_table(&mut self.driver, id, top).map_err(refused)?;
+        self.driver.pump(self.settle);
+        self.retire();
+        Ok(())
+    }
+
+    /// The native frames. The reference's are taken too, so a later read
+    /// of either starts at the same point.
+    fn presented(
+        &mut self,
+        id: WidgetId,
+    ) -> Result<Vec<aluminium_core::inspect::PresentedFrame>, String> {
+        let _ = self.shadow.presented(id);
+        BackendTestDriver::presented(&mut self.driver, id).map_err(refused)
+    }
+
+    fn frame_times(&mut self) -> Result<Vec<aluminium_core::inspect::FrameTime>, String> {
+        let _ = self.shadow.frame_times();
+        BackendTestDriver::frame_times(&mut self.driver).map_err(refused)
+    }
+
+    /// The native grid, which must equal the reference's.
+    fn cells(&self, id: WidgetId) -> Result<aluminium_core::inspect::CellsSnapshot, String> {
+        let have = BackendTestDriver::cells(&self.driver, id).map_err(refused)?;
+        let want = self.shadow.cells(id)?;
+        if have == want {
+            Ok(have)
+        } else {
+            Err(format!(
+                "cell grid {id} shows {have:?} natively, {want:?} in the reference"
+            ))
+        }
+    }
+
+    /// The native accessible text, which must equal the reference's.
+    fn cell_text(&self, id: WidgetId) -> Result<String, String> {
+        let have = BackendTestDriver::cell_text(&self.driver, id).map_err(refused)?;
+        let want = self.shadow.cell_text(id)?;
+        if have == want {
+            Ok(have)
+        } else {
+            Err(format!(
+                "cell grid {id} reads {have:?} natively, {want:?} in the reference"
+            ))
+        }
+    }
+
+    /// The reference's flag, once the platform's accessibility tree agrees
+    /// with the reference's ([`ScenarioTarget::a11y`]), which compares
+    /// `selected`.
+    fn a11y_selected(&self, id: WidgetId) -> Result<bool, String> {
+        self.a11y()?;
+        self.shadow.a11y_selected(id)
+    }
+
     fn clipboard(&self) -> Result<Option<String>, String> {
         let want = self.shadow.clipboard()?;
         // WS-1D's `BackendTestDriver::clipboard_text`.
@@ -1407,6 +1509,43 @@ impl BackendTestDriver for HeadlessDriver {
 
     fn clipboard_text(&self) -> Result<Option<String>, String> {
         self.target.clipboard()
+    }
+
+    fn table_rows(
+        &self,
+        id: WidgetId,
+    ) -> Result<Vec<aluminium_core::inspect::TableRowSnapshot>, String> {
+        self.target.table_rows(id)
+    }
+
+    fn table_selection(
+        &self,
+        id: WidgetId,
+    ) -> Result<aluminium_core::inspect::TableSelectionSnapshot, String> {
+        self.target.table_selection(id)
+    }
+
+    fn scroll_table(&mut self, id: WidgetId, top: u32) -> Result<(), String> {
+        self.target.scroll_table(id, top)
+    }
+
+    fn cells(&self, id: WidgetId) -> Result<aluminium_core::inspect::CellsSnapshot, String> {
+        self.target.cells(id)
+    }
+
+    fn cell_text(&self, id: WidgetId) -> Result<String, String> {
+        self.target.cell_text(id)
+    }
+
+    fn presented(
+        &mut self,
+        id: WidgetId,
+    ) -> Result<Vec<aluminium_core::inspect::PresentedFrame>, String> {
+        self.target.presented(id)
+    }
+
+    fn frame_times(&mut self) -> Result<Vec<aluminium_core::inspect::FrameTime>, String> {
+        self.target.frame_times()
     }
 }
 

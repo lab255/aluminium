@@ -3,14 +3,14 @@
 use super::events::ClientTimerExt;
 use super::store::{native_kind, LKey, Tree};
 use super::{EventMask, NodeId, Op, OpError};
-use crate::protocol::{Mutation, Prop};
+use crate::protocol::{Mutation, PointerMask, Prop};
 use crate::style::Style;
 use crate::view::ElementKind;
 
 impl Tree {
     /// The key of a node the ops client owns: builder nodes are out of
     /// reach.
-    fn owned(&self, id: NodeId) -> Result<LKey, OpError> {
+    pub(crate) fn owned(&self, id: NodeId) -> Result<LKey, OpError> {
         if id.0 >= NodeId::RESERVED {
             return Err(OpError::ReservedId(id));
         }
@@ -36,13 +36,14 @@ impl Tree {
                 };
                 return Err(OpError::NeedsRuntime(id));
             }
-            // Wave 6 (protocol version 16): decoded and refused until
-            // W6-A2 carries out the shell and cell ops and W6-D adds the
-            // cell grid.
+            // Wave 6 (protocol version 16). The cell grid has no element
+            // until W6-D gives it one.
             Op::CreateNode {
                 kind: super::NodeKind::CellGrid,
                 ..
             } => return Err(OpError::Unsupported("NodeKind::CellGrid".into())),
+            // The app shell needs the runtime (alerts, menus, toolbars and
+            // toasts live there): `runtime::shell_ops` carries these out.
             op @ (Op::ShowAlert { .. }
             | Op::ShowFileDialog { .. }
             | Op::ShowDialog { .. }
@@ -51,12 +52,36 @@ impl Tree {
             | Op::SetCommands { .. }
             | Op::SetCommandState { .. }
             | Op::SetToolbar { .. }
-            | Op::SetContextMenu { .. }
-            | Op::SetWindowTitle { .. }
-            | Op::SetWindowAppearance { .. }
-            | Op::FocusWindow { .. }
-            | Op::UpdateCells { .. }
-            | Op::AttachCell { .. }) => return Err(OpError::Unsupported(op.name().into())),
+            | Op::SetContextMenu { .. }) => return Err(OpError::Unsupported(op.name().into())),
+            Op::SetWindowTitle { window, title } => {
+                self.client_window(window)?;
+                self.mutations
+                    .push(Mutation::SetWindowTitle { window, title });
+            }
+            Op::SetWindowAppearance { window, appearance } => {
+                self.client_window(window)?;
+                self.mutations
+                    .push(Mutation::SetWindowAppearance { window, appearance });
+            }
+            Op::FocusWindow { window } => {
+                self.client_window(window)?;
+                self.mutations.push(Mutation::FocusWindow { window });
+            }
+            // No cell grid exists outside the runtime: every node is the
+            // wrong kind.
+            Op::UpdateCells { id, .. } => {
+                self.owned(id)?;
+                return Err(OpError::WrongKind {
+                    id,
+                    expected: super::NodeKind::CellGrid,
+                });
+            }
+            // No table holds a live cell outside the runtime: the content is
+            // disposed, as for a key that is no longer live.
+            Op::AttachCell { content, .. } => {
+                let key = self.attachable(content)?;
+                self.remove(key);
+            }
             Op::CreateNode { id, kind } => {
                 if id.0 >= NodeId::RESERVED {
                     return Err(OpError::ReservedId(id));
@@ -72,6 +97,10 @@ impl Tree {
                     Prop::Hidden(hidden) => self.set_hidden(key, hidden),
                     Prop::Focusable(focusable) => {
                         self.nodes[key].explicit_focusable = Some(focusable);
+                        self.set_prop(key, prop);
+                    }
+                    Prop::PointerEvents(mask) => {
+                        self.nodes[key].explicit_pointer = Some(mask);
                         self.set_prop(key, prop);
                     }
                     prop => self.set_prop(key, prop),
@@ -165,6 +194,30 @@ impl Tree {
         Ok(())
     }
 
+    /// A window the ops client opened and that is still open.
+    pub(crate) fn client_window(&self, window: crate::protocol::WindowId) -> Result<(), OpError> {
+        match self.window(window) {
+            None => Err(OpError::UnknownWindow(window)),
+            Some(w) if !w.client => Err(OpError::WindowNotOwned(window)),
+            Some(_) => Ok(()),
+        }
+    }
+
+    /// The key of `content`, a detached node the ops client owns, for
+    /// `Op::AttachCell` and `Op::ShowDialog`.
+    pub(crate) fn attachable(&self, content: NodeId) -> Result<LKey, OpError> {
+        let key = self.owned(content)?;
+        let node = &self.nodes[key];
+        if node.parent.is_some()
+            || node.window.is_some()
+            || node.is_root
+            || node.slot_owner.is_some()
+        {
+            return Err(OpError::RootNotDetached(content));
+        }
+        Ok(key)
+    }
+
     fn insert_child(
         &mut self,
         parent: NodeId,
@@ -195,7 +248,7 @@ impl Tree {
                 let mut to = match before {
                     Some(b) if b == child => return Ok(()),
                     Some(b) => position(self, b)?,
-                    None => self.nodes[parent_key].children.len(),
+                    None => self.end_of(parent_key),
                 };
                 if to > from {
                     to -= 1;
@@ -212,10 +265,28 @@ impl Tree {
                 if self.is_within(parent_key, child_key) {
                     return Err(cannot);
                 }
-                let at = before.map(|b| position(self, b)).transpose()?;
+                let at = match before {
+                    Some(b) => Some(position(self, b)?),
+                    None => Some(self.end_of(parent_key)),
+                };
                 self.insert(parent_key, child_key, at);
                 Ok(())
             }
+        }
+    }
+
+    /// Where a client's append goes among `parent`'s children: at the end,
+    /// except in a client window's root, whose last child is the core's
+    /// overlay layer (a reserved id), which stays last.
+    fn end_of(&self, parent: LKey) -> usize {
+        let children = &self.nodes[parent].children;
+        match children.last() {
+            Some(last)
+                if self.nodes[parent].is_root && self.nodes[*last].id.0 >= NodeId::RESERVED =>
+            {
+                children.len() - 1
+            }
+            _ => children.len(),
         }
     }
 
@@ -256,6 +327,20 @@ impl Tree {
                 .contains(&Prop::Focusable(true));
             if focusable != shown {
                 self.set_prop(key, Prop::Focusable(focusable));
+            }
+            // As `on_pointer`: presses and drags, unless the client set
+            // the mask itself.
+            let listened = match events.contains(EventMask::POINTER) {
+                true => PointerMask::PRESS | PointerMask::DRAG,
+                false => PointerMask::NONE,
+            };
+            let mask = self.nodes[key].explicit_pointer.unwrap_or(listened);
+            let shown = self.nodes[key].applied_props.iter().find_map(|p| match p {
+                Prop::PointerEvents(mask) => Some(*mask),
+                _ => None,
+            });
+            if mask != shown.unwrap_or(PointerMask::NONE) {
+                self.set_prop(key, Prop::PointerEvents(mask));
             }
         }
         Ok(())

@@ -62,6 +62,8 @@ pub(crate) struct Node {
     /// `Focusable` as the ops client set it; `None` lets its listeners
     /// decide (see `Op::Listen`).
     pub explicit_focusable: Option<bool>,
+    /// The same for `PointerEvents`.
+    pub explicit_pointer: Option<crate::protocol::PointerMask>,
     /// Lays out as if absent (see [`Tree::set_layout_transparent`]).
     pub layout_transparent: bool,
     /// The node is a composite (WS-3 Phase B): the runtime expands it
@@ -747,6 +749,7 @@ impl Tree {
             text_from_build: is_editable(kind) && props.iter().any(|p| matches!(p, Prop::Text(_))),
             is_root: false,
             explicit_focusable: None,
+            explicit_pointer: None,
             layout_transparent: false,
             composite: false,
             slot_owner: None,

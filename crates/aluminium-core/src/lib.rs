@@ -20,6 +20,7 @@
 
 pub mod app;
 pub mod backend;
+pub mod cells;
 pub mod components;
 pub mod controls;
 pub mod error;
@@ -30,6 +31,7 @@ pub mod metrics;
 pub mod protocol;
 pub mod reactive;
 pub mod responsive;
+pub mod rows;
 pub mod runtime;
 pub mod style;
 pub mod theme;

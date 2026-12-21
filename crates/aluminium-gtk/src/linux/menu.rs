@@ -322,6 +322,32 @@ fn release_bar(shared: &Rc<Shared>) {
     }
 }
 
+/// A menu of the bar closed, or a choice from it was reported. Once neither
+/// is left: apply what waited, and have the core drop the commands of a bar
+/// replaced meanwhile.
+fn bar_settled(shared: &Rc<Shared>) {
+    release_bar(shared);
+    if shared.menus.borrow().choices > 0 || bar_is_open(shared) {
+        return;
+    }
+    let batch = shared.core.menu_bar_closed();
+    if !batch.is_empty() {
+        super::apply(shared, batch);
+    }
+}
+
+/// [`bar_settled`], from the loop: not inside a popover's own signal, but
+/// before the next click.
+pub(super) fn bar_settled_soon(shared: &Rc<Shared>) {
+    let weak = Rc::downgrade(shared);
+    glib::idle_add_local_full(glib::Priority::HIGH, move || {
+        if let Some(shared) = weak.upgrade() {
+            bar_settled(&shared);
+        }
+        glib::ControlFlow::Break
+    });
+}
+
 /// The popovers of a window's bar, one per top-level menu, or the primary
 /// menu's.
 fn bar_popovers(entry: &super::WindowEntry) -> Vec<gtk4::Popover> {
@@ -374,15 +400,9 @@ pub(super) fn watch_bar(shared: &Rc<Shared>, window: WindowId) {
         });
         let weak = Rc::downgrade(shared);
         popover.connect_closed(move |_| {
-            let weak = weak.clone();
-            // Not inside the popover's own signal, but before the next
-            // click.
-            glib::idle_add_local_full(glib::Priority::HIGH, move || {
-                if let Some(shared) = weak.upgrade() {
-                    release_bar(&shared);
-                }
-                glib::ControlFlow::Break
-            });
+            if let Some(shared) = weak.upgrade() {
+                bar_settled_soon(&shared);
+            }
         });
     }
 }
@@ -452,7 +472,7 @@ fn build_bar(shared: &Rc<Shared>, window: WindowId) {
                 glib::idle_add_local_once(move || {
                     choose_bar_item(&shared, &item, window);
                     shared.menus.borrow_mut().choices -= 1;
-                    release_bar(&shared);
+                    bar_settled(&shared);
                 });
             }
         }));

@@ -112,6 +112,15 @@ pub fn use_toasts() -> Toasts {
 }
 
 impl Toasts {
+    /// A toast queue of its own, for a window an ops client opened
+    /// (`Op::ShowToast`, W6-A2). Toasts show on the overlay layer of the
+    /// window current when [`Toasts::show`] is called.
+    pub(crate) fn detached() -> Self {
+        Self {
+            state: Rc::default(),
+        }
+    }
+
     /// Queue `toast`: it shows now if no toast is showing, else after the
     /// ones before it. Call it while handling one of the window's events
     /// (or building it).

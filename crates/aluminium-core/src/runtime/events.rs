@@ -14,15 +14,17 @@
 //!    and nothing was posted (the event changed nothing).
 
 use super::context::{CurrentCoreGuard, CurrentWindowGuard};
-use super::tree::TextOutcome;
-use super::UiCore;
+use super::tree::{NodeId, TextOutcome};
+use super::{CoreInner, UiCore};
 use crate::protocol::{
-    Appearance, Environment, Event, FileDialogResult, Key, Modifiers, Mutation, NavigationRequest,
-    PointerEvent, Size, SplitChange, TextEdit, WebViewFailure, WidgetId, WindowId, WindowInsets,
+    Appearance, Environment, Event, FileDialogResult, Key, Modifiers, Mutation, NativeParent,
+    NavigationRequest, PointerEvent, Size, SplitChange, TextEdit, WebViewFailure, WidgetId,
+    WindowId, WindowInsets,
 };
 use crate::reactive::batch;
 use crate::view::Handlers;
 use crate::view::{chrome, presentation};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -36,6 +38,20 @@ pub(super) enum Flow {
 }
 
 impl UiCore {
+    /// Run the row step's dispatcher, at the backend's point for it
+    /// (`rows/step.rs`): after layout and before the first paint. A call
+    /// while it runs is recorded and returns `false` without running again.
+    pub fn run_row_step(&self) -> bool {
+        self.row_step.run()
+    }
+
+    /// The row step's dispatcher, to read how it ran.
+    pub fn row_step(&self) -> &crate::rows::RowStep {
+        &self.row_step
+    }
+}
+
+impl UiCore {
     /// Process one backend event and return the resulting mutation batch.
     ///
     /// Under [`PanicPolicy::Quit`](super::PanicPolicy::Quit), a panic while
@@ -43,6 +59,36 @@ impl UiCore {
     /// [`UiCore::set_panic_policy`].
     pub fn handle_event(&self, event: Event) -> Vec<Mutation> {
         self.contain(|| self.dispatch(event))
+    }
+
+    /// The menus of the menu bar have closed, and what the user chose, if
+    /// anything, was reported (`Event::MenuAction`): nothing can be chosen
+    /// any more from a bar replaced while it was open. The core drops that
+    /// bar, and an ops client's callbacks only it still held are retired in
+    /// this batch.
+    ///
+    /// A backend calls this once per `Event::MenuBarShown`, at its real
+    /// close signal: AppKit once the loop that tracked the menu has
+    /// returned, GTK once the popover closed and its action ran, Win32
+    /// behind the `WM_COMMAND` that follows `WM_EXITMENULOOP`. It is no
+    /// event of the protocol: nothing about it leaves the process.
+    pub fn menu_bar_closed(&self) -> Vec<Mutation> {
+        self.contain(|| {
+            if !self.inner.borrow().running() {
+                return self.quit_batch();
+            }
+            let prune = self.inner.borrow_mut().presentation.menu_bar_closed();
+            let Some(prune) = prune else {
+                return Vec::new();
+            };
+            let _dispatch = self.inner.borrow_mut().presentation.enter_dispatch();
+            {
+                let _current_core = CurrentCoreGuard::enter(&self.inner);
+                prune();
+            }
+            self.drain_queue();
+            self.finish()
+        })
     }
 
     fn dispatch(&self, event: Event) -> Vec<Mutation> {
@@ -68,8 +114,17 @@ impl UiCore {
         // Events of an ops client's nodes, windows and timers go to it, as
         // app events; a global appearance change reaches both kinds of
         // window.
+        // The component that owns the widget, if one does ([`WidgetOwner`]).
+        let owned = target_widget(&event).filter(|id| self.has_widget_owner(*id));
         if self.is_client_event(&event) {
+            let window = self.event_window(&event);
+            let for_owner = owned.map(|id| (id, event.clone()));
             self.client_event(event);
+            if let Some((id, event)) = for_owner {
+                let _current_core = CurrentCoreGuard::enter(&self.inner);
+                let _current_window = CurrentWindowGuard::enter(window);
+                let _ = self.route_to_owner(id, event);
+            }
             self.drain_queue();
             return self.finish();
         }
@@ -82,7 +137,30 @@ impl UiCore {
         self.inner.borrow_mut().tree.record_user_value(&event);
         let _current_core = CurrentCoreGuard::enter(&self.inner);
         let _current_window = CurrentWindowGuard::enter(self.event_window(&event));
-        let flow = self.route(event);
+        let flow = match owned {
+            // A widget its owner created outside the tree has no handlers
+            // and no bookkeeping there: its owner hears everything.
+            Some(id) if self.owned_outside_tree(id) => {
+                if let Event::FocusChanged { focused, .. } = event {
+                    self.inner.borrow_mut().tree.record_focus(id, focused);
+                }
+                self.route_to_owner(id, event)
+            }
+            // A widget in the tree: the tree's own bookkeeping and the
+            // app's handlers first, as for any other, then the owner,
+            // unless a handler consumed the key or destroyed the widget.
+            Some(id) if owner_event(&event).is_none() => {
+                let key = matches!(event, Event::KeyDown { .. });
+                let flow = self.route(event.clone());
+                let gone = self.inner.borrow().tree.node_of(id).is_none();
+                if (key && self.key_consumed()) || gone {
+                    flow
+                } else {
+                    self.route_to_owner(id, event)
+                }
+            }
+            _ => self.route(event),
+        };
         // Work posted through `UiHandle`s runs after every event, not only
         // after `Wake`: a backend whose waker fires late (or not at all)
         // must not strand posts while timers and input keep it busy. Same
@@ -257,30 +335,30 @@ impl UiCore {
                 );
                 Flow::Finish
             }
-            // Wave 6's widget events (protocol version 16): no widget the
-            // core builds yet sends them; W6-A2 routes them to the
-            // component that owns the widget.
-            Event::RowsVisible { .. }
-            | Event::RowWanted { .. }
-            | Event::RowSelectionChanged { .. }
-            | Event::RowSelectIntent { .. }
-            | Event::RowsActivated { .. }
-            | Event::LocateRow { .. }
-            | Event::RowMenuRequested { .. }
-            | Event::RowHeld { .. }
-            | Event::TableTypeSelect { .. }
-            | Event::ColumnResized { .. }
-            | Event::ColumnMoved { .. }
-            | Event::SortRequested { .. }
-            | Event::DateChanged { .. }
-            | Event::ColorChanged { .. }
-            | Event::AccessibilityAdjusted { .. }
-            | Event::CellText { .. }
-            | Event::CellComposition { .. }
-            | Event::CellPaste { .. }
-            | Event::CellScrolled { .. }
-            | Event::CellSnapshotRequested { .. }
-            | Event::CellSelectRequested { .. } => Flow::Skip,
+            // Wave 6's widget events (protocol version 16) go to the
+            // component that owns the widget ([`WidgetOwner`]); with none,
+            // nothing handles them.
+            Event::RowsVisible { id, .. }
+            | Event::RowWanted { id, .. }
+            | Event::RowSelectionChanged { id, .. }
+            | Event::RowSelectIntent { id, .. }
+            | Event::RowsActivated { id, .. }
+            | Event::LocateRow { id, .. }
+            | Event::RowMenuRequested { id, .. }
+            | Event::RowHeld { id, .. }
+            | Event::TableTypeSelect { id, .. }
+            | Event::ColumnResized { id, .. }
+            | Event::ColumnMoved { id, .. }
+            | Event::SortRequested { id, .. }
+            | Event::DateChanged { id, .. }
+            | Event::ColorChanged { id, .. }
+            | Event::AccessibilityAdjusted { id, .. }
+            | Event::CellText { id, .. }
+            | Event::CellComposition { id, .. }
+            | Event::CellPaste { id, .. }
+            | Event::CellScrolled { id, .. }
+            | Event::CellSnapshotRequested { id, .. }
+            | Event::CellSelectRequested { id, .. } => self.route_to_owner(id, event),
             Event::ToolbarSearchChanged { item, text, .. } => {
                 chrome::toolbar_search(&super::context::host_handle(&self.inner), item, text);
                 Flow::Finish
@@ -316,7 +394,10 @@ impl UiCore {
                 Flow::Finish
             }
             Event::MenuBarShown { item } => {
-                self.inner.borrow_mut().presentation.menu_bar_shown(item);
+                let prune = self.inner.borrow_mut().presentation.menu_bar_shown(item);
+                if let Some(prune) = prune {
+                    prune();
+                }
                 Flow::Finish
             }
             Event::Reopen {
@@ -335,11 +416,9 @@ impl UiCore {
         }
     }
 
-    /// The window that owns a live widget.
+    /// The window that owns a live widget, of the tree or of a component.
     fn window_of_widget(&self, id: WidgetId) -> Option<WindowId> {
-        let inner = self.inner.borrow();
-        let node = inner.tree.node_of(id)?;
-        inner.tree.window_of(node)
+        self.inner.borrow().window_of_widget(id)
     }
 
     /// Call one of a widget's handlers, picked by `pick`, inside a batch.
@@ -560,7 +639,9 @@ impl UiCore {
             .borrow()
             .handlers
             .get(&id)
-            .and_then(|h| h.context_menu.clone());
+            .and_then(|h| h.context_menu.clone())
+            // A node the ops client gave a menu (`Op::SetContextMenu`).
+            .or_else(|| super::shell_ops::context_menu_source(&self.inner, id));
         if let Some(source) = source {
             let handle = super::context::host_handle(&self.inner);
             batch(|| presentation::context_menu_requested(&handle, id, source, x, y));
@@ -718,5 +799,231 @@ impl UiCore {
             }
         }
         Flow::Finish
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Wave 6: the components that own native widgets (W6-A2)
+
+/// The component that owns a native widget and hears its events: a list or
+/// table's rows core (W6-C), a cell grid (W6-D), a picker (W6-K).
+///
+/// The core routes every wave 6 widget event (`RowsVisible`,
+/// `RowSelectionChanged`, `CellScrolled`, `DateChanged`, ...) of widget
+/// `id` to the owner registered for it with [`UiCore::set_widget_owner`].
+/// The owner also hears every other event of the widget (keys, focus,
+/// the pointer): alone, for a widget it created itself outside the tree;
+/// after the app's own handlers, for a widget of the tree, and not a key
+/// one of them consumed. The owner runs inside a batch with the core
+/// current and nothing borrowed, so it may write signals and run the
+/// app's callbacks. The mutations it returns join the batch the event
+/// answers, after whatever its signal writes caused.
+///
+/// The owner's reply is the "reply" of the row step (`WAVE6.md` §2.1): it
+/// may edit, put and release rows, and also destroy the table; the
+/// backend's dispatcher looks the table up again after applying it.
+pub trait WidgetOwner {
+    /// Handle `event`, which names one of the owner's widgets.
+    fn event(&self, event: Event) -> OwnerReply;
+}
+
+/// What a [`WidgetOwner`] answers an event with. A plain `Vec<Mutation>`
+/// converts into one that consumed nothing.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct OwnerReply {
+    /// Joins the batch the event answers.
+    pub mutations: Vec<Mutation>,
+    /// For `Event::KeyDown`: the owner took the key, so the backend does
+    /// nothing more with it ([`UiCore::key_consumed`]). A cell grid says so
+    /// of Return, Escape and Tab, which belong to its program. Ignored for
+    /// other events.
+    pub consumed: bool,
+}
+
+impl OwnerReply {
+    /// A reply that consumed the key.
+    pub fn consumed(mutations: Vec<Mutation>) -> Self {
+        OwnerReply {
+            mutations,
+            consumed: true,
+        }
+    }
+}
+
+impl From<Vec<Mutation>> for OwnerReply {
+    fn from(mutations: Vec<Mutation>) -> Self {
+        OwnerReply {
+            mutations,
+            consumed: false,
+        }
+    }
+}
+
+/// Who owns which widget ([`WidgetOwner`]).
+#[derive(Default)]
+pub(crate) struct WidgetOwners {
+    owners: HashMap<WidgetId, Rc<dyn WidgetOwner>>,
+    /// Where each widget outside the tree goes, from
+    /// [`UiCore::reserve_widget_id`] until its owner is removed.
+    places: HashMap<WidgetId, NativeParent>,
+}
+
+/// What a widget is in, as far as the tree knows it.
+enum Place {
+    /// A widget of the tree: itself, or what holds it.
+    Widget(WidgetId),
+    /// A window, straight in its content area.
+    Window(WindowId),
+}
+
+impl CoreInner {
+    /// The window widget `id` is in: its node's, or, for a widget a
+    /// component created outside the tree, that of the place its id was
+    /// reserved for. Everything that asks which window a widget belongs to
+    /// asks here. `None` once the widget, what it is in or the window is
+    /// gone.
+    pub(crate) fn window_of_widget(&self, id: WidgetId) -> Option<WindowId> {
+        match self.place_in_tree(id)? {
+            Place::Window(window) => self.tree.window(window).map(|w| w.id),
+            Place::Widget(w) => self.tree.window_of(self.tree.node_of(w)?),
+        }
+    }
+
+    /// Whether widget `id` is the content of node `ancestor`, directly or
+    /// through widgets outside the tree (an editor in a cell of a table of
+    /// a dialog, say).
+    pub(crate) fn widget_within(&self, id: WidgetId, ancestor: NodeId) -> bool {
+        match self.place_in_tree(id) {
+            Some(Place::Widget(w)) => self.tree.widget_within(w, ancestor),
+            _ => false,
+        }
+    }
+
+    /// The nearest place to widget `id` that the tree knows.
+    fn place_in_tree(&self, mut id: WidgetId) -> Option<Place> {
+        while self.tree.node_of(id).is_none() {
+            match *self.owners.places.get(&id)? {
+                NativeParent::Window(window) => return Some(Place::Window(window)),
+                // A container's id is reserved before that of what goes in
+                // it, so it is the smaller one: this ends.
+                parent => id = parent.container().filter(|c| c.0 < id.0)?,
+            }
+        }
+        Some(Place::Widget(id))
+    }
+}
+
+impl UiCore {
+    /// Make `owner` the receiver of widget `id`'s events (see
+    /// [`WidgetOwner`]); `None` removes the owner. Registering replaces the
+    /// owner before. Remove the owner of a widget outside the tree in the
+    /// batch that destroys the widget: its id is done with then, and what
+    /// the core knew of it (its window, whether it has the focus) goes.
+    pub fn set_widget_owner(&self, id: WidgetId, owner: Option<Rc<dyn WidgetOwner>>) {
+        let replaced = {
+            let mut inner = self.inner.borrow_mut();
+            match owner {
+                Some(owner) => inner.owners.owners.insert(id, owner),
+                None => {
+                    if inner.owners.places.remove(&id).is_some() {
+                        inner.tree.record_focus(id, false);
+                    }
+                    inner.owners.owners.remove(&id)
+                }
+            }
+        };
+        // An owner's captures are dropped with the core released.
+        drop(replaced);
+    }
+
+    /// Whether widget `id` has an owner.
+    pub fn has_widget_owner(&self, id: WidgetId) -> bool {
+        self.inner.borrow().owners.owners.contains_key(&id)
+    }
+
+    /// A widget id that no node of the tree will ever get, for a component
+    /// that creates its own native widgets (and for tests that stand in
+    /// for one). Ids are never reused.
+    ///
+    /// `parent` is where the widget goes, as its `Create` will say. It gives
+    /// the widget its window: the owner's callbacks run with that window
+    /// current, so [`WindowHandle::current`](super::WindowHandle::current),
+    /// a file dialog or a timer started in one of them belongs to it, as in
+    /// a handler of the app's.
+    pub fn reserve_widget_id(&self, parent: NativeParent) -> WidgetId {
+        let mut inner = self.inner.borrow_mut();
+        let id = WidgetId(inner.tree.next_widget);
+        inner.tree.next_widget += 1;
+        inner.owners.places.insert(id, parent);
+        id
+    }
+
+    /// Whether `id` is owned by a component and unknown to the tree.
+    pub(crate) fn owned_outside_tree(&self, id: WidgetId) -> bool {
+        let inner = self.inner.borrow();
+        inner.owners.owners.contains_key(&id) && inner.tree.node_of(id).is_none()
+    }
+
+    /// Hand `event` to widget `id`'s owner, in a batch, and add its reply
+    /// to the batch. With no owner the event changes nothing.
+    fn route_to_owner(&self, id: WidgetId, event: Event) -> Flow {
+        let owner = self.inner.borrow().owners.owners.get(&id).cloned();
+        let Some(owner) = owner else {
+            return Flow::Skip;
+        };
+        let key = matches!(event, Event::KeyDown { .. });
+        let reply = batch(|| owner.event(event));
+        let mut inner = self.inner.borrow_mut();
+        inner.key_consumed |= key && reply.consumed;
+        inner.tree.mutations.extend(reply.mutations);
+        Flow::Finish
+    }
+}
+
+/// The widget an event targets, if it targets one.
+fn target_widget(event: &Event) -> Option<WidgetId> {
+    match event {
+        Event::Clicked { id }
+        | Event::HoverChanged { id, .. }
+        | Event::TextChanged { id, .. }
+        | Event::Submitted { id }
+        | Event::Toggled { id, .. }
+        | Event::ValueChanged { id, .. }
+        | Event::SelectionChanged { id, .. }
+        | Event::TextEdited(TextEdit { id, .. })
+        | Event::FocusChanged { id, .. }
+        | Event::KeyDown { id, .. }
+        | Event::ContextMenuRequested { id, .. }
+        | Event::ContextMenuClosed { id, .. }
+        | Event::Pointer(PointerEvent { id, .. }) => Some(*id),
+        event => owner_event(event),
+    }
+}
+
+/// The widget of a wave 6 widget event, which only its owner handles.
+fn owner_event(event: &Event) -> Option<WidgetId> {
+    match event {
+        Event::RowsVisible { id, .. }
+        | Event::RowWanted { id, .. }
+        | Event::RowSelectionChanged { id, .. }
+        | Event::RowSelectIntent { id, .. }
+        | Event::RowsActivated { id, .. }
+        | Event::LocateRow { id, .. }
+        | Event::RowMenuRequested { id, .. }
+        | Event::RowHeld { id, .. }
+        | Event::TableTypeSelect { id, .. }
+        | Event::ColumnResized { id, .. }
+        | Event::ColumnMoved { id, .. }
+        | Event::SortRequested { id, .. }
+        | Event::DateChanged { id, .. }
+        | Event::ColorChanged { id, .. }
+        | Event::AccessibilityAdjusted { id, .. }
+        | Event::CellText { id, .. }
+        | Event::CellComposition { id, .. }
+        | Event::CellPaste { id, .. }
+        | Event::CellScrolled { id, .. }
+        | Event::CellSnapshotRequested { id, .. }
+        | Event::CellSelectRequested { id, .. } => Some(*id),
+        _ => None,
     }
 }

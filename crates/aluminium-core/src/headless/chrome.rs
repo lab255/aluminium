@@ -519,7 +519,8 @@ impl HeadlessUi {
     }
 
     /// The native parents a widget's content lives in: a scroll view's or
-    /// surface's content, or each pane of a split view.
+    /// surface's content, each pane of a split view, or each cell of a
+    /// table that hosts widgets, in reading order.
     pub(super) fn content_parents(&self, id: WidgetId) -> Vec<NativeParent> {
         let w = &self.widgets[&id];
         match w.kind {
@@ -528,6 +529,7 @@ impl HeadlessUi {
             WidgetKind::SplitView => (0..w.chrome.split_panes.len().max(2) as u32)
                 .map(|pane| NativeParent::SplitPane { split: id, pane })
                 .collect(),
+            WidgetKind::Table => self.hosted_cells(id),
             _ => Vec::new(),
         }
     }
@@ -545,6 +547,7 @@ impl HeadlessUi {
                 let (x, y) = self.scroll_offset(scroll);
                 (-x, -y)
             }
+            NativeParent::TableCell(key) => self.cell_origin(key),
             _ => (0.0, 0.0),
         }
     }
@@ -1165,5 +1168,62 @@ impl BackendTestDriver for HeadlessUi {
 
     fn clipboard_text(&self) -> DriverResult<Option<String>> {
         Ok(self.chrome.clipboard.clone())
+    }
+
+    // ---- tables, grids and frames (wave 6, `headless/table.rs`) ----------
+
+    fn table_rows(&self, id: WidgetId) -> DriverResult<Vec<crate::inspect::TableRowSnapshot>> {
+        self.tables
+            .get(&id)
+            .map(|t| t.snapshot_rows())
+            .ok_or_else(|| format!("{id} is not a table"))
+    }
+
+    fn table_selection(
+        &self,
+        id: WidgetId,
+    ) -> DriverResult<crate::inspect::TableSelectionSnapshot> {
+        self.tables
+            .get(&id)
+            .map(|t| t.snapshot_selection())
+            .ok_or_else(|| format!("{id} is not a table"))
+    }
+
+    fn scroll_table(&mut self, id: WidgetId, top: u32) -> DriverResult {
+        let count = self
+            .tables
+            .get(&id)
+            .ok_or_else(|| format!("{id} is not a table"))?
+            .count;
+        if top >= count {
+            return Err(format!("row {top} of {count}"));
+        }
+        self.scroll_table_to(id, top);
+        Ok(())
+    }
+
+    fn cells(&self, id: WidgetId) -> DriverResult<crate::inspect::CellsSnapshot> {
+        self.grids
+            .get(&id)
+            .map(|g| g.snapshot())
+            .ok_or_else(|| format!("{id} is not a cell grid"))
+    }
+
+    fn cell_text(&self, id: WidgetId) -> DriverResult<String> {
+        self.grids
+            .get(&id)
+            .map(|g| g.text())
+            .ok_or_else(|| format!("{id} is not a cell grid"))
+    }
+
+    fn presented(&mut self, id: WidgetId) -> DriverResult<Vec<crate::inspect::PresentedFrame>> {
+        if !self.tables.contains_key(&id) && !self.grids.contains_key(&id) {
+            return Err(format!("{id} is not a table or a cell grid"));
+        }
+        Ok(self.take_presented(id))
+    }
+
+    fn frame_times(&mut self) -> DriverResult<Vec<crate::inspect::FrameTime>> {
+        Ok(std::mem::take(&mut self.frame_times))
     }
 }

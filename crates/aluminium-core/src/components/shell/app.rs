@@ -322,6 +322,41 @@ impl App {
     }
 }
 
+/// An app shell an ops client drives (`Op::SetCommands`, W6-A2): its own
+/// name, and commands replaced as a whole, lowered by the same code as a
+/// Rust app's.
+pub(crate) struct OpsShell(Rc<ShellShared>);
+
+impl OpsShell {
+    pub(crate) fn new(name: Option<String>) -> Self {
+        let shell = Rc::new(ShellShared::default());
+        *shell.name.borrow_mut() = name;
+        Self(shell)
+    }
+
+    /// Replace the commands; what was built from the old ones keeps them.
+    pub(crate) fn replace_commands(&self, commands: Commands) {
+        *self.0.build_commands.borrow_mut() = Some(Rc::new(move || commands.clone()));
+        *self.0.commands.borrow_mut() = None;
+    }
+
+    /// The menu bar, as [`App::commands`] derives it.
+    pub(crate) fn menu_bar(&self) -> crate::view::MenuBar {
+        command::menu_bar(&self.0, &self.0.idiom())
+    }
+
+    /// A menu item for `command`, as the menu bar's.
+    pub(crate) fn menu_item(&self, command: &Command) -> crate::view::MenuItem {
+        command::item(command, &self.0)
+    }
+
+    /// Invoke `command` as a toolbar item or button does: nothing while it
+    /// is disabled, and its confirmation first.
+    pub(crate) fn invoke(command: &Command) -> bool {
+        command::invoke(command)
+    }
+}
+
 /// A window's toolbar builder, as [`Window::toolbar`](crate::Window::toolbar)
 /// keeps it.
 pub(crate) type ToolbarBuilder = Rc<dyn Fn() -> crate::view::Toolbar>;

@@ -252,6 +252,12 @@ pub fn missing_unified(signature: &str) -> String {
     )
 }
 
+/// The error for a hook the driver does not have that is not one of
+/// WS-1D's inputs (`click_table_row`): `missing-hook <name>`.
+pub fn missing_hook_named(name: &str) -> String {
+    missing(name)
+}
+
 /// The error of a driver that cannot read `field` back.
 pub fn missing_readback(field: Field) -> String {
     format!(

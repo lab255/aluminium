@@ -738,6 +738,80 @@ impl ScenarioTarget for HeadlessTarget {
         Ok(self.ui.chrome.clipboard.clone())
     }
 
+    fn table_rows(
+        &self,
+        id: WidgetId,
+    ) -> Result<Vec<aluminium_core::inspect::TableRowSnapshot>, String> {
+        aluminium_core::inspect::BackendTestDriver::table_rows(&self.ui, id)
+    }
+
+    fn table_selection(
+        &self,
+        id: WidgetId,
+    ) -> Result<aluminium_core::inspect::TableSelectionSnapshot, String> {
+        aluminium_core::inspect::BackendTestDriver::table_selection(&self.ui, id)
+    }
+
+    fn table_rows_in_view(&self, id: WidgetId) -> Result<Vec<u32>, String> {
+        if !self.ui.has_table(id) {
+            return Err(format!("{id} is not a table"));
+        }
+        Ok(self
+            .ui
+            .table(id)
+            .visible()
+            .map(|r| (r.first..r.first + r.count).collect())
+            .unwrap_or_default())
+    }
+
+    fn scroll_table(&mut self, id: WidgetId, top: u32) -> Result<(), String> {
+        aluminium_core::inspect::BackendTestDriver::scroll_table(&mut self.ui, id, top)?;
+        self.answer_pending()
+    }
+
+    fn click_table_row(
+        &mut self,
+        id: WidgetId,
+        index: u32,
+        modifiers: Modifiers,
+    ) -> Result<(), String> {
+        let w = self.widget(id)?;
+        refuse_if_disabled(id, w.enabled, &NativeAction::Click)?;
+        let count = self.ui.table(id).count;
+        if index >= count {
+            return Err(format!("row {index} of {count}"));
+        }
+        self.ui.click_row_with(id, index, modifiers);
+        self.answer_pending()
+    }
+
+    fn presented(
+        &mut self,
+        id: WidgetId,
+    ) -> Result<Vec<aluminium_core::inspect::PresentedFrame>, String> {
+        aluminium_core::inspect::BackendTestDriver::presented(&mut self.ui, id)
+    }
+
+    fn frame_times(&mut self) -> Result<Vec<aluminium_core::inspect::FrameTime>, String> {
+        aluminium_core::inspect::BackendTestDriver::frame_times(&mut self.ui)
+    }
+
+    fn cells(&self, id: WidgetId) -> Result<aluminium_core::inspect::CellsSnapshot, String> {
+        aluminium_core::inspect::BackendTestDriver::cells(&self.ui, id)
+    }
+
+    fn cell_text(&self, id: WidgetId) -> Result<String, String> {
+        aluminium_core::inspect::BackendTestDriver::cell_text(&self.ui, id)
+    }
+
+    fn a11y_selected(&self, id: WidgetId) -> Result<bool, String> {
+        self.ui
+            .widgets
+            .get(&id)
+            .map(|w| w.chrome.a11y_selected)
+            .ok_or_else(|| format!("no widget {id}"))
+    }
+
     /// Where the widget shows in its window: scroll views taken as
     /// scrolled to the last widget scrolled into view inside them
     /// (`tree::revealed_frame`; the core keeps no scroll offset).
