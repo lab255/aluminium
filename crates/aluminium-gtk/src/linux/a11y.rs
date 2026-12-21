@@ -207,6 +207,10 @@ fn apply_control_state(entry: &mut WidgetEntry, prop: &Prop) -> bool {
             control.selected = *selected;
             sync_selected(entry);
         }
+        Prop::Text(text) => {
+            control.text.clone_from(text);
+            sync_selected(entry);
+        }
         _ => return false,
     }
     true
@@ -237,7 +241,10 @@ pub(super) fn sync_disabled(widget: &gtk4::Widget) {
         // A disabled text area stays sensitive, to scroll (see
         // `props::apply_enabled`), but takes no focus.
         let read_only = widget.is::<gtk4::TextView>() && !widget.can_focus();
-        let disabled = read_only || !widget.is_sensitive();
+        let marked = widget
+            .downcast_ref::<super::canvas::Canvas>()
+            .is_some_and(super::canvas::Canvas::is_disabled);
+        let disabled = read_only || marked || !widget.is_sensitive();
         widget.update_state(&[gtk4::accessible::State::Disabled(disabled)]);
     }
     // Only containers hold other controls; a native control's own parts are
@@ -268,13 +275,15 @@ fn sync_checked(node: &gtk4::Widget, control: &super::ControlState) {
 /// [`sync_selected`] for a themed control with items, after its label or
 /// help changed.
 fn resync_selected(entry: &mut WidgetEntry) {
-    if entry.kind == WidgetKind::Surface && !entry.state.control.items.is_empty() {
+    let control = &entry.state.control;
+    if entry.kind == WidgetKind::Surface && !(control.items.is_empty() && control.text.is_empty()) {
         sync_selected(entry);
     }
 }
 
 /// The selected item's title as the value text (a themed select or radio
-/// group is one element whose value is its choice).
+/// group is one element whose value is its choice), or a group's text (a
+/// date picker's date).
 ///
 /// GTK (4.22) exports no value for these roles, so the choice is also said
 /// with what it does export: the accessible name while the app gives the
@@ -284,7 +293,9 @@ fn sync_selected(entry: &mut WidgetEntry) {
     use gtk4::accessible::Property;
     use gtk4::AccessibleProperty as P;
     let node = node(&entry.native);
-    let item = entry.state.control.items.get(entry.state.control.selected);
+    let control = &entry.state.control;
+    let text = Some(&control.text).filter(|t| !t.is_empty());
+    let item = control.items.get(control.selected).or(text);
     match item {
         Some(item) => node.update_property(&[Property::ValueText(item)]),
         None => node.reset_property(P::ValueText),
@@ -340,6 +351,7 @@ fn is_presentational(entry: &WidgetEntry) -> bool {
         && !state.clickable
         && !state.focusable
         && state.pointer_mask.is_empty()
+        && state.control.text.is_empty()
 }
 
 /// Put [`effectively_hidden`] on the root's accessible `hidden` state. On
@@ -647,6 +659,8 @@ pub(crate) mod atspi {
         identifier: Option<String>,
         /// See [`super::is_presentational`].
         presentational: bool,
+        /// A surface with a value in words (`Prop::Text`).
+        group_value: bool,
         content: Content,
     }
 
@@ -712,6 +726,8 @@ pub(crate) mod atspi {
                     value_kind: value_kind(entry.kind, entry.state.a11y_role),
                     identifier,
                     presentational: super::is_presentational(entry),
+                    group_value: entry.kind == WidgetKind::Surface
+                        && !entry.state.control.text.is_empty(),
                     content,
                 })
             })
@@ -1192,30 +1208,39 @@ pub(crate) mod atspi {
                 Some(_) => bus.string_property(&control, "Description"),
                 None => String::new(),
             };
+            // The value text where GTK exports one, else where
+            // `sync_selected` says the choice: the name of an unlabelled
+            // control, the description of a labelled one.
+            let choice = |help: &mut String| -> String {
+                match (bus.value_text(&control), item.has_label, &item.help) {
+                    (Some(text), ..) if !text.is_empty() => text,
+                    (_, false, _) => bus.string_property(&control, "Name"),
+                    (_, true, None) => bus.string_property(&control, "Description"),
+                    // Before the app's own help text. Without a choice
+                    // there, none is read.
+                    (_, true, Some(app_help)) => {
+                        let choice = help
+                            .strip_suffix(app_help.as_str())
+                            .and_then(|rest| rest.strip_suffix(", "))
+                            .map(str::to_string);
+                        if choice.is_some() {
+                            help.clone_from(app_help);
+                        }
+                        choice.unwrap_or_default()
+                    }
+                }
+            };
             match item.value_kind {
                 WidgetKind::Select | WidgetKind::RadioGroup if themed => {
-                    // The value text where GTK exports one, else where
-                    // `sync_selected` says the choice: the name of an
-                    // unlabelled control, the description of a labelled
-                    // one.
-                    let item = match (bus.value_text(&control), item.has_label, &item.help) {
-                        (Some(text), ..) if !text.is_empty() => text,
-                        (_, false, _) => bus.string_property(&control, "Name"),
-                        (_, true, None) => bus.string_property(&control, "Description"),
-                        // Before the app's own help text. Without a choice
-                        // there, none is read.
-                        (_, true, Some(app_help)) => {
-                            let choice = help
-                                .strip_suffix(app_help.as_str())
-                                .and_then(|rest| rest.strip_suffix(", "))
-                                .map(str::to_string);
-                            if choice.is_some() {
-                                help.clone_from(app_help);
-                            }
-                            choice.unwrap_or_default()
-                        }
-                    };
+                    let item = choice(&mut help);
                     let _ = write!(out, " selected={item:?}");
+                }
+                // A group's value: a date picker's date in words.
+                _ if item.group_value => {
+                    let value = choice(&mut help);
+                    if !value.is_empty() {
+                        let _ = write!(out, " value={value:?}");
+                    }
                 }
                 WidgetKind::TextInput | WidgetKind::TextArea => {
                     let _ = write!(out, " value={:?}", bus.text(&control).unwrap_or_default());

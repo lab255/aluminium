@@ -353,6 +353,9 @@ pub(crate) struct ControlState {
     pub(crate) indeterminate: bool,
     pub(crate) items: Vec<String>,
     pub(crate) selected: usize,
+    /// A group's value in words (`Prop::Text` on a surface: a date
+    /// picker's date), said as a choice is.
+    pub(crate) text: String,
     /// Whether the choice is in the accessible description (see
     /// `a11y::sync_selected`), so nothing else's is reset.
     described: bool,

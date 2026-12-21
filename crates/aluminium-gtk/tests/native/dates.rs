@@ -29,6 +29,14 @@ pub const CASES: &[Case] = &[
         "a_typed_day_is_clamped_when_the_focus_leaves",
         a_typed_day_is_clamped_when_the_focus_leaves,
     ),
+    (
+        "the_field_is_written_as_the_locale_writes",
+        the_field_is_written_as_the_locale_writes,
+    ),
+    (
+        "an_unavailable_day_is_disabled_and_reachable",
+        an_unavailable_day_is_disabled_and_reachable,
+    ),
 ];
 
 const SETTLE: Duration = Duration::from_millis(300);
@@ -49,7 +57,7 @@ impl Locales {
     fn new() -> Locales {
         let path = std::env::temp_dir().join(format!("aluminium-locales-{}", std::process::id()));
         std::fs::create_dir_all(&path).unwrap();
-        for name in ["de_DE", "en_US", "ar_EG", "ru_RU"] {
+        for name in ["de_DE", "en_US", "ar_EG", "ru_RU", "ko_KR"] {
             let out = Command::new("localedef")
                 .args(["-i", name, "-f", "UTF-8"])
                 .arg(path.join(format!("{name}.UTF-8")))
@@ -257,4 +265,93 @@ fn a_typed_day_is_clamped_when_the_focus_leaves() {
     driver.perform(input, NativeAction::Focus);
     driver.run_for(Duration::from_millis(100));
     assert!(has(&driver, "due 2024-10-25"));
+}
+
+/// The locale's whole pattern, its words too: in Korean the year comes
+/// first, and each part of a time has its unit after it.
+fn the_field_is_written_as_the_locale_writes() {
+    let locales = Locales::new();
+    locales.set("ko_KR");
+    let (l, _) = GtkTestDriver::calendar();
+    assert_eq!(l.date_order, DateOrder::YearMonthDay);
+    let time = "21:05:07".parse().unwrap();
+    let plain = |s: String| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert_eq!(plain(l.short_time(time, false)), "21시 05분");
+    assert_eq!(plain(l.short_time(time, true)), "21시 05분 07초");
+    // SAFETY: a valid name.
+    unsafe { setlocale(LC_TIME, c"C".as_ptr()) };
+}
+
+/// A day that cannot be chosen is disabled to assistive technology and
+/// still reached with the arrows; the field's group has the whole date as
+/// its value.
+fn an_unavailable_day_is_disabled_and_reachable() {
+    let mut driver = GtkTestDriver::new(
+        App::new().window(
+            Window::new("Days", move || {
+                let date = signal(day("2026-03-05"));
+                let locale = CalendarLocale::default();
+                Column::new()
+                    .padding(20.0)
+                    .gap(12.0)
+                    .child(
+                        DatePicker::new(date)
+                            .until(day("2026-03-06"))
+                            .locale(locale.clone()),
+                    )
+                    .child(
+                        DatePicker::new(date)
+                            .until(day("2026-03-06"))
+                            .style(DatePickerStyle::Calendar)
+                            .locale(locale),
+                    )
+                    .into()
+            })
+            .size(420.0, 480.0),
+        ),
+    )
+    .expect("a driver");
+    driver.pump(SETTLE);
+    let tree = driver.a11y_tree().expect("AT-SPI tree");
+    let line = |name: &str| {
+        tree.lines()
+            .find(|l| l.contains(&format!("{name:?}")))
+            .unwrap_or_else(|| panic!("no {name:?} in\n{tree}"))
+            .to_owned()
+    };
+    assert!(line("7 March 2026").contains(" disabled"), "{tree}");
+    assert!(!line("6 March 2026").contains(" disabled"), "{tree}");
+    assert!(
+        tree.lines()
+            .any(|l| l.trim_start().starts_with("group") && l.contains("value=\"5 March 2026\"")),
+        "{tree}"
+    );
+    let named = |driver: &GtkTestDriver, name: &str| {
+        driver
+            .widgets()
+            .into_iter()
+            .map(|(id, _)| id)
+            .find(|id| {
+                driver
+                    .snapshot(*id)
+                    .is_some_and(|s| s.a11y_label.as_deref() == Some(name))
+            })
+            .unwrap_or_else(|| panic!("no {name:?}"))
+    };
+    let six = named(&driver, "6 March 2026");
+    driver.perform(six, NativeAction::Click);
+    driver.pump(SETTLE);
+    assert_eq!(driver.focused(), Some(six), "the 6th has the focus");
+    driver.key_press(WindowId(1), Key::ArrowRight, Modifiers::NONE);
+    driver.pump(SETTLE);
+    let seven = named(&driver, "7 March 2026");
+    let name = driver
+        .focused()
+        .and_then(|id| driver.snapshot(id)?.a11y_label);
+    assert_eq!(
+        name.as_deref(),
+        Some("7 March 2026"),
+        "the arrow reaches it"
+    );
+    assert_eq!(driver.focused(), Some(seven));
 }

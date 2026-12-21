@@ -76,8 +76,10 @@ pub(super) fn current() -> CalendarLocale {
     if let Some(date) = info(D_FMT) {
         read = read.with_short_date(&letters(&date));
     }
-    if let Some(time) = info(T_FMT) {
-        read = read.with_time(&letters(&time));
+    // A time with its seconds, and the hour, minutes and AM or PM as they
+    // stand in it. One the core cannot read leaves the core's own.
+    if let Some(time) = info(T_FMT).map(|t| letters(&t)) {
+        read = read.with_time(&time).with_time_and_seconds(&time);
     }
     if let Some(day) = first_weekday() {
         read.first_weekday = day;
@@ -135,44 +137,89 @@ fn first_weekday() -> Option<Weekday> {
     None
 }
 
-/// `strftime`'s pattern in Unicode's letters, as far as the order of a
-/// date's parts, its separator and the clock need it.
+/// `strftime`'s pattern in Unicode's letters: every part of a date or a
+/// time where it stands, AM and PM too, and the text between them, a word
+/// in quotes. A weekday, a time zone and what else a field has no part for
+/// are left out.
 fn letters(format: &str) -> String {
-    let mut out = String::new();
+    let mut out = Letters::default();
     let mut chars = format.chars();
     while let Some(c) = chars.next() {
         if c != '%' {
-            // Text is no letter of a pattern.
-            if !c.is_ascii_alphabetic() && c != '\'' {
-                out.push(c);
-            }
+            out.text(c);
             continue;
         }
         // glibc's flags: `%-d`, `%Ey`, `%Od`.
-        let kind = chars.find(|c| !matches!(c, '-' | '_' | '^' | '0' | 'E' | 'O'));
-        match kind {
-            Some('d' | 'e') => out.push_str("dd"),
-            Some('m') => out.push_str("MM"),
-            Some('b' | 'B' | 'h') => out.push_str("MMM"),
-            Some('y' | 'Y' | 'G') => out.push('y'),
-            Some('D') => out.push_str("MM/dd/y"),
-            Some('F') => out.push_str("y-MM-dd"),
-            Some('H' | 'k') => out.push_str("HH"),
-            Some('R') => out.push_str("HH:mm"),
-            Some('T') => out.push_str("HH:mm:ss"),
-            Some('I' | 'l') => out.push('h'),
+        let kind = chars.find(|c| !matches!(c, '-' | '_' | '^' | '#' | '0' | 'E' | 'O'));
+        let pattern = match kind {
+            Some('d' | 'e') => "dd",
+            Some('m') => "MM",
+            Some('b' | 'B' | 'h') => "MMM",
+            Some('y' | 'Y' | 'G' | 'g') => "y",
+            Some('D') => "MM/dd/y",
+            Some('F') => "y-MM-dd",
+            Some('H' | 'k') => "HH",
+            Some('I' | 'l') => "h",
+            Some('M') => "mm",
+            Some('S') => "ss",
+            Some('R') => "HH:mm",
+            Some('T') => "HH:mm:ss",
+            Some('p' | 'P') => "a",
             Some('r') => {
                 // The locale's 12-hour clock, which a 24-hour one lacks.
-                out.push_str(match info(T_FMT_AMPM).is_some_and(|f| !f.contains("%H")) {
-                    true => "h:mm:ss a",
-                    false => "HH:mm:ss",
-                })
+                match info(T_FMT_AMPM).filter(|f| !f.contains("%r") && !f.contains("%H")) {
+                    Some(ampm) => {
+                        out.close();
+                        out.out.push_str(&letters(&ampm));
+                        continue;
+                    }
+                    None => "HH:mm:ss",
+                }
             }
-            Some('p' | 'P') => out.push('a'),
-            _ => {}
+            Some('%') => {
+                out.text('%');
+                continue;
+            }
+            _ => "",
+        };
+        out.letters(pattern);
+    }
+    out.close();
+    out.out
+}
+
+/// [`letters`]' output, with its text quoted where it has letters.
+#[derive(Default)]
+struct Letters {
+    out: String,
+    quoted: bool,
+}
+
+impl Letters {
+    fn text(&mut self, c: char) {
+        if c == '\'' {
+            // A quote is two, in quotes or not.
+            self.out.push_str("''");
+            return;
+        }
+        if c.is_alphabetic() != self.quoted {
+            self.out.push('\'');
+            self.quoted = !self.quoted;
+        }
+        self.out.push(c);
+    }
+
+    fn letters(&mut self, pattern: &str) {
+        self.close();
+        self.out.push_str(pattern);
+    }
+
+    fn close(&mut self) {
+        if self.quoted {
+            self.out.push('\'');
+            self.quoted = false;
         }
     }
-    out
 }
 
 /// How `language` writes a date in full, and a month: Unicode's patterns.
@@ -219,11 +266,17 @@ mod tests {
             ("%d.%m.%Y", "dd.MM.y"),
             ("%m/%d/%Y", "MM/dd/y"),
             ("%d %b, %Y", "dd MMM, y"),
-            ("%Y年%m月%d日", "y年MM月dd日"),
+            ("%Y年%m月%d日", "y'年'MM'月'dd'日'"),
             ("%-d/%Om/%Ey", "dd/MM/y"),
-            ("%Z %I:%M:%S %p", " h:: a"),
+            ("%Z %I:%M:%S %p", " h:mm:ss a"),
             ("%T", "HH:mm:ss"),
-            ("%H h %M", "HH  "),
+            ("%H h %M", "HH 'h' mm"),
+            ("%Y년 %m월 %d일", "y'년' MM'월' dd'일'"),
+            ("%p %I시 %M분 %S초", "a h'시' mm'분' ss'초'"),
+            ("%H.%M", "HH.mm"),
+            ("%A %d %B", " dd MMM"),
+            ("%Hh%M", "HH'h'mm"),
+            ("%d '%m", "dd ''MM"),
         ] {
             assert_eq!(letters(from), to, "{from}");
         }

@@ -169,7 +169,9 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
             if matches!(entry.native, Native::Button { .. }) {
                 shared.defaults_dirty.set(true);
             }
-            if !enabled {
+            // One that stays focusable keeps it (a calendar's day).
+            let keeps = matches!(entry.native, Native::Surface { .. }) && entry.state.focusable;
+            if !enabled && !keeps {
                 // A disabled widget cannot keep focus; the loss is
                 // reported when the batch ends.
                 super::focus::clear_inside(&entry.native.root());
@@ -197,6 +199,8 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
         Prop::Focusable(on) => {
             if let Native::Surface { canvas, .. } = &entry.native {
                 entry.state.focusable = on;
+                sync_surface_enabled(canvas, !entry.state.disabled, on);
+                super::a11y::sync_disabled(canvas.upcast_ref());
                 canvas.set_focusable(on);
                 canvas.set_focus_on_click(on);
                 if on {
@@ -662,7 +666,12 @@ fn apply_enabled(entry: &WidgetEntry, enabled: bool) {
         // disabled on its surfaces: insensitive, so it takes no input and
         // assistive technology reports it disabled. Its look is the
         // core's (the themed tier draws the disabled colours).
-        Native::Surface { canvas, .. } => canvas.set_sensitive(enabled),
+        // One that stays focusable stays sensitive to keep the keyboard
+        // (a calendar's day the arrows reach), and is reported disabled
+        // all the same.
+        Native::Surface { canvas, .. } => {
+            sync_surface_enabled(canvas, enabled, entry.state.focusable);
+        }
         Native::TextArea { view, .. } => {
             // Not `set_sensitive` on the scrolled window: that would
             // freeze scrolling too. A disabled area is read-only and
@@ -675,6 +684,13 @@ fn apply_enabled(entry: &WidgetEntry, enabled: bool) {
         _ => {}
     }
     super::a11y::sync_disabled(&entry.native.root());
+}
+
+/// A surface's sensitivity: insensitive while disabled, unless it is
+/// focusable; disabled to assistive technology either way.
+fn sync_surface_enabled(canvas: &super::canvas::Canvas, enabled: bool, focusable: bool) {
+    canvas.set_disabled(!enabled);
+    canvas.set_sensitive(enabled || focusable);
 }
 
 /// The CSS classes `ControlSize` selects (`css::BASE_RULES` styles them).
