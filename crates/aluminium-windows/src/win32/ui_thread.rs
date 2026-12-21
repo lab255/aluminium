@@ -12,6 +12,11 @@
 //! [`UI_THREAD_WAIT`]. A window that is gone, a session that ended or a
 //! UI thread that does not answer in time give `None`, which the objects
 //! report as an element no longer available.
+//!
+//! The message carries only a job's number: the job waits in [`JOBS`],
+//! which the process owns, and the UI thread runs the job of that number
+//! that was meant for it, and nothing for any other message. A message's
+//! arguments are never taken for a pointer: anybody may send it.
 
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
@@ -72,7 +77,8 @@ fn session(session: SessionRef) -> Option<Rc<Shared>> {
     })
 }
 
-/// The message that runs a job on the UI thread (`LPARAM`: the job).
+/// The message that runs a job on the UI thread (`WPARAM`: its number in
+/// [`JOBS`]).
 pub(super) fn run_message() -> u32 {
     static ID: OnceLock<u32> = OnceLock::new();
     *ID.get_or_init(|| {
@@ -91,14 +97,38 @@ pub(super) fn run_message() -> u32 {
 /// once the sender holds the lock the job has run or never will.
 type Job = Mutex<Option<Box<dyn FnOnce() + Send>>>;
 
-/// Run [`run_message`]'s job (from the top-level window's procedure).
-pub(super) fn run(lparam: LPARAM) -> LRESULT {
-    if lparam.0 == 0 {
+/// The jobs waiting for a UI thread: their number, the thread meant to run
+/// them, and the job.
+static JOBS: Mutex<Vec<(u64, u32, Arc<Job>)>> = Mutex::new(Vec::new());
+
+fn jobs() -> std::sync::MutexGuard<'static, Vec<(u64, u32, Arc<Job>)>> {
+    JOBS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Take job `number` out of [`JOBS`], if it is there for `thread`.
+fn take_job(number: u64, thread: u32) -> Option<Arc<Job>> {
+    let mut jobs = jobs();
+    let at = jobs
+        .iter()
+        .position(|(n, t, _)| *n == number && *t == thread)?;
+    Some(jobs.swap_remove(at).2)
+}
+
+/// Run [`run_message`]'s job (from the top-level window's procedure). A
+/// message that was not sent from another thread, or whose number names no
+/// job waiting for this thread, runs nothing and gets 0.
+pub(super) fn run(wparam: WPARAM) -> LRESULT {
+    use windows::Win32::UI::WindowsAndMessaging::{InSendMessageEx, ISMEX_SEND};
+    // SAFETY: plain queries about this thread and the message it handles.
+    let (sent, thread) = unsafe {
+        (
+            InSendMessageEx(None) & ISMEX_SEND != 0,
+            GetCurrentThreadId(),
+        )
+    };
+    let Some(job) = take_job(wparam.0 as u64, thread).filter(|_| sent) else {
         return LRESULT(0);
-    }
-    // SAFETY: the sender passed one strong reference with the message,
-    // taken over here.
-    let job = unsafe { Arc::from_raw(lparam.0 as *const Job) };
+    };
     let mut slot = job.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(work) = slot.take() {
         work();
@@ -130,22 +160,24 @@ pub(super) fn on_ui<T: Send + 'static>(
     }))));
     // SAFETY: plain query.
     let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
-    let sent = Arc::into_raw(job.clone());
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let number = NEXT.fetch_add(1, Ordering::Relaxed);
+    jobs().push((number, owner, job.clone()));
     let mut answer = 0usize;
-    // SAFETY: the message carries one strong reference to the job, which
-    // the UI thread takes over (`run`); if it is never delivered that
-    // reference leaks, which is harmless.
+    // SAFETY: plain numbers in, a number out.
     let delivered = unsafe {
         SendMessageTimeoutW(
             root,
             run_message(),
-            WPARAM(0),
-            LPARAM(sent as isize),
+            WPARAM(number as usize),
+            LPARAM(0),
             SMTO_NORMAL,
             UI_THREAD_WAIT.as_millis() as u32,
             Some(&mut answer),
         )
     };
+    // Not delivered, or timed out: it waits no more.
+    let _ = take_job(number, owner);
     // Whatever happened, the job does not run after this.
     let not_run = job
         .lock()
