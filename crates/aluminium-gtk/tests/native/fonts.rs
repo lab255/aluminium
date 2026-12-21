@@ -36,6 +36,22 @@ pub const CASES: &[Case] = &[
         a_variable_face_draws_the_weight_asked_for,
     ),
     (
+        "fonts_headless_and_native_agree_on_a_variable_family",
+        headless_and_native_agree_on_a_variable_family,
+    ),
+    (
+        "fonts_a_replaced_face_is_drawn_no_more",
+        a_replaced_face_is_drawn_no_more,
+    ),
+    (
+        "fonts_a_weight_the_family_lacks_is_not_emboldened",
+        a_weight_the_family_lacks_is_not_emboldened,
+    ),
+    (
+        "fonts_the_bytes_registered_are_drawn_whatever_becomes_of_the_file",
+        the_bytes_registered_are_drawn_whatever_becomes_of_the_file,
+    ),
+    (
         "fonts_tabular_figures_give_digits_one_advance",
         tabular_figures_give_digits_one_advance,
     ),
@@ -101,6 +117,14 @@ fn drawn_face(label: &gtk4::Label) -> gtk4::pango::FontDescription {
     run.item().analysis().font().describe()
 }
 
+/// Whether the label is drawn in a face the app registered: each has a
+/// fontconfig family of its own, made from the name in the file.
+fn is_typable(label: &gtk4::Label) -> bool {
+    drawn_face(label)
+        .family()
+        .is_some_and(|f| f.starts_with("Typable Sans (app font "))
+}
+
 /// The width GTK needs for the label, which the core's frame should hold.
 fn natural_width(label: &gtk4::Label) -> f32 {
     let (_, natural, _, _) = label.measure(gtk4::Orientation::Horizontal, -1);
@@ -127,11 +151,12 @@ fn a_registered_family_draws_and_measures_in_its_face() {
             .into()
     })));
     let id = find_text(&driver, TEXT);
-    let regular = drawn_face(&label(&driver, id));
-    assert_eq!(regular.family().as_deref(), Some("Typable Sans"));
-    let bold = drawn_face(&label(&driver, find_text(&driver, "Bold Typable")));
-    assert_eq!(bold.family().as_deref(), Some("Typable Sans"));
-    assert_eq!(bold.weight(), gtk4::pango::Weight::Bold);
+    let regular = label(&driver, id);
+    assert!(is_typable(&regular), "{:?}", drawn_face(&regular));
+    let bold = label(&driver, find_text(&driver, "Bold Typable"));
+    assert!(is_typable(&bold), "{:?}", drawn_face(&bold));
+    assert_eq!(drawn_face(&bold).weight(), gtk4::pango::Weight::Bold);
+    assert_ne!(drawn_face(&bold).family(), drawn_face(&regular).family());
 
     let style = |family| TextStyle::new(13.0).family(family);
     let system = driver.measure_text(TEXT, &style(FontFamily::System), None);
@@ -214,19 +239,13 @@ fn registering_after_mount_switches_the_font_and_re_lays_out() {
     })));
     let id = find_text(&driver, TEXT);
     let before = driver.snapshot(id).unwrap().frame.width;
-    assert_ne!(
-        drawn_face(&label(&driver, id)).family().as_deref(),
-        Some("Typable Sans")
-    );
+    assert!(!is_typable(&label(&driver, id)));
 
     register_font("Late Gtk Sans", FontSource::bytes(REGULAR)).unwrap();
     driver.flush();
     driver.pump(SETTLE);
 
-    assert_eq!(
-        drawn_face(&label(&driver, id)).family().as_deref(),
-        Some("Typable Sans")
-    );
+    assert!(is_typable(&label(&driver, id)));
     let after = driver.snapshot(id).unwrap().frame.width;
     assert!(
         (after - before).abs() > 2.0,
@@ -257,11 +276,134 @@ fn a_variable_face_draws_the_weight_asked_for() {
         "widths at 400, 600, 900: {regular}, {semibold}, {black}"
     );
     let id = find_text(&driver, TEXT);
+    assert!(is_typable(&label(&driver, id)));
     let face = drawn_face(&label(&driver, id));
-    assert_eq!(face.family().as_deref(), Some("Typable Sans"));
     let variations = face.variations().map(|v| v.to_string()).unwrap_or_default();
     assert!(variations.contains("wght=600"), "variations {variations:?}");
+    // Core Text sets the optical size by itself; Pango has to be told.
+    assert!(variations.contains("opsz=13"), "variations {variations:?}");
     driver.pump(SETTLE);
+}
+
+/// The headless measurer interpolates a variable face's advances and
+/// kerning at the weight and optical size Pango draws.
+fn headless_and_native_agree_on_a_variable_family() {
+    let typable = family("Typable Gtk Variable Agree", &[VARIABLE]);
+    let driver = driver(App::new().window(Window::new("Agree", move || {
+        Text::new(TEXT).font_family(typable).into()
+    })));
+    for size in [11.0, 13.0, 17.0, 28.0] {
+        for weight in [100, 400, 600, 900] {
+            for text in [TEXT, "AVATAR Toyota WAVE", "Typable Sans 0123456789"] {
+                let style = TextStyle::new(size)
+                    .weight(FontWeight(weight))
+                    .family(typable);
+                let headless = HeuristicMeasurer.measure(text, &style, None);
+                let pango = driver.measure_text(text, &style, None);
+                let tolerance = 1.0f32.max(pango.width * 0.01);
+                assert!(
+                    (headless.width - pango.width).abs() <= tolerance
+                        && (headless.height - pango.height).abs() <= 1.0,
+                    "{text:?} at {size}, weight {weight}: headless {headless:?}, Pango {pango:?}"
+                );
+            }
+        }
+    }
+}
+
+/// `font` with `usWeightClass` 400: another file for the regular slot.
+fn as_regular(font: &[u8]) -> Vec<u8> {
+    let mut font = font.to_vec();
+    let be = |at: usize, n: usize| font[at..at + n].iter().fold(0, |v, &b| v << 8 | b as usize);
+    let os2 = (0..be(4, 2))
+        .map(|i| 12 + i * 16)
+        .find(|&at| &font[at..at + 4] == b"OS/2")
+        .map(|at| be(at + 8, 4))
+        .expect("an OS/2 table");
+    font[os2 + 4..os2 + 6].copy_from_slice(&400u16.to_be_bytes());
+    font
+}
+
+/// Another file for the same slot: the label on screen switches to it, and
+/// the other family, loaded before, is still drawn.
+fn a_replaced_face_is_drawn_no_more() {
+    let swapped = family("Typable Gtk Swapped", &[REGULAR]);
+    let other = family("Typable Gtk Bystander", &[REGULAR]);
+    let mut driver = driver(App::new().window(Window::new("Swapped", move || {
+        Row::new()
+            .child(Text::new(TEXT).font_family(swapped))
+            .child(Text::new("Bystander").font_family(other))
+            .into()
+    })));
+    let id = find_text(&driver, TEXT);
+    let bystander = find_text(&driver, "Bystander");
+    let (before, first) = (
+        driver.snapshot(id).unwrap().frame.width,
+        drawn_face(&label(&driver, id)),
+    );
+    register_font("Typable Gtk Swapped", FontSource::bytes(as_regular(BOLD))).unwrap();
+    driver.flush();
+    driver.pump(SETTLE);
+    let now = label(&driver, id);
+    assert!(is_typable(&now), "{:?}", drawn_face(&now));
+    assert_ne!(drawn_face(&now).family(), first.family());
+    let after = driver.snapshot(id).unwrap().frame.width;
+    assert!(after > before + 2.0, "{before} wide, then {after}");
+    let needed = natural_width(&now);
+    assert!((after - needed).abs() <= 1.0, "{after}, needs {needed}");
+    assert!(is_typable(&label(&driver, bystander)));
+    // The old face is gone from the font map.
+    let families: Vec<String> = now
+        .pango_context()
+        .list_families()
+        .iter()
+        .map(|f| f.name().to_string())
+        .collect();
+    let old = first.family().unwrap().to_string();
+    assert!(!families.contains(&old), "{old} is still in fontconfig");
+}
+
+/// Black text in a family whose heaviest face is regular is drawn in that
+/// face as it is: Pango adds no weight of its own, which headless would
+/// not measure and Core Text does not add.
+fn a_weight_the_family_lacks_is_not_emboldened() {
+    let typable = family("Typable Gtk Light Only", &[REGULAR]);
+    let mut driver = driver(App::new().window(Window::new("Weights", move || {
+        Row::new()
+            .child(Text::new(TEXT).font_family(typable).weight(FontWeight(900)))
+            .into()
+    })));
+    let label = label(&driver, find_text(&driver, TEXT));
+    assert!(is_typable(&label));
+    assert_eq!(
+        drawn_face(&label).weight(),
+        gtk4::pango::Weight::Normal,
+        "the face's own weight is asked for"
+    );
+    driver.pump(SETTLE);
+}
+
+/// The registry checked one set of bytes; what is drawn is those, though
+/// the app's file has been changed by the time the family is first drawn.
+fn the_bytes_registered_are_drawn_whatever_becomes_of_the_file() {
+    let file = std::env::temp_dir().join(format!("alu-moving-{}.ttf", std::process::id()));
+    std::fs::write(&file, REGULAR).unwrap();
+    register_font("Typable Gtk Moving", FontSource::path(&file)).unwrap();
+    std::fs::write(&file, BOLD).unwrap();
+    let moving = FontFamily::named("Typable Gtk Moving");
+    let fixed = family("Typable Gtk Fixed", &[REGULAR]);
+    let mut driver = driver(App::new().window(Window::new("Moving", move || {
+        Row::new().child(Text::new(TEXT).font_family(moving)).into()
+    })));
+    let id = find_text(&driver, TEXT);
+    assert!(is_typable(&label(&driver, id)));
+    let style = |family| TextStyle::new(28.0).family(family);
+    assert_eq!(
+        driver.measure_text(TEXT, &style(moving), None),
+        driver.measure_text(TEXT, &style(fixed), None)
+    );
+    driver.pump(SETTLE);
+    let _ = std::fs::remove_file(&file);
 }
 
 /// `Figures::Tabular` keeps a registered family's face and asks it for
@@ -280,7 +422,7 @@ fn tabular_figures_give_digits_one_advance() {
     })));
     let id = find_text(&driver, "0123456789");
     let label = label(&driver, id);
-    assert_eq!(drawn_face(&label).family().as_deref(), Some("Typable Sans"));
+    assert!(is_typable(&label));
     let features: Vec<String> = label
         .attributes()
         .map(|list| {
@@ -325,7 +467,7 @@ fn tabular_figures_give_digits_one_advance() {
             );
         }
     }
-    // Headless measures the Tnum static; Pango's `tnum` agrees.
+    // Headless applies `tnum` too.
     let tabular = TextStyle::new(13.0)
         .family(typable)
         .figures(Figures::Tabular);

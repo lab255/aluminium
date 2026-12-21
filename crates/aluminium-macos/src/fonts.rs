@@ -1,20 +1,23 @@
 //! App-bundled fonts on AppKit: each registered face
-//! ([`aluminium_core::fonts`]) is loaded into a `CGFont` once, registered
-//! with Core Text for the process (`CTFontManagerRegisterGraphicsFont`),
-//! and drawn as a `CTFont` made from that very `CGFont` (toll-free bridged
-//! to `NSFont`), so the face drawn is the face the core chose
-//! (`fonts::select_face`), whatever names other faces share. A variable
-//! face gets its `wght` from the text's weight; tabular figures turn on
-//! the `tnum` feature (kNumberSpacingType / kMonospacedNumbersSelector).
+//! ([`aluminium_core::fonts`]) is made into a font descriptor from its
+//! bytes once, registered with Core Text for the process
+//! (`CTFontManagerRegisterFontDescriptors`), and drawn as a `CTFont` made
+//! from that very descriptor (toll-free bridged to `NSFont`), so the face
+//! drawn is the face the core chose (`fonts::select_face`), whatever names
+//! other faces share. A variable face gets its `wght` from the text's
+//! weight and its `opsz` from the size; tabular figures turn on the `tnum`
+//! feature (kNumberSpacingType / kMonospacedNumbersSelector). A face the
+//! registry has replaced is unregistered, and its bytes go with the last
+//! `NSFont` made from it.
 //!
 //! Fonts are made on the main thread only, like every other AppKit object
 //! here, so the cache is thread-local.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use aluminium_core::fonts::{select_face, FamilyId, FontFace, Instances};
+use aluminium_core::fonts::{current_ids, generation, select_face, FamilyId, FontFace, Instances};
 use aluminium_core::protocol::{Figures, FontWeight};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -26,6 +29,7 @@ use objc2_core_foundation::{CFArray, CFData, CFRetained};
 use objc2_core_text::{
     CTFont, CTFontDescriptor, CTFontManagerCreateFontDescriptorFromData,
     CTFontManagerRegisterFontDescriptors, CTFontManagerScope,
+    CTFontManagerUnregisterFontDescriptors,
 };
 use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString};
 
@@ -34,14 +38,41 @@ use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString};
 const NUMBER_SPACING_TYPE: i64 = 6;
 const MONOSPACED_NUMBERS_SELECTOR: i64 = 0;
 
-/// The `wght` axis tag as Core Text names axes in a variation dictionary.
-const WGHT: u32 = u32::from_be_bytes(*b"wght");
-
 thread_local! {
     /// Face id → the face's descriptor, made and registered once (`None`:
     /// Core Text could not read the face).
     static LOADED: RefCell<HashMap<u64, Option<CFRetained<CTFontDescriptor>>>> =
         RefCell::new(HashMap::new());
+    /// The registry generation `LOADED` was last compared with.
+    static SEEN: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Unregister the faces the registry has replaced and let them go.
+fn forget_replaced() {
+    let now = generation();
+    if SEEN.replace(now) == now {
+        return;
+    }
+    let live = current_ids();
+    let gone: Vec<_> = LOADED.with(|loaded| {
+        let mut loaded = loaded.borrow_mut();
+        let gone = loaded.extract_if(|id, _| !live.contains(id));
+        gone.filter_map(|(_, descriptor)| descriptor).collect()
+    });
+    if gone.is_empty() {
+        return;
+    }
+    let array = CFArray::from_retained_objects(&gone);
+    // SAFETY: an array of font descriptors, as the call wants; no handler
+    // is asked for. One that was never registered (its name was taken) is
+    // skipped.
+    unsafe {
+        CTFontManagerUnregisterFontDescriptors(
+            array.as_opaque(),
+            CTFontManagerScope::Process,
+            None,
+        );
+    }
 }
 
 /// The descriptor of `face`, made from its data and registered for the
@@ -88,8 +119,9 @@ pub(crate) fn registered_font(
     figures: Figures,
 ) -> Option<Retained<NSFont>> {
     let face: Arc<FontFace> = select_face(family, weight, figures, Instances::Variable)?;
+    forget_replaced();
     let base = face_descriptor(&face)?;
-    let attributes = descriptor(&face, weight, figures);
+    let attributes = descriptor(&face, size, weight, figures);
     // SAFETY: `NSFontDescriptor` is toll-free bridged to `CTFontDescriptor`.
     let attributes: &CTFontDescriptor =
         unsafe { &*(Retained::as_ptr(&attributes) as *const CTFontDescriptor) };
@@ -104,15 +136,32 @@ pub(crate) fn registered_font(
     unsafe { Retained::from_raw(raw.as_ptr()) }
 }
 
-/// The attributes a registered face is drawn with: its `wght` (a variable
-/// face) and the `tnum` feature (tabular figures).
-fn descriptor(face: &FontFace, weight: FontWeight, figures: Figures) -> Retained<NSFontDescriptor> {
+/// The attributes a registered face is drawn with: a variable face's axis
+/// settings (Core Text would set `opsz` to the size too, but says so
+/// nowhere) and the `tnum` feature (tabular figures).
+fn descriptor(
+    face: &FontFace,
+    size: f32,
+    weight: FontWeight,
+    figures: Figures,
+) -> Retained<NSFontDescriptor> {
     let mut keys: Vec<&NSString> = Vec::new();
     let mut values: Vec<Retained<AnyObject>> = Vec::new();
-    if let Some((min, _, max)) = face.weight_axis() {
-        let wght = f64::from(f32::from(weight.0).clamp(min, max));
-        let axes =
-            NSDictionary::from_slices(&[&*NSNumber::new_u32(WGHT)], &[&*NSNumber::new_f64(wght)]);
+    let axes = face.variations(weight, size);
+    if !axes.is_empty() {
+        // Core Text names an axis by its tag as a number.
+        let (tags, settings): (Vec<_>, Vec<_>) = axes
+            .iter()
+            .map(|&(tag, value)| {
+                (
+                    NSNumber::new_u32(u32::from_be_bytes(tag)),
+                    NSNumber::new_f64(f64::from(value)),
+                )
+            })
+            .unzip();
+        let tags: Vec<&NSNumber> = tags.iter().map(|n| &**n).collect();
+        let settings: Vec<&NSNumber> = settings.iter().map(|n| &**n).collect();
+        let axes = NSDictionary::from_slices(&tags, &settings);
         // SAFETY: AppKit's attribute-name constant.
         keys.push(unsafe { NSFontVariationAttribute });
         values.push(Retained::into_super(Retained::into_super(axes)));
@@ -173,15 +222,36 @@ mod tests {
         // SAFETY: AppKit's attribute-name constants.
         let (features, variations) =
             unsafe { (NSFontFeatureSettingsAttribute, NSFontVariationAttribute) };
-        let tabular = descriptor(face, FontWeight::REGULAR, Figures::Tabular);
+        let tabular = descriptor(face, 13.0, FontWeight::REGULAR, Figures::Tabular);
         assert!(has(&tabular, features));
         assert!(!has(&tabular, variations), "a static face has no axes");
-        let plain = descriptor(face, FontWeight::REGULAR, Figures::Proportional);
+        let plain = descriptor(face, 13.0, FontWeight::REGULAR, Figures::Proportional);
         assert!(!has(&plain, features));
 
         let variable = register_font("Descriptor Variable", FontSource::bytes(VARIABLE)).unwrap();
         let face = &aluminium_core::fonts::faces(variable)[0];
-        let heavy = descriptor(face, FontWeight(950), Figures::Proportional);
+        let heavy = descriptor(face, 13.0, FontWeight(950), Figures::Proportional);
         assert!(has(&heavy, variations));
+    }
+
+    /// A replaced face is unregistered and its descriptor (with its copy
+    /// of the file) let go; the others stay loaded.
+    #[test]
+    fn a_replaced_face_is_let_go() {
+        let id = register_font("Replaced Mac", FontSource::bytes(REGULAR)).unwrap();
+        let kept = register_font("Kept Mac", FontSource::bytes(REGULAR)).unwrap();
+        let draw = |id| registered_font(id, 13.0, FontWeight::REGULAR, Figures::Proportional);
+        assert!(draw(id).is_some() && draw(kept).is_some());
+        let face = |id| aluminium_core::fonts::faces(id)[0].id();
+        let (old, bystander) = (face(id), face(kept));
+        let mut other = REGULAR.to_vec();
+        other.push(0);
+        register_font("Replaced Mac", FontSource::bytes(other)).unwrap();
+        assert!(draw(id).is_some());
+        LOADED.with(|loaded| {
+            let loaded = loaded.borrow();
+            assert!(!loaded.contains_key(&old), "the replaced face is loaded");
+            assert!(loaded.contains_key(&face(id)) && loaded.contains_key(&bystander));
+        });
     }
 }

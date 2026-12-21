@@ -36,6 +36,14 @@ pub const TESTS: &[(&str, fn())] = &[
         a_variable_face_draws_the_weight_asked_for,
     ),
     (
+        "fonts::headless_and_native_agree_on_a_variable_family",
+        headless_and_native_agree_on_a_variable_family,
+    ),
+    (
+        "fonts::a_replaced_face_is_drawn_no_more",
+        a_replaced_face_is_drawn_no_more,
+    ),
+    (
         "fonts::tabular_figures_keep_the_face_and_give_digits_one_advance",
         tabular_figures_keep_the_face_and_give_digits_one_advance,
     ),
@@ -236,6 +244,63 @@ fn a_variable_face_draws_the_weight_asked_for() {
     );
 }
 
+/// The headless measurer interpolates a variable face's advances and
+/// kerning at the weight and optical size Core Text draws.
+fn headless_and_native_agree_on_a_variable_family() {
+    let typable = family("Typable Variable Agree Mac", &[VARIABLE]);
+    let native = MacTextMeasurer::new();
+    for size in [11.0, 13.0, 17.0, 28.0] {
+        for weight in [100, 400, 600, 900] {
+            for text in [TEXT, "AVATAR Toyota WAVE", "Typable Sans 0123456789"] {
+                let style = TextStyle::new(size)
+                    .weight(FontWeight(weight))
+                    .family(typable);
+                let headless = HeuristicMeasurer.measure(text, &style, None);
+                let appkit = native.measure(text, &style, None);
+                let tolerance = 1.0f32.max(appkit.width * 0.01);
+                assert!(
+                    (headless.width - appkit.width).abs() <= tolerance
+                        && (headless.height - appkit.height).abs() <= 1.0,
+                    "{text:?} at {size}, weight {weight}: headless {headless:?}, AppKit {appkit:?}"
+                );
+            }
+        }
+    }
+}
+
+/// Another file for the same slot (Bold, calling itself weight 400): the
+/// label on screen switches to it and is laid out again.
+fn a_replaced_face_is_drawn_no_more() {
+    let swapped = family("Typable Swapped Mac", &[REGULAR]);
+    let mut driver = driver(App::new().window(Window::new("Swapped", move || {
+        Row::new()
+            .child(Text::new(TEXT).font_family(swapped))
+            .into()
+    })));
+    let id = find_text(&driver, TEXT);
+    let before = driver.snapshot(id).unwrap().frame.width;
+    let mut heavy = BOLD.to_vec();
+    let be = |at: usize, n: usize| {
+        heavy[at..at + n]
+            .iter()
+            .fold(0, |v, &b| v << 8 | b as usize)
+    };
+    let os2 = (0..be(4, 2))
+        .map(|i| 12 + i * 16)
+        .find(|&at| &heavy[at..at + 4] == b"OS/2")
+        .map(|at| be(at + 8, 4))
+        .expect("an OS/2 table");
+    heavy[os2 + 4..os2 + 6].copy_from_slice(&400u16.to_be_bytes());
+    register_font("Typable Swapped Mac", FontSource::bytes(heavy)).unwrap();
+    let batch = driver.core().flush();
+    driver.apply(batch);
+    driver.pump(SETTLE);
+    let font = label_font(&driver, TEXT);
+    assert_eq!(font.fontName().to_string(), "TypableSans-Bold");
+    let after = driver.snapshot(id).unwrap().frame.width;
+    assert!(after > before + 2.0, "{before} wide, then {after}");
+}
+
 /// `Figures::Tabular` keeps a registered family's face and asks it for
 /// `tnum`: every digit gets one advance, as the system font's do.
 fn tabular_figures_keep_the_face_and_give_digits_one_advance() {
@@ -281,7 +346,7 @@ fn tabular_figures_keep_the_face_and_give_digits_one_advance() {
             "{family:?} at {weight}: a proportional 1 is narrower than 0"
         );
     }
-    // Headless measures the Tnum static; Core Text's `tnum` agrees.
+    // Headless applies `tnum` too.
     let tabular = TextStyle::new(13.0)
         .family(typable)
         .figures(Figures::Tabular);

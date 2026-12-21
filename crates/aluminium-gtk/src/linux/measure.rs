@@ -8,14 +8,15 @@
 //! longest word.
 //!
 //! Results are cached. The cache and the base font are dropped whenever the
-//! GTK font settings change ([`GtkMeasurer::refresh`]).
+//! GTK font settings change ([`GtkMeasurer::refresh`]), and a family's
+//! results when a font is registered under it.
 
 use super::font;
+use super::fonts::{self, SizeCache};
 use aluminium_core::protocol::{FontFamily, Size, TextMeasurer, TextStyle};
 use gtk4::pango;
 use gtk4::prelude::*;
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
@@ -37,7 +38,7 @@ struct Inner {
     layout: pango::Layout,
     /// Keyed by a hash of (text, style, wrap width); the text is kept to
     /// rule out collisions.
-    cache: HashMap<u64, (Box<str>, Size)>,
+    cache: SizeCache<Size>,
     /// The font registry's generation the cache was filled at: a
     /// registration can change what a registered family draws with.
     fonts_generation: u64,
@@ -72,22 +73,20 @@ impl Inner {
         Inner {
             _probe: probe,
             layout,
-            cache: HashMap::new(),
+            cache: SizeCache::default(),
             fonts_generation: aluminium_core::fonts::generation(),
         }
     }
 
     fn measure(&mut self, text: &str, style: &TextStyle, max_width: Option<f32>) -> Size {
-        let generation = aluminium_core::fonts::generation();
-        if self.fonts_generation != generation {
-            self.fonts_generation = generation;
-            self.cache.clear();
+        if self.fonts_generation != aluminium_core::fonts::generation() {
+            let (now, changed) = aluminium_core::fonts::changed_since(self.fonts_generation);
+            self.fonts_generation = now;
+            self.cache.forget(&changed);
         }
         let key = cache_key(text, style, max_width);
-        if let Some((cached_text, size)) = self.cache.get(&key) {
-            if **cached_text == *text {
-                return *size;
-            }
+        if let Some(size) = self.cache.get(key, text) {
+            return size;
         }
         self.layout.set_attributes(Some(&font::style_attrs(style)));
         self.layout.set_width(match max_width {
@@ -102,10 +101,13 @@ impl Inner {
         } else {
             Size::new(logical.width() as f32, logical.height() as f32)
         };
-        if self.cache.len() >= CACHE_LIMIT {
-            self.cache.clear();
+        // A font that could not be loaded yet measured as the system font.
+        let provisional = matches!(style.family, FontFamily::Named(id)
+            if fonts::failed(id, style.weight, style.figures));
+        if !provisional {
+            self.cache
+                .insert(key, style.family, text, size, CACHE_LIMIT);
         }
-        self.cache.insert(key, (text.into(), size));
         size
     }
 }

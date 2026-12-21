@@ -81,14 +81,25 @@ impl FontState {
         list
     }
 
+    /// What a registered family draws with, if it has a usable face.
+    fn resolved(&self) -> Option<super::fonts::Resolved> {
+        match self.family {
+            FontFamily::Named(id) => {
+                super::fonts::resolve(id, self.weight, self.size, self.figures)
+            }
+            _ => None,
+        }
+    }
+
     /// The CSS declarations selecting this font, for widgets without a
     /// Pango attribute API. Colour is not included (it applies to labels
     /// only, which use attributes).
     pub(crate) fn css_declarations(&self) -> String {
+        let resolved = self.resolved();
         let mut css = format!(
             "font-size: {}px; font-weight: {};",
             css_number(self.size),
-            self.weight.0
+            resolved.as_ref().map_or(self.weight.0, |r| r.weight)
         );
         if let Some(factor) = self.line_height {
             css.push_str(&format!(" line-height: {};", css_number(factor)));
@@ -97,18 +108,14 @@ impl FontState {
         match self.family {
             FontFamily::Mono => css.push_str(" font-family: monospace;"),
             FontFamily::MonoDigits => tabular = true,
-            FontFamily::Named(id) => {
-                if let Some(resolved) = super::fonts::resolve(id, self.weight, self.figures) {
+            FontFamily::Named(_) => {
+                if let Some(resolved) = resolved {
                     css.push_str(&format!(
                         " font-family: \"{}\";",
                         css_string(&resolved.family)
                     ));
-                    if let Some(wght) = resolved
-                        .variations
-                        .as_deref()
-                        .and_then(|v| v.strip_prefix("wght="))
-                    {
-                        css.push_str(&format!(" font-variation-settings: \"wght\" {wght};"));
+                    if let Some(settings) = resolved.css_variations() {
+                        css.push_str(&format!(" font-variation-settings: {settings};"));
                     }
                 }
             }
@@ -129,7 +136,7 @@ impl FontState {
             FontFamily::MonoDigits => "tnum".to_string(),
             // What it resolves to now: the system font until registered,
             // then a class of its own, so a registration gets a new rule.
-            FontFamily::Named(id) => match super::fonts::resolve(id, self.weight, self.figures) {
+            FontFamily::Named(_) => match self.resolved() {
                 Some(resolved) => {
                     let mut hasher = std::collections::hash_map::DefaultHasher::new();
                     std::hash::Hash::hash(&resolved, &mut hasher);
@@ -167,8 +174,13 @@ pub(crate) fn style_attrs(style: &TextStyle) -> pango::AttrList {
     list.insert(pango::AttrSize::new_size_absolute(
         (style.size * pango::SCALE as f32).round() as i32,
     ));
+    let resolved = match style.family {
+        FontFamily::Named(id) => super::fonts::resolve(id, style.weight, style.size, style.figures),
+        _ => None,
+    };
     // Pango weights are the CSS numbers (100 to 1000).
-    let weight = i32::from(style.weight.0.clamp(1, 1000));
+    let weight = resolved.as_ref().map_or(style.weight.0, |r| r.weight);
+    let weight = i32::from(weight.clamp(1, 1000));
     // SAFETY: `PangoWeight` is an int; any value is valid, and gtk-rs
     // maps the named ones to their variants.
     list.insert(pango::AttrInt::new_weight(unsafe {
@@ -181,10 +193,10 @@ pub(crate) fn style_attrs(style: &TextStyle) -> pango::AttrList {
     match style.family {
         FontFamily::Mono => list.insert(pango::AttrString::new_family(MONO_FAMILY)),
         FontFamily::MonoDigits => tabular = true,
-        // A registered family by the name its faces declare; one with no
-        // usable face is the system font (no family attribute).
-        FontFamily::Named(id) => {
-            if let Some(resolved) = super::fonts::resolve(id, style.weight, style.figures) {
+        // A registered family by the name its face was loaded under; one
+        // with no usable face is the system font (no family attribute).
+        FontFamily::Named(_) => {
+            if let Some(resolved) = resolved {
                 list.insert(pango::AttrString::new_family(&resolved.family));
                 if let Some(variations) = resolved.variations {
                     let mut description = pango::FontDescription::new();
