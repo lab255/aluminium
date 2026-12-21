@@ -72,6 +72,7 @@ mod icons;
 mod ime;
 mod keys;
 mod layout;
+mod locale;
 mod log_view;
 mod measure;
 mod menu;

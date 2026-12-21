@@ -29,7 +29,10 @@ pub(crate) fn gtk_role(role: AccessibilityRole) -> gtk4::AccessibleRole {
         AccessibilityRole::Group => G::Group,
         AccessibilityRole::Text => G::Label,
         AccessibilityRole::Heading => G::Heading,
-        AccessibilityRole::Button => G::Button,
+        // A drawn calendar and its days: GTK's grid cells need rows around
+        // them, and a day is pressed as a button is.
+        AccessibilityRole::Calendar => G::Group,
+        AccessibilityRole::Button | AccessibilityRole::Cell => G::Button,
         AccessibilityRole::Link => G::Link,
         AccessibilityRole::Checkbox => G::Checkbox,
         AccessibilityRole::Switch => G::Switch,

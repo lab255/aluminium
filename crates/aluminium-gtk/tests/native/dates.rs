@@ -1,0 +1,260 @@
+//! The user's locale (`locale.rs`) and the drawn date picker that follows
+//! it. Clicks and keys on the picker are the `date-*` conformance
+//! scenarios'.
+//!
+//! The locales are glibc's own, compiled for the test with `localedef`, so
+//! the machine needs its sources (Ubuntu's `locales` package) and not the
+//! locales.
+
+use crate::harness::Case;
+use aluminium_core::inspect::{BackendTestDriver, NativeAction};
+use aluminium_core::metrics::{CalendarLocale, DateOrder, HourCycle, Weekday};
+use aluminium_core::prelude::*;
+use aluminium_core::protocol::Date;
+use aluminium_core::{DatePicker, DatePickerStyle, WidgetKind, WindowId};
+use aluminium_gtk::GtkTestDriver;
+use std::ffi::{c_char, c_int, CStr, CString};
+use std::path::PathBuf;
+use std::process::Command;
+use std::time::Duration;
+
+pub const CASES: &[Case] = &[
+    ("a_locale_is_what_glibc_says", a_locale_is_what_glibc_says),
+    ("the_time_is_the_users", the_time_is_the_users),
+    (
+        "the_calendar_follows_a_changed_locale",
+        the_calendar_follows_a_changed_locale,
+    ),
+    (
+        "a_typed_day_is_clamped_when_the_focus_leaves",
+        a_typed_day_is_clamped_when_the_focus_leaves,
+    ),
+];
+
+const SETTLE: Duration = Duration::from_millis(300);
+const LC_TIME: c_int = 2;
+
+extern "C" {
+    fn setlocale(category: c_int, locale: *const c_char) -> *mut c_char;
+}
+
+/// The process's `LC_TIME`, changed as an app that calls `setlocale` does,
+/// and put back when dropped.
+struct Locales {
+    was: CString,
+    path: PathBuf,
+}
+
+impl Locales {
+    fn new() -> Locales {
+        let path = std::env::temp_dir().join(format!("aluminium-locales-{}", std::process::id()));
+        std::fs::create_dir_all(&path).unwrap();
+        for name in ["de_DE", "en_US", "ar_EG", "ru_RU"] {
+            let out = Command::new("localedef")
+                .args(["-i", name, "-f", "UTF-8"])
+                .arg(path.join(format!("{name}.UTF-8")))
+                .output()
+                .expect("localedef runs");
+            // It exits with 1 for warnings: what counts is the locale.
+            assert!(
+                path.join(format!("{name}.UTF-8/LC_TIME")).exists(),
+                "no {name}: install the `locales` package\n{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+        std::env::set_var("LOCPATH", &path);
+        // SAFETY: a query; the answer is copied before another call.
+        let was = unsafe { CStr::from_ptr(setlocale(LC_TIME, std::ptr::null())) }.to_owned();
+        Locales { was, path }
+    }
+
+    fn set(&self, name: &str) {
+        let name = CString::new(format!("{name}.UTF-8")).unwrap();
+        // SAFETY: a valid name; nothing holds a string of the old locale.
+        let set = unsafe { setlocale(LC_TIME, name.as_ptr()) };
+        assert!(!set.is_null(), "{name:?} was not taken");
+    }
+}
+
+impl Drop for Locales {
+    fn drop(&mut self) {
+        std::env::remove_var("LOCPATH");
+        // SAFETY: the name the C library gave.
+        unsafe { setlocale(LC_TIME, self.was.as_ptr()) };
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+fn day(text: &str) -> Date {
+    text.parse().unwrap()
+}
+
+fn a_locale_is_what_glibc_says() {
+    let locales = Locales::new();
+    for (name, first, order, separator, cycle, long, month) in [
+        (
+            "de_DE",
+            Weekday::Monday,
+            DateOrder::DayMonthYear,
+            '.',
+            HourCycle::H24,
+            "5. Dezember 2026",
+            "Dezember 2026",
+        ),
+        (
+            "en_US",
+            Weekday::Sunday,
+            DateOrder::MonthDayYear,
+            '/',
+            HourCycle::H12,
+            "December 5, 2026",
+            "December 2026",
+        ),
+        (
+            "ar_EG",
+            Weekday::Saturday,
+            DateOrder::DayMonthYear,
+            '/',
+            HourCycle::H12,
+            "5 ديسمبر 2026",
+            "ديسمبر 2026",
+        ),
+        // The month beside a day and on its own are two words.
+        (
+            "ru_RU",
+            Weekday::Monday,
+            DateOrder::DayMonthYear,
+            '.',
+            HourCycle::H24,
+            "5 декабря 2026",
+            "Декабрь 2026",
+        ),
+    ] {
+        locales.set(name);
+        let (l, _) = GtkTestDriver::calendar();
+        assert_eq!(l.language, name.replace('_', "-"));
+        assert_eq!(l.first_weekday, first, "{name}");
+        assert_eq!(l.date_order, order, "{name}");
+        assert_eq!(l.date_separator, separator, "{name}");
+        assert_eq!(l.hour_cycle, cycle, "{name}");
+        let date = day("2026-12-05");
+        assert_eq!(l.long_date(date), long, "{name}");
+        assert_eq!(l.month_and_year(date), month, "{name}");
+    }
+    // No locale set is the core's own.
+    // SAFETY: a valid name.
+    unsafe { setlocale(LC_TIME, c"C".as_ptr()) };
+    assert_eq!(GtkTestDriver::calendar().0, CalendarLocale::default());
+}
+
+fn the_time_is_the_users() {
+    let (_, now) = GtkTestDriver::calendar();
+    let now = now.expect("a time");
+    let system = gtk4::glib::DateTime::now_local().unwrap();
+    let minutes = |d: i32, h: i32, m: i32| (d * 24 + h) * 60 + m;
+    let ours = minutes(
+        now.date.day.into(),
+        now.time.hour.into(),
+        now.time.minute.into(),
+    );
+    let theirs = minutes(system.day_of_month(), system.hour(), system.minute());
+    assert!((0..=1).contains(&(theirs - ours)), "{now}");
+}
+
+fn has(driver: &GtkTestDriver, text: &str) -> bool {
+    driver
+        .widgets()
+        .into_iter()
+        .any(|(id, _)| driver.snapshot(id).and_then(|s| s.text).as_deref() == Some(text))
+}
+
+fn the_calendar_follows_a_changed_locale() {
+    let locales = Locales::new();
+    locales.set("en_US");
+    let app = App::new().window(
+        Window::new("Dates", || {
+            let date = signal(day("2026-03-05"));
+            Column::new()
+                .padding(12.0)
+                .gap(8.0)
+                .child(DatePicker::new(date))
+                .child(DatePicker::new(date).style(DatePickerStyle::Calendar))
+                .into()
+        })
+        .size(420.0, 480.0),
+    );
+    let mut driver = GtkTestDriver::new(app).expect("a driver");
+    driver.pump(SETTLE);
+    assert!(has(&driver, "March 2026"));
+
+    // The locale is read again with a report of the environment.
+    let mut environment = Environment::default();
+    for (name, month) in [
+        ("de_DE", "März 2026"),
+        ("ar_EG", "مارس 2026"),
+        ("en_US", "March 2026"),
+    ] {
+        locales.set(name);
+        environment.reduce_motion = !environment.reduce_motion;
+        driver.simulate_environment(Some(environment)).unwrap();
+        driver.pump(SETTLE);
+        assert!(has(&driver, month), "{name}");
+    }
+    driver.simulate_environment(None).unwrap();
+}
+
+/// A typed day past the last one stays while the focus is in the field and
+/// is put back when it leaves, in the order this platform reports a move of
+/// the focus.
+fn a_typed_day_is_clamped_when_the_focus_leaves() {
+    let mut driver = GtkTestDriver::new(
+        App::new().window(
+            Window::new("Days", move || {
+                let due = signal(day("2024-10-16"));
+                let handle = FocusHandle::new();
+                let to = handle.clone();
+                let german = CalendarLocale::default().with_short_date("dd.MM.yyyy");
+                Column::new()
+                    .padding(20.0)
+                    .gap(8.0)
+                    .child(Button::new("Date").on_click(move || to.focus()))
+                    .child(
+                        DatePicker::new(due)
+                            .range(day("2024-10-07")..=day("2024-10-25"))
+                            .locale(german)
+                            .focus_handle(&handle),
+                    )
+                    .child(TextInput::new().placeholder("Elsewhere"))
+                    .child(Text::dynamic(move || format!("due {}", due.get())))
+                    .into()
+            })
+            .size(420.0, 420.0),
+        ),
+    )
+    .expect("a driver");
+    let find = |driver: &GtkTestDriver, kind: WidgetKind| {
+        driver
+            .widgets()
+            .into_iter()
+            .map(|(id, _)| id)
+            .find(|id| driver.snapshot(*id).is_some_and(|s| s.kind == kind))
+            .unwrap()
+    };
+    let window = WindowId(1);
+    driver.pump(SETTLE);
+    // The button puts the focus in the date's first segment, the day.
+    let button = find(&driver, WidgetKind::Button);
+    driver.perform(button, NativeAction::Click);
+    driver.pump(SETTLE);
+    for digit in ['3', '0'] {
+        driver.key_press(window, Key::Character(digit), Modifiers::NONE);
+    }
+    driver.run_for(Duration::from_millis(100));
+    // The day is full, so the focus is on the month now, still in the field.
+    assert!(has(&driver, "30"));
+    assert!(has(&driver, "due 2024-10-16"), "not while in the field");
+    let input = find(&driver, WidgetKind::TextInput);
+    driver.perform(input, NativeAction::Focus);
+    driver.run_for(Duration::from_millis(100));
+    assert!(has(&driver, "due 2024-10-25"));
+}
