@@ -198,7 +198,7 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, DispatchMessageW, GetAncestor, GetMessageW, IsDialogMessageW,
     LoadCursorW, PostQuitMessage, RegisterClassW, TranslateMessage, GA_ROOT, HWND_MESSAGE,
-    IDC_ARROW, MSG, WINDOW_EX_STYLE, WINDOW_STYLE, WM_USER, WNDCLASSW,
+    IDC_ARROW, MSG, WINDOW_EX_STYLE, WINDOW_STYLE, WM_SYSCHAR, WM_USER, WNDCLASSW,
 };
 
 /// Class name for top-level Aluminium windows.
@@ -666,7 +666,12 @@ fn process_message(shared: &Rc<Shared>, msg: &MSG) {
     {
         // SAFETY: msg came from GetMessageW/PeekMessageW on this thread;
         // root is a live top-level window of this session.
-        let handled = dialog.is_some_and(|root| unsafe { IsDialogMessageW(root, msg) }.as_bool());
+        // Alt and a letter on the window itself (nothing inside it has the
+        // focus) is not the dialog manager's: it would swallow it, and the
+        // window would never see the menu bar's key (`SC_KEYMENU`).
+        let own_menu_key = dialog.is_some_and(|root| msg.hwnd == root && msg.message == WM_SYSCHAR);
+        let handled = !own_menu_key
+            && dialog.is_some_and(|root| unsafe { IsDialogMessageW(root, msg) }.as_bool());
         if !handled {
             // SAFETY: as above.
             unsafe {

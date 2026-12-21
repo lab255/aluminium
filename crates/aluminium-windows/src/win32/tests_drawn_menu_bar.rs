@@ -245,6 +245,9 @@ fn a_drawn_bar_opens_a_native_menu_under_its_title() {
     });
     let popup = area_of(super::driver::popup_menus()[0]);
     assert!(popup.y >= help.1, "under its title: {popup:?}");
+    // The release of the press that opened it, on its title, leaves it up.
+    driver.run_for(SETTLE);
+    assert_eq!(classes(), [NATIVE], "still up after the release");
     tap(&mut driver, VK_LEFT);
     until(&mut driver, "View opens drawn", |d| {
         classes() == [DRAWN] && shown(d).len() == 1
@@ -299,9 +302,7 @@ fn a_narrow_window_keeps_one_row_and_moves_titles_into_more() {
         "Development",
         "Housekeeping",
     ];
-    let narrow = || {
-        Window::new("Bar", || Text::new("content").into()).size(640.0, 260.0)
-    };
+    let narrow = || Window::new("Bar", || Text::new("content").into()).size(640.0, 260.0);
     let _serial = serial();
     let log = Log::default();
     let l = log.clone();
@@ -334,9 +335,14 @@ fn a_narrow_window_keeps_one_row_and_moves_titles_into_more() {
     assert_eq!(seen.last().unwrap(), &["…"], "only \"…\" at the narrowest");
 
     // Housekeeping is in "…": Alt+H opens it there, as a submenu of "…".
+    // Nothing in this window takes the focus, so the window itself has it:
+    // its Alt+H is not the dialog manager's to swallow.
     key_alt(&mut driver, 'h');
     until(&mut driver, "Housekeeping opens", |d| shown(d).len() == 2);
-    assert_eq!(shown(&driver)[0].highlighted.as_deref(), Some("Housekeeping"));
+    assert_eq!(
+        shown(&driver)[0].highlighted.as_deref(),
+        Some("Housekeeping")
+    );
     tap(&mut driver, VK_RETURN);
     assert_eq!(*log.borrow(), ["Housekeeping"]);
     assert!(
@@ -588,9 +594,8 @@ fn expand_through_uia(strip: HWND, name: &str) -> bool {
         let mut next = walker.GetFirstChildElement(&root).ok();
         while let Some(e) = next {
             if e.CurrentName().unwrap() == name {
-                let pattern: IUIAutomationExpandCollapsePattern = e
-                    .GetCurrentPatternAs(UIA_ExpandCollapsePatternId)
-                    .unwrap();
+                let pattern: IUIAutomationExpandCollapsePattern =
+                    e.GetCurrentPatternAs(UIA_ExpandCollapsePatternId).unwrap();
                 return pattern.Expand().is_ok();
             }
             next = walker.GetNextSiblingElement(&e).ok();
@@ -676,7 +681,11 @@ fn alt_space_is_the_system_menu_and_a_shared_letter_goes_along() {
     to_front(&mut driver);
     let hwnd = driver.window_hwnd(W).unwrap();
     let shared = driver.session().shared.clone();
-    assert!(!drawn_menu_bar::key_menu(&shared, hwnd, LPARAM(' ' as isize)));
+    assert!(!drawn_menu_bar::key_menu(
+        &shared,
+        hwnd,
+        LPARAM(' ' as isize)
+    ));
     assert_eq!(highlighted(&driver), None);
 
     focus(&mut driver, WidgetKind::TextInput);

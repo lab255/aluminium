@@ -1060,6 +1060,8 @@ struct Tracking {
     switched: bool,
     /// Escape in the popup itself: back to its title.
     escaped: bool,
+    /// The popup's window, once its loop went idle (`WM_ENTERIDLE`).
+    idle: Option<HWND>,
 }
 
 /// What the native popup's input does to the strip.
@@ -1095,6 +1097,7 @@ fn open_native(shared: &Rc<Shared>, window: WindowId, root: HWND, index: usize, 
             on_submenu: false,
             switched: false,
             escaped: false,
+            idle: None,
         })
     });
     // SAFETY: a hook of this thread alone, whose procedure is here.
@@ -1182,6 +1185,21 @@ pub(super) fn menu_selected(wparam: WPARAM, lparam: LPARAM) {
 /// Whether a native popup of a drawn bar is up.
 pub(super) fn tracking_native() -> bool {
     TRACKING.with(|t| t.borrow().is_some())
+}
+
+/// The native popup's loop went idle in `popup` (`menus::hold_idle`).
+pub(super) fn native_idle(popup: HWND) {
+    TRACKING.with(|t| {
+        if let Some(t) = t.borrow_mut().as_mut() {
+            t.idle.get_or_insert(popup);
+        }
+    });
+}
+
+/// The native popup's window, when its loop has gone idle: the test driver
+/// wakes it to go on (`menus::resume_held`).
+pub(super) fn native_idle_popup() -> Option<HWND> {
+    TRACKING.with(|t| t.borrow().as_ref().and_then(|t| t.idle))
 }
 
 /// For the leak tests: whether the native popup's hook is still installed.

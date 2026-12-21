@@ -86,7 +86,11 @@ fn mouse_event(flags: MOUSE_EVENT_FLAGS, data: i32) {
 
 /// Pump until `done`, which must be within ten seconds.
 #[track_caller]
-pub(super) fn until(driver: &mut Win32TestDriver, what: &str, done: impl Fn(&Win32TestDriver) -> bool) {
+pub(super) fn until(
+    driver: &mut Win32TestDriver,
+    what: &str,
+    done: impl Fn(&Win32TestDriver) -> bool,
+) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while !done(driver) {
         assert!(

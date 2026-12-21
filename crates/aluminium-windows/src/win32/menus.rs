@@ -1287,7 +1287,11 @@ pub(super) fn hold_idle(shared: &Shared, popup: HWND) {
         _ => false,
     };
     // A drawn bar's native popup goes back to the test as well.
-    if held || super::drawn_menu_bar::tracking_native() {
+    let native = super::drawn_menu_bar::tracking_native();
+    if native {
+        super::drawn_menu_bar::native_idle(popup);
+    }
+    if held || native {
         super::driver_fiber::yield_to_test();
     }
 }
@@ -1297,6 +1301,15 @@ pub(super) fn hold_idle(shared: &Shared, popup: HWND) {
 pub(super) fn resume_held(shared: &Shared) {
     if drawn_menu::context_widget(shared).is_some() {
         return answer_drawn(shared);
+    }
+    // A drawn bar's native popup waits in its loop for a message, as a
+    // held one: it has no answers.
+    if let Some(popup) = super::drawn_menu_bar::native_idle_popup() {
+        // SAFETY: a post, which accepts any handle.
+        unsafe {
+            let _ = PostMessageW(Some(popup), WM_NULL, WPARAM(0), LPARAM(0));
+        }
+        return;
     }
     let popup = match shared.menus.borrow().showing.as_ref() {
         Some(s) if s.held => s.popup,
