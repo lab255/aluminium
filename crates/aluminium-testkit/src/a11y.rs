@@ -130,7 +130,20 @@ pub const ROLES: &[RoleRow] = &[
     RoleRow::new("split-group", "AXSplitGroup", "Pane", "GROUP"),
     RoleRow::new("web-area", "AXWebArea", "Document", "DOCUMENT"),
     RoleRow::new("log", "AXTextArea (read-only)", "Document", "LOG"),
+    // Compared as a group and a button: see `PLATFORM_ROLES`.
+    RoleRow::new("calendar", "AXGroup", "Group", "GROUP"),
+    RoleRow::new("cell", "AXButton", "Button", "BUTTON"),
 ];
+
+/// Core roles no platform has an element for, with the role every backend
+/// gives them. The headless reference names the first; a comparison reads
+/// it as the second, which is what a screen reader hears.
+///
+/// * `calendar`: a drawn calendar is a named group. Only GTK has a calendar
+///   widget, and AT-SPI's calendar role is that widget's.
+/// * `cell`: a calendar's day outside a table. The platforms' cells belong
+///   to a table's rows; a day is pressed, as a button is.
+pub const PLATFORM_ROLES: &[(&str, &str)] = &[("calendar", "group"), ("cell", "button")];
 
 /// One row of [`ROLES`].
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -411,10 +424,18 @@ fn render_node(node: &A11yNode, depth: usize, out: &mut String) {
     }
 }
 
+/// The role a platform shows for `node`'s ([`PLATFORM_ROLES`]).
+fn shown(node: &A11yNode) -> &str {
+    PLATFORM_ROLES
+        .iter()
+        .find(|(core, _)| *core == node.role)
+        .map_or(&node.role, |(_, shown)| shown)
+}
+
 fn label(node: &A11yNode) -> String {
     match &node.name {
-        Some(name) => format!("{} {name:?}", node.role),
-        None => node.role.clone(),
+        Some(name) => format!("{} {name:?}", shown(node)),
+        None => shown(node).to_string(),
     }
 }
 
@@ -427,7 +448,7 @@ fn diff_children(
 ) {
     let shape = |nodes: &[A11yNode]| -> Vec<String> { nodes.iter().map(label).collect() };
     let roles = |nodes: &[A11yNode]| -> Vec<String> {
-        nodes.iter().map(|n| n.role.clone()).collect::<Vec<_>>()
+        nodes.iter().map(|n| shown(n).to_string()).collect()
     };
     // The same widgets in another order is an order problem, not a
     // rename at each position.
@@ -633,6 +654,17 @@ mod tests {
         ] {
             assert!(A11yTree::parse(bad).is_err(), "{bad:?} parsed");
         }
+    }
+
+    #[test]
+    fn a_drawn_calendar_reads_as_the_platforms_show_it() {
+        let parse = |s: &str| A11yTree::parse(s).unwrap();
+        let core = parse("window \"w\"\n  calendar \"May\"\n    cell \"1 May\"\n");
+        let native = parse("window \"w\"\n  group \"May\"\n    button \"1 May\"\n");
+        assert_eq!(
+            native.diff(&core, A11yCompare::default()),
+            Vec::<String>::new()
+        );
     }
 
     #[test]
