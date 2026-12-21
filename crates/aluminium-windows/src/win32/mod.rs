@@ -61,6 +61,8 @@ mod draw;
 mod drawn_alert;
 mod drawn_alert_uia;
 mod drawn_menu;
+mod drawn_menu_bar;
+mod drawn_menu_bar_uia;
 mod drawn_menu_uia;
 pub(crate) mod driver;
 mod driver_alerts;
@@ -117,6 +119,8 @@ mod tests_drawing;
 mod tests_drawn_alert_rules;
 #[cfg(test)]
 mod tests_drawn_alerts;
+#[cfg(test)]
+mod tests_drawn_menu_bar;
 #[cfg(test)]
 mod tests_drawn_menus;
 #[cfg(test)]
@@ -613,7 +617,8 @@ fn process_message(shared: &Rc<Shared>, msg: &MSG) {
     // (a key, UI Automation) is, when it is reported (`focus.rs`).
     let _press = focus::PointerPress::enter(shared, focus::is_pointer_press(msg.message));
     // An open menu that the backend draws has the keyboard and the pointer.
-    if drawn_menu::filter(shared, msg) {
+    // Then a drawn menu bar in bar mode has the keyboard.
+    if drawn_menu::filter(shared, msg) || drawn_menu_bar::filter(shared, msg) {
         pump(shared);
         absorb_panic(shared);
         return;
@@ -753,6 +758,12 @@ fn register_classes(hinstance: HINSTANCE) -> Result<(), AluError> {
     register(
         drawn_menu::MENU_CLASS,
         drawn_menu::menu_proc,
+        HBRUSH::default(),
+    )?;
+    // Paints its whole client area in WM_PAINT and skips erasing.
+    register(
+        drawn_menu_bar::STRIP_CLASS,
+        drawn_menu_bar::strip_proc,
         HBRUSH::default(),
     )?;
     Ok(())

@@ -136,6 +136,12 @@ pub(super) enum Purpose {
         /// The "…" button on the screen.
         button: Area,
     },
+    /// A menu of the drawn menu bar (`drawn_menu_bar.rs`), under its title
+    /// in the window's strip: "…" for the titles that did not fit.
+    Bar {
+        window: WindowId,
+        slot: crate::menu_bar_logic::Slot,
+    },
 }
 
 pub(super) struct Request {
@@ -553,7 +559,9 @@ fn room(shared: &Shared, purpose: &Purpose, owner: HWND, anchor: Anchor) -> (Are
         },
     };
     let window = match purpose {
-        Purpose::Context { window, .. } | Purpose::Overflow { window, .. } => Some(*window),
+        Purpose::Context { window, .. }
+        | Purpose::Overflow { window, .. }
+        | Purpose::Bar { window, .. } => Some(*window),
         Purpose::Status(_) => None,
     };
     let of_window = window.and_then(|w| Some(shared.state.borrow().windows.get(&w.0)?.dpi));
@@ -595,7 +603,7 @@ fn look_of(shared: &Shared, purpose: &Purpose) -> Option<Look> {
             let theme = shared.core.theme_at(ThemePlace::Widget(*id))?;
             (theme.menu(), palette_of(*window)?)
         }
-        Purpose::Overflow { window, .. } => {
+        Purpose::Overflow { window, .. } | Purpose::Bar { window, .. } => {
             let theme = shared.core.theme_at(ThemePlace::Window(*window))?;
             (theme.menu(), palette_of(*window)?)
         }
@@ -891,6 +899,7 @@ fn report(shared: &Rc<Shared>, purpose: Purpose, end: End) {
             };
             super::command_bar::overflow_ended(shared, window, item);
         }
+        Purpose::Bar { window, .. } => super::drawn_menu_bar::menu_ended(shared, window, end),
     }
 }
 
@@ -1241,14 +1250,20 @@ fn keyboard(shared: &Rc<Shared>, msg: &MSG) -> bool {
         VK_SPACE => press_highlighted(shared, false),
         VK_RIGHT => {
             let row = active(shared).and_then(|(level, row)| Some((level, row?)));
-            if let Some((level, row)) = row {
-                open_submenu(shared, level, row, true);
+            match row {
+                Some((level, row)) if on_submenu(shared, level, row) => {
+                    open_submenu(shared, level, row, true)
+                }
+                // A bar's menu, on an item: the next title's, as a native
+                // bar's.
+                _ => bar_neighbour(shared, 1),
             }
         }
         VK_LEFT => {
             let level = shared.drawn_menus.borrow().open.as_ref().map(|o| o.active);
-            if let Some(level @ 1..) = level {
-                truncate(shared, level);
+            match level {
+                Some(level @ 1..) => truncate(shared, level),
+                _ => bar_neighbour(shared, -1),
             }
         }
         VK_ESCAPE => {
@@ -1256,6 +1271,10 @@ fn keyboard(shared: &Rc<Shared>, msg: &MSG) -> bool {
             if levels > 1 {
                 truncate(shared, levels - 1);
             } else {
+                // A bar's menu goes back to its title.
+                if let Some((window, _)) = bar_of(shared) {
+                    super::drawn_menu_bar::back_to_title(shared, window);
+                }
                 close(shared, End::Dismissed);
             }
         }
@@ -1267,6 +1286,65 @@ fn keyboard(shared: &Rc<Shared>, msg: &MSG) -> bool {
         }
     }
     true
+}
+
+/// The window and title of the bar's menu that is open, if one is.
+fn bar_of(shared: &Shared) -> Option<(WindowId, crate::menu_bar_logic::Slot)> {
+    match shared.drawn_menus.try_borrow().ok()?.open.as_ref()?.purpose {
+        Purpose::Bar { window, slot } => Some((window, slot)),
+        _ => None,
+    }
+}
+
+/// From a bar's menu to the `by`th title along, round the ends.
+fn bar_neighbour(shared: &Rc<Shared>, by: isize) {
+    let Some((window, slot)) = bar_of(shared) else {
+        return;
+    };
+    if let Some(to) = super::drawn_menu_bar::neighbour(shared, window, slot, by) {
+        if to != slot {
+            super::drawn_menu_bar::switch(shared, window, to, true, false);
+        }
+    }
+}
+
+/// Whether `row` of `level` opens a submenu.
+fn on_submenu(shared: &Shared, level: usize, row: usize) -> bool {
+    let menus = shared.drawn_menus.borrow();
+    let level = menus.open.as_ref().and_then(|o| o.levels.get(level));
+    level.is_some_and(|l| {
+        l.layout
+            .rows
+            .get(row)
+            .is_some_and(|r| submenu_of(&l.menu, r).is_some())
+    })
+}
+
+/// A button went down on the bar's title that opened the menu: its release
+/// over an item chooses it, as a press in the menu's.
+pub(super) fn mark_pressed(shared: &Shared) {
+    if let Some(open) = shared.drawn_menus.borrow_mut().open.as_mut() {
+        open.pressed = true;
+    }
+}
+
+/// Go into the submenu titled `title` of the menu just opened, its first
+/// item highlighted: Alt and the letter of a title in the bar's "…".
+pub(super) fn enter_submenu(shared: &Rc<Shared>, title: &str) {
+    let row = {
+        let menus = shared.drawn_menus.borrow();
+        let level = menus.open.as_ref().and_then(|o| o.levels.first());
+        level.and_then(|l| {
+            l.layout
+                .rows
+                .iter()
+                .position(|r| submenu_of(&l.menu, r).is_some_and(|sub| sub.title == title))
+        })
+    };
+    if let Some(row) = row {
+        highlight(shared, 0, Some(row), true);
+        open_submenu(shared, 0, row, true);
+    }
 }
 
 fn levels(shared: &Shared) -> usize {
@@ -1283,7 +1361,7 @@ fn active(shared: &Shared) -> Option<(usize, Option<usize>)> {
 
 /// The character `msg`'s key types, which stays untyped: the keyboard's
 /// dead keys and the like are left as they were.
-fn character(msg: &MSG) -> Option<char> {
+pub(super) fn character(msg: &MSG) -> Option<char> {
     let mut keys = [0u8; 256];
     let mut typed = [0u16; 8];
     /// Do not change the keyboard's state (Windows 10 1607).
@@ -1504,7 +1582,7 @@ fn spot_at(open: &Open, at: POINT) -> Option<(usize, Spot)> {
 
 fn pointer(shared: &Rc<Shared>, msg: &MSG) -> bool {
     let at = on_screen(msg);
-    let (hit, moved, on_button, right_too) = {
+    let (hit, moved, on_button, right_too, bar) = {
         let menus = shared.drawn_menus.borrow();
         let Some(open) = menus.open.as_ref() else {
             return false;
@@ -1517,8 +1595,32 @@ fn pointer(shared: &Rc<Shared>, msg: &MSG) -> bool {
         };
         let moved = (at.x, at.y) != (open.pointer.x, open.pointer.y);
         let right_too = !matches!(open.purpose, Purpose::Overflow { .. });
-        (spot_at(open, at), moved, on_button, right_too)
+        let bar = match open.purpose {
+            Purpose::Bar { window, slot } => Some((window, slot)),
+            _ => None,
+        };
+        (spot_at(open, at), moved, on_button, right_too, bar)
     };
+    // A bar's menu: the pointer on another title opens that one, and a
+    // press on its own title closes it.
+    if let Some((window, slot)) = bar.filter(|_| hit.is_none()) {
+        let over = super::drawn_menu_bar::slot_at_screen(shared, window, at);
+        match (over, msg.message) {
+            (Some(to), WM_MOUSEMOVE | WM_NCMOUSEMOVE) if to != slot && moved => {
+                super::drawn_menu_bar::switch(shared, window, to, false, false);
+                return true;
+            }
+            (Some(to), m) if super::focus::is_pointer_press(m) => {
+                if to == slot {
+                    close(shared, End::Dismissed);
+                } else {
+                    super::drawn_menu_bar::switch(shared, window, to, false, m == WM_LBUTTONDOWN);
+                }
+                return true;
+            }
+            _ => {}
+        }
+    }
     match msg.message {
         WM_MOUSEMOVE | WM_NCMOUSEMOVE => {
             // Windows sends one when a window comes under a pointer that

@@ -178,7 +178,7 @@ fn native_focus(st: &State) -> Option<Option<WidgetId>> {
 pub(super) fn next_focus_event(shared: &Rc<Shared>) -> Option<Event> {
     // A page's focus, while a menu has its keys: the page keeps it as far
     // as the app can tell.
-    if super::drawn_menu::borrows_focus(shared) {
+    if super::drawn_menu::borrows_focus(shared) || super::drawn_menu_bar::borrows_focus(shared) {
         return None;
     }
     let (event, clear_native) = {

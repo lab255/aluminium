@@ -9,8 +9,6 @@
 //!   "…" included, each with its area on the screen;
 //! * `highlighted(&Shared, WindowId) -> Option<String>`: the title the
 //!   keyboard is on, with or without its menu open;
-//! * `expand_through_uia(HWND, &str) -> bool`: ExpandCollapse::Expand on a
-//!   title's element, as a screen reader calls it; whether it was accepted;
 //!
 //! and `tests_drawn_menus.rs`'s helpers below (with `key_event`, `spot` and
 //! `post_alt`) made `pub(super)`.
@@ -260,6 +258,10 @@ fn a_drawn_bar_opens_a_native_menu_under_its_title() {
     tap(&mut driver, VK_ESCAPE);
     tap(&mut driver, VK_ESCAPE);
     assert!(classes().is_empty());
+    assert!(
+        !super::drawn_menu_bar::native_hook_installed(),
+        "the native popup's hook went with it"
+    );
     assert!(driver.take_error().is_none());
 }
 
@@ -355,7 +357,8 @@ fn the_content_keeps_its_size_when_the_bar_comes_goes_or_changes() {
     );
     to_front(&mut driver);
     let size = content_size(&driver);
-    let steps: [(&str, fn(Signal<bool>, Signal<MenuPresentation>)); 4] = [
+    type Step = fn(Signal<bool>, Signal<MenuPresentation>);
+    let steps: [(&str, Step); 4] = [
         ("drawn to native", |_, p| p.set(MenuPresentation::Native)),
         ("native to drawn", |_, p| p.set(MenuPresentation::Drawn)),
         ("gone", |s, _| s.set(false)),
@@ -534,11 +537,134 @@ fn an_alert_keeps_the_bar_closed() {
     tap(&mut driver, VK_F10);
     let strip = strip(&driver).unwrap();
     assert!(
-        !super::drawn_menu_bar::expand_through_uia(strip, "File"),
+        !expand_through_uia(strip, "File"),
         "UI Automation is refused"
     );
     driver.run_for(SETTLE);
     assert!(shown(&driver).is_empty());
     assert_eq!(highlighted(&driver), None);
     assert!(log.borrow().is_empty());
+}
+
+/// ExpandCollapse::Expand on the title `name` of `strip`, as a screen
+/// reader calls it: whether it was accepted.
+fn expand_through_uia(strip: HWND, name: &str) -> bool {
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+    use windows::Win32::UI::Accessibility::{
+        CUIAutomation, IUIAutomation, IUIAutomationExpandCollapsePattern,
+        UIA_ExpandCollapsePatternId,
+    };
+    // SAFETY: COM on this thread (the driver initialized it); calls on
+    // live objects.
+    unsafe {
+        let automation: IUIAutomation =
+            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).unwrap();
+        let root = automation.ElementFromHandle(strip).unwrap();
+        let walker = automation.RawViewWalker().unwrap();
+        let mut next = walker.GetFirstChildElement(&root).ok();
+        while let Some(e) = next {
+            if e.CurrentName().unwrap() == name {
+                let pattern: IUIAutomationExpandCollapsePattern = e
+                    .GetCurrentPatternAs(UIA_ExpandCollapsePatternId)
+                    .unwrap();
+                return pattern.Expand().is_ok();
+            }
+            next = walker.GetNextSiblingElement(&e).ok();
+        }
+    }
+    panic!("no title {name}");
+}
+
+/// Assistive technology finds a menu bar of menu items, each with its
+/// access key, and hears menu mode start and end, and the keyboard moving
+/// along the titles.
+#[test]
+fn assistive_technology_finds_the_titles_and_hears_menu_mode() {
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+    use windows::Win32::UI::Accessibility::{
+        CUIAutomation, IUIAutomation, UIA_MenuBarControlTypeId, UIA_MenuItemControlTypeId,
+    };
+    let _serial = serial();
+    let (mut driver, _log) = launch(MenuPresentation::Auto, MenuPresentation::Auto);
+    let strip = strip(&driver).unwrap();
+    // SAFETY: COM on this thread (the driver initialized it); calls on
+    // live objects.
+    let (bar, items) = unsafe {
+        let automation: IUIAutomation =
+            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).unwrap();
+        let root = automation.ElementFromHandle(strip).unwrap();
+        let walker = automation.RawViewWalker().unwrap();
+        let mut items = Vec::new();
+        let mut next = walker.GetFirstChildElement(&root).ok();
+        while let Some(e) = next {
+            items.push((
+                e.CurrentName().unwrap().to_string(),
+                e.CurrentAccessKey().unwrap().to_string(),
+                e.CurrentControlType().unwrap(),
+            ));
+            next = walker.GetNextSiblingElement(&e).ok();
+        }
+        (root.CurrentControlType().unwrap(), items)
+    };
+    assert_eq!(bar, UIA_MenuBarControlTypeId);
+    let names: Vec<&str> = items.iter().map(|(n, _, _)| n.as_str()).collect();
+    assert_eq!(names, ["File", "Edit", "View", "Help"]);
+    assert_eq!(items[0].1, "Alt+F");
+    assert!(items.iter().all(|i| i.2 == UIA_MenuItemControlTypeId));
+
+    focus(&mut driver, WidgetKind::TextInput);
+    super::drawn_menu_bar_uia::take_raised();
+    tap(&mut driver, VK_MENU);
+    tap(&mut driver, VK_RIGHT);
+    tap(&mut driver, VK_MENU);
+    let raised = super::drawn_menu_bar_uia::take_raised();
+    let raised: Vec<(&str, &str)> = raised.iter().map(|(n, w)| (n.as_str(), *w)).collect();
+    assert_eq!(
+        raised,
+        [
+            ("Menu bar", "MenuModeStart"),
+            ("File", "Focus"),
+            ("Edit", "Focus"),
+            ("Menu bar", "MenuModeEnd"),
+        ]
+    );
+}
+
+/// Alt+Space is still the window's system menu, not the bar's; and Alt
+/// with a letter that two titles share highlights the first, then the
+/// next, opening neither.
+#[test]
+fn alt_space_is_the_system_menu_and_a_shared_letter_goes_along() {
+    let _serial = serial();
+    let log = Log::default();
+    let l = log.clone();
+    let mut driver = start(
+        App::new()
+            .menu_bar(move || {
+                let item = |what| MenuItem::new(what, say(&l, what));
+                MenuBar::new()
+                    .menu(Menu::new("File").item(item("new")))
+                    .menu(Menu::new("Format").item(item("bold")))
+                    .menu(Menu::new("Help").item(item("about")))
+            })
+            .window(window(false)),
+    );
+    to_front(&mut driver);
+    let hwnd = driver.window_hwnd(W).unwrap();
+    let shared = driver.session().shared.clone();
+    assert!(!drawn_menu_bar::key_menu(&shared, hwnd, LPARAM(' ' as isize)));
+    assert_eq!(highlighted(&driver), None);
+
+    focus(&mut driver, WidgetKind::TextInput);
+    key_alt(&mut driver, 'f');
+    assert_eq!(highlighted(&driver).as_deref(), Some("File"));
+    assert!(shown(&driver).is_empty(), "two titles have F: none opens");
+    letter(&mut driver, 'f');
+    driver.run_for(SETTLE);
+    assert_eq!(highlighted(&driver).as_deref(), Some("Format"));
+    letter(&mut driver, 'h');
+    until(&mut driver, "Help opens", |d| shown(d).len() == 1);
+    tap(&mut driver, VK_RETURN);
+    assert_eq!(*log.borrow(), ["about"]);
+    assert!(driver.take_error().is_none());
 }

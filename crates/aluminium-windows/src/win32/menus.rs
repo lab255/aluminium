@@ -79,9 +79,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CheckMenuItem, ChildWindowFromPointEx, CreateMenu, CreatePopupMenu, DestroyMenu,
     DrawMenuBar, EnableMenuItem, EndMenu, GetAncestor, GetClientRect, GetMenu, GetParent,
-    GetWindowRect, IsWindowVisible, IsZoomed, PostMessageW, RegisterWindowMessageW, SendMessageW,
-    SetForegroundWindow, SetMenu, SetWindowPos, TrackPopupMenuEx, CWP_SKIPINVISIBLE, GA_ROOT,
-    HMENU, MENU_ITEM_FLAGS, MF_BYCOMMAND, MF_CHECKED, MF_ENABLED, MF_GRAYED, MF_POPUP,
+    GetSubMenu, GetWindowRect, IsWindowVisible, IsZoomed, PostMessageW, RegisterWindowMessageW,
+    SendMessageW, SetForegroundWindow, SetMenu, SetWindowPos, TrackPopupMenuEx, CWP_SKIPINVISIBLE,
+    GA_ROOT, HMENU, MENU_ITEM_FLAGS, MF_BYCOMMAND, MF_CHECKED, MF_ENABLED, MF_GRAYED, MF_POPUP,
     MF_SEPARATOR, MF_STRING, MF_UNCHECKED, SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE, SWP_NOACTIVATE,
     SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_CLEAR, WM_COPY,
     WM_CUT, WM_NULL, WM_PASTE, WM_SYSCOMMAND, WM_UNDO,
@@ -121,6 +121,9 @@ pub(super) struct MenuState {
     bar: Option<Vec<NativeMenu>>,
     /// The bar's command ids.
     bar_commands: CommandIds,
+    /// Whether the bar is drawn: a strip of titles in each window
+    /// (`drawn_menu_bar.rs`) instead of an `HMENU`.
+    bar_drawn: bool,
     /// Whether the next bar takes the second of [`BAR_COMMANDS`].
     second_range: bool,
     /// The range the bar took.
@@ -461,7 +464,10 @@ pub(super) fn update_bar(shared: &Rc<Shared>, update: Mutation) {
 
 fn apply_to_bar(shared: &Rc<Shared>, update: Mutation) {
     match update {
-        Mutation::SetMenuBar { menus, .. } => set_menu_bar(shared, menus),
+        Mutation::SetMenuBar {
+            menus,
+            presentation,
+        } => set_menu_bar(shared, menus, presentation),
         Mutation::SetMenuItemState {
             item,
             enabled,
@@ -472,7 +478,15 @@ fn apply_to_bar(shared: &Rc<Shared>, update: Mutation) {
     }
 }
 
-fn set_menu_bar(shared: &Rc<Shared>, menus: Option<Vec<NativeMenu>>) {
+/// The bar is drawn or native by its own presentation, never half of each
+/// (BACKEND_CONTRACT.md, "A drawn menu bar"): a native bar opens every
+/// menu natively, and a drawn one opens a menu that asks for `Native` as a
+/// native popup under its drawn title.
+fn set_menu_bar(
+    shared: &Rc<Shared>,
+    menus: Option<Vec<NativeMenu>>,
+    presentation: MenuPresentation,
+) {
     let windows: Vec<(u32, HWND, u32)> = {
         let st = shared.state.borrow();
         st.windows
@@ -482,6 +496,9 @@ fn set_menu_bar(shared: &Rc<Shared>, menus: Option<Vec<NativeMenu>>) {
     };
     let mut state = shared.menus.borrow_mut();
     state.bar = menus.map(|menus| menus.iter().map(menu_logic::for_windows).collect());
+    let drawn = presentation == MenuPresentation::Drawn
+        && state.bar.as_ref().is_some_and(|bar| !bar.is_empty());
+    state.bar_drawn = drawn;
     state.window_menus.clear();
     let bar = state.bar.clone();
     if bar.is_some() {
@@ -490,6 +507,7 @@ fn set_menu_bar(shared: &Rc<Shared>, menus: Option<Vec<NativeMenu>>) {
     }
     let range = state.bar_range.clone();
     drop(state);
+    let any_window = !windows.is_empty();
     for (id, hwnd, dpi) in windows {
         let menu = bar.as_deref().and_then(|menus| {
             let mut commands = CommandIds::within(range.clone());
@@ -498,15 +516,28 @@ fn set_menu_bar(shared: &Rc<Shared>, menus: Option<Vec<NativeMenu>>) {
             shared.menus.borrow_mut().bar_commands = commands;
             menu
         });
-        attach(hwnd, dpi, menu);
+        if drawn {
+            if let Some(menu) = menu {
+                // SAFETY: a menu we just created and attached to nothing.
+                unsafe {
+                    let _ = DestroyMenu(menu);
+                }
+            }
+            attach(hwnd, dpi, None);
+            super::drawn_menu_bar::show(shared, WindowId(id), true);
+        } else {
+            super::drawn_menu_bar::show(shared, WindowId(id), false);
+            attach(hwnd, dpi, menu);
+            if let Some(menu) = menu {
+                shared.menus.borrow_mut().window_menus.insert(id, menu);
+            }
+        }
         // A menu bar takes a custom title band back to the standard title
         // bar, and removing it gives the band back (`chrome.rs`).
         super::chrome::refresh(shared, hwnd);
-        if let Some(menu) = menu {
-            shared.menus.borrow_mut().window_menus.insert(id, menu);
-        }
     }
-    if bar.is_some() && shared.menus.borrow().window_menus.is_empty() {
+    super::drawn_menu_bar::bar_changed(shared);
+    if bar.is_some() && !any_window {
         // No window yet: allocate the ids now, for the shortcuts.
         let mut commands = CommandIds::within(range);
         if let Some(menu) = bar.as_deref().and_then(|m| build_bar(m, &mut commands)) {
@@ -521,13 +552,17 @@ fn set_menu_bar(shared: &Rc<Shared>, menus: Option<Vec<NativeMenu>>) {
 
 /// A window was just created: give it the app's bar, if there is one.
 pub(super) fn window_created(shared: &Rc<Shared>, window: WindowId, hwnd: HWND, dpi: u32) {
-    let (bar, range) = {
+    let (bar, range, drawn) = {
         let state = shared.menus.borrow();
-        (state.bar.clone(), state.bar_range.clone())
+        (state.bar.clone(), state.bar_range.clone(), state.bar_drawn)
     };
     let Some(bar) = bar else {
         return;
     };
+    if drawn {
+        super::drawn_menu_bar::show(shared, window, true);
+        return;
+    }
     let mut commands = CommandIds::within(range);
     if let Some(menu) = build_bar(&bar, &mut commands) {
         attach(hwnd, dpi, Some(menu));
@@ -602,6 +637,45 @@ fn set_bar_item_state(shared: &Rc<Shared>, item: MenuItemId, enabled: bool, chec
             let _ = DrawMenuBar(hwnd);
         }
     }
+}
+
+/// The bar's titles, in order; none without a bar.
+pub(super) fn bar_titles(shared: &Shared) -> Vec<String> {
+    let state = shared.menus.borrow();
+    let bar = state.bar.iter().flatten();
+    bar.map(|menu| menu.title.clone()).collect()
+}
+
+/// The bar's menus, as Windows shows them.
+pub(super) fn bar_menus(shared: &Shared) -> Option<Vec<NativeMenu>> {
+    shared.menus.try_borrow().ok()?.bar.clone()
+}
+
+/// The bar's menu `index` as a native popup with the bar's command ids,
+/// and the bar `HMENU` it is in, which the caller destroys (a drawn bar's
+/// menu that asks for `Native`).
+pub(super) fn bar_popup(shared: &Shared, index: usize) -> Option<(HMENU, HMENU)> {
+    let state = shared.menus.borrow();
+    let bar = state.bar.as_deref()?;
+    let mut commands = CommandIds::within(state.bar_range.clone());
+    let hbar = build_bar(bar, &mut commands)?;
+    // SAFETY: a live menu we just made.
+    let popup = unsafe { GetSubMenu(hbar, index as i32) };
+    if popup.is_invalid() {
+        // SAFETY: as above, attached to nothing.
+        unsafe {
+            let _ = DestroyMenu(hbar);
+        }
+        return None;
+    }
+    Some((hbar, popup))
+}
+
+/// The bar's item with command id `command`.
+pub(super) fn bar_item(shared: &Shared, command: u16) -> Option<NativeMenuItem> {
+    let state = shared.menus.borrow();
+    let item = state.bar_commands.item(command)?;
+    menu_logic::find_item(state.bar.as_deref()?, item).cloned()
 }
 
 /// A bar item's `WM_COMMAND` (`lParam` 0, high word 0) to window `hwnd`.
@@ -1212,7 +1286,8 @@ pub(super) fn hold_idle(shared: &Shared, popup: HWND) {
         }
         _ => false,
     };
-    if held {
+    // A drawn bar's native popup goes back to the test as well.
+    if held || super::drawn_menu_bar::tracking_native() {
         super::driver_fiber::yield_to_test();
     }
 }
@@ -1279,6 +1354,12 @@ pub(super) fn held_popup(shared: &Shared, window: WindowId) -> Option<HWND> {
 
 /// Take the held menu down, unreported (the session ends).
 pub(super) fn end_held(shared: &Shared) {
+    if super::drawn_menu_bar::tracking_native() {
+        // SAFETY: ends this thread's menu loop, once it runs again.
+        unsafe {
+            let _ = EndMenu();
+        }
+    }
     if let Some(s) = shared.menus.borrow_mut().showing.as_mut() {
         s.end.get_or_insert(ContextEnd::Silent);
         // SAFETY: ends this thread's menu loop, once it runs again.
@@ -1317,9 +1398,9 @@ pub(super) fn bar_item_command(
         .bar_commands
         .command(item.id)
         .ok_or_else(|| format!("{path:?} has no command"))?;
-    // The window's native bar must show it.
+    // The window's bar must show it, native or drawn.
     // SAFETY: plain query.
-    if unsafe { GetMenu(hwnd) }.0.is_null() {
+    if unsafe { GetMenu(hwnd) }.0.is_null() && !super::drawn_menu_bar::has_strip(hwnd) {
         return Err(format!("window {} shows no menu bar", window.0));
     }
     Ok((hwnd, command))

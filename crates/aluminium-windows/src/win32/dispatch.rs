@@ -807,6 +807,7 @@ pub(super) fn create_window(
                 caption: HWND::default(),
                 subtitle,
                 bar: None,
+                strip: None,
                 controls,
                 placement: (placement, anchor),
             },

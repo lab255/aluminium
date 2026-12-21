@@ -312,7 +312,7 @@ fn bar_px(dpi: u32) -> i32 {
 }
 
 /// Where window `window`'s bar starts, pixels from the client top: under a
-/// custom title band, else at the top.
+/// custom title band, else under a drawn menu bar's strip, if any.
 fn bar_top_px(st: &State, window: WindowId) -> i32 {
     let Some(w) = st.windows.get(&window.0) else {
         return 0;
@@ -320,22 +320,24 @@ fn bar_top_px(st: &State, window: WindowId) -> i32 {
     if super::chrome::has_custom_title_bar(st, w.hwnd) {
         super::chrome::band_height_px(w.hwnd, w.dpi)
     } else {
-        0
+        super::drawn_menu_bar::height_px(st, window)
     }
 }
 
 /// How far window `window`'s content is below the client area's top, in
-/// pixels: the bar's height in a window with a standard title bar, zero
-/// without a bar or under a custom title band (where the bar lies over
-/// the content and the insets say so).
+/// pixels: a drawn menu bar's strip and the bar's height in a window with
+/// a standard title bar, zero under a custom title band (where the bar
+/// lies over the content and the insets say so; a window with a menu bar
+/// has none).
 pub(super) fn content_top_px(st: &State, window: WindowId) -> i32 {
     let Some(w) = st.windows.get(&window.0) else {
         return 0;
     };
-    if w.bar.is_none() || super::chrome::has_custom_title_bar(st, w.hwnd) {
+    if super::chrome::has_custom_title_bar(st, w.hwnd) {
         return 0;
     }
-    bar_px(w.dpi)
+    let bar = if w.bar.is_some() { bar_px(w.dpi) } else { 0 };
+    super::drawn_menu_bar::height_px(st, window) + bar
 }
 
 /// The bar's height in logical points when it lies over a custom title
@@ -426,10 +428,16 @@ pub(super) fn set_toolbar(shared: &Rc<Shared>, window: WindowId, toolbar: Option
     }
 }
 
-/// The bar came (`delta` > 0) or went: the window grows or shrinks so the
+/// The bar (or a drawn menu bar's strip) came (`delta` > 0) or went: the window grows or shrinks so the
 /// content keeps its size (a standard title bar; not while maximised),
 /// its widgets move, and its insets change.
-fn content_moved(shared: &Rc<Shared>, window: WindowId, hwnd: HWND, dpi: u32, delta: i32) {
+pub(super) fn content_moved(
+    shared: &Rc<Shared>,
+    window: WindowId,
+    hwnd: HWND,
+    dpi: u32,
+    delta: i32,
+) {
     let custom = super::chrome::has_custom_title_bar(&shared.state.borrow(), hwnd);
     // SAFETY: plain query on a live window.
     let maximised = unsafe { IsZoomed(hwnd) }.as_bool();
@@ -1188,6 +1196,7 @@ pub(super) fn raise_bars(shared: &Shared) {
 /// Dim or undim each bar as a modal surface comes and goes in its window,
 /// repainting the bar and its search fields when that changes.
 fn sync_scrims(shared: &Shared) {
+    super::drawn_menu_bar::sync_scrims(shared);
     let changed: Vec<HWND> = {
         let Ok(mut st) = shared.state.try_borrow_mut() else {
             return;
@@ -1399,6 +1408,7 @@ pub(super) fn tool_text(shared: &Shared, window: WindowId, slot: Slot) -> Option
 
 /// The window was resized, rescaled or restyled: its bar follows.
 pub(super) fn window_changed(shared: &Rc<Shared>, window: WindowId) {
+    super::drawn_menu_bar::relayout(shared, window);
     relayout(shared, window);
 }
 
@@ -1427,6 +1437,24 @@ struct Colors {
     field_border: Rgba,
     field_bottom: Rgba,
     accent: Rgba,
+}
+
+/// The colours a drawn menu bar's strip shares with the bar.
+pub(super) struct StripColors {
+    pub(super) face: Rgba,
+    pub(super) text: Rgba,
+    pub(super) hover: Rgba,
+    pub(super) pressed: Rgba,
+}
+
+pub(super) fn strip_colors(palette: Palette) -> StripColors {
+    let c = colors(palette);
+    StripColors {
+        face: c.face,
+        text: c.text,
+        hover: c.hover,
+        pressed: c.pressed,
+    }
 }
 
 fn colors(palette: Palette) -> Colors {

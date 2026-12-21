@@ -151,9 +151,11 @@ impl Win32TestDriver {
             let under_an_alert = self.fiber.is_some();
             if !under_an_alert {
                 let (of_fiber, driving) = (shared.clone(), self.driving_pointer);
-                self.fiber = (alerts::may_hold(&shared) || menus::may_hold(&shared))
-                    .then(|| PumpFiber::new(move || pump_loop(&of_fiber, driving, deadline)))
-                    .flatten();
+                self.fiber = (alerts::may_hold(&shared)
+                    || menus::may_hold(&shared)
+                    || super::drawn_menu_bar::may_hold(&shared))
+                .then(|| PumpFiber::new(move || pump_loop(&of_fiber, driving, deadline)))
+                .flatten();
             }
             let Some(fiber) = &self.fiber else {
                 return pump_loop(&shared, self.driving_pointer, deadline);
