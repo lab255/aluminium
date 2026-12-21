@@ -72,3 +72,65 @@ fn replacing_a_command_set_leaves_no_reactive_state_behind() {
     }
     assert_eq!(live_counts(), warm, "(signals, effects, scopes)");
 }
+
+/// Whole lives of an ops client, commands, toolbar, toast and all, leave
+/// nothing in the reactive runtime (Astra round 2).
+#[test]
+fn a_core_that_quit_and_dropped_leaves_no_reactive_state_behind() {
+    let window = crate::protocol::WindowId(1);
+    let life = |ending: usize| {
+        let core = UiCore::new(App::new().name("Ops"));
+        core.apply_ops(&[
+            Op::CreateNode {
+                id: NodeId(1),
+                kind: NodeKind::Column,
+            },
+            Op::OpenWindow {
+                window,
+                options: WindowOptions::new("Ops"),
+                root: NodeId(1),
+            },
+            Op::SetCommands {
+                commands: vec![CommandSpec::new("file.save", "Save", CallbackId(1))],
+                groups: vec![(
+                    CommandGroupSpec::File,
+                    vec![MenuEntrySpec::Command("file.save".into())],
+                )],
+                standard: StandardCommandsSpec::ALL,
+            },
+            Op::SetToolbar {
+                window,
+                items: vec![ToolbarItemSpec::new(ToolbarItemRoleSpec::Command(
+                    "file.save".into(),
+                ))],
+            },
+        ])
+        .unwrap();
+        let mut ui = HeadlessUi::from_core(core, headless_capabilities());
+        let batch = ui.core().init();
+        ui.apply_mutations(batch);
+        ui.flush();
+        ui.choose_menu_item(&["File", "Save"]).unwrap();
+        match ending {
+            0 => {
+                ui.core().apply_ops(&[Op::CloseWindow { window }]).unwrap();
+                ui.flush();
+            }
+            1 => {
+                ui.request_quit();
+                ui.flush();
+            }
+            // Dropped without quitting.
+            _ => {}
+        }
+    };
+    let before = live_counts();
+    for i in 0..12 {
+        life(i % 3);
+        assert_eq!(
+            live_counts(),
+            before,
+            "life {i}: (signals, effects, scopes)"
+        );
+    }
+}

@@ -103,6 +103,17 @@ impl Ledger {
         })
     }
 
+    /// Retire every id still live: nothing invokes a callback any more. The
+    /// registrations left drop later and retire nothing again.
+    fn retire_all(&self) {
+        let mut state = self.state.borrow_mut();
+        let mut ids: Vec<CallbackId> = state.live.drain().map(|(id, _)| id).collect();
+        ids.sort_unstable();
+        state.retired.extend(&ids);
+        let mut outbox = self.outbox.0.borrow_mut();
+        outbox.extend(ids.into_iter().map(Outgoing::Retire));
+    }
+
     fn release(&self, id: CallbackId) {
         let mut state = self.state.borrow_mut();
         let Some(count) = state.live.get_mut(&id) else {
@@ -244,6 +255,29 @@ impl Drop for CommandState {
     }
 }
 
+/// The signal each `SetCommands` bumps, which goes with the core's shell
+/// state.
+struct Revision {
+    signal: Signal<u64>,
+    scope: Scope,
+}
+
+impl Revision {
+    fn new() -> Self {
+        let (scope, signal) =
+            crate::reactive::without_scope(|| crate::reactive::create_scope(|| signal(0u64)));
+        Revision { signal, scope }
+    }
+}
+
+impl Drop for Revision {
+    fn drop(&mut self) {
+        if crate::reactive::runtime_available() {
+            crate::reactive::dispose_scope(self.scope);
+        }
+    }
+}
+
 /// A command as registered: the shell command and its state.
 type Registered = (Command, Rc<CommandState>);
 
@@ -268,7 +302,7 @@ pub(crate) struct ShellOps {
     /// Bumped by each `SetCommands`: the menu bar and toolbars rebuild.
     /// Made by whichever is installed first, so a toolbar set before any
     /// command follows them too.
-    revision: Option<Signal<u64>>,
+    revision: Option<Revision>,
     /// Ops that need what the backend can do, applied before `init` said
     /// so: carried out there, in order.
     before_init: Vec<BeforeInit>,
@@ -384,9 +418,10 @@ fn once_initialized(
     }
 }
 
-/// The app has quit: every request still open gets its one answer, and
-/// every live hosted cell its release. Alerts answer as `presentation`
-/// drops their callbacks.
+/// The app has quit: every request still open gets its one answer, every
+/// live hosted cell its release, and then every callback still registered
+/// its retirement, which the final batch delivers. Alerts answer as
+/// `presentation` drops their callbacks.
 pub(crate) fn shutdown(rc: &Rc<RefCell<CoreInner>>) {
     let dropped = {
         let Ok(mut inner) = rc.try_borrow_mut() else {
@@ -408,6 +443,26 @@ pub(crate) fn shutdown(rc: &Rc<RefCell<CoreInner>>) {
         drop(once);
     }
     drop(dropped);
+    // Only now, after the answers and the releases: whoever else still
+    // holds a closure (a toolbar whose scope goes later) runs it no more.
+    let state = {
+        let Ok(mut inner) = rc.try_borrow_mut() else {
+            return;
+        };
+        let ops = &mut inner.shell_ops;
+        ops.ledger.retire_all();
+        (
+            ops.commands.take(),
+            ops.revision.take(),
+            std::mem::take(&mut ops.toolbars),
+            std::mem::take(&mut ops.context_menus),
+            std::mem::take(&mut ops.toasts),
+            std::mem::take(&mut ops.toast_holds),
+            std::mem::take(&mut ops.cell_grids),
+            std::mem::take(&mut ops.cells),
+        )
+    };
+    drop(state);
 }
 
 /// A cell grid's side of `Op::UpdateCells`: W6-D implements it for each
@@ -488,7 +543,7 @@ pub(crate) fn apply(rc: &Rc<RefCell<CoreInner>>, op: Op) -> Result<(), OpError> 
                 .as_ref()
                 .and_then(|c| c.by_id.get(&command))
                 .map(|(_, state)| state.clone());
-            let revision = inner.shell_ops.revision;
+            let revision = inner.shell_ops.revision.as_ref().map(|r| r.signal);
             drop(inner);
             let Some(state) = state else {
                 return Err(OpError::UnknownCommand(command));
@@ -984,12 +1039,13 @@ fn set_commands(
 
 /// The signal each `SetCommands` bumps.
 fn commands_revision(rc: &Rc<RefCell<CoreInner>>) -> Signal<u64> {
-    if let Some(revision) = rc.borrow().shell_ops.revision {
-        return revision;
+    if let Some(revision) = &rc.borrow().shell_ops.revision {
+        return revision.signal;
     }
-    let revision = crate::reactive::without_scope(|| signal(0u64));
+    let revision = Revision::new();
+    let signal = revision.signal;
     rc.borrow_mut().shell_ops.revision = Some(revision);
-    revision
+    signal
 }
 
 /// Install the menu bar of the client's commands, once, as soon as the app
