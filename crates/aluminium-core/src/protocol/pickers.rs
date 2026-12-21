@@ -29,9 +29,135 @@ impl Date {
         }
         Ok(Self { year, month, day })
     }
+
+    /// The day `days` after this one (before it when negative), or `None`
+    /// when its year does not fit in an `i32`.
+    pub fn add_days(self, days: i64) -> Option<Self> {
+        Self::from_day_number(self.day_number().checked_add(days)?)
+    }
+
+    /// The same day `months` later (earlier when negative), or the
+    /// month's last day where it has no such day: a month after 31 January
+    /// is 28 or 29 February. `None` when the year does not fit in an
+    /// `i32`.
+    pub fn add_months(self, months: i32) -> Option<Self> {
+        let month = i64::from(self.year) * 12 + i64::from(self.month) - 1 + i64::from(months);
+        let year = i32::try_from(month.div_euclid(12)).ok()?;
+        let month = month.rem_euclid(12) as u8 + 1;
+        let day = self.day.min(days_in_month(year, month));
+        Some(Self { year, month, day })
+    }
+
+    /// The day of the week.
+    pub fn weekday(self) -> crate::metrics::Weekday {
+        // Day 0, 1970-01-01, was a Thursday.
+        let from_monday = (self.day_number() + 3).rem_euclid(7);
+        crate::metrics::Weekday::ALL[from_monday as usize]
+    }
+
+    /// The ISO 8601 week the day is in, 1 to 53: weeks start on Monday,
+    /// and a year's week 1 holds its first Thursday.
+    pub fn iso_week(self) -> u8 {
+        let to_thursday = 3 - self.weekday() as i64;
+        // A week's number is its Thursday's: how many Thursdays its year
+        // has had.
+        let thursday = self.day_number() + to_thursday;
+        let year = Self::from_day_number(thursday).map_or(self.year, |d| d.year);
+        let start = Self {
+            year,
+            month: 1,
+            day: 1,
+        };
+        ((thursday - start.day_number()) / 7 + 1) as u8
+    }
+
+    /// Days since 1970-01-01 (Howard Hinnant's days-from-civil).
+    fn day_number(self) -> i64 {
+        let year = i64::from(self.year) - i64::from(self.month <= 2);
+        let era = year.div_euclid(400);
+        let year_of_era = year.rem_euclid(400);
+        let month = i64::from(self.month);
+        let from_march = if month > 2 { month - 3 } else { month + 9 };
+        let day_of_year = (153 * from_march + 2) / 5 + i64::from(self.day) - 1;
+        let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+        era * 146_097 + day_of_era - 719_468
+    }
+
+    /// The day `days` after 1970-01-01 (Howard Hinnant's days-to-civil,
+    /// over 400-year eras); `None` when its year does not fit.
+    fn from_day_number(days: i64) -> Option<Self> {
+        let z = days.checked_add(719_468)?;
+        let era = z.div_euclid(146_097);
+        let doe = z.rem_euclid(146_097);
+        let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let day = (doy - (153 * mp + 2) / 5 + 1) as u8;
+        let month = if mp < 10 { mp + 3 } else { mp - 9 } as u8;
+        let year = i32::try_from(yoe + era * 400 + i64::from(month <= 2)).ok()?;
+        Some(Date { year, month, day })
+    }
 }
 
-/// Why [`Date::new`] or [`Time::new`] refused its parts.
+/// ISO 8601: `2026-01-15`. A year before 0 or after 9999 has a sign, as
+/// the standard asks: `-0044-03-15`, `+12026-01-15`.
+impl std::fmt::Display for Date {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let sign = match self.year {
+            ..=-1 => "-",
+            0..=9999 => "",
+            _ => "+",
+        };
+        let year = self.year.unsigned_abs();
+        write!(f, "{sign}{year:04}-{:02}-{:02}", self.month, self.day)
+    }
+}
+
+/// Reads what [`Display`](std::fmt::Display) prints.
+impl std::str::FromStr for Date {
+    type Err = DateError;
+
+    fn from_str(s: &str) -> Result<Self, DateError> {
+        let (sign, rest) = match s.as_bytes().first() {
+            Some(b'-') => (-1, &s[1..]),
+            Some(b'+') => (1, &s[1..]),
+            _ => (1, s),
+        };
+        let mut parts = rest.split('-');
+        let (Some(year), Some(month), Some(day), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            return Err(DateError::Format);
+        };
+        // More than four digits need a sign.
+        let signed = rest.len() != s.len();
+        if year.len() < 4 || (year.len() > 4 && !signed) {
+            return Err(DateError::Format);
+        }
+        let year = sign * digits(year)?;
+        let year = i32::try_from(year).map_err(|_| DateError::Format)?;
+        Date::new(year, two_digits(month)?, two_digits(day)?)
+    }
+}
+
+/// `s` as a number, if it is nothing but one to ten digits.
+fn digits(s: &str) -> Result<i64, DateError> {
+    let plain = !s.is_empty() && s.len() <= 10 && s.bytes().all(|b| b.is_ascii_digit());
+    if !plain {
+        return Err(DateError::Format);
+    }
+    s.parse().map_err(|_| DateError::Format)
+}
+
+fn two_digits(s: &str) -> Result<u8, DateError> {
+    if s.len() != 2 {
+        return Err(DateError::Format);
+    }
+    digits(s).map(|n| n as u8)
+}
+
+/// Why [`Date::new`] or [`Time::new`] refused its parts, or a date or time
+/// could not be read from text.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[non_exhaustive]
 pub enum DateError {
@@ -45,6 +171,8 @@ pub enum DateError {
     Minute(u8),
     /// Not a second from 0 to 59.
     Second(u8),
+    /// Not text in the ISO 8601 form these types print.
+    Format,
 }
 
 impl std::fmt::Display for DateError {
@@ -57,6 +185,7 @@ impl std::fmt::Display for DateError {
             DateError::Hour(h) => write!(f, "hour {h} is not 0 to 23"),
             DateError::Minute(m) => write!(f, "minute {m} is not 0 to 59"),
             DateError::Second(s) => write!(f, "second {s} is not 0 to 59"),
+            DateError::Format => write!(f, "not an ISO 8601 date or time"),
         }
     }
 }
@@ -112,6 +241,27 @@ impl Time {
     }
 }
 
+/// ISO 8601: `09:30:00`.
+impl std::fmt::Display for Time {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:02}:{:02}:{:02}", self.hour, self.minute, self.second)
+    }
+}
+
+/// Reads `09:30:00` or `09:30`.
+impl std::str::FromStr for Time {
+    type Err = DateError;
+
+    fn from_str(s: &str) -> Result<Self, DateError> {
+        let parts: Vec<&str> = s.split(':').collect();
+        match parts[..] {
+            [h, m] => Time::new(two_digits(h)?, two_digits(m)?, 0),
+            [h, m, s] => Time::new(two_digits(h)?, two_digits(m)?, two_digits(s)?),
+            _ => Err(DateError::Format),
+        }
+    }
+}
+
 /// A wall-clock date and time, with no time zone.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
 #[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
@@ -150,24 +300,33 @@ impl DateTime {
     pub fn from_unix_seconds(seconds: i64) -> Option<Self> {
         let days = seconds.div_euclid(86_400);
         let rest = seconds.rem_euclid(86_400);
-        // Howard Hinnant's days-to-civil, over 400-year eras.
-        let z = days + 719_468;
-        let era = z.div_euclid(146_097);
-        let doe = z.rem_euclid(146_097);
-        let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-        let mp = (5 * doy + 2) / 153;
-        let day = (doy - (153 * mp + 2) / 5 + 1) as u8;
-        let month = if mp < 10 { mp + 3 } else { mp - 9 } as u8;
-        let year = i32::try_from(yoe + era * 400 + i64::from(month <= 2)).ok()?;
+        let date = Date::from_day_number(days)?;
         Some(Self {
-            date: Date { year, month, day },
+            date,
             time: Time {
                 hour: (rest / 3_600) as u8,
                 minute: (rest % 3_600 / 60) as u8,
                 second: (rest % 60) as u8,
             },
         })
+    }
+}
+
+/// ISO 8601: `2026-01-15T09:30:00`.
+impl std::fmt::Display for DateTime {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}T{}", self.date, self.time)
+    }
+}
+
+/// Reads `2026-01-15T09:30:00` or `2026-01-15T09:30`. A time zone is
+/// refused: these types have none.
+impl std::str::FromStr for DateTime {
+    type Err = DateError;
+
+    fn from_str(s: &str) -> Result<Self, DateError> {
+        let (date, time) = s.split_once('T').ok_or(DateError::Format)?;
+        Ok(DateTime::new(date.parse()?, time.parse()?))
     }
 }
 
@@ -366,6 +525,165 @@ mod tests {
         assert_eq!(ymd_hms(at(951_782_400)), (2000, 2, 29, 0, 0, 0));
         // 2026-01-15 09:30:00 UTC.
         assert_eq!(ymd_hms(at(1_768_469_400)), (2026, 1, 15, 9, 30, 0));
+    }
+
+    fn date(s: &str) -> Date {
+        s.parse().unwrap_or_else(|e| panic!("{s}: {e}"))
+    }
+
+    /// Known days of the week, 1600 to 2400: leap years, centuries that
+    /// are and are not, and the days either side of a leap day.
+    #[test]
+    fn weekdays_match_known_dates() {
+        use crate::metrics::Weekday as W;
+        for (day, weekday) in [
+            ("1600-01-01", W::Saturday),
+            ("1600-02-29", W::Tuesday),
+            ("1600-03-01", W::Wednesday),
+            ("1700-03-01", W::Monday),
+            ("1776-07-04", W::Thursday),
+            ("1800-02-28", W::Friday),
+            ("1800-03-01", W::Saturday),
+            ("1865-04-14", W::Friday),
+            ("1900-01-01", W::Monday),
+            ("1900-02-28", W::Wednesday),
+            ("1900-03-01", W::Thursday),
+            ("1969-07-20", W::Sunday),
+            ("1970-01-01", W::Thursday),
+            ("1999-12-31", W::Friday),
+            ("2000-01-01", W::Saturday),
+            ("2000-02-29", W::Tuesday),
+            ("2024-02-29", W::Thursday),
+            ("2026-01-15", W::Thursday),
+            ("2026-12-21", W::Monday),
+            ("2100-02-28", W::Sunday),
+            ("2100-03-01", W::Monday),
+            ("2400-02-29", W::Tuesday),
+            ("2400-12-31", W::Sunday),
+        ] {
+            assert_eq!(date(day).weekday(), weekday, "{day}");
+        }
+    }
+
+    /// Every day from 1600 to 2400, walked one at a time against the
+    /// calendar's own rule: the number of days in each month.
+    #[test]
+    fn add_days_walks_the_calendar_from_1600_to_2400() {
+        let first = date("1600-01-01");
+        let mut day = first;
+        let mut weekday = 5; // a Saturday, from Monday
+        let mut count = 0i64;
+        while day.year <= 2400 {
+            assert_eq!(day.weekday() as usize, weekday, "{day}");
+            assert_eq!(first.add_days(count), Some(day));
+            assert_eq!(day.add_days(-count), Some(first));
+            let next = if day.day < days_in_month(day.year, day.month) {
+                Date::new(day.year, day.month, day.day + 1)
+            } else if day.month < 12 {
+                Date::new(day.year, day.month + 1, 1)
+            } else {
+                Date::new(day.year + 1, 1, 1)
+            };
+            day = next.unwrap();
+            weekday = (weekday + 1) % 7;
+            count += 1;
+        }
+        assert_eq!(count, 146_097 * 2 + 366, "801 years, 2400 a leap year");
+    }
+
+    #[test]
+    fn add_months_clamps_to_the_months_length() {
+        for (from, months, to) in [
+            ("2026-01-31", 1, "2026-02-28"),
+            ("2024-01-31", 1, "2024-02-29"),
+            ("1900-01-31", 1, "1900-02-28"),
+            ("2000-01-31", 1, "2000-02-29"),
+            ("2024-02-29", 12, "2025-02-28"),
+            ("2024-02-29", 48, "2028-02-29"),
+            ("2026-03-31", -1, "2026-02-28"),
+            ("2026-12-15", 1, "2027-01-15"),
+            ("2026-01-15", -1, "2025-12-15"),
+            ("2026-05-31", 0, "2026-05-31"),
+            ("0001-01-31", -11, "0000-02-29"),
+        ] {
+            assert_eq!(date(from).add_months(months), Some(date(to)), "{from}");
+        }
+    }
+
+    #[test]
+    fn arithmetic_past_an_i32_year_is_none() {
+        let last = Date::new(i32::MAX, 12, 31).unwrap();
+        assert_eq!(last.add_days(1), None);
+        assert_eq!(last.add_months(1), None);
+        assert_eq!(last.add_days(i64::MAX), None);
+        let first = Date::new(i32::MIN, 1, 1).unwrap();
+        assert_eq!(first.add_days(-1), None);
+        assert_eq!(first.add_days(i64::MIN), None);
+        assert_eq!(first.add_months(-1), None);
+        assert_eq!(first.add_months(i32::MIN), None);
+        assert_eq!(last.add_days(0), Some(last));
+    }
+
+    #[test]
+    fn iso_weeks_match_known_dates() {
+        for (day, week) in [
+            ("2020-12-31", 53),
+            ("2021-01-03", 53),
+            ("2021-01-04", 1),
+            ("2024-12-30", 1),
+            ("2026-01-01", 1),
+            ("2026-12-21", 52),
+            ("2026-12-31", 53),
+            ("2027-01-01", 53),
+            ("2027-01-04", 1),
+        ] {
+            assert_eq!(date(day).iso_week(), week, "{day}");
+        }
+    }
+
+    #[test]
+    fn dates_and_times_print_and_read_iso_8601() {
+        for text in [
+            "2026-01-15",
+            "0001-01-01",
+            "9999-12-31",
+            "0000-02-29",
+            "-0044-03-15",
+            "+12026-01-15",
+        ] {
+            assert_eq!(date(text).to_string(), text);
+        }
+        let time: Time = "09:30:05".parse().unwrap();
+        assert_eq!((time.hour, time.minute, time.second), (9, 30, 5));
+        assert_eq!(time.to_string(), "09:30:05");
+        assert_eq!("09:30".parse::<Time>().unwrap().to_string(), "09:30:00");
+        let at: DateTime = "2026-01-15T09:30".parse().unwrap();
+        assert_eq!(at.to_string(), "2026-01-15T09:30:00");
+
+        for bad in [
+            "",
+            "2026",
+            "2026-1-5",
+            "26-01-15",
+            "12026-01-15",
+            "2026-01-15T09:30",
+            "2026-01-15 ",
+            "2026-0a-15",
+            "+99999999999-01-01",
+            "2026-01-+1",
+            "\u{0662}\u{0660}26-01-15",
+        ] {
+            assert_eq!(bad.parse::<Date>(), Err(DateError::Format), "{bad:?}");
+        }
+        assert_eq!("2026-13-01".parse::<Date>(), Err(DateError::Month(13)));
+        assert_eq!("24:00".parse::<Time>(), Err(DateError::Hour(24)));
+        assert_eq!("9:30".parse::<Time>(), Err(DateError::Format));
+        assert_eq!(
+            "2026-01-15T09:30:00Z".parse::<DateTime>(),
+            Err(DateError::Format),
+            "no time zones"
+        );
+        assert_eq!("2026-01-15".parse::<DateTime>(), Err(DateError::Format));
     }
 
     #[test]
