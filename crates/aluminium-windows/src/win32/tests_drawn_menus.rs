@@ -1222,27 +1222,69 @@ fn an_open_menu_follows_the_theme() {
 
 /// Review round 1: in a Windows contrast theme a menu is painted in the
 /// theme's own colours: its text in WindowText, a disabled item's in
-/// GrayText, the highlight in Highlight with HighlightText on it. The
-/// contrast theme is the backend's simulation (as W6-S2b's tests): the
-/// window's palette, which a contrast theme sets, and the core's contrast,
-/// which it reports. What is checked is the picture the popup was given.
+/// GrayText, the highlight in Highlight with HighlightText on it. The theme
+/// is Windows 11's "Night sky", whose colours are none of Fluent's, standing
+/// in for the system's (`appearance::CONTRAST_THEME`); the app learns of it
+/// as of a real one, by `WM_SETTINGCHANGE` with `SPI_SETHIGHCONTRAST`. What
+/// is checked is the picture the popup was given.
 #[test]
 fn a_contrast_theme_paints_a_menu_in_its_own_colours() {
-    use super::appearance::{sys_color, Palette};
+    use super::appearance::{Palette, CONTRAST_THEME};
+    use aluminium_core::protocol::Rgba;
     use windows::Win32::Graphics::Gdi::{
-        COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, COLOR_WINDOWTEXT,
+        COLOR_BTNFACE, COLOR_BTNTEXT, COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT,
+        COLOR_HOTLIGHT, COLOR_WINDOW, COLOR_WINDOWTEXT,
     };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SendMessageW, SPI_SETHIGHCONTRAST, WM_SETTINGCHANGE,
+    };
+    const WINDOW: Rgba = Rgba::rgb(0x00, 0x00, 0x00);
+    const TEXT: Rgba = Rgba::rgb(0xFF, 0xFF, 0xFF);
+    const HIGHLIGHT: Rgba = Rgba::rgb(0xD6, 0xB4, 0xFD);
+    const ON_HIGHLIGHT: Rgba = Rgba::rgb(0x2B, 0x2B, 0x2B);
+    const GRAY: Rgba = Rgba::rgb(0xA6, 0xA6, 0xA6);
+    static NIGHT_SKY: [(windows::Win32::Graphics::Gdi::SYS_COLOR_INDEX, Rgba); 8] = [
+        (COLOR_WINDOW, WINDOW),
+        (COLOR_WINDOWTEXT, TEXT),
+        (COLOR_HIGHLIGHT, HIGHLIGHT),
+        (COLOR_HIGHLIGHTTEXT, ON_HIGHLIGHT),
+        (COLOR_BTNFACE, WINDOW),
+        (COLOR_BTNTEXT, Rgba::rgb(0xFF, 0xEE, 0x32)),
+        (COLOR_GRAYTEXT, GRAY),
+        (COLOR_HOTLIGHT, Rgba::rgb(0x80, 0x80, 0xFF)),
+    ];
     let _serial = serial();
     let (mut driver, _log) = launch();
-    let mut environment = aluminium_core::protocol::Environment::default();
-    environment.increase_contrast = true;
-    driver.simulate_environment(Some(environment));
-    driver.run_for(SETTLE);
-    {
-        let shared = driver.session().shared.clone();
-        let mut st = shared.state.borrow_mut();
-        st.windows.get_mut(&W.0).unwrap().palette = Palette::HighContrast;
+    let top = driver.window_hwnd(W).expect("the window");
+    let announce = || {
+        // SAFETY: a plain message to a live window of this thread.
+        unsafe {
+            SendMessageW(
+                top,
+                WM_SETTINGCHANGE,
+                Some(WPARAM(SPI_SETHIGHCONTRAST.0 as usize)),
+                Some(LPARAM(0)),
+            );
+        }
+    };
+    /// Turns the theme off again, however the test ends.
+    struct Off;
+    impl Drop for Off {
+        fn drop(&mut self) {
+            CONTRAST_THEME.with(|t| t.set(None));
+        }
     }
+    let _off = Off;
+    CONTRAST_THEME.with(|t| t.set(Some(&NIGHT_SKY)));
+    announce();
+    let palette = |driver: &Win32TestDriver| {
+        let shared = driver.session().shared.clone();
+        let st = shared.state.borrow();
+        st.windows[&W.0].palette
+    };
+    until(&mut driver, "the window is in the contrast theme", |d| {
+        palette(d) == Palette::HighContrast
+    });
     open_menu(&mut driver);
     tap(&mut driver, VK_DOWN); // Open, highlighted
     assert_eq!(highlights(&driver), lit(&["Open"]));
@@ -1278,12 +1320,13 @@ fn a_contrast_theme_paints_a_menu_in_its_own_colours() {
         (ground, ink)
     };
     let (fill, ink) = row("Open");
-    assert!(near(fill, sys_color(COLOR_HIGHLIGHT)), "highlight {fill:?}");
-    assert!(near(ink, sys_color(COLOR_HIGHLIGHTTEXT)), "on it {ink:?}");
-    let (_, ink) = row("Rename");
-    assert!(near(ink, sys_color(COLOR_WINDOWTEXT)), "text {ink:?}");
+    assert!(near(fill, HIGHLIGHT), "highlight {fill:?}");
+    assert!(near(ink, ON_HIGHLIGHT), "on it {ink:?}");
+    let (ground, ink) = row("Rename");
+    assert!(near(ground, WINDOW), "ground {ground:?}");
+    assert!(near(ink, TEXT), "text {ink:?}");
     let (_, ink) = row("Locked");
-    assert!(near(ink, sys_color(COLOR_GRAYTEXT)), "disabled {ink:?}");
+    assert!(near(ink, GRAY), "disabled {ink:?}");
     tap(&mut driver, VK_ESCAPE);
     assert!(driver.take_error().is_none());
 }
@@ -2397,7 +2440,7 @@ fn every_way_a_menu_ends_leaves_nothing_behind() {
                 // nobody holds before it is on the screen.
                 d.hold_next_alert();
                 d.perform(nth(d, WidgetKind::Button, 0), NativeAction::Click);
-                levels(d, 0);
+                until(d, "the alert closes the menu", |d| shown(d).is_empty());
                 until(d, "the alert is up", |d| {
                     super::tests_drawn_alerts::drawn(d).is_some()
                 });
