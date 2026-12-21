@@ -197,6 +197,8 @@ pub struct Gallery {
     /// Whether the Forms page shows its icon and subtitle rows instead of
     /// the form styles.
     pub form_rows: Signal<bool>,
+    /// Whether the date pickers are shown instead of the Controls page.
+    pub show_pickers: Signal<bool>,
     /// What the last sample command did (the context menu's commands).
     pub last_command: Signal<String>,
     controls: ControlsState,
@@ -204,6 +206,7 @@ pub struct Gallery {
     /// [`kits`] in order. Kept here, as each page's state is, so edits
     /// survive a visit to another page.
     kit: [ControlsState; KIT_SPECIMENS],
+    pickers: PickersState,
     forms: FormsState,
     lists: ListsState,
     dialogs: DialogsState,
@@ -221,15 +224,22 @@ impl Gallery {
             mode: signal(Mode::Automatic),
             overlay: signal(false),
             form_rows: signal(false),
+            show_pickers: signal(false),
             last_command: signal(String::new()),
             controls: ControlsState::new(),
             kit: std::array::from_fn(|_| ControlsState::new()),
+            pickers: PickersState::new(),
             forms: FormsState::new(),
             lists: ListsState::new(),
             dialogs: DialogsState::new(),
             navigation: NavigationState::new(),
             feedback: FeedbackState::new(),
         }
+    }
+
+    /// Draw the Pickers page in `design`: 0 the platform's, then each kit.
+    pub fn set_picker_design(&self, design: usize) {
+        self.pickers.design.set(design);
     }
 }
 
@@ -294,6 +304,19 @@ pub fn commands(gallery: Gallery) -> Commands {
                     gallery.form_rows.update(|on| *on = !*on);
                     if gallery.form_rows.get() {
                         gallery.selection.set(Some(Destination::Forms));
+                    }
+                }),
+        )
+        .command(
+            CommandGroup::View,
+            Command::new("view.pickers", "Show Pickers")
+                .icon(Icon::Calendar)
+                .help("Show the date and time pickers on the Controls page")
+                .checked_with(move || gallery.show_pickers.get())
+                .on_invoke(move || {
+                    gallery.show_pickers.update(|on| *on = !*on);
+                    if gallery.show_pickers.get() {
+                        gallery.selection.set(Some(Destination::Controls));
                     }
                 }),
         )
@@ -419,7 +442,9 @@ fn fill() -> Style {
 
 /// The page for `destination`, with its heading and `nav.<id>` test id.
 pub fn page(gallery: Gallery, destination: Destination) -> View {
+    let pickers = destination == Destination::Controls && gallery.show_pickers.get();
     let body: Vec<View> = match destination {
+        Destination::Controls if pickers => pickers_page(gallery.pickers),
         Destination::Controls => controls_page(gallery.controls, Destination::Controls.id()),
         Destination::Text => text_page(),
         Destination::Forms if gallery.form_rows.get() => form_rows_page(gallery.forms),
@@ -444,10 +469,14 @@ pub fn page(gallery: Gallery, destination: Destination) -> View {
     // inset then reads as an off-scale inset (core layout, alignment
     // rects): switch once that is fixed.
     // Sections a group gap apart, as a settings page's (R5-W16).
+    let (title, id) = match pickers {
+        true => ("Pickers", "pickers"),
+        false => (destination.title(), destination.id()),
+    };
     let mut page = Page::new().width(width).gap(Space::Group).child(
-        Text::new(destination.title())
+        Text::new(title)
             .text_style(TextRole::Title1)
-            .test_id(format!("nav.{}", destination.id())),
+            .test_id(format!("nav.{id}")),
     );
     for view in body {
         page = page.child(view);
@@ -1239,6 +1268,145 @@ fn form_rows_page(state: FormsState) -> Vec<View> {
         ),
         disabled.into(),
     ]
+}
+
+// ---------------------------------------------------------------------------
+// Pickers
+
+/// What the Pickers page's samples show, in an autumn that is over, so no
+/// capture has today in it.
+#[derive(Clone, Copy)]
+struct PickersState {
+    /// Which design draws them: the platform's, then each of [`kits`].
+    design: Signal<usize>,
+    enabled: Signal<bool>,
+    date: Signal<Date>,
+    time: Signal<Time>,
+    starts: Signal<DateTime>,
+    reminder: Signal<Option<Date>>,
+    delivery: Signal<Date>,
+    month: Signal<Date>,
+}
+
+/// A date of the samples' own month.
+fn october(day: u8) -> Date {
+    Date::new(2024, 10, day).expect("a day of October")
+}
+
+impl PickersState {
+    fn new() -> Self {
+        let half_past_nine = Time::new(9, 30, 0).expect("a time");
+        Self {
+            design: signal(0),
+            enabled: signal(true),
+            date: signal(october(16)),
+            time: signal(half_past_nine),
+            starts: signal(DateTime::new(october(17), half_past_nine)),
+            reminder: signal(None),
+            delivery: signal(october(18)),
+            month: signal(october(23)),
+        }
+    }
+}
+
+/// Saturdays and Sundays.
+fn weekends() -> DisabledDays {
+    DisabledDays::Weekdays(vec![Weekday::Saturday, Weekday::Sunday])
+}
+
+/// The validation message for a delivery on `date`.
+fn delivery_error(date: Date) -> Option<String> {
+    weekends()
+        .contains(date)
+        .then(|| "We deliver from Monday to Friday.".to_string())
+}
+
+/// The date and time pickers, in the design chosen at the top: the
+/// platform's, or one of the kits'. Choosing Show Pickers from the View
+/// menu shows it in place of the Controls page.
+fn pickers_page(state: PickersState) -> Vec<View> {
+    let designs: Vec<String> = std::iter::once("Platform")
+        .chain(kits().into_iter().map(|(name, _)| name))
+        .map(str::to_string)
+        .collect();
+    let choices = Form::new().style(FormStyle::Grouped).section(
+        Section::untitled()
+            .field(Field::new("Design", move || {
+                Select::new(designs.clone())
+                    .bind(state.design)
+                    .test_id("pickers.design")
+            }))
+            .field(Field::new("Enabled", move || {
+                Switch::new().bind(state.enabled).test_id("pickers.enabled")
+            })),
+    );
+    let samples = Dyn::new(move || {
+        let kit = state.design.get().checked_sub(1);
+        let theme = kit.and_then(|i| kits().into_iter().nth(i));
+        match theme {
+            Some((_, theme)) => ThemeScope::new_with(theme, move || picker_samples(state)).into(),
+            None => picker_samples(state),
+        }
+    });
+    vec![choices.into(), samples.into()]
+}
+
+fn picker_samples(state: PickersState) -> View {
+    let enabled = move || state.enabled.get();
+    let fields = move || -> View {
+        Form::new()
+            .style(FormStyle::Columns)
+            .section(
+                Section::untitled()
+                    .field(Field::new("Date", move || {
+                        DatePicker::new(state.date)
+                            .enabled(enabled)
+                            .test_id("pickers.date")
+                    }))
+                    .field(Field::new("Time", move || {
+                        TimePicker::new(state.time)
+                            .enabled(enabled)
+                            .test_id("pickers.time")
+                    }))
+                    .field(Field::new("Starts", move || {
+                        DateTimePicker::new(state.starts)
+                            .enabled(enabled)
+                            .test_id("pickers.starts")
+                    }))
+                    .field(Field::new("Reminder", move || {
+                        DatePicker::optional(state.reminder)
+                            .enabled(enabled)
+                            .test_id("pickers.reminder")
+                    }))
+                    .field(
+                        Field::new("Delivery", move || {
+                            DatePicker::new(state.delivery)
+                                .enabled(enabled)
+                                .test_id("pickers.delivery")
+                        })
+                        .error_with(move || delivery_error(state.delivery.get())),
+                    ),
+            )
+            .into()
+    };
+    let month = move || -> View {
+        VStack::new()
+            .align(Align::Start)
+            .child(
+                DatePicker::new(state.month)
+                    .style(DatePickerStyle::Calendar)
+                    .disabled_days(weekends())
+                    .week_numbers(true)
+                    .enabled(enabled)
+                    .a11y_label("Month")
+                    .test_id("pickers.month"),
+            )
+            .into()
+    };
+    halves(
+        move || Group::new("Fields").child(fields()).into(),
+        move || Group::new("Calendar").child(month()).into(),
+    )
 }
 
 // ---------------------------------------------------------------------------

@@ -159,6 +159,22 @@ fn the_form_rows_command_swaps_the_forms_page() {
     assert!(!ui.has_text("Icons and subtitles"));
 }
 
+/// Show Pickers opens the Controls page on the date pickers and, chosen
+/// again, puts the controls back.
+#[test]
+fn the_pickers_command_swaps_the_controls_page() {
+    let mut ui = mount();
+    go(&mut ui, Destination::Lists);
+    ui.choose_menu_item(&["View", "Show Pickers"])
+        .expect("the command");
+    assert!(ui.find_by_test_id("nav.pickers").is_some());
+    assert!(ui.has_text("October 2024"));
+    ui.choose_menu_item(&["View", "Show Pickers"])
+        .expect("the command");
+    assert!(ui.find_by_test_id("nav.controls").is_some());
+    assert!(!ui.has_text("October 2024"));
+}
+
 /// The overlay's bands are clear while it is off and tinted while it is
 /// on (each band's background: a fully transparent band passed when only
 /// the frames and the legend were checked), and keep their space.
