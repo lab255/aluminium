@@ -2710,6 +2710,24 @@ and `Time::new` return a `Result` with a `DateError`. Its
 accessibility role is `Calendar`. Every other date option is the core's or
 selects the drawn picker, which needs no message.
 
+**The drawn picker** (W6-K1) is surfaces and labels, and needs none of the
+capabilities above. From a backend it takes:
+
+* The user's region, `PlatformMetrics::calendar_locale()`, and the time,
+  `local_now()` (below, "Not protocol"). When the region changes the
+  backend sends `Event::EnvironmentChanged`, with the same environment if
+  nothing else changed: the core reads the locale again with each report,
+  and a picker on screen changes its texts in place. AppKit observes
+  `NSCurrentLocaleDidChangeNotification`, Win32 `WM_SETTINGCHANGE`. Linux
+  has no such signal: GTK reads `LC_TIME` again with every report.
+* Two roles on a `Surface`, `Calendar` (the month) and `Cell` (a day). The
+  shipped backends expose them as a group and a button: a platform's own
+  cells belong to a table's rows, and a day is pressed as a button is. The
+  conformance comparison reads them so (`aluminium_testkit::a11y::PLATFORM_ROLES`).
+* `Value` and `Range` on a surface with the `SpinButton` role, as a themed
+  number field has them, while `accessibility_range` is off. With it on,
+  the picker sends `AccessibilityRange` instead.
+
 `WidgetKind::ColorWell` takes `Prop::WellColor(Rgba)`, `Prop::WellAlpha`
 and `Prop::WellUpdate` (`Live`, `OnCommit`), and reports
 `Event::ColorChanged { id, color, committed }`. Its role is `ColorWell`.
@@ -2790,8 +2808,8 @@ In-process additions a backend may override, with their defaults:
 | Addition | Default |
 |---|---|
 | `TextMeasurer::cell_metrics(style, scale) -> CellMetrics` | the glyph advance of `0` (measured over a run of 1000 zeros, so a measurer that rounds boxes to whole points is not rounded twice) and `font_metrics`' line height, each rounded up once to whole device pixels, with the baseline on a device pixel |
-| `PlatformMetrics::calendar_locale() -> CalendarLocale` | English, Monday first, year-month-day with `-`, 24-hour |
-| `PlatformMetrics::local_now() -> DateTime` | the host clock in UTC; `DefaultMetrics` (headless) returns 2026-01-15 09:30:00 |
+| `PlatformMetrics::calendar_locale() -> CalendarLocale` | English, Monday first, year-month-day with `-`, 24-hour. AppKit (`NSLocale`, `NSDateFormatter`), Win32 (`GetLocaleInfoEx`) and GTK (`LC_TIME`) give the user's |
+| `PlatformMetrics::local_now() -> DateTime` | the host clock in UTC; `DefaultMetrics` (headless) returns 2026-01-15 09:30:00. The three desktop backends give the user's local time |
 | `BackendTestDriver::{table_rows, table_selection, scroll_table, cells, cell_text, presented, frame_times}` | a missing readback |
 
 Wire: `PROTOCOL_VERSION` 16.
