@@ -978,8 +978,16 @@ pub(super) fn back_to_title(shared: &Shared, window: WindowId) {
 
 /// A drawn menu of the strip ended (`drawn_menu::report`).
 pub(super) fn menu_ended(shared: &Rc<Shared>, window: WindowId, end: End) {
-    let after = with_strip(shared, window, |s| std::mem::take(&mut s.after));
-    if after == Some(After::Switch) {
+    // A switch's end is the next opening's business; any other end is
+    // finished, by what `after` says (Escape: back to the title).
+    let switching = with_strip(shared, window, |s| {
+        let switching = s.after == After::Switch;
+        if switching {
+            s.after = After::Leave;
+        }
+        switching
+    });
+    if switching == Some(true) {
         return; // the next one opens from the loop
     }
     finish(shared, window, end);
@@ -1050,6 +1058,8 @@ struct Tracking {
     on_submenu: bool,
     /// It ends to open another title's menu.
     switched: bool,
+    /// Escape in the popup itself: back to its title.
+    escaped: bool,
 }
 
 /// What the native popup's input does to the strip.
@@ -1084,6 +1094,7 @@ fn open_native(shared: &Rc<Shared>, window: WindowId, root: HWND, index: usize, 
             current: HMENU::default(),
             on_submenu: false,
             switched: false,
+            escaped: false,
         })
     });
     // SAFETY: a hook of this thread alone, whose procedure is here.
@@ -1130,15 +1141,18 @@ fn open_native(shared: &Rc<Shared>, window: WindowId, root: HWND, index: usize, 
         }
     }
     NATIVE_HOOK.set(0);
-    let switched = TRACKING
+    let (switched, escaped) = TRACKING
         .with(|t| t.borrow_mut().take())
-        .is_some_and(|t| t.switched);
+        .map_or((false, false), |t| (t.switched, t.escaped));
     // SAFETY: the bar and its popups are ours and no longer shown.
     unsafe {
         let _ = DestroyMenu(bar);
     }
     if switched {
         return; // the next one opens from the loop
+    }
+    if escaped && command == 0 {
+        back_to_title(shared, window);
     }
     let item = u16::try_from(command)
         .ok()
@@ -1203,6 +1217,7 @@ fn native_input(msg: &MSG) -> bool {
         let in_top = t.current.is_invalid() || t.current == t.top;
         let go = match msg.message {
             WM_KEYDOWN | WM_SYSKEYDOWN => match VIRTUAL_KEY(msg.wParam.0 as u16) {
+                VK_ESCAPE if in_top => return Some(None),
                 VK_LEFT if in_top => Go::By(-1),
                 VK_RIGHT if !t.on_submenu => Go::By(1),
                 _ => return None,
@@ -1232,11 +1247,22 @@ fn native_input(msg: &MSG) -> bool {
             Go::By(by) => logic::neighbour(&placed, t.slot, by).map(|s| (s, OPENED_BY_KEYBOARD)),
             Go::Close => None,
         };
-        Some((t.window, t.strip, to))
+        Some(Some((t.window, t.strip, to)))
     });
-    let Some((window, strip, to)) = decided else {
-        return false;
+    let decided = match decided {
+        // Escape: the popup closes itself, back to its title.
+        Some(None) => {
+            TRACKING.with(|t| {
+                if let Some(t) = t.borrow_mut().as_mut() {
+                    t.escaped = true;
+                }
+            });
+            return false;
+        }
+        Some(Some(decided)) => decided,
+        None => return false,
     };
+    let (window, strip, to) = decided;
     if let Some((slot, how)) = to {
         TRACKING.with(|t| {
             if let Some(t) = t.borrow_mut().as_mut() {
