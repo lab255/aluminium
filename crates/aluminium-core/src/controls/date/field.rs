@@ -273,16 +273,30 @@ fn segments(p: &Rc<Picker>, pieces: &[Piece]) -> View {
     grid
 }
 
+/// What stands clear on either side of a separator, in points.
+const CLEAR: f32 = 2.0;
+
 /// Text between segments, in the field's own colour.
 fn separator(p: &Rc<Picker>, text: String) -> View {
     let q = p.clone();
-    label_text(Text::new(text), p.size, &Style::default())
+    let mut label = label_text(Text::new(text.clone()), p.size, &Style::default())
         .dynamic_color(move || match q.machine.is_enabled() {
             true => ColorToken::SecondaryLabel,
             false => ColorToken::TertiaryLabel,
         })
-        .a11y_hidden(true)
-        .into()
+        .a11y_hidden(true);
+    // AppKit's and GTK's labels keep their text clear of their edges. A
+    // Win32 label draws it from its leading edge: without this it would
+    // touch the segment before it.
+    if p.label_chrome() < 2.0 * CLEAR - 0.5 {
+        label = label.align_text(TextAlign::Center);
+        let q = p.clone();
+        label.el_mut().interaction.restyle = Some(Rc::new(move |style: &mut Style| {
+            let width = q.text_width(&text, text_role(q.size));
+            style.min_width = Dim::Px((width + 2.0 * CLEAR).ceil());
+        }));
+    }
+    label.into()
 }
 
 fn segment(p: &Rc<Picker>, part: Part) -> View {

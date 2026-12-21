@@ -38,6 +38,8 @@ struct System {
     now: Rc<Cell<DateTime>>,
     locale: Rc<RefCell<CalendarLocale>>,
     body: f32,
+    /// What a label adds to its text's width.
+    label: f32,
 }
 
 impl Default for System {
@@ -47,6 +49,7 @@ impl Default for System {
             now: Rc::new(Cell::new(at("2026-12-21T10:30:00"))),
             locale: Rc::default(),
             body: DefaultMetrics.body_font().size,
+            label: 4.0,
         }
     }
 }
@@ -57,7 +60,11 @@ impl PlatformMetrics for System {
         kind: WidgetKind,
         size: ControlSize,
     ) -> crate::metrics::ControlMetrics {
-        DefaultMetrics.control_metrics(kind, size)
+        let mut metrics = DefaultMetrics.control_metrics(kind, size);
+        if kind == WidgetKind::Label {
+            metrics.chrome.width = self.label;
+        }
+        metrics
     }
     fn body_font(&self) -> TextStyle {
         TextStyle {
@@ -1464,6 +1471,32 @@ fn a_disabled_calendars_chosen_day_is_outlined_in_grey() {
     let w = t.ui.widget(day);
     assert!(w.border_width > 0.0);
     assert_ne!(w.border_color, live);
+}
+
+/// A separator stands clear of both its neighbours, on Windows too, where a
+/// label adds less to its text and draws it from the leading edge.
+#[test]
+fn a_separator_is_clear_of_the_parts_beside_it() {
+    let width = |label: f32| {
+        let t = T::on(
+            System {
+                label,
+                ..System::default()
+            },
+            || TimePicker::new(signal(time("09:30:00"))).into(),
+        );
+        let colon = t.ui.widgets.iter().find(|(_, w)| w.text == ":").unwrap();
+        (t.ui.absolute_frame(*colon.0).width, colon.1.align)
+    };
+    let (wide, natural) = width(4.0);
+    let (narrow, centred) = width(2.0);
+    assert_eq!(wide, narrow, "2pt on each side");
+    assert_ne!(
+        natural,
+        crate::protocol::TextAlign::Center,
+        "the label's own insets are even"
+    );
+    assert_eq!(centred, crate::protocol::TextAlign::Center);
 }
 
 /// The chosen day's outline is whole on Windows, where a label is a window
