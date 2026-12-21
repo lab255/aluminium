@@ -144,6 +144,16 @@ fn centre(a: Area) -> (i32, i32) {
 // The app
 // ---------------------------------------------------------------------------
 
+thread_local! {
+    /// How many times the row's menu was built: the app's code, run for
+    /// each request.
+    static BUILT: Cell<usize> = const { Cell::new(0) };
+}
+
+fn built() -> usize {
+    BUILT.with(Cell::get)
+}
+
 /// A row with a context menu, a button, a text field and a check box. The
 /// menu's rows: Open, Rename, [separator], More ▸ (Delete, Deep ▸ (Bottom)),
 /// Pinned (checked), Locked (disabled).
@@ -181,7 +191,10 @@ fn asking_app(log: Log, ask: Signal<bool>) -> App {
                         .padding(8.0)
                         .background(Rgba::rgb(230, 230, 240))
                         .child(Text::new("row"))
-                        .context_menu(move || menu(&l)),
+                        .context_menu(move || {
+                            BUILT.with(|b| b.set(b.get() + 1));
+                            menu(&l)
+                        }),
                 )
                 .child(Button::new("Press").on_click(move || {
                     if ask.get() {
@@ -401,6 +414,68 @@ fn a_submenu_opens_and_closes_after_the_menu_delay() {
     move_to(&mut driver, at);
     until(&mut driver, "the submenu closes", |d| shown(d).len() == 1);
     assert_eq!(highlights(&driver), lit(&["Rename"]));
+}
+
+/// The system's menu delay.
+fn menu_delay() -> Duration {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SystemParametersInfoW, SPI_GETMENUSHOWDELAY, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    };
+    let mut ms = 400u32;
+    // SAFETY: ms is valid for writes.
+    unsafe {
+        let _ = SystemParametersInfoW(
+            SPI_GETMENUSHOWDELAY,
+            0,
+            Some(&mut ms as *mut u32 as *mut _),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        );
+    }
+    Duration::from_millis(ms.into())
+}
+
+/// A key pressed while the pointer rests, before the menu delay is over,
+/// wins: the delay then neither moves the highlight back to where the
+/// pointer is nor opens the submenu there. Only a move starts it again.
+#[test]
+fn a_key_cancels_where_the_pointer_came_to_rest() {
+    let _serial = serial();
+    let (mut driver, log) = launch();
+    let delay = menu_delay();
+    for (on, key, then) in [("Rename", VK_HOME, "Open"), ("More", VK_UP, "Rename")] {
+        open_menu(&mut driver);
+        let at = spot(&driver, 0, on);
+        let since = Instant::now();
+        move_to(&mut driver, at);
+        tap(&mut driver, key);
+        let took = since.elapsed();
+        assert!(
+            took < delay,
+            "the key came {took:?} after the move, not within {delay:?}"
+        );
+        assert_eq!(highlights(&driver), lit(&[then]), "{on}");
+        driver.run_for(delay + Duration::from_millis(300));
+        assert_eq!(highlights(&driver), lit(&[then]), "after the delay, {on}");
+        tap(&mut driver, VK_ESCAPE);
+        until(&mut driver, "the menu closes", |d| shown(d).is_empty());
+    }
+    // And Return chooses what the keyboard is on.
+    open_menu(&mut driver);
+    let at = spot(&driver, 0, "Rename");
+    move_to(&mut driver, at);
+    tap(&mut driver, VK_HOME);
+    driver.run_for(delay + Duration::from_millis(300));
+    tap(&mut driver, VK_RETURN);
+    assert_eq!(*log.borrow(), ["open"]);
+    // A move afterwards counts again.
+    open_menu(&mut driver);
+    let at = spot(&driver, 0, "More");
+    move_to(&mut driver, (at.0 + 3, at.1));
+    tap(&mut driver, VK_HOME);
+    move_to(&mut driver, at);
+    until(&mut driver, "the submenu opens", |d| shown(d).len() == 2);
+    tap(&mut driver, VK_ESCAPE);
+    tap(&mut driver, VK_ESCAPE);
 }
 
 /// The way to an open submenu's far end crosses the rows below its own:
@@ -883,6 +958,7 @@ fn an_alert_keeps_menus_closed() {
     });
     assert!(shown(&driver).is_empty(), "the alert closed the menu");
     assert_eq!(closed_events(&mut driver), 1);
+    let before = built();
     let at = area_of(row(&driver));
     right_click_at(&mut driver, (at.x + 6, at.y + 6));
     tap(&mut driver, VK_APPS);
@@ -904,6 +980,7 @@ fn an_alert_keeps_menus_closed() {
     driver.run_for(SETTLE);
     assert!(shown(&driver).is_empty(), "behind the alert");
     assert!(log.borrow().is_empty());
+    assert_eq!(built(), before, "the app's menu was not built");
 }
 
 // ---------------------------------------------------------------------------
@@ -1559,6 +1636,281 @@ fn ui_automation_reads_and_drives_a_menu() {
         ["Copy", "Share", "Mail", "Share", "Mail"],
         "{raised:?}"
     );
+}
+
+/// What a UI Automation client on another thread hears: the name of each
+/// menu opened, and of each element focus moves to.
+#[windows::core::implement(
+    windows::Win32::UI::Accessibility::IUIAutomationEventHandler,
+    windows::Win32::UI::Accessibility::IUIAutomationFocusChangedEventHandler
+)]
+struct Heard(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+impl Heard_Impl {
+    fn note(
+        &self,
+        kind: &str,
+        sender: windows::core::Ref<windows::Win32::UI::Accessibility::IUIAutomationElement>,
+    ) {
+        if let Ok(sender) = sender.ok() {
+            // SAFETY: a call on the live element UI Automation passed.
+            let name = unsafe { sender.CachedName() }.map(|n| n.to_string());
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("{kind} {}", name.unwrap_or_default()));
+        }
+    }
+}
+
+impl windows::Win32::UI::Accessibility::IUIAutomationEventHandler_Impl for Heard_Impl {
+    fn HandleAutomationEvent(
+        &self,
+        sender: windows::core::Ref<windows::Win32::UI::Accessibility::IUIAutomationElement>,
+        _event: windows::Win32::UI::Accessibility::UIA_EVENT_ID,
+    ) -> windows::core::Result<()> {
+        self.note("opened", sender);
+        Ok(())
+    }
+}
+
+impl windows::Win32::UI::Accessibility::IUIAutomationFocusChangedEventHandler_Impl for Heard_Impl {
+    fn HandleFocusChangedEvent(
+        &self,
+        sender: windows::core::Ref<windows::Win32::UI::Accessibility::IUIAutomationElement>,
+    ) -> windows::core::Result<()> {
+        self.note("focus", sender);
+        Ok(())
+    }
+}
+
+/// Review round 1, through a real client: in an open submenu only its
+/// highlighted row has the keyboard focus, not the row it opened from;
+/// the client hears the menus open and the focus move; and collapsing a
+/// sibling whose submenu is closed leaves the open one open.
+#[test]
+fn ui_automation_clients_hear_one_focus() {
+    use std::sync::{mpsc, Arc, Mutex};
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
+        COINIT_MULTITHREADED,
+    };
+    use windows::Win32::UI::Accessibility::{
+        CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationEventHandler,
+        IUIAutomationExpandCollapsePattern, IUIAutomationFocusChangedEventHandler,
+        TreeScope_Subtree, UIA_ExpandCollapsePatternId, UIA_MenuOpenedEventId, UIA_NamePropertyId,
+    };
+    let _serial = serial();
+    let mut driver = start(
+        App::new().window(
+            Window::new("Hear", || {
+                Surface::new()
+                    .padding(8.0)
+                    .child(Text::new("row"))
+                    .context_menu(|| {
+                        Menu::new("")
+                            .item(MenuItem::new("Copy", || {}))
+                            .submenu(
+                                Menu::new("Share")
+                                    .item(MenuItem::new("Mail", || {}))
+                                    .item(MenuItem::new("Link", || {})),
+                            )
+                            .submenu(Menu::new("Send").item(MenuItem::new("Printer", || {})))
+                    })
+                    .into()
+            })
+            .size(320.0, 200.0),
+        ),
+    );
+    to_front(&mut driver);
+
+    // The client, subscribed before anything opens.
+    let heard = Arc::new(Mutex::new(Vec::<String>::new()));
+    let (ready_tx, ready) = mpsc::channel();
+    let (stop, stop_rx) = mpsc::channel::<()>();
+    let listener = {
+        let heard = heard.clone();
+        std::thread::spawn(move || {
+            // SAFETY: COM on this thread, which has no windows; in-process
+            // activation and calls on live objects, released before the end.
+            unsafe {
+                CoInitializeEx(None, COINIT_MULTITHREADED).unwrap();
+                {
+                    let automation: IUIAutomation =
+                        CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).unwrap();
+                    let root = automation.GetRootElement().unwrap();
+                    let cache = automation.CreateCacheRequest().unwrap();
+                    cache.AddProperty(UIA_NamePropertyId).unwrap();
+                    let opened: IUIAutomationEventHandler = Heard(heard.clone()).into();
+                    automation
+                        .AddAutomationEventHandler(
+                            UIA_MenuOpenedEventId,
+                            &root,
+                            TreeScope_Subtree,
+                            &cache,
+                            &opened,
+                        )
+                        .unwrap();
+                    let focus: IUIAutomationFocusChangedEventHandler = Heard(heard).into();
+                    automation
+                        .AddFocusChangedEventHandler(&cache, &focus)
+                        .unwrap();
+                    ready_tx.send(()).unwrap();
+                    let _ = stop_rx.recv();
+                    let _ = automation.RemoveAllEventHandlers();
+                }
+                CoUninitialize();
+            }
+        })
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while ready.try_recv().is_err() {
+        assert!(Instant::now() < deadline, "the client subscribed");
+        driver.pump(Duration::from_millis(20));
+    }
+
+    open_menu(&mut driver);
+    tap(&mut driver, VK_DOWN); // Copy
+    tap(&mut driver, VK_DOWN); // Share
+    tap(&mut driver, VK_RIGHT); // into it: Mail
+    until(&mut driver, "Share opens", |d| shown(d).len() == 2);
+    assert_eq!(highlights(&driver), lit(&["Share", "Mail"]));
+
+    // SAFETY: COM on this thread (the driver initialized it); calls on
+    // live objects.
+    let automation: IUIAutomation =
+        unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }.unwrap();
+    let row = |driver: &Win32TestDriver, level: usize, name: &str| -> IUIAutomationElement {
+        let popup = HWND(shown(driver)[level].popup as *mut _);
+        // SAFETY: as above.
+        unsafe {
+            let root = automation.ElementFromHandle(popup).unwrap();
+            let walker = automation.RawViewWalker().unwrap();
+            let mut next = walker.GetFirstChildElement(&root).ok();
+            while let Some(e) = next {
+                if e.CurrentName().unwrap() == name {
+                    return e;
+                }
+                next = walker.GetNextSiblingElement(&e).ok();
+            }
+        }
+        panic!("no row {name}");
+    };
+    // SAFETY: as above.
+    let has_focus =
+        |e: &IUIAutomationElement| unsafe { e.CurrentHasKeyboardFocus() }.unwrap().as_bool();
+    let share = row(&driver, 0, "Share");
+    let mail = row(&driver, 1, "Mail");
+    assert!(!has_focus(&share), "the row Share opened from has no focus");
+    assert!(has_focus(&mail), "Mail has it");
+
+    // Collapse on Send, whose submenu is closed: Share's stays.
+    let send = row(&driver, 0, "Send");
+    // SAFETY: as above.
+    unsafe {
+        let send: IUIAutomationExpandCollapsePattern = send
+            .GetCurrentPatternAs(UIA_ExpandCollapsePatternId)
+            .unwrap();
+        send.Collapse().unwrap();
+    }
+    driver.run_for(SETTLE);
+    assert_eq!(shown(&driver).len(), 2, "Share's submenu stays open");
+    assert_eq!(highlights(&driver), lit(&["Share", "Mail"]));
+
+    // Back out with Left: Share has the focus again.
+    tap(&mut driver, VK_LEFT);
+    assert_eq!(shown(&driver).len(), 1);
+    let share = row(&driver, 0, "Share");
+    assert!(has_focus(&share));
+
+    let expect = [
+        "opened",
+        "focus Copy",
+        "focus Share",
+        "opened",
+        "focus Mail",
+        "focus Share",
+    ];
+    let heard_all = |heard: &Mutex<Vec<String>>| {
+        let heard = heard.lock().unwrap();
+        let mut at = 0;
+        for h in heard.iter() {
+            if at < expect.len() && h.starts_with(expect[at]) {
+                at += 1;
+            }
+        }
+        at == expect.len()
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !heard_all(&heard) && Instant::now() < deadline {
+        driver.pump(Duration::from_millis(20));
+    }
+    tap(&mut driver, VK_ESCAPE);
+    let _ = stop.send(());
+    while !listener.is_finished() {
+        driver.pump(Duration::from_millis(20));
+    }
+    listener.join().unwrap();
+    let heard = heard.lock().unwrap().clone();
+    assert!(
+        heard_all(&Mutex::new(heard.clone())),
+        "heard {heard:?}, wanted in order {expect:?}"
+    );
+}
+
+/// Review round 1: the backend's private messages are anybody's to send,
+/// so their arguments are never taken for pointers. Sent from another
+/// thread, as by another process, with arguments that are no job's or
+/// helper's, they change nothing and get 0; posted, the same. Before, the
+/// menu's helper query and the UI-thread job message each read their
+/// `LPARAM` as a Rust object, and this crashed the process.
+#[test]
+fn private_messages_from_elsewhere_are_ignored() {
+    use windows::Win32::UI::WindowsAndMessaging::{SendMessageTimeoutW, SMTO_NORMAL};
+    let _serial = serial();
+    let (mut driver, log) = launch();
+    open_menu(&mut driver);
+    let popup = shown(&driver)[0].popup;
+    let window = driver.window_hwnd(W).unwrap().0 as isize;
+    let messages = [drawn_menu::query_message(), super::ui_thread::run_message()];
+    let helper = std::thread::spawn(move || {
+        let mut answers = Vec::new();
+        for to in [popup, window] {
+            for msg in messages {
+                for (w, l) in [(0usize, 0x10isize), (1, 0x10), (12345, -1), (usize::MAX, 8)] {
+                    let mut answer = 7usize;
+                    // SAFETY: plain numbers to a window of another thread.
+                    let sent = unsafe {
+                        SendMessageTimeoutW(
+                            HWND(to as *mut _),
+                            msg,
+                            WPARAM(w),
+                            LPARAM(l),
+                            SMTO_NORMAL,
+                            5000,
+                            Some(&mut answer),
+                        )
+                    };
+                    answers.push((sent.0 != 0, answer));
+                    // SAFETY: as above.
+                    let _ = unsafe {
+                        PostMessageW(Some(HWND(to as *mut _)), msg, WPARAM(w), LPARAM(l))
+                    };
+                }
+            }
+        }
+        answers
+    });
+    let answers = super::tests::pump_until_joined(&mut driver, helper);
+    driver.run_for(SETTLE);
+    assert_eq!(answers.len(), 16);
+    assert!(answers.iter().all(|a| *a == (true, 0)), "{answers:?}");
+    // Nothing changed: the menu is open, and works.
+    assert_eq!(shown(&driver).len(), 1);
+    tap(&mut driver, VK_DOWN);
+    tap(&mut driver, VK_RETURN);
+    assert_eq!(*log.borrow(), ["open"]);
+    assert!(driver.take_error().is_none());
 }
 
 // ---------------------------------------------------------------------------
