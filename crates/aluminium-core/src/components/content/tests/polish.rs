@@ -56,7 +56,8 @@ fn all_tagged(ui: &HeadlessUi) -> Vec<WidgetId> {
 ///   unless the second is pinned at its tagged container's trailing inset
 ///   (a grouped row's control), where the gap is the line's slack.
 /// - A tagged widget inside a tagged container that draws (a background
-///   or a border): its leading or its trailing inset.
+///   or a border): its leading or its trailing inset, or its gap after a
+///   form row's icon.
 ///
 /// Gaps and insets are measured between visible edges ([`visible`]).
 pub(super) fn spacing_on_scale(ui: &HeadlessUi, theme: &Theme) -> Result<(), String> {
@@ -67,10 +68,13 @@ pub(super) fn spacing_on_scale(ui: &HeadlessUi, theme: &Theme) -> Result<(), Str
     let mut parents: Vec<NativeParent> = tagged.iter().map(|id| ui.widgets[id].parent).collect();
     parents.dedup();
     for parent in parents {
+        // A row's icon shares its label's line, whose gaps are the ones
+        // chosen; `form_rows` measures the icon's own.
+        let icons = super::tagged(ui, tags::FORM_ICON);
         let siblings: Vec<WidgetId> = ui
             .native_children(parent)
             .into_iter()
-            .filter(|id| tagged.contains(id))
+            .filter(|id| tagged.contains(id) && !icons.contains(id))
             .collect();
         // Backdrops (group surfaces and cards) lie behind the rows. From a
         // widget on one backdrop to the next backdrop is that backdrop's
@@ -153,6 +157,10 @@ pub(super) fn spacing_on_scale(ui: &HeadlessUi, theme: &Theme) -> Result<(), Str
         let w = &ui.widgets[&c];
         w.border_width > 0.0 || w.background.is_some_and(|b| b.a > 0)
     };
+    let icons: Vec<Rect> = super::tagged(ui, tags::FORM_ICON)
+        .into_iter()
+        .map(|id| ui.absolute_frame(id))
+        .collect();
     for id in &tagged {
         let Some(container) = enclosing(ui, &tagged, *id).filter(|c| draws(*c)) else {
             continue;
@@ -160,7 +168,12 @@ pub(super) fn spacing_on_scale(ui: &HeadlessUi, theme: &Theme) -> Result<(), Str
         let (f, outer) = (visible(ui, *id), visible(ui, container));
         let leading = f.x - outer.x;
         let trailing = (outer.x + outer.width) - (f.x + f.width);
-        if !on_scale(leading, &scale) && !on_scale(trailing, &scale) {
+        // Beside a row's icon (its own, or one whose column its row keeps),
+        // the leading inset is the icon's and this is the gap after it.
+        let beside_icon = icons
+            .iter()
+            .any(|i| on_scale(f.x - (i.x + i.width), &scale));
+        if !beside_icon && !on_scale(leading, &scale) && !on_scale(trailing, &scale) {
             failures.push(format!(
                 "insets {leading} / {trailing} of {} in {}",
                 describe(ui, *id),

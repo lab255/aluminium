@@ -170,6 +170,10 @@ pub mod tags {
     pub const FORM_LABEL: &str = "form.label";
     /// A field's control (unless the app gave it an identifier).
     pub const FORM_CONTROL: &str = "form.control";
+    /// A row's icon.
+    pub const FORM_ICON: &str = "form.icon";
+    /// A row's subtitle.
+    pub const FORM_SUBTITLE: &str = "form.subtitle";
     /// A field's help text.
     pub const FORM_HELP: &str = "form.help";
     /// A field's error text.

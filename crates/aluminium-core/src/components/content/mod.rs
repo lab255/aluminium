@@ -34,8 +34,8 @@ pub use feedback::{
 };
 pub(crate) use form::scoped;
 pub use form::{
-    Field, FieldProps, Form, FormProps, FormRow, KeyedRows, LabeledContent, NavigableRow, Section,
-    SectionProps,
+    Field, FieldProps, Form, FormProps, FormRow, IconColumn, KeyedRows, LabeledContent,
+    NavigableRow, Section, SectionProps,
 };
 pub use group::{Group, GroupProps};
 #[cfg(test)]
