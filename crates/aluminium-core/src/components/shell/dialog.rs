@@ -684,11 +684,10 @@ impl Dialog {
             // answer them.
             let (choose_return, choose_escape) = (choose.clone(), choose.clone());
             let mut panel = Surface::new();
-            if equal {
-                // No wider than the window: the buttons give up their one
-                // width before the dialog runs out of it.
-                panel.el_mut().style.max_width = Dim::Percent(100.0); // all of it
-            }
+            // No wider than the window: what is in it gives way first (a
+            // form stacks, a date field wraps, equal buttons give up their
+            // one width).
+            panel.el_mut().style.max_width = Dim::Percent(100.0); // all of it
             let panel = slot_tagged(
                 crate::components::content::paint_component(
                     panel
