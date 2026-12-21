@@ -172,8 +172,7 @@ impl PresentationHost for CoreInner {
         self.tree.mutations.push(mutation);
     }
     fn widget_window(&self, id: WidgetId) -> Option<WindowId> {
-        let node = self.tree.node_of(id)?;
-        self.tree.window_of(node)
+        self.window_of_widget(id)
     }
     fn window_is_open(&self, window: WindowId) -> bool {
         self.windows.iter().any(|w| w.id == window && w.open)

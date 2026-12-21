@@ -44,7 +44,9 @@ struct Grid {
 impl Grid {
     fn new() -> Self {
         let mut ui = HeadlessUi::new(App::new().window(Window::new("t", || Column::new().into())));
-        let id = ui.core().reserve_widget_id();
+        let id = ui
+            .core()
+            .reserve_widget_id(NativeParent::Window(WindowId(1)));
         let received = Rc::new(RefCell::new(Vec::new()));
         let answer: Rc<RefCell<Option<Answer>>> = Rc::new(RefCell::new(None));
         ui.core().set_widget_owner(
@@ -325,4 +327,65 @@ fn an_invalid_patch_is_a_core_bug() {
     .expect_err("refused");
     let message = err.downcast_ref::<String>().cloned().unwrap_or_default();
     assert!(message.contains("core bug in cell grid"), "{message}");
+}
+
+/// Astra round 2: a disabled control takes no user input.
+#[test]
+fn a_disabled_picker_or_grid_ignores_the_user() {
+    let mut g = Grid::new();
+    let mut control = |kind, props: Vec<Prop>| {
+        let parent = NativeParent::Window(WindowId(1));
+        let id = g.ui.core().reserve_widget_id(parent);
+        g.ui.core().set_widget_owner(
+            id,
+            Some(Rc::new(GridCore {
+                received: g.received.clone(),
+                answer: g.answer.clone(),
+            })),
+        );
+        g.ui.apply_mutations(vec![
+            Mutation::Create {
+                id,
+                kind,
+                parent,
+                props,
+                before: None,
+            },
+            Mutation::SetFrame {
+                id,
+                frame: Rect::new(0.0, 100.0, 100.0, 24.0),
+            },
+        ]);
+        id
+    };
+    let date = control(WidgetKind::DatePicker, Vec::new());
+    let color = control(WidgetKind::ColorWell, Vec::new());
+    let grid = g.id;
+    let when = DateTime::new(
+        Date::new(2026, 12, 21).unwrap(),
+        Time::new(9, 30, 0).unwrap(),
+    );
+    let red = Rgba::rgb(255, 0, 0);
+    let use_them = |g: &mut Grid| {
+        g.received.borrow_mut().clear();
+        g.ui.set_date(date, when);
+        g.ui.set_color(color, red, true);
+        g.ui.type_cells(grid, "a");
+        g.received.borrow().len()
+    };
+    let enable = |g: &mut Grid, on| {
+        let all = [date, color, grid].map(|id| Mutation::SetProp {
+            id,
+            prop: Prop::Enabled(on),
+        });
+        g.ui.apply_mutations(all.to_vec());
+    };
+    enable(&mut g, false);
+    assert_eq!(use_them(&mut g), 0);
+    assert_eq!(g.ui.widget(date).wave6.date, None);
+    assert_eq!(g.ui.widget(color).wave6.color, None);
+    enable(&mut g, true);
+    assert_eq!(use_them(&mut g), 3);
+    assert_eq!(g.ui.widget(date).wave6.date, Some(when));
+    assert_eq!(g.ui.widget(color).wave6.color, Some(red));
 }

@@ -60,7 +60,9 @@ impl aluminium_core::runtime::WidgetOwner for Silent {
 
 /// A widget id the core will not use, owned by [`Silent`].
 fn owned(ui: &HeadlessUi) -> WidgetId {
-    let id = ui.core().reserve_widget_id();
+    let id = ui
+        .core()
+        .reserve_widget_id(NativeParent::Window(WindowId(1)));
     ui.core()
         .set_widget_owner(id, Some(std::rc::Rc::new(Silent)));
     id

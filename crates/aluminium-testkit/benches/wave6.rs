@@ -100,7 +100,9 @@ impl Owner {
 /// A 480pt table of `count` rows, mounted through the headless reference.
 fn table(count: u32) -> (HeadlessUi, WidgetId) {
     let mut ui = HeadlessUi::new(App::new().window(Window::new("t", || Column::new().into())));
-    let table = ui.core().reserve_widget_id();
+    let table = ui
+        .core()
+        .reserve_widget_id(NativeParent::Window(WindowId(1)));
     let core = Rc::new(RefCell::new(StandIn {
         table,
         count,

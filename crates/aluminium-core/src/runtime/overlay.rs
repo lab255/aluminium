@@ -118,8 +118,8 @@ impl OverlayMount {
         let elsewhere = tree
             .pending_focus
             .last()
-            .is_some_and(|id| !tree.widget_within(*id, host));
-        self.is_open() && !elsewhere && tree.focused.is_none_or(|id| tree.widget_within(id, host))
+            .is_some_and(|id| !inner.widget_within(*id, host));
+        self.is_open() && !elsewhere && tree.focused.is_none_or(|id| inner.widget_within(id, host))
     }
 
     /// Ask for focus on the widget that had it when the overlay was
@@ -130,7 +130,7 @@ impl OverlayMount {
         };
         let live = core
             .try_borrow()
-            .is_ok_and(|inner| inner.tree.node_of(id).is_some());
+            .is_ok_and(|inner| inner.window_of_widget(id).is_some());
         if live {
             super::focus::request_focus(&core, id);
         }

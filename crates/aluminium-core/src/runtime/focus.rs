@@ -238,6 +238,17 @@ impl FocusHandle {
 /// Queue a `Focus` mutation for the end of the current batch.
 pub(super) fn request_focus(core: &Rc<RefCell<CoreInner>>, id: WidgetId) {
     let mut inner = core.borrow_mut();
+    // The tree sends requests for its own widgets only, after the frames
+    // that place them. One its owner made outside is placed already.
+    if inner.tree.node_of(id).is_none() {
+        if inner.window_of_widget(id).is_some() {
+            inner
+                .tree
+                .mutations
+                .push(crate::protocol::Mutation::Focus { id });
+        }
+        return;
+    }
     if !inner.tree.pending_focus.contains(&id) {
         inner.tree.pending_focus.push(id);
     }

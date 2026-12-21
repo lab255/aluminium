@@ -993,7 +993,7 @@ impl aluminium_core::runtime::WidgetOwner for Sorter {
 fn a_sort_moves_the_rows_and_neither_releases_nor_retires_their_cells() {
     let mut ui = client();
     let core = ui.core().clone();
-    let table = core.reserve_widget_id();
+    let table = core.reserve_widget_id(NativeParent::Window(W));
     core.set_widget_owner(
         table,
         Some(Rc::new(Sorter {
@@ -1222,7 +1222,11 @@ fn closing_the_window_or_removing_the_table_releases_each_live_cell_once() {
         core.release_cells(vec![key(2, 1)]);
         label(&mut ui, 100, "Content");
         ops(&mut ui, vec![attach(key(1, 1), 100)]);
-        core.name_cell_factory(f, false);
+        // Rows still name the factory when the app ends; when only the
+        // table goes, its rows core lets go of it.
+        if matches!(end, End::RemoveTable | End::RemoveParent) {
+            core.name_cell_factory(f, false);
+        }
         events(&mut ui);
         let heard = Rc::new(RefCell::new(Vec::new()));
         let sink = heard.clone();
@@ -1434,6 +1438,50 @@ fn a_toast_action_reports_and_its_callback_retires_after() {
     ui.advance_timers(60_000);
     all.extend(events(&mut ui));
     assert_eq!(retired(&all), [CallbackId(9)], "{all:?}");
+}
+
+/// The app ends with its commands, a toolbar, a context menu and a toast
+/// up: whatever can invoke a callback goes, so each retires in the final
+/// batch, after its last use and exactly once.
+#[test]
+fn the_final_batch_retires_every_callback_still_registered() {
+    let (mut ui, heard) = client_with_sink();
+    let mut toast = ToastSpec::new("saved", "Saved");
+    toast.action = Some(ToastActionSpec::new("Undo", CallbackId(9)));
+    ops(
+        &mut ui,
+        vec![
+            commands(7),
+            Op::SetToolbar {
+                window: W,
+                items: vec![ToolbarItemSpec::new(ToolbarItemRoleSpec::Command(
+                    "file.save".into(),
+                ))],
+            },
+            Op::SetContextMenu {
+                id: ROOT,
+                entries: vec![MenuEntrySpec::Command("file.save".into())],
+            },
+            Op::ShowToast { window: W, toast },
+        ],
+    );
+    ui.choose_menu_item(&["File", "Save"]).expect("chosen");
+    let item = ui.toolbar_item(W, "Save").expect("a Save item").id;
+    ui.click_toolbar(W, item).expect("clicked");
+    assert_eq!(retired(&heard.borrow()), []);
+    ops(&mut ui, vec![Op::CloseWindow { window: W }]);
+    let heard = heard.borrow().clone();
+    assert_eq!(invoked(&heard).len(), 2);
+    let mut gone = retired(&heard);
+    gone.sort();
+    assert_eq!(gone, [7, 9, 100].map(CallbackId), "{heard:?}");
+    let last_use = heard
+        .iter()
+        .rposition(|e| matches!(e, AppEvent::Command { .. }));
+    let retire = heard
+        .iter()
+        .position(|e| !retired(std::slice::from_ref(e)).is_empty());
+    assert!(retire > last_use, "{heard:?}");
 }
 
 #[test]

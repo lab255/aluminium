@@ -23,6 +23,8 @@ struct StandIn {
     titles: Vec<String>,
     /// The index of a row that is disabled.
     disabled: Option<u32>,
+    /// The rows activated, by index.
+    activated: Vec<u32>,
     held: BTreeSet<u32>,
 }
 
@@ -89,6 +91,13 @@ impl Owner {
                     rows: vec![m.row(index)],
                 }]
             }
+            Event::RowsActivated {
+                targets: ActivationTargets::Row(row),
+                ..
+            } => {
+                m.activated.push(row.index);
+                Vec::new()
+            }
             _ => Vec::new(),
         }
     }
@@ -101,23 +110,37 @@ fn table_target() -> (HeadlessTarget, WidgetId) {
 }
 
 fn table_target_of(titles: Vec<String>, disabled: Option<u32>) -> (HeadlessTarget, WidgetId) {
+    let (target, table, _) = mounted(titles, disabled, RowActivation::DoubleClick);
+    (target, table)
+}
+
+fn mounted(
+    titles: Vec<String>,
+    disabled: Option<u32>,
+    activation: RowActivation,
+) -> (HeadlessTarget, WidgetId, Rc<RefCell<StandIn>>) {
     let count = titles.len() as u32;
     let mut target = HeadlessTarget::new(
         App::new().window(Window::new("t", || Column::new().into()).size(400.0, 400.0)),
     );
-    let table = target.ui.core().reserve_widget_id();
+    let table = target
+        .ui
+        .core()
+        .reserve_widget_id(NativeParent::Window(WINDOW));
     let core = Rc::new(RefCell::new(StandIn {
         table,
         titles,
         disabled,
+        activated: Vec::new(),
         held: BTreeSet::new(),
     }));
     target
         .ui
         .core()
-        .set_widget_owner(table, Some(Rc::new(Owner(core))));
+        .set_widget_owner(table, Some(Rc::new(Owner(core.clone()))));
     let mut model = TableModel::new(vec![TableColumnSpec::new(ColumnId(1), "Name", 200.0)], 24.0);
     model.selection = TableSelection::Multiple;
+    model.activation = activation;
     target.ui.apply_mutations(vec![
         Mutation::Create {
             id: table,
@@ -140,7 +163,7 @@ fn table_target_of(titles: Vec<String>, disabled: Option<u32>) -> (HeadlessTarge
             frame: Rect::new(0.0, 0.0, 300.0, 240.0),
         },
     ]);
-    (target, table)
+    (target, table, core)
 }
 
 fn titles(range: std::ops::Range<u32>) -> Vec<Option<String>> {
@@ -442,4 +465,34 @@ fn headless_frame_times_are_never_measurements() {
     assert!(frames.len() >= 3, "{frames:?}");
     assert!(frames.windows(2).all(|p| p[0].presented < p[1].presented));
     assert!(frames.iter().all(|f| f.measured().is_none()), "{frames:?}");
+}
+
+/// Astra round 2: `ClickRow` clicks as the user does, so it activates the
+/// row where one click does.
+#[test]
+fn a_logical_row_click_activates_where_a_single_click_does() {
+    for (activation, activated) in [
+        (RowActivation::SingleClick, vec![3]),
+        (RowActivation::DoubleClick, Vec::new()),
+    ] {
+        let titles = (0..10).map(|i| format!("row {i}")).collect();
+        let (mut target, table, core) = mounted(titles, None, activation);
+        let click = |key: &str, modifiers| Step::ClickRow {
+            list: Locator::Id(table),
+            key: key.into(),
+            modifiers,
+        };
+        let mut s = Scenario::new("single-click", App::new);
+        s.steps = vec![
+            click("key 3", Modifiers::NONE),
+            click("key 5", Modifiers::SHIFT),
+            Step::ExpectTableSelection {
+                target: Locator::Id(table),
+                ranges: vec![(3, 3)],
+                lead: Some(5),
+            },
+        ];
+        ok(s, &mut target);
+        assert_eq!(core.borrow().activated, activated, "{activation:?}");
+    }
 }

@@ -101,12 +101,18 @@ impl Tree {
         if !self.widget_lookup.contains_key(&id) {
             return false;
         }
+        self.record_focus(id, focused);
+        true
+    }
+
+    /// Record that widget `id`, of the tree or of a component that created
+    /// it outside the tree, gained or lost the focus.
+    pub(crate) fn record_focus(&mut self, id: WidgetId, focused: bool) {
         if focused {
             self.focused = Some(id);
         } else if self.focused == Some(id) {
             self.focused = None;
         }
-        true
     }
 
     /// Record a window's new content size. Returns whether it changed.

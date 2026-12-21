@@ -137,7 +137,8 @@ impl Model {
             .filter(|(_, r)| rows.contains(r))
             .map(|(id, _)| *id)
             .collect();
-        for id in gone {
+        // Leaf first: what is inside another was created after it.
+        for id in gone.into_iter().rev() {
             self.hosts.remove(&id);
             out.push(Mutation::Destroy { id });
         }
@@ -551,7 +552,7 @@ impl Fixture {
     /// A window with an empty column, and a table the stand-in owns.
     fn empty(columns: usize, overscan: u32) -> Self {
         let ui = HeadlessUi::new(App::new().window(Window::new("t", || Column::new().into())));
-        let table = ui.core().reserve_widget_id();
+        let table = ui.core().reserve_widget_id(NativeParent::Window(WINDOW));
         let model = Rc::new(RefCell::new(Model::new(table, columns, overscan)));
         ui.core()
             .set_widget_owner(table, Some(Rc::new(StandIn(model.clone()))));
@@ -597,17 +598,29 @@ impl Fixture {
         frame: Rect,
     ) -> WidgetId {
         let row = self.model.borrow().id_at(index);
-        let id = self.ui.core().reserve_widget_id();
+        let key = CellKey::new(self.table, row, ColumnId(column), 1);
+        self.host_in(NativeParent::TableCell(key), row, kind, props, frame)
+    }
+
+    /// Host a widget in `parent`, in the content of row `row`'s cell.
+    fn host_in(
+        &mut self,
+        parent: NativeParent,
+        row: RowId,
+        kind: WidgetKind,
+        props: Vec<Prop>,
+        frame: Rect,
+    ) -> WidgetId {
+        let id = self.ui.core().reserve_widget_id(parent);
         self.ui
             .core()
             .set_widget_owner(id, Some(Rc::new(StandIn(self.model.clone()))));
         self.model.borrow_mut().hosts.insert(id, row);
-        let key = CellKey::new(self.table, row, ColumnId(column), 1);
         self.apply(vec![
             Mutation::Create {
                 id,
                 kind,
-                parent: NativeParent::TableCell(key),
+                parent,
                 props,
                 before: None,
             },
@@ -733,7 +746,7 @@ fn a2_a_fling() {
 fn a3_the_reply_destroys_the_table() {
     let mut f = Fixture::empty(1, 5);
     // A second table, after the first in the dispatcher's order.
-    let other = f.ui.core().reserve_widget_id();
+    let other = f.ui.core().reserve_widget_id(NativeParent::Window(WINDOW));
     let other_model = Rc::new(RefCell::new(Model::new(other, 1, 5)));
     f.ui.core()
         .set_widget_owner(other, Some(Rc::new(StandIn(other_model.clone()))));
@@ -1163,14 +1176,15 @@ fn ending_a_row_that_still_hosts_a_widget_is_a_core_bug() {
     let first = f.model.borrow_mut().insert_n(0, 20);
     f.mount(first, 240.0);
     let r4 = f.model.borrow().id_at(3);
-    let field = f.ui.core().reserve_widget_id();
+    let cell = NativeParent::TableCell(CellKey::new(f.table, r4, ColumnId(2), 1));
+    let field = f.ui.core().reserve_widget_id(cell);
     f.ui.core()
         .set_widget_owner(field, Some(Rc::new(StandIn(f.model.clone()))));
     f.apply(vec![
         Mutation::Create {
             id: field,
             kind: WidgetKind::TextInput,
-            parent: NativeParent::TableCell(CellKey::new(f.table, r4, ColumnId(2), 1)),
+            parent: cell,
             props: Vec::new(),
             before: None,
         },
@@ -1190,14 +1204,15 @@ fn releasing_a_row_that_still_hosts_a_widget_is_a_core_bug() {
     let first = f.model.borrow_mut().insert_n(0, 20);
     f.mount(first, 240.0);
     let r4 = f.model.borrow().id_at(3);
-    let field = f.ui.core().reserve_widget_id();
+    let cell = NativeParent::TableCell(CellKey::new(f.table, r4, ColumnId(2), 1));
+    let field = f.ui.core().reserve_widget_id(cell);
     f.ui.core()
         .set_widget_owner(field, Some(Rc::new(StandIn(f.model.clone()))));
     f.apply(vec![
         Mutation::Create {
             id: field,
             kind: WidgetKind::TextInput,
-            parent: NativeParent::TableCell(CellKey::new(f.table, r4, ColumnId(2), 1)),
+            parent: cell,
             props: Vec::new(),
             before: None,
         },
@@ -1220,14 +1235,15 @@ fn releasing_a_row_that_still_hosts_a_widget_is_a_core_bug() {
 fn a_host_for_a_row_the_table_does_not_hold_is_a_core_bug() {
     let mut f = Fixture::new(1000, 240.0, 5);
     let far = f.model.borrow().id_at(900);
-    let field = f.ui.core().reserve_widget_id();
     let table = f.table;
+    let cell = NativeParent::TableCell(CellKey::new(table, far, ColumnId(1), 1));
+    let field = f.ui.core().reserve_widget_id(cell);
     let message = refusal(|| {
         f.ui.apply_mutations(vec![
             Mutation::Create {
                 id: field,
                 kind: WidgetKind::TextInput,
-                parent: NativeParent::TableCell(CellKey::new(table, far, ColumnId(1), 1)),
+                parent: cell,
                 props: Vec::new(),
                 before: None,
             },
@@ -2008,7 +2024,7 @@ fn a_pointer_held_in_a_hosted_widget_pins_its_row_until_it_is_let_go_or_the_row_
 fn a_popover_anchored_in_a_row_pins_it_until_it_closes_or_the_row_goes() {
     use aluminium_core::inspect::NativeAction;
     let mut f = pin_fixture();
-    let popover = f.ui.core().reserve_widget_id();
+    let popover = f.ui.core().reserve_widget_id(NativeParent::Window(WINDOW));
     f.ui.core()
         .set_widget_owner(popover, Some(Rc::new(StandIn(f.model.clone()))));
     f.model.borrow_mut().popover = Some(popover);
@@ -2117,7 +2133,7 @@ fn return_goes_on_to_the_default_button_when_the_table_would_activate_nothing() 
             )
             .into()
     })));
-    let table = ui.core().reserve_widget_id();
+    let table = ui.core().reserve_widget_id(NativeParent::Window(WINDOW));
     let model = Rc::new(RefCell::new(Model::new(table, 1, 5)));
     ui.core()
         .set_widget_owner(table, Some(Rc::new(StandIn(model.clone()))));
@@ -2592,4 +2608,213 @@ fn the_headless_driver_reads_back_held_rows_selection_frames_and_frame_times() {
     assert!(BackendTestDriver::table_rows(&f.ui, nothing).is_err());
     assert!(BackendTestDriver::cells(&f.ui, f.table).is_err());
     assert!(BackendTestDriver::cell_text(&f.ui, f.table).is_err());
+}
+
+// ---------------------------------------------------------------------------
+// The pointer, by window coordinates
+
+/// Press and release the primary button at `at`, the `count`th click there.
+fn click_at(f: &mut Fixture, at: (f32, f32), modifiers: Modifiers, count: u32) {
+    let hit =
+        f.ui.pointer_down_with(WINDOW, at.0, at.1, PointerButton::Primary, modifiers, count);
+    assert_eq!(hit, Some(f.table), "the table is under {at:?}");
+    f.ui.pointer_up(WINDOW, at.0, at.1, PointerButton::Primary);
+}
+
+/// `a5_fixture` away from the window's corner, activated as `activation`
+/// says.
+fn clickable(activation: RowActivation) -> Fixture {
+    let mut f = a5_fixture();
+    let mut model = table_model(1);
+    model.activation = activation;
+    f.apply(vec![
+        Mutation::SetProp {
+            id: f.table,
+            prop: Prop::TableModel(Box::new(model)),
+        },
+        Mutation::SetFrame {
+            id: f.table,
+            frame: Rect::new(20.0, 10.0, 300.0, 300.0),
+        },
+    ]);
+    f.clear_received();
+    f
+}
+
+/// The middle of row `index`, as it shows.
+fn middle(f: &Fixture, index: u32) -> (f32, f32) {
+    let table = f.ui.table(f.table);
+    (
+        50.0,
+        10.0 + (table.top_of(index) - table.offset()) as f32 + 12.0,
+    )
+}
+
+fn activated(f: &Fixture) -> Vec<String> {
+    f.model.borrow().activated.concat()
+}
+
+/// Astra round 2: down and up pairs with click counts 1 and 2.
+#[test]
+fn a_double_click_at_a_row_selects_then_activates_it() {
+    let mut f = clickable(RowActivation::DoubleClick);
+    let at = middle(&f, 2);
+    click_at(&mut f, at, Modifiers::NONE, 1);
+    assert_eq!(f.model.borrow().selection.ranges(), [range(2, 1)]);
+    assert_eq!(activated(&f), [""; 0], "one click only selects");
+    click_at(&mut f, at, Modifiers::NONE, 2);
+    assert_eq!(activated(&f), ["C"]);
+    click_at(&mut f, at, Modifiers::NONE, 3);
+    assert_eq!(activated(&f), ["C"], "a third click does not again");
+    // With a modifier a click only selects.
+    let at = middle(&f, 4);
+    click_at(&mut f, at, Modifiers::SHIFT, 2);
+    assert_eq!(f.model.borrow().selection.ranges(), [range(2, 3)]);
+    assert_eq!(activated(&f), ["C"]);
+}
+
+#[test]
+fn with_single_click_activation_a_click_activates_and_the_second_does_not_again() {
+    let mut f = clickable(RowActivation::SingleClick);
+    let at = middle(&f, 3);
+    click_at(&mut f, at, Modifiers::NONE, 1);
+    assert_eq!(activated(&f), ["D"]);
+    assert_eq!(f.model.borrow().selection.ranges(), [range(3, 1)]);
+    click_at(&mut f, at, Modifiers::NONE, 2);
+    assert_eq!(activated(&f), ["D"]);
+    let at = middle(&f, 5);
+    click_at(&mut f, at, Modifiers::PRIMARY, 1);
+    assert_eq!(activated(&f), ["D"], "it only adds to the selection");
+    assert_eq!(
+        f.model.borrow().selection.ranges(),
+        [range(3, 1), range(5, 1)]
+    );
+    // The helpers that name a row click the same way.
+    f.ui.click_row(f.table, 6);
+    f.ui.double_click_row(f.table, 7);
+    assert_eq!(activated(&f), ["D", "G", "H"]);
+}
+
+#[test]
+fn a_click_lands_on_the_row_that_shows_there() {
+    // Scrolled: row 100 is at the top, half cut off.
+    let mut f = Fixture::new(1000, 240.0, 5);
+    f.ui.scroll_table_to_offset(f.table, 2412.0);
+    click_at(&mut f, (50.0, 30.0), Modifiers::NONE, 1);
+    assert_eq!(f.model.borrow().selection.ranges(), [range(101, 1)]);
+    // A hosted label lets it through to the row, a hosted button does not.
+    let label = f.host(102, 1, WidgetKind::Label, Vec::new(), IN_CELL);
+    let button = f.host(104, 1, WidgetKind::Button, Vec::new(), IN_CELL);
+    let at = |f: &Fixture, id| {
+        let r = f.ui.absolute_frame(id);
+        (r.x + 5.0, r.y + 5.0)
+    };
+    let (on_label, on_button) = (at(&f, label), at(&f, button));
+    click_at(&mut f, on_label, Modifiers::NONE, 1);
+    assert_eq!(f.model.borrow().selection.ranges(), [range(102, 1)]);
+    let hit =
+        f.ui.pointer_down(WINDOW, on_button.0, on_button.1, PointerButton::Primary);
+    assert_eq!(hit, Some(button));
+    f.ui.pointer_up(WINDOW, on_button.0, on_button.1, PointerButton::Primary);
+    assert_eq!(f.model.borrow().selection.ranges(), [range(102, 1)]);
+}
+
+#[test]
+fn a_press_that_is_no_click_of_a_row_does_nothing() {
+    let mut f = clickable(RowActivation::SingleClick);
+    let (c, d) = (middle(&f, 2), middle(&f, 3));
+    let press = |f: &mut Fixture, from: (f32, f32), to: (f32, f32), button| {
+        f.ui.pointer_down(WINDOW, from.0, from.1, button);
+        f.ui.pointer_up(WINDOW, to.0, to.1, button);
+    };
+    // Below the last row, released on another row or outside, or another
+    // button.
+    press(&mut f, (50.0, 270.0), (50.0, 270.0), PointerButton::Primary);
+    press(&mut f, c, d, PointerButton::Primary);
+    press(&mut f, c, (50.0, 400.0), PointerButton::Primary);
+    press(&mut f, c, c, PointerButton::Secondary);
+    assert_eq!(f.model.borrow().received, []);
+    // The row under the pointer moved away before the release.
+    f.ui.pointer_down(WINDOW, c.0, c.1, PointerButton::Primary);
+    let edit = f.model.borrow_mut().move_rows(2, 1, 6);
+    f.apply(vec![edit]);
+    f.clear_received();
+    f.ui.pointer_up(WINDOW, c.0, c.1, PointerButton::Primary);
+    assert_eq!(f.model.borrow().received, []);
+    // A disabled table.
+    f.apply(vec![Mutation::SetProp {
+        id: f.table,
+        prop: Prop::Enabled(false),
+    }]);
+    f.clear_received();
+    press(&mut f, d, d, PointerButton::Primary);
+    f.ui.click_row(f.table, 1);
+    f.ui.double_click_row(f.table, 1);
+    assert_eq!(f.model.borrow().received, []);
+}
+
+/// The handler of the click's selection edits the model or destroys the
+/// table before the activation: by coordinates, as by name above.
+#[test]
+fn a_single_click_activates_the_row_the_user_saw() {
+    let mut f = clickable(RowActivation::SingleClick);
+    f.model.borrow_mut().hook = Some(Box::new(|m, e| {
+        matches!(e, Event::RowSelectionChanged { .. }).then(|| vec![m.move_rows(2, 1, 6)])
+    }));
+    let at = middle(&f, 2);
+    click_at(&mut f, at, Modifiers::NONE, 1);
+    assert_eq!(activated(&f), ["C"]);
+    let mut f = clickable(RowActivation::SingleClick);
+    let t = f.table;
+    f.model.borrow_mut().hook = Some(Box::new(move |_, e| {
+        matches!(e, Event::RowSelectionChanged { .. }).then(|| vec![Mutation::Destroy { id: t }])
+    }));
+    click_at(&mut f, at, Modifiers::NONE, 1);
+    assert!(!f.ui.has_table(t));
+    assert_eq!(activated(&f), [""; 0]);
+}
+
+/// Astra round 2: the editor is not the cell's direct child.
+#[test]
+fn a_row_removed_with_a_nested_focused_editor_gives_the_focus_to_the_table() {
+    for depth in [1, 2] {
+        let mut f = pin_fixture();
+        let row = f.model.borrow().id_at(3);
+        let mut inside = f.host(3, 2, WidgetKind::Surface, Vec::new(), IN_CELL);
+        for _ in 1..depth {
+            inside = f.host_in(
+                NativeParent::SurfaceContent(inside),
+                row,
+                WidgetKind::Surface,
+                Vec::new(),
+                IN_CELL,
+            );
+        }
+        let field = f.host_in(
+            NativeParent::SurfaceContent(inside),
+            row,
+            WidgetKind::TextInput,
+            Vec::new(),
+            Rect::new(1.0, 1.0, 40.0, 16.0),
+        );
+        // It is placed through what it is in, and moves with the row.
+        let n = depth as f32;
+        let (frame, inside) = f.ui.host_placement(field).unwrap();
+        assert!(inside);
+        assert_eq!((frame.x, frame.y), (101.0 + 2.0 * n, 73.0 + 2.0 * n));
+        f.ui.focus(field);
+        f.ui.compose_text(field, "か");
+        scrolled_away(&mut f, 3, field, true);
+        assert!(!f.ui.host_placement(field).unwrap().1);
+        f.clear_received();
+        let remove = f.model.borrow_mut().remove_with_hosts(3, 1);
+        f.apply(remove);
+        assert_eq!(f.ui.focused(), Some(f.table), "{depth} levels");
+        let focused = Event::FocusChanged {
+            id: f.table,
+            focused: true,
+        };
+        assert!(f.model.borrow().received.contains(&focused));
+        assert!(!f.heard(field), "silently for the field");
+    }
 }

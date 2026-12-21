@@ -169,7 +169,7 @@ fn an_owned_surface_in_the_tree_hears_the_pointer_after_the_app() {
 #[test]
 fn a_cell_grid_keeps_return_and_escape_from_the_buttons_while_it_takes_input() {
     let mut f = Fixture::new(|| Column::new().into());
-    let id = f.ui.core().reserve_widget_id();
+    let id = f.ui.core().reserve_widget_id(NativeParent::Window(W));
     f.own(id);
     f.ui.apply_mutations(vec![
         Mutation::Create {
@@ -200,4 +200,248 @@ fn a_cell_grid_keeps_return_and_escape_from_the_buttons_while_it_takes_input() {
     f.press(Key::Enter);
     f.press(Key::Escape);
     assert_eq!(f.pressed.get(), (1, 1));
+}
+
+// ---------------------------------------------------------------------------
+// The window of a widget outside the tree
+
+const W2: WindowId = WindowId(2);
+
+/// Runs what it is given on every event, as an owner's callbacks do.
+struct Acts<F>(F);
+
+impl<F: Fn(&Event)> WidgetOwner for Acts<F> {
+    fn event(&self, event: Event) -> OwnerReply {
+        (self.0)(&event);
+        OwnerReply::default()
+    }
+}
+
+fn two_windows() -> HeadlessUi {
+    let window = |title: &str| {
+        Window::new(title, || Column::new().child(Button::new("Beneath")).into()).size(400.0, 300.0)
+    };
+    let mut caps = aluminium_core::headless::headless_capabilities();
+    caps.modal_surfaces = false;
+    HeadlessUi::with_capabilities(App::new().window(window("one")).window(window("two")), caps)
+}
+
+/// Create a widget outside the tree in `parent`, owned by `act`.
+fn create(
+    ui: &mut HeadlessUi,
+    kind: WidgetKind,
+    parent: NativeParent,
+    props: Vec<Prop>,
+    act: impl Fn(&Event) + 'static,
+) -> WidgetId {
+    let id = ui.core().reserve_widget_id(parent);
+    ui.core().set_widget_owner(id, Some(Rc::new(Acts(act))));
+    ui.apply_mutations(vec![
+        Mutation::Create {
+            id,
+            kind,
+            parent,
+            props,
+            before: None,
+        },
+        Mutation::SetFrame {
+            id,
+            frame: Rect::new(0.0, 0.0, 200.0, 100.0),
+        },
+    ]);
+    id
+}
+
+/// A key in a grid of the second window: its owner's callback opens a file
+/// dialog there, as a handler of the app's would.
+#[test]
+fn an_owners_callback_runs_in_the_window_of_its_widget() {
+    let mut ui = two_windows();
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let log = seen.clone();
+    let grid = create(
+        &mut ui,
+        WidgetKind::CellGrid,
+        NativeParent::Window(W2),
+        vec![Prop::CellInput(true)],
+        move |e| {
+            if let Event::KeyDown { .. } = e {
+                let asked = try_open_file_dialog(FileDialogOptions::default(), |_| {});
+                log.borrow_mut()
+                    .push((WindowHandle::current().map(|w| w.id()), asked.is_ok()));
+            }
+        },
+    );
+    ui.focus(grid);
+    ui.press_key(W2, Key::Enter, Modifiers::NONE);
+    assert_eq!(*seen.borrow(), [(Some(W2), true)]);
+    let asked: Vec<WindowId> = ui.file_dialogs.values().map(|d| d.window).collect();
+    assert_eq!(asked, [W2]);
+}
+
+/// An editor inside a surface inside a cell of a table of the second
+/// window is in that window too.
+#[test]
+fn an_owner_of_a_widget_hosted_at_any_depth_runs_in_its_window() {
+    let mut ui = two_windows();
+    let model = TableModel::new(vec![TableColumnSpec::new(ColumnId(1), "Name", 200.0)], 24.0);
+    let table = create(
+        &mut ui,
+        WidgetKind::Table,
+        NativeParent::Window(W2),
+        vec![Prop::TableModel(Box::new(model))],
+        |_| {},
+    );
+    ui.apply_mutations(vec![
+        Mutation::EditRows {
+            id: table,
+            revision: 1,
+            edit: RowEdit::Reset {
+                count: 1,
+                held: Vec::new(),
+            },
+            anchor: AnchorRule::Start,
+        },
+        Mutation::PutRows {
+            id: table,
+            rows: vec![TableRow::new(
+                RowId(1),
+                0,
+                24.0,
+                vec![TableCell::text("row")],
+            )],
+        },
+    ]);
+    let cell = CellKey::new(table, RowId(1), ColumnId(1), 1);
+    let cell = NativeParent::TableCell(cell);
+    let surface = create(&mut ui, WidgetKind::Surface, cell, Vec::new(), |_| {});
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let log = seen.clone();
+    let editor = create(
+        &mut ui,
+        WidgetKind::TextInput,
+        NativeParent::SurfaceContent(surface),
+        Vec::new(),
+        move |e| {
+            if let Event::TextEdited(_) = e {
+                log.borrow_mut()
+                    .push(WindowHandle::current().map(|w| w.id()));
+            }
+        },
+    );
+    ui.focus(editor);
+    ui.compose_text(editor, "a");
+    assert_eq!(*seen.borrow(), [Some(W2)]);
+}
+
+/// A popover a grid's owner opens takes the focus, and closing it gives the
+/// focus back to the grid, as to a widget of the tree. One the user has
+/// left for the grid does not take it from there.
+#[test]
+fn a_popover_opened_from_an_owned_widget_gives_the_focus_back_to_it() {
+    let mut ui = two_windows();
+    let shown: Rc<RefCell<Option<OverlayHandle>>> = Rc::default();
+    let slot = shown.clone();
+    let grid = create(
+        &mut ui,
+        WidgetKind::CellGrid,
+        NativeParent::Window(W2),
+        vec![Prop::CellInput(true)],
+        move |e| {
+            if let Event::KeyDown {
+                key: Key::Enter, ..
+            } = e
+            {
+                *slot.borrow_mut() =
+                    Some(Popover::new(|| TextInput::new().test_id("field").into()).show());
+            }
+        },
+    );
+    ui.focus(grid);
+    ui.press_key(W2, Key::Enter, Modifiers::NONE);
+    let field = ui.find_by_test_id("field").expect("shown in the window");
+    assert_eq!(ui.window_of(field), W2);
+    ui.focus(field);
+    ui.press_key(W2, Key::Escape, Modifiers::NONE);
+    assert!(ui.find_by_test_id("field").is_none(), "closed");
+    assert_eq!(ui.focused(), Some(grid));
+
+    // Another of its widgets has the focus when it closes: it keeps it.
+    let other = create(
+        &mut ui,
+        WidgetKind::CellGrid,
+        NativeParent::Window(W2),
+        vec![Prop::CellInput(true)],
+        |_| {},
+    );
+    ui.press_key(W2, Key::Enter, Modifiers::NONE);
+    ui.focus(other);
+    let handle = shown.borrow_mut().take().expect("open");
+    handle.close();
+    ui.flush();
+    assert!(ui.find_by_test_id("field").is_none(), "closed");
+    assert_eq!(ui.focused(), Some(other));
+}
+
+/// The widget is destroyed and its owner removed while a popover it opened
+/// is up: closing that gives the focus to nothing, not to a dead widget.
+#[test]
+fn a_destroyed_opener_is_not_given_the_focus() {
+    let mut ui = two_windows();
+    let grid = create(
+        &mut ui,
+        WidgetKind::CellGrid,
+        NativeParent::Window(W2),
+        vec![Prop::CellInput(true)],
+        |e| {
+            if let Event::KeyDown {
+                key: Key::Enter, ..
+            } = e
+            {
+                Popover::new(|| TextInput::new().test_id("field").into()).show();
+            }
+        },
+    );
+    ui.focus(grid);
+    ui.press_key(W2, Key::Enter, Modifiers::NONE);
+    let field = ui.find_by_test_id("field").expect("shown");
+    ui.focus(field);
+    ui.core().set_widget_owner(grid, None);
+    ui.apply_mutations(vec![Mutation::Destroy { id: grid }]);
+    ui.press_key(W2, Key::Escape, Modifiers::NONE);
+    assert!(ui.find_by_test_id("field").is_none(), "closed");
+    assert_eq!(ui.focused(), None);
+}
+
+/// What an owned widget holds is its owner's at any depth, owned itself or
+/// not: the check against the document leaves all of it out.
+#[test]
+fn what_is_nested_in_an_owned_widget_is_not_looked_for_in_the_document() {
+    let mut ui = two_windows();
+    let outer = create(
+        &mut ui,
+        WidgetKind::Surface,
+        NativeParent::Window(W),
+        Vec::new(),
+        |_| {},
+    );
+    let mut parent = NativeParent::SurfaceContent(outer);
+    for kind in [WidgetKind::Surface, WidgetKind::Surface, WidgetKind::Label] {
+        let id = ui.core().reserve_widget_id(parent);
+        ui.apply_mutations(vec![
+            Mutation::Create {
+                id,
+                kind,
+                parent,
+                props: Vec::new(),
+                before: None,
+            },
+            Mutation::SetFrame {
+                id,
+                frame: Rect::new(0.0, 0.0, 10.0, 10.0),
+            },
+        ]);
+        parent = NativeParent::SurfaceContent(id);
+    }
+    ui.flush();
 }

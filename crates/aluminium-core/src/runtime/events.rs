@@ -14,11 +14,12 @@
 //!    and nothing was posted (the event changed nothing).
 
 use super::context::{CurrentCoreGuard, CurrentWindowGuard};
-use super::tree::TextOutcome;
-use super::UiCore;
+use super::tree::{NodeId, TextOutcome};
+use super::{CoreInner, UiCore};
 use crate::protocol::{
-    Appearance, Environment, Event, FileDialogResult, Key, Modifiers, Mutation, NavigationRequest,
-    PointerEvent, Size, SplitChange, TextEdit, WebViewFailure, WidgetId, WindowId, WindowInsets,
+    Appearance, Environment, Event, FileDialogResult, Key, Modifiers, Mutation, NativeParent,
+    NavigationRequest, PointerEvent, Size, SplitChange, TextEdit, WebViewFailure, WidgetId,
+    WindowId, WindowInsets,
 };
 use crate::reactive::batch;
 use crate::view::Handlers;
@@ -139,14 +140,20 @@ impl UiCore {
         let flow = match owned {
             // A widget its owner created outside the tree has no handlers
             // and no bookkeeping there: its owner hears everything.
-            Some(id) if self.owned_outside_tree(id) => self.route_to_owner(id, event),
+            Some(id) if self.owned_outside_tree(id) => {
+                if let Event::FocusChanged { focused, .. } = event {
+                    self.inner.borrow_mut().tree.record_focus(id, focused);
+                }
+                self.route_to_owner(id, event)
+            }
             // A widget in the tree: the tree's own bookkeeping and the
             // app's handlers first, as for any other, then the owner,
             // unless a handler consumed the key or destroyed the widget.
             Some(id) if owner_event(&event).is_none() => {
                 let key = matches!(event, Event::KeyDown { .. });
                 let flow = self.route(event.clone());
-                if (key && self.key_consumed()) || self.window_of_widget(id).is_none() {
+                let gone = self.inner.borrow().tree.node_of(id).is_none();
+                if (key && self.key_consumed()) || gone {
                     flow
                 } else {
                     self.route_to_owner(id, event)
@@ -409,11 +416,9 @@ impl UiCore {
         }
     }
 
-    /// The window that owns a live widget.
+    /// The window that owns a live widget, of the tree or of a component.
     fn window_of_widget(&self, id: WidgetId) -> Option<WindowId> {
-        let inner = self.inner.borrow();
-        let node = inner.tree.node_of(id)?;
-        inner.tree.window_of(node)
+        self.inner.borrow().window_of_widget(id)
     }
 
     /// Call one of a widget's handlers, picked by `pick`, inside a batch.
@@ -858,18 +863,73 @@ impl From<Vec<Mutation>> for OwnerReply {
 #[derive(Default)]
 pub(crate) struct WidgetOwners {
     owners: HashMap<WidgetId, Rc<dyn WidgetOwner>>,
+    /// Where each widget outside the tree goes, from
+    /// [`UiCore::reserve_widget_id`] until its owner is removed.
+    places: HashMap<WidgetId, NativeParent>,
+}
+
+/// What a widget is in, as far as the tree knows it.
+enum Place {
+    /// A widget of the tree: itself, or what holds it.
+    Widget(WidgetId),
+    /// A window, straight in its content area.
+    Window(WindowId),
+}
+
+impl CoreInner {
+    /// The window widget `id` is in: its node's, or, for a widget a
+    /// component created outside the tree, that of the place its id was
+    /// reserved for. Everything that asks which window a widget belongs to
+    /// asks here. `None` once the widget, what it is in or the window is
+    /// gone.
+    pub(crate) fn window_of_widget(&self, id: WidgetId) -> Option<WindowId> {
+        match self.place_in_tree(id)? {
+            Place::Window(window) => self.tree.window(window).map(|w| w.id),
+            Place::Widget(w) => self.tree.window_of(self.tree.node_of(w)?),
+        }
+    }
+
+    /// Whether widget `id` is the content of node `ancestor`, directly or
+    /// through widgets outside the tree (an editor in a cell of a table of
+    /// a dialog, say).
+    pub(crate) fn widget_within(&self, id: WidgetId, ancestor: NodeId) -> bool {
+        match self.place_in_tree(id) {
+            Some(Place::Widget(w)) => self.tree.widget_within(w, ancestor),
+            _ => false,
+        }
+    }
+
+    /// The nearest place to widget `id` that the tree knows.
+    fn place_in_tree(&self, mut id: WidgetId) -> Option<Place> {
+        while self.tree.node_of(id).is_none() {
+            match *self.owners.places.get(&id)? {
+                NativeParent::Window(window) => return Some(Place::Window(window)),
+                // A container's id is reserved before that of what goes in
+                // it, so it is the smaller one: this ends.
+                parent => id = parent.container().filter(|c| c.0 < id.0)?,
+            }
+        }
+        Some(Place::Widget(id))
+    }
 }
 
 impl UiCore {
     /// Make `owner` the receiver of widget `id`'s events (see
     /// [`WidgetOwner`]); `None` removes the owner. Registering replaces the
-    /// owner before.
+    /// owner before. Remove the owner of a widget outside the tree in the
+    /// batch that destroys the widget: its id is done with then, and what
+    /// the core knew of it (its window, whether it has the focus) goes.
     pub fn set_widget_owner(&self, id: WidgetId, owner: Option<Rc<dyn WidgetOwner>>) {
         let replaced = {
             let mut inner = self.inner.borrow_mut();
             match owner {
                 Some(owner) => inner.owners.owners.insert(id, owner),
-                None => inner.owners.owners.remove(&id),
+                None => {
+                    if inner.owners.places.remove(&id).is_some() {
+                        inner.tree.record_focus(id, false);
+                    }
+                    inner.owners.owners.remove(&id)
+                }
             }
         };
         // An owner's captures are dropped with the core released.
@@ -884,10 +944,17 @@ impl UiCore {
     /// A widget id that no node of the tree will ever get, for a component
     /// that creates its own native widgets (and for tests that stand in
     /// for one). Ids are never reused.
-    pub fn reserve_widget_id(&self) -> WidgetId {
+    ///
+    /// `parent` is where the widget goes, as its `Create` will say. It gives
+    /// the widget its window: the owner's callbacks run with that window
+    /// current, so [`WindowHandle::current`](super::WindowHandle::current),
+    /// a file dialog or a timer started in one of them belongs to it, as in
+    /// a handler of the app's.
+    pub fn reserve_widget_id(&self, parent: NativeParent) -> WidgetId {
         let mut inner = self.inner.borrow_mut();
         let id = WidgetId(inner.tree.next_widget);
         inner.tree.next_widget += 1;
+        inner.owners.places.insert(id, parent);
         id
     }
 
