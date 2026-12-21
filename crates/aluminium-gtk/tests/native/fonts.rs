@@ -60,6 +60,10 @@ pub const CASES: &[Case] = &[
         a_face_survives_the_apps_own_font_refresh,
     ),
     (
+        "fonts_a_face_survives_a_refresh_on_a_second_font_map",
+        a_face_survives_a_refresh_on_a_second_font_map,
+    ),
+    (
         "fonts_copies_go_with_their_process",
         copies_go_with_their_process,
     ),
@@ -529,8 +533,52 @@ fn refresh_the_apps_fonts() {
 /// fonts is drawn in them, and a face that is on screen all along is drawn in its
 /// own again without being touched.
 fn a_face_survives_the_apps_own_font_refresh() {
-    let swapped = family("Typable Gtk Refreshed", &[REGULAR]);
-    let steady = family("Typable Gtk Steady", &[as_regular(BOLD).leak()]);
+    survives_a_refresh("Typable Gtk Refreshed", "Typable Gtk Steady");
+}
+
+/// The same in an app's second session on this thread, when the default
+/// font map is another than the first session drew with.
+fn a_face_survives_a_refresh_on_a_second_font_map() {
+    use gtk4::glib::translate::{from_glib_full, from_glib_none};
+    use gtk4::glib::Object;
+    use std::ffi::c_void;
+    #[link(name = "pangocairo-1.0")]
+    extern "C" {
+        fn pango_cairo_font_map_new() -> *mut c_void;
+        fn pango_cairo_font_map_get_default() -> *mut c_void;
+        fn pango_cairo_font_map_set_default(map: *mut c_void);
+    }
+    /// The default map of the other cases, put back at the end.
+    struct Before(Object);
+    impl Drop for Before {
+        fn drop(&mut self) {
+            set_default(&self.0);
+        }
+    }
+    fn set_default(map: &Object) {
+        // SAFETY: a live font map, which Pango takes a reference to.
+        unsafe { pango_cairo_font_map_set_default(map.as_ptr().cast()) }
+    }
+    // SAFETY: a new map, whose reference `Object` takes over.
+    let new = || -> Object { unsafe { from_glib_full(pango_cairo_font_map_new().cast()) } };
+    // SAFETY: this thread's live default map.
+    let _before = Before(unsafe { from_glib_none(pango_cairo_font_map_get_default().cast()) });
+
+    set_default(&new());
+    let first = family("Typable Gtk First Map", &[REGULAR]);
+    let session = driver(App::new().window(Window::new("First map", move || {
+        Text::new(TEXT).font_family(first).into()
+    })));
+    assert!(is_typable(&label(&session, find_text(&session, TEXT))));
+    drop(session);
+
+    set_default(&new());
+    survives_a_refresh("Typable Gtk Second Map", "Typable Gtk Second Steady");
+}
+
+fn survives_a_refresh(slot: &'static str, steady: &str) {
+    let swapped = family(slot, &[REGULAR]);
+    let steady = family(steady, &[as_regular(BOLD).leak()]);
     let mut driver = driver(App::new().window(Window::new("Refreshed", move || {
         Row::new()
             .child(Text::new(TEXT).font_family(swapped))
@@ -543,7 +591,7 @@ fn a_face_survives_the_apps_own_font_refresh() {
     let face = drawn_face(&label(&driver, still)).family().unwrap();
     assert!(face.starts_with("Typable Sans (app font "), "{face}");
     let swap = |driver: &mut GtkTestDriver, file: &[u8]| {
-        register_font("Typable Gtk Refreshed", FontSource::bytes(file)).unwrap();
+        register_font(slot, FontSource::bytes(file)).unwrap();
         driver.flush();
     };
     // The same slot, in other bytes.

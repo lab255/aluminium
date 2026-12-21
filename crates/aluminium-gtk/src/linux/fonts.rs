@@ -27,6 +27,7 @@ use super::font_copies::{storage, store};
 use aluminium_core::fonts::{all_faces, current_ids, select_face, FamilyId, FontFace, Instances};
 use aluminium_core::protocol::{Figures, FontWeight};
 use gtk4::glib::translate::from_glib_none;
+use gtk4::glib::{Object, SignalHandlerId, WeakRef};
 use gtk4::prelude::*;
 
 /// `FcFontSet`.
@@ -105,8 +106,11 @@ impl Resolved {
 
 thread_local! {
     static LOADED: RefCell<Loaded> = RefCell::default();
-    /// Whether [`watch`] is connected.
-    static WATCHED: Cell<bool> = const { Cell::new(false) };
+    /// The font map [`watch`] is connected to, and its handler. Weak, so
+    /// that the map can go; once it has, a new one at its address is not
+    /// taken for it.
+    static WATCHED: RefCell<Option<(WeakRef<Object>, SignalHandlerId)>> =
+        const { RefCell::new(None) };
     /// Whether a [`restore`] is to run.
     static RESTORING: Cell<bool> = const { Cell::new(false) };
 }
@@ -192,13 +196,24 @@ fn config_of(font_map: *mut c_void) -> *mut c_void {
 /// the app clears its application fonts, or GTK makes a new configuration
 /// as the system's fonts change. Fontconfig says nothing of it, but Pango,
 /// which must be told for anything to be drawn differently, does.
+///
+/// `font_map` is the thread's default, which the app can replace: the one
+/// before it is let go of.
 fn watch(font_map: *mut c_void) {
-    if WATCHED.replace(true) {
-        return;
-    }
     // SAFETY: a live GObject, which `from_glib_none` takes a reference to.
-    let font_map: gtk4::glib::Object = unsafe { from_glib_none(font_map.cast()) };
-    font_map.connect_local("items-changed", false, |_| {
+    let font_map: Object = unsafe { from_glib_none(font_map.cast()) };
+    let watched = WATCHED.take();
+    if let Some((map, handler)) = watched {
+        match map.upgrade() {
+            Some(map) if map == font_map => {
+                WATCHED.set(Some((map.downgrade(), handler)));
+                return;
+            }
+            Some(map) => map.disconnect(handler),
+            None => {}
+        }
+    }
+    let handler = font_map.connect_local("items-changed", false, |_| {
         // Pango is not done yet, and this may be our own doing: look once
         // the loop runs, which is before it draws.
         if !RESTORING.replace(true) {
@@ -210,6 +225,7 @@ fn watch(font_map: *mut c_void) {
         }
         None
     });
+    WATCHED.set(Some((font_map.downgrade(), handler)));
 }
 
 /// Give fontconfig back the faces in use that it has lost, under the names
@@ -218,6 +234,7 @@ fn restore() {
     let Some(font_map) = fc_font_map() else {
         return;
     };
+    watch(font_map);
     let config = config_of(font_map);
     let mut changed = false;
     LOADED.with(|loaded| {
@@ -417,6 +434,8 @@ mod tests {
     use super::*;
     use aluminium_core::fonts::{faces, register_font, FontSource};
     use aluminium_core::FontFamily;
+    use gtk4::glib::subclass::SignalId;
+    use gtk4::glib::translate::{from_glib_full, IntoGlib};
 
     extern "C" {
         fn FcConfigCreate() -> *mut c_void;
@@ -550,6 +569,74 @@ mod tests {
         assert_eq!((loaded.faces.len(), loaded.files.len()), (1, 2));
         // SAFETY: the configuration is used no more.
         unsafe { FcConfigDestroy(config) };
+    }
+
+    /// Each default font map is connected to once, and let go of when
+    /// another takes its place; none is kept alive, and a new one where a
+    /// dead one was is connected to as well.
+    #[test]
+    fn the_font_map_watched_is_the_one_given() {
+        #[link(name = "pangocairo-1.0")]
+        extern "C" {
+            fn pango_cairo_font_map_new() -> *mut c_void;
+        }
+        // SAFETY: a new map, whose reference `Object` takes over.
+        let new = || -> Object { unsafe { from_glib_full(pango_cairo_font_map_new().cast()) } };
+        let watch = |map: &Object| super::watch(map.as_ptr().cast());
+        let signal = SignalId::lookup("items-changed", new().type_()).unwrap();
+        // How many handlers `map` has: they are blocked one at a time.
+        let handlers = |map: &Object| {
+            use gtk4::glib::gobject_ffi as ffi;
+            let mut found = Vec::new();
+            // SAFETY: a live object and its own signal; each handler that is
+            // blocked is unblocked again.
+            unsafe {
+                loop {
+                    let none: *mut c_void = std::ptr::null_mut();
+                    let id = ffi::g_signal_handler_find(
+                        map.as_ptr(),
+                        ffi::G_SIGNAL_MATCH_ID | ffi::G_SIGNAL_MATCH_UNBLOCKED,
+                        signal.into_glib(),
+                        0,
+                        none.cast(),
+                        none,
+                        none,
+                    );
+                    if id == 0 {
+                        break;
+                    }
+                    ffi::g_signal_handler_block(map.as_ptr(), id);
+                    found.push(id);
+                }
+                for &id in &found {
+                    ffi::g_signal_handler_unblock(map.as_ptr(), id);
+                }
+            }
+            found.len()
+        };
+        let (a, b) = (new(), new());
+        watch(&a);
+        watch(&a);
+        assert_eq!((handlers(&a), handlers(&b)), (1, 0));
+        watch(&b);
+        watch(&b);
+        assert_eq!((handlers(&a), handlers(&b)), (0, 1));
+        watch(&a);
+        assert_eq!((handlers(&a), handlers(&b)), (1, 0));
+        drop((a, b));
+
+        let mut addresses = std::collections::HashSet::new();
+        let reused = (0..1000).any(|_| {
+            let map = new();
+            watch(&map);
+            assert_eq!(handlers(&map), 1);
+            let weak = map.downgrade();
+            let again = !addresses.insert(map.as_ptr() as usize);
+            drop(map);
+            assert!(weak.upgrade().is_none(), "kept alive");
+            again
+        });
+        assert!(reused, "no address came twice");
     }
 
     #[test]
