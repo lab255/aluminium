@@ -22,6 +22,7 @@ const SEMIBOLD: &[u8] = font!("TypableSans-SemiBold.ttf");
 const BOLD: &[u8] = font!("TypableSans-Bold.ttf");
 const VARIABLE: &[u8] = font!("TypableSans[wght,opsz,GRAD].ttf");
 const TNUM: &[u8] = font!("TypableSansTnum-Regular.ttf");
+const TNUM_BOLD: &[u8] = font!("TypableSansTnum-Bold.ttf");
 
 /// The registry is process-wide and tests run in parallel: each test
 /// registers under a family name of its own.
@@ -79,13 +80,14 @@ fn the_reader_maps_characters_and_advances() {
     let face = parse(REGULAR);
     let a = face.glyphs.glyph('a').expect("a glyph for a");
     assert!(face.glyphs.advance(a) > 0);
-    // The interim build has no accented letters (README).
-    assert_eq!(face.glyphs.glyph('é'), None);
+    assert!(face.glyphs.glyph('é').is_some());
+    // A character the font does not cover.
+    assert_eq!(face.glyphs.glyph('漢'), None);
     // Proportional figures: 1 is narrower than 0.
     let one = face.glyphs.glyph('1').unwrap();
     let zero = face.glyphs.glyph('0').unwrap();
     assert!(face.glyphs.advance(one) < face.glyphs.advance(zero));
-    // The Tnum fixture maps the digits to tabular glyphs of one width.
+    // The Tnum static maps the digits to tabular glyphs of one width.
     let tnum = parse(TNUM);
     let widths: Vec<u16> = "0123456789"
         .chars()
@@ -198,7 +200,7 @@ fn a_face_named_tnum_is_tabular_unless_told_otherwise() {
 fn faces_are_chosen_by_weight_as_css_does() {
     let id = family_with(
         "Weights Sans",
-        &[REGULAR, MEDIUM, SEMIBOLD, BOLD, VARIABLE, TNUM],
+        &[REGULAR, MEDIUM, SEMIBOLD, BOLD, VARIABLE, TNUM, TNUM_BOLD],
     );
     let pick = |w: u16, figures: Figures, instances: Instances| {
         let face = select_face(id, FontWeight(w), figures, instances).unwrap();
@@ -230,7 +232,8 @@ fn faces_are_chosen_by_weight_as_css_does() {
     // Tabular figures: GDI draws the Tnum static; the others switch `tnum`
     // on the ordinary face.
     assert_eq!(pick(400, T, S), (400, false, true));
-    assert_eq!(pick(700, T, S), (400, false, true), "the only tabular face");
+    assert_eq!(pick(700, T, S), (700, false, true));
+    assert_eq!(pick(600, T, S), (700, false, true), "the nearest tabular");
     assert_eq!(pick(400, T, V), (400, true, false));
     assert!(select_face(FamilyId::new("No Such Sans"), FontWeight::REGULAR, P, S).is_none());
 }

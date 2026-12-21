@@ -14,10 +14,10 @@ import { signal, Column, Row, Text, Button, registerFont, run } from 'aluminium'
 const DIR = '../tests/fonts/typable-sans-interim/';
 for (const face of ['Regular', 'Medium', 'SemiBold', 'Bold']) {
   registerFont('Typable Sans', `${DIR}TypableSans-${face}.ttf`);
+  // The same weight with tabular digits. GDI (Windows) draws it for tabular
+  // figures; Core Text and Pango ask the ordinary face for `tnum`.
+  registerFont('Typable Sans', `${DIR}TypableSansTnum-${face}.ttf`);
 }
-// A test fixture: Typable Sans with tabular digits. GDI (Windows) draws it
-// for tabular figures; Core Text and Pango ask the face for `tnum`.
-registerFont('Typable Sans', `${DIR}TypableSansTnum-Regular.ttf`);
 
 const SAMPLE = 'Sphinx of black quartz, judge my vow 0123456789';
 

@@ -2,7 +2,7 @@
 //! registered once and named wherever text should use it.
 //!
 //! * `App::font` registers each file under the family's name: its four
-//!   static weights and a tabular-figures static. The files are compiled
+//!   static weights, and the same four with tabular figures. The files are compiled
 //!   into the binary, so the app needs nothing installed.
 //! * `FontFamily::named("Typable Sans")` selects the family on a label;
 //!   weights pick the nearest face (CSS's rules), and the system font is
@@ -54,9 +54,12 @@ pub fn app() -> App {
         .font(TYPABLE, typable!("TypableSans-Medium.ttf"))
         .font(TYPABLE, typable!("TypableSans-SemiBold.ttf"))
         .font(TYPABLE, typable!("TypableSans-Bold.ttf"))
-        // A test fixture: the Regular with tabular digits, named as
-        // Typable's Tnum static will be.
+        // The same weights with tabular digits, which Windows (GDI) draws
+        // for `Figures::Tabular`.
         .font(TYPABLE, typable!("TypableSansTnum-Regular.ttf"))
+        .font(TYPABLE, typable!("TypableSansTnum-Medium.ttf"))
+        .font(TYPABLE, typable!("TypableSansTnum-SemiBold.ttf"))
+        .font(TYPABLE, typable!("TypableSansTnum-Bold.ttf"))
         .window(
             Window::new("Fonts", ui)
                 // Window sizes are the app's choice; no token describes

@@ -80,11 +80,10 @@ Pango turn on OpenType `tnum`; on a registered family they ask the face for
 `tnum` too. GDI cannot turn features on, so Windows draws a registered
 family's **tabular static** instead (see below).
 
-The interim Typable build has no `tnum` feature and no Tnum static yet, so
-on macOS and GTK its digits stay proportional when tabular figures are
-asked for. The tests use a fixture, `TypableSansTnum-Regular.ttf`, the
-Regular with its digits swapped for the tabular ones (a Modified Version
-under the OFL, named "Typable Sans Tnum"), to test the Windows path.
+Typable Sans has both: the `tnum` feature in every face, and a tabular
+static for each weight (`TypableSansTnum-*.ttf`, family "Typable Sans Tnum").
+Register both kinds under one family name and `Figures::Tabular` works on
+every platform. Headless measures as Windows does, with the tabular static.
 
 ## Fallback
 

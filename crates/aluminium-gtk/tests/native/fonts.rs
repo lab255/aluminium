@@ -36,8 +36,8 @@ pub const CASES: &[Case] = &[
         a_variable_face_draws_the_weight_asked_for,
     ),
     (
-        "fonts_tabular_figures_ask_for_tnum",
-        tabular_figures_ask_for_tnum,
+        "fonts_tabular_figures_give_digits_one_advance",
+        tabular_figures_give_digits_one_advance,
     ),
 ];
 
@@ -55,6 +55,7 @@ macro_rules! font {
 
 const REGULAR: &[u8] = font!("TypableSans-Regular.ttf");
 const BOLD: &[u8] = font!("TypableSans-Bold.ttf");
+const TNUM: &[u8] = font!("TypableSansTnum-Regular.ttf");
 const VARIABLE: &[u8] = font!("TypableSans[wght,opsz,GRAD].ttf");
 
 /// Typable's capitals and figures run wider than the system font's.
@@ -264,10 +265,10 @@ fn a_variable_face_draws_the_weight_asked_for() {
 }
 
 /// `Figures::Tabular` keeps a registered family's face and asks it for
-/// `tnum` (the interim Typable build has none yet, so its digits do not
-/// change: README); the system font's digits tabulate.
-fn tabular_figures_ask_for_tnum() {
-    let typable = family("Typable Gtk Tnum", &[REGULAR]);
+/// `tnum`: every digit gets one advance, as the system font's do.
+fn tabular_figures_give_digits_one_advance() {
+    let typable = family("Typable Gtk Tnum", &[REGULAR, TNUM]);
+    let variable = family("Typable Gtk Tnum Var", &[VARIABLE]);
     let mut driver = driver(App::new().window(Window::new("Tabular", move || {
         Row::new()
             .child(
@@ -296,11 +297,41 @@ fn tabular_figures_ask_for_tnum() {
         features.iter().any(|f| f.contains("tnum")),
         "font features {features:?}"
     );
-    let tabular = TextStyle::new(13.0).figures(Figures::Tabular);
-    assert_eq!(
-        driver.measure_text("1111", &tabular, None).width,
-        driver.measure_text("0000", &tabular, None).width,
-        "the system font's tabular digits"
-    );
+    // Ten digits, so a difference in advance outgrows rounding.
+    let width =
+        |style: &TextStyle, digit: &str| driver.measure_text(&digit.repeat(10), style, None).width;
+    for (family, weight) in [
+        (FontFamily::System, 400),
+        (typable, 400),
+        (variable, 400),
+        (variable, 600),
+    ] {
+        let proportional = TextStyle::new(13.0)
+            .weight(FontWeight(weight))
+            .family(family);
+        let tabular = proportional.clone().figures(Figures::Tabular);
+        for digit in ["1", "2", "3", "4", "5", "6", "7", "8", "9"] {
+            assert_eq!(
+                width(&tabular, digit),
+                width(&tabular, "0"),
+                "{family:?} at {weight}: tabular {digit} and 0"
+            );
+        }
+        // The system font of a test machine may tabulate by default.
+        if family != FontFamily::System {
+            assert!(
+                width(&proportional, "1") < width(&proportional, "0"),
+                "{family:?} at {weight}: a proportional 1 is narrower than 0"
+            );
+        }
+    }
+    // Headless measures the Tnum static; Pango's `tnum` agrees.
+    let tabular = TextStyle::new(13.0)
+        .family(typable)
+        .figures(Figures::Tabular);
+    let headless = HeuristicMeasurer
+        .measure("1111111111", &tabular, None)
+        .width;
+    assert!((headless - width(&tabular, "1")).abs() <= 1.0);
     driver.pump(SETTLE);
 }

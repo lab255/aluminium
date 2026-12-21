@@ -5,7 +5,7 @@
 //!
 //! GDI's private fonts are per process, not per registry family, and the
 //! interim Typable statics all call themselves "Typable Sans" (with
-//! "Typable Sans Medium", "Typable Sans SemiBold" and the fixture's
+//! "Typable Sans Medium", "Typable Sans SemiBold" and the same again under
 //! "Typable Sans Tnum"), so every test registers the same files; the
 //! variable font, also "Typable Sans", is left out (GDI draws statics).
 
@@ -42,9 +42,11 @@ const REGULAR: &[u8] = font!("TypableSans-Regular.ttf");
 const MEDIUM: &[u8] = font!("TypableSans-Medium.ttf");
 const SEMIBOLD: &[u8] = font!("TypableSans-SemiBold.ttf");
 const BOLD: &[u8] = font!("TypableSans-Bold.ttf");
-/// A test fixture, not part of the interim build: Typable Sans Regular
-/// with tabular digits, named "Typable Sans Tnum" (README).
+/// The statics with tabular digits, family "Typable Sans Tnum".
 const TNUM: &[u8] = font!("TypableSansTnum-Regular.ttf");
+const TNUM_MEDIUM: &[u8] = font!("TypableSansTnum-Medium.ttf");
+const TNUM_SEMIBOLD: &[u8] = font!("TypableSansTnum-SemiBold.ttf");
+const TNUM_BOLD: &[u8] = font!("TypableSansTnum-Bold.ttf");
 
 /// Typable's capitals and figures run wider than Segoe UI's.
 const TEXT: &str = "WAVE 6 BUNDLES TYPABLE 2048";
@@ -52,7 +54,16 @@ const TEXT: &str = "WAVE 6 BUNDLES TYPABLE 2048";
 /// The registry is process-wide: each test registers under a name of its
 /// own (the files are the same; see the module doc).
 fn family(name: &str) -> FontFamily {
-    for file in [REGULAR, MEDIUM, SEMIBOLD, BOLD, TNUM] {
+    for file in [
+        REGULAR,
+        MEDIUM,
+        SEMIBOLD,
+        BOLD,
+        TNUM,
+        TNUM_MEDIUM,
+        TNUM_SEMIBOLD,
+        TNUM_BOLD,
+    ] {
         register_font(name, FontSource::bytes(file)).expect("registers");
     }
     FontFamily::Named(FamilyId::new(name))
@@ -258,8 +269,7 @@ fn registering_after_mount_switches_the_font_and_re_lays_out() {
 }
 
 /// GDI cannot turn on `tnum`, so tabular figures in a registered family
-/// select its tabular static: here the Tnum test fixture (the interim
-/// Typable build has no Tnum face yet).
+/// select its tabular static, at the weight asked for.
 #[test]
 fn tabular_figures_select_the_tnum_static() {
     let _serial = serial();
@@ -272,29 +282,45 @@ fn tabular_figures_select_the_tnum_static() {
                     .figures(Figures::Tabular),
             )
             .child(Text::new("1234567890").font_family(typable))
+            .child(
+                Text::new("0123456789")
+                    .font_family(typable)
+                    .weight(FontWeight::MEDIUM)
+                    .figures(Figures::Tabular),
+            )
+            .child(
+                Text::new("0123456789")
+                    .font_family(typable)
+                    .bold()
+                    .figures(Figures::Tabular),
+            )
             .into()
     }));
     let label = |n| driver.hwnd(nth(&driver, WidgetKind::Label, n)).unwrap();
-    let (asked, actual, _) = drawn(label(0));
-    assert_eq!(
-        (asked.as_str(), actual.as_str()),
-        ("Typable Sans Tnum", "Typable Sans Tnum")
-    );
-    assert_eq!(drawn(label(1)).0, "Typable Sans");
+    let face = |name: &str, weight| (name.to_string(), name.to_string(), weight);
+    assert_eq!(drawn(label(0)), face("Typable Sans Tnum", 400));
+    assert_eq!(drawn(label(1)), face("Typable Sans", 400));
+    assert_eq!(drawn(label(2)), face("Typable Sans Tnum Medium", 500));
+    assert_eq!(drawn(label(3)), face("Typable Sans Tnum", 700));
 
     let gdi = measurer();
-    let digits = |figures| {
-        let style = TextStyle::new(13.0).family(typable).figures(figures);
-        (
-            gdi.measure("1111", &style, None).width,
-            gdi.measure("0000", &style, None).width,
-        )
-    };
-    let (ones, zeros) = digits(Figures::Tabular);
-    assert_eq!(ones, zeros, "tabular digits share one advance");
-    let (ones, zeros) = digits(Figures::Proportional);
-    assert!(
-        ones < zeros,
-        "proportional ones are narrower: {ones} vs {zeros}"
-    );
+    for weight in [400, 500, 600, 700] {
+        let digits = |figures| {
+            let style = TextStyle::new(13.0)
+                .weight(FontWeight(weight))
+                .family(typable)
+                .figures(figures);
+            (
+                gdi.measure("1111", &style, None).width,
+                gdi.measure("0000", &style, None).width,
+            )
+        };
+        let (ones, zeros) = digits(Figures::Tabular);
+        assert_eq!(ones, zeros, "tabular digits share one advance at {weight}");
+        let (ones, zeros) = digits(Figures::Proportional);
+        assert!(
+            ones < zeros,
+            "proportional ones are narrower at {weight}: {ones} vs {zeros}"
+        );
+    }
 }
