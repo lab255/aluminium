@@ -199,9 +199,34 @@ const KNOWN: &[Known] = &[
     },
 ];
 
+/// Known failures of the Forms page's icon and subtitle rows.
+const FORM_ROWS_KNOWN: [Known; 2] = [
+    // WS-7 / WS-10: as on the Forms page in [`KNOWN`].
+    Known {
+        pages: &[D::Forms],
+        assertion: "window_margin",
+        contains: &["leading inset is 180, not exactly the window margin 12"],
+    },
+    // WS-7: `form_columns_align` does not know `form.icon`: a stacked label
+    // starts after its row's icon (WAVE6 §7.2), which starts at the
+    // control's edge.
+    Known {
+        pages: &[D::Forms],
+        assertion: "form_columns_align",
+        contains: &["(stacked)", "\"Name\"", "\"Email\""],
+    },
+];
+
 /// The page `destination` with fresh state, as the detail pane shows it.
 fn content(destination: Destination) -> impl Fn() -> aluminium::View + Clone + 'static {
     move || gallery::page(Gallery::new(), destination)
+}
+
+/// The Forms page as the Show Form Rows command leaves it.
+fn form_rows() -> aluminium::View {
+    let gallery = Gallery::new();
+    gallery.form_rows.set(true);
+    gallery::page(gallery, D::Forms)
 }
 
 /// Every assertion on `page` under every preset, at the default and the
@@ -209,28 +234,33 @@ fn content(destination: Destination) -> impl Fn() -> aluminium::View + Clone + '
 /// tagged as a page; the pixel grid at four scales and text at 200% on
 /// the light one.
 fn check_page(page: Destination) {
+    let known: Vec<&Known> = KNOWN.iter().filter(|k| k.pages.contains(&page)).collect();
+    check(&format!("{page:?}"), content(page), &known);
+}
+
+/// [`check_page`] on `content`, whose known failures are `entries`.
+fn check(page: &str, content: impl Fn() -> aluminium::View + Clone + 'static, entries: &[&Known]) {
     let window = &gallery::app().windows[0];
     let sizes = [
         ("default", (window.width, window.height)),
         ("minimum", (window.min_width, window.min_height)),
     ];
-    let entries: Vec<&Known> = KNOWN.iter().filter(|k| k.pages.contains(&page)).collect();
     let mut matched = vec![false; entries.len()];
     let mut failures = Vec::new();
     for preset in Preset::ALL {
         for (which, size) in sizes {
-            let what = format!("{page:?} {preset} {which} {size:?}");
+            let what = format!("{page} {preset} {which} {size:?}");
             let base = MountOptions::new(preset, size);
             for appearance in [Appearance::Light, Appearance::Dark] {
                 let options = base.clone().appearance(appearance);
-                let layout = tag_page(mount_with(options.clone(), content(page)));
+                let layout = tag_page(mount_with(options.clone(), content.clone()));
                 let mut found = check_layout(&layout);
                 if appearance == Appearance::Light {
                     for scale in PIXEL_GRID_SCALES {
-                        let scaled = mount_with(options.clone().scale(scale), content(page));
+                        let scaled = mount_with(options.clone().scale(scale), content.clone());
                         found.extend(pixel_grid(&scaled));
                     }
-                    let large = mount_with(options.clone().text_scale(2.0), content(page));
+                    let large = mount_with(options.clone().text_scale(2.0), content.clone());
                     found.extend(no_clipped_text(&large).into_iter().map(|mut v| {
                         v.message = format!("at 200% text: {}", v.message);
                         v
@@ -251,14 +281,14 @@ fn check_page(page: Destination) {
     for (k, matched) in entries.iter().zip(matched) {
         if !matched {
             failures.push(format!(
-                "known {} failure ({:?}) no longer happens on {page:?}: take the page off its entry",
+                "known {} failure ({:?}) no longer happens on {page}: take the page off its entry",
                 k.assertion, k.contains
             ));
         }
     }
     assert!(
         failures.is_empty(),
-        "{page:?}: {} polish violations:\n{}",
+        "{page}: {} polish violations:\n{}",
         failures.len(),
         failures.join("\n")
     );
@@ -277,6 +307,12 @@ fn text_page_passes_polish() {
 #[test]
 fn forms_page_passes_polish() {
     check_page(D::Forms);
+}
+
+/// The rows with icons and subtitles (the command's half of the page).
+#[test]
+fn form_rows_pass_polish() {
+    check("Form rows", form_rows, &FORM_ROWS_KNOWN.each_ref());
 }
 
 #[test]
