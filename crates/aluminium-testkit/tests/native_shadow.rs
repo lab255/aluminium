@@ -828,8 +828,10 @@ mod native {
                 static PAINTED: Cell<bool> = const { Cell::new(false) };
             }
 
-            /// GTK presents a window before it paints it: watch each new
-            /// window's surface for its `render`s.
+            /// GTK presents a window before it paints it: watch the `paint`
+            /// phase of each new window's frame clock, in which its surface
+            /// renders. (Not the surface's `render`: GTK's own handler
+            /// claims that, and no later one hears it.)
             pub fn watch_paints() -> Result<(), String> {
                 gtk4::init().map_err(|e| e.to_string())?;
                 let toplevels = gtk4::Window::toplevels();
@@ -842,11 +844,10 @@ mod native {
                             if window.title().as_deref() != Some(super::TITLE) {
                                 return;
                             }
-                            if let Some(surface) = window.surface() {
-                                surface.connect_render(|_, _| {
+                            if let Some(clock) = window.frame_clock() {
+                                clock.connect_paint(|_| {
                                     PAINTED.with(|p| p.set(true));
                                     log(Entry::Paint(now()));
-                                    false
                                 });
                             }
                         });
