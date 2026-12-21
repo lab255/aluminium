@@ -213,7 +213,7 @@ const FORM_ROWS_KNOWN: [Known; 2] = [
     Known {
         pages: &[D::Forms],
         assertion: "form_columns_align",
-        contains: &["(stacked)", "\"Name\"", "\"Email\""],
+        contains: &["(stacked)", "\"Email\""],
     },
 ];
 

@@ -1061,7 +1061,6 @@ struct FormsState {
     stacked_name: Signal<String>,
     stacked_email: Signal<String>,
     email: Signal<String>,
-    location: Signal<bool>,
     alerts: Signal<bool>,
     opened: Signal<String>,
 }
@@ -1080,7 +1079,6 @@ impl FormsState {
             stacked_name: signal("Ada".to_string()),
             stacked_email: signal("ada@example.com".to_string()),
             email: signal(String::new()),
-            location: signal(true),
             alerts: signal(false),
             opened: signal("Not opened yet".to_string()),
         }
@@ -1183,9 +1181,10 @@ fn forms_page(state: FormsState) -> Vec<View> {
 }
 
 /// Rows with icons and subtitles, in each form style: mixed in the grouped
-/// section, whose labels keep one column; on every row of the other two;
-/// and in a disabled section. Choosing Show Form Rows from the View menu
-/// swaps the Forms page to it.
+/// section, whose labels keep one column; on the row of the other two; and
+/// in a disabled section. Short enough to show whole at the default size on
+/// every platform. Choosing Show Form Rows from the View menu swaps the
+/// Forms page to it.
 fn form_rows_page(state: FormsState) -> Vec<View> {
     let grouped = Form::new().style(FormStyle::Grouped).section(
         Section::new("Icons and subtitles")
@@ -1194,39 +1193,25 @@ fn form_rows_page(state: FormsState) -> Vec<View> {
                     state.opened.set("Opened just now".to_string());
                 })
                 .icon(Icon::Lock)
+                .icon_color(ColorToken::Accent)
                 .subtitle(state.opened)
                 .value("Strong"),
             )
             .field(
-                Field::new("Location", move || Switch::new().bind(state.location))
-                    .icon(Icon::Location)
-                    .icon_color(ColorToken::Accent)
-                    .subtitle("Used by Maps and Weather"),
-            )
-            .field(
                 Field::new("Name", move || TextInput::new().bind(state.name))
                     .subtitle("Shown to people you share with"),
-            )
-            .field(Field::new("Text size", move || {
-                Select::new(TEXT_SIZES).bind(state.size)
-            })),
+            ),
     );
     let details = move |style: FormStyle| -> View {
         Form::new()
             .style(style)
             .section(
-                Section::untitled()
-                    .field(
-                        Field::new("Name", move || TextInput::new().bind(state.column_name))
-                            .icon(Icon::User)
-                            .subtitle("Shown to others"),
-                    )
-                    .field(
-                        Field::new("Email", move || TextInput::new().bind(state.column_email))
-                            .icon(Icon::Mail)
-                            .subtitle("Not verified")
-                            .help("We never share it."),
-                    ),
+                Section::untitled().field(
+                    Field::new("Email", move || TextInput::new().bind(state.column_email))
+                        .icon(Icon::Mail)
+                        .subtitle("Not verified")
+                        .help("We never share it."),
+                ),
             )
             .into()
     };
