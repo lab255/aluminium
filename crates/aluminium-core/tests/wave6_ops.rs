@@ -1189,19 +1189,30 @@ fn closing_the_window_or_removing_the_table_releases_each_live_cell_once() {
         RemoveTable,
         RemoveParent,
         Quit,
+        /// In no window: no window's close releases them, only the end.
+        QuitDetached,
     }
     for (name, end) in [
         ("close", End::CloseWindow),
         ("remove", End::RemoveTable),
         ("remove its parent", End::RemoveParent),
         ("quit", End::Quit),
+        ("quit with the table in no window", End::QuitDetached),
     ] {
         let mut ui = client_with_table();
+        let table = match end {
+            End::QuitDetached => NodeId(42),
+            _ => NodeId(40),
+        };
+        if table == NodeId(42) {
+            let kind = NodeKind::Column;
+            ops(&mut ui, vec![Op::CreateNode { id: table, kind }]);
+        }
         let core = ui.core().clone();
         let f = CallbackId(7);
         core.name_cell_factory(f, true);
         core.want_cells(
-            NodeId(40),
+            table,
             vec![
                 CellRequest::new(key(1, 1), f),
                 CellRequest::new(key(2, 1), f),
@@ -1220,6 +1231,7 @@ fn closing_the_window_or_removing_the_table_releases_each_live_cell_once() {
             End::CloseWindow => ops(&mut ui, vec![Op::CloseWindow { window: W }]),
             End::RemoveTable => ops(&mut ui, vec![Op::RemoveNode { id: NodeId(40) }]),
             End::RemoveParent => ops(&mut ui, vec![Op::RemoveNode { id: NodeId(41) }]),
+            End::QuitDetached => ops(&mut ui, vec![Op::CloseWindow { window: W }]),
             End::Quit => {
                 ui.request_quit();
                 ops(&mut ui, vec![Op::CloseWindow { window: W }]);

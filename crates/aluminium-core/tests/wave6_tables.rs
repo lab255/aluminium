@@ -2133,6 +2133,10 @@ fn return_goes_on_to_the_default_button_when_the_table_would_activate_nothing() 
     assert_eq!(key(&mut f), (1, 0), "TableActivates is false");
     activating(&mut f);
     assert_eq!(key(&mut f), (1, 1), "the table took it");
+    // The row taken out again: the lead is there, but nothing is selected.
+    f.ui.click_row_with(table, 2, Modifiers::PRIMARY);
+    assert_eq!(f.ui.table(table).lead, Some(2));
+    assert_eq!(key(&mut f), (2, 1), "nothing is selected");
 }
 
 #[test]
@@ -2236,8 +2240,22 @@ fn a_double_click_activates_the_row_clicked_whatever_its_selection_handler_does(
     f.model.borrow_mut().hook = Some(Box::new(|m, e| {
         matches!(e, Event::RowSelectionChanged { .. }).then(|| vec![m.move_rows(2, 1, 6)])
     }));
+    let shown = f.ui.table(f.table).revision;
     f.ui.double_click_row(f.table, 2);
     assert_eq!(f.model.borrow().activated, [vec!["C".to_string()]]);
+    // It says so in the terms of the rows the user saw.
+    let sent = f
+        .model
+        .borrow()
+        .received
+        .iter()
+        .rev()
+        .find_map(|e| match e {
+            Event::RowsActivated { revision, .. } => Some(*revision),
+            _ => None,
+        });
+    assert_eq!(sent, Some(shown));
+    assert_ne!(f.ui.table(f.table).revision, shown);
     // The handler destroys the table: nothing more happens.
     let mut f = a5_fixture();
     let t = f.table;
