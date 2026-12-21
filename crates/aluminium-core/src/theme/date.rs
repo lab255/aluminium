@@ -9,8 +9,8 @@ use super::{ColorToken as T, MetricToken as M};
 /// own, in the focus ring's colour, so the ring sits on the day's edge.
 ///
 /// The chosen day is outlined in the accent colour too: Fluent's and
-/// Adwaita's selection fills are a shade off the card's, too faint to tell
-/// the day by (3:1). The outline is a focus ring's width, today's a
+/// Adwaita's selection fills are a shade off the card's, and macOS's is a
+/// dark blue on a dark card, too faint to tell the day by (3:1). The outline is a focus ring's width, today's a
 /// hairline.
 ///
 /// A day that cannot be chosen is `disabled`; should it be the value all
