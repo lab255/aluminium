@@ -335,7 +335,6 @@ fn an_unavailable_day_is_disabled_and_reachable() {
             .any(|l| l.trim_start().starts_with("group") && l.contains("value=\"5 March 2026\"")),
         "{tree}"
     );
-    // From the last day that can be chosen, on to the one after it.
     let day_named = |driver: &Win32TestDriver, name: &str| {
         let st = driver.session().shared.state.borrow();
         let found = st
@@ -345,13 +344,18 @@ fn an_unavailable_day_is_disabled_and_reachable() {
             .map(|(id, _)| WidgetId(*id));
         found.unwrap_or_else(|| panic!("no {name:?}"))
     };
-    let six = day_named(&driver, "6 March 2026");
-    driver.perform(six, NativeAction::Focus);
+    // The chosen day is the calendar's Tab stop: from it to the 6th, the
+    // last that can be chosen, and on to the 7th.
+    let five = day_named(&driver, "5 March 2026");
+    driver.perform(five, NativeAction::Focus);
     driver.pump(SETTLE);
-    assert_eq!(driver.focused(), Some(six), "the 6th has the focus");
-    driver
-        .send_key(WindowId(1), Key::ArrowRight, Modifiers::NONE)
-        .unwrap();
-    driver.pump(SETTLE);
-    assert_eq!(driver.focused(), Some(day_named(&driver, "7 March 2026")));
+    assert_eq!(driver.focused(), Some(five), "the 5th has the focus");
+    for (to, name) in [(6, "6 March 2026"), (7, "7 March 2026")] {
+        driver
+            .send_key(WindowId(1), Key::ArrowRight, Modifiers::NONE)
+            .unwrap();
+        driver.pump(SETTLE);
+        let want = day_named(&driver, name);
+        assert_eq!(driver.focused(), Some(want), "the arrow reaches the {to}th");
+    }
 }
