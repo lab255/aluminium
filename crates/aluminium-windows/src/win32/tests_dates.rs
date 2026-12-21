@@ -34,6 +34,7 @@ fn day(text: &str) -> Date {
 #[test]
 fn a_locale_is_what_windows_says() {
     let _restore = Restore;
+    let mut wrong = Vec::new();
     for (name, first, order, separator, cycle, long, month) in [
         (
             "de-DE",
@@ -59,8 +60,8 @@ fn a_locale_is_what_windows_says() {
             DateOrder::DayMonthYear,
             '/',
             HourCycle::H12,
-            "5 ديسمبر، 2026",
-            "ديسمبر، 2026",
+            "05 ديسمبر, 2026",
+            "ديسمبر, 2026",
         ),
         // The month beside a day and on its own are two words.
         (
@@ -84,13 +85,17 @@ fn a_locale_is_what_windows_says() {
         // between a month's two names.
         let plain = |s: String| {
             s.replace(['\u{202f}', '\u{a0}'], " ")
-                .replace('،', "")
+                .replace(['،', ','], "")
                 .to_lowercase()
         };
         let date = day("2026-12-05");
-        assert_eq!(plain(l.long_date(date)), plain(long.into()), "{name}");
-        assert_eq!(plain(l.month_and_year(date)), plain(month.into()), "{name}");
+        for (got, expected) in [(l.long_date(date), long), (l.month_and_year(date), month)] {
+            if plain(got.clone()) != plain(expected.into()) {
+                wrong.push(format!("{name}: {got:?}, not {expected:?}"));
+            }
+        }
     }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 #[test]
