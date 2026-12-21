@@ -128,7 +128,13 @@ fn at_midnight(f: impl Fn() + 'static) {
             g();
             schedule(&next, &g);
         });
-        *next.borrow_mut() = timer.ok();
+        // Housekeeping, not the app's work: an app's tests still go idle
+        // with a calendar on screen.
+        let timer = timer.ok();
+        if let Some(timer) = &timer {
+            timer.set_background(true);
+        }
+        *next.borrow_mut() = timer;
     }
     let next: Next = Rc::new(RefCell::new(None));
     schedule(&next, &(Rc::new(f) as Rc<dyn Fn()>));

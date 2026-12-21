@@ -185,13 +185,9 @@ impl T {
         }
     }
 
-    /// Let the main loop go round. A calendar on screen keeps a timer for
-    /// midnight, hours away: what is due before it runs, and it waits.
+    /// Let the main loop go round.
     fn settle(&mut self) {
-        if let Err(e) = self.ui.run_until_idle(Duration::from_secs(1)) {
-            let midnight = self.ui.next_timer_due().is_some_and(|ms| ms > 60_000);
-            assert!(midnight, "{e}");
-        }
+        self.ui.run_until_idle(Duration::from_secs(1)).unwrap();
     }
 
     fn centre(&self, id: &str) -> (f32, f32) {
@@ -1667,13 +1663,17 @@ fn today_moves_at_midnight_in_an_idle_calendar() {
     t.settle();
     t.click("due.open");
     assert_eq!(t.help("due.2026-12-21"), "Today");
-    // 10:30 to midnight, on the core's timers (less what settling took).
-    let due_in = t.ui.next_timer_due().expect("a timer for midnight");
-    let half_past_ten = 13 * 3600 * 1000 + 30 * 60 * 1000;
-    assert!(
-        (half_past_ten - 10_000..=half_past_ten).contains(&due_in),
-        "{due_in}"
+    // The midnight timer is background work: the app is idle at once, and
+    // waiting for idle does not run the clock to it.
+    assert!(t.ui.has_timers());
+    assert!(!t.ui.has_foreground_timers());
+    assert_eq!(
+        t.ui.run_until_idle(Duration::from_secs(2 * 24 * 3600)),
+        Ok(Duration::ZERO)
     );
+    // 10:30 to midnight, on the core's timers.
+    let due_in = t.ui.next_timer_due().expect("a timer for midnight");
+    assert_eq!(due_in, 13 * 3600 * 1000 + 30 * 60 * 1000);
     now.set(at("2026-12-22T00:00:00"));
     t.ui.advance_timers(due_in);
     t.ui.flush();

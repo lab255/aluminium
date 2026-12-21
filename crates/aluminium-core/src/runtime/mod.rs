@@ -317,6 +317,9 @@ struct Timer {
     /// A scope stops its timers when disposed; a timer with no owner (one
     /// started in a handler) stops with its window instead.
     scoped: bool,
+    /// Whether idle detection ignores the timer: see
+    /// [`IntervalHandle::set_background`](crate::timer::IntervalHandle::set_background).
+    background: bool,
     callback: Rc<RefCell<dyn FnMut()>>,
 }
 
@@ -1081,6 +1084,18 @@ fn smoke_ms_from_env() -> Option<u64> {
 }
 
 impl UiCore {
+    /// Whether the timer `id` (a [`Mutation::StartTimer`] id) is a
+    /// background timer, which idle detection ignores
+    /// ([`IntervalHandle::set_background`](crate::timer::IntervalHandle::set_background)).
+    /// `false` for an unknown id, and for client and smoke-hook timers.
+    pub(crate) fn is_background_timer(&self, id: u64) -> bool {
+        self.inner
+            .borrow()
+            .timers
+            .get(&id)
+            .is_some_and(|timer| timer.background)
+    }
+
     /// Start the smoke-hook timer (see [`SMOKE_ENV`]).
     fn arm_smoke_timer(&self, ms: u64) {
         let mut inner = self.inner.borrow_mut();
