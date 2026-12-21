@@ -915,6 +915,473 @@ export const schema = {
       "tag": 1263386310
     },
     {
+      "builder": "controls::date::DatePicker",
+      "doc": "A date picker. Reports `DateChanged`, and `TextChanged` with an empty text when the user clears an optional one.",
+      "events": [
+        "DateChanged",
+        "TextChanged"
+      ],
+      "name": "DatePicker",
+      "props": [
+        {
+          "bound": true,
+          "default": null,
+          "doc": "The date, as `YYYY-MM-DD`; the user's changes write it back. Unset, an optional picker is empty and any other shows today.",
+          "name": "value",
+          "names": [],
+          "stream": false,
+          "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": false,
+          "doc": "Whether the user can clear it.",
+          "name": "optional",
+          "names": [],
+          "stream": false,
+          "type": "Bool"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The title of an empty optional picker (\"No date\", translated, when unset).",
+          "name": "emptyLabel",
+          "names": [],
+          "stream": false,
+          "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The first value the user may choose, as `value` is written.",
+          "name": "min",
+          "names": [],
+          "stream": false,
+          "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The last value the user may choose, as `value` is written.",
+          "name": "max",
+          "names": [],
+          "stream": false,
+          "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "Days of every week that cannot be chosen, by their English names (`Saturday`).",
+          "name": "disabledWeekdays",
+          "names": [],
+          "stream": false,
+          "type": "TextList"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "Days that cannot be chosen, as `YYYY-MM-DD`.",
+          "name": "disabledDates",
+          "names": [],
+          "stream": false,
+          "type": "TextList"
+        },
+        {
+          "bound": false,
+          "default": "Automatic",
+          "doc": "A field with a pop-up calendar, or a month in the page.",
+          "name": "pickerStyle",
+          "names": [
+            "Automatic",
+            "Field",
+            "Calendar"
+          ],
+          "stream": false,
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": "Automatic",
+          "doc": "The first day of the week; the user's own when Automatic.",
+          "name": "firstWeekday",
+          "names": [
+            "Automatic",
+            "Monday",
+            "Tuesday",
+            "Wednesday",
+            "Thursday",
+            "Friday",
+            "Saturday",
+            "Sunday"
+          ],
+          "stream": false,
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": "OnChange",
+          "doc": "Report each valid change, or only when the user leaves the picker, presses Return or closes the calendar.",
+          "name": "commit",
+          "names": [
+            "OnChange",
+            "OnEnd"
+          ],
+          "stream": false,
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": "Automatic",
+          "doc": "Whether choosing a day closes the pop-up calendar; Automatic closes it unless there is a time to set.",
+          "name": "closesOnChoice",
+          "names": [
+            "Automatic",
+            "Yes",
+            "No"
+          ],
+          "stream": false,
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": false,
+          "doc": "Show each week's ISO 8601 number in the calendar.",
+          "name": "weekNumbers",
+          "names": [],
+          "stream": false,
+          "type": "Bool"
+        },
+        {
+          "bound": false,
+          "default": true,
+          "doc": "Whether the control accepts input.",
+          "name": "enabled",
+          "names": [],
+          "stream": false,
+          "type": "Bool"
+        },
+        {
+          "bound": false,
+          "default": "Inherit",
+          "doc": "The size class: inherited from the enclosing container by default.",
+          "name": "controlSize",
+          "names": [
+            "Inherit",
+            "Small",
+            "Regular",
+            "Large"
+          ],
+          "stream": false,
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The accessible name, when the visible label is not enough.",
+          "name": "a11yLabel",
+          "names": [],
+          "stream": false,
+          "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": "Auto",
+          "doc": "Which tier draws the control: the platform's widget, the themed composition, or the theme's pick.",
+          "name": "controlStyle",
+          "names": [
+            "Auto",
+            "Native",
+            "Themed"
+          ],
+          "stream": false,
+          "type": "Enum"
+        }
+      ],
+      "slots": [],
+      "tag": 1262870987
+    },
+    {
+      "builder": "controls::date::TimePicker",
+      "doc": "A time picker. Reports `DateChanged`, whose date means nothing.",
+      "events": [
+        "DateChanged"
+      ],
+      "name": "TimePicker",
+      "props": [
+        {
+          "bound": true,
+          "default": null,
+          "doc": "The time, as `HH:MM` or `HH:MM:SS`; the user's changes write it back. Unset, it shows the time now.",
+          "name": "value",
+          "names": [],
+          "stream": false,
+          "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The first value the user may choose, as `value` is written.",
+          "name": "min",
+          "names": [],
+          "stream": false,
+          "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The last value the user may choose, as `value` is written.",
+          "name": "max",
+          "names": [],
+          "stream": false,
+          "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": false,
+          "doc": "Show and edit the seconds.",
+          "name": "seconds",
+          "names": [],
+          "stream": false,
+          "type": "Bool"
+        },
+        {
+          "bound": false,
+          "default": "OnChange",
+          "doc": "Report each valid change, or only when the user leaves the picker, presses Return or closes the calendar.",
+          "name": "commit",
+          "names": [
+            "OnChange",
+            "OnEnd"
+          ],
+          "stream": false,
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": true,
+          "doc": "Whether the control accepts input.",
+          "name": "enabled",
+          "names": [],
+          "stream": false,
+          "type": "Bool"
+        },
+        {
+          "bound": false,
+          "default": "Inherit",
+          "doc": "The size class: inherited from the enclosing container by default.",
+          "name": "controlSize",
+          "names": [
+            "Inherit",
+            "Small",
+            "Regular",
+            "Large"
+          ],
+          "stream": false,
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The accessible name, when the visible label is not enough.",
+          "name": "a11yLabel",
+          "names": [],
+          "stream": false,
+          "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": "Auto",
+          "doc": "Which tier draws the control: the platform's widget, the themed composition, or the theme's pick.",
+          "name": "controlStyle",
+          "names": [
+            "Auto",
+            "Native",
+            "Themed"
+          ],
+          "stream": false,
+          "type": "Enum"
+        }
+      ],
+      "slots": [],
+      "tag": 3627380174
+    },
+    {
+      "builder": "controls::date::DateTimePicker",
+      "doc": "A date and time picker, without a time zone. Reports `DateChanged`.",
+      "events": [
+        "DateChanged"
+      ],
+      "name": "DateTimePicker",
+      "props": [
+        {
+          "bound": true,
+          "default": null,
+          "doc": "The date and time, as `YYYY-MM-DDTHH:MM`; the user's changes write it back. Unset, it shows the time now.",
+          "name": "value",
+          "names": [],
+          "stream": false,
+          "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The first value the user may choose, as `value` is written.",
+          "name": "min",
+          "names": [],
+          "stream": false,
+          "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The last value the user may choose, as `value` is written.",
+          "name": "max",
+          "names": [],
+          "stream": false,
+          "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": false,
+          "doc": "Show and edit the seconds.",
+          "name": "seconds",
+          "names": [],
+          "stream": false,
+          "type": "Bool"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "Days of every week that cannot be chosen, by their English names (`Saturday`).",
+          "name": "disabledWeekdays",
+          "names": [],
+          "stream": false,
+          "type": "TextList"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "Days that cannot be chosen, as `YYYY-MM-DD`.",
+          "name": "disabledDates",
+          "names": [],
+          "stream": false,
+          "type": "TextList"
+        },
+        {
+          "bound": false,
+          "default": "Automatic",
+          "doc": "A field with a pop-up calendar, or a month in the page.",
+          "name": "pickerStyle",
+          "names": [
+            "Automatic",
+            "Field",
+            "Calendar"
+          ],
+          "stream": false,
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": "Automatic",
+          "doc": "The first day of the week; the user's own when Automatic.",
+          "name": "firstWeekday",
+          "names": [
+            "Automatic",
+            "Monday",
+            "Tuesday",
+            "Wednesday",
+            "Thursday",
+            "Friday",
+            "Saturday",
+            "Sunday"
+          ],
+          "stream": false,
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": "OnChange",
+          "doc": "Report each valid change, or only when the user leaves the picker, presses Return or closes the calendar.",
+          "name": "commit",
+          "names": [
+            "OnChange",
+            "OnEnd"
+          ],
+          "stream": false,
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": "Automatic",
+          "doc": "Whether choosing a day closes the pop-up calendar; Automatic closes it unless there is a time to set.",
+          "name": "closesOnChoice",
+          "names": [
+            "Automatic",
+            "Yes",
+            "No"
+          ],
+          "stream": false,
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": false,
+          "doc": "Show each week's ISO 8601 number in the calendar.",
+          "name": "weekNumbers",
+          "names": [],
+          "stream": false,
+          "type": "Bool"
+        },
+        {
+          "bound": false,
+          "default": true,
+          "doc": "Whether the control accepts input.",
+          "name": "enabled",
+          "names": [],
+          "stream": false,
+          "type": "Bool"
+        },
+        {
+          "bound": false,
+          "default": "Inherit",
+          "doc": "The size class: inherited from the enclosing container by default.",
+          "name": "controlSize",
+          "names": [
+            "Inherit",
+            "Small",
+            "Regular",
+            "Large"
+          ],
+          "stream": false,
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The accessible name, when the visible label is not enough.",
+          "name": "a11yLabel",
+          "names": [],
+          "stream": false,
+          "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": "Auto",
+          "doc": "Which tier draws the control: the platform's widget, the themed composition, or the theme's pick.",
+          "name": "controlStyle",
+          "names": [
+            "Auto",
+            "Native",
+            "Themed"
+          ],
+          "stream": false,
+          "type": "Enum"
+        }
+      ],
+      "slots": [],
+      "tag": 1595554146
+    },
+    {
       "builder": "components::layout::VStack",
       "doc": "A vertical stack.",
       "events": [],
