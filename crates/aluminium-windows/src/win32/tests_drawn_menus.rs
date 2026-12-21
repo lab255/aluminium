@@ -2038,6 +2038,223 @@ fn private_messages_from_elsewhere_are_ignored() {
     assert!(driver.take_error().is_none());
 }
 
+/// Waits on another thread until `count` private-message deliveries in
+/// all were turned away.
+fn turned_away_reaches(count: usize) {
+    use std::sync::atomic::Ordering;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while super::ui_thread::TURNED_AWAY.load(Ordering::SeqCst) < count {
+        assert!(Instant::now() < deadline, "never turned away {count}");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// Sends `msg` with `(w, l)` to `to` from the calling thread: the answer,
+/// 0 for one not delivered.
+fn send_private(to: isize, msg: u32, w: u64, l: u32) -> usize {
+    use windows::Win32::UI::WindowsAndMessaging::{SendMessageTimeoutW, SMTO_NORMAL};
+    let mut answer = 0usize;
+    // SAFETY: plain numbers to a window of another thread.
+    let _ = unsafe {
+        SendMessageTimeoutW(
+            HWND(to as *mut _),
+            msg,
+            WPARAM(w as usize),
+            LPARAM(l as isize),
+            SMTO_NORMAL,
+            5000,
+            Some(&mut answer),
+        )
+    };
+    answer
+}
+
+fn this_thread() -> u32 {
+    // SAFETY: a plain query.
+    unsafe { windows::Win32::System::Threading::GetCurrentThreadId() }
+}
+
+/// Review round 2: an accessibility call's job, waiting for its delivery,
+/// stays where it is for every delivery of its number that is not the one
+/// it waits for: posted, sent to another window of the session, sent from
+/// another thread of the process. The real delivery then runs it, once.
+/// Before, the first of them took the job away and the call failed
+/// ("element no longer available").
+#[test]
+fn a_job_stays_for_its_own_delivery() {
+    use super::ui_thread::{self, Ticket, BEFORE_SEND, TURNED_AWAY};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    let _serial = serial();
+    let (mut driver, _log) = launch();
+    let shared = driver.session().shared.clone();
+    let session = ui_thread::session_ref(&shared);
+    let window = driver.window_hwnd(W).unwrap().0 as isize;
+    let elsewhere = shared.state.borrow().broadcast_hwnd.0 as isize;
+    let run = ui_thread::run_message();
+    let base = TURNED_AWAY.load(Ordering::SeqCst);
+    let (tickets, sent) = (std::sync::mpsc::channel(), Arc::new(Mutex::new(Vec::new())));
+    let (number_out, answers) = (tickets.0, sent.clone());
+    *BEFORE_SEND.lock().unwrap() = Some(Box::new(move |ticket: Ticket| {
+        let (n, me) = (ticket.number, ticket.sender);
+        let mut answers = answers.lock().unwrap();
+        // Posted, all else as registered.
+        // SAFETY: a post of plain numbers.
+        unsafe {
+            PostMessageW(
+                Some(HWND(window as *mut _)),
+                run,
+                WPARAM(n as usize),
+                LPARAM(me as isize),
+            )
+            .unwrap();
+        }
+        turned_away_reaches(base + 1);
+        // Sent to another window of the session.
+        answers.push(send_private(elsewhere, run, n, me));
+        // Sent from another thread of the process, naming itself.
+        let other = std::thread::spawn(move || send_private(window, run, n, this_thread()));
+        answers.push(other.join().unwrap());
+        number_out.send(n).unwrap();
+    }));
+    let runs = Arc::new(AtomicUsize::new(0));
+    let counted = runs.clone();
+    let call = std::thread::spawn(move || {
+        ui_thread::on_ui(session, HWND(window as *mut _), move |_| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            42
+        })
+    });
+    let value = super::tests::pump_until_joined(&mut driver, call);
+    assert_eq!(*sent.lock().unwrap(), [0, 0], "turned away");
+    assert_eq!(TURNED_AWAY.load(Ordering::SeqCst), base + 3);
+    assert_eq!(value, Some(42), "the real delivery ran it");
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+    // Delivered again, by the same thread or another, it runs nothing.
+    let n = tickets.1.recv().unwrap();
+    let again = std::thread::spawn(move || send_private(window, run, n, this_thread()));
+    assert_eq!(super::tests::pump_until_joined(&mut driver, again), 0);
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+    assert!(BEFORE_SEND.lock().unwrap().is_none());
+}
+
+/// Review round 2: the test driver's helper asks the menu for the next key
+/// with its request's number. A delivery of that number that is not the
+/// helper's (posted, or sent from another thread of the process) gets 0
+/// and changes nothing, and the helper's own then chooses, once.
+#[test]
+fn a_helpers_question_is_answered_only_to_the_helper() {
+    use super::drawn_menu::BEFORE_FIRST_QUERY;
+    use super::ui_thread::TURNED_AWAY;
+    use std::sync::atomic::Ordering;
+    use std::sync::{Arc, Mutex};
+    let _serial = serial();
+    let (mut driver, log) = launch();
+    let query = drawn_menu::query_message();
+    let base = TURNED_AWAY.load(Ordering::SeqCst);
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let answers = sent.clone();
+    *BEFORE_FIRST_QUERY.lock().unwrap() = Some(Box::new(move |n: u64, popup: HWND| {
+        let (popup, me) = (popup.0 as isize, this_thread());
+        // SAFETY: a post of plain numbers.
+        unsafe {
+            PostMessageW(
+                Some(HWND(popup as *mut _)),
+                query,
+                WPARAM(n as usize),
+                LPARAM(me as isize),
+            )
+            .unwrap();
+        }
+        turned_away_reaches(base + 1);
+        let other = std::thread::spawn(move || send_private(popup, query, n, this_thread()));
+        answers.lock().unwrap().push(other.join().unwrap());
+    }));
+    driver.respond_to_next_context_menu(Some(&["Open"]));
+    let at = area_of(row(&driver));
+    right_click_at(&mut driver, (at.x + 6, at.y + 6));
+    until(&mut driver, "the helper chooses", |d| {
+        !drawn_menu::answering(&d.session().shared) && !log.borrow().is_empty()
+    });
+    driver.run_for(SETTLE);
+    assert_eq!(*sent.lock().unwrap(), [0], "turned away");
+    assert_eq!(TURNED_AWAY.load(Ordering::SeqCst), base + 2);
+    assert_eq!(*log.borrow(), ["open"], "chosen once");
+    assert!(shown(&driver).is_empty());
+    assert!(BEFORE_FIRST_QUERY.lock().unwrap().is_none());
+}
+
+/// Review round 2: a helper's request belongs to the opening it was made
+/// for. A new request in its place ends that opening, and the request
+/// with it: nothing keeps it, and its number is nobody's in the new one.
+#[test]
+fn a_helpers_request_ends_with_its_opening() {
+    use super::drawn_menu::{BEFORE_FIRST_QUERY, LIVE_REQUESTS};
+    use std::sync::atomic::Ordering;
+    use std::sync::{Arc, Mutex};
+    use windows::Win32::UI::WindowsAndMessaging::{IsWindow, WM_CONTEXTMENU};
+    let _serial = serial();
+    let (mut driver, log) = launch();
+    let query = drawn_menu::query_message();
+    let (row_hwnd, point) = (row(&driver).0 as isize, in_row(&driver).0);
+    let live = LIVE_REQUESTS.load(Ordering::SeqCst);
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let answers = sent.clone();
+    *BEFORE_FIRST_QUERY.lock().unwrap() = Some(Box::new(move |n: u64, popup: HWND| {
+        let popup = popup.0 as isize;
+        // A new request in its place, as Shift+F10 makes one.
+        // SAFETY: a post of plain numbers.
+        unsafe {
+            PostMessageW(
+                Some(HWND(row_hwnd as *mut _)),
+                WM_CONTEXTMENU,
+                WPARAM(row_hwnd as usize),
+                LPARAM(point),
+            )
+            .unwrap();
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let replaced = || {
+            // SAFETY: a plain query; a stale handle is fine.
+            let gone = !unsafe { IsWindow(Some(HWND(popup as *mut _))) }.as_bool();
+            let now = super::driver::popup_menus();
+            (gone && now.len() == 1).then(|| now[0].0 as isize)
+        };
+        let new = loop {
+            if let Some(new) = replaced() {
+                break new;
+            }
+            assert!(Instant::now() < deadline, "never replaced");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        // The old number, from the helper's own thread, to the new one.
+        answers
+            .lock()
+            .unwrap()
+            .push(send_private(new, query, n, this_thread()));
+    }));
+    driver.respond_to_next_context_menu(Some(&["Open"]));
+    // The new one stays up for the test.
+    driver.hold_next_context_menu();
+    let at = area_of(row(&driver));
+    right_click_at(&mut driver, (at.x + 6, at.y + 6));
+    until(&mut driver, "the helper is done", |d| {
+        !drawn_menu::answering(&d.session().shared) && !sent.lock().unwrap().is_empty()
+    });
+    assert_eq!(*sent.lock().unwrap(), [0], "the old number is nobody's");
+    assert_eq!(shown(&driver).len(), 1, "the new one is up");
+    assert!(!drawn_menu::has_helper_request(&driver.session().shared));
+    assert_eq!(
+        LIVE_REQUESTS.load(Ordering::SeqCst),
+        live,
+        "nothing keeps it"
+    );
+    assert!(log.borrow().is_empty());
+    tap(&mut driver, VK_ESCAPE);
+    assert!(shown(&driver).is_empty());
+    assert!(driver.take_error().is_none());
+}
+
 // ---------------------------------------------------------------------------
 // Web views
 // ---------------------------------------------------------------------------

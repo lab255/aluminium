@@ -31,7 +31,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use aluminium_core::inspect::WindowCapture;
@@ -113,9 +113,9 @@ pub(super) struct DrawnMenus {
     taken: Vec<u16>,
     /// Numbers the popups, for UI Automation.
     next_level: u32,
-    /// Test driver sessions only: a helper is choosing from the menu
-    /// ([`answer`]).
-    answering: Option<Arc<Answering>>,
+    /// Test driver sessions only: whether a helper is choosing from a menu
+    /// ([`answer`]); its request belongs to the opening ([`Open::answering`]).
+    helper: Option<Arc<AtomicBool>>,
     /// The titles of the context menu opened last, for a test driver.
     last: Option<Vec<String>>,
 }
@@ -183,6 +183,9 @@ struct Open {
     ending: Option<End>,
     /// The key presses it took, for the test driver's helper.
     keys: usize,
+    /// The test driver's helper choosing from this opening, if any: it
+    /// ends with the opening.
+    answering: Option<Arc<Answering>>,
     _hook: Hook,
 }
 
@@ -498,6 +501,7 @@ pub(super) fn open(shared: &Rc<Shared>, request: Request) {
         resting: None,
         borrowed,
         ending: None,
+        answering: None,
         keys: 0,
         _hook: Hook::install(shared),
     });
@@ -1856,7 +1860,9 @@ fn menu_message(
 ) -> Option<LRESULT> {
     match msg {
         // An accessibility object's work, from another thread.
-        m if m == super::ui_thread::run_message() => Some(super::ui_thread::run(wparam)),
+        m if m == super::ui_thread::run_message() => {
+            Some(super::ui_thread::run(hwnd, wparam, lparam))
+        }
         m if m == end_message() && m != WM_NULL => {
             let ending = matches!(&shared.drawn_menus.borrow().open, Some(o) if o.ending.is_some());
             if ending {
@@ -1872,7 +1878,7 @@ fn menu_message(
             act(shared, hwnd, wparam.0);
             Some(LRESULT(0))
         }
-        m if m == query_message() && m != WM_NULL => Some(next_key(shared, wparam)),
+        m if m == query_message() && m != WM_NULL => Some(next_key(shared, hwnd, wparam, lparam)),
         WM_MOUSEACTIVATE => Some(LRESULT(MA_NOACTIVATE as isize)),
         // The shadow is not the menu: what is under it takes the pointer.
         WM_NCHITTEST => {
@@ -2439,9 +2445,9 @@ fn act(shared: &Rc<Shared>, hwnd: HWND, packed: usize) {
 pub(super) fn answering(shared: &Shared) -> bool {
     let menus = shared.drawn_menus.try_borrow();
     menus.is_ok_and(|m| {
-        m.answering
+        m.helper
             .as_ref()
-            .is_some_and(|a| a.busy.load(Ordering::Acquire))
+            .is_some_and(|busy| busy.load(Ordering::Acquire))
     })
 }
 
@@ -2523,31 +2529,48 @@ pub(super) fn answer(shared: &Shared, path: Option<Vec<MenuPick>>) {
     let Some(popup) = popup_at(shared, 0) else {
         return;
     };
-    static NEXT: AtomicU64 = AtomicU64::new(1);
+    // SAFETY: a plain query.
+    let thread = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
     let answering = Arc::new(Answering {
-        id: NEXT.fetch_add(1, Ordering::Relaxed),
-        busy: AtomicBool::new(true),
+        number: super::ui_thread::fresh_number(),
+        popup: popup.0 as isize,
+        receiver: thread,
+        sender: AtomicU32::new(0),
         path: path.unwrap_or_default(),
         reply: Mutex::new(None),
     });
-    shared.drawn_menus.borrow_mut().answering = Some(answering.clone());
-    // SAFETY: a plain query.
-    let thread = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
-    let popup = popup.0 as isize;
+    let busy = Arc::new(AtomicBool::new(true));
+    {
+        let mut menus = shared.drawn_menus.borrow_mut();
+        menus.helper = Some(busy.clone());
+        if let Some(open) = menus.open.as_mut() {
+            open.answering = Some(answering.clone());
+        }
+    }
+    #[cfg(test)]
+    LIVE_REQUESTS.fetch_add(1, Ordering::SeqCst);
     super::driver::on_answering_thread(move || {
-        let done = Done(answering.clone());
-        press_keys(HWND(popup as *mut _), thread, &answering);
+        let done = Done(busy);
+        press_keys(thread, &answering);
+        // Gone before the helper counts as done.
+        drop(answering);
         drop(done);
     });
 }
 
-/// A test driver's helper choosing from the open menu ([`answer`]). The
-/// menu's thread and the helper share it, and nothing else: the message
-/// the helper asks with ([`query_message`]) carries only its `id`.
+/// A test driver's helper choosing from one opening of a menu ([`answer`]).
+/// The opening and the helper share it, and nothing else: the message the
+/// helper asks with ([`query_message`]) carries only its number and the
+/// helper's thread, which must match.
 pub(super) struct Answering {
-    /// Names this helper; a message with any other is ignored.
-    id: u64,
-    busy: AtomicBool,
+    /// Names this request; see [`super::ui_thread::fresh_number`].
+    number: u64,
+    /// The opening's first popup, which the questions go to.
+    popup: isize,
+    /// The menu's thread.
+    receiver: u32,
+    /// The helper's thread, once it runs.
+    sender: AtomicU32,
     /// What to choose; empty: dismiss.
     path: Vec<MenuPick>,
     /// The menu's last answer: the next key on the way, and how many keys
@@ -2555,13 +2578,51 @@ pub(super) struct Answering {
     reply: Mutex<Option<(u16, usize)>>,
 }
 
+impl Answering {
+    fn ticket(&self) -> super::ui_thread::Ticket {
+        super::ui_thread::Ticket {
+            number: self.number,
+            window: self.popup,
+            receiver: self.receiver,
+            sender: self.sender.load(Ordering::Acquire),
+        }
+    }
+}
+
+#[cfg(test)]
+impl Drop for Answering {
+    fn drop(&mut self) {
+        LIVE_REQUESTS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+#[cfg(test)]
+/// Tests: how many helper requests ([`Answering`]) are alive.
+pub(super) static LIVE_REQUESTS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
 /// Clears the flag of a helper however it ends.
-struct Done(Arc<Answering>);
+struct Done(Arc<AtomicBool>);
 
 impl Drop for Done {
     fn drop(&mut self) {
-        self.0.busy.store(false, Ordering::Release);
+        self.0.store(false, Ordering::Release);
     }
+}
+
+#[cfg(test)]
+type BeforeQuery = Box<dyn FnOnce(u64, HWND) + Send>;
+
+#[cfg(test)]
+/// Tests: run on the helper's thread before its first question, with the
+/// request's number and the popup it asks.
+pub(super) static BEFORE_FIRST_QUERY: Mutex<Option<BeforeQuery>> = Mutex::new(None);
+
+#[cfg(test)]
+/// Tests: whether the open menu has a helper's request.
+pub(super) fn has_helper_request(shared: &Shared) -> bool {
+    let menus = shared.drawn_menus.borrow();
+    menus.open.as_ref().is_some_and(|o| o.answering.is_some())
 }
 
 pub(super) fn query_message() -> u32 {
@@ -2569,15 +2630,28 @@ pub(super) fn query_message() -> u32 {
     private_message(&ID, w!("Aluminium.MenuQuery"))
 }
 
-fn press_keys(popup: HWND, thread: u32, answering: &Answering) {
+fn press_keys(thread: u32, answering: &Answering) {
     use std::time::{Duration, Instant};
     use windows::Win32::UI::WindowsAndMessaging::{GetGUIThreadInfo, SendMessageW, GUITHREADINFO};
+    // SAFETY: a plain query.
+    let me = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
+    answering.sender.store(me, Ordering::Release);
+    let popup = HWND(answering.popup as *mut _);
+    #[cfg(test)]
+    if let Some(before) = BEFORE_FIRST_QUERY
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+    {
+        before(answering.number, popup);
+    }
     let deadline = Instant::now() + Duration::from_secs(10);
     let ask = || {
-        let id = WPARAM(answering.id as usize);
+        let (number, sender) = (WPARAM(answering.number as usize), LPARAM(me as isize));
         // SAFETY: plain data in, a number out: 1 when the menu answered
         // (into `answering.reply`), 0 from a window or menu that is gone.
-        let there = unsafe { SendMessageW(popup, query_message(), Some(id), None).0 == 1 };
+        let there =
+            unsafe { SendMessageW(popup, query_message(), Some(number), Some(sender)).0 == 1 };
         let reply = answering.reply.lock().unwrap_or_else(|e| e.into_inner());
         there.then_some(*reply).flatten()
     };
@@ -2607,22 +2681,23 @@ fn press_keys(popup: HWND, thread: u32, answering: &Answering) {
     }
 }
 
-/// [`query_message`] from a test driver's helper: answer into its
-/// [`Answering`]. Nothing of the message is used but its `WPARAM`, compared
-/// with the helper's id; a message that names no helper of this menu, or
-/// that was not sent from another thread (posted, or from this one), gets
-/// 0 and changes nothing. (Windows does not tell which thread sent it.)
-fn next_key(shared: &Shared, wparam: WPARAM) -> LRESULT {
-    use windows::Win32::UI::WindowsAndMessaging::{InSendMessageEx, ISMEX_SEND};
-    // SAFETY: a plain query about the message being handled.
-    let sent = unsafe { InSendMessageEx(None) } & ISMEX_SEND != 0;
+/// [`query_message`] at `hwnd` from a test driver's helper: answer into
+/// its [`Answering`]. Only a delivery the open menu's request accepts
+/// ([`super::ui_thread::accepts`]: its number, sent by the helper's thread
+/// of this process, to the opening's first popup, on this thread) gets an
+/// answer; any other gets 0 and changes nothing. A request ends with its
+/// opening, so a number from an earlier one is no longer anybody's.
+fn next_key(shared: &Shared, hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    use super::ui_thread::{accepts, own_process, turned_away, Delivery};
+    let delivery = Delivery::current(hwnd, wparam, lparam);
     let menus = shared.drawn_menus.borrow();
-    let (Some(open), Some(answering)) = (menus.open.as_ref(), menus.answering.as_ref()) else {
+    let Some((open, answering)) = menus.open.as_ref().and_then(|open| {
+        let answering = open.answering.as_ref()?;
+        accepts(&answering.ticket(), &delivery, own_process()).then_some((open, answering))
+    }) else {
+        turned_away();
         return LRESULT(0);
     };
-    if !sent || wparam.0 as u64 != answering.id || !answering.busy.load(Ordering::Acquire) {
-        return LRESULT(0);
-    }
     let key = key_towards(open, &answering.path).0;
     *answering.reply.lock().unwrap_or_else(|e| e.into_inner()) = Some((key, open.keys));
     LRESULT(1)
