@@ -147,10 +147,6 @@ pub(crate) struct Interaction {
     /// changed it is sent (`UiCore::settle_widths`); 0 while it is hidden.
     /// Used by `NavigationSplit`'s panes.
     pub shown_width: Option<crate::reactive::Signal<f32>>,
-    /// The element's `AccessibilityHelp` is its value in words (a date
-    /// picker's group): a field adds its own help after it, rather than
-    /// leaving its out.
-    pub help_is_value: bool,
 }
 
 /// A web view's navigation policy: `true` allows.
@@ -267,12 +263,20 @@ pub(crate) struct ScopedView {
     /// reuse a node); `None` creates one.
     pub scope: Option<crate::reactive::Scope>,
     /// The control this view builds, when it is a control resolved at
-    /// mount (a themed or native control: `controls::dispatch`): its
-    /// element kind and the width the app gave it, so a container can lay
-    /// it out by kind before it is built (a stacked form stretches a text
-    /// entry). A `Surface` is a date or time picker's field: a text entry
-    /// whose parts keep their width.
-    pub control: Option<(ElementKind, crate::style::Dim)>,
+    /// mount (a themed or native control: `controls::dispatch`): what it is
+    /// and the width the app gave it, so a container can lay it out by kind
+    /// before it is built (a stacked form stretches a text entry).
+    pub control: Option<(ScopedControl, crate::style::Dim)>,
+}
+
+/// What a [`ScopedView`] says it builds.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum ScopedControl {
+    /// A control of this kind.
+    Kind(ElementKind),
+    /// A date or time picker's field: a text entry to a form, whose parts
+    /// keep their width.
+    DateField,
 }
 
 pub(crate) struct KeyedView {

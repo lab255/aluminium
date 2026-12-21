@@ -95,6 +95,10 @@ struct Month {
     /// The day in the first cell: the start of `first`'s week.
     start: Memo<Date>,
     today: Memo<Date>,
+    /// Set as the user points at a day, to read the clock again.
+    looked: Signal<()>,
+    /// The user asks for more contrast, or the theme does.
+    high: Memo<bool>,
     chosen: Memo<Option<Date>>,
     limits: Memo<Limits>,
     /// The cell the keyboard focus is on.
@@ -121,10 +125,14 @@ fn build(p: &Rc<Picker>, popup: bool) -> View {
     });
     let q = p.clone();
     let start = memo(move || week_start(first.get(), q.locale.with(|l| l.first_weekday)));
+    // Read again with each key, click and move of the pointer over a day:
+    // a calendar in a page outlives midnight. Not by a timer, which would
+    // keep an app with a calendar in it from ever being idle.
+    let looked = signal(());
+    let q = p.clone();
     let today = memo(move || {
-        // Read again with each month shown: a calendar in a page outlives
-        // midnight.
-        first.get();
+        q.cursor.get();
+        looked.get();
         now().date
     });
     let q = p.clone();
@@ -135,6 +143,14 @@ fn build(p: &Rc<Picker>, popup: bool) -> View {
         first,
         start,
         today,
+        looked,
+        high: {
+            let theme = p.theme.clone();
+            memo(move || {
+                let increase = theme.increase_contrast();
+                theme.with(|t| t.resolves_high(increase))
+            })
+        },
         chosen,
         limits: memo(move || limits()),
         focused: signal(None),
@@ -287,16 +303,28 @@ fn index_of(date: Date, start: Date) -> Option<usize> {
 }
 
 impl Month {
+    /// Focus the cursor's day. Queued as the calendar opens, so the
+    /// calendar and its picker may be gone by now.
     fn focus_cursor(&self) {
-        let index = untrack(|| index_of(self.p.cursor.get(), self.start.get()));
+        let (cursor, start) = untrack(|| (self.p.cursor.try_get(), self.start.try_get()));
+        let index = cursor
+            .zip(start)
+            .and_then(|(cursor, start)| index_of(cursor, start));
         if let Some(handle) = index.and_then(|i| self.cells.get(i)) {
             handle.focus();
         }
     }
 
-    /// Move the cursor to `to`, where the calendar goes that far.
+    /// Move the cursor to `to`, where the calendar goes that far. From a
+    /// year the app set beyond it, to the nearest day it has.
     fn go(&self, to: Option<Date>) {
-        if let Some(to) = to.filter(|d| (YEARS.0..=YEARS.1).contains(&d.year)) {
+        let within = |d: &Date| (YEARS.0..=YEARS.1).contains(&d.year);
+        let to = match self.p.cursor.get_untracked() {
+            at if within(&at) => to.filter(within),
+            at if at.year < YEARS.0 => Date::new(YEARS.0, 1, 1).ok(),
+            _ => Date::new(YEARS.1, 12, 31).ok(),
+        };
+        if let Some(to) = to {
             self.p.cursor.set(to);
         }
     }
@@ -448,7 +476,7 @@ fn week_number(month: &Rc<Month>, week: usize) -> Text {
 /// The day in cell `index`.
 fn day(month: &Rc<Month>, side: Memo<f32>, number: Memo<f32>, index: usize) -> Surface {
     let p = &month.p;
-    let (start, first) = (month.start, month.first);
+    let (start, first, looked) = (month.start, month.first, month.looked);
     // `None` past the last day there is.
     let date = memo(move || start.get().add_days(index as i64));
     let look = {
@@ -509,7 +537,10 @@ fn day(month: &Rc<Month>, side: Memo<f32>, number: Memo<f32>, index: usize) -> S
         .align(Align::Center)
         .justify(Justify::Center)
         .focus_handle(&handle)
-        .on_hover(move |hovered| hover.hover(hovered, &None))
+        .on_hover(move |hovered| {
+            looked.set(());
+            hover.hover(hovered, &None)
+        })
         .on_focus(move |focused| {
             focus.focus(focused, &None);
             let at = on_focus.focused;
@@ -550,7 +581,8 @@ fn day(month: &Rc<Month>, side: Memo<f32>, number: Memo<f32>, index: usize) -> S
                 on_click.focus_cursor();
             }
         })
-        .child(text);
+        .child(text)
+        .child(struck_out(month, look, painter.clone()));
     let el = surface.el_mut();
     painter.paint(el, false);
     let paint = painter.clone();
@@ -577,8 +609,12 @@ fn day(month: &Rc<Month>, side: Memo<f32>, number: Memo<f32>, index: usize) -> S
             false => paint.style().border_width.map_or(0.0, |w| w.resolve(t)),
         })
     });
+    // A day that cannot be chosen is disabled to assistive technology, and
+    // the focus still passes over it.
     let q = p.clone();
-    el.push_dynamic(Prop::Enabled, move || q.machine.is_enabled());
+    el.push_dynamic(Prop::Enabled, move || {
+        q.machine.is_enabled() && look.get().available
+    });
     // One of the days is a Tab stop: the cursor's.
     let q = p.clone();
     el.push_dynamic(Prop::Focusable, move || {
@@ -615,6 +651,41 @@ fn day(month: &Rc<Month>, side: Memo<f32>, number: Memo<f32>, index: usize) -> S
     }));
     surface
 }
+
+/// The line through a day that cannot be chosen, while the user asks for
+/// more contrast: its colour alone would say so otherwise. Nothing is built
+/// for it until then.
+fn struck_out(month: &Rc<Month>, look: Memo<Look>, painter: Painter) -> View {
+    let (p, high) = (month.p.clone(), month.high);
+    let line = Dyn::new(move || {
+        if !high.get() {
+            return Column::new().into();
+        }
+        let (q, paint) = (p.clone(), painter.clone());
+        let mut line = Surface::new()
+            .focusable(false)
+            .a11y_hidden(true)
+            .hidden(move || look.get().available);
+        let el = line.el_mut();
+        el.handlers.polish_tag = Some(STRUCK_OUT);
+        crate::theme::push_dynamic_color_prop(el, move || paint.foreground(), Prop::Background);
+        el.interaction.restyle = Some(Rc::new(move |style: &mut Style| {
+            style.width = Dim::Px((q.digits_width(2, TextRole::Body) + q.label_chrome()).ceil());
+            style.height = Dim::Px(q.theme.with(|t| t.metrics.get(MetricToken::FocusRingWidth)));
+        }));
+        line.into()
+    });
+    // Over the number, in the middle of the day.
+    let mut over = Column::new()
+        .align(Align::Center)
+        .justify(Justify::Center)
+        .child(line);
+    over.el_mut().style.absolute = Some([Some(0.0); 4]);
+    over.into()
+}
+
+/// Tags the line of [`struck_out`].
+pub(super) const STRUCK_OUT: &str = "calendar.struck-out";
 
 /// The width of a day's number's label in a day `side` wide. It keeps
 /// inside the day's outline: a Win32 label is a window of its own, and would

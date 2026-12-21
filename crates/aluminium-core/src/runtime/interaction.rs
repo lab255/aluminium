@@ -30,8 +30,6 @@ pub(super) fn attach(
         // Taken by `attach_style_tokens`.
         restyle: _,
         shown_width,
-        // Read by `components::content::slot`, before the mount.
-        help_is_value: _,
     } = interaction;
     {
         // A reused node may have published to its previous element's.

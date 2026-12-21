@@ -16,7 +16,7 @@ use crate::protocol::{
 };
 use crate::reactive::{signal, Signal};
 use crate::theme::{Platform, Theme, ThemeScope};
-use crate::view::{Button, Column, FocusHandle};
+use crate::view::{Button, Column, FocusHandle, Text};
 
 fn date(s: &str) -> Date {
     s.parse().unwrap()
@@ -37,6 +37,8 @@ struct System {
     platform: Platform,
     now: Rc<Cell<DateTime>>,
     locale: Rc<RefCell<CalendarLocale>>,
+    /// How often the locale was read.
+    reads: Rc<Cell<u32>>,
     body: f32,
     /// What a label adds to its text's width.
     label: f32,
@@ -48,6 +50,7 @@ impl Default for System {
             platform: Platform::MacOS,
             now: Rc::new(Cell::new(at("2026-12-21T10:30:00"))),
             locale: Rc::default(),
+            reads: Rc::default(),
             body: DefaultMetrics.body_font().size,
             label: 4.0,
         }
@@ -82,6 +85,7 @@ impl PlatformMetrics for System {
         self.now.get()
     }
     fn calendar_locale(&self) -> CalendarLocale {
+        self.reads.set(self.reads.get() + 1);
         self.locale.borrow().clone()
     }
 }
@@ -141,6 +145,21 @@ impl T {
         }
         found.sort_by(|a, b| (a.0, a.1).partial_cmp(&(b.0, b.1)).unwrap());
         let texts: Vec<String> = found.into_iter().map(|f| f.2).collect();
+        texts.join(" ")
+    }
+
+    /// Every text in the picker `id`, in reading order.
+    fn reads(&self, id: &str) -> String {
+        let group = self.ui.absolute_frame(self.id(id));
+        let labels = self.ui.widgets.iter();
+        let mut found: Vec<(f32, String)> = labels
+            .filter(|(_, w)| w.kind == WidgetKind::Label)
+            .map(|(id, w)| (self.ui.absolute_frame(*id), w.text.clone()))
+            .filter(|(f, _)| f.y >= group.y && f.y < group.y + group.height)
+            .map(|(f, text)| (f.x, text))
+            .collect();
+        found.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let texts: Vec<String> = found.into_iter().map(|f| f.1).collect();
         texts.join(" ")
     }
 
@@ -211,6 +230,15 @@ impl T {
             .a11y_help
             .clone()
             .unwrap_or_default()
+    }
+
+    /// The value the group `id` says it has.
+    fn value(&self, id: &str) -> String {
+        self.ui.widget(self.id(id)).text.clone()
+    }
+
+    fn enabled(&self, id: &str) -> bool {
+        self.ui.widget(self.id(id)).enabled
     }
 
     fn name(&self, id: &str) -> String {
@@ -681,6 +709,9 @@ fn an_unavailable_day_cannot_be_chosen() {
         "due.2026-12-19",
         "the keyboard may pass over it"
     );
+    // To assistive technology it is disabled, and its neighbour is not.
+    assert!(!t.enabled("due.2026-12-19"));
+    assert!(t.enabled("due.2026-12-18"));
     t.press(Key::Enter);
     t.press(Key::Space);
     assert!(t.open());
@@ -913,6 +944,62 @@ fn an_empty_pickers_title_and_first_value_follow_its_options() {
     t.click("due.clear");
     assert_eq!(value.get(), None);
     assert_eq!(t.focused(), "due.empty");
+}
+
+/// With no day it can take within a year of today, an empty picker opens
+/// its calendar with nothing chosen: the user finds one there.
+#[test]
+fn an_empty_picker_with_no_day_near_opens_its_calendar() {
+    let far = "2027-12-23";
+    let blocked = || {
+        let today = date("2026-12-21");
+        let days = (0..=366).filter_map(|n| today.add_days(n));
+        DisabledDays::Dates(days.collect())
+    };
+    for (style, commit) in [
+        (DatePickerStyle::Field, DateCommit::OnChange),
+        (DatePickerStyle::Field, DateCommit::OnEnd),
+        (DatePickerStyle::Calendar, DateCommit::OnChange),
+        (DatePickerStyle::Calendar, DateCommit::OnEnd),
+    ] {
+        let told = Rc::new(Cell::new(0));
+        let tell = told.clone();
+        let (mut t, due) = optional(move |p| {
+            let tell = tell.clone();
+            p.style(style)
+                .commit(commit)
+                .from(date("2026-12-21"))
+                .disabled_days(blocked())
+                .on_change(move |_| tell.set(tell.get() + 1))
+        });
+        let case = format!("{style:?}, {commit:?}");
+        t.click("due.empty");
+        assert!(t.open(), "{case}");
+        assert_eq!(due.get(), None);
+        assert_eq!(t.focused(), "due.2026-12-21", "{case}");
+        assert!(!t.selected("due.2026-12-21"), "nothing is chosen");
+        // Escape leaves it as it was, on the button.
+        t.press(Key::Escape);
+        assert!(!t.open());
+        assert_eq!(due.get(), None, "{case}");
+        assert_eq!(t.focused(), "due.empty", "{case}");
+        assert_eq!(told.get(), 0);
+        t.click("due.empty");
+        t.press_with(Key::PageDown, Modifiers::SHIFT);
+        t.click("due.2027-12-22");
+        assert_eq!(due.get(), None, "{case}");
+        t.click(&format!("due.{far}"));
+        assert_eq!(due.get(), Some(date(far)), "{case}");
+        assert_eq!(told.get(), 1, "{case}");
+        assert!(!t.has("due.empty"));
+        let first = match style {
+            DatePickerStyle::Calendar => format!("due.{far}"),
+            _ => "due.year".to_owned(),
+        };
+        assert_eq!(t.focused(), first, "{case}");
+        t.click_at(2.0, 2.0);
+        assert_eq!(told.get(), 1, "{case}");
+    }
 }
 
 #[test]
@@ -1198,6 +1285,437 @@ fn disabling_or_hiding_closes_the_calendar_without_a_choice() {
     }
 }
 
+/// What the user can no longer see or use takes no choice, whatever around
+/// the picker was hidden, disabled or removed.
+#[test]
+fn a_calendar_closes_with_whatever_holds_its_picker() {
+    use crate::components::content::{Form, Section};
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Off {
+        Hidden,
+        Disabled,
+        Removed,
+    }
+    for off in [Off::Hidden, Off::Disabled, Off::Removed] {
+        for commit in [DateCommit::OnChange, DateCommit::OnEnd] {
+            let slot = Rc::new(Cell::new(None));
+            let s = slot.clone();
+            let mut t = T::new(move || {
+                let due = signal(date("2026-12-15"));
+                let on = signal(true);
+                s.set(Some((due, on)));
+                let picker = move || {
+                    DatePicker::new(due)
+                        .commit(commit)
+                        .closes_on_choice(false)
+                        .test_id("due")
+                };
+                let held: View = match off {
+                    Off::Hidden => Column::new()
+                        .hidden(move || !on.get())
+                        .child(Column::new().child(picker()))
+                        .into(),
+                    Off::Disabled => Form::new()
+                        .section(Section::new("").enabled(on).row(Field::new("Due", picker)))
+                        .into(),
+                    Off::Removed => crate::view::show(
+                        move || on.get(),
+                        move || Column::new().child(picker()).into(),
+                    ),
+                };
+                Column::new()
+                    .padding(20.0)
+                    .child(Button::new("Before").test_id("before"))
+                    .child(held)
+                    .into()
+            });
+            let (due, on): (Signal<Date>, Signal<bool>) = slot.get().unwrap();
+            t.ui.resize(t.window, 600.0, 600.0);
+            t.click("due.day");
+            t.type_keys("17");
+            t.click("due.open");
+            t.press(Key::ArrowRight);
+            if commit == DateCommit::OnEnd {
+                // Chosen, and not written yet.
+                t.press(Key::Enter);
+            }
+            let kept = due.get();
+            let (x, y) = t.centre("due.2026-12-22");
+            on.set(false);
+            t.settle();
+            assert!(!t.open(), "{off:?}, {commit:?}");
+            t.click_at(x, y);
+            assert_eq!(due.get(), kept, "{off:?}, {commit:?}");
+            assert!(t.ui.focused().is_none_or(|id| !t.ui.is_hidden(id)));
+            on.set(true);
+            t.settle();
+            t.click("before");
+            assert_eq!(due.get(), kept, "{off:?}, {commit:?}");
+            assert_eq!(t.value("due"), CalendarLocale::default().long_date(kept));
+        }
+    }
+}
+
+/// The app answers the value that opening the calendar settles by taking
+/// the picker away in one of three ways: what the opening queued finds
+/// nothing, and does nothing.
+#[test]
+fn an_app_can_take_the_picker_away_as_its_calendar_opens() {
+    for way in 0..3 {
+        let mut t = T::new(move || {
+            let due = signal(date("2026-12-15"));
+            let on = signal(true);
+            let picker = move || -> View {
+                let p = DatePicker::new(due)
+                    .until(date("2026-12-16"))
+                    .on_change(move |at| {
+                        if at == Some(date("2026-12-16")) {
+                            on.set(false);
+                        }
+                    })
+                    .test_id("due");
+                match way {
+                    0 => p.enabled(on).into(),
+                    1 => p.hidden(move || !on.get()).into(),
+                    _ => p.into(),
+                }
+            };
+            Column::new()
+                .padding(20.0)
+                .child(Text::dynamic(move || due.get().to_string()))
+                .child(crate::view::show(move || way < 2 || on.get(), picker))
+                .into()
+        });
+        t.click("due.day");
+        t.type_keys("18");
+        t.press_with(Key::ArrowDown, Modifiers::ALT);
+        assert!(!t.open(), "{way}");
+        assert!(t.ui.texts().contains(&"2026-12-16".to_owned()), "{way}");
+    }
+}
+
+/// A value the user chose while it was allowed, and that is not by the time
+/// it would be written, is dropped: the app keeps the one it has, and none
+/// near it is chosen for the user.
+#[test]
+fn a_choice_that_is_no_longer_allowed_is_dropped() {
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Forbid {
+        /// The last day is before it.
+        Until,
+        /// It is unavailable.
+        Day,
+    }
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum End {
+        Escape,
+        Outside,
+        Return,
+        TabAway,
+    }
+    for forbid in [Forbid::Until, Forbid::Day] {
+        for chosen in [false, true] {
+            for end in [End::Escape, End::Outside, End::Return, End::TabAway] {
+                let slot = Rc::new(Cell::new(None));
+                let s = slot.clone();
+                let told = Rc::new(Cell::new(0));
+                let tell = told.clone();
+                let (mut t, due) = due(move |p| {
+                    let late = signal(false);
+                    s.set(Some(late));
+                    let tell = tell.clone();
+                    p.commit(DateCommit::OnEnd)
+                        .closes_on_choice(false)
+                        .on_change(move |_| tell.set(tell.get() + 1))
+                        .until(move || match late.get() && forbid == Forbid::Until {
+                            true => date("2026-12-16"),
+                            false => date("2026-12-31"),
+                        })
+                        .disabled_days(move || match late.get() && forbid == Forbid::Day {
+                            true => DisabledDays::Dates(vec![date("2026-12-18")]),
+                            false => DisabledDays::default(),
+                        })
+                });
+                let late: Signal<bool> = slot.get().unwrap();
+                let popup = matches!(end, End::Escape | End::Outside);
+                t.click("due.day");
+                if chosen && popup {
+                    t.click("due.open");
+                    t.click("due.2026-12-18");
+                } else {
+                    t.type_keys("18");
+                    if popup {
+                        t.press_with(Key::ArrowDown, Modifiers::ALT);
+                    }
+                }
+                assert_eq!(t.open(), popup);
+                late.set(true);
+                t.settle();
+                match end {
+                    End::Escape => t.press(Key::Escape),
+                    End::Outside => t.click_at(2.0, 2.0),
+                    End::Return => t.press(Key::Enter),
+                    End::TabAway => t.click("after"),
+                }
+                let case = format!("{forbid:?}, chosen {chosen}, {end:?}");
+                assert!(!t.open(), "{case}");
+                assert_eq!(due.get(), date("2026-12-15"), "{case}");
+                assert_eq!(t.field("due"), "2026 12 15", "{case}");
+                assert_eq!(told.get(), 0, "{case}");
+            }
+        }
+    }
+}
+
+/// The focus goes back to the part it came from by what it is, not by the
+/// widget: another locale builds the segments again.
+#[test]
+fn the_focus_returns_to_its_part_in_another_locale() {
+    let system = System::default();
+    *system.locale.borrow_mut() = us();
+    let change = |t: &mut T, to: CalendarLocale| {
+        *system.locale.borrow_mut() = to;
+        t.ui.deliver(Event::EnvironmentChanged(Environment::default()));
+        t.settle();
+    };
+    let (mut t, due) = due_on(system.clone(), |p| p);
+    t.click("due.month");
+    t.press_with(Key::ArrowDown, Modifiers::ALT);
+    change(&mut t, german());
+    t.press(Key::Escape);
+    assert_eq!(t.focused(), "due.month");
+    t.press(Key::ArrowDown);
+    assert_eq!(due.get(), date("2026-11-15"));
+    // The button is built again too.
+    t.click("due.open");
+    change(&mut t, us());
+    t.press(Key::Escape);
+    assert_eq!(t.focused(), "due.open");
+    // A part the new locale does not have: the first it does.
+    let v = Rc::new(Cell::new(None));
+    let s = v.clone();
+    let mut t = T::on(system.clone(), move || {
+        let at = signal(at("2026-12-15T21:30:00"));
+        s.set(Some(at));
+        DateTimePicker::new(at).test_id("due").into()
+    });
+    t.click("due.period");
+    t.press_with(Key::ArrowDown, Modifiers::ALT);
+    change(&mut t, german());
+    t.press(Key::Escape);
+    assert_eq!(t.focused(), "due.day");
+}
+
+/// Any date the type holds can be shown, stepped and left for one there is.
+#[test]
+fn an_app_can_set_the_first_and_last_dates_there_are() {
+    for (year, nearest, day) in [
+        (i32::MAX, "9999", "9999-12-31"),
+        (i32::MIN, "0001", "0001-01-01"),
+    ] {
+        for (key, part) in [
+            (Key::ArrowUp, "due.year"),
+            (Key::ArrowDown, "due.year"),
+            (Key::ArrowUp, "due.day"),
+        ] {
+            let (mut t, due) = due(|p| p);
+            due.set(Date::new(year, 1, 1).unwrap());
+            t.settle();
+            t.click(part);
+            t.press(key);
+            if part == "due.year" {
+                assert_eq!(t.shows("due.year"), nearest);
+                assert_eq!(due.get().to_string(), format!("{nearest}-01-01"));
+            }
+        }
+        // In the calendar any key goes to the nearest day it has.
+        for key in [Key::ArrowLeft, Key::ArrowRight, Key::PageUp, Key::PageDown] {
+            let (mut t, due) = due(|p| p.week_numbers(true));
+            due.set(Date::new(year, 1, 1).unwrap());
+            t.settle();
+            t.click("due.open");
+            t.press(key);
+            assert_eq!(t.focused(), format!("due.{day}"));
+            t.press(Key::Enter);
+            assert_eq!(due.get(), date(day));
+        }
+    }
+}
+
+/// A user's own format, whichever way it puts the parts: what is typed in
+/// the order shown is the date shown.
+#[test]
+fn typing_follows_the_systems_whole_pattern() {
+    for (pattern, typed, texts) in [
+        ("yyyy/dd/MM", "20260603", "2026 / 06 / 03"),
+        ("dd-yyyy-MM", "06202603", "06 - 2026 - 03"),
+        ("MM.yyyy.dd", "03202606", "03 . 2026 . 06"),
+        ("y年M月d日", "20260306", "2026 年 03 月 06 日"),
+    ] {
+        let system = System::default();
+        let locale = CalendarLocale::default().with_short_date(pattern);
+        *system.locale.borrow_mut() = locale;
+        let (mut t, due) = due_on(system, |p| p);
+        let first = match pattern.as_bytes()[0] {
+            b'y' => "due.year",
+            b'd' => "due.day",
+            _ => "due.month",
+        };
+        t.click(first);
+        t.type_keys(typed);
+        t.press(Key::Enter);
+        assert_eq!(due.get(), date("2026-03-06"), "{pattern}");
+        assert_eq!(t.reads("due"), texts, "{pattern}");
+    }
+    for (pattern, typed, texts) in [
+        ("a h.mm", "p0215", "PM 02 . 15"),
+        ("h:mm a", "0215p", "02 : 15 PM"),
+        ("HH 'h' mm", "1415", "14 h 15"),
+    ] {
+        let system = System::default();
+        *system.locale.borrow_mut() = CalendarLocale::default().with_time(pattern);
+        let slot = Rc::new(Cell::new(None));
+        let s = slot.clone();
+        let mut t = T::on(system, move || {
+            let v = signal(time("09:30:00"));
+            s.set(Some(v));
+            TimePicker::new(v).test_id("at").into()
+        });
+        t.click(if typed.starts_with('p') {
+            "at.period"
+        } else {
+            "at.hour"
+        });
+        for c in typed.chars() {
+            t.press(Key::Character(c));
+            if c == 'p' {
+                t.press(Key::ArrowRight);
+            }
+        }
+        t.press(Key::Enter);
+        let v: Signal<Time> = slot.get().unwrap();
+        assert_eq!(v.get(), time("14:15:00"), "{pattern}");
+        assert_eq!(t.reads("at"), texts, "{pattern}");
+    }
+}
+
+/// Today moves on at midnight, in an open calendar too.
+#[test]
+fn today_is_the_day_it_is_now() {
+    let system = System::default();
+    let now = system.now.clone();
+    let (mut t, due) = due_on(system, |p| p);
+    due.set(date("2026-12-21"));
+    t.settle();
+    t.click("due.open");
+    assert_eq!(t.help("due.2026-12-21"), "Today");
+    now.set(at("2026-12-22T00:00:01"));
+    t.press(Key::ArrowRight);
+    assert_eq!(t.help("due.2026-12-22"), "Today");
+    assert_eq!(t.help("due.2026-12-21"), "");
+    now.set(at("2026-12-23T00:00:01"));
+    t.ui.hover(t.id("due.2026-12-26"), true);
+    t.settle();
+    assert_eq!(
+        t.help("due.2026-12-23"),
+        "Today",
+        "and as the pointer moves"
+    );
+}
+
+/// While the user asks for more contrast, a day that cannot be chosen is
+/// struck out: its colour is not all that says so.
+#[test]
+fn an_unavailable_day_is_struck_out_in_high_contrast() {
+    let (mut t, _) = due(|p| p.until(date("2026-12-20")));
+    t.click("due.open");
+    let struck = |t: &T, id: &str| {
+        let day = t.id(id);
+        let inside = t.ui.native_children(NativeParent::SurfaceContent(day));
+        let line = inside
+            .iter()
+            .find(|c| t.ui.widget(**c).kind == WidgetKind::Surface);
+        line.filter(|c| !t.ui.is_hidden(**c)).copied()
+    };
+    assert_eq!(struck(&t, "due.2026-12-21"), None);
+    let days = t.days();
+    t.ui.set_environment(Environment {
+        increase_contrast: true,
+        ..Environment::default()
+    });
+    t.settle();
+    assert_eq!(t.days(), days, "the same widgets");
+    assert_eq!(struck(&t, "due.2026-12-20"), None);
+    let line = struck(&t, "due.2026-12-21").expect("a line");
+    let (day, number) = (t.id("due.2026-12-21"), {
+        let day = t.id("due.2026-12-21");
+        t.ui.native_children(NativeParent::SurfaceContent(day))[0]
+    });
+    let (f, d) = (t.ui.absolute_frame(line), t.ui.absolute_frame(day));
+    let middle = |f: crate::protocol::Rect| (f.x + f.width / 2.0, f.y + f.height / 2.0);
+    let ((x, y), (dx, dy)) = (middle(f), middle(d));
+    assert!(
+        (x - dx).abs() <= 1.0 && (y - dy).abs() <= 1.0,
+        "{f:?} in {d:?}"
+    );
+    assert!(f.width >= d.width / 3.0 && f.height >= 1.0);
+    assert_eq!(
+        t.ui.widget(line).background,
+        t.ui.widget(number).text_color,
+        "in the number's own colour"
+    );
+    // Another month, and back to less.
+    t.press(Key::PageUp);
+    assert_eq!(struck(&t, "due.2026-11-21"), None);
+    t.ui.set_environment(Environment::default());
+    t.settle();
+    t.press(Key::PageDown);
+    assert_eq!(struck(&t, "due.2026-12-21"), None);
+}
+
+/// The locale is read while a picker that follows it is mounted, and not
+/// otherwise.
+#[test]
+fn the_locale_is_read_only_for_a_mounted_picker() {
+    let system = System::default();
+    let reads = system.reads.clone();
+    let report = |t: &mut T| {
+        t.ui.deliver(Event::EnvironmentChanged(Environment::default()));
+        t.settle();
+    };
+    let slot = Rc::new(Cell::new(None));
+    let s = slot.clone();
+    let mut t = T::on(system.clone(), move || {
+        let shown = signal(false);
+        s.set(Some(shown));
+        let due = signal(date("2026-12-15"));
+        Column::new()
+            .child(DatePicker::new(due).locale(us()).test_id("own"))
+            .child(crate::view::show(
+                move || shown.get(),
+                move || DatePicker::new(due).test_id("due").into(),
+            ))
+            .into()
+    });
+    let shown: Signal<bool> = slot.get().unwrap();
+    report(&mut t);
+    assert_eq!(reads.get(), 0);
+    shown.set(true);
+    t.settle();
+    assert_eq!(reads.get(), 1);
+    report(&mut t);
+    assert_eq!(reads.get(), 2);
+    shown.set(false);
+    t.settle();
+    report(&mut t);
+    assert_eq!(reads.get(), 2);
+    // Read again when one is mounted again.
+    *system.locale.borrow_mut() = german();
+    shown.set(true);
+    t.settle();
+    assert_eq!(t.field("due"), "15 12 2026");
+}
+
 #[test]
 fn a_calendar_goes_with_its_picker() {
     let slot = Rc::new(Cell::new(None));
@@ -1328,10 +1846,11 @@ fn a_field_names_the_picker_and_says_its_value() {
             .into()
     });
     assert_eq!(t.name("due"), "Due");
-    assert_eq!(t.help("due"), "15 December 2026. When it is needed");
+    assert_eq!(t.help("due"), "When it is needed");
+    assert_eq!(t.value("due"), "15 December 2026");
     let tree = t.ui.a11y_tree();
     for line in [
-        r#"group "Due" id="due" help="15 December 2026. When it is needed""#,
+        r#"group "Due" id="due" value="15 December 2026" help="When it is needed""#,
         r#"spin-button "Year" id="due.year" value=2026 help="2026""#,
         r#"spin-button "Month" id="due.month" value=12 help="December""#,
         r#"spin-button "Day" id="due.day" value=15 help="15""#,
@@ -1862,7 +2381,8 @@ fn a_field_in_error_paints_its_chrome() {
     assert_ne!(border(&t), Some(DANGER));
     slot.get().unwrap().set(true);
     t.settle();
-    assert_eq!(t.help("due"), "15 December 2026. Too late");
+    assert_eq!(t.help("due"), "Too late");
+    assert_eq!(t.value("due"), "15 December 2026");
     assert_eq!(border(&t), Some(DANGER));
     // The focus ring goes over it.
     t.click("due.day");
@@ -1903,5 +2423,194 @@ fn an_apps_focus_handle_reaches_the_first_segment_or_day() {
                 .into()
         });
         assert_eq!(t.focused(), first);
+    }
+}
+
+/// Picker fields in one form, in two side by side and in a dialog: every
+/// part's place is the one a window opened at that width gives it, and is
+/// in the window, whichever widths came before.
+#[test]
+fn a_picker_in_a_form_is_the_same_however_the_window_got_its_width_on_macos() {
+    form_sweep(Platform::MacOS);
+}
+
+#[test]
+fn a_picker_in_a_form_is_the_same_however_the_window_got_its_width_on_windows() {
+    form_sweep(Platform::Windows);
+}
+
+#[test]
+fn a_picker_in_a_form_is_the_same_however_the_window_got_its_width_on_linux() {
+    form_sweep(Platform::Linux);
+}
+
+fn form_sweep(platform: Platform) {
+    use crate::components::content::{Form, Section};
+    use crate::components::shell::{AlertAction, Dialog};
+    use crate::theme::FormStyle;
+    use crate::view::Row;
+    const PARTS: [&str; 10] = [
+        "", ".year", ".month", ".day", ".hour", ".minute", ".second", ".period", ".clear", ".open",
+    ];
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Case {
+        One(FormStyle),
+        Two(FormStyle, FormStyle),
+        Dialog(FormStyle),
+    }
+    fn form(style: FormStyle, id: &'static str) -> Form {
+        let v = signal(at("2026-09-30T22:45:00"));
+        let field = Field::new("Starts", move || {
+            DateTimePicker::new(v).seconds(true).test_id(id)
+        });
+        Form::new()
+            .style(style)
+            .section(Section::new("When").row(field))
+    }
+    fn grows(form: Form) -> Column {
+        Column::new()
+            .align(crate::style::Align::Stretch)
+            .grow()
+            .child(form)
+    }
+    use FormStyle::{Columns, Grouped, Stacked};
+    let cases = [
+        Case::One(Grouped),
+        Case::One(Columns),
+        Case::One(Stacked),
+        Case::Two(Columns, Stacked),
+        Case::Two(Grouped, Columns),
+        Case::Two(Stacked, Grouped),
+        Case::Dialog(Grouped),
+        Case::Dialog(Columns),
+        Case::Dialog(Stacked),
+    ];
+    let mut bad = Vec::new();
+    for large_text in [false, true] {
+        let system = System {
+            platform,
+            label: if platform == Platform::Windows {
+                2.0
+            } else {
+                4.0
+            },
+            ..if large_text {
+                large()
+            } else {
+                System::default()
+            }
+        };
+        *system.locale.borrow_mut() = us();
+        for case in cases {
+            let mount = |width: f32| {
+                let mut t = T::on(system.clone(), move || {
+                    let row = match case {
+                        Case::One(style) => Row::new().child(grows(form(style, "a"))),
+                        Case::Two(a, b) => Row::new()
+                            .child(grows(form(a, "a")))
+                            .child(grows(form(b, "b"))),
+                        Case::Dialog(style) => {
+                            Dialog::new("New", move || form(style, "a"))
+                                .action(AlertAction::default("OK"))
+                                .show();
+                            Row::new()
+                        }
+                    };
+                    Column::new()
+                        .align(crate::style::Align::Stretch)
+                        .child(row)
+                        .into()
+                });
+                t.ui.resize(t.window, width, 700.0);
+                t
+            };
+            let ids: &[&str] = match case {
+                Case::Two(..) => &["a", "b"],
+                _ => &["a"],
+            };
+            let frames = |t: &T| -> Vec<(String, crate::protocol::Rect)> {
+                let ids = ids.iter().flat_map(|id| PARTS.map(|p| format!("{id}{p}")));
+                ids.filter(|id| t.has(id))
+                    .map(|id| {
+                        let frame = t.ui.absolute_frame(t.id(&id));
+                        (id, frame)
+                    })
+                    .collect()
+            };
+            let least = match case {
+                Case::Two(..) => 640,
+                _ => 320,
+            };
+            let down: Vec<i32> = (0..)
+                .map(|i| 1300 - 70 * i)
+                .take_while(|w| *w > least)
+                .collect();
+            let mut swept = mount(1300.0);
+            let widths = down
+                .iter()
+                .chain([&least])
+                .chain(down.iter().rev())
+                .chain([&least]);
+            for width in widths {
+                let w = *width as f32;
+                swept.ui.resize(swept.window, w, 700.0);
+                let (now, fresh) = (frames(&swept), frames(&mount(w)));
+                let at = format!("{platform:?} large={large_text} {case:?} {width}");
+                if now != fresh {
+                    let first = now.iter().zip(&fresh).find(|(a, b)| a != b);
+                    bad.push(format!("HISTORY {at}: {first:?}"));
+                }
+                if let Some(out) = fresh
+                    .iter()
+                    .find(|(_, f)| f.x < -0.5 || f.x + f.width > w + 0.5)
+                {
+                    bad.push(format!("OUTSIDE {at}: {out:?}"));
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}:\n{}", bad.len(), bad.join("\n"));
+}
+
+/// A form knows a picker by its own mark: another control drawn on a
+/// surface is no entry to stretch, and keeps its own width in every
+/// presenter.
+#[test]
+fn only_a_picker_is_a_pickers_field_to_a_form() {
+    use crate::components::content::Form;
+    use crate::controls::Segmented;
+    use crate::theme::FormStyle;
+    let width = |form: bool, style: FormStyle| {
+        let mut t = T::new(move || {
+            // Declared as a control drawn on a surface, as a drawn
+            // control dispatched at mount would be.
+            let segmented = || View {
+                node: crate::view::ViewNode::Scoped(crate::view::ScopedView {
+                    scope: None,
+                    control: Some((
+                        crate::view::ScopedControl::Kind(crate::view::ElementKind::Surface),
+                        crate::style::Dim::Auto,
+                    )),
+                    build: Box::new(|| Segmented::new(["List", "Grid"]).test_id("mode").into()),
+                }),
+            };
+            let view: View = match form {
+                true => Form::new()
+                    .style(style)
+                    .field(Field::new("Mode", segmented))
+                    .into(),
+                false => crate::view::Row::new().child(segmented()).into(),
+            };
+            Column::new()
+                .align(crate::style::Align::Stretch)
+                .child(view)
+                .into()
+        });
+        t.ui.resize(t.window, 900.0, 600.0);
+        t.ui.absolute_frame(t.id("mode")).width
+    };
+    let own = width(false, FormStyle::Grouped);
+    for style in [FormStyle::Grouped, FormStyle::Columns, FormStyle::Stacked] {
+        assert_eq!(width(true, style), own, "{style:?}");
     }
 }

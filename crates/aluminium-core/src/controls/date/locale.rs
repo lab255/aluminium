@@ -2,6 +2,7 @@
 //! system gives, the picker's own words, and the patterns a full date and
 //! a month are written in.
 
+use super::model::Part;
 use crate::metrics::{CalendarLocale, DateOrder, HourCycle, Weekday};
 use crate::protocol::{Date, DateTime, Time};
 
@@ -165,30 +166,61 @@ impl CalendarWords {
     }
 }
 
-/// `pattern`'s letters replaced by the parts of `date` (see
-/// [`CalendarNames::long_date`]). A letter it does not know is dropped.
-fn write_pattern(pattern: &str, date: Date, names: &CalendarNames) -> String {
-    let month = usize::from(date.month.clamp(1, 12)) - 1;
-    let mut out = String::new();
+/// What a pattern is made of.
+#[derive(Clone, PartialEq, Eq, Debug)]
+enum Token {
+    /// A letter and how often it stands there: `yyyy`.
+    Letters(char, usize),
+    /// The text between them, without its quotes.
+    Text(String),
+}
+
+fn tokens(pattern: &str) -> Vec<Token> {
+    let mut out = Vec::new();
+    let mut text = String::new();
     let mut chars = pattern.chars().peekable();
     while let Some(c) = chars.next() {
         if c == '\'' {
             // `''` is a quote; `'text'` is text.
             if chars.next_if_eq(&'\'').is_some() {
-                out.push('\'');
+                text.push('\'');
                 continue;
             }
-            out.extend(chars.by_ref().take_while(|c| *c != '\''));
+            text.extend(chars.by_ref().take_while(|c| *c != '\''));
             continue;
         }
         if !c.is_ascii_alphabetic() {
-            out.push(c);
+            text.push(c);
             continue;
+        }
+        if !text.is_empty() {
+            out.push(Token::Text(std::mem::take(&mut text)));
         }
         let mut run = 1;
         while chars.next_if_eq(&c).is_some() {
             run += 1;
         }
+        out.push(Token::Letters(c, run));
+    }
+    if !text.is_empty() {
+        out.push(Token::Text(text));
+    }
+    out
+}
+
+/// `pattern`'s letters replaced by the parts of `date` (see
+/// [`CalendarNames::long_date`]). A letter it does not know is dropped.
+fn write_pattern(pattern: &str, date: Date, names: &CalendarNames) -> String {
+    let month = usize::from(date.month.clamp(1, 12)) - 1;
+    let mut out = String::new();
+    for token in tokens(pattern) {
+        let (c, run) = match token {
+            Token::Text(text) => {
+                out.push_str(&text);
+                continue;
+            }
+            Token::Letters(c, run) => (c, run),
+        };
         match (c, run) {
             ('d', 2) => out.push_str(&format!("{:02}", date.day)),
             ('d', _) => out.push_str(&date.day.to_string()),
@@ -203,14 +235,125 @@ fn write_pattern(pattern: &str, date: Date, names: &CalendarNames) -> String {
     out.trim().to_owned()
 }
 
-/// A date pattern's letters, and what stands between them, without its
-/// quoted text.
-fn pattern_letters(pattern: &str) -> (Vec<char>, Vec<char>) {
-    pattern
-        .split('\'')
-        .step_by(2)
-        .flat_map(str::chars)
-        .partition(char::is_ascii_alphabetic)
+/// What a date or a time in numbers is made of, in order.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(super) enum Written {
+    Part(Part),
+    /// What stands between two parts, before the first or after the last.
+    Text(String),
+}
+
+/// A date's or a time's pattern, and the field of the locale it goes with.
+#[derive(Clone, PartialEq, Eq, Debug)]
+struct Pattern<T> {
+    with: T,
+    pieces: Vec<Written>,
+}
+
+/// The patterns a platform gave a locale, as far as they could be read.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct Patterns {
+    date: Option<Pattern<char>>,
+    time: Option<Pattern<HourCycle>>,
+    /// The time with its seconds.
+    seconds: Option<Pattern<HourCycle>>,
+}
+
+/// `pattern`'s pieces, where `part` says which part a letter is. `None`
+/// for one with another letter, or with a part twice.
+fn numeric(pattern: &str, part: fn(char, usize) -> Option<Part>) -> Option<Vec<Written>> {
+    let mut pieces = Vec::new();
+    for token in tokens(pattern) {
+        let piece = match token {
+            Token::Letters(c, run) => Written::Part(part(c, run)?),
+            Token::Text(text) => {
+                // The marks that turn a line of text around do nothing to
+                // segments, and a thin space is a space.
+                let text = text
+                    .chars()
+                    .filter(|c| !matches!(c, '\u{200e}' | '\u{200f}' | '\u{61c}'))
+                    .map(|c| if c.is_whitespace() { ' ' } else { c })
+                    .collect::<String>();
+                if text.is_empty() {
+                    continue;
+                }
+                Written::Text(text)
+            }
+        };
+        if matches!(piece, Written::Part(_)) && pieces.contains(&piece) {
+            return None;
+        }
+        pieces.push(piece);
+    }
+    Some(pieces)
+}
+
+/// The parts among `pieces`, in order.
+fn parts(pieces: &[Written]) -> Vec<Part> {
+    let part = |piece: &Written| match piece {
+        Written::Part(part) => Some(*part),
+        Written::Text(_) => None,
+    };
+    pieces.iter().filter_map(part).collect()
+}
+
+fn text(text: &str) -> Written {
+    Written::Text(text.to_owned())
+}
+
+/// `pieces` of a time without its seconds: what sets them off goes too.
+fn without_seconds(mut pieces: Vec<Written>) -> Vec<Written> {
+    let Some(at) = pieces
+        .iter()
+        .position(|p| *p == Written::Part(Part::Second))
+    else {
+        return pieces;
+    };
+    let is_text = |p: Option<&Written>| matches!(p, Some(Written::Text(_)));
+    let before = at > 0 && is_text(pieces.get(at - 1));
+    let after = is_text(pieces.get(at + 1));
+    match () {
+        // A unit of their own: `mm 'min' ss 's'`.
+        _ if after && !(before && pieces[at - 1] == between_time(&pieces)) => {
+            pieces.drain(at..=at + 1)
+        }
+        _ if before => pieces.drain(at - 1..=at),
+        _ => pieces.drain(at..=at),
+    };
+    pieces
+}
+
+/// `pieces` of a time with its seconds after its minutes, set off as the
+/// minutes are.
+fn with_seconds(mut pieces: Vec<Written>) -> Vec<Written> {
+    let minute = pieces
+        .iter()
+        .position(|p| *p == Written::Part(Part::Minute));
+    let Some(minute) = minute else {
+        return pieces;
+    };
+    let between = between_time(&pieces);
+    let units = matches!(&between, Written::Text(t) if t.contains(char::is_alphabetic));
+    if units && matches!(pieces.get(minute + 1), Some(Written::Text(_))) {
+        // `HH時mm分`: after the minutes' unit.
+        pieces.insert(minute + 2, Written::Part(Part::Second));
+    } else {
+        pieces.splice(
+            minute + 1..minute + 1,
+            [between, Written::Part(Part::Second)],
+        );
+    }
+    pieces
+}
+
+/// What stands before a time's minutes.
+fn between_time(pieces: &[Written]) -> Written {
+    pieces
+        .windows(2)
+        .find(|w| w[1] == Written::Part(Part::Minute))
+        .map(|w| w[0].clone())
+        .filter(|w| matches!(w, Written::Text(_)))
+        .unwrap_or_else(|| text(":"))
 }
 
 impl CalendarLocale {
@@ -228,40 +371,147 @@ impl CalendarLocale {
     }
 
     /// This locale with its numeric dates written as `pattern`, in
-    /// Unicode's date letters (`dd.MM.y`, `M/d/yy`): sets
+    /// Unicode's date letters (`dd.MM.y`, `yyyy/dd/MM`, `y年M月d日`): the
+    /// field shows the parts in its order with its text between them, each
+    /// part in as many digits as it can have. Sets
     /// [`date_order`](CalendarLocale::date_order) and
-    /// [`date_separator`](CalendarLocale::date_separator). For a backend,
-    /// whose platform gives a pattern. One that names the month
-    /// (`d MMM y`), or puts words between its parts (`y年M月d日`), gives its
-    /// order and `/`. One without all three parts changes nothing.
+    /// [`date_separator`](CalendarLocale::date_separator) too, and is used
+    /// until one of them is set to something else. For a backend, whose
+    /// platform gives a pattern.
+    ///
+    /// One that names the month (`d MMM y`) gives its order and its
+    /// separator, or `/`: a field has the month's number. One without
+    /// exactly a day, a month and a year, or with another letter, changes
+    /// nothing: give the locale's own first, then the user's.
     pub fn with_short_date(mut self, pattern: &str) -> Self {
-        let (letters, between) = pattern_letters(pattern);
-        let at = |set: &str| letters.iter().position(|c| set.contains(*c));
-        let (Some(day), Some(month), Some(year)) = (at("d"), at("ML"), at("yu")) else {
+        let part = |c, run| match (c, run) {
+            ('d', 1 | 2) => Some(Part::Day),
+            ('M' | 'L', _) => Some(Part::Month),
+            ('y' | 'u', _) => Some(Part::Year),
+            _ => None,
+        };
+        let Some(pieces) = numeric(pattern, part) else {
             return self;
         };
-        self.date_order = match (year < day, month < day) {
-            (true, _) => DateOrder::YearMonthDay,
-            (false, true) => DateOrder::MonthDayYear,
-            (false, false) => DateOrder::DayMonthYear,
+        let Ok(parts) = <[Part; 3]>::try_from(parts(&pieces)) else {
+            return self;
         };
-        self.date_separator = between
-            .into_iter()
+        let orders = [
+            DateOrder::YearMonthDay,
+            DateOrder::DayMonthYear,
+            DateOrder::MonthDayYear,
+            DateOrder::YearDayMonth,
+            DateOrder::DayYearMonth,
+            DateOrder::MonthYearDay,
+        ];
+        let Some(found) = orders.into_iter().find(|o| order(*o) == parts) else {
+            return self;
+        };
+        self.date_order = found;
+        // Not one in quotes, which is a word's.
+        self.date_separator = pattern
+            .split('\'')
+            .step_by(2)
+            .flat_map(str::chars)
             .find(|c| matches!(c, '/' | '.' | '-'))
             .unwrap_or('/');
+        let named = tokens(pattern)
+            .iter()
+            .any(|t| matches!(t, Token::Letters('M' | 'L', 3..)));
+        self.patterns.date = (!named).then_some(Pattern {
+            with: self.date_separator,
+            pieces,
+        });
         self
     }
 
-    /// This locale with the clock of `pattern`, in Unicode's time letters
-    /// (`HH:mm`, `h:mm a`): sets [`hour_cycle`](CalendarLocale::hour_cycle).
-    /// For a backend, as [`with_short_date`](CalendarLocale::with_short_date).
+    /// This locale with its times written as `pattern`, in Unicode's time
+    /// letters (`HH:mm`, `h:mm a`, `a h.mm`): the field shows the parts, and
+    /// AM or PM, in its order with its text between them. Sets
+    /// [`hour_cycle`](CalendarLocale::hour_cycle) too, and is used until
+    /// that is set to something else. For a backend, as
+    /// [`with_short_date`](CalendarLocale::with_short_date).
+    ///
+    /// One with the hour alone (`HH 'Uhr'`) says which clock it is. One that
+    /// cannot be read, or has a 12-hour clock and no place for AM and PM,
+    /// changes nothing.
     pub fn with_time(mut self, pattern: &str) -> Self {
-        let (letters, _) = pattern_letters(pattern);
-        self.hour_cycle = match letters.iter().any(|c| matches!(c, 'h' | 'K')) {
-            true => HourCycle::H12,
-            false => HourCycle::H24,
-        };
+        if let Some((cycle, pieces)) = time_pattern(pattern) {
+            self.hour_cycle = cycle;
+            // One without its minutes says the clock, and leaves how a
+            // time is written as it was.
+            if parts(&pieces).contains(&Part::Minute) {
+                self.patterns.time = Some(Pattern {
+                    with: cycle,
+                    pieces,
+                });
+            }
+        }
         self
+    }
+
+    /// How this locale writes a time with its seconds (`HH:mm:ss`), where
+    /// that is not [`with_time`](CalendarLocale::with_time)'s with the
+    /// seconds after the minutes. Used while its clock is the locale's.
+    pub fn with_time_and_seconds(mut self, pattern: &str) -> Self {
+        if let Some((with, pieces)) = time_pattern(pattern) {
+            let parts = parts(&pieces);
+            if parts.contains(&Part::Minute) && parts.contains(&Part::Second) {
+                self.patterns.seconds = Some(Pattern { with, pieces });
+            }
+        }
+        self
+    }
+
+    /// A numeric date's parts and what stands between them.
+    pub(super) fn date_pieces(&self) -> Vec<Written> {
+        let [a, b, c] = order(self.date_order);
+        if let Some(pattern) = &self.patterns.date {
+            if pattern.with == self.date_separator && parts(&pattern.pieces) == [a, b, c] {
+                return pattern.pieces.clone();
+            }
+        }
+        let between = text(&self.date_separator.to_string());
+        let [a, b, c] = [a, b, c].map(Written::Part);
+        vec![a, between.clone(), b, between, c]
+    }
+
+    /// Whether `c` stands between the parts of a date or a time.
+    pub(super) fn separates(&self, c: char) -> bool {
+        let pieces = [self.date_pieces(), self.time_pieces(true)];
+        !c.is_whitespace()
+            && pieces
+                .iter()
+                .flatten()
+                .any(|piece| matches!(piece, Written::Text(text) if text.contains(c)))
+    }
+
+    /// A time's parts, with its `seconds` or without, and what stands
+    /// between them.
+    pub(super) fn time_pieces(&self, seconds: bool) -> Vec<Written> {
+        let given = |pattern: &Option<Pattern<HourCycle>>| {
+            let pattern = pattern.as_ref().filter(|p| p.with == self.hour_cycle);
+            pattern.map(|p| p.pieces.clone())
+        };
+        if let Some(whole) = given(&self.patterns.seconds).filter(|_| seconds) {
+            return whole;
+        }
+        let short = given(&self.patterns.time).unwrap_or_else(|| {
+            let mut pieces = vec![
+                Written::Part(Part::Hour),
+                text(":"),
+                Written::Part(Part::Minute),
+            ];
+            if self.hour_cycle == HourCycle::H12 {
+                pieces.extend([text(" "), Written::Part(Part::Period)]);
+            }
+            pieces
+        });
+        match (seconds, parts(&short).contains(&Part::Second)) {
+            (true, false) => with_seconds(short),
+            (false, true) => without_seconds(short),
+            _ => short,
+        }
     }
 
     /// `date` in full, as it is read out: `15 December 2026`.
@@ -274,20 +524,29 @@ impl CalendarLocale {
         write_pattern(&self.names.month_year, date, &self.names)
     }
 
-    /// `time` as the locale's clock shows it: `14:30`, `2:30 PM`.
+    /// `time` as the locale writes it: `14:30`, `2:30 PM`.
     pub fn short_time(&self, time: Time, seconds: bool) -> String {
-        let mut text = match self.hour_cycle {
-            HourCycle::H24 => format!("{:02}:{:02}", time.hour, time.minute),
-            HourCycle::H12 => format!("{}:{:02}", hour12(time.hour), time.minute),
-        };
-        if seconds {
-            text.push_str(&format!(":{:02}", time.second));
+        let mut out = String::new();
+        for piece in self.time_pieces(seconds) {
+            match piece {
+                Written::Text(text) => out.push_str(&text),
+                Written::Part(Part::Hour) if self.hour_cycle == HourCycle::H12 => {
+                    out.push_str(&hour12(time.hour).to_string());
+                }
+                Written::Part(Part::Period) => {
+                    out.push_str(&self.names.day_periods[usize::from(time.hour >= 12)]);
+                }
+                Written::Part(part) => {
+                    let number = match part {
+                        Part::Hour => time.hour,
+                        Part::Minute => time.minute,
+                        _ => time.second,
+                    };
+                    out.push_str(&format!("{number:02}"));
+                }
+            }
         }
-        if self.hour_cycle == HourCycle::H12 {
-            text.push(' ');
-            text.push_str(&self.names.day_periods[usize::from(time.hour >= 12)]);
-        }
-        text
+        out.trim().to_owned()
     }
 
     /// `at` in full, with its date, its time or both.
@@ -302,6 +561,31 @@ impl CalendarLocale {
             ),
         }
     }
+}
+
+/// The clock and the pieces of a time's pattern, if it can be read.
+fn time_pattern(pattern: &str) -> Option<(HourCycle, Vec<Written>)> {
+    let part = |c, run| match (c, run) {
+        ('h' | 'K' | 'H' | 'k', 1 | 2) => Some(Part::Hour),
+        ('m', 1 | 2) => Some(Part::Minute),
+        ('s', 1 | 2) => Some(Part::Second),
+        ('a' | 'b' | 'B', _) => Some(Part::Period),
+        _ => None,
+    };
+    let pieces = numeric(pattern, part)?;
+    let twelve = tokens(pattern)
+        .iter()
+        .any(|t| matches!(t, Token::Letters('h' | 'K', _)));
+    let parts = parts(&pieces);
+    let has = |part| parts.contains(&part);
+    if !has(Part::Hour) || (twelve && has(Part::Minute) && !has(Part::Period)) {
+        return None;
+    }
+    let cycle = match twelve {
+        true => HourCycle::H12,
+        false => HourCycle::H24,
+    };
+    Some((cycle, pieces))
 }
 
 /// `hour` (0 to 23) on a 12-hour clock: 1 to 12.
@@ -319,12 +603,15 @@ pub(super) fn week_start(date: Date, first: Weekday) -> Date {
 }
 
 /// How a locale orders the parts of a date.
-pub(super) fn order(order: DateOrder) -> [super::model::Part; 3] {
-    use super::model::Part::{Day, Month, Year};
+pub(super) fn order(order: DateOrder) -> [Part; 3] {
+    use Part::{Day, Month, Year};
     match order {
         DateOrder::YearMonthDay => [Year, Month, Day],
         DateOrder::DayMonthYear => [Day, Month, Year],
         DateOrder::MonthDayYear => [Month, Day, Year],
+        DateOrder::YearDayMonth => [Year, Day, Month],
+        DateOrder::DayYearMonth => [Day, Year, Month],
+        DateOrder::MonthYearDay => [Month, Year, Day],
     }
 }
 
@@ -402,6 +689,97 @@ mod tests {
             let l = CalendarLocale::default().with_time(pattern);
             assert_eq!(l.hour_cycle, cycle, "{pattern}");
         }
+    }
+
+    /// A field's pieces, `|` around the text.
+    fn pieces(of: Vec<Written>) -> String {
+        let letter = |part| match part {
+            Part::Year => "y",
+            Part::Month => "M",
+            Part::Day => "d",
+            Part::Hour => "H",
+            Part::Minute => "m",
+            Part::Second => "s",
+            Part::Period => "a",
+        };
+        of.into_iter()
+            .map(|piece| match piece {
+                Written::Part(part) => letter(part).to_owned(),
+                Written::Text(text) => format!("|{text}|"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_date_is_written_as_its_whole_pattern() {
+        let own = CalendarLocale::default().with_short_date("dd.MM.y");
+        for (pattern, written) in [
+            ("yyyy/dd/MM", "y|/|d|/|M"),
+            ("dd/yyyy/MM", "d|/|y|/|M"),
+            ("MM-yyyy-dd", "M|-|y|-|d"),
+            ("yyyy. MM. dd.", "y|. |M|. |d|.|"),
+            ("y年M月d日", "y|年|M|月|d|日|"),
+            ("d\u{200f}/M\u{200f}/y", "d|/|M|/|y"),
+            ("d 'de' M 'de' y", "d| de |M| de |y"),
+            ("dd\u{a0}MM\u{a0}y", "d| |M| |y"),
+            // The month by name: its order alone.
+            ("MMM dd, yyyy", "M|/|d|/|y"),
+            // Not to be read: the locale's own.
+            ("yyyy/MM", "d|.|M|.|y"),
+            ("dd/MM/yyyy dd", "d|.|M|.|y"),
+            ("EEE dd/MM/yyyy", "d|.|M|.|y"),
+            ("dd/MM/yy G", "d|.|M|.|y"),
+            ("DDD yyyy", "d|.|M|.|y"),
+            ("", "d|.|M|.|y"),
+        ] {
+            let l = own.clone().with_short_date(pattern);
+            assert_eq!(pieces(l.date_pieces()), written, "{pattern}");
+        }
+        // What an app sets is what it gets.
+        let mut l = own;
+        l.date_separator = '-';
+        assert_eq!(pieces(l.date_pieces()), "d|-|M|-|y");
+        l.date_order = DateOrder::MonthYearDay;
+        assert_eq!(pieces(l.date_pieces()), "M|-|y|-|d");
+    }
+
+    #[test]
+    fn a_time_is_written_as_its_whole_pattern() {
+        let own = CalendarLocale::default().with_time("HH.mm");
+        for (pattern, written, with_seconds, spoken) in [
+            ("a h.mm", "a| |H|.|m", "a| |H|.|m|.|s", "PM 2.05"),
+            ("h:mm\u{202f}a", "H|:|m| |a", "H|:|m|:|s| |a", "2:05 PM"),
+            ("ah:mm", "aH|:|m", "aH|:|m|:|s", "PM2:05"),
+            ("HH 'h' mm", "H| h |m", "H| h |m| h |s", "14 h 05"),
+            ("H時mm分", "H|時|m|分|", "H|時|m|分|s", "14時05分"),
+            ("HH:mm:ss", "H|:|m", "H|:|m|:|s", "14:05"),
+            (
+                "HH 'h' mm 'min' ss 's'",
+                "H| h |m| min |",
+                "H| h |m| min |s| s|",
+                "14 h 05 min",
+            ),
+            ("HH:mm 'Uhr'", "H|:|m| Uhr|", "H|:|m|:|s| Uhr|", "14:05 Uhr"),
+            ("HH:mm a", "H|:|m| |a", "H|:|m|:|s| |a", "14:05 PM"),
+            // Not to be read, or half the day could not be set.
+            ("h:mm", "H|.|m", "H|.|m|.|s", "14.05"),
+            ("mm:ss", "H|.|m", "H|.|m|.|s", "14.05"),
+            ("HH:mm z", "H|.|m", "H|.|m|.|s", "14.05"),
+            ("HH:mm HH", "H|.|m", "H|.|m|.|s", "14.05"),
+        ] {
+            let l = own.clone().with_time(pattern);
+            assert_eq!(pieces(l.time_pieces(false)), written, "{pattern}");
+            assert_eq!(pieces(l.time_pieces(true)), with_seconds, "{pattern}");
+            let time = Time::new(14, 5, 9).unwrap();
+            assert_eq!(l.short_time(time, false), spoken, "{pattern}");
+        }
+        let l = own.clone().with_time_and_seconds("HH 'h' mm:ss");
+        assert_eq!(pieces(l.time_pieces(false)), "H|.|m");
+        assert_eq!(pieces(l.time_pieces(true)), "H| h |m|:|s");
+        // An app's own clock.
+        let mut l = own.with_time("a h.mm").with_time_and_seconds("a h.mm.ss");
+        l.hour_cycle = HourCycle::H24;
+        assert_eq!(pieces(l.time_pieces(true)), "H|:|m|:|s");
     }
 
     #[test]

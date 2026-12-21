@@ -61,42 +61,54 @@ impl Date {
         let to_thursday = 3 - self.weekday() as i64;
         // A week's number is its Thursday's: how many Thursdays its year
         // has had.
+        // Its year may be one past the last a `Date` has.
         let thursday = self.day_number() + to_thursday;
-        let year = Self::from_day_number(thursday).map_or(self.year, |d| d.year);
-        let start = Self {
-            year,
-            month: 1,
-            day: 1,
-        };
-        ((thursday - start.day_number()) / 7 + 1) as u8
+        let (year, _, _) = civil(thursday);
+        ((thursday - day_number(year, 1, 1)) / 7 + 1) as u8
     }
 
-    /// Days since 1970-01-01 (Howard Hinnant's days-from-civil).
+    /// Days since 1970-01-01.
     fn day_number(self) -> i64 {
-        let year = i64::from(self.year) - i64::from(self.month <= 2);
-        let era = year.div_euclid(400);
-        let year_of_era = year.rem_euclid(400);
-        let month = i64::from(self.month);
-        let from_march = if month > 2 { month - 3 } else { month + 9 };
-        let day_of_year = (153 * from_march + 2) / 5 + i64::from(self.day) - 1;
-        let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-        era * 146_097 + day_of_era - 719_468
+        day_number(self.year.into(), self.month, self.day)
     }
 
-    /// The day `days` after 1970-01-01 (Howard Hinnant's days-to-civil,
-    /// over 400-year eras); `None` when its year does not fit.
+    /// The day `days` after 1970-01-01; `None` when its year does not fit.
     fn from_day_number(days: i64) -> Option<Self> {
-        let z = days.checked_add(719_468)?;
-        let era = z.div_euclid(146_097);
-        let doe = z.rem_euclid(146_097);
-        let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-        let mp = (5 * doy + 2) / 153;
-        let day = (doy - (153 * mp + 2) / 5 + 1) as u8;
-        let month = if mp < 10 { mp + 3 } else { mp - 9 } as u8;
-        let year = i32::try_from(yoe + era * 400 + i64::from(month <= 2)).ok()?;
+        // Far past any `Date`, and before the arithmetic could overflow.
+        if days.unsigned_abs() > 1 << 40 {
+            return None;
+        }
+        let (year, month, day) = civil(days);
+        let year = i32::try_from(year).ok()?;
         Some(Date { year, month, day })
     }
+}
+
+/// Days from 1970-01-01 to a day (Howard Hinnant's days-from-civil). For
+/// any `i32` year and those beside them.
+fn day_number(year: i64, month: u8, day: u8) -> i64 {
+    let year = year - i64::from(month <= 2);
+    let era = year.div_euclid(400);
+    let year_of_era = year.rem_euclid(400);
+    let month = i64::from(month);
+    let from_march = if month > 2 { month - 3 } else { month + 9 };
+    let day_of_year = (153 * from_march + 2) / 5 + i64::from(day) - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
+}
+
+/// The year, month and day `days` after 1970-01-01 (Howard Hinnant's
+/// days-to-civil, over 400-year eras).
+fn civil(days: i64) -> (i64, u8, u8) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy - (153 * mp + 2) / 5 + 1) as u8;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u8;
+    (yoe + era * 400 + i64::from(month <= 2), month, day)
 }
 
 /// ISO 8601: `2026-01-15`. A year before 0 or after 9999 has a sign, as
@@ -622,6 +634,27 @@ mod tests {
         assert_eq!(first.add_months(-1), None);
         assert_eq!(first.add_months(i32::MIN), None);
         assert_eq!(last.add_days(0), Some(last));
+    }
+
+    /// The calendar repeats every 400 years, so a year at either end of the
+    /// type has the weeks of one in the middle.
+    #[test]
+    fn iso_weeks_are_right_in_the_first_and_last_years() {
+        for year in [i32::MIN, i32::MIN + 1, i32::MAX - 1, i32::MAX] {
+            let same = 2000 + year.rem_euclid(400);
+            for month in 1..=12 {
+                for day in 1..=days_in_month(year, month) {
+                    let far = Date { year, month, day };
+                    let near = Date { year: same, ..far };
+                    assert_eq!(far.weekday(), near.weekday(), "{far}");
+                    assert_eq!(far.iso_week(), near.iso_week(), "{far}");
+                }
+            }
+        }
+        assert_eq!(date("+2147483647-12-31").add_days(1), None);
+        assert_eq!(date("-2147483648-01-01").add_days(-1), None);
+        assert_eq!(date("2026-01-01").add_days(i64::MAX), None);
+        assert_eq!(date("2026-01-01").add_days(i64::MIN), None);
     }
 
     #[test]

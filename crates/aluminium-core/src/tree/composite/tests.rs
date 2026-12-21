@@ -1834,8 +1834,8 @@ fn a_date_picker_takes_and_reports_dates() {
         let labels: Vec<_> = ui
             .widgets
             .values()
-            .filter_map(|w| w.a11y_help.clone())
-            .filter(|help| help.contains(" 2026"))
+            .filter(|w| w.a11y_role == Some(crate::protocol::AccessibilityRole::Group))
+            .map(|w| w.text.clone())
             .collect();
         labels.concat()
     };

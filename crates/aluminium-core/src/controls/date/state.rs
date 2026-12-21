@@ -59,9 +59,14 @@ pub(super) struct Picker {
     pub segments: RefCell<Vec<(Part, FocusHandle)>>,
     /// The app's handle.
     pub handle: FocusHandle,
+    /// The button that opens the calendar.
+    pub opener: FocusHandle,
+    /// The picker's width, 0 while it or anything around it is hidden.
+    pub width: Signal<f32>,
     pub test_id: Option<String>,
     source: Rc<dyn Fn() -> Option<DateTime>>,
-    write: Rc<dyn Fn(Option<DateTime>)>,
+    /// Sets the app's signal; [`Picker::write`] is what calls it.
+    store: Rc<dyn Fn(Option<DateTime>)>,
     on_change: Option<Rc<dyn Fn(Option<DateTime>)>>,
     commit: DateCommit,
     closes_on_choice: bool,
@@ -72,6 +77,9 @@ pub(super) struct Picker {
     /// app's.
     written: Cell<Option<DateTime>>,
     leaving: RefCell<Option<IntervalHandle>>,
+    /// Unmounted: its signals can no longer be read. What was queued before
+    /// asks this first.
+    gone: Cell<bool>,
 }
 
 /// Build the picker in the scope being mounted.
@@ -117,7 +125,9 @@ pub(super) fn build(
     };
     let twelve = untrack(|| locale.get().hour_cycle == HourCycle::H12);
     let start = untrack(|| source()).unwrap_or_else(now);
-    let entry = signal(Entry::new(start, twelve));
+    let entry = Entry::new(start, twelve);
+    let cursor = signal(entry.whole().date);
+    let entry = signal(entry);
     let empty = {
         let (source, optional) = (source.clone(), props.optional);
         memo(move || optional && source().is_none())
@@ -137,7 +147,7 @@ pub(super) fn build(
         platform: crate::runtime::with_current_host(|host, _, _| host.platform())
             .unwrap_or(crate::theme::Platform::MacOS),
         entry,
-        cursor: signal(start.date),
+        cursor,
         focus: signal(None),
         empty,
         limits,
@@ -146,9 +156,11 @@ pub(super) fn build(
         anchor: FocusHandle::new(),
         segments: RefCell::default(),
         handle: handle.clone(),
+        opener: FocusHandle::new(),
+        width: signal(f32::INFINITY),
         test_id,
         source,
-        write,
+        store: write,
         on_change,
         commit: props.commit,
         closes_on_choice: props.closes_on_choice.unwrap_or(!has_time),
@@ -156,8 +168,9 @@ pub(super) fn build(
         unsent: Cell::new(None),
         written: Cell::new(None),
         leaving: RefCell::default(),
+        gone: Cell::new(false),
     });
-    picker.follow_app(common.interaction.hidden.as_ref());
+    picker.follow_app();
     let view = if inline {
         calendar::in_page(&picker, common)
     } else {
@@ -177,8 +190,8 @@ pub(super) fn now() -> DateTime {
 
 impl Picker {
     /// Follow what the app changes: the value, the clock's hours, whether
-    /// the picker is enabled and shown. `hidden` is the picker's own.
-    fn follow_app(self: &Rc<Self>, hidden: Option<&Reactive<bool>>) {
+    /// the picker, with what is around it, is enabled and shown.
+    fn follow_app(self: &Rc<Self>) {
         let p = self.clone();
         let first = Cell::new(true);
         effect(move || {
@@ -201,17 +214,11 @@ impl Picker {
             }
         });
 
-        let hidden: Rc<dyn Fn() -> bool> = match hidden {
-            Some(Reactive::Static(hidden)) => {
-                let hidden = *hidden;
-                Rc::new(move || hidden)
-            }
-            Some(Reactive::Dynamic(f)) => f.clone(),
-            None => Rc::new(|| false),
-        };
+        let p = self.clone();
+        let usable = memo(move || p.width.get() > 0.0 && p.machine.is_enabled());
         let p = self.clone();
         effect(move || {
-            if hidden() || !p.machine.is_enabled() {
+            if !usable.get() {
                 untrack(|| p.cancel());
             }
         });
@@ -220,6 +227,7 @@ impl Picker {
         let weak = Rc::downgrade(self);
         on_cleanup(move || {
             if let Some(p) = weak.upgrade() {
+                p.gone.set(true);
                 p.leaving.borrow_mut().take();
                 let popup = p.popup.borrow_mut().take();
                 if let Some(popup) = popup {
@@ -245,8 +253,14 @@ impl Picker {
             return;
         }
         self.unsent.set(None);
-        self.entry.set(Entry::new(value, self.is_twelve()));
-        self.cursor.set(value.date);
+        self.show(value);
+    }
+
+    /// Edit `value` from now on.
+    fn show(&self, value: DateTime) {
+        let entry = Entry::new(value, untrack(|| self.is_twelve()));
+        self.cursor.set(entry.whole().date);
+        self.entry.set(entry);
     }
 
     pub fn id(&self, part: &str) -> Option<String> {
@@ -295,7 +309,7 @@ impl Picker {
                     self.cursor.set(value.date);
                 }
                 if self.commit == DateCommit::OnChange {
-                    self.send(Some(value));
+                    self.write(Some(value));
                 }
             }
         });
@@ -311,68 +325,94 @@ impl Picker {
 
     /// Make a value of whatever is being edited, without writing it.
     fn settle(&self) {
-        let limits = self.limits_now();
         if !self.entry.with_untracked(Entry::is_edited) {
             return;
         }
+        let limits = self.limits_now();
         let mut settled = None;
         self.entry.update(|e| settled = e.settle(&limits));
-        if let Some(value) = settled {
-            if self.has_date {
-                self.cursor.set(value.date);
+        match settled.filter(|value| limits.allows(*value)) {
+            Some(value) => {
+                if self.has_date {
+                    self.cursor.set(value.date);
+                }
+                self.unsent.set(Some(value));
             }
-            self.unsent.set(Some(value));
+            None => self.revert(),
         }
     }
 
     /// The editing is over: settle the value and write it.
     pub fn finish(&self) {
+        if self.gone.get() {
+            return;
+        }
         batch(|| {
             self.settle();
-            if let Some(value) = self.unsent.take() {
-                self.send(Some(value));
-            }
+            self.write_unsent();
         });
     }
 
-    /// Write `value` and tell the app, unless it is what the app has.
-    pub fn send(&self, value: Option<DateTime>) {
+    fn write_unsent(&self) {
+        if let Some(value) = self.unsent.take() {
+            self.write(Some(value));
+        }
+    }
+
+    /// Write `value`, as every change the user makes is, and tell the app,
+    /// unless it is what the app has. The limits are those of this moment:
+    /// a value they do not allow, or no longer do, is dropped for the
+    /// app's, and so is one of a picker that has since been disabled.
+    fn write(&self, value: Option<DateTime>) {
+        let limits = self.limits_now();
+        if !self.is_enabled() || value.is_some_and(|value| !limits.allows(value)) {
+            return self.revert();
+        }
         if untrack(|| (self.source)()) == value {
             return;
         }
         self.written.set(value);
-        (self.write)(value);
+        (self.store)(value);
         if let Some(f) = &self.on_change {
             f(value);
         }
     }
 
-    /// The day of an empty picker's button: today, within the limits.
-    pub fn set_today(&self) {
+    /// Drop what the user changed and the app does not have.
+    fn revert(&self) {
+        self.unsent.set(None);
+        let kept = untrack(|| (self.source)());
+        self.show(kept.unwrap_or_else(|| self.entry.with_untracked(Entry::whole)));
+    }
+
+    /// The day of an empty picker's button: today, within the limits, or
+    /// the day nearest it that can be chosen, first looking ahead. With
+    /// none within a year, the user finds one in the calendar.
+    pub fn set_today(self: &Rc<Self>) {
         if !self.is_enabled() {
             return;
         }
         let limits = self.limits_now();
-        let mut today = limits.clamp(now());
-        if !limits.allows_day(today.date) {
-            // Today cannot be chosen: the next day that can, or the last.
-            let near = |step: i64| {
-                (1..=366)
-                    .filter_map(|n| today.date.add_days(n * step))
-                    .find(|d| limits.allows_day(*d))
-            };
-            match near(1).or_else(|| near(-1)) {
-                Some(date) => today.date = date,
-                None => return,
-            }
-        }
-        let at = DateTime::new(today.date, crate::protocol::Time::default());
+        let today = limits.clamp(now()).date;
+        let near = |step: i64| {
+            (0..=366)
+                .filter_map(|n| today.add_days(n * step))
+                .find(|d| limits.allows_day(*d))
+        };
+        let found = near(1).or_else(|| near(-1));
         batch(|| {
-            self.entry.set(Entry::new(at, untrack(|| self.is_twelve())));
-            self.cursor.set(at.date);
-            self.send(Some(at));
+            self.show(DateTime::new(
+                found.unwrap_or(today),
+                crate::protocol::Time::default(),
+            ));
+            if found.is_some() {
+                self.write(Some(self.entry.with_untracked(Entry::whole)));
+            }
         });
-        self.focus_when_built();
+        match found {
+            Some(_) => self.focus_when_built(),
+            None => self.open(Spot::Button),
+        }
     }
 
     /// Empty an optional picker.
@@ -382,9 +422,8 @@ impl Picker {
         }
         batch(|| {
             self.unsent.set(None);
-            self.entry
-                .update(|e| *e = Entry::new(e.whole(), untrack(|| self.is_twelve())));
-            self.send(None);
+            self.show(self.entry.with_untracked(Entry::whole));
+            self.write(None);
         });
         self.focus_when_built();
     }
@@ -393,7 +432,7 @@ impl Picker {
     /// mounted.
     fn focus_when_built(&self) {
         let handle = self.handle.clone();
-        crate::runtime::after_batch(move || handle.focus());
+        crate::runtime::after_batch(move || handle.focus_if_mounted());
     }
 
     // ---- focus ---------------------------------------------------------------
@@ -418,6 +457,9 @@ impl Picker {
                 return;
             };
             p.leaving.borrow_mut().take();
+            if p.gone.get() {
+                return;
+            }
             if p.focus.get_untracked().is_none() && p.popup.borrow().is_none() {
                 p.finish();
             }
@@ -449,9 +491,15 @@ impl Picker {
 
     // ---- the pop-up calendar -------------------------------------------------
 
-    /// Open the calendar; when it closes the focus goes to `back`.
-    pub fn open(self: &Rc<Self>, back: &FocusHandle) {
-        if !self.has_date || self.inline || !self.is_enabled() || self.popup.borrow().is_some() {
+    /// Open the calendar; when it closes the focus goes back to `from`.
+    /// An empty picker's, in the page too, opens with nothing chosen.
+    pub fn open(self: &Rc<Self>, from: Spot) {
+        let empty = self.empty.get_untracked();
+        if !self.has_date
+            || (self.inline && !empty)
+            || !self.is_enabled()
+            || self.popup.borrow().is_some()
+        {
             return;
         }
         // The calendar shows a whole value. With `OnEnd` it is written
@@ -459,17 +507,19 @@ impl Picker {
         batch(|| {
             self.settle();
             if self.commit == DateCommit::OnChange {
-                if let Some(value) = self.unsent.take() {
-                    self.send(Some(value));
-                }
+                self.write_unsent();
             }
         });
+        // The app may have answered that by disabling or removing the picker.
+        if self.gone.get() || !self.is_enabled() {
+            return;
+        }
         self.cursor.set(untrack(|| self.shown()).date);
         let p = self.clone();
         let dismissed = Rc::downgrade(self);
         let popup = Popover::new(move || calendar::popped_up(&p))
             .anchor(&self.anchor)
-            .focus_on_close(FocusOnClose::To(back.clone()))
+            .focus_on_close(FocusOnClose::To(self.way_back(from)))
             .on_dismiss(move || {
                 if let Some(p) = dismissed.upgrade() {
                     // Closed by the picker itself when it is taken already.
@@ -482,6 +532,33 @@ impl Picker {
         if popup.is_open() {
             *self.popup.borrow_mut() = Some(popup);
         }
+    }
+
+    /// A handle that focuses the part of the picker `from` names, wherever
+    /// that then is: another locale builds the segments again, in its order.
+    fn way_back(self: &Rc<Self>, from: Spot) -> FocusHandle {
+        let back = FocusHandle::new();
+        let p = Rc::downgrade(self);
+        back.set_action(Some(Rc::new(move || {
+            let Some(p) = p.upgrade().filter(|p| !p.gone.get()) else {
+                return;
+            };
+            let segment = match from {
+                Spot::Segment(part) => p.segment(part),
+                _ if !p.empty.get_untracked() => Some(p.opener.clone()),
+                _ => None,
+            };
+            // The first part, where there is no such part any more.
+            segment.as_ref().unwrap_or(&p.handle).focus_if_mounted();
+        })));
+        back
+    }
+
+    /// The handle of the segment `part`, if it is shown.
+    pub fn segment(&self, part: Part) -> Option<FocusHandle> {
+        let segments = self.segments.borrow();
+        let found = segments.iter().find(|(at, _)| *at == part);
+        found.map(|(_, handle)| handle.clone())
     }
 
     /// The user closed the calendar without choosing.
@@ -501,15 +578,12 @@ impl Picker {
         }
     }
 
-    /// The picker was disabled or hidden: close the calendar and drop
-    /// what was not written.
+    /// The picker was disabled or hidden, or what it is in was: close the
+    /// calendar and drop what was not written.
     fn cancel(&self) {
-        self.unsent.set(None);
-        if self.entry.with_untracked(Entry::is_edited) || self.popup.borrow().is_some() {
-            if let Some(value) = (self.source)() {
-                self.entry.set(Entry::new(value, self.is_twelve()));
-                self.cursor.set(value.date);
-            }
+        let edited = self.entry.with_untracked(Entry::is_edited);
+        if edited || self.unsent.get().is_some() || self.popup.borrow().is_some() {
+            self.revert();
         }
         self.close_popup();
     }
@@ -520,6 +594,7 @@ impl Picker {
         if !self.is_enabled() || !limits.allows_day(date) {
             return;
         }
+        let empty = self.empty.get_untracked();
         batch(|| {
             self.cursor.set(date);
             self.edit(|e| {
@@ -530,9 +605,13 @@ impl Picker {
                 }
             });
         });
-        if self.popup.borrow().is_some() && self.closes_on_choice {
+        // An empty picker in the page has a calendar there from now on.
+        if self.popup.borrow().is_some() && (self.closes_on_choice || self.inline) {
             self.close_popup();
             self.finish();
+        }
+        if empty && self.popup.borrow().is_none() {
+            self.focus_when_built();
         }
     }
 

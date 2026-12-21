@@ -251,7 +251,7 @@ impl FakeWidget {
 
     /// Whether this is a presentational surface: an explicit
     /// [`AccessibilityRole::Group`] with no accessibility metadata (name,
-    /// help or test identifier) and nothing the user can do with it (not
+    /// value, help or test identifier) and nothing the user can do with it (not
     /// clickable, focusable or reporting pointer events). Assistive
     /// technology skips it and sees its content in its place.
     pub fn is_presentational(&self) -> bool {
@@ -260,6 +260,7 @@ impl FakeWidget {
             && self.a11y_label.is_none()
             && self.a11y_help.is_none()
             && self.a11y_identifier.is_none()
+            && self.text.is_empty()
             && !self.clickable
             && !self.focusable
             && self.pointer_events.is_empty()
@@ -2597,6 +2598,10 @@ impl HeadlessUi {
                 }
                 WidgetKind::Checkbox | WidgetKind::Switch if w.checked => {
                     let _ = write!(out, " checked");
+                }
+                // A group's value in words (`Prop::Text`).
+                WidgetKind::Surface if !w.text.is_empty() => {
+                    let _ = write!(out, " value={:?}", w.text);
                 }
                 WidgetKind::Select | WidgetKind::RadioGroup => {
                     let item = w.items.get(w.selected).map_or("", String::as_str);

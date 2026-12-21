@@ -7,11 +7,10 @@ use super::super::dispatch::Common;
 use super::super::field::FieldInvalid;
 use super::super::shell::{Activate, Keys, Shell};
 use super::super::state::{control_cap, Flags, Painter};
-use super::locale::{digit, order, CalendarWords};
+use super::locale::{digit, CalendarWords, Written};
 use super::model::{Part, Typed};
 use super::state::{adjustable, Picker, Spot};
 use crate::components::layout::{Grid, GridCollapse, GridColumn, GridItem};
-use crate::metrics::HourCycle;
 use crate::protocol::{
     AccessibilityRange, AccessibilityRole, Icon, Key, Modifiers, PointerButton, PointerMask,
     PointerPhase, Prop, Stroke, TextAlign,
@@ -58,7 +57,7 @@ pub(super) fn build(p: &Rc<Picker>, common: Common) -> View {
 
 /// The picker's outer surface: the one group assistive technology finds,
 /// named by the app or by a [`Field`](crate::components::content::Field)
-/// around it, and described by the whole value. A click on it that is not
+/// around it, with the whole value in words as its value. A click on it that is not
 /// on one of its parts focuses the first.
 pub(super) fn group(p: &Rc<Picker>, mut common: Common, content: View) -> Surface {
     let q = p.clone();
@@ -81,9 +80,9 @@ pub(super) fn group(p: &Rc<Picker>, mut common: Common, content: View) -> Surfac
         el.push_reactive(label, Prop::AccessibilityLabel);
     }
     let q = p.clone();
-    el.push_dynamic(Prop::AccessibilityHelp, move || q.spoken());
+    el.push_dynamic(Prop::Text, move || q.spoken());
     common.apply_props(el);
-    el.interaction.help_is_value = true;
+    el.interaction.shown_width = Some(p.width);
     surface
 }
 
@@ -177,14 +176,8 @@ pub(super) fn body(
         if let Some(Spot::Segment(part)) = p.focus.get_untracked() {
             let q = p.clone();
             crate::runtime::after_batch(move || {
-                let found = q
-                    .segments
-                    .borrow()
-                    .iter()
-                    .find(|(at, _)| *at == part)
-                    .map(|(_, handle)| handle.clone());
-                if let Some(handle) = found.filter(|h| !h.is_focused()) {
-                    handle.focus();
+                if let Some(handle) = q.segment(part).filter(|h| !h.is_focused()) {
+                    handle.focus_if_mounted();
                 }
             });
         }
@@ -210,32 +203,30 @@ pub(super) enum Piece {
 }
 
 fn date_parts(p: &Picker) -> Vec<Piece> {
-    let (parts, separator) = p
-        .locale
-        .with(|l| (order(l.date_order), l.date_separator.to_string()));
-    let between = || Piece::Text(separator.clone());
-    let [a, b, c] = parts.map(Piece::Part);
-    vec![a, between(), b, between(), c]
+    as_pieces(p.locale.with(|l| l.date_pieces()))
 }
 
 /// The time's pieces, after a break where there is a date before them.
 pub(super) fn time_parts(p: &Picker) -> Vec<Piece> {
-    let twelve = p.locale.with(|l| l.hour_cycle == HourCycle::H12);
     let mut pieces = Vec::new();
     if p.has_date && !p.inline {
         pieces.push(Piece::Break);
     }
-    pieces.push(Piece::Part(Part::Hour));
-    pieces.push(Piece::Text(":".into()));
-    pieces.push(Piece::Part(Part::Minute));
-    if p.seconds {
-        pieces.push(Piece::Text(":".into()));
-        pieces.push(Piece::Part(Part::Second));
-    }
-    if twelve {
-        pieces.push(Piece::Part(Part::Period));
-    }
+    pieces.extend(as_pieces(p.locale.with(|l| l.time_pieces(p.seconds))));
     pieces
+}
+
+/// What a locale writes, as a field shows it: the room around a segment
+/// stands for the spaces.
+fn as_pieces(written: Vec<Written>) -> Vec<Piece> {
+    let piece = |written| match written {
+        Written::Part(part) => Some(Piece::Part(part)),
+        Written::Text(text) => {
+            let text = text.trim();
+            (!text.is_empty()).then(|| Piece::Text(text.to_owned()))
+        }
+    };
+    written.into_iter().filter_map(piece).collect()
 }
 
 fn segments(p: &Rc<Picker>, pieces: &[Piece]) -> View {
@@ -288,14 +279,19 @@ fn separator(p: &Rc<Picker>, text: String) -> View {
     // AppKit's and GTK's labels keep their text clear of their edges. A
     // Win32 label draws it from its leading edge: without this it would
     // touch the segment before it.
-    if p.label_chrome() < 2.0 * CLEAR - 0.5 {
+    let clear = p.label_chrome() < 2.0 * CLEAR - 0.5;
+    if clear {
         label = label.align_text(TextAlign::Center);
-        let q = p.clone();
-        label.el_mut().interaction.restyle = Some(Rc::new(move |style: &mut Style| {
-            let width = q.text_width(&text, text_role(q.size));
-            style.min_width = Dim::Px((width + 2.0 * CLEAR).ceil());
-        }));
     }
+    // Its least width is its own, so a stacked form keeps the field whole.
+    let q = p.clone();
+    label.el_mut().interaction.restyle = Some(Rc::new(move |style: &mut Style| {
+        let width = q.text_width(&text, text_role(q.size));
+        style.min_width = Dim::Px(match clear {
+            true => (width + 2.0 * CLEAR).ceil(),
+            false => width + q.label_chrome(),
+        });
+    }));
     label.into()
 }
 
@@ -330,7 +326,7 @@ fn segment(p: &Rc<Picker>, part: Part) -> View {
     .a11y_hidden(true);
 
     let (focus, keys, press) = (p.clone(), p.clone(), p.clone());
-    let (key_handle, press_handle) = (handle.clone(), handle.clone());
+    let press_handle = handle.clone();
     let mut surface = Surface::new()
         .a11y_role(AccessibilityRole::SpinButton)
         .align(Align::Stretch)
@@ -338,7 +334,7 @@ fn segment(p: &Rc<Picker>, part: Part) -> View {
         .focus_handle(&handle)
         .on_focus(move |focused| focus.focus_moved(Spot::Segment(part), focused))
         .on_key_press(move |key, modifiers| {
-            keys.is_enabled() && key_pressed(&keys, part, &key_handle, key, modifiers)
+            keys.is_enabled() && key_pressed(&keys, part, key, modifiers)
         })
         // Not a click: Space and Return are not this surface's to take.
         .on_pointer_events(PointerMask::PRESS, move |event| {
@@ -468,15 +464,9 @@ fn range(p: &Picker, part: Part) -> AccessibilityRange {
 }
 
 /// The keys of the segment `part`: whether it used `key`.
-fn key_pressed(
-    p: &Rc<Picker>,
-    part: Part,
-    handle: &FocusHandle,
-    key: Key,
-    modifiers: Modifiers,
-) -> bool {
+fn key_pressed(p: &Rc<Picker>, part: Part, key: Key, modifiers: Modifiers) -> bool {
     if opens(p, key, modifiers) {
-        p.open(handle);
+        p.open(Spot::Segment(part));
         return true;
     }
     match key {
@@ -547,8 +537,8 @@ fn character(p: &Rc<Picker>, part: Part, c: char) -> bool {
     }
     // The separator after a number goes on, as it reads: `5/`. By itself
     // it is not the picker's, so a second one does not skip a part.
-    let separates = matches!(c, '/' | '-' | '.' | ':' | ',')
-        || untrack(|| p.locale.with(|l| l.date_separator == c));
+    let separates =
+        matches!(c, '/' | '-' | '.' | ':' | ',') || untrack(|| p.locale.with(|l| l.separates(c)));
     if separates && p.entry.with_untracked(|e| e.is_typing()) {
         p.finish_typing();
         p.move_from(part, 1);
@@ -727,9 +717,7 @@ fn side_in_field(p: &Picker) -> f32 {
 }
 
 fn open_button(p: &Rc<Picker>) -> View {
-    let handle = FocusHandle::new();
-    let (act, back) = (p.clone(), handle.clone());
-    let (keys, keys_back) = (p.clone(), handle.clone());
+    let (act, keys) = (p.clone(), p.clone());
     let button = IconButton {
         icon: Icon::Calendar,
         id: "open",
@@ -738,12 +726,12 @@ fn open_button(p: &Rc<Picker>) -> View {
         keys: Some(Rc::new(move |key, modifiers| {
             let opens = opens(&keys, key, modifiers);
             if opens {
-                keys.open(&keys_back);
+                keys.open(Spot::Button);
             }
             opens
         })),
-        handle,
-        activate: Rc::new(move || act.open(&back)),
+        handle: p.opener.clone(),
+        activate: Rc::new(move || act.open(Spot::Button)),
     };
     icon_button(p, button).into()
 }

@@ -33,8 +33,8 @@ use crate::theme::{
     LabelAlignment, Length, Space, TextRole, Theme,
 };
 use crate::view::{
-    Column, Divider, Dyn, ElementBuilder, ElementKind, Image, Row, ScopedView, Surface, Switch,
-    Text, View, ViewNode,
+    Column, Divider, Dyn, ElementBuilder, ElementKind, Image, Row, ScopedControl, ScopedView,
+    Surface, Switch, Text, View, ViewNode,
 };
 use std::rc::Rc;
 
@@ -1733,9 +1733,11 @@ fn has_first_baseline(view: &View) -> bool {
             matches!(&el.children[..], [only] if has_first_baseline(only))
         }
         ViewNode::Element(el) => text(el.kind),
-        ViewNode::Scoped(sv) => {
-            is_picker_field(view) || sv.control.is_some_and(|(kind, _)| text(kind))
-        }
+        ViewNode::Scoped(sv) => match sv.control {
+            Some((ScopedControl::Kind(kind), _)) => text(kind),
+            Some((ScopedControl::DateField, _)) => true,
+            None => false,
+        },
         _ => false,
     }
 }
@@ -1753,13 +1755,11 @@ fn is_stretchy_entry(view: &View) -> bool {
     match &view.node {
         ViewNode::Element(el) => entry(el.kind, el.style.width),
         // A control whose tier is resolved at mount says what it is.
-        ViewNode::Scoped(sv) => {
-            sv.control
-                .is_some_and(|(kind, width)| match is_picker_field(view) {
-                    true => width == Dim::Auto,
-                    false => entry(kind, width),
-                })
-        }
+        ViewNode::Scoped(sv) => match sv.control {
+            Some((ScopedControl::Kind(kind), width)) => entry(kind, width),
+            Some((ScopedControl::DateField, width)) => width == Dim::Auto,
+            None => false,
+        },
         _ => false,
     }
 }
@@ -1769,7 +1769,7 @@ fn is_stretchy_entry(view: &View) -> bool {
 /// go below.
 fn is_picker_field(view: &View) -> bool {
     matches!(&view.node, ViewNode::Scoped(sv)
-        if matches!(sv.control, Some((ElementKind::Surface, _))))
+        if matches!(sv.control, Some((ScopedControl::DateField, _))))
 }
 
 /// Give a stretchy text entry (see [`is_stretchy_entry`]) all of its

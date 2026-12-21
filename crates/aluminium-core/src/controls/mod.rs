@@ -99,6 +99,7 @@ mod tests_c;
 mod tests_text;
 
 pub use button::ButtonProps;
+pub(crate) use date::Patterns;
 pub use date::{
     CalendarNames, CalendarWords, DateCommit, DatePicker, DatePickerProps, DatePickerStyle,
     DateTimePicker, DisabledDays, TimePicker,

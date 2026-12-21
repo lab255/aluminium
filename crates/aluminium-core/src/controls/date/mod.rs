@@ -20,6 +20,7 @@ mod state;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use locale::Patterns;
 pub use locale::{CalendarNames, CalendarWords};
 
 use super::dispatch::Common;
@@ -28,7 +29,9 @@ use crate::protocol::{ControlSize, Date, DateParts, DateTime, Prop, Time};
 use crate::reactive::Signal;
 use crate::style::Dim;
 use crate::theme::ControlStyle;
-use crate::view::{Element, ElementKind, IntoReactive, Reactive, ScopedView, View, ViewNode};
+use crate::view::{
+    Element, ElementKind, IntoReactive, Reactive, ScopedControl, ScopedView, View, ViewNode,
+};
 use std::ops::RangeInclusive;
 use std::rc::Rc;
 
@@ -212,7 +215,7 @@ impl Builder {
         let is_field = !self.props.has_date() || self.props.style != DatePickerStyle::Calendar;
         // Laid out in a form as the text entry it reads as, but never
         // narrower than its parts: a surface, not a text input.
-        let control = is_field.then_some((ElementKind::Surface, self.el.style.width));
+        let control = is_field.then_some((ScopedControl::DateField, self.el.style.width));
         View {
             node: ViewNode::Scoped(ScopedView {
                 build: Box::new(move || {

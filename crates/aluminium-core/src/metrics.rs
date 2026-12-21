@@ -8,6 +8,7 @@
 //! Backends that report nothing get [`DefaultMetrics`], which holds the
 //! original constants, so their geometry does not move.
 
+use crate::controls::Patterns;
 pub use crate::controls::{CalendarNames, CalendarWords};
 use crate::protocol::{
     Appearance, ControlSize, Date, DateTime, FontMetrics, Rgba, Size, SystemColor, TextStyle, Time,
@@ -373,6 +374,12 @@ pub enum DateOrder {
     DayMonthYear,
     /// `01/15/2026`.
     MonthDayYear,
+    /// `2026/15/01`.
+    YearDayMonth,
+    /// `15/2026/01`.
+    DayYearMonth,
+    /// `01/2026/15`.
+    MonthYearDay,
 }
 
 /// Whether a locale's clock runs to 24 or to 12 with AM and PM.
@@ -396,6 +403,12 @@ pub struct CalendarLocale {
     /// Between a date's parts: `-`, `/`, `.`.
     pub date_separator: char,
     pub hour_cycle: HourCycle,
+    /// The whole patterns the system gave
+    /// ([`with_short_date`](Self::with_short_date),
+    /// [`with_time`](Self::with_time)), used while the fields above are as
+    /// those patterns have them: an app that sets one of them gets what it
+    /// set.
+    pub(crate) patterns: Patterns,
     /// Month and day names, and how a date is written in full.
     pub names: CalendarNames,
     /// The date picker's own words.
@@ -411,6 +424,7 @@ impl Default for CalendarLocale {
             date_order: DateOrder::YearMonthDay,
             date_separator: '-',
             hour_cycle: HourCycle::H24,
+            patterns: Patterns::default(),
             names: CalendarNames::default(),
             words: CalendarWords::default(),
         }

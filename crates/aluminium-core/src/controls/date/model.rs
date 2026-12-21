@@ -93,6 +93,8 @@ pub(super) struct Entry {
     typing: Option<Typing>,
     /// The last whole value: what an emptied part goes back to.
     whole: DateTime,
+    /// The value the limits last let the user choose, since then.
+    accepted: Option<DateTime>,
     /// The user changed it since it was last a settled value.
     edited: bool,
     /// A 12-hour clock.
@@ -108,8 +110,22 @@ pub(super) enum Typed {
     Full,
 }
 
+/// `at` as a day and a time there are. A [`Date`]'s fields are public, so
+/// an app can set a month of 13.
+fn real(at: DateTime) -> DateTime {
+    let mut at = at;
+    at.date.month = at.date.month.clamp(1, 12);
+    let last = days_in_month(at.date.year, at.date.month);
+    at.date.day = at.date.day.clamp(1, last);
+    at.time.hour = at.time.hour.min(23);
+    at.time.minute = at.time.minute.min(59);
+    at.time.second = at.time.second.min(59);
+    at
+}
+
 impl Entry {
     pub fn new(at: DateTime, twelve: bool) -> Self {
+        let at = real(at);
         Entry {
             year: Some(at.date.year),
             month: Some(at.date.month),
@@ -120,6 +136,7 @@ impl Entry {
             pm: Some(at.time.hour >= 12),
             typing: None,
             whole: at,
+            accepted: None,
             edited: false,
             twelve,
         }
@@ -290,11 +307,11 @@ impl Entry {
             return;
         };
         let (min, max) = self.step_range(part);
-        let next = now + by;
-        let next = match () {
+        let next = match (min..=max).contains(&now) {
+            // Both are within the part's range, so nothing overflows.
+            true => min + (now - min + by).rem_euclid(max - min + 1),
             // From outside (a year the app set), to the nearest.
-            _ if !(min..=max).contains(&now) => next.clamp(min, max),
-            _ => min + (next - min).rem_euclid(max - min + 1),
+            false => now.clamp(min, max),
         };
         self.put(part, Some(next));
         self.keep_day_in_month();
@@ -367,6 +384,7 @@ impl Entry {
     /// user goes back to.
     pub fn accept(&mut self, limits: &Limits) -> Option<DateTime> {
         let value = self.value().filter(|v| limits.allows(*v))?;
+        self.accepted = Some(value);
         if self.typing.is_none() {
             self.whole = value;
         }
@@ -376,8 +394,10 @@ impl Entry {
     /// The editing is over (the focus left, or Return): empty parts take
     /// back what they held, a day past the month's end is its last, and
     /// the value is brought within the limits; one on a day that cannot
-    /// be chosen is dropped for the last whole value. Returns the value,
-    /// or `None` when nothing had been edited.
+    /// be chosen is dropped for the last whole value. A value the limits
+    /// allowed when it was entered and do not now is left as it is, for the
+    /// commit to drop: the nearest one now is not what the user chose.
+    /// Returns the value, or `None` when nothing had been edited.
     pub fn settle(&mut self, limits: &Limits) -> Option<DateTime> {
         if !self.edited {
             return None;
@@ -398,11 +418,13 @@ impl Entry {
             }
         }
         self.keep_day_in_month();
-        let value = self
-            .value()
-            .map(|v| limits.clamp(v))
-            .filter(|v| limits.allows(*v))
-            .unwrap_or(self.whole);
+        let value = match self.value() {
+            Some(v) if self.accepted == Some(v) => v,
+            v => v
+                .map(|v| limits.clamp(v))
+                .filter(|v| limits.allows(*v))
+                .unwrap_or(self.whole),
+        };
         *self = Entry::new(value, self.twelve);
         Some(value)
     }
@@ -513,6 +535,50 @@ mod tests {
         assert_eq!(e.text(Part::Year, &Default::default()), "-0044");
         e.step(Part::Year, 1);
         assert_eq!(e.number(Part::Year), Some(1));
+    }
+
+    #[test]
+    fn any_date_the_type_holds_can_be_stepped() {
+        for year in [i32::MIN, i32::MIN + 1, 0, 10_000, i32::MAX - 1, i32::MAX] {
+            for by in [1, -1] {
+                for part in [Part::Year, Part::Month, Part::Day] {
+                    let mut e = Entry::new(
+                        DateTime::new(Date::new(year, 1, 1).unwrap(), Time::default()),
+                        false,
+                    );
+                    e.step(part, by);
+                    if part == Part::Year {
+                        let nearest = year.clamp(YEARS.0, YEARS.1);
+                        assert_eq!(e.number(part), Some(nearest), "{year} {by}");
+                    }
+                    assert!(e.settle(&Limits::default()).is_some());
+                }
+            }
+        }
+        // A date's fields are public.
+        let mut never = at("2026-02-10");
+        never.date.month = 13;
+        never.date.day = 0;
+        for part in [Part::Year, Part::Month, Part::Day] {
+            Entry::new(never, false).step(part, 1);
+        }
+    }
+
+    #[test]
+    fn a_value_the_limits_no_longer_allow_is_not_changed_for_another() {
+        let until = |s: &str| Limits {
+            max: Some(at(s)),
+            ..Limits::default()
+        };
+        let mut e = entry("2026-12-15");
+        type_in(&mut e, Part::Day, "18");
+        assert_eq!(e.accept(&Limits::default()), Some(at("2026-12-18")));
+        assert_eq!(e.settle(&until("2026-12-16")), Some(at("2026-12-18")));
+        // One that was never allowed is brought to the nearest, as ever.
+        let mut e = entry("2026-12-15");
+        type_in(&mut e, Part::Day, "18");
+        assert_eq!(e.accept(&until("2026-12-16")), None);
+        assert_eq!(e.settle(&until("2026-12-16")), Some(at("2026-12-16")));
     }
 
     #[test]

@@ -112,8 +112,10 @@ pub(crate) struct PresentationState {
     /// menu bar's rebuild effect. Disposed at shutdown.
     app_scope: Option<Scope>,
     environment: Option<Signal<Environment>>,
-    /// The user's calendar locale, once a date picker asked for it.
+    /// The user's calendar locale, while a mounted date picker follows it,
+    /// and how many do.
     calendar_locale: Option<Signal<Option<Rc<CalendarLocale>>>>,
+    calendar_locale_users: Rc<Cell<usize>>,
     /// The next menu item id; shared with menu lowering, which runs app
     /// code and so cannot hold the core borrowed.
     next_menu_item: Rc<Cell<u64>>,
@@ -195,6 +197,7 @@ impl PresentationState {
             app_scope: self.app_scope.take(),
             environment: self.environment.take(),
             calendar_locale: self.calendar_locale.take(),
+            calendar_locale_users: self.calendar_locale_users.clone(),
             next_menu_item: self.next_menu_item.clone(),
             menu_items: std::mem::take(&mut self.menu_items),
             shown_bar: self.shown_bar.take(),
@@ -787,38 +790,46 @@ pub(crate) fn environment_signal(host: &mut dyn PresentationHost) -> Option<Sign
     host.presentation().environment
 }
 
-/// The user's calendar locale, following the system's: read from the
-/// backend's metrics the first time a date picker asks, then kept by
-/// [`refresh_calendar_locale`]. Outside a core, the default locale.
+/// The user's calendar locale, following the system's for as long as the
+/// current scope lives: read from the backend's metrics when the first date
+/// picker asks, then kept by [`refresh_calendar_locale`] while one is
+/// mounted. Outside a core, the default locale.
 pub(crate) fn use_calendar_locale() -> Rc<dyn Fn() -> Rc<CalendarLocale>> {
     let found = crate::runtime::with_current_host(|host, _, _| {
-        Some((host.presentation().calendar_locale?, host.metrics()))
+        let metrics = host.metrics();
+        let state = host.presentation();
+        Some((
+            state.calendar_locale?,
+            state.calendar_locale_users.clone(),
+            metrics,
+        ))
     })
     .flatten();
-    let Some((locale, metrics)) = found else {
+    let Some((locale, users, metrics)) = found else {
         let locale = Rc::new(CalendarLocale::default());
         return Rc::new(move || locale.clone());
     };
-    if locale.with_untracked(Option::is_none) {
+    if users.get() == 0 {
         // Nobody reads it yet, so nobody need hear.
         locale.set_untracked(Some(Rc::new(metrics.calendar_locale())));
     }
+    users.set(users.get() + 1);
+    crate::reactive::on_cleanup(move || users.set(users.get() - 1));
     Rc::new(move || locale.get().unwrap_or_default())
 }
 
-/// Read the system's calendar locale again, if a date picker has asked
-/// for it: the pickers follow a different one in place. Call it with the
+/// Read the system's calendar locale again, if a mounted date picker
+/// follows it: the pickers follow a different one in place. Call it with the
 /// core current and not borrowed.
 pub(crate) fn refresh_calendar_locale() {
     let found = crate::runtime::with_current_host(|host, _, _| {
-        Some((host.presentation().calendar_locale?, host.metrics()))
+        let state = host.presentation();
+        let locale = state.calendar_locale?;
+        (state.calendar_locale_users.get() > 0).then(|| (locale, host.metrics()))
     });
     let Some((locale, metrics)) = found.flatten() else {
         return;
     };
-    if locale.with_untracked(Option::is_none) {
-        return;
-    }
     let now = metrics.calendar_locale();
     if locale.with_untracked(|old| old.as_deref() != Some(&now)) {
         batch(|| locale.set(Some(Rc::new(now))));

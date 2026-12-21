@@ -6,7 +6,8 @@ use crate::protocol::{Capabilities, Prop};
 use crate::style::Style;
 use crate::theme::{use_control_style, ControlStyle};
 use crate::view::{
-    DynProp, DynView, Element, Handlers, Interaction, Reactive, ScopedView, View, ViewNode,
+    DynProp, DynView, Element, Handlers, Interaction, Reactive, ScopedControl, ScopedView, View,
+    ViewNode,
 };
 use std::cell::Cell;
 use std::mem::{discriminant, Discriminant};
@@ -27,7 +28,7 @@ pub(crate) fn dispatch(
     if explicit == Some(ControlStyle::Native) && kind.has_native() {
         return element_view(el);
     }
-    let control = Some((el.kind, el.style.width));
+    let control = Some((ScopedControl::Kind(el.kind), el.style.width));
     View {
         node: ViewNode::Scoped(ScopedView {
             control,
@@ -389,7 +390,6 @@ fn clone_control(el: &Element) -> Element {
         focus_handle: i.focus_handle.clone(),
         restyle: i.restyle.clone(),
         shown_width: el.interaction.shown_width,
-        help_is_value: i.help_is_value,
     };
     copy
 }
