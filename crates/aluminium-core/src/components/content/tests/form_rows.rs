@@ -980,3 +980,156 @@ fn row_props_are_plain_data_with_sane_defaults() {
     let section = Section::untitled();
     assert_eq!(section.props.icon_column, IconColumn::Automatic);
 }
+
+/// While a section is disabled no text of its rows reads stronger than
+/// their labels: subtitles, help and values (whatever colour the app gave
+/// one, and built late or not) take the label's disabled colour, and only
+/// an error keeps its own. In every idiom, kit and presenter, light, dark
+/// and at high contrast, and back when the section is enabled.
+#[test]
+fn a_disabled_sections_text_never_reads_stronger_than_its_labels() {
+    use crate::protocol::{Appearance, Environment};
+    use crate::theme::kit::built_in_kits;
+    use crate::theme::Platform;
+    use crate::Dyn;
+    const OWN: Rgba = Rgba::rgb(9, 8, 7);
+    let mut themes: Vec<(String, Theme)> = IDIOMS
+        .iter()
+        .map(|(name, theme)| (name.to_string(), theme()))
+        .collect();
+    for kit in built_in_kits() {
+        for platform in [Platform::MacOS, Platform::Windows, Platform::Linux] {
+            themes.push((
+                format!("{} {platform:?}", kit.name),
+                kit.build_for(platform),
+            ));
+        }
+    }
+    for (name, theme) in themes {
+        for (style, _) in STYLES {
+            for appearance in [Appearance::Light, Appearance::Dark] {
+                for high in [false, true] {
+                    let enabled = signal(true);
+                    let mut ui = run(
+                        theme.clone(),
+                        560.0,
+                        600.0,
+                        page(style, move || {
+                            Section::new("Account")
+                                .enabled(enabled)
+                                .field(
+                                    Field::new("Name", TextInput::new)
+                                        .subtitle("Subtitle")
+                                        .help("Help")
+                                        .error("Error"),
+                                )
+                                .row(
+                                    NavigableRow::new("Password", || {})
+                                        .subtitle("Row subtitle")
+                                        .value("Row value"),
+                                )
+                                .row(LabeledContent::new("Plain", || Text::new("Plain value")))
+                                .row(
+                                    LabeledContent::new("Coloured", || {
+                                        Text::new("Coloured value").color(OWN)
+                                    })
+                                    .subtitle("Content subtitle"),
+                                )
+                                .row(LabeledContent::new("Late", || {
+                                    Dyn::new(|| {
+                                        Text::new("Late value")
+                                            .color(ColorToken::SecondaryLabel)
+                                            .into()
+                                    })
+                                }))
+                        }),
+                    );
+                    ui.set_environment(Environment {
+                        increase_contrast: high,
+                        ..Environment::default()
+                    });
+                    ui.set_appearance(appearance);
+                    ui.flush();
+                    let what = format!("{name} {style:?} {appearance:?} high {high}");
+                    let colour =
+                        |ui: &HeadlessUi, text: &str| ui.widget(visible_text(ui, text)).text_color;
+                    let texts = [
+                        "Subtitle",
+                        "Help",
+                        "Row subtitle",
+                        "Row value",
+                        "Plain value",
+                        "Coloured value",
+                        "Content subtitle",
+                        "Late value",
+                    ];
+                    let before = texts.map(|t| colour(&ui, t));
+                    let error = colour(&ui, "Error");
+                    let label = colour(&ui, "Name");
+                    assert_eq!(colour(&ui, "Coloured value"), Some(OWN), "{what}");
+
+                    enabled.set(false);
+                    ui.flush();
+                    let disabled = colour(&ui, "Name");
+                    assert!(disabled.is_some() && disabled != label, "{what}: dimmed");
+                    for text in texts.iter().chain(&["Password", "Coloured"]) {
+                        assert_eq!(colour(&ui, text), disabled, "{what}: {text}");
+                    }
+                    assert_eq!(colour(&ui, "Error"), error, "{what}: the error");
+
+                    enabled.set(true);
+                    ui.flush();
+                    assert_eq!(texts.map(|t| colour(&ui, t)), before, "{what}: back");
+                }
+            }
+        }
+    }
+}
+
+/// A control in a `LabeledContent` draws its own disabled title: the same
+/// one as in a `Field`, not the row's.
+#[test]
+fn a_control_in_a_disabled_row_keeps_its_own_disabled_title() {
+    use crate::theme::kit::built_in_kits;
+    use crate::theme::Platform;
+    use crate::{Button, Checkbox, Row};
+    for kit in built_in_kits() {
+        let theme = kit.build_for(Platform::MacOS);
+        let colours = |in_field: bool| {
+            let ui = run(theme.clone(), 560.0, 400.0, move || {
+                let controls = || {
+                    Row::new()
+                        .child(Button::new("Press"))
+                        .child(Checkbox::new("Tick"))
+                };
+                let section = Section::untitled().enabled(false);
+                Form::new()
+                    .style(FormStyle::Grouped)
+                    .section(if in_field {
+                        section.field(Field::new("A", controls))
+                    } else {
+                        section.row(LabeledContent::new("A", controls))
+                    })
+                    .into()
+            });
+            ["Press", "Tick"].map(|t| ui.widget(visible_text(&ui, t)).text_color)
+        };
+        assert_eq!(colours(false), colours(true), "{}", kit.name);
+    }
+    // Which holds for any surface that acts as a control.
+    const OWN: Rgba = Rgba::rgb(9, 8, 7);
+    let ui = run(macos(), 560.0, 400.0, || {
+        Form::new()
+            .section(
+                Section::untitled()
+                    .enabled(false)
+                    .row(LabeledContent::new("A", || {
+                        crate::Surface::new()
+                            .on_click(|| {})
+                            .child(Text::new("Own").color(OWN))
+                    })),
+            )
+            .into()
+    });
+    assert_eq!(ui.widget(visible_text(&ui, "Own")).text_color, Some(OWN));
+}

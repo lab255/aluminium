@@ -172,7 +172,7 @@ pub struct SectionProps {
     pub footer: Option<String>,
     /// Whether the section's rows are enabled: while it is `false` every
     /// control in them is disabled (whatever its own `enabled`) and their
-    /// labels are drawn disabled. `None`: enabled.
+    /// text, errors apart, is drawn disabled. `None`: enabled.
     pub enabled: Option<Bound<bool>>,
     /// Where the rows' labels start in grouped rows when some have icons.
     pub icon_column: IconColumn,
@@ -229,7 +229,10 @@ impl Section {
     }
 
     /// Enable or disable the section's rows together (a group of settings
-    /// that depend on a switch above them): a value, or a signal.
+    /// that depend on a switch above them): a value, or a signal. While
+    /// they are disabled, every text of theirs outside a control but an
+    /// error is drawn in the disabled label's colour: labels, subtitles,
+    /// help and values, a [`LabeledContent`]'s own text included.
     pub fn enabled(mut self, enabled: impl Into<Bound<bool>>) -> Self {
         self.props.enabled = Some(enabled.into());
         self
@@ -1285,7 +1288,7 @@ impl IconLook {
         let color = if self.enabled.as_ref().is_none_or(|e| e()) {
             self.color.unwrap_or(ColorToken::SecondaryLabel.into())
         } else {
-            ColorToken::TertiaryLabel.into()
+            slot::DISABLED_TEXT.into()
         };
         let semantic = |icon| crate::view::icon(icon).size(size).color(color).into();
         let view = match &self.icon {
@@ -1315,23 +1318,29 @@ struct Subtitle {
     read: Rc<dyn Fn() -> String>,
     text: Bound<String>,
     lines: u32,
+    /// The section's enabled state, if it has one.
+    enabled: Option<Gate>,
 }
 
 impl Subtitle {
-    fn of(text: Option<&Bound<String>>, lines: u32) -> Option<Self> {
+    fn of(text: Option<&Bound<String>>, lines: u32, enabled: Option<&Gate>) -> Option<Self> {
         let text = text?.clone();
         Some(Self {
             read: text.reader(),
             text,
             lines,
+            enabled: enabled.cloned(),
         })
     }
 
     fn view(&self) -> View {
         tagged(
-            limit_lines(slot::bound_text(Some(&self.text), None), self.lines)
-                .text_style(TextRole::Footnote)
-                .color(ColorToken::SecondaryLabel),
+            in_section(
+                limit_lines(slot::bound_text(Some(&self.text), None), self.lines)
+                    .text_style(TextRole::Footnote),
+                ColorToken::SecondaryLabel,
+                self.enabled.as_ref(),
+            ),
             tags::FORM_SUBTITLE,
         )
         .into()
@@ -1391,11 +1400,11 @@ fn present_row(
                 subtitle_lines,
                 ..
             } = &field.props;
-            let subtitle = Subtitle::of(subtitle.as_ref(), *subtitle_lines);
+            let subtitle = Subtitle::of(subtitle.as_ref(), *subtitle_lines, enabled.as_ref());
             let error = field.may_err().then(|| field.error_reader());
             let mut control = slot::build(&field.control);
             if let Some(gate) = &enabled {
-                slot::gate_enabled(&mut control, gate);
+                slot::gate_enabled(&mut control, gate, false);
             }
             if let Some(error) = &error {
                 let error = error.clone();
@@ -1434,14 +1443,19 @@ fn present_row(
         FormRow::Content(content) => {
             let mut view = slot::build(&content.content);
             if let Some(gate) = &enabled {
-                slot::gate_enabled(&mut view, gate);
+                // Its text is the row's value.
+                slot::gate_enabled(&mut view, gate, true);
             }
             let line = Line {
                 label: content.label.clone(),
                 help: None,
                 error: None,
                 icon: IconLook::of(content.icon.as_ref(), content.icon_color, enabled.as_ref()),
-                subtitle: Subtitle::of(content.subtitle.as_ref(), content.subtitle_lines),
+                subtitle: Subtitle::of(
+                    content.subtitle.as_ref(),
+                    content.subtitle_lines,
+                    enabled.as_ref(),
+                ),
                 icon_room,
                 enabled,
                 activate: None,
@@ -1449,7 +1463,9 @@ fn present_row(
             present_line(line, view, p, last)
         }
         FormRow::Navigable(row) => {
-            let subtitle = Subtitle::of(row.subtitle.as_ref(), row.subtitle_lines);
+            let subtitle =
+                Subtitle::of(row.subtitle.as_ref(), row.subtitle_lines, enabled.as_ref());
+            let chevron = disclosure(row.value.as_ref(), enabled.as_ref());
             let line = Line {
                 label: row.label.clone(),
                 help: None,
@@ -1465,7 +1481,7 @@ fn present_row(
                 }),
                 subtitle,
             };
-            present_line(line, disclosure(row.value.as_ref()), p, last)
+            present_line(line, chevron, p, last)
         }
         FormRow::Keyed(_) => unreachable!("keyed rows are presented by their section"),
     }
@@ -1552,12 +1568,14 @@ fn icon_place(icon: &IconLook, p: Presentation, here: Gate) -> Column {
 
 /// A navigable row's trailing content: its value, if any, and the
 /// disclosure chevron (decoration: the row is the button).
-fn disclosure(value: Option<&Bound<String>>) -> View {
+fn disclosure(value: Option<&Bound<String>>, enabled: Option<&Gate>) -> View {
     let value = value.map(|v| {
         let read = v.reader();
-        Text::dynamic(move || read())
-            .text_style(TextRole::Body)
-            .color(ColorToken::SecondaryLabel)
+        in_section(
+            Text::dynamic(move || read()).text_style(TextRole::Body),
+            ColorToken::SecondaryLabel,
+            enabled,
+        )
     });
     // Without an accessible name, the icon is decorative.
     let chevron: View = crate::view::icons::icon(crate::protocol::Icon::ChevronRight)
@@ -1599,28 +1617,35 @@ fn label_text_in(label: &str, align: Option<TextAlign>, enabled: Option<&Gate>) 
         text = text.align_text(align);
     }
     let mut text = text.wrap();
-    if let Some(enabled) = enabled.cloned() {
-        crate::theme::push_dynamic_color_prop(
-            text.el_mut(),
-            move || {
-                if enabled() {
-                    ColorToken::Label
-                } else {
-                    ColorToken::TertiaryLabel
-                }
-            },
-            |c| crate::protocol::Prop::TextColor(Some(c)),
-        );
+    if enabled.is_some() {
+        text = in_section(text, ColorToken::Label, enabled);
     }
     tagged(text, tags::FORM_LABEL).into()
 }
 
-fn help_text(help: &str) -> View {
+/// `text` in `color`, or in the disabled label's colour while its section's
+/// `enabled` is false.
+fn in_section(text: Text, color: ColorToken, enabled: Option<&Gate>) -> Text {
+    match enabled.cloned() {
+        None => text.color(color),
+        Some(enabled) => text.dynamic_color(move || {
+            if enabled() {
+                color
+            } else {
+                slot::DISABLED_TEXT
+            }
+        }),
+    }
+}
+
+fn help_text(help: &str, enabled: Option<&Gate>) -> View {
     tagged(
-        Text::new(help.to_string())
-            .text_style(TextRole::Footnote)
-            .color(ColorToken::SecondaryLabel)
-            .wrap(),
+        in_section(
+            Text::new(help.to_string()).text_style(TextRole::Footnote),
+            ColorToken::SecondaryLabel,
+            enabled,
+        )
+        .wrap(),
         tags::FORM_HELP,
     )
     .into()
@@ -1927,7 +1952,7 @@ fn present_line(line: Line<'_>, control: View, p: Presentation, last: Last) -> R
                         && has_subtitle.as_ref().is_none_or(|shown| !shown()))
             })
             .children(subtitle.as_ref().map(|s| s.place(in_groups.clone())))
-            .children(help.map(help_text))
+            .children(help.map(|h| help_text(h, enabled.as_ref())))
             .children(error.as_ref().map(error_text))
     });
     // The label's text, not its frame, at the control's edge.
@@ -1973,7 +1998,7 @@ fn present_line(line: Line<'_>, control: View, p: Presentation, last: Last) -> R
                         && has_subtitle.as_ref().is_none_or(|shown| !shown()))
             })
             .children(subtitle.as_ref().map(|s| s.place(here)))
-            .children(help.map(help_text))
+            .children(help.map(|h| help_text(h, enabled.as_ref())))
             .children(error.as_ref().map(error_text))
             .into()
     });
