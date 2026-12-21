@@ -88,7 +88,6 @@ pub(super) fn role_look(role: SurfaceRole) -> RoleLook {
                 Shadow::new(Rgba::rgb(0, 0, 0), 0.0, 4.0, 24.0),
             )),
             focus_ring: false,
-            ..none
         },
         other => {
             aluminium_core::unhandled!("appkit", "SurfaceRole", &other);
