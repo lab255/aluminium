@@ -268,6 +268,14 @@ impl PlatformMetrics for MacMetrics {
         )
     }
 
+    fn calendar_locale(&self) -> aluminium_core::metrics::CalendarLocale {
+        super::locale::current()
+    }
+
+    fn local_now(&self) -> aluminium_core::protocol::DateTime {
+        super::locale::now().unwrap_or_else(|| DefaultMetrics.local_now())
+    }
+
     fn layout_metrics(&self) -> LayoutMetrics {
         let measured = measured_spacing(self.mtm);
         let mut metrics = LayoutMetrics::for_platform(self.platform());

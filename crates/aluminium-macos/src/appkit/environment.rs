@@ -7,6 +7,9 @@
 //! (the accent colour); each change reports the whole environment when it
 //! differs from the last report. macOS has no app-wide text-size setting,
 //! so `text_scale` stays 1.0.
+//!
+//! `NSCurrentLocaleDidChangeNotification` reports the environment again even
+//! though it is the same: the core re-reads `calendar_locale` then.
 
 use std::ptr::NonNull;
 use std::rc::{Rc, Weak};
@@ -19,7 +22,10 @@ use objc2_app_kit::{
     NSColor, NSColorSpace, NSSystemColorsDidChangeNotification, NSWorkspace,
     NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
 };
-use objc2_foundation::{NSNotification, NSNotificationCenter, NSObjectProtocol};
+use objc2_foundation::{
+    NSCurrentLocaleDidChangeNotification, NSNotification, NSNotificationCenter, NSObjectProtocol,
+    NSOperationQueue,
+};
 
 use super::app::Shared;
 
@@ -74,6 +80,13 @@ impl Shared {
                 shared.report_environment();
             }
         });
+        let weak: Weak<Self> = Rc::downgrade(self);
+        let locale_block = RcBlock::new(move |_: NonNull<NSNotification>| {
+            if let Some(shared) = weak.upgrade() {
+                let environment = shared.state.borrow().environment;
+                shared.dispatch(Event::EnvironmentChanged(environment));
+            }
+        });
         let workspace_center = NSWorkspace::sharedWorkspace().notificationCenter();
         let default_center = NSNotificationCenter::defaultCenter();
         // SAFETY: the notification names are immutable strings exported by
@@ -98,6 +111,17 @@ impl Shared {
                         None,
                         None,
                         &block,
+                    ),
+                ),
+                // Posted on the thread that changes the preference, or on
+                // Foundation's own: the main queue brings it here.
+                (
+                    default_center.clone(),
+                    default_center.addObserverForName_object_queue_usingBlock(
+                        Some(NSCurrentLocaleDidChangeNotification),
+                        None,
+                        Some(&NSOperationQueue::mainQueue()),
+                        &locale_block,
                     ),
                 ),
             ]

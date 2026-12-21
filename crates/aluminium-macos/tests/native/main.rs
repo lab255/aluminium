@@ -23,6 +23,7 @@ mod macos {
     mod common;
     mod conformance;
     mod context_menu;
+    mod date_picker;
     mod dialogs;
     mod focus;
     mod hooks;
@@ -68,6 +69,7 @@ mod macos {
         tests.extend_from_slice(colors::TESTS);
         tests.extend_from_slice(conformance::TESTS);
         tests.extend_from_slice(context_menu::TESTS);
+        tests.extend_from_slice(date_picker::TESTS);
         tests.extend_from_slice(dialogs::TESTS);
         tests.extend_from_slice(focus::TESTS);
         tests.extend_from_slice(hooks::TESTS);

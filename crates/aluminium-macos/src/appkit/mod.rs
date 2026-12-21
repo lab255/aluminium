@@ -57,6 +57,7 @@ mod focus;
 mod icons;
 mod image;
 mod keyboard;
+mod locale;
 mod log_view;
 mod menu;
 mod menu_tracking;
