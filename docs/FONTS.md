@@ -204,8 +204,6 @@ Sans and Typable Technical Sans are not copied: nothing uses them. An app
 that wants Typable takes the files from Typable's own repository, not from
 here. Typable is an alpha: its drawings, spacing and line metrics may change
 between releases, and text set in it may reflow when the files are updated.
-(`tests/fonts/typable-sans-interim/` is an earlier, unreleased build that
-nothing uses any more.)
 
 Every face has the `tnum` feature and GPOS kerning, so on every backend
 tabular digits share one advance, a kerned pair measures narrower than its
