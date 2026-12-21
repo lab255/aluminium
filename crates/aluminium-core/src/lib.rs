@@ -54,11 +54,11 @@ pub use protocol::{
     Environment, Event, Figures, FileDialogKind, FileDialogOptions, FileDialogResult, FillRule,
     FontFamily, FontMetrics, GdiHeuristicMeasurer, HeuristicMeasurer, ImageFit, Key, LineCap,
     LineJoin, Material, MenuItemId, MenuRole, Modifiers, Mutation, NativeGeometry, NativeMenu,
-    NativeMenuEntry, NativeMenuItem, NativeParent, PathCommand, PointerButton, PointerEvent,
-    PointerMask, PointerPhase, Prop, Rect, Rgba, Shadow, ShapePath, Shortcut, Size, Stroke,
-    SubmenuRole, SystemColor, TextAlign, TextEdit, TextMeasurer, TextStyle, Truncation, WidgetId,
-    WidgetKind, WindowActivation, WindowAppearance, WindowBackground, WindowControls, WindowId,
-    WindowPlacement,
+    NativeMenuEntry, NativeMenuItem, NativeParent, PathCommand, PlatformHeuristicMeasurer,
+    PointerButton, PointerEvent, PointerMask, PointerPhase, Prop, Rect, Rgba, Shadow, ShapePath,
+    Shortcut, Size, Stroke, SubmenuRole, SystemColor, TextAlign, TextEdit, TextMeasurer, TextStyle,
+    Truncation, WidgetId, WidgetKind, WindowActivation, WindowAppearance, WindowBackground,
+    WindowControls, WindowId, WindowPlacement,
 };
 pub use reactive::{batch, effect, memo, on_cleanup, signal, untrack, Memo, Signal};
 pub use responsive::{use_breakpoint, use_window_size, Breakpoint};

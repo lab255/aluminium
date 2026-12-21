@@ -8,7 +8,9 @@ use crate::scenario::{
 use crate::tree::{document_positions, state_snapshot, NodeInfo, Tree, WindowInfo};
 use aluminium_core::headless::{FakeWidget, HeadlessUi};
 use aluminium_core::inspect::{NativeAction, WidgetSnapshot};
-use aluminium_core::{App, ButtonRole, Event, Key, Modifiers, WidgetId, WidgetKind, WindowId};
+use aluminium_core::{
+    App, ButtonRole, Event, HeuristicMeasurer, Key, Modifiers, WidgetId, WidgetKind, WindowId,
+};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 
@@ -196,7 +198,9 @@ impl HeadlessTarget {
     }
 
     /// [`with_capabilities`](Self::with_capabilities) with the core on
-    /// `metrics` from the start, so the first build already reads them: a
+    /// `metrics` from the start, so the first build already reads them, and
+    /// text measured as on their platform
+    /// ([`HeuristicMeasurer::for_platform`]): a
     /// native target's shadow runs on its driver's
     /// ([`TestDriverExt::installed_metrics`](crate::TestDriverExt::installed_metrics)).
     pub fn with_metrics(
@@ -205,6 +209,7 @@ impl HeadlessTarget {
         metrics: std::rc::Rc<dyn aluminium_core::PlatformMetrics>,
     ) -> Self {
         let core = aluminium_core::UiCore::new(app);
+        core.set_measurer(HeuristicMeasurer::for_platform(metrics.platform()));
         core.set_metrics(SharedMetrics(metrics));
         let mut ui = HeadlessUi::from_core(core, capabilities);
         let batch = ui.core().init();

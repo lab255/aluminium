@@ -3049,8 +3049,7 @@ impl TextMeasurer for HeuristicMeasurer {
 /// (tabular figures in its tabular static), with whole-pixel advances and
 /// kerning, and lines of the font's Windows metrics (`usWinAscent` +
 /// `usWinDescent`). Everything else measures as the [`HeuristicMeasurer`]
-/// has it. `HeadlessUi::with_metrics` installs it for metrics whose
-/// platform is Windows.
+/// has it. [`HeuristicMeasurer::for_platform`] gives it for Windows.
 pub struct GdiHeuristicMeasurer;
 
 impl TextMeasurer for GdiHeuristicMeasurer {
@@ -3068,6 +3067,44 @@ impl TextMeasurer for GdiHeuristicMeasurer {
             Some(face) => face.measure(text, style, max_width, stack),
             None => HeuristicMeasurer.measure(text, style, max_width),
         }
+    }
+}
+
+impl HeuristicMeasurer {
+    /// The headless measurer that stands in for `platform`'s text stack.
+    /// Everything headless that is laid out for a platform installs this
+    /// one, so that a registered font measures alike in all of it.
+    pub fn for_platform(platform: crate::Platform) -> PlatformHeuristicMeasurer {
+        PlatformHeuristicMeasurer(match platform {
+            crate::Platform::Windows => &GdiHeuristicMeasurer,
+            _ => &HeuristicMeasurer,
+        })
+    }
+}
+
+/// The deterministic measurer for one platform
+/// ([`HeuristicMeasurer::for_platform`]).
+#[derive(Clone, Copy)]
+pub struct PlatformHeuristicMeasurer(&'static dyn TextMeasurer);
+
+impl TextMeasurer for PlatformHeuristicMeasurer {
+    fn measure(&self, text: &str, style: &TextStyle, max_width: Option<f32>) -> Size {
+        self.0.measure(text, style, max_width)
+    }
+    fn scrollbar_inset(&self) -> f32 {
+        self.0.scrollbar_inset()
+    }
+    fn scrollbar_inset_for(&self, bars: ScrollBars) -> f32 {
+        self.0.scrollbar_inset_for(bars)
+    }
+    fn supports_family(&self, family: FontFamily) -> bool {
+        self.0.supports_family(family)
+    }
+    fn font_metrics(&self, style: &TextStyle) -> FontMetrics {
+        self.0.font_metrics(style)
+    }
+    fn cell_metrics(&self, style: &TextStyle, scale: f32) -> CellMetrics {
+        self.0.cell_metrics(style, scale)
     }
 }
 

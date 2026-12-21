@@ -288,7 +288,7 @@ kind, frame, enabled, effective visibility, and the kind's own state (text,
 checked, value, selection), plus each window's title and content size.
 Every difference is a problem, so a scenario fails at the first step after
 which the backend and the reference disagree, with both values in the
-message. Both sides measure text with `HeuristicMeasurer`, and the shadow
+message. Both sides measure text with the same headless measurer, and the shadow
 lays each window out at the scale the backend reported to the core
 (`window_scale`), snapping to the same device-pixel grid, so frames must
 match exactly. While a progress bar is indeterminate its value is not

@@ -422,7 +422,7 @@ pub fn mount_app(options: MountOptions, app: App) -> Layout {
     let metrics = options.metrics();
     let (width, height) = options.size;
     let core = UiCore::new(app);
-    core.set_measurer(HeuristicMeasurer);
+    core.set_measurer(HeuristicMeasurer::for_platform(metrics.platform()));
     // A headless reference: macOS' keyboard whatever the preset's metrics
     // (`command_reachability` relies on it).
     core.set_keyboard_platform(Platform::MacOS);
@@ -697,6 +697,7 @@ impl Model {
                 focusable: false,
                 content_size: w.content_size,
                 key_equivalent: None,
+                platform: metrics.platform(),
                 native_first_baseline: None,
                 native_alignment_rect: None,
                 body_size: metrics.body_font().size,
@@ -832,6 +833,8 @@ pub struct Node {
     pub control_size: ControlSize,
     /// The preset's metrics for the kind.
     pub metrics: ControlMetrics,
+    /// The platform whose text stack the core measured as.
+    pub platform: Platform,
     /// A scroll view's scrollable content size, as the core set it.
     pub content_size: Option<(f32, f32)>,
     /// The shortcut that activates it (`.shortcut()`), if any.
@@ -896,7 +899,7 @@ impl Node {
 
     /// The text measured as the core measures it.
     pub fn measure(&self, max_width: Option<f32>) -> Size {
-        measure(&self.text, &self.font, max_width)
+        measure(self.platform, &self.text, &self.font, max_width)
     }
 
     /// Where the text is drawn: measured at the room the frame leaves,
@@ -959,8 +962,8 @@ impl Node {
         if !draws_text {
             return None;
         }
-        let font = HeuristicMeasurer.font_metrics(&self.font);
-        let line = measure("", &self.font, None).height;
+        let font = HeuristicMeasurer::for_platform(self.platform).font_metrics(&self.font);
+        let line = measure(self.platform, "", &self.font, None).height;
         let m = self.metrics;
         let height = self.frame.height;
         if m.text_inset.is_none() {
