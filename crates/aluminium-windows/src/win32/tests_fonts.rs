@@ -250,7 +250,7 @@ fn headless_and_gdi_agree_on_a_registered_family() {
     let statics = family("Typable Win Agree");
     let variable = register_font("Typable Win Variable", FontSource::bytes(VARIABLE)).unwrap();
     let gdi = measurer();
-    let mut worst = (0.0f32, String::new());
+    let mut apart = Vec::new();
     for (family, weights) in [
         (statics, &[400, 500, 600, 700, 900][..]),
         (FontFamily::Named(variable), &[100, 400, 600, 900][..]),
@@ -273,15 +273,38 @@ fn headless_and_gdi_agree_on_a_registered_family() {
                         "{text:?} at {size}, weight {weight}: headless {headless:?}, GDI {native:?}"
                     );
                     assert_eq!(headless.height, native.height, "{what}");
-                    assert!(off <= 1.0f32.max(native.width * 0.01), "{what}");
-                    if off > worst.0 {
-                        worst = (off, what);
+                    if off > 1.0f32.max(native.width * 0.01) {
+                        apart.push(format!("{what}\n  {}", by_character(text, &style, &gdi)));
                     }
                 }
             }
         }
     }
-    println!("furthest apart: {} px, {}", worst.0, worst.1);
+    assert!(apart.is_empty(), "{}", apart.join("\n"));
+}
+
+/// Where a width comes from: each character's in GDI, and headless where
+/// it is another, then what GDI makes of the characters together.
+fn by_character(text: &str, style: &TextStyle, gdi: &Win32Measurer) -> String {
+    let mut sum = 0.0;
+    let mut parts = Vec::new();
+    let mut seen = Vec::new();
+    for c in text.chars() {
+        let one = c.to_string();
+        let native = gdi.measure(&one, style, None).width;
+        let headless = GdiHeuristicMeasurer.measure(&one, style, None).width;
+        sum += native;
+        if !seen.contains(&c) {
+            seen.push(c);
+            parts.push(if native == headless {
+                format!("{c}{native}")
+            } else {
+                format!("{c}{native}(headless {headless})")
+            });
+        }
+    }
+    let whole = gdi.measure(text, style, None).width;
+    format!("{}; {sum} apart, {whole} together", parts.join(" "))
 }
 
 /// A family of one variable font is drawn in its default instance: GDI is
