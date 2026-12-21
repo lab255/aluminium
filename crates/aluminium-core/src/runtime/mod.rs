@@ -317,6 +317,9 @@ struct Timer {
     /// A scope stops its timers when disposed; a timer with no owner (one
     /// started in a handler) stops with its window instead.
     scoped: bool,
+    /// Whether idle detection ignores the timer: see
+    /// [`IntervalHandle::set_background`](crate::timer::IntervalHandle::set_background).
+    background: bool,
     callback: Rc<RefCell<dyn FnMut()>>,
 }
 
@@ -490,12 +493,13 @@ impl UiCore {
                 .map(|signal| (signal, theme.clone()))
                 .collect::<Vec<_>>()
         };
-        if themes.is_empty() {
-            return;
-        }
         // Effects that read the theme run with this core current, as in an
         // event, and release the core before running.
         let _current_core = context::CurrentCoreGuard::enter(&self.inner);
+        crate::view::presentation::refresh_calendar_locale();
+        if themes.is_empty() {
+            return;
+        }
         crate::reactive::batch(|| {
             for (signal, theme) in themes {
                 signal.set(theme);
@@ -1080,6 +1084,18 @@ fn smoke_ms_from_env() -> Option<u64> {
 }
 
 impl UiCore {
+    /// Whether the timer `id` (a [`Mutation::StartTimer`] id) is a
+    /// background timer, which idle detection ignores
+    /// ([`IntervalHandle::set_background`](crate::timer::IntervalHandle::set_background)).
+    /// `false` for an unknown id, and for client and smoke-hook timers.
+    pub(crate) fn is_background_timer(&self, id: u64) -> bool {
+        self.inner
+            .borrow()
+            .timers
+            .get(&id)
+            .is_some_and(|timer| timer.background)
+    }
+
     /// Start the smoke-hook timer (see [`SMOKE_ENV`]).
     fn arm_smoke_timer(&self, ms: u64) {
         let mut inner = self.inner.borrow_mut();

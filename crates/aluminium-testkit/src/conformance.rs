@@ -615,6 +615,11 @@ pub fn scenarios() -> Vec<Scenario> {
         popover_focus_return(),
         // Phase 5d-1: the scroll bar presentation.
         scroll_bars(),
+        // W6-K1: the drawn date pickers.
+        date_field_step(),
+        date_limits(),
+        date_calendar_choose(),
+        date_optional(),
     ]
     .into_iter()
     .chain(
@@ -3122,6 +3127,139 @@ fn themed_select() -> Scenario {
     // The item already chosen: the menu opens on it and nothing changes.
     .select(Locator::test_id("fruit"), 2)
     .expect_shown("fruit 2 size 0")
+}
+
+/// 16 October 2024, in the week the date scenarios show. A month in the
+/// past, so today's outline is never in it.
+fn october(day: u8) -> Date {
+    Date::new(2024, 10, day).expect("a day of October")
+}
+
+/// The date scenarios' window: a picker of `value` labelled "Due" (test id
+/// `due`) and the value as text. The locale
+/// is fixed, so the machine's region does not change the segments.
+fn date_window(picker: impl Fn(DatePicker) -> DatePicker + Clone + 'static) -> App {
+    window("Dates", move || {
+        let value = signal(october(16));
+        let picker = picker.clone();
+        Column::new()
+            .padding(16.0)
+            .gap(8.0)
+            .align(Align::Start)
+            .child(picker(
+                DatePicker::new(value)
+                    .locale(CalendarLocale::default())
+                    .a11y_label("Due")
+                    .test_id("due"),
+            ))
+            .child(Text::dynamic(move || format!("due {}", value.get())))
+            .into()
+    })
+}
+
+/// A drawn date field: digits fill a segment and go on to the next, arrows
+/// step it and move between segments, each through a real key press.
+fn date_field_step() -> Scenario {
+    Scenario::new("date-field-step", || date_window(|p| p))
+        .expect_shown("due 2024-10-16")
+        .focus(Locator::test_id("due.day"))
+        .key(Key::ArrowUp)
+        .expect_shown("due 2024-10-17")
+        .key(Key::ArrowLeft)
+        .expect_focused(Locator::test_id("due.month"), true)
+        .key(Key::ArrowDown)
+        .expect_shown("due 2024-09-17")
+        .key(Key::Character('1'))
+        .key(Key::Character('2'))
+        .expect_focused(Locator::test_id("due.day"), true)
+        .expect_shown("due 2024-12-17")
+        .a11y("a date field")
+}
+
+/// Limits: a typed day past the last one is put back to it on Return, and a weekend cannot be chosen in the calendar.
+fn date_limits() -> Scenario {
+    Scenario::new("date-limits", || {
+        date_window(|p| {
+            p.range(october(7)..=october(25))
+                .disabled_days(DisabledDays::Weekdays(vec![
+                    Weekday::Saturday,
+                    Weekday::Sunday,
+                ]))
+        })
+    })
+    .focus(Locator::test_id("due.day"))
+    .key(Key::Character('3'))
+    .key(Key::Character('0'))
+    .expect_shown("due 2024-10-16")
+    .key(Key::Enter)
+    .expect_shown("due 2024-10-25")
+    .pointer_click(Locator::test_id("due.open"))
+    .pointer_click(Locator::test_id("due.2024-10-19"))
+    .expect_shown("due 2024-10-25")
+    .pointer_click(Locator::test_id("due.2024-10-18"))
+    .expect_shown("due 2024-10-18")
+}
+
+/// The pop-up calendar: opened with a click, moved with the keys, a day
+/// chosen with Return and with a click; choosing closes it.
+fn date_calendar_choose() -> Scenario {
+    Scenario::new("date-calendar-choose", || date_window(|p| p))
+        // The first click in a window that is not key only makes it so on
+        // macOS.
+        .focus(Locator::test_id("due.day"))
+        .pointer_click(Locator::test_id("due.open"))
+        .expect_focused(Locator::test_id("due.2024-10-16"), true)
+        .a11y("an open calendar")
+        .key(Key::ArrowDown)
+        .key(Key::ArrowRight)
+        .expect_focused(Locator::test_id("due.2024-10-24"), true)
+        .key(Key::Enter)
+        .expect_shown("due 2024-10-24")
+        .expect_absent(Locator::test_id("due.2024-10-24"))
+        .pointer_click(Locator::test_id("due.open"))
+        .key(Key::PageDown)
+        .pointer_click(Locator::test_id("due.2024-11-05"))
+        .expect_shown("due 2024-11-05")
+        .expect_absent(Locator::test_id("due.2024-11-05"))
+        .pointer_click(Locator::test_id("due.open"))
+        .key(Key::ArrowRight)
+        .key(Key::Escape)
+        .expect_shown("due 2024-11-05")
+}
+
+/// An optional date: a button while it is empty, a field once it has a
+/// value, and empty again.
+fn date_optional() -> Scenario {
+    Scenario::new("date-optional", || {
+        window("Optional date", || {
+            let value = signal(None::<Date>);
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .align(Align::Start)
+                .child(
+                    DatePicker::optional(value)
+                        .empty_label("No reminder")
+                        // The day an empty one starts from is today, put
+                        // within the limits: a fixed day.
+                        .range(october(16)..=october(16))
+                        .locale(CalendarLocale::default())
+                        .a11y_label("Reminder")
+                        .test_id("due"),
+                )
+                .child(Text::dynamic(move || match value.get() {
+                    Some(date) => format!("due {date}"),
+                    None => "never".into(),
+                }))
+                .into()
+        })
+    })
+    .expect_shown("never")
+    .a11y("an empty date")
+    .click(Locator::test_id("due.empty"))
+    .expect_shown("due 2024-10-16")
+    .pointer_click(Locator::test_id("due.clear"))
+    .expect_shown("never")
 }
 
 #[cfg(test)]

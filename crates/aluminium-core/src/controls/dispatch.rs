@@ -6,7 +6,8 @@ use crate::protocol::{Capabilities, Prop};
 use crate::style::Style;
 use crate::theme::{use_control_style, ControlStyle};
 use crate::view::{
-    DynProp, DynView, Element, Handlers, Interaction, Reactive, ScopedView, View, ViewNode,
+    DynProp, DynView, Element, Handlers, Interaction, Reactive, ScopedControl, ScopedView, View,
+    ViewNode,
 };
 use std::cell::Cell;
 use std::mem::{discriminant, Discriminant};
@@ -27,7 +28,7 @@ pub(crate) fn dispatch(
     if explicit == Some(ControlStyle::Native) && kind.has_native() {
         return element_view(el);
     }
-    let control = Some((el.kind, el.style.width));
+    let control = Some((ScopedControl::Kind(el.kind), el.style.width));
     View {
         node: ViewNode::Scoped(ScopedView {
             control,
@@ -374,6 +375,7 @@ fn clone_control(el: &Element) -> Element {
         on_navigation: h.on_navigation.clone(),
         on_navigated: h.on_navigated.clone(),
         on_title_changed: h.on_title_changed.clone(),
+        on_adjust: h.on_adjust.clone(),
         on_message: h.on_message.clone(),
         on_load_failed: h.on_load_failed.clone(),
         polish_tag: h.polish_tag,
@@ -408,7 +410,9 @@ fn themed(kind: ControlKind, el: Element) -> View {
         ControlKind::Divider => super::progress::divider_from_element(el),
         // No builder of these kinds goes through dispatch: they are
         // themed-only builders of their own.
-        ControlKind::Segmented | ControlKind::SearchField => element_view(el),
+        ControlKind::Segmented | ControlKind::SearchField | ControlKind::DatePicker => {
+            element_view(el)
+        }
     }
 }
 

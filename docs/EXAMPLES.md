@@ -324,7 +324,9 @@ Design kit page shows a kit (Aluminium, Graphite, Sorbet, Paper), each in a
 overlay tints bands exactly as large as the window margin, control,
 group and row-inset spacing, with a legend of token names and values. The
 View menu's Show Form Rows swaps the Forms page to rows with icons and
-subtitles in each form style.
+subtitles in each form style, and Show Pickers swaps the Controls page to
+the date and time pickers: in a form (one of them with an error), as a
+month in the page, enabled or not, and in each built-in design.
 
 Worth stealing:
 
@@ -366,6 +368,7 @@ headless. The
 | Commands and menus | `gallery.navigation` (context menu, command button); the View menu |
 | Inspector | `gallery.navigation-inspector` |
 | Form, Section, Field | `gallery.forms`, `gallery.forms-rows` (icons and subtitles), `gallery.forms-error`, `gallery.dialogs-dialog` |
+| Date and time pickers | `gallery.pickers`, `gallery.pickers-calendar-open`, `gallery.pickers-disabled`, `gallery.pickers-error`, `gallery.pickers-kit` |
 | List | `gallery.lists` |
 | EmptyState | `gallery.lists`, `gallery.feedback` |
 | Alert | `tests/shell.rs` (`dont_ask_again_does_not_ask_again`; no native capture yet, WS-7) |

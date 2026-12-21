@@ -209,6 +209,14 @@ impl PresentationHost for CoreInner {
     fn platform(&self) -> crate::theme::Platform {
         self.tree.metrics.platform()
     }
+
+    fn metrics(&self) -> Rc<dyn crate::metrics::PlatformMetrics> {
+        self.tree.metrics.clone()
+    }
+
+    fn text_width(&self, text: &str, style: &crate::protocol::TextStyle) -> f32 {
+        self.tree.measurer.measure(text, style, None).width
+    }
 }
 
 /// Drop what was parked while the core was borrowed (see
@@ -390,6 +398,18 @@ impl TimerRegistration {
         }
     }
 
+    /// Mark the timer as one idle detection ignores, or not.
+    pub fn set_background(&self, background: bool) {
+        if !self.active.get() {
+            return;
+        }
+        if let Some(core) = self.core.upgrade() {
+            if let Some(timer) = core.borrow_mut().timers.get_mut(&self.id) {
+                timer.background = background;
+            }
+        }
+    }
+
     pub fn cancel(&self) {
         if !self.active.replace(false) {
             return;
@@ -461,6 +481,7 @@ pub(crate) fn register_timer(
             super::Timer {
                 window,
                 scoped: crate::reactive::current_scope().is_some(),
+                background: false,
                 callback: Rc::new(RefCell::new(f)),
             },
         );

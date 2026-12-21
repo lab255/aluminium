@@ -210,7 +210,7 @@ debug; ignore in release).
 
 | Prop            | Applies to                          | Notes |
 |-----------------|-------------------------------------|-------|
-| `Text`          | Label, Button, Checkbox, TextInput, TextArea | For `TextInput`/`TextArea` see the controlled-input rule below. |
+| `Text`          | Label, Button, Checkbox, TextInput, TextArea, Surface | For `TextInput`/`TextArea` see the controlled-input rule below. On a `Surface` with the `Group` role it is the accessible **value** (the drawn date field's whole date in words), not drawn; an empty text removes it. |
 | `Placeholder`   | TextInput                           | |
 | `Checked`       | Checkbox, Switch                    | Must not fire `Toggled`. |
 | `Value`         | Slider, ProgressBar, NumberInput    | Must not fire `ValueChanged`. ProgressBar: see the indeterminate rule below. NumberInput: see the number-input rules below. |
@@ -235,7 +235,7 @@ debug; ignore in release).
 | `Tooltip`       | every kind                          | Pointer-hover help text; an empty string removes it. |
 | `AccessibilityLabel`, `AccessibilityHelp`, `AccessibilityHidden`, `AccessibilityIdentifier` | every kind | See [Accessibility](#accessibility). |
 | `AccessibilityRole` | Surface, Image                  | See [Accessibility](#accessibility). |
-| `Focusable`     | Surface                             | See [Focus and keyboard](#focus-and-keyboard). |
+| `Focusable`     | Surface                             | See [Focus and keyboard](#focus-and-keyboard). A surface with the `Cell` role and `Enabled(false)` is disabled to assistive technology but still takes focus and keys (an unavailable day in the drawn calendar); any other disabled surface takes neither. |
 | `KeyEquivalent`, `ButtonRole` | Button (`ButtonRole` also on a clickable Surface, with `surface_button_roles`; `KeyEquivalent` with `surface_key_equivalents`) | See [Focus and keyboard](#focus-and-keyboard). |
 | `ButtonStyle`   | Button                              | `Bordered` (default), `Prominent` (accent-filled primary action), `Plain` (borderless), `Link` (hyperlink-styled). AppKit bezel style and tint; GTK CSS classes (`suggested-action`, `flat`, `link`); themed component variant on Win32. |
 | `ControlSize`   | Button, TextInput, SecureInput, Checkbox, Slider, Select, Switch, RadioGroup, NumberInput | `Small`, `Regular` (default), `Large`. AppKit `NSControlSize`; GTK CSS classes; may be a no-op on Win32. Intrinsic sizes per control size come from the platform metrics (WS-2), not from the backend resizing frames. |
@@ -2796,6 +2796,39 @@ and `Time::new` return a `Result` with a `DateError`. Its
 accessibility role is `Calendar`. Every other date option is the core's or
 selects the drawn picker, which needs no message.
 
+**The drawn picker** (W6-K1) is surfaces and labels, and needs none of the
+capabilities above. From a backend it takes:
+
+* The user's region, `PlatformMetrics::calendar_locale()`, and the time,
+  `local_now()` (below, "Not protocol"). When the region changes the
+  backend sends `Event::EnvironmentChanged`, with the same environment if
+  nothing else changed: the core reads the locale again with each report,
+  and a picker on screen changes its texts in place. AppKit observes
+  `NSCurrentLocaleDidChangeNotification`, Win32 `WM_SETTINGCHANGE`. Linux
+  has no such signal: GTK reads `LC_TIME` again with every report.
+* Two roles on a `Surface`, `Calendar` (the month) and `Cell` (a day). The
+  shipped backends expose them as a group and a button: a platform's own
+  cells belong to a table's rows, and a day is pressed as a button is. The
+  conformance comparison reads them so (`aluminium_testkit::a11y::PLATFORM_ROLES`).
+* `Value` and `Range` on a surface with the `SpinButton` role, as a themed
+  number field has them, while `accessibility_range` is off. With it on,
+  the picker sends `AccessibilityRange` instead.
+* `Text` on the field's `Group` surface, its whole date in words, exposed
+  as the group's value (`accessibilityValue`, UIA `LegacyIAccessible`
+  value, the AT-SPI value text), not as help.
+* `Enabled(false)` on a `Cell` surface, a day the limits or `unavailable`
+  rule out: the platform reports it disabled (`isAccessibilityEnabled`,
+  UIA `IsEnabled`, the AT-SPI disabled state) and, while it is the
+  focusable day, it still takes focus, so the arrow keys pass through it.
+  Every other disabled surface is disabled natively and takes no focus.
+* The locale's whole short date and time patterns, as the user set them:
+  any order of day, month and year, the separators, and where the day
+  period and the time separator go. A backend translates its own pattern
+  language into Unicode's (`CalendarLocale::with_short_date`, `with_time`,
+  `with_time_and_seconds`); a pattern the core cannot read leaves the
+  locale's default in place. A backend reads the locale only when the core
+  asks, which it does only while a picker that uses it is mounted.
+
 `WidgetKind::ColorWell` takes `Prop::WellColor(Rgba)`, `Prop::WellAlpha`
 and `Prop::WellUpdate` (`Live`, `OnCommit`), and reports
 `Event::ColorChanged { id, color, committed }`. Its role is `ColorWell`.
@@ -2876,8 +2909,8 @@ In-process additions a backend may override, with their defaults:
 | Addition | Default |
 |---|---|
 | `TextMeasurer::cell_metrics(style, scale) -> CellMetrics` | the glyph advance of `0` (measured over a run of 1000 zeros, so a measurer that rounds boxes to whole points is not rounded twice) and `font_metrics`' line height, each rounded up once to whole device pixels, with the baseline on a device pixel |
-| `PlatformMetrics::calendar_locale() -> CalendarLocale` | English, Monday first, year-month-day with `-`, 24-hour |
-| `PlatformMetrics::local_now() -> DateTime` | the host clock in UTC; `DefaultMetrics` (headless) returns 2026-01-15 09:30:00 |
+| `PlatformMetrics::calendar_locale() -> CalendarLocale` | English, Monday first, year-month-day with `-`, 24-hour. AppKit (`NSLocale`, `NSDateFormatter`), Win32 (`GetLocaleInfoEx`) and GTK (`LC_TIME`) give the user's |
+| `PlatformMetrics::local_now() -> DateTime` | the host clock in UTC; `DefaultMetrics` (headless) returns 2026-01-15 09:30:00. The three desktop backends give the user's local time |
 | `BackendTestDriver::{table_rows, table_selection, scroll_table, cells, cell_text, presented, frame_times}` | a missing readback |
 
 Wire: `PROTOCOL_VERSION` 16.

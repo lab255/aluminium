@@ -169,7 +169,12 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
             if matches!(entry.native, Native::Button { .. }) {
                 shared.defaults_dirty.set(true);
             }
-            if !enabled {
+            // A calendar's day keeps the keyboard while it cannot be
+            // chosen; every other disabled widget gives up focus and keeps
+            // its children's values.
+            let keeps = matches!(entry.native, Native::Surface { .. })
+                && reachable(&entry.state, entry.state.focusable);
+            if !enabled && !keeps {
                 // A disabled widget cannot keep focus; the loss is
                 // reported when the batch ends.
                 super::focus::clear_inside(&entry.native.root());
@@ -197,6 +202,8 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
         Prop::Focusable(on) => {
             if let Native::Surface { canvas, .. } = &entry.native {
                 entry.state.focusable = on;
+                sync_surface_enabled(canvas, !entry.state.disabled, reachable(&entry.state, on));
+                super::a11y::sync_disabled(canvas.upcast_ref());
                 canvas.set_focusable(on);
                 canvas.set_focus_on_click(on);
                 if on {
@@ -662,7 +669,15 @@ fn apply_enabled(entry: &WidgetEntry, enabled: bool) {
         // disabled on its surfaces: insensitive, so it takes no input and
         // assistive technology reports it disabled. Its look is the
         // core's (the themed tier draws the disabled colours).
-        Native::Surface { canvas, .. } => canvas.set_sensitive(enabled),
+        // A calendar's day stays sensitive to keep the keyboard (the
+        // arrows reach it), and is reported disabled all the same.
+        Native::Surface { canvas, .. } => {
+            sync_surface_enabled(
+                canvas,
+                enabled,
+                reachable(&entry.state, entry.state.focusable),
+            );
+        }
         Native::TextArea { view, .. } => {
             // Not `set_sensitive` on the scrolled window: that would
             // freeze scrolling too. A disabled area is read-only and
@@ -675,6 +690,28 @@ fn apply_enabled(entry: &WidgetEntry, enabled: bool) {
         _ => {}
     }
     super::a11y::sync_disabled(&entry.native.root());
+}
+
+/// Whether a surface keeps the keyboard while disabled: a calendar's
+/// focusable day, so the arrows pass through one that cannot be chosen.
+/// Every other disabled surface is insensitive and takes no focus.
+fn reachable(state: &super::WidgetState, focusable: bool) -> bool {
+    focusable && state.a11y_role == Some(aluminium_core::AccessibilityRole::Cell)
+}
+
+/// A surface's sensitivity again, once its role is known.
+pub(super) fn resync_surface_enabled(entry: &super::WidgetEntry) {
+    if let Native::Surface { canvas, .. } = &entry.native {
+        let reachable = reachable(&entry.state, entry.state.focusable);
+        sync_surface_enabled(canvas, !entry.state.disabled, reachable);
+    }
+}
+
+/// A surface's sensitivity: insensitive while disabled, unless it is
+/// `reachable`; disabled to assistive technology either way.
+fn sync_surface_enabled(canvas: &super::canvas::Canvas, enabled: bool, reachable: bool) {
+    canvas.set_disabled(!enabled);
+    canvas.set_sensitive(enabled || reachable);
 }
 
 /// The CSS classes `ControlSize` selects (`css::BASE_RULES` styles them).

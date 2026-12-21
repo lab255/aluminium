@@ -168,6 +168,21 @@ impl PlatformMetrics for Metrics {
         }
     }
 
+    fn calendar_locale(&self) -> aluminium_core::metrics::CalendarLocale {
+        match &*self.0 {
+            Table::CoreDefault => DefaultMetrics.calendar_locale(),
+            Table::Measured { .. } => super::locale::current(),
+        }
+    }
+
+    fn local_now(&self) -> aluminium_core::protocol::DateTime {
+        match &*self.0 {
+            Table::CoreDefault => None,
+            Table::Measured { .. } => super::locale::now(),
+        }
+        .unwrap_or_else(|| DefaultMetrics.local_now())
+    }
+
     fn layout_metrics(&self) -> LayoutMetrics {
         match &*self.0 {
             Table::CoreDefault => DefaultMetrics.layout_metrics(),

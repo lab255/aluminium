@@ -13,6 +13,15 @@ impl IntervalHandle {
     pub fn id(&self) -> u64 {
         self.registration.id
     }
+    /// Mark the timer as background work, or not (the default): a
+    /// background timer still ticks, but does not keep the app from being
+    /// idle, so [`HeadlessUi::run_until_idle`](crate::headless::HeadlessUi::run_until_idle)
+    /// returns while it runs. For housekeeping that fires rarely and is not
+    /// the app's own work, such as a calendar moving its Today mark at
+    /// midnight.
+    pub fn set_background(&self, background: bool) {
+        self.registration.set_background(background);
+    }
     /// Keep the interval alive until its owning reactive scope is disposed.
     /// This consumes the handle without leaking its registration.
     pub fn detach(self) {

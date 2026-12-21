@@ -603,8 +603,10 @@ fn a_disabled_control_refuses_every_accessibility_write() {
         static WRITES: Cell<u32> = const { Cell::new(0) };
     }
     let written = || WRITES.with(|w| w.take());
-    // `direct`: each control is disabled itself; otherwise its surface is.
-    for direct in [true, false] {
+    // `direct`: each control is disabled itself; otherwise its surface is,
+    // a plain one or a clickable one (focusable as every clickable one is,
+    // and no calendar's day: it keeps nothing while disabled).
+    for (direct, clickable) in [(true, false), (false, false), (false, true)] {
         written();
         let app = App::new().window(
             Window::new("Disabled", move || {
@@ -658,7 +660,10 @@ fn a_disabled_control_refuses_every_accessibility_write() {
                     .child(Button::new("Press").enabled(on).on_click(write));
                 Column::new()
                     .padding(12.0)
-                    .child(Surface::new().padding(6.0).child(controls))
+                    .child(match clickable {
+                        true => Surface::new().padding(6.0).on_click(|| {}).child(controls),
+                        false => Surface::new().padding(6.0).child(controls),
+                    })
                     .into()
             })
             .size(360.0, 480.0),
@@ -684,10 +689,10 @@ fn a_disabled_control_refuses_every_accessibility_write() {
                 driver.pump(SETTLE);
             }
         }
-        let what = if direct {
-            "disabled itself"
-        } else {
-            "in a disabled surface"
+        let what = match (direct, clickable) {
+            (true, _) => "disabled itself",
+            (false, false) => "in a disabled surface",
+            (false, true) => "in a disabled clickable surface",
         };
         let shown = |driver: &GtkTestDriver| {
             let mut shown: Vec<Shown> = driver

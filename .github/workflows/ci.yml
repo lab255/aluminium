@@ -703,6 +703,12 @@ jobs:
         shell: bash
         run: .github/scripts/test-bench-base.sh
 
+      # Every benchmark the base has must give a fresh result on every
+      # attempt: the check's self-test, against a fake benchmark command.
+      - name: Benchmark check self-test
+        shell: bash
+        run: .github/scripts/test-bench-check.sh
+
       - name: Benchmark the base
         shell: bash
         env:

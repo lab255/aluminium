@@ -812,7 +812,7 @@ pub(super) fn handle_top_level(
     }
     let broadcast = shared.state.borrow().broadcast_hwnd;
     if hwnd == broadcast {
-        if let Some(result) = super::lifecycle::broadcast_message(shared, msg, wparam) {
+        if let Some(result) = super::lifecycle::broadcast_message(shared, msg, wparam, lparam) {
             return Some(result);
         }
     }

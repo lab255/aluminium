@@ -85,6 +85,12 @@ impl Tree {
             // Pin the root to the window's content size (skipped when unchanged:
             // `set_style` would needlessly invalidate the root's taffy cache).
             if window.last_layout_size != Some((w, h)) {
+                if window
+                    .last_layout_size
+                    .is_some_and(|(before, _)| before != w)
+                {
+                    layout::unstack_grids(nodes, taffy, root);
+                }
                 window.last_layout_size = Some((w, h));
                 // Everything but the size is the root's own style (a `Row`
                 // root stays a row).

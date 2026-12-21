@@ -293,6 +293,8 @@ pub(super) struct ThemedState {
     pub(super) range: Option<(f64, f64)>,
     pub(super) items: Vec<String>,
     pub(super) selected: usize,
+    /// A group's value in words (a date picker's date).
+    pub(super) text: String,
 }
 
 impl Default for ThemedState {
@@ -304,6 +306,7 @@ impl Default for ThemedState {
             range: None,
             items: Vec::new(),
             selected: 0,
+            text: String::new(),
         }
     }
 }
@@ -509,4 +512,15 @@ pub(super) struct Shared {
     /// The Appliance kinds: web views, log views, tray icons and the app
     /// services (`appliance.rs`).
     pub(super) appliance: super::appliance::Appliance,
+}
+
+impl WidgetData {
+    /// A calendar's day keeps the keyboard while it cannot be chosen, so
+    /// the arrows pass through it; every other disabled surface is
+    /// disabled natively and takes no focus.
+    pub(super) fn reachable_disabled(&self) -> bool {
+        self.kind == WidgetKind::Surface
+            && self.focusable
+            && self.a11y.role == Some(AccessibilityRole::Cell)
+    }
 }

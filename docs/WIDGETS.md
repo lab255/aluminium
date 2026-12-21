@@ -813,6 +813,89 @@ Quirks:
   handles `UDN_DELTAPOS` and formats the EDIT text itself, so fractional
   steps work.
 
+## DatePicker, TimePicker, DateTimePicker
+
+```rust
+DatePicker::new(due)                                  // Signal<Date>
+DatePicker::optional(reminder).empty_label("No date") // Signal<Option<Date>>
+TimePicker::new(at)                                   // Signal<Time>
+DateTimePicker::new(starts)                           // Signal<DateTime>
+
+Field::new("Due", move || DatePicker::new(due))
+```
+
+Three pickers for plain dates (`Date`, `Time`, `DateTime`: a wall clock's,
+with no time zone). Aluminium draws them on every platform, in the theme's
+colours: a field of parts to type or step, and a month to choose a day
+from. They need no native date widget and no capability.
+
+`Date::new(2026, 12, 15)` and `Time::new(9, 30, 0)` return a `Result`: a
+day that does not exist is an error. All three types compare, print and
+parse as ISO 8601 (`"2026-12-15T09:30".parse::<DateTime>()`), and `Date`
+has `add_days`, `add_months` (31 January and a month is 28 February) and
+`weekday`. To use a date library, convert with the three integers.
+
+| Behaviour | Default | Override |
+|---|---|---|
+| Style | A field that opens a calendar; a time is a field only | `.style(DatePickerStyle::Calendar)`: the month in the page, above a time's field |
+| Seconds | Not shown; the value's are kept | `.seconds(true)` |
+| Range | Any day from year 1 to 9999 | `.range(a..=b)`, `.from(a)`, `.until(b)`, each a value, closure or signal |
+| A typed or stepped value outside the range | Put back within it when the focus leaves the field, or on Return | None. A value the **app** sets outside the range is shown as it is: the picker never changes the app's data |
+| Days that cannot be chosen | None | `.disabled_days(DisabledDays::Weekdays(..))` or `Dates(..)`; reactive |
+| Order, separators, names, first day of the week, 12 or 24 hours | The user's region settings, followed while the app runs | `.locale(CalendarLocale)`, `.first_weekday(..)` |
+| When the signal changes | On every valid change | `.commit(DateCommit::OnEnd)`: when the focus leaves the field, or the calendar closes |
+| Choosing a day in the pop-up calendar | Closes it; with a time to set too, it stays open | `.closes_on_choice(bool)` |
+| Empty value | Not allowed | `DatePicker::optional`: a button while it is empty, which sets today; then a field with a button that clears it |
+| Week numbers | Hidden | `.week_numbers(true)`: ISO 8601's |
+| Today | Outlined | None |
+
+`.on_change(f)` runs after the user changed the value. Setting the signal
+from the app shows the new value at once, also in an open calendar, and
+runs no `on_change`. `.enabled(..)`, `.control_size(..)`, `.focus_handle(..)`,
+`.autofocus()`, `.a11y_label(..)`, `.width(..)` and `.grow()` are as for
+other controls. A disabled picker takes no input and closes its calendar.
+
+**Keys.**
+
+| Where | Key | Effect |
+|---|---|---|
+| Field | digits | fill the part, and go on to the next when no further digit fits |
+| | Up, Down | step the part, wrapping within it |
+| | Left, Right, Tab | move between parts; Tab leaves after the last |
+| | Backspace, Delete | empty the part; leaving it empty puts its old value back |
+| | A, P | morning or afternoon, on a 12-hour clock |
+| | Alt-Down, F4 on Windows, Space on the button | open the calendar |
+| Calendar | arrows | a day, or a week |
+| | Page Up, Page Down; with Shift | a month; a year |
+| | Home, End | the first and last day of the week |
+| | Return, Space | choose the day |
+| | Escape | close without changing the value |
+
+Return in the field is not the picker's: it puts a typed value in place and
+goes on to the window's default button. The calendar is one Tab stop, then
+its two arrows. Digits of the locale's own script are taken as well as 0
+to 9; the field shows 0 to 9.
+
+**Accessibility.** The field is a group named by its label (a `Field`'s,
+or `.a11y_label`) and described by the whole value in words. Each part is a
+spin button named "Day", "Month" and so on, in the user's language where the
+backend knows the words. Each day in the calendar is a button named by its
+full date, which says when it is chosen, today's or unavailable, and a
+change of month is announced.
+
+**Test ids.** The parts get theirs from `.test_id("due")`: `due.day`,
+`due.month`, `due.year`, `due.hour`, `due.minute`, `due.second`,
+`due.period`, `due.open`, `due.clear`, `due.empty`, `due.calendar`,
+`due.previous`, `due.next`, and a day by its date, `due.2026-12-15`.
+
+**From TypeScript.** The composite kinds `DatePicker`, `TimePicker` and
+`DateTimePicker` take ISO 8601 text; the typed builders come with W6-L2.
+
+**Changes on a live app.** AppKit reports a change of region at once, and
+so does Windows. Linux has no signal for one: the locale is `LC_TIME`'s,
+read when the app starts and again whenever the desktop reports another
+setting (dark mode, text size, motion).
+
 ## ProgressBar
 
 ```rust

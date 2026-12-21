@@ -88,6 +88,11 @@ pub(super) fn ns_role(
             AccessibilityRole::Separator => (NSAccessibilitySplitterRole, None),
             AccessibilityRole::List => (NSAccessibilityListRole, None),
             AccessibilityRole::SplitGroup => (NSAccessibilitySplitGroupRole, None),
+            // A drawn calendar: AppKit's own date picker is no table to
+            // VoiceOver either, and a day outside a table is pressed as a
+            // button is.
+            AccessibilityRole::Calendar => (NSAccessibilityGroupRole, None),
+            AccessibilityRole::Cell => (NSAccessibilityButtonRole, None),
             AccessibilityRole::ListItem => {
                 return Some((
                     NSAccessibilityGroupRole.retain(),
