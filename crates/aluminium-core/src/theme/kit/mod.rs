@@ -77,6 +77,8 @@ pub(crate) fn built_in_kits() -> [DesignKit; 6] {
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+pub(crate) use contrast::contrast_models;
 pub use contrast::{
     reference_system_color, ContrastClass, ContrastIssue, ContrastReport, NativeException,
     CONTRAST_PAIRS, NATIVE_EXCEPTIONS,

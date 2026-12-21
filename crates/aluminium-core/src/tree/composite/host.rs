@@ -967,27 +967,42 @@ fn resolve_theme(
     id: NodeId,
     around: &crate::theme::ThemeHandle,
 ) -> Theme {
-    let found = rc.try_borrow().ok().and_then(|inner| {
-        let themes = &inner.composite.themes;
-        let tree = &inner.tree;
-        let mut cursor = tree.key(id).ok();
-        while let Some(key) = cursor {
-            let node = &tree.nodes[key];
-            if let Some(signal) = themes.nodes.get(&node.id) {
-                return Some(*signal);
-            }
-            cursor = node
-                .parent
-                .or_else(|| node.slot_owner.and_then(|o| tree.ids.get(&o).copied()));
-        }
-        tree.window_of(id)
-            .and_then(|w| themes.windows.get(&w).copied())
-            .or(themes.app)
-    });
+    let found = rc
+        .try_borrow()
+        .ok()
+        .and_then(|inner| op_theme_of_node(&inner, id));
     match found {
         Some(signal) => signal.get(),
         None => around.with(Theme::clone),
     }
+}
+
+/// The op theme in effect at node `id` (see [`resolve_theme`]).
+pub(crate) fn op_theme_of_node(inner: &CoreInner, id: NodeId) -> Option<Signal<Theme>> {
+    let themes = &inner.composite.themes;
+    let tree = &inner.tree;
+    let mut cursor = tree.key(id).ok();
+    while let Some(key) = cursor {
+        let node = &tree.nodes[key];
+        if let Some(signal) = themes.nodes.get(&node.id) {
+            return Some(*signal);
+        }
+        cursor = node
+            .parent
+            .or_else(|| node.slot_owner.and_then(|o| tree.ids.get(&o).copied()));
+    }
+    op_theme_of_window(inner, tree.window_of(id))
+}
+
+/// The op theme of `window`, else the op theme of the app.
+pub(crate) fn op_theme_of_window(
+    inner: &CoreInner,
+    window: Option<WindowId>,
+) -> Option<Signal<Theme>> {
+    let themes = &inner.composite.themes;
+    window
+        .and_then(|w| themes.windows.get(&w).copied())
+        .or(themes.app)
 }
 
 // ---------------------------------------------------------------------------

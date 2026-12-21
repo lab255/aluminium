@@ -76,6 +76,8 @@ struct ShownContextMenu {
     widget: WidgetId,
     opening: u64,
     scope: Scope,
+    /// Where its theme is found (see [`ContextMenuSource::mounted`]).
+    themed: Option<Scope>,
 }
 
 /// What the app gave a widget for its context menu: the builder, and the
@@ -85,6 +87,17 @@ struct ShownContextMenu {
 pub(crate) struct ContextMenuSource {
     pub build: Rc<dyn Fn() -> menu::Menu>,
     pub owner: Option<Scope>,
+    /// The scope the widget was mounted in, inside every `ThemeScope`
+    /// around it. `owner` is not: a scope's child is usually built before
+    /// the scope exists. `None` where the owner's is the same.
+    pub mounted: Option<Scope>,
+}
+
+impl ContextMenuSource {
+    /// Where the theme around the widget is found.
+    pub(crate) fn themed(&self) -> Option<Scope> {
+        self.mounted.or(self.owner)
+    }
 }
 
 /// Counts the core entry points (`init`, `handle_event`, `flush`) running
@@ -247,6 +260,20 @@ impl PresentationState {
         if !removed.is_empty() {
             self.park(removed);
         }
+    }
+
+    /// The environment signal (see [`environment_signal`]).
+    pub(crate) fn environment_signal(&self) -> Option<Signal<Environment>> {
+        self.environment
+    }
+
+    /// Where the theme of the context menu `widget` shows is found, if it
+    /// shows one.
+    pub(crate) fn shown_menu_theme(&self, widget: WidgetId) -> Option<Scope> {
+        self.context_menu
+            .as_ref()
+            .filter(|shown| shown.widget == widget)?
+            .themed
     }
 
     /// End the shown context menu on the core's side: its items go and its
@@ -508,6 +535,7 @@ pub(crate) fn context_menu_requested(
     let Some(ids) = ids else {
         return;
     };
+    let themed = source.themed();
     let build = || {
         create_scope(|| {
             let menu = crate::reactive::untrack(|| (source.build)());
@@ -560,6 +588,7 @@ pub(crate) fn context_menu_requested(
             widget,
             opening,
             scope,
+            themed,
         });
         host.emit(Mutation::ShowContextMenu {
             id: widget,

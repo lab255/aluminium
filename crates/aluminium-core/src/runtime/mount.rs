@@ -244,6 +244,14 @@ pub(super) fn surface_props(el: &mut Element) -> bool {
     implicit
 }
 
+/// Remember where a widget with a context menu is mounted, so that the
+/// menu's theme can be found (`UiCore::theme_at`).
+pub(super) fn note_menu_scope(handlers: &mut crate::view::Handlers) {
+    if let Some(menu) = &mut handlers.context_menu {
+        menu.mounted = crate::reactive::current_scope();
+    }
+}
+
 fn mount_element(rc: &Rc<RefCell<CoreInner>>, mut el: Element, parent: NodeId, at: Option<usize>) {
     surface_props(&mut el);
     let Element {
@@ -251,7 +259,7 @@ fn mount_element(rc: &Rc<RefCell<CoreInner>>, mut el: Element, parent: NodeId, a
         style,
         props,
         dyn_props,
-        handlers,
+        mut handlers,
         children,
         reserve_bold,
         min_lines,
@@ -271,6 +279,7 @@ fn mount_element(rc: &Rc<RefCell<CoreInner>>, mut el: Element, parent: NodeId, a
     interaction::attach_style_tokens(rc, node, kind, &style, interaction.restyle.take());
     let widget = rc.borrow().tree.widget(node);
     if let Some(id) = widget {
+        note_menu_scope(&mut handlers);
         rc.borrow_mut().handlers.insert(id, handlers);
         // One effect per dynamic prop: tracks its closure's reads and patches
         // the native widget (merging into a pending Create when possible).
