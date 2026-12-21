@@ -343,7 +343,7 @@ fn high_contrast_never_lowers_contrast_in_a_built_in_theme() {
 #[test]
 fn a_calendar_day_reads_in_every_state_of_every_theme() {
     use super::contrast::{contrast_models, reference_system_color};
-    use crate::theme::ControlState;
+    use crate::theme::{ControlState, FocusRingStyle};
     let platforms = [Platform::MacOS, Platform::Windows, Platform::Linux];
     let mut themes: Vec<(String, Theme, Platform)> = platforms
         .into_iter()
@@ -402,6 +402,22 @@ fn a_calendar_day_reads_in_every_state_of_every_theme() {
                         check(what, text, fill, 4.5);
                     }
                     check("the focus ring", T::FocusRing.into(), card, 3.0);
+                    // The chosen day stands out from the card, by its
+                    // outline or its fill. Its focus ring, in its text's
+                    // colour, stands out from the outline it replaces.
+                    let chosen = day.resolve(ControlState::Selected);
+                    let outline = chosen.border.expect("the chosen day is outlined");
+                    let fill = composite(rgba(chosen.background.unwrap()), card);
+                    if contrast_ratio(fill, card) < 3.0 {
+                        check("the chosen day's outline", outline, card, 3.0);
+                    }
+                    let ring = chosen.foreground.unwrap();
+                    let outline = composite(rgba(outline), card);
+                    // A two-tone ring has a line inside the outline.
+                    match theme.metrics.focus_ring_style {
+                        FocusRingStyle::TwoTone => check("the ring's inner line", ring, fill, 3.0),
+                        _ => check("the chosen day's focus ring", ring, outline, 3.0),
+                    }
                 }
             }
         }

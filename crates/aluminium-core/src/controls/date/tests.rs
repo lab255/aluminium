@@ -1438,8 +1438,47 @@ fn the_focus_ring_shows_on_the_chosen_day() {
     t.press(Key::ArrowRight);
     let (_, width, fill) = border(&t, "due.2026-12-16");
     assert!(width > 0.0);
-    assert_ne!(fill, border(&t, "due.2026-12-15").2, "focused, not chosen");
-    assert_eq!(border(&t, "due.2026-12-15").1, 0.0, "one day has a ring");
+    let chosen = border(&t, "due.2026-12-15");
+    assert_ne!(fill, chosen.2, "focused, not chosen");
+    assert_ne!(chosen.0, ring, "one day has a ring: this is the outline");
+    assert!(chosen.1 > 0.0, "the chosen day keeps its outline");
+}
+
+/// The chosen day's outline is whole on Windows, where a label is a window
+/// that covers what is under it: the number's stays inside.
+#[test]
+fn a_days_number_does_not_cover_its_outline() {
+    let mut t = T::on(
+        System {
+            platform: Platform::Windows,
+            ..System::default()
+        },
+        || {
+            DatePicker::new(signal(date("2026-12-15")))
+                .test_id("due")
+                .into()
+        },
+    );
+    t.click("due.open");
+    let cell = t.id("due.2026-12-15");
+    let day = t.ui.absolute_frame(cell);
+    let outline = Theme::for_platform(Platform::Windows)
+        .metrics
+        .get(crate::theme::MetricToken::FocusRingWidth);
+    let ring = t.ui.widget(cell).border_width;
+    assert!(ring > outline, "a two-tone ring is wider: {ring}");
+    let number =
+        t.ui.widgets
+            .iter()
+            .find(|(_, w)| w.parent == NativeParent::SurfaceContent(cell));
+    let number = t.ui.absolute_frame(*number.unwrap().0);
+    assert!(
+        number.x >= day.x + ring
+            && number.x + number.width <= day.x + day.width - ring
+            && number.y >= day.y + ring
+            && number.y + number.height <= day.y + day.height - ring,
+        "{number:?} in {day:?}"
+    );
 }
 
 // ---- cost ------------------------------------------------------------------------------

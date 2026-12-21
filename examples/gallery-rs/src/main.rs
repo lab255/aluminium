@@ -1363,6 +1363,14 @@ fn picker_samples(state: PickersState) -> View {
                             .enabled(enabled)
                             .test_id("pickers.date")
                     }))
+                    .field(
+                        Field::new("Delivery", move || {
+                            DatePicker::new(state.delivery)
+                                .enabled(enabled)
+                                .test_id("pickers.delivery")
+                        })
+                        .error_with(move || delivery_error(state.delivery.get())),
+                    )
                     .field(Field::new("Time", move || {
                         TimePicker::new(state.time)
                             .enabled(enabled)
@@ -1377,15 +1385,7 @@ fn picker_samples(state: PickersState) -> View {
                         DatePicker::optional(state.reminder)
                             .enabled(enabled)
                             .test_id("pickers.reminder")
-                    }))
-                    .field(
-                        Field::new("Delivery", move || {
-                            DatePicker::new(state.delivery)
-                                .enabled(enabled)
-                                .test_id("pickers.delivery")
-                        })
-                        .error_with(move || delivery_error(state.delivery.get())),
-                    ),
+                    })),
             )
             .into()
     };

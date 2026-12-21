@@ -16,7 +16,9 @@ use crate::protocol::{
 };
 use crate::reactive::{effect, memo, signal, untrack, Memo, Signal};
 use crate::style::{Align, Dim, Justify, Style};
-use crate::theme::{ColorToken, ComponentStyle, Length, MetricToken, Space, TextRole, Theme};
+use crate::theme::{
+    ColorToken, ComponentStyle, FocusRingStyle, Length, MetricToken, Space, TextRole, Theme,
+};
 use crate::view::overlay::{key_surface, popover_room};
 use crate::view::{
     Column, Dyn, ElementBuilder, FocusHandle, Row, ScopedView, Surface, Text, View, ViewNode,
@@ -479,11 +481,25 @@ fn day(month: &Rc<Month>, side: Memo<f32>, index: usize) -> Surface {
         memo(move || m.focused.get() && m.is_enabled())
     };
     let paint = painter.clone();
-    let text = Text::dynamic(move || date.get().map_or(String::new(), |d| d.day.to_string()))
+    let mut text = Text::dynamic(move || date.get().map_or(String::new(), |d| d.day.to_string()))
         .text_style(TextRole::Body)
         .align_text(TextAlign::Center)
         .dynamic_color(move || paint.foreground())
         .a11y_hidden(true);
+
+    // The label keeps inside the day's outline: a Win32 label is a window of
+    // its own, and would cover the outline's sides. It is one width for all
+    // numbers, so another number moves nothing; a day too small for number
+    // and outline (macOS, whose labels cover nothing) gives the number room.
+    let theme = p.theme.clone();
+    let inner = memo(move || {
+        let ring = theme.with(chosen_ring);
+        side.get() - 2.0 * ring.min(side.get() / 10.0)
+    });
+    text.el_mut().interaction.restyle = Some(Rc::new(move |style: &mut Style| {
+        style.width = Dim::Px(inner.get());
+        style.max_width = Dim::Percent(100.0);
+    }));
 
     let handle = month.cells[index].clone();
     // The day the pointer went down on: a click is of the day the user
@@ -495,9 +511,7 @@ fn day(month: &Rc<Month>, side: Memo<f32>, index: usize) -> Surface {
     let (down, click, key_down) = (pressed.clone(), pressed.clone(), pressed);
     let mut surface = Surface::new()
         .a11y_role(AccessibilityRole::Cell)
-        // The number's label is as wide as the day, so another number
-        // moves nothing.
-        .align(Align::Stretch)
+        .align(Align::Center)
         .justify(Justify::Center)
         .focus_handle(&handle)
         .on_hover(move |hovered| hover.hover(hovered, &None))
@@ -548,8 +562,9 @@ fn day(month: &Rc<Month>, side: Memo<f32>, index: usize) -> Surface {
     crate::theme::push_dynamic_color_prop(
         el,
         move || match ring.get() {
-            // On the chosen day's fill, which is the ring's own colour,
-            // the ring is drawn in the text's.
+            // The chosen day's outline and, on macOS, its fill have the
+            // ring's own colour: there the ring is drawn in the text's,
+            // which reads on both.
             true if look.get().chosen && look.get().available => paint
                 .style()
                 .foreground
@@ -562,6 +577,7 @@ fn day(month: &Rc<Month>, side: Memo<f32>, index: usize) -> Surface {
     let paint = painter;
     el.push_dynamic(Prop::BorderWidth, move || {
         paint.theme.with(|t| match ring.get() {
+            true if look.get().chosen => chosen_ring(t),
             true => t.metrics.get(MetricToken::FocusRingWidth),
             false => paint.style().border_width.map_or(0.0, |w| w.resolve(t)),
         })
@@ -603,6 +619,17 @@ fn day(month: &Rc<Month>, side: Memo<f32>, index: usize) -> Surface {
         style.height = Dim::Px(side.get());
     }));
     surface
+}
+
+/// The width of the chosen day's focus ring. A two-tone ring has its second
+/// line inside the day's outline: in Fluent's dark mode, white over the
+/// outline's light blue alone is too small a change to see.
+fn chosen_ring(t: &Theme) -> f32 {
+    let ring = t.metrics.get(MetricToken::FocusRingWidth);
+    match t.metrics.focus_ring_style {
+        FocusRingStyle::TwoTone => ring + t.metrics.get(MetricToken::BorderWidth),
+        _ => ring,
+    }
 }
 
 /// A day's style: today has an outline, and a day of another month reads
