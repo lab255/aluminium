@@ -76,6 +76,7 @@ dependencies = [
  "aluminium-core",
  "gtk4",
  "libadwaita",
+ "libc",
  "webkit6",
 ]
 

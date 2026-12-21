@@ -586,7 +586,7 @@ fn the_reference_runs_on_the_drivers_platform() {
 
 /// Everything headless that is laid out for a platform measures a
 /// registered font as that platform's text stack does: GDI's line of
-/// Typable at 14 pt is 22 pt high, the others' 18.
+/// Typable at 14 pt is 22 pt high with its baseline 16 down, the others' 18.
 #[test]
 fn a_registered_font_is_measured_as_on_the_platform_laid_out_for() {
     use aluminium_core::fonts::{register_font, FontSource};
@@ -612,10 +612,10 @@ fn a_registered_font_is_measured_as_on_the_platform_laid_out_for() {
         ui.absolute_frame(ui.find_by_text("Typable").unwrap())
             .height
     };
-    for (platform, preset, line) in [
-        (Platform::MacOS, Preset::MacOS, 18.0),
-        (Platform::Windows, Preset::Windows, 22.0),
-        (Platform::Linux, Preset::Gnome, 18.0),
+    for (platform, preset, line, baseline) in [
+        (Platform::MacOS, Preset::MacOS, 18.0, 14.15),
+        (Platform::Windows, Preset::Windows, 22.0, 16.0),
+        (Platform::Linux, Preset::Gnome, 18.0, 14.15),
     ] {
         let driver = HeadlessDriver::on_platform(app(), headless_capabilities(), platform);
         assert_eq!(height(driver.ui()), line, "{platform:?}, the driver");
@@ -628,6 +628,8 @@ fn a_registered_font_is_measured_as_on_the_platform_laid_out_for() {
         let frame = node.frame.height - node.metrics.chrome.height;
         assert_eq!(frame, line, "{platform:?}, laid out");
         assert_eq!(no_clipped_text(&layout), []);
+        let ascent = node.first_baseline().unwrap() - node.text_box().y;
+        assert!((ascent - baseline).abs() < 0.01, "{platform:?}: {ascent}");
     }
 }
 

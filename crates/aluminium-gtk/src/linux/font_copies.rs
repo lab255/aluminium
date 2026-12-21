@@ -12,29 +12,42 @@
 //! its directory, not by its id: ids are used again, and mean nothing
 //! between containers that share a directory. The kernel drops the lock
 //! however the process ends.
+//!
+//! A forked child has its parent's copies in its fontconfig and holds the
+//! same lock, so they stay for as long as either lives; what the child
+//! stores itself goes in a directory of its own. (An exec closes the lock,
+//! and the copies are of no use to what runs then.)
+//!
+//! Nothing is removed that is not shown to be ours: see [`remove`].
 
+use std::ffi::CString;
 use std::fs::{File, TryLockError};
 use std::hash::{Hash, Hasher};
-use std::io::{self, Write};
-use std::os::raw::c_int;
+use std::io::{self, Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, Once, PoisonError};
 
-extern "C" {
-    fn geteuid() -> u32;
-    fn atexit(callback: extern "C" fn()) -> c_int;
-}
+/// What a claim's lock file says, so that no other's is taken for one.
+const MARKER: &[u8] = b"aluminium-fonts claim 1\n";
 
-/// A directory for one process's copies, `<name>`, beside the file
-/// `<name>.lock`, which is locked for as long as the process lives.
+/// A directory for one process's copies, `<name>` ([`is_claim_name`]) in
+/// `base`, beside the file `<name>.lock`, which holds [`MARKER`] and is
+/// locked for as long as the process, or a fork of it, lives.
 struct Claim {
-    dir: PathBuf,
-    lock_path: PathBuf,
-    /// Held, not read: closing it ends the claim.
-    _lock: File,
+    base: PathBuf,
+    name: String,
+    /// Closing it ends the claim. Close-on-exec, as all of std's files.
+    lock: File,
     /// Who claimed it: a forked child has the claim in its memory too.
     pid: u32,
+}
+
+impl Claim {
+    fn dir(&self) -> PathBuf {
+        self.base.join(&self.name)
+    }
 }
 
 /// This process's directory, from the first font drawn to the exit.
@@ -45,16 +58,24 @@ static OWN: Mutex<Option<Claim>> = Mutex::new(None);
 pub(super) fn storage() -> Option<PathBuf> {
     static AT_EXIT: Once = Once::new();
     let mut own = OWN.lock().unwrap_or_else(PoisonError::into_inner);
+    if own
+        .as_ref()
+        .is_some_and(|claim| claim.pid != std::process::id())
+    {
+        // This is a fork, with its parent's claim. It keeps the lock, which
+        // keeps the copies its fontconfig has.
+        std::mem::forget(own.take());
+    }
     // Again if something cleared the directory away.
-    if !own.as_ref().is_some_and(|claim| claim.dir.is_dir()) {
+    if !own.as_ref().is_some_and(|claim| claim.dir().is_dir()) {
         *own = bases().iter().find_map(|base| claim(base).ok());
         // SAFETY: a function that lives as long as this code is loaded, and
         // does not unwind.
         AT_EXIT.call_once(|| unsafe {
-            atexit(remove_own);
+            libc::atexit(remove_own);
         });
     }
-    own.as_ref().map(|claim| claim.dir.clone())
+    own.as_ref().map(Claim::dir)
 }
 
 /// Remove what processes that no longer run left in either directory. Once
@@ -84,21 +105,155 @@ extern "C" fn remove_own() {
         Ok(mut own) => own.take(),
         Err(_) => None,
     };
-    if let Some(claim) = own.filter(|claim| claim.pid == std::process::id()) {
-        remove(&claim.dir, &claim.lock_path);
-    }
+    let Some(claim) = own.filter(|claim| claim.pid == std::process::id()) else {
+        return;
+    };
+    let Claim {
+        base, name, lock, ..
+    } = claim;
+    // A forked child that lives on holds the same lock. A new handle can
+    // only take it once every old one is closed.
+    drop(lock);
+    let _ = remove_unheld(&base, &name);
 }
 
-/// Remove a directory of copies, then its lock file: the other way round, a
-/// removal cut short would leave a directory nobody can tell is dead.
-fn remove(dir: &Path, lock_path: &Path) {
-    match std::fs::remove_dir_all(dir) {
-        Err(err) if err.kind() != io::ErrorKind::NotFound => {}
-        _ => {
-            let _ = std::fs::remove_file(lock_path);
+/// Remove the claim `name` in `base` unless a process holds its lock.
+fn remove_unheld(base: &Path, name: &str) -> io::Result<()> {
+    let mut lock = File::options()
+        .read(true)
+        .write(true)
+        // Not through a link, and not waiting for a pipe's other end.
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(base.join(format!("{name}.lock")))?;
+    let found = lock.metadata()?;
+    let mut says = Vec::new();
+    if found.is_file() && found.uid() == user() {
+        (&mut lock)
+            .take(MARKER.len() as u64 + 1)
+            .read_to_end(&mut says)?;
+    }
+    if says != MARKER {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    lock.try_lock()?;
+    remove(base, name, &lock)
+}
+
+/// Remove the claim `name` in `base`, whose `lock` is held: the copies in
+/// its directory, the directory if that leaves it empty, and then the lock
+/// file, without which nobody could tell that what is left is dead. Only
+/// regular files with names [`store`] gives go, and nothing is reached
+/// through a link.
+fn remove(base: &Path, name: &str, lock: &File) -> io::Result<()> {
+    let base_dir = open_dir(base)?;
+    let lock_name = format!("{name}.lock");
+    let (there, held) = (stat_in(&base_dir, &lock_name)?, lock.metadata()?);
+    if (there.st_dev, there.st_ino) != (held.dev(), held.ino()) {
+        return Err(io::ErrorKind::NotFound.into());
+    }
+    match open_dir(&base.join(name)) {
+        Ok(dir) => {
+            if dir.metadata()?.uid() != user() {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            for entry in std::fs::read_dir(base.join(name))?.flatten() {
+                let Ok(file) = entry.file_name().into_string() else {
+                    continue;
+                };
+                let regular = |file: &libc::stat| file.st_mode & libc::S_IFMT == libc::S_IFREG;
+                if is_copy_name(&file) && stat_in(&dir, &file).is_ok_and(|f| regular(&f)) {
+                    unlink_in(&dir, &file, 0)?;
+                }
+            }
+            unlink_in(&base_dir, name, libc::AT_REMOVEDIR)?;
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err),
+    }
+    unlink_in(&base_dir, &lock_name, 0)
+}
+
+/// `<process id>-<time in hexadecimal>-<attempt>`, as [`claim`] writes it.
+fn is_claim_name(name: &str) -> bool {
+    let mut parts = name.split('-');
+    let mut next = || parts.next();
+    let (Some(pid), Some(now), Some(attempt)) = (next(), next(), next()) else {
+        return false;
+    };
+    let (Ok(pid), Ok(now), Ok(attempt)) = (
+        pid.parse::<u32>(),
+        u128::from_str_radix(now, 16),
+        attempt.parse::<u32>(),
+    ) else {
+        return false;
+    };
+    attempt < ATTEMPTS && claim_name(pid, now, attempt) == name
+}
+
+fn claim_name(pid: u32, now: u128, attempt: u32) -> String {
+    format!("{pid}-{now:x}-{attempt}")
+}
+
+/// `<32 hexadecimal digits>.ttf`, or `.<process id>.part` for a file still
+/// being written, as [`store`] names them.
+fn is_copy_name(name: &str) -> bool {
+    let Some((hash, rest)) = name.split_once('.') else {
+        return false;
+    };
+    let digit = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
+    let writer = |rest: &str| {
+        rest.strip_suffix(".part")
+            .and_then(|pid| Some(pid.parse::<u32>().ok()?.to_string() == pid))
+            .unwrap_or(false)
+    };
+    hash.len() == 32 && hash.bytes().all(digit) && (rest == "ttf" || writer(rest))
+}
+
+/// Open a directory, not through a link.
+fn open_dir(path: &Path) -> io::Result<File> {
+    File::options()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(path)
+}
+
+/// What `name` in `dir` is itself, link or not.
+fn stat_in(dir: &File, name: &str) -> io::Result<libc::stat> {
+    let name = CString::new(name)?;
+    let mut found = std::mem::MaybeUninit::uninit();
+    // SAFETY: an open directory, a NUL-terminated name, and room for the
+    // answer, which is written on success.
+    unsafe {
+        match libc::fstatat(
+            dir.as_raw_fd(),
+            name.as_ptr(),
+            found.as_mut_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        ) {
+            0 => Ok(found.assume_init()),
+            _ => Err(io::Error::last_os_error()),
         }
     }
 }
+
+/// Remove `name` from `dir`; a link goes itself, not what it is to.
+fn unlink_in(dir: &File, name: &str, flags: libc::c_int) -> io::Result<()> {
+    let name = CString::new(name)?;
+    // SAFETY: an open directory and a NUL-terminated name.
+    match unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), flags) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+/// The user this process acts as.
+fn user() -> u32 {
+    // SAFETY: a plain getter.
+    unsafe { libc::geteuid() }
+}
+
+/// How many names [`claim`] tries.
+const ATTEMPTS: u32 = 100;
 
 /// Make a directory in `base` for this process.
 fn claim(base: &Path) -> io::Result<Claim> {
@@ -107,10 +262,10 @@ fn claim(base: &Path) -> io::Result<Claim> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
-    for attempt in 0..100 {
-        let dir = base.join(format!("{pid}-{now:x}-{attempt}"));
-        let lock_path = dir.with_extension("lock");
-        let lock = match std::fs::OpenOptions::new()
+    for attempt in 0..ATTEMPTS {
+        let name = claim_name(pid, now, attempt);
+        let lock_path = base.join(format!("{name}.lock"));
+        let mut lock = match std::fs::OpenOptions::new()
             .read(true)
             .write(true)
             .create_new(true)
@@ -123,27 +278,32 @@ fn claim(base: &Path) -> io::Result<Claim> {
         };
         match lock.try_lock() {
             Ok(()) => {}
-            // A sweep got to the new file first, and removes it.
+            // A sweep is looking at the new file.
             Err(TryLockError::WouldBlock) => continue,
             // A file system without locks: the copies work all the same,
             // and a sweep, which cannot lock either, leaves them.
             Err(TryLockError::Error(_)) => {}
         }
-        // Or it has already: a lock on a removed file protects nothing.
+        // Or something removed it already: a lock on a removed file protects nothing.
         let ours = lock.metadata()?;
         let there = std::fs::symlink_metadata(&lock_path)
             .is_ok_and(|now| (now.dev(), now.ino()) == (ours.dev(), ours.ino()));
         if !there {
             continue;
         }
-        if let Err(err) = std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+        let made = lock.write_all(MARKER).and_then(|()| {
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .create(base.join(&name))
+        });
+        if let Err(err) = made {
             let _ = std::fs::remove_file(&lock_path);
             return Err(err);
         }
         return Ok(Claim {
-            dir,
-            lock_path,
-            _lock: lock,
+            base: base.to_owned(),
+            name,
+            lock,
             pid,
         });
     }
@@ -151,20 +311,17 @@ fn claim(base: &Path) -> io::Result<Claim> {
 }
 
 /// Remove the directories in `base` whose process has ended: those whose
-/// lock is free. `base` is not made if it is not there.
+/// lock is free. Whatever else is there is left alone, and `base` is not
+/// made if it is not there.
 fn sweep(base: &Path) {
     let Ok(entries) = check_private(base).and_then(|()| std::fs::read_dir(base)) else {
         return;
     };
-    for lock_path in entries.flatten().map(|entry| entry.path()) {
-        if lock_path.extension().is_none_or(|e| e != "lock") {
-            continue;
-        }
-        let Ok(lock) = File::options().read(true).write(true).open(&lock_path) else {
-            continue;
-        };
-        if lock.try_lock().is_ok() {
-            remove(&lock_path.with_extension(""), &lock_path);
+    for entry in entries.flatten() {
+        let file = entry.file_name();
+        let name = file.to_str().and_then(|f| f.strip_suffix(".lock"));
+        if let Some(name) = name.filter(|name| is_claim_name(name)) {
+            let _ = remove_unheld(base, name);
         }
     }
 }
@@ -182,8 +339,7 @@ fn private_dir(dir: &Path) -> io::Result<()> {
 fn check_private(dir: &Path) -> io::Result<()> {
     // Not through a link: it could lead anywhere.
     let found = std::fs::symlink_metadata(dir)?;
-    // SAFETY: a plain getter.
-    if !found.is_dir() || found.uid() != unsafe { geteuid() } {
+    if !found.is_dir() || found.uid() != user() {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     if found.permissions().mode() & 0o077 != 0 {
@@ -299,20 +455,21 @@ pub(super) mod tests {
         assert!(!base.exists(), "a sweep makes nothing");
 
         let live = claim(&base).unwrap();
-        let copy = store(&live.dir, b"live").unwrap();
+        let copy = store(&live.dir(), b"live").unwrap();
         let dead = claim(&base).unwrap();
-        store(&dead.dir, b"dead").unwrap();
-        assert_ne!(live.dir, dead.dir);
+        store(&dead.dir(), b"dead").unwrap();
+        assert_ne!(live.dir(), dead.dir());
         // Dropping a claim closes its lock file, as the end of its process
         // does. One ended before it had a directory, too.
         drop(dead);
-        std::fs::write(base.join("early.lock"), b"").unwrap();
+        std::fs::write(base.join("1-a-0.lock"), MARKER).unwrap();
         // Not a copy of ours.
         std::fs::write(base.join("other"), b"").unwrap();
-        let mut kept = vec!["other".to_owned()];
-        for path in [&live.dir, &live.lock_path] {
-            kept.push(path.file_name().unwrap().to_str().unwrap().to_owned());
-        }
+        let mut kept = vec![
+            "other".to_owned(),
+            live.name.clone(),
+            format!("{}.lock", live.name),
+        ];
         kept.sort();
         // A process another test is starting has this one's files open for
         // a moment, and with them the lock just dropped.
@@ -341,6 +498,196 @@ pub(super) mod tests {
         std::os::unix::fs::symlink(&real, &link).unwrap();
         sweep(&link);
         assert_eq!(names(&real).len(), 2);
+    }
+
+    /// Everything a sweep must not take for its own, each with nothing else
+    /// wrong with it, beside a dead claim that does go.
+    #[test]
+    fn a_sweep_leaves_what_is_not_ours() {
+        use std::os::unix::fs::symlink;
+        let dir = Scratch::new("foreign");
+        let base = dir.0.join("aluminium-fonts");
+        let outside = dir.0.join("outside");
+        private_dir(&base).unwrap();
+        private_dir(&outside).unwrap();
+        let copy = format!("{:032x}.ttf", 1);
+        let plant = |name: &str, says: &[u8]| {
+            std::fs::create_dir(base.join(name)).unwrap();
+            std::fs::write(base.join(name).join(&copy), b"").unwrap();
+            std::fs::write(base.join(format!("{name}.lock")), says).unwrap();
+        };
+        plant("1-a-0", MARKER);
+        // Another's lock and directory, by its name, and by what it says.
+        for name in ["editor", "01-a-0", "1-A-0", "1-a-100", "1-a-0-0"] {
+            plant(name, MARKER);
+        }
+        plant("2-a-0", b"");
+        plant("3-a-0", b"aluminium-fonts claim 1\nand more");
+        // The lock is a link to one that would do.
+        plant("4-a-0", MARKER);
+        std::fs::rename(base.join("4-a-0.lock"), outside.join("lock")).unwrap();
+        symlink(outside.join("lock"), base.join("4-a-0.lock")).unwrap();
+        // The directory is a link to one with a copy in it.
+        std::fs::write(outside.join(&copy), b"").unwrap();
+        symlink(&outside, base.join("5-a-0")).unwrap();
+        std::fs::write(base.join("5-a-0.lock"), MARKER).unwrap();
+        // Our own, with other files in it: a name we do not give, and a
+        // directory and a link that have one we do.
+        plant("6-a-0", MARKER);
+        let ours = base.join("6-a-0");
+        std::fs::write(ours.join("notes.ttf"), b"").unwrap();
+        std::fs::write(ours.join(format!("{:032x}.x.part", 2)), b"").unwrap();
+        std::fs::write(ours.join(format!("{:032x}.7.part", 2)), b"").unwrap();
+        std::fs::create_dir(ours.join(format!("{:032x}.ttf", 3))).unwrap();
+        symlink(outside.join(&copy), ours.join(format!("{:032x}.ttf", 4))).unwrap();
+
+        let before = names(&base);
+        let through_a_link = remove_unheld(&base, "4-a-0").unwrap_err();
+        assert_eq!(through_a_link.raw_os_error(), Some(libc::ELOOP));
+        sweep(&base);
+        let mut expected = before;
+        expected.retain(|n| n != "1-a-0" && n != "1-a-0.lock");
+        assert_eq!(names(&base), expected);
+        for name in [
+            "editor", "01-a-0", "1-A-0", "1-a-100", "1-a-0-0", "2-a-0", "3-a-0", "4-a-0",
+        ] {
+            assert_eq!(names(&base.join(name)), [copy.as_str()], "{name}");
+        }
+        assert_eq!(names(&outside), [copy.as_str(), "lock"]);
+        let mut left = [
+            "notes.ttf".to_owned(),
+            format!("{:032x}.x.part", 2),
+            format!("{:032x}.ttf", 3),
+            format!("{:032x}.ttf", 4),
+        ];
+        left.sort();
+        assert_eq!(names(&ours), left, "only our two copies went");
+    }
+
+    /// Tells the test below that it is the parent, how to fork, and where
+    /// its child reports.
+    const FORK: &str = "ALUMINIUM_TEST_FONT_FORK";
+
+    /// A parent that exits cleanly before its child. A fork still has the
+    /// parent's copy, and a directory of its own for what it stores; the
+    /// copies of both go when both have ended. An exec'd child has neither
+    /// the lock nor a use for the copies, which go with the parent.
+    #[test]
+    fn a_live_fork_keeps_its_parents_copies() {
+        if let Ok(how) = std::env::var(FORK) {
+            fork_and_exit(&how);
+        }
+        for how in ["fork", "exec"] {
+            let dir = Scratch::new(how);
+            let base = dir.0.join("aluminium-fonts");
+            let parent = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "--nocapture"])
+                .arg("linux::font_copies::tests::a_live_fork_keeps_its_parents_copies")
+                .env(FORK, how)
+                .env("XDG_RUNTIME_DIR", &dir.0)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .unwrap();
+            assert!(parent.success(), "{how}: {parent}");
+            // The parent has ended; the child waits for a file from here.
+            let wait_for = |path: &Path| {
+                for _ in 0..500 {
+                    if path.exists() {
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                panic!("{how}: no {}", path.display());
+            };
+            if how == "exec" {
+                assert!(dir.0.join("exec-runs").exists());
+                assert_eq!(names(&base), [""; 0], "the parent's went");
+                std::fs::write(dir.0.join("go"), b"").unwrap();
+                wait_for(&dir.0.join("done"));
+                continue;
+            }
+            // Not a sweep's either, while the child lives.
+            sweep(&base);
+            assert_eq!(
+                names(&base).len(),
+                2,
+                "the parent's stay: {:?}",
+                names(&base)
+            );
+            std::fs::write(dir.0.join("go"), b"").unwrap();
+            // Nor once the child has a directory of its own.
+            wait_for(&dir.0.join("stored"));
+            sweep(&base);
+            std::fs::write(dir.0.join("swept"), b"").unwrap();
+            wait_for(&dir.0.join("done"));
+            let report = std::fs::read_to_string(dir.0.join("done")).unwrap();
+            assert_eq!(report, "parent's copy: true, own directory: true");
+            // The child's own went with it, or go now that it has ended.
+            for _ in 0..500 {
+                sweep(&base);
+                if names(&base).is_empty() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            assert_eq!(names(&base), [""; 0]);
+        }
+    }
+
+    /// The parent and, in it, the child of the test above.
+    fn fork_and_exit(how: &str) -> ! {
+        let dir = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap());
+        let parents = storage().unwrap();
+        let copy = store(&parents, b"the font").unwrap();
+        let script =
+            "touch exec-runs; for i in $(seq 500); do [ -e go ] && break; sleep 0.02; done; \
+                      echo > done";
+        let script = CString::new(format!("cd '{}'; {script}", dir.display())).unwrap();
+        // SAFETY: the child runs only what follows; no other thread of this
+        // process holds a lock it takes (libtest waits for this test).
+        match unsafe { libc::fork() } {
+            -1 => panic!("{}", io::Error::last_os_error()),
+            0 if how == "exec" => unsafe {
+                let sh = c"/bin/sh";
+                libc::execl(
+                    sh.as_ptr(),
+                    sh.as_ptr(),
+                    c"-c".as_ptr(),
+                    script.as_ptr(),
+                    std::ptr::null::<libc::c_char>(),
+                );
+                libc::_exit(1)
+            },
+            0 => {
+                // Not for ever, should the test have failed.
+                let wait_for = |name: &str| {
+                    for _ in 0..500 {
+                        if dir.join(name).exists() {
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                };
+                wait_for("go");
+                let own = storage().unwrap();
+                let apart = own != parents && store(&own, b"another").is_ok();
+                std::fs::write(dir.join("stored"), b"").unwrap();
+                wait_for("swept");
+                let kept = std::fs::read(&copy).is_ok_and(|data| data == b"the font");
+                let report = format!("parent's copy: {kept}, own directory: {apart}");
+                std::fs::write(dir.join("report"), report).unwrap();
+                std::fs::rename(dir.join("report"), dir.join("done")).unwrap();
+                std::process::exit(0)
+            }
+            _ => {
+                // The lock is closed once the shell runs.
+                while how == "exec" && !dir.join("exec-runs").exists() {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                std::process::exit(0)
+            }
+        }
     }
 
     /// What the test below has its child processes do.

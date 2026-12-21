@@ -56,6 +56,10 @@ pub const CASES: &[Case] = &[
         tabular_figures_give_digits_one_advance,
     ),
     (
+        "fonts_a_face_survives_the_apps_own_font_refresh",
+        a_face_survives_the_apps_own_font_refresh,
+    ),
+    (
         "fonts_copies_go_with_their_process",
         copies_go_with_their_process,
     ),
@@ -480,6 +484,90 @@ fn tabular_figures_give_digits_one_advance() {
     driver.pump(SETTLE);
 }
 
+/// The app starts its own fontconfig fonts over, which takes ours with
+/// them, on the same configuration and with no fewer fonts than before, and
+/// tells Pango.
+fn refresh_the_apps_fonts() {
+    use std::ffi::{c_char, c_int, c_void, CString};
+    #[link(name = "fontconfig")]
+    extern "C" {
+        fn FcConfigGetCurrent() -> *mut c_void;
+        fn FcConfigAppFontClear(config: *mut c_void);
+        fn FcConfigAppFontAddFile(config: *mut c_void, file: *const c_char) -> c_int;
+    }
+    #[link(name = "pangoft2-1.0")]
+    extern "C" {
+        fn pango_fc_font_map_get_config(map: *mut c_void) -> *mut c_void;
+        fn pango_fc_font_map_config_changed(map: *mut c_void);
+    }
+    #[link(name = "pangocairo-1.0")]
+    extern "C" {
+        fn pango_cairo_font_map_get_default() -> *mut c_void;
+    }
+    let file = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fonts/typable-sans-interim/TypableSans-Medium.ttf"
+    );
+    let file = CString::new(file).unwrap();
+    // SAFETY: this thread's live font map and its configuration, and a
+    // NUL-terminated path.
+    unsafe {
+        let map = pango_cairo_font_map_get_default();
+        let config = match pango_fc_font_map_get_config(map) {
+            own if own.is_null() => FcConfigGetCurrent(),
+            own => own,
+        };
+        FcConfigAppFontClear(config);
+        for _ in 0..100 {
+            assert_ne!(FcConfigAppFontAddFile(config, file.as_ptr()), 0);
+        }
+        pango_fc_font_map_config_changed(map);
+    }
+}
+
+/// A slot swapped back to earlier bytes after the app refreshed its own
+/// fonts is drawn in them, and a face that is on screen all along is drawn in its
+/// own again without being touched.
+fn a_face_survives_the_apps_own_font_refresh() {
+    let swapped = family("Typable Gtk Refreshed", &[REGULAR]);
+    let steady = family("Typable Gtk Steady", &[as_regular(BOLD).leak()]);
+    let mut driver = driver(App::new().window(Window::new("Refreshed", move || {
+        Row::new()
+            .child(Text::new(TEXT).font_family(swapped))
+            .child(Text::new("Steady").font_family(steady))
+            .into()
+    })));
+    let id = find_text(&driver, TEXT);
+    let still = find_text(&driver, "Steady");
+    let first = drawn_face(&label(&driver, id)).family().unwrap();
+    let face = drawn_face(&label(&driver, still)).family().unwrap();
+    assert!(face.starts_with("Typable Sans (app font "), "{face}");
+    let swap = |driver: &mut GtkTestDriver, file: &[u8]| {
+        register_font("Typable Gtk Refreshed", FontSource::bytes(file)).unwrap();
+        driver.flush();
+    };
+    // The same slot, in other bytes.
+    swap(&mut driver, &[REGULAR, &[0]].concat());
+    assert_ne!(drawn_face(&label(&driver, id)).family().unwrap(), first);
+    refresh_the_apps_fonts();
+    // At once, before the loop has run.
+    swap(&mut driver, REGULAR);
+    assert_eq!(drawn_face(&label(&driver, id)).family().unwrap(), first);
+    driver.pump(SETTLE);
+    assert_eq!(drawn_face(&label(&driver, still)).family().unwrap(), face);
+
+    refresh_the_apps_fonts();
+    let lost = drawn_face(&label(&driver, still)).family().unwrap();
+    assert_ne!(lost, face, "the refresh takes it");
+    driver.pump(SETTLE);
+    for (id, face) in [(id, first), (still, face)] {
+        let label = label(&driver, id);
+        assert_eq!(drawn_face(&label).family().unwrap(), face);
+        let frame = driver.snapshot(id).unwrap().frame.width;
+        assert!((frame - natural_width(&label)).abs() <= 1.0);
+    }
+}
+
 /// Set for the child process of [`copies_go_with_their_process`].
 const COPIES_CHILD: &str = "ALUMINIUM_TEST_FONT_COPIES";
 
@@ -505,12 +593,15 @@ fn copies_go_with_their_process() {
     // Copies as a process keeps them, here with nobody holding the lock.
     let plant = |base: &std::path::Path, name: &str| {
         std::fs::create_dir_all(base.join(name)).unwrap();
-        std::fs::write(base.join(name).join("font.ttf"), REGULAR).unwrap();
-        std::fs::File::create(base.join(format!("{name}.lock"))).unwrap()
+        let copy = format!("{:032x}.ttf", 1);
+        std::fs::write(base.join(name).join(copy), REGULAR).unwrap();
+        let lock = base.join(format!("{name}.lock"));
+        std::fs::write(&lock, "aluminium-fonts claim 1\n").unwrap();
+        std::fs::File::open(lock).unwrap()
     };
-    drop(plant(&in_runtime, "ended"));
-    drop(plant(&in_cache, "ended"));
-    let running = plant(&in_runtime, "running");
+    drop(plant(&in_runtime, "1-a-0"));
+    drop(plant(&in_cache, "1-a-0"));
+    let running = plant(&in_runtime, "2-a-0");
     running.lock().unwrap();
     let output = std::process::Command::new(std::env::current_exe().expect("this binary"))
         .arg("fonts_copies_go_with_their_process")
@@ -535,6 +626,6 @@ fn copies_go_with_their_process() {
         "{printed}\n{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(left_in_runtime, ["running", "running.lock"]);
+    assert_eq!(left_in_runtime, ["2-a-0", "2-a-0.lock"]);
     assert!(left_in_cache.is_empty(), "{left_in_cache:?}");
 }
