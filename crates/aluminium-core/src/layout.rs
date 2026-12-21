@@ -860,6 +860,34 @@ thread_local! {
     pub(crate) static MARGINS_SET: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
+/// Which of `grid`'s fill columns get less than their minimum when the
+/// fill columns share `room` (the grid's width less its gaps and padding)
+/// by their shares alone. One given its minimum leaves the others less, so
+/// this looks again until none is added.
+fn short_columns(grid: &crate::style::GridTemplate, mins: &[f32], room: f32) -> Vec<bool> {
+    let share = |i: usize| match grid.columns[i].width {
+        ColumnWidth::Fill(share) => Some(share.max(0.0)),
+        _ => None,
+    };
+    let mut short = vec![false; mins.len()];
+    loop {
+        let flexible = |i: &usize| share(*i).is_some() && !short[*i];
+        let taken: f32 = (0..mins.len())
+            .filter(|i| !flexible(i))
+            .map(|i| mins[i])
+            .sum();
+        let shares: f32 = (0..mins.len()).filter(flexible).filter_map(share).sum();
+        let next = (0..mins.len()).filter(flexible).find(|&i| {
+            let width = (room - taken) * share(i).unwrap_or(0.0) / shares.max(f32::EPSILON);
+            width + MARGIN_EPSILON < mins[i]
+        });
+        match next {
+            Some(i) => short[i] = true,
+            None => return short,
+        }
+    }
+}
+
 struct SemanticPass<'a, 's> {
     nodes: &'a SlotMap<LKey, Node>,
     taffy: &'a mut TaffyTree<MeasureCtx>,
@@ -1000,6 +1028,18 @@ impl SemanticPass<'_, '_> {
         let collapse = width + MARGIN_EPSILON < mins.iter().sum::<f32>() + extra;
         let was = self.is_collapsed(node);
         let mut changed = false;
+        // A line that leaves its edges to its parent (a form's entry) gives
+        // a minimum only to the columns whose share is less than it. The
+        // others then get what is left, which is enough, and the line's own
+        // min-content is less than what it stacks at: with every minimum
+        // in it, the line would hold its container at its columns' width
+        // and never see the narrower one.
+        let raw = node.style.semantics().is_some_and(|s| !s.alignment_rects);
+        let short = raw.then(|| short_columns(grid, &content_mins, width - extra));
+        let least = |i: usize, min: f32| match &short {
+            Some(short) if !short[i] => 0.0,
+            _ => min,
+        };
         // The tracks: one while stacked; else the columns, each fill column
         // at least its cells' content minimum and each fit column within
         // its cap, so a grid that keeps its columns has room for them.
@@ -1015,7 +1055,7 @@ impl SemanticPass<'_, '_> {
                 .enumerate()
                 .map(|(i, (c, &min))| match c.width {
                     ColumnWidth::Fill(share) => taffy::GridTemplateComponent::Single(minmax(
-                        length(min),
+                        length(least(i, min)),
                         fr(share.max(0.0)),
                     )),
                     ColumnWidth::Fit if floored => taffy::GridTemplateComponent::Single(minmax(

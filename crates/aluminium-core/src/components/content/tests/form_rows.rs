@@ -1300,6 +1300,106 @@ fn a_resize_across_the_limit_builds_nothing() {
     }
 }
 
+/// Whether a row stacks follows from its width alone: whatever widths the
+/// window went through, down and up, every frame is the one of a form that
+/// opened at this width, nothing is outside the window, and the entry keeps
+/// its text and focus.
+#[test]
+fn a_rows_shape_does_not_depend_on_how_it_got_its_width() {
+    use crate::theme::Platform;
+    use crate::Theme;
+    let frames = |ui: &HeadlessUi| {
+        let mut all: Vec<_> = ui
+            .widgets
+            .iter()
+            .filter(|(id, _)| !ui.is_hidden(**id))
+            .map(|(id, w)| (w.order, w.kind, w.text.clone(), ui.absolute_frame(*id)))
+            .collect();
+        all.sort_by_key(|w| w.0);
+        // The caller types into one entry; frames do not depend on it.
+        all.into_iter()
+            .map(|(_, kind, text, f)| {
+                let text = if kind == WidgetKind::TextInput {
+                    String::new()
+                } else {
+                    text
+                };
+                (kind, text, f)
+            })
+            .collect::<Vec<_>>()
+    };
+    const HEIGHT: f32 = 600.0;
+    let mut presentations: Vec<(&str, Theme, Option<Platform>)> = Vec::new();
+    for ((name, theme), platform) in
+        IDIOMS
+            .into_iter()
+            .zip([Platform::MacOS, Platform::Windows, Platform::Linux])
+    {
+        presentations.push((name, theme(), None));
+        presentations.push((name, theme(), Some(platform)));
+    }
+    for (name, theme, large) in presentations {
+        for icon in [false, true] {
+            let mount = |width: f32| {
+                let content = page(FormStyle::Grouped, move || {
+                    let field = Field::new("Authentication", TextInput::new);
+                    Section::untitled()
+                        .field(if icon { field.icon(Icon::User) } else { field })
+                        .field(Field::new("Benutzerkonto", TextInput::new))
+                });
+                match large {
+                    None => run(theme.clone(), width, HEIGHT, content),
+                    Some(platform) => HeadlessUi::with_metrics(
+                        App::new().window(Window::new("t", content).size(width, HEIGHT)),
+                        Large(platform),
+                    ),
+                }
+            };
+            // The widths the review found, then steps of 7 (so the limit is
+            // met from many distances) down and up.
+            let down = (0..=68).map(|i| 796.0 - 7.0 * i as f32);
+            let up = (0..=68).map(|i| 320.0 + 7.0 * i as f32);
+            let widths: Vec<f32> = [800.0, 379.0, 376.0, 320.0, 800.0]
+                .into_iter()
+                .chain(down)
+                .chain(up)
+                .collect();
+            let mut ui = mount(800.0);
+            let input = tagged(&ui, tags::FORM_CONTROL)
+                .into_iter()
+                .chain(ui.widgets.keys().copied())
+                .find(|id| {
+                    let w = &ui.widgets[id];
+                    w.kind == WidgetKind::TextInput
+                        && w.a11y_label.as_deref() == Some("Authentication")
+                })
+                .expect("the entry");
+            ui.focus(input);
+            ui.type_text(input, "draft");
+            let mut stacked = 0;
+            for width in &widths {
+                let what = format!("{name} large {} icon {icon} at {width}", large.is_some());
+                ui.resize(crate::protocol::WindowId(1), *width, HEIGHT);
+                ui.flush();
+                let now = frames(&ui);
+                assert_eq!(now, frames(&mount(*width)), "{what}");
+                for (kind, text, f) in &now {
+                    assert!(
+                        f.x >= 0.0 && f.x + f.width <= width + 0.01,
+                        "{what}: {kind:?} {text:?} {f:?}"
+                    );
+                }
+                stacked += usize::from(entry_of(&ui, "Authentication").1);
+                assert_eq!(ui.focused(), Some(input), "{what}");
+                assert_eq!(ui.widget(input).text, "draft", "{what}");
+            }
+            if large.is_some() {
+                assert!(stacked > 0 && stacked < widths.len(), "{name}: both shapes");
+            }
+        }
+    }
+}
+
 /// A form in a disabled row's content is a scope of its own: its controls
 /// are disabled with the row, its texts keep their colours, an error above
 /// all, also in content built later.
