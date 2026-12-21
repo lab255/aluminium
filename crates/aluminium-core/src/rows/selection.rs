@@ -537,14 +537,20 @@ impl SelectionModel {
         let up = |from: u32, enabled: &mut dyn FnMut(u32) -> bool| {
             (0..=from.min(last)).rev().find(|i| enabled(*i))
         };
+        // Nothing enabled the way the key goes: it stays on the lead, unless
+        // that is disabled itself (a click can leave the lead there); then
+        // the nearest enabled row the other way.
         match (step, lead) {
             (RowStep::Home, _) | (RowStep::Down | RowStep::PageDown(_), None) => down(0, enabled),
             (RowStep::End, _) | (RowStep::Up | RowStep::PageUp(_), None) => up(last, enabled),
-            (RowStep::Down, Some(l)) => down(l.saturating_add(1), enabled).or(Some(l)),
+            (RowStep::Down, Some(l)) => {
+                down(l.saturating_add(1), enabled).or_else(|| up(l, enabled))
+            }
             (RowStep::Up, Some(l)) => match l {
-                0 => Some(0),
-                _ => up(l - 1, enabled).or(Some(l)),
-            },
+                0 => None,
+                _ => up(l - 1, enabled),
+            }
+            .or_else(|| down(l, enabled)),
             (RowStep::PageDown(n), Some(l)) => {
                 let t = l.saturating_add(n.max(1)).min(last);
                 down(t, enabled).or_else(|| up(t, enabled))

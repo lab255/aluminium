@@ -418,6 +418,9 @@ pub struct FakeWindow {
     pub background_updates: usize,
 }
 
+/// A call to make inside a batch ([`HeadlessUi::during_next_batch`]).
+type BatchCall = Box<dyn FnOnce(&mut HeadlessUi)>;
+
 /// Test driver: owns a [`UiCore`] plus the fake native tree.
 pub struct HeadlessUi {
     core: UiCore,
@@ -438,6 +441,9 @@ pub struct HeadlessUi {
     /// The app's menu bar as last set; `None` is the platform's standard
     /// bar (which headless does not model).
     pub menu_bar: Option<Vec<NativeMenu>>,
+    /// The bar as it was when the user opened one of its menus
+    /// ([`HeadlessUi::open_menu_bar`]), until it closes: a snapshot.
+    open_bar: Option<Vec<NativeMenu>>,
     /// The context menu on screen.
     pub context_menu: Option<ShownContextMenu>,
     /// Alerts not answered yet, on screen or waiting, by id.
@@ -468,6 +474,9 @@ pub struct HeadlessUi {
     /// Batches being applied, nested: the row step runs when the
     /// outermost one ends.
     apply_depth: u32,
+    /// Calls to make inside the next batch
+    /// ([`HeadlessUi::during_next_batch`]).
+    batch_calls: Vec<BatchCall>,
     /// The row step's dispatcher is running.
     dispatching: bool,
     row_step: RowStepReport,
@@ -675,6 +684,7 @@ impl HeadlessUi {
             focused: None,
             composition_base: HashMap::new(),
             menu_bar: None,
+            open_bar: None,
             context_menu: None,
             alerts: HashMap::new(),
             alerts_shown: HashSet::new(),
@@ -689,6 +699,7 @@ impl HeadlessUi {
             tables: Default::default(),
             grids: Default::default(),
             apply_depth: 0,
+            batch_calls: Vec::new(),
             dispatching: false,
             row_step: RowStepReport::default(),
             next_request: 0,
@@ -726,7 +737,7 @@ impl HeadlessUi {
             self.core.document_order().into_iter().collect();
         // A widget with an owner outside the tree (a table's rows core,
         // W6-A2) and what lives in it are not in the document.
-        let foreign = |id: &WidgetId| self.core.has_widget_owner(*id);
+        let foreign = |id: &WidgetId| self.core.owned_outside_tree(*id);
         let in_document = |parent: &NativeParent| {
             !matches!(parent, NativeParent::TableCell(_))
                 && !parent.container().is_some_and(|c| foreign(&c))
@@ -759,6 +770,9 @@ impl HeadlessUi {
     fn apply(&mut self, batch: Vec<Mutation>) {
         self.apply_depth += 1;
         self.apply_batch(batch);
+        for call in std::mem::take(&mut self.batch_calls) {
+            call(self);
+        }
         self.apply_depth -= 1;
         if self.apply_depth == 0 {
             self.run_row_step();
@@ -2171,6 +2185,30 @@ impl HeadlessUi {
                         return Some(id);
                     }
                 }
+                // Return goes on to the default button unless the table
+                // would activate something with it.
+                WidgetKind::Table => {
+                    if self.table_key(id, key, modifiers) {
+                        return Some(id);
+                    }
+                }
+                // The core decides whose a grid's keys are; what it takes
+                // goes no further, so Return and Escape for the program
+                // press no button.
+                WidgetKind::CellGrid => {
+                    // The text system takes what it can type
+                    // (`HeadlessUi::type_cells`), and never reports it as a
+                    // key too.
+                    let types = matches!(key, Key::Character(_) | Key::Space)
+                        && (plain || modifiers == Modifiers::SHIFT);
+                    if types && self.grid(id).input {
+                        return None;
+                    }
+                    self.event(Event::KeyDown { id, key, modifiers });
+                    if self.core.key_consumed() || self.topmost_modal(window) != modal {
+                        return None;
+                    }
+                }
                 WidgetKind::Slider | WidgetKind::Select | WidgetKind::RadioGroup
                     if matches!(
                         key,
@@ -2653,19 +2691,50 @@ impl HeadlessUi {
         open.first().copied()
     }
 
+    /// The user opens a menu of the bar: `MenuBarShown`. Until
+    /// [`close_menu_bar`](Self::close_menu_bar) or a choice, what is on
+    /// screen stays as it is now, whatever the app does to its menus.
+    pub fn open_menu_bar(&mut self) {
+        if self.open_bar.is_some() {
+            return;
+        }
+        let Some(bar) = self.menu_bar.clone() else {
+            return;
+        };
+        let first = bar.iter().flat_map(NativeMenu::items).next().map(|i| i.id);
+        self.open_bar = Some(bar);
+        if let Some(item) = first {
+            self.event(Event::MenuBarShown { item });
+        }
+    }
+
+    /// The menu the user opened closes, with no choice or after its
+    /// choice was reported, as a backend says with
+    /// [`UiCore::menu_bar_closed`].
+    pub fn close_menu_bar(&mut self) {
+        if self.open_bar.take().is_some() {
+            let batch = self.core.menu_bar_closed();
+            self.apply(batch);
+        }
+    }
+
     /// Simulate the user choosing a menu bar item by its path (see
-    /// [`HeadlessUi::menu_item`]). A disabled item does nothing. Returns
-    /// why nothing happened, if nothing did.
+    /// [`HeadlessUi::menu_item`]): from the menu that is open, as it
+    /// opened, or opening it first. The menu then closes. A disabled item
+    /// does nothing. Returns why nothing happened, if nothing did.
     pub fn choose_menu_item(&mut self, path: &[&str]) -> Result<(), String> {
-        let item = self
-            .menu_item(path)
+        let bar = self.open_bar.as_deref().or(self.menu_bar.as_deref());
+        let item = bar
+            .and_then(|bar| find_by_path(bar, path))
             .cloned()
             .ok_or_else(|| format!("no menu bar item {path:?}"))?;
         if !item.enabled {
             return Err(format!("menu item {path:?} is disabled"));
         }
+        self.open_menu_bar();
         let window = self.key_window();
         self.activate_menu_item(&item, window);
+        self.close_menu_bar();
         Ok(())
     }
 

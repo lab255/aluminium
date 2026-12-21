@@ -7,11 +7,11 @@
 use aluminium_core::headless::{HeadlessUi, ROW_STEP_ROUNDS};
 use aluminium_core::inspect::PresentedFrame;
 use aluminium_core::protocol::*;
-use aluminium_core::rows::{map_ranges, ActivationOutcome, EditLog, SelectionOutcome};
-use aluminium_core::runtime::WidgetOwner;
+use aluminium_core::rows::{ActivationOutcome, EditLog, SelectionModel, SelectionOutcome};
+use aluminium_core::runtime::{OwnerReply, WidgetOwner};
 use aluminium_core::{App, Column, Window};
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::rc::Rc;
 
@@ -19,10 +19,27 @@ use std::rc::Rc;
 // The stand-in rows core
 
 #[derive(Clone, Debug)]
-struct Key {
+struct RowKey {
     id: RowId,
     title: String,
     height: f32,
+    enabled: bool,
+    identifier: String,
+}
+
+/// Why the core keeps a row built (`WAVE6.md` §2.1, "The core pins").
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum Pin {
+    /// The platform said so (`RowHeld`).
+    Platform,
+    /// A hosted widget has the focus.
+    Focus,
+    /// A hosted widget has marked text.
+    Marked,
+    /// A hosted widget holds the pointer.
+    Pointer,
+    /// A popover is anchored in the row.
+    Popover,
 }
 
 type Hook = Box<dyn FnMut(&mut Model, &Event) -> Option<Vec<Mutation>>>;
@@ -32,15 +49,23 @@ type Hook = Box<dyn FnMut(&mut Model, &Event) -> Option<Vec<Mutation>>>;
 struct Model {
     table: WidgetId,
     columns: usize,
-    keys: Vec<Key>,
+    keys: Vec<RowKey>,
     log: EditLog,
     next_id: u64,
     /// Rows put before and after the visible range.
     overscan: u32,
     held: BTreeSet<RowId>,
-    pinned: BTreeSet<RowId>,
-    selection: Vec<RowRange>,
-    lead: Option<u32>,
+    /// Learnt from events only.
+    pins: BTreeSet<(RowId, Pin)>,
+    /// The widgets in the rows' cells.
+    hosts: BTreeMap<WidgetId, RowId>,
+    /// The popover a click on a hosted button opens, once it is given an
+    /// id: its widget, and the row it is anchored in while it is open.
+    popover: Option<WidgetId>,
+    popover_row: Option<RowId>,
+    /// The rows and overscan last asked for: what stays built.
+    wanted: (u32, u32),
+    selection: SelectionModel,
     /// Each activation's rows, by title.
     activated: Vec<Vec<String>>,
     received: Vec<Event>,
@@ -58,9 +83,12 @@ impl Model {
             next_id: 0,
             overscan,
             held: BTreeSet::new(),
-            pinned: BTreeSet::new(),
-            selection: Vec::new(),
-            lead: None,
+            pins: BTreeSet::new(),
+            hosts: BTreeMap::new(),
+            popover: None,
+            popover_row: None,
+            wanted: (0, 0),
+            selection: SelectionModel::new(TableSelection::Multiple),
             activated: Vec::new(),
             received: Vec::new(),
             hook: None,
@@ -71,13 +99,87 @@ impl Model {
         self.log.revision()
     }
 
-    fn key(&mut self, title: &str) -> Key {
+    fn key(&mut self, title: &str) -> RowKey {
         self.next_id += 1;
-        Key {
+        RowKey {
             id: RowId(self.next_id),
             title: title.into(),
             height: 24.0,
+            enabled: true,
+            identifier: String::new(),
         }
+    }
+
+    fn pinned(&self, row: RowId) -> bool {
+        self.pins.iter().any(|(r, _)| *r == row)
+    }
+
+    fn pin(&mut self, row: RowId, why: Pin, on: bool) -> Vec<Mutation> {
+        if on {
+            self.pins.insert((row, why));
+            return Vec::new();
+        }
+        self.pins.remove(&(row, why));
+        self.release_excess()
+    }
+
+    /// What goes with the content of `rows`: the popovers anchored in them
+    /// and the widgets they host. Before the message that ends the rows.
+    fn destroy_hosts(&mut self, rows: &[RowId]) -> Vec<Mutation> {
+        let mut out = Vec::new();
+        if self.popover_row.is_some_and(|r| rows.contains(&r)) {
+            self.popover_row = None;
+            out.extend(self.popover.map(|id| Mutation::Destroy { id }));
+        }
+        let gone: Vec<WidgetId> = self
+            .hosts
+            .iter()
+            .filter(|(_, r)| rows.contains(r))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in gone {
+            self.hosts.remove(&id);
+            out.push(Mutation::Destroy { id });
+        }
+        self.pins.retain(|(r, _)| !rows.contains(r));
+        out
+    }
+
+    /// Release the held rows outside the wanted range that nothing pins.
+    fn release_excess(&mut self) -> Vec<Mutation> {
+        let (first, end) = self.wanted;
+        let excess: Vec<RowId> = self
+            .held
+            .iter()
+            .copied()
+            .filter(|id| !self.pinned(*id) && self.live(*id).is_none_or(|i| i < first || i >= end))
+            .collect();
+        if excess.is_empty() {
+            return Vec::new();
+        }
+        let mut out = self.destroy_hosts(&excess);
+        self.held.retain(|id| !excess.contains(id));
+        out.push(Mutation::ReleaseRows {
+            id: self.table,
+            rows: excess,
+        });
+        out
+    }
+
+    fn select_rows(&self) -> Mutation {
+        Mutation::SelectRows {
+            id: self.table,
+            ranges: self.selection.ranges().to_vec(),
+            lead: self.selection.lead(),
+        }
+    }
+
+    /// The app removes `n` rows at `at`: what they host goes first.
+    fn remove_with_hosts(&mut self, at: u32, n: u32) -> Vec<Mutation> {
+        let rows: Vec<RowId> = (at..at + n).map(|i| self.id_at(i)).collect();
+        let mut out = self.destroy_hosts(&rows);
+        out.push(self.remove(at, n));
+        out
     }
 
     fn live(&self, id: RowId) -> Option<u32> {
@@ -99,7 +201,10 @@ impl Model {
                 })
             })
             .collect();
-        TableRow::new(k.id, index, k.height, cells)
+        let mut row = TableRow::new(k.id, index, k.height, cells);
+        row.enabled = k.enabled;
+        row.identifier = k.identifier.clone();
+        row
     }
 
     fn put(&mut self, indices: impl IntoIterator<Item = u32>) -> Mutation {
@@ -117,14 +222,8 @@ impl Model {
         let revision = self.log.record(edit.clone());
         let keys = &self.keys;
         self.held.retain(|id| keys.iter().any(|k| k.id == *id));
-        self.pinned.retain(|id| keys.iter().any(|k| k.id == *id));
-        match &edit {
-            RowEdit::Reset { .. } => {
-                self.selection.clear();
-                self.lead = None;
-            }
-            _ => self.selection = map_ranges(&edit, &self.selection).unwrap_or_default(),
-        }
+        self.pins.retain(|(id, _)| keys.iter().any(|k| k.id == *id));
+        self.selection.apply_edit(&edit);
         Mutation::EditRows {
             id: self.table,
             revision,
@@ -133,7 +232,7 @@ impl Model {
         }
     }
 
-    fn insert_keys(&mut self, at: u32, keys: Vec<Key>) -> Mutation {
+    fn insert_keys(&mut self, at: u32, keys: Vec<RowKey>) -> Mutation {
         let n = keys.len() as u32;
         let at_usize = at as usize;
         self.keys.splice(at_usize..at_usize, keys);
@@ -170,7 +269,7 @@ impl Model {
     }
 
     fn replace(&mut self, at: u32, titles: &[&str]) -> Mutation {
-        let keys: Vec<Key> = titles.iter().map(|t| self.key(t)).collect();
+        let keys: Vec<RowKey> = titles.iter().map(|t| self.key(t)).collect();
         let n = keys.len() as u32;
         self.keys.splice(at as usize..(at + n) as usize, keys);
         self.edit(
@@ -184,7 +283,7 @@ impl Model {
     }
 
     fn move_rows(&mut self, from: u32, count: u32, to: u32) -> Mutation {
-        let moved: Vec<Key> = self
+        let moved: Vec<RowKey> = self
             .keys
             .drain(from as usize..(from + count) as usize)
             .collect();
@@ -195,7 +294,7 @@ impl Model {
     /// A sort or a filter: the keys in `order` (a key left out is
     /// removed), each held row that stays named with its new index.
     fn reset(&mut self, order: Vec<RowId>, anchor: AnchorRule) -> Mutation {
-        let keys: Vec<Key> = order
+        let keys: Vec<RowKey> = order
             .iter()
             .map(|id| {
                 self.keys
@@ -232,31 +331,15 @@ impl Model {
                 let count = self.keys.len() as u32;
                 let first = rows.first.saturating_sub(self.overscan);
                 let end = (rows.first + rows.count + self.overscan).min(count);
+                self.wanted = (first, end);
                 let missing: Vec<u32> = (first..end)
                     .filter(|i| !self.held.contains(&self.id_at(*i)))
-                    .collect();
-                let excess: Vec<RowId> = self
-                    .held
-                    .iter()
-                    .copied()
-                    .filter(|id| {
-                        !self.pinned.contains(id)
-                            && self.live(*id).is_none_or(|i| i < first || i >= end)
-                    })
                     .collect();
                 let mut out = Vec::new();
                 if !missing.is_empty() {
                     out.push(self.put(missing));
                 }
-                if !excess.is_empty() {
-                    for id in &excess {
-                        self.held.remove(id);
-                    }
-                    out.push(Mutation::ReleaseRows {
-                        id: self.table,
-                        rows: excess,
-                    });
-                }
+                out.extend(self.release_excess());
                 out
             }
             Event::RowWanted {
@@ -271,19 +354,18 @@ impl Model {
                 vec![self.put([*index])]
             }
             Event::LocateRow { request, query, .. } => {
+                let find = |after: &Option<RowId>, matches: &dyn Fn(&RowKey) -> bool| {
+                    let start = after
+                        .and_then(|a| self.live(a))
+                        .map_or(0, |i| i as usize + 1);
+                    let mut rest = self.keys.iter().enumerate().skip(start);
+                    rest.find(|(_, k)| matches(k))
+                        .map(|(i, k)| RowRef::new(i as u32, Some(k.id)))
+                };
                 let row = match query {
                     RowQuery::Id(id) => self.live(*id).map(|i| RowRef::new(i, Some(*id))),
-                    RowQuery::Name { text, after } | RowQuery::Identifier { text, after } => {
-                        let start = after
-                            .and_then(|a| self.live(a))
-                            .map_or(0, |i| i as usize + 1);
-                        self.keys
-                            .iter()
-                            .enumerate()
-                            .skip(start)
-                            .find(|(_, k)| k.title == *text)
-                            .map(|(i, k)| RowRef::new(i as u32, Some(k.id)))
-                    }
+                    RowQuery::Name { text, after } => find(after, &|k| k.title == *text),
+                    RowQuery::Identifier { text, after } => find(after, &|k| k.identifier == *text),
                     _ => None,
                 };
                 vec![Mutation::RowLocated {
@@ -307,25 +389,37 @@ impl Model {
                         ranges: mapped,
                         lead,
                     } => {
-                        let differs = *revision != current || mapped != *ranges;
-                        self.selection = mapped.clone();
-                        self.lead = lead;
-                        if differs {
-                            vec![Mutation::SelectRows {
-                                id: self.table,
-                                ranges: mapped,
-                                lead,
-                            }]
+                        let keys = &self.keys;
+                        let taken_out = self
+                            .selection
+                            .native(mapped, lead, &mut |i| keys[i as usize].enabled);
+                        if taken_out || *revision != current {
+                            vec![self.select_rows()]
                         } else {
                             Vec::new()
                         }
                     }
-                    _ => vec![Mutation::SelectRows {
-                        id: self.table,
-                        ranges: self.selection.clone(),
-                        lead: self.lead,
-                    }],
+                    _ => vec![self.select_rows()],
                 }
+            }
+            Event::RowSelectIntent { intent, .. } => {
+                let keys = &self.keys;
+                let count = keys.len() as u32;
+                let outcome = self
+                    .selection
+                    .intent(*intent, count, &mut |i| keys[i as usize].enabled);
+                let mut out = Vec::new();
+                if outcome.changed {
+                    out.push(self.select_rows());
+                }
+                if let Some(index) = outcome.scroll_to {
+                    out.push(Mutation::ScrollToRow {
+                        id: self.table,
+                        index,
+                        align: RowAlign::Nearest,
+                    });
+                }
+                out
             }
             Event::RowsActivated {
                 revision, targets, ..
@@ -337,20 +431,61 @@ impl Model {
                     let titles = ranges
                         .iter()
                         .flat_map(|r| r.first..r.first + r.count)
-                        .map(|i| self.keys[i as usize].title.clone())
-                        .collect();
-                    self.activated.push(titles);
+                        .map(|i| &self.keys[i as usize])
+                        .filter(|k| k.enabled)
+                        .map(|k| k.title.clone())
+                        .collect::<Vec<_>>();
+                    if !titles.is_empty() {
+                        self.activated.push(titles);
+                    }
                 }
                 Vec::new()
             }
-            Event::RowHeld { row, held, .. } => {
-                if *held {
-                    self.pinned.insert(*row);
-                } else {
-                    self.pinned.remove(row);
+            Event::RowHeld { row, held, .. } => self.pin(*row, Pin::Platform, *held),
+            // What the hosted widgets report is what pins their rows.
+            Event::FocusChanged { id, focused } => match self.hosts.get(id) {
+                Some(row) => self.pin(*row, Pin::Focus, *focused),
+                None => Vec::new(),
+            },
+            Event::TextEdited(edit) => match self.hosts.get(&edit.id) {
+                Some(row) => self.pin(*row, Pin::Marked, edit.composing),
+                None => Vec::new(),
+            },
+            Event::Pointer(e) => match (self.hosts.get(&e.id), e.phase) {
+                (Some(row), PointerPhase::Down) => self.pin(*row, Pin::Pointer, true),
+                (Some(row), PointerPhase::Up | PointerPhase::Cancel) => {
+                    self.pin(*row, Pin::Pointer, false)
                 }
-                Vec::new()
-            }
+                _ => Vec::new(),
+            },
+            // A click on a hosted button opens its popover, and the next
+            // closes it.
+            Event::Clicked { id } => match (self.hosts.get(id).copied(), self.popover) {
+                (Some(row), Some(popover)) if self.popover_row.is_none() => {
+                    self.popover_row = Some(row);
+                    self.pins.insert((row, Pin::Popover));
+                    vec![
+                        Mutation::Create {
+                            id: popover,
+                            kind: WidgetKind::Surface,
+                            parent: NativeParent::Window(WINDOW),
+                            props: Vec::new(),
+                            before: None,
+                        },
+                        Mutation::SetFrame {
+                            id: popover,
+                            frame: Rect::new(300.0, 0.0, 80.0, 60.0),
+                        },
+                    ]
+                }
+                (Some(row), Some(popover)) => {
+                    self.popover_row = None;
+                    let mut out = vec![Mutation::Destroy { id: popover }];
+                    out.extend(self.pin(row, Pin::Popover, false));
+                    out
+                }
+                _ => Vec::new(),
+            },
             _ => Vec::new(),
         }
     }
@@ -369,7 +504,13 @@ impl Model {
 struct StandIn(Rc<RefCell<Model>>);
 
 impl WidgetOwner for StandIn {
-    fn event(&self, event: Event) -> Vec<Mutation> {
+    fn event(&self, event: Event) -> OwnerReply {
+        self.reply(event).into()
+    }
+}
+
+impl StandIn {
+    fn reply(&self, event: Event) -> Vec<Mutation> {
         let mut m = self.0.borrow_mut();
         m.received.push(event.clone());
         if let Some(mut hook) = m.hook.take() {
@@ -443,6 +584,55 @@ impl Fixture {
         let first = f.model.borrow_mut().insert_n(0, rows);
         f.mount(first, viewport);
         f
+    }
+
+    /// Host a widget in column `column` of the row at `index`, as the core
+    /// builds a cell's content: after the row's `PutRows`.
+    fn host(
+        &mut self,
+        index: u32,
+        column: u32,
+        kind: WidgetKind,
+        props: Vec<Prop>,
+        frame: Rect,
+    ) -> WidgetId {
+        let row = self.model.borrow().id_at(index);
+        let id = self.ui.core().reserve_widget_id();
+        self.ui
+            .core()
+            .set_widget_owner(id, Some(Rc::new(StandIn(self.model.clone()))));
+        self.model.borrow_mut().hosts.insert(id, row);
+        let key = CellKey::new(self.table, row, ColumnId(column), 1);
+        self.apply(vec![
+            Mutation::Create {
+                id,
+                kind,
+                parent: NativeParent::TableCell(key),
+                props,
+                before: None,
+            },
+            Mutation::SetFrame { id, frame },
+        ]);
+        id
+    }
+
+    /// The event the backend sends names `id`.
+    fn heard(&self, id: WidgetId) -> bool {
+        let name = format!("{id:?}");
+        let model = self.model.borrow();
+        model
+            .received
+            .iter()
+            .any(|e| format!("{e:?}").contains(&name))
+    }
+
+    fn titles(&self, ranges: &[RowRange]) -> Vec<String> {
+        let model = self.model.borrow();
+        ranges
+            .iter()
+            .flat_map(|r| r.first..r.first + r.count)
+            .map(|i| model.keys[i as usize].title.clone())
+            .collect()
     }
 
     fn apply(&mut self, batch: Vec<Mutation>) {
@@ -794,7 +984,8 @@ fn a5_nine_insertions() {
     });
     assert_eq!(n, 1);
     assert_eq!(f.ui.table(f.table).selection, [range(16, 1)]);
-    // A row wanted at revision 4 is discarded.
+    // A row wanted at revision 4 is discarded
+    // (`a_wanted_row_overtaken_by_an_edit_is_asked_for_again`).
     let n = f.ui.deliver(Event::RowWanted {
         id: f.table,
         revision: 4,
@@ -813,7 +1004,10 @@ fn a5_return_then_a_new_selection() {
         targets: ActivationTargets::Row(RowRef::new(7, Some(RowId(8)))),
     };
     // Before it is handled, the app selects J.
-    f.model.borrow_mut().selection = vec![range(9, 1)];
+    f.model
+        .borrow_mut()
+        .selection
+        .set(vec![range(9, 1)], Some(9), &mut |_| true);
     f.apply(vec![Mutation::SelectRows {
         id: f.table,
         ranges: vec![range(9, 1)],
@@ -883,25 +1077,15 @@ fn a6_a_focused_editor_survives_recycling_a_sort_and_ends_with_its_row() {
     f.mount(first, 240.0);
     let r4 = f.model.borrow().id_at(3);
     // Row 3 hosts a text field in column 2, focused, with marked text.
-    let field = f.ui.core().reserve_widget_id();
-    f.ui.core()
-        .set_widget_owner(field, Some(Rc::new(StandIn(f.model.clone()))));
-    let key = CellKey::new(f.table, r4, ColumnId(2), 1);
-    f.apply(vec![
-        Mutation::Create {
-            id: field,
-            kind: WidgetKind::TextInput,
-            parent: NativeParent::TableCell(key),
-            props: vec![Prop::Text(String::new())],
-            before: None,
-        },
-        Mutation::SetFrame {
-            id: field,
-            frame: Rect::new(2.0, 2.0, 80.0, 20.0),
-        },
-        Mutation::Focus { id: field },
-    ]);
-    f.model.borrow_mut().pinned.insert(r4);
+    let field = f.host(
+        3,
+        2,
+        WidgetKind::TextInput,
+        vec![Prop::Text(String::new())],
+        Rect::new(2.0, 2.0, 80.0, 20.0),
+    );
+    assert!(!f.model.borrow().pinned(r4), "nothing pins it yet");
+    f.apply(vec![Mutation::Focus { id: field }]);
     f.ui.compose_text(field, "か");
     assert_eq!(f.ui.focused(), Some(field));
     assert!(f.ui.widget(field).composing);
@@ -958,8 +1142,8 @@ fn a6_a_focused_editor_survives_recycling_a_sort_and_ends_with_its_row() {
     // The app removes the row: the field is destroyed first, then the
     // row ends; the table has the focus.
     f.clear_received();
-    let remove = f.model.borrow_mut().remove(40, 1);
-    f.apply(vec![Mutation::Destroy { id: field }, remove]);
+    let remove = f.model.borrow_mut().remove_with_hosts(40, 1);
+    f.apply(remove);
     assert_eq!(f.ui.focused(), Some(f.table));
     assert!(f.model.borrow().received.contains(&Event::FocusChanged {
         id: f.table,
@@ -1474,6 +1658,46 @@ fn locate_row_turns_an_id_or_a_name_into_a_position() {
         },
     );
     assert_eq!(f.ui.table(t).located(request).unwrap().1.unwrap().index, 5);
+    // A name that occurs again, after the one found; then no more.
+    let twin = f.model.borrow_mut().insert(900, &["row 5"]);
+    f.apply(vec![twin]);
+    let mut name = |after| {
+        let text = "row 5".into();
+        let request = f.ui.locate_row(t, RowQuery::Name { text, after });
+        let (revision, row) = f.ui.table(t).located(request).unwrap();
+        assert_eq!(revision, 2);
+        row
+    };
+    let first = name(None).unwrap();
+    assert_eq!(first.index, 5);
+    let second = name(first.id).unwrap();
+    assert_eq!(second.index, 900);
+    assert_eq!(name(second.id), None);
+    // An identifier, which is not a name.
+    {
+        let mut m = f.model.borrow_mut();
+        m.keys[41].identifier = "invoice".into();
+        m.keys[641].identifier = "invoice".into();
+    }
+    let mut identifier = |text: &str, after| {
+        let text = text.into();
+        let request = f.ui.locate_row(t, RowQuery::Identifier { text, after });
+        f.ui.table(t).located(request).unwrap().1
+    };
+    let first = identifier("invoice", None).unwrap();
+    assert_eq!(first.index, 41);
+    let second = identifier("invoice", first.id).unwrap();
+    assert_eq!(second.index, 641);
+    assert_eq!(identifier("invoice", second.id), None);
+    assert_eq!(identifier("row 5", None), None);
+    // An id that has left the model.
+    let gone = f.model.borrow().id_at(3);
+    let remove = f.model.borrow_mut().remove(3, 1);
+    f.apply(vec![remove]);
+    let request = f.ui.locate_row(t, RowQuery::Id(gone));
+    assert_eq!(f.ui.table(t).located(request), Some((3, None)));
+    let insert = f.model.borrow_mut().insert(3, &["back"]);
+    f.apply(vec![insert]);
     // To realise it: locate, want, scroll.
     f.ui.want_row(t, 777);
     assert!(f.ui.table(t).row(777).is_some());
@@ -1525,7 +1749,7 @@ fn heights_survive_release_and_a_reset_keeps_only_the_held_rows_heights() {
     // keeps it) and reverses: row 2's height goes back to
     // the estimate; row 3's goes with it.
     let r3 = f.model.borrow().id_at(3);
-    f.model.borrow_mut().pinned.insert(r3);
+    f.ui.hold_row(t, r3, true);
     let mut order: Vec<RowId> = f.model.borrow().keys.iter().map(|k| k.id).collect();
     order.reverse();
     let reset = f.model.borrow_mut().reset(order, AnchorRule::Start);
@@ -1604,6 +1828,19 @@ fn core_bugs_panic_in_the_reference() {
 #[test]
 fn a_click_reports_the_native_selection_and_disabled_rows_are_answered() {
     let mut f = a5_fixture();
+    // D is disabled: a click on it is answered with nothing selected, and
+    // a Shift-click across it with the rest.
+    f.model.borrow_mut().keys[3].enabled = false;
+    let put = f.model.borrow_mut().put([3]);
+    f.apply(vec![put]);
+    f.ui.click_row(f.table, 3);
+    assert_eq!(f.ui.table(f.table).selection, []);
+    f.ui.click_row(f.table, 1);
+    f.ui.click_row_with(f.table, 5, Modifiers::SHIFT);
+    assert_eq!(
+        f.titles(&f.ui.table(f.table).selection),
+        ["B", "C", "E", "F"]
+    );
     f.ui.click_row(f.table, 2);
     assert_eq!(f.ui.table(f.table).selection, [range(2, 1)]);
     assert!(f.model.borrow().received.iter().any(|e| matches!(
@@ -1618,6 +1855,10 @@ fn a_click_reports_the_native_selection_and_disabled_rows_are_answered() {
     // and the clicked row as lead.
     let mut none = table_model(1);
     none.selection = TableSelection::None;
+    f.model
+        .borrow_mut()
+        .selection
+        .set_mode(TableSelection::None);
     f.apply(vec![Mutation::SetProp {
         id: f.table,
         prop: Prop::TableModel(Box::new(none)),
@@ -1635,12 +1876,656 @@ fn row_held_reaches_the_rows_core() {
     let mut f = Fixture::new(20, 240.0, 5);
     let r2 = f.model.borrow().id_at(2);
     f.ui.hold_row(f.table, r2, true);
-    assert!(f.model.borrow().pinned.contains(&r2));
+    assert!(f.model.borrow().pinned(r2));
     // A pinned row is not released when it scrolls away.
     f.ui.scroll_table_to(f.table, 10);
     assert!(f.ui.table(f.table).index_of(r2).is_some());
     f.ui.hold_row(f.table, r2, false);
-    assert!(!f.model.borrow().pinned.contains(&r2));
+    assert!(!f.model.borrow().pinned(r2));
+    assert!(f.ui.table(f.table).index_of(r2).is_none(), "released");
+}
+
+// ---------------------------------------------------------------------------
+// Pins, learnt from what the hosted widgets report
+
+/// Scroll away: `index`'s row stays built and mapped while `pinned`.
+fn scrolled_away(f: &mut Fixture, index: u32, host: WidgetId, pinned: bool) {
+    let row = f.model.borrow().id_at(index);
+    f.ui.scroll_table_to(f.table, 500);
+    assert_eq!(f.ui.table(f.table).index_of(row).is_some(), pinned);
+    assert_eq!(f.ui.widgets.contains_key(&host), pinned);
+    if pinned {
+        assert!(!f.ui.host_placement(host).unwrap().1, "outside the clip");
+        assert!(!f.ui.is_hidden(host), "and still mapped");
+    }
+}
+
+fn pin_fixture() -> Fixture {
+    let mut f = Fixture::empty(3, 5);
+    let first = f.model.borrow_mut().insert_n(0, 1000);
+    f.mount(first, 240.0);
+    f
+}
+
+const IN_CELL: Rect = Rect {
+    x: 2.0,
+    y: 2.0,
+    width: 80.0,
+    height: 20.0,
+};
+
+#[test]
+fn a_row_nothing_uses_is_released_with_its_hosts() {
+    let mut f = pin_fixture();
+    let field = f.host(3, 2, WidgetKind::TextInput, Vec::new(), IN_CELL);
+    scrolled_away(&mut f, 3, field, false);
+}
+
+#[test]
+fn focus_in_a_hosted_widget_pins_its_row_until_it_leaves_or_the_row_goes() {
+    let mut f = pin_fixture();
+    let field = f.host(3, 2, WidgetKind::TextInput, Vec::new(), IN_CELL);
+    f.ui.focus(field);
+    scrolled_away(&mut f, 3, field, true);
+    // The focus moves to the table: the row goes at once.
+    f.ui.focus(f.table);
+    assert!(!f.ui.widgets.contains_key(&field));
+    assert!(!f.held().contains(&3));
+    // Removed while focused: the table takes the focus, and nothing is
+    // heard of the field.
+    f.ui.scroll_table_to(f.table, 0);
+    let field = f.host(3, 2, WidgetKind::TextInput, Vec::new(), IN_CELL);
+    f.ui.focus(field);
+    f.clear_received();
+    let remove = f.model.borrow_mut().remove_with_hosts(3, 1);
+    f.apply(remove);
+    assert_eq!(f.ui.focused(), Some(f.table));
+    assert!(!f.heard(field));
+    assert!(f.model.borrow().pins.is_empty());
+}
+
+#[test]
+fn marked_text_pins_its_row_until_it_is_committed_or_the_row_goes() {
+    let mut f = pin_fixture();
+    // Marked text alone: the field was never focused here.
+    let field = f.host(3, 2, WidgetKind::TextInput, Vec::new(), IN_CELL);
+    f.ui.compose_text(field, "か");
+    scrolled_away(&mut f, 3, field, true);
+    f.ui.compose_text(field, "かな");
+    assert!(f.held().contains(&3), "still composing");
+    f.ui.commit_text(field, "仮名");
+    assert!(!f.ui.widgets.contains_key(&field), "released");
+    // Removed while composing: the composition is cancelled with it.
+    f.ui.scroll_table_to(f.table, 0);
+    let field = f.host(3, 2, WidgetKind::TextInput, Vec::new(), IN_CELL);
+    f.ui.compose_text(field, "か");
+    f.clear_received();
+    let remove = f.model.borrow_mut().remove_with_hosts(3, 1);
+    f.apply(remove);
+    assert!(!f.heard(field));
+    assert!(f.model.borrow().pins.is_empty());
+}
+
+#[test]
+fn a_pointer_held_in_a_hosted_widget_pins_its_row_until_it_is_let_go_or_the_row_goes() {
+    let mut f = pin_fixture();
+    let drag = || vec![Prop::PointerEvents(PointerMask::PRESS | PointerMask::DRAG)];
+    let handle = f.host(3, 2, WidgetKind::Surface, drag(), IN_CELL);
+    // Pressed where it is drawn: column 2 starts at 100, row 3 at 72.
+    let at = (100.0 + 2.0 + 5.0, 72.0 + 2.0 + 5.0);
+    let hit =
+        f.ui.pointer_down(WINDOW, at.0, at.1, PointerButton::Primary);
+    assert_eq!(hit, Some(handle));
+    assert_eq!(f.ui.pointer_capture(), Some(handle));
+    scrolled_away(&mut f, 3, handle, true);
+    // The drag goes on reaching it.
+    f.clear_received();
+    f.ui.pointer_move(WINDOW, 10.0, 10.0);
+    assert!(f.heard(handle));
+    f.ui.pointer_up(WINDOW, 10.0, 10.0, PointerButton::Primary);
+    assert!(!f.ui.widgets.contains_key(&handle), "released");
+    // The system taking the pointer away lets go of it too.
+    f.ui.scroll_table_to(f.table, 0);
+    let handle = f.host(3, 2, WidgetKind::Surface, drag(), IN_CELL);
+    f.ui.pointer_down(WINDOW, at.0, at.1, PointerButton::Primary);
+    scrolled_away(&mut f, 3, handle, true);
+    f.ui.pointer_cancel();
+    assert!(!f.ui.widgets.contains_key(&handle), "released");
+    // Removed while held: the pointer is released, and no event comes.
+    f.ui.scroll_table_to(f.table, 0);
+    let handle = f.host(3, 2, WidgetKind::Surface, drag(), IN_CELL);
+    f.ui.pointer_down(WINDOW, at.0, at.1, PointerButton::Primary);
+    f.clear_received();
+    let remove = f.model.borrow_mut().remove_with_hosts(3, 1);
+    f.apply(remove);
+    assert_eq!(f.ui.pointer_capture(), None);
+    f.ui.pointer_up(WINDOW, at.0, at.1, PointerButton::Primary);
+    assert!(!f.heard(handle));
+    assert!(f.model.borrow().pins.is_empty());
+}
+
+#[test]
+fn a_popover_anchored_in_a_row_pins_it_until_it_closes_or_the_row_goes() {
+    use aluminium_core::inspect::NativeAction;
+    let mut f = pin_fixture();
+    let popover = f.ui.core().reserve_widget_id();
+    f.ui.core()
+        .set_widget_owner(popover, Some(Rc::new(StandIn(f.model.clone()))));
+    f.model.borrow_mut().popover = Some(popover);
+    let more = f.host(3, 2, WidgetKind::Button, Vec::new(), IN_CELL);
+    f.ui.perform(more, &NativeAction::Click).unwrap();
+    assert!(f.ui.widgets.contains_key(&popover), "open");
+    scrolled_away(&mut f, 3, more, true);
+    f.ui.perform(more, &NativeAction::Click).unwrap();
+    assert!(!f.ui.widgets.contains_key(&popover), "closed");
+    assert!(!f.ui.widgets.contains_key(&more), "and the row released");
+    // Removed while it is open: it closes with the row.
+    f.ui.scroll_table_to(f.table, 0);
+    let more = f.host(3, 2, WidgetKind::Button, Vec::new(), IN_CELL);
+    f.ui.perform(more, &NativeAction::Click).unwrap();
+    f.clear_received();
+    let remove = f.model.borrow_mut().remove_with_hosts(3, 1);
+    f.apply(remove);
+    assert!(!f.ui.widgets.contains_key(&popover));
+    assert!(!f.heard(more) && !f.heard(popover));
+    assert!(f.model.borrow().pins.is_empty());
+}
+
+#[test]
+fn hosted_widgets_are_where_they_are_drawn_for_the_driver_too() {
+    let mut f = pin_fixture();
+    // Created out of reading order.
+    let low = f.host(4, 3, WidgetKind::TextInput, Vec::new(), IN_CELL);
+    let right = f.host(3, 3, WidgetKind::TextInput, Vec::new(), IN_CELL);
+    let left = f.host(3, 2, WidgetKind::TextInput, Vec::new(), IN_CELL);
+    // The table itself is not at the window's corner.
+    f.apply(vec![Mutation::SetFrame {
+        id: f.table,
+        frame: Rect::new(20.0, 10.0, 300.0, 240.0),
+    }]);
+    // Columns are 100 wide, rows 24 tall.
+    let at = |f: &Fixture, id| {
+        let r = f.ui.absolute_frame(id);
+        (r.x, r.y, r.width, r.height)
+    };
+    assert_eq!(at(&f, left), (122.0, 84.0, 80.0, 20.0));
+    assert_eq!(at(&f, right), (222.0, 84.0, 80.0, 20.0));
+    assert_eq!(at(&f, low), (222.0, 108.0, 80.0, 20.0));
+    for id in [left, right, low] {
+        let (x, y, ..) = at(&f, id);
+        assert_eq!(f.ui.hit_test(WINDOW, x + 1.0, y + 1.0), Some(id));
+        // The placement is the same, in the table's coordinates.
+        let (frame, _) = f.ui.host_placement(id).unwrap();
+        assert_eq!((frame.x + 20.0, frame.y + 10.0), (x, y));
+    }
+    assert_eq!(f.ui.hit_test(WINDOW, 30.0, 90.0), Some(f.table));
+    // It moves with the rows, and Tab goes through them as they read.
+    f.ui.scroll_table_by(f.table, 24.0);
+    assert_eq!(at(&f, left), (122.0, 60.0, 80.0, 20.0));
+    f.ui.focus(f.table);
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        f.ui.tab(WINDOW, true);
+        seen.extend(f.ui.focused());
+    }
+    assert_eq!(seen, [left, right, low]);
+}
+
+// ---------------------------------------------------------------------------
+// Keys and clicks, from the window
+
+fn activating(f: &mut Fixture) {
+    f.apply(vec![Mutation::SetProp {
+        id: f.table,
+        prop: Prop::TableActivates(true),
+    }]);
+    f.ui.focus(f.table);
+}
+
+#[test]
+fn return_in_a_focused_table_activates_the_selected_row_not_the_lead() {
+    let mut f = a5_fixture();
+    activating(&mut f);
+    f.ui.click_row(f.table, 2);
+    // ⌘-click adds and takes out row 3: C is selected, the lead is on D.
+    f.ui.click_row_with(f.table, 3, Modifiers::PRIMARY);
+    f.ui.click_row_with(f.table, 3, Modifiers::PRIMARY);
+    assert_eq!(f.ui.table(f.table).selection, [range(2, 1)]);
+    assert_eq!(f.ui.table(f.table).lead, Some(3));
+    let taken = f.ui.press_key(WINDOW, Key::Enter, Modifiers::NONE);
+    assert_eq!(taken, Some(f.table));
+    assert_eq!(f.model.borrow().activated, [vec!["C".to_string()]]);
+    // Several: as they are selected.
+    f.ui.click_row_with(f.table, 5, Modifiers::SHIFT);
+    f.ui.press_key(WINDOW, Key::Enter, Modifiers::NONE);
+    assert_eq!(
+        f.model.borrow().activated[1],
+        ["D", "E", "F"].map(String::from)
+    );
+}
+
+#[test]
+fn return_goes_on_to_the_default_button_when_the_table_would_activate_nothing() {
+    use aluminium_core::prelude::*;
+    let pressed = signal(0);
+    let ui = HeadlessUi::new(App::new().window(Window::new("t", move || {
+        Column::new()
+            .child(
+                Button::new("OK")
+                    .role(ButtonRole::Default)
+                    .on_click(move || pressed.update(|n| *n += 1)),
+            )
+            .into()
+    })));
+    let table = ui.core().reserve_widget_id();
+    let model = Rc::new(RefCell::new(Model::new(table, 1, 5)));
+    ui.core()
+        .set_widget_owner(table, Some(Rc::new(StandIn(model.clone()))));
+    let mut f = Fixture { ui, model, table };
+    let first = f.model.borrow_mut().insert_n(0, 20);
+    f.mount(first, 240.0);
+    f.ui.focus(table);
+    f.ui.click_row(table, 2);
+    let key = |f: &mut Fixture| {
+        f.ui.press_key(WINDOW, Key::Enter, Modifiers::NONE);
+        (pressed.get(), f.model.borrow().activated.len())
+    };
+    assert_eq!(key(&mut f), (1, 0), "TableActivates is false");
+    activating(&mut f);
+    assert_eq!(key(&mut f), (1, 1), "the table took it");
+}
+
+#[test]
+fn return_in_a_table_that_does_not_select_activates_the_row_last_clicked() {
+    let mut f = a5_fixture();
+    let mut none = table_model(1);
+    none.selection = TableSelection::None;
+    f.model
+        .borrow_mut()
+        .selection
+        .set_mode(TableSelection::None);
+    f.apply(vec![Mutation::SetProp {
+        id: f.table,
+        prop: Prop::TableModel(Box::new(none)),
+    }]);
+    activating(&mut f);
+    f.ui.click_row(f.table, 4);
+    f.ui.press_key(WINDOW, Key::Enter, Modifiers::NONE);
+    assert_eq!(f.model.borrow().activated, [vec!["E".to_string()]]);
+}
+
+#[test]
+fn the_keys_of_a_focused_table_move_extend_and_toggle_the_selection() {
+    let mut f = Fixture::new(100, 240.0, 5);
+    let t = f.table;
+    f.ui.focus(t);
+    let press = |f: &mut Fixture, key, modifiers| {
+        assert_eq!(f.ui.press_key(WINDOW, key, modifiers), Some(t), "{key:?}");
+        let table = f.ui.table(t);
+        (table.selection.clone(), table.lead)
+    };
+    let none = Modifiers::NONE;
+    let shift = Modifiers::SHIFT;
+    assert_eq!(
+        press(&mut f, Key::ArrowDown, none),
+        (vec![range(0, 1)], Some(0))
+    );
+    assert_eq!(
+        press(&mut f, Key::ArrowDown, none),
+        (vec![range(1, 1)], Some(1))
+    );
+    assert_eq!(
+        press(&mut f, Key::ArrowDown, shift),
+        (vec![range(1, 2)], Some(2))
+    );
+    assert_eq!(
+        press(&mut f, Key::ArrowUp, none),
+        (vec![range(1, 1)], Some(1))
+    );
+    // A page is the ten rows in view.
+    assert_eq!(
+        press(&mut f, Key::PageDown, none),
+        (vec![range(11, 1)], Some(11))
+    );
+    assert!(f.ui.table(t).visible().unwrap().contains(11), "in view");
+    assert_eq!(
+        press(&mut f, Key::End, none),
+        (vec![range(99, 1)], Some(99))
+    );
+    assert_eq!(
+        press(&mut f, Key::PageUp, shift),
+        (vec![range(89, 11)], Some(89))
+    );
+    assert_eq!(press(&mut f, Key::Home, none), (vec![range(0, 1)], Some(0)));
+    let all = press(&mut f, Key::Character('a'), Modifiers::PRIMARY).0;
+    assert_eq!(all, [range(0, 100)]);
+    // Escape is not the table's.
+    assert_eq!(f.ui.press_key(WINDOW, Key::Escape, none), None);
+}
+
+#[test]
+fn an_arrow_key_never_selects_a_disabled_row_a_click_left_the_lead_on() {
+    let mut f = a5_fixture();
+    let t = f.table;
+    f.model.borrow_mut().keys[9].enabled = false;
+    let put = f.model.borrow_mut().put([9]);
+    f.apply(vec![put]);
+    f.ui.focus(t);
+    f.ui.click_row(t, 9);
+    assert_eq!(f.ui.table(t).lead, Some(9));
+    f.ui.press_key(WINDOW, Key::ArrowDown, Modifiers::NONE);
+    assert_eq!(f.titles(&f.ui.table(t).selection), ["I"]);
+    assert_eq!(f.ui.table(t).lead, Some(8));
+    // Nothing below I is enabled: it stays there.
+    f.ui.press_key(WINDOW, Key::ArrowDown, Modifiers::NONE);
+    assert_eq!(f.titles(&f.ui.table(t).selection), ["I"]);
+}
+
+#[test]
+fn a_double_click_activates_the_row_clicked_whatever_its_selection_handler_does() {
+    // The handler replaces the row at the same place: the row clicked is
+    // gone, and the new one is not activated.
+    let mut f = a5_fixture();
+    f.model.borrow_mut().hook = Some(Box::new(|m, e| {
+        matches!(e, Event::RowSelectionChanged { .. }).then(|| vec![m.replace(2, &["New"])])
+    }));
+    f.ui.double_click_row(f.table, 2);
+    assert!(f.model.borrow().activated.is_empty());
+    // The handler moves the row: it is still the one activated.
+    let mut f = a5_fixture();
+    f.model.borrow_mut().hook = Some(Box::new(|m, e| {
+        matches!(e, Event::RowSelectionChanged { .. }).then(|| vec![m.move_rows(2, 1, 6)])
+    }));
+    f.ui.double_click_row(f.table, 2);
+    assert_eq!(f.model.borrow().activated, [vec!["C".to_string()]]);
+    // The handler destroys the table: nothing more happens.
+    let mut f = a5_fixture();
+    let t = f.table;
+    f.model.borrow_mut().hook = Some(Box::new(move |_, e| {
+        matches!(e, Event::RowSelectionChanged { .. }).then(|| vec![Mutation::Destroy { id: t }])
+    }));
+    f.ui.double_click_row(t, 2);
+    assert!(!f.ui.has_table(t));
+    assert!(f.model.borrow().activated.is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// Scrolling and edits, one after the other
+
+#[test]
+fn a_viewport_edge_in_a_gap_shows_the_rows_that_meet_it() {
+    let mut f = Fixture::empty(1, 0);
+    let first = f.model.borrow_mut().insert_n(0, 50);
+    let mut gaps = table_model(1);
+    gaps.row_gap = 8.0;
+    f.mount(first, 24.0);
+    let t = f.table;
+    f.apply(vec![Mutation::SetProp {
+        id: t,
+        prop: Prop::TableModel(Box::new(gaps)),
+    }]);
+    // Rows are 24 tall every 32. The edge at 26 is below row 0's end.
+    f.ui.scroll_table_to_offset(t, 26.0);
+    assert_eq!(f.ui.table(t).visible(), Some(range(1, 1)));
+    assert_eq!(f.last_frame().rows[0].index, 1);
+    // An edit above keeps row 1 where it is, 6 below the edge.
+    let insert = f.model.borrow_mut().insert(0, &["top"]);
+    f.apply(vec![insert]);
+    assert_eq!(f.ui.table(t).top_of(2) - f.ui.table(t).offset(), 6.0);
+    // Four points inside a gap: no row is in view, and none is asked for.
+    f.apply(vec![Mutation::SetFrame {
+        id: t,
+        frame: Rect::new(0.0, 0.0, 300.0, 4.0),
+    }]);
+    f.clear_received();
+    f.ui.scroll_table_to_offset(t, 26.0);
+    assert_eq!(f.ui.table(t).visible(), None);
+    assert_eq!(f.visible_requests(), []);
+}
+
+#[test]
+fn an_anchor_override_ends_with_its_edit() {
+    let mut f = Fixture::new(100, 240.0, 5);
+    let t = f.table;
+    f.ui.scroll_table_to(t, 10);
+    let kept = f.model.borrow().id_at(15);
+    // Row 15 stays while a row goes in between it and the top edge.
+    let edit = {
+        let mut m = f.model.borrow_mut();
+        let k = m.key("between");
+        m.keys.insert(12, k);
+        m.edit(
+            RowEdit::Splice {
+                at: 12,
+                removed: 0,
+                inserted: 1,
+            },
+            AnchorRule::KeepRow(kept),
+        )
+    };
+    let place = |f: &Fixture, id| {
+        let table = f.ui.table(t);
+        table.top_of(table.index_of(id).unwrap()) - table.offset()
+    };
+    let before = place(&f, kept);
+    f.apply(vec![edit]);
+    assert_eq!(place(&f, kept), before);
+    let offset = f.ui.table(t).offset();
+    assert_eq!(offset, 264.0);
+    // The next ordinary insertion at the same place is below the topmost
+    // row: nothing above it moves.
+    let edit = f.model.borrow_mut().insert(12, &["again"]);
+    f.apply(vec![edit]);
+    assert_eq!(f.ui.table(t).offset(), offset);
+    // Also when both are in one batch.
+    let mut f = Fixture::new(100, 240.0, 5);
+    f.ui.scroll_table_to(f.table, 10);
+    let kept = f.model.borrow().id_at(15);
+    let edits = {
+        let mut m = f.model.borrow_mut();
+        let k = m.key("between");
+        m.keys.insert(12, k);
+        let edit = RowEdit::Splice {
+            at: 12,
+            removed: 0,
+            inserted: 1,
+        };
+        let first = m.edit(edit, AnchorRule::KeepRow(kept));
+        vec![first, m.insert(12, &["again"])]
+    };
+    f.apply(edits);
+    assert_eq!(f.ui.table(f.table).offset(), 264.0);
+}
+
+#[test]
+fn a_scroll_to_a_row_follows_the_row_through_later_edits_of_the_batch() {
+    let scroll = |f: &Fixture, index| Mutation::ScrollToRow {
+        id: f.table,
+        index,
+        align: RowAlign::Start,
+    };
+    let top = |f: &mut Fixture| f.last_frame().rows[0].clone();
+    // A move takes it along, to where its height is known only later.
+    let mut f = Fixture::new(1000, 240.0, 5);
+    let row = f.model.borrow().id_at(40);
+    let to = scroll(&f, 40);
+    let moved = f.model.borrow_mut().move_rows(40, 1, 60);
+    f.apply(vec![to, moved]);
+    assert_eq!((top(&mut f).index, top_id(&mut f)), (60, Some(row)));
+    // An insertion above shifts it.
+    let mut f = Fixture::new(1000, 240.0, 5);
+    let row = f.model.borrow().id_at(40);
+    let to = scroll(&f, 40);
+    let insert = f.model.borrow_mut().insert(3, &["a", "b"]);
+    f.apply(vec![to, insert]);
+    assert_eq!((top(&mut f).index, top_id(&mut f)), (42, Some(row)));
+    // Its removal ends it: the edit's own rule places the rows, and the
+    // next one stays where the scroll had put it, one row down.
+    let mut f = Fixture::new(1000, 240.0, 5);
+    let next = f.model.borrow().id_at(41);
+    let to = scroll(&f, 40);
+    let remove = f.model.borrow_mut().remove(40, 1);
+    f.apply(vec![to, remove]);
+    let frame = f.last_frame();
+    let row = frame.rows.iter().find(|r| r.id == Some(next)).unwrap();
+    assert_eq!(row.y, 24.0);
+    // Going to the start afterwards wins.
+    let mut f = Fixture::new(1000, 240.0, 5);
+    let to = scroll(&f, 40);
+    let start = {
+        let mut m = f.model.borrow_mut();
+        let k = m.key("top");
+        m.keys.insert(0, k);
+        m.edit(
+            RowEdit::Splice {
+                at: 0,
+                removed: 0,
+                inserted: 1,
+            },
+            AnchorRule::Start,
+        )
+    };
+    f.apply(vec![to, start]);
+    assert_eq!(f.ui.table(f.table).offset(), 0.0);
+}
+
+/// The id of the topmost row now.
+fn top_id(f: &mut Fixture) -> Option<RowId> {
+    let table = f.ui.table(f.table);
+    let first = table.visible()?.first;
+    table.row(first).map(|r| r.id)
+}
+
+#[test]
+fn a_scroll_to_a_held_row_is_over_with_its_frame() {
+    // Every row is held: nothing is asked for, and a later edit's reply
+    // does not scroll there again.
+    let mut f = Fixture::new(30, 240.0, 30);
+    let t = f.table;
+    f.apply(vec![Mutation::ScrollToRow {
+        id: t,
+        index: 12,
+        align: RowAlign::Start,
+    }]);
+    f.apply(vec![Mutation::ScrollToRow {
+        id: t,
+        index: 5,
+        align: RowAlign::Nearest,
+    }]);
+    assert_eq!(f.ui.table(t).offset(), 5.0 * 24.0);
+    f.ui.want_row(t, 0);
+    let insert = f.model.borrow_mut().insert(6, &["x"]);
+    f.apply(vec![insert]);
+    assert_eq!(f.ui.table(t).offset(), 5.0 * 24.0);
+}
+
+#[test]
+fn a_wanted_row_overtaken_by_an_edit_is_asked_for_again_at_the_new_revision() {
+    let mut f = Fixture::new(1000, 240.0, 5);
+    let t = f.table;
+    let wanted = f.model.borrow().id_at(700);
+    // Handling the request runs app work first: nine rows go in above,
+    // so the request is at an old revision and is discarded.
+    let mut once = true;
+    f.model.borrow_mut().hook = Some(Box::new(move |m, e| match e {
+        Event::RowWanted { .. } if once => {
+            once = false;
+            let mut out: Vec<Mutation> = (0..9).map(|_| m.insert(0, &["n"])).collect();
+            out.extend(m.answer(e));
+            Some(out)
+        }
+        _ => None,
+    }));
+    f.clear_received();
+    let row = f.ui.accessibility_row(t, 700);
+    assert!(row.is_none(), "700 is another row now");
+    let asked: Vec<(u64, u32)> = f
+        .model
+        .borrow()
+        .received
+        .iter()
+        .filter_map(|e| match e {
+            Event::RowWanted {
+                revision, index, ..
+            } => Some((*revision, *index)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(asked, [(1, 700), (10, 709)]);
+    assert_eq!(f.ui.table(t).index_of(wanted), Some(709));
+}
+
+#[test]
+fn a_lookup_inside_a_batch_reads_the_cache_and_asks_in_the_step() {
+    let mut f = Fixture::new(1000, 240.0, 5);
+    let t = f.table;
+    f.clear_received();
+    type Seen = Rc<RefCell<Vec<(Option<String>, usize)>>>;
+    let seen: Seen = Rc::default();
+    // An accessibility client's call lands while the batch is applied.
+    let (log, model) = (seen.clone(), f.model.clone());
+    let look = move |ui: &mut HeadlessUi| {
+        for index in [3, 700] {
+            let row = ui.accessibility_row(t, index);
+            let asked = model.borrow().received.len();
+            log.borrow_mut()
+                .push((row.map(|r| r.cells[0].text.clone()), asked));
+        }
+    };
+    f.ui.during_next_batch(look);
+    let insert = f.model.borrow_mut().insert(1000, &["end"]);
+    f.apply(vec![insert]);
+    // The held row, and nothing for the other: no event from inside.
+    assert_eq!(*seen.borrow(), [(Some("row 3".to_string()), 0), (None, 0)]);
+    // The step after the batch asked for it, at the revision it reached.
+    let wanted = |f: &Fixture, at: u64, row: u32| {
+        let model = f.model.borrow();
+        let asked = model.received.iter().any(|e| {
+            matches!(e, Event::RowWanted { revision, index, .. }
+                if (*revision, *index) == (at, row))
+        });
+        asked
+    };
+    assert!(wanted(&f, 2, 700));
+
+    // The same while the dispatcher applies a reply.
+    seen.borrow_mut().clear();
+    let (log, model) = (seen.clone(), f.model.clone());
+    f.ui.during_next_batch(move |ui| {
+        let before = model.borrow().received.len();
+        let row = ui.accessibility_row(t, 900);
+        let asked = model.borrow().received.len() - before;
+        log.borrow_mut()
+            .push((row.map(|r| r.cells[0].text.clone()), asked));
+    });
+    f.ui.scroll_table_to(t, 400);
+    assert_eq!(*seen.borrow(), [(None, 0)]);
+    assert!(wanted(&f, 2, 900));
+}
+
+#[test]
+fn offsets_past_sixteen_million_points_keep_whole_points() {
+    // A million rows of 24 points; f32 has steps of 2 from 16,777,216.
+    let mut f = Fixture::new(1_000_000, 240.0, 5);
+    let t = f.table;
+    let first = 800_001;
+    f.ui.scroll_table_to(t, first);
+    f.ui.scroll_table_by(t, 1.0);
+    assert_eq!(f.ui.table(t).offset(), 19_200_025.0);
+    let frame = f.last_frame();
+    let places: Vec<(u32, f64)> = frame.rows.iter().map(|r| (r.index, r.y)).collect();
+    let want: Vec<(u32, f64)> = (0..11)
+        .map(|i| (first + i, 24.0 * f64::from(i) - 1.0))
+        .collect();
+    assert_eq!(places, want);
+    // The anchor's row stays to the point when one goes in above.
+    let edit = f.model.borrow_mut().insert(0, &["top"]);
+    f.apply(vec![edit]);
+    assert_eq!(f.ui.table(t).offset(), 19_200_049.0);
+    assert_eq!(f.last_frame().rows[0].y, -1.0);
+    // A host there is at its row's place.
+    let host = f.host(first + 2, 1, WidgetKind::TextInput, Vec::new(), IN_CELL);
+    assert_eq!(f.ui.host_placement(host).unwrap().0.y, 25.0);
 }
 
 // ---------------------------------------------------------------------------

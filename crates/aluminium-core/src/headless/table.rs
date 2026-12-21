@@ -44,14 +44,24 @@ pub struct HeadlessTable {
     viewport: f64,
     /// The last `RowsVisible` sent: its revision and range.
     last_sent: Option<(u64, RowRange)>,
+    /// The anchor is the row an [`AnchorRule::KeepRow`] named: it holds for
+    /// that edit and the heights that come with it, until the next edit or
+    /// the frame.
+    anchor_for_one_edit: bool,
     /// Rows an accessibility client or a scroll needs that are not held.
+    /// Edits shift them.
     wanted: VecDeque<u32>,
+    /// The `RowWanted` being answered, and the revision it was sent at.
+    asking: Option<(u64, u32)>,
+    /// Rows to ask for again in the next round: the model was edited while
+    /// they were asked for, so the core discarded the request.
+    retry: Vec<u32>,
     /// `LocateRow` requests waiting to be sent.
     locates: VecDeque<(u64, RowQuery)>,
     /// `RowLocated` answers by request.
     located: BTreeMap<u64, (u64, Option<RowRef>)>,
     /// A `ScrollToRow` to align again once the row step has the real
-    /// heights.
+    /// heights. Edits shift its row.
     pending_scroll: Option<(u32, RowAlign)>,
     /// Placeholders drawn or read: rows a callback looked for and did not
     /// hold.
@@ -139,35 +149,41 @@ impl HeadlessTable {
         (self.content_height() - self.viewport).max(0.0)
     }
 
-    /// The rows in view now: each one any part of which is inside the
-    /// viewport.
-    pub fn visible(&self) -> Option<RowRange> {
+    /// The topmost row whose bottom is below the viewport's top edge: past
+    /// a row that ends above it when the edge is in the gap after one.
+    fn top_row(&self) -> Option<u32> {
         if self.count == 0 || self.viewport <= 0.0 || self.model.is_none() {
             return None;
         }
-        let first = self.index_at(self.offset);
+        let at = self.index_at(self.offset);
+        (at..self.count)
+            .find(|i| self.top_of(*i) + f64::from(self.height_of(*i)) > self.offset)
+            .or(Some(self.count - 1))
+    }
+
+    /// The rows in view now: each one any part of which is inside the
+    /// viewport. `None` with no rows, and while the whole viewport is in
+    /// the gap between two.
+    pub fn visible(&self) -> Option<RowRange> {
+        let first = self.top_row()?;
         let bottom = self.offset + self.viewport;
         let gap = f64::from(self.gap());
         let mut y = self.top_of(first);
-        let mut n = 0;
         let mut i = first;
         while i < self.count && y < bottom {
-            let h = f64::from(self.height_of(i));
-            if y + h > self.offset {
-                n += 1;
-            }
-            y += h + gap;
+            y += f64::from(self.height_of(i)) + gap;
             i += 1;
         }
-        RowRange::new(first, n.max(1))
+        RowRange::new(first, i - first).filter(|r| r.count > 0)
     }
 
-    /// Take the topmost row in view as the anchor, at its place.
+    /// Take the topmost row in view as the anchor, at its place (in a gap,
+    /// the row below it).
     fn anchor_from_offset(&mut self) {
-        self.anchor = self.visible().map(|r| {
-            let first = r.first;
-            (first, self.top_of(first) - self.offset)
-        });
+        self.anchor = self
+            .top_row()
+            .map(|first| (first, self.top_of(first) - self.offset));
+        self.anchor_for_one_edit = false;
     }
 
     /// Set the offset so the anchor has not moved, clamped to the content.
@@ -178,6 +194,21 @@ impl HeadlessTable {
             }
         }
         self.offset = self.offset.clamp(0.0, self.max_offset());
+    }
+
+    /// Where row `index` went across `edit`, for the rows this table waits
+    /// for by position. A `Reset` moves only the rows it names.
+    fn follow(&self, edit: &RowEdit, index: u32) -> Option<u32> {
+        match edit {
+            RowEdit::Reset { held, .. } => {
+                let id = self.rows.get(&index)?.id;
+                held.iter().find(|(r, _)| *r == id).map(|(_, i)| *i)
+            }
+            _ => match map_index(edit, index) {
+                Mapped::Index(i) => Some(i),
+                _ => None,
+            },
+        }
     }
 
     fn ensure_anchor(&mut self) {
@@ -194,6 +225,38 @@ impl HeadlessTable {
     /// The index of held row `id`.
     pub fn index_of(&self, id: RowId) -> Option<u32> {
         self.rows.values().find(|r| r.id == id).map(|r| r.index)
+    }
+
+    fn selects(&self) -> TableSelection {
+        self.model.as_ref().map(|m| m.selection).unwrap_or_default()
+    }
+
+    /// The rows a page holds: those wholly in view, at least one.
+    fn page(&self) -> u32 {
+        let bottom = self.offset + self.viewport;
+        let whole = self.visible().map_or(0, |r| {
+            (r.first..r.first + r.count)
+                .filter(|i| {
+                    let top = self.top_of(*i);
+                    top >= self.offset && top + f64::from(self.height_of(*i)) <= bottom
+                })
+                .count()
+        });
+        whole.max(1) as u32
+    }
+
+    fn column_at(&self, column: ColumnId) -> Option<usize> {
+        let columns = &self.model.as_ref()?.columns;
+        columns.iter().position(|c| c.id == column)
+    }
+
+    /// The leading edge of `column`, from the first column's.
+    fn column_x(&self, column: ColumnId) -> f32 {
+        let columns = self.model.iter().flat_map(|m| &m.columns);
+        columns
+            .take_while(|c| c.id != column)
+            .map(|c| c.width)
+            .sum()
     }
 
     /// Every held row, in index order.
@@ -217,6 +280,8 @@ impl HeadlessTable {
                     self.height_of(r.index),
                     r.cells.first().map(|c| c.text.clone()).unwrap_or_default(),
                 )
+                .identifier(r.identifier.clone())
+                .enabled(r.enabled)
             })
             .collect()
     }
@@ -283,11 +348,35 @@ impl HeadlessTable {
             );
         }
         let at_start = self.offset <= 0.0;
+        // An override was for the edit before this one.
+        if self.anchor_for_one_edit {
+            self.anchor_from_offset();
+        }
         self.ensure_anchor();
         if let AnchorRule::KeepRow(row) = rule {
             if let Some(index) = self.index_of(row) {
                 self.anchor = Some((index, self.top_of(index) - self.offset));
+                self.anchor_for_one_edit = true;
             }
+        }
+        // What waits for a row by its position goes with the row.
+        self.pending_scroll = self
+            .pending_scroll
+            .and_then(|(i, align)| self.follow(&edit, i).map(|i| (i, align)));
+        if !matches!(edit, RowEdit::Reset { .. }) {
+            let wanted = std::mem::take(&mut self.wanted);
+            self.wanted = wanted
+                .into_iter()
+                .filter_map(|i| self.follow(&edit, i))
+                .collect();
+            let retry = std::mem::take(&mut self.retry);
+            self.retry = retry
+                .into_iter()
+                .filter_map(|i| self.follow(&edit, i))
+                .collect();
+            self.asking = self
+                .asking
+                .and_then(|(at, i)| self.follow(&edit, i).map(|i| (at, i)));
         }
         match &edit {
             RowEdit::Splice {
@@ -415,14 +504,8 @@ impl HeadlessTable {
         }
         self.revision = revision;
         match rule {
-            AnchorRule::Start => {
-                self.offset = 0.0;
-                self.anchor_from_offset();
-            }
-            AnchorRule::StartIfAtStart if at_start => {
-                self.offset = 0.0;
-                self.anchor_from_offset();
-            }
+            AnchorRule::Start => self.go_to_start(),
+            AnchorRule::StartIfAtStart if at_start => self.go_to_start(),
             AnchorRule::KeepOffset => {
                 self.offset = self.offset.clamp(0.0, self.max_offset());
                 self.anchor_from_offset();
@@ -436,6 +519,12 @@ impl HeadlessTable {
             }
         }
         self.dirty = true;
+    }
+
+    fn go_to_start(&mut self) {
+        self.offset = 0.0;
+        self.pending_scroll = None;
+        self.anchor_from_offset();
     }
 
     /// A `Splice` or `Move` shifts the selection; removed rows leave it.
@@ -569,6 +658,7 @@ impl HeadlessTable {
         }
         while let Some(index) = self.wanted.pop_front() {
             if index < self.count && !self.rows.contains_key(&index) {
+                self.asking = Some((self.revision, index));
                 return Some(Event::RowWanted {
                     id,
                     revision: self.revision,
@@ -592,8 +682,31 @@ impl HeadlessTable {
         None
     }
 
-    /// After a reply: align a pending scroll again with the real heights.
+    /// The next round begins: align a pending scroll with the heights the
+    /// batch brought, and ask again for the rows whose requests were
+    /// overtaken by an edit.
+    fn begin_round(&mut self) {
+        self.refresh();
+        self.wanted.extend(std::mem::take(&mut self.retry));
+    }
+
+    /// The step is over and the frame is next: an anchor that was for one
+    /// edit gives way to the topmost row in view.
+    fn end_step(&mut self) {
+        self.refresh();
+        if self.anchor_for_one_edit {
+            self.anchor_from_offset();
+        }
+    }
+
+    /// After a reply: keep a wanted row the model's edit overtook for the
+    /// next round, and align a pending scroll again with the real heights.
     fn refresh(&mut self) {
+        if let Some((at, index)) = self.asking.take() {
+            if at != self.revision && index < self.count && !self.rows.contains_key(&index) {
+                self.retry.push(index);
+            }
+        }
         if let Some((index, align)) = self.pending_scroll {
             if index < self.count {
                 self.offset = self.offset_for(index, align);
@@ -613,6 +726,7 @@ impl HeadlessTable {
             || self
                 .wanted
                 .iter()
+                .chain(&self.retry)
                 .any(|i| *i < self.count && !self.rows.contains_key(i))
             || self
                 .visible()
@@ -656,18 +770,50 @@ impl HeadlessUi {
 
     /// The live hosted widgets of row `row` of table `table`.
     fn hosts_of(&self, table: WidgetId, row: RowId) -> Vec<WidgetId> {
-        let mut out: Vec<(u64, WidgetId)> = self
-            .widgets
+        self.hosted_cells(table)
+            .into_iter()
+            .filter(|p| matches!(p, NativeParent::TableCell(key) if key.row == row))
+            .flat_map(|p| self.native_children(p))
+            .collect()
+    }
+
+    /// The cells of table `table` that host widgets, in reading order: by
+    /// row, then by column.
+    pub(super) fn hosted_cells(&self, table: WidgetId) -> Vec<NativeParent> {
+        let Some(state) = self.tables.get(&table) else {
+            return Vec::new();
+        };
+        let hosts = |parent: &NativeParent| match parent {
+            NativeParent::TableCell(key) if key.table == table => Some(*key),
+            _ => None,
+        };
+        let mut cells: Vec<CellKey> = self
+            .children
             .iter()
-            .filter_map(|(id, w)| match w.parent {
-                NativeParent::TableCell(key) if key.table == table && key.row == row => {
-                    Some((w.order, *id))
-                }
-                _ => None,
-            })
+            .filter(|(_, children)| !children.is_empty())
+            .filter_map(|(parent, _)| hosts(parent))
             .collect();
-        out.sort();
-        out.into_iter().map(|(_, id)| id).collect()
+        cells.sort_by_key(|key| {
+            (
+                state.index_of(key.row),
+                state.column_at(key.column),
+                key.mount,
+            )
+        });
+        cells.into_iter().map(NativeParent::TableCell).collect()
+    }
+
+    /// Where cell `key`'s content box starts, in its table's coordinates:
+    /// the column's leading edge and the row's top, less the scroll offset.
+    pub(super) fn cell_origin(&self, key: CellKey) -> (f32, f32) {
+        let Some(table) = self.tables.get(&key.table) else {
+            return (0.0, 0.0);
+        };
+        let x = table.column_x(key.column);
+        let y = table
+            .index_of(key.row)
+            .map_or(0.0, |i| table.top_of(i) - table.offset);
+        (x, y as f32)
     }
 
     /// A table prop: true if `prop` was one (and is consumed).
@@ -825,8 +971,10 @@ impl HeadlessUi {
         let h = f64::from(table.height_of(index));
         let inside =
             table.visible().is_some_and(|r| r.contains(index)) && y + h > 0.0 && y < table.viewport;
+        let (ox, oy) = self.cell_origin(key);
         let mut frame = w.frame;
-        frame.y += y as f32;
+        frame.x += ox;
+        frame.y += oy;
         Some((frame, inside))
     }
 
@@ -891,6 +1039,14 @@ impl HeadlessUi {
         }
         self.run_row_step();
         self.tables.get(&id).and_then(|t| t.row(index).cloned())
+    }
+
+    /// Run `call` once, inside the next batch and after its last mutation,
+    /// while it still counts as applied: where a platform's accessibility
+    /// callback can land. The row step is not running there, so a lookup
+    /// is answered from what is held and recorded for the step.
+    pub fn during_next_batch(&mut self, call: impl FnOnce(&mut HeadlessUi) + 'static) {
+        self.batch_calls.push(Box::new(call));
     }
 
     /// The user clicks row `index` (a native selection, reported as
@@ -959,7 +1115,7 @@ impl HeadlessUi {
                 kept.extend(RowRange::new(r.first, index - r.first));
                 kept.extend(RowRange::new(index + 1, r.first + r.count - index - 1));
             }
-            kept
+            normalize(kept)
         } else {
             let mut all = table.selection.clone();
             all.extend(RowRange::new(index, 1));
@@ -977,33 +1133,39 @@ impl HeadlessUi {
         self.event(event);
     }
 
-    /// The user double-clicks row `index`: a click, then the activation.
+    /// The user double-clicks row `index`: a click, then the activation of
+    /// the row that was clicked, whatever the click's own handler did to
+    /// the model. A table the handler destroyed activates nothing.
     pub fn double_click_row(&mut self, id: WidgetId, index: u32) {
-        self.click_row(id, index);
         let table = self.table(id);
-        let event = Event::RowsActivated {
+        let revision = table.revision;
+        let row = RowRef::new(index, table.row(index).map(|r| r.id));
+        self.click_row(id, index);
+        if !self.has_table(id) {
+            return;
+        }
+        self.event(Event::RowsActivated {
             id,
-            revision: table.revision,
-            targets: ActivationTargets::Row(RowRef::new(index, table.row(index).map(|r| r.id))),
-        };
-        self.event(event);
+            revision,
+            targets: ActivationTargets::Row(row),
+        });
     }
 
-    /// The user presses Return in focused table `id`: it activates the
-    /// selection (or the row last clicked) only while `TableActivates` is
-    /// true. Returns whether the table claimed the key.
+    /// The user presses Return in focused table `id`: while
+    /// `TableActivates` is true it activates the selected rows, or the row
+    /// last clicked in a table that does not select. Returns whether the
+    /// table claimed the key.
     pub fn press_return_in_table(&mut self, id: WidgetId) -> bool {
         let table = self.table(id);
         if !table.activates {
             return false;
         }
-        let one = table.selection.len() == 1 && table.selection[0].count == 1;
-        let targets = match (table.selection.is_empty(), one, table.lead) {
-            (true, _, Some(lead)) | (false, true, Some(lead)) => {
-                ActivationTargets::Row(RowRef::new(lead, table.row(lead).map(|r| r.id)))
-            }
-            (true, _, None) => return false,
-            _ => ActivationTargets::Ranges(table.selection.clone()),
+        let row = |i: u32| ActivationTargets::Row(RowRef::new(i, table.row(i).map(|r| r.id)));
+        let targets = match (table.selection.as_slice(), table.lead) {
+            ([one], _) if one.count == 1 => row(one.first),
+            ([], Some(lead)) if table.selects() == TableSelection::None => row(lead),
+            ([], _) => return false,
+            (ranges, _) => ActivationTargets::Ranges(ranges.to_vec()),
         };
         let event = Event::RowsActivated {
             id,
@@ -1011,6 +1173,53 @@ impl HeadlessUi {
             targets,
         };
         self.event(event);
+        true
+    }
+
+    /// The user clicks the header of `column` in table `id`. The core sorts,
+    /// never the table: it only asks. Nothing happens with no header, or on
+    /// a column that is not sortable.
+    pub fn click_table_header(&mut self, id: WidgetId, column: ColumnId) {
+        let sorts =
+            self.table(id).model.as_ref().is_some_and(|m| {
+                m.header && m.columns.iter().any(|c| c.id == column && c.sortable)
+            });
+        if sorts {
+            self.event(Event::SortRequested { id, column });
+        }
+    }
+
+    /// A key pressed while table `id` has the focus (`WAVE6.md` §3.5).
+    /// Returns whether the table took it.
+    pub(super) fn table_key(&mut self, id: WidgetId, key: Key, modifiers: Modifiers) -> bool {
+        let table = self.table(id);
+        let multiple = table.selects() == TableSelection::Multiple;
+        let platform = self.core.keyboard_platform();
+        let extend = modifiers == Modifiers::SHIFT;
+        let step = match key {
+            Key::Enter if modifiers.is_empty() => return self.press_return_in_table(id),
+            Key::Character('a') if multiple && modifiers == Modifiers::primary_for(platform) => {
+                self.select_intent(id, SelectIntent::All);
+                return true;
+            }
+            Key::Space
+                if multiple
+                    && modifiers == Modifiers::CONTROL
+                    && platform != crate::theme::Platform::MacOS =>
+            {
+                self.select_intent(id, SelectIntent::ToggleLead);
+                return true;
+            }
+            _ if !(modifiers.is_empty() || extend) => return false,
+            Key::ArrowUp => RowStep::Up,
+            Key::ArrowDown => RowStep::Down,
+            Key::PageUp => RowStep::PageUp(table.page()),
+            Key::PageDown => RowStep::PageDown(table.page()),
+            Key::Home => RowStep::Home,
+            Key::End => RowStep::End,
+            _ => return false,
+        };
+        self.select_intent(id, SelectIntent::Move { step, extend });
         true
     }
 
@@ -1062,6 +1271,9 @@ impl HeadlessUi {
         let mut report = RowStepReport::default();
         for _ in 0..ROW_STEP_ROUNDS {
             let mut sent_in_round = false;
+            for table in self.tables.values_mut() {
+                table.begin_round();
+            }
             let tables: Vec<WidgetId> = self.tables.keys().copied().collect();
             for id in tables {
                 let mut sent_visible = false;
@@ -1087,6 +1299,9 @@ impl HeadlessUi {
             }
             report.rounds += 1;
         }
+        for table in self.tables.values_mut() {
+            table.end_step();
+        }
         report.left_over = self.tables.values().any(HeadlessTable::has_pending);
         self.row_step = report;
         // The frame.
@@ -1101,11 +1316,11 @@ impl HeadlessUi {
         }
         drew |= self.present_grids();
         if drew {
+            // Synthetic: a count of frames in the shape of times, for their
+            // order only. Nothing was timed (`BackendTestDriver::frame_times`).
             self.frame_clock += 1;
-            self.frame_times.push(crate::inspect::FrameTime::new(
-                std::time::Duration::ZERO,
-                std::time::Duration::from_millis(16 * self.frame_clock),
-            ));
+            self.frame_times
+                .push(crate::inspect::FrameTime::sequence(self.frame_clock));
         }
         self.dispatching = false;
         // A host that lost its focus to its table says so to the table.

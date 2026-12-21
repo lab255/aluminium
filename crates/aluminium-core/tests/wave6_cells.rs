@@ -6,7 +6,7 @@
 
 use aluminium_core::headless::HeadlessUi;
 use aluminium_core::protocol::*;
-use aluminium_core::runtime::WidgetOwner;
+use aluminium_core::runtime::{OwnerReply, WidgetOwner};
 use aluminium_core::{App, Column, Window};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -19,7 +19,13 @@ struct GridCore {
 }
 
 impl WidgetOwner for GridCore {
-    fn event(&self, event: Event) -> Vec<Mutation> {
+    fn event(&self, event: Event) -> OwnerReply {
+        self.reply(event).into()
+    }
+}
+
+impl GridCore {
+    fn reply(&self, event: Event) -> Vec<Mutation> {
         self.received.borrow_mut().push(event.clone());
         match self.answer.borrow_mut().as_mut() {
             Some(answer) => answer(&event),
@@ -253,6 +259,40 @@ fn b6_a_patch_before_the_snapshot_is_ignored_with_no_second_request() {
     eleven.runs = vec![run(0, 0, 1, "z")];
     g.patch(eleven);
     assert_eq!(g.rows(), ["zbcd"]);
+}
+
+#[test]
+fn b6_a_snapshot_later_in_the_batch_leaves_nothing_to_ask_for() {
+    let mut g = Grid::new();
+    g.patch(snapshot(7, (4, 1), 0, vec![run(0, 0, 1, "a")]));
+    g.revisions();
+    let mut eight = CellPatch::new(9, Some(8), (4, 1), 0);
+    eight.runs = vec![run(0, 2, 1, "c")];
+    let update = |patch| Mutation::UpdateCells {
+        id: g.id,
+        patch: Box::new(patch),
+    };
+    let batch = vec![
+        update(eight),
+        update(snapshot(9, (4, 1), 0, vec![run(0, 0, 3, "abc")])),
+    ];
+    g.ui.apply_mutations(batch);
+    assert_eq!(*g.received.borrow(), []);
+    assert_eq!(g.rows(), ["abc·"]);
+    assert_eq!(g.revisions(), [Some(9)]);
+}
+
+#[test]
+fn a_read_only_grid_takes_no_text() {
+    let mut g = Grid::new();
+    g.ui.type_cells(g.id, "x");
+    assert_eq!(g.received.borrow().len(), 1);
+    g.ui.apply_mutations(vec![Mutation::SetProp {
+        id: g.id,
+        prop: Prop::CellInput(false),
+    }]);
+    g.ui.type_cells(g.id, "y");
+    assert_eq!(g.received.borrow().len(), 1, "no CellText");
 }
 
 #[test]

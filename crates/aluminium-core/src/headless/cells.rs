@@ -158,7 +158,12 @@ impl HeadlessUi {
                     .get_mut(id)
                     .unwrap_or_else(|| panic!("UpdateCells for {id}, which is not a cell grid"));
                 match grid.state.receive(patch) {
-                    Ok(Received::Applied) => grid.dirty = true,
+                    // What an earlier patch of the batch lacked, this one
+                    // made up for: nothing is missing any more.
+                    Ok(Received::Applied) => {
+                        grid.dirty = true;
+                        grid.snapshot = None;
+                    }
                     Ok(Received::RequestSnapshot { have }) => grid.snapshot = Some(have),
                     Ok(Received::Ignored) => {}
                     Err(PatchError::Invalid(why)) => {
@@ -228,9 +233,12 @@ impl HeadlessUi {
         self.event(Event::CellScrolled { id, line });
     }
 
-    /// The user types `text` into cell grid `id`.
+    /// The user types `text` into cell grid `id`. A read-only grid
+    /// (`CellInput(false)`) takes no text.
     pub fn type_cells(&mut self, id: WidgetId, text: &str) {
-        assert!(self.grids.contains_key(&id), "{id} is not a cell grid");
+        if !self.grid(id).input {
+            return;
+        }
         self.event(Event::CellText {
             id,
             text: text.into(),

@@ -519,7 +519,8 @@ impl HeadlessUi {
     }
 
     /// The native parents a widget's content lives in: a scroll view's or
-    /// surface's content, or each pane of a split view.
+    /// surface's content, each pane of a split view, or each cell of a
+    /// table that hosts widgets, in reading order.
     pub(super) fn content_parents(&self, id: WidgetId) -> Vec<NativeParent> {
         let w = &self.widgets[&id];
         match w.kind {
@@ -528,6 +529,7 @@ impl HeadlessUi {
             WidgetKind::SplitView => (0..w.chrome.split_panes.len().max(2) as u32)
                 .map(|pane| NativeParent::SplitPane { split: id, pane })
                 .collect(),
+            WidgetKind::Table => self.hosted_cells(id),
             _ => Vec::new(),
         }
     }
@@ -545,6 +547,7 @@ impl HeadlessUi {
                 let (x, y) = self.scroll_offset(scroll);
                 (-x, -y)
             }
+            NativeParent::TableCell(key) => self.cell_origin(key),
             _ => (0.0, 0.0),
         }
     }
