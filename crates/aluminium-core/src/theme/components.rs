@@ -316,8 +316,8 @@ pub struct Components {
     /// `theme/terminal.rs`.
     pub terminal: TerminalStyle,
     /// A day of the drawn calendar (wave 6, W6-K1): `selected` the chosen
-    /// day, `focused` the keyboard's, `disabled` a day outside the
-    /// limits. Empty for now; W6-K1 fills it in `theme/date.rs`.
+    /// day (and the part of a date field being edited), `focused` the
+    /// keyboard's, `disabled` a day that cannot be chosen.
     pub calendar_day: ComponentStyle,
     /// A colour swatch of the drawn colour well and panel (wave 6, W6-K2):
     /// its border and corners, `selected` the chosen swatch. Empty for
@@ -400,7 +400,7 @@ impl Components {
             // phase fills its own.
             table_header: ComponentStyle::default(),
             terminal: TerminalStyle::default(),
-            calendar_day: ComponentStyle::default(),
+            calendar_day: super::date::calendar_day(),
             swatch: ComponentStyle::default(),
         }
     }

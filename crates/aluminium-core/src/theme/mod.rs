@@ -26,6 +26,7 @@
 
 mod color;
 mod components;
+mod date;
 mod idiom;
 pub mod kit;
 mod layout;
@@ -589,6 +590,13 @@ pub struct ThemeHandle {
 }
 
 impl ThemeHandle {
+    /// Make this the theme in scope for what is mounted in the current
+    /// reactive scope: a pop-up part of a control, mounted in the overlay
+    /// layer, uses the theme the control is in.
+    pub(crate) fn provide(&self) {
+        provide_context(ThemeContext(self.theme.clone()));
+    }
+
     /// Read the theme by reference. Tracked: an effect or dynamic prop that
     /// calls this re-runs when the theme changes.
     pub fn with<R>(&self, f: impl FnOnce(&Theme) -> R) -> R {

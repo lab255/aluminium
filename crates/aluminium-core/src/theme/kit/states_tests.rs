@@ -334,3 +334,77 @@ fn high_contrast_never_lowers_contrast_in_a_built_in_theme() {
     }
     assert!(lowered.is_empty(), "{}", lowered.join("\n"));
 }
+
+/// A calendar's day (`calendar_day`, W6-K1) reads in every state that can
+/// be chosen, in every preset and built-in kit on every platform, light
+/// and dark at every contrast, on a card and on the calendar's popup; the
+/// focused day's ring can be seen, on the chosen day's fill too. A day that
+/// cannot be chosen is exempt, as disabled controls are.
+#[test]
+fn a_calendar_day_reads_in_every_state_of_every_theme() {
+    use super::contrast::{contrast_models, reference_system_color};
+    use crate::theme::ControlState;
+    let platforms = [Platform::MacOS, Platform::Windows, Platform::Linux];
+    let mut themes: Vec<(String, Theme, Platform)> = platforms
+        .into_iter()
+        .map(|p| ("preset".to_owned(), Theme::for_platform(p), p))
+        .collect();
+    for kit in built_in_kits() {
+        for platform in platforms {
+            themes.push((kit.name.clone(), kit.build_for(platform), platform));
+        }
+    }
+    let mut failures = Vec::new();
+    for (name, theme, platform) in &themes {
+        for appearance in [Appearance::Light, Appearance::Dark] {
+            for (high, system) in contrast_models(*platform) {
+                let high = high && (system || !theme.high_contrast_follows_os());
+                let rgba = |color: Color| match theme.resolve_with(color, appearance, high) {
+                    ColorValue::Rgba(c) => c,
+                    ColorValue::System(s) => {
+                        reference_system_color(*platform, s, appearance, system)
+                    }
+                };
+                let window = composite(
+                    rgba(T::WindowBackground.into()),
+                    match appearance {
+                        Appearance::Dark => Rgba::rgb(0, 0, 0),
+                        _ => Rgba::rgb(255, 255, 255),
+                    },
+                );
+                for surface in [
+                    T::WindowBackground,
+                    T::GroupBackground,
+                    T::ElevatedBackground,
+                ] {
+                    let card = composite(rgba(surface.into()), window);
+                    let mut check = |what: &str, over: Color, under: Rgba, min: f64| {
+                        let ratio = contrast_ratio(composite(rgba(over), under), under);
+                        if ratio + 1e-3 < min {
+                            failures.push(format!(
+                                "{name} on {platform:?} {appearance:?} high {high}, system \
+                                 {system}: {what} on {surface:?} is {ratio:.2}:1"
+                            ));
+                        }
+                    };
+                    let day = theme.components.calendar_day;
+                    for (what, state) in [
+                        ("a day", ControlState::Rest),
+                        ("a hovered day", ControlState::Hover),
+                        ("a pressed day", ControlState::Pressed),
+                        ("the chosen day", ControlState::Selected),
+                    ] {
+                        let style = day.resolve(state);
+                        let fill = style
+                            .background
+                            .map_or(card, |fill| composite(rgba(fill), card));
+                        let text = style.foreground.expect("a day has a text colour");
+                        check(what, text, fill, 4.5);
+                    }
+                    check("the focus ring", T::FocusRing.into(), card, 3.0);
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

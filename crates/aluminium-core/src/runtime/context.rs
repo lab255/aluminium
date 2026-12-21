@@ -209,6 +209,14 @@ impl PresentationHost for CoreInner {
     fn platform(&self) -> crate::theme::Platform {
         self.tree.metrics.platform()
     }
+
+    fn metrics(&self) -> Rc<dyn crate::metrics::PlatformMetrics> {
+        self.tree.metrics.clone()
+    }
+
+    fn text_width(&self, text: &str, style: &crate::protocol::TextStyle) -> f32 {
+        self.tree.measurer.measure(text, style, None).width
+    }
 }
 
 /// Drop what was parked while the core was borrowed (see

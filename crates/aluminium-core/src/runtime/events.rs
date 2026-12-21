@@ -335,6 +335,21 @@ impl UiCore {
                 );
                 Flow::Finish
             }
+            // A drawn control's surface takes its own; any other is its
+            // owner's, as below.
+            Event::AccessibilityAdjusted { id, value } => {
+                let adjusts = self
+                    .inner
+                    .borrow()
+                    .handlers
+                    .get(&id)
+                    .is_some_and(|h| h.on_adjust.is_some());
+                if adjusts {
+                    self.call(id, |h| h.on_adjust.clone(), |f| f(value))
+                } else {
+                    self.route_to_owner(id, event)
+                }
+            }
             // Wave 6's widget events (protocol version 16) go to the
             // component that owns the widget ([`WidgetOwner`]); with none,
             // nothing handles them.
@@ -352,7 +367,6 @@ impl UiCore {
             | Event::SortRequested { id, .. }
             | Event::DateChanged { id, .. }
             | Event::ColorChanged { id, .. }
-            | Event::AccessibilityAdjusted { id, .. }
             | Event::CellText { id, .. }
             | Event::CellComposition { id, .. }
             | Event::CellPaste { id, .. }
@@ -798,6 +812,8 @@ impl UiCore {
                 batch(|| signal.set(environment));
             }
         }
+        // The same report tells of a new region or language.
+        presentation::refresh_calendar_locale();
         Flow::Finish
     }
 }

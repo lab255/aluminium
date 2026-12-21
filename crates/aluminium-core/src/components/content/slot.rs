@@ -628,7 +628,9 @@ fn annotate(el: &mut Element, a11y: &Rc<ControlA11y>) {
         el.push_static_prop(Prop::AccessibilityLabel(a11y.label.clone()));
     }
     if let Some(description) = &a11y.description {
-        if !has_prop(el, &Prop::AccessibilityHelp(String::new())) {
+        if el.interaction.help_is_value {
+            add_to_help(el, description.clone());
+        } else if !has_prop(el, &Prop::AccessibilityHelp(String::new())) {
             let description = description.clone();
             el.push_dyn_prop(
                 Prop::AccessibilityHelp(String::new()),
@@ -640,6 +642,25 @@ fn annotate(el: &mut Element, a11y: &Rc<ControlA11y>) {
         el.push_static_prop(Prop::AccessibilityRequired(true));
     }
     tag(el, tags::FORM_CONTROL);
+}
+
+/// `el`'s reactive help, which is its value, with `description` after it.
+fn add_to_help(el: &mut Element, description: Rc<dyn Fn() -> String>) {
+    let kind = discriminant(&Prop::AccessibilityHelp(String::new()));
+    let Some(value) = el.dyn_props.iter().find(|d| d.kind() == kind).cloned() else {
+        return;
+    };
+    el.push_dyn_prop(
+        Prop::AccessibilityHelp(String::new()),
+        Rc::new(move || {
+            let Prop::AccessibilityHelp(value) = value.eval() else {
+                unreachable!("a reactive prop gives the prop it was declared with");
+            };
+            let said = [value, description()];
+            let said: Vec<String> = said.into_iter().filter(|s| !s.is_empty()).collect();
+            Prop::AccessibilityHelp(said.join(". "))
+        }),
+    );
 }
 
 /// Give `el` the polish tag `tag` unless it already has one.

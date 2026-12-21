@@ -489,12 +489,13 @@ impl UiCore {
                 .map(|signal| (signal, theme.clone()))
                 .collect::<Vec<_>>()
         };
-        if themes.is_empty() {
-            return;
-        }
         // Effects that read the theme run with this core current, as in an
         // event, and release the core before running.
         let _current_core = context::CurrentCoreGuard::enter(&self.inner);
+        crate::view::presentation::refresh_calendar_locale();
+        if themes.is_empty() {
+            return;
+        }
         crate::reactive::batch(|| {
             for (signal, theme) in themes {
                 signal.set(theme);

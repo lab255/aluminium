@@ -374,6 +374,7 @@ fn clone_control(el: &Element) -> Element {
         on_navigation: h.on_navigation.clone(),
         on_navigated: h.on_navigated.clone(),
         on_title_changed: h.on_title_changed.clone(),
+        on_adjust: h.on_adjust.clone(),
         on_message: h.on_message.clone(),
         on_load_failed: h.on_load_failed.clone(),
         polish_tag: h.polish_tag,
@@ -388,6 +389,7 @@ fn clone_control(el: &Element) -> Element {
         focus_handle: i.focus_handle.clone(),
         restyle: i.restyle.clone(),
         shown_width: el.interaction.shown_width,
+        help_is_value: i.help_is_value,
     };
     copy
 }
@@ -408,7 +410,9 @@ fn themed(kind: ControlKind, el: Element) -> View {
         ControlKind::Divider => super::progress::divider_from_element(el),
         // No builder of these kinds goes through dispatch: they are
         // themed-only builders of their own.
-        ControlKind::Segmented | ControlKind::SearchField => element_view(el),
+        ControlKind::Segmented | ControlKind::SearchField | ControlKind::DatePicker => {
+            element_view(el)
+        }
     }
 }
 

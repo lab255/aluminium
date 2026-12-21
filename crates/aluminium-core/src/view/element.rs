@@ -100,6 +100,9 @@ pub(crate) struct Handlers {
     pub on_load_failed: Option<Rc<dyn Fn(crate::protocol::WebViewFailure)>>,
     pub on_navigated: Option<Rc<dyn Fn(String)>>,
     pub on_title_changed: Option<Rc<dyn Fn(String)>>,
+    /// Assistive technology set the value of a surface with an
+    /// `AccessibilityRange`.
+    pub on_adjust: Option<Rc<dyn Fn(f64)>>,
     pub on_message: Option<Rc<dyn Fn(String)>>,
     /// Core-only polish metadata (`.polish_tag`), kept with the handlers so
     /// it lives exactly as long as the widget. Never sent to a backend.
@@ -144,6 +147,10 @@ pub(crate) struct Interaction {
     /// changed it is sent (`UiCore::settle_widths`); 0 while it is hidden.
     /// Used by `NavigationSplit`'s panes.
     pub shown_width: Option<crate::reactive::Signal<f32>>,
+    /// The element's `AccessibilityHelp` is its value in words (a date
+    /// picker's group): a field adds its own help after it, rather than
+    /// leaving its out.
+    pub help_is_value: bool,
 }
 
 /// A web view's navigation policy: `true` allows.
@@ -263,7 +270,8 @@ pub(crate) struct ScopedView {
     /// mount (a themed or native control: `controls::dispatch`): its
     /// element kind and the width the app gave it, so a container can lay
     /// it out by kind before it is built (a stacked form stretches a text
-    /// entry).
+    /// entry). A `Surface` is a date or time picker's field: a text entry
+    /// whose parts keep their width.
     pub control: Option<(ElementKind, crate::style::Dim)>,
 }
 

@@ -8,6 +8,7 @@
 //! Backends that report nothing get [`DefaultMetrics`], which holds the
 //! original constants, so their geometry does not move.
 
+pub use crate::controls::{CalendarNames, CalendarWords};
 use crate::protocol::{
     Appearance, ControlSize, Date, DateTime, FontMetrics, Rgba, Size, SystemColor, TextStyle, Time,
     WidgetKind,
@@ -313,7 +314,10 @@ pub trait PlatformMetrics {
     /// How the user's locale writes dates and times and starts its week,
     /// for the drawn date picker and calendar (wave 6). Defaults to
     /// [`CalendarLocale::default`]: English, Monday first, `YYYY-MM-DD`,
-    /// 24-hour.
+    /// 24-hour. Read when a picker mounts, and again whenever the backend
+    /// reports `Event::EnvironmentChanged` or
+    /// [`UiCore::set_metrics`](crate::UiCore::set_metrics) is called, so a
+    /// backend that hears the locale change sends the first.
     fn calendar_locale(&self) -> CalendarLocale {
         CalendarLocale::default()
     }
@@ -392,6 +396,10 @@ pub struct CalendarLocale {
     /// Between a date's parts: `-`, `/`, `.`.
     pub date_separator: char,
     pub hour_cycle: HourCycle,
+    /// Month and day names, and how a date is written in full.
+    pub names: CalendarNames,
+    /// The date picker's own words.
+    pub words: CalendarWords,
 }
 
 impl Default for CalendarLocale {
@@ -403,6 +411,8 @@ impl Default for CalendarLocale {
             date_order: DateOrder::YearMonthDay,
             date_separator: '-',
             hour_cycle: HourCycle::H24,
+            names: CalendarNames::default(),
+            words: CalendarWords::default(),
         }
     }
 }

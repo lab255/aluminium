@@ -4,6 +4,7 @@
 //! match arm that calls into this module.
 
 use super::menu::{self, MenuBar, MenuOwner, RegisteredItem};
+use crate::metrics::CalendarLocale;
 use crate::protocol::{
     AlertAnswer, AlertOptions, AlertPresentation, AnimationCurve, Capabilities, Environment,
     MenuItemId, Mutation, WidgetId, WindowId,
@@ -48,6 +49,11 @@ pub(crate) trait PresentationHost {
     /// The platform whose idiom applies (from the backend's
     /// `PlatformMetrics`).
     fn platform(&self) -> crate::theme::Platform;
+    /// The backend's metrics: a date picker's locale and clock.
+    fn metrics(&self) -> Rc<dyn crate::metrics::PlatformMetrics>;
+    /// The width of `text`, unwrapped: a control sized to the widest thing
+    /// it can show (a date's segments and days).
+    fn text_width(&self, text: &str, style: &crate::protocol::TextStyle) -> f32;
 }
 
 /// Runs a closure against the core, if it is still alive and not borrowed,
@@ -106,6 +112,8 @@ pub(crate) struct PresentationState {
     /// menu bar's rebuild effect. Disposed at shutdown.
     app_scope: Option<Scope>,
     environment: Option<Signal<Environment>>,
+    /// The user's calendar locale, once a date picker asked for it.
+    calendar_locale: Option<Signal<Option<Rc<CalendarLocale>>>>,
     /// The next menu item id; shared with menu lowering, which runs app
     /// code and so cannot hold the core borrowed.
     next_menu_item: Rc<Cell<u64>>,
@@ -186,6 +194,7 @@ impl PresentationState {
         PresentationState {
             app_scope: self.app_scope.take(),
             environment: self.environment.take(),
+            calendar_locale: self.calendar_locale.take(),
             next_menu_item: self.next_menu_item.clone(),
             menu_items: std::mem::take(&mut self.menu_items),
             shown_bar: self.shown_bar.take(),
@@ -262,15 +271,17 @@ impl PresentationState {
 /// `UiCore::init` before any window is built, so `use_environment` works
 /// while building.
 pub(crate) fn init_app(host: &mut dyn PresentationHost, reopen: Option<Rc<dyn Fn(bool)>>) {
-    let (scope, (env, insets)) = create_scope(|| {
+    let (scope, (env, locale, insets)) = create_scope(|| {
         (
             signal(Environment::default()),
+            signal(None),
             signal(HashMap::<WindowId, crate::protocol::WindowInsets>::new()),
         )
     });
     let state = host.presentation();
     state.app_scope = Some(scope);
     state.environment = Some(env);
+    state.calendar_locale = Some(locale);
     state.chrome.insets = Some(insets);
     state.chrome.set_reopen(reopen);
 }
@@ -300,6 +311,7 @@ pub(crate) fn shutdown(state: &mut PresentationState) {
         dispose_scope(shown.scope);
     }
     state.environment = None;
+    state.calendar_locale = None;
     state.batch_animation = None;
     drop(std::mem::take(&mut state.chrome));
     if let Some(scope) = state.app_scope.take() {
@@ -773,6 +785,44 @@ pub(crate) fn take_alert(
 /// The environment signal (created by [`init_app`]; gone after shutdown).
 pub(crate) fn environment_signal(host: &mut dyn PresentationHost) -> Option<Signal<Environment>> {
     host.presentation().environment
+}
+
+/// The user's calendar locale, following the system's: read from the
+/// backend's metrics the first time a date picker asks, then kept by
+/// [`refresh_calendar_locale`]. Outside a core, the default locale.
+pub(crate) fn use_calendar_locale() -> Rc<dyn Fn() -> Rc<CalendarLocale>> {
+    let found = crate::runtime::with_current_host(|host, _, _| {
+        Some((host.presentation().calendar_locale?, host.metrics()))
+    })
+    .flatten();
+    let Some((locale, metrics)) = found else {
+        let locale = Rc::new(CalendarLocale::default());
+        return Rc::new(move || locale.clone());
+    };
+    if locale.with_untracked(Option::is_none) {
+        // Nobody reads it yet, so nobody need hear.
+        locale.set_untracked(Some(Rc::new(metrics.calendar_locale())));
+    }
+    Rc::new(move || locale.get().unwrap_or_default())
+}
+
+/// Read the system's calendar locale again, if a date picker has asked
+/// for it: the pickers follow a different one in place. Call it with the
+/// core current and not borrowed.
+pub(crate) fn refresh_calendar_locale() {
+    let found = crate::runtime::with_current_host(|host, _, _| {
+        Some((host.presentation().calendar_locale?, host.metrics()))
+    });
+    let Some((locale, metrics)) = found.flatten() else {
+        return;
+    };
+    if locale.with_untracked(Option::is_none) {
+        return;
+    }
+    let now = metrics.calendar_locale();
+    if locale.with_untracked(|old| old.as_deref() != Some(&now)) {
+        batch(|| locale.set(Some(Rc::new(now))));
+    }
 }
 
 /// An animation for [`with_animation`](crate::with_animation): a duration and a timing curve.
