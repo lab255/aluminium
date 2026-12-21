@@ -1571,7 +1571,7 @@ fn a_date_in_a_form_row_is_readable_when_narrow_and_large() {
             let mut t = T::on(system.clone(), move || {
                 let due = signal(date("2026-09-30"));
                 let starts = signal(at("2026-09-30T22:45:00"));
-                let form = Form::new().section(
+                let form = Form::new().context(context).section(
                     Section::new("Task")
                         .row(Field::new("Due", move || {
                             DatePicker::new(due).test_id("due")
