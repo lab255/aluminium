@@ -29,10 +29,9 @@ pub(crate) enum ParseError {
     /// An sfnt whose tables are truncated or inconsistent; what is wrong,
     /// usually the table's name.
     Malformed(&'static str),
-    /// The only Unicode `cmap` is a format 4 whose overlapping segments map
-    /// this code point to different glyphs, which platforms resolve
-    /// differently.
-    AmbiguousCmap(u32),
+    /// The face's Unicode `cmap` is a format 4 whose segments overlap, first
+    /// at this code point, which the platforms read differently.
+    OverlappingCmap(u32),
 }
 
 pub(super) type Parsed<T> = Result<T, ParseError>;
@@ -632,77 +631,70 @@ fn read_axes(t: Reader<'_>) -> Parsed<Vec<Axis>> {
         .collect()
 }
 
-/// Every code point the best Unicode subtable maps: format 12 (full
-/// Unicode) when there is one, else format 4 (the BMP).
+/// Every code point the face's Unicode `cmap` maps.
 ///
-/// A format 4 subtable whose segments overlap is read differently by the
-/// platforms (Core Text and FreeType take the first segment for a code
-/// point, HarfBuzz another), so text must not depend on which: another
-/// usable Unicode subtable is taken instead if there is one; else the
-/// overlapping one is taken only if every segment that covers a code point
-/// maps it to the same glyph, and the font is refused otherwise.
+/// The subtable is the one the platforms choose: of the records, the first
+/// in HarfBuzz's order, which Core Text and FreeType share (full Unicode
+/// first: (3, 10), (0, 6), (0, 4); then the BMP: (3, 1), (0, 3), (0, 2),
+/// (0, 1), (0, 0)), whatever other record names the same subtable, and
+/// never another because that one is bad. It must be format 12 or 4.
+///
+/// A format 4 subtable whose segments overlap is refused: the platforms
+/// read overlaps differently (Core Text and FreeType take the first segment
+/// for a code point, HarfBuzz another), so text in it would lay out
+/// differently on each.
 fn read_cmap(t: Reader<'_>, glyph_count: usize) -> Parsed<HashMap<u32, u16>> {
+    const PRIORITY: [(u16, u16); 8] = [
+        (3, 10),
+        (0, 6),
+        (0, 4),
+        (3, 1),
+        (0, 3),
+        (0, 2),
+        (0, 1),
+        (0, 0),
+    ];
     let count = t.n16(2)?;
     let records = t.records(4, count, 8)?;
-    let mut candidates: Vec<(u8, usize, Reader<'_>)> = Vec::new();
+    let mut best: Option<(usize, usize)> = None;
     for rec in (0..count).map(|i| i * 8) {
         let (platform, encoding) = (records.u16(rec)?, records.u16(rec + 2)?);
         let offset = t.n32(4 + rec + 4)?;
-        let sub = t.from(offset)?;
-        let rank = match (platform, encoding, sub.u16(0)?) {
-            (3, 10, 12) | (0, 4 | 6, 12) => 0,
-            (3, 1, 4) | (0, 3, 4) => 1,
-            (0, _, 4) => 2,
-            _ => continue,
+        let Some(rank) = PRIORITY.iter().position(|&p| p == (platform, encoding)) else {
+            continue;
         };
-        // Two records may name one subtable: read it once.
-        if !candidates.iter().any(|&(_, at, _)| at == offset) {
-            candidates.push((rank, offset, sub));
+        // The first record of the best rank, as a search of the sorted
+        // records finds.
+        if best.is_none_or(|(r, _)| rank < r) {
+            best = Some((rank, offset));
         }
     }
-    // Best first; among equals, in the order of the records.
-    candidates.sort_by_key(|&(rank, ..)| rank);
-    let mut overlapping: Option<Cmap4> = None;
-    let mut chosen = None;
-    for (rank, _, sub) in candidates {
-        if rank == 0 {
-            chosen = Some(cmap12(sub)?);
-            break;
+    let mut map = match best {
+        None => HashMap::new(),
+        Some((_, offset)) => {
+            let sub = t.from(offset)?;
+            match sub.u16(0)? {
+                12 => cmap12(sub)?,
+                4 => cmap4(sub)?,
+                _ => {
+                    return Err(ParseError::Unsupported(
+                        "a Unicode cmap of another format than 4 or 12",
+                    ))
+                }
+            }
         }
-        let read = cmap4(sub)?;
-        if !read.overlaps {
-            chosen = Some(read.map);
-            break;
-        }
-        overlapping.get_or_insert(read);
-    }
-    let mut map = match (chosen, overlapping) {
-        (Some(map), _) => map,
-        (None, Some(read)) => match read.ambiguous {
-            Some(c) => return Err(ParseError::AmbiguousCmap(c)),
-            None => read.map,
-        },
-        (None, None) => HashMap::new(),
     };
     // A glyph the face does not have draws as a missing one.
     map.retain(|_, g| usize::from(*g) < glyph_count);
     Ok(map)
 }
 
-/// A format 4 subtable's mapping, and whether its segments overlap.
-struct Cmap4 {
-    map: HashMap<u32, u16>,
-    overlaps: bool,
-    /// The lowest code point two of the segments map to different glyphs.
-    ambiguous: Option<u32>,
-}
-
 /// The most code points a format 4 subtable's segments may cover between
-/// them, overlaps counted again: twice the BMP. Real fonts overlap by a
-/// few code points; a crafted one could otherwise cost 32767 × 65536.
+/// them, overlaps counted again: twice the BMP. Real fonts cover at most
+/// about 39,000; a crafted one could otherwise cost 32767 × 65536.
 const CMAP4_COVERAGE: usize = 2 * 0x1_0000;
 
-fn cmap4(t: Reader<'_>) -> Parsed<Cmap4> {
+fn cmap4(t: Reader<'_>) -> Parsed<HashMap<u32, u16>> {
     // The subtable is no longer than it says, whatever follows it.
     let t = Reader::new(t.slice(0, t.n16(2)?)?, "cmap");
     let segs = t.n16(6)? / 2;
@@ -711,11 +703,9 @@ fn cmap4(t: Reader<'_>) -> Parsed<Cmap4> {
     let deltas = starts + segs * 2;
     let ranges = deltas + segs * 2;
     t.records(ranges, segs, 2)?;
-    // Every code point a segment covers and the glyph the first covering
-    // segment gives it, missing glyphs included.
-    let mut first: HashMap<u16, u16> = HashMap::new();
-    let mut overlaps = false;
-    let mut ambiguous: Option<u16> = None;
+    // Every code point a segment covers, missing glyphs included.
+    let mut map: HashMap<u16, u16> = HashMap::new();
+    let mut overlap: Option<u16> = None;
     let mut coverage = 0usize;
     let mut previous_end: Option<u16> = None;
     for s in 0..segs {
@@ -726,21 +716,17 @@ fn cmap4(t: Reader<'_>) -> Parsed<Cmap4> {
         if start == 0xFFFF {
             break;
         }
-        // Sorted by end, as the format requires; a segment may begin inside
-        // the one before (real fonts do: Druk Wide maps U+0394 in two).
+        // Sorted by end, as the format requires.
         t.ensure(start <= end && previous_end.is_none_or(|p| p <= end))?;
+        previous_end = Some(end);
         let span = usize::from(end - start) + 1;
         coverage += span;
         t.ensure(coverage <= CMAP4_COVERAGE)?;
         // Every glyph index the segment refers to lies inside the
-        // subtable, whether or not another segment covers its code points.
+        // subtable.
         if range != 0 {
             t.records(ranges + s * 2 + range, span, 2)?;
         }
-        if previous_end.is_some_and(|p| p >= start) {
-            overlaps = true;
-        }
-        previous_end = Some(end);
         for c in start..=end {
             let glyph = if range == 0 {
                 c.wrapping_add(delta)
@@ -750,27 +736,20 @@ fn cmap4(t: Reader<'_>) -> Parsed<Cmap4> {
                     g => g.wrapping_add(delta),
                 }
             };
-            match first.get(&c) {
-                None => {
-                    first.insert(c, glyph);
-                }
-                Some(&other) if other != glyph => {
-                    ambiguous = Some(ambiguous.map_or(c, |a| a.min(c)));
-                }
-                Some(_) => {}
+            if map.insert(c, glyph).is_some() {
+                overlap = Some(overlap.map_or(c, |o| o.min(c)));
             }
         }
     }
-    let map = first
+    // Checked after every segment, so damage anywhere is still damage.
+    if let Some(c) = overlap {
+        return Err(ParseError::OverlappingCmap(u32::from(c)));
+    }
+    Ok(map
         .into_iter()
         .filter(|&(_, g)| g != 0)
         .map(|(c, g)| (u32::from(c), g))
-        .collect();
-    Ok(Cmap4 {
-        map,
-        overlaps,
-        ambiguous: ambiguous.map(u32::from),
-    })
+        .collect())
 }
 
 fn cmap12(t: Reader<'_>) -> Parsed<HashMap<u32, u16>> {

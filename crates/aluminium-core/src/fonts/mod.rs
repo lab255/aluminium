@@ -697,10 +697,10 @@ pub fn register(registration: FontRegistration) -> Result<FamilyId, FontError> {
     let face = sfnt::parse(&data).map_err(|e| match e {
         sfnt::ParseError::Unsupported(r) => FontError::Unsupported { reason: r.into() },
         sfnt::ParseError::Malformed(r) => FontError::Malformed { reason: r.into() },
-        sfnt::ParseError::AmbiguousCmap(c) => FontError::Unsupported {
+        sfnt::ParseError::OverlappingCmap(c) => FontError::Unsupported {
             reason: format!(
-                "cmap: overlapping format 4 segments map U+{c:04X} to different glyphs, \
-                 which platforms resolve differently"
+                "cmap: format 4 segments overlap at U+{c:04X}, \
+                 which the platforms read differently"
             ),
         },
     })?;

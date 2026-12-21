@@ -622,19 +622,24 @@ fn cmap12_subtable(groups: &[(u32, u32, u32)]) -> Vec<u8> {
     sub
 }
 
-/// `font` with its `cmap` replaced by `subtables` (platform, encoding,
-/// subtable), put at the end of the file.
-fn with_cmap(font: &[u8], subtables: &[(u16, u16, Vec<u8>)]) -> Vec<u8> {
-    let mut cmap = vec![0, 0];
-    cmap.extend_from_slice(&(subtables.len() as u16).to_be_bytes());
-    let mut at = 4 + 8 * subtables.len() as u32;
-    for (platform, encoding, sub) in subtables {
-        cmap.extend_from_slice(&platform.to_be_bytes());
-        cmap.extend_from_slice(&encoding.to_be_bytes());
-        cmap.extend_from_slice(&at.to_be_bytes());
+/// `font` with its `cmap` replaced by `subtables` and `records`
+/// (platform, encoding, index of the subtable), put at the end of the file.
+/// Records may share a subtable.
+fn with_shared_cmap(font: &[u8], subtables: &[Vec<u8>], records: &[(u16, u16, usize)]) -> Vec<u8> {
+    let mut offsets = Vec::new();
+    let mut at = 4 + 8 * records.len() as u32;
+    for sub in subtables {
+        offsets.push(at);
         at += sub.len() as u32;
     }
-    for (.., sub) in subtables {
+    let mut cmap = vec![0, 0];
+    cmap.extend_from_slice(&(records.len() as u16).to_be_bytes());
+    for &(platform, encoding, index) in records {
+        cmap.extend_from_slice(&platform.to_be_bytes());
+        cmap.extend_from_slice(&encoding.to_be_bytes());
+        cmap.extend_from_slice(&offsets[index].to_be_bytes());
+    }
+    for sub in subtables {
         cmap.extend_from_slice(sub);
     }
     let mut font = font.to_vec();
@@ -644,6 +649,18 @@ fn with_cmap(font: &[u8], subtables: &[(u16, u16, Vec<u8>)]) -> Vec<u8> {
     font[record + 8..record + 12].copy_from_slice(&(start as u32).to_be_bytes());
     font[record + 12..record + 16].copy_from_slice(&(cmap.len() as u32).to_be_bytes());
     font
+}
+
+/// `font` with its `cmap` replaced by `subtables` (platform, encoding,
+/// subtable), one record each.
+fn with_cmap(font: &[u8], subtables: &[(u16, u16, Vec<u8>)]) -> Vec<u8> {
+    let subs: Vec<Vec<u8>> = subtables.iter().map(|(.., sub)| sub.clone()).collect();
+    let records: Vec<(u16, u16, usize)> = subtables
+        .iter()
+        .enumerate()
+        .map(|(i, &(p, e, _))| (p, e, i))
+        .collect();
+    with_shared_cmap(font, &subs, &records)
 }
 
 /// Glyphs of Typable Sans 0.300 Regular with far-apart advances.
@@ -664,86 +681,95 @@ fn the_test_glyphs_are_wide_and_narrow() {
     assert_eq!(face.glyphs.glyph('m'), Some(GLYPH_M));
 }
 
-/// Druk Wide Medium Italic (iMovie's) maps U+0394 in two segments of its
-/// only Unicode format 4 cmap. Overlaps that agree (every segment covering
-/// a code point gives it one glyph) are read; that leaves nothing for a
-/// platform to resolve.
+/// One code point in two segments.
+fn overlapping(first: (char, char, u16), second: (char, char, u16)) -> Vec<u8> {
+    let seg = |(a, b, d): (char, char, u16)| (a as u16, b as u16, d, 0);
+    cmap4_subtable(&[seg(first), seg(second)], &[])
+}
+
+/// Format 4 segments that overlap are read differently by the platforms
+/// (Core Text and FreeType take the first, HarfBuzz another; Druk Wide
+/// Medium Italic, iMovie's, maps U+0394 in two), so the font is refused,
+/// naming the first code point two segments cover, even where they agree.
 #[test]
-fn overlapping_cmap_segments_that_agree_are_read() {
+fn a_cmap_whose_segments_overlap_is_refused() {
     let d = delta('A', GLYPH_W);
-    let font = with_cmap(
-        REGULAR,
-        &[(
-            3,
-            1,
-            // A–B, then B–C at the same delta: B twice, alike; then C again,
-            // alike.
-            cmap4_subtable(
-                &[
-                    ('A' as u16, 'B' as u16, d, 0),
-                    ('B' as u16, 'C' as u16, d, 0),
-                    ('C' as u16, 'C' as u16, d, 0),
-                ],
-                &[],
-            ),
-        )],
-    );
-    let face = parse(&font);
-    let glyph = |c| face.glyphs.glyph(c);
-    assert_eq!(glyph('A'), Some(GLYPH_W));
-    assert_eq!(glyph('B'), Some(GLYPH_W + 1));
-    assert_eq!(glyph('C'), Some(GLYPH_W + 2));
-    assert_eq!(glyph('D'), None);
-    register_font("Agreeing Segments", FontSource::bytes(&font)).expect("registers");
-}
-
-/// Overlapping segments that map a code point to two glyphs: Core Text and
-/// FreeType take the first, HarfBuzz (GTK) the other, so layout would
-/// differ by platform. With no other Unicode subtable, the font is refused,
-/// naming the code point.
-#[test]
-fn overlapping_cmap_segments_that_disagree_are_refused() {
-    let font = with_cmap(
-        REGULAR,
-        &[(
-            3,
-            1,
-            cmap4_subtable(
-                &[
-                    ('A' as u16, 'B' as u16, delta('A', GLYPH_W), 0),
-                    ('B' as u16, 'B' as u16, delta('B', GLYPH_I), 0),
-                ],
-                &[],
-            ),
-        )],
-    );
-    let err = register_font("Disagreeing Segments", FontSource::bytes(&font)).unwrap_err();
-    assert!(
-        matches!(&err, FontError::Unsupported { reason } if reason.contains("U+0042")),
-        "{err:?}"
-    );
-    assert!(!is_registered(FamilyId::new("Disagreeing Segments")));
-}
-
-/// Beside an ambiguous format 4, another usable Unicode subtable (a format
-/// 12, or a format 4 without overlaps) is the one read.
-#[test]
-fn another_unicode_subtable_is_read_before_an_ambiguous_one() {
-    let ambiguous = cmap4_subtable(
-        &[
-            ('A' as u16, 'B' as u16, delta('A', GLYPH_W), 0),
-            ('B' as u16, 'B' as u16, delta('B', GLYPH_I), 0),
-        ],
-        &[],
-    );
-    let clean4 = cmap4_subtable(&[('A' as u16, 'B' as u16, delta('A', GLYPH_M), 0)], &[]);
-    let clean12 = cmap12_subtable(&[('A' as u32, 'B' as u32, u32::from(GLYPH_M))]);
-    for clean in [(3, 1, clean4), (3, 10, clean12)] {
-        let font = with_cmap(REGULAR, &[(0, 3, ambiguous.clone()), clean]);
-        let face = parse(&font);
-        assert_eq!(face.glyphs.glyph('A'), Some(GLYPH_M));
-        assert_eq!(face.glyphs.glyph('B'), Some(GLYPH_M + 1));
+    for (name, sub, at) in [
+        // Disagreeing on B.
+        (
+            "Disagreeing",
+            overlapping(('A', 'B', d), ('B', 'B', delta('B', GLYPH_I))),
+            "U+0042",
+        ),
+        // Agreeing on B, at one delta.
+        (
+            "Agreeing",
+            overlapping(('A', 'B', d), ('B', 'C', d)),
+            "U+0042",
+        ),
+        // Agreeing on B, but A is the later segment's only: the
+        // platforms do not agree on A.
+        (
+            "Reaching Left",
+            overlapping(('B', 'B', delta('B', GLYPH_W)), ('A', 'C', d)),
+            "U+0042",
+        ),
+    ] {
+        let font = with_cmap(REGULAR, &[(3, 1, sub)]);
+        let err = register_font(name, FontSource::bytes(&font)).unwrap_err();
+        assert!(
+            matches!(&err, FontError::Unsupported { reason } if reason.contains(at)),
+            "{name}: {err:?}"
+        );
+        assert!(!is_registered(FamilyId::new(name)));
     }
+}
+
+/// The subtable read is the platforms' choice: the first record in
+/// HarfBuzz's order, which Core Text and FreeType share, whatever other
+/// record names the same subtable, and never another because that one is
+/// overlapping or of a format not read here.
+#[test]
+fn the_cmap_read_is_the_one_the_platforms_choose() {
+    let narrow = cmap4_subtable(&[('A' as u16, 'B' as u16, delta('A', GLYPH_I), 0)], &[]);
+    let wide = cmap4_subtable(&[('A' as u16, 'B' as u16, delta('A', GLYPH_M), 0)], &[]);
+    // (0, 0) names the narrow one; (0, 1) and then (3, 1) the wide one,
+    // which (3, 1) ranks first.
+    let shared = with_shared_cmap(
+        REGULAR,
+        &[narrow.clone(), wide.clone()],
+        &[(0, 0, 0), (0, 1, 1), (3, 1, 1)],
+    );
+    assert_eq!(parse(&shared).glyphs.glyph('A'), Some(GLYPH_M));
+    // A format 12 comes before every format 4, overlapping or not.
+    let ambiguous = overlapping(
+        ('A', 'B', delta('A', GLYPH_W)),
+        ('B', 'B', delta('B', GLYPH_I)),
+    );
+    let full = cmap12_subtable(&[('A' as u32, 'B' as u32, u32::from(GLYPH_M))]);
+    let face = parse(&with_cmap(
+        REGULAR,
+        &[(3, 1, ambiguous.clone()), (3, 10, full)],
+    ));
+    assert_eq!(face.glyphs.glyph('A'), Some(GLYPH_M));
+    assert_eq!(face.glyphs.glyph('B'), Some(GLYPH_M + 1));
+    // A clean (0, 3) beside an overlapping (3, 1): the platforms read
+    // (3, 1), so the font is refused, not read by (0, 3).
+    let font = with_cmap(REGULAR, &[(0, 3, narrow.clone()), (3, 1, ambiguous)]);
+    assert!(matches!(
+        register_font("Clean Below Overlapping", FontSource::bytes(&font)),
+        Err(FontError::Unsupported { .. })
+    ));
+    // The chosen subtable in a format not read here is refused too, not
+    // passed over for a format 4.
+    // Format 6: length 12, language 0, first code A, one entry.
+    let mut format6 = vec![0, 6, 0, 12, 0, 0, 0, b'A', 0, 1];
+    format6.extend_from_slice(&GLYPH_W.to_be_bytes());
+    let font = with_cmap(REGULAR, &[(3, 1, format6), (0, 3, narrow)]);
+    assert!(matches!(
+        register_font("Format 6 First", FontSource::bytes(&font)),
+        Err(FontError::Unsupported { reason }) if reason.contains("format")
+    ));
 }
 
 /// A format 4 subtable is read within its own declared length, though the
@@ -771,7 +797,12 @@ fn a_covered_segment_with_glyph_indices_outside_the_subtable_is_refused() {
         ],
         &[],
     );
-    refused(&with_cmap(REGULAR, &[(3, 1, sub)]), "cmap");
+    let font = with_cmap(REGULAR, &[(3, 1, sub)]);
+    // Damage, not an overlap: the extent is checked first.
+    assert!(matches!(
+        register_font("Wild Covered Segment", FontSource::bytes(&font)),
+        Err(FontError::Malformed { reason }) if reason == "cmap"
+    ));
     // Segments out of order by end are damage too.
     let unsorted = cmap4_subtable(
         &[
