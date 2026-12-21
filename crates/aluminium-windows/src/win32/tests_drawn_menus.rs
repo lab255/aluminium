@@ -1364,8 +1364,8 @@ pub(super) fn classes() -> Vec<String> {
 }
 
 /// Every surface with a menu, in one app: each menu's presentation is what
-/// the innermost of the four overrides says. The bar's stay native for now
-/// (W6-M1's second part draws them), whatever they are sent as.
+/// the innermost of the four overrides says. The bar's menu is the bar's
+/// (it has none of its own): a drawn bar's is drawn, a native one's native.
 #[test]
 fn each_menu_is_drawn_or_native_as_the_overrides_say() {
     use std::sync::{Arc, Mutex};
@@ -1374,15 +1374,15 @@ fn each_menu_is_drawn_or_native_as_the_overrides_say() {
     const DRAWN: &str = "AluminiumMenu";
     const NATIVE: &str = "#32768";
     // The app's, the bar's, one menu's, the overflow's; what opens for the
-    // context and status menus, and for the overflow.
+    // context and status menus, for the overflow, and for the bar.
     let cases = [
-        (Auto, Auto, Auto, Auto, DRAWN, DRAWN),
-        (Native, Auto, Auto, Auto, NATIVE, NATIVE),
-        (Native, Drawn, Drawn, Drawn, DRAWN, DRAWN),
-        (Auto, Native, Native, Native, NATIVE, NATIVE),
-        (Auto, Auto, Native, Auto, NATIVE, DRAWN),
+        (Auto, Auto, Auto, Auto, DRAWN, DRAWN, DRAWN),
+        (Native, Auto, Auto, Auto, NATIVE, NATIVE, NATIVE),
+        (Native, Drawn, Drawn, Drawn, DRAWN, DRAWN, DRAWN),
+        (Auto, Native, Native, Native, NATIVE, NATIVE, NATIVE),
+        (Auto, Auto, Native, Auto, NATIVE, DRAWN, DRAWN),
     ];
-    for (of_app, of_bar, of_menu, of_overflow, menus, overflow) in cases {
+    for (of_app, of_bar, of_menu, of_overflow, menus, overflow, bar) in cases {
         let menu = move || {
             Menu::new("Menu")
                 .item(MenuItem::new("Open", || {}))
@@ -1447,13 +1447,24 @@ fn each_menu_is_drawn_or_native_as_the_overrides_say() {
         driver.pump(SETTLE);
         assert_eq!(take(), [overflow], "overflow, {case:?}");
 
-        watch();
-        // Chosen from: one Escape would leave the bar itself waiting for a
-        // key, with the menu gone.
-        super::driver::answer_context_menu(Some(vec!["New".into()]));
-        post_alt(&driver, 'f');
-        driver.pump(SETTLE * 2);
-        assert_eq!(take(), [NATIVE], "menu bar, {case:?}");
+        if bar == NATIVE {
+            watch();
+            // Chosen from: one Escape would leave the bar itself waiting
+            // for a key, with the menu gone.
+            super::driver::answer_context_menu(Some(vec!["New".into()]));
+            post_alt(&driver, 'f');
+            driver.pump(SETTLE * 2);
+            assert_eq!(take(), [NATIVE], "menu bar, {case:?}");
+        } else {
+            // A drawn menu needs no answer: it stays up, and goes with
+            // Escape (back to its title) and Escape (out of the bar).
+            post_alt(&driver, 'f');
+            driver.pump(SETTLE * 2);
+            assert_eq!(classes(), [DRAWN], "menu bar, {case:?}");
+            tap(&mut driver, VK_ESCAPE);
+            tap(&mut driver, VK_ESCAPE);
+            assert!(classes().is_empty(), "closed, {case:?}");
+        }
         assert!(driver.take_error().is_none());
     }
 }
@@ -1515,7 +1526,9 @@ fn a_native_bar_menu_and_a_drawn_menu_give_way_to_each_other() {
     let mut driver = start(app(log.clone()).menu_bar(move || {
         let l = l.clone();
         let new = MenuItem::new("New", move || l.borrow_mut().push("new".into()));
-        MenuBar::new().menu(Menu::new("File").item(new))
+        MenuBar::new()
+            .presentation(MenuPresentation::Native)
+            .menu(Menu::new("File").item(new))
     }));
     to_front(&mut driver);
     let _rescue = Rescue::start(&driver);

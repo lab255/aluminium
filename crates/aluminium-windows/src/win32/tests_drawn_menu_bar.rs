@@ -253,8 +253,9 @@ fn a_drawn_bar_opens_a_native_menu_under_its_title() {
         classes() == [DRAWN] && shown(d).len() == 1
     });
     assert_eq!(highlighted(&driver).as_deref(), Some("View"));
-    // And back with the pointer.
-    move_to(&mut driver, help);
+    // And back with the pointer (which is on Help still, from the click:
+    // it moves within it).
+    move_to(&mut driver, (help.0 + 3, help.1));
     until(&mut driver, "Help again", |_| classes() == [NATIVE]);
     move_to(&mut driver, view);
     until(&mut driver, "View again", |_| classes() == [DRAWN]);
