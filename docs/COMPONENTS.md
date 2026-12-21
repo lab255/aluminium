@@ -55,9 +55,34 @@ let form: View = Form::new()
 
 A **field** is a label, a control, optional help text, an optional error, and a required flag. `Field::toggle(label, signal)` is a field whose control is a switch. `.error(..)` takes a string, an `Option<String>` or a `Signal<Option<String>>` that the app's validation writes; `.error_with(|| ..)` derives it from a closure instead. The error shows in the danger colour while it is `Some` and not empty. `.required(true)` adds an asterisk to the visible label.
 
-**Accessibility.** The first control in a field's slot gets the field's label as its accessible name, and the error (while there is one) followed by the help text as its description. An `a11y_label` or `a11y_help` the app set on the control is kept. A `Dyn` or scoped view in the slot does not count as the control before it builds: in `[Dyn(status), TextInput]` the text field is labelled, and a control that only a deferred view builds is labelled when it does, unless a control known earlier already has the label. A deferred view that is disposed (hidden by `show`, rebuilt by `Dyn`) gives the label back to whatever replaces it. The label and help widgets are still in the tree, so screen readers that read in order find them. A required field marks its label with an asterisk and its control as required (`a11y_required`); the accessible name stays the label. The core sends `AccessibilityRequired`, but the native backends do not handle it yet (wave 4), so until then only the asterisk tells a user the field is required.
+**Accessibility.** The first control in a field's slot gets the field's label as its accessible name, and the subtitle, then the error (while there is one), then the help text as its description. An `a11y_label` or `a11y_help` the app set on the control is kept. A `Dyn` or scoped view in the slot does not count as the control before it builds: in `[Dyn(status), TextInput]` the text field is labelled, and a control that only a deferred view builds is labelled when it does, unless a control known earlier already has the label. A deferred view that is disposed (hidden by `show`, rebuilt by `Dyn`) gives the label back to whatever replaces it. The label and help widgets are still in the tree, so screen readers that read in order find them. A required field marks its label with an asterisk and its control as required (`a11y_required`); the accessible name stays the label. The core sends `AccessibilityRequired`, but the native backends do not handle it yet (wave 4), so until then only the asterisk tells a user the field is required.
 
 **`LabeledContent`** is a row that is not a field: a label beside a value, a status or a button. Its content is not labelled for assistive technology.
+
+**Icons and subtitles.** `Field`, `LabeledContent` and `NavigableRow` take an `icon` and a `subtitle`:
+
+```rust
+Section::new("Network")
+    .field(Field::toggle("Wi-Fi", wifi).icon(Icon::Globe).subtitle(network_name)) // Signal<String>
+    .row(NavigableRow::new("Bluetooth", open).icon(Icon::Link).subtitle("2 devices").value("On"))
+```
+
+A *subtitle* says what the row is, or its state now ("Connected to Home"); *help* says how to use the control ("Turn this off to save power"). A row may have both. The subtitle is a string or a signal, not shown while it is empty; the icon is a semantic `Icon`, its name, or a platform symbol, as a list row's.
+
+| Presenter | Icon | Subtitle |
+|---|---|---|
+| Grouped rows | At the leading inset, centred on the row | Under the label, above error and help |
+| Stacked labels | Before the label, on its first line | Under the label, above the control |
+| Label column | Before the label, inside the label column | Under the control, above error and help, so the label keeps its control's baseline |
+
+| Behaviour | Default | Override |
+|---|---|---|
+| Rows without an icon, in a grouped section where another row has one | Labels (and the separators) start after the icons, at one edge | `Section::icon_column(IconColumn::PerRow)`: each row on its own |
+| Icon colour | `SecondaryLabel` | `.icon_color(..)`, while the section is enabled; a disabled section draws every icon in `TertiaryLabel` |
+| Icon size | `LayoutMetrics::row_icon_size` | None: one size keeps the labels aligned |
+| Subtitle length | Two lines, then an ellipsis | `.subtitle_lines(n)`, `0` for every line |
+
+A checkbox row (`Field::checkbox`), whose control shows its own label, has its icon in the label's place and its subtitle under the control. The icon is decoration, hidden from assistive technology. A new subtitle updates the control's description and is not announced. A row using both costs two more widgets, and one using neither costs none; a change of presenter moves both without rebuilding the control.
 
 **Presentation.** The form's style comes from `FormProps::style`, which is `Automatic` by default. `Automatic` asks the idiom, for the form's context (`FormContext::Page` by default, or `Dialog`), as the owner's decision D5 sets out:
 
@@ -79,7 +104,7 @@ A **field** is a label, a control, optional help text, an optional error, and a 
 
 **Re-presentation.** A form is built once. What differs between presenters (the label beside or above the control, the row insets and dividers, the group surface's chrome) is shown, hidden or restyled reactively, so when the idiom changes (a theme switch, a `ThemeScope`) or the window crosses the width a label column needs, no control is rebuilt: each keeps its native widget, its value (bound to a signal or not, so an unsaved edit survives) and its keyboard focus. Each label, help text and error has a place in every presenter (the label column's cell, the grouped row's leading column, the line above the control); all but one are hidden. The label column's cells sit in a grid column that is empty, and so takes no width, in the other presenters; being only text, they are rebuilt when the idiom's label alignment changes. A theme change that keeps the presenter only moves frames.
 
-A `Field` or `LabeledContent` used on its own presents as a one-row form.
+A `Field`, `LabeledContent` or `NavigableRow` used on its own presents as a one-row form.
 
 **Edges and baselines.** Controls line up by their visible edges: a trailing value's text, or the unit after a number, ends at the row inset where a field's bezel does, and a stacked label's text and the help under a control start at the control's edge. A row's label meets the first line of text in its control, also when that is a baseline-aligned row of several (a number with its unit); a row that centres its contents, like a slider with its value, is centred with its label.
 
@@ -287,9 +312,10 @@ What WS-3 Phase B encodes for the bindings. `Bound<T>` is a value, or a signal t
 | Component | Props | Slots | Events |
 |---|---|---|---|
 | `Form` | `style: FormStyle`, `context: FormContext` | `sections` | |
-| `Section` | `title: Option<String>`, `footer: Option<String>` | `rows` | |
-| `Field` | `label: String`, `help: Option<String>`, `error: Bound<Option<String>>`, `required: bool` | `control` | |
-| `LabeledContent` | `label: String` | `content` | |
+| `Section` | `title: Option<String>`, `footer: Option<String>`, `icon_column: IconColumn`, `enabled: bool` | `rows` | |
+| `Field` | `label: String`, `help: Option<String>`, `error: Bound<Option<String>>`, `required: bool`, and the row props: `icon: Option<RowIcon>`, `icon_color: Option<Color>`, `subtitle: Option<Bound<String>>`, `subtitle_lines: u32` | `control` | |
+| `LabeledContent` | `label: String`, and the row props | `content` | |
+| `NavigableRow` | `label: String`, `value: Option<Bound<String>>`, and the row props | | `invoke` |
 | `Group` | `title: Option<String>`, `padding: Insets`, `spacing: Space` | `children` | |
 | `List<K>` | `label: Option<String>`, `items: Bound<Vec<ListItem<K>>>` (`key: K`, `row: { title, subtitle, icon, disabled, test_id }`), `selection: None \| Single(Signal<Option<K>>) \| Multiple(Signal<Vec<K>>)` | `empty`, `accessory` (per key) | `activate(keys)`, `context_menu(keys) -> Menu` |
 | `EmptyState` | `title`, `message`, `icon`, `action: Option<String>` | | `action` |
