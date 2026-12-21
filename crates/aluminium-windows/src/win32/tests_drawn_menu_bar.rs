@@ -305,11 +305,14 @@ fn a_native_menu_stays_native_in_more() {
     to_front(&mut driver);
     let _rescue = Rescue::start(&driver);
     focus(&mut driver, WidgetKind::TextInput);
-    let close_all = |driver: &mut Win32TestDriver| {
+    let close_all = |driver: &mut Win32TestDriver, after: &str| {
         tap(driver, VK_ESCAPE);
         tap(driver, VK_ESCAPE);
-        until(driver, "all closed", |d| {
-            classes().is_empty() && highlighted(d).is_none()
+        until(driver, &format!("no popup after {after}"), |_| {
+            classes().is_empty()
+        });
+        until(driver, &format!("out of bar mode after {after}"), |d| {
+            highlighted(d).is_none()
         });
     };
     assert!(
@@ -320,7 +323,7 @@ fn a_native_menu_stays_native_in_more() {
     until(&mut driver, "Help natively on the strip", |_| {
         classes() == [NATIVE]
     });
-    close_all(&mut driver);
+    close_all(&mut driver, "Help on the strip");
 
     set_width(&mut driver, 40);
     assert_eq!(titles(&driver), ["…"], "every title in \"…\"");
@@ -331,7 +334,7 @@ fn a_native_menu_stays_native_in_more() {
     let popup = area_of(super::driver::popup_menus()[0]);
     let more = area_of(strip(&driver).unwrap());
     assert!(popup.y >= more.y + more.h, "under the strip: {popup:?}");
-    close_all(&mut driver);
+    close_all(&mut driver, "Help from Alt+H in \"…\"");
 
     // "…" itself is drawn; Help's row in it opens Help natively.
     let more = title_at(&driver, "…");
@@ -342,7 +345,7 @@ fn a_native_menu_stays_native_in_more() {
     until(&mut driver, "Help natively from its row", |_| {
         classes() == [NATIVE]
     });
-    close_all(&mut driver);
+    close_all(&mut driver, "Help from its row");
     assert!(log.borrow().is_empty());
     assert!(driver.take_error().is_none());
 }
@@ -627,7 +630,9 @@ fn the_titles_follow_the_themes_text_size() {
             .theme(ThemeSource::computed(move || {
                 let mut theme = Theme::fluent();
                 if big.get() {
-                    theme.type_scale.body.size *= 2.0;
+                    // Not scaled back to the platform's body size.
+                    theme.type_scale.relative_to_platform_body = false;
+                    theme.type_scale.body.size = 28.0;
                 }
                 theme
             }))
@@ -939,11 +944,12 @@ fn a_modal_surface_closes_the_open_menu_and_keeps_the_strip_from_input() {
                     // As an app's timer would: the modal comes on its own.
                     aluminium_core::interval(20, move || {
                         if a.replace(false) {
+                            // Nothing in it takes the focus: the menu ends
+                            // because the modal came, not by a focus change.
                             let _ = show_modal_overlay(OverlayPlacement::Center, || {
                                 Column::new()
                                     .padding(16.0)
-                                    .child(TextInput::new().a11y_label("Dialog field"))
-                                    .child(Button::new("OK"))
+                                    .child(Text::new("Please wait"))
                                     .into()
                             });
                         }
@@ -968,6 +974,7 @@ fn a_modal_surface_closes_the_open_menu_and_keeps_the_strip_from_input() {
         super::command_bar::blocked(&shared, W) && shown(d).is_empty()
     });
     assert_eq!(highlighted(&driver), None, "out of bar mode");
+    raised();
     // Return, which the menu would have taken for New, is the modal's.
     tap(&mut driver, VK_RETURN);
     // Alt and a letter, F10, a press on a title, UI Automation.
@@ -986,6 +993,11 @@ fn a_modal_surface_closes_the_open_menu_and_keeps_the_strip_from_input() {
     );
     driver.run_for(SETTLE);
     assert!(shown(&driver).is_empty());
+    // Not even for a moment: bar mode never started under the modal.
+    assert!(
+        raised().iter().all(|(_, what)| *what != "MenuModeStart"),
+        "bar mode under the modal"
+    );
     assert!(
         log.borrow().is_empty(),
         "nothing chosen: {:?}",
