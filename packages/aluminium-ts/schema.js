@@ -1321,7 +1321,7 @@ export const schema = {
     },
     {
       "builder": "components::content::Form",
-      "doc": "A form of sections of labelled fields, in the idiom's form style. Its `sections` slot takes `Section`s; a `Field` or `LabeledContent` there joins the last section.",
+      "doc": "A form of sections of labelled fields, in the idiom's form style. Its `sections` slot takes `Section`s; a `Field`, `LabeledContent` or `NavigableRow` there joins the last section.",
       "events": [],
       "name": "Form",
       "props": [
@@ -1362,7 +1362,7 @@ export const schema = {
     },
     {
       "builder": "components::content::Section",
-      "doc": "A form section: an optional title and footer around rows. Its `rows` slot takes `Field`s and `LabeledContent`s (any other node is a row without a label). Outside a `Form` it renders as a form of one section.",
+      "doc": "A form section: an optional title and footer around rows. Its `rows` slot takes `Field`s, `LabeledContent`s and `NavigableRow`s (any other node is a row without a label). Outside a `Form` it renders as a form of one section.",
       "events": [],
       "name": "Section",
       "props": [
@@ -1383,6 +1383,27 @@ export const schema = {
           "names": [],
           "stream": false,
           "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": "Automatic",
+          "doc": "Where grouped rows' labels start when only some rows have an icon: all after the icons, or each on its own.",
+          "name": "iconColumn",
+          "names": [
+            "Automatic",
+            "PerRow"
+          ],
+          "stream": false,
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": true,
+          "doc": "Whether the controls in the section's rows are enabled; while not, their labels are drawn disabled too.",
+          "name": "enabled",
+          "names": [],
+          "stream": false,
+          "type": "Bool"
         }
       ],
       "slots": [
@@ -1434,6 +1455,42 @@ export const schema = {
           "names": [],
           "stream": false,
           "type": "Bool"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "An icon beside the label, by its semantic name. Decoration: never read aloud.",
+          "name": "icon",
+          "names": [],
+          "stream": false,
+          "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The icon's colour (the secondary label's when unset).",
+          "name": "iconColor",
+          "names": [],
+          "stream": false,
+          "type": "Color"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "A line under the label saying what the row is or its state (none while empty); read first in the control's accessible description.",
+          "name": "subtitle",
+          "names": [],
+          "stream": false,
+          "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": 2,
+          "doc": "The most lines the subtitle shows, the rest cut with an ellipsis (0 for every line).",
+          "name": "subtitleLines",
+          "names": [],
+          "stream": false,
+          "type": "Int"
         }
       ],
       "slots": [
@@ -1458,6 +1515,42 @@ export const schema = {
           "names": [],
           "stream": false,
           "type": "Text"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "An icon beside the label, by its semantic name. Decoration: never read aloud.",
+          "name": "icon",
+          "names": [],
+          "stream": false,
+          "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The icon's colour (the secondary label's when unset).",
+          "name": "iconColor",
+          "names": [],
+          "stream": false,
+          "type": "Color"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "A line under the label saying what the row is or its state (none while empty); read first in the control's accessible description.",
+          "name": "subtitle",
+          "names": [],
+          "stream": false,
+          "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": 2,
+          "doc": "The most lines the subtitle shows, the rest cut with an ellipsis (0 for every line).",
+          "name": "subtitleLines",
+          "names": [],
+          "stream": false,
+          "type": "Int"
         }
       ],
       "slots": [
@@ -1467,6 +1560,72 @@ export const schema = {
         }
       ],
       "tag": 2064409553
+    },
+    {
+      "builder": "components::content::NavigableRow",
+      "doc": "A form row that opens something: its label, an optional value and a disclosure chevron. The whole row is one button; reports `Invoked` when it is pressed.",
+      "events": [
+        "Invoked"
+      ],
+      "name": "NavigableRow",
+      "props": [
+        {
+          "bound": false,
+          "default": "",
+          "doc": "The label, and the row's accessible name.",
+          "name": "label",
+          "names": [],
+          "stream": false,
+          "type": "Text"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "A value shown before the chevron.",
+          "name": "value",
+          "names": [],
+          "stream": false,
+          "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "An icon beside the label, by its semantic name. Decoration: never read aloud.",
+          "name": "icon",
+          "names": [],
+          "stream": false,
+          "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The icon's colour (the secondary label's when unset).",
+          "name": "iconColor",
+          "names": [],
+          "stream": false,
+          "type": "Color"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "A line under the label saying what the row is or its state (none while empty); read first in the control's accessible description.",
+          "name": "subtitle",
+          "names": [],
+          "stream": false,
+          "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": 2,
+          "doc": "The most lines the subtitle shows, the rest cut with an ellipsis (0 for every line).",
+          "name": "subtitleLines",
+          "names": [],
+          "stream": false,
+          "type": "Int"
+        }
+      ],
+      "slots": [],
+      "tag": 1597816314
     },
     {
       "builder": "components::content::Group",

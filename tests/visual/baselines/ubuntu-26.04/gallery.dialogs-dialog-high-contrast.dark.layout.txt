@@ -61,13 +61,13 @@ window 1 "Dialogs" 960x640
   Surface #216 [0,0 960x640]
   Surface #217 [0,0 960x640]
     Surface #218 [0,0 960x640]
-    Surface #219 [387,222 187x196] focused
-      Label #220 "New Project" [24,24 139x16]
-      Surface #221 [24,64 139x50]
+    Surface #219 [369,222 222x196] focused
+      Label #220 "New Project" [24,24 174x16]
+      Surface #221 [24,64 174x50]
       Surface #222 [24,64 0x0] hidden
       Label #223 "Name" [24,64 0x0] hidden
       Label #224 "Name" [38,64 0x0] hidden
       Label #225 "Name" [36,81 41x16]
-      TextInput #226 "" [95,72 54x34]
-      Button #227 "Cancel" [24,138 68x34]
-      Button #228 "Create" [98,138 65x34]
+      TextInput #226 "" [113,72 71x34]
+      Button #227 "Cancel" [59,138 68x34]
+      Button #228 "Create" [133,138 65x34]

@@ -2,8 +2,8 @@
 
 use super::{children, length, pick};
 use crate::components::content::{
-    Banner, Bound, EmptyState, Field, Form, FormRow, Group, LabeledContent, List, ListItem,
-    ListRowProps, ProgressView, Section, Severity,
+    Banner, Bound, EmptyState, Field, Form, FormRow, Group, IconColumn, LabeledContent, List,
+    ListItem, ListRowProps, NavigableRow, ProgressView, Section, Severity,
 };
 use crate::reactive::{effect, signal, untrack};
 use crate::theme::{FormContext, FormStyle};
@@ -20,8 +20,8 @@ pub(crate) static FORM: CompositeSpec =
     CompositeSpec::new("Form", "components::content::Form", |c| form(c).into())
         .doc(
             "A form of sections of labelled fields, in the idiom's form style. Its \
-             `sections` slot takes `Section`s; a `Field` or `LabeledContent` there \
-             joins the last section.",
+             `sections` slot takes `Section`s; a `Field`, `LabeledContent` or \
+             `NavigableRow` there joins the last section.",
         )
         .props(&[
             PropSpec::choice(
@@ -71,12 +71,25 @@ pub(crate) static SECTION: CompositeSpec =
     })
     .doc(
         "A form section: an optional title and footer around rows. Its `rows` slot \
-         takes `Field`s and `LabeledContent`s (any other node is a row without a \
-         label). Outside a `Form` it renders as a form of one section.",
+         takes `Field`s, `LabeledContent`s and `NavigableRow`s (any other node is a \
+         row without a label). Outside a `Form` it renders as a form of one section.",
     )
     .props(&[
         PropSpec::opt_text("title", "The section's title."),
         PropSpec::opt_text("footer", "Text under the section."),
+        PropSpec::choice(
+            "iconColumn",
+            &["Automatic", "PerRow"],
+            "Automatic",
+            "Where grouped rows' labels start when only some rows have an icon: all \
+             after the icons, or each on its own.",
+        ),
+        PropSpec::flag(
+            "enabled",
+            true,
+            "Whether the controls in the section's rows are enabled; while not, \
+             their labels are drawn disabled too.",
+        ),
     ])
     .slots(&[SlotSpec::new("rows", "The section's rows, in order.")]);
 
@@ -88,6 +101,19 @@ fn section(c: &Composite) -> Section {
     if let Some(footer) = c.opt_text("footer") {
         section = section.footer(footer);
     }
+    section = section.icon_column(pick(
+        c,
+        "iconColumn",
+        &[
+            ("Automatic", IconColumn::Automatic),
+            ("PerRow", IconColumn::PerRow),
+        ],
+    ));
+    // Set only while it is off, as an app that never disables a section
+    // leaves it.
+    if !c.flag("enabled") {
+        section = section.enabled(false);
+    }
     for child in c.slot("rows") {
         section = section.row(row(child, c));
     }
@@ -95,7 +121,7 @@ fn section(c: &Composite) -> Section {
 }
 
 /// A form row from a slot child of `holder` (a section, or the form): a
-/// `Field` or `LabeledContent` composite as itself, anything else as
+/// `Field`, `LabeledContent` or `NavigableRow` composite as itself, anything else as
 /// unlabelled content in the holder's theme.
 fn row(child: SlotChild, holder: &Composite) -> FormRow {
     if let Some(field) = child.as_kind(&FIELD) {
@@ -104,12 +130,59 @@ fn row(child: SlotChild, holder: &Composite) -> FormRow {
     if let Some(content) = child.as_kind(&LABELED_CONTENT) {
         return labeled_content(&content).into();
     }
+    if let Some(row) = child.as_kind(&NAVIGABLE_ROW) {
+        return navigable_row(&row).into();
+    }
     let (child, holder) = (Rc::new(child), holder.clone());
     LabeledContent::new("", move || {
         let child = child.clone();
         holder.in_own_theme(move || child.view())
     })
     .into()
+}
+
+// What every row type shows beside its label.
+const ROW_ICON: PropSpec = PropSpec::opt_text(
+    "icon",
+    "An icon beside the label, by its semantic name. Decoration: never read aloud.",
+);
+const ROW_ICON_COLOR: PropSpec = PropSpec::color(
+    "iconColor",
+    "The icon's colour (the secondary label's when unset).",
+);
+const ROW_SUBTITLE: PropSpec = PropSpec::opt_text(
+    "subtitle",
+    "A line under the label saying what the row is or its state (none while empty); \
+     read first in the control's accessible description.",
+);
+const ROW_SUBTITLE_LINES: PropSpec = PropSpec::new(
+    "subtitleLines",
+    PropType::Int,
+    PropDefault::Int(2),
+    "The most lines the subtitle shows, the rest cut with an ellipsis (0 for every line).",
+);
+
+/// `row` with the shared row props of `c`.
+macro_rules! row_details {
+    ($row:expr, $c:expr) => {{
+        let (mut row, c) = ($row, $c);
+        if let Some(icon) = c.opt_text("icon") {
+            row = row.icon(icon);
+        }
+        if let Some(color) = c.color("iconColor") {
+            row = row.icon_color(color);
+        }
+        if let Some(subtitle) = c.opt_text("subtitle") {
+            row = row.subtitle(subtitle);
+        }
+        // Not a count: the default.
+        if let Value::Int(n) = c.value("subtitleLines") {
+            if let Ok(lines) = u32::try_from(n) {
+                row = row.subtitle_lines(lines);
+            }
+        }
+        row
+    }};
 }
 
 pub(crate) static FIELD: CompositeSpec =
@@ -127,6 +200,10 @@ pub(crate) static FIELD: CompositeSpec =
             ),
             PropSpec::opt_text("error", "An error, shown in the danger colour while set."),
             PropSpec::flag("required", false, "Mark the label with an asterisk."),
+            ROW_ICON,
+            ROW_ICON_COLOR,
+            ROW_SUBTITLE,
+            ROW_SUBTITLE_LINES,
         ])
         .slots(&[SlotSpec::new("control", "The field's control.")]);
 
@@ -147,7 +224,7 @@ fn field(c: &Composite) -> Field {
     if let Some(error) = c.opt_text("error") {
         field = field.error(error);
     }
-    field
+    row_details!(field, c)
 }
 
 pub(crate) static LABELED_CONTENT: CompositeSpec = CompositeSpec::new(
@@ -156,19 +233,53 @@ pub(crate) static LABELED_CONTENT: CompositeSpec = CompositeSpec::new(
     |c| labeled_content(c).into(),
 )
 .doc("A label beside or above read-only content: a form row that is not a field.")
-.props(&[PropSpec::text("label", "The label.")])
+.props(&[
+    PropSpec::text("label", "The label."),
+    ROW_ICON,
+    ROW_ICON_COLOR,
+    ROW_SUBTITLE,
+    ROW_SUBTITLE_LINES,
+])
 .slots(&[SlotSpec::new("content", "The labelled content.")]);
 
 fn labeled_content(c: &Composite) -> LabeledContent {
     let content = c.first("content").map(Rc::new);
     let c2 = c.clone();
-    LabeledContent::new(c.text("label"), move || match &content {
+    let row = LabeledContent::new(c.text("label"), move || match &content {
         Some(child) => {
             let child = child.clone();
             c2.in_own_theme(move || child.view())
         }
         None => Column::new().into(),
+    });
+    row_details!(row, c)
+}
+
+pub(crate) static NAVIGABLE_ROW: CompositeSpec =
+    CompositeSpec::new("NavigableRow", "components::content::NavigableRow", |c| {
+        navigable_row(c).into()
     })
+    .doc(
+        "A form row that opens something: its label, an optional value and a \
+         disclosure chevron. The whole row is one button; reports `Invoked` when it \
+         is pressed.",
+    )
+    .props(&[
+        PropSpec::text("label", "The label, and the row's accessible name."),
+        PropSpec::opt_text("value", "A value shown before the chevron."),
+        ROW_ICON,
+        ROW_ICON_COLOR,
+        ROW_SUBTITLE,
+        ROW_SUBTITLE_LINES,
+    ])
+    .events(&["Invoked"]);
+
+fn navigable_row(c: &Composite) -> NavigableRow {
+    let mut row = NavigableRow::new(c.text("label"), c.emitter(NodeEventKind::Invoked));
+    if let Some(value) = c.opt_text("value") {
+        row = row.value(value);
+    }
+    row_details!(row, c)
 }
 
 // --- Group --------------------------------------------------------------------

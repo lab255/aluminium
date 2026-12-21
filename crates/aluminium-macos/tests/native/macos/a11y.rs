@@ -33,6 +33,10 @@ pub const TESTS: &[(&str, fn())] = &[
         "a11y::a_list_rows_subtitle_is_read_with_its_title",
         a_list_rows_subtitle_is_read_with_its_title,
     ),
+    (
+        "a11y::a_form_rows_icon_is_not_read",
+        a_form_rows_icon_is_not_read,
+    ),
 ];
 
 /// The gallery as `main` runs it, in the light appearance so the tree
@@ -233,4 +237,26 @@ fn a_list_rows_subtitle_is_read_with_its_title() {
         actual, expected,
         "\n--- native ---\n{actual}\n--- headless ---\n{expected}"
     );
+}
+
+/// A form row's icon is decoration: AppKit reports the row's label and
+/// subtitle, and no image.
+fn a_form_rows_icon_is_not_read() {
+    let app = App::new().window(Window::new("Form", || {
+        Form::new()
+            .field(
+                Field::new("Name", TextInput::new)
+                    .icon(Icon::User)
+                    .subtitle("Public name"),
+            )
+            .into()
+    }));
+    let mut native = driver(app);
+    native.pump(SETTLE);
+    let tree = native.a11y_tree();
+    assert!(
+        tree.contains("Name") && tree.contains("Public name"),
+        "{tree}"
+    );
+    assert!(!tree.contains("image"), "{tree}");
 }

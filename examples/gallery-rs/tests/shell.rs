@@ -133,6 +133,32 @@ fn the_appearance_commands_force_the_window_appearance() {
     }
 }
 
+/// Show Form Rows opens the Forms page on its icon and subtitle rows and,
+/// chosen again, puts the form styles back; the other pages ignore it.
+#[test]
+fn the_form_rows_command_swaps_the_forms_page() {
+    let mut ui = mount();
+    let checked = |ui: &aluminium::headless::HeadlessUi| {
+        ui.menu_item(&["View", "Show Form Rows"])
+            .and_then(|i| i.checked)
+    };
+    assert_eq!(checked(&ui), Some(false));
+    ui.choose_menu_item(&["View", "Show Form Rows"])
+        .expect("the command");
+    assert_eq!(checked(&ui), Some(true));
+    assert!(ui.find_by_test_id("nav.forms").is_some());
+    assert!(ui.has_text("Icons and subtitles"));
+    assert!(!ui.has_text("Validation"));
+    go(&mut ui, Destination::Lists);
+    assert!(!ui.has_text("Icons and subtitles"));
+    go(&mut ui, Destination::Forms);
+    ui.choose_menu_item(&["View", "Show Form Rows"])
+        .expect("the command");
+    assert_eq!(checked(&ui), Some(false));
+    assert!(ui.has_text("Validation"));
+    assert!(!ui.has_text("Icons and subtitles"));
+}
+
 /// The overlay's bands are clear while it is off and tinted while it is
 /// on (each band's background: a fully transparent band passed when only
 /// the frames and the legend were checked), and keep their space.
