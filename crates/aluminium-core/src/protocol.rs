@@ -3046,7 +3046,7 @@ impl TextMeasurer for HeuristicMeasurer {
 
 /// The [`HeuristicMeasurer`] for Windows: text in a registered family
 /// measures as GDI draws it at 100% scale, in the family's static faces
-/// (tabular figures in its tabular static), with whole-pixel advances, no
+/// (tabular figures in its tabular static), with whole-pixel advances and
 /// kerning, and lines of the font's Windows metrics (`usWinAscent` +
 /// `usWinDescent`). Everything else measures as the [`HeuristicMeasurer`]
 /// has it. `HeadlessUi::with_metrics` installs it for metrics whose

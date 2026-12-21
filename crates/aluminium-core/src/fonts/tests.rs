@@ -995,20 +995,19 @@ fn windows_measures_registered_families_as_gdi_draws_them() {
     let id = family_with("Gdi Sans", &[REGULAR, BOLD, VARIABLE, TNUM]);
     let style = |size: f32| TextStyle::new(size).family(FontFamily::Named(id));
     let gdi = GdiHeuristicMeasurer;
-    // Measured on Windows: whole-pixel advances, no kerning; lines of
-    // round(1.15 em) + round(0.45 em).
-    assert_eq!(
-        gdi.measure("AVATAR Toyota WAVE", &style(11.0), None).width,
-        113.0
-    );
+    // Measured on Windows: advances and kerning in whole pixels each; no
+    // kerning in a font without `GSUB`; lines of round(1.15 em) +
+    // round(0.45 em).
+    let unshaped = without(REGULAR, b"GSUB");
+    let unshaped = FontFamily::Named(family_with("Gdi Unshaped Sans", &[&unshaped]));
+    let width = |measurer: &dyn TextMeasurer, family| {
+        let style = TextStyle::new(11.0).family(family);
+        measurer.measure("AVATAR Toyota WAVE", &style, None).width
+    };
+    assert_eq!(width(&gdi, FontFamily::Named(id)), 107.0);
+    assert_eq!(width(&gdi, unshaped), 113.0);
     let static_only = FontFamily::Named(family_with("Gdi Static Sans", &[REGULAR]));
-    let kerned = TextStyle::new(11.0).family(static_only);
-    assert_eq!(
-        HeuristicMeasurer
-            .measure("AVATAR Toyota WAVE", &kerned, None)
-            .width,
-        109.0
-    );
+    assert_eq!(width(&HeuristicMeasurer, static_only), 109.0);
     for (size, line) in [(11.0, 18.0), (13.0, 21.0), (14.0, 22.0)] {
         assert_eq!(gdi.measure("Typable", &style(size), None).height, line);
         let metrics = gdi.font_metrics(&style(size));

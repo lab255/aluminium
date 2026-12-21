@@ -134,14 +134,14 @@ read the same file, and add up what the platform's text stack does:
 | Measurer | Stands in for | Advances | Kerning | Line height |
 |---|---|---|---|---|
 | `HeuristicMeasurer` | Core Text, Pango | the instance's own, at the text's weight and optical size (`HVAR`, else `gvar`); `tnum` for tabular figures | GPOS pairs, with their variations | `hhea`, or `OS/2` typographic metrics when the face asks for them |
-| `GdiHeuristicMeasurer` | GDI at 100% scale | a static face's, each rounded to whole pixels; the tabular static for tabular figures | none: GDI does not kern | `OS/2` Windows metrics, ascent and descent each rounded |
+| `GdiHeuristicMeasurer` | GDI at 100% scale | a static face's, each rounded to whole pixels; the tabular static for tabular figures | GPOS pairs, each rounded to whole pixels; none for a font without a `GSUB` table, which GDI does not shape | `OS/2` Windows metrics, ascent and descent each rounded |
 
 `HeadlessUi::with_metrics` uses the second when the metrics' platform is
 Windows; `HeadlessUi::new` and the default metrics use the first on every
-host. Each agrees with its native measurers within 1 pt or 1% in width
-(tested at 11, 13, 17 and 28 pt, static weights, and the variable font at
-100, 400, 600 and 900), and in height within 1 pt (macOS, GTK) or exactly
-(Windows).
+host. The first agrees with Core Text and Pango within 1 pt or 1% in width and
+1 pt in height; the second with GDI within 1 pt in width, and exactly in
+height (tested at 11, 13, 17 and 28 pt, static weights, and the variable
+font at 100, 400, 600 and 900).
 
 ## Backends
 
@@ -164,8 +164,8 @@ only. So on Windows:
 * Tabular figures select the family's tabular static (a face whose name has
   the word "Tnum", or one registered with `figures(Figures::Tabular)`).
   Without one, digits stay proportional.
-* There is no pair kerning, and advances are whole pixels, as in all text
-  GDI draws.
+* Advances and kerning are whole pixels, as in all text GDI draws, and a
+  font needs a `GSUB` table to be kerned at all.
 * GDI's line height comes from the face's Windows metrics
   (`usWinAscent + usWinDescent`), not its typographic ones. The interim
   Typable build's Windows metrics are taller than its typographic line

@@ -328,6 +328,9 @@ pub(crate) struct Face {
     /// coordinates; empty without the table.
     pub axis_maps: Vec<Vec<(f32, f32)>>,
     pub metrics: VMetrics,
+    /// Whether there is a `GSUB` table, without which GDI does not shape
+    /// text in the font, nor so kern it.
+    pub has_substitutions: bool,
     pub glyphs: Glyphs,
 }
 
@@ -504,6 +507,7 @@ pub(crate) fn parse(data: &[u8]) -> Parsed<Face> {
         axes,
         axis_maps,
         metrics,
+        has_substitutions: table(b"GSUB", "GSUB").is_some(),
         glyphs,
     })
 }

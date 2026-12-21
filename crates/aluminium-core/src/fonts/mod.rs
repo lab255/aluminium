@@ -277,8 +277,9 @@ pub(crate) enum TextStack {
     /// Core Text and Pango: any instance of a variable face, `tnum`, pair
     /// kerning, fractional advances, the typographic line.
     Shaping,
-    /// GDI at 100% scale: static instances, no OpenType features and no
-    /// kerning, whole-pixel advances and line metrics, the Windows line.
+    /// GDI at 100% scale: static instances, no OpenType features to turn
+    /// on, advances, kerning and line metrics each in whole pixels, the
+    /// Windows line.
     Gdi,
 }
 
@@ -457,15 +458,24 @@ impl FontFace {
         let upem = f32::from(self.face.metrics.units_per_em);
         let fallback = style.size * FALLBACK_ADVANCE;
         if stack == TextStack::Gdi {
-            // The em, and every advance, in whole pixels; GDI never kerns.
+            // The em, every advance and every pair's kerning in whole
+            // pixels.
             let scale = gdi_em(style.size) / upem;
-            return text
-                .chars()
-                .map(|c| match glyphs.glyph(c) {
+            let kerns = self.face.has_substitutions;
+            let mut width = 0.0;
+            let mut previous: Option<u16> = None;
+            for c in text.chars() {
+                let glyph = glyphs.glyph(c);
+                width += match glyph {
                     Some(g) => (f32::from(glyphs.advance(g)) * scale).round(),
                     None => fallback,
-                })
-                .sum();
+                };
+                if let (true, Some(p), Some(g)) = (kerns, previous, glyph) {
+                    width += (glyphs.kerning_at(p, g, &[]) * scale).round();
+                }
+                previous = glyph;
+            }
+            return width;
         }
         let tabular = style.figures == Figures::Tabular;
         let scale = style.size / upem;

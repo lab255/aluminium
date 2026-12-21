@@ -241,9 +241,9 @@ fn a_registered_family_draws_in_its_static_faces() {
 }
 
 /// The headless measurer for Windows adds up what GDI does: static faces
-/// (a variable one at its default), whole-pixel advances without kerning,
-/// lines of the Windows metrics. So they agree to the pixel or two that
-/// hinting moves, in height exactly.
+/// (a variable one at its default), advances and kerning each in whole
+/// pixels, lines of the Windows metrics. A font without `GSUB` is not
+/// kerned: GDI has Uniscribe shape only a font with layout tables.
 #[test]
 fn headless_and_gdi_agree_on_a_registered_family() {
     let _serial = serial();
@@ -251,7 +251,15 @@ fn headless_and_gdi_agree_on_a_registered_family() {
     let variable = register_font("Typable Win Variable", FontSource::bytes(VARIABLE)).unwrap();
     let gdi = measurer();
     let mut apart = Vec::new();
+    let mut unshaped = REGULAR.to_vec();
+    let gsub = unshaped
+        .windows(4)
+        .position(|tag| tag == b"GSUB")
+        .expect("a GSUB table");
+    unshaped[gsub..gsub + 4].copy_from_slice(b"none");
+    let unshaped = register_font("Typable Win Unshaped", FontSource::bytes(unshaped)).unwrap();
     for (family, weights) in [
+        (FontFamily::Named(unshaped), &[400][..]),
         (statics, &[400, 500, 600, 700, 900][..]),
         (FontFamily::Named(variable), &[100, 400, 600, 900][..]),
     ] {
@@ -273,7 +281,7 @@ fn headless_and_gdi_agree_on_a_registered_family() {
                         "{text:?} at {size}, weight {weight}: headless {headless:?}, GDI {native:?}"
                     );
                     assert_eq!(headless.height, native.height, "{what}");
-                    if off > 1.0f32.max(native.width * 0.01) {
+                    if off > 1.0 {
                         apart.push(format!("{what}\n  {}", by_character(text, &style, &gdi)));
                     }
                 }
