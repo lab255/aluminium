@@ -256,6 +256,15 @@ define_class!(
             }
         }
 
+        // The clip view of a scroll view moved or changed size
+        // (`row_step.rs`).
+        #[unsafe(method(aluClipChanged:))]
+        fn alu_clip_changed(&self, _notification: &NSNotification) {
+            if let Some(shared) = self.ivars().shared.upgrade() {
+                shared.run_row_step_outside_batch();
+            }
+        }
+
         // Any menu of the process came on screen, or closed
         // (`menu_tracking.rs`).
         #[unsafe(method(aluMenuOpened:))]

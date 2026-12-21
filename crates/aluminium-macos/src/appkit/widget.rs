@@ -282,6 +282,10 @@ impl Shared {
             }
         };
 
+        if let NativeWidget::Scroll { scroll, .. } = &widget {
+            super::row_step::observe_clip(&delegate, scroll);
+        }
+
         let mut entry = WidgetEntry {
             kind,
             widget,

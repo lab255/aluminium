@@ -64,8 +64,8 @@ mod native {
     type CaseFn = fn() -> Result<(), String>;
     pub const CASES: &[(&str, CaseFn)] = &[
         (
-            "the_row_step_runs_after_layout_and_before_the_first_paint",
-            row_step::runs_after_layout_and_before_the_first_paint,
+            "the_row_step_runs_after_layout_and_before_every_native_paint",
+            row_step::runs_before_every_native_paint,
         ),
         (
             "the_ids_agree_where_the_platform_adds_a_widget",
@@ -544,127 +544,283 @@ mod native {
     }
 
     /// The row step's dispatcher (`WAVE6.md` §2.1, `rows/step.rs`), empty
-    /// until a backend's tables land, runs at the backend's point: after
-    /// the first layout and before the first paint. A request made while it
-    /// runs is recorded and starts no second run. The probe reads the
-    /// platform's own state from inside the run.
+    /// until a backend's tables land, runs at the backend's points: on the
+    /// first show, a native scroll (the wheel and the scroller) and a
+    /// resize, each time after layout and before the paint that shows it. A
+    /// request made while it runs is recorded and starts no second run.
+    ///
+    /// The test keeps one log of the runs (the core's probe) and the paints
+    /// (the platform's own signal), each with what the platform's views said
+    /// at that moment.
     mod row_step {
+        use super::platform_driver::{resize, settle};
         use aluminium_core::prelude::*;
+        use aluminium_core::protocol::WindowId;
+        use aluminium_testkit::TestDriverExt;
         use std::cell::RefCell;
-        use std::rc::Rc;
 
         const TITLE: &str = "Row step";
+        /// The text that scrolls.
+        const MARK: &str = "Marker";
+        const MAIN: WindowId = WindowId(1);
 
-        /// What the probe saw at a run.
-        #[derive(Clone, Copy, Debug, Default)]
-        struct Seen {
-            /// The window exists natively, with its content laid out (a
-            /// child with a non-empty frame).
-            laid_out: bool,
-            /// The platform has painted it (or shows it, where showing
-            /// paints).
-            painted: bool,
-            /// What a request made from inside the run returned.
-            nested: Option<bool>,
+        /// The platform's views, in its own units.
+        #[derive(Clone, Copy, Debug, Default, PartialEq)]
+        struct Now {
+            /// The size of the window's content, zero before layout.
+            size: (i32, i32),
+            /// How far the content has scrolled.
+            offset: i32,
         }
 
-        pub fn runs_after_layout_and_before_the_first_paint() -> Result<(), String> {
-            let seen: Rc<RefCell<Vec<Seen>>> = Rc::default();
-            platform::watch_paints()?;
-            let log = seen.clone();
-            aluminium_core::rows::step::set_probe(Some(Box::new(
-                move |step: &aluminium_core::rows::RowStep| {
-                    let (laid_out, painted) = platform::state();
-                    let mut entry = Seen {
-                        laid_out,
-                        painted,
-                        nested: None,
-                    };
-                    if laid_out && log.borrow().iter().all(|s| !s.laid_out) {
-                        entry.nested = Some(step.run());
-                    }
-                    log.borrow_mut().push(entry);
-                },
-            )));
-            let app = App::new().window(
-                Window::new(TITLE, || {
-                    Column::new()
-                        .padding(16.0)
-                        .child(Text::new("Rows go here"))
-                        .into()
-                })
-                .size(320.0, 200.0),
-            );
-            let launched = aluminium_testkit::native::launch(app);
-            aluminium_core::rows::step::set_probe(None);
-            let driver = launched?;
-            let step = driver.driver.core().row_step();
-            let seen = seen.borrow();
-            let first = seen
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Entry {
+            Run(Now),
+            Paint(Now),
+        }
+
+        thread_local! {
+            static LOG: RefCell<Vec<Entry>> = const { RefCell::new(Vec::new()) };
+        }
+
+        fn log(entry: Entry) {
+            LOG.with(|l| l.borrow_mut().push(entry));
+        }
+
+        fn entries(from: usize) -> Vec<Entry> {
+            LOG.with(|l| l.borrow()[from..].to_vec())
+        }
+
+        fn runs(entries: &[Entry]) -> usize {
+            let run = |e: &&Entry| matches!(e, Entry::Run(_));
+            entries.iter().filter(run).count()
+        }
+
+        /// The first paint in `entries` that `shows` came after a run that
+        /// saw the same.
+        fn ran_before_the_paint(
+            what: &str,
+            entries: &[Entry],
+            shows: impl Fn(&Now) -> bool,
+        ) -> Result<(), String> {
+            let brief: Vec<_> = entries.iter().take(40).collect();
+            let paint = entries
                 .iter()
-                .position(|s| s.laid_out)
-                .ok_or_else(|| format!("no run saw the window laid out: {seen:?}"))?;
-            let at = seen[first];
-            if at.painted {
+                .position(|e| matches!(e, Entry::Paint(now) if shows(now)))
+                .ok_or_else(|| format!("{what}: no paint shows it: {brief:?}"))?;
+            let Entry::Paint(now) = entries[paint] else {
+                unreachable!("found above");
+            };
+            if !entries[..paint].contains(&Entry::Run(now)) {
                 return Err(format!(
-                    "the first run after layout came after the first paint: {seen:?}"
-                ));
-            }
-            if at.nested != Some(false) {
-                return Err(format!(
-                    "a request made while the step ran started another run: {seen:?}"
-                ));
-            }
-            if step.recorded_requests() != 1 {
-                return Err(format!(
-                    "{} requests were recorded while it ran, not 1",
-                    step.recorded_requests()
-                ));
-            }
-            if step.runs() != seen.len() as u64 {
-                return Err(format!(
-                    "{} runs, {} seen by the probe: a run happened inside a run",
-                    step.runs(),
-                    seen.len()
+                    "{what}: painted at {now:?} with no run before it: {brief:?}"
                 ));
             }
             Ok(())
         }
 
+        pub fn runs_before_every_native_paint() -> Result<(), String> {
+            platform::watch_paints()?;
+            let mut nested = None;
+            let (sent, received) = std::sync::mpsc::channel();
+            aluminium_core::rows::step::set_probe(Some(Box::new(
+                move |step: &aluminium_core::rows::RowStep| {
+                    let now = platform::now();
+                    if now.size.0 > 0 && nested.is_none() {
+                        nested = Some(step.run());
+                        let _ = sent.send((nested, platform::shown()));
+                    }
+                    log(Entry::Run(now));
+                },
+            )));
+            let app = App::new().window(
+                Window::new(TITLE, || {
+                    let lines = (0..60).map(|i| Text::new(format!("Line {i}")).into());
+                    let rows = Column::new()
+                        .child(Text::new(MARK))
+                        .children(lines.collect::<Vec<View>>());
+                    Scroll::new(rows).grow().into()
+                })
+                .size(320.0, 200.0),
+            );
+            let launched = aluminium_testkit::native::launch(app);
+            let result = launched.and_then(|mut driver| {
+                settle(&mut driver);
+                let first = received
+                    .try_recv()
+                    .map_err(|_| "no run saw the window laid out")?;
+                if first != (Some(false), false) {
+                    return Err(format!(
+                        "the first run after layout, (what a run inside it returned, \
+                         whether the window was on screen): {first:?}"
+                    ));
+                }
+                drive(&mut driver)?;
+                let step = driver.driver.core().row_step();
+                if step.recorded_requests() != 1 {
+                    return Err(format!(
+                        "{} requests were recorded while it ran, not 1",
+                        step.recorded_requests()
+                    ));
+                }
+                let logged = runs(&entries(0));
+                if step.runs() != logged as u64 {
+                    return Err(format!(
+                        "{} runs, {logged} seen by the probe: a run happened inside a run",
+                        step.runs()
+                    ));
+                }
+                Ok(())
+            });
+            aluminium_core::rows::step::set_probe(None);
+            result
+        }
+
+        type Driver = aluminium_testkit::native::NativeDriver;
+
+        fn drive(driver: &mut Driver) -> Result<(), String> {
+            ran_before_the_paint("the first show", &entries(0), |now| now.size.0 > 0)?;
+            let mut change = |what: &str,
+                              act: &mut dyn FnMut(&mut Driver) -> Result<(), String>,
+                              part: fn(&Now) -> i32| {
+                let (from, before) = (entries(0).len(), platform::now());
+                act(driver).map_err(|e| format!("{what}: {e}"))?;
+                settle(driver);
+                let after = platform::now();
+                if part(&after) == part(&before) {
+                    return Err(format!("{what} changed nothing: {before:?}"));
+                }
+                ran_before_the_paint(what, &entries(from), |now| part(now) != part(&before))
+            };
+            change(
+                "the wheel",
+                &mut |d| d.wheel(MAIN, (100.0, 100.0), -2),
+                |now| now.offset,
+            )?;
+            change("the scroller", &mut |_| platform::scroller(), |now| {
+                now.offset
+            })?;
+            change("a resize", &mut |d| resize(d, MAIN, 380.0, 260.0), |now| {
+                now.size.1
+            })?;
+            platform::own_points()
+        }
+
         #[cfg(target_os = "macos")]
         mod platform {
+            use super::{entries, log, runs, Entry, Now};
+            use block2::RcBlock;
+            use objc2::rc::Retained;
             use objc2::MainThreadMarker;
-            use objc2_app_kit::NSApplication;
+            use objc2_app_kit::{NSApplication, NSScrollView, NSView, NSWindow};
+            use objc2_core_foundation::{
+                kCFRunLoopCommonModes, kCFRunLoopDefaultMode, CFRunLoop, CFRunLoopActivity,
+                CFRunLoopObserver,
+            };
+            use objc2_foundation::NSPoint;
 
-            /// AppKit paints a window when it shows it: a hidden window has
-            /// not been painted.
+            /// Core Animation commits, and with it AppKit draws, in an
+            /// observer of order 2,000,000 as the main loop is about to
+            /// wait: this one is right before it.
             pub fn watch_paints() -> Result<(), String> {
+                let paint = RcBlock::new(|_: *mut CFRunLoopObserver, _: CFRunLoopActivity| {
+                    if shown() {
+                        log(Entry::Paint(now()));
+                    }
+                });
+                // SAFETY: the observer copies the block, which only the main
+                // thread calls, and the mode is an immutable constant.
+                unsafe {
+                    let observer = CFRunLoopObserver::with_handler(
+                        None,
+                        CFRunLoopActivity::BeforeWaiting.0,
+                        true,
+                        1_999_999,
+                        Some(&paint),
+                    )
+                    .ok_or("no run-loop observer")?;
+                    let main = CFRunLoop::main().ok_or("no main run loop")?;
+                    main.add_observer(Some(&observer), kCFRunLoopCommonModes);
+                }
                 Ok(())
             }
 
-            pub fn state() -> (bool, bool) {
-                let Some(mtm) = MainThreadMarker::new() else {
-                    return (false, false);
+            fn window() -> Option<Retained<NSWindow>> {
+                let app = NSApplication::sharedApplication(MainThreadMarker::new()?);
+                let mut windows = app.windows().into_iter();
+                windows.find(|w| w.title().to_string() == super::TITLE)
+            }
+
+            fn scroll_in(view: &NSView) -> Option<Retained<NSScrollView>> {
+                view.subviews().into_iter().find_map(|v| {
+                    let inside = scroll_in(&v);
+                    v.downcast::<NSScrollView>().ok().or(inside)
+                })
+            }
+
+            fn scroll() -> Option<Retained<NSScrollView>> {
+                scroll_in(&*window()?.contentView()?)
+            }
+
+            pub fn shown() -> bool {
+                window().is_some_and(|w| w.isVisible())
+            }
+
+            pub fn now() -> Now {
+                let Some(scroll) = scroll() else {
+                    return Now::default();
                 };
-                let app = NSApplication::sharedApplication(mtm);
-                let mut found = (false, false);
-                for window in app.windows().iter() {
-                    if window.title().to_string() != super::TITLE {
-                        continue;
-                    }
-                    let laid_out = window.contentView().is_some_and(|view| {
-                        view.subviews()
-                            .iter()
-                            .any(|v| v.frame().size.width > 0.0 && v.frame().size.height > 0.0)
-                    });
-                    found = (found.0 || laid_out, found.1 || window.isVisible());
+                let (size, clip) = (scroll.frame().size, scroll.contentView().bounds());
+                Now {
+                    size: (size.width as i32, size.height as i32),
+                    offset: clip.origin.y as i32,
                 }
-                found
+            }
+
+            /// What a drag of the scroller's knob does.
+            pub fn scroller() -> Result<(), String> {
+                let scroll = scroll().ok_or("no scroll view")?;
+                let clip = scroll.contentView();
+                clip.scrollToPoint(NSPoint::new(0.0, clip.bounds().origin.y + 150.0));
+                scroll.reflectScrolledClipView(&clip);
+                Ok(())
+            }
+
+            /// Each of AppKit's points alone: the clip view's notifications,
+            /// before the loop turns, and the loop's observer, with no batch
+            /// and no scroll.
+            pub fn own_points() -> Result<(), String> {
+                let clip = scroll().ok_or("no scroll view")?.contentView();
+                let from = entries(0).len();
+                clip.scrollToPoint(NSPoint::new(0.0, clip.bounds().origin.y + 20.0));
+                if runs(&entries(from)) != 1 {
+                    return Err(format!(
+                        "a scrolled clip view ran the step {} times, not once",
+                        runs(&entries(from))
+                    ));
+                }
+                let from = entries(0).len();
+                let mut size = clip.frame().size;
+                size.height -= 10.0;
+                clip.setFrameSize(size);
+                if runs(&entries(from)) == 0 {
+                    return Err("a resized clip view did not run the step".into());
+                }
+                let from = entries(0).len();
+                // SAFETY: an immutable constant.
+                let mode = unsafe { kCFRunLoopDefaultMode };
+                CFRunLoop::run_in_mode(mode, 0.05, false);
+                let turn = entries(from);
+                if !matches!(turn.first(), Some(Entry::Run(_))) {
+                    return Err(format!("the loop drew before the step: {turn:?}"));
+                }
+                Ok(())
             }
         }
 
         #[cfg(target_os = "linux")]
         mod platform {
+            use super::{log, Entry, Now};
             use gtk4::prelude::*;
             use std::cell::Cell;
 
@@ -673,7 +829,7 @@ mod native {
             }
 
             /// GTK presents a window before it paints it: watch each new
-            /// window's surface for its first `render`.
+            /// window's surface for its `render`s.
             pub fn watch_paints() -> Result<(), String> {
                 gtk4::init().map_err(|e| e.to_string())?;
                 let toplevels = gtk4::Window::toplevels();
@@ -689,6 +845,7 @@ mod native {
                             if let Some(surface) = window.surface() {
                                 surface.connect_render(|_, _| {
                                     PAINTED.with(|p| p.set(true));
+                                    log(Entry::Paint(now()));
                                     false
                                 });
                             }
@@ -698,85 +855,235 @@ mod native {
                 Ok(())
             }
 
-            pub fn state() -> (bool, bool) {
-                let laid_out = gtk4::Window::list_toplevels().into_iter().any(|w| {
-                    w.downcast_ref::<gtk4::Window>().is_some_and(|w| {
-                        w.title().as_deref() == Some(super::TITLE)
-                            && w.child().is_some_and(|c| c.width() > 0 && c.height() > 0)
-                    })
-                });
-                (laid_out, PAINTED.with(Cell::get))
+            fn scroll_in(widget: &gtk4::Widget) -> Option<gtk4::ScrolledWindow> {
+                let mut child = widget.first_child();
+                while let Some(w) = child {
+                    child = w.next_sibling();
+                    let found = w.clone().downcast::<gtk4::ScrolledWindow>().ok();
+                    if let Some(scroll) = found.or_else(|| scroll_in(&w)) {
+                        return Some(scroll);
+                    }
+                }
+                None
+            }
+
+            fn scroll() -> Option<gtk4::ScrolledWindow> {
+                gtk4::Window::list_toplevels().into_iter().find_map(|w| {
+                    let window = w.downcast_ref::<gtk4::Window>()?;
+                    let ours = window.title().as_deref() == Some(super::TITLE);
+                    ours.then(|| scroll_in(&w)).flatten()
+                })
+            }
+
+            pub fn shown() -> bool {
+                PAINTED.with(Cell::get)
+            }
+
+            pub fn now() -> Now {
+                scroll().map_or(Now::default(), |scroll| Now {
+                    size: (scroll.width(), scroll.height()),
+                    offset: scroll.vadjustment().value() as i32,
+                })
+            }
+
+            /// What a drag of the scrollbar does.
+            pub fn scroller() -> Result<(), String> {
+                let adjustment = scroll().ok_or("no scroll view")?.vadjustment();
+                adjustment.set_value(adjustment.value() + 150.0);
+                Ok(())
+            }
+
+            pub fn own_points() -> Result<(), String> {
+                Ok(())
             }
         }
 
         #[cfg(target_os = "windows")]
         mod platform {
+            use super::{log, Entry, Now};
+            use std::cell::Cell;
             use windows::core::BOOL;
-            use windows::Win32::Foundation::{HWND, LPARAM, RECT};
+            use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+            use windows::Win32::Graphics::Gdi::ClientToScreen;
             use windows::Win32::System::Threading::GetCurrentThreadId;
             use windows::Win32::UI::WindowsAndMessaging::{
-                EnumChildWindows, EnumThreadWindows, GetWindowRect, GetWindowTextW, IsWindowVisible,
+                CallNextHookEx, EnumChildWindows, EnumThreadWindows, GetAncestor, GetClientRect,
+                GetParent, GetWindowRect, InternalGetWindowText, IsWindowVisible, SendMessageW,
+                SetWindowsHookExW, CWPSTRUCT, GA_ROOT, MSG, PM_REMOVE, SB_PAGEDOWN, WH_CALLWNDPROC,
+                WH_GETMESSAGE, WM_PAINT, WM_VSCROLL,
             };
 
-            /// Win32 paints a window once it is visible: windows are created
-            /// hidden and shown after the batch.
+            thread_local! {
+                static WINDOW: Cell<Option<HWND>> = const { Cell::new(None) };
+                static MARKER: Cell<Option<HWND>> = const { Cell::new(None) };
+            }
+
+            /// A paint message for the test's window or one inside it is
+            /// about to be handled.
+            fn painting(hwnd: HWND) {
+                // SAFETY: a plain query.
+                let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
+                if window() == Some(root) {
+                    log(Entry::Paint(now()));
+                }
+            }
+
+            /// `WM_PAINT` as the loop takes it from the queue.
+            unsafe extern "system" fn taken(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+                if code >= 0 && w.0 as u32 == PM_REMOVE.0 {
+                    // SAFETY: `l` is the message for this kind of hook.
+                    let msg = unsafe { *(l.0 as *const MSG) };
+                    if msg.message == WM_PAINT {
+                        painting(msg.hwnd);
+                    }
+                }
+                // SAFETY: the arguments as given.
+                unsafe { CallNextHookEx(None, code, w, l) }
+            }
+
+            /// `WM_PAINT` as `UpdateWindow` sends it.
+            unsafe extern "system" fn sent(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+                if code >= 0 {
+                    // SAFETY: `l` is the call for this kind of hook.
+                    let call = unsafe { *(l.0 as *const CWPSTRUCT) };
+                    if call.message == WM_PAINT {
+                        painting(call.hwnd);
+                    }
+                }
+                // SAFETY: the arguments as given.
+                unsafe { CallNextHookEx(None, code, w, l) }
+            }
+
             pub fn watch_paints() -> Result<(), String> {
+                // SAFETY: hooks on this thread only, for its lifetime.
+                unsafe {
+                    let thread = GetCurrentThreadId();
+                    SetWindowsHookExW(WH_GETMESSAGE, Some(taken), None, thread)
+                        .and_then(|_| SetWindowsHookExW(WH_CALLWNDPROC, Some(sent), None, thread))
+                        .map_err(|e| e.to_string())?;
+                }
                 Ok(())
             }
 
-            unsafe extern "system" fn each(hwnd: HWND, found: LPARAM) -> BOOL {
-                let mut title = [0u16; 64];
+            /// The window's text, read without sending it a message.
+            fn text(hwnd: HWND) -> String {
+                let mut text = [0u16; 64];
                 // SAFETY: a window of this thread, and a buffer of its length.
-                let n = unsafe { GetWindowTextW(hwnd, &mut title) } as usize;
-                if String::from_utf16_lossy(&title[..n]) == super::TITLE {
+                let n = unsafe { InternalGetWindowText(hwnd, &mut text) } as usize;
+                String::from_utf16_lossy(&text[..n])
+            }
+
+            /// Sets the `Option<HWND>` behind `found` to the window with the
+            /// text [`super::TITLE`] or [`super::MARK`].
+            unsafe extern "system" fn named(hwnd: HWND, found: LPARAM) -> BOOL {
+                if [super::TITLE, super::MARK].contains(&text(hwnd).as_str()) {
                     // SAFETY: `found` is the `Option<HWND>` passed below.
                     unsafe { *(found.0 as *mut Option<HWND>) = Some(hwnd) };
                 }
                 BOOL(1)
             }
 
-            /// Sets the `bool` behind `laid_out` for a child with a frame.
-            unsafe extern "system" fn sized(hwnd: HWND, laid_out: LPARAM) -> BOOL {
-                let mut rect = RECT::default();
-                // SAFETY: a live child window, and `laid_out` is the `bool`
-                // passed below.
-                unsafe {
-                    if GetWindowRect(hwnd, &mut rect).is_ok()
-                        && rect.right > rect.left
-                        && rect.bottom > rect.top
-                    {
-                        *(laid_out.0 as *mut bool) = true;
+            fn window() -> Option<HWND> {
+                if WINDOW.with(Cell::get).is_none() {
+                    let mut found: Option<HWND> = None;
+                    // SAFETY: the callback writes only to `found`, which
+                    // outlives the call.
+                    unsafe {
+                        let _ = EnumThreadWindows(
+                            GetCurrentThreadId(),
+                            Some(named),
+                            LPARAM(&mut found as *mut Option<HWND> as isize),
+                        );
                     }
+                    WINDOW.with(|w| w.set(found));
                 }
-                BOOL(1)
+                WINDOW.with(Cell::get)
             }
 
-            pub fn state() -> (bool, bool) {
-                let mut found: Option<HWND> = None;
-                // SAFETY: the callback writes only to `found`, which outlives
-                // the call.
-                unsafe {
-                    let _ = EnumThreadWindows(
-                        GetCurrentThreadId(),
-                        Some(each),
-                        LPARAM(&mut found as *mut Option<HWND> as isize),
-                    );
+            fn marker() -> Option<HWND> {
+                let window = window()?;
+                if MARKER.with(Cell::get).is_none() {
+                    let mut found: Option<HWND> = None;
+                    // SAFETY: as in `window`.
+                    unsafe {
+                        let _ = EnumChildWindows(
+                            Some(window),
+                            Some(named),
+                            LPARAM(&mut found as *mut Option<HWND> as isize),
+                        );
+                    }
+                    MARKER.with(|m| m.set(found));
                 }
-                let Some(hwnd) = found else {
-                    return (false, false);
+                MARKER.with(Cell::get)
+            }
+
+            pub fn shown() -> bool {
+                // SAFETY: a plain query.
+                window().is_some_and(|w| unsafe { IsWindowVisible(w) }.as_bool())
+            }
+
+            pub fn now() -> Now {
+                let (Some(window), Some(marker)) = (window(), marker()) else {
+                    return Now::default();
                 };
-                let mut laid_out = false;
-                // SAFETY: a live window of this thread; the callback writes
-                // only to `laid_out`, which outlives the call.
+                let (mut client, mut mark) = (RECT::default(), RECT::default());
+                let mut origin = POINT::default();
+                // SAFETY: queries on live windows of this thread, into
+                // structures valid for writes.
                 unsafe {
-                    let _ = EnumChildWindows(
-                        Some(hwnd),
-                        Some(sized),
-                        LPARAM(&mut laid_out as *mut bool as isize),
-                    );
-                    (laid_out, IsWindowVisible(hwnd).as_bool())
+                    let _ = GetClientRect(window, &mut client);
+                    let _ = GetWindowRect(marker, &mut mark);
+                    let _ = ClientToScreen(window, &mut origin);
+                }
+                if mark.right == mark.left {
+                    return Now::default(); // not laid out
+                }
+                Now {
+                    size: (client.right, client.bottom),
+                    offset: origin.y - mark.top,
                 }
             }
+
+            /// A click in the scroll bar's track.
+            pub fn scroller() -> Result<(), String> {
+                let marker = marker().ok_or("no marker")?;
+                // SAFETY: what the scroll bar sends its live window.
+                unsafe {
+                    let scroll = GetParent(marker).map_err(|e| e.to_string())?;
+                    let page = WPARAM(SB_PAGEDOWN.0 as usize);
+                    SendMessageW(scroll, WM_VSCROLL, Some(page), None);
+                }
+                Ok(())
+            }
+
+            pub fn own_points() -> Result<(), String> {
+                Ok(())
+            }
+        }
+    }
+
+    /// The parts of the drivers the row-step test needs, by platform.
+    mod platform_driver {
+        use aluminium_core::inspect::BackendTestDriver;
+        use aluminium_core::protocol::WindowId;
+        use aluminium_testkit::native::NativeDriver;
+        use std::time::Duration;
+
+        /// Let the loop turn until what was done is on screen.
+        pub fn settle(driver: &mut NativeDriver) {
+            #[cfg(target_os = "macos")]
+            driver.driver.run_for(Duration::from_millis(150));
+            #[cfg(not(target_os = "macos"))]
+            driver.driver.pump(Duration::from_millis(150));
+        }
+
+        pub fn resize(
+            driver: &mut NativeDriver,
+            window: WindowId,
+            width: f32,
+            height: f32,
+        ) -> Result<(), String> {
+            driver.driver.resize_window(window, width, height)
         }
     }
 }

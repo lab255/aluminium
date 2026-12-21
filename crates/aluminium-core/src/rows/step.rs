@@ -1,14 +1,20 @@
 //! The row step's dispatcher on a native backend (`WAVE6.md` §2.1, "What
 //! every backend promises for the first frame").
 //!
-//! Each backend runs [`RowStep::run`] (through `UiCore::run_row_step`) at
-//! one point: after realization and layout and before the first paint.
+//! Each backend runs [`RowStep::run`] (through `UiCore::run_row_step`)
+//! after realization and layout and before the paint, whatever brought the
+//! paint about: a batch, or a native scroll or resize with none.
 //!
 //! - AppKit: in the outermost `apply`, once `applying` is false and before
-//!   it shows new windows.
+//!   it shows new windows; as a clip view posts that its bounds or frame
+//!   changed; and in a main run-loop observer (common modes, before
+//!   waiting) ordered ahead of Core Animation's commit
+//!   (`appkit/row_step.rs`).
 //! - GTK: in a handler connected after GTK's own to the frame clock's
-//!   `layout` signal.
-//! - Win32: after a batch, before `show_created_windows`.
+//!   `layout` signal, which every scroll and resize goes through.
+//! - Win32: in `pump`, when its event queue is empty and before
+//!   `show_created_windows`. A scroll by the wheel or the bar, which has no
+//!   batch, pumps right after `ScrollWindowEx`, before `WM_PAINT`.
 //!
 //! W6-A2 lands it **empty**: no table is native yet, so a run does no
 //! round. The backend phases (W6-F, G, I) fill in the rounds, at most

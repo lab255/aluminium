@@ -110,6 +110,9 @@ pub(super) struct MenuState {
     release: usize,
     /// Whether that message is on its way.
     releasing: bool,
+    /// The menu that was open is closed and its choice handled, which the
+    /// core is yet to hear ([`take_bar_ended`]).
+    ended: bool,
     /// The app's bar in its Windows form, with each item's current state;
     /// `None` for the standard bar (none on Windows).
     bar: Option<Vec<NativeMenu>>,
@@ -366,6 +369,7 @@ pub(super) fn bar_opened(shared: &Rc<Shared>, hwnd: HWND) {
         // A choice from this menu comes behind a release on its way: the
         // end of the menu posts the next.
         state.releasing = false;
+        state.ended = false;
         let mut items = state.bar.iter().flatten().flat_map(|menu| menu.items());
         items.next().map(|item| item.id)
     };
@@ -398,7 +402,7 @@ fn post_release(shared: &Shared) {
 
 /// The release message `release`, its first or second `turn`: the bar takes
 /// what was held, unless a menu opened since it was posted, whose end posts
-/// another.
+/// another. The core then drops a bar replaced while its menu was open.
 pub(super) fn release(shared: &Rc<Shared>, release: usize, turn: isize) {
     let current = |state: &MenuState| state.releasing && state.release == release;
     if !current(&shared.menus.borrow()) {
@@ -410,11 +414,20 @@ pub(super) fn release(shared: &Rc<Shared>, release: usize, turn: isize) {
     let held = {
         let mut state = shared.menus.borrow_mut();
         state.releasing = false;
+        state.ended = true;
         state.held.take()
     };
     for update in held {
         apply_to_bar(shared, update);
     }
+    super::dispatch::pump(shared);
+}
+
+/// Whether the bar's menu closed since this was last asked, and what the
+/// user chose from it was handled: the pump then tells the core
+/// (`UiCore::menu_bar_closed`).
+pub(super) fn take_bar_ended(shared: &Shared) -> bool {
+    std::mem::take(&mut shared.menus.borrow_mut().ended)
 }
 
 /// `Mutation::SetMenuBar`, or a `SetMenuItemState` for the bar. A choice

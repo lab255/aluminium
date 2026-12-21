@@ -436,6 +436,8 @@ pub(super) struct Shared {
     pub(super) text_measurers: Vec<MacTextMeasurer>,
     /// This controller's number in the waker's registry (`wake.rs`).
     pub(super) wake_key: Cell<u64>,
+    /// Runs the row step before the main loop waits (`row_step.rs`).
+    pub(super) row_step_observer: super::row_step::RowStepObserver,
     /// Status items, the clipboard and URL boundaries (`services.rs`).
     pub(super) services: RefCell<super::services::Services>,
 }
@@ -551,6 +553,7 @@ impl Shared {
             metrics,
             text_measurers,
             wake_key: Cell::new(0),
+            row_step_observer: Default::default(),
             services: RefCell::new(super::services::Services::new(options.test_driver)),
         });
         shared
@@ -567,6 +570,7 @@ impl Shared {
         // Before `init`, so work posted while the windows are built is
         // drained once the loop runs.
         super::wake::install_waker(&shared);
+        super::row_step::observe_run_loop(&shared);
         if shared.metrics.is_some() || !shared.text_measurers.is_empty() {
             observe_system_fonts(&delegate);
             super::menu_tracking::observe(&delegate);

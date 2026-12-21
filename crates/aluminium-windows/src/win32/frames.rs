@@ -397,9 +397,6 @@ pub(super) fn scroll_to(shared: &Rc<Shared>, id: WidgetId, target_px: i32) {
         }
     }
     super::behind::changed(&mut shared.state.borrow_mut(), Some(id));
-    if !shared.dispatching.get() {
-        super::behind::refresh(shared); // the wheel or the bar: no batch
-    }
     if let Some(hwnd) = classic_bar(shared, id) {
         let si = SCROLLINFO {
             cbSize: std::mem::size_of::<SCROLLINFO>() as u32,
@@ -411,6 +408,13 @@ pub(super) fn scroll_to(shared: &Rc<Shared>, id: WidgetId, target_px: i32) {
         unsafe {
             SetScrollInfo(hwnd, SB_VERT, &si, true);
         }
+    }
+    if !shared.dispatching.get() {
+        // The wheel or the bar, with no batch: the row step, before anything
+        // paints what scrolled into view. Inside a batch, the pump runs it
+        // once that is applied.
+        super::dispatch::pump(shared);
+        super::behind::refresh(shared);
     }
     super::overlay_scroll::update(shared, id);
 }
