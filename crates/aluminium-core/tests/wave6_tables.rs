@@ -2723,6 +2723,9 @@ fn a_click_lands_on_the_row_that_shows_there() {
 fn a_press_that_is_no_click_of_a_row_does_nothing() {
     let mut f = clickable(RowActivation::SingleClick);
     let (c, d) = (middle(&f, 2), middle(&f, 3));
+    // The press itself focuses the table: it has the focus already.
+    f.ui.focus(f.table);
+    f.clear_received();
     let press = |f: &mut Fixture, from: (f32, f32), to: (f32, f32), button| {
         f.ui.pointer_down(WINDOW, from.0, from.1, button);
         f.ui.pointer_up(WINDOW, to.0, to.1, button);
@@ -2816,5 +2819,108 @@ fn a_row_removed_with_a_nested_focused_editor_gives_the_focus_to_the_table() {
         };
         assert!(f.model.borrow().received.contains(&focused));
         assert!(!f.heard(field), "silently for the field");
+    }
+}
+
+/// Return after a click by coordinates, with no other word about focus
+/// (Astra round 3).
+#[test]
+fn a_press_on_a_row_focuses_the_table_so_return_activates_it() {
+    let mut f = clickable(RowActivation::DoubleClick);
+    f.apply(vec![Mutation::SetProp {
+        id: f.table,
+        prop: Prop::TableActivates(true),
+    }]);
+    let at = middle(&f, 2);
+    f.ui.pointer_down(WINDOW, at.0, at.1, PointerButton::Primary);
+    assert_eq!(f.ui.focused(), Some(f.table), "at the press, as in a list");
+    f.ui.pointer_up(WINDOW, at.0, at.1, PointerButton::Primary);
+    let focused = Event::FocusChanged {
+        id: f.table,
+        focused: true,
+    };
+    assert_eq!(f.model.borrow().received[0], focused, "before it selects");
+    f.ui.press_key(WINDOW, Key::Enter, Modifiers::NONE);
+    assert_eq!(activated(&f), ["C"]);
+
+    // A Control-click on macOS is the context menu's, as in a list.
+    if Modifiers::PRIMARY != Modifiers::CONTROL {
+        f.ui.blur();
+        f.clear_received();
+        click_at(&mut f, at, Modifiers::CONTROL, 1);
+        assert_eq!(f.model.borrow().received, []);
+    }
+
+    // By the row's name too.
+    f.ui.blur();
+    f.ui.click_row(f.table, 3);
+    f.ui.press_key(WINDOW, Key::Enter, Modifiers::NONE);
+    assert_eq!(activated(&f), ["C", "D"]);
+
+    // Neither a right click nor a disabled table takes it.
+    f.ui.blur();
+    f.ui.pointer_down(WINDOW, at.0, at.1, PointerButton::Secondary);
+    f.ui.pointer_up(WINDOW, at.0, at.1, PointerButton::Secondary);
+    assert_eq!(f.ui.focused(), None);
+    f.apply(vec![Mutation::SetProp {
+        id: f.table,
+        prop: Prop::Enabled(false),
+    }]);
+    click_at(&mut f, at, Modifiers::NONE, 1);
+    assert_eq!(f.ui.focused(), None);
+    f.ui.press_key(WINDOW, Key::Enter, Modifiers::NONE);
+    assert_eq!(activated(&f), ["C", "D"]);
+}
+
+#[test]
+fn a_press_on_a_hosted_field_leaves_the_focus_with_it() {
+    let mut f = pin_fixture();
+    let field = f.host(3, 2, WidgetKind::TextInput, Vec::new(), IN_CELL);
+    let row = middle_of(&f, 3);
+    let r = f.ui.absolute_frame(field);
+    let at = (r.x + 5.0, r.y + 5.0);
+    let press = |f: &mut Fixture, at: (f32, f32)| {
+        f.ui.pointer_down(WINDOW, at.0, at.1, PointerButton::Primary);
+        f.ui.pointer_up(WINDOW, at.0, at.1, PointerButton::Primary);
+    };
+    press(&mut f, row);
+    assert_eq!(f.ui.focused(), Some(f.table));
+    press(&mut f, at);
+    assert_eq!(f.ui.focused(), Some(field), "from the table");
+    press(&mut f, at);
+    assert_eq!(f.ui.focused(), Some(field), "and it stays");
+    // The row beside the field takes it back.
+    press(&mut f, row);
+    assert_eq!(f.ui.focused(), Some(f.table));
+}
+
+/// The middle of row `index`'s first column, in a table at the corner.
+fn middle_of(f: &Fixture, index: u32) -> (f32, f32) {
+    let table = f.ui.table(f.table);
+    (50.0, (table.top_of(index) - table.offset()) as f32 + 12.0)
+}
+
+/// The press and the release must hit the same thing (Astra round 3).
+#[test]
+fn a_release_over_a_control_in_the_row_is_no_click_of_the_row() {
+    let mut f = Fixture::empty(3, 5);
+    let first = f.model.borrow_mut().insert_n(0, 20);
+    f.mount(first, 240.0);
+    let mut model = table_model(3);
+    model.activation = RowActivation::SingleClick;
+    f.apply(vec![Mutation::SetProp {
+        id: f.table,
+        prop: Prop::TableModel(Box::new(model)),
+    }]);
+    let button = f.host(3, 2, WidgetKind::Button, Vec::new(), IN_CELL);
+    let (row, r) = (middle_of(&f, 3), f.ui.absolute_frame(button));
+    let on_button = (r.x + 5.0, r.y + 5.0);
+    for (from, to) in [(row, on_button), (on_button, row)] {
+        f.ui.pointer_down(WINDOW, from.0, from.1, PointerButton::Primary);
+        f.ui.pointer_up(WINDOW, to.0, to.1, PointerButton::Primary);
+        // Nor does a later release complete it.
+        f.ui.pointer_up(WINDOW, row.0, row.1, PointerButton::Primary);
+        assert_eq!(f.model.borrow().selection.ranges(), []);
+        assert_eq!(activated(&f), [""; 0]);
     }
 }

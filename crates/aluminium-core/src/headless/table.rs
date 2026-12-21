@@ -1076,8 +1076,10 @@ impl HeadlessUi {
     /// The user clicks row `index` (a native selection, reported as
     /// `RowSelectionChanged`). In a table that does not select, the ranges
     /// are empty and the lead names the row. With
-    /// `RowActivation::SingleClick` the click then activates the row.
+    /// `RowActivation::SingleClick` the click then activates the row. The
+    /// click focuses the table first, as a press on the row does.
     pub fn click_row(&mut self, id: WidgetId, index: u32) {
+        self.focus(id);
         self.click_row_counted(id, index, Modifiers::NONE, 1);
     }
 
@@ -1088,6 +1090,7 @@ impl HeadlessUi {
     /// ([`HeadlessUi::click_row`]). The table reports the result as
     /// `RowSelectionChanged`, with `index` as the lead.
     pub fn click_row_with(&mut self, id: WidgetId, index: u32, modifiers: Modifiers) {
+        self.focus(id);
         self.click_row_counted(id, index, modifiers, 1);
     }
 
@@ -1101,7 +1104,21 @@ impl HeadlessUi {
             Some(RowActivation::SingleClick) => 1,
             _ => 2,
         };
+        self.focus(id);
         self.click_row_counted(id, index, Modifiers::NONE, count);
+    }
+
+    /// Whether `id` is a text field in a table's cell, which a press focuses
+    /// on every platform.
+    pub(super) fn is_hosted_text(&self, id: WidgetId) -> bool {
+        let w = &self.widgets[&id];
+        matches!(
+            w.kind,
+            WidgetKind::TextInput
+                | WidgetKind::SecureInput
+                | WidgetKind::TextArea
+                | WidgetKind::NumberInput
+        ) && self.cell_around(w.parent).is_some()
     }
 
     /// The row a press at `at` in the window starts on, if `id` is a table
@@ -1166,7 +1183,8 @@ impl HeadlessUi {
     /// activates on this click. One held with a modifier only selects. A
     /// disabled table takes no click.
     fn click_row_counted(&mut self, id: WidgetId, index: u32, modifiers: Modifiers, count: u32) {
-        if !self.widgets[&id].enabled {
+        // A handler of the focus may have destroyed the table.
+        if !self.widgets.get(&id).is_some_and(|w| w.enabled) {
             return;
         }
         let activates = modifiers.is_empty()

@@ -3176,7 +3176,9 @@ impl HeadlessUi {
     /// gets `Down` if it reports [`PointerMask::PRESS`], and then holds the
     /// capture until the `Up` of the same button: moves and the `Up` go to
     /// it wherever the pointer is. A press while another button holds the
-    /// capture is ignored. Returns the widget under the pointer.
+    /// capture is ignored. A primary press on a table's row focuses the
+    /// table, and one on a text field in a cell focuses the field. Returns
+    /// the widget under the pointer.
     pub fn pointer_down_with(
         &mut self,
         window: WindowId,
@@ -3194,16 +3196,27 @@ impl HeadlessUi {
         if self.capture.is_some() {
             return None;
         }
+        if button == PointerButton::Primary {
+            // Whatever an earlier press left goes with this one.
+            self.press_target = None;
+            self.press_row = None;
+        }
         let target = self.hit_test(window, x, y)?;
-        let w = &self.widgets[&target];
         if button == PointerButton::Primary {
             self.press_target = Some(target);
+            // On macOS a Control-click is the context menu's, as in a list.
+            let menu_click = self.core.keyboard_platform() == crate::theme::Platform::MacOS
+                && modifiers.contains(Modifiers::CONTROL);
+            if !menu_click {
+                self.press_row = self.row_press(target, (x, y), row_modifiers, click_count);
+                if self.press_row.is_some() || self.is_hosted_text(target) {
+                    self.focus(target);
+                }
+            }
         }
-        let reports = w.pointer_events.contains(PointerMask::PRESS);
-        if button == PointerButton::Primary {
-            self.press_row = self.row_press(target, (x, y), row_modifiers, click_count);
-        }
-        if !reports {
+        // The focus may have changed anything.
+        let reports = |w: &FakeWidget| w.pointer_events.contains(PointerMask::PRESS);
+        if !self.widgets.get(&target).is_some_and(reports) {
             return Some(target);
         }
         let (lx, ly) = self.local(target, x, y);
@@ -3267,7 +3280,7 @@ impl HeadlessUi {
     /// widget gets `Up` (with the press's click count) and the capture
     /// ends. A clickable surface that the press started on then reports
     /// `Clicked` if the pointer is still over it, as the native control
-    /// would, and a table's row is clicked if the pointer is still over it:
+    /// would, and a table's row is clicked if the release hits that row too:
     /// selected, and activated as the model's `RowActivation` says.
     pub fn pointer_up(&mut self, window: WindowId, x: f32, y: f32, button: PointerButton) {
         self.buttons_down.retain(|b| *b != button);
@@ -3283,6 +3296,7 @@ impl HeadlessUi {
         if button != PointerButton::Primary {
             return;
         }
+        let press_row = self.press_row.take();
         if let Some(pressed) = self.press_target.take() {
             let over = self.widgets.contains_key(&pressed) && {
                 let f = self.absolute_frame(pressed);
@@ -3296,9 +3310,13 @@ impl HeadlessUi {
             if clickable {
                 self.event(Event::Clicked { id: pressed });
             }
-            // A table takes the click itself: it selects, and activates.
-            if let Some(press) = self.press_row.take().filter(|_| over) {
-                self.release_row(press, (x, y));
+            // A table takes the click itself: it selects, and activates. It
+            // must be what the release hits too, in this window: not a
+            // control in the row, nor something above the table.
+            if let Some(press) = press_row {
+                if self.hit_test(window, x, y) == Some(pressed) {
+                    self.release_row(press, (x, y));
+                }
             }
         }
     }
@@ -3307,6 +3325,7 @@ impl HeadlessUi {
     /// status, a gesture began): the capturing widget gets `Cancel`.
     pub fn pointer_cancel(&mut self) {
         self.press_target = None;
+        self.press_row = None;
         self.buttons_down.clear();
         if let Some(capture) = self.capture.take() {
             let (x, y) = capture.last;

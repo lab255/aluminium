@@ -445,3 +445,82 @@ fn what_is_nested_in_an_owned_widget_is_not_looked_for_in_the_document() {
     }
     ui.flush();
 }
+
+// ---------------------------------------------------------------------------
+// A press in one window, released in another
+
+/// Released at the same place in window 2, a press in window 1 clicks
+/// nothing, and no later release completes it (Astra round 3).
+#[test]
+fn a_release_in_another_window_clicks_nothing() {
+    let mut ui = two_windows();
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let log = heard.clone();
+    let mut model = TableModel::new(vec![TableColumnSpec::new(ColumnId(1), "Name", 200.0)], 24.0);
+    model.selection = TableSelection::Single;
+    model.activation = RowActivation::SingleClick;
+    let table = create(
+        &mut ui,
+        WidgetKind::Table,
+        NativeParent::Window(W),
+        vec![Prop::TableModel(Box::new(model))],
+        move |e| {
+            if let Event::RowSelectionChanged { .. } | Event::RowsActivated { .. } = e {
+                log.borrow_mut().push(e.clone());
+            }
+        },
+    );
+    ui.apply_mutations(vec![Mutation::EditRows {
+        id: table,
+        revision: 1,
+        edit: RowEdit::Reset {
+            count: 3,
+            held: Vec::new(),
+        },
+        anchor: AnchorRule::Start,
+    }]);
+    let (x, y) = (50.0, 30.0);
+    assert_eq!(ui.hit_test(W, x, y), Some(table));
+    ui.pointer_down(W, x, y, PointerButton::Primary);
+    ui.pointer_up(W2, x, y, PointerButton::Primary);
+    ui.pointer_up(W, x, y, PointerButton::Primary);
+    assert_eq!(*heard.borrow(), []);
+    // A press whose release never came does not outlive the next press,
+    // here on nothing.
+    ui.pointer_down(W, x, y, PointerButton::Primary);
+    assert_eq!(
+        ui.pointer_down(W2, 390.0, 290.0, PointerButton::Primary),
+        None
+    );
+    ui.pointer_up(W, x, y, PointerButton::Primary);
+    assert_eq!(*heard.borrow(), []);
+    ui.pointer_down(W, x, y, PointerButton::Primary);
+    ui.pointer_up(W, x, y, PointerButton::Primary);
+    assert_eq!(heard.borrow().len(), 2, "selected and activated");
+}
+
+/// The same for what else a press clicks: a clickable surface (a themed
+/// button, a list's action row). A native button and a cell grid take
+/// nothing from the window-level pointer, and a list selects on the press.
+#[test]
+fn a_surface_pressed_in_one_window_is_not_clicked_by_a_release_in_another() {
+    let clicks = signal(0);
+    let window = move |title: &str| {
+        Window::new(title, move || {
+            Surface::new()
+                .width(80.0)
+                .height(40.0)
+                .on_click(move || clicks.update(|n| *n += 1))
+                .into()
+        })
+        .size(200.0, 100.0)
+    };
+    let mut ui = HeadlessUi::new(App::new().window(window("one")).window(window("two")));
+    ui.pointer_down(W, 20.0, 20.0, PointerButton::Primary);
+    ui.pointer_up(W2, 20.0, 20.0, PointerButton::Primary);
+    ui.pointer_up(W, 20.0, 20.0, PointerButton::Primary);
+    assert_eq!(clicks.get(), 0);
+    ui.pointer_down(W, 20.0, 20.0, PointerButton::Primary);
+    ui.pointer_up(W, 20.0, 20.0, PointerButton::Primary);
+    assert_eq!(clicks.get(), 1);
+}
