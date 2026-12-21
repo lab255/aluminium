@@ -25,7 +25,18 @@ struct StandIn {
     disabled: Option<u32>,
     /// The rows activated, by index.
     activated: Vec<u32>,
+    /// The same, by id.
+    activated_ids: Vec<Option<RowId>>,
     held: BTreeSet<u32>,
+    /// What a handler does to the rows when the event comes, once.
+    handler: Option<(Moment, Vec<Mutation>)>,
+}
+
+/// The events a click dispatches before it activates.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Moment {
+    Focused,
+    Selected,
 }
 
 impl StandIn {
@@ -53,6 +64,14 @@ impl WidgetOwner for Owner {
 impl Owner {
     fn reply(&self, event: Event) -> Vec<Mutation> {
         let mut m = self.0.borrow_mut();
+        let moment = match event {
+            Event::FocusChanged { focused: true, .. } => Some(Moment::Focused),
+            Event::RowSelectionChanged { .. } => Some(Moment::Selected),
+            _ => None,
+        };
+        if let Some((_, edits)) = m.handler.take_if(|(at, _)| Some(*at) == moment) {
+            return edits;
+        }
         match event {
             Event::RowsVisible { rows, .. } => {
                 let count = m.titles.len() as u32;
@@ -96,6 +115,7 @@ impl Owner {
                 ..
             } => {
                 m.activated.push(row.index);
+                m.activated_ids.push(row.id);
                 Vec::new()
             }
             _ => Vec::new(),
@@ -132,7 +152,9 @@ fn mounted(
         titles,
         disabled,
         activated: Vec::new(),
+        activated_ids: Vec::new(),
         held: BTreeSet::new(),
+        handler: None,
     }));
     target
         .ui
@@ -495,4 +517,78 @@ fn a_logical_row_click_activates_where_a_single_click_does() {
         ok(s, &mut target);
         assert_eq!(core.borrow().activated, activated, "{activation:?}");
     }
+}
+
+/// Astra round 4: a handler of the click's focus or of its selection edits
+/// the rows. The click is of the row it named: it follows that row, and
+/// ends with it.
+#[test]
+fn a_logical_row_click_is_of_the_row_it_named_whatever_the_handlers_do() {
+    const NEW: RowId = RowId(100);
+    let splice = |inserted| RowEdit::Splice {
+        at: 9,
+        removed: 1,
+        inserted,
+    };
+    let moved = RowEdit::Move {
+        from: 9,
+        count: 1,
+        to: 2,
+    };
+    for moment in [Moment::Focused, Moment::Selected] {
+        for (edit, now) in [
+            (splice(0), None),
+            (splice(1), None),
+            (moved.clone(), Some(2)),
+        ] {
+            let what = format!("{moment:?}, {edit:?}");
+            let titles = (0..10).map(|i| format!("row {i}")).collect();
+            let (mut target, table, core) = mounted(titles, None, RowActivation::SingleClick);
+            let mut edits = vec![Mutation::EditRows {
+                id: table,
+                revision: 2,
+                edit: edit.clone(),
+                anchor: AnchorRule::KeepTop,
+            }];
+            if edit == splice(1) {
+                let cells = vec![TableCell::text("Replacement")];
+                edits.push(Mutation::PutRows {
+                    id: table,
+                    rows: vec![TableRow::new(NEW, 9, 24.0, cells)],
+                });
+            }
+            core.borrow_mut().handler = Some((moment, edits));
+            let mut s = Scenario::new("click-of-a-row-edited", App::new);
+            s.steps = vec![
+                Step::ClickRow {
+                    list: Locator::Id(table),
+                    key: "key 9".into(),
+                    modifiers: Modifiers::NONE,
+                },
+                Step::ExpectTableSelection {
+                    target: Locator::Id(table),
+                    ranges: now.map(|i| (i, 1)).into_iter().collect(),
+                    lead: now,
+                },
+            ];
+            ok(s, &mut target);
+            assert!(core.borrow().handler.is_none(), "{what}: it ran");
+            assert_eq!(target.ui.table(table).revision, 2, "{what}");
+            let activated: Vec<_> = now.map(|_| Some(RowId(10))).into_iter().collect();
+            assert_eq!(core.borrow().activated_ids, activated, "{what}");
+        }
+    }
+}
+
+#[test]
+fn a_logical_click_of_a_row_that_is_not_there_fails() {
+    let (mut target, table) = table_target();
+    let mut s = Scenario::new("no-such-row", App::new);
+    s.steps = vec![Step::ClickRow {
+        list: Locator::Id(table),
+        key: "key 1000".into(),
+        modifiers: Modifiers::NONE,
+    }];
+    let e = run(&s, &mut target).unwrap_err().to_string();
+    assert!(e.contains("holds no row \"key 1000\""), "{e}");
 }

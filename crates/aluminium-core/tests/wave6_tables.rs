@@ -2777,6 +2777,144 @@ fn a_single_click_activates_the_row_the_user_saw() {
     assert_eq!(activated(&f), [""; 0]);
 }
 
+/// Runs `edit` at the first event `at` picks out.
+fn once(
+    f: &Fixture,
+    at: fn(&Event) -> bool,
+    edit: impl FnOnce(&mut Model) -> Vec<Mutation> + 'static,
+) {
+    let mut edit = Some(edit);
+    f.model.borrow_mut().hook = Some(Box::new(move |m, e| {
+        (at(e) && edit.is_some()).then(|| edit.take().expect("once")(m))
+    }));
+}
+
+fn focuses(e: &Event) -> bool {
+    matches!(e, Event::FocusChanged { focused: true, .. })
+}
+
+fn selects(e: &Event) -> bool {
+    matches!(e, Event::RowSelectionChanged { .. })
+}
+
+/// Astra round 4: every way to click a row by its index, with an edit from
+/// the focus's handler.
+#[test]
+fn a_click_is_of_the_row_there_before_the_table_is_focused() {
+    type Click = fn(&mut Fixture);
+    let clicks: [(RowActivation, Click); 3] = [
+        (RowActivation::SingleClick, |f| f.ui.click_row(f.table, 9)),
+        (RowActivation::SingleClick, |f| {
+            f.ui.click_row_with(f.table, 9, Modifiers::NONE)
+        }),
+        (RowActivation::DoubleClick, |f| {
+            f.ui.double_click_row(f.table, 9)
+        }),
+    ];
+    for (activation, click) in clicks {
+        let mut f = clickable(activation);
+        assert_eq!(f.ui.table(f.table).count, 10);
+        once(&f, focuses, |m| vec![m.remove(9, 1)]);
+        click(&mut f);
+        assert_eq!(activated(&f), [""; 0]);
+        assert!(!f.model.borrow().received.iter().any(selects), "it ended");
+
+        let mut f = clickable(activation);
+        once(&f, focuses, |m| vec![m.replace(9, &["New"]), m.put([9])]);
+        click(&mut f);
+        assert_eq!(activated(&f), [""; 0]);
+        assert!(!f.model.borrow().received.iter().any(selects), "it ended");
+
+        let mut f = clickable(activation);
+        once(&f, focuses, |m| vec![m.move_rows(9, 1, 1)]);
+        click(&mut f);
+        assert_eq!(activated(&f), ["J"]);
+        assert_eq!(f.model.borrow().selection.ranges(), [range(1, 1)]);
+    }
+}
+
+#[test]
+#[should_panic(expected = "click on row 10 of 10")]
+fn a_click_of_a_row_that_is_not_there_panics() {
+    let mut f = clickable(RowActivation::DoubleClick);
+    f.ui.double_click_row(f.table, 10);
+}
+
+/// The table holds the clicked row no longer, or never did: the edits say
+/// where it is.
+#[test]
+fn a_click_follows_a_row_the_table_does_not_hold() {
+    for (clicked, moved_to) in [(2, 900), (500, 700)] {
+        for at in [focuses as fn(&Event) -> bool, selects] {
+            let mut f = Fixture::new(1000, 240.0, 5);
+            assert_eq!(f.held().contains(&clicked), clicked == 2);
+            once(&f, at, move |m| vec![m.move_rows(clicked, 1, moved_to)]);
+            f.ui.double_click_row(f.table, clicked);
+            assert_eq!(activated(&f), [format!("row {clicked}")]);
+        }
+    }
+    let mut f = Fixture::new(1000, 240.0, 5);
+    once(&f, selects, |m| vec![m.replace(500, &["New"])]);
+    f.ui.double_click_row(f.table, 500);
+    assert_eq!(activated(&f), [""; 0]);
+    // Another row put in its place with no edit is not the one clicked.
+    let mut f = clickable(RowActivation::DoubleClick);
+    once(&f, focuses, |m| {
+        m.keys[2] = m.key("New");
+        vec![m.put([2])]
+    });
+    f.ui.double_click_row(f.table, 2);
+    assert_eq!(activated(&f), [""; 0]);
+}
+
+/// By coordinates: the press focuses the table, and the row it was on is
+/// the one the release has to be on.
+#[test]
+fn a_press_is_of_the_row_there_before_the_table_is_focused() {
+    let mut f = clickable(RowActivation::SingleClick);
+    once(&f, focuses, |m| vec![m.replace(2, &["New"]), m.put([2])]);
+    let at = middle(&f, 2);
+    click_at(&mut f, at, Modifiers::NONE, 1);
+    assert_eq!(activated(&f), [""; 0]);
+    let mut f = clickable(RowActivation::SingleClick);
+    once(&f, focuses, |m| vec![m.remove(9, 1)]);
+    let at = middle(&f, 9);
+    click_at(&mut f, at, Modifiers::NONE, 1);
+    assert_eq!(activated(&f), [""; 0]);
+}
+
+/// Between the clicks of a double click by coordinates, the first one's
+/// handler brings another row under the pointer.
+#[test]
+fn the_second_click_of_a_double_click_activates_only_the_row_of_the_first() {
+    let edits: [fn(&mut Model) -> Vec<Mutation>; 3] = [
+        |m| vec![m.remove(2, 1)],
+        |m| vec![m.replace(2, &["New"]), m.put([2])],
+        |m| vec![m.move_rows(2, 1, 6)],
+    ];
+    for edit in edits {
+        let mut f = clickable(RowActivation::DoubleClick);
+        once(&f, selects, edit);
+        let at = middle(&f, 2);
+        click_at(&mut f, at, Modifiers::NONE, 1);
+        click_at(&mut f, at, Modifiers::NONE, 2);
+        assert_eq!(activated(&f), [""; 0]);
+        // A new double click there is of the row there now.
+        click_at(&mut f, at, Modifiers::NONE, 1);
+        click_at(&mut f, at, Modifiers::NONE, 2);
+        assert_eq!(activated(&f).len(), 1);
+    }
+    // The click before the double click does not count: here the first of
+    // the two is dragged off its row.
+    let mut f = clickable(RowActivation::DoubleClick);
+    let (c, e) = (middle(&f, 2), middle(&f, 4));
+    click_at(&mut f, c, Modifiers::NONE, 1);
+    f.ui.pointer_down(WINDOW, e.0, e.1, PointerButton::Primary);
+    f.ui.pointer_up(WINDOW, c.0, c.1, PointerButton::Primary);
+    click_at(&mut f, e, Modifiers::NONE, 2);
+    assert_eq!(activated(&f), ["E"]);
+}
+
 /// Astra round 2: the editor is not the cell's direct child.
 #[test]
 fn a_row_removed_with_a_nested_focused_editor_gives_the_focus_to_the_table() {
