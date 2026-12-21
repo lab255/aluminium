@@ -100,8 +100,10 @@ fn a_snapshot_stays_and_the_next_one_is_current() {
     assert_eq!(dark.appearance(), Appearance::Dark);
     assert_ne!(dark.menu().background, first.menu().background);
     assert!(!dark.high_contrast());
-    let mut environment = Environment::default();
-    environment.increase_contrast = true;
+    let environment = Environment {
+        increase_contrast: true,
+        ..Environment::default()
+    };
     ui.core()
         .handle_event(Event::EnvironmentChanged(environment));
     let high = ui.core().theme_at(place).unwrap();
@@ -141,7 +143,7 @@ fn it_answers_while_an_event_is_dispatched() {
         let (click, build) = (ask.clone(), ask.clone());
         Button::new("Go")
             .test_id("go")
-            .on_click(move || click())
+            .on_click(click)
             .context_menu(move || {
                 build();
                 menu()

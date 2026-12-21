@@ -183,8 +183,10 @@ mod tests {
 
     fn look(theme: &Theme, appearance: Appearance, high: bool) -> MenuLook {
         // What the Win32 backend reports: Segoe UI Variable at 14.
-        let mut body = TextStyle::default();
-        body.size = 14.0;
+        let body = TextStyle {
+            size: 14.0,
+            ..TextStyle::default()
+        };
         ThemeSnapshot::new(Box::new(theme.clone()), appearance, high, body).menu()
     }
 
