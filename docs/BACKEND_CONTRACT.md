@@ -210,7 +210,7 @@ debug; ignore in release).
 
 | Prop            | Applies to                          | Notes |
 |-----------------|-------------------------------------|-------|
-| `Text`          | Label, Button, Checkbox, TextInput, TextArea | For `TextInput`/`TextArea` see the controlled-input rule below. |
+| `Text`          | Label, Button, Checkbox, TextInput, TextArea, Surface | For `TextInput`/`TextArea` see the controlled-input rule below. On a `Surface` with the `Group` role it is the accessible **value** (the drawn date field's whole date in words), not drawn; an empty text removes it. |
 | `Placeholder`   | TextInput                           | |
 | `Checked`       | Checkbox, Switch                    | Must not fire `Toggled`. |
 | `Value`         | Slider, ProgressBar, NumberInput    | Must not fire `ValueChanged`. ProgressBar: see the indeterminate rule below. NumberInput: see the number-input rules below. |
@@ -235,7 +235,7 @@ debug; ignore in release).
 | `Tooltip`       | every kind                          | Pointer-hover help text; an empty string removes it. |
 | `AccessibilityLabel`, `AccessibilityHelp`, `AccessibilityHidden`, `AccessibilityIdentifier` | every kind | See [Accessibility](#accessibility). |
 | `AccessibilityRole` | Surface, Image                  | See [Accessibility](#accessibility). |
-| `Focusable`     | Surface                             | See [Focus and keyboard](#focus-and-keyboard). |
+| `Focusable`     | Surface                             | See [Focus and keyboard](#focus-and-keyboard). With `Enabled(false)` the surface is disabled to assistive technology but still takes focus and keys (an unavailable day in the drawn calendar). |
 | `KeyEquivalent`, `ButtonRole` | Button (`ButtonRole` also on a clickable Surface, with `surface_button_roles`; `KeyEquivalent` with `surface_key_equivalents`) | See [Focus and keyboard](#focus-and-keyboard). |
 | `ButtonStyle`   | Button                              | `Bordered` (default), `Prominent` (accent-filled primary action), `Plain` (borderless), `Link` (hyperlink-styled). AppKit bezel style and tint; GTK CSS classes (`suggested-action`, `flat`, `link`); themed component variant on Win32. |
 | `ControlSize`   | Button, TextInput, SecureInput, Checkbox, Slider, Select, Switch, RadioGroup, NumberInput | `Small`, `Regular` (default), `Large`. AppKit `NSControlSize`; GTK CSS classes; may be a no-op on Win32. Intrinsic sizes per control size come from the platform metrics (WS-2), not from the backend resizing frames. |
@@ -2748,6 +2748,20 @@ capabilities above. From a backend it takes:
 * `Value` and `Range` on a surface with the `SpinButton` role, as a themed
   number field has them, while `accessibility_range` is off. With it on,
   the picker sends `AccessibilityRange` instead.
+* `Text` on the field's `Group` surface, its whole date in words, exposed
+  as the group's value (`accessibilityValue`, UIA `LegacyIAccessible`
+  value, the AT-SPI value text), not as help.
+* `Enabled(false)` with `Focusable(true)` on a day the limits or
+  `unavailable` rule out: the platform reports it disabled
+  (`isAccessibilityEnabled`, UIA `IsEnabled`, AT-SPI not sensitive) and it
+  still takes focus, so the arrow keys pass through it.
+* The locale's whole short date and time patterns, as the user set them:
+  any order of day, month and year, the separators, and where the day
+  period and the time separator go. A backend translates its own pattern
+  language into Unicode's (`CalendarLocale::with_short_date`, `with_time`,
+  `with_time_and_seconds`); a pattern the core cannot read leaves the
+  locale's default in place. A backend reads the locale only when the core
+  asks, which it does only while a picker that uses it is mounted.
 
 `WidgetKind::ColorWell` takes `Prop::WellColor(Rgba)`, `Prop::WellAlpha`
 and `Prop::WellUpdate` (`Live`, `OnCommit`), and reports
