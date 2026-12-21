@@ -549,9 +549,11 @@ fn a_kerned_pair_measures_narrower_than_its_glyphs() {
         )
         .unwrap(),
     );
+    // Rows keep both at their natural widths.
     let driver = start(window(move || {
-        Row::new()
-            .child(Text::new("AVATAR").font_family(kerned).font_size(72.0))
+        Column::new()
+            .child(Row::new().child(Text::new("AVATAR").font_family(kerned).font_size(72.0)))
+            .child(Row::new().child(Text::new("AVATAR").font_family(unshaped).font_size(72.0)))
             .into()
     }));
     let gdi = measurer();
@@ -582,22 +584,26 @@ fn a_kerned_pair_measures_narrower_than_its_glyphs() {
             "{pair}: headless and GDI"
         );
     }
-    // On screen, in the window's DPI: the label is drawn in the face, and
-    // its frame is the kerned width.
-    let label = driver.hwnd(nth(&driver, WidgetKind::Label, 0)).unwrap();
-    drawn(label).is(REGULAR, 400);
+    // On screen, in the window's DPI: the labels are drawn in the face, and
+    // their frames differ by what the measurer says kerning takes off (a
+    // frame adds the label's own padding to the text).
+    let label = |n| driver.hwnd(nth(&driver, WidgetKind::Label, n)).unwrap();
+    drawn(label(0)).is(REGULAR, 400);
     let gdi = measurer_at(window_dpi(&driver));
     let style = |family| TextStyle::new(72.0).family(family);
     let kerned_width = gdi.measure("AVATAR", &style(kerned), None).width;
     let unshaped_width = gdi.measure("AVATAR", &style(unshaped), None).width;
-    let frame = driver
-        .snapshot(nth(&driver, WidgetKind::Label, 0))
-        .unwrap()
-        .frame
-        .width;
+    let frame = |n| {
+        driver
+            .snapshot(nth(&driver, WidgetKind::Label, n))
+            .unwrap()
+            .frame
+            .width
+    };
+    let (frames, measured) = (frame(1) - frame(0), unshaped_width - kerned_width);
     assert!(
-        (frame - kerned_width).abs() <= 1.0 && kerned_width < unshaped_width - 3.0,
-        "frame {frame}, kerned {kerned_width}, unshaped {unshaped_width}"
+        measured > 3.0 && (frames - measured).abs() <= 1.0,
+        "the frames differ by {frames}, the measurer by {measured}"
     );
 }
 
