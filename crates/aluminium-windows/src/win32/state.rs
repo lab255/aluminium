@@ -508,6 +508,8 @@ pub(super) struct Shared {
     /// The environment last reported (`environment.rs`), and a test
     /// driver's stand-in for the system's.
     pub(super) environment: Cell<aluminium_core::protocol::Environment>,
+    /// The locale at the last report (`environment.rs`).
+    pub(super) calendar_locale: RefCell<aluminium_core::metrics::CalendarLocale>,
     pub(super) environment_override: Cell<Option<aluminium_core::protocol::Environment>>,
     /// The Appliance kinds: web views, log views, tray icons and the app
     /// services (`appliance.rs`).

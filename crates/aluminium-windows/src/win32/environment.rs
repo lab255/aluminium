@@ -74,10 +74,13 @@ pub(super) fn report_initial(shared: &Rc<Shared>) {
 }
 
 /// A setting may have changed: re-read, and report a different
-/// environment.
+/// environment, or the same one when the user's locale changed: the core
+/// re-reads `calendar_locale` then.
 pub(super) fn refresh(shared: &Rc<Shared>) {
     let environment = read(shared);
-    if environment != shared.environment.get() {
+    let locale = super::locale::current();
+    let moved = shared.calendar_locale.replace(locale.clone()) != locale;
+    if moved || environment != shared.environment.get() {
         report(shared, environment);
     }
 }

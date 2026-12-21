@@ -67,24 +67,27 @@ fn msaa_role(role: AccessibilityRole) -> i32 {
     match role {
         AccessibilityRole::Group | AccessibilityRole::RadioGroup => 20, // ROLE_SYSTEM_GROUPING
         AccessibilityRole::Text | AccessibilityRole::Heading => 41,     // ROLE_SYSTEM_STATICTEXT
-        AccessibilityRole::Button => 43,                                // ROLE_SYSTEM_PUSHBUTTON
-        AccessibilityRole::Link => 30,                                  // ROLE_SYSTEM_LINK
-        AccessibilityRole::Checkbox | AccessibilityRole::Switch => 44,  // ROLE_SYSTEM_CHECKBUTTON
-        AccessibilityRole::RadioButton => 45,                           // ROLE_SYSTEM_RADIOBUTTON
-        AccessibilityRole::Slider => 51,                                // ROLE_SYSTEM_SLIDER
-        AccessibilityRole::ProgressIndicator => 48,                     // ROLE_SYSTEM_PROGRESSBAR
-        AccessibilityRole::PopUpButton => 46,                           // ROLE_SYSTEM_COMBOBOX
+        // A drawn calendar and its days: a day outside a table is pressed
+        // as a button is.
+        AccessibilityRole::Calendar => 20, // ROLE_SYSTEM_GROUPING
+        AccessibilityRole::Button | AccessibilityRole::Cell => 43, // ROLE_SYSTEM_PUSHBUTTON
+        AccessibilityRole::Link => 30,     // ROLE_SYSTEM_LINK
+        AccessibilityRole::Checkbox | AccessibilityRole::Switch => 44, // ROLE_SYSTEM_CHECKBUTTON
+        AccessibilityRole::RadioButton => 45, // ROLE_SYSTEM_RADIOBUTTON
+        AccessibilityRole::Slider => 51,   // ROLE_SYSTEM_SLIDER
+        AccessibilityRole::ProgressIndicator => 48, // ROLE_SYSTEM_PROGRESSBAR
+        AccessibilityRole::PopUpButton => 46, // ROLE_SYSTEM_COMBOBOX
         AccessibilityRole::TextField
         | AccessibilityRole::SecureTextField
         | AccessibilityRole::TextArea => 42, // ROLE_SYSTEM_TEXT
-        AccessibilityRole::SpinButton => 52,                            // ROLE_SYSTEM_SPINBUTTON
-        AccessibilityRole::Image => 40,                                 // ROLE_SYSTEM_GRAPHIC
-        AccessibilityRole::ScrollArea => 16,                            // ROLE_SYSTEM_PANE
-        AccessibilityRole::Separator => 21,                             // ROLE_SYSTEM_SEPARATOR
-        AccessibilityRole::List => 33,                                  // ROLE_SYSTEM_LIST
-        AccessibilityRole::ListItem => 34,                              // ROLE_SYSTEM_LISTITEM
-        AccessibilityRole::WebArea => 15,                               // ROLE_SYSTEM_DOCUMENT
-        AccessibilityRole::Log => 42,                                   // ROLE_SYSTEM_TEXT
+        AccessibilityRole::SpinButton => 52, // ROLE_SYSTEM_SPINBUTTON
+        AccessibilityRole::Image => 40,    // ROLE_SYSTEM_GRAPHIC
+        AccessibilityRole::ScrollArea => 16, // ROLE_SYSTEM_PANE
+        AccessibilityRole::Separator => 21, // ROLE_SYSTEM_SEPARATOR
+        AccessibilityRole::List => 33,     // ROLE_SYSTEM_LIST
+        AccessibilityRole::ListItem => 34, // ROLE_SYSTEM_LISTITEM
+        AccessibilityRole::WebArea => 15,  // ROLE_SYSTEM_DOCUMENT
+        AccessibilityRole::Log => 42,      // ROLE_SYSTEM_TEXT
         other => {
             aluminium_core::unhandled!("win32", "AccessibilityRole", &other);
             20

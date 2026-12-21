@@ -81,6 +81,8 @@ mod capabilities;
 #[cfg(any(target_os = "windows", test))]
 mod command_bar_logic;
 #[cfg(any(target_os = "windows", test))]
+mod date_patterns;
+#[cfg(any(target_os = "windows", test))]
 mod logic;
 #[cfg(any(target_os = "windows", test))]
 mod menu_logic;
