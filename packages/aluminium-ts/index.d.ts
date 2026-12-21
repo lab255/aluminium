@@ -209,8 +209,38 @@ export type ScrollBars = 'auto' | 'overlay' | 'classic';
 /** Where a label that does not fit is cut. */
 export type Truncation = 'none' | 'end' | 'middle';
 
-/** A font family: the system font, monospace, or monospaced digits. */
-export type FontFamily = 'system' | 'mono' | 'monoDigits';
+/**
+ * A font family: the system font, monospace, monospaced digits, or the
+ * name of a family registered with {@link registerFont} (`{ named }` for
+ * a name a built-in one would shadow). A name that is never registered
+ * draws in the system font.
+ */
+export type FontFamily = 'system' | 'mono' | 'monoDigits' | (string & {}) | { named: string };
+
+/** Proportional digits (the default) or tabular ones, all one advance. */
+export type Figures = 'proportional' | 'tabular';
+
+/** Options for {@link registerFont}. */
+export interface RegisterFontOptions {
+  /**
+   * Whether the face has tabular digits. By default a face whose name has
+   * the word "Tnum" in it does.
+   */
+  figures?: Figures;
+}
+
+/**
+ * Register a font file under `family`, for `fontFamily(family)`. `source`
+ * is the file's path (a relative one is relative to the app's entry module
+ * under `alu run`) or its bytes. Call it at any time: text already using
+ * the family is laid out again in it. Problems with the file are reported
+ * and leave the family's other faces in place.
+ */
+export function registerFont(
+  family: string,
+  source: string | Uint8Array | ArrayBuffer,
+  options?: RegisterFontOptions,
+): void;
 
 /** Modifier keys held with a key. */
 export interface Modifiers {
@@ -369,6 +399,8 @@ export interface FontSizeMethod {
   fontSize(n: Reactive<number>): this;
   /** Font family. */
   fontFamily(f: Reactive<FontFamily>): this;
+  /** Proportional or tabular digits. */
+  figures(f: Reactive<Figures>): this;
 }
 
 /** Widgets that can be disabled. */

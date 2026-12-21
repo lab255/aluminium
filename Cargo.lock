@@ -76,6 +76,7 @@ dependencies = [
  "aluminium-core",
  "gtk4",
  "libadwaita",
+ "libc",
  "webkit6",
 ]
 
@@ -101,6 +102,7 @@ dependencies = [
  "objc2-app-kit",
  "objc2-core-foundation",
  "objc2-core-graphics",
+ "objc2-core-text",
  "objc2-foundation",
  "objc2-quartz-core",
  "objc2-web-kit",
@@ -669,6 +671,13 @@ name = "foldhash"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
+
+[[package]]
+name = "fonts-rs"
+version = "0.1.0"
+dependencies = [
+ "aluminium",
+]
 
 [[package]]
 name = "form_urlencoded"
@@ -1559,6 +1568,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0cde0dfb48d25d2b4862161a4d5fcc0e3c24367869ad306b0c9ec0073bfed92d"
 dependencies = [
  "bitflags",
+ "block2",
  "objc2",
  "objc2-core-foundation",
  "objc2-core-graphics",

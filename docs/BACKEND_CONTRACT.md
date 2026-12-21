@@ -1014,6 +1014,27 @@ per-window overrides participate in the same effective-appearance path.
 `FontFamily(System|Mono)` applies to text-bearing widgets, and measurement must
 use the identical family.
 
+**App fonts (protocol 17).** `FontFamily::Named` names a family registered
+with `aluminium_core::fonts` (process-wide; [FONTS.md](FONTS.md)). A
+backend that draws registered fonts returns `true` from
+`supports_family` for every `Named` family, and draws and measures it in
+the face `fonts::select_face` picks (`Instances::Variable` for a text stack
+with variable fonts, `Instances::Static` for one with static faces only,
+as GDI), registering that face with the platform the first time it is
+drawn. It sets the axes `FontFace::variations` gives (weight and optical
+size), makes sure the name it draws by can only be that face, and draws
+the bytes of `FontFace::data`, which are the ones the core checked. A
+family with no registered face is the system font. When a family gains a
+face, or one is replaced, the core re-measures the text using it and sends its
+`FontFamily` again: the backend resolves the family afresh then, even
+though the prop did not change, and its measurer drops what it cached for
+the family (`fonts::changed_since`); a face no longer in
+`fonts::current_ids` is released from the platform once nothing draws in
+it. `Prop::Figures(Tabular)` asks for
+tabular digits: OpenType `tnum`, or the family's tabular static where the
+text stack cannot turn features on. A `Create` leaves `Figures` out when
+it is `Proportional` (the default).
+
 # Menus, dialogs, pointer and presentation
 
 This part of the contract covers the protocol added in WS-1 Phase C. Each

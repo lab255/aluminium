@@ -1247,9 +1247,11 @@ flow.
 `enabled`, `on_input`, and `on_submit` API with a native password field and the
 same caret-safe controlled-input rule.
 
-Text supports `FontFamily::System`, `FontFamily::Mono`, and
+Text supports `FontFamily::System`, `FontFamily::Mono`,
 `FontFamily::MonoDigits` (the system UI face with tabular figures; currently
-an explicit System fallback outside macOS). It also supports dynamic color,
+an explicit System fallback outside macOS), and `FontFamily::named(..)`, a
+family the app bundles ([FONTS.md](FONTS.md)). `figures(Figures::Tabular)`
+gives every digit one advance. It also supports dynamic color,
 font-size, and bold setters that patch in place without rebuilding focus.
 Use `reserve_bold()` with `dynamic_bold(...)` when weight changes must not
 change intrinsic width, and `min_lines(n)` to keep a dynamic text slot at least

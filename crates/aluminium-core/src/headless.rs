@@ -73,6 +73,8 @@ pub struct FakeWidget {
     pub corner_radius: f32,
     pub material: Option<Material>,
     pub font_family: FontFamily,
+    /// `Prop::Figures`: proportional or tabular digits.
+    pub figures: crate::protocol::Figures,
     /// `Prop::Clickable` (a surface with a click handler).
     pub clickable: bool,
     /// `Prop::Hidden` as applied to this widget. A widget is also hidden
@@ -166,6 +168,7 @@ impl FakeWidget {
             corner_radius: 0.0,
             material: None,
             font_family: FontFamily::System,
+            figures: crate::protocol::Figures::Proportional,
             clickable: false,
             hidden: false,
             a11y_label: None,
@@ -615,9 +618,12 @@ impl HeadlessUi {
     /// Build and initialise `app` with the core laid out and styled by
     /// `metrics` (another platform's control sizes or idiom, say) and the
     /// headless capabilities. The platform it reports also decides the
-    /// headless keyboard conventions ([`UiCore::return_key`]).
+    /// headless keyboard conventions ([`UiCore::return_key`]) and the
+    /// measurer ([`HeuristicMeasurer::for_platform`]: on Windows, app fonts
+    /// are measured as GDI draws them).
     pub fn with_metrics(app: App, metrics: impl crate::metrics::PlatformMetrics + 'static) -> Self {
         let core = UiCore::new(app);
+        core.set_measurer(HeuristicMeasurer::for_platform(metrics.platform()));
         core.set_metrics(metrics);
         let mut ui = HeadlessUi::from_core(core, headless_capabilities());
         let batch = ui.core.init();
@@ -3466,6 +3472,7 @@ fn apply_prop(w: &mut FakeWidget, prop: Prop) {
         }
         Prop::Material(v) => w.material = v,
         Prop::FontFamily(v) => w.font_family = v,
+        Prop::Figures(v) => w.figures = v,
         // Native resource hints; headless interaction helpers dispatch
         // through the core's registered handlers directly. Clickable is
         // recorded because it makes a surface interactive for accessibility.

@@ -168,6 +168,21 @@ impl Tree {
                 );
                 self.mutations.push(Mutation::StartTimer { id: proto, ms });
             }
+            Op::RegisterFont {
+                family,
+                source,
+                figures,
+            } => {
+                let mut registration = crate::fonts::FontRegistration::new(family.clone(), source);
+                registration.figures = figures;
+                crate::fonts::register(registration).map_err(|e| OpError::Font {
+                    family,
+                    reason: e.to_string(),
+                })?;
+                // The re-measure and re-send follow at the next layout
+                // (`Tree::refresh_fonts`).
+                self.layout_dirty = true;
+            }
             Op::StopTimer { id } => {
                 if let Some(proto) = self.client_timer(id) {
                     self.client_timers.remove(&proto);

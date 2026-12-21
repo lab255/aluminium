@@ -146,7 +146,7 @@ widgets that have text, plus `bold`, `color`, `wrap`, `textAlign` on
 `Text`), widget props (`placeholder`, `checked`, `value`, `text`, `fit`,
 `range`, `step`, `indeterminate`, `selected`, `enabled`, `items`, `src`,
 `symbol`, `tint`, `role`, `buttonStyle`, `controlSize`, `keyEquivalent`,
-`fontFamily`, `lineLimit`, `truncation`, `selectable`, …), the visual layer
+`fontFamily`, `figures`, `lineLimit`, `truncation`, `selectable`, …), the visual layer
 on `Surface` (`background`, `borderColor`, `borderWidth`, `cornerRadius`,
 `cornerRadii`, `material`, and `clickable`, `hoverable`, `onClick`), what
 every drawn view has (`tooltip`, `opacity`, `shadow`, `cursor`, `focusable`,
@@ -221,6 +221,12 @@ module top level; calling it later (from a handler or effect) throws. Each
 top-level `run(...)` call declares one window, so several calls open several
 windows. A script that never calls `run` is an error (`alu run` exits 1;
 `alu build` does not catch it).
+
+**Fonts:** `registerFont(family, source, { figures? })` bundles a font
+file (a path, relative to the entry module, or its bytes) under a family
+name, at any time; `fontFamily('Typable Sans')` then draws text in it, and
+`figures('tabular')` gives digits one advance. A family never registered
+is the system font. See [FONTS.md](FONTS.md) and `examples/fonts.ts`.
 
 ## The execution environment
 

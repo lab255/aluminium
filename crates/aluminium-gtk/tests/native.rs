@@ -39,6 +39,9 @@ mod conformance;
 #[path = "native/dates.rs"]
 mod dates;
 #[cfg(target_os = "linux")]
+#[path = "native/fonts.rs"]
+mod fonts;
+#[cfg(target_os = "linux")]
 #[path = "native/harness.rs"]
 mod harness;
 #[cfg(target_os = "linux")]
@@ -100,6 +103,7 @@ fn main() {
             dates::CASES,
             status_popover::CASES,
             list_rows::CASES,
+            fonts::CASES,
         ]
         .concat(),
     ));

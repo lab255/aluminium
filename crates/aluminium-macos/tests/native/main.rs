@@ -26,6 +26,7 @@ mod macos {
     mod date_picker;
     mod dialogs;
     mod focus;
+    mod fonts;
     mod hooks;
     mod legacy;
     mod lifecycle;
@@ -72,6 +73,7 @@ mod macos {
         tests.extend_from_slice(date_picker::TESTS);
         tests.extend_from_slice(dialogs::TESTS);
         tests.extend_from_slice(focus::TESTS);
+        tests.extend_from_slice(fonts::TESTS);
         tests.extend_from_slice(hooks::TESTS);
         tests.extend_from_slice(legacy::TESTS);
         tests.extend_from_slice(log_view::TESTS);

@@ -330,6 +330,11 @@ pub enum Appearance {
     Dark,
 }
 
+/// The family a text element draws in.
+///
+/// The first three are the platform's own fonts. [`FontFamily::Named`]
+/// is a family the app registered ([`crate::fonts`]); one nobody
+/// registered draws and measures as `System`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 #[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
@@ -339,6 +344,38 @@ pub enum FontFamily {
     Mono,
     /// System UI font with tabular numeral advances.
     MonoDigits,
+    /// A family registered by name with
+    /// [`fonts::register_font`](crate::fonts::register_font). On the wire
+    /// it is the family's name. Until the family is registered it draws
+    /// and measures as [`FontFamily::System`] (a debug build warns once);
+    /// a registration made later re-lays out the text that uses it. Added
+    /// in version 17.
+    Named(crate::fonts::FamilyId),
+}
+
+impl FontFamily {
+    /// The registered family `name` ([`FontFamily::Named`]).
+    pub fn named(name: &str) -> Self {
+        FontFamily::Named(crate::fonts::FamilyId::new(name))
+    }
+}
+
+/// Which figures (digits) text draws with.
+///
+/// `Proportional` is every font's default. `Tabular` gives every digit the
+/// same advance, so columns of numbers line up and a changing number keeps
+/// its width. For a registered family, Win32 (GDI) draws tabular figures
+/// with the family's tabular static instance (a face whose name says
+/// `Tnum`, see [`crate::fonts`]); the other backends turn on the OpenType
+/// `tnum` feature. The platform's own fonts take it as
+/// [`FontFamily::MonoDigits`] does. Added in version 17.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
+pub enum Figures {
+    #[default]
+    Proportional,
+    Tabular,
 }
 
 /// How an [`WidgetKind::Image`] scales into its frame.
@@ -1672,6 +1709,10 @@ pub enum Prop {
     /// Whether Option on macOS is Meta in a `CellGrid` (sent as a key with
     /// the Alt modifier) rather than typing the layout's characters.
     OptionAsMeta(bool),
+    /// Which figures text draws with ([`Figures`]); `Proportional` when
+    /// never sent. Text kinds that take `FontFamily` take it. Added in
+    /// version 17.
+    Figures(Figures),
 }
 
 /// How a scroll view or text area shows its scroll bars
@@ -2678,6 +2719,8 @@ pub struct TextStyle {
     /// `None` is the natural height. A measurer that honours it scales
     /// each line's height (the [`HeuristicMeasurer`] does).
     pub line_height: Option<f32>,
+    /// Proportional or tabular digits ([`Prop::Figures`]).
+    pub figures: Figures,
 }
 
 impl TextStyle {
@@ -2714,6 +2757,11 @@ impl TextStyle {
         self
     }
 
+    pub fn figures(mut self, figures: Figures) -> Self {
+        self.figures = figures;
+        self
+    }
+
     /// Whether a font with only regular and bold faces should use bold:
     /// weights of 600 (semibold) and above.
     pub const fn is_bold(&self) -> bool {
@@ -2728,6 +2776,7 @@ impl Default for TextStyle {
             weight: FontWeight::REGULAR,
             family: FontFamily::System,
             line_height: None,
+            figures: Figures::Proportional,
         }
     }
 }
@@ -2816,6 +2865,11 @@ pub trait TextMeasurer {
     /// font at creation) and layout matches what is drawn. Backends that
     /// ignore families entirely can keep the default: they render and
     /// measure every family the same way.
+    ///
+    /// A backend that registers app fonts ([`crate::fonts`]) supports every
+    /// [`FontFamily::Named`] family, registered or not: it draws and
+    /// measures an unregistered one in the system font, and re-resolves it
+    /// when [`fonts::generation`](crate::fonts::generation) changes.
     fn supports_family(&self, family: FontFamily) -> bool {
         let _ = family;
         true
@@ -2830,22 +2884,7 @@ pub trait TextMeasurer {
     /// scaled down in proportion to fill it exactly, with no gap: a
     /// baseline never falls below the line box it belongs to.
     fn font_metrics(&self, style: &TextStyle) -> FontMetrics {
-        let (ascent, descent) = (style.size * 0.95, style.size * 0.25);
-        let line = self.measure("", style, None).height.max(0.0);
-        let glyphs = ascent + descent;
-        if glyphs > line {
-            let scale = if glyphs > 0.0 { line / glyphs } else { 0.0 };
-            return FontMetrics {
-                ascent: ascent * scale,
-                descent: descent * scale,
-                line_gap: 0.0,
-            };
-        }
-        FontMetrics {
-            ascent,
-            descent,
-            line_gap: line - glyphs,
-        }
+        approximate_font_metrics(style, self.measure("", style, None).height)
     }
 
     /// The cell of a monospaced grid at `style`, for a window at `scale`
@@ -2876,6 +2915,27 @@ pub trait TextMeasurer {
         let height = up(line);
         let baseline = ((metrics.ascent + (height - line) / 2.0) * scale).round() / scale;
         CellMetrics::new(width, height, baseline, style.size)
+    }
+}
+
+/// [`TextMeasurer::font_metrics`]' default: a system UI font's ascent and
+/// descent fitted to a measured empty line of height `line`.
+fn approximate_font_metrics(style: &TextStyle, line: f32) -> FontMetrics {
+    let (ascent, descent) = (style.size * 0.95, style.size * 0.25);
+    let line = line.max(0.0);
+    let glyphs = ascent + descent;
+    if glyphs > line {
+        let scale = if glyphs > 0.0 { line / glyphs } else { 0.0 };
+        return FontMetrics {
+            ascent: ascent * scale,
+            descent: descent * scale,
+            line_gap: 0.0,
+        };
+    }
+    FontMetrics {
+        ascent,
+        descent,
+        line_gap: line - glyphs,
     }
 }
 
@@ -2915,7 +2975,25 @@ pub trait NativeGeometry {
 pub struct HeuristicMeasurer;
 
 impl TextMeasurer for HeuristicMeasurer {
+    /// A registered family ([`FontFamily::Named`]) is measured with its
+    /// face's own metrics.
+    fn font_metrics(&self, style: &TextStyle) -> FontMetrics {
+        let stack = crate::fonts::TextStack::Shaping;
+        if let Some(face) = crate::fonts::measuring_face(style, stack) {
+            return face.font_metrics(style, stack);
+        }
+        approximate_font_metrics(style, self.measure("", style, None).height)
+    }
+
     fn measure(&self, text: &str, style: &TextStyle, max_width: Option<f32>) -> Size {
+        // A registered family measures with the real advances and kerning
+        // of the instance Core Text and Pango draw (`fonts::select_face`);
+        // an unregistered one falls through to the system-font heuristic,
+        // as it is drawn in the system font.
+        let stack = crate::fonts::TextStack::Shaping;
+        if let Some(face) = crate::fonts::measuring_face(style, stack) {
+            return face.measure(text, style, max_width, stack);
+        }
         // The heuristic has no font faces, so MonoDigits intentionally uses
         // the same metrics as System (with stable equal-width characters).
         // Wider glyphs as the weight grows: 0.58 em at regular (400),
@@ -2963,6 +3041,70 @@ impl TextMeasurer for HeuristicMeasurer {
                 Size::new(natural.ceil(), (lines * line_h).ceil())
             }
         }
+    }
+}
+
+/// The [`HeuristicMeasurer`] for Windows: text in a registered family
+/// measures as GDI draws it at 100% scale, in the family's static faces
+/// (tabular figures in its tabular static), with whole-pixel advances and
+/// kerning, and lines of the font's Windows metrics (`usWinAscent` +
+/// `usWinDescent`). Everything else measures as the [`HeuristicMeasurer`]
+/// has it. [`HeuristicMeasurer::for_platform`] gives it for Windows.
+pub struct GdiHeuristicMeasurer;
+
+impl TextMeasurer for GdiHeuristicMeasurer {
+    fn font_metrics(&self, style: &TextStyle) -> FontMetrics {
+        let stack = crate::fonts::TextStack::Gdi;
+        match crate::fonts::measuring_face(style, stack) {
+            Some(face) => face.font_metrics(style, stack),
+            None => HeuristicMeasurer.font_metrics(style),
+        }
+    }
+
+    fn measure(&self, text: &str, style: &TextStyle, max_width: Option<f32>) -> Size {
+        let stack = crate::fonts::TextStack::Gdi;
+        match crate::fonts::measuring_face(style, stack) {
+            Some(face) => face.measure(text, style, max_width, stack),
+            None => HeuristicMeasurer.measure(text, style, max_width),
+        }
+    }
+}
+
+impl HeuristicMeasurer {
+    /// The headless measurer that stands in for `platform`'s text stack.
+    /// Everything headless that is laid out for a platform installs this
+    /// one, so that a registered font measures alike in all of it.
+    pub fn for_platform(platform: crate::Platform) -> PlatformHeuristicMeasurer {
+        PlatformHeuristicMeasurer(match platform {
+            crate::Platform::Windows => &GdiHeuristicMeasurer,
+            _ => &HeuristicMeasurer,
+        })
+    }
+}
+
+/// The deterministic measurer for one platform
+/// ([`HeuristicMeasurer::for_platform`]).
+#[derive(Clone, Copy)]
+pub struct PlatformHeuristicMeasurer(&'static dyn TextMeasurer);
+
+impl TextMeasurer for PlatformHeuristicMeasurer {
+    fn measure(&self, text: &str, style: &TextStyle, max_width: Option<f32>) -> Size {
+        self.0.measure(text, style, max_width)
+    }
+    fn scrollbar_inset(&self) -> f32 {
+        self.0.scrollbar_inset()
+    }
+    fn scrollbar_inset_for(&self, bars: ScrollBars) -> f32 {
+        self.0.scrollbar_inset_for(bars)
+    }
+    fn supports_family(&self, family: FontFamily) -> bool {
+        self.0.supports_family(family)
+    }
+    fn font_metrics(&self, style: &TextStyle) -> FontMetrics {
+        self.0.font_metrics(style)
+    }
+    fn cell_metrics(&self, style: &TextStyle, scale: f32) -> CellMetrics {
+        self.0.cell_metrics(style, scale)
     }
 }
 

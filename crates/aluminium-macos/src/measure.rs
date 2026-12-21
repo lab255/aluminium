@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use aluminium_core::protocol::{
-    FontFamily, FontMetrics, FontWeight, Size, TextMeasurer, TextStyle,
+    Figures, FontFamily, FontMetrics, FontWeight, Size, TextMeasurer, TextStyle,
 };
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -26,11 +26,13 @@ const UNBOUNDED: f64 = 1.0e6;
 
 /// Families this backend renders. The widget controller skips the setter
 /// for any other family, and the measurer reports it unsupported so the core
-/// keeps measuring with the family still on screen.
+/// keeps measuring with the family still on screen. Every registered-by-name
+/// family is rendered: one with no readable face draws (and measures) in
+/// the system font.
 pub(crate) fn supports_family(family: FontFamily) -> bool {
     matches!(
         family,
-        FontFamily::System | FontFamily::Mono | FontFamily::MonoDigits
+        FontFamily::System | FontFamily::Mono | FontFamily::MonoDigits | FontFamily::Named(_)
     )
 }
 
@@ -63,12 +65,31 @@ pub(crate) fn line_height_style(multiple: f32) -> Retained<NSMutableParagraphSty
     style
 }
 
-/// The system UI font at `size` and `weight`. Shared by the measurer and
-/// the widget controller so measured and rendered text use identical fonts.
-pub(crate) fn system_font(size: f32, weight: FontWeight, family: FontFamily) -> Retained<NSFont> {
+/// The font of `family` at `size`, `weight` and `figures`: the system UI
+/// font, or a registered family's face (`crate::fonts`). Shared by the
+/// measurer and the widget controller so measured and rendered text use
+/// identical fonts. A registered family with nothing readable registered
+/// under it is the system font, measured as such.
+pub(crate) fn system_font(
+    size: f32,
+    weight: FontWeight,
+    family: FontFamily,
+    figures: Figures,
+) -> Retained<NSFont> {
+    if let FontFamily::Named(id) = family {
+        if let Some(font) = crate::fonts::registered_font(id, size, weight, figures) {
+            return font;
+        }
+    }
+    let tabular = figures == Figures::Tabular;
     let weight = ns_font_weight(weight);
     match family {
-        FontFamily::System => NSFont::systemFontOfSize_weight(f64::from(size), weight),
+        FontFamily::System | FontFamily::Named(_) if tabular => {
+            NSFont::monospacedDigitSystemFontOfSize_weight(f64::from(size), weight)
+        }
+        FontFamily::System | FontFamily::Named(_) => {
+            NSFont::systemFontOfSize_weight(f64::from(size), weight)
+        }
         FontFamily::Mono => NSFont::monospacedSystemFontOfSize_weight(f64::from(size), weight),
         FontFamily::MonoDigits => {
             NSFont::monospacedDigitSystemFontOfSize_weight(f64::from(size), weight)
@@ -81,8 +102,8 @@ pub(crate) fn system_font(size: f32, weight: FontWeight, family: FontFamily) -> 
 }
 
 /// Font-identity key: (size bits, weight, family, line-height multiple
-/// bits, 0 for the natural height).
-type FontKey = (u32, u16, FontFamily, u32);
+/// bits, 0 for the natural height, figures).
+type FontKey = (u32, u16, FontFamily, u32, Figures);
 
 /// What the measurer knows about one string in one font.
 struct TextEntry {
@@ -199,6 +220,18 @@ impl TextCache {
             })
     }
 
+    /// Drop every string cached for a font `stale` picks.
+    fn forget(&mut self, stale: impl Fn(&FontKey) -> bool) {
+        self.by_font.retain(|font, texts| {
+            if !stale(font) {
+                return true;
+            }
+            self.count -= texts.len();
+            self.bytes -= texts.keys().map(|t| Self::cost(t)).sum::<usize>();
+            false
+        });
+    }
+
     /// Evict the least recently used strings until at most `target` bytes
     /// remain.
     fn evict_to(&mut self, target: usize) {
@@ -261,6 +294,9 @@ struct Caches {
     /// Empty text measures as (0, line-height); memoized per font so the
     /// "Ag" probe runs once, not on every empty label.
     line_heights: RefCell<HashMap<FontKey, f32>>,
+    /// The font registry's generation the caches were filled at: a
+    /// registration can change what a registered family's key draws with.
+    fonts_generation: std::cell::Cell<u64>,
 }
 
 impl MacTextMeasurer {
@@ -271,8 +307,28 @@ impl MacTextMeasurer {
                 fonts: RefCell::new(HashMap::new()),
                 texts: RefCell::new(TextCache::default()),
                 line_heights: RefCell::new(HashMap::new()),
+                fonts_generation: std::cell::Cell::new(aluminium_core::fonts::generation()),
             }),
         }
+    }
+
+    /// Forget what is cached for the families that gained a face since
+    /// the caches were filled (a family that was the system font may now
+    /// draw in its own face). Other fonts' entries stay.
+    fn follow_registrations(&self) {
+        let since = self.caches.fonts_generation.get();
+        if aluminium_core::fonts::generation() == since {
+            return;
+        }
+        let (now, changed) = aluminium_core::fonts::changed_since(since);
+        self.caches.fonts_generation.set(now);
+        let stale = |key: &FontKey| matches!(key.2, FontFamily::Named(id) if changed.contains(&id));
+        self.caches.fonts.borrow_mut().retain(|key, _| !stale(key));
+        self.caches
+            .line_heights
+            .borrow_mut()
+            .retain(|key, _| !stale(key));
+        self.caches.texts.borrow_mut().forget(stale);
     }
 
     /// Forget every cached font and measurement, in this measurer and its
@@ -296,7 +352,7 @@ impl MacTextMeasurer {
             .fonts
             .borrow_mut()
             .entry(font_key(style))
-            .or_insert_with(|| system_font(style.size, style.weight, style.family))
+            .or_insert_with(|| system_font(style.size, style.weight, style.family, style.figures))
             .clone()
     }
 
@@ -455,6 +511,7 @@ impl TextMeasurer for MacTextMeasurer {
     /// never below zero, and the line gap is what is left of the measured
     /// line, so the three add up to the line height `measure` reports.
     fn font_metrics(&self, style: &TextStyle) -> FontMetrics {
+        self.follow_registrations();
         let font = self.font(style);
         let ascender = font.ascender() as f32;
         let descent = (-font.descender()) as f32;
@@ -472,6 +529,7 @@ impl TextMeasurer for MacTextMeasurer {
     }
 
     fn measure(&self, text: &str, style: &TextStyle, max_width: Option<f32>) -> Size {
+        self.follow_registrations();
         if text.is_empty() {
             // Contract: empty text measures as (0, line-height).
             return Size::new(0.0, self.line_height(style));
@@ -553,6 +611,7 @@ fn font_key(style: &TextStyle) -> FontKey {
         style.weight.0,
         style.family,
         style.line_height.map_or(0, f32::to_bits),
+        style.figures,
     )
 }
 

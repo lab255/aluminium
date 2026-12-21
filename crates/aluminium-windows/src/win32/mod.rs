@@ -69,6 +69,7 @@ pub(crate) mod driver_toolbar;
 mod environment;
 mod field_frame;
 mod focus;
+mod fonts;
 mod frames;
 mod images;
 mod keyboard;
@@ -117,6 +118,8 @@ mod tests_drawing;
 mod tests_drawn_alert_rules;
 #[cfg(test)]
 mod tests_drawn_alerts;
+#[cfg(test)]
+mod tests_fonts;
 #[cfg(test)]
 mod tests_hooks;
 #[cfg(test)]
@@ -319,7 +322,7 @@ impl Session {
                 window_ids: HashMap::new(),
                 widgets: HashMap::new(),
                 widget_ids: HashMap::new(),
-                fonts: HashMap::new(),
+                fonts: fonts::FontCache::default(),
                 face,
                 timers: HashMap::new(),
                 timer_hwnd: HWND::default(),

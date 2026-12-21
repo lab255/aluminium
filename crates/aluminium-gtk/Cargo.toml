@@ -29,6 +29,9 @@ webkit = ["dep:webkit6"]
 # content-fit API (the only way to express `ImageFit::Cover`) and
 # `GtkCheckButton::set_child`.
 gtk4 = { workspace = true, features = ["v4_14"] }
+# Files opened and removed without following links, for the copies of
+# registered fonts (`font_copies`). gtk4 uses it too.
+libc = "0.2"
 # libadwaita 1.5+ (D1): AdwApplication, AdwStyleManager, the header bar
 # and toolbar view, AdwAlertDialog, and the Adwaita stylesheet. Behind the
 # default `libadwaita` feature; without it the backend uses plain GTK

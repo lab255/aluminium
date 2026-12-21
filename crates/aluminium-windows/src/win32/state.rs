@@ -6,16 +6,17 @@ use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::rc::Rc;
 
 use aluminium_core::protocol::{
-    AccessibilityRole, Appearance, ButtonRole, ColorValue, CursorKind, Event, ImageFit,
-    NativeParent, PointerButton, PointerMask, Rect, Rgba, Shortcut, Size, TextAlign, Truncation,
-    WidgetId, WidgetKind, WindowActivation, WindowAppearance, WindowId, WindowInsets, WindowStyle,
+    AccessibilityRole, Appearance, ButtonRole, ColorValue, CursorKind, Event, Figures, FontFamily,
+    ImageFit, NativeParent, PointerButton, PointerMask, Rect, Rgba, Shortcut, Size, TextAlign,
+    Truncation, WidgetId, WidgetKind, WindowActivation, WindowAppearance, WindowId, WindowInsets,
+    WindowStyle,
 };
 use aluminium_core::{AluError, UiCore};
 
 use crate::skipped::SkippedWidgets;
 
 use windows::Win32::Foundation::{HINSTANCE, HWND};
-use windows::Win32::Graphics::Gdi::{DeleteObject, HBITMAP, HBRUSH, HFONT};
+use windows::Win32::Graphics::Gdi::{DeleteObject, HBITMAP, HBRUSH};
 use windows::Win32::Graphics::Imaging::IWICImagingFactory;
 use windows::Win32::UI::Accessibility::IAccPropServices;
 
@@ -151,6 +152,11 @@ pub(super) struct WidgetData {
     pub(super) font_size: f32,
     /// Numeric font weight (400 regular, 700 bold).
     pub(super) weight: u16,
+    /// `Prop::FontFamily`: a registered family draws in its own face
+    /// (`fonts.rs`); the others in the UI face.
+    pub(super) family: FontFamily,
+    /// `Prop::Figures`: tabular selects a registered family's Tnum face.
+    pub(super) figures: Figures,
     pub(super) color: Option<Rgba>,
     pub(super) align: TextAlign,
     pub(super) wrap: bool,
@@ -300,10 +306,6 @@ impl Default for ThemedState {
     }
 }
 
-/// Fonts keyed by (size in points as `f32` bits, bold, dpi), each with its
-/// line height (`tmHeight`) in pixels.
-pub(super) type FontCache = HashMap<(u32, u16, u32), (HFONT, i32)>;
-
 /// Mutable maps behind the shared controller.
 pub(super) struct State {
     pub(super) windows: HashMap<u32, WindowData>,
@@ -312,9 +314,9 @@ pub(super) struct State {
     pub(super) widgets: HashMap<u64, WidgetData>,
     /// HWND -> WidgetId reverse lookup.
     pub(super) widget_ids: HashMap<isize, WidgetId>,
-    /// Control fonts cached by (size bits, bold, dpi), each with its line
-    /// height (`tmHeight`) in pixels.
-    pub(super) fonts: FontCache,
+    /// The controls' fonts, deleted when the state drops: any control that
+    /// used them is destroyed by then.
+    pub(super) fonts: super::fonts::FontCache,
     /// UI font face name (NUL-terminated, from NONCLIENTMETRICSW).
     pub(super) face: [u16; 32],
     pub(super) timers: HashMap<u64, HWND>,
@@ -390,15 +392,6 @@ impl Drop for State {
                 // them is gone.
                 unsafe {
                     let _ = DeleteObject(brush.into());
-                }
-            }
-        }
-        for (font, _) in self.fonts.values() {
-            if !font.0.is_null() {
-                // SAFETY: cache-owned fonts; any control that used them is
-                // already destroyed by the time the state drops.
-                unsafe {
-                    let _ = DeleteObject((*font).into());
                 }
             }
         }
