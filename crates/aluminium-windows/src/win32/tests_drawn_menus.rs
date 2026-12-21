@@ -2326,7 +2326,7 @@ fn second_window(with_row: Signal<bool>) -> Window {
 #[test]
 fn every_way_a_menu_ends_leaves_nothing_behind() {
     use windows::Win32::UI::WindowsAndMessaging::{
-        WM_CLOSE, WM_CONTEXTMENU, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
+        GetAncestor, GA_ROOT, WM_CLOSE, WM_CONTEXTMENU, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
     };
     let _serial = serial();
     let (log, ask) = (Log::default(), signal(false));
@@ -2473,6 +2473,9 @@ fn every_way_a_menu_ends_leaves_nothing_behind() {
             "its window closed (opened anew each time)",
             30,
             Box::new(|d| {
+                // The way before leaves the row out.
+                d.core().handle().setter(&with_row).set(true);
+                d.pump(SETTLE);
                 let windows = d.windows().len();
                 let handle = d.core().handle();
                 let opening = std::thread::spawn(move || {
@@ -2494,6 +2497,9 @@ fn every_way_a_menu_ends_leaves_nothing_behind() {
                     })
                     .collect();
                 let row = d.hwnd(*rows.last().unwrap()).unwrap();
+                // SAFETY: plain query.
+                let top = unsafe { GetAncestor(row, GA_ROOT) };
+                assert_eq!(top, second, "the new window's row");
                 open_on(d, row);
                 post(second, WM_CLOSE, 0, LPARAM(0));
                 levels(d, 0);
