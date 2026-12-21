@@ -618,16 +618,11 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
     // A themed control's state on its outer surface, and the accessibility
     // states of any widget, are UI Automation annotations (`a11y.rs`).
     if super::a11y::is_state_prop(kind, &prop) {
-        // A disabled surface (a themed control) is a disabled window too:
-        // it takes no input, its standard accessible object reports it
-        // unavailable, and its inner widgets go with it.
-        if let (K::Surface, Prop::Enabled(enabled)) = (kind, &prop) {
-            // SAFETY: hwnd is live; raises no core-visible events.
-            unsafe {
-                let _ = EnableWindow(hwnd, *enabled);
-            }
-        }
+        let enabled = matches!((kind, &prop), (K::Surface, Prop::Enabled(_)));
         super::a11y::apply_state(shared, id, prop);
+        if enabled {
+            enable_surface(shared, id);
+        }
         return;
     }
     match prop {
@@ -1133,6 +1128,7 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                 }
                 // A focusable surface is a tab stop for the dialog manager.
                 set_style_bit(hwnd, WS_TABSTOP.0, on);
+                enable_surface(shared, id);
                 // A focusable group is an element, no longer presentational.
                 a11y::refresh(shared, id);
             }
@@ -2258,6 +2254,27 @@ pub(super) fn set_hidden(shared: &Rc<Shared>, id: WidgetId, hidden: bool) {
         // SAFETY: live child windows; showing never activates (SW_SHOWNA).
         unsafe {
             let _ = ShowWindow(hwnd, command);
+        }
+    }
+}
+
+/// A disabled surface (a themed control) is a disabled window too: it
+/// takes no input, its standard accessible object reports it unavailable,
+/// and its inner widgets go with it. One that stays focusable (a
+/// calendar's day that cannot be chosen, which the arrows still reach)
+/// keeps its window enabled to have the keyboard; it is reported
+/// unavailable all the same (`a11y::annotated_state`).
+fn enable_surface(shared: &Rc<Shared>, id: WidgetId) {
+    let found = {
+        let st = shared.state.borrow();
+        st.widgets
+            .get(&id.0)
+            .map(|w| (w.hwnd, w.a11y.themed.enabled || w.focusable))
+    };
+    if let Some((hwnd, on)) = found {
+        // SAFETY: hwnd is live; raises no core-visible events.
+        unsafe {
+            let _ = EnableWindow(hwnd, on);
         }
     }
 }

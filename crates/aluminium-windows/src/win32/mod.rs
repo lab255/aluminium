@@ -379,7 +379,6 @@ impl Session {
             alerts: RefCell::new(Default::default()),
             alert_responses: RefCell::new(None),
             environment: Cell::new(Default::default()),
-            calendar_locale: RefCell::new(locale::current()),
             environment_override: Cell::new(None),
             appliance: Default::default(),
         });

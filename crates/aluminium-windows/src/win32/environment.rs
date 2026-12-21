@@ -25,6 +25,7 @@ use super::dispatch::dispatch_event;
 use super::state::Shared;
 
 use windows::core::{w, BOOL};
+use windows::Win32::Foundation::LPARAM;
 use windows::Win32::UI::WindowsAndMessaging::{
     SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
 };
@@ -74,15 +75,27 @@ pub(super) fn report_initial(shared: &Rc<Shared>) {
 }
 
 /// A setting may have changed: re-read, and report a different
-/// environment, or the same one when the user's locale changed: the core
-/// re-reads `calendar_locale` then.
-pub(super) fn refresh(shared: &Rc<Shared>) {
+/// environment, or the same one after a change to the user's Region
+/// settings (`region`): the core then reads `calendar_locale` again if a
+/// date picker uses it. The locale is not read here: an app without a
+/// picker never reads it.
+pub(super) fn refresh(shared: &Rc<Shared>, region: bool) {
     let environment = read(shared);
-    let locale = super::locale::current();
-    let moved = shared.calendar_locale.replace(locale.clone()) != locale;
-    if moved || environment != shared.environment.get() {
+    if region || environment != shared.environment.get() {
         report(shared, environment);
     }
+}
+
+/// Whether a `WM_SETTINGCHANGE` with `lparam` tells of a change to the
+/// Region settings: Windows names the area `intl`.
+pub(super) fn is_region(lparam: LPARAM) -> bool {
+    if lparam.0 == 0 {
+        return false;
+    }
+    // SAFETY: Windows passes a NUL-terminated string, or none, with this
+    // message.
+    let area = unsafe { windows::core::PCWSTR(lparam.0 as *const u16).to_string() };
+    area.is_ok_and(|area| area.eq_ignore_ascii_case("intl"))
 }
 
 fn report(shared: &Rc<Shared>, environment: Environment) {

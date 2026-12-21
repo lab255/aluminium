@@ -10,13 +10,14 @@
 use aluminium_core::metrics::{CalendarLocale, Weekday};
 use aluminium_core::protocol::{Date, DateTime, Time};
 
-use crate::date_patterns::{standalone_month, without_weekday};
+use crate::date_patterns::{standalone_month, unicode_pattern, without_weekday};
 
 use windows::core::PCWSTR;
 use windows::Win32::Globalization::{
-    GetLocaleInfoEx, LOCALE_IFIRSTDAYOFWEEK, LOCALE_RETURN_GENITIVE_NAMES, LOCALE_S1159,
-    LOCALE_S2359, LOCALE_SABBREVDAYNAME1, LOCALE_SDAYNAME1, LOCALE_SLONGDATE, LOCALE_SMONTHNAME1,
-    LOCALE_SNAME, LOCALE_SSHORTDATE, LOCALE_SSHORTTIME, LOCALE_SYEARMONTH,
+    GetLocaleInfoEx, LOCALE_IFIRSTDAYOFWEEK, LOCALE_NOUSEROVERRIDE, LOCALE_RETURN_GENITIVE_NAMES,
+    LOCALE_S1159, LOCALE_S2359, LOCALE_SABBREVDAYNAME1, LOCALE_SDAYNAME1, LOCALE_SLONGDATE,
+    LOCALE_SMONTHNAME1, LOCALE_SNAME, LOCALE_SSHORTDATE, LOCALE_SSHORTTIME, LOCALE_STIMEFORMAT,
+    LOCALE_SYEARMONTH,
 };
 use windows::Win32::System::SystemInformation::GetLocalTime;
 
@@ -35,8 +36,22 @@ pub(super) fn simulate(name: Option<&'static str>) {
     SIMULATED.with(|s| *s.borrow_mut() = name);
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How often the locale was read on this thread.
+    static READS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// How often the locale was read on this thread so far.
+#[cfg(test)]
+pub(super) fn reads() -> u32 {
+    READS.with(std::cell::Cell::get)
+}
+
 /// The user's locale.
 pub(super) fn current() -> CalendarLocale {
+    #[cfg(test)]
+    READS.with(|n| n.set(n.get() + 1));
     #[cfg(test)]
     if let Some(name) = SIMULATED.with(|s| *s.borrow()) {
         let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
@@ -83,11 +98,19 @@ fn read(locale: PCWSTR) -> CalendarLocale {
     let text = |what| info(locale, what).filter(|t| !t.is_empty());
     let language = text(LOCALE_SNAME).unwrap_or_else(|| "en".into());
     let mut read = CalendarLocale::new(language);
-    if let Some(short) = text(LOCALE_SSHORTDATE) {
-        read = read.with_short_date(&short);
-    }
-    if let Some(time) = text(LOCALE_SSHORTTIME) {
-        read = read.with_time(&time);
+    // The locale's own patterns, then the user's: one the core cannot
+    // read leaves the locale's in place, never a guess.
+    for flags in [LOCALE_NOUSEROVERRIDE, 0] {
+        let pattern = |what: u32| text(what | flags).map(|p| unicode_pattern(&p));
+        if let Some(short) = pattern(LOCALE_SSHORTDATE) {
+            read = read.with_short_date(&without_weekday(&short));
+        }
+        if let Some(time) = pattern(LOCALE_SSHORTTIME) {
+            read = read.with_time(&time);
+        }
+        if let Some(time) = pattern(LOCALE_STIMEFORMAT) {
+            read = read.with_time_and_seconds(&time);
+        }
     }
     // 0 is Monday.
     if let Some(day) = text(LOCALE_IFIRSTDAYOFWEEK).and_then(|d| d.parse::<usize>().ok()) {

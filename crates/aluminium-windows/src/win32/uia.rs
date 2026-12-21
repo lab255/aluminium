@@ -274,6 +274,12 @@ impl Dumper<'_> {
                     .unwrap_or_default();
                 let _ = write!(out, " selected={value:?}");
             }
+            // A group's value: a date picker's date in words.
+            Some(AccessibilityRole::Group) => {
+                if let Some(value) = legacy_value(element).filter(|v| !v.is_empty()) {
+                    let _ = write!(out, " value={value:?}");
+                }
+            }
             Some(AccessibilityRole::RadioGroup) => {
                 // A themed group's options are elements too
                 // (`uia_choice.rs`). A surface the app made a group of, with

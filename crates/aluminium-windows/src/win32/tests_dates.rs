@@ -198,10 +198,40 @@ fn the_calendar_follows_a_changed_locale() {
     let l = locale::current();
     assert!(has(&driver, &l.month_and_year(day("2026-03-05"))));
 
-    // The same settings again are no change.
-    driver.take_events();
+    // The same settings again change nothing on screen.
+    let before = labels(&driver);
     region_changed(&mut driver);
-    assert!(driver.take_events().is_empty());
+    assert_eq!(labels(&driver), before);
+}
+
+/// An app with no date picker never reads the locale, at its start or
+/// when the Region settings change; one with a picker reads it again then.
+#[test]
+fn the_locale_is_read_only_for_a_picker() {
+    let _serial = serial();
+    let _restore = Restore;
+    locale::simulate(Some("en-US"));
+    let shown = signal(false);
+    let reads = locale::reads();
+    let mut driver = start(window(move || {
+        let date = signal(day("2026-03-05"));
+        Column::new()
+            .padding(12.0)
+            .child(Text::new("No picker"))
+            .child(aluminium_core::view::show(
+                move || shown.get(),
+                move || DatePicker::new(date).into(),
+            ))
+            .into()
+    }));
+    region_changed(&mut driver);
+    assert_eq!(locale::reads(), reads, "read without a picker");
+    shown.set(true);
+    driver.pump(SETTLE);
+    let with_picker = locale::reads();
+    assert!(with_picker > reads, "the picker reads it");
+    region_changed(&mut driver);
+    assert!(locale::reads() > with_picker, "and again when it changes");
 }
 
 /// A typed day past the last one stays while the focus is in the field and
@@ -266,4 +296,62 @@ fn ids(driver: &Win32TestDriver) -> Vec<WidgetId> {
         .copied()
         .collect::<Vec<_>>();
     ids.into_iter().map(WidgetId).collect()
+}
+
+/// A day that cannot be chosen is unavailable to UI Automation and still
+/// reached with the arrows; the field's group has the date as its value.
+#[test]
+fn an_unavailable_day_is_disabled_and_reachable() {
+    let _serial = serial();
+    let mut driver = start(window(move || {
+        let due = signal(day("2026-03-05"));
+        Column::new()
+            .padding(12.0)
+            .gap(8.0)
+            .child(
+                DatePicker::new(due)
+                    .until(day("2026-03-06"))
+                    .locale(CalendarLocale::default()),
+            )
+            .child(
+                DatePicker::new(due)
+                    .until(day("2026-03-06"))
+                    .locale(CalendarLocale::default())
+                    .style(DatePickerStyle::Calendar),
+            )
+            .into()
+    }));
+    let tree = driver.a11y_tree().unwrap();
+    let line = |name: &str| {
+        tree.lines()
+            .find(|l| l.contains(&format!("{name:?}")))
+            .unwrap_or_else(|| panic!("no {name:?} in\n{tree}"))
+            .to_owned()
+    };
+    assert!(line("7 March 2026").contains(" disabled"), "{tree}");
+    assert!(!line("6 March 2026").contains(" disabled"), "{tree}");
+    assert!(
+        tree.lines()
+            .any(|l| l.trim_start().starts_with("group") && l.contains("value=\"5 March 2026\"")),
+        "{tree}"
+    );
+    // From the last day that can be chosen, on to the one after it.
+    let day_named = |driver: &Win32TestDriver, name: &str| {
+        ids(driver)
+            .into_iter()
+            .find(|id| {
+                driver
+                    .snapshot(*id)
+                    .is_some_and(|s| s.a11y_label.as_deref() == Some(name))
+            })
+            .unwrap_or_else(|| panic!("no {name:?}"))
+    };
+    let six = day_named(&driver, "6 March 2026");
+    driver.perform(six, NativeAction::Focus);
+    driver.pump(SETTLE);
+    driver
+        .send_key(WindowId(1), Key::ArrowRight, Modifiers::NONE)
+        .unwrap();
+    driver.pump(SETTLE);
+    assert_eq!(driver.focused(), Some(day_named(&driver, "7 March 2026")));
 }

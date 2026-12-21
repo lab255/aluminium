@@ -291,6 +291,8 @@ pub(super) struct ThemedState {
     pub(super) range: Option<(f64, f64)>,
     pub(super) items: Vec<String>,
     pub(super) selected: usize,
+    /// A group's value in words (a date picker's date).
+    pub(super) text: String,
 }
 
 impl Default for ThemedState {
@@ -302,6 +304,7 @@ impl Default for ThemedState {
             range: None,
             items: Vec::new(),
             selected: 0,
+            text: String::new(),
         }
     }
 }
@@ -501,8 +504,6 @@ pub(super) struct Shared {
     /// The environment last reported (`environment.rs`), and a test
     /// driver's stand-in for the system's.
     pub(super) environment: Cell<aluminium_core::protocol::Environment>,
-    /// The locale at the last report (`environment.rs`).
-    pub(super) calendar_locale: RefCell<aluminium_core::metrics::CalendarLocale>,
     pub(super) environment_override: Cell<Option<aluminium_core::protocol::Environment>>,
     /// The Appliance kinds: web views, log views, tray icons and the app
     /// services (`appliance.rs`).
