@@ -58,9 +58,16 @@ App::new()
   `bhed` table and no outlines, such as NISC18030), which nothing here can
   measure.
 * A format 4 `cmap` whose segments overlap (a segment beginning inside the
-  one before, as some real fonts have) is read as Core Text, FreeType and
-  HarfBuzz read it: a code point is the first segment's that ends at or
-  after it. Segments out of order by their ends are `Malformed`.
+  one before, as some real fonts have) is read differently by the
+  platforms: Core Text and FreeType take the first segment for a code
+  point, HarfBuzz (GTK) another. So text never depends on which: another
+  Unicode subtable (format 12, or a format 4 without overlaps) is used
+  instead if the font has one; else the overlapping one is used only if
+  every segment covering a code point maps it to the same glyph, and the
+  font is refused as `FontError::Unsupported`, naming the first code point
+  that is not, if any is (Druk Wide Medium Italic: U+0394). Segments out of
+  order by their ends, or reaching outside their subtable, are
+  `Malformed`.
 
 `FontRegistration` sets the rest: `FontRegistration::new(family,
 source).figures(Figures::Tabular)` marks a face as having tabular digits
