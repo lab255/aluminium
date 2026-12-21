@@ -71,11 +71,11 @@ window 1 "Controls" 960x640
       Surface #381 [16,43 249x32] disabled
         Surface #382 [8,2 20x28] disabled
           Label #383 "10" [1,5 18x19]
-        Label #384 "/" [28,7 7x19]
-        Surface #385 [35,2 20x28] disabled
+        Label #384 "/" [28,7 9x19]
+        Surface #385 [37,2 20x28] disabled
           Label #386 "16" [1,5 18x19]
-        Label #387 "/" [55,7 7x19]
-        Surface #388 [62,2 36x28] disabled
+        Label #387 "/" [57,7 9x19]
+        Surface #388 [66,2 36x28] disabled
           Label #389 "2024" [1,5 34x19]
         Surface #390 [219,2 28x28] disabled
           Shape #391 [7,7 14x14]
@@ -87,11 +87,11 @@ window 1 "Controls" 960x640
       Surface #397 [16,110 249x32] disabled
         Surface #398 [8,2 20x28] disabled
           Label #399 "10" [1,5 18x19]
-        Label #400 "/" [28,7 7x19]
-        Surface #401 [35,2 20x28] disabled
+        Label #400 "/" [28,7 9x19]
+        Surface #401 [37,2 20x28] disabled
           Label #402 "18" [1,5 18x19]
-        Label #403 "/" [55,7 7x19]
-        Surface #404 [62,2 36x28] disabled
+        Label #403 "/" [57,7 9x19]
+        Surface #404 [66,2 36x28] disabled
           Label #405 "2024" [1,5 34x19]
         Surface #406 [219,2 28x28] disabled
           Shape #407 [7,7 14x14]
@@ -107,10 +107,10 @@ window 1 "Controls" 960x640
       Surface #417 [16,177 249x32] disabled
         Surface #418 [8,2 20x28] disabled
           Label #419 "09" [1,5 18x19]
-        Label #420 ":" [28,7 5x19]
-        Surface #421 [33,2 20x28] disabled
+        Label #420 ":" [28,7 7x19]
+        Surface #421 [35,2 20x28] disabled
           Label #422 "30" [1,5 18x19]
-        Surface #423 [53,2 26x28] disabled
+        Surface #423 [55,2 26x28] disabled
           Label #424 "AM" [1,5 24x19]
       Divider #425 [16,209 0x0] hidden
       Surface #426 [16,16 0x0] hidden
@@ -120,18 +120,18 @@ window 1 "Controls" 960x640
       Surface #430 [16,244 249x32] disabled
         Surface #431 [8,2 20x28] disabled
           Label #432 "10" [1,5 18x19]
-        Label #433 "/" [28,7 7x19]
-        Surface #434 [35,2 20x28] disabled
+        Label #433 "/" [28,7 9x19]
+        Surface #434 [37,2 20x28] disabled
           Label #435 "17" [1,5 18x19]
-        Label #436 "/" [55,7 7x19]
-        Surface #437 [62,2 36x28] disabled
+        Label #436 "/" [57,7 9x19]
+        Surface #437 [66,2 36x28] disabled
           Label #438 "2024" [1,5 34x19]
-        Surface #439 [106,2 20x28] disabled
+        Surface #439 [110,2 20x28] disabled
           Label #440 "09" [1,5 18x19]
-        Label #441 ":" [126,7 5x19]
-        Surface #442 [131,2 20x28] disabled
+        Label #441 ":" [130,7 7x19]
+        Surface #442 [137,2 20x28] disabled
           Label #443 "30" [1,5 18x19]
-        Surface #444 [151,2 26x28] disabled
+        Surface #444 [157,2 26x28] disabled
           Label #445 "AM" [1,5 24x19]
         Surface #446 [219,2 28x28] disabled
           Shape #447 [7,7 14x14]

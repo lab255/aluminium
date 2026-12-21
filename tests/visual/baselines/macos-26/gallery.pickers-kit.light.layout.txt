@@ -141,7 +141,7 @@ window 1 "Controls" 960x640
             Label #489 "F" [144,23 10x13]
             Label #490 "S" [167,23 11x13]
             Label #491 "40" [3,41 17x13]
-            Surface #492 [23,36 23x23]
+            Surface #492 [23,36 23x23] disabled
               Label #493 "29" [1,4 20x15]
             Surface #494 [46,36 23x23]
               Label #495 "30" [1,4 20x15]
@@ -153,10 +153,10 @@ window 1 "Controls" 960x640
               Label #501 "3" [1,4 20x15]
             Surface #502 [138,36 23x23]
               Label #503 "4" [1,4 20x15]
-            Surface #504 [161,36 23x23]
+            Surface #504 [161,36 23x23] disabled
               Label #505 "5" [1,4 20x15]
             Label #506 "41" [3,64 16x13]
-            Surface #507 [23,59 23x23]
+            Surface #507 [23,59 23x23] disabled
               Label #508 "6" [1,4 20x15]
             Surface #509 [46,59 23x23]
               Label #510 "7" [1,4 20x15]
@@ -168,10 +168,10 @@ window 1 "Controls" 960x640
               Label #516 "10" [1,4 20x15]
             Surface #517 [138,59 23x23]
               Label #518 "11" [1,4 20x15]
-            Surface #519 [161,59 23x23]
+            Surface #519 [161,59 23x23] disabled
               Label #520 "12" [1,4 20x15]
             Label #521 "42" [3,87 17x13]
-            Surface #522 [23,82 23x23]
+            Surface #522 [23,82 23x23] disabled
               Label #523 "13" [1,4 20x15]
             Surface #524 [46,82 23x23]
               Label #525 "14" [1,4 20x15]
@@ -183,10 +183,10 @@ window 1 "Controls" 960x640
               Label #531 "17" [1,4 20x15]
             Surface #532 [138,82 23x23]
               Label #533 "18" [1,4 20x15]
-            Surface #534 [161,82 23x23]
+            Surface #534 [161,82 23x23] disabled
               Label #535 "19" [1,4 20x15]
             Label #536 "43" [3,110 17x13]
-            Surface #537 [23,105 23x23]
+            Surface #537 [23,105 23x23] disabled
               Label #538 "20" [1,4 20x15]
             Surface #539 [46,105 23x23]
               Label #540 "21" [1,4 20x15]
@@ -198,10 +198,10 @@ window 1 "Controls" 960x640
               Label #546 "24" [1,4 20x15]
             Surface #547 [138,105 23x23]
               Label #548 "25" [1,4 20x15]
-            Surface #549 [161,105 23x23]
+            Surface #549 [161,105 23x23] disabled
               Label #550 "26" [1,4 20x15]
             Label #551 "44" [2,133 18x13]
-            Surface #552 [23,128 23x23]
+            Surface #552 [23,128 23x23] disabled
               Label #553 "27" [1,4 20x15]
             Surface #554 [46,128 23x23]
               Label #555 "28" [1,4 20x15]
@@ -213,10 +213,10 @@ window 1 "Controls" 960x640
               Label #561 "31" [1,4 20x15]
             Surface #562 [138,128 23x23]
               Label #563 "1" [1,4 20x15]
-            Surface #564 [161,128 23x23]
+            Surface #564 [161,128 23x23] disabled
               Label #565 "2" [1,4 20x15]
             Label #566 "45" [3,156 17x13]
-            Surface #567 [23,151 23x23]
+            Surface #567 [23,151 23x23] disabled
               Label #568 "3" [1,4 20x15]
             Surface #569 [46,151 23x23]
               Label #570 "4" [1,4 20x15]
@@ -228,7 +228,7 @@ window 1 "Controls" 960x640
               Label #576 "7" [1,4 20x15]
             Surface #577 [138,151 23x23]
               Label #578 "8" [1,4 20x15]
-            Surface #579 [161,151 23x23]
+            Surface #579 [161,151 23x23] disabled
               Label #580 "9" [1,4 20x15]
             Surface #581 [138,0 23x23]
               Image #582 [5,6 12x12]
