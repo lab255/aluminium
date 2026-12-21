@@ -1733,7 +1733,9 @@ fn has_first_baseline(view: &View) -> bool {
             matches!(&el.children[..], [only] if has_first_baseline(only))
         }
         ViewNode::Element(el) => text(el.kind),
-        ViewNode::Scoped(sv) => sv.control.is_some_and(|(kind, _)| text(kind)),
+        ViewNode::Scoped(sv) => {
+            is_picker_field(view) || sv.control.is_some_and(|(kind, _)| text(kind))
+        }
         _ => false,
     }
 }
@@ -1751,9 +1753,23 @@ fn is_stretchy_entry(view: &View) -> bool {
     match &view.node {
         ViewNode::Element(el) => entry(el.kind, el.style.width),
         // A control whose tier is resolved at mount says what it is.
-        ViewNode::Scoped(sv) => sv.control.is_some_and(|(kind, width)| entry(kind, width)),
+        ViewNode::Scoped(sv) => {
+            sv.control
+                .is_some_and(|(kind, width)| match is_picker_field(view) {
+                    true => width == Dim::Auto,
+                    false => entry(kind, width),
+                })
+        }
         _ => false,
     }
+}
+
+/// Whether `view` is a date or time picker's field: a text entry to a
+/// form, but one that cannot scroll its text, so it has a width it cannot
+/// go below.
+fn is_picker_field(view: &View) -> bool {
+    matches!(&view.node, ViewNode::Scoped(sv)
+        if matches!(sv.control, Some((ElementKind::Surface, _))))
 }
 
 /// Give a stretchy text entry (see [`is_stretchy_entry`]) all of its
@@ -2170,16 +2186,18 @@ fn present_line(line: Line<'_>, control: View, p: Presentation, last: Last) -> R
 /// pane). In the other presenters the entry has the line.
 fn entry_line(lead: Column, control: View, align: Align, p: Presentation) -> View {
     let grouped = p.grouped;
+    let picker = is_picker_field(&control);
     // The floor is the entry's width to grow from, and to shrink from in a
     // line narrower still: the grid counts it as the least its column
-    // takes, whatever width the entry has of its own.
+    // takes, whatever width the entry has of its own. A picker's parts are
+    // the least it takes instead, so it is never cut off beside its label.
     let mut control = Column::new().child(stretch(control)).grow().min_width(0.0);
     control.el_mut().interaction.restyle = Some(Rc::new(move |style| {
-        style.width = Dim::Px(if grouped.get() {
-            p.entry_floor.get()
-        } else {
-            0.0
-        });
+        style.width = match grouped.get() {
+            true if picker => Dim::Auto,
+            true => Dim::Px(p.entry_floor.get()),
+            false => Dim::Px(0.0),
+        };
     }));
     let cell = |view: View, column| {
         crate::components::layout::edit_style(view, move |style| {
