@@ -169,8 +169,11 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
             if matches!(entry.native, Native::Button { .. }) {
                 shared.defaults_dirty.set(true);
             }
-            // One that stays focusable keeps it (a calendar's day).
-            let keeps = matches!(entry.native, Native::Surface { .. }) && entry.state.focusable;
+            // A calendar's day keeps the keyboard while it cannot be
+            // chosen; every other disabled widget gives up focus and keeps
+            // its children's values.
+            let keeps = matches!(entry.native, Native::Surface { .. })
+                && reachable(&entry.state, entry.state.focusable);
             if !enabled && !keeps {
                 // A disabled widget cannot keep focus; the loss is
                 // reported when the batch ends.
