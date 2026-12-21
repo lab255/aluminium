@@ -41,7 +41,8 @@ App::new()
   again, and its widgets switch font, at the next update.
 * The whole file is checked before anything is registered. A damaged one
   (tables cut short, counts that do not fit, axis bounds out of order) is
-  `FontError::Malformed` and changes nothing.
+  `FontError::Malformed` and changes nothing. So is a face whose tables
+  overlap each other in the file (the faces of a collection may share theirs).
 * **The last registration wins.** A family has one face for each slot: a
   weight (of a variable font, its weight range), upright or italic, and
   proportional or tabular figures. Another file for the same slot replaces
@@ -136,8 +137,10 @@ read the same file, and add up what the platform's text stack does:
 | `HeuristicMeasurer` | Core Text, Pango | the instance's own, at the text's weight and optical size (`HVAR`, else `gvar`); `tnum` for tabular figures | GPOS pairs, with their variations | `hhea`, or `OS/2` typographic metrics when the face asks for them |
 | `GdiHeuristicMeasurer` | GDI at 100% scale | a static face's, each rounded to whole pixels; the tabular static for tabular figures | GPOS pairs, each rounded to whole pixels; none for a font without a `GSUB` table, which GDI does not shape | `OS/2` Windows metrics, ascent and descent each rounded |
 
-`HeadlessUi::with_metrics` uses the second when the metrics' platform is
-Windows; `HeadlessUi::new` and the default metrics use the first on every
+Everything headless that is laid out for a platform (`HeadlessUi::with_metrics`,
+the test kit's drivers, references and polish layouts) takes its measurer
+from `HeuristicMeasurer::for_platform`: the second on Windows, the first
+elsewhere. `HeadlessUi::new` and the default metrics use the first on every
 host. The first agrees with Core Text and Pango within 1 pt or 1% in width and
 1 pt in height; the second with GDI within 1 pt in width, and exactly in
 height (tested at 11, 13, 17 and 28 pt, static weights, and the variable
@@ -148,7 +151,7 @@ font at 100, 400, 600 and 900).
 | Backend | Registration | Drawing |
 |---|---|---|
 | macOS (AppKit) | Core Text, process scope (`CTFontManagerRegisterFontDescriptors`), the first time the face is drawn; unregistered when it is replaced. | `NSFont` from the face's own descriptor, with the `wght` and `opsz` variations and the `tnum` feature setting. |
-| GTK | fontconfig application fonts (`FcConfigAppFontAddFile`), under a family name of the face's own, the first time the face is drawn; taken out when it is replaced. Fontconfig reads files, so the registered bytes are copied to a directory only the user can use, one per process, in `$XDG_RUNTIME_DIR/aluminium-fonts` (else `aluminium-fonts` in the user's cache directory), and compared with them before use. A clean exit removes the process's copies; those of a process that was killed go when the next Aluminium app starts. | Pango attributes (family, the face's weight, `wght` and `opsz` variations, `tnum`) and CSS. |
+| GTK | fontconfig application fonts (`FcConfigAppFontAddFile`), under a family name of the face's own, the first time the face is drawn. Fontconfig can only take out every application font at once, the app's own among them, so a replaced face is not taken out: until the process exits it keeps its fontconfig entry, its file copy and whatever Pango has read of it, and nothing draws with it. Registering the same bytes again uses that entry again. Fontconfig reads files, so the registered bytes are copied to a directory only the user can use, one per process, in `$XDG_RUNTIME_DIR/aluminium-fonts` (else `aluminium-fonts` in the user's cache directory), and compared with them before use. A clean exit removes the process's copies; those of a process that was killed go when the next Aluminium app starts. | Pango attributes (family, the face's weight, `wght` and `opsz` variations, `tnum`) and CSS. |
 | Windows (Win32) | GDI, private to the process (`AddFontMemResourceEx`), under a family name of the face's own, the first time the face is drawn: once for all UI threads, and removed (`RemoveFontMemResourceEx`) when it is replaced or no UI uses it. | GDI, by that name. |
 | Headless | Nothing to register. | Measures with the face's own metrics ([above](#measuring)). |
 

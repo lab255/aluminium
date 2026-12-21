@@ -22,7 +22,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_GETFONT};
 
-use super::fonts::{installations_of, resolve};
+use super::fonts::{installations_of, private_font, resolve};
 use super::tests::{nth, serial, start, window, SETTLE};
 use super::text::{create_font, ui_font_face, Win32Measurer};
 
@@ -515,4 +515,29 @@ fn tabular_figures_select_the_tnum_static() {
             "proportional ones are narrower at {weight}: {ones} vs {zeros}"
         );
     }
+}
+
+/// The registry refuses a face whose tables overlap; the rebuild does not
+/// rely on it, as each table is copied.
+#[test]
+fn a_font_whose_tables_add_up_to_more_than_the_file_is_not_rebuilt() {
+    let rebuilt = private_font(REGULAR, "Rebuilt #1").expect("a font GDI can have");
+    assert!(rebuilt.len() < REGULAR.len() + 1024);
+    // The directory again at the end, with one record more: a table that is
+    // the whole file.
+    let count = u16::from_be_bytes([REGULAR[4], REGULAR[5]]);
+    let records = &REGULAR[12..12 + usize::from(count) * 16];
+    let mut file = REGULAR.to_vec();
+    file[..4].copy_from_slice(b"ttcf");
+    file[12..16].copy_from_slice(&(REGULAR.len() as u32).to_be_bytes());
+    file.extend_from_slice(&REGULAR[..4]);
+    for v in [count + 1, 0, 0, 0] {
+        file.extend_from_slice(&v.to_be_bytes());
+    }
+    file.extend_from_slice(records);
+    file.extend_from_slice(b"zzzz");
+    for v in [0, 0, REGULAR.len() as u32] {
+        file.extend_from_slice(&v.to_be_bytes());
+    }
+    assert_eq!(private_font(&file, "Rebuilt #2"), None);
 }

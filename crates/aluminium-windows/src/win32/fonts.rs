@@ -21,6 +21,7 @@
 //! the `tnum` feature. A variable face is drawn at its default instance;
 //! the headless measurer for Windows measures the same faces.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -184,9 +185,9 @@ const LEFT_OUT: [&[u8; 4]; 9] = [
 ];
 
 /// The font file `data` (the first face of a collection) with `name` as
-/// its only name. `None` if its table directory makes no sense, which the
-/// registry has ruled out.
-fn private_font(data: &[u8], name: &str) -> Option<Vec<u8>> {
+/// its only name. `None` if its table directory makes no sense, or its
+/// tables add up to more than the file, which the registry has ruled out.
+pub(super) fn private_font(data: &[u8], name: &str) -> Option<Vec<u8>> {
     let u16_at = |at: usize| {
         Some(usize::from(u16::from_be_bytes(
             *data.get(at..)?.first_chunk()?,
@@ -202,7 +203,8 @@ fn private_font(data: &[u8], name: &str) -> Option<Vec<u8>> {
         0
     };
     let names = name_table(name);
-    let mut tables: Vec<([u8; 4], Vec<u8>)> = vec![(*b"name", names)];
+    let mut tables: Vec<([u8; 4], Cow<'_, [u8]>)> = vec![(*b"name", names.into())];
+    let mut taken = 0usize;
     for i in 0..u16_at(start + 4)? {
         let record = start + 12 + i * 16;
         let tag: [u8; 4] = *data.get(record..)?.first_chunk()?;
@@ -210,16 +212,30 @@ fn private_font(data: &[u8], name: &str) -> Option<Vec<u8>> {
             continue;
         }
         let (at, len) = (u32_at(record + 8)?, u32_at(record + 12)?);
-        let mut table = data.get(at..at.checked_add(len)?)?.to_vec();
-        if tag == *b"head" {
-            // checkSumAdjustment, zero while the sums are made.
-            table.get_mut(8..12)?.fill(0);
+        let table = data.get(at..at.checked_add(len)?)?;
+        // Tables apart from each other are no more than the file they are
+        // in. The registry refuses others; nothing is copied before this.
+        taken = taken.checked_add(len)?;
+        if taken > data.len() {
+            return None;
         }
-        tables.push((tag, table));
+        tables.push((tag, table.into()));
+    }
+    if let Some((_, head)) = tables.iter_mut().find(|(tag, _)| tag == b"head") {
+        // checkSumAdjustment, zero while the sums are made.
+        head.to_mut().get_mut(8..12)?.fill(0);
     }
     tables.sort();
     let count = tables.len();
-    let mut file = data.get(start..start + 4)?.to_vec();
+    let size = tables
+        .iter()
+        .try_fold(12 + count * 16, |size, (_, table)| {
+            size.checked_add(table.len().checked_next_multiple_of(4)?)
+        })?;
+    // Every offset is below it.
+    u32::try_from(size).ok()?;
+    let mut file = Vec::with_capacity(size);
+    file.extend_from_slice(data.get(start..start + 4)?);
     let power = count.ilog2();
     let range = 16usize << power;
     for v in [count, range, power as usize, count * 16 - range] {

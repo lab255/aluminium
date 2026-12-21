@@ -383,6 +383,7 @@ fn glyph_advances(
 ) -> Parsed<Vec<(Vec<Tent>, f32)>> {
     let flags = t.u16(0)?;
     let mut data = t.n16(2)?;
+    let first_data = data;
     let mut shared_points = PointNumbers::All;
     if flags & 0x8000 != 0 {
         shared_points = PointNumbers::read(&t, &mut data)?;
@@ -422,22 +423,25 @@ fn glyph_advances(
                 })
                 .collect()
         };
-        t.records(data, size, 1)?;
-        let mut at = data;
+        // The tuple's own data, which nothing below reads past.
+        let tuple = t.records(data, size, 1)?;
         data += size;
+        let mut at = 0;
         let own;
         let numbers = if index & 0x2000 != 0 {
-            own = PointNumbers::read(&t, &mut at)?;
+            own = PointNumbers::read(&tuple, &mut at)?;
             &own
         } else {
             &shared_points
         };
-        let delta = advance_delta(&t, at, data, numbers, points)?;
+        let delta = advance_delta(&tuple, at, numbers, points)?;
         if delta != 0 {
             budget.spend(axes, &t)?;
             found.push((region, delta as f32));
         }
     }
+    // The tuples' headers end where their data begins.
+    t.ensure(header <= first_data)?;
     Ok(found)
 }
 
@@ -483,12 +487,13 @@ impl PointNumbers {
 }
 
 /// The x delta of phantom point 2 less that of point 1, from the packed
-/// deltas in `at..end`. A point without a delta of its own does not move:
-/// phantom points are in no contour to interpolate along.
+/// deltas at `at` to the end of the tuple `t`. A point without a delta of
+/// its own does not move: phantom points are in no contour to interpolate
+/// along. The y deltas do not matter to a width, but the text stack that
+/// draws the glyph reads them, so they must be there.
 fn advance_delta(
     t: &Reader<'_>,
     mut at: usize,
-    end: usize,
     numbers: &PointNumbers,
     points: usize,
 ) -> Parsed<i32> {
@@ -496,13 +501,36 @@ fn advance_delta(
         PointNumbers::All => points + 4,
         PointNumbers::Some(numbers) => numbers.len(),
     };
+    if let PointNumbers::Some(numbers) = numbers {
+        t.ensure(numbers.last().is_none_or(|&last| last < points + 4))?;
+    }
     let mut delta = 0i32;
+    read_deltas(t, &mut at, count, |i, value| {
+        let point = match numbers {
+            PointNumbers::All => i,
+            PointNumbers::Some(numbers) => numbers[i],
+        };
+        if point == points {
+            delta = delta.saturating_sub(value);
+        } else if point == points + 1 {
+            delta = delta.saturating_add(value);
+        }
+    })?;
+    read_deltas(t, &mut at, count, |_, _| {})?;
+    Ok(delta)
+}
+
+/// `count` packed deltas at `at`, which moves past them.
+fn read_deltas(
+    t: &Reader<'_>,
+    at: &mut usize,
+    count: usize,
+    mut each: impl FnMut(usize, i32),
+) -> Parsed<()> {
     let mut i = 0;
-    // The x deltas come first; the y deltas after them are not needed.
     while i < count {
-        t.ensure(at < end)?;
-        let control = t.u8(at)?;
-        at += 1;
+        let control = t.u8(*at)?;
+        *at += 1;
         let run = usize::from(control & 0x3F) + 1;
         let size = match control & 0xC0 {
             0x80 => 0,
@@ -510,26 +538,21 @@ fn advance_delta(
             0xC0 => 4,
             _ => 1,
         };
-        t.ensure(i + run <= count && at + run * size <= end)?;
-        for _ in 0..run {
-            let value = match size {
-                4 => t.u32(at)? as i32,
-                2 => i32::from(t.i16(at)?),
-                1 => i32::from(t.u8(at)? as i8),
-                _ => 0,
-            };
-            at += size;
-            let point = match numbers {
-                PointNumbers::All => i,
-                PointNumbers::Some(numbers) => numbers[i],
-            };
-            if point == points {
-                delta = delta.saturating_sub(value);
-            } else if point == points + 1 {
-                delta = delta.saturating_add(value);
-            }
-            i += 1;
+        t.ensure(i + run <= count)?;
+        let values = t.records(*at, run, size)?;
+        *at += run * size;
+        for k in 0..run {
+            each(
+                i + k,
+                match size {
+                    4 => values.u32(k * 4)? as i32,
+                    2 => i32::from(values.i16(k * 2)?),
+                    1 => i32::from(values.u8(k)? as i8),
+                    _ => 0,
+                },
+            );
         }
+        i += run;
     }
-    Ok(delta)
+    Ok(())
 }

@@ -251,7 +251,14 @@ fn headless_and_native_agree_on_a_variable_family() {
     let native = MacTextMeasurer::new();
     for size in [11.0, 13.0, 17.0, 28.0] {
         for weight in [100, 400, 600, 900] {
-            for text in [TEXT, "AVATAR Toyota WAVE", "Typable Sans 0123456789"] {
+            for text in [
+                TEXT,
+                "AVATAR Toyota WAVE",
+                "Typable Sans 0123456789",
+                // Kerned by pair sets, where the others are by classes.
+                "TřTřTřTřTřTřTřTřTřTřTřTř",
+                "474747474747474747474747",
+            ] {
                 let style = TextStyle::new(size)
                     .weight(FontWeight(weight))
                     .family(typable);

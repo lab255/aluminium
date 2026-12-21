@@ -513,7 +513,9 @@ pub(crate) fn parse(data: &[u8]) -> Parsed<Face> {
 }
 
 /// tag → (offset, length) of every table, each checked to lie inside the
-/// file.
+/// file and apart from the face's others: a backend may copy a face table
+/// by table, and what it copies is then no larger than the file. The faces
+/// of a collection may share tables with each other.
 fn table_directory(r: Reader<'_>, at: usize) -> Parsed<HashMap<u32, (usize, usize)>> {
     let r = r.from(at)?;
     let count = r.n16(4)?;
@@ -530,7 +532,13 @@ fn table_directory(r: Reader<'_>, at: usize) -> Parsed<HashMap<u32, (usize, usiz
             to_index(records.u32(rec + 12)?)?,
         );
         file.ensure(off.checked_add(len).is_some_and(|end| end <= file_len))?;
-        tables.insert(records.u32(rec)?, (off, len));
+        let twice = tables.insert(records.u32(rec)?, (off, len)).is_some();
+        r.ensure(!twice)?;
+    }
+    let mut extents: Vec<_> = tables.values().filter(|(_, len)| *len > 0).collect();
+    extents.sort_unstable();
+    if extents.windows(2).any(|w| w[0].0 + w[0].1 > w[1].0) {
+        return Err(ParseError::Malformed("overlapping tables"));
     }
     Ok(tables)
 }
@@ -831,8 +839,8 @@ impl ValueRecord {
         }
     }
 
-    /// The x adjustment of the record at `at`. Its variation offset is
-    /// from the start of `t`, the subtable.
+    /// The x adjustment of the record at `at` in `t`, which its variation
+    /// offset is from: the pair set in format 1, the subtable in format 2.
     fn read(&self, t: &Reader<'_>, at: usize) -> Parsed<Adjust> {
         let units = match self.advance {
             Some(a) => t.i16(at + a)?,
@@ -876,14 +884,15 @@ fn pair_table(t: Reader<'_>, budget: &mut Budget) -> Parsed<Option<PairTable>> {
                 sets.push(Arc::clone(set));
                 continue;
             }
-            let n = t.n16(at)?;
+            let set = t.from(at)?;
+            let n = set.n16(0)?;
             let stride = 2 + both;
-            t.records(at + 2, n, stride)?;
+            set.records(2, n, stride)?;
             budget.spend(n, &t)?;
             let mut pairs = Vec::with_capacity(n);
             for k in 0..n {
-                let rec = at + 2 + k * stride;
-                pairs.push((t.u16(rec)?, first.read(&t, rec + 2)?));
+                let rec = 2 + k * stride;
+                pairs.push((set.u16(rec)?, first.read(&set, rec + 2)?));
             }
             pairs.sort_by_key(|&(second, _)| second);
             let set: Arc<[_]> = pairs.into();

@@ -694,6 +694,105 @@ fn no_damage_to_a_table_makes_the_reader_panic() {
     }
 }
 
+/// `font` as the only face of a collection, with `faces` directories of
+/// its records and `extra` ones, after everything else.
+fn collection(font: &[u8], faces: usize, extra: &[([u8; 4], usize, usize)]) -> Vec<u8> {
+    let count = be16(font, 4);
+    let mut records = font[12..12 + count * 16].to_vec();
+    for (tag, at, len) in extra {
+        records.extend_from_slice(tag);
+        records.extend_from_slice(&[0; 4]);
+        records.extend_from_slice(&(*at as u32).to_be_bytes());
+        records.extend_from_slice(&(*len as u32).to_be_bytes());
+    }
+    let mut file = font.to_vec();
+    // Over the old directory: "ttcf", version 1, and the face offsets.
+    file[..4].copy_from_slice(b"ttcf");
+    file[4..8].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+    file[8..12].copy_from_slice(&(faces as u32).to_be_bytes());
+    for face in 0..faces {
+        let at = file.len() as u32;
+        file[12 + face * 4..16 + face * 4].copy_from_slice(&at.to_be_bytes());
+        file.extend_from_slice(&font[..4]);
+        let count = (count + extra.len()) as u16;
+        for v in [count, 0, 0, 0] {
+            file.extend_from_slice(&v.to_be_bytes());
+        }
+        file.extend_from_slice(&records);
+    }
+    file
+}
+
+/// What copies a face's tables one by one (the Win32 backend does) would
+/// make a huge file of a small one.
+#[test]
+fn a_face_whose_tables_overlap_is_refused() {
+    let overlap = "overlapping tables";
+    let extra: Vec<_> = (0..4000u32)
+        .map(|i| {
+            let mut tag = i.to_be_bytes();
+            tag[0] = b'x';
+            (tag, 0, REGULAR.len())
+        })
+        .collect();
+    let small = collection(REGULAR, 1, &extra);
+    let total: usize = extra.iter().map(|(.., len)| len).sum();
+    assert!(small.len() < 200_000 && total > 300_000_000, "{total}");
+    refused(&small, overlap);
+    // By a single byte, at either end of another table.
+    let (at, len) = table_of(REGULAR, b"glyf");
+    for one in [at, at + len - 1] {
+        refused(&collection(REGULAR, 1, &[(*b"zzzz", one, 1)]), overlap);
+    }
+    // One tag, two tables: which is meant?
+    refused(
+        &collection(REGULAR, 1, &[(*b"head", REGULAR.len(), 0)]),
+        "table directory",
+    );
+    // An empty table is nowhere, and the faces of a collection may share.
+    for file in [
+        collection(REGULAR, 1, &[(*b"zzzz", at + 1, 0)]),
+        collection(REGULAR, 2, &[]),
+    ] {
+        assert_eq!(parse(&file).names, parse(REGULAR).names);
+    }
+}
+
+/// Where in `font`'s `gvar` the size of the last tuple of `c`'s glyph is.
+fn last_tuple_size(font: &[u8], c: char) -> usize {
+    let glyph = usize::from(parse(font).glyphs.glyph(c).unwrap());
+    let (gvar, _) = table_of(font, b"gvar");
+    let axes = be16(font, gvar + 4);
+    let offset = match be16(font, gvar + 14) & 1 {
+        1 => be32(font, gvar + 20 + glyph * 4),
+        _ => be16(font, gvar + 20 + glyph * 2) * 2,
+    };
+    let data = gvar + be32(font, gvar + 16) + offset;
+    let mut header = data + 4;
+    for _ in 1..be16(font, data) & 0x0FFF {
+        let index = be16(font, header + 2);
+        header += 4;
+        header += axes * 2 * usize::from(index & 0x8000 != 0);
+        header += axes * 4 * usize::from(index & 0x4000 != 0);
+    }
+    header
+}
+
+/// The y deltas do not matter to a width, but the platform reads them.
+#[test]
+fn a_gvar_tuple_that_ends_in_its_y_deltas_is_refused() {
+    let font = without(VARIABLE, b"HVAR");
+    for c in ['A', 'g', '7'] {
+        let at = last_tuple_size(&font, c);
+        let size = be16(&font, at);
+        for keep in [size - 1, size * 3 / 4] {
+            let mut cut = font.clone();
+            put16(&mut cut, at, keep as u16);
+            refused(&cut, "gvar");
+        }
+    }
+}
+
 #[test]
 fn many_offsets_to_one_big_table_are_refused() {
     // A lookup of 20,000 subtables that are all the same class table: 40 kB
@@ -965,6 +1064,35 @@ fn a_variable_face_kerns_as_the_instance_asked_for() {
             assert!(
                 (units - expected).abs() < 16.0,
                 "{weight} at {size}: {units}, not {expected}"
+            );
+        }
+    }
+}
+
+/// Pairs that kern by a format 1 table, whose variation offsets are from
+/// the first glyph's own set of pairs, and one that does by format 2, whose
+/// are from the subtable.
+#[test]
+fn both_formats_of_pair_kerning_vary_with_the_instance() {
+    let id = family_with("Pair Formats", &[VARIABLE]);
+    let face = &faces(id)[0];
+    // Core Text's widths of twelve pairs in points: "Tř", "47", "AV".
+    for (size, weight, expected) in [
+        (8.0, 100, [90.91, 111.95, 111.46]),
+        (8.0, 900, [115.30, 119.91, 139.13]),
+        (17.0, 100, [180.80, 226.01, 222.40]),
+        (17.0, 600, [206.06, 233.39, 254.29]),
+        (17.0, 900, [230.72, 240.94, 279.86]),
+        (28.0, 100, [289.01, 359.41, 358.97]),
+        (28.0, 900, [372.97, 392.60, 454.17]),
+    ] {
+        let style = TextStyle::new(size).weight(FontWeight(weight));
+        let coords = face.coordinates(&style, TextStack::Shaping);
+        for (pair, expected) in ["Tř", "47", "AV"].into_iter().zip(expected) {
+            let width = face.line_width_as(&pair.repeat(12), &style, &coords, TextStack::Shaping);
+            assert!(
+                (width - expected).abs() < 0.25,
+                "{pair} {weight} at {size}: {width}, not {expected}"
             );
         }
     }
