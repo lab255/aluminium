@@ -4,7 +4,7 @@
 //! submenu keeps it open. Everything is in device pixels.
 #![cfg_attr(not(target_os = "windows"), allow(dead_code))]
 
-use aluminium_core::protocol::{NativeMenu, NativeMenuEntry, NativeMenuItem};
+use aluminium_core::protocol::{Icon, MenuItemStyle, NativeMenu, NativeMenuEntry, NativeMenuItem};
 use aluminium_core::theme::MenuLook;
 
 use crate::alert_layout::Area;
@@ -58,9 +58,12 @@ impl Row {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) struct Layout {
     pub(crate) rows: Vec<Row>,
-    /// Around the rows: border and padding.
+    /// Around the rows: border and padding, on the left and top, then on
+    /// the right and bottom.
     pub(crate) inset_x: i32,
     pub(crate) inset_y: i32,
+    pub(crate) inset_right: i32,
+    pub(crate) inset_bottom: i32,
     pub(crate) border: i32,
     pub(crate) width: i32,
     /// With every row showing.
@@ -79,6 +82,14 @@ pub(crate) struct Layout {
     pub(crate) strip: i32,
 }
 
+/// The icon an item shows: its own, or for a destructive item without one
+/// a warning sign, so that what sets it apart is not its colour alone (a
+/// contrast theme, or a reader who cannot tell red).
+pub(crate) fn icon_of(item: &NativeMenuItem) -> Option<Icon> {
+    let destructive = item.style.known() == MenuItemStyle::Destructive;
+    item.icon.or(destructive.then_some(Icon::Warning))
+}
+
 /// Lay `menu` out as `look` says at `dpi`; `measure` is a text's width.
 pub(crate) fn layout(
     menu: &NativeMenu,
@@ -93,6 +104,10 @@ pub(crate) fn layout(
     let (inset_x, inset_y) = (
         border + px(look.padding.left),
         border + px(look.padding.top),
+    );
+    let (inset_right, inset_bottom) = (
+        border + px(look.padding.right),
+        border + px(look.padding.bottom),
     );
     let item_height = px(look.item_height).max(1);
     // The gap between two highlights, with the line in its middle.
@@ -109,7 +124,7 @@ pub(crate) fn layout(
                     tail = tail.max(measure(&text));
                 }
                 marks |= item.checked.is_some();
-                icons |= item.icon.is_some();
+                icons |= icon_of(item).is_some();
                 let enabled = item.enabled;
                 (RowKind::Item { enabled }, item_height)
             }
@@ -140,15 +155,17 @@ pub(crate) fn layout(
     let (mark_x, icon_x) = (column(marks), column(icons));
     let text_x = x;
     let tail_room = if tail > 0 { px(TAIL_GAP) + tail } else { 0 };
-    let after = px(look.item_padding.right) + inset_x;
+    let after = px(look.item_padding.right) + inset_right;
     let width = (text_x + title + tail_room + after).clamp(px(MIN_WIDTH), px(MAX_WIDTH));
     Layout {
         rows,
         inset_x,
         inset_y,
+        inset_right,
+        inset_bottom,
         border,
         width,
-        height: top + 2 * inset_y,
+        height: top + inset_y + inset_bottom,
         rows_height: top,
         mark_x,
         icon_x,
@@ -185,7 +202,7 @@ impl Layout {
     pub(crate) fn view(&self, height: i32, scroll: i32) -> View {
         let scrolls = height < self.height;
         let strips = if scrolls { self.strip } else { 0 };
-        let shown = (height - 2 * self.inset_y - 2 * strips).max(1);
+        let shown = (height - self.inset_y - self.inset_bottom - 2 * strips).max(1);
         let max_scroll = if scrolls {
             (self.rows_height - shown).max(0)
         } else {
@@ -206,7 +223,7 @@ impl Layout {
         Area {
             x: self.inset_x,
             y: view.top + r.top - view.scroll,
-            w: self.width - 2 * self.inset_x,
+            w: self.width - self.inset_x - self.inset_right,
             h: r.height,
         }
     }
@@ -287,6 +304,10 @@ pub(crate) fn place(anchor: Anchor, (width, height): (i32, i32), work: Area) -> 
                 let h = height.min(work.h);
                 (work.bottom() - h, h)
             };
+            // A button partly or wholly off the work area (below it, say)
+            // leaves the menu inside it all the same.
+            let h = h.min(work.h);
+            let y = y.min(work.bottom() - h).max(work.y);
             Area { x, y, w: width, h }
         }
     }
@@ -708,6 +729,29 @@ mod tests {
         assert_eq!(l.width, l.tail_right + 16);
     }
 
+    /// Review round 1: a destructive item is told apart by more than its
+    /// colour. Without an icon of its own it shows a warning sign, which
+    /// needs the icon column; with one, its own.
+    #[test]
+    fn a_destructive_item_has_a_mark_besides_its_colour() {
+        let mut entries = vec![item("Keep", true), item("Discard", true)];
+        if let NativeMenuEntry::Item(i) = &mut entries[1] {
+            i.style = MenuItemStyle::Destructive;
+        }
+        let l = laid_out(&menu(entries.clone()), 96);
+        assert!(l.icon_x.is_some(), "a column for the sign");
+        let of = |e: &NativeMenuEntry| match e {
+            NativeMenuEntry::Item(i) => icon_of(i),
+            _ => None,
+        };
+        assert_eq!(of(&entries[0]), None);
+        assert_eq!(of(&entries[1]), Some(Icon::Warning));
+        if let NativeMenuEntry::Item(i) = &mut entries[1] {
+            i.icon = Some(Icon::Delete);
+        }
+        assert_eq!(of(&entries[1]), Some(Icon::Delete), "its own icon");
+    }
+
     #[test]
     fn a_menu_is_never_narrower_or_wider_than_winuis() {
         assert_eq!(laid_out(&menu(vec![item("A", true)]), 96).width, 96);
@@ -754,6 +798,37 @@ mod tests {
         assert_eq!(under(button, 900), area(340, 132, 200, 668));
         // At the left edge it slides right.
         assert_eq!(under(area(0, 100, 40, 32), 300).x, 0);
+        // Review round 1: a button below the work area (a window partly
+        // off the screen) leaves the menu inside it.
+        for y in [WORK.bottom() + 10, WORK.bottom() - 10, WORK.y - 50] {
+            let m = under(area(500, y, 40, 32), 200);
+            assert!(m.y >= WORK.y && m.bottom() <= WORK.bottom(), "{y}: {m:?}");
+            assert_eq!(m.h, 200, "{y}");
+        }
+    }
+
+    /// Review round 1: the right and bottom padding are the theme's own,
+    /// not the left and top again.
+    #[test]
+    fn each_side_has_its_own_padding() {
+        let m = sample();
+        let even = layout(&m, &look(), 96, |t| t.chars().count() as i32 * 10);
+        let mut uneven = look();
+        uneven.padding.right += 13.0;
+        uneven.padding.bottom += 7.0;
+        let l = layout(&m, &uneven, 96, |t| t.chars().count() as i32 * 10);
+        assert_eq!((l.width - even.width, l.height - even.height), (13, 7));
+        assert_eq!((l.inset_x, l.inset_y), (even.inset_x, even.inset_y));
+        assert_eq!(
+            (l.inset_right, l.inset_bottom),
+            (even.inset_right + 13, even.inset_bottom + 7)
+        );
+        // The rows keep their place, and end before the right inset.
+        assert_eq!(l.rows_height, even.rows_height);
+        let view = l.view(l.height, 0);
+        assert_eq!(view.height, l.rows_height, "nothing to scroll");
+        let row = l.row_area(0, &view);
+        assert_eq!(row.right(), l.width - l.inset_right);
     }
 
     #[test]

@@ -212,7 +212,7 @@ impl IRawElementProviderFragmentRoot_Impl for Root_Impl {
 
     fn GetFocus(&self) -> Result<IRawElementProviderFragment> {
         let r = self.popup.read()?;
-        match r.highlighted {
+        match r.focused {
             Some(index) => Ok(self.popup.row(&r, index).into()),
             None => none(),
         }
@@ -328,7 +328,7 @@ impl IRawElementProviderSimple_Impl for Row_Impl {
             p if p == UIA_IsEnabledPropertyId => VARIANT::from(enabled(e)),
             p if p == UIA_IsKeyboardFocusablePropertyId => VARIANT::from(!separator && enabled(e)),
             p if p == UIA_HasKeyboardFocusPropertyId => {
-                VARIANT::from(r.highlighted == Some(self.index))
+                VARIANT::from(r.focused == Some(self.index))
             }
             p if p == UIA_IsOffscreenPropertyId => VARIANT::from(e.hidden),
             p if p == UIA_IsControlElementPropertyId => VARIANT::from(true),
@@ -556,7 +556,9 @@ pub(super) fn highlighted(shared: &Rc<Shared>, hwnd: HWND) {
     let Some(r) = read(shared, hwnd) else {
         return;
     };
-    let Some(index) = r.highlighted else {
+    // A parent's row stays highlighted under its open submenu, but the
+    // keyboard is not there.
+    let Some(index) = r.focused else {
         return;
     };
     record(&r.elements[index].name, "Focus");

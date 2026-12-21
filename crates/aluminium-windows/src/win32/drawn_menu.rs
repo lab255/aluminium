@@ -31,8 +31,8 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use aluminium_core::inspect::WindowCapture;
 use aluminium_core::protocol::{
@@ -113,9 +113,9 @@ pub(super) struct DrawnMenus {
     taken: Vec<u16>,
     /// Numbers the popups, for UI Automation.
     next_level: u32,
-    /// Test driver sessions only: a helper is choosing from the menu
-    /// ([`answer`]).
-    answering: Option<Arc<AtomicBool>>,
+    /// Test driver sessions only: whether a helper is choosing from a menu
+    /// ([`answer`]); its request belongs to the opening ([`Open::answering`]).
+    helper: Option<Arc<AtomicBool>>,
     /// The titles of the context menu opened last, for a test driver.
     last: Option<Vec<String>>,
 }
@@ -183,6 +183,9 @@ struct Open {
     ending: Option<End>,
     /// The key presses it took, for the test driver's helper.
     keys: usize,
+    /// The test driver's helper choosing from this opening, if any: it
+    /// ends with the opening.
+    answering: Option<Arc<Answering>>,
     _hook: Hook,
 }
 
@@ -200,6 +203,10 @@ struct Level {
     to_left: bool,
     /// The shadow at its size (`logic::shadow_mask`).
     shadow: Vec<u8>,
+    /// The picture its window was last given (`UpdateLayeredWindow`), and
+    /// where: what is on the screen, which a test driver's capture reads
+    /// (Windows has no call that reads a layered window's picture back).
+    shown: Option<(Picture, (i32, i32))>,
 }
 
 impl Level {
@@ -310,6 +317,53 @@ impl Drop for Delivering {
 /// and the focus leaving a window of the thread, whichever it is.
 struct Hook([HHOOK; 2]);
 
+#[cfg(test)]
+thread_local! {
+    /// The menus' hooks installed and not removed, for the leak tests.
+    static LIVE_HOOKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The menus' timers set and not killed, by window, for the leak tests.
+    static LIVE_TIMERS: RefCell<Vec<(isize, usize)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The hooks the menus hold, and the timers they have running on windows
+/// that are still there (a window's timers die with it).
+#[cfg(test)]
+pub(super) fn hooks_and_timers() -> (usize, usize) {
+    use windows::Win32::UI::WindowsAndMessaging::IsWindow;
+    let timers = LIVE_TIMERS.with(|t| {
+        let mut t = t.borrow_mut();
+        // SAFETY: a plain query.
+        t.retain(|(hwnd, _)| unsafe { IsWindow(Some(HWND(*hwnd as *mut _))) }.as_bool());
+        t.len()
+    });
+    (LIVE_HOOKS.with(std::cell::Cell::get), timers)
+}
+
+/// Set or kill timer `id` of `popup`, counted for the leak tests.
+fn set_timer(popup: HWND, id: usize, ms: Option<u32>) {
+    // SAFETY: a timer of our own window, which goes with it; killing an
+    // absent one is harmless.
+    unsafe {
+        match ms {
+            Some(ms) => {
+                SetTimer(Some(popup), id, ms, None);
+            }
+            None => {
+                let _ = KillTimer(Some(popup), id);
+            }
+        }
+    }
+    #[cfg(test)]
+    LIVE_TIMERS.with(|t| {
+        let mut t = t.borrow_mut();
+        let key = (popup.0 as isize, id);
+        t.retain(|k| *k != key);
+        if ms.is_some() {
+            t.push(key);
+        }
+    });
+}
+
 impl Hook {
     fn install(shared: &Rc<Shared>) -> Hook {
         SESSION.with(|s| *s.borrow_mut() = Rc::downgrade(shared));
@@ -324,7 +378,12 @@ impl Hook {
                     windows::Win32::System::Threading::GetCurrentThreadId(),
                 )
             };
-            hook.unwrap_or_default()
+            let hook = hook.unwrap_or_default();
+            #[cfg(test)]
+            if !hook.0.is_null() {
+                LIVE_HOOKS.with(|n| n.set(n.get() + 1));
+            }
+            hook
         };
         Hook([
             install(WH_GETMESSAGE, message_hook),
@@ -338,8 +397,10 @@ impl Drop for Hook {
         SESSION.with(|s| *s.borrow_mut() = Weak::new());
         for hook in self.0.into_iter().filter(|hook| !hook.0.is_null()) {
             // SAFETY: our own hook, removed once.
-            unsafe {
-                let _ = UnhookWindowsHookEx(hook);
+            let _removed = unsafe { UnhookWindowsHookEx(hook) }.is_ok();
+            #[cfg(test)]
+            if _removed {
+                LIVE_HOOKS.with(|n| n.set(n.get() - 1));
             }
         }
     }
@@ -440,6 +501,7 @@ pub(super) fn open(shared: &Rc<Shared>, request: Request) {
         resting: None,
         borrowed,
         ending: None,
+        answering: None,
         keys: 0,
         _hook: Hook::install(shared),
     });
@@ -709,6 +771,7 @@ fn add_level(shared: &Rc<Shared>, menu: NativeMenu, place: Place, highlight: boo
             from,
             to_left,
             shadow,
+            shown: None,
         });
         let level = open.levels.len() - 1;
         if highlight || level == 0 {
@@ -1148,6 +1211,9 @@ fn keyboard(shared: &Rc<Shared>, msg: &MSG) -> bool {
             open.keys += 1;
         }
     }
+    // The keyboard takes over: where the pointer came to rest no longer
+    // counts, until it moves again.
+    cancel_hover(shared);
     let mut vk = VIRTUAL_KEY(msg.wParam.0 as u16);
     if vk == VK_PROCESSKEY {
         // An input method would have it: the menu wants the key itself.
@@ -1680,6 +1746,14 @@ fn rest_on(shared: &Shared, level: usize, row: Option<usize>) {
     start_timer(shared, 0, HOVER_TIMER, delay.max(1));
 }
 
+/// Forget where the pointer came to rest, and its timer.
+fn cancel_hover(shared: &Shared) {
+    stop_resting(shared);
+    if let Some(popup) = popup_at(shared, 0) {
+        set_timer(popup, HOVER_TIMER, None);
+    }
+}
+
 fn stop_resting(shared: &Shared) {
     if let Some(open) = shared.drawn_menus.borrow_mut().open.as_mut() {
         open.resting = None;
@@ -1688,10 +1762,7 @@ fn stop_resting(shared: &Shared) {
 
 fn start_timer(shared: &Shared, level: usize, timer: usize, ms: u32) {
     if let Some(popup) = popup_at(shared, level) {
-        // SAFETY: a timer of our own window, which goes with it.
-        unsafe {
-            SetTimer(Some(popup), timer, ms, None);
-        }
+        set_timer(popup, timer, Some(ms));
     }
 }
 
@@ -1761,10 +1832,7 @@ fn scroll_on(shared: &Rc<Shared>, popup: HWND) {
     };
     let more = on.is_some_and(|(level, up)| scroll_by(shared, level, if up { -0.5 } else { 0.5 }));
     if !more {
-        // SAFETY: a timer of our own window.
-        unsafe {
-            let _ = KillTimer(Some(popup), SCROLL_TIMER);
-        }
+        set_timer(popup, SCROLL_TIMER, None);
     }
 }
 
@@ -1792,7 +1860,9 @@ fn menu_message(
 ) -> Option<LRESULT> {
     match msg {
         // An accessibility object's work, from another thread.
-        m if m == super::ui_thread::run_message() => Some(super::ui_thread::run(lparam)),
+        m if m == super::ui_thread::run_message() => {
+            Some(super::ui_thread::run(hwnd, wparam, lparam))
+        }
         m if m == end_message() && m != WM_NULL => {
             let ending = matches!(&shared.drawn_menus.borrow().open, Some(o) if o.ending.is_some());
             if ending {
@@ -1808,7 +1878,7 @@ fn menu_message(
             act(shared, hwnd, wparam.0);
             Some(LRESULT(0))
         }
-        m if m == query_message() && m != WM_NULL => Some(next_key(shared, lparam)),
+        m if m == query_message() && m != WM_NULL => Some(next_key(shared, hwnd, wparam, lparam)),
         WM_MOUSEACTIVATE => Some(LRESULT(MA_NOACTIVATE as isize)),
         // The shadow is not the menu: what is under it takes the pointer.
         WM_NCHITTEST => {
@@ -1828,10 +1898,7 @@ fn menu_message(
         }
         WM_GETOBJECT => super::drawn_menu_uia::get_object(shared, hwnd, wparam, lparam),
         WM_TIMER if wparam.0 == HOVER_TIMER => {
-            // SAFETY: a timer of our own window.
-            unsafe {
-                let _ = KillTimer(Some(hwnd), HOVER_TIMER);
-            }
+            set_timer(hwnd, HOVER_TIMER, None);
             rested(shared);
             Some(LRESULT(0))
         }
@@ -2092,7 +2159,7 @@ fn paint(shared: &Shared, open: &Open, index: usize) -> Option<Picture> {
                 if let (Some(x), Some(true)) = (layout.mark_x, item.checked) {
                     mark(Icon::Check, x, layout.icon, area, title_color);
                 }
-                if let (Some(x), Some(icon)) = (layout.icon_x, item.icon) {
+                if let (Some(x), Some(icon)) = (layout.icon_x, logic::icon_of(item)) {
                     mark(icon, x, layout.icon, area, title_color);
                 }
                 &item.title
@@ -2234,8 +2301,8 @@ fn redraw(shared: &Shared, level: usize) {
     // Not borrowed: a window that moves hears of it.
     // SAFETY: a live layered window of this thread, and a picture that
     // outlives the call.
-    unsafe {
-        let _ = UpdateLayeredWindow(
+    let updated = unsafe {
+        UpdateLayeredWindow(
             hwnd,
             None,
             Some(&POINT { x, y }),
@@ -2248,7 +2315,15 @@ fn redraw(shared: &Shared, level: usize) {
             windows::Win32::Foundation::COLORREF(0),
             Some(&blend),
             ULW_ALPHA,
-        );
+        )
+        .is_ok()
+    };
+    if updated {
+        let mut menus = shared.drawn_menus.borrow_mut();
+        let l = menus.open.as_mut().and_then(|o| o.levels.get_mut(level));
+        if let Some(l) = l.filter(|l| l.popup.0 == hwnd) {
+            l.shown = Some((picture, (x, y)));
+        }
     }
 }
 
@@ -2275,7 +2350,10 @@ pub(super) struct Reading {
     pub(super) number: u32,
     pub(super) name: String,
     pub(super) elements: Vec<Element>,
-    pub(super) highlighted: Option<usize>,
+    /// The row with the keyboard focus: the highlighted one of the level
+    /// the keyboard is in, and on any other level none (a level a submenu
+    /// opened from keeps that row highlighted, without the focus).
+    pub(super) focused: Option<usize>,
 }
 
 pub(super) fn read(shared: &Shared, hwnd: HWND) -> Option<Reading> {
@@ -2307,7 +2385,7 @@ pub(super) fn read(shared: &Shared, hwnd: HWND) -> Option<Reading> {
             number: level.number,
             name: level.menu.title.clone(),
             elements,
-            highlighted: level.highlighted,
+            focused: level.highlighted.filter(|_| at == Some(open.active)),
         }
     })
 }
@@ -2339,7 +2417,18 @@ fn act(shared: &Rc<Shared>, hwnd: HWND, packed: usize) {
     match packed & 3 {
         a if a == Act::Press as usize => press_row(shared, level, row, true),
         a if a == Act::Expand as usize => open_submenu(shared, level, row, true),
-        a if a == Act::Collapse as usize => truncate(shared, level + 1),
+        // Only the row whose submenu is open has one to collapse.
+        a if a == Act::Collapse as usize => {
+            let open_from_row = {
+                let menus = shared.drawn_menus.borrow();
+                let open = menus.open.as_ref();
+                open.and_then(|o| o.levels.get(level + 1))
+                    .is_some_and(|child| child.from == Some(row))
+            };
+            if open_from_row {
+                truncate(shared, level + 1);
+            }
+        }
         _ => {
             truncate(shared, level + 1);
             highlight(shared, level, Some(row), true);
@@ -2356,9 +2445,9 @@ fn act(shared: &Rc<Shared>, hwnd: HWND, packed: usize) {
 pub(super) fn answering(shared: &Shared) -> bool {
     let menus = shared.drawn_menus.try_borrow();
     menus.is_ok_and(|m| {
-        m.answering
+        m.helper
             .as_ref()
-            .is_some_and(|a| a.load(Ordering::Acquire))
+            .is_some_and(|busy| busy.load(Ordering::Acquire))
     })
 }
 
@@ -2399,18 +2488,19 @@ pub(super) fn forget_titles(shared: &Shared) {
     shared.drawn_menus.borrow_mut().last = None;
 }
 
-/// Every open level as it is on the screen, the first below: its picture
-/// with its shadow (straight alpha), and where that is on the screen.
+/// Every open level as it is on the screen, the first below: the picture
+/// its window was last given, with its shadow (straight alpha), and where
+/// that is on the screen. A level whose window was never given one is left
+/// out: it shows nothing.
 pub(super) fn pictures(shared: &Shared) -> Vec<(WindowCapture, (i32, i32))> {
-    let menus = shared.drawn_menus.borrow();
-    let Some(open) = menus.open.as_ref() else {
+    let mut menus = shared.drawn_menus.borrow_mut();
+    let Some(open) = menus.open.as_mut() else {
         return Vec::new();
     };
-    let [left, top, ..] = logic::margins(shadow_of(open));
-    let levels = open.levels.iter().enumerate();
-    levels
-        .filter_map(|(i, l)| {
-            let mut picture = paint(shared, open, i)?;
+    open.levels
+        .iter_mut()
+        .filter_map(|l| {
+            let (picture, at) = l.shown.as_mut()?;
             let mut rgba = Vec::with_capacity(picture.pixels().len());
             for p in picture.pixels().as_chunks::<4>().0 {
                 let a = u32::from(p[3]);
@@ -2427,7 +2517,7 @@ pub(super) fn pictures(shared: &Shared) -> Vec<(WindowCapture, (i32, i32))> {
                 ]);
             }
             let image = WindowCapture::new(picture.width as u32, picture.height as u32, rgba);
-            Some((image, (l.area.x - left, l.area.y - top)))
+            Some((image, *at))
         })
         .collect()
 }
@@ -2439,17 +2529,77 @@ pub(super) fn answer(shared: &Shared, path: Option<Vec<MenuPick>>) {
     let Some(popup) = popup_at(shared, 0) else {
         return;
     };
-    let busy = Arc::new(AtomicBool::new(true));
-    shared.drawn_menus.borrow_mut().answering = Some(busy.clone());
     // SAFETY: a plain query.
     let thread = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
-    let popup = popup.0 as isize;
+    let answering = Arc::new(Answering {
+        number: super::ui_thread::fresh_number(),
+        popup: popup.0 as isize,
+        receiver: thread,
+        sender: AtomicU32::new(0),
+        path: path.unwrap_or_default(),
+        reply: Mutex::new(None),
+    });
+    let busy = Arc::new(AtomicBool::new(true));
+    {
+        let mut menus = shared.drawn_menus.borrow_mut();
+        menus.helper = Some(busy.clone());
+        if let Some(open) = menus.open.as_mut() {
+            open.answering = Some(answering.clone());
+        }
+    }
+    #[cfg(test)]
+    LIVE_REQUESTS.fetch_add(1, Ordering::SeqCst);
     super::driver::on_answering_thread(move || {
         let done = Done(busy);
-        press_keys(HWND(popup as *mut _), thread, path);
+        press_keys(thread, &answering);
+        // Gone before the helper counts as done.
+        drop(answering);
         drop(done);
     });
 }
+
+/// A test driver's helper choosing from one opening of a menu ([`answer`]).
+/// The opening and the helper share it, and nothing else: the message the
+/// helper asks with ([`query_message`]) carries only its number and the
+/// helper's thread, which must match.
+pub(super) struct Answering {
+    /// Names this request; see [`super::ui_thread::fresh_number`].
+    number: u64,
+    /// The opening's first popup, which the questions go to.
+    popup: isize,
+    /// The menu's thread.
+    receiver: u32,
+    /// The helper's thread, once it runs.
+    sender: AtomicU32,
+    /// What to choose; empty: dismiss.
+    path: Vec<MenuPick>,
+    /// The menu's last answer: the next key on the way, and how many keys
+    /// the menu has had.
+    reply: Mutex<Option<(u16, usize)>>,
+}
+
+impl Answering {
+    fn ticket(&self) -> super::ui_thread::Ticket {
+        super::ui_thread::Ticket {
+            number: self.number,
+            window: self.popup,
+            receiver: self.receiver,
+            sender: self.sender.load(Ordering::Acquire),
+        }
+    }
+}
+
+#[cfg(test)]
+impl Drop for Answering {
+    fn drop(&mut self) {
+        LIVE_REQUESTS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+#[cfg(test)]
+/// Tests: how many helper requests ([`Answering`]) are alive.
+pub(super) static LIVE_REQUESTS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
 
 /// Clears the flag of a helper however it ends.
 struct Done(Arc<AtomicBool>);
@@ -2460,37 +2610,50 @@ impl Drop for Done {
     }
 }
 
-/// What the helper asks the menu: the next key on the way to `path`, and
-/// how many the menu has had.
-struct Query {
-    path: Option<Vec<MenuPick>>,
-    key: u16,
-    keys: usize,
+#[cfg(test)]
+type BeforeQuery = Box<dyn FnOnce(u64, HWND) + Send>;
+
+#[cfg(test)]
+/// Tests: run on the helper's thread before its first question, with the
+/// request's number and the popup it asks.
+pub(super) static BEFORE_FIRST_QUERY: Mutex<Option<BeforeQuery>> = Mutex::new(None);
+
+#[cfg(test)]
+/// Tests: whether the open menu has a helper's request.
+pub(super) fn has_helper_request(shared: &Shared) -> bool {
+    let menus = shared.drawn_menus.borrow();
+    menus.open.as_ref().is_some_and(|o| o.answering.is_some())
 }
 
-fn query_message() -> u32 {
+pub(super) fn query_message() -> u32 {
     static ID: OnceLock<u32> = OnceLock::new();
     private_message(&ID, w!("Aluminium.MenuQuery"))
 }
 
-fn press_keys(popup: HWND, thread: u32, path: Option<Vec<MenuPick>>) {
+fn press_keys(thread: u32, answering: &Answering) {
     use std::time::{Duration, Instant};
     use windows::Win32::UI::WindowsAndMessaging::{GetGUIThreadInfo, SendMessageW, GUITHREADINFO};
+    // SAFETY: a plain query.
+    let me = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
+    answering.sender.store(me, Ordering::Release);
+    let popup = HWND(answering.popup as *mut _);
+    #[cfg(test)]
+    if let Some(before) = BEFORE_FIRST_QUERY
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+    {
+        before(answering.number, popup);
+    }
     let deadline = Instant::now() + Duration::from_secs(10);
-    let mut query = Query {
-        path,
-        key: 0,
-        keys: 0,
-    };
-    let mut ask = || {
-        let query: *mut Query = &mut query;
-        // SAFETY: a synchronous call: `query` outlives it, and this thread
-        // does not touch it meanwhile. 0 comes from a window that is gone.
-        let there = unsafe {
-            SendMessageW(popup, query_message(), None, Some(LPARAM(query as isize))).0 == 1
-        };
-        // SAFETY: as above; the call is over.
-        there.then(|| unsafe { ((*query).key, (*query).keys) })
+    let ask = || {
+        let (number, sender) = (WPARAM(answering.number as usize), LPARAM(me as isize));
+        // SAFETY: plain data in, a number out: 1 when the menu answered
+        // (into `answering.reply`), 0 from a window or menu that is gone.
+        let there =
+            unsafe { SendMessageW(popup, query_message(), Some(number), Some(sender)).0 == 1 };
+        let reply = answering.reply.lock().unwrap_or_else(|e| e.into_inner());
+        there.then_some(*reply).flatten()
     };
     while let Some((vk, keys)) = ask() {
         if Instant::now() > deadline {
@@ -2518,17 +2681,25 @@ fn press_keys(popup: HWND, thread: u32, path: Option<Vec<MenuPick>>) {
     }
 }
 
-/// [`query_message`]: fill the helper's [`Query`] in.
-fn next_key(shared: &Shared, lparam: LPARAM) -> LRESULT {
+/// [`query_message`] at `hwnd` from a test driver's helper: answer into
+/// its [`Answering`]. Only a delivery the open menu's request accepts
+/// ([`super::ui_thread::accepts`]: its number, sent by the helper's thread
+/// of this process, to the opening's first popup, on this thread) gets an
+/// answer; any other gets 0 and changes nothing. A request ends with its
+/// opening, so a number from an earlier one is no longer anybody's.
+fn next_key(shared: &Shared, hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    use super::ui_thread::{accepts, own_process, turned_away, Delivery};
+    let delivery = Delivery::current(hwnd, wparam, lparam);
     let menus = shared.drawn_menus.borrow();
-    let Some(open) = menus.open.as_ref() else {
+    let Some((open, answering)) = menus.open.as_ref().and_then(|open| {
+        let answering = open.answering.as_ref()?;
+        accepts(&answering.ticket(), &delivery, own_process()).then_some((open, answering))
+    }) else {
+        turned_away();
         return LRESULT(0);
     };
-    // SAFETY: the helper's own, which waits for this call (`press_keys`);
-    // the message's name is ours alone.
-    let query = unsafe { &mut *(lparam.0 as *mut Query) };
-    query.keys = open.keys;
-    query.key = key_towards(open, query.path.as_deref().unwrap_or_default()).0;
+    let key = key_towards(open, &answering.path).0;
+    *answering.reply.lock().unwrap_or_else(|e| e.into_inner()) = Some((key, open.keys));
     LRESULT(1)
 }
 

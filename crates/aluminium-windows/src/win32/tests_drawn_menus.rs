@@ -144,6 +144,16 @@ fn centre(a: Area) -> (i32, i32) {
 // The app
 // ---------------------------------------------------------------------------
 
+thread_local! {
+    /// How many times the row's menu was built: the app's code, run for
+    /// each request.
+    static BUILT: Cell<usize> = const { Cell::new(0) };
+}
+
+fn built() -> usize {
+    BUILT.with(Cell::get)
+}
+
 /// A row with a context menu, a button, a text field and a check box. The
 /// menu's rows: Open, Rename, [separator], More ▸ (Delete, Deep ▸ (Bottom)),
 /// Pinned (checked), Locked (disabled).
@@ -181,7 +191,10 @@ fn asking_app(log: Log, ask: Signal<bool>) -> App {
                         .padding(8.0)
                         .background(Rgba::rgb(230, 230, 240))
                         .child(Text::new("row"))
-                        .context_menu(move || menu(&l)),
+                        .context_menu(move || {
+                            BUILT.with(|b| b.set(b.get() + 1));
+                            menu(&l)
+                        }),
                 )
                 .child(Button::new("Press").on_click(move || {
                     if ask.get() {
@@ -401,6 +414,68 @@ fn a_submenu_opens_and_closes_after_the_menu_delay() {
     move_to(&mut driver, at);
     until(&mut driver, "the submenu closes", |d| shown(d).len() == 1);
     assert_eq!(highlights(&driver), lit(&["Rename"]));
+}
+
+/// The system's menu delay.
+fn menu_delay() -> Duration {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SystemParametersInfoW, SPI_GETMENUSHOWDELAY, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    };
+    let mut ms = 400u32;
+    // SAFETY: ms is valid for writes.
+    unsafe {
+        let _ = SystemParametersInfoW(
+            SPI_GETMENUSHOWDELAY,
+            0,
+            Some(&mut ms as *mut u32 as *mut _),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        );
+    }
+    Duration::from_millis(ms.into())
+}
+
+/// A key pressed while the pointer rests, before the menu delay is over,
+/// wins: the delay then neither moves the highlight back to where the
+/// pointer is nor opens the submenu there. Only a move starts it again.
+#[test]
+fn a_key_cancels_where_the_pointer_came_to_rest() {
+    let _serial = serial();
+    let (mut driver, log) = launch();
+    let delay = menu_delay();
+    for (on, key, then) in [("Rename", VK_HOME, "Open"), ("More", VK_UP, "Rename")] {
+        open_menu(&mut driver);
+        let at = spot(&driver, 0, on);
+        let since = Instant::now();
+        move_to(&mut driver, at);
+        tap(&mut driver, key);
+        let took = since.elapsed();
+        assert!(
+            took < delay,
+            "the key came {took:?} after the move, not within {delay:?}"
+        );
+        assert_eq!(highlights(&driver), lit(&[then]), "{on}");
+        driver.run_for(delay + Duration::from_millis(300));
+        assert_eq!(highlights(&driver), lit(&[then]), "after the delay, {on}");
+        tap(&mut driver, VK_ESCAPE);
+        until(&mut driver, "the menu closes", |d| shown(d).is_empty());
+    }
+    // And Return chooses what the keyboard is on.
+    open_menu(&mut driver);
+    let at = spot(&driver, 0, "Rename");
+    move_to(&mut driver, at);
+    tap(&mut driver, VK_HOME);
+    driver.run_for(delay + Duration::from_millis(300));
+    tap(&mut driver, VK_RETURN);
+    assert_eq!(*log.borrow(), ["open"]);
+    // A move afterwards counts again.
+    open_menu(&mut driver);
+    let at = spot(&driver, 0, "More");
+    move_to(&mut driver, (at.0 + 3, at.1));
+    tap(&mut driver, VK_HOME);
+    move_to(&mut driver, at);
+    until(&mut driver, "the submenu opens", |d| shown(d).len() == 2);
+    tap(&mut driver, VK_ESCAPE);
+    tap(&mut driver, VK_ESCAPE);
 }
 
 /// The way to an open submenu's far end crosses the rows below its own:
@@ -883,6 +958,7 @@ fn an_alert_keeps_menus_closed() {
     });
     assert!(shown(&driver).is_empty(), "the alert closed the menu");
     assert_eq!(closed_events(&mut driver), 1);
+    let before = built();
     let at = area_of(row(&driver));
     right_click_at(&mut driver, (at.x + 6, at.y + 6));
     tap(&mut driver, VK_APPS);
@@ -904,6 +980,7 @@ fn an_alert_keeps_menus_closed() {
     driver.run_for(SETTLE);
     assert!(shown(&driver).is_empty(), "behind the alert");
     assert!(log.borrow().is_empty());
+    assert_eq!(built(), before, "the app's menu was not built");
 }
 
 // ---------------------------------------------------------------------------
@@ -1142,6 +1219,131 @@ fn an_open_menu_follows_the_theme() {
 // ---------------------------------------------------------------------------
 // Drawn or native
 // ---------------------------------------------------------------------------
+
+/// Review round 1: in a Windows contrast theme a menu is painted in the
+/// theme's own colours: its text in WindowText, a disabled item's in
+/// GrayText, the highlight in Highlight with HighlightText on it. The theme
+/// is Windows 11's "Night sky", whose colours are none of Fluent's, standing
+/// in for the system's (`appearance::CONTRAST_THEME`); the app learns of it
+/// as of a real one, by `WM_SETTINGCHANGE` with `SPI_SETHIGHCONTRAST`. What
+/// is checked is the picture the popup was given.
+#[test]
+fn a_contrast_theme_paints_a_menu_in_its_own_colours() {
+    use super::appearance::{Palette, CONTRAST_THEME};
+    use aluminium_core::protocol::Rgba;
+    use windows::Win32::Graphics::Gdi::{
+        COLOR_BTNFACE, COLOR_BTNTEXT, COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT,
+        COLOR_HOTLIGHT, COLOR_WINDOW, COLOR_WINDOWTEXT,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SendMessageW, SPI_SETHIGHCONTRAST, WM_SETTINGCHANGE,
+    };
+    const WINDOW: Rgba = Rgba::rgb(0x00, 0x00, 0x00);
+    const TEXT: Rgba = Rgba::rgb(0xFF, 0xFF, 0xFF);
+    const HIGHLIGHT: Rgba = Rgba::rgb(0xD6, 0xB4, 0xFD);
+    const ON_HIGHLIGHT: Rgba = Rgba::rgb(0x2B, 0x2B, 0x2B);
+    const GRAY: Rgba = Rgba::rgb(0xA6, 0xA6, 0xA6);
+    static NIGHT_SKY: [(windows::Win32::Graphics::Gdi::SYS_COLOR_INDEX, Rgba); 8] = [
+        (COLOR_WINDOW, WINDOW),
+        (COLOR_WINDOWTEXT, TEXT),
+        (COLOR_HIGHLIGHT, HIGHLIGHT),
+        (COLOR_HIGHLIGHTTEXT, ON_HIGHLIGHT),
+        (COLOR_BTNFACE, WINDOW),
+        (COLOR_BTNTEXT, Rgba::rgb(0xFF, 0xEE, 0x32)),
+        (COLOR_GRAYTEXT, GRAY),
+        (COLOR_HOTLIGHT, Rgba::rgb(0x80, 0x80, 0xFF)),
+    ];
+    let _serial = serial();
+    let (mut driver, _log) = launch();
+    // Windows tells every top-level window: the app's, and the session's
+    // hidden one, which tells the core.
+    let tops = [
+        driver.window_hwnd(W).expect("the window"),
+        driver.session().shared.state.borrow().broadcast_hwnd,
+    ];
+    let announce = || {
+        for top in tops {
+            // SAFETY: a plain message to a live window of this thread.
+            unsafe {
+                SendMessageW(
+                    top,
+                    WM_SETTINGCHANGE,
+                    Some(WPARAM(SPI_SETHIGHCONTRAST.0 as usize)),
+                    Some(LPARAM(0)),
+                );
+            }
+        }
+    };
+    /// Turns the theme off again, however the test ends.
+    struct Off;
+    impl Drop for Off {
+        fn drop(&mut self) {
+            CONTRAST_THEME.with(|t| t.set(None));
+        }
+    }
+    let _off = Off;
+    CONTRAST_THEME.with(|t| t.set(Some(&NIGHT_SKY)));
+    announce();
+    let palette = |driver: &Win32TestDriver| {
+        let shared = driver.session().shared.clone();
+        let st = shared.state.borrow();
+        st.windows[&W.0].palette
+    };
+    until(&mut driver, "the window is in the contrast theme", |d| {
+        palette(d) == Palette::HighContrast
+    });
+    until(&mut driver, "the core hears of it", |d| {
+        let shared = d.session().shared.clone();
+        let theme = shared
+            .core
+            .theme_at(aluminium_core::theme::ThemePlace::Window(W));
+        theme.is_some_and(|t| t.high_contrast())
+    });
+    open_menu(&mut driver);
+    tap(&mut driver, VK_DOWN); // Open, highlighted
+    assert_eq!(highlights(&driver), lit(&["Open"]));
+    let (picture, (px, py)) = driver.drawn_menu_images().remove(0);
+    let at = |x: i32, y: i32| {
+        let i = ((y - py) as usize * picture.width as usize + (x - px) as usize) * 4;
+        let p = &picture.rgba[i..i + 4];
+        aluminium_core::protocol::Rgba::rgb(p[0], p[1], p[2])
+    };
+    let distance = |a: aluminium_core::protocol::Rgba, b: aluminium_core::protocol::Rgba| {
+        a.r.abs_diff(b.r) as u32 + a.g.abs_diff(b.g) as u32 + a.b.abs_diff(b.b) as u32
+    };
+    let near = |a, b| distance(a, b) <= 3 * 32;
+    // A row's ground (at its right end, where nothing is written) and its
+    // ink (the pixel farthest from the ground).
+    let row = |title: &str| {
+        let (_, area) = shown(&driver)[0]
+            .rows
+            .iter()
+            .find(|(t, _)| t == title)
+            .cloned()
+            .expect("a row");
+        let ground = at(area.right() - 4, area.y + area.h / 2);
+        let mut ink = ground;
+        for y in area.y + 2..area.bottom() - 2 {
+            for x in area.x + 2..area.right() - 2 {
+                let c = at(x, y);
+                if distance(c, ground) > distance(ink, ground) {
+                    ink = c;
+                }
+            }
+        }
+        (ground, ink)
+    };
+    let (fill, ink) = row("Open");
+    assert!(near(fill, HIGHLIGHT), "highlight {fill:?}");
+    assert!(near(ink, ON_HIGHLIGHT), "on it {ink:?}");
+    let (ground, ink) = row("Rename");
+    assert!(near(ground, WINDOW), "ground {ground:?}");
+    assert!(near(ink, TEXT), "text {ink:?}");
+    let (_, ink) = row("Locked");
+    assert!(near(ink, GRAY), "disabled {ink:?}");
+    tap(&mut driver, VK_ESCAPE);
+    assert!(driver.take_error().is_none());
+}
 
 /// The class names of the popup menus on screen.
 fn classes() -> Vec<String> {
@@ -1561,6 +1763,498 @@ fn ui_automation_reads_and_drives_a_menu() {
     );
 }
 
+/// What a UI Automation client on another thread hears: the name of each
+/// menu opened, and of each element focus moves to.
+#[windows::core::implement(
+    windows::Win32::UI::Accessibility::IUIAutomationEventHandler,
+    windows::Win32::UI::Accessibility::IUIAutomationFocusChangedEventHandler
+)]
+struct Heard(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+impl Heard_Impl {
+    fn note(
+        &self,
+        kind: &str,
+        sender: windows::core::Ref<windows::Win32::UI::Accessibility::IUIAutomationElement>,
+    ) {
+        if let Ok(sender) = sender.ok() {
+            // SAFETY: a call on the live element UI Automation passed.
+            let name = unsafe { sender.CachedName() }.map(|n| n.to_string());
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("{kind} {}", name.unwrap_or_default()));
+        }
+    }
+}
+
+impl windows::Win32::UI::Accessibility::IUIAutomationEventHandler_Impl for Heard_Impl {
+    fn HandleAutomationEvent(
+        &self,
+        sender: windows::core::Ref<windows::Win32::UI::Accessibility::IUIAutomationElement>,
+        _event: windows::Win32::UI::Accessibility::UIA_EVENT_ID,
+    ) -> windows::core::Result<()> {
+        self.note("opened", sender);
+        Ok(())
+    }
+}
+
+impl windows::Win32::UI::Accessibility::IUIAutomationFocusChangedEventHandler_Impl for Heard_Impl {
+    fn HandleFocusChangedEvent(
+        &self,
+        sender: windows::core::Ref<windows::Win32::UI::Accessibility::IUIAutomationElement>,
+    ) -> windows::core::Result<()> {
+        self.note("focus", sender);
+        Ok(())
+    }
+}
+
+/// Review round 1, through a real client: in an open submenu only its
+/// highlighted row has the keyboard focus, not the row it opened from;
+/// the client hears the menus open and the focus move; and collapsing a
+/// sibling whose submenu is closed leaves the open one open.
+#[test]
+fn ui_automation_clients_hear_one_focus() {
+    use std::sync::{mpsc, Arc, Mutex};
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
+        COINIT_MULTITHREADED,
+    };
+    use windows::Win32::UI::Accessibility::{
+        CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationEventHandler,
+        IUIAutomationExpandCollapsePattern, IUIAutomationFocusChangedEventHandler,
+        TreeScope_Subtree, UIA_ExpandCollapsePatternId, UIA_MenuOpenedEventId, UIA_NamePropertyId,
+    };
+    let _serial = serial();
+    let mut driver = start(
+        App::new().window(
+            Window::new("Hear", || {
+                Surface::new()
+                    .padding(8.0)
+                    .child(Text::new("row"))
+                    .context_menu(|| {
+                        Menu::new("")
+                            .item(MenuItem::new("Copy", || {}))
+                            .submenu(
+                                Menu::new("Share")
+                                    .item(MenuItem::new("Mail", || {}))
+                                    .item(MenuItem::new("Link", || {})),
+                            )
+                            .submenu(Menu::new("Send").item(MenuItem::new("Printer", || {})))
+                    })
+                    .into()
+            })
+            .size(320.0, 200.0),
+        ),
+    );
+    to_front(&mut driver);
+
+    // The client, subscribed before anything opens.
+    let heard = Arc::new(Mutex::new(Vec::<String>::new()));
+    let (ready_tx, ready) = mpsc::channel();
+    let (stop, stop_rx) = mpsc::channel::<()>();
+    let listener = {
+        let heard = heard.clone();
+        std::thread::spawn(move || {
+            // SAFETY: COM on this thread, which has no windows; in-process
+            // activation and calls on live objects, released before the end.
+            unsafe {
+                CoInitializeEx(None, COINIT_MULTITHREADED).unwrap();
+                {
+                    let automation: IUIAutomation =
+                        CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).unwrap();
+                    let root = automation.GetRootElement().unwrap();
+                    let cache = automation.CreateCacheRequest().unwrap();
+                    cache.AddProperty(UIA_NamePropertyId).unwrap();
+                    let opened: IUIAutomationEventHandler = Heard(heard.clone()).into();
+                    automation
+                        .AddAutomationEventHandler(
+                            UIA_MenuOpenedEventId,
+                            &root,
+                            TreeScope_Subtree,
+                            &cache,
+                            &opened,
+                        )
+                        .unwrap();
+                    let focus: IUIAutomationFocusChangedEventHandler = Heard(heard).into();
+                    automation
+                        .AddFocusChangedEventHandler(&cache, &focus)
+                        .unwrap();
+                    ready_tx.send(()).unwrap();
+                    let _ = stop_rx.recv();
+                    let _ = automation.RemoveAllEventHandlers();
+                }
+                CoUninitialize();
+            }
+        })
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while ready.try_recv().is_err() {
+        assert!(Instant::now() < deadline, "the client subscribed");
+        driver.pump(Duration::from_millis(20));
+    }
+
+    open_menu(&mut driver);
+    tap(&mut driver, VK_DOWN); // Copy
+    tap(&mut driver, VK_DOWN); // Share
+    tap(&mut driver, VK_RIGHT); // into it: Mail
+    until(&mut driver, "Share opens", |d| shown(d).len() == 2);
+    assert_eq!(highlights(&driver), lit(&["Share", "Mail"]));
+
+    // SAFETY: COM on this thread (the driver initialized it); calls on
+    // live objects.
+    let automation: IUIAutomation =
+        unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }.unwrap();
+    let row = |driver: &Win32TestDriver, level: usize, name: &str| -> IUIAutomationElement {
+        let popup = HWND(shown(driver)[level].popup as *mut _);
+        // SAFETY: as above.
+        unsafe {
+            let root = automation.ElementFromHandle(popup).unwrap();
+            let walker = automation.RawViewWalker().unwrap();
+            let mut next = walker.GetFirstChildElement(&root).ok();
+            while let Some(e) = next {
+                if e.CurrentName().unwrap() == name {
+                    return e;
+                }
+                next = walker.GetNextSiblingElement(&e).ok();
+            }
+        }
+        panic!("no row {name}");
+    };
+    // SAFETY: as above.
+    let has_focus =
+        |e: &IUIAutomationElement| unsafe { e.CurrentHasKeyboardFocus() }.unwrap().as_bool();
+    let share = row(&driver, 0, "Share");
+    let mail = row(&driver, 1, "Mail");
+    assert!(!has_focus(&share), "the row Share opened from has no focus");
+    assert!(has_focus(&mail), "Mail has it");
+
+    // Collapse on Send, whose submenu is closed: Share's stays.
+    let send = row(&driver, 0, "Send");
+    // SAFETY: as above.
+    unsafe {
+        let send: IUIAutomationExpandCollapsePattern = send
+            .GetCurrentPatternAs(UIA_ExpandCollapsePatternId)
+            .unwrap();
+        send.Collapse().unwrap();
+    }
+    driver.run_for(SETTLE);
+    assert_eq!(shown(&driver).len(), 2, "Share's submenu stays open");
+    assert_eq!(highlights(&driver), lit(&["Share", "Mail"]));
+
+    // Back out with Left: Share has the focus again.
+    tap(&mut driver, VK_LEFT);
+    assert_eq!(shown(&driver).len(), 1);
+    let share = row(&driver, 0, "Share");
+    assert!(has_focus(&share));
+
+    let expect = [
+        "opened",
+        "focus Copy",
+        "focus Share",
+        "opened",
+        "focus Mail",
+        "focus Share",
+    ];
+    let heard_all = |heard: &Mutex<Vec<String>>| {
+        let heard = heard.lock().unwrap();
+        let mut at = 0;
+        for h in heard.iter() {
+            if at < expect.len() && h.starts_with(expect[at]) {
+                at += 1;
+            }
+        }
+        at == expect.len()
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !heard_all(&heard) && Instant::now() < deadline {
+        driver.pump(Duration::from_millis(20));
+    }
+    tap(&mut driver, VK_ESCAPE);
+    let _ = stop.send(());
+    while !listener.is_finished() {
+        driver.pump(Duration::from_millis(20));
+    }
+    listener.join().unwrap();
+    let heard = heard.lock().unwrap().clone();
+    assert!(
+        heard_all(&Mutex::new(heard.clone())),
+        "heard {heard:?}, wanted in order {expect:?}"
+    );
+}
+
+/// Review round 1: the backend's private messages are anybody's to send,
+/// so their arguments are never taken for pointers. Sent from another
+/// thread, as by another process, with arguments that are no job's or
+/// helper's, they change nothing and get 0; posted, the same. Before, the
+/// menu's helper query and the UI-thread job message each read their
+/// `LPARAM` as a Rust object, and this crashed the process.
+#[test]
+fn private_messages_from_elsewhere_are_ignored() {
+    use windows::Win32::UI::WindowsAndMessaging::{SendMessageTimeoutW, SMTO_NORMAL};
+    let _serial = serial();
+    let (mut driver, log) = launch();
+    open_menu(&mut driver);
+    let popup = shown(&driver)[0].popup;
+    let window = driver.window_hwnd(W).unwrap().0 as isize;
+    let messages = [drawn_menu::query_message(), super::ui_thread::run_message()];
+    let helper = std::thread::spawn(move || {
+        let mut answers = Vec::new();
+        for to in [popup, window] {
+            for msg in messages {
+                for (w, l) in [(0usize, 0x10isize), (1, 0x10), (12345, -1), (usize::MAX, 8)] {
+                    let mut answer = 7usize;
+                    // SAFETY: plain numbers to a window of another thread.
+                    let sent = unsafe {
+                        SendMessageTimeoutW(
+                            HWND(to as *mut _),
+                            msg,
+                            WPARAM(w),
+                            LPARAM(l),
+                            SMTO_NORMAL,
+                            5000,
+                            Some(&mut answer),
+                        )
+                    };
+                    answers.push((sent.0 != 0, answer));
+                    // SAFETY: as above.
+                    let _ = unsafe {
+                        PostMessageW(Some(HWND(to as *mut _)), msg, WPARAM(w), LPARAM(l))
+                    };
+                }
+            }
+        }
+        answers
+    });
+    let answers = super::tests::pump_until_joined(&mut driver, helper);
+    driver.run_for(SETTLE);
+    assert_eq!(answers.len(), 16);
+    assert!(answers.iter().all(|a| *a == (true, 0)), "{answers:?}");
+    // Nothing changed: the menu is open, and works.
+    assert_eq!(shown(&driver).len(), 1);
+    tap(&mut driver, VK_DOWN);
+    tap(&mut driver, VK_RETURN);
+    assert_eq!(*log.borrow(), ["open"]);
+    assert!(driver.take_error().is_none());
+}
+
+/// Waits on another thread until `count` private-message deliveries in
+/// all were turned away.
+fn turned_away_reaches(count: usize) {
+    use std::sync::atomic::Ordering;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while super::ui_thread::TURNED_AWAY.load(Ordering::SeqCst) < count {
+        assert!(Instant::now() < deadline, "never turned away {count}");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// Sends `msg` with `(w, l)` to `to` from the calling thread: the answer,
+/// 0 for one not delivered.
+fn send_private(to: isize, msg: u32, w: u64, l: u32) -> usize {
+    use windows::Win32::UI::WindowsAndMessaging::{SendMessageTimeoutW, SMTO_NORMAL};
+    let mut answer = 0usize;
+    // SAFETY: plain numbers to a window of another thread.
+    let _ = unsafe {
+        SendMessageTimeoutW(
+            HWND(to as *mut _),
+            msg,
+            WPARAM(w as usize),
+            LPARAM(l as isize),
+            SMTO_NORMAL,
+            5000,
+            Some(&mut answer),
+        )
+    };
+    answer
+}
+
+fn this_thread() -> u32 {
+    // SAFETY: a plain query.
+    unsafe { windows::Win32::System::Threading::GetCurrentThreadId() }
+}
+
+/// Review round 2: an accessibility call's job, waiting for its delivery,
+/// stays where it is for every delivery of its number that is not the one
+/// it waits for: posted, sent to another window of the session, sent from
+/// another thread of the process. The real delivery then runs it, once.
+/// Before, the first of them took the job away and the call failed
+/// ("element no longer available").
+#[test]
+fn a_job_stays_for_its_own_delivery() {
+    use super::ui_thread::{self, Ticket, BEFORE_SEND, TURNED_AWAY};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    let _serial = serial();
+    let (mut driver, _log) = launch();
+    let shared = driver.session().shared.clone();
+    let session = ui_thread::session_ref(&shared);
+    let window = driver.window_hwnd(W).unwrap().0 as isize;
+    let elsewhere = shared.state.borrow().broadcast_hwnd.0 as isize;
+    let run = ui_thread::run_message();
+    let base = TURNED_AWAY.load(Ordering::SeqCst);
+    let (tickets, sent) = (std::sync::mpsc::channel(), Arc::new(Mutex::new(Vec::new())));
+    let (number_out, answers) = (tickets.0, sent.clone());
+    *BEFORE_SEND.lock().unwrap() = Some(Box::new(move |ticket: Ticket| {
+        let (n, me) = (ticket.number, ticket.sender);
+        let mut answers = answers.lock().unwrap();
+        // Posted, all else as registered.
+        // SAFETY: a post of plain numbers.
+        unsafe {
+            PostMessageW(
+                Some(HWND(window as *mut _)),
+                run,
+                WPARAM(n as usize),
+                LPARAM(me as isize),
+            )
+            .unwrap();
+        }
+        turned_away_reaches(base + 1);
+        // Sent to another window of the session.
+        answers.push(send_private(elsewhere, run, n, me));
+        // Sent from another thread of the process, naming itself.
+        let other = std::thread::spawn(move || send_private(window, run, n, this_thread()));
+        answers.push(other.join().unwrap());
+        number_out.send(n).unwrap();
+    }));
+    let runs = Arc::new(AtomicUsize::new(0));
+    let counted = runs.clone();
+    let call = std::thread::spawn(move || {
+        ui_thread::on_ui(session, HWND(window as *mut _), move |_| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            42
+        })
+    });
+    let value = super::tests::pump_until_joined(&mut driver, call);
+    assert_eq!(*sent.lock().unwrap(), [0, 0], "turned away");
+    assert_eq!(TURNED_AWAY.load(Ordering::SeqCst), base + 3);
+    assert_eq!(value, Some(42), "the real delivery ran it");
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+    // Delivered again, by the same thread or another, it runs nothing.
+    let n = tickets.1.recv().unwrap();
+    let again = std::thread::spawn(move || send_private(window, run, n, this_thread()));
+    assert_eq!(super::tests::pump_until_joined(&mut driver, again), 0);
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+    assert!(BEFORE_SEND.lock().unwrap().is_none());
+}
+
+/// Review round 2: the test driver's helper asks the menu for the next key
+/// with its request's number. A delivery of that number that is not the
+/// helper's (posted, or sent from another thread of the process) gets 0
+/// and changes nothing, and the helper's own then chooses, once.
+#[test]
+fn a_helpers_question_is_answered_only_to_the_helper() {
+    use super::drawn_menu::BEFORE_FIRST_QUERY;
+    use super::ui_thread::TURNED_AWAY;
+    use std::sync::atomic::Ordering;
+    use std::sync::{Arc, Mutex};
+    let _serial = serial();
+    let (mut driver, log) = launch();
+    let query = drawn_menu::query_message();
+    let base = TURNED_AWAY.load(Ordering::SeqCst);
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let answers = sent.clone();
+    *BEFORE_FIRST_QUERY.lock().unwrap() = Some(Box::new(move |n: u64, popup: HWND| {
+        let (popup, me) = (popup.0 as isize, this_thread());
+        // SAFETY: a post of plain numbers.
+        unsafe {
+            PostMessageW(
+                Some(HWND(popup as *mut _)),
+                query,
+                WPARAM(n as usize),
+                LPARAM(me as isize),
+            )
+            .unwrap();
+        }
+        turned_away_reaches(base + 1);
+        let other = std::thread::spawn(move || send_private(popup, query, n, this_thread()));
+        answers.lock().unwrap().push(other.join().unwrap());
+    }));
+    driver.respond_to_next_context_menu(Some(&["Open"]));
+    let at = area_of(row(&driver));
+    right_click_at(&mut driver, (at.x + 6, at.y + 6));
+    until(&mut driver, "the helper chooses", |d| {
+        !drawn_menu::answering(&d.session().shared) && !log.borrow().is_empty()
+    });
+    driver.run_for(SETTLE);
+    assert_eq!(*sent.lock().unwrap(), [0], "turned away");
+    assert_eq!(TURNED_AWAY.load(Ordering::SeqCst), base + 2);
+    assert_eq!(*log.borrow(), ["open"], "chosen once");
+    assert!(shown(&driver).is_empty());
+    assert!(BEFORE_FIRST_QUERY.lock().unwrap().is_none());
+}
+
+/// Review round 2: a helper's request belongs to the opening it was made
+/// for. A new request in its place ends that opening, and the request
+/// with it: nothing keeps it, and its number is nobody's in the new one.
+#[test]
+fn a_helpers_request_ends_with_its_opening() {
+    use super::drawn_menu::{BEFORE_FIRST_QUERY, LIVE_REQUESTS};
+    use std::sync::atomic::Ordering;
+    use std::sync::{Arc, Mutex};
+    use windows::Win32::UI::WindowsAndMessaging::{IsWindow, WM_CONTEXTMENU};
+    let _serial = serial();
+    let (mut driver, log) = launch();
+    let query = drawn_menu::query_message();
+    let (row_hwnd, point) = (row(&driver).0 as isize, in_row(&driver).0);
+    let live = LIVE_REQUESTS.load(Ordering::SeqCst);
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let answers = sent.clone();
+    *BEFORE_FIRST_QUERY.lock().unwrap() = Some(Box::new(move |n: u64, popup: HWND| {
+        let popup = popup.0 as isize;
+        // A new request in its place, as Shift+F10 makes one.
+        // SAFETY: a post of plain numbers.
+        unsafe {
+            PostMessageW(
+                Some(HWND(row_hwnd as *mut _)),
+                WM_CONTEXTMENU,
+                WPARAM(row_hwnd as usize),
+                LPARAM(point),
+            )
+            .unwrap();
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let replaced = || {
+            // SAFETY: a plain query; a stale handle is fine.
+            let gone = !unsafe { IsWindow(Some(HWND(popup as *mut _))) }.as_bool();
+            let now = super::driver::popup_menus();
+            (gone && now.len() == 1).then(|| now[0].0 as isize)
+        };
+        let new = loop {
+            if let Some(new) = replaced() {
+                break new;
+            }
+            assert!(Instant::now() < deadline, "never replaced");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        // The old number, from the helper's own thread, to the new one.
+        answers
+            .lock()
+            .unwrap()
+            .push(send_private(new, query, n, this_thread()));
+    }));
+    driver.respond_to_next_context_menu(Some(&["Open"]));
+    // The new one stays up for the test.
+    driver.hold_next_context_menu();
+    let at = area_of(row(&driver));
+    right_click_at(&mut driver, (at.x + 6, at.y + 6));
+    until(&mut driver, "the helper is done", |d| {
+        !drawn_menu::answering(&d.session().shared) && !sent.lock().unwrap().is_empty()
+    });
+    assert_eq!(*sent.lock().unwrap(), [0], "the old number is nobody's");
+    assert_eq!(shown(&driver).len(), 1, "the new one is up");
+    assert!(!drawn_menu::has_helper_request(&driver.session().shared));
+    assert_eq!(
+        LIVE_REQUESTS.load(Ordering::SeqCst),
+        live,
+        "nothing keeps it"
+    );
+    assert!(log.borrow().is_empty());
+    tap(&mut driver, VK_ESCAPE);
+    assert!(shown(&driver).is_empty());
+    assert!(driver.take_error().is_none());
+}
+
 // ---------------------------------------------------------------------------
 // Web views
 // ---------------------------------------------------------------------------
@@ -1780,6 +2474,281 @@ fn a_thousand_menus_leave_nothing_behind() {
         "windows, GDI and USER objects: {before:?}, then {after:?}"
     );
     assert!(log.borrow().is_empty());
+}
+
+/// Windows, GDI and USER objects of this process and thread, and the hooks
+/// and timers the menus hold.
+fn in_use() -> [i64; 5] {
+    use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentThreadId};
+    use windows::Win32::UI::WindowsAndMessaging::EnumThreadWindows;
+    unsafe extern "system" fn count(_: HWND, data: LPARAM) -> windows::core::BOOL {
+        // SAFETY: the counter passed below, alive for the call.
+        unsafe { *(data.0 as *mut usize) += 1 };
+        true.into()
+    }
+    let mut windows = 0usize;
+    // SAFETY: plain queries; the counter outlives the call.
+    let (gdi, user) = unsafe {
+        let _ = EnumThreadWindows(
+            GetCurrentThreadId(),
+            Some(count),
+            LPARAM(&raw mut windows as isize),
+        );
+        let process = GetCurrentProcess();
+        (
+            GetGuiResources(process, GDI),
+            GetGuiResources(process, USER),
+        )
+    };
+    let (hooks, timers) = drawn_menu::hooks_and_timers();
+    [
+        windows as i64,
+        gdi.into(),
+        user.into(),
+        hooks as i64,
+        timers as i64,
+    ]
+}
+
+thread_local! {
+    static SECOND_ROW: Cell<Option<Signal<bool>>> = const { Cell::new(None) };
+}
+
+/// A second window with a row whose menu has one item, while `with_row`.
+fn second_window(with_row: Signal<bool>) -> Window {
+    Window::new("Second", move || {
+        Column::new()
+            .padding(12.0)
+            .child(Dyn::new(move || {
+                if with_row.get() {
+                    Surface::new()
+                        .padding(8.0)
+                        .child(Text::new("second row"))
+                        .context_menu(|| Menu::new("").item(MenuItem::new("Open", || {})))
+                        .into()
+                } else {
+                    Text::new("no row").into()
+                }
+            }))
+            .into()
+    })
+    .size(260.0, 160.0)
+}
+
+/// Review round 1: each way a menu ends, many times over, leaves nothing
+/// behind: no window, GDI or USER object, hook or timer. Each way is
+/// warmed up first (what the first ones cache, fonts and the like,
+/// stays), then measured on its own. Nothing may grow: a leak of one
+/// object a menu shows in a hundred menus as a hundred.
+#[test]
+fn every_way_a_menu_ends_leaves_nothing_behind() {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetAncestor, GA_ROOT, WM_CLOSE, WM_CONTEXTMENU, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    };
+    let _serial = serial();
+    let (log, ask) = (Log::default(), signal(false));
+    let with_row = signal(true);
+    SECOND_ROW.with(|r| r.set(Some(with_row)));
+    let app = asking_app(log.clone(), ask).window(second_window(with_row));
+    let mut driver = start(app);
+    to_front(&mut driver);
+    let main = driver.window_hwnd(W).unwrap();
+    let post = |to: HWND, msg: u32, w: usize, l: LPARAM| {
+        // SAFETY: a post to a window of this thread; one gone refuses it.
+        let _ = unsafe { PostMessageW(Some(to), msg, WPARAM(w), l) };
+    };
+    let key = |to: HWND, vk: VIRTUAL_KEY| post(to, WM_KEYDOWN, vk.0.into(), LPARAM(1));
+    let levels = |driver: &mut Win32TestDriver, n: usize| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while shown(driver).len() != n {
+            assert!(Instant::now() < deadline, "never {n} levels");
+            driver.pump(Duration::ZERO);
+        }
+    };
+    let open_on = |driver: &mut Win32TestDriver, row: HWND| {
+        let at = area_of(row);
+        let point = LPARAM(((at.y as isize + 6) << 16) | (at.x as isize + 6));
+        post(row, WM_CONTEXTMENU, row.0 as usize, point);
+        levels(driver, 1);
+    };
+    let first_row = row(&driver);
+    let popup = |driver: &Win32TestDriver| HWND(shown(driver)[0].popup as *mut _);
+
+    type Way<'a> = (
+        &'static str,
+        usize,
+        Box<dyn FnMut(&mut Win32TestDriver) + 'a>,
+    );
+    let ways: Vec<Way> = vec![
+        (
+            "a choice",
+            100,
+            Box::new(|d| {
+                open_on(d, first_row);
+                key(main, VK_DOWN);
+                key(main, VK_RETURN);
+                levels(d, 0);
+            }),
+        ),
+        (
+            "Escape, from a submenu",
+            100,
+            Box::new(|d| {
+                open_on(d, first_row);
+                for vk in [VK_DOWN, VK_DOWN, VK_DOWN, VK_RIGHT] {
+                    key(main, vk);
+                }
+                levels(d, 2);
+                key(main, VK_ESCAPE);
+                key(main, VK_ESCAPE);
+                levels(d, 0);
+            }),
+        ),
+        (
+            "a press outside",
+            100,
+            Box::new(|d| {
+                open_on(d, first_row);
+                // At the window's left edge, where the menu is not.
+                post(main, WM_LBUTTONDOWN, 1, LPARAM((60 << 16) | 2));
+                post(main, WM_LBUTTONUP, 0, LPARAM((60 << 16) | 2));
+                levels(d, 0);
+            }),
+        ),
+        (
+            "a new request in its place",
+            100,
+            Box::new(|d| {
+                open_on(d, first_row);
+                let first = popup(d);
+                let at = area_of(first_row);
+                let point = LPARAM(((at.y as isize + 8) << 16) | (at.x as isize + 8));
+                post(first_row, WM_CONTEXTMENU, first_row.0 as usize, point);
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while shown(d).first().is_none_or(|l| l.popup == first.0 as isize) {
+                    assert!(Instant::now() < deadline, "never replaced");
+                    d.pump(Duration::ZERO);
+                }
+                key(main, VK_ESCAPE);
+                levels(d, 0);
+            }),
+        ),
+        (
+            "UI Automation's Invoke",
+            100,
+            Box::new(|d| {
+                open_on(d, first_row);
+                // What the row element's Invoke posts.
+                let press = super::drawn_menu::Act::Press.packed(0);
+                post(
+                    popup(d),
+                    super::drawn_menu_uia::act_message(),
+                    press,
+                    LPARAM(0),
+                );
+                levels(d, 0);
+            }),
+        ),
+        (
+            "its widget removed",
+            100,
+            Box::new(|d| {
+                d.core().handle().setter(&with_row).set(true);
+                d.pump(SETTLE);
+                let second = d.hwnd(nth(d, WidgetKind::Surface, 1)).unwrap();
+                open_on(d, second);
+                d.core().handle().setter(&with_row).set(false);
+                levels(d, 0);
+            }),
+        ),
+        (
+            "an alert",
+            30,
+            Box::new(|d| {
+                // A setter's value arrives with the next pump: before the
+                // menu opens, so the click finds it.
+                d.core().handle().setter(&ask).set(true);
+                d.pump(SETTLE);
+                open_on(d, first_row);
+                // Shown, not answered at once: a driver answers an alert
+                // nobody holds before it is on the screen.
+                d.hold_next_alert();
+                d.perform(nth(d, WidgetKind::Button, 0), NativeAction::Click);
+                until(d, "the alert closes the menu", |d| shown(d).is_empty());
+                until(d, "the alert is up", |d| {
+                    super::tests_drawn_alerts::drawn(d).is_some()
+                });
+                d.respond_to_next_alert(Some(0));
+                until(d, "the alert is gone", |d| {
+                    super::tests_drawn_alerts::drawn(d).is_none()
+                });
+                d.core().handle().setter(&ask).set(false);
+                d.pump(SETTLE);
+            }),
+        ),
+        (
+            "its window closed (opened anew each time)",
+            30,
+            Box::new(|d| {
+                // The way before leaves the row out.
+                d.core().handle().setter(&with_row).set(true);
+                d.pump(SETTLE);
+                let windows = d.windows().len();
+                let handle = d.core().handle();
+                let opening = std::thread::spawn(move || {
+                    // Signals stay on the UI thread: it finds this one there.
+                    handle.run_on_ui(|| {
+                        let with_row = SECOND_ROW.with(|r| r.get()).expect("set");
+                        aluminium_core::runtime::open_window(second_window(with_row));
+                    })
+                });
+                super::tests::pump_until_joined(d, opening).unwrap();
+                until(d, "another window", |d| d.windows().len() == windows + 1);
+                let second = d.window_hwnd(*d.windows().last().unwrap()).unwrap();
+                let rows: Vec<_> = d
+                    .widgets()
+                    .into_iter()
+                    .filter(|id| {
+                        d.snapshot(*id)
+                            .is_some_and(|s| s.kind == WidgetKind::Surface)
+                    })
+                    .collect();
+                let row = d.hwnd(*rows.last().unwrap()).unwrap();
+                // SAFETY: plain query.
+                let top = unsafe { GetAncestor(row, GA_ROOT) };
+                assert_eq!(top, second, "the new window's row");
+                open_on(d, row);
+                post(second, WM_CLOSE, 0, LPARAM(0));
+                levels(d, 0);
+                until(d, "it closed", |d| d.windows().len() == windows);
+            }),
+        ),
+    ];
+    let mut report = Vec::new();
+    for (what, times, mut way) in ways {
+        for _ in 0..10 {
+            way(&mut driver);
+        }
+        driver.run_for(Duration::from_millis(50));
+        let before = in_use();
+        for _ in 0..times {
+            way(&mut driver);
+        }
+        driver.run_for(Duration::from_millis(50));
+        driver.take_events();
+        let after = in_use();
+        let grew: Vec<i64> = after.iter().zip(before).map(|(a, b)| a - b).collect();
+        eprintln!("{what} x{times}: windows, GDI, USER, hooks, timers {before:?} -> {after:?}");
+        report.push((what, grew));
+    }
+    for (what, grew) in &report {
+        assert!(
+            grew.iter().all(|g| *g <= 0),
+            "{what} left {grew:?} (windows, GDI, USER, hooks, timers); all: {report:?}"
+        );
+    }
+    assert_eq!(in_use()[3..], [0, 0], "no hook or timer with no menu open");
+    assert!(driver.take_error().is_none());
 }
 
 use windows::Win32::System::Threading::GetGuiResources;

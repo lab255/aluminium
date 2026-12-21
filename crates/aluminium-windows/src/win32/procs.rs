@@ -808,7 +808,7 @@ pub(super) fn handle_top_level(
 ) -> Option<LRESULT> {
     // An accessibility object's work, from another thread.
     if msg == super::ui_thread::run_message() {
-        return Some(super::ui_thread::run(lparam));
+        return Some(super::ui_thread::run(hwnd, wparam, lparam));
     }
     let broadcast = shared.state.borrow().broadcast_hwnd;
     if hwnd == broadcast {

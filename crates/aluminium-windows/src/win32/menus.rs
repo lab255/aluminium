@@ -829,7 +829,7 @@ pub(super) fn on_context_request(
 ) -> Option<LRESULT> {
     let from = HWND(wparam.0 as *mut std::ffi::c_void);
     let keyboard = lparam.0 as i32 == -1 || (signed_x(lparam) == -1 && signed_y(lparam) == -1);
-    let (id, point, dpi) = {
+    let (id, point, dpi, window) = {
         let st = shared.state.try_borrow().ok()?;
         let target = if keyboard {
             // SAFETY: plain query.
@@ -857,8 +857,14 @@ pub(super) fn on_context_request(
                 y: signed_y(lparam) - rect.top,
             }
         };
-        (target, point, dpi)
+        (target, point, dpi, w.window)
     };
+    // Behind an alert (or any modal) the app hears nothing: its menu's
+    // builder does not run, however the menu was asked for (the pointer,
+    // Shift+F10, the Menu key, a message posted straight to the widget).
+    if super::command_bar::blocked(shared, window) {
+        return Some(LRESULT(0));
+    }
     shared.menus.borrow_mut().by_keyboard = keyboard;
     dispatch_event(
         shared,
