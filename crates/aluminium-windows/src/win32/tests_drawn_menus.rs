@@ -1255,16 +1255,23 @@ fn a_contrast_theme_paints_a_menu_in_its_own_colours() {
     ];
     let _serial = serial();
     let (mut driver, _log) = launch();
-    let top = driver.window_hwnd(W).expect("the window");
+    // Windows tells every top-level window: the app's, and the session's
+    // hidden one, which tells the core.
+    let tops = [
+        driver.window_hwnd(W).expect("the window"),
+        driver.session().shared.state.borrow().broadcast_hwnd,
+    ];
     let announce = || {
-        // SAFETY: a plain message to a live window of this thread.
-        unsafe {
-            SendMessageW(
-                top,
-                WM_SETTINGCHANGE,
-                Some(WPARAM(SPI_SETHIGHCONTRAST.0 as usize)),
-                Some(LPARAM(0)),
-            );
+        for top in tops {
+            // SAFETY: a plain message to a live window of this thread.
+            unsafe {
+                SendMessageW(
+                    top,
+                    WM_SETTINGCHANGE,
+                    Some(WPARAM(SPI_SETHIGHCONTRAST.0 as usize)),
+                    Some(LPARAM(0)),
+                );
+            }
         }
     };
     /// Turns the theme off again, however the test ends.
@@ -1284,6 +1291,13 @@ fn a_contrast_theme_paints_a_menu_in_its_own_colours() {
     };
     until(&mut driver, "the window is in the contrast theme", |d| {
         palette(d) == Palette::HighContrast
+    });
+    until(&mut driver, "the core hears of it", |d| {
+        let shared = d.session().shared.clone();
+        let theme = shared
+            .core
+            .theme_at(aluminium_core::theme::ThemePlace::Window(W));
+        theme.is_some_and(|t| t.high_contrast())
     });
     open_menu(&mut driver);
     tap(&mut driver, VK_DOWN); // Open, highlighted
@@ -2434,8 +2448,11 @@ fn every_way_a_menu_ends_leaves_nothing_behind() {
             "an alert",
             30,
             Box::new(|d| {
-                open_on(d, first_row);
+                // A setter's value arrives with the next pump: before the
+                // menu opens, so the click finds it.
                 d.core().handle().setter(&ask).set(true);
+                d.pump(SETTLE);
+                open_on(d, first_row);
                 // Shown, not answered at once: a driver answers an alert
                 // nobody holds before it is on the screen.
                 d.hold_next_alert();
@@ -2449,6 +2466,7 @@ fn every_way_a_menu_ends_leaves_nothing_behind() {
                     super::tests_drawn_alerts::drawn(d).is_none()
                 });
                 d.core().handle().setter(&ask).set(false);
+                d.pump(SETTLE);
             }),
         ),
         (
