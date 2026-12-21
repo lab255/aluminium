@@ -595,7 +595,7 @@ fn a_registered_font_is_measured_as_on_the_platform_laid_out_for() {
     use aluminium_testkit::polish::{mount, no_clipped_text, Preset};
     let file = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/fonts/typable-sans-interim/TypableSans-Regular.ttf"
+        "/../../tests/fonts/typable-sans-0.300/TypableSans-Regular.ttf"
     );
     let id = register_font("Platform Sans", FontSource::path(file)).unwrap();
     let view = move || -> View {

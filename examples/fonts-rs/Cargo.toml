@@ -1,6 +1,6 @@
 [package]
 name = "fonts-rs"
-description = "Aluminium example: fonts bundled with the app (the interim Typable Sans)"
+description = "Aluminium example: fonts bundled with the app (Typable Sans 0.300)"
 publish = false
 version.workspace = true
 edition.workspace = true

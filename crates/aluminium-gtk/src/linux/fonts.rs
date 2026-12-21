@@ -461,7 +461,7 @@ mod tests {
 
     const DIR: &str = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/fonts/typable-sans-interim/"
+        "/../../tests/fonts/typable-sans-0.300/"
     );
 
     fn names(config: *mut c_void) -> Vec<String> {

@@ -201,11 +201,11 @@ mod tests {
 
     const REGULAR: &[u8] = include_bytes!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/fonts/typable-sans-interim/TypableSans-Regular.ttf"
+        "/../../tests/fonts/typable-sans-0.300/TypableSans-Regular.ttf"
     ));
     const VARIABLE: &[u8] = include_bytes!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/fonts/typable-sans-interim/TypableSans[wght,opsz,GRAD].ttf"
+        "/../../tests/fonts/typable-sans-0.300/TypableSans[wght,opsz,GRAD].ttf"
     ));
 
     fn has(descriptor: &NSFontDescriptor, key: &NSString) -> bool {

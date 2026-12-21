@@ -128,7 +128,7 @@ export async function runLifecycleSuite(native, host, { liveHandles }) {
   }));
 
   test('font paths beside the entry are file names, not URLs', balanced(async () => {
-    const font = join(here, '..', '..', '..', 'tests', 'fonts', 'typable-sans-interim', 'TypableSans-Regular.ttf');
+    const font = join(here, '..', '..', '..', 'tests', 'fonts', 'typable-sans-0.300', 'TypableSans-Regular.ttf');
     const dir = mkdtempSync(join(here, 'fixtures', 'fonts '));
     try {
       const files = ['Acme#2.ttf', 'Acme 50%25.ttf', './Acme%.ttf'];

@@ -1,5 +1,5 @@
 //! The registry, the sfnt reader and the headless measurer, against the
-//! interim Typable Sans build vendored under `tests/fonts/`.
+//! public Typable Sans 0.300 vendored under `tests/fonts/typable-sans-0.300/`.
 
 use super::*;
 use crate::protocol::{FontFamily, Mutation, Prop, TextMeasurer, WidgetKind, WindowId};
@@ -10,7 +10,7 @@ macro_rules! font {
     ($file:literal) => {
         include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/fonts/typable-sans-interim/",
+            "/../../tests/fonts/typable-sans-0.300/",
             $file
         ))
     };
@@ -102,7 +102,7 @@ fn the_reader_maps_characters_and_advances() {
 fn the_reader_reads_gpos_pair_kerning() {
     let face = parse(REGULAR);
     let g = |c| face.glyphs.glyph(c).unwrap();
-    // The interim build is kerned (README); among the classic pairs at
+    // Typable Sans is kerned (GPOS `kern`); among the classic pairs at
     // least some must be, and none may be positive.
     let pairs = ["AV", "To", "Ty", "LT", "Yo", "VA", "Te", "P."];
     let kerned: Vec<(&str, f32)> = pairs
@@ -147,7 +147,7 @@ fn woff_and_garbage_are_refused_and_paths_are_read() {
     assert!(!is_registered(FamilyId::new("Refused")));
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/fonts/typable-sans-interim/TypableSans-Bold.ttf"
+        "/../../tests/fonts/typable-sans-0.300/TypableSans-Bold.ttf"
     );
     let id = register_font("Read From Disk", FontSource::path(path)).unwrap();
     let faces = faces(id);
@@ -966,7 +966,8 @@ fn weights_match_in_css_order() {
 const SPECIMEN: &str = "WAVE 6 BUNDLES TYPABLE 2048";
 
 /// `SPECIMEN`'s advances without kerning, in units, at (weight, size):
-/// from fontTools' instancer, a second implementation.
+/// from fontTools' instancer, a second implementation (fontTools 4.60,
+/// Typable 0.300; the same as the interim build's).
 const ADVANCES: [(f32, [(u16, f32); 4]); 3] = [
     (
         8.0,
@@ -1026,7 +1027,8 @@ fn a_variable_face_has_the_advances_of_the_instance_asked_for() {
 fn a_variable_face_kerns_as_the_instance_asked_for() {
     let id = family_with("Instance Kerning", &[VARIABLE]);
     let face = &faces(id)[0];
-    // Core Text's widths, kerning included, in units per em.
+    // Core Text's widths, kerning included, in units per em (macOS 27,
+    // Typable 0.300).
     for (size, weights) in [
         (
             8.0,
@@ -1076,15 +1078,17 @@ fn a_variable_face_kerns_as_the_instance_asked_for() {
 fn both_formats_of_pair_kerning_vary_with_the_instance() {
     let id = family_with("Pair Formats", &[VARIABLE]);
     let face = &faces(id)[0];
-    // Core Text's widths of twelve pairs in points: "Tř", "47", "AV".
+    // Core Text's widths of twelve pairs in points: "Tř", "47", "AV"
+    // (macOS 27, Typable 0.300, which kerns "Tř" tighter than the interim
+    // build).
     for (size, weight, expected) in [
-        (8.0, 100, [90.91, 111.95, 111.46]),
-        (8.0, 900, [115.30, 119.91, 139.13]),
-        (17.0, 100, [180.80, 226.01, 222.40]),
-        (17.0, 600, [206.06, 233.39, 254.29]),
-        (17.0, 900, [230.72, 240.94, 279.86]),
-        (28.0, 100, [289.01, 359.41, 358.97]),
-        (28.0, 900, [372.97, 392.60, 454.17]),
+        (8.0, 100, [90.82, 111.95, 111.46]),
+        (8.0, 900, [115.20, 119.91, 139.13]),
+        (17.0, 100, [180.29, 226.01, 222.40]),
+        (17.0, 600, [205.06, 233.39, 254.29]),
+        (17.0, 900, [230.21, 240.94, 279.86]),
+        (28.0, 100, [286.65, 359.41, 358.97]),
+        (28.0, 900, [370.61, 392.60, 454.17]),
     ] {
         let style = TextStyle::new(size).weight(FontWeight(weight));
         let coords = face.coordinates(&style, TextStack::Shaping);

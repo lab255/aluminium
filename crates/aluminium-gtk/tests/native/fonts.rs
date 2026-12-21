@@ -56,6 +56,14 @@ pub const CASES: &[Case] = &[
         tabular_figures_give_digits_one_advance,
     ),
     (
+        "fonts_a_kerned_pair_measures_narrower_than_its_glyphs",
+        a_kerned_pair_measures_narrower_than_its_glyphs,
+    ),
+    (
+        "fonts_bold_draws_and_measures_wider_than_regular",
+        bold_draws_and_measures_wider_than_regular,
+    ),
+    (
         "fonts_a_face_survives_the_apps_own_font_refresh",
         a_face_survives_the_apps_own_font_refresh,
     ),
@@ -75,7 +83,7 @@ macro_rules! font {
     ($file:literal) => {
         include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/fonts/typable-sans-interim/",
+            "/../../tests/fonts/typable-sans-0.300/",
             $file
         ))
     };
@@ -85,6 +93,18 @@ const REGULAR: &[u8] = font!("TypableSans-Regular.ttf");
 const BOLD: &[u8] = font!("TypableSans-Bold.ttf");
 const TNUM: &[u8] = font!("TypableSansTnum-Regular.ttf");
 const VARIABLE: &[u8] = font!("TypableSans[wght,opsz,GRAD].ttf");
+
+/// The same file with one table renamed out of reach, as if it had none.
+fn without(font: &[u8], tag: &[u8; 4]) -> Vec<u8> {
+    let mut font = font.to_vec();
+    let count = usize::from(u16::from_be_bytes([font[4], font[5]]));
+    let record = (0..count)
+        .map(|i| 12 + i * 16)
+        .find(|&at| &font[at..at + 4] == tag)
+        .expect("the table");
+    font[record..record + 4].copy_from_slice(b"none");
+    font
+}
 
 /// Typable's capitals and figures run wider than the system font's.
 const TEXT: &str = "WAVE 6 BUNDLES TYPABLE 2048";
@@ -488,6 +508,108 @@ fn tabular_figures_give_digits_one_advance() {
     driver.pump(SETTLE);
 }
 
+/// Pairs Typable 0.300 kerns by 1.4 to 2.2 pt at 28 pt, so by 3.6 to
+/// 5.6 pt at 72.
+const KERNED: [&str; 4] = ["AV", "To", "LT", "P."];
+
+/// Pango (HarfBuzz) applies the face's GPOS kerning: a kerned pair is
+/// narrower than its two glyphs apart. The same face without GPOS is the
+/// control: its glyphs are as wide, and the pair is not narrower.
+fn a_kerned_pair_measures_narrower_than_its_glyphs() {
+    let kerned = family("Typable Gtk Kerned", &[REGULAR]);
+    let unkerned = family("Typable Gtk Unkerned", &[&without(REGULAR, b"GPOS")]);
+    let mut driver = driver(App::new().window(Window::new("Kerning", move || {
+        Row::new()
+            .child(Text::new("AVATAR").font_family(kerned).font_size(72.0))
+            .into()
+    })));
+    let width = |family, text: &str| {
+        driver
+            .measure_text(text, &TextStyle::new(72.0).family(family), None)
+            .width
+    };
+    for pair in KERNED {
+        let (left, right) = pair.split_at(1);
+        let apart = width(kerned, left) + width(kerned, right);
+        assert_eq!(
+            apart,
+            width(unkerned, left) + width(unkerned, right),
+            "{pair}: one set of advances"
+        );
+        // Widths are rounded up to the point: apart is at most 2 over.
+        let together = width(kerned, pair);
+        assert!(
+            together < apart - 2.0,
+            "{pair}: {together} together, {apart} apart"
+        );
+        let unkerned_pair = width(unkerned, pair);
+        assert!(
+            unkerned_pair >= apart - 1.0,
+            "{pair} without GPOS: {unkerned_pair} together, {apart} apart"
+        );
+        let style = TextStyle::new(72.0).family(kerned);
+        let headless = HeuristicMeasurer.measure(pair, &style, None).width;
+        assert!(
+            (headless - together).abs() <= 1.0,
+            "{pair}: headless {headless}, Pango {together}"
+        );
+    }
+    // On screen, the label is drawn in the face and holds the kerned text,
+    // narrower than the unkerned.
+    let id = find_text(&driver, "AVATAR");
+    let label = label(&driver, id);
+    assert!(is_typable(&label), "{:?}", drawn_face(&label));
+    let needed = natural_width(&label);
+    let frame = driver.snapshot(id).unwrap().frame.width;
+    assert!(
+        (frame - needed).abs() <= 1.0,
+        "frame {frame}, GTK needs {needed}"
+    );
+    assert!(
+        frame < width(unkerned, "AVATAR") - 2.0,
+        "AVATAR: frame {frame}, kerned {}, unkerned {}",
+        width(kerned, "AVATAR"),
+        width(unkerned, "AVATAR")
+    );
+    driver.pump(SETTLE);
+}
+
+/// Regular and Bold are different faces, drawn and measured as such: Bold
+/// is wider. A family with only the regular face is the control: bold text
+/// in it is the regular face, as wide as regular text (nothing emboldens).
+fn bold_draws_and_measures_wider_than_regular() {
+    let typable = family("Typable Gtk Weights", &[REGULAR, BOLD]);
+    let regular_only = family("Typable Gtk Regular Only", &[REGULAR]);
+    const BOLD_TEXT: &str = "WAVE 6 BUNDLES TYPABLE 2049";
+    let mut driver = driver(App::new().window(Window::new("Weights", move || {
+        Row::new()
+            .child(Text::new(TEXT).font_family(typable))
+            .child(Text::new(BOLD_TEXT).font_family(typable).bold())
+            .into()
+    })));
+    let regular_id = find_text(&driver, TEXT);
+    let bold_id = find_text(&driver, BOLD_TEXT);
+    let regular = label(&driver, regular_id);
+    let bold = label(&driver, bold_id);
+    assert!(is_typable(&regular) && is_typable(&bold));
+    assert_eq!(drawn_face(&regular).weight(), gtk4::pango::Weight::Normal);
+    assert_eq!(drawn_face(&bold).weight(), gtk4::pango::Weight::Bold);
+    let regular_frame = driver.snapshot(regular_id).unwrap().frame.width;
+    let bold_frame = driver.snapshot(bold_id).unwrap().frame.width;
+    assert!(
+        bold_frame > regular_frame + 5.0,
+        "bold {bold_frame}, regular {regular_frame}"
+    );
+    let width = |family, bold| {
+        driver
+            .measure_text(TEXT, &TextStyle::new(13.0).bold(bold).family(family), None)
+            .width
+    };
+    assert!(width(typable, true) > width(typable, false) + 5.0);
+    assert_eq!(width(regular_only, true), width(regular_only, false));
+    driver.pump(SETTLE);
+}
+
 /// The app starts its own fontconfig fonts over, which takes ours with
 /// them, on the same configuration and with no fewer fonts than before, and
 /// tells Pango.
@@ -510,7 +632,7 @@ fn refresh_the_apps_fonts() {
     }
     let file = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/fonts/typable-sans-interim/TypableSans-Medium.ttf"
+        "/../../tests/fonts/typable-sans-0.300/TypableSans-Medium.ttf"
     );
     let file = CString::new(file).unwrap();
     // SAFETY: this thread's live font map and its configuration, and a
