@@ -4,7 +4,7 @@
 //! submenu keeps it open. Everything is in device pixels.
 #![cfg_attr(not(target_os = "windows"), allow(dead_code))]
 
-use aluminium_core::protocol::{NativeMenu, NativeMenuEntry, NativeMenuItem};
+use aluminium_core::protocol::{Icon, MenuItemStyle, NativeMenu, NativeMenuEntry, NativeMenuItem};
 use aluminium_core::theme::MenuLook;
 
 use crate::alert_layout::Area;
@@ -82,6 +82,14 @@ pub(crate) struct Layout {
     pub(crate) strip: i32,
 }
 
+/// The icon an item shows: its own, or for a destructive item without one
+/// a warning sign, so that what sets it apart is not its colour alone (a
+/// contrast theme, or a reader who cannot tell red).
+pub(crate) fn icon_of(item: &NativeMenuItem) -> Option<Icon> {
+    let destructive = item.style.known() == MenuItemStyle::Destructive;
+    item.icon.or(destructive.then_some(Icon::Warning))
+}
+
 /// Lay `menu` out as `look` says at `dpi`; `measure` is a text's width.
 pub(crate) fn layout(
     menu: &NativeMenu,
@@ -116,7 +124,7 @@ pub(crate) fn layout(
                     tail = tail.max(measure(&text));
                 }
                 marks |= item.checked.is_some();
-                icons |= item.icon.is_some();
+                icons |= icon_of(item).is_some();
                 let enabled = item.enabled;
                 (RowKind::Item { enabled }, item_height)
             }
@@ -719,6 +727,29 @@ mod tests {
         assert_eq!((l.mark_x, l.icon_x, l.text_x), (Some(16), Some(44), 72));
         assert_eq!(l.tail_right - l.text_right, 24 + 60, "Ctrl+C and its gap");
         assert_eq!(l.width, l.tail_right + 16);
+    }
+
+    /// Review round 1: a destructive item is told apart by more than its
+    /// colour. Without an icon of its own it shows a warning sign, which
+    /// needs the icon column; with one, its own.
+    #[test]
+    fn a_destructive_item_has_a_mark_besides_its_colour() {
+        let mut entries = vec![item("Keep", true), item("Discard", true)];
+        if let NativeMenuEntry::Item(i) = &mut entries[1] {
+            i.style = MenuItemStyle::Destructive;
+        }
+        let l = laid_out(&menu(entries.clone()), 96);
+        assert!(l.icon_x.is_some(), "a column for the sign");
+        let of = |e: &NativeMenuEntry| match e {
+            NativeMenuEntry::Item(i) => icon_of(i),
+            _ => None,
+        };
+        assert_eq!(of(&entries[0]), None);
+        assert_eq!(of(&entries[1]), Some(Icon::Warning));
+        if let NativeMenuEntry::Item(i) = &mut entries[1] {
+            i.icon = Some(Icon::Delete);
+        }
+        assert_eq!(of(&entries[1]), Some(Icon::Delete), "its own icon");
     }
 
     #[test]

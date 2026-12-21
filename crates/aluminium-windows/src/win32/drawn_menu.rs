@@ -200,6 +200,10 @@ struct Level {
     to_left: bool,
     /// The shadow at its size (`logic::shadow_mask`).
     shadow: Vec<u8>,
+    /// The picture its window was last given (`UpdateLayeredWindow`), and
+    /// where: what is on the screen, which a test driver's capture reads
+    /// (Windows has no call that reads a layered window's picture back).
+    shown: Option<(Picture, (i32, i32))>,
 }
 
 impl Level {
@@ -310,6 +314,53 @@ impl Drop for Delivering {
 /// and the focus leaving a window of the thread, whichever it is.
 struct Hook([HHOOK; 2]);
 
+#[cfg(test)]
+thread_local! {
+    /// The menus' hooks installed and not removed, for the leak tests.
+    static LIVE_HOOKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The menus' timers set and not killed, by window, for the leak tests.
+    static LIVE_TIMERS: RefCell<Vec<(isize, usize)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The hooks the menus hold, and the timers they have running on windows
+/// that are still there (a window's timers die with it).
+#[cfg(test)]
+pub(super) fn hooks_and_timers() -> (usize, usize) {
+    use windows::Win32::UI::WindowsAndMessaging::IsWindow;
+    let timers = LIVE_TIMERS.with(|t| {
+        let mut t = t.borrow_mut();
+        // SAFETY: a plain query.
+        t.retain(|(hwnd, _)| unsafe { IsWindow(Some(HWND(*hwnd as *mut _))) }.as_bool());
+        t.len()
+    });
+    (LIVE_HOOKS.with(std::cell::Cell::get), timers)
+}
+
+/// Set or kill timer `id` of `popup`, counted for the leak tests.
+fn set_timer(popup: HWND, id: usize, ms: Option<u32>) {
+    // SAFETY: a timer of our own window, which goes with it; killing an
+    // absent one is harmless.
+    unsafe {
+        match ms {
+            Some(ms) => {
+                SetTimer(Some(popup), id, ms, None);
+            }
+            None => {
+                let _ = KillTimer(Some(popup), id);
+            }
+        }
+    }
+    #[cfg(test)]
+    LIVE_TIMERS.with(|t| {
+        let mut t = t.borrow_mut();
+        let key = (popup.0 as isize, id);
+        t.retain(|k| *k != key);
+        if ms.is_some() {
+            t.push(key);
+        }
+    });
+}
+
 impl Hook {
     fn install(shared: &Rc<Shared>) -> Hook {
         SESSION.with(|s| *s.borrow_mut() = Rc::downgrade(shared));
@@ -324,7 +375,12 @@ impl Hook {
                     windows::Win32::System::Threading::GetCurrentThreadId(),
                 )
             };
-            hook.unwrap_or_default()
+            let hook = hook.unwrap_or_default();
+            #[cfg(test)]
+            if !hook.0.is_null() {
+                LIVE_HOOKS.with(|n| n.set(n.get() + 1));
+            }
+            hook
         };
         Hook([
             install(WH_GETMESSAGE, message_hook),
@@ -338,8 +394,10 @@ impl Drop for Hook {
         SESSION.with(|s| *s.borrow_mut() = Weak::new());
         for hook in self.0.into_iter().filter(|hook| !hook.0.is_null()) {
             // SAFETY: our own hook, removed once.
-            unsafe {
-                let _ = UnhookWindowsHookEx(hook);
+            let _removed = unsafe { UnhookWindowsHookEx(hook) }.is_ok();
+            #[cfg(test)]
+            if _removed {
+                LIVE_HOOKS.with(|n| n.set(n.get() - 1));
             }
         }
     }
@@ -709,6 +767,7 @@ fn add_level(shared: &Rc<Shared>, menu: NativeMenu, place: Place, highlight: boo
             from,
             to_left,
             shadow,
+            shown: None,
         });
         let level = open.levels.len() - 1;
         if highlight || level == 0 {
@@ -1687,11 +1746,7 @@ fn rest_on(shared: &Shared, level: usize, row: Option<usize>) {
 fn cancel_hover(shared: &Shared) {
     stop_resting(shared);
     if let Some(popup) = popup_at(shared, 0) {
-        // SAFETY: a timer of our own window; killing an absent one is
-        // harmless.
-        unsafe {
-            let _ = KillTimer(Some(popup), HOVER_TIMER);
-        }
+        set_timer(popup, HOVER_TIMER, None);
     }
 }
 
@@ -1703,10 +1758,7 @@ fn stop_resting(shared: &Shared) {
 
 fn start_timer(shared: &Shared, level: usize, timer: usize, ms: u32) {
     if let Some(popup) = popup_at(shared, level) {
-        // SAFETY: a timer of our own window, which goes with it.
-        unsafe {
-            SetTimer(Some(popup), timer, ms, None);
-        }
+        set_timer(popup, timer, Some(ms));
     }
 }
 
@@ -1776,10 +1828,7 @@ fn scroll_on(shared: &Rc<Shared>, popup: HWND) {
     };
     let more = on.is_some_and(|(level, up)| scroll_by(shared, level, if up { -0.5 } else { 0.5 }));
     if !more {
-        // SAFETY: a timer of our own window.
-        unsafe {
-            let _ = KillTimer(Some(popup), SCROLL_TIMER);
-        }
+        set_timer(popup, SCROLL_TIMER, None);
     }
 }
 
@@ -1843,10 +1892,7 @@ fn menu_message(
         }
         WM_GETOBJECT => super::drawn_menu_uia::get_object(shared, hwnd, wparam, lparam),
         WM_TIMER if wparam.0 == HOVER_TIMER => {
-            // SAFETY: a timer of our own window.
-            unsafe {
-                let _ = KillTimer(Some(hwnd), HOVER_TIMER);
-            }
+            set_timer(hwnd, HOVER_TIMER, None);
             rested(shared);
             Some(LRESULT(0))
         }
@@ -2107,7 +2153,7 @@ fn paint(shared: &Shared, open: &Open, index: usize) -> Option<Picture> {
                 if let (Some(x), Some(true)) = (layout.mark_x, item.checked) {
                     mark(Icon::Check, x, layout.icon, area, title_color);
                 }
-                if let (Some(x), Some(icon)) = (layout.icon_x, item.icon) {
+                if let (Some(x), Some(icon)) = (layout.icon_x, logic::icon_of(item)) {
                     mark(icon, x, layout.icon, area, title_color);
                 }
                 &item.title
@@ -2249,8 +2295,8 @@ fn redraw(shared: &Shared, level: usize) {
     // Not borrowed: a window that moves hears of it.
     // SAFETY: a live layered window of this thread, and a picture that
     // outlives the call.
-    unsafe {
-        let _ = UpdateLayeredWindow(
+    let updated = unsafe {
+        UpdateLayeredWindow(
             hwnd,
             None,
             Some(&POINT { x, y }),
@@ -2263,7 +2309,15 @@ fn redraw(shared: &Shared, level: usize) {
             windows::Win32::Foundation::COLORREF(0),
             Some(&blend),
             ULW_ALPHA,
-        );
+        )
+        .is_ok()
+    };
+    if updated {
+        let mut menus = shared.drawn_menus.borrow_mut();
+        let l = menus.open.as_mut().and_then(|o| o.levels.get_mut(level));
+        if let Some(l) = l.filter(|l| l.popup.0 == hwnd) {
+            l.shown = Some((picture, (x, y)));
+        }
     }
 }
 
@@ -2428,18 +2482,19 @@ pub(super) fn forget_titles(shared: &Shared) {
     shared.drawn_menus.borrow_mut().last = None;
 }
 
-/// Every open level as it is on the screen, the first below: its picture
-/// with its shadow (straight alpha), and where that is on the screen.
+/// Every open level as it is on the screen, the first below: the picture
+/// its window was last given, with its shadow (straight alpha), and where
+/// that is on the screen. A level whose window was never given one is left
+/// out: it shows nothing.
 pub(super) fn pictures(shared: &Shared) -> Vec<(WindowCapture, (i32, i32))> {
-    let menus = shared.drawn_menus.borrow();
-    let Some(open) = menus.open.as_ref() else {
+    let mut menus = shared.drawn_menus.borrow_mut();
+    let Some(open) = menus.open.as_mut() else {
         return Vec::new();
     };
-    let [left, top, ..] = logic::margins(shadow_of(open));
-    let levels = open.levels.iter().enumerate();
-    levels
-        .filter_map(|(i, l)| {
-            let mut picture = paint(shared, open, i)?;
+    open.levels
+        .iter_mut()
+        .filter_map(|l| {
+            let (picture, at) = l.shown.as_mut()?;
             let mut rgba = Vec::with_capacity(picture.pixels().len());
             for p in picture.pixels().as_chunks::<4>().0 {
                 let a = u32::from(p[3]);
@@ -2456,7 +2511,7 @@ pub(super) fn pictures(shared: &Shared) -> Vec<(WindowCapture, (i32, i32))> {
                 ]);
             }
             let image = WindowCapture::new(picture.width as u32, picture.height as u32, rgba);
-            Some((image, (l.area.x - left, l.area.y - top)))
+            Some((image, *at))
         })
         .collect()
 }

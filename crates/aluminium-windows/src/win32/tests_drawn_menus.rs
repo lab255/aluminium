@@ -1220,6 +1220,74 @@ fn an_open_menu_follows_the_theme() {
 // Drawn or native
 // ---------------------------------------------------------------------------
 
+/// Review round 1: in a Windows contrast theme a menu is painted in the
+/// theme's own colours: its text in WindowText, a disabled item's in
+/// GrayText, the highlight in Highlight with HighlightText on it. The
+/// contrast theme is the backend's simulation (as W6-S2b's tests): the
+/// window's palette, which a contrast theme sets, and the core's contrast,
+/// which it reports. What is checked is the picture the popup was given.
+#[test]
+fn a_contrast_theme_paints_a_menu_in_its_own_colours() {
+    use super::appearance::{sys_color, Palette};
+    use windows::Win32::Graphics::Gdi::{
+        COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, COLOR_WINDOWTEXT,
+    };
+    let _serial = serial();
+    let (mut driver, _log) = launch();
+    let mut environment = aluminium_core::protocol::Environment::default();
+    environment.increase_contrast = true;
+    driver.simulate_environment(Some(environment));
+    driver.run_for(SETTLE);
+    {
+        let shared = driver.session().shared.clone();
+        let mut st = shared.state.borrow_mut();
+        st.windows.get_mut(&W.0).unwrap().palette = Palette::HighContrast;
+    }
+    open_menu(&mut driver);
+    tap(&mut driver, VK_DOWN); // Open, highlighted
+    assert_eq!(highlights(&driver), lit(&["Open"]));
+    let (picture, (px, py)) = driver.drawn_menu_images().remove(0);
+    let at = |x: i32, y: i32| {
+        let i = ((y - py) as usize * picture.width as usize + (x - px) as usize) * 4;
+        let p = &picture.rgba[i..i + 4];
+        aluminium_core::protocol::Rgba::rgb(p[0], p[1], p[2])
+    };
+    let distance = |a: aluminium_core::protocol::Rgba, b: aluminium_core::protocol::Rgba| {
+        a.r.abs_diff(b.r) as u32 + a.g.abs_diff(b.g) as u32 + a.b.abs_diff(b.b) as u32
+    };
+    let near = |a, b| distance(a, b) <= 3 * 32;
+    // A row's ground (at its right end, where nothing is written) and its
+    // ink (the pixel farthest from the ground).
+    let row = |title: &str| {
+        let (_, area) = shown(&driver)[0]
+            .rows
+            .iter()
+            .find(|(t, _)| t == title)
+            .cloned()
+            .expect("a row");
+        let ground = at(area.right() - 4, area.y + area.h / 2);
+        let mut ink = ground;
+        for y in area.y + 2..area.bottom() - 2 {
+            for x in area.x + 2..area.right() - 2 {
+                let c = at(x, y);
+                if distance(c, ground) > distance(ink, ground) {
+                    ink = c;
+                }
+            }
+        }
+        (ground, ink)
+    };
+    let (fill, ink) = row("Open");
+    assert!(near(fill, sys_color(COLOR_HIGHLIGHT)), "highlight {fill:?}");
+    assert!(near(ink, sys_color(COLOR_HIGHLIGHTTEXT)), "on it {ink:?}");
+    let (_, ink) = row("Rename");
+    assert!(near(ink, sys_color(COLOR_WINDOWTEXT)), "text {ink:?}");
+    let (_, ink) = row("Locked");
+    assert!(near(ink, sys_color(COLOR_GRAYTEXT)), "disabled {ink:?}");
+    tap(&mut driver, VK_ESCAPE);
+    assert!(driver.take_error().is_none());
+}
+
 /// The class names of the popup menus on screen.
 fn classes() -> Vec<String> {
     super::driver::popup_menus()
@@ -2132,6 +2200,271 @@ fn a_thousand_menus_leave_nothing_behind() {
         "windows, GDI and USER objects: {before:?}, then {after:?}"
     );
     assert!(log.borrow().is_empty());
+}
+
+/// Windows, GDI and USER objects of this process and thread, and the hooks
+/// and timers the menus hold.
+fn in_use() -> [i64; 5] {
+    use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentThreadId};
+    use windows::Win32::UI::WindowsAndMessaging::EnumThreadWindows;
+    unsafe extern "system" fn count(_: HWND, data: LPARAM) -> windows::core::BOOL {
+        // SAFETY: the counter passed below, alive for the call.
+        unsafe { *(data.0 as *mut usize) += 1 };
+        true.into()
+    }
+    let mut windows = 0usize;
+    // SAFETY: plain queries; the counter outlives the call.
+    let (gdi, user) = unsafe {
+        let _ = EnumThreadWindows(
+            GetCurrentThreadId(),
+            Some(count),
+            LPARAM(&raw mut windows as isize),
+        );
+        let process = GetCurrentProcess();
+        (
+            GetGuiResources(process, GDI),
+            GetGuiResources(process, USER),
+        )
+    };
+    let (hooks, timers) = drawn_menu::hooks_and_timers();
+    [
+        windows as i64,
+        gdi.into(),
+        user.into(),
+        hooks as i64,
+        timers as i64,
+    ]
+}
+
+thread_local! {
+    static SECOND_ROW: Cell<Option<Signal<bool>>> = const { Cell::new(None) };
+}
+
+/// A second window with a row whose menu has one item, while `with_row`.
+fn second_window(with_row: Signal<bool>) -> Window {
+    Window::new("Second", move || {
+        Column::new()
+            .padding(12.0)
+            .child(Dyn::new(move || {
+                if with_row.get() {
+                    Surface::new()
+                        .padding(8.0)
+                        .child(Text::new("second row"))
+                        .context_menu(|| Menu::new("").item(MenuItem::new("Open", || {})))
+                        .into()
+                } else {
+                    Text::new("no row").into()
+                }
+            }))
+            .into()
+    })
+    .size(260.0, 160.0)
+}
+
+/// Review round 1: each way a menu ends, many times over, leaves nothing
+/// behind: no window, GDI or USER object, hook or timer. Each way is
+/// warmed up first (what the first ones cache, fonts and the like,
+/// stays), then measured on its own. Nothing may grow: a leak of one
+/// object a menu shows in a hundred menus as a hundred.
+#[test]
+fn every_way_a_menu_ends_leaves_nothing_behind() {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        WM_CLOSE, WM_CONTEXTMENU, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    };
+    let _serial = serial();
+    let (log, ask) = (Log::default(), signal(false));
+    let with_row = signal(true);
+    SECOND_ROW.with(|r| r.set(Some(with_row)));
+    let app = asking_app(log.clone(), ask).window(second_window(with_row));
+    let mut driver = start(app);
+    to_front(&mut driver);
+    let main = driver.window_hwnd(W).unwrap();
+    let post = |to: HWND, msg: u32, w: usize, l: LPARAM| {
+        // SAFETY: a post to a window of this thread; one gone refuses it.
+        let _ = unsafe { PostMessageW(Some(to), msg, WPARAM(w), l) };
+    };
+    let key = |to: HWND, vk: VIRTUAL_KEY| post(to, WM_KEYDOWN, vk.0.into(), LPARAM(1));
+    let levels = |driver: &mut Win32TestDriver, n: usize| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while shown(driver).len() != n {
+            assert!(Instant::now() < deadline, "never {n} levels");
+            driver.pump(Duration::ZERO);
+        }
+    };
+    let open_on = |driver: &mut Win32TestDriver, row: HWND| {
+        let at = area_of(row);
+        let point = LPARAM(((at.y as isize + 6) << 16) | (at.x as isize + 6));
+        post(row, WM_CONTEXTMENU, row.0 as usize, point);
+        levels(driver, 1);
+    };
+    let first_row = row(&driver);
+    let popup = |driver: &Win32TestDriver| HWND(shown(driver)[0].popup as *mut _);
+
+    type Way<'a> = (
+        &'static str,
+        usize,
+        Box<dyn FnMut(&mut Win32TestDriver) + 'a>,
+    );
+    let ways: Vec<Way> = vec![
+        (
+            "a choice",
+            100,
+            Box::new(|d| {
+                open_on(d, first_row);
+                key(main, VK_DOWN);
+                key(main, VK_RETURN);
+                levels(d, 0);
+            }),
+        ),
+        (
+            "Escape, from a submenu",
+            100,
+            Box::new(|d| {
+                open_on(d, first_row);
+                for vk in [VK_DOWN, VK_DOWN, VK_DOWN, VK_RIGHT] {
+                    key(main, vk);
+                }
+                levels(d, 2);
+                key(main, VK_ESCAPE);
+                key(main, VK_ESCAPE);
+                levels(d, 0);
+            }),
+        ),
+        (
+            "a press outside",
+            100,
+            Box::new(|d| {
+                open_on(d, first_row);
+                // At the window's left edge, where the menu is not.
+                post(main, WM_LBUTTONDOWN, 1, LPARAM((60 << 16) | 2));
+                post(main, WM_LBUTTONUP, 0, LPARAM((60 << 16) | 2));
+                levels(d, 0);
+            }),
+        ),
+        (
+            "a new request in its place",
+            100,
+            Box::new(|d| {
+                open_on(d, first_row);
+                let first = popup(d);
+                let at = area_of(first_row);
+                let point = LPARAM(((at.y as isize + 8) << 16) | (at.x as isize + 8));
+                post(first_row, WM_CONTEXTMENU, first_row.0 as usize, point);
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while shown(d).first().is_none_or(|l| l.popup == first.0 as isize) {
+                    assert!(Instant::now() < deadline, "never replaced");
+                    d.pump(Duration::ZERO);
+                }
+                key(main, VK_ESCAPE);
+                levels(d, 0);
+            }),
+        ),
+        (
+            "UI Automation's Invoke",
+            100,
+            Box::new(|d| {
+                open_on(d, first_row);
+                // What the row element's Invoke posts.
+                let press = super::drawn_menu::Act::Press.packed(0);
+                post(
+                    popup(d),
+                    super::drawn_menu_uia::act_message(),
+                    press,
+                    LPARAM(0),
+                );
+                levels(d, 0);
+            }),
+        ),
+        (
+            "its widget removed",
+            100,
+            Box::new(|d| {
+                d.core().handle().setter(&with_row).set(true);
+                d.pump(SETTLE);
+                let second = d.hwnd(nth(d, WidgetKind::Surface, 1)).unwrap();
+                open_on(d, second);
+                d.core().handle().setter(&with_row).set(false);
+                levels(d, 0);
+            }),
+        ),
+        (
+            "an alert",
+            30,
+            Box::new(|d| {
+                open_on(d, first_row);
+                d.core().handle().setter(&ask).set(true);
+                // Shown, not answered at once: a driver answers an alert
+                // nobody holds before it is on the screen.
+                d.hold_next_alert();
+                d.perform(nth(d, WidgetKind::Button, 0), NativeAction::Click);
+                levels(d, 0);
+                until(d, "the alert is up", |d| {
+                    super::tests_drawn_alerts::drawn(d).is_some()
+                });
+                d.respond_to_next_alert(Some(0));
+                until(d, "the alert is gone", |d| {
+                    super::tests_drawn_alerts::drawn(d).is_none()
+                });
+                d.core().handle().setter(&ask).set(false);
+            }),
+        ),
+        (
+            "its window closed (opened anew each time)",
+            30,
+            Box::new(|d| {
+                let windows = d.windows().len();
+                let handle = d.core().handle();
+                let opening = std::thread::spawn(move || {
+                    // Signals stay on the UI thread: it finds this one there.
+                    handle.run_on_ui(|| {
+                        let with_row = SECOND_ROW.with(|r| r.get()).expect("set");
+                        aluminium_core::runtime::open_window(second_window(with_row));
+                    })
+                });
+                super::tests::pump_until_joined(d, opening).unwrap();
+                until(d, "another window", |d| d.windows().len() == windows + 1);
+                let second = d.window_hwnd(*d.windows().last().unwrap()).unwrap();
+                let rows: Vec<_> = d
+                    .widgets()
+                    .into_iter()
+                    .filter(|id| {
+                        d.snapshot(*id)
+                            .is_some_and(|s| s.kind == WidgetKind::Surface)
+                    })
+                    .collect();
+                let row = d.hwnd(*rows.last().unwrap()).unwrap();
+                open_on(d, row);
+                post(second, WM_CLOSE, 0, LPARAM(0));
+                levels(d, 0);
+                until(d, "it closed", |d| d.windows().len() == windows);
+            }),
+        ),
+    ];
+    let mut report = Vec::new();
+    for (what, times, mut way) in ways {
+        for _ in 0..10 {
+            way(&mut driver);
+        }
+        driver.run_for(Duration::from_millis(50));
+        let before = in_use();
+        for _ in 0..times {
+            way(&mut driver);
+        }
+        driver.run_for(Duration::from_millis(50));
+        driver.take_events();
+        let after = in_use();
+        let grew: Vec<i64> = after.iter().zip(before).map(|(a, b)| a - b).collect();
+        eprintln!("{what} x{times}: windows, GDI, USER, hooks, timers {before:?} -> {after:?}");
+        report.push((what, grew));
+    }
+    for (what, grew) in &report {
+        assert!(
+            grew.iter().all(|g| *g <= 0),
+            "{what} left {grew:?} (windows, GDI, USER, hooks, timers); all: {report:?}"
+        );
+    }
+    assert_eq!(in_use()[3..], [0, 0], "no hook or timer with no menu open");
+    assert!(driver.take_error().is_none());
 }
 
 use windows::Win32::System::Threading::GetGuiResources;
