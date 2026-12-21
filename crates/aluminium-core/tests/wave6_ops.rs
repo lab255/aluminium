@@ -7,6 +7,8 @@ use aluminium_core::headless::{headless_capabilities, HeadlessUi};
 use aluminium_core::protocol::*;
 use aluminium_core::tree::*;
 use aluminium_core::{App, UiCore};
+use std::cell::RefCell;
+use std::rc::Rc;
 
 const W: WindowId = WindowId(1);
 const ROOT: NodeId = NodeId(1);
@@ -119,7 +121,7 @@ fn an_alert_of_each_behavior_gets_one_answer() {
 }
 
 #[test]
-fn an_alert_whose_window_closes_is_answered_with_no_button_once() {
+fn an_alert_with_no_cancel_button_whose_window_closes_is_answered_with_none() {
     let mut ui = client();
     ops(
         &mut ui,
@@ -134,6 +136,130 @@ fn an_alert_whose_window_closes_is_answered_with_no_button_once() {
         events(&mut ui),
         [AppEvent::Alert {
             id: 4,
+            button: None,
+            suppressed: false
+        }]
+    );
+}
+
+/// An alert with a Cancel button, at 1.
+fn show_alert(id: u64) -> Op {
+    let mut options = AlertOptions::new("Sure?");
+    options.buttons = vec![
+        AlertButton::new("OK"),
+        AlertButton::new("Cancel").role(ButtonRole::Cancel),
+    ];
+    Op::ShowAlert {
+        id,
+        window: Some(W),
+        options,
+    }
+}
+
+fn file_dialog(id: u64) -> Op {
+    Op::ShowFileDialog {
+        id,
+        window: W,
+        kind: FileDialogKind::Open,
+        options: FileDialogOptions::default(),
+    }
+}
+
+/// A client whose events go to a sink, as a binding's do.
+fn client_with_sink() -> (HeadlessUi, Rc<RefCell<Vec<AppEvent>>>) {
+    let ui = client();
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let sink = heard.clone();
+    ui.core()
+        .set_app_event_sink(move |events| sink.borrow_mut().extend(events));
+    (ui, heard)
+}
+
+/// The answers among what the sink heard.
+fn answers(heard: &RefCell<Vec<AppEvent>>) -> Vec<AppEvent> {
+    heard
+        .borrow()
+        .iter()
+        .filter(|e| matches!(e, AppEvent::Alert { .. } | AppEvent::FileDialog { .. }))
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn a_closing_window_cancels_its_alert_and_file_dialog_and_late_answers_are_dropped() {
+    let cancelled = [
+        AppEvent::Alert {
+            id: 1,
+            button: Some(1),
+            suppressed: false,
+        },
+        AppEvent::FileDialog {
+            id: 2,
+            paths: Vec::new(),
+        },
+    ];
+    // Another window stays open, so the app goes on; or this one is the
+    // last, and the answers go with the final batch.
+    for last in [false, true] {
+        let (mut ui, heard) = client_with_sink();
+        if !last {
+            ops(
+                &mut ui,
+                vec![
+                    Op::CreateNode {
+                        id: NodeId(90),
+                        kind: NodeKind::Column,
+                    },
+                    Op::OpenWindow {
+                        window: WindowId(2),
+                        options: WindowOptions::new("Other"),
+                        root: NodeId(90),
+                    },
+                ],
+            );
+        }
+        ops(&mut ui, vec![show_alert(1), file_dialog(2)]);
+        let (alert, _) = ui.only_alert();
+        let file = *ui.file_dialogs.keys().next().expect("a file dialog");
+        // The user closes the window, and the client agrees.
+        ui.request_close(W);
+        ops(&mut ui, vec![Op::CloseWindow { window: W }]);
+        let mut got = answers(&heard);
+        got.sort_by_key(|e| matches!(e, AppEvent::FileDialog { .. }));
+        assert_eq!(got, cancelled, "last window: {last}");
+        assert_eq!(ui.is_quit(), last);
+        // The panels were up as the window closed: their answers come late.
+        ui.deliver(Event::AlertCompleted {
+            id: alert,
+            button: Some(0),
+            suppressed: false,
+        });
+        ui.deliver(Event::FileDialogFinished(FileDialogResult::new(
+            file,
+            vec!["/late".into()],
+        )));
+        ui.flush();
+        assert_eq!(answers(&heard).len(), 2, "one answer each: {heard:?}");
+    }
+}
+
+#[test]
+fn an_app_alert_still_up_when_the_app_quits_is_answered_in_the_final_batch() {
+    let (mut ui, heard) = client_with_sink();
+    ops(
+        &mut ui,
+        vec![Op::ShowAlert {
+            id: 1,
+            window: None,
+            options: AlertOptions::new("App"),
+        }],
+    );
+    ops(&mut ui, vec![Op::CloseWindow { window: W }]);
+    assert!(ui.is_quit());
+    assert_eq!(
+        answers(&heard),
+        [AppEvent::Alert {
+            id: 1,
             button: None,
             suppressed: false
         }]
@@ -280,18 +406,10 @@ fn a_command_runs_from_the_menu_bar_with_its_window() {
     );
 }
 
-#[test]
-fn a_command_replaced_and_disabled_while_its_menu_is_open_runs_then_retires() {
-    let mut ui = client();
-    ops(&mut ui, vec![commands(1)]);
-    let open = ui.menu_item(&["File", "Save"]).expect("Save").id;
-    ui.deliver(Event::MenuBarShown { item: open });
-    assert_eq!(retired(&events(&mut ui)), []);
-
-    // While the menu is open the client replaces the command and disables
-    // the new one.
+/// Replace the command and disable the new one, while a menu is open.
+fn replace_and_disable(ui: &mut HeadlessUi) {
     ops(
-        &mut ui,
+        ui,
         vec![
             commands(2),
             Op::SetCommandState {
@@ -301,41 +419,196 @@ fn a_command_replaced_and_disabled_while_its_menu_is_open_runs_then_retires() {
             },
         ],
     );
-    assert!(!ui.menu_item(&["File", "Save"]).unwrap().enabled);
-    assert_eq!(retired(&events(&mut ui)), [], "the open menu holds it");
-
-    // The user chooses from the menu as it opened.
-    ui.deliver(Event::MenuAction {
-        item: open,
-        window: Some(W),
-    });
-    let after = events(&mut ui);
-    assert_eq!(invoked(&after), [("file.save".to_string(), CallbackId(1))]);
-    assert_eq!(retired(&after), []);
-
-    // The menu closes and the new bar is the one on screen: the old
-    // callback is retired, once, after its invocation.
-    let new = ui.menu_item(&["File", "Save"]).unwrap().id;
-    ui.deliver(Event::MenuBarShown { item: new });
-    let after = events(&mut ui);
-    assert_eq!(retired(&after), [CallbackId(1)]);
-    ui.deliver(Event::MenuBarShown { item: new });
-    assert_eq!(retired(&events(&mut ui)), [], "retired once");
 }
 
 #[test]
-fn a_replaced_command_on_a_bar_nobody_saw_retires_without_running() {
+fn a_command_replaced_and_disabled_while_its_menu_is_open_runs_then_retires() {
     let mut ui = client();
     ops(&mut ui, vec![commands(1)]);
-    let shown = ui.menu_item(&["File", "New"]).unwrap().id;
-    ui.deliver(Event::MenuBarShown { item: shown });
+    ui.open_menu_bar();
+    replace_and_disable(&mut ui);
+    assert!(!ui.menu_item(&["File", "Save"]).unwrap().enabled);
+    assert_eq!(retired(&events(&mut ui)), [], "the open menu holds it");
+
+    // The user chooses from the menu as it opened, and it closes: the old
+    // callback runs, then retires, with no other menu opened since.
+    ui.choose_menu_item(&["File", "Save"])
+        .expect("as it opened: enabled");
+    let after = events(&mut ui);
+    assert_eq!(
+        after,
+        [
+            AppEvent::Command {
+                id: "file.save".into(),
+                callback: CallbackId(1),
+                window: Some(W),
+            },
+            AppEvent::CallbacksRetired {
+                callbacks: vec![CallbackId(1)]
+            },
+        ]
+    );
+    ui.open_menu_bar();
+    ui.close_menu_bar();
+    assert_eq!(events(&mut ui), [], "retired once");
+}
+
+#[test]
+fn a_replaced_menu_bar_closed_without_a_choice_retires_its_callbacks_at_once() {
+    let mut ui = client();
+    ops(&mut ui, vec![commands(1)]);
+    ui.open_menu_bar();
     ops(&mut ui, vec![commands(2)]);
     ops(&mut ui, vec![commands(3)]);
-    let new = ui.menu_item(&["File", "Save"]).unwrap().id;
-    ui.deliver(Event::MenuBarShown { item: new });
-    let mut gone = retired(&events(&mut ui));
-    gone.sort();
-    assert_eq!(gone, [CallbackId(1), CallbackId(2)]);
+    assert_eq!(
+        retired(&events(&mut ui)),
+        [CallbackId(2)],
+        "a bar nobody saw goes at once; the open one stays"
+    );
+    // Escape. Nothing opens after it.
+    ui.close_menu_bar();
+    assert_eq!(
+        events(&mut ui),
+        [AppEvent::CallbacksRetired {
+            callbacks: vec![CallbackId(1)]
+        }]
+    );
+}
+
+#[test]
+fn a_replacement_with_no_menu_open_retires_the_old_callbacks_at_once() {
+    let mut ui = client();
+    ops(&mut ui, vec![commands(1)]);
+    ui.open_menu_bar();
+    ui.close_menu_bar();
+    ops(&mut ui, vec![commands(2)]);
+    assert_eq!(retired(&events(&mut ui)), [CallbackId(1)]);
+}
+
+/// The commands, a toolbar with Save, and a window, in the order `order`
+/// says, applied before `init` or after it.
+fn commands_and_toolbar(before_init: bool, commands_first: bool) -> HeadlessUi {
+    let core = UiCore::new(App::new().name("Ops"));
+    let mut batch = vec![
+        Op::CreateNode {
+            id: ROOT,
+            kind: NodeKind::Column,
+        },
+        Op::OpenWindow {
+            window: W,
+            options: WindowOptions::new("Ops"),
+            root: ROOT,
+        },
+    ];
+    let empty = Op::SetToolbar {
+        window: W,
+        items: Vec::new(),
+    };
+    let toolbar = Op::SetToolbar {
+        window: W,
+        items: vec![ToolbarItemSpec::new(ToolbarItemRoleSpec::Command(
+            "file.save".into(),
+        ))],
+    };
+    match commands_first {
+        true => batch.extend([commands(1), toolbar]),
+        // An empty toolbar before any command is known.
+        false => batch.extend([empty, commands(1), toolbar]),
+    }
+    if before_init {
+        core.apply_ops(&batch).expect("ops apply");
+        batch.clear();
+    }
+    let mut ui = HeadlessUi::from_core(core, headless_capabilities());
+    let first = ui.core().init();
+    ui.apply_mutations(first);
+    ops(&mut ui, batch);
+    events(&mut ui);
+    ui
+}
+
+#[test]
+fn commands_and_a_toolbar_install_whenever_and_in_whatever_order_they_are_set() {
+    for before_init in [true, false] {
+        for commands_first in [true, false] {
+            let case = format!("before init: {before_init}, commands first: {commands_first}");
+            let mut ui = commands_and_toolbar(before_init, commands_first);
+            ui.choose_menu_item(&["File", "Save"])
+                .unwrap_or_else(|e| panic!("{case}: {e}"));
+            assert_eq!(
+                invoked(&events(&mut ui)),
+                [("file.save".to_string(), CallbackId(1))],
+                "{case}"
+            );
+            // Both follow a replacement.
+            ops(&mut ui, vec![commands(2)]);
+            assert_eq!(retired(&events(&mut ui)), [CallbackId(1)], "{case}");
+            let item = ui.toolbar_item(W, "Save").expect("a Save item").id;
+            ui.click_toolbar(W, item).expect("clicked");
+            ui.choose_menu_item(&["File", "Save"]).expect("chosen");
+            let twice = ("file.save".to_string(), CallbackId(2));
+            assert_eq!(invoked(&events(&mut ui)), [twice.clone(), twice], "{case}");
+        }
+    }
+}
+
+#[test]
+fn alerts_and_file_dialogs_asked_for_before_init_are_shown_at_init() {
+    let core = UiCore::new(App::new().name("Ops"));
+    core.apply_ops(&[
+        Op::CreateNode {
+            id: ROOT,
+            kind: NodeKind::Column,
+        },
+        Op::OpenWindow {
+            window: W,
+            options: WindowOptions::new("Ops"),
+            root: ROOT,
+        },
+        show_alert(1),
+        file_dialog(2),
+    ])
+    .expect("ops apply");
+    let mut ui = HeadlessUi::from_core(core, headless_capabilities());
+    let first = ui.core().init();
+    ui.apply_mutations(first);
+    assert_eq!(events(&mut ui), [], "nothing answered yet");
+    let (shown, _) = ui.only_alert();
+    ui.complete_alert(shown, Some(0));
+    let file = *ui.file_dialogs.keys().next().expect("a file dialog");
+    ui.finish_file_dialog(file, vec!["/a".into()]);
+    assert_eq!(
+        events(&mut ui),
+        [
+            AppEvent::Alert {
+                id: 1,
+                button: Some(0),
+                suppressed: false
+            },
+            AppEvent::FileDialog {
+                id: 2,
+                paths: vec!["/a".into()]
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_command_that_becomes_a_toggle_shows_its_check() {
+    let mut ui = commands_and_toolbar(false, true);
+    let state = |checked| Op::SetCommandState {
+        command: "file.save".into(),
+        enabled: true,
+        checked,
+    };
+    for checked in [Some(true), Some(false), None, Some(true)] {
+        ops(&mut ui, vec![state(checked)]);
+        assert_eq!(ui.menu_item(&["File", "Save"]).unwrap().checked, checked);
+        assert_eq!(ui.toolbar_item(W, "Save").unwrap().checked, checked);
+    }
+    assert_eq!(retired(&events(&mut ui)), [], "the command is the same");
+    ui.choose_menu_item(&["File", "Save"]).expect("chosen");
+    assert_eq!(invoked(&events(&mut ui)).len(), 1);
 }
 
 #[test]
@@ -398,14 +671,10 @@ fn a_context_menu_closed_without_a_choice_retires_its_callbacks() {
         ],
     );
     let target = ui.find_by_text("Target").expect("the button");
-    let shown = ui.menu_item(&["File", "Save"]).unwrap().id;
-    ui.deliver(Event::MenuBarShown { item: shown });
     // Replace the command while the context menu is open, then close it.
     assert!(ui.request_context_menu(target, 1.0, 1.0));
     assert!(ui.context_menu_item(&["Save"]).is_some());
     ops(&mut ui, vec![commands(2)]);
-    let new = ui.menu_item(&["File", "Save"]).unwrap().id;
-    ui.deliver(Event::MenuBarShown { item: new });
     assert_eq!(
         retired(&events(&mut ui)),
         [],
@@ -444,8 +713,6 @@ fn a_context_menu_choice_runs_the_old_callback_then_retires_it() {
         ],
     );
     let target = ui.find_by_text("Target").unwrap();
-    let shown = ui.menu_item(&["File", "Save"]).unwrap().id;
-    ui.deliver(Event::MenuBarShown { item: shown });
     assert!(ui.request_context_menu(target, 1.0, 1.0));
     ops(
         &mut ui,
@@ -458,8 +725,6 @@ fn a_context_menu_choice_runs_the_old_callback_then_retires_it() {
             },
         ],
     );
-    let new = ui.menu_item(&["File", "Save"]).unwrap().id;
-    ui.deliver(Event::MenuBarShown { item: new });
     events(&mut ui);
     ui.choose_context_menu_item(&["Save"]).expect("chosen");
     let after = events(&mut ui);
@@ -629,10 +894,6 @@ fn hosted_cells_name_their_factory_release_once_and_retire_each_factory_after() 
         Err(OpError::UnknownNode(NodeId(200)))
     );
 
-    // A sort moves rows: the cells keep their keys, nothing is released
-    // and nothing retired.
-    assert_eq!(events(&mut ui), []);
-
     // Row 2 is removed and added back: one release for the old request,
     // a new request naming factory 8 again, and factory 8 survives while
     // its record names it.
@@ -698,6 +959,286 @@ fn hosted_cells_name_their_factory_release_once_and_retire_each_factory_after() 
     assert!(first_retire > last_release, "{after:?}");
     core.release_table_cells(table);
     assert_eq!(events(&mut ui), [], "nothing twice");
+}
+
+/// The least a rows core does with a sort: the rows of `order`, reversed
+/// when the header is clicked, each kept (their cells are attached).
+struct Sorter {
+    table: WidgetId,
+    order: RefCell<Vec<u64>>,
+}
+
+impl aluminium_core::runtime::WidgetOwner for Sorter {
+    fn event(&self, event: Event) -> aluminium_core::runtime::OwnerReply {
+        let Event::SortRequested { .. } = event else {
+            return Vec::new().into();
+        };
+        let mut order = self.order.borrow_mut();
+        order.reverse();
+        let held = order.iter().zip(0..).map(|(r, i)| (RowId(*r), i));
+        vec![Mutation::EditRows {
+            id: self.table,
+            revision: 2,
+            edit: RowEdit::Reset {
+                count: order.len() as u32,
+                held: held.collect(),
+            },
+            anchor: AnchorRule::KeepTop,
+        }]
+        .into()
+    }
+}
+
+#[test]
+fn a_sort_moves_the_rows_and_neither_releases_nor_retires_their_cells() {
+    let mut ui = client();
+    let core = ui.core().clone();
+    let table = core.reserve_widget_id();
+    core.set_widget_owner(
+        table,
+        Some(Rc::new(Sorter {
+            table,
+            order: RefCell::new(vec![1, 2, 3]),
+        })),
+    );
+    let mut column = TableColumnSpec::new(ColumnId(1), "Name", 100.0);
+    column.sortable = true;
+    let mut model = TableModel::new(vec![column], 24.0);
+    model.header = true;
+    let rows = [1u64, 2, 3]
+        .map(|r| TableRow::new(RowId(r), r as u32 - 1, 24.0, vec![TableCell::text("row")]));
+    ui.apply_mutations(vec![
+        Mutation::Create {
+            id: table,
+            kind: WidgetKind::Table,
+            parent: NativeParent::Window(W),
+            props: vec![Prop::TableModel(Box::new(model))],
+            before: None,
+        },
+        Mutation::EditRows {
+            id: table,
+            revision: 1,
+            edit: RowEdit::Reset {
+                count: 3,
+                held: Vec::new(),
+            },
+            anchor: AnchorRule::Start,
+        },
+        Mutation::PutRows {
+            id: table,
+            rows: rows.to_vec(),
+        },
+        Mutation::SetFrame {
+            id: table,
+            frame: Rect::new(0.0, 0.0, 300.0, 240.0),
+        },
+    ]);
+    let cell = |row| CellKey::new(table, RowId(row), ColumnId(1), 1);
+    let f = CallbackId(7);
+    core.name_cell_factory(f, true);
+    core.want_cells(
+        NodeId(40),
+        (1..=3).map(|r| CellRequest::new(cell(r), f)).collect(),
+    );
+    for row in 1..=3 {
+        label(&mut ui, 100 + row, "Content");
+        ops(&mut ui, vec![attach(cell(row), 100 + row)]);
+    }
+    events(&mut ui);
+    assert_eq!(ui.table(table).index_of(RowId(1)), Some(0));
+
+    ui.click_table_header(table, ColumnId(1));
+    assert_eq!(ui.table(table).index_of(RowId(1)), Some(2), "sorted");
+    assert_eq!(ui.table(table).index_of(RowId(3)), Some(0));
+    // Nothing released, retired or asked for: the cells went with them.
+    assert_eq!(events(&mut ui), []);
+    for row in 1..=3 {
+        assert_eq!(core.attached_cell(cell(row)), Some(NodeId(100 + row)));
+        ops(
+            &mut ui,
+            vec![Op::SetProp {
+                id: NodeId(100 + row),
+                prop: Prop::Text("Still there".into()),
+            }],
+        );
+    }
+}
+
+/// The client answers slowly: the content it built for a cell arrives
+/// after the row was removed, added back and asked for anew.
+#[test]
+fn content_for_an_old_identity_never_fills_the_new_request() {
+    let mut ui = client();
+    let core = ui.core().clone();
+    let f = CallbackId(7);
+    let gone = |ui: &HeadlessUi, node| {
+        ui.core().apply_ops(&[Op::SetProp {
+            id: NodeId(node),
+            prop: Prop::Text("Edited".into()),
+        }]) == Err(OpError::UnknownNode(NodeId(node)))
+    };
+    let old = key(2, 1);
+    // The key that comes back gets a new row id; a cell whose content is
+    // built anew in the same row gets a new mount.
+    let mut remounted = key(2, 1);
+    remounted.mount = 2;
+    let mut node = 100;
+    for new in [key(9, 1), remounted] {
+        core.want_cells(NodeId(40), vec![CellRequest::new(old, f)]);
+        core.release_cells(vec![old]);
+        core.want_cells(NodeId(40), vec![CellRequest::new(new, f)]);
+        let after = events(&mut ui);
+        assert_eq!(wanted(&after).len(), 2);
+        assert_eq!(released(&after), [vec![old]]);
+        // The late one: disposed, no error, and the new cell still waits.
+        label(&mut ui, node, "Old");
+        ops(&mut ui, vec![attach(old, node)]);
+        assert_eq!(core.attached_cell(new), None);
+        assert!(gone(&ui, node));
+        // Then the one it asked for.
+        label(&mut ui, node + 1, "New");
+        ops(&mut ui, vec![attach(new, node + 1)]);
+        assert_eq!(core.attached_cell(new), Some(NodeId(node + 1)));
+        assert!(!gone(&ui, node + 1));
+        // The old key's release, again, does not touch the new cell.
+        core.release_cells(vec![old]);
+        assert_eq!(events(&mut ui), []);
+        assert!(core.cell_is_live(new));
+        core.release_cells(vec![new]);
+        assert_eq!(released(&events(&mut ui)), [vec![new]]);
+        node += 2;
+    }
+}
+
+/// A client whose node 40, inside node 41 in its window, stands for a
+/// table.
+fn client_with_table() -> HeadlessUi {
+    let mut ui = client();
+    ops(
+        &mut ui,
+        vec![
+            Op::CreateNode {
+                id: NodeId(40),
+                kind: NodeKind::Column,
+            },
+            Op::CreateNode {
+                id: NodeId(41),
+                kind: NodeKind::Column,
+            },
+            Op::InsertChild {
+                parent: NodeId(41),
+                child: NodeId(40),
+                before: None,
+            },
+            Op::InsertChild {
+                parent: ROOT,
+                child: NodeId(41),
+                before: None,
+            },
+        ],
+    );
+    ui
+}
+
+fn attach(cell: CellKey, content: u64) -> Op {
+    Op::AttachCell {
+        cell,
+        content: NodeId(content),
+    }
+}
+
+#[test]
+fn attaching_the_same_content_again_changes_nothing() {
+    let mut ui = client_with_table();
+    let core = ui.core().clone();
+    let f = CallbackId(7);
+    core.want_cells(
+        NodeId(40),
+        vec![
+            CellRequest::new(key(1, 1), f),
+            CellRequest::new(key(2, 1), f),
+        ],
+    );
+    label(&mut ui, 100, "Content");
+    ops(&mut ui, vec![attach(key(1, 1), 100)]);
+    ops(
+        &mut ui,
+        vec![attach(key(1, 1), 100), attach(key(1, 1), 100)],
+    );
+    assert_eq!(core.attached_cell(key(1, 1)), Some(NodeId(100)));
+    // Alive: the client can still write to it.
+    ops(
+        &mut ui,
+        vec![Op::SetProp {
+            id: NodeId(100),
+            prop: Prop::Text("Edited".into()),
+        }],
+    );
+    // One node cannot be the content of two cells.
+    assert_eq!(
+        core.apply_ops(&[attach(key(2, 1), 100)]),
+        Err(OpError::RootNotDetached(NodeId(100)))
+    );
+    assert_eq!(released(&events(&mut ui)), Vec::<Vec<CellKey>>::new());
+}
+
+#[test]
+fn closing_the_window_or_removing_the_table_releases_each_live_cell_once() {
+    enum End {
+        CloseWindow,
+        RemoveTable,
+        RemoveParent,
+        Quit,
+    }
+    for (name, end) in [
+        ("close", End::CloseWindow),
+        ("remove", End::RemoveTable),
+        ("remove its parent", End::RemoveParent),
+        ("quit", End::Quit),
+    ] {
+        let mut ui = client_with_table();
+        let core = ui.core().clone();
+        let f = CallbackId(7);
+        core.name_cell_factory(f, true);
+        core.want_cells(
+            NodeId(40),
+            vec![
+                CellRequest::new(key(1, 1), f),
+                CellRequest::new(key(2, 1), f),
+                CellRequest::new(key(3, 1), f),
+            ],
+        );
+        core.release_cells(vec![key(2, 1)]);
+        label(&mut ui, 100, "Content");
+        ops(&mut ui, vec![attach(key(1, 1), 100)]);
+        core.name_cell_factory(f, false);
+        events(&mut ui);
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        let sink = heard.clone();
+        core.set_app_event_sink(move |events| sink.borrow_mut().extend(events));
+        match end {
+            End::CloseWindow => ops(&mut ui, vec![Op::CloseWindow { window: W }]),
+            End::RemoveTable => ops(&mut ui, vec![Op::RemoveNode { id: NodeId(40) }]),
+            End::RemoveParent => ops(&mut ui, vec![Op::RemoveNode { id: NodeId(41) }]),
+            End::Quit => {
+                ui.request_quit();
+                ops(&mut ui, vec![Op::CloseWindow { window: W }]);
+            }
+        }
+        let heard = heard.borrow().clone();
+        let mut gone: Vec<CellKey> = released(&heard).concat();
+        gone.sort_by_key(|k| k.row.0);
+        assert_eq!(gone, [key(1, 1), key(3, 1)], "{name}: {heard:?}");
+        assert_eq!(retired(&heard), [f], "{name}");
+        let release = heard
+            .iter()
+            .rposition(|e| !released(std::slice::from_ref(e)).is_empty());
+        let retire = heard
+            .iter()
+            .position(|e| !retired(std::slice::from_ref(e)).is_empty());
+        assert!(retire > release, "{name}: {heard:?}");
+        assert!(!core.cell_is_live(key(1, 1)));
+    }
 }
 
 #[test]
@@ -900,4 +1441,112 @@ fn a_toast_that_times_out_retires_its_callback_unrun() {
             callbacks: vec![CallbackId(9)]
         }]
     );
+}
+
+// ---- pointer events ----------------------------------------------------------
+
+/// The pointer phases node 60 reported since the last call.
+fn phases(ui: &mut HeadlessUi) -> Vec<(PointerPhase, f32, f32)> {
+    events(ui)
+        .into_iter()
+        .filter_map(|e| match e {
+            AppEvent::Node {
+                id: NodeId(60),
+                kind: NodeEventKind::Pointer(p),
+                ..
+            } => Some((p.phase, p.x, p.y)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A press at `(5, 6)` in the surface, a drag to `(9, 9)` and the release.
+fn press_and_drag(ui: &mut HeadlessUi) -> Vec<(PointerPhase, f32, f32)> {
+    let id = ui.only(WidgetKind::Surface);
+    let f = ui.absolute_frame(id);
+    ui.pointer_down(W, f.x + 5.0, f.y + 6.0, PointerButton::Primary);
+    ui.pointer_move(W, f.x + 9.0, f.y + 9.0);
+    ui.pointer_up(W, f.x + 9.0, f.y + 9.0, PointerButton::Primary);
+    phases(ui)
+}
+
+#[test]
+fn listening_for_the_pointer_on_a_mounted_surface_delivers_it() {
+    let surface = NodeId(60);
+    let mut ui = client();
+    let mut style = aluminium_core::Style::default();
+    style.width = aluminium_core::Dim::Px(80.0);
+    style.height = aluminium_core::Dim::Px(40.0);
+    ops(
+        &mut ui,
+        vec![
+            Op::CreateNode {
+                id: surface,
+                kind: NodeKind::Surface,
+            },
+            Op::SetStyle { id: surface, style },
+            Op::InsertChild {
+                parent: ROOT,
+                child: surface,
+                before: None,
+            },
+        ],
+    );
+    assert_eq!(press_and_drag(&mut ui), [], "nobody listens");
+    let listen = |events| Op::Listen {
+        id: surface,
+        events,
+    };
+    ops(&mut ui, vec![listen(EventMask::POINTER)]);
+    use PointerPhase::{Down, Move, Up};
+    let whole = [(Down, 5.0, 6.0), (Move, 9.0, 9.0), (Up, 9.0, 9.0)];
+    assert_eq!(press_and_drag(&mut ui), whole);
+    // A mask the client set itself stays: presses only.
+    ops(
+        &mut ui,
+        vec![Op::SetProp {
+            id: surface,
+            prop: Prop::PointerEvents(PointerMask::PRESS),
+        }],
+    );
+    assert_eq!(press_and_drag(&mut ui), [whole[0], whole[2]]);
+    ops(&mut ui, vec![listen(EventMask::POINTER)]);
+    assert_eq!(press_and_drag(&mut ui), [whole[0], whole[2]]);
+    ops(&mut ui, vec![listen(EventMask::NONE)]);
+    assert_eq!(press_and_drag(&mut ui), []);
+}
+
+#[test]
+fn a_surface_nobody_listens_to_any_more_lets_the_pointer_through() {
+    let mut ui = client();
+    let surface = NodeId(60);
+    ops(
+        &mut ui,
+        vec![
+            Op::CreateNode {
+                id: surface,
+                kind: NodeKind::Surface,
+            },
+            Op::InsertChild {
+                parent: ROOT,
+                child: surface,
+                before: None,
+            },
+            Op::Listen {
+                id: surface,
+                events: EventMask::POINTER,
+            },
+        ],
+    );
+    let id = ui.only(WidgetKind::Surface);
+    let mask = |ui: &HeadlessUi| ui.widget(id).pointer_events;
+    assert_eq!(mask(&ui), PointerMask::PRESS | PointerMask::DRAG);
+    ops(
+        &mut ui,
+        vec![Op::Listen {
+            id: surface,
+            events: EventMask::NONE,
+        }],
+    );
+    assert_eq!(mask(&ui), PointerMask::NONE);
 }

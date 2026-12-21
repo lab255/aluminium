@@ -60,6 +60,36 @@ impl UiCore {
         self.contain(|| self.dispatch(event))
     }
 
+    /// The menus of the menu bar have closed, and what the user chose, if
+    /// anything, was reported (`Event::MenuAction`): nothing can be chosen
+    /// any more from a bar replaced while it was open. The core drops that
+    /// bar, and an ops client's callbacks only it still held are retired in
+    /// this batch.
+    ///
+    /// A backend calls this once per `Event::MenuBarShown`, at its real
+    /// close signal: AppKit once the loop that tracked the menu has
+    /// returned, GTK once the popover closed and its action ran, Win32
+    /// behind the `WM_COMMAND` that follows `WM_EXITMENULOOP`. It is no
+    /// event of the protocol: nothing about it leaves the process.
+    pub fn menu_bar_closed(&self) -> Vec<Mutation> {
+        self.contain(|| {
+            if !self.inner.borrow().running() {
+                return self.quit_batch();
+            }
+            let prune = self.inner.borrow_mut().presentation.menu_bar_closed();
+            let Some(prune) = prune else {
+                return Vec::new();
+            };
+            let _dispatch = self.inner.borrow_mut().presentation.enter_dispatch();
+            {
+                let _current_core = CurrentCoreGuard::enter(&self.inner);
+                prune();
+            }
+            self.drain_queue();
+            self.finish()
+        })
+    }
+
     fn dispatch(&self, event: Event) -> Vec<Mutation> {
         // Every key starts unconsumed: only a handler that claims it (below)
         // consumes it, so a stale claim never outlives its key.
@@ -83,8 +113,17 @@ impl UiCore {
         // Events of an ops client's nodes, windows and timers go to it, as
         // app events; a global appearance change reaches both kinds of
         // window.
+        // The component that owns the widget, if one does ([`WidgetOwner`]).
+        let owned = target_widget(&event).filter(|id| self.has_widget_owner(*id));
         if self.is_client_event(&event) {
+            let window = self.event_window(&event);
+            let for_owner = owned.map(|id| (id, event.clone()));
             self.client_event(event);
+            if let Some((id, event)) = for_owner {
+                let _current_core = CurrentCoreGuard::enter(&self.inner);
+                let _current_window = CurrentWindowGuard::enter(window);
+                let _ = self.route_to_owner(id, event);
+            }
             self.drain_queue();
             return self.finish();
         }
@@ -97,12 +136,23 @@ impl UiCore {
         self.inner.borrow_mut().tree.record_user_value(&event);
         let _current_core = CurrentCoreGuard::enter(&self.inner);
         let _current_window = CurrentWindowGuard::enter(self.event_window(&event));
-        // A widget a component created and owns itself (a table's hosted
-        // field built by a rows core, say) has no handlers in the tree:
-        // every event of it goes to its owner.
-        let flow = match target_widget(&event).filter(|id| self.owned_outside_tree(*id)) {
-            Some(id) => self.route_to_owner(id, event),
-            None => self.route(event),
+        let flow = match owned {
+            // A widget its owner created outside the tree has no handlers
+            // and no bookkeeping there: its owner hears everything.
+            Some(id) if self.owned_outside_tree(id) => self.route_to_owner(id, event),
+            // A widget in the tree: the tree's own bookkeeping and the
+            // app's handlers first, as for any other, then the owner,
+            // unless a handler consumed the key or destroyed the widget.
+            Some(id) if owner_event(&event).is_none() => {
+                let key = matches!(event, Event::KeyDown { .. });
+                let flow = self.route(event.clone());
+                if (key && self.key_consumed()) || self.window_of_widget(id).is_none() {
+                    flow
+                } else {
+                    self.route_to_owner(id, event)
+                }
+            }
+            _ => self.route(event),
         };
         // Work posted through `UiHandle`s runs after every event, not only
         // after `Wake`: a backend whose waker fires late (or not at all)
@@ -755,9 +805,11 @@ impl UiCore {
 ///
 /// The core routes every wave 6 widget event (`RowsVisible`,
 /// `RowSelectionChanged`, `CellScrolled`, `DateChanged`, ...) of widget
-/// `id` to the owner registered for it with [`UiCore::set_widget_owner`],
-/// and every event at all of a widget the tree does not know (one the
-/// owner created itself). The owner runs inside a batch with the core
+/// `id` to the owner registered for it with [`UiCore::set_widget_owner`].
+/// The owner also hears every other event of the widget (keys, focus,
+/// the pointer): alone, for a widget it created itself outside the tree;
+/// after the app's own handlers, for a widget of the tree, and not a key
+/// one of them consumed. The owner runs inside a batch with the core
 /// current and nothing borrowed, so it may write signals and run the
 /// app's callbacks. The mutations it returns join the batch the event
 /// answers, after whatever its signal writes caused.
@@ -767,7 +819,39 @@ impl UiCore {
 /// backend's dispatcher looks the table up again after applying it.
 pub trait WidgetOwner {
     /// Handle `event`, which names one of the owner's widgets.
-    fn event(&self, event: Event) -> Vec<Mutation>;
+    fn event(&self, event: Event) -> OwnerReply;
+}
+
+/// What a [`WidgetOwner`] answers an event with. A plain `Vec<Mutation>`
+/// converts into one that consumed nothing.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct OwnerReply {
+    /// Joins the batch the event answers.
+    pub mutations: Vec<Mutation>,
+    /// For `Event::KeyDown`: the owner took the key, so the backend does
+    /// nothing more with it ([`UiCore::key_consumed`]). A cell grid says so
+    /// of Return, Escape and Tab, which belong to its program. Ignored for
+    /// other events.
+    pub consumed: bool,
+}
+
+impl OwnerReply {
+    /// A reply that consumed the key.
+    pub fn consumed(mutations: Vec<Mutation>) -> Self {
+        OwnerReply {
+            mutations,
+            consumed: true,
+        }
+    }
+}
+
+impl From<Vec<Mutation>> for OwnerReply {
+    fn from(mutations: Vec<Mutation>) -> Self {
+        OwnerReply {
+            mutations,
+            consumed: false,
+        }
+    }
 }
 
 /// Who owns which widget ([`WidgetOwner`]).
@@ -808,7 +892,7 @@ impl UiCore {
     }
 
     /// Whether `id` is owned by a component and unknown to the tree.
-    fn owned_outside_tree(&self, id: WidgetId) -> bool {
+    pub(crate) fn owned_outside_tree(&self, id: WidgetId) -> bool {
         let inner = self.inner.borrow();
         inner.owners.owners.contains_key(&id) && inner.tree.node_of(id).is_none()
     }
@@ -820,8 +904,11 @@ impl UiCore {
         let Some(owner) = owner else {
             return Flow::Skip;
         };
+        let key = matches!(event, Event::KeyDown { .. });
         let reply = batch(|| owner.event(event));
-        self.inner.borrow_mut().tree.mutations.extend(reply);
+        let mut inner = self.inner.borrow_mut();
+        inner.key_consumed |= key && reply.consumed;
+        inner.tree.mutations.extend(reply.mutations);
         Flow::Finish
     }
 }
@@ -841,8 +928,15 @@ fn target_widget(event: &Event) -> Option<WidgetId> {
         | Event::KeyDown { id, .. }
         | Event::ContextMenuRequested { id, .. }
         | Event::ContextMenuClosed { id, .. }
-        | Event::Pointer(PointerEvent { id, .. })
-        | Event::RowsVisible { id, .. }
+        | Event::Pointer(PointerEvent { id, .. }) => Some(*id),
+        event => owner_event(event),
+    }
+}
+
+/// The widget of a wave 6 widget event, which only its owner handles.
+fn owner_event(event: &Event) -> Option<WidgetId> {
+    match event {
+        Event::RowsVisible { id, .. }
         | Event::RowWanted { id, .. }
         | Event::RowSelectionChanged { id, .. }
         | Event::RowSelectIntent { id, .. }

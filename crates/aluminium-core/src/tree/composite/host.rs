@@ -446,7 +446,7 @@ pub(crate) fn apply_op(rc: &Rc<RefCell<CoreInner>>, op: Op) -> Result<(), OpErro
             Ok(())
         }
         Op::CloseWindow { window } => {
-            let removed = {
+            let stale = {
                 let mut inner = rc.borrow_mut();
                 match inner.tree.window(window) {
                     None => return Err(OpError::UnknownWindow(window)),
@@ -455,10 +455,19 @@ pub(crate) fn apply_op(rc: &Rc<RefCell<CoreInner>>, op: Op) -> Result<(), OpErro
                 }
                 inner.composite.forget_window(window);
                 crate::runtime::overlay::forget_window(&mut inner.presentation, window);
-                inner.tree.close_window(window)
+                let removed = inner.tree.close_window(window);
+                inner.forget(removed);
+                // Its alerts, file dialogs and context menu, as for a
+                // window of the builder layer (`UiCore::close_window`): a
+                // completion that still comes is for nobody.
+                inner.park_file_dialogs(window);
+                crate::view::presentation::window_closed(&mut *inner, window)
             };
-            rc.borrow_mut().forget(removed);
             crate::runtime::shell_ops::forget_window(rc, window);
+            crate::runtime::context::release_parked(rc);
+            for scope in stale {
+                crate::reactive::dispose_scope(scope);
+            }
             crate::runtime::context::release_parked(rc);
             Ok(())
         }

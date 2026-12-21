@@ -38,7 +38,7 @@ use crate::components::shell::{
 use crate::protocol::{
     AlertAnswer, AlertOptions, ButtonRole, CellFrame, CellKey, Mutation, Prop, WindowId,
 };
-use crate::reactive::{signal, Signal};
+use crate::reactive::{signal, Scope, Signal};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
@@ -214,16 +214,46 @@ impl Drop for Once {
 // ---------------------------------------------------------------------------
 // State
 
-/// A command as registered: the shell command and its enabled and
-/// checked state.
-type Registered = (Command, Signal<bool>, Signal<Option<bool>>);
+/// One registered command's enabled and checked state. Every closure built
+/// from the command holds it, so the signals go with the last of them: a
+/// replaced command in an open menu still reads its own.
+struct CommandState {
+    enabled: Signal<bool>,
+    checked: Signal<Option<bool>>,
+    scope: Scope,
+}
+
+impl CommandState {
+    fn new(enabled: bool, checked: Option<bool>) -> Rc<Self> {
+        let (scope, (enabled, checked)) = crate::reactive::without_scope(|| {
+            crate::reactive::create_scope(|| (signal(enabled), signal(checked)))
+        });
+        Rc::new(CommandState {
+            enabled,
+            checked,
+            scope,
+        })
+    }
+}
+
+impl Drop for CommandState {
+    fn drop(&mut self) {
+        if crate::reactive::runtime_available() {
+            crate::reactive::dispose_scope(self.scope);
+        }
+    }
+}
+
+/// A command as registered: the shell command and its state.
+type Registered = (Command, Rc<CommandState>);
 
 /// The ops client's commands: the shell they are lowered into, and the
 /// current registration of each.
 struct OpsCommands {
     shell: Rc<crate::components::shell::OpsShell>,
-    /// Bumped by each `SetCommands`: the menu bar and toolbars rebuild.
-    revision: Signal<u64>,
+    /// Whether the menu bar was installed (at `init`, for commands set
+    /// before it).
+    installed: bool,
     /// The current command of each id, with its state signals.
     by_id: HashMap<String, Registered>,
 }
@@ -235,6 +265,13 @@ pub(crate) struct ShellOps {
     requests: HashSet<u64>,
     ledger: Rc<Ledger>,
     commands: Option<OpsCommands>,
+    /// Bumped by each `SetCommands`: the menu bar and toolbars rebuild.
+    /// Made by whichever is installed first, so a toolbar set before any
+    /// command follows them too.
+    revision: Option<Signal<u64>>,
+    /// Ops that need what the backend can do, applied before `init` said
+    /// so: carried out there, in order.
+    before_init: Vec<BeforeInit>,
     /// Each client window's toolbar items, read by its toolbar's builder.
     toolbars: HashMap<WindowId, Signal<Vec<ToolbarItemSpec>>>,
     /// Each node's context menu.
@@ -255,6 +292,9 @@ pub(crate) struct ShellOps {
     pub(crate) cells: HostedCells,
 }
 
+/// The part of an op that waits for `init`.
+type BeforeInit = Box<dyn FnOnce(&Rc<RefCell<CoreInner>>)>;
+
 struct OpenDialog {
     window: WindowId,
     handle: crate::components::shell::DialogHandle,
@@ -266,6 +306,108 @@ impl ShellOps {
     pub(crate) fn outbox(&self) -> Outbox {
         self.ledger.outbox.clone()
     }
+
+    /// Node `id` was removed from the tree: its context menu goes, and if
+    /// it was a table, so does every live hosted cell of it. Returns the
+    /// content attached to those, which is removed with it.
+    pub(crate) fn forget_node(&mut self, id: NodeId) -> Vec<NodeId> {
+        self.context_menus.remove(&id);
+        for cell in self.cells.live.values_mut() {
+            if cell.content == Some(id) {
+                cell.content = None;
+            }
+        }
+        let cells = self.cells.of_table(id);
+        if cells.is_empty() {
+            return Vec::new();
+        }
+        self.release(cells)
+    }
+
+    /// End `cells`: one `CellsReleased` per table names those that were
+    /// live, each once; then each factory nothing holds any more retires.
+    /// Returns the content the client had attached, for the caller to
+    /// remove.
+    fn release(&mut self, cells: Vec<CellKey>) -> Vec<NodeId> {
+        let mut by_table: Vec<(NodeId, Vec<CellKey>)> = Vec::new();
+        let (mut contents, mut factories) = (Vec::new(), Vec::new());
+        for key in cells {
+            let Some(live) = self.cells.live.remove(&key) else {
+                continue;
+            };
+            contents.extend(live.content);
+            factories.push(live.factory);
+            match by_table.iter_mut().find(|(t, _)| *t == live.table) {
+                Some((_, keys)) => keys.push(key),
+                None => by_table.push((live.table, vec![key])),
+            }
+        }
+        let outbox = self.outbox();
+        for (table, keys) in by_table {
+            outbox.event(AppEvent::Node {
+                id: table,
+                seq: 0,
+                kind: NodeEventKind::CellsReleased(keys),
+            });
+        }
+        factories.sort();
+        factories.dedup();
+        for factory in factories {
+            drop(settle_factory(self, factory));
+        }
+        contents
+    }
+}
+
+/// `init` ran: the backend's capabilities are known and the app's scope
+/// exists, so what waited for them happens now, in the order it was asked
+/// for, as it would have after `init`.
+pub(crate) fn init(rc: &Rc<RefCell<CoreInner>>) {
+    install_commands(rc);
+    let waiting = std::mem::take(&mut rc.borrow_mut().shell_ops.before_init);
+    for op in waiting {
+        op(rc);
+    }
+    super::context::release_parked(rc);
+}
+
+/// Run `op` now, or at `init` if that has not run yet.
+fn once_initialized(
+    rc: &Rc<RefCell<CoreInner>>,
+    op: impl FnOnce(&Rc<RefCell<CoreInner>>) + 'static,
+) {
+    let ready = crate::view::presentation::app_scope(&mut *rc.borrow_mut()).is_some();
+    if ready {
+        op(rc);
+    } else {
+        rc.borrow_mut().shell_ops.before_init.push(Box::new(op));
+    }
+}
+
+/// The app has quit: every request still open gets its one answer, and
+/// every live hosted cell its release. Alerts answer as `presentation`
+/// drops their callbacks.
+pub(crate) fn shutdown(rc: &Rc<RefCell<CoreInner>>) {
+    let dropped = {
+        let Ok(mut inner) = rc.try_borrow_mut() else {
+            return;
+        };
+        let files = std::mem::take(&mut inner.file_dialogs);
+        let ops = &mut inner.shell_ops;
+        let cells: Vec<CellKey> = ops.cells.live.keys().copied().collect();
+        // The tree stays as the backend last saw it: nothing is removed.
+        ops.release(cells);
+        (
+            files,
+            std::mem::take(&mut ops.before_init),
+            std::mem::take(&mut ops.dialogs),
+        )
+    };
+    for dialog in dropped.2.values() {
+        let once = dialog.answer.borrow_mut().take();
+        drop(once);
+    }
+    drop(dropped);
 }
 
 /// A cell grid's side of `Op::UpdateCells`: W6-D implements it for each
@@ -345,35 +487,49 @@ pub(crate) fn apply(rc: &Rc<RefCell<CoreInner>>, op: Op) -> Result<(), OpError> 
                 .commands
                 .as_ref()
                 .and_then(|c| c.by_id.get(&command))
-                .map(|(_, e, c)| (*e, *c));
+                .map(|(_, state)| state.clone());
+            let revision = inner.shell_ops.revision;
             drop(inner);
-            let Some((e, c)) = state else {
+            let Some(state) = state else {
                 return Err(OpError::UnknownCommand(command));
             };
+            let _core = super::context::CurrentCoreGuard::enter(rc);
             crate::reactive::batch(|| {
-                if e.get_untracked() != enabled {
-                    e.set(enabled);
+                if state.enabled.get_untracked() != enabled {
+                    state.enabled.set(enabled);
                 }
-                if c.get_untracked() != checked {
-                    c.set(checked);
+                let before = state.checked.get_untracked();
+                if before != checked {
+                    state.checked.set(checked);
+                }
+                // It became a toggle, or stopped being one: the items are
+                // built anew, since an item is one or the other.
+                if before.is_some() != checked.is_some() {
+                    if let Some(revision) = revision {
+                        revision.update(|r| *r += 1);
+                    }
                 }
             });
+            super::context::release_parked(rc);
             Ok(())
         }
         Op::SetToolbar { window, items } => set_toolbar(rc, window, items),
         Op::SetContextMenu { id, entries } => set_context_menu(rc, id, entries),
         Op::FocusWindow { window } => {
-            let mut inner = rc.borrow_mut();
-            inner.tree.client_window(window)?;
-            let supported = inner.capabilities.window_focus;
-            if crate::view::chrome::require(
-                &mut *inner,
-                supported,
-                "window_focus",
-                "focusing a window",
-            ) {
-                inner.tree.apply_client_op(Op::FocusWindow { window })?;
-            }
+            rc.borrow().tree.client_window(window)?;
+            once_initialized(rc, move |rc| {
+                let mut inner = rc.borrow_mut();
+                let supported = inner.capabilities.window_focus;
+                if crate::view::chrome::require(
+                    &mut *inner,
+                    supported,
+                    "window_focus",
+                    "focusing a window",
+                ) {
+                    // Closed before `init`: nothing to focus.
+                    let _ = inner.tree.apply_client_op(Op::FocusWindow { window });
+                }
+            });
             Ok(())
         }
         Op::UpdateCells { id, frame } => {
@@ -425,31 +581,44 @@ fn show_alert(
     window: Option<WindowId>,
     options: AlertOptions,
 ) -> Result<(), OpError> {
-    let mut inner = rc.borrow_mut();
-    if let Some(window) = window {
-        inner.tree.client_window(window)?;
-    }
-    claim_request(&mut inner, id)?;
-    let once = Once {
-        outbox: inner.shell_ops.outbox(),
-        fallback: Some(AppEvent::Alert {
-            id,
-            button: None,
-            suppressed: false,
-        }),
-    };
-    crate::view::presentation::request_alert(
-        &mut *inner,
-        window,
-        options,
-        Box::new(move |answer: AlertAnswer| {
-            once.answer(AppEvent::Alert {
+    let once = {
+        let mut inner = rc.borrow_mut();
+        if let Some(window) = window {
+            inner.tree.client_window(window)?;
+        }
+        claim_request(&mut inner, id)?;
+        Once {
+            outbox: inner.shell_ops.outbox(),
+            // Its window closed, or the app quit: as if the user had
+            // cancelled it.
+            fallback: Some(AppEvent::Alert {
                 id,
-                button: answer.button,
-                suppressed: answer.suppressed,
-            })
-        }),
-    );
+                button: options
+                    .buttons
+                    .iter()
+                    .position(|b| b.role == ButtonRole::Cancel),
+                suppressed: false,
+            }),
+        }
+    };
+    once_initialized(rc, move |rc| {
+        let mut inner = rc.borrow_mut();
+        if window.is_some_and(|w| inner.tree.client_window(w).is_err()) {
+            return;
+        }
+        crate::view::presentation::request_alert(
+            &mut *inner,
+            window,
+            options,
+            Box::new(move |answer: AlertAnswer| {
+                once.answer(AppEvent::Alert {
+                    id,
+                    button: answer.button,
+                    suppressed: answer.suppressed,
+                })
+            }),
+        );
+    });
     Ok(())
 }
 
@@ -460,39 +629,47 @@ fn show_file_dialog(
     kind: crate::protocol::FileDialogKind,
     options: crate::protocol::FileDialogOptions,
 ) -> Result<(), OpError> {
-    let mut inner = rc.borrow_mut();
-    inner.tree.client_window(window)?;
-    claim_request(&mut inner, id)?;
-    let once = Once {
-        outbox: inner.shell_ops.outbox(),
-        fallback: Some(AppEvent::FileDialog {
-            id,
-            paths: Vec::new(),
-        }),
+    let once = {
+        let mut inner = rc.borrow_mut();
+        inner.tree.client_window(window)?;
+        claim_request(&mut inner, id)?;
+        Once {
+            outbox: inner.shell_ops.outbox(),
+            fallback: Some(AppEvent::FileDialog {
+                id,
+                paths: Vec::new(),
+            }),
+        }
     };
     let callback = move |paths: Vec<PathBuf>| once.answer(AppEvent::FileDialog { id, paths });
-    if !inner.capabilities.file_dialogs {
-        // No backend panel will answer: cancelled, once the outermost
-        // dispatch finishes.
-        inner
-            .presentation
-            .defer(window, Box::new(move || callback(Vec::new())));
-        return Ok(());
-    }
-    let proto = inner.next_file_dialog;
-    inner.next_file_dialog += 1;
-    inner.file_dialogs.insert(
-        proto,
-        super::PendingFileDialog {
+    once_initialized(rc, move |rc| {
+        let mut inner = rc.borrow_mut();
+        if inner.tree.client_window(window).is_err() {
+            return;
+        }
+        if !inner.capabilities.file_dialogs {
+            // No backend panel will answer: cancelled, once the outermost
+            // dispatch finishes.
+            inner
+                .presentation
+                .defer(window, Box::new(move || callback(Vec::new())));
+            return;
+        }
+        let proto = inner.next_file_dialog;
+        inner.next_file_dialog += 1;
+        inner.file_dialogs.insert(
+            proto,
+            super::PendingFileDialog {
+                window,
+                callback: Box::new(callback),
+            },
+        );
+        inner.tree.mutations.push(Mutation::ShowFileDialog {
+            id: proto,
             window,
-            callback: Box::new(callback),
-        },
-    );
-    inner.tree.mutations.push(Mutation::ShowFileDialog {
-        id: proto,
-        window,
-        kind,
-        options,
+            kind,
+            options,
+        });
     });
     Ok(())
 }
@@ -630,17 +807,14 @@ fn show_toast(
 // Commands and menus
 
 /// The shell command for `spec`, whose handler reports
-/// `AppEvent::Command` with the spec's callback, and its state signals.
-fn command(
-    spec: &CommandSpec,
-    ledger: &Rc<Ledger>,
-    outbox: &Outbox,
-) -> (Command, Signal<bool>, Signal<Option<bool>>) {
-    let (enabled, checked) =
-        crate::reactive::without_scope(|| (signal(spec.enabled), signal(spec.checked)));
+/// `AppEvent::Command` with the spec's callback, and its state.
+fn command(spec: &CommandSpec, ledger: &Rc<Ledger>, outbox: &Outbox) -> Registered {
+    let state = CommandState::new(spec.enabled, spec.checked);
+    let (e, k) = (state.clone(), state.clone());
     let mut c = Command::new(spec.id.clone(), spec.title.clone())
         .role(spec.role.into())
-        .enabled_with(move || enabled.get());
+        .enabled_with(move || e.enabled.get())
+        .checked_state_with(move || k.checked.get());
     if let Some(icon) = spec.icon {
         c = c.icon(icon);
     }
@@ -649,9 +823,6 @@ fn command(
     }
     if !spec.help.is_empty() {
         c = c.help(spec.help.clone());
-    }
-    if spec.checked.is_some() {
-        c = c.checked_with(move || checked.get().unwrap_or(false));
     }
     if let Some(options) = &spec.confirm {
         c = c.confirm(confirmation(options));
@@ -667,7 +838,7 @@ fn command(
             window,
         });
     });
-    (c, enabled, checked)
+    (c, state)
 }
 
 /// A command's confirmation, from the alert the client described.
@@ -785,37 +956,65 @@ fn set_commands(
             .and_then(|app| app.shell.0.as_ref().map(|s| s.name()))
             .filter(|n| !n.is_empty());
         let shell = Rc::new(crate::components::shell::OpsShell::new(name));
-        let revision = crate::reactive::without_scope(|| signal(0u64));
         shell.replace_commands(commands);
-        let (handle, builder_shell) = (super::context::host_handle(rc), shell.clone());
         rc.borrow_mut().shell_ops.commands = Some(OpsCommands {
             shell,
-            revision,
+            installed: false,
             by_id,
         });
-        let _core = super::context::CurrentCoreGuard::enter(rc);
-        crate::view::presentation::install_menu_bar(
-            handle,
-            Rc::new(move || {
-                revision.get();
-                builder_shell.menu_bar()
-            }),
-        );
+        install_commands(rc);
     } else {
-        let (shell, revision, old) = {
+        let (shell, old) = {
             let mut inner = rc.borrow_mut();
-            let ops = inner.shell_ops.commands.as_mut().expect("installed");
+            let ops = inner.shell_ops.commands.as_mut().expect("just checked");
             let old = std::mem::replace(&mut ops.by_id, by_id);
-            (ops.shell.clone(), ops.revision, old)
+            (ops.shell.clone(), old)
         };
         shell.replace_commands(commands);
         // The menu bar and the toolbars rebuild from the new commands; an
         // open menu keeps the old ones until it goes.
+        let revision = commands_revision(rc);
+        let _core = super::context::CurrentCoreGuard::enter(rc);
         revision.update(|r| *r += 1);
         drop(old);
     }
     super::context::release_parked(rc);
     Ok(())
+}
+
+/// The signal each `SetCommands` bumps.
+fn commands_revision(rc: &Rc<RefCell<CoreInner>>) -> Signal<u64> {
+    if let Some(revision) = rc.borrow().shell_ops.revision {
+        return revision;
+    }
+    let revision = crate::reactive::without_scope(|| signal(0u64));
+    rc.borrow_mut().shell_ops.revision = Some(revision);
+    revision
+}
+
+/// Install the menu bar of the client's commands, once, as soon as the app
+/// can have one: at `init`, or with the first `SetCommands` after it.
+fn install_commands(rc: &Rc<RefCell<CoreInner>>) {
+    let shell = {
+        let mut inner = rc.borrow_mut();
+        let ready = crate::view::presentation::app_scope(&mut *inner).is_some();
+        match inner.shell_ops.commands.as_mut() {
+            Some(commands) if ready && !commands.installed => {
+                commands.installed = true;
+                commands.shell.clone()
+            }
+            _ => return,
+        }
+    };
+    let revision = commands_revision(rc);
+    let _core = super::context::CurrentCoreGuard::enter(rc);
+    crate::view::presentation::install_menu_bar(
+        super::context::host_handle(rc),
+        Rc::new(move || {
+            revision.get();
+            shell.menu_bar()
+        }),
+    );
 }
 
 /// The ops client's current command `id`.
@@ -845,7 +1044,7 @@ fn set_toolbar(
     window: WindowId,
     items: Vec<ToolbarItemSpec>,
 ) -> Result<(), OpError> {
-    let existing = {
+    {
         let inner = rc.borrow();
         inner.tree.client_window(window)?;
         for item in &items {
@@ -855,23 +1054,31 @@ fn set_toolbar(
                 }
             }
         }
-        inner.shell_ops.toolbars.get(&window).copied()
-    };
+    }
+    once_initialized(rc, move |rc| install_toolbar(rc, window, items));
+    Ok(())
+}
+
+/// Show `items` in `window`'s toolbar, unless the window has closed.
+fn install_toolbar(rc: &Rc<RefCell<CoreInner>>, window: WindowId, items: Vec<ToolbarItemSpec>) {
+    if rc.borrow().tree.client_window(window).is_err() {
+        return;
+    }
+    let existing = rc.borrow().shell_ops.toolbars.get(&window).copied();
     if let Some(signal) = existing {
+        let _core = super::context::CurrentCoreGuard::enter(rc);
         signal.set(items);
         super::context::release_parked(rc);
-        return Ok(());
+        return;
     }
     let weak = Rc::downgrade(rc);
     let outbox = rc.borrow().shell_ops.outbox();
-    let revision = rc.borrow().shell_ops.commands.as_ref().map(|c| c.revision);
+    let revision = commands_revision(rc);
     let handle = super::context::host_handle(rc);
     in_window(rc, window, || {
         let items = signal(items);
         let builder = Rc::new(move || {
-            if let Some(revision) = revision {
-                revision.get();
-            }
+            revision.get();
             let mut toolbar = crate::view::Toolbar::new();
             let Some(rc) = weak.upgrade() else {
                 return toolbar;
@@ -887,7 +1094,6 @@ fn set_toolbar(
         rc.borrow_mut().shell_ops.toolbars.insert(window, items);
     });
     super::context::release_parked(rc);
-    Ok(())
 }
 
 /// The native toolbar items for a client's spec: one, or one button per
@@ -1080,6 +1286,20 @@ impl HostedCells {
     pub(crate) fn is_live(&self, cell: &CellKey) -> bool {
         self.live.contains_key(cell)
     }
+
+    /// Whether `content` is attached to a live cell.
+    fn holds(&self, content: NodeId) -> bool {
+        self.live.values().any(|c| c.content == Some(content))
+    }
+
+    /// The live cells of `table`.
+    fn of_table(&self, table: NodeId) -> Vec<CellKey> {
+        self.live
+            .iter()
+            .filter(|(_, c)| c.table == table)
+            .map(|(k, _)| *k)
+            .collect()
+    }
 }
 
 /// The rows core names `factory` in one more (`true`) or one fewer row
@@ -1167,55 +1387,15 @@ pub(crate) fn want_cells(rc: &Rc<RefCell<CoreInner>>, table: NodeId, requests: V
 /// client attached is disposed. Then each factory nothing holds any more
 /// retires.
 pub(crate) fn release_cells(rc: &Rc<RefCell<CoreInner>>, cells: Vec<CellKey>) {
-    let (contents, retire) = {
-        let mut inner = rc.borrow_mut();
-        let ops = &mut inner.shell_ops;
-        let mut by_table: Vec<(NodeId, Vec<CellKey>)> = Vec::new();
-        let mut contents = Vec::new();
-        let mut factories = Vec::new();
-        for key in cells {
-            let Some(live) = ops.cells.live.remove(&key) else {
-                continue;
-            };
-            contents.extend(live.content);
-            factories.push(live.factory);
-            match by_table.iter_mut().find(|(t, _)| *t == live.table) {
-                Some((_, keys)) => keys.push(key),
-                None => by_table.push((live.table, vec![key])),
-            }
-        }
-        let outbox = ops.outbox();
-        for (table, keys) in by_table {
-            outbox.event(AppEvent::Node {
-                id: table,
-                seq: 0,
-                kind: NodeEventKind::CellsReleased(keys),
-            });
-        }
-        factories.sort();
-        factories.dedup();
-        let retire: Vec<_> = factories
-            .into_iter()
-            .filter_map(|f| settle_factory(ops, f))
-            .collect();
-        (contents, retire)
-    };
+    let contents = rc.borrow_mut().shell_ops.release(cells);
     for content in contents {
         dispose(rc, content);
     }
-    drop(retire);
 }
 
 /// Every live cell of `table`, for a table that is destroyed.
 pub(crate) fn cells_of(rc: &Rc<RefCell<CoreInner>>, table: NodeId) -> Vec<CellKey> {
-    rc.borrow()
-        .shell_ops
-        .cells
-        .live
-        .iter()
-        .filter(|(_, c)| c.table == table)
-        .map(|(k, _)| *k)
-        .collect()
+    rc.borrow().shell_ops.cells.of_table(table)
 }
 
 /// Remove a client node for good.
@@ -1234,6 +1414,16 @@ fn dispose(rc: &Rc<RefCell<CoreInner>>, content: NodeId) {
 fn attach_cell(rc: &Rc<RefCell<CoreInner>>, cell: CellKey, content: NodeId) -> Result<(), OpError> {
     let live = {
         let mut inner = rc.borrow_mut();
+        // The same attach again changes nothing, wherever the content is
+        // by now.
+        let attached = inner.shell_ops.cells.live.get(&cell);
+        if attached.and_then(|c| c.content) == Some(content) {
+            return Ok(());
+        }
+        // Content already in another live cell stays there.
+        if inner.shell_ops.cells.holds(content) {
+            return Err(OpError::RootNotDetached(content));
+        }
         inner.tree.attachable(content)?;
         match inner.shell_ops.cells.live.get_mut(&cell) {
             Some(live) if live.content.is_none() => {

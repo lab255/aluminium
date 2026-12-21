@@ -53,8 +53,8 @@ fn app() -> HeadlessUi {
 struct Silent;
 
 impl aluminium_core::runtime::WidgetOwner for Silent {
-    fn event(&self, _event: Event) -> Vec<Mutation> {
-        Vec::new()
+    fn event(&self, _event: Event) -> aluminium_core::runtime::OwnerReply {
+        Default::default()
     }
 }
 

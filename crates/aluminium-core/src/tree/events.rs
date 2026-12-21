@@ -173,6 +173,11 @@ impl Tree {
                     modifiers: *modifiers,
                 },
             ),
+            Event::Pointer(pointer) => (
+                pointer.id,
+                EventMask::POINTER,
+                NodeEventKind::Pointer(*pointer),
+            ),
             Event::TextEdited(edit) => (
                 edit.id,
                 EventMask::TEXT,

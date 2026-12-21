@@ -1371,6 +1371,9 @@ impl RecordingTarget {
         self.event(Event::MenuBarShown { item: item.id });
         let window = self.key_window();
         self.activate_menu_item(&item, window);
+        // And closes, its choice reported.
+        let batch = self.core.menu_bar_closed();
+        self.apply(batch);
         Ok(())
     }
 

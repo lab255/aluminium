@@ -5,7 +5,7 @@ use super::context::{CurrentCoreGuard, CurrentWindowGuard};
 use super::handle::{Message, Shared, TaskSlot, UiHandle};
 use super::tree::{AppEvent, NodeId, Op, OpError};
 use super::UiCore;
-use crate::protocol::{Event, Mutation, TextEdit};
+use crate::protocol::{Event, Mutation, PointerEvent, TextEdit};
 use crate::reactive::batch;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -236,14 +236,15 @@ impl UiCore {
             | Event::SelectionChanged { id, .. }
             | Event::TextEdited(TextEdit { id, .. })
             | Event::FocusChanged { id, .. }
-            | Event::KeyDown { id, .. } => client_widget(*id),
+            | Event::KeyDown { id, .. }
+            | Event::Pointer(PointerEvent { id, .. }) => client_widget(*id),
             Event::WindowAppearanceChanged { window, .. }
             | Event::WindowResized { window, .. }
             | Event::WindowScaleChanged { window, .. }
             | Event::WindowCloseRequested { window } => client_window(*window),
             Event::Tick { id } => tree.client_timers.contains_key(id),
-            // Menus, alerts, dialogs, pointer and environment belong to the
-            // builder layer (WS-1 Phase C).
+            // Menus, alerts, dialogs and environment belong to the builder
+            // layer (WS-1 Phase C).
             Event::AppearanceChanged(_)
             | Event::FileDialogCompleted { .. }
             | Event::FileDialogFinished(_)
@@ -251,7 +252,6 @@ impl UiCore {
             | Event::ContextMenuRequested { .. }
             | Event::ContextMenuClosed { .. }
             | Event::AlertCompleted { .. }
-            | Event::Pointer(_)
             | Event::EnvironmentChanged(_)
             | Event::Wake => false,
             // Window chrome, split views, web views, status items and app

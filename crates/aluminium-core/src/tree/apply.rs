@@ -3,7 +3,7 @@
 use super::events::ClientTimerExt;
 use super::store::{native_kind, LKey, Tree};
 use super::{EventMask, NodeId, Op, OpError};
-use crate::protocol::{Mutation, Prop};
+use crate::protocol::{Mutation, PointerMask, Prop};
 use crate::style::Style;
 use crate::view::ElementKind;
 
@@ -97,6 +97,10 @@ impl Tree {
                     Prop::Hidden(hidden) => self.set_hidden(key, hidden),
                     Prop::Focusable(focusable) => {
                         self.nodes[key].explicit_focusable = Some(focusable);
+                        self.set_prop(key, prop);
+                    }
+                    Prop::PointerEvents(mask) => {
+                        self.nodes[key].explicit_pointer = Some(mask);
                         self.set_prop(key, prop);
                     }
                     prop => self.set_prop(key, prop),
@@ -323,6 +327,20 @@ impl Tree {
                 .contains(&Prop::Focusable(true));
             if focusable != shown {
                 self.set_prop(key, Prop::Focusable(focusable));
+            }
+            // As `on_pointer`: presses and drags, unless the client set
+            // the mask itself.
+            let listened = match events.contains(EventMask::POINTER) {
+                true => PointerMask::PRESS | PointerMask::DRAG,
+                false => PointerMask::NONE,
+            };
+            let mask = self.nodes[key].explicit_pointer.unwrap_or(listened);
+            let shown = self.nodes[key].applied_props.iter().find_map(|p| match p {
+                Prop::PointerEvents(mask) => Some(*mask),
+                _ => None,
+            });
+            if mask != shown.unwrap_or(PointerMask::NONE) {
+                self.set_prop(key, Prop::PointerEvents(mask));
             }
         }
         Ok(())

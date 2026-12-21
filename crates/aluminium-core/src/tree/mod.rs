@@ -317,7 +317,8 @@ impl EventMask {
     /// [`NodeEventKind::Message`], [`NodeEventKind::LoadFailed`]).
     pub const CONTENT: EventMask = EventMask(1 << 12);
     /// [`NodeEventKind::Pointer`] (version 16). On a `Surface` this also
-    /// sets its `PointerEvents`.
+    /// sets its `PointerEvents` to presses and drags, unless the client set
+    /// that prop itself (for moves with no button pressed, say).
     pub const POINTER: EventMask = EventMask(1 << 13);
     /// A table's [`NodeEventKind::SortRequested`] and
     /// [`NodeEventKind::ColumnsChanged`] (version 16). `CellsWanted` and

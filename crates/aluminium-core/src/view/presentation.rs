@@ -114,7 +114,7 @@ pub(crate) struct PresentationState {
     /// (`Event::MenuBarShown`).
     shown_bar: Option<MenuItemId>,
     /// Drops each replaced bar the user is no longer shown; run after a
-    /// `MenuBarShown`, outside the core borrow.
+    /// `MenuBarShown` or once the bar closed, outside the core borrow.
     prune_bars: Option<Rc<dyn Fn()>>,
     context_menu: Option<ShownContextMenu>,
     next_opening: u64,
@@ -229,6 +229,14 @@ impl PresentationState {
         None
     }
 
+    /// The bar the user had open has closed. Returns what drops it if it
+    /// was replaced meanwhile, as [`menu_bar_shown`](Self::menu_bar_shown)
+    /// does.
+    pub(crate) fn menu_bar_closed(&mut self) -> Option<Rc<dyn Fn()>> {
+        self.shown_bar.take()?;
+        self.prune_bars.clone()
+    }
+
     /// Forget the registered menu items `ids` (a bar, or a status item's
     /// menu, that is no longer retained).
     pub(super) fn unregister_items(&mut self, ids: &[MenuItemId]) {
@@ -304,8 +312,8 @@ pub(crate) fn shutdown(state: &mut PresentationState) {
 /// effect, so a signal it reads rebuilds the whole bar (new item ids, one
 /// `SetMenuBar`), while each item's reactive enabled and checked state is
 /// its own effect and updates with `SetMenuItemState`. A rebuild drops the
-/// bar it replaces, unless the user was last shown that one
-/// (`MenuBarShown`): its items still run, until another bar is shown.
+/// bar it replaces, unless the user has that one open (`MenuBarShown`): its
+/// items still run, until it closes (`UiCore::menu_bar_closed`).
 /// Called by `UiCore::init` after the windows are built.
 pub(crate) fn install_menu_bar(handle: HostHandle, builder: Rc<dyn Fn() -> MenuBar>) {
     let mut app_scope = None;
