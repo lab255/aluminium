@@ -345,7 +345,7 @@ pub(super) fn resolve(color: ColorValue, palette: Palette) -> Rgba {
 }
 
 /// The palette for an effective appearance.
-fn palette_for(appearance: Appearance) -> Palette {
+pub(super) fn palette_for(appearance: Appearance) -> Palette {
     if high_contrast() {
         Palette::HighContrast
     } else if appearance == Appearance::Dark {

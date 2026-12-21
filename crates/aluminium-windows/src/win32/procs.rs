@@ -54,10 +54,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SIZE_MINIMIZED, SPI_GETWHEELSCROLLLINES, SWP_NOACTIVATE, SWP_NOZORDER,
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WA_INACTIVE, WM_ACTIVATE, WM_CLOSE, WM_COMMAND,
     WM_CONTEXTMENU, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC,
-    WM_DPICHANGED, WM_ENTERIDLE, WM_ENTERMENULOOP, WM_ERASEBKGND, WM_EXITMENULOOP,
-    WM_GETMINMAXINFO, WM_GETOBJECT, WM_HSCROLL, WM_KILLFOCUS, WM_MOUSEWHEEL, WM_MOVE, WM_NCCREATE,
-    WM_NCDESTROY, WM_NOTIFY, WM_NULL, WM_PAINT, WM_PRINTCLIENT, WM_SETCURSOR, WM_SETFOCUS,
-    WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOMMAND, WM_TIMER, WM_UPDATEUISTATE, WM_VSCROLL,
+    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENABLE, WM_ENTERIDLE, WM_ENTERMENULOOP, WM_ENTERSIZEMOVE,
+    WM_ERASEBKGND, WM_EXITMENULOOP, WM_GETMINMAXINFO, WM_GETOBJECT, WM_HSCROLL, WM_KILLFOCUS,
+    WM_MOUSEWHEEL, WM_MOVE, WM_NCCREATE, WM_NCDESTROY, WM_NOTIFY, WM_NULL, WM_PAINT,
+    WM_PRINTCLIENT, WM_SETCURSOR, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOMMAND, WM_TIMER,
+    WM_UPDATEUISTATE, WM_VSCROLL,
 };
 
 // ---------------------------------------------------------------------------
@@ -841,8 +842,12 @@ pub(super) fn handle_top_level(
             Some(LRESULT(0))
         }
         // A menu of the bar (wParam: whether it is a shortcut menu).
-        WM_ENTERMENULOOP if wparam.0 == 0 => {
-            super::menus::bar_opened(shared, hwnd);
+        WM_ENTERMENULOOP => {
+            // One menu at a time: the one the backend draws goes.
+            super::drawn_menu::dismiss(shared);
+            if wparam.0 == 0 {
+                super::menus::bar_opened(shared, hwnd);
+            }
             None
         }
         WM_EXITMENULOOP => {
@@ -851,6 +856,10 @@ pub(super) fn handle_top_level(
         }
         // The cursor of the widget under the pointer, passed up by the
         // default procedure of each window from it to here.
+        WM_SETCURSOR if super::drawn_menu::is_open(shared) => {
+            super::drawn_menu::arrow();
+            Some(LRESULT(1))
+        }
         WM_SETCURSOR if loword_l(lparam) as u32 == HTCLIENT => {
             super::pointer::set_cursor(shared, HWND(wparam.0 as *mut _))
         }
@@ -872,15 +881,17 @@ pub(super) fn handle_top_level(
         }
         WM_SETTINGCHANGE => {
             on_setting_change(shared, hwnd, wparam.0 as u32, lparam);
-            // A drawn alert follows the window's palette.
+            // A drawn alert follows the window's palette, and a drawn menu.
             super::drawn_alert::owner_changed(shared, hwnd);
+            super::drawn_menu::refresh(shared);
             None
         }
         WM_MOVE => {
             // Web views in the window learn their new screen position.
             super::web_view::moved(shared, hwnd);
-            // An alert drawn inside it moves with it.
+            // An alert drawn inside it moves with it; a menu goes.
             super::drawn_alert::owner_changed(shared, hwnd);
+            super::drawn_menu::owner_changed(shared, hwnd);
             None
         }
         // What the window's controls leave out is refused on every path to
@@ -910,7 +921,16 @@ pub(super) fn handle_top_level(
             }
             Some(LRESULT(0))
         }
+        // Disabled (by an alert or a file dialog), dragged, or on a screen
+        // that changed.
+        WM_ENABLE | WM_ENTERSIZEMOVE | WM_DISPLAYCHANGE => {
+            if msg != WM_ENABLE || wparam.0 == 0 {
+                super::drawn_menu::owner_changed(shared, hwnd);
+            }
+            None
+        }
         WM_SIZE => {
+            super::drawn_menu::owner_changed(shared, hwnd);
             if wparam.0 as u32 == SIZE_MINIMIZED {
                 return Some(LRESULT(0));
             }
@@ -979,6 +999,7 @@ fn on_activate(shared: &Rc<Shared>, hwnd: HWND, wparam: WPARAM) -> Option<LRESUL
     if loword_w(wparam) == WA_INACTIVE {
         super::pointer::window_deactivated(shared, hwnd);
         super::tray::window_deactivated(shared, hwnd);
+        super::drawn_menu::owner_changed(shared, hwnd);
         // SAFETY: plain query.
         let focus = unsafe { GetFocus() };
         if is_live_child(hwnd, focus) {

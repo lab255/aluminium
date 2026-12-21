@@ -347,9 +347,9 @@ impl Win32TestDriver {
     /// the item at `path` (submenu titles, then the item's), or dismiss the
     /// menu with Escape for `None` or an empty path. Each call arms one answer; menus take
     /// them in order, and a menu that opens with none armed is dismissed.
-    /// The menu opens for real (`TrackPopupMenuEx`), modally inside
-    /// [`BackendTestDriver::pump`], and a helper thread answers it with the
-    /// keyboard, as a user would.
+    /// The menu opens for real, drawn or native (`TrackPopupMenuEx`), and a
+    /// helper thread answers it with the keyboard, as a user would, before
+    /// [`BackendTestDriver::pump`] returns.
     pub fn respond_to_next_context_menu(&mut self, path: Option<&[&str]>) {
         self.session
             .shared
@@ -569,7 +569,7 @@ fn screen_rect(hwnd: HWND) -> Option<RECT> {
         .then_some(rect)
 }
 
-fn post_key(hwnd: HWND, key: VIRTUAL_KEY) {
+pub(super) fn post_key(hwnd: HWND, key: VIRTUAL_KEY) {
     // Repeat count 1; the key-up has the previous-state and transition
     // bits set, as the keyboard driver sends them.
     // SAFETY: posting to a live window of this thread.
@@ -640,6 +640,7 @@ fn owns(shared: &Shared, hwnd: HWND) -> bool {
         .state
         .try_borrow()
         .is_ok_and(|st| st.window_ids.contains_key(&super::util::key(root)))
+        || super::drawn_menu::is_popup(shared, root)
 }
 
 /// The message loop of [`BackendTestDriver::pump`]: until it is idle,
@@ -668,6 +669,11 @@ pub(super) fn pump_loop(shared: &Rc<Shared>, driving_pointer: bool, deadline: In
             }
             process_message(shared, &msg);
             absorb_panic(shared);
+            // A menu being answered ends first, as a native one does, whose
+            // loop is inside the message that opened it.
+            if super::drawn_menu::answering(shared) && !shared.quit.get() {
+                continue;
+            }
             // A message that keeps the queue busy (a timer handler
             // slower than its interval) must not hold the caller past
             // its deadline.
@@ -677,14 +683,19 @@ pub(super) fn pump_loop(shared: &Rc<Shared>, driving_pointer: bool, deadline: In
         }
         absorb_panic(shared);
         let now = Instant::now();
-        if shared.quit.get() || now >= deadline {
+        let answering = super::drawn_menu::answering(shared);
+        if shared.quit.get() || (now >= deadline && !answering) {
             return;
         }
-        let wait = (deadline - now).min(IDLE);
+        let wait = if answering {
+            IDLE
+        } else {
+            (deadline - now).min(IDLE)
+        };
         // SAFETY: waits on this thread's queue only (no handles).
         let woke =
             unsafe { MsgWaitForMultipleObjects(None, false, wait.as_millis() as u32, QS_ALLINPUT) };
-        if woke == WAIT_TIMEOUT {
+        if woke == WAIT_TIMEOUT && !answering {
             return; // idle
         }
     }
@@ -1950,6 +1961,20 @@ pub(super) enum MenuPick {
     Command(u32),
 }
 
+/// Run `answer`, which chooses from a menu that is on screen, on a thread
+/// of its own.
+pub(super) fn on_answering_thread(answer: impl FnOnce() + Send + 'static) {
+    #[cfg(test)]
+    let before = BEFORE_MENU_ANSWER.with(|b| b.borrow_mut().take());
+    std::thread::spawn(move || {
+        #[cfg(test)]
+        if let Some(before) = before {
+            before();
+        }
+        answer();
+    });
+}
+
 /// As [`answer_context_menu`], each step by title or command id.
 pub(super) fn answer_popup(path: Option<Vec<MenuPick>>) {
     #[cfg(test)]
@@ -2124,7 +2149,8 @@ fn answer_menu(path: Option<&[MenuPick]>, timeout: Duration) -> bool {
     path.is_empty()
 }
 
-/// The visible popup menu windows (`#32768`) of this process.
+/// The visible popup menu windows of this process: native ones (`#32768`)
+/// and those the backend draws.
 pub(super) fn popup_menus() -> Vec<HWND> {
     use windows::Win32::UI::WindowsAndMessaging::{
         EnumWindows, GetClassNameW, GetWindowThreadProcessId,
@@ -2139,7 +2165,8 @@ pub(super) fn popup_menus() -> Vec<HWND> {
             if pid == std::process::id() && IsWindowVisible(hwnd).as_bool() {
                 let mut buf = [0u16; 16];
                 let len = GetClassNameW(hwnd, &mut buf).max(0) as usize;
-                if String::from_utf16_lossy(&buf[..len]) == "#32768" {
+                let class = String::from_utf16_lossy(&buf[..len]);
+                if class == "#32768" || class == "AluminiumMenu" {
                     found.push(hwnd);
                 }
             }

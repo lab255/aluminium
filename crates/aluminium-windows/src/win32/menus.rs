@@ -57,15 +57,18 @@ use std::sync::OnceLock;
 
 use aluminium_core::backend::HeldMenuUpdates;
 use aluminium_core::protocol::{
-    Event, Key, MenuItemId, MenuRole, Modifiers, Mutation, NativeMenu, NativeMenuEntry,
-    NativeMenuItem, Shortcut, StandardMenuBar, WidgetId, WindowId,
+    Event, Key, MenuItemId, MenuPresentation, MenuRole, Modifiers, Mutation, NativeMenu,
+    NativeMenuEntry, NativeMenuItem, Shortcut, StandardMenuBar, WidgetId, WindowId,
 };
 
 use super::dispatch::{dispatch_event, WINDOW_EX_STYLE_TOP_LEVEL, WINDOW_STYLE_TOP_LEVEL};
+use super::drawn_menu::{self, End};
+use super::driver::MenuPick;
 use super::focus::focus_owner;
 use super::lifecycle::quit_explicitly;
 use super::state::{Shared, State};
 use super::util::{key, signed_x, signed_y, wide};
+use crate::drawn_menu_logic::Anchor;
 use crate::logic::to_pt;
 use crate::menu_logic::{self, CommandIds};
 
@@ -127,7 +130,9 @@ pub(super) struct MenuState {
     window_menus: HashMap<u32, HMENU>,
     /// The context menu waiting for the loop.
     pending: Option<PendingContext>,
-    /// The context menu on screen.
+    /// The keyboard is asking for a context menu ([`on_context_request`]).
+    by_keyboard: bool,
+    /// The native context menu on screen.
     showing: Option<ShowingContext>,
     /// What the platform adds of its own: with `None`, Ctrl-Q and Ctrl-W
     /// are the app's ([`set_standard`]).
@@ -140,6 +145,8 @@ struct PendingContext {
     x: f32,
     y: f32,
     opening: u64,
+    /// Asked for with the keyboard.
+    keyboard: bool,
 }
 
 /// A test driver's armed answer to the next context menu.
@@ -534,7 +541,8 @@ pub(super) fn window_created(shared: &Rc<Shared>, window: WindowId, hwnd: HWND, 
 
 /// A window is closing: its menu goes with it (`DestroyWindow` destroys
 /// the attached menu).
-pub(super) fn window_closed(shared: &Shared, window: WindowId, hwnd: HWND) {
+pub(super) fn window_closed(shared: &Rc<Shared>, window: WindowId, hwnd: HWND) {
+    drawn_menu::owner_closing(shared, hwnd);
     bar_closed(shared, hwnd);
     shared.menus.borrow_mut().window_menus.remove(&window.0);
 }
@@ -851,6 +859,7 @@ pub(super) fn on_context_request(
         };
         (target, point, dpi)
     };
+    shared.menus.borrow_mut().by_keyboard = keyboard;
     dispatch_event(
         shared,
         Event::ContextMenuRequested {
@@ -859,6 +868,7 @@ pub(super) fn on_context_request(
             y: to_pt(point.y, dpi),
         },
     );
+    shared.menus.borrow_mut().by_keyboard = false;
     Some(LRESULT(0))
 }
 
@@ -872,6 +882,7 @@ pub(super) fn show_context_menu(
     y: f32,
     opening: u64,
 ) {
+    drawn_menu::end_context(shared, |_, _| true, End::Silent);
     {
         let mut state = shared.menus.borrow_mut();
         state.pending = Some(PendingContext {
@@ -880,6 +891,7 @@ pub(super) fn show_context_menu(
             x,
             y,
             opening,
+            keyboard: state.by_keyboard,
         });
         if let Some(showing) = state.showing.as_mut() {
             showing.end.get_or_insert(ContextEnd::Silent);
@@ -907,6 +919,7 @@ fn post(shared: &Shared, message: u32, wparam: usize, lparam: isize) -> bool {
 /// `Mutation::CloseContextMenu`: take that opening down, waiting or on
 /// screen, with no report.
 pub(super) fn close_context_menu(shared: &Shared, id: WidgetId, opening: u64) {
+    drawn_menu::end_context(shared, |i, o| (i, o) == (id, opening), End::Silent);
     let mut state = shared.menus.borrow_mut();
     if state
         .pending
@@ -928,6 +941,7 @@ pub(super) fn close_context_menu(shared: &Shared, id: WidgetId, opening: u64) {
 
 /// Widget `id` is being destroyed: its menu goes, with no report.
 pub(super) fn widget_destroyed(shared: &Shared, id: WidgetId) {
+    drawn_menu::end_context(shared, |i, _| i == id, End::Silent);
     let mut state = shared.menus.borrow_mut();
     if state.pending.as_ref().is_some_and(|p| p.id == id) {
         state.pending = None;
@@ -946,18 +960,23 @@ pub(super) fn widget_destroyed(shared: &Shared, id: WidgetId) {
 /// Widget `id` (or an ancestor) was hidden: a menu on screen for it closes
 /// with `ContextMenuClosed`. (A waiting one is checked when it would open.)
 pub(super) fn widget_hidden(shared: &Shared) {
+    let visible = |id: WidgetId| {
+        let hwnd = shared
+            .state
+            .try_borrow()
+            .ok()
+            .and_then(|st| st.widgets.get(&id.0).map(|w| w.hwnd));
+        // SAFETY: plain query on a live window.
+        hwnd.is_some_and(|h| unsafe { IsWindowVisible(h) }.as_bool())
+    };
+    if let Some(id) = drawn_menu::context_widget(shared).filter(|id| !visible(*id)) {
+        drawn_menu::end_context(shared, |i, _| i == id, End::Dismissed);
+    }
     let mut state = shared.menus.borrow_mut();
     let Some(showing) = state.showing.as_mut() else {
         return;
     };
-    let hwnd = shared
-        .state
-        .try_borrow()
-        .ok()
-        .and_then(|st| st.widgets.get(&showing.id.0).map(|w| w.hwnd));
-    // SAFETY: plain query on a live window.
-    let visible = hwnd.is_some_and(|h| unsafe { IsWindowVisible(h) }.as_bool());
-    if !visible {
+    if !visible(showing.id) {
         showing.end.get_or_insert(ContextEnd::Hidden);
         // SAFETY: ends this thread's menu loop.
         unsafe {
@@ -995,6 +1014,7 @@ fn open(shared: &Rc<Shared>, pending: PendingContext) {
         x,
         y,
         opening,
+        keyboard,
     } = pending;
     let found = {
         let st = shared.state.borrow();
@@ -1013,13 +1033,6 @@ fn open(shared: &Rc<Shared>, pending: PendingContext) {
         dispatch_event(shared, Event::ContextMenuClosed { id, opening });
         return;
     }
-    let mut commands = CommandIds::starting_at(CONTEXT_FIRST_COMMAND);
-    // SAFETY: plain menu creation; destroyed below.
-    let Ok(hmenu) = (unsafe { CreatePopupMenu() }) else {
-        dispatch_event(shared, Event::ContextMenuClosed { id, opening });
-        return;
-    };
-    fill(hmenu, &menu, &mut commands);
     let mut rect = RECT::default();
     // SAFETY: plain query on a live window.
     let _ = unsafe { GetWindowRect(hwnd, &mut rect) };
@@ -1033,6 +1046,37 @@ fn open(shared: &Rc<Shared>, pending: PendingContext) {
         .borrow_mut()
         .as_mut()
         .map(|armed| armed.pop_front());
+    if menu.presentation == MenuPresentation::Drawn {
+        let answer = match armed {
+            None | Some(Some(ArmedMenu::Hold)) => None,
+            Some(None) => Some(None),
+            Some(Some(ArmedMenu::Answer(path))) => {
+                Some(path.map(|p| p.into_iter().map(MenuPick::Title).collect()))
+            }
+        };
+        return drawn_menu::open(
+            shared,
+            drawn_menu::Request {
+                purpose: drawn_menu::Purpose::Context {
+                    id,
+                    window,
+                    opening,
+                },
+                menu,
+                owner: root,
+                anchor: Anchor::Point(at.x, at.y),
+                keyboard,
+                answer,
+            },
+        );
+    }
+    let mut commands = CommandIds::starting_at(CONTEXT_FIRST_COMMAND);
+    // SAFETY: plain menu creation; destroyed below.
+    let Ok(hmenu) = (unsafe { CreatePopupMenu() }) else {
+        dispatch_event(shared, Event::ContextMenuClosed { id, opening });
+        return;
+    };
+    fill(hmenu, &menu, &mut commands);
     // Only a loop the test can leave holds a menu; in another one it is
     // dismissed.
     let held = matches!(armed, Some(Some(ArmedMenu::Hold))) && super::driver_fiber::can_yield();
@@ -1092,29 +1136,58 @@ fn open(shared: &Rc<Shared>, pending: PendingContext) {
                 .and_then(|item| {
                     menu_logic::find_item(std::slice::from_ref(&showing.menu), item).cloned()
                 });
-            match chosen {
-                Some(item) if item.enabled && item.action => dispatch_event(
-                    shared,
-                    Event::MenuAction {
-                        item: item.id,
-                        window: Some(window),
-                    },
-                ),
-                Some(item) => {
-                    if item.enabled {
-                        if let Some(role) = item.role {
-                            perform_role(shared, role, Some(window));
-                        }
-                    }
-                    dispatch_event(shared, Event::ContextMenuClosed { id, opening });
-                }
-                None => dispatch_event(shared, Event::ContextMenuClosed { id, opening }),
-            }
+            report_choice(shared, id, window, opening, chosen);
         }
     }
     if shared.menus.borrow().pending.is_some() {
         post_context(shared);
     }
+}
+
+/// Report how a context menu of widget `id` ended: with `chosen`, or
+/// dismissed.
+fn report_choice(
+    shared: &Rc<Shared>,
+    id: WidgetId,
+    window: WindowId,
+    opening: u64,
+    chosen: Option<NativeMenuItem>,
+) {
+    match chosen.filter(|item| item.enabled) {
+        Some(item) if item.action => dispatch_event(
+            shared,
+            Event::MenuAction {
+                item: item.id,
+                window: Some(window),
+            },
+        ),
+        chosen => {
+            if let Some(role) = chosen.and_then(|item| item.role) {
+                perform_role(shared, role, Some(window));
+            }
+            dispatch_event(shared, Event::ContextMenuClosed { id, opening });
+        }
+    }
+}
+
+/// A context menu the backend drew ended ([`drawn_menu::close`]).
+pub(super) fn context_ended(
+    shared: &Rc<Shared>,
+    id: WidgetId,
+    window: WindowId,
+    opening: u64,
+    end: End,
+) {
+    match end {
+        End::Silent => {}
+        End::Dismissed => report_choice(shared, id, window, opening, None),
+        End::Chosen(item) => report_choice(shared, id, window, opening, Some(item)),
+    }
+}
+
+/// A window's bar has a menu open.
+pub(super) fn bar_is_open(shared: &Shared) -> bool {
+    shared.menus.borrow().open.is_some()
 }
 
 /// Whether an armed answer leaves the next context menu up.
@@ -1141,6 +1214,9 @@ pub(super) fn hold_idle(shared: &Shared, popup: HWND) {
 /// The test is about to pump again: the held menu's loop gets a message to
 /// go on with, and the next armed answer.
 pub(super) fn resume_held(shared: &Shared) {
+    if drawn_menu::context_widget(shared).is_some() {
+        return answer_drawn(shared);
+    }
     let popup = match shared.menus.borrow().showing.as_ref() {
         Some(s) if s.held => s.popup,
         _ => return,
@@ -1165,8 +1241,29 @@ pub(super) fn resume_held(shared: &Shared) {
     }
 }
 
+/// The next armed answer goes to the drawn context menu left up, if one is.
+fn answer_drawn(shared: &Shared) {
+    if drawn_menu::answering(shared) {
+        return;
+    }
+    let answer = {
+        let mut armed = shared.context_responses.borrow_mut();
+        match armed.as_ref().and_then(|a| a.front()) {
+            Some(ArmedMenu::Answer(_)) => armed.as_mut().and_then(|a| a.pop_front()),
+            _ => None,
+        }
+    };
+    if let Some(ArmedMenu::Answer(path)) = answer {
+        let path = path.map(|p| p.into_iter().map(MenuPick::Title).collect());
+        drawn_menu::answer(shared, path);
+    }
+}
+
 /// The window of the context menu held over `window`.
 pub(super) fn held_popup(shared: &Shared, window: WindowId) -> Option<HWND> {
+    if let Some(popup) = drawn_menu::held(shared, window) {
+        return Some(popup);
+    }
     let state = shared.menus.borrow();
     let showing = state.showing.as_ref()?;
     showing

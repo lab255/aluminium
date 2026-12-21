@@ -206,6 +206,9 @@ pub(super) fn show_pending(shared: &Rc<Shared>) {
             blocking.and_then(|index| pending.remove(index))
         };
         let Some(alert) = next else { break };
+        // A menu does not stay under an alert. The app hears it closed, and
+        // may close the alert's window at that.
+        super::drawn_menu::dismiss(shared);
         if shared.quit.get() {
             break;
         }

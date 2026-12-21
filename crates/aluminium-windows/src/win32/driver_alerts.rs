@@ -89,8 +89,18 @@ impl Win32TestDriver {
     /// The items the context menu held over `window` shows, from the menu
     /// itself: separators left out, a submenu's title followed by ` ▸`.
     pub fn held_context_menu_items(&self, window: WindowId) -> Option<Vec<String>> {
-        self.held_context_menu(window)
-            .map(super::driver::popup_menu_items)
+        self.held_context_menu(window).map(|popup| {
+            super::drawn_menu::titles(&self.session().shared, popup)
+                .unwrap_or_else(|| super::driver::popup_menu_items(popup))
+        })
+    }
+
+    /// The menu open that the backend draws, as it is on the screen: a
+    /// picture of each of its levels, the first below, with its shadow, and
+    /// where on the screen its top left corner is. Empty while there is
+    /// none, or a native one.
+    pub fn drawn_menu_images(&self) -> Vec<(aluminium_core::inspect::WindowCapture, (i32, i32))> {
+        super::drawn_menu::pictures(&self.session().shared)
     }
 
     pub(super) fn arm_alert(&mut self, armed: ArmedAlert) {
@@ -122,9 +132,8 @@ impl Win32TestDriver {
         let deadline = Instant::now() + max;
         alerts::offer_answers(&shared);
         super::drawn_alert::answer_now(&shared);
-        if self.fiber.is_some() {
-            menus::resume_held(&shared);
-        }
+        // A native menu left up is under a fiber; a drawn one needs none.
+        menus::resume_held(&shared);
         loop {
             let under_an_alert = self.fiber.is_some();
             if !under_an_alert {
