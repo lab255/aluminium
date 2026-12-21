@@ -147,7 +147,7 @@ fn custom(style: WindowStyle, hwnd: HWND) -> bool {
 
 /// Whether top-level `hwnd` has a menu bar: an `HMENU`, or a drawn one's
 /// strip (`drawn_menu_bar.rs`).
-fn has_menu_bar(hwnd: HWND) -> bool {
+pub(super) fn has_menu_bar(hwnd: HWND) -> bool {
     // SAFETY: plain query on a live window.
     !unsafe { GetMenu(hwnd) }.0.is_null() || super::drawn_menu_bar::has_strip(hwnd)
 }

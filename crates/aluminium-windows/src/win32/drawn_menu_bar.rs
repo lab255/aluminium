@@ -37,6 +37,7 @@ use std::sync::OnceLock;
 use aluminium_core::protocol::{
     MenuPresentation, NativeMenu, NativeMenuEntry, Rgba, WidgetKind, WindowId,
 };
+use aluminium_core::theme::{ThemePlace, TypeStyle};
 
 use super::appearance::{sys_color, Palette};
 use super::draw::Mark;
@@ -76,6 +77,19 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_CHILD, WS_CLIPSIBLINGS, WS_VISIBLE,
 };
 
+#[cfg(test)]
+thread_local! {
+    /// How many `SC_KEYMENU` commands windows of this thread were sent.
+    static KEY_MENUS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// For the tests: how many `SC_KEYMENU` commands windows of this thread
+/// were sent so far (`key_menu` sees each).
+#[cfg(test)]
+pub(super) fn key_menus_seen() -> usize {
+    KEY_MENUS.with(|n| n.get())
+}
+
 /// The strip's class.
 pub(super) const STRIP_CLASS: PCWSTR = w!("AluminiumMenuBar");
 /// Bit 30 of a key message's `lParam`: the key was down already.
@@ -92,8 +106,10 @@ pub(super) struct Strip {
     titles: Vec<String>,
     /// Where each title shown is, and "…" if any went into it.
     placed: Vec<Placed>,
-    font: HFONT,
-    font_dpi: u32,
+    /// The titles' font: the window theme's menu text, as the strip's
+    /// menus have, and the DPI and style it was made for.
+    font: Option<drawn_menu::Font>,
+    font_key: Option<FontKey>,
     /// The title under the pointer.
     hover: Option<Slot>,
     /// The title the keyboard is on: in bar mode, or with its menu open.
@@ -113,17 +129,6 @@ pub(super) struct Strip {
     size_px: (i32, i32),
     /// Smoked over while a modal surface covers the window.
     dimmed: bool,
-}
-
-impl Drop for Strip {
-    fn drop(&mut self) {
-        if !self.font.0.is_null() {
-            // SAFETY: our own font, selected into no DC any more.
-            unsafe {
-                let _ = DeleteObject(self.font.into());
-            }
-        }
-    }
 }
 
 /// How the end of a menu of the strip goes on.
@@ -396,8 +401,8 @@ fn create(shared: &Rc<Shared>, window: WindowId, hwnd: HWND) -> bool {
             hwnd: strip,
             titles: Vec::new(),
             placed: Vec::new(),
-            font: HFONT::default(),
-            font_dpi: 0,
+            font: None,
+            font_key: None,
             hover: None,
             keyed: None,
             open: None,
@@ -484,23 +489,68 @@ pub(super) fn bar_changed(shared: &Rc<Shared>) {
     }
 }
 
-/// The strip font at `dpi`: the command bar's, the body text's.
+/// The DPI and style a strip's font was made for.
+type FontKey = (u32, TypeStyle);
+
+/// The style of window `window`'s titles: its theme's menu text, as its
+/// menus have (`drawn_menu::look_of`).
+fn title_style(shared: &Shared, window: WindowId) -> Option<TypeStyle> {
+    let theme = shared.core.theme_at(ThemePlace::Window(window))?;
+    Some(theme.menu().font)
+}
+
+/// The strip font at `dpi`, in the window theme's menu text (an app font
+/// it names included); made again when either changes.
 fn ensure_font(shared: &Shared, window: WindowId, dpi: u32) -> HFONT {
-    let (face, size) = (shared.state.borrow().face, shared.body_size);
-    with_strip(shared, window, |s| {
-        if s.font_dpi != dpi || s.font.0.is_null() {
-            if !s.font.0.is_null() {
-                // SAFETY: our own font, selected into no DC between paints.
-                unsafe {
-                    let _ = DeleteObject(s.font.into());
-                }
+    let style = title_style(shared, window);
+    let stale = read_strip(shared, window, |s, _| {
+        s.font.is_none() || style.is_some_and(|style| s.font_key != Some((dpi, style)))
+    }) == Some(true);
+    if stale {
+        let font = match style {
+            Some(style) => drawn_menu::make_font(shared, &style, dpi),
+            None => drawn_menu::Font {
+                font: super::text::create_font(
+                    &shared.state.borrow().face,
+                    shared.body_size,
+                    400,
+                    dpi,
+                ),
+                _face: None,
+            },
+        };
+        with_strip(shared, window, |s| {
+            s.font = Some(font);
+            s.font_key = style.map(|style| (dpi, style));
+        });
+    }
+    read_strip(shared, window, |s, _| s.font.as_ref().map(|f| f.font))
+        .flatten()
+        .unwrap_or_default()
+}
+
+/// After a batch: a strip whose window theme's menu text changed (the
+/// app's font or text size, say) is measured and painted again, and its
+/// "…" cut-off follows.
+pub(super) fn refresh_fonts(shared: &Rc<Shared>) {
+    let strips: Vec<(WindowId, u32, Option<FontKey>)> = {
+        let Ok(st) = shared.state.try_borrow() else {
+            return;
+        };
+        st.windows
+            .iter()
+            .filter_map(|(id, w)| w.strip.as_ref().map(|s| (WindowId(*id), w.dpi, s.font_key)))
+            .collect()
+    };
+    for (window, dpi, key) in strips {
+        let now = title_style(shared, window).map(|style| (dpi, style));
+        if now.is_some() && now != key {
+            relayout(shared, window);
+            if let Some(hwnd) = strip(shared, window) {
+                invalidate(hwnd);
             }
-            s.font = super::text::create_font(&face, size, 400, dpi);
-            s.font_dpi = dpi;
         }
-        s.font
-    })
-    .unwrap_or_default()
+    }
 }
 
 /// `text`'s width in pixels in `font`.
@@ -624,7 +674,7 @@ fn read_paint(shared: &Shared, hwnd: HWND) -> Option<StripPaint> {
         dpi,
         palette,
         face: c.face,
-        font: s.font,
+        font: s.font.as_ref().map_or(HFONT::default(), |f| f.font),
         fills,
         labels,
         focus,
@@ -1479,6 +1529,8 @@ pub(super) fn may_hold(shared: &Shared) -> bool {
 /// character typed with Alt, or 0 for Alt or F10 alone): whether the strip
 /// took it. Alt+Space is the system menu's.
 pub(super) fn key_menu(shared: &Rc<Shared>, root: HWND, lparam: LPARAM) -> bool {
+    #[cfg(test)]
+    KEY_MENUS.with(|n| n.set(n.get() + 1));
     let window = {
         let st = shared.state.borrow();
         let Some(id) = st.window_ids.get(&key(root)).copied() else {

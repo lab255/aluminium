@@ -435,6 +435,139 @@ fn a_narrow_window_keeps_one_row_and_moves_titles_into_more() {
     assert!(driver.take_error().is_none());
 }
 
+/// Review round 1: Alt and a letter on a window that has the focus itself
+/// is the bar's only when the window has a bar. With none it stays the
+/// dialog manager's, as before (no `SC_KEYMENU` reaches the window); with
+/// a drawn bar it reaches the bar (`a_narrow_window_keeps_one_row_...`).
+#[test]
+fn alt_and_a_letter_stay_the_dialog_managers_without_a_bar() {
+    let _serial = serial();
+    let mut driver = start(
+        App::new().window(Window::new("Bare", || Text::new("content").into()).size(320.0, 200.0)),
+    );
+    to_front(&mut driver);
+    let root = driver.window_hwnd(W).unwrap();
+    // SAFETY: plain query.
+    assert_eq!(
+        unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetFocus() },
+        root
+    );
+    let before = drawn_menu_bar::key_menus_seen();
+    key_alt(&mut driver, 'h');
+    driver.run_for(SETTLE);
+    assert_eq!(
+        drawn_menu_bar::key_menus_seen(),
+        before,
+        "the dialog manager's"
+    );
+    assert!(driver.take_error().is_none());
+}
+
+/// Review round 1: a thousand openings of the bar's menus, ended every way
+/// one ends (an item chosen, Escape, a press outside, a press on its own
+/// title, Alt, the window deactivated), leave no window, GDI or USER
+/// object, hook or timer behind, and the bar out of bar mode each time.
+#[test]
+fn a_thousand_bar_menus_leave_nothing_behind() {
+    use std::time::{Duration, Instant};
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        PostMessageW, SetCursorPos, WA_INACTIVE, WM_ACTIVATE, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN,
+        WM_LBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    };
+    let _serial = serial();
+    let (mut driver, log) = launch(MenuPresentation::Auto, MenuPresentation::Auto);
+    let field = focus(&mut driver, WidgetKind::TextInput);
+    let field = driver.hwnd(field).unwrap();
+    // SAFETY: a plain query.
+    assert_eq!(unsafe { GetFocus() }, field);
+    let root = driver.window_hwnd(W).unwrap();
+    let strip_hwnd = strip(&driver).unwrap();
+    let file = title_at(&driver, "File");
+    let content = area_of(root);
+    let outside = (content.x + content.w - 20, content.y + content.h - 20);
+    let post = |hwnd: HWND, msg: u32, w: usize, l: isize| {
+        // SAFETY: a post to a live window of this thread.
+        unsafe { PostMessageW(Some(hwnd), msg, WPARAM(w), LPARAM(l)) }.unwrap();
+    };
+    let cursor = |(x, y): (i32, i32)| {
+        // SAFETY: a plain cursor call.
+        unsafe { SetCursorPos(x, y) }.unwrap();
+    };
+    // One message at a time: waiting for an idle queue would take minutes.
+    let wait =
+        |driver: &mut Win32TestDriver, what: &str, done: &dyn Fn(&Win32TestDriver) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !done(driver) {
+                assert!(Instant::now() < deadline, "never: {what}");
+                driver.pump(Duration::ZERO);
+            }
+        };
+    let alt = 1 << 29;
+    let round = |driver: &mut Win32TestDriver, times: usize| {
+        for i in 0..times {
+            cursor(outside);
+            super::tests_drawn_menus::post_alt(driver, 'f');
+            wait(driver, "File opens", &|d| shown(d).len() == 1);
+            match i % 6 {
+                0 => post(field, WM_KEYDOWN, VK_RETURN.0.into(), 1),
+                1 => {
+                    post(field, WM_KEYDOWN, VK_ESCAPE.0.into(), 1);
+                    post(field, WM_KEYUP, VK_ESCAPE.0.into(), 1 | (3 << 30));
+                    wait(driver, "back to File", &|d| shown(d).is_empty());
+                    post(field, WM_KEYDOWN, VK_ESCAPE.0.into(), 1);
+                    post(field, WM_KEYUP, VK_ESCAPE.0.into(), 1 | (3 << 30));
+                }
+                2 => {
+                    post(root, WM_LBUTTONDOWN, 1, 0);
+                    post(root, WM_LBUTTONUP, 0, 0);
+                }
+                3 => {
+                    cursor(file);
+                    post(strip_hwnd, WM_LBUTTONDOWN, 1, 0);
+                    post(strip_hwnd, WM_LBUTTONUP, 0, 0);
+                }
+                4 => {
+                    post(field, WM_SYSKEYDOWN, VK_MENU.0.into(), 1 | alt);
+                    post(field, WM_SYSKEYUP, VK_MENU.0.into(), 1 | (3 << 30));
+                }
+                _ => post(root, WM_ACTIVATE, WA_INACTIVE as usize, 0),
+            }
+            wait(
+                driver,
+                &format!("closed and out of bar mode ({})", i % 6),
+                &|d| shown(d).is_empty() && highlighted(d).is_none(),
+            );
+        }
+        driver.run_for(Duration::from_millis(50));
+        driver.take_events();
+    };
+    // What the first ones cache (fonts, the UI Automation library) stays.
+    round(&mut driver, 12);
+    let before = super::tests_drawn_menus::in_use();
+    round(&mut driver, 1000);
+    let after = super::tests_drawn_menus::in_use();
+    assert!(
+        after[0] <= before[0]
+            && after[1] - before[1] <= 10
+            && after[2] - before[2] <= 10
+            && after[3] <= before[3]
+            && after[4] <= before[4],
+        "windows, GDI, USER objects, hooks, timers: {before:?}, then {after:?}"
+    );
+    assert!(!drawn_menu_bar::native_hook_installed());
+    // Every sixth one chose New.
+    let chosen = log.borrow().len();
+    assert_eq!(
+        chosen,
+        12_usize.div_ceil(6) + 1000_usize.div_ceil(6),
+        "{:?}",
+        &log.borrow()[..chosen.min(3)]
+    );
+    assert!(log.borrow().iter().all(|w| w == "new"));
+    assert!(driver.take_error().is_none());
+}
+
 /// Alt and a letter, through real input.
 fn key_alt(driver: &mut Win32TestDriver, c: char) {
     use super::tests_drawn_menus::key_event;
@@ -442,6 +575,107 @@ fn key_alt(driver: &mut Win32TestDriver, c: char) {
     letter(driver, c);
     key_event(VK_MENU, true);
     driver.run_for(SETTLE);
+}
+
+/// Review round 1, minor 7: a window with room to grow opens with its
+/// content the size it asked for: the same with a drawn bar, with a native
+/// one and with none.
+#[test]
+fn a_window_opens_with_its_content_the_size_it_asked_for() {
+    let _serial = serial();
+    let mut sizes = Vec::new();
+    for of_bar in [
+        None,
+        Some(MenuPresentation::Drawn),
+        Some(MenuPresentation::Native),
+    ] {
+        let log = Log::default();
+        let app = match of_bar {
+            Some(of_bar) => app(&log, of_bar, MenuPresentation::Auto),
+            None => App::new().window(window(true)),
+        };
+        let driver = start(app);
+        assert_eq!(
+            strip(&driver).is_some(),
+            of_bar == Some(MenuPresentation::Drawn)
+        );
+        let dpi = driver.session().shared.state.borrow().windows[&W.0].dpi;
+        sizes.push((of_bar, content_size(&driver), dpi));
+        drop(driver);
+    }
+    let dpi = 96.0 / sizes[0].2 as f32;
+    let asked = sizes[0].1;
+    for (of_bar, size, _) in &sizes {
+        assert_eq!(*size, asked, "{of_bar:?}: {sizes:?}");
+    }
+    // In DIPs: what the window asked for (480 wide).
+    assert_eq!((asked.0 as f32 * dpi).round(), 480.0, "{sizes:?}");
+}
+
+/// Review round 1, minor 8: the titles are in the window theme's menu text,
+/// as the strip's menus are, and follow a change of it live: wider titles
+/// at twice the size, and those that no longer fit go into "…"; back again
+/// when it changes back.
+#[test]
+fn the_titles_follow_the_themes_text_size() {
+    const TITLES: [&str; 6] = ["File", "Edit", "View", "Insert", "Format", "Help"];
+    let _serial = serial();
+    let big = signal(false);
+    // Not `start`, which sets the app's theme: this test's is its own.
+    let mut driver = Win32TestDriver::new(
+        App::new()
+            .theme(ThemeSource::computed(move || {
+                let mut theme = Theme::fluent();
+                if big.get() {
+                    theme.type_scale.body.size *= 2.0;
+                }
+                theme
+            }))
+            .menu_bar(|| {
+                TITLES.iter().fold(MenuBar::new(), |bar, t| {
+                    bar.menu(Menu::new(*t).item(MenuItem::new("Item", || {})))
+                })
+            })
+            .window(window(false)),
+    )
+    .expect("start the Win32 backend");
+    driver.pump(SETTLE);
+    to_front(&mut driver);
+    let file_width = |d: &Win32TestDriver| {
+        drawn_menu_bar::titles(&d.session().shared, W)
+            .into_iter()
+            .find(|(t, _)| t == "File")
+            .map(|(_, a)| a.w)
+            .unwrap()
+    };
+    // Narrow the window until the titles just fit.
+    let all = drawn_menu_bar::titles(&driver.session().shared, W);
+    let strip_area = area_of(strip(&driver).unwrap());
+    let last = all.last().unwrap().1;
+    let spare = strip_area.x + strip_area.w - (last.x + last.w) - 8;
+    let outer = super::tests::screen_rect(driver.window_hwnd(W).unwrap());
+    set_width(&mut driver, outer.right - outer.left - spare.max(0));
+    assert_eq!(titles(&driver), TITLES, "all fit");
+    let small = file_width(&driver);
+
+    driver.core().handle().setter(&big).set(true);
+    driver.run_for(SETTLE);
+    assert!(
+        file_width(&driver) > small * 3 / 2,
+        "wider: {}",
+        file_width(&driver)
+    );
+    assert_eq!(
+        titles(&driver).last().map(String::as_str),
+        Some("…"),
+        "some in \"…\""
+    );
+
+    driver.core().handle().setter(&big).set(false);
+    driver.run_for(SETTLE);
+    assert_eq!(file_width(&driver), small);
+    assert_eq!(titles(&driver), TITLES, "all fit again");
+    assert!(driver.take_error().is_none());
 }
 
 /// The content keeps its size when the bar comes, goes, or changes between

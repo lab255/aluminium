@@ -2495,7 +2495,7 @@ fn a_thousand_menus_leave_nothing_behind() {
 
 /// Windows, GDI and USER objects of this process and thread, and the hooks
 /// and timers the menus hold.
-fn in_use() -> [i64; 5] {
+pub(super) fn in_use() -> [i64; 5] {
     use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentThreadId};
     use windows::Win32::UI::WindowsAndMessaging::EnumThreadWindows;
     unsafe extern "system" fn count(_: HWND, data: LPARAM) -> windows::core::BOOL {

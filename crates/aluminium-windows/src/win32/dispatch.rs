@@ -480,6 +480,8 @@ fn finish_batch(shared: &Rc<Shared>, touched: &[WindowId]) -> Result<(), AluErro
     super::drawn_alert::refresh(shared, touched);
     // An open menu ends if the batch said so, and follows its theme.
     super::drawn_menu::refresh(shared);
+    // A strip follows its window theme's menu text.
+    super::drawn_menu_bar::refresh_fonts(shared);
     // Every control has its new font by now: those of replaced faces go.
     if shared.state.borrow().fonts.needs_sweep() {
         let used = super::fonts::fonts_in_use();

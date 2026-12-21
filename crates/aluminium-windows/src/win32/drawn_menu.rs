@@ -277,9 +277,9 @@ impl Drop for Popup {
     }
 }
 
-struct Font {
-    font: HFONT,
-    _face: Option<Arc<super::fonts::Installed>>,
+pub(super) struct Font {
+    pub(super) font: HFONT,
+    pub(super) _face: Option<Arc<super::fonts::Installed>>,
 }
 
 impl Drop for Font {
@@ -655,7 +655,8 @@ fn colors(look: &MenuLook, palette: Palette) -> Colors {
     }
 }
 
-fn make_font(shared: &Shared, style: &TypeStyle, dpi: u32) -> Font {
+/// `style` at `dpi`, in the app's registered font when it names one.
+pub(super) fn make_font(shared: &Shared, style: &TypeStyle, dpi: u32) -> Font {
     let (weight, size) = (style.weight.0, style.size);
     match super::fonts::resolve(style.family, weight, style.figures) {
         Some(app) => Font {

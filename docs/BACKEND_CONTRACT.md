@@ -1158,9 +1158,14 @@ A drawn menu bar follows these rules besides:
   order, into a "…" menu at its end, each as a submenu there; Alt and a
   title's letter still opens it. The bar never raises the window's minimum
   width: at the narrowest only "…" is left.
-* **The content keeps its size** when the bar comes, goes, or changes
-  between drawn and native: the window grows or shrinks by the bar's height
-  instead, as it does for a native bar.
+* **The content keeps its size** when the window opens with the bar, and
+  when the bar comes, goes, or changes between drawn and native: the window
+  grows or shrinks by the bar's height instead, as it does for a native bar.
+  A window that cannot grow keeps its frame instead, and its content gives
+  up the bar's height. That is a window at the largest size Windows allows
+  on its screen (its maximum tracking size), such as one that asked for
+  more than the screen holds. A native bar's content gives up the HMENU's
+  height the same way.
 * **The keyboard.** Alt or F10 alone goes to the bar, with its first title
   highlighted, and again leaves it; Escape leaves it too. Leaving, or a
   click elsewhere, gives the keyboard focus back to the control that had

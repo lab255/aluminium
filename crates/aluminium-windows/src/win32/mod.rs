@@ -669,10 +669,14 @@ fn process_message(shared: &Rc<Shared>, msg: &MSG) {
     {
         // SAFETY: msg came from GetMessageW/PeekMessageW on this thread;
         // root is a live top-level window of this session.
-        // Alt and a letter on the window itself (nothing inside it has the
-        // focus) is not the dialog manager's: it would swallow it, and the
-        // window would never see the menu bar's key (`SC_KEYMENU`).
-        let own_menu_key = dialog.is_some_and(|root| msg.hwnd == root && msg.message == WM_SYSCHAR);
+        // Alt and a letter on a window with a menu bar, itself focused
+        // (nothing inside it has the focus), is the bar's, not the dialog
+        // manager's: it would swallow it, and the window would never see
+        // the bar's key (`SC_KEYMENU`). A window with no bar keeps the
+        // dialog manager's handling.
+        let own_menu_key = dialog.is_some_and(|root| {
+            msg.hwnd == root && msg.message == WM_SYSCHAR && chrome::has_menu_bar(root)
+        });
         let handled = !own_menu_key
             && dialog.is_some_and(|root| unsafe { IsDialogMessageW(root, msg) }.as_bool());
         if !handled {
