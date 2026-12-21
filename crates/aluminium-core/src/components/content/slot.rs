@@ -387,23 +387,12 @@ fn unreachable_view() -> View {
     crate::view::Column::new().into()
 }
 
-/// Whether the user operates `el`: a native control, or a surface that
-/// acts as one (it takes clicks or keys).
+/// Whether the user operates `el` (see [`crate::view::is_operated`]).
 fn is_control(el: &Element) -> bool {
-    match el.kind {
-        ElementKind::Button
-        | ElementKind::TextInput
-        | ElementKind::SecureInput
-        | ElementKind::TextArea
-        | ElementKind::Checkbox
-        | ElementKind::Switch
-        | ElementKind::Slider
-        | ElementKind::Select
-        | ElementKind::RadioGroup
-        | ElementKind::NumberInput => true,
-        ElementKind::Surface => el.handlers.on_click.is_some() || el.handlers.on_key_down.is_some(),
-        _ => false,
-    }
+    crate::view::is_operated(
+        el.kind,
+        el.handlers.on_click.is_some() || el.handlers.on_key_down.is_some(),
+    )
 }
 
 /// Whether the scoped view being built is a form: [`gate_enabled`] sets it

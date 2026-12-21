@@ -16,7 +16,7 @@ use crate::runtime::tree::{AppEvent, EventMask, NodeEventKind, NodeId, NodeKind,
 use crate::runtime::{CoreInner, FocusHandle, HostRole};
 use crate::style::Style;
 use crate::theme::{Theme, ThemeScope, ThemeSource};
-use crate::view::{AdoptDefault, AdoptView, Handlers, View, ViewNode};
+use crate::view::{is_native_control, AdoptDefault, AdoptView, Handlers, View, ViewNode};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::mem::{discriminant, Discriminant};
@@ -306,6 +306,8 @@ fn is_host_op(inner: &CoreInner, op: &Op) -> bool {
             composite(id) || style.has_tokens() || inner.composite.style_scopes.contains_key(id)
         }
         Op::Focus { id } | Op::SetText { id, .. } => composite(id),
+        // A surface that takes clicks or keys draws its own state.
+        Op::Listen { id, .. } => may_redim(inner, *id),
         Op::SetProp { id, .. } => {
             inner.composite.defaulted.contains_key(id) || inner.composite.dimmed.contains_key(id)
         }
@@ -464,6 +466,12 @@ pub(crate) fn apply_op(rc: &Rc<RefCell<CoreInner>>, op: Op) -> Result<(), OpErro
             if color && inner.composite.dimmed.remove(&id).is_some() {
                 redim(&mut inner, id);
             }
+            Ok(())
+        }
+        Op::Listen { id, events } => {
+            let mut inner = rc.borrow_mut();
+            inner.tree.apply_client_op(Op::Listen { id, events })?;
+            redim(&mut inner, id);
             Ok(())
         }
         Op::Focus { id } => focus(rc, id),
@@ -1223,9 +1231,9 @@ pub(crate) fn adopt_defaults(rc: &Rc<RefCell<CoreInner>>, adopt: &AdoptView) {
 
 /// Draw the client's own texts in `id`'s subtree in the colour of the
 /// disabled section around each, and give the others their own colour
-/// back. A control's subtree is left alone: it draws its own state.
+/// back.
 fn redim(inner: &mut CoreInner, id: NodeId) {
-    if inner.composite.dimmed.is_empty() && dim_around(inner, id).is_none() {
+    if !may_redim(inner, id) {
         return; // a section further in has seen to its own
     }
     let Ok(key) = inner.tree.key(id) else {
@@ -1234,9 +1242,6 @@ fn redim(inner: &mut CoreInner, id: NodeId) {
     let mut stack = vec![key];
     while let Some(key) = stack.pop() {
         let node = &inner.tree.nodes[key];
-        if is_control(node.kind) {
-            continue;
-        }
         stack.extend(node.children.iter().copied());
         // What a composite rendered follows its own component.
         if node.kind != crate::view::ElementKind::Label || node.id.0 >= NodeId::RESERVED {
@@ -1264,11 +1269,46 @@ fn redim(inner: &mut CoreInner, id: NodeId) {
     }
 }
 
-/// The colour the nearest section around client node `id` draws its text
-/// in now: up through its parents and the composites whose slots hold
+/// Whether [`redim`] of `id` can change anything.
+fn may_redim(inner: &CoreInner, id: NodeId) -> bool {
+    !inner.composite.dimmed.is_empty() || section_dim(inner, id).is_some()
+}
+
+/// The colour client text `id` is drawn in now, over its own: its disabled
+/// section's, unless it is in something the user operates, which draws its
+/// own state.
+fn dim_around(inner: &CoreInner, id: NodeId) -> Option<ColorValue> {
+    let (root, color) = section_dim(inner, id)?;
+    let mut key = inner.tree.key(id).ok()?;
+    loop {
+        let node = &inner.tree.nodes[key];
+        if is_operated_node(inner, node) {
+            return None;
+        }
+        if node.id == root {
+            return Some(color);
+        }
+        key = node.parent?;
+    }
+}
+
+/// [`is_operated`](crate::view::is_operated) for a mounted node: a client's
+/// surface takes input by what the client listens to, a component's by its
+/// handlers.
+fn is_operated_node(inner: &CoreInner, node: &crate::runtime::tree::store::Node) -> bool {
+    let takes_input = node.listen.0 & (EventMask::CLICKED.0 | EventMask::KEY_DOWN.0) != 0
+        || node
+            .widget
+            .and_then(|w| inner.handlers.get(&w))
+            .is_some_and(|h| h.on_click.is_some() || h.on_key_down.is_some());
+    crate::view::is_operated(node.kind, takes_input)
+}
+
+/// The row that adopted what holds client node `id`, and the colour its
+/// section draws text in while it is disabled: up through its parents and the composites whose slots hold
 /// them, to the row that adopted it. A form (or a part of one) on the way
 /// ends the search: its text is its own.
-fn dim_around(inner: &CoreInner, id: NodeId) -> Option<ColorValue> {
+fn section_dim(inner: &CoreInner, id: NodeId) -> Option<(NodeId, ColorValue)> {
     let mut key = inner.tree.key(id).ok()?;
     loop {
         let node = &inner.tree.nodes[key];
@@ -1278,7 +1318,7 @@ fn dim_around(inner: &CoreInner, id: NodeId) -> Option<ColorValue> {
             .get(&node.id)
             .and_then(|a| a.dim.as_ref())
         {
-            return dim.get();
+            return dim.get().map(|color| (node.id, color));
         }
         let form_part = inner.composite.composites.get(&node.id).is_some_and(|c| {
             matches!(
@@ -1423,28 +1463,10 @@ fn set_default(inner: &mut CoreInner, key: LKey, prop: Prop) {
     inner.tree.set_prop(key, prop);
 }
 
-/// Whether a node of `kind` is a control a field labels.
-fn is_control(kind: crate::view::ElementKind) -> bool {
-    use crate::view::ElementKind as K;
-    matches!(
-        kind,
-        K::Button
-            | K::TextInput
-            | K::SecureInput
-            | K::TextArea
-            | K::Checkbox
-            | K::Switch
-            | K::Slider
-            | K::Select
-            | K::RadioGroup
-            | K::NumberInput
-    )
-}
-
 /// The first control in `key`'s subtree, in document order.
 fn first_control(inner: &CoreInner, key: LKey) -> Option<LKey> {
     let node = &inner.tree.nodes[key];
-    if is_control(node.kind) {
+    if is_native_control(node.kind) {
         return Some(key);
     }
     node.children
@@ -1459,7 +1481,7 @@ fn sized_controls(inner: &CoreInner, key: LKey) -> Vec<LKey> {
     let mut stack = vec![key];
     while let Some(key) = stack.pop() {
         let node = &inner.tree.nodes[key];
-        if is_control(node.kind) && !matches!(node.kind, K::TextArea) {
+        if is_native_control(node.kind) && !matches!(node.kind, K::TextArea) {
             out.push(key);
         }
         stack.extend(node.children.iter().copied());

@@ -2520,3 +2520,158 @@ fn a_disabled_rows_dimming_stops_at_a_clients_nested_form() {
         assert!(shown(&ui, "nested").is_some(), "in a stack: {in_stack}");
     }
 }
+
+/// A disabled row leaves the text of whatever the user operates its own
+/// colour, and dims the rest, alike in what a builder made and in what a
+/// client did with ops.
+#[test]
+fn both_walks_agree_on_what_draws_its_own_disabled_text() {
+    use crate::components::LabeledContent;
+    use crate::protocol::{ColorValue, Rgba};
+    use crate::{Checkbox, Column, Prop, Row, Scroll, Surface, Switch, Text, View};
+    const OWN: Rgba = Rgba::rgb(9, 8, 7);
+    fn own() -> Text {
+        Text::new("own").color(OWN)
+    }
+    type Case = (&'static str, NodeKind, EventMask, fn() -> View, bool);
+    let cases: [Case; 9] = [
+        (
+            "column",
+            NodeKind::Column,
+            EventMask::NONE,
+            || Column::new().child(own()).into(),
+            true,
+        ),
+        (
+            "row",
+            NodeKind::Row,
+            EventMask::NONE,
+            || Row::new().child(own()).into(),
+            true,
+        ),
+        (
+            "scroll",
+            NodeKind::Scroll,
+            EventMask::NONE,
+            || Scroll::new(own()).into(),
+            true,
+        ),
+        (
+            "surface",
+            NodeKind::Surface,
+            EventMask::NONE,
+            || Surface::new().child(own()).into(),
+            true,
+        ),
+        (
+            "hovered surface",
+            NodeKind::Surface,
+            EventMask::HOVER,
+            || Surface::new().on_hover(|_| {}).child(own()).into(),
+            true,
+        ),
+        (
+            "clicked surface",
+            NodeKind::Surface,
+            EventMask::CLICKED,
+            || Surface::new().on_click(|| {}).child(own()).into(),
+            false,
+        ),
+        (
+            "surface with keys",
+            NodeKind::Surface,
+            EventMask::KEY_DOWN,
+            || Surface::new().on_key_down(|_, _| {}).child(own()).into(),
+            false,
+        ),
+        // Leaves: their own text, beside a text that dims.
+        (
+            "checkbox",
+            NodeKind::Checkbox,
+            EventMask::NONE,
+            || {
+                Column::new()
+                    .child(Checkbox::new("title"))
+                    .child(own())
+                    .into()
+            },
+            true,
+        ),
+        (
+            "switch",
+            NodeKind::Switch,
+            EventMask::NONE,
+            || Column::new().child(Switch::new()).child(own()).into(),
+            true,
+        ),
+    ];
+    let shown = |ui: &HeadlessUi| ui.widget(ui.find_by_text("own").unwrap()).text_color;
+    for (name, kind, events, build, dims) in cases {
+        let built = HeadlessUi::new(App::new().window(Window::new("t", move || {
+            Form::new()
+                .section(
+                    Section::untitled()
+                        .enabled(false)
+                        .row(LabeledContent::new("Row", build)),
+                )
+                .into()
+        })));
+        // The same as ops, the listener set before and after.
+        for listen_late in [false, true] {
+            let leaf = matches!(kind, NodeKind::Checkbox | NodeKind::Switch);
+            let mut ops = vec![
+                create(1, "Section"),
+                prop(1, "enabled", Value::Bool(false)),
+                create(2, "LabeledContent"),
+                prop(2, "label", text("Row")),
+                primitive(3, if leaf { NodeKind::Column } else { kind }),
+            ];
+            if leaf {
+                ops.extend([primitive(5, kind), insert(3, 5)]);
+            }
+            ops.extend(label(4, "own"));
+            ops.push(Op::SetProp {
+                id: NodeId(4),
+                prop: Prop::TextColor(Some(ColorValue::Rgba(OWN))),
+            });
+            let listen = Op::Listen {
+                id: NodeId(3),
+                events,
+            };
+            ops.extend([insert(3, 4), slot(2, "content", 3), slot(1, "rows", 2)]);
+            if !listen_late {
+                ops.insert(5, listen.clone());
+            }
+            ops.push(open(1));
+            let mut ui = client(&ops);
+            if listen_late {
+                ui.core().apply_ops(&[listen]).unwrap();
+                ui.flush();
+            }
+            let what = format!("{name}, listening late {listen_late}");
+            assert_eq!(shown(&ui) != Some(OWN), dims, "{what}: the client's");
+            assert_eq!(shown(&built) != Some(OWN), dims, "{what}: the builder's");
+            // A text put into it while disabled is no different.
+            ui.core()
+                .apply_ops(&[label(6, "late"), vec![insert(3, 6)]].concat())
+                .unwrap();
+            ui.flush();
+            let late = ui.widget(ui.find_by_text("late").unwrap()).text_color;
+            assert_eq!(late.is_some(), dims, "{what}: inserted");
+            // Listening to nothing, a surface is only a container.
+            ui.core()
+                .apply_ops(&[Op::Listen {
+                    id: NodeId(3),
+                    events: EventMask::NONE,
+                }])
+                .unwrap();
+            ui.flush();
+            assert_ne!(shown(&ui), Some(OWN), "{what}: no listener");
+            ui.core()
+                .apply_ops(&[prop(1, "enabled", Value::Bool(true))])
+                .unwrap();
+            ui.flush();
+            assert_eq!(shown(&ui), Some(OWN), "{what}: enabled");
+        }
+    }
+}
