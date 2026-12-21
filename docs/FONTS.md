@@ -57,17 +57,19 @@ App::new()
   `FontError::Unsupported`, and so are bitmap-only fonts (Apple's, with a
   `bhed` table and no outlines, such as NISC18030), which nothing here can
   measure.
+* The character map read is the one the platforms read: of the `cmap`
+  records, the first in the order HarfBuzz, Core Text and FreeType share
+  (full Unicode first: (3, 10), (0, 6), (0, 4); then the BMP: (3, 1),
+  (0, 3), (0, 2), (0, 1), (0, 0)), and never another in its place. It must
+  be format 12 or format 4; another format (LastResort's format 13) is
+  `FontError::Unsupported`.
 * A format 4 `cmap` whose segments overlap (a segment beginning inside the
-  one before, as some real fonts have) is read differently by the
-  platforms: Core Text and FreeType take the first segment for a code
-  point, HarfBuzz (GTK) another. So text never depends on which: another
-  Unicode subtable (format 12, or a format 4 without overlaps) is used
-  instead if the font has one; else the overlapping one is used only if
-  every segment covering a code point maps it to the same glyph, and the
-  font is refused as `FontError::Unsupported`, naming the first code point
-  that is not, if any is (Druk Wide Medium Italic: U+0394). Segments out of
-  order by their ends, or reaching outside their subtable, are
-  `Malformed`.
+  one before, as some real fonts have) is `FontError::Unsupported`, naming
+  the first code point two segments cover: the platforms read overlaps
+  differently (Core Text and FreeType take the first segment, HarfBuzz
+  another; Druk Wide Medium Italic's U+0394 is a different glyph on each),
+  so text in it would lay out differently on each. Segments out of order by
+  their ends, or reaching outside their subtable, are `Malformed`.
 
 `FontRegistration` sets the rest: `FontRegistration::new(family,
 source).figures(Figures::Tabular)` marks a face as having tabular digits
