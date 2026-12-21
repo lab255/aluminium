@@ -130,7 +130,20 @@ pub const ROLES: &[RoleRow] = &[
     RoleRow::new("split-group", "AXSplitGroup", "Pane", "GROUP"),
     RoleRow::new("web-area", "AXWebArea", "Document", "DOCUMENT"),
     RoleRow::new("log", "AXTextArea (read-only)", "Document", "LOG"),
+    // Compared as a group and a button: see `PLATFORM_ROLES`.
+    RoleRow::new("calendar", "AXGroup", "Group", "GROUP"),
+    RoleRow::new("cell", "AXButton", "Button", "BUTTON"),
 ];
+
+/// Core roles no platform has an element for, with the role every backend
+/// gives them. The headless reference names the first; a comparison reads
+/// it as the second, which is what a screen reader hears.
+///
+/// * `calendar`: a drawn calendar is a named group. Only GTK has a calendar
+///   widget, and AT-SPI's calendar role is that widget's.
+/// * `cell` in a calendar: a day. The platforms' cells belong to a table's
+///   rows; a day is pressed, as a button is. A table's cell is a cell.
+pub const PLATFORM_ROLES: &[(&str, &str)] = &[("calendar", "group"), ("cell", "button")];
 
 /// One row of [`ROLES`].
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -312,6 +325,7 @@ impl A11yTree {
                 &window.children,
                 &expected.children,
                 options,
+                false,
                 &mut out,
             );
         }
@@ -411,10 +425,19 @@ fn render_node(node: &A11yNode, depth: usize, out: &mut String) {
     }
 }
 
-fn label(node: &A11yNode) -> String {
+/// The role a platform shows for `node`'s ([`PLATFORM_ROLES`]), in a
+/// calendar or not.
+fn shown(node: &A11yNode, calendar: bool) -> &str {
+    PLATFORM_ROLES
+        .iter()
+        .find(|(core, _)| *core == node.role && (calendar || *core != "cell"))
+        .map_or(&node.role, |(_, shown)| shown)
+}
+
+fn label(node: &A11yNode, calendar: bool) -> String {
     match &node.name {
-        Some(name) => format!("{} {name:?}", node.role),
-        None => node.role.clone(),
+        Some(name) => format!("{} {name:?}", shown(node, calendar)),
+        None => shown(node, calendar).to_string(),
     }
 }
 
@@ -423,11 +446,16 @@ fn diff_children(
     found: &[A11yNode],
     expected: &[A11yNode],
     options: A11yCompare,
+    calendar: bool,
     out: &mut Vec<String>,
 ) {
-    let shape = |nodes: &[A11yNode]| -> Vec<String> { nodes.iter().map(label).collect() };
+    let shape =
+        |nodes: &[A11yNode]| -> Vec<String> { nodes.iter().map(|n| label(n, calendar)).collect() };
     let roles = |nodes: &[A11yNode]| -> Vec<String> {
-        nodes.iter().map(|n| n.role.clone()).collect::<Vec<_>>()
+        nodes
+            .iter()
+            .map(|n| shown(n, calendar).to_string())
+            .collect()
     };
     // The same widgets in another order is an order problem, not a
     // rename at each position.
@@ -445,7 +473,7 @@ fn diff_children(
         return;
     }
     for (index, (node, want)) in found.iter().zip(expected).enumerate() {
-        let here = format!("{path} > {} #{index}", label(want));
+        let here = format!("{path} > {} #{index}", label(want, calendar));
         if node.name != want.name {
             out.push(format!(
                 "{here}: name is {:?}, expected {:?}",
@@ -479,7 +507,8 @@ fn diff_children(
                 need.join(" ")
             ));
         }
-        diff_children(&here, &node.children, &want.children, options, out);
+        let inside = calendar || want.role == "calendar";
+        diff_children(&here, &node.children, &want.children, options, inside, out);
     }
 }
 
@@ -633,6 +662,34 @@ mod tests {
         ] {
             assert!(A11yTree::parse(bad).is_err(), "{bad:?} parsed");
         }
+    }
+
+    #[test]
+    fn a_drawn_calendar_reads_as_the_platforms_show_it() {
+        let parse = |s: &str| A11yTree::parse(s).unwrap();
+        let core = parse("window \"w\"\n  calendar \"May\"\n    cell \"1 May\"\n");
+        let native = parse("window \"w\"\n  group \"May\"\n    button \"1 May\"\n");
+        assert_eq!(
+            native.diff(&core, A11yCompare::default()),
+            Vec::<String>::new()
+        );
+    }
+
+    /// A cell outside a calendar (a table's, W6-C) is a cell to every
+    /// platform: only a calendar's day reads as a button.
+    #[test]
+    fn a_cell_outside_a_calendar_is_not_a_button() {
+        let parse = |s: &str| A11yTree::parse(s).unwrap();
+        let core = parse("window \"w\"\n  group \"T\"\n    cell \"1\"\n");
+        let native = parse("window \"w\"\n  group \"T\"\n    button \"1\"\n");
+        assert_ne!(
+            native.diff(&core, A11yCompare::default()),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            core.diff(&core, A11yCompare::default()),
+            Vec::<String>::new()
+        );
     }
 
     #[test]

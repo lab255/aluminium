@@ -79,6 +79,7 @@
 //! cursor and selection, say) can be drawn the same way by app code.
 
 mod button;
+pub(crate) mod date;
 mod dispatch;
 mod field;
 pub mod glyphs;
@@ -98,6 +99,11 @@ mod tests_c;
 mod tests_text;
 
 pub use button::ButtonProps;
+pub(crate) use date::Patterns;
+pub use date::{
+    CalendarNames, CalendarWords, DateCommit, DatePicker, DatePickerProps, DatePickerStyle,
+    DateTimePicker, DisabledDays, TimePicker,
+};
 pub(crate) use dispatch::dispatch;
 pub(crate) use field::FieldInvalid;
 pub use field::{SearchField, SearchFieldProps};
@@ -135,12 +141,19 @@ pub enum ControlKind {
     /// A search field. No native kind: always themed chrome around a
     /// native editor.
     SearchField,
+    /// A date, time or date and time picker: a field with a pop-up
+    /// calendar, or a month in the page. Always themed until backends
+    /// have native ones (W6-K3).
+    DatePicker,
 }
 
 impl ControlKind {
     /// Whether the protocol has a native widget for this kind.
     pub const fn has_native(self) -> bool {
-        !matches!(self, ControlKind::Segmented | ControlKind::SearchField)
+        !matches!(
+            self,
+            ControlKind::Segmented | ControlKind::SearchField | ControlKind::DatePicker
+        )
     }
 
     /// Whether `Auto` draws this kind themed on a backend whose native

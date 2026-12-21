@@ -2,14 +2,16 @@
 //! themed composition, as the theme in scope picks (`crate::controls`).
 
 use super::{control_size, pick, CONTROL_SIZE};
+use crate::controls::date::{self, DateCommit, DatePickerProps, DatePickerStyle, DisabledDays};
 use crate::controls::{SearchField, Segmented};
-use crate::protocol::{ButtonRole, ButtonStyle};
+use crate::metrics::Weekday;
+use crate::protocol::{ButtonRole, ButtonStyle, DateParts, DateTime};
 use crate::theme::ControlStyle;
 use crate::tree::composite::{Composite, CompositeSpec, PropDefault, PropSpec, PropType};
 use crate::tree::NodeEventKind;
 use crate::view::{
-    Button, Checkbox, Divider, NumberInput, ProgressBar, RadioGroup, SecureInput, Select, Slider,
-    Switch, TextInput, View,
+    Button, Checkbox, Divider, NumberInput, ProgressBar, RadioGroup, Reactive, SecureInput, Select,
+    Slider, Switch, TextInput, View,
 };
 
 const TIERS: &[&str] = &["Auto", "Native", "Themed"];
@@ -386,3 +388,244 @@ pub(crate) static DIVIDER: CompositeSpec = CompositeSpec::new("Divider", "view::
 })
 .doc("A separator line.")
 .props(&[TIER]);
+
+// --- Pickers ------------------------------------------------------------------
+
+const WEEKDAYS: &[&str] = &[
+    "Automatic",
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+    "Sunday",
+];
+
+/// The day of the week `name` names; none for `Automatic`.
+fn weekday(name: &str) -> Option<Weekday> {
+    let at = WEEKDAYS.iter().position(|n| *n == name)?;
+    Weekday::ALL.get(at.checked_sub(1)?).copied()
+}
+
+/// An ISO 8601 text of `parts` as a date and time; `last` is the end of a
+/// day whose time it leaves out.
+fn parse_date(parts: DateParts, text: &str, last: bool) -> Option<DateTime> {
+    let at = |date, time| DateTime::new(date, time);
+    let day = |text: &str| {
+        let time = if last { "23:59:59" } else { "00:00:00" };
+        Some(at(text.parse().ok()?, time.parse().ok()?))
+    };
+    match parts {
+        DateParts::Date => day(text),
+        DateParts::Time => Some(at(DateTime::UNIX_EPOCH.date, text.parse().ok()?)),
+        _ => text.parse().ok().or_else(|| day(text)),
+    }
+}
+
+/// `at`'s parts as ISO 8601 text.
+fn write_date(parts: DateParts, at: DateTime) -> String {
+    match parts {
+        DateParts::Date => at.date.to_string(),
+        DateParts::Time => at.time.to_string(),
+        _ => at.to_string(),
+    }
+}
+
+fn picker(c: &Composite, parts: DateParts) -> View {
+    // Unset, and as the user clears it: the empty text.
+    let value = c.bound::<Option<String>>("value");
+    let mut p = DatePickerProps::new(parts, move || {
+        value.with(|v| parse_date(parts, v.as_deref()?, false))
+    });
+    let limit = |name, last| {
+        let text = c.opt_text(name);
+        Reactive::Static(text.and_then(|t| parse_date(parts, &t, last)))
+    };
+    p.min = limit("min", false);
+    p.max = limit("max", true);
+    p.commit = pick(
+        c,
+        "commit",
+        &[
+            ("OnChange", DateCommit::OnChange),
+            ("OnEnd", DateCommit::OnEnd),
+        ],
+    );
+    if !matches!(parts, DateParts::Date) {
+        p.seconds = c.flag("seconds");
+    }
+    if !matches!(parts, DateParts::Time) {
+        p.style = pick(
+            c,
+            "pickerStyle",
+            &[
+                ("Automatic", DatePickerStyle::Automatic),
+                ("Field", DatePickerStyle::Field),
+                ("Calendar", DatePickerStyle::Calendar),
+            ],
+        );
+        let days = c.texts("disabledWeekdays");
+        let dates = c.texts("disabledDates");
+        p.disabled_days = Reactive::Static(DisabledDays::AnyOf(vec![
+            DisabledDays::Weekdays(days.iter().filter_map(|d| weekday(d)).collect()),
+            DisabledDays::Dates(dates.iter().filter_map(|d| d.parse().ok()).collect()),
+        ]));
+        p.first_weekday = weekday(&c.choice("firstWeekday"));
+        p.closes_on_choice = match c.choice("closesOnChoice").as_str() {
+            "Yes" => Some(true),
+            "No" => Some(false),
+            _ => None,
+        };
+        p.week_numbers = c.flag("weekNumbers");
+    }
+    if matches!(parts, DateParts::Date) {
+        p.optional = c.flag("optional");
+        p.empty_label = c.opt_text("emptyLabel").map(Reactive::Static);
+    }
+    p.enabled = Reactive::Static(c.flag("enabled"));
+    p.size = control_size(c).unwrap_or_default();
+    p.control_style = tier(c);
+    let changed = c.emitter_with(NodeEventKind::DateChanged);
+    let cleared = c.emitter_with(text_changed);
+    date::from_props(p, c.opt_text("a11yLabel"), c.focus(), move |at| {
+        value.set(at.map(|at| write_date(parts, at)));
+        match at {
+            Some(at) => changed(at),
+            None => cleared(String::new()),
+        }
+    })
+}
+
+const MIN_DATE: PropSpec = PropSpec::opt_text(
+    "min",
+    "The first value the user may choose, as `value` is written.",
+);
+const MAX_DATE: PropSpec = PropSpec::opt_text(
+    "max",
+    "The last value the user may choose, as `value` is written.",
+);
+const PICKER_STYLE: PropSpec = PropSpec::choice(
+    "pickerStyle",
+    &["Automatic", "Field", "Calendar"],
+    "Automatic",
+    "A field with a pop-up calendar, or a month in the page.",
+);
+const DISABLED_WEEKDAYS: PropSpec = PropSpec::new(
+    "disabledWeekdays",
+    PropType::TextList,
+    PropDefault::Null,
+    "Days of every week that cannot be chosen, by their English names (`Saturday`).",
+);
+const DISABLED_DATES: PropSpec = PropSpec::new(
+    "disabledDates",
+    PropType::TextList,
+    PropDefault::Null,
+    "Days that cannot be chosen, as `YYYY-MM-DD`.",
+);
+const FIRST_WEEKDAY: PropSpec = PropSpec::choice(
+    "firstWeekday",
+    WEEKDAYS,
+    "Automatic",
+    "The first day of the week; the user's own when Automatic.",
+);
+const COMMIT: PropSpec = PropSpec::choice(
+    "commit",
+    &["OnChange", "OnEnd"],
+    "OnChange",
+    "Report each valid change, or only when the user leaves the picker, presses Return or closes the calendar.",
+);
+const CLOSES_ON_CHOICE: PropSpec = PropSpec::choice(
+    "closesOnChoice",
+    &["Automatic", "Yes", "No"],
+    "Automatic",
+    "Whether choosing a day closes the pop-up calendar; Automatic closes it unless there is a time to set.",
+);
+const WEEK_NUMBERS: PropSpec = PropSpec::flag(
+    "weekNumbers",
+    false,
+    "Show each week's ISO 8601 number in the calendar.",
+);
+const SECONDS: PropSpec = PropSpec::flag("seconds", false, "Show and edit the seconds.");
+
+pub(crate) static DATE_PICKER: CompositeSpec =
+    CompositeSpec::new("DatePicker", "controls::date::DatePicker", |c| {
+        picker(c, DateParts::Date)
+    })
+    .doc("A date picker. Reports `DateChanged`, and `TextChanged` with an empty text when the user clears an optional one.")
+    .props(&[
+        PropSpec::opt_text(
+            "value",
+            "The date, as `YYYY-MM-DD`; the user's changes write it back. Unset, an optional picker is empty and any other shows today.",
+        )
+        .bound(),
+        PropSpec::flag("optional", false, "Whether the user can clear it."),
+        PropSpec::opt_text(
+            "emptyLabel",
+            "The title of an empty optional picker (\"No date\", translated, when unset).",
+        ),
+        MIN_DATE,
+        MAX_DATE,
+        DISABLED_WEEKDAYS,
+        DISABLED_DATES,
+        PICKER_STYLE,
+        FIRST_WEEKDAY,
+        COMMIT,
+        CLOSES_ON_CHOICE,
+        WEEK_NUMBERS,
+        ENABLED,
+        CONTROL_SIZE,
+        A11Y_LABEL,
+        TIER,
+    ])
+    .events(&["DateChanged", "TextChanged"]);
+
+pub(crate) static TIME_PICKER: CompositeSpec =
+    CompositeSpec::new("TimePicker", "controls::date::TimePicker", |c| {
+        picker(c, DateParts::Time)
+    })
+    .doc("A time picker. Reports `DateChanged`, whose date means nothing.")
+    .props(&[
+        PropSpec::opt_text(
+            "value",
+            "The time, as `HH:MM` or `HH:MM:SS`; the user's changes write it back. Unset, it shows the time now.",
+        )
+        .bound(),
+        MIN_DATE,
+        MAX_DATE,
+        SECONDS,
+        COMMIT,
+        ENABLED,
+        CONTROL_SIZE,
+        A11Y_LABEL,
+        TIER,
+    ])
+    .events(&["DateChanged"]);
+
+pub(crate) static DATE_TIME_PICKER: CompositeSpec =
+    CompositeSpec::new("DateTimePicker", "controls::date::DateTimePicker", |c| {
+        picker(c, DateParts::DateAndTime)
+    })
+    .doc("A date and time picker, without a time zone. Reports `DateChanged`.")
+    .props(&[
+        PropSpec::opt_text(
+            "value",
+            "The date and time, as `YYYY-MM-DDTHH:MM`; the user's changes write it back. Unset, it shows the time now.",
+        )
+        .bound(),
+        MIN_DATE,
+        MAX_DATE,
+        SECONDS,
+        DISABLED_WEEKDAYS,
+        DISABLED_DATES,
+        PICKER_STYLE,
+        FIRST_WEEKDAY,
+        COMMIT,
+        CLOSES_ON_CHOICE,
+        WEEK_NUMBERS,
+        ENABLED,
+        CONTROL_SIZE,
+        A11Y_LABEL,
+        TIER,
+    ])
+    .events(&["DateChanged"]);

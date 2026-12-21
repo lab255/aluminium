@@ -251,7 +251,7 @@ impl FakeWidget {
 
     /// Whether this is a presentational surface: an explicit
     /// [`AccessibilityRole::Group`] with no accessibility metadata (name,
-    /// help or test identifier) and nothing the user can do with it (not
+    /// value, help or test identifier) and nothing the user can do with it (not
     /// clickable, focusable or reporting pointer events). Assistive
     /// technology skips it and sees its content in its place.
     pub fn is_presentational(&self) -> bool {
@@ -260,6 +260,7 @@ impl FakeWidget {
             && self.a11y_label.is_none()
             && self.a11y_help.is_none()
             && self.a11y_identifier.is_none()
+            && self.text.is_empty()
             && !self.clickable
             && !self.focusable
             && self.pointer_events.is_empty()
@@ -1783,6 +1784,24 @@ impl HeadlessUi {
         !self.timers.is_empty()
     }
 
+    /// Whether any timer that keeps the app from being idle is running:
+    /// every timer but background ones
+    /// ([`IntervalHandle::set_background`](crate::timer::IntervalHandle::set_background)).
+    pub fn has_foreground_timers(&self) -> bool {
+        self.timers
+            .keys()
+            .any(|&id| !self.core.is_background_timer(id))
+    }
+
+    /// [`HeadlessUi::next_timer_due`], for foreground timers only.
+    fn next_foreground_due(&self) -> Option<u64> {
+        self.timers
+            .iter()
+            .filter(|(&id, _)| !self.core.is_background_timer(id))
+            .map(|(_, (period, elapsed))| period.saturating_sub(*elapsed).max(1))
+            .min()
+    }
+
     /// Milliseconds of the headless clock until the next timer fires, or
     /// `None` with no timer running.
     pub fn next_timer_due(&self) -> Option<u64> {
@@ -1793,7 +1812,9 @@ impl HeadlessUi {
     }
 
     /// Run the app until it is idle: no posted work waiting and no timer
-    /// running. Posted work runs first; then the headless clock jumps to
+    /// running but background ones
+    /// ([`IntervalHandle::set_background`](crate::timer::IntervalHandle::set_background)),
+    /// which keep ticking as the clock passes them. Posted work runs first; then the headless clock jumps to
     /// the next timer, fires it, and so on. Returns the clock time that
     /// passed, which is exact: the time the last scheduled work needed, not
     /// a guess from the UI looking quiet. Stops early, `Ok`, when the app
@@ -1828,7 +1849,7 @@ impl HeadlessUi {
                 continue;
             }
             drains = 0;
-            let Some(due) = self.next_timer_due() else {
+            let Some(due) = self.next_foreground_due() else {
                 return Ok(Duration::from_millis(elapsed));
             };
             let remaining = max_ms - elapsed;
@@ -1839,7 +1860,10 @@ impl HeadlessUi {
                 return Err(format!(
                     "{} timer(s) still running after {max_ms} ms of headless clock time; \
                      on screen: {:?}",
-                    self.timers.len(),
+                    self.timers
+                        .keys()
+                        .filter(|&&id| !self.core.is_background_timer(id))
+                        .count(),
                     self.texts()
                 ));
             }
@@ -2597,6 +2621,10 @@ impl HeadlessUi {
                 }
                 WidgetKind::Checkbox | WidgetKind::Switch if w.checked => {
                     let _ = write!(out, " checked");
+                }
+                // A group's value in words (`Prop::Text`).
+                WidgetKind::Surface if !w.text.is_empty() => {
+                    let _ = write!(out, " value={:?}", w.text);
                 }
                 WidgetKind::Select | WidgetKind::RadioGroup => {
                     let item = w.items.get(w.selected).map_or("", String::as_str);

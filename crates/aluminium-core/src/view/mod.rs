@@ -302,7 +302,7 @@ pub use containers::{Column, Row, Scroll, Spacer, Surface};
 pub use dynamic::{list, list_keyed, list_keyed_with, show, Dyn};
 pub(crate) use element::{
     DynProp, DynView, Element, ElementBuilder, ElementKind, Handlers, Interaction, KeyedDriver,
-    KeyedView, Restyle, ScopedView,
+    KeyedView, Restyle, ScopedControl, ScopedView,
 };
 pub use icons::{fallback_path, icon, IconView};
 pub use inputs::{Button, NumberInput, SecureInput, Slider, TextArea, TextInput};

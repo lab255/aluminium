@@ -187,6 +187,9 @@ mod imp {
         pub(super) exact_size: Cell<Option<(f32, f32)>>,
         /// What the `surface.press` action does (a clickable surface).
         pub(super) on_press: RefCell<Option<std::rc::Rc<dyn Fn()>>>,
+        /// Disabled while it stays sensitive, to keep the keyboard (a
+        /// focusable surface: a calendar's day the arrows reach).
+        pub(super) disabled: Cell<bool>,
     }
 
     #[glib::object_subclass]
@@ -453,6 +456,18 @@ glib::wrapper! {
     pub struct Canvas(ObjectSubclass<imp::Canvas>)
         @extends gtk4::Widget,
         @implements gtk4::Accessible, gtk4::Buildable, gtk4::ConstraintTarget;
+}
+
+impl Canvas {
+    /// Mark the canvas disabled to assistive technology, whatever its
+    /// sensitivity ([`super::a11y::sync_disabled`]).
+    pub(crate) fn set_disabled(&self, disabled: bool) {
+        self.imp().disabled.set(disabled);
+    }
+
+    pub(crate) fn is_disabled(&self) -> bool {
+        self.imp().disabled.get()
+    }
 }
 
 /// Subclasses of [`Canvas`] (only [`RangeCanvas`]): nothing to override.

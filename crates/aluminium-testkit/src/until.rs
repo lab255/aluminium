@@ -111,14 +111,15 @@ pub fn run_until(
 }
 
 /// Run `ui` until it is idle, for at most `timeout` of wall time: no posted
-/// work waiting ([`UiCore::has_posted_work`]), no timer running
-/// ([`HeadlessUi::has_timers`]), and nothing posted for [`QUIET`].
+/// work waiting ([`UiCore::has_posted_work`]), no timer running but
+/// background ones ([`HeadlessUi::has_foreground_timers`]), and nothing
+/// posted for [`QUIET`].
 ///
 /// Posted work and timers run exactly, through the core's
 /// [`HeadlessUi::run_until_idle`]: the headless clock jumps to each timer
 /// as it falls due ([`HeadlessUi::next_timer_due`]), so a timeout finishes
-/// at once however long it is, and an interval that is still running is
-/// never idle, whether or not it changes anything on screen. The quiet
+/// at once however long it is, and an interval that is still running (and
+/// not background) is never idle, whether or not it changes anything on screen. The quiet
 /// period is for work no check can see: a worker thread still computing
 /// posts when it is done, which starts the run again. A worker that takes
 /// longer than [`QUIET`] to post is not waited for: wait for its result
@@ -137,7 +138,7 @@ pub fn run_until_idle(ui: &mut HeadlessUi, timeout: Duration) -> Result<(), Stri
     let deadline = started + timeout;
     let mut since = started;
     loop {
-        let busy = ui.core().has_posted_work() || ui.has_timers();
+        let busy = ui.core().has_posted_work() || ui.has_foreground_timers();
         ui.run_until_idle(timeout)
             .map_err(|e| format!("not idle: {e}"))?;
         let now = Instant::now();
@@ -299,6 +300,23 @@ mod tests {
         assert!(ui.has_timers());
         let result = run_until_idle(&mut ui, Duration::from_millis(150));
         assert!(result.is_err(), "{result:?}");
+    }
+
+    /// A background interval (housekeeping such as a calendar's midnight
+    /// refresh) does not keep an app's tests from going idle.
+    #[test]
+    fn a_background_interval_is_idle() {
+        let app = App::new().window(Window::new("w", || {
+            let housekeeping = interval(1000, || {});
+            housekeeping.set_background(true);
+            housekeeping.detach();
+            Text::new("static").into()
+        }));
+        let mut ui = HeadlessUi::new(app);
+        assert!(ui.has_timers());
+        assert!(!ui.has_foreground_timers());
+        run_until_idle(&mut ui, Duration::from_secs(2)).unwrap();
+        assert!(ui.has_timers(), "still ticking");
     }
 
     /// A timer runs on the headless clock: a one-minute interval that

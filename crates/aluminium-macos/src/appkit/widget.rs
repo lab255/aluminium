@@ -627,6 +627,12 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
     }
     match prop {
         Prop::Enabled(enabled) => apply_enabled(entry, enabled),
+        // A surface's text is its value to assistive technology.
+        Prop::Text(text) if matches!(entry.widget, NativeWidget::Surface(_)) => {
+            if let NativeWidget::Surface(view) = &entry.widget {
+                view.set_value_text(text);
+            }
+        }
         // Hiding a view hides everything parented to it (a surface's or
         // scroll's content) and keeps all native state. Focus leaving a
         // hidden widget is reported after the batch (`Shared::sync_focus`).

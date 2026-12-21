@@ -100,6 +100,9 @@ pub(crate) struct Handlers {
     pub on_load_failed: Option<Rc<dyn Fn(crate::protocol::WebViewFailure)>>,
     pub on_navigated: Option<Rc<dyn Fn(String)>>,
     pub on_title_changed: Option<Rc<dyn Fn(String)>>,
+    /// Assistive technology set the value of a surface with an
+    /// `AccessibilityRange`.
+    pub on_adjust: Option<Rc<dyn Fn(f64)>>,
     pub on_message: Option<Rc<dyn Fn(String)>>,
     /// Core-only polish metadata (`.polish_tag`), kept with the handlers so
     /// it lives exactly as long as the widget. Never sent to a backend.
@@ -260,11 +263,20 @@ pub(crate) struct ScopedView {
     /// reuse a node); `None` creates one.
     pub scope: Option<crate::reactive::Scope>,
     /// The control this view builds, when it is a control resolved at
-    /// mount (a themed or native control: `controls::dispatch`): its
-    /// element kind and the width the app gave it, so a container can lay
-    /// it out by kind before it is built (a stacked form stretches a text
-    /// entry).
-    pub control: Option<(ElementKind, crate::style::Dim)>,
+    /// mount (a themed or native control: `controls::dispatch`): what it is
+    /// and the width the app gave it, so a container can lay it out by kind
+    /// before it is built (a stacked form stretches a text entry).
+    pub control: Option<(ScopedControl, crate::style::Dim)>,
+}
+
+/// What a [`ScopedView`] says it builds.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum ScopedControl {
+    /// A control of this kind.
+    Kind(ElementKind),
+    /// A date or time picker's field: a text entry to a form, whose parts
+    /// keep their width.
+    DateField,
 }
 
 pub(crate) struct KeyedView {

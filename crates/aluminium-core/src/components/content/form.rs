@@ -33,8 +33,8 @@ use crate::theme::{
     LabelAlignment, Length, Space, TextRole, Theme,
 };
 use crate::view::{
-    Column, Divider, Dyn, ElementBuilder, ElementKind, Image, Row, ScopedView, Surface, Switch,
-    Text, View, ViewNode,
+    Column, Divider, Dyn, ElementBuilder, ElementKind, Image, Row, ScopedControl, ScopedView,
+    Surface, Switch, Text, View, ViewNode,
 };
 use std::rc::Rc;
 
@@ -1733,7 +1733,11 @@ fn has_first_baseline(view: &View) -> bool {
             matches!(&el.children[..], [only] if has_first_baseline(only))
         }
         ViewNode::Element(el) => text(el.kind),
-        ViewNode::Scoped(sv) => sv.control.is_some_and(|(kind, _)| text(kind)),
+        ViewNode::Scoped(sv) => match sv.control {
+            Some((ScopedControl::Kind(kind), _)) => text(kind),
+            Some((ScopedControl::DateField, _)) => true,
+            None => false,
+        },
         _ => false,
     }
 }
@@ -1751,9 +1755,21 @@ fn is_stretchy_entry(view: &View) -> bool {
     match &view.node {
         ViewNode::Element(el) => entry(el.kind, el.style.width),
         // A control whose tier is resolved at mount says what it is.
-        ViewNode::Scoped(sv) => sv.control.is_some_and(|(kind, width)| entry(kind, width)),
+        ViewNode::Scoped(sv) => match sv.control {
+            Some((ScopedControl::Kind(kind), width)) => entry(kind, width),
+            Some((ScopedControl::DateField, width)) => width == Dim::Auto,
+            None => false,
+        },
         _ => false,
     }
+}
+
+/// Whether `view` is a date or time picker's field: a text entry to a
+/// form, but one that cannot scroll its text, so it has a width it cannot
+/// go below.
+fn is_picker_field(view: &View) -> bool {
+    matches!(&view.node, ViewNode::Scoped(sv)
+        if matches!(sv.control, Some((ScopedControl::DateField, _))))
 }
 
 /// Give a stretchy text entry (see [`is_stretchy_entry`]) all of its
@@ -2170,16 +2186,25 @@ fn present_line(line: Line<'_>, control: View, p: Presentation, last: Last) -> R
 /// pane). In the other presenters the entry has the line.
 fn entry_line(lead: Column, control: View, align: Align, p: Presentation) -> View {
     let grouped = p.grouped;
+    let picker = is_picker_field(&control);
     // In grouped rows the floor is the entry's width to grow from, and to
     // shrink from in a line narrower still: the grid counts it as the
-    // least its column takes, whatever width the entry has of its own.
+    // least its column takes, whatever width the entry has of its own. A
+    // picker's parts are the least it takes instead, so it is never cut off
+    // beside its label.
     // Elsewhere the entry has the line to itself and grows from nothing,
     // but its own width is still what the form asks its container for.
     let mut control = from_zero(Column::new()).child(stretch(control)).grow();
     control.el_mut().interaction.restyle = Some(Rc::new(move |style| {
         if grouped.get() {
-            style.width = Dim::Px(p.entry_floor.get());
+            style.width = match picker {
+                true => Dim::Auto,
+                false => Dim::Px(p.entry_floor.get()),
+            };
             style.flex_basis = Dim::Auto;
+        }
+        if grouped.get() || picker {
+            // A picker wraps its parts in a line narrower than all of them.
             style.min_width = Dim::Px(0.0);
         }
     }));

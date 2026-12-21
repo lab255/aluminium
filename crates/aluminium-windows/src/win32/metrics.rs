@@ -169,6 +169,14 @@ impl PlatformMetrics for Win32Metrics {
         TextStyle::new(self.body)
     }
 
+    fn calendar_locale(&self) -> aluminium_core::metrics::CalendarLocale {
+        super::locale::current()
+    }
+
+    fn local_now(&self) -> aluminium_core::protocol::DateTime {
+        super::locale::now().unwrap_or_else(|| DefaultMetrics.local_now())
+    }
+
     /// Fluent's spacing (`LayoutMetrics::windows`), on every Windows host
     /// (the trait's default would follow the compile target). The values
     /// are logical points, so each monitor's DPI scales them like any

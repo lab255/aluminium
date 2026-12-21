@@ -116,7 +116,12 @@ pub(super) fn create_broadcast_window(shared: &Rc<Shared>) -> Option<HWND> {
 
 /// Messages for the broadcast window. `None` lets the default procedure
 /// have the rest.
-pub(super) fn broadcast_message(shared: &Rc<Shared>, msg: u32, wparam: WPARAM) -> Option<LRESULT> {
+pub(super) fn broadcast_message(
+    shared: &Rc<Shared>,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> Option<LRESULT> {
     match msg {
         WM_QUERYENDSESSION => {
             let agreed = request_termination(shared);
@@ -135,8 +140,12 @@ pub(super) fn broadcast_message(shared: &Rc<Shared>, msg: u32, wparam: WPARAM) -
             super::transactions::tick(shared);
             Some(LRESULT(0))
         }
-        WM_SETTINGCHANGE | super::environment::WM_DWMCOLORIZATIONCOLORCHANGED => {
-            super::environment::refresh(shared);
+        WM_SETTINGCHANGE => {
+            super::environment::refresh(shared, super::environment::is_region(lparam));
+            None
+        }
+        super::environment::WM_DWMCOLORIZATIONCOLORCHANGED => {
+            super::environment::refresh(shared, false);
             None
         }
         _ => None,

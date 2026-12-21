@@ -217,6 +217,36 @@ const FORM_ROWS_KNOWN: [Known; 2] = [
     },
 ];
 
+/// Known failures of the date and time pickers in the platform's design.
+const PICKERS_KNOWN: [Known; 1] = [
+    // By design: a date's parts, and the button beside them, are as high as
+    // the inside of their field, which is itself the minimum under Fluent
+    // and GNOME (32pt, 34pt).
+    Known {
+        pages: &[D::Controls],
+        assertion: "hit_targets",
+        contains: &["Surface"],
+    },
+];
+
+/// Known failures of the pickers drawn by a kit: as the kits' controls on
+/// the Design kit page in [`KNOWN`].
+const KIT_PICKERS_KNOWN: [Known; 2] = [
+    // WS-2: the kits' own control heights, as above.
+    Known {
+        pages: &[D::Kit],
+        assertion: "hit_targets",
+        contains: &["Surface"],
+    },
+    // WS-7: the kits' spacing is on their own scales; `spacing_on_scale`
+    // measures by the platform's.
+    Known {
+        pages: &[D::Kit],
+        assertion: "spacing_on_scale",
+        contains: &["on the scale"],
+    },
+];
+
 /// The page `destination` with fresh state, as the detail pane shows it.
 fn content(destination: Destination) -> impl Fn() -> aluminium::View + Clone + 'static {
     move || gallery::page(Gallery::new(), destination)
@@ -227,6 +257,16 @@ fn form_rows() -> aluminium::View {
     let gallery = Gallery::new();
     gallery.form_rows.set(true);
     gallery::page(gallery, D::Forms)
+}
+
+/// The Controls page as the Show Pickers command leaves it, in `design`.
+fn pickers(design: usize) -> impl Fn() -> aluminium::View + Clone + 'static {
+    move || {
+        let gallery = Gallery::new();
+        gallery.show_pickers.set(true);
+        gallery.set_picker_design(design);
+        gallery::page(gallery, D::Controls)
+    }
 }
 
 /// Every assertion on `page` under every preset, at the default and the
@@ -313,6 +353,40 @@ fn forms_page_passes_polish() {
 #[test]
 fn form_rows_pass_polish() {
     check("Form rows", form_rows, &FORM_ROWS_KNOWN.each_ref());
+}
+
+/// The date and time pickers: the platform's, and drawn by each kit.
+#[test]
+fn pickers_pass_polish() {
+    check("Pickers", pickers(0), &PICKERS_KNOWN.each_ref());
+}
+
+#[test]
+fn pickers_in_aluminium_pass_polish() {
+    check("Pickers in Aluminium", pickers(1), &[&KIT_PICKERS_KNOWN[0]]);
+}
+
+#[test]
+fn pickers_in_graphite_pass_polish() {
+    check(
+        "Pickers in Graphite",
+        pickers(2),
+        &KIT_PICKERS_KNOWN.each_ref(),
+    );
+}
+
+#[test]
+fn pickers_in_sorbet_pass_polish() {
+    check(
+        "Pickers in Sorbet",
+        pickers(3),
+        &KIT_PICKERS_KNOWN.each_ref(),
+    );
+}
+
+#[test]
+fn pickers_in_paper_pass_polish() {
+    check("Pickers in Paper", pickers(4), &[&KIT_PICKERS_KNOWN[0]]);
 }
 
 #[test]

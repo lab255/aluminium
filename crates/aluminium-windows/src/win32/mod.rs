@@ -77,6 +77,7 @@ mod images;
 mod keyboard;
 mod label_paint;
 mod lifecycle;
+mod locale;
 pub(crate) mod log_view;
 mod menus;
 mod metrics;
@@ -111,6 +112,8 @@ mod tests_colours;
 mod tests_command_bar;
 #[cfg(test)]
 mod tests_command_bar_input;
+#[cfg(test)]
+mod tests_dates;
 #[cfg(test)]
 mod tests_drawing;
 #[cfg(test)]

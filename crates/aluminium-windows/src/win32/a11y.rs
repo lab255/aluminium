@@ -67,24 +67,27 @@ fn msaa_role(role: AccessibilityRole) -> i32 {
     match role {
         AccessibilityRole::Group | AccessibilityRole::RadioGroup => 20, // ROLE_SYSTEM_GROUPING
         AccessibilityRole::Text | AccessibilityRole::Heading => 41,     // ROLE_SYSTEM_STATICTEXT
-        AccessibilityRole::Button => 43,                                // ROLE_SYSTEM_PUSHBUTTON
-        AccessibilityRole::Link => 30,                                  // ROLE_SYSTEM_LINK
-        AccessibilityRole::Checkbox | AccessibilityRole::Switch => 44,  // ROLE_SYSTEM_CHECKBUTTON
-        AccessibilityRole::RadioButton => 45,                           // ROLE_SYSTEM_RADIOBUTTON
-        AccessibilityRole::Slider => 51,                                // ROLE_SYSTEM_SLIDER
-        AccessibilityRole::ProgressIndicator => 48,                     // ROLE_SYSTEM_PROGRESSBAR
-        AccessibilityRole::PopUpButton => 46,                           // ROLE_SYSTEM_COMBOBOX
+        // A drawn calendar and its days: a day outside a table is pressed
+        // as a button is.
+        AccessibilityRole::Calendar => 20, // ROLE_SYSTEM_GROUPING
+        AccessibilityRole::Button | AccessibilityRole::Cell => 43, // ROLE_SYSTEM_PUSHBUTTON
+        AccessibilityRole::Link => 30,     // ROLE_SYSTEM_LINK
+        AccessibilityRole::Checkbox | AccessibilityRole::Switch => 44, // ROLE_SYSTEM_CHECKBUTTON
+        AccessibilityRole::RadioButton => 45, // ROLE_SYSTEM_RADIOBUTTON
+        AccessibilityRole::Slider => 51,   // ROLE_SYSTEM_SLIDER
+        AccessibilityRole::ProgressIndicator => 48, // ROLE_SYSTEM_PROGRESSBAR
+        AccessibilityRole::PopUpButton => 46, // ROLE_SYSTEM_COMBOBOX
         AccessibilityRole::TextField
         | AccessibilityRole::SecureTextField
         | AccessibilityRole::TextArea => 42, // ROLE_SYSTEM_TEXT
-        AccessibilityRole::SpinButton => 52,                            // ROLE_SYSTEM_SPINBUTTON
-        AccessibilityRole::Image => 40,                                 // ROLE_SYSTEM_GRAPHIC
-        AccessibilityRole::ScrollArea => 16,                            // ROLE_SYSTEM_PANE
-        AccessibilityRole::Separator => 21,                             // ROLE_SYSTEM_SEPARATOR
-        AccessibilityRole::List => 33,                                  // ROLE_SYSTEM_LIST
-        AccessibilityRole::ListItem => 34,                              // ROLE_SYSTEM_LISTITEM
-        AccessibilityRole::WebArea => 15,                               // ROLE_SYSTEM_DOCUMENT
-        AccessibilityRole::Log => 42,                                   // ROLE_SYSTEM_TEXT
+        AccessibilityRole::SpinButton => 52, // ROLE_SYSTEM_SPINBUTTON
+        AccessibilityRole::Image => 40,    // ROLE_SYSTEM_GRAPHIC
+        AccessibilityRole::ScrollArea => 16, // ROLE_SYSTEM_PANE
+        AccessibilityRole::Separator => 21, // ROLE_SYSTEM_SEPARATOR
+        AccessibilityRole::List => 33,     // ROLE_SYSTEM_LIST
+        AccessibilityRole::ListItem => 34, // ROLE_SYSTEM_LISTITEM
+        AccessibilityRole::WebArea => 15,  // ROLE_SYSTEM_DOCUMENT
+        AccessibilityRole::Log => 42,      // ROLE_SYSTEM_TEXT
         other => {
             aluminium_core::unhandled!("win32", "AccessibilityRole", &other);
             20
@@ -118,7 +121,8 @@ pub(super) fn is_state_prop(kind: WidgetKind, prop: &Prop) -> bool {
         | Prop::Value(_)
         | Prop::Range { .. }
         | Prop::Items(_)
-        | Prop::Selected(_) => kind == WidgetKind::Surface,
+        | Prop::Selected(_)
+        | Prop::Text(_) => kind == WidgetKind::Surface,
         _ => false,
     }
 }
@@ -145,6 +149,7 @@ pub(super) fn apply_state(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                 a.themed.items = items;
             }
             Prop::Selected(index) => a.themed.selected = index,
+            Prop::Text(text) => a.themed.text = text,
             _ => return,
         }
     }
@@ -163,6 +168,7 @@ pub(super) fn annotated_state(
     kind: WidgetKind,
     a: &A11yData,
     role: Option<AccessibilityRole>,
+    reachable: bool,
 ) -> u32 {
     const UNAVAILABLE: u32 = 0x1;
     const SELECTED: u32 = 0x2;
@@ -173,7 +179,9 @@ pub(super) fn annotated_state(
     if kind == WidgetKind::Surface {
         if !a.themed.enabled {
             state |= UNAVAILABLE;
-        } else if role.is_some_and(|r| r.is_interactive()) {
+        }
+        // Disabled and reachable: a calendar's day the arrows reach.
+        if (a.themed.enabled || reachable) && role.is_some_and(|r| r.is_interactive()) {
             state |= FOCUSABLE;
         }
         if a.themed.checked
@@ -198,7 +206,8 @@ pub(super) fn annotated_state(
 
 /// The accessible value a themed control's surface reports: its number
 /// for a slider, progress indicator or spin button, its selected item's
-/// text for a pop-up button or radio group.
+/// text for a pop-up button or radio group, its text for a group (a date
+/// picker's date in words).
 fn annotated_value(a: &A11yData, role: Option<AccessibilityRole>) -> Option<String> {
     match role? {
         AccessibilityRole::Slider
@@ -211,6 +220,7 @@ fn annotated_value(a: &A11yData, role: Option<AccessibilityRole>) -> Option<Stri
                 .cloned()
                 .unwrap_or_default(),
         ),
+        AccessibilityRole::Group => Some(a.themed.text.clone()).filter(|t| !t.is_empty()),
         _ => None,
     }
 }
@@ -328,6 +338,7 @@ pub(super) fn is_presentational(w: &super::state::WidgetData) -> bool {
         && w.a11y.label.is_empty()
         && w.a11y.help.is_empty()
         && w.a11y.identifier.is_empty()
+        && w.a11y.themed.text.is_empty()
         && !w.clickable
         && !w.focusable
         && w.pointer_mask.is_empty()
@@ -337,7 +348,7 @@ pub(super) fn is_presentational(w: &super::state::WidgetData) -> bool {
 /// `Focusable` or `PointerEvents` changes, which decide a surface's
 /// implicit role and whether it is presentational).
 pub(super) fn refresh(shared: &Rc<Shared>, id: WidgetId) {
-    let (hwnd, kind, a, clickable, updown, hidden, presentational) = {
+    let (hwnd, kind, a, clickable, reachable, updown, hidden, presentational) = {
         let st = shared.state.borrow();
         let Some(w) = st.widgets.get(&id.0) else {
             return;
@@ -347,6 +358,7 @@ pub(super) fn refresh(shared: &Rc<Shared>, id: WidgetId) {
             w.kind,
             w.a11y.clone(),
             w.clickable,
+            w.reachable_disabled(),
             w.number.as_ref().map(|n| n.updown),
             w.a11y.hidden
                 || inherited_hidden(&st, w.parent)
@@ -422,7 +434,7 @@ pub(super) fn refresh(shared: &Rc<Shared>, id: WidgetId) {
     // SelectionItem; its value as the accessible value (the Value and
     // LegacyIAccessible patterns); `required` as UIA's IsRequiredForForm.
     let themed = kind == WidgetKind::Surface && a.themed != ThemedState::default();
-    let state = annotated_state(kind, &a, role);
+    let state = annotated_state(kind, &a, role, reachable);
     if state != 0 || themed {
         set(
             &services,

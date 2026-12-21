@@ -939,6 +939,31 @@ impl MacosTestDriver {
         }
     }
 
+    /// Have the system's locale be `identifier` (`de_DE`) on this thread,
+    /// or the user's own again with `None`, and post the notification
+    /// macOS posts when the user changes it.
+    pub fn simulate_locale(&mut self, identifier: Option<&str>) {
+        super::locale::simulate(identifier);
+        // SAFETY: a constant name Foundation exports; no object.
+        unsafe {
+            objc2_foundation::NSNotificationCenter::defaultCenter().postNotificationName_object(
+                objc2_foundation::NSCurrentLocaleDidChangeNotification,
+                None,
+            );
+        }
+    }
+
+    /// How this backend reports the system's locale writes dates, and the
+    /// time now.
+    pub fn calendar(
+        &self,
+    ) -> (
+        aluminium_core::metrics::CalendarLocale,
+        Option<aluminium_core::protocol::DateTime>,
+    ) {
+        (super::locale::current(), super::locale::now())
+    }
+
     /// The environment as this backend reads it from the platform now.
     pub fn platform_environment(&self) -> aluminium_core::Environment {
         super::environment::read()

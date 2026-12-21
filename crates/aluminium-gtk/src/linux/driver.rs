@@ -300,6 +300,15 @@ impl GtkTestDriver {
         a11y::atspi::press_named(name)
     }
 
+    /// How this backend reports the system's locale writes dates, and the
+    /// time now.
+    pub fn calendar() -> (
+        aluminium_core::metrics::CalendarLocale,
+        Option<aluminium_core::protocol::DateTime>,
+    ) {
+        (super::locale::current(), super::locale::now())
+    }
+
     /// The layout metrics this backend gives the core.
     pub fn layout_metrics(&self) -> aluminium_core::theme::LayoutMetrics {
         use aluminium_core::metrics::PlatformMetrics;

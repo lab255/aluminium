@@ -1,0 +1,651 @@
+//! A picker's state and behaviour, shared by its field and its calendar.
+
+use super::super::dispatch::{current_capabilities, reader, Common};
+use super::super::state::Machine;
+use super::model::{Entry, Limits, Part};
+use super::{calendar, field, DateCommit, DatePickerProps, DatePickerStyle};
+use crate::metrics::{CalendarLocale, HourCycle};
+use crate::protocol::{ControlSize, Date, DateTime, TextStyle};
+use crate::reactive::{batch, effect, memo, on_cleanup, signal, untrack, Memo, Signal};
+use crate::theme::{use_theme, TextRole, ThemeHandle};
+use crate::timer::IntervalHandle;
+use crate::view::{FocusHandle, FocusOnClose, OverlayHandle, Popover, Reactive, View};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+/// How long the focus may be on nothing before the picker counts as left.
+/// Backends report a move as a loss and then a gain, with nothing between
+/// them; the next turn of the main loop knows where the focus went.
+const LEAVE_MS: u64 = 1;
+
+/// Where in the picker the keyboard focus is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Spot {
+    Segment(Part),
+    /// One of its buttons.
+    Button,
+    /// The calendar in the page.
+    Calendar,
+}
+
+/// One mounted picker.
+pub(super) struct Picker {
+    pub theme: ThemeHandle,
+    pub machine: Machine,
+    pub size: ControlSize,
+    pub has_date: bool,
+    pub has_time: bool,
+    pub seconds: bool,
+    pub optional: bool,
+    pub week_numbers: bool,
+    /// Whether the calendar is in the page rather than popped up.
+    pub inline: bool,
+    pub platform: crate::theme::Platform,
+    /// What the user is editing.
+    pub entry: Signal<Entry>,
+    /// The day the calendar's keyboard focus is on; its month is the one
+    /// shown.
+    pub cursor: Signal<Date>,
+    pub focus: Signal<Option<Spot>>,
+    /// Whether the value is `None`.
+    pub empty: Memo<bool>,
+    pub limits: Rc<dyn Fn() -> Limits>,
+    /// The locale, with the app's own first day of the week.
+    pub locale: Memo<Rc<CalendarLocale>>,
+    pub empty_label: Option<Rc<dyn Fn() -> String>>,
+    /// The whole picker's surface: the pop-up calendar's anchor.
+    pub anchor: FocusHandle,
+    /// The segments now shown, and the first widget to focus.
+    pub segments: RefCell<Vec<(Part, FocusHandle)>>,
+    /// The app's handle.
+    pub handle: FocusHandle,
+    /// The button that opens the calendar.
+    pub opener: FocusHandle,
+    /// The picker's width, 0 while it or anything around it is hidden.
+    pub width: Signal<f32>,
+    pub test_id: Option<String>,
+    source: Rc<dyn Fn() -> Option<DateTime>>,
+    /// Sets the app's signal; [`Picker::write`] is what calls it.
+    store: Rc<dyn Fn(Option<DateTime>)>,
+    on_change: Option<Rc<dyn Fn(Option<DateTime>)>>,
+    commit: DateCommit,
+    closes_on_choice: bool,
+    popup: RefCell<Option<OverlayHandle>>,
+    /// A settled value not written yet (`DateCommit::OnEnd`).
+    unsent: Cell<Option<DateTime>>,
+    /// The value this picker last wrote, to tell its own write from the
+    /// app's.
+    written: Cell<Option<DateTime>>,
+    leaving: RefCell<Option<IntervalHandle>>,
+    /// Unmounted: its signals can no longer be read. What was queued before
+    /// asks this first.
+    gone: Cell<bool>,
+}
+
+/// Build the picker in the scope being mounted.
+pub(super) fn build(
+    props: DatePickerProps,
+    mut common: Common,
+    test_id: Option<String>,
+    write: Rc<dyn Fn(Option<DateTime>)>,
+    on_change: Option<Rc<dyn Fn(Option<DateTime>)>>,
+) -> View {
+    let (has_date, has_time) = (props.has_date(), props.has_time());
+    let seconds = props.seconds || props.parts == crate::protocol::DateParts::TimeWithSeconds;
+    let inline = has_date && props.style == DatePickerStyle::Calendar;
+    let source = reader(props.value);
+    let limits: Rc<dyn Fn() -> Limits> = {
+        let (min, max) = (reader(props.min), reader(props.max));
+        let disabled = reader(props.disabled_days);
+        Rc::new(move || Limits {
+            min: min(),
+            max: max(),
+            disabled: disabled(),
+            time_only: !has_date,
+        })
+    };
+    let locale = {
+        let own: Rc<dyn Fn() -> Rc<CalendarLocale>> = match props.locale {
+            Some(Reactive::Static(l)) => {
+                let l = Rc::new(l);
+                Rc::new(move || l.clone())
+            }
+            Some(Reactive::Dynamic(f)) => Rc::new(move || Rc::new(f())),
+            None => crate::view::presentation::use_calendar_locale(),
+        };
+        let first = props.first_weekday;
+        memo(move || match first {
+            Some(day) => {
+                let mut locale = (*own()).clone();
+                locale.first_weekday = day;
+                Rc::new(locale)
+            }
+            None => own(),
+        })
+    };
+    let twelve = untrack(|| locale.get().hour_cycle == HourCycle::H12);
+    let start = untrack(|| source()).unwrap_or_else(now);
+    let entry = Entry::new(start, twelve);
+    let cursor = signal(entry.whole().date);
+    let entry = signal(entry);
+    let empty = {
+        let (source, optional) = (source.clone(), props.optional);
+        memo(move || optional && source().is_none())
+    };
+    let handle = common.interaction.focus_handle.take().unwrap_or_default();
+    let autofocus = std::mem::take(&mut common.interaction.autofocus);
+    let picker = Rc::new(Picker {
+        theme: use_theme(),
+        machine: Machine::new(reader(props.enabled)),
+        size: props.size,
+        has_date,
+        has_time,
+        seconds,
+        optional: props.optional,
+        week_numbers: props.week_numbers,
+        inline,
+        platform: crate::runtime::with_current_host(|host, _, _| host.platform())
+            .unwrap_or(crate::theme::Platform::MacOS),
+        entry,
+        cursor,
+        focus: signal(None),
+        empty,
+        limits,
+        locale,
+        empty_label: props.empty_label.map(reader),
+        anchor: FocusHandle::new(),
+        segments: RefCell::default(),
+        handle: handle.clone(),
+        opener: FocusHandle::new(),
+        width: signal(f32::INFINITY),
+        test_id,
+        source,
+        store: write,
+        on_change,
+        commit: props.commit,
+        closes_on_choice: props.closes_on_choice.unwrap_or(!has_time),
+        popup: RefCell::default(),
+        unsent: Cell::new(None),
+        written: Cell::new(None),
+        leaving: RefCell::default(),
+        gone: Cell::new(false),
+    });
+    picker.follow_app();
+    let view = if inline {
+        calendar::in_page(&picker, common)
+    } else {
+        field::build(&picker, common)
+    };
+    if autofocus {
+        handle.focus();
+    }
+    view
+}
+
+/// The wall-clock time now, as the backend has it.
+pub(super) fn now() -> DateTime {
+    crate::runtime::with_current_host(|host, _, _| host.metrics())
+        .map_or(DateTime::UNIX_EPOCH, |metrics| metrics.local_now())
+}
+
+impl Picker {
+    /// Follow what the app changes: the value, the clock's hours, whether
+    /// the picker, with what is around it, is enabled and shown.
+    fn follow_app(self: &Rc<Self>) {
+        let p = self.clone();
+        let first = Cell::new(true);
+        effect(move || {
+            let value = (p.source)();
+            // What the picker is built with is in place already.
+            if !first.replace(false) {
+                untrack(|| p.app_changed(value));
+            }
+        });
+        // A new clock changes what is typed and shown, and not the edit.
+        let p = self.clone();
+        let twelve = memo({
+            let p = self.clone();
+            move || p.is_twelve()
+        });
+        effect(move || {
+            let twelve = twelve.get();
+            if untrack(|| p.entry.with(|e| e.is_twelve() != twelve)) {
+                p.entry.update(|e| e.set_twelve(twelve));
+            }
+        });
+
+        let p = self.clone();
+        let usable = memo(move || p.width.get() > 0.0 && p.machine.is_enabled());
+        let p = self.clone();
+        effect(move || {
+            if !usable.get() {
+                untrack(|| p.cancel());
+            }
+        });
+
+        // The calendar goes with the picker: nothing would take a choice.
+        let weak = Rc::downgrade(self);
+        on_cleanup(move || {
+            if let Some(p) = weak.upgrade() {
+                p.gone.set(true);
+                p.leaving.borrow_mut().take();
+                let popup = p.popup.borrow_mut().take();
+                if let Some(popup) = popup {
+                    popup.close();
+                }
+            }
+        });
+    }
+
+    fn is_twelve(&self) -> bool {
+        self.locale.with(|l| l.hour_cycle == HourCycle::H12)
+    }
+
+    /// The app's signal changed, or this picker wrote it.
+    fn app_changed(&self, value: Option<DateTime>) {
+        let own = self.written.take();
+        let Some(value) = value else {
+            self.unsent.set(None);
+            self.close_popup();
+            return;
+        };
+        if own == Some(value) {
+            return;
+        }
+        self.unsent.set(None);
+        self.show(value);
+    }
+
+    /// Edit `value` from now on.
+    fn show(&self, value: DateTime) {
+        let entry = Entry::new(value, untrack(|| self.is_twelve()));
+        self.cursor.set(entry.whole().date);
+        self.entry.set(entry);
+    }
+
+    pub fn id(&self, part: &str) -> Option<String> {
+        self.test_id.as_ref().map(|id| format!("{id}.{part}"))
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        untrack(|| self.machine.is_enabled())
+    }
+
+    fn limits_now(&self) -> Limits {
+        untrack(|| (self.limits)())
+    }
+
+    /// The value as it stands: what is being edited where that is a date,
+    /// else the last one that was (tracked).
+    pub fn shown(&self) -> DateTime {
+        self.entry.with(|e| e.value().unwrap_or(e.whole()))
+    }
+
+    /// The value in words, for assistive technology (tracked).
+    pub fn spoken(&self) -> String {
+        if self.empty.get() {
+            return String::new();
+        }
+        let at = self.shown();
+        self.locale
+            .with(|l| l.describe(at, self.has_date, self.has_time, self.seconds))
+    }
+
+    // ---- editing -------------------------------------------------------------
+
+    /// Edit the entry, and write the value if it is one the user may
+    /// choose and the picker writes at each change.
+    pub fn edit<R>(&self, f: impl FnOnce(&mut Entry) -> R) -> R {
+        let limits = self.limits_now();
+        let mut out = None;
+        let mut value = None;
+        batch(|| {
+            self.entry.update(|e| {
+                out = Some(f(e));
+                value = e.accept(&limits);
+            });
+            if let Some(value) = value {
+                if self.has_date && self.popup.borrow().is_none() {
+                    self.cursor.set(value.date);
+                }
+                if self.commit == DateCommit::OnChange {
+                    self.write(Some(value));
+                }
+            }
+        });
+        out.expect("the entry was edited")
+    }
+
+    /// The user is done typing a number, but may go on in the picker.
+    pub fn finish_typing(&self) {
+        if self.entry.with_untracked(Entry::is_typing) {
+            self.edit(Entry::finish_typing);
+        }
+    }
+
+    /// Make a value of whatever is being edited, without writing it.
+    fn settle(&self) {
+        if !self.entry.with_untracked(Entry::is_edited) {
+            return;
+        }
+        let limits = self.limits_now();
+        let mut settled = None;
+        self.entry.update(|e| settled = e.settle(&limits));
+        match settled.filter(|value| limits.allows(*value)) {
+            Some(value) => {
+                if self.has_date {
+                    self.cursor.set(value.date);
+                }
+                self.unsent.set(Some(value));
+            }
+            None => self.revert(),
+        }
+    }
+
+    /// The editing is over: settle the value and write it.
+    pub fn finish(&self) {
+        if self.gone.get() {
+            return;
+        }
+        batch(|| {
+            self.settle();
+            self.write_unsent();
+        });
+    }
+
+    fn write_unsent(&self) {
+        if let Some(value) = self.unsent.take() {
+            self.write(Some(value));
+        }
+    }
+
+    /// Write `value`, as every change the user makes is, and tell the app,
+    /// unless it is what the app has. The limits are those of this moment:
+    /// a value they do not allow, or no longer do, is dropped for the
+    /// app's, and so is one of a picker that has since been disabled.
+    fn write(&self, value: Option<DateTime>) {
+        let limits = self.limits_now();
+        if !self.is_enabled() || value.is_some_and(|value| !limits.allows(value)) {
+            return self.revert();
+        }
+        if untrack(|| (self.source)()) == value {
+            return;
+        }
+        self.written.set(value);
+        (self.store)(value);
+        if let Some(f) = &self.on_change {
+            f(value);
+        }
+    }
+
+    /// Drop what the user changed and the app does not have.
+    fn revert(&self) {
+        self.unsent.set(None);
+        let kept = untrack(|| (self.source)());
+        self.show(kept.unwrap_or_else(|| self.entry.with_untracked(Entry::whole)));
+    }
+
+    /// The day of an empty picker's button: today, within the limits, or
+    /// the day nearest it that can be chosen, first looking ahead. With
+    /// none within a year, the user finds one in the calendar.
+    pub fn set_today(self: &Rc<Self>) {
+        if !self.is_enabled() {
+            return;
+        }
+        let limits = self.limits_now();
+        let today = limits.clamp(now()).date;
+        let near = |step: i64| {
+            (0..=366)
+                .filter_map(|n| today.add_days(n * step))
+                .find(|d| limits.allows_day(*d))
+        };
+        let found = near(1).or_else(|| near(-1));
+        batch(|| {
+            self.show(DateTime::new(
+                found.unwrap_or(today),
+                crate::protocol::Time::default(),
+            ));
+            if found.is_some() {
+                self.write(Some(self.entry.with_untracked(Entry::whole)));
+            }
+        });
+        match found {
+            Some(_) => self.focus_when_built(),
+            None => self.open(Spot::Button),
+        }
+    }
+
+    /// Empty an optional picker.
+    pub fn clear(&self) {
+        if !self.is_enabled() {
+            return;
+        }
+        batch(|| {
+            self.unsent.set(None);
+            self.show(self.entry.with_untracked(Entry::whole));
+            self.write(None);
+        });
+        self.focus_when_built();
+    }
+
+    /// Focus what takes the place of the button just pressed, once it is
+    /// mounted.
+    fn focus_when_built(&self) {
+        let handle = self.handle.clone();
+        crate::runtime::after_batch(move || handle.focus_if_mounted());
+    }
+
+    // ---- focus ---------------------------------------------------------------
+
+    /// The focus came to `spot` or left it.
+    pub fn focus_moved(self: &Rc<Self>, spot: Spot, focused: bool) {
+        if focused {
+            self.leaving.borrow_mut().take();
+            self.focus.set(Some(spot));
+            return;
+        }
+        if self.focus.get_untracked() == Some(spot) {
+            self.focus.set(None);
+        }
+        self.finish_typing();
+        if self.leaving.borrow().is_some() {
+            return;
+        }
+        let p = Rc::downgrade(self);
+        let timer = crate::timer::try_interval(LEAVE_MS, move || {
+            let Some(p) = p.upgrade() else {
+                return;
+            };
+            p.leaving.borrow_mut().take();
+            if p.gone.get() {
+                return;
+            }
+            if p.focus.get_untracked().is_none() && p.popup.borrow().is_none() {
+                p.finish();
+            }
+        });
+        match timer {
+            Ok(timer) => *self.leaving.borrow_mut() = Some(timer),
+            // Nowhere to wait: the app is going.
+            Err(_) => self.finish(),
+        }
+    }
+
+    /// Focus the segment `by` places after `part`; `false` when there is
+    /// none.
+    pub fn move_from(&self, part: Part, by: isize) -> bool {
+        let segments = self.segments.borrow();
+        let next = segments
+            .iter()
+            .position(|(p, _)| *p == part)
+            .and_then(|i| i.checked_add_signed(by))
+            .and_then(|i| segments.get(i));
+        match next {
+            Some((_, handle)) => {
+                handle.focus();
+                true
+            }
+            None => false,
+        }
+    }
+
+    // ---- the pop-up calendar -------------------------------------------------
+
+    /// Open the calendar; when it closes the focus goes back to `from`.
+    /// An empty picker's, in the page too, opens with nothing chosen.
+    pub fn open(self: &Rc<Self>, from: Spot) {
+        let empty = self.empty.get_untracked();
+        if !self.has_date
+            || (self.inline && !empty)
+            || !self.is_enabled()
+            || self.popup.borrow().is_some()
+        {
+            return;
+        }
+        // The calendar shows a whole value. With `OnEnd` it is written
+        // when the calendar closes.
+        batch(|| {
+            self.settle();
+            if self.commit == DateCommit::OnChange {
+                self.write_unsent();
+            }
+        });
+        // The app may have answered that by disabling or removing the picker.
+        if self.gone.get() || !self.is_enabled() {
+            return;
+        }
+        self.cursor.set(untrack(|| self.shown()).date);
+        let p = self.clone();
+        let dismissed = Rc::downgrade(self);
+        let popup = Popover::new(move || calendar::popped_up(&p))
+            .anchor(&self.anchor)
+            .focus_on_close(FocusOnClose::To(self.way_back(from)))
+            .on_dismiss(move || {
+                if let Some(p) = dismissed.upgrade() {
+                    // Closed by the picker itself when it is taken already.
+                    if p.popup.borrow_mut().take().is_some() {
+                        p.finish();
+                    }
+                }
+            })
+            .show();
+        if popup.is_open() {
+            *self.popup.borrow_mut() = Some(popup);
+        }
+    }
+
+    /// A handle that focuses the part of the picker `from` names, wherever
+    /// that then is: another locale builds the segments again, in its order.
+    fn way_back(self: &Rc<Self>, from: Spot) -> FocusHandle {
+        let back = FocusHandle::new();
+        let p = Rc::downgrade(self);
+        back.set_action(Some(Rc::new(move || {
+            let Some(p) = p.upgrade().filter(|p| !p.gone.get()) else {
+                return;
+            };
+            let segment = match from {
+                Spot::Segment(part) => p.segment(part),
+                _ if !p.empty.get_untracked() => Some(p.opener.clone()),
+                _ => None,
+            };
+            // The first part, where there is no such part any more.
+            segment.as_ref().unwrap_or(&p.handle).focus_if_mounted();
+        })));
+        back
+    }
+
+    /// The handle of the segment `part`, if it is shown.
+    pub fn segment(&self, part: Part) -> Option<FocusHandle> {
+        let segments = self.segments.borrow();
+        let found = segments.iter().find(|(at, _)| *at == part);
+        found.map(|(_, handle)| handle.clone())
+    }
+
+    /// The user closed the calendar without choosing.
+    pub fn dismiss(&self) {
+        self.close_popup();
+        self.finish();
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.popup.borrow().is_some()
+    }
+
+    fn close_popup(&self) {
+        let popup = self.popup.borrow_mut().take();
+        if let Some(popup) = popup {
+            popup.close();
+        }
+    }
+
+    /// The picker was disabled or hidden, or what it is in was: close the
+    /// calendar and drop what was not written.
+    fn cancel(&self) {
+        let edited = self.entry.with_untracked(Entry::is_edited);
+        if edited || self.unsent.get().is_some() || self.popup.borrow().is_some() {
+            self.revert();
+        }
+        self.close_popup();
+    }
+
+    /// The user chose the day `date` in the calendar.
+    pub fn choose(&self, date: Date) {
+        let limits = self.limits_now();
+        if !self.is_enabled() || !limits.allows_day(date) {
+            return;
+        }
+        let empty = self.empty.get_untracked();
+        batch(|| {
+            self.cursor.set(date);
+            self.edit(|e| {
+                e.set_date(date);
+                // On the first or last day the time may be past a limit.
+                if let Some(value) = e.value().filter(|v| !limits.allows(*v)) {
+                    e.set_time(limits.clamp(value).time);
+                }
+            });
+        });
+        // An empty picker in the page has a calendar there from now on.
+        if self.popup.borrow().is_some() && (self.closes_on_choice || self.inline) {
+            self.close_popup();
+            self.finish();
+        }
+        if empty && self.popup.borrow().is_none() {
+            self.focus_when_built();
+        }
+    }
+
+    // ---- measuring -----------------------------------------------------------
+
+    /// The width of `count` digits in `role`, whichever they are.
+    pub fn digits_width(&self, count: usize, role: TextRole) -> f32 {
+        ('0'..='9')
+            .map(|c| self.text_width(&c.to_string().repeat(count), role))
+            .fold(0.0, f32::max)
+    }
+
+    /// What a label adds to its text's width.
+    pub fn label_chrome(&self) -> f32 {
+        crate::runtime::with_current_host(|host, _, _| host.metrics()).map_or(0.0, |m| {
+            m.control_metrics(crate::protocol::WidgetKind::Label, self.size)
+                .chrome
+                .width
+        })
+    }
+
+    /// The width of `text` in `role` (tracks the theme).
+    pub fn text_width(&self, text: &str, role: TextRole) -> f32 {
+        let font = self.theme.type_style(role);
+        let mut style = TextStyle::new(font.size).weight(font.weight);
+        style.family = font.family;
+        crate::runtime::with_current_host(|host, _, _| host.text_width(text, &style))
+            // Between events, with no core to ask: a generous guess, which
+            // the next build corrects.
+            .unwrap_or(text.chars().count() as f32 * font.size * 0.65)
+    }
+}
+
+/// Whether the backend lets assistive technology adjust a drawn control.
+pub(super) fn adjustable() -> bool {
+    current_capabilities().accessibility_range
+}

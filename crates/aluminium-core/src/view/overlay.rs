@@ -23,6 +23,15 @@ pub const POPOVER_GAP: f32 = 6.0;
 /// The margin overlays keep from the window's edges, in points.
 const EDGE_MARGIN: f32 = 8.0;
 
+/// The padding of a popover's panel, in points.
+const POPOVER_PADDING: f32 = 12.0;
+
+/// The width a popover's content can have in a window of `size` and stay
+/// inside it.
+pub(crate) fn popover_room(size: Size) -> f32 {
+    (size.width - 2.0 * (EDGE_MARGIN + POPOVER_PADDING)).max(0.0)
+}
+
 /// Where an overlay sits in its window.
 #[derive(Clone)]
 #[non_exhaustive]
@@ -693,7 +702,7 @@ impl Popover {
             }
             let mut panel = Surface::new()
                 .role(SurfaceRole::Popover)
-                .padding(12.0)
+                .padding(POPOVER_PADDING)
                 .autofocus()
                 .child(content());
             panel = if roles {

@@ -78,6 +78,9 @@ pub(super) fn role_look(role: SurfaceRole) -> RoleLook {
         // the soft shadow AppKit gives a popover's window.
         SurfaceRole::Popover => RoleLook {
             material: Some(Material::Popover),
+            // In a test's capture, which draws no material, what is under
+            // the popover must not show through it.
+            background: super::surface::opaque_materials().then(NSColor::windowBackgroundColor),
             border: Some(NSColor::separatorColor()),
             radius: popover_radius(),
             shadow: Some((
@@ -85,7 +88,6 @@ pub(super) fn role_look(role: SurfaceRole) -> RoleLook {
                 Shadow::new(Rgba::rgb(0, 0, 0), 0.0, 4.0, 24.0),
             )),
             focus_ring: false,
-            ..none
         },
         other => {
             aluminium_core::unhandled!("appkit", "SurfaceRole", &other);

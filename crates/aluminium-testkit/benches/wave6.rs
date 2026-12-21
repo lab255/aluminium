@@ -7,7 +7,8 @@
 //!   the count, §3.8); mapping a late selection through eight edits;
 //!   Select All over 100,000 rows, with and without disabled rows.
 //! - `cells`: the patch applier on a full screen and on a scroll.
-//! - `controls`: the date and gradient helpers the pickers use.
+//! - `controls`: the date and gradient helpers the pickers use, and
+//!   opening the drawn calendar (W6-K1, §4.6: 5 ms in the core).
 //!
 //! `ALUMINIUM_BENCH_SLOWDOWN=<n>` does every iteration's work n times, as
 //! in the `list` bench, so CI's seeded 2× self-test covers these too.
@@ -18,12 +19,13 @@ use aluminium_core::protocol::*;
 use aluminium_core::rows::selection::SelectionModel;
 use aluminium_core::rows::EditLog;
 use aluminium_core::runtime::{OwnerReply, WidgetOwner};
-use aluminium_core::{App, Column, Window};
+use aluminium_core::{signal, App, Column, DatePicker, Window};
 use criterion::{criterion_group, criterion_main, Criterion};
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::hint::black_box;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 fn slowdown() -> u32 {
     std::env::var("ALUMINIUM_BENCH_SLOWDOWN")
@@ -302,6 +304,36 @@ fn controls(c: &mut Criterion) {
                     )));
                 }
             }
+        });
+    });
+    // The drawn calendar opened and closed again: a press of the field's
+    // button through the core, its batch applied to the headless reference.
+    // The widgets it makes are counted in the core's own tests (at most
+    // 110).
+    group.bench_function("calendar_open", |b| {
+        let mut ui = HeadlessUi::new(App::new().window(Window::new("t", || {
+            let due = signal(Date::new(2026, 12, 15).expect("a date"));
+            Column::new()
+                .child(DatePicker::new(due).test_id("due"))
+                .into()
+        })));
+        let button = ui.find_by_test_id("due.open").expect("the field's button");
+        let window = WindowId(1);
+        b.iter_custom(|iterations| {
+            let mut spent = Duration::ZERO;
+            for _ in 0..iterations {
+                // Only the opening is timed.
+                for _ in 0..reps {
+                    let start = Instant::now();
+                    ui.click_id(button);
+                    spent += start.elapsed();
+                    assert!(ui.find_by_test_id("due.2026-12-15").is_some(), "open");
+                    ui.press_key(window, Key::Escape, Modifiers::NONE);
+                    ui.run_until_idle(Duration::from_secs(1)).expect("idle");
+                    assert!(ui.find_by_test_id("due.2026-12-15").is_none(), "closed");
+                }
+            }
+            spent
         });
     });
     // The check a backend makes before drawing a gradient, at 16 stops.

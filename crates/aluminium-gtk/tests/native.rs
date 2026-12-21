@@ -36,6 +36,9 @@ mod composition;
 #[path = "native/conformance.rs"]
 mod conformance;
 #[cfg(target_os = "linux")]
+#[path = "native/dates.rs"]
+mod dates;
+#[cfg(target_os = "linux")]
 #[path = "native/fonts.rs"]
 mod fonts;
 #[cfg(target_os = "linux")]
@@ -97,6 +100,7 @@ fn main() {
             alert_behavior::CASES,
             visible_edges::CASES,
             overrides::CASES,
+            dates::CASES,
             status_popover::CASES,
             list_rows::CASES,
             fonts::CASES,

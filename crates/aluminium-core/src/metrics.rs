@@ -8,6 +8,8 @@
 //! Backends that report nothing get [`DefaultMetrics`], which holds the
 //! original constants, so their geometry does not move.
 
+use crate::controls::Patterns;
+pub use crate::controls::{CalendarNames, CalendarWords};
 use crate::protocol::{
     Appearance, ControlSize, Date, DateTime, FontMetrics, Rgba, Size, SystemColor, TextStyle, Time,
     WidgetKind,
@@ -313,7 +315,10 @@ pub trait PlatformMetrics {
     /// How the user's locale writes dates and times and starts its week,
     /// for the drawn date picker and calendar (wave 6). Defaults to
     /// [`CalendarLocale::default`]: English, Monday first, `YYYY-MM-DD`,
-    /// 24-hour.
+    /// 24-hour. Read when a picker mounts, and again whenever the backend
+    /// reports `Event::EnvironmentChanged` or
+    /// [`UiCore::set_metrics`](crate::UiCore::set_metrics) is called, so a
+    /// backend that hears the locale change sends the first.
     fn calendar_locale(&self) -> CalendarLocale {
         CalendarLocale::default()
     }
@@ -345,6 +350,19 @@ pub enum Weekday {
     Sunday,
 }
 
+impl Weekday {
+    /// The days of a week, from Monday.
+    pub const ALL: [Weekday; 7] = [
+        Weekday::Monday,
+        Weekday::Tuesday,
+        Weekday::Wednesday,
+        Weekday::Thursday,
+        Weekday::Friday,
+        Weekday::Saturday,
+        Weekday::Sunday,
+    ];
+}
+
 /// The order a locale writes a date's parts in.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 #[non_exhaustive]
@@ -356,6 +374,12 @@ pub enum DateOrder {
     DayMonthYear,
     /// `01/15/2026`.
     MonthDayYear,
+    /// `2026/15/01`.
+    YearDayMonth,
+    /// `15/2026/01`.
+    DayYearMonth,
+    /// `01/2026/15`.
+    MonthYearDay,
 }
 
 /// Whether a locale's clock runs to 24 or to 12 with AM and PM.
@@ -379,6 +403,16 @@ pub struct CalendarLocale {
     /// Between a date's parts: `-`, `/`, `.`.
     pub date_separator: char,
     pub hour_cycle: HourCycle,
+    /// The whole patterns the system gave
+    /// ([`with_short_date`](Self::with_short_date),
+    /// [`with_time`](Self::with_time)), used while the fields above are as
+    /// those patterns have them: an app that sets one of them gets what it
+    /// set.
+    pub(crate) patterns: Patterns,
+    /// Month and day names, and how a date is written in full.
+    pub names: CalendarNames,
+    /// The date picker's own words.
+    pub words: CalendarWords,
 }
 
 impl Default for CalendarLocale {
@@ -390,6 +424,9 @@ impl Default for CalendarLocale {
             date_order: DateOrder::YearMonthDay,
             date_separator: '-',
             hour_cycle: HourCycle::H24,
+            patterns: Patterns::default(),
+            names: CalendarNames::default(),
+            words: CalendarWords::default(),
         }
     }
 }

@@ -705,6 +705,7 @@ pub(crate) fn apply_semantics(
         state,
         changed: false,
         floor_width: std::cell::Cell::new(None),
+        stacked: std::cell::Cell::new(false),
     };
     if pass.needs_visit(root) {
         pass.visit(root);
@@ -813,6 +814,61 @@ struct ScrollMemo {
     content_height: f32,
 }
 
+/// See [`SemanticPass::through`].
+fn through(nodes: &SlotMap<LKey, Node>, mut key: LKey) -> LKey {
+    while nodes[key].layout_transparent && nodes[key].children.len() == 1 {
+        key = nodes[key].children[0];
+    }
+    key
+}
+
+/// Give every collapsing grid under `root` the columns its style asks for
+/// again, for a window that has a new width. The tracks a grid settled on
+/// at the old one (`SemanticPass::collapse_grid`) are part of its
+/// min-content size, and would hold what is around it at that width: it
+/// would then never see that it no longer fits, or fits again. Decided
+/// afresh, a window resized to a width lays out as one opened at it.
+pub(crate) fn unstack_grids(
+    nodes: &SlotMap<LKey, Node>,
+    taffy: &mut TaffyTree<MeasureCtx>,
+    root: LKey,
+) {
+    let mut left = vec![root];
+    while let Some(key) = left.pop() {
+        let node = &nodes[key];
+        left.extend(&node.children);
+        let Some(grid) = node.style.semantics().and_then(|s| s.grid.as_ref()) else {
+            continue;
+        };
+        if grid.collapse != GridCollapse::Stack {
+            continue;
+        }
+        let current = taffy.style(node.taffy).expect("taffy style");
+        let plain: Vec<_> = grid.columns.iter().map(|c| c.track()).collect();
+        if current.grid_template_columns == plain {
+            continue;
+        }
+        let stacked = current.grid_template_columns.len() != plain.len();
+        let mut container = current.clone();
+        container.grid_template_columns = plain;
+        taffy
+            .set_style(node.taffy, container)
+            .expect("taffy set_style");
+        if !stacked {
+            continue;
+        }
+        for &c in &node.children {
+            // A keyed row's or a `Dyn`'s cell is its own child's.
+            let cell = &nodes[through(nodes, c)];
+            let mut style = taffy.style(nodes[c].taffy).expect("taffy style").clone();
+            apply_grid(&mut style, &cell.style);
+            taffy
+                .set_style(nodes[c].taffy, style)
+                .expect("taffy set_style");
+        }
+    }
+}
+
 /// The part of [`apply_semantics`] that needs no computed layout, applied
 /// before the layout is computed so the semantic pass after it finds
 /// nothing to change unless a baseline moved (WS-9 Phase D: a rebuilt
@@ -837,6 +893,7 @@ pub(crate) fn apply_static_semantics(
         state,
         changed: false,
         floor_width: std::cell::Cell::new(None),
+        stacked: std::cell::Cell::new(false),
     };
     let size = pass.size(root);
     pass.state.sizes.insert(root, size);
@@ -899,6 +956,9 @@ struct SemanticPass<'a, 's> {
     /// a [`GridFloor`](crate::style::GridFloor) in its cells; none while
     /// no grid is (a floor then counts as nothing).
     floor_width: std::cell::Cell<Option<f32>>,
+    /// Whether [`SemanticPass::min_width`] counts a collapsing grid as
+    /// stacked, its narrowest, rather than at its columns.
+    stacked: std::cell::Cell<bool>,
 }
 
 /// How a container lays its children out, for the semantic pass.
@@ -1045,7 +1105,7 @@ impl SemanticPass<'_, '_> {
         // its cap, so a grid that keeps its columns has room for them.
         let template: Vec<taffy::GridTemplateComponent<String>> = if collapse {
             vec![taffy::GridTemplateComponent::Single(minmax(
-                length(0.0_f32),
+                length(self.stacked_min_width(key)),
                 fr(1.0_f32),
             ))]
         } else {
@@ -1196,7 +1256,33 @@ impl SemanticPass<'_, '_> {
         let outer = self.floor_width.replace(None);
         let (mins, extra) = self.grid_column_mins(key);
         self.floor_width.set(outer);
+        let stacks = self.nodes[key]
+            .style
+            .semantics()
+            .and_then(|s| s.grid.as_ref())
+            .is_some_and(|g| g.collapse == GridCollapse::Stack);
+        if self.stacked.get() && stacks {
+            let padding = horizontal_padding(
+                self.taffy
+                    .style(self.nodes[key].taffy)
+                    .expect("taffy style"),
+            );
+            return mins.iter().copied().fold(0.0, f32::max) + padding;
+        }
         mins.iter().sum::<f32>() + extra
+    }
+
+    /// The narrowest the cells of the grid `key` go once they are stacked,
+    /// grids in them too: what its one column is never less than, so that
+    /// a container shares its width by what each child needs. Only the
+    /// minimums the cells set themselves count (a date field's parts, a
+    /// control's least width), and what cannot wrap: wrapping text can be
+    /// cut, and a width that is only preferred gives way.
+    fn stacked_min_width(&self, key: LKey) -> f32 {
+        let outer = self.stacked.replace(true);
+        let (mins, _) = self.grid_column_mins(key);
+        self.stacked.set(outer);
+        mins.into_iter().fold(0.0, f32::max)
     }
 
     /// Each column's minimum width (see [`Self::grid_min_width`]), and the
@@ -1248,7 +1334,12 @@ impl SemanticPass<'_, '_> {
         }
         let style = self.taffy.style(node.taffy).expect("taffy style");
         if let Some(fixed) = points_dim(style.size.width) {
-            return fixed;
+            // A stacked grid's cells shrink as far as they are let; one
+            // that does not shrink keeps its width.
+            return match self.stacked.get() && style.flex_shrink > 0.0 {
+                true => points_dim(style.min_size.width).map_or(0.0, |least| least.min(fixed)),
+                false => fixed,
+            };
         }
         let mut floor = points_dim(style.min_size.width).unwrap_or(0.0);
         if let (Some(grid_floor), Some(width)) = (
@@ -1256,6 +1347,11 @@ impl SemanticPass<'_, '_> {
             self.floor_width.get(),
         ) {
             floor = floor.max(grid_floor.resolve(width));
+        }
+        if node.children.is_empty() && self.stacked.get() {
+            // Text can be cut or wrapped there too: only a minimum of its
+            // own holds, so the grid's one column stays in the window.
+            return floor;
         }
         if node.children.is_empty() {
             // As the layout measures it: a truncating label can shrink.
@@ -1441,12 +1537,8 @@ impl SemanticPass<'_, '_> {
     /// The node that lays out in `key`'s place: `key` itself, or for a
     /// layout-transparent host (a `list_keyed_with` row boundary) the child
     /// it hosts, whose outer layout the host has taken.
-    fn through(&self, mut key: LKey) -> LKey {
-        let nodes = self.nodes;
-        while nodes[key].layout_transparent && nodes[key].children.len() == 1 {
-            key = nodes[key].children[0];
-        }
-        key
+    fn through(&self, key: LKey) -> LKey {
+        through(self.nodes, key)
     }
 
     fn place_children(&mut self, key: LKey) {

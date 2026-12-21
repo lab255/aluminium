@@ -1,0 +1,251 @@
+platform accent #0078D4
+window 1 "Controls" 960x640
+  Surface #1 [0,0 320x640]
+    Scroll #2 [0,0 320x640]
+      Label #3 "Components" [14,4 302x16]
+      Surface #4 [4,26 312x256]
+        Surface #5 [2,2 308x36]
+          Shape #6 [8,10 16x16]
+          Label #7 "Controls" [32,9 268x19]
+          Surface #8 [0,10 3x16]
+        Surface #9 [2,38 308x36]
+          Shape #10 [8,10 16x16]
+          Label #11 "Text" [32,9 268x19]
+          Surface #12 [0,10 3x16]
+        Surface #13 [2,74 308x36]
+          Shape #14 [8,10 16x16]
+          Label #15 "Forms" [32,9 268x19]
+          Surface #16 [0,10 3x16]
+        Surface #17 [2,110 308x36]
+          Shape #18 [8,10 16x16]
+          Label #19 "Lists" [32,9 268x19]
+          Surface #20 [0,10 3x16]
+        Surface #21 [2,146 308x36]
+          Shape #22 [8,10 16x16]
+          Label #23 "Dialogs" [32,9 268x19]
+          Surface #24 [0,10 3x16]
+        Surface #25 [2,182 308x36]
+          Shape #26 [8,10 16x16]
+          Label #27 "Navigation" [32,9 268x19]
+          Surface #28 [0,10 3x16]
+        Surface #29 [2,218 308x36]
+          Shape #30 [8,10 16x16]
+          Label #31 "Feedback" [32,9 268x19]
+          Surface #32 [0,10 3x16]
+      Label #33 "System" [14,288 302x16]
+      Surface #34 [4,310 312x76]
+        Surface #35 [2,2 308x36]
+          Shape #36 [8,10 16x16]
+          Label #37 "Layout" [32,9 268x19]
+          Surface #38 [0,10 3x16]
+        Surface #39 [2,38 308x36]
+          Shape #40 [8,10 16x16]
+          Label #41 "Design kit" [32,9 268x19]
+          Surface #42 [0,10 3x16]
+  Divider #43 [320,0 1x640]
+  Scroll #44 [321,0 639x640]
+    Label #45 "Pickers" [24,24 591x37]
+    Surface #358 [24,91 0x0] hidden
+    Surface #359 [24,91 591x68]
+    Label #360 "Design" [24,91 0x0] hidden
+    Label #361 "Design" [40,93 0x0] hidden
+    Label #362 "Design" [40,115 44x19]
+    Surface #363 [499,109 100x32]
+      Label #364 "Platform" [12,7 54x19]
+      Shape #365 [74,9 14x14]
+    Divider #366 [24,159 0x0] hidden
+    Surface #367 [24,163 591x68]
+    Label #368 "Enabled" [24,91 0x0] hidden
+    Label #369 "Enabled" [40,171 0x0] hidden
+    Label #370 "Enabled" [40,188 50x19]
+    Surface #371 [559,187 40x20] focused
+      Surface #372 [0,0 40x20]
+        Surface #373 [4,4 12x12]
+    Label #374 "Fields" [24,261 281x19]
+    Surface #375 [24,286 281x359]
+      Surface #376 [16,16 249x327]
+      Surface #377 [16,16 0x0] hidden
+      Label #378 "Date" [16,16 31x19]
+      Label #379 "Date" [16,43 0x0] hidden
+      Label #380 "Date" [16,43 0x0] hidden
+      Surface #381 [16,43 249x32] disabled
+        Surface #382 [8,2 20x28] disabled
+          Label #383 "10" [1,5 18x19]
+        Label #384 "/" [28,7 9x19]
+        Surface #385 [37,2 20x28] disabled
+          Label #386 "16" [1,5 18x19]
+        Label #387 "/" [57,7 9x19]
+        Surface #388 [66,2 36x28] disabled
+          Label #389 "2024" [1,5 34x19]
+        Surface #390 [219,2 28x28] disabled
+          Shape #391 [7,7 14x14]
+      Divider #392 [16,75 0x0] hidden
+      Surface #393 [16,16 0x0] hidden
+      Label #394 "Delivery" [16,83 51x19]
+      Label #395 "Delivery" [16,110 0x0] hidden
+      Label #396 "Delivery" [16,110 0x0] hidden
+      Surface #397 [16,110 249x32] disabled
+        Surface #398 [8,2 20x28] disabled
+          Label #399 "10" [1,5 18x19]
+        Label #400 "/" [28,7 9x19]
+        Surface #401 [37,2 20x28] disabled
+          Label #402 "18" [1,5 18x19]
+        Label #403 "/" [57,7 9x19]
+        Surface #404 [66,2 36x28] disabled
+          Label #405 "2024" [1,5 34x19]
+        Surface #406 [219,2 28x28] disabled
+          Shape #407 [7,7 14x14]
+      Shape #408 [16,110 0x0] hidden
+      Label #409 "" [16,110 0x0] hidden
+      Shape #410 [16,16 0x0] hidden
+      Label #411 "" [16,16 0x0] hidden
+      Divider #412 [16,142 0x0] hidden
+      Surface #413 [16,16 0x0] hidden
+      Label #414 "Time" [16,150 31x19]
+      Label #415 "Time" [16,177 0x0] hidden
+      Label #416 "Time" [16,177 0x0] hidden
+      Surface #417 [16,177 249x32] disabled
+        Surface #418 [8,2 20x28] disabled
+          Label #419 "09" [1,5 18x19]
+        Label #420 ":" [28,7 7x19]
+        Surface #421 [35,2 20x28] disabled
+          Label #422 "30" [1,5 18x19]
+        Surface #423 [55,2 26x28] disabled
+          Label #424 "AM" [1,5 24x19]
+      Divider #425 [16,209 0x0] hidden
+      Surface #426 [16,16 0x0] hidden
+      Label #427 "Starts" [16,217 37x19]
+      Label #428 "Starts" [16,244 0x0] hidden
+      Label #429 "Starts" [16,244 0x0] hidden
+      Surface #430 [16,244 249x32] disabled
+        Surface #431 [8,2 20x28] disabled
+          Label #432 "10" [1,5 18x19]
+        Label #433 "/" [28,7 9x19]
+        Surface #434 [37,2 20x28] disabled
+          Label #435 "17" [1,5 18x19]
+        Label #436 "/" [57,7 9x19]
+        Surface #437 [66,2 36x28] disabled
+          Label #438 "2024" [1,5 34x19]
+        Surface #439 [110,2 20x28] disabled
+          Label #440 "09" [1,5 18x19]
+        Label #441 ":" [130,7 7x19]
+        Surface #442 [137,2 20x28] disabled
+          Label #443 "30" [1,5 18x19]
+        Surface #444 [157,2 26x28] disabled
+          Label #445 "AM" [1,5 24x19]
+        Surface #446 [219,2 28x28] disabled
+          Shape #447 [7,7 14x14]
+      Divider #448 [16,276 0x0] hidden
+      Surface #449 [16,16 0x0] hidden
+      Label #450 "Reminder" [16,284 60x19]
+      Label #451 "Reminder" [16,311 0x0] hidden
+      Label #452 "Reminder" [16,311 0x0] hidden
+      Surface #453 [16,311 249x32] disabled
+        Surface #454 [0,0 75x32] disabled
+          Label #455 "No date" [12,7 51x19]
+    Label #456 "Calendar" [335,261 280x19]
+    Surface #457 [335,286 280x272]
+      Surface #458 [16,16 256x240] disabled
+        Surface #459 [0,0 256x240] disabled
+          Label #460 "October 2024" [2,7 252x19]
+          Label #461 "Sun" [37,32 22x16]
+          Label #462 "Mon" [66,32 27x16]
+          Label #463 "Tue" [101,32 21x16]
+          Label #464 "Wed" [131,32 26x16]
+          Label #465 "Thu" [165,32 22x16]
+          Label #466 "Fri" [200,32 15x16]
+          Label #467 "Sat" [231,32 18x16]
+          Label #468 "40" [9,56 14x16]
+          Surface #469 [32,48 32x32] disabled
+            Label #470 "29" [3,7 26x19]
+          Surface #471 [64,48 32x32] disabled
+            Label #472 "30" [3,7 26x19]
+          Surface #473 [96,48 32x32] disabled
+            Label #474 "1" [3,7 26x19]
+          Surface #475 [128,48 32x32] disabled
+            Label #476 "2" [3,7 26x19]
+          Surface #477 [160,48 32x32] disabled
+            Label #478 "3" [3,7 26x19]
+          Surface #479 [192,48 32x32] disabled
+            Label #480 "4" [3,7 26x19]
+          Surface #481 [224,48 32x32] disabled
+            Label #482 "5" [3,7 26x19]
+          Label #483 "41" [9,88 13x16]
+          Surface #484 [32,80 32x32] disabled
+            Label #485 "6" [3,7 26x19]
+          Surface #486 [64,80 32x32] disabled
+            Label #487 "7" [3,7 26x19]
+          Surface #488 [96,80 32x32] disabled
+            Label #489 "8" [3,7 26x19]
+          Surface #490 [128,80 32x32] disabled
+            Label #491 "9" [3,7 26x19]
+          Surface #492 [160,80 32x32] disabled
+            Label #493 "10" [3,7 26x19]
+          Surface #494 [192,80 32x32] disabled
+            Label #495 "11" [3,7 26x19]
+          Surface #496 [224,80 32x32] disabled
+            Label #497 "12" [3,7 26x19]
+          Label #498 "42" [9,120 14x16]
+          Surface #499 [32,112 32x32] disabled
+            Label #500 "13" [3,7 26x19]
+          Surface #501 [64,112 32x32] disabled
+            Label #502 "14" [3,7 26x19]
+          Surface #503 [96,112 32x32] disabled
+            Label #504 "15" [3,7 26x19]
+          Surface #505 [128,112 32x32] disabled
+            Label #506 "16" [3,7 26x19]
+          Surface #507 [160,112 32x32] disabled
+            Label #508 "17" [3,7 26x19]
+          Surface #509 [192,112 32x32] disabled
+            Label #510 "18" [3,7 26x19]
+          Surface #511 [224,112 32x32] disabled
+            Label #512 "19" [3,7 26x19]
+          Label #513 "43" [9,152 14x16]
+          Surface #514 [32,144 32x32] disabled
+            Label #515 "20" [3,7 26x19]
+          Surface #516 [64,144 32x32] disabled
+            Label #517 "21" [3,7 26x19]
+          Surface #518 [96,144 32x32] disabled
+            Label #519 "22" [3,7 26x19]
+          Surface #520 [128,144 32x32] disabled
+            Label #521 "23" [3,7 26x19]
+          Surface #522 [160,144 32x32] disabled
+            Label #523 "24" [3,7 26x19]
+          Surface #524 [192,144 32x32] disabled
+            Label #525 "25" [3,7 26x19]
+          Surface #526 [224,144 32x32] disabled
+            Label #527 "26" [3,7 26x19]
+          Label #528 "44" [9,184 14x16]
+          Surface #529 [32,176 32x32] disabled
+            Label #530 "27" [3,7 26x19]
+          Surface #531 [64,176 32x32] disabled
+            Label #532 "28" [3,7 26x19]
+          Surface #533 [96,176 32x32] disabled
+            Label #534 "29" [3,7 26x19]
+          Surface #535 [128,176 32x32] disabled
+            Label #536 "30" [3,7 26x19]
+          Surface #537 [160,176 32x32] disabled
+            Label #538 "31" [3,7 26x19]
+          Surface #539 [192,176 32x32] disabled
+            Label #540 "1" [3,7 26x19]
+          Surface #541 [224,176 32x32] disabled
+            Label #542 "2" [3,7 26x19]
+          Label #543 "45" [9,216 14x16]
+          Surface #544 [32,208 32x32] disabled
+            Label #545 "3" [3,7 26x19]
+          Surface #546 [64,208 32x32] disabled
+            Label #547 "4" [3,7 26x19]
+          Surface #548 [96,208 32x32] disabled
+            Label #549 "5" [3,7 26x19]
+          Surface #550 [128,208 32x32] disabled
+            Label #551 "6" [3,7 26x19]
+          Surface #552 [160,208 32x32] disabled
+            Label #553 "7" [3,7 26x19]
+          Surface #554 [192,208 32x32] disabled
+            Label #555 "8" [3,7 26x19]
+          Surface #556 [224,208 32x32] disabled
+            Label #557 "9" [3,7 26x19]
+          Surface #558 [192,0 32x32] disabled
+            Shape #559 [9,9 14x14]
+          Surface #560 [224,0 32x32] disabled
+            Shape #561 [9,9 14x14]

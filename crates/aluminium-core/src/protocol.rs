@@ -1451,7 +1451,9 @@ pub enum Prop {
     /// Label/button/checkbox text, or the text input/area's current value.
     /// For `TextInput` and `TextArea`, backends MUST NOT reset
     /// caret/selection when the new value equals the widget's current native
-    /// value (see the contract's controlled-input rule).
+    /// value (see the contract's controlled-input rule). On a `Surface`
+    /// with the `Group` role it is the group's accessible value (the drawn
+    /// date field's whole date in words) and is not drawn.
     Text(String),
     Placeholder(String),
     Checked(bool),

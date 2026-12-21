@@ -315,6 +315,12 @@ impl Shared {
             "pop-up-button" => {
                 let _ = write!(out, " selected={:?}", string(value).unwrap_or_default());
             }
+            // A group's value: a date picker's date in words.
+            "group" => {
+                if let Some(value) = string(value).filter(|v| !v.is_empty()) {
+                    let _ = write!(out, " value={value:?}");
+                }
+            }
             // A themed radio group reports its selected item's text as
             // its value; a native one has a selected row.
             "radio-group" if surface.is_some() => {

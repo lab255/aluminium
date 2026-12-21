@@ -46,6 +46,34 @@ scene forms-rows
   menu "View" "Show Form Rows"
   expect-shown "Icons and subtitles"
 
+# The date and time pickers, which the View menu's command shows in place
+# of the Controls page. Their dates are in October 2024: today is in none.
+scene pickers
+  menu "View" "Show Pickers"
+  expect-shown "October 2024"
+
+scene pickers-calendar-open
+  menu "View" "Show Pickers"
+  click id pickers.date.open
+  expect-shown "October 2024"
+
+scene pickers-disabled
+  menu "View" "Show Pickers"
+  toggle id pickers.enabled
+  expect-shown "October 2024"
+
+# Up from Friday the 18th is a Saturday.
+scene pickers-error
+  menu "View" "Show Pickers"
+  focus id pickers.delivery.day
+  key ArrowUp
+  expect-shown "We deliver from Monday to Friday."
+
+scene pickers-kit
+  menu "View" "Show Pickers"
+  select id pickers.design 2
+  expect-shown "October 2024"
+
 scene lists
   focus label "Components"
   key l

@@ -763,6 +763,7 @@ const KNOWN_EVENTS: &[&str] = &[
     "Submitted",
     "Toggled",
     "ValueChanged",
+    "DateChanged",
     "SelectionChanged",
     "Invoked",
     "Selected",
@@ -1621,6 +1622,33 @@ fn every_kind_with_default_props_matches_its_rust_builders_defaults() {
         ("Slider", vec![create(1, "Slider")], || {
             Slider::new(0.0, 1.0).into()
         }),
+        // Unset, a picker shows now: the headless clock's.
+        ("DatePicker", vec![create(1, "DatePicker")], || {
+            DatePicker::new(signal("2026-01-15".parse().unwrap())).into()
+        }),
+        (
+            "DatePicker, optional",
+            vec![
+                create(1, "DatePicker"),
+                prop(1, "optional", Value::Bool(true)),
+            ],
+            || DatePicker::optional(signal(None)).into(),
+        ),
+        ("TimePicker", vec![create(1, "TimePicker")], || {
+            TimePicker::new(signal("09:30".parse().unwrap())).into()
+        }),
+        (
+            "DateTimePicker",
+            vec![
+                create(1, "DateTimePicker"),
+                prop(1, "pickerStyle", text("Calendar")),
+            ],
+            || {
+                DateTimePicker::new(signal("2026-01-15T09:30".parse().unwrap()))
+                    .style(DatePickerStyle::Calendar)
+                    .into()
+            },
+        ),
         ("ProgressView", vec![create(1, "ProgressView")], || {
             ProgressView::new(0.0).into()
         }),
@@ -1779,6 +1807,94 @@ fn every_kind_with_default_props_matches_its_rust_builders_defaults() {
         builder.flush();
         assert_eq!(dump(&ui), dump(&builder), "{name}");
     }
+}
+
+/// A date goes in and comes back as ISO 8601 text; the user's changes are
+/// `DateChanged`, and clearing it is an empty `TextChanged`.
+#[test]
+fn a_date_picker_takes_and_reports_dates() {
+    use crate::protocol::Date;
+    let mut ui = client(&[
+        create(1, "DatePicker"),
+        prop(1, "value", text("2026-03-31")),
+        prop(1, "optional", Value::Bool(true)),
+        prop(1, "min", text("2026-03-02")),
+        prop(1, "max", text("2026-04-20")),
+        prop(1, "disabledWeekdays", Value::List(vec![text("Sunday")])),
+        prop(1, "disabledDates", Value::List(vec![text("2026-04-01")])),
+        Op::Listen {
+            id: NodeId(1),
+            events: EventMask::VALUE | EventMask::TEXT,
+        },
+        create(100, "VStack"),
+        slot(100, "children", 1),
+        open(100),
+    ]);
+    let value = |ui: &HeadlessUi| {
+        let labels: Vec<_> = ui
+            .widgets
+            .values()
+            .filter(|w| w.a11y_role == Some(crate::protocol::AccessibilityRole::Group))
+            .map(|w| w.text.clone())
+            .collect();
+        labels.concat()
+    };
+    assert_eq!(value(&ui), "31 March 2026");
+    let node = |kind| AppEvent::Node {
+        id: NodeId(1),
+        seq: 0,
+        kind,
+    };
+    let at = |date: &str| {
+        NodeEventKind::DateChanged(DateTime::new(
+            date.parse::<Date>().unwrap(),
+            "00:00".parse().unwrap(),
+        ))
+    };
+
+    // The client's focus reaches the first segment, the year; the day is
+    // two along.
+    ui.core().apply_ops(&[Op::Focus { id: NodeId(1) }]).unwrap();
+    ui.flush();
+    let window = WindowId(1);
+    let key = |ui: &mut HeadlessUi, key| {
+        ui.press_key(window, key, crate::protocol::Modifiers::NONE);
+        ui.flush();
+    };
+    ui.core().take_app_events();
+    key(&mut ui, Key::ArrowRight);
+    key(&mut ui, Key::ArrowRight);
+    key(&mut ui, Key::ArrowDown);
+    assert_eq!(ui.core().take_app_events(), [node(at("2026-03-30"))]);
+    assert_eq!(value(&ui), "30 March 2026");
+
+    // The client's own change is shown and not reported.
+    ui.core()
+        .apply_ops(&[prop(1, "value", text("2026-04-02"))])
+        .unwrap();
+    ui.flush();
+    assert_eq!(value(&ui), "2 April 2026");
+    assert!(ui.core().take_app_events().is_empty());
+
+    let clear = ui
+        .widgets
+        .iter()
+        .find(|(_, w)| w.a11y_label.as_deref() == Some("Clear date"))
+        .map(|(id, _)| *id)
+        .expect("a button that clears it");
+    ui.click_id(clear);
+    ui.flush();
+    assert_eq!(
+        ui.core().take_app_events(),
+        [node(NodeEventKind::TextChanged {
+            text: String::new(),
+            composing: false,
+        })]
+    );
+    press(&mut ui, "No date");
+    ui.flush();
+    // Today is before the first day it may be.
+    assert_eq!(ui.core().take_app_events(), [node(at("2026-03-02"))]);
 }
 
 // ---------------------------------------------------------------------------
