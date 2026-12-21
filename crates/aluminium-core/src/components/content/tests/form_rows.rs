@@ -1400,6 +1400,52 @@ fn a_rows_shape_does_not_depend_on_how_it_got_its_width() {
     }
 }
 
+/// Whether the entry of a form in a `Row` is under its label at each of
+/// `widths`, for one window resized through them and for a form opened at
+/// each. The form is as wide as its content, or with `fill` as its row.
+fn shapes_in_a_row(fill: bool, widths: &[f32]) -> (Vec<bool>, Vec<bool>) {
+    const LABEL: &str = "Benutzerkontenverwaltungseinheit";
+    let mount = |width: f32| {
+        run(gnome(), width, 500.0, move || {
+            let form = crate::Column::new().child(
+                Form::new()
+                    .style(FormStyle::Grouped)
+                    .field(Field::new(LABEL, TextInput::new)),
+            );
+            crate::Row::new()
+                .child(if fill { form.grow() } else { form })
+                .into()
+        })
+    };
+    let mut ui = mount(widths[0]);
+    let swept = widths.iter().map(|width| {
+        ui.resize(crate::protocol::WindowId(1), *width, 500.0);
+        ui.flush();
+        entry_of(&ui, LABEL).1
+    });
+    let swept = swept.collect();
+    let fresh = widths.iter().map(|w| entry_of(&mount(*w), LABEL).1);
+    (swept, fresh.collect())
+}
+
+/// The exception to the rule above: a form that sizes itself to its
+/// content has no width of its own to decide from, so once stacked it is
+/// as wide as its stacked rows and stays so in a wider window.
+#[test]
+#[ignore = "W6-M: a content-sized form stays stacked when its window widens"]
+fn a_content_sized_forms_shape_does_not_depend_on_how_it_got_its_width() {
+    let (swept, fresh) = shapes_in_a_row(false, &[800.0, 280.0, 800.0]);
+    assert_eq!(swept, fresh);
+}
+
+/// The way round it: let the form fill its row.
+#[test]
+fn a_form_that_fills_its_row_goes_back_beside_its_labels() {
+    let (swept, fresh) = shapes_in_a_row(true, &[800.0, 280.0, 800.0]);
+    assert_eq!(swept, fresh);
+    assert_eq!(swept, [false, true, false]);
+}
+
 /// A form in a disabled row's content is a scope of its own: its controls
 /// are disabled with the row, its texts keep their colours, an error above
 /// all, also in content built later.
