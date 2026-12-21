@@ -14,6 +14,8 @@
 #[cfg(target_os = "macos")]
 mod appkit;
 #[cfg(target_os = "macos")]
+mod fonts;
+#[cfg(target_os = "macos")]
 mod measure;
 
 #[cfg(target_os = "macos")]

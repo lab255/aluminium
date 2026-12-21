@@ -25,6 +25,7 @@ mod macos {
     mod context_menu;
     mod dialogs;
     mod focus;
+    mod fonts;
     mod hooks;
     mod legacy;
     mod lifecycle;
@@ -70,6 +71,7 @@ mod macos {
         tests.extend_from_slice(context_menu::TESTS);
         tests.extend_from_slice(dialogs::TESTS);
         tests.extend_from_slice(focus::TESTS);
+        tests.extend_from_slice(fonts::TESTS);
         tests.extend_from_slice(hooks::TESTS);
         tests.extend_from_slice(legacy::TESTS);
         tests.extend_from_slice(log_view::TESTS);

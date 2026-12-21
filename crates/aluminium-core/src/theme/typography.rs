@@ -1,7 +1,7 @@
 //! The theme's type scale: named text roles and their fonts.
 
 use super::LazyTheme;
-use crate::protocol::{FontFamily, Prop, TextStyle};
+use crate::protocol::{Figures, FontFamily, Prop, TextStyle};
 use crate::view::{ElementBuilder, Text};
 use std::rc::Rc;
 
@@ -44,6 +44,8 @@ pub use crate::protocol::FontWeight;
 #[non_exhaustive]
 pub struct TypeStyle {
     pub family: FontFamily,
+    /// Proportional (the default) or tabular digits.
+    pub figures: Figures,
     /// Size in logical points.
     pub size: f32,
     pub weight: FontWeight,
@@ -58,6 +60,7 @@ impl TypeStyle {
     pub const fn new(size: f32, weight: FontWeight, line_height: f32) -> Self {
         Self {
             family: FontFamily::System,
+            figures: Figures::Proportional,
             size,
             weight,
             line_height,
@@ -70,11 +73,82 @@ impl TypeStyle {
         self
     }
 
+    /// The same style with other figures.
+    pub const fn with_figures(mut self, figures: Figures) -> Self {
+        self.figures = figures;
+        self
+    }
+
     /// The protocol text style this measures and renders with.
     pub fn text_style(&self) -> TextStyle {
         TextStyle::new(self.size)
             .weight(self.weight)
             .family(self.family)
+            .figures(self.figures)
+    }
+}
+
+/// The families a type scale draws in: which family each of the
+/// platform's own families stands for in it.
+///
+/// The default, [`FontSlots::SYSTEM`], keeps the platform's fonts, and
+/// every preset uses it. A theme that should draw its text in an app font
+/// sets `text` (and `mono`) to a registered family
+/// ([`FontFamily::Named`], see [`crate::fonts`]); every role whose family is
+/// `System` (all of them, in the presets) then draws in it, with no change
+/// to the views. A role that names a family of its own keeps it.
+///
+/// ```
+/// use aluminium_core::theme::{FontSlots, TextRole, Theme};
+/// use aluminium_core::FontFamily;
+/// let mut theme = Theme::macos();
+/// theme.type_scale.fonts = FontSlots::new(FontFamily::named("Typable Sans"), FontFamily::Mono);
+/// assert_eq!(
+///     theme.type_scale.resolve(TextRole::Body, &theme.type_scale.body.text_style()).family,
+///     FontFamily::named("Typable Sans")
+/// );
+/// ```
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub struct FontSlots {
+    /// What [`FontFamily::System`] draws in. [`FontFamily::MonoDigits`]
+    /// draws in it too, with [`Figures::Tabular`].
+    pub text: FontFamily,
+    /// What [`FontFamily::Mono`] draws in.
+    pub mono: FontFamily,
+}
+
+impl FontSlots {
+    /// The platform's own fonts.
+    pub const SYSTEM: FontSlots = FontSlots {
+        text: FontFamily::System,
+        mono: FontFamily::Mono,
+    };
+
+    pub const fn new(text: FontFamily, mono: FontFamily) -> Self {
+        Self { text, mono }
+    }
+
+    /// The family and figures a style in `family` with `figures` draws
+    /// with under these slots.
+    pub fn resolve(&self, family: FontFamily, figures: Figures) -> (FontFamily, Figures) {
+        match family {
+            FontFamily::System => (self.text, figures),
+            FontFamily::Mono => (self.mono, figures),
+            // The system font's tabular digits: in a text slot of the
+            // platform's own, the platform's own tabular face.
+            FontFamily::MonoDigits => match self.text {
+                FontFamily::System => (FontFamily::MonoDigits, figures),
+                text => (text, Figures::Tabular),
+            },
+            other => (other, figures),
+        }
+    }
+}
+
+impl Default for FontSlots {
+    fn default() -> Self {
+        Self::SYSTEM
     }
 }
 
@@ -97,6 +171,9 @@ pub struct TypeScale {
     /// [`Theme::system`](super::Theme::system) sets it; a fixed design
     /// scale such as [`Theme::aluminium`](super::Theme::aluminium) does not.
     pub relative_to_platform_body: bool,
+    /// The families the roles draw in ([`FontSlots::SYSTEM`] in every
+    /// preset). Applied by [`TypeScale::resolve`].
+    pub fonts: FontSlots,
 }
 
 impl TypeScale {
@@ -132,9 +209,11 @@ impl TypeScale {
     }
 
     /// The style for `role` on a platform whose body font is
-    /// `platform_body`, applying [`TypeScale::relative_to_platform_body`].
+    /// `platform_body`, applying [`TypeScale::relative_to_platform_body`]
+    /// and the family slots ([`TypeScale::fonts`]).
     pub fn resolve(&self, role: TextRole, platform_body: &TextStyle) -> TypeStyle {
         let mut style = self.get(role);
+        (style.family, style.figures) = self.fonts.resolve(style.family, style.figures);
         if self.relative_to_platform_body && self.body.size > 0.0 {
             let ratio = platform_body.size / self.body.size;
             style.size *= ratio;
@@ -187,9 +266,17 @@ impl Text {
                 Rc::new(move || Prop::Bold(weight.get().type_style(role).weight.is_bold())),
             );
         }
+        let family = theme.clone();
         el.push_dyn_prop(
             Prop::FontFamily(FontFamily::System),
-            Rc::new(move || Prop::FontFamily(theme.get().type_style(role).family)),
+            Rc::new(move || Prop::FontFamily(family.get().type_style(role).family)),
+        );
+        // Proportional, the default, is left out of a widget's `Create`
+        // (see `Tree::mount_element`), so text that never asks for tabular
+        // figures sends nothing new.
+        el.push_dyn_prop(
+            Prop::Figures(Figures::Proportional),
+            Rc::new(move || Prop::Figures(theme.get().type_style(role).figures)),
         );
         self
     }

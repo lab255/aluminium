@@ -8,8 +8,8 @@ use super::native::{self, Native};
 use super::shape::StrokeStyle;
 use super::{dispatch, pointer, Shared, WidgetEntry};
 use aluminium_core::protocol::{
-    ButtonRole, ButtonStyle, ColorValue, ControlSize, Event, FontWeight, ImageFit, PointerMask,
-    Prop, Rect, Rgba, TextAlign, Truncation, WidgetId, WidgetKind,
+    ButtonRole, ButtonStyle, ColorValue, ControlSize, Event, FontFamily, FontWeight, ImageFit,
+    PointerMask, Prop, Rect, Rgba, TextAlign, Truncation, WidgetId, WidgetKind,
 };
 use gtk4::gdk;
 use gtk4::glib;
@@ -280,10 +280,20 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
             // measuring with it too (`supports_family`).
             if super::font::supports_family(family) {
                 entry.font.family = family;
+                // A registered family is sent again when it gains a face
+                // (`fonts::generation`): what it resolves to may have
+                // changed though the prop did not.
+                if matches!(family, FontFamily::Named(_)) {
+                    entry.font_applied = None;
+                }
                 refresh_font(shared, entry);
             } else {
                 aluminium_core::unhandled!("gtk", "FontFamily", &family);
             }
+        }
+        Prop::Figures(figures) => {
+            entry.font.figures = figures;
+            refresh_font(shared, entry);
         }
         Prop::TextColor(color) => {
             // Contract: TextColor applies to labels only; `None` restores

@@ -217,6 +217,9 @@ pub(crate) struct Tree {
     /// Composite nodes attached to a window since the runtime last looked
     /// (it expands them).
     pub attached_composites: Vec<NodeId>,
+    /// The font registry's [`generation`](crate::fonts::generation) the
+    /// measurements were taken at (see [`Tree::refresh_fonts`]).
+    pub fonts_seen: u64,
 }
 
 /// The native widget kind of an element kind, if it has one.
@@ -299,8 +302,28 @@ fn affects_measure(prop: &Prop) -> bool {
             | Prop::Wrap(_)
             | Prop::Items(_)
             | Prop::FontFamily(_)
+            | Prop::Figures(_)
             | Prop::ControlSize(_)
     )
+}
+
+/// The props a widget's `Create` carries: all of them, less
+/// `Figures::Proportional`, which is what a backend draws when it is never
+/// sent (so text that never asks for tabular figures sends nothing new).
+/// The node's applied props keep it, so a reactive re-run that computes it
+/// again sends nothing either.
+fn sent_on_create(mut props: Vec<Prop>) -> Vec<Prop> {
+    props.retain(|p| *p != Prop::Figures(crate::protocol::Figures::Proportional));
+    props
+}
+
+/// Whether `prop`, set before its widget's `Create` is sent, changes
+/// nothing the `Create` says: the default figures where no figures were
+/// asked for (a theme's text style sets them on every label; see
+/// [`sent_on_create`]).
+fn redundant_on_create(create: &[Prop], prop: &Prop) -> bool {
+    *prop == Prop::Figures(crate::protocol::Figures::Proportional)
+        && !create.iter().any(|p| matches!(p, Prop::Figures(_)))
 }
 
 /// The weight a label is measured at, from its props (`FontWeight`
@@ -531,6 +554,7 @@ impl Tree {
             pending_focus: Vec::new(),
             focused: None,
             attached_composites: Vec::new(),
+            fonts_seen: crate::fonts::generation(),
         }
     }
 
@@ -792,6 +816,15 @@ impl Tree {
                         _ => None,
                     })
                     .unwrap_or(FontFamily::System);
+                crate::fonts::note_use(text_style.family);
+                text_style.figures = props
+                    .iter()
+                    .rev()
+                    .find_map(|p| match p {
+                        Prop::Figures(f) => Some(*f),
+                        _ => None,
+                    })
+                    .unwrap_or_default();
                 // A Shape's natural size is its path's view box.
                 let view_box = props.iter().rev().find_map(|p| match p {
                     Prop::Path(path) => Some(path.view_box),
@@ -816,7 +849,7 @@ impl Tree {
                     self.update_text_policy(key, p);
                 }
             }
-            self.nodes[key].create_props = props;
+            self.nodes[key].create_props = sent_on_create(props);
         }
         Ok(key)
     }
@@ -1052,7 +1085,7 @@ impl Tree {
             props.retain(|p| !matches!(p, Prop::Text(_)));
             props.push(Prop::Text(text.clone()));
         }
-        self.nodes[key].create_props = props;
+        self.nodes[key].create_props = sent_on_create(props);
         self.mutations.push(Mutation::Destroy { id });
         self.pending_creates.remove(&id);
         self.widget_lookup.remove(&id);
@@ -1156,7 +1189,11 @@ impl Tree {
                     Prop::LineHeight(l) => {
                         ctx.text_style.line_height = shown_line_height(&caps, *l);
                     }
-                    Prop::FontFamily(f) => ctx.text_style.family = *f,
+                    Prop::FontFamily(f) => {
+                        crate::fonts::note_use(*f);
+                        ctx.text_style.family = *f;
+                    }
+                    Prop::Figures(f) => ctx.text_style.figures = *f,
                     Prop::Wrap(w) => ctx.wrap = *w,
                     Prop::Items(i) => ctx.items = i.clone(),
                     Prop::ControlSize(s) => ctx.control_size = *s,
@@ -1210,7 +1247,9 @@ impl Tree {
         };
         let Some(id) = widget else {
             // Not created yet: the prop goes into the `Create`.
-            merge(&mut self.nodes[key].create_props, prop, reselect);
+            if !redundant_on_create(&self.nodes[key].create_props, &prop) {
+                merge(&mut self.nodes[key].create_props, prop, reselect);
+            }
             return;
         };
         // A surface is sent at most half its laid-out shorter side as a
@@ -1222,7 +1261,9 @@ impl Tree {
         // fully-specified Create.
         if let Some(&idx) = self.pending_creates.get(&id) {
             if let Mutation::Create { props, .. } = &mut self.mutations[idx] {
-                merge(props, prop, reselect);
+                if !redundant_on_create(props, &prop) {
+                    merge(props, prop, reselect);
+                }
                 return;
             }
         }
@@ -1421,6 +1462,47 @@ impl Tree {
         if is_root {
             for window in self.windows.iter_mut().filter(|w| w.root == key) {
                 window.last_layout_size = None;
+            }
+        }
+    }
+
+    /// Pick up font registrations made since the last layout
+    /// ([`crate::fonts`]): every widget whose font is a family that gained
+    /// a face is measured again, and gets its `FontFamily` sent again so
+    /// the backend draws it with what is registered now (a family that was
+    /// drawn in the system font until its registration switches to it).
+    /// Nothing happens while the registry is unchanged.
+    pub(crate) fn refresh_fonts(&mut self) {
+        if self.fonts_seen == crate::fonts::generation() {
+            return;
+        }
+        let (now, changed) = crate::fonts::changed_since(self.fonts_seen);
+        self.fonts_seen = now;
+        let keys: Vec<LKey> = self.nodes.keys().collect();
+        for key in keys {
+            let taffy_node = self.nodes[key].taffy;
+            let Some(ctx) = self.taffy.get_node_context_mut(taffy_node) else {
+                continue;
+            };
+            let FontFamily::Named(id) = ctx.text_style.family else {
+                continue;
+            };
+            if !changed.contains(&id) {
+                continue;
+            }
+            ctx.word_floor = Default::default();
+            let family = ctx.text_style.family;
+            self.taffy.mark_dirty(taffy_node).expect("taffy mark_dirty");
+            self.layout_dirty = true;
+            // A widget still waiting for its `Create` is created with the
+            // registry as it is by then.
+            if let Some(id) = self.nodes[key].widget {
+                if !self.pending_creates.contains_key(&id) {
+                    self.mutations.push(Mutation::SetProp {
+                        id,
+                        prop: Prop::FontFamily(family),
+                    });
+                }
             }
         }
     }

@@ -478,6 +478,12 @@ fn finish_batch(shared: &Rc<Shared>, touched: &[WindowId]) -> Result<(), AluErro
     transactions::end_batch(shared);
     // What the batch changed under an alert drawn inside its window.
     super::drawn_alert::refresh(shared, touched);
+    // Every control has its new font by now: those of replaced faces go.
+    if shared.state.borrow().fonts.needs_sweep() {
+        let used = super::fonts::fonts_in_use();
+        let mut st = shared.state.borrow_mut();
+        st.fonts.sweep(&|font| used.contains(&font));
+    }
     // A window created by this batch is shown (and activated) afterwards,
     // which would undo a focus set now: `show_created_windows` applies it.
     if shared.pending_show.borrow().is_empty() {

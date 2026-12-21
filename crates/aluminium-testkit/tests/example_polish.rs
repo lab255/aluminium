@@ -38,8 +38,8 @@ use aluminium_core::headless::headless_capabilities;
 use aluminium_core::prelude::*;
 use aluminium_core::theme::Platform;
 use aluminium_core::{
-    Appearance, HeuristicMeasurer, Length, Mutation, NativeParent, Prop, UiCore, WidgetId,
-    WidgetKind,
+    Appearance, HeuristicMeasurer, Length, Mutation, NativeParent, PlatformMetrics, Prop, UiCore,
+    WidgetId, WidgetKind,
 };
 use aluminium_testkit::examples::{capture_scenes, Example};
 use aluminium_testkit::polish::{
@@ -364,8 +364,9 @@ fn tagged(
 ) -> (Layout, HashMap<WidgetId, String>) {
     let mut layout = mount_with(options.clone(), content.clone());
     let core = UiCore::new(options.app(content));
-    core.set_measurer(HeuristicMeasurer);
-    core.set_metrics(options.metrics());
+    let metrics = options.metrics();
+    core.set_measurer(HeuristicMeasurer::for_platform(metrics.platform()));
+    core.set_metrics(metrics);
     core.set_capabilities(headless_capabilities());
     let mut test_ids = HashMap::new();
     for mutation in core.init() {

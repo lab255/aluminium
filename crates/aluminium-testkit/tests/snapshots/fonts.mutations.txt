@@ -1,0 +1,36 @@
+# Mutation stream of fonts-rs: init, then its scenario.
+> init
+CreateWindow { window: WindowId(1), title: "Fonts", width: 560.0, height: 520.0, min_width: 480.0, min_height: 400.0, titlebar_transparent: false, background: Default, movable_by_background: false, appearance: System, style: Plain, subtitle: "", autosave: "", activation: Auto, controls: WindowControls { resizable: true, minimizable: true, zoomable: true, closable: true }, placement: Auto }
+Create { id: WidgetId(1), kind: Scroll, parent: Window(WindowId(1)), props: [], before: None }
+Create { id: WidgetId(2), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("The system font"), FontSize(13.0), FontWeight(FontWeight(700)), FontFamily(System)], before: None }
+Create { id: WidgetId(3), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Sphinx of black quartz, judge my vow: 0123456789"), FontSize(13.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
+Create { id: WidgetId(4), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Typable Sans, bundled with the app"), FontSize(13.0), FontWeight(FontWeight(700)), FontFamily(System)], before: None }
+Create { id: WidgetId(5), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Sphinx of black quartz, judge my vow: 0123456789"), FontFamily(Named(FamilyId("Typable Sans"))), FontSize(13.0), FontWeight(FontWeight(400))], before: None }
+Create { id: WidgetId(6), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Weights"), FontSize(13.0), FontWeight(FontWeight(700)), FontFamily(System)], before: None }
+Create { id: WidgetId(7), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Regular 400: Sphinx of black quartz, judge my vow: 0123456789"), FontFamily(Named(FamilyId("Typable Sans"))), FontWeight(FontWeight(400)), FontSize(13.0)], before: None }
+Create { id: WidgetId(8), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Medium 500: Sphinx of black quartz, judge my vow: 0123456789"), FontFamily(Named(FamilyId("Typable Sans"))), FontWeight(FontWeight(500)), FontSize(13.0)], before: None }
+Create { id: WidgetId(9), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Semibold 600: Sphinx of black quartz, judge my vow: 0123456789"), FontFamily(Named(FamilyId("Typable Sans"))), FontWeight(FontWeight(600)), FontSize(13.0)], before: None }
+Create { id: WidgetId(10), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Bold 700: Sphinx of black quartz, judge my vow: 0123456789"), FontFamily(Named(FamilyId("Typable Sans"))), FontWeight(FontWeight(700)), FontSize(13.0)], before: None }
+Create { id: WidgetId(11), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Tabular figures"), FontSize(13.0), FontWeight(FontWeight(700)), FontFamily(System)], before: None }
+Create { id: WidgetId(12), kind: Label, parent: ScrollContent(WidgetId(1)), props: [FontFamily(Named(FamilyId("Typable Sans"))), Figures(Tabular), Text("1111 items"), FontSize(13.0), FontWeight(FontWeight(400))], before: None }
+Create { id: WidgetId(13), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("Add 1111")], before: None }
+Create { id: WidgetId(14), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("A family nobody registered falls back"), FontSize(13.0), FontWeight(FontWeight(700)), FontFamily(System)], before: None }
+Create { id: WidgetId(15), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Sphinx of black quartz, judge my vow: 0123456789"), FontFamily(Named(FamilyId("Not Installed Sans"))), FontSize(13.0), FontWeight(FontWeight(400))], before: None }
+SetFrame { id: WidgetId(1), frame: Rect { x: 0.0, y: 0.0, width: 560.0, height: 520.0 } }
+SetScrollContentSize { id: WidgetId(1), width: 560.0, height: 520.0 }
+SetFrame { id: WidgetId(2), frame: Rect { x: 18.0, y: 20.0, width: 524.0, height: 19.0 } }
+SetFrame { id: WidgetId(3), frame: Rect { x: 18.0, y: 45.0, width: 524.0, height: 19.0 } }
+SetFrame { id: WidgetId(4), frame: Rect { x: 18.0, y: 84.0, width: 524.0, height: 19.0 } }
+SetFrame { id: WidgetId(5), frame: Rect { x: 18.0, y: 109.0, width: 524.0, height: 17.0 } }
+SetFrame { id: WidgetId(6), frame: Rect { x: 18.0, y: 146.0, width: 524.0, height: 19.0 } }
+SetFrame { id: WidgetId(7), frame: Rect { x: 18.0, y: 171.0, width: 524.0, height: 17.0 } }
+SetFrame { id: WidgetId(8), frame: Rect { x: 18.0, y: 194.0, width: 524.0, height: 17.0 } }
+SetFrame { id: WidgetId(9), frame: Rect { x: 18.0, y: 217.0, width: 524.0, height: 17.0 } }
+SetFrame { id: WidgetId(10), frame: Rect { x: 18.0, y: 240.0, width: 524.0, height: 17.0 } }
+SetFrame { id: WidgetId(11), frame: Rect { x: 18.0, y: 277.0, width: 524.0, height: 19.0 } }
+SetFrame { id: WidgetId(12), frame: Rect { x: 18.0, y: 307.0, width: 75.0, height: 17.0 } }
+SetFrame { id: WidgetId(13), frame: Rect { x: 103.0, y: 302.0, width: 85.0, height: 27.0 } }
+SetFrame { id: WidgetId(14), frame: Rect { x: 18.0, y: 349.0, width: 524.0, height: 19.0 } }
+SetFrame { id: WidgetId(15), frame: Rect { x: 18.0, y: 374.0, width: 524.0, height: 19.0 } }
+> WindowAppearanceChanged { window: WindowId(1), appearance: Light }
+# step 0: snapshot "initial"

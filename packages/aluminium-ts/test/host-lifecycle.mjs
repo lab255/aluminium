@@ -23,6 +23,7 @@
 
 import assert from 'node:assert/strict';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { openEntry, runEntry } from '../host/runner.js';
 
@@ -124,6 +125,33 @@ export async function runLifecycleSuite(native, host, { liveHandles }) {
     assert.equal(label(session), 'Count: 0');
     await session.close();
     assert.equal(stats.closed, stats.created);
+  }));
+
+  test('font paths beside the entry are file names, not URLs', balanced(async () => {
+    const font = join(here, '..', '..', '..', 'tests', 'fonts', 'typable-sans-interim', 'TypableSans-Regular.ttf');
+    const dir = mkdtempSync(join(here, 'fixtures', 'fonts '));
+    try {
+      const files = ['Acme#2.ttf', 'Acme 50%25.ttf', './Acme%.ttf'];
+      for (const file of files) copyFileSync(font, join(dir, file));
+      const entry = join(dir, 'app.mjs');
+      writeFileSync(entry, `
+        import { registerFont, run, Row, Text } from 'aluminium';
+        const files = ${JSON.stringify(files)};
+        files.forEach((file, i) => registerFont('Acme ' + i, file));
+        const text = (family) => Text('WAVE 6 BUNDLES').fontFamily(family);
+        run({ title: 'Fonts', width: 900, height: 200 }, () => Row(text('system'), ...files.map((_, i) => text({ named: 'Acme ' + i }))));
+      `);
+      const session = await openEntry(watched(native).adapter, entry);
+      const [system, ...named] = session.command({ cmd: 'dump' }).widgets
+        .filter((w) => w.text === 'WAVE 6 BUNDLES')
+        .map((w) => w.frame[2]);
+      await session.close();
+      assert.equal(named.length, files.length);
+      named.forEach((width, i) => assert.notEqual(width, system, `${files[i]} was not found`));
+      assert.equal(new Set(named).size, 1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   }));
 
   test('an entry that is neither a path nor a URL is refused before anything is allocated', balanced(async () => {

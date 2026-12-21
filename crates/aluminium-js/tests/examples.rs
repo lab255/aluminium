@@ -256,3 +256,46 @@ fn gallery() {
     }
     no_errors(&errors);
 }
+
+/// fonts.ts registers Typable Sans from files beside it (relative to the
+/// module) and names it: its sample measures in Typable's own advances,
+/// not the system font's, and an unregistered family falls back quietly.
+#[test]
+fn fonts_registers_typable_sans_and_draws_with_it() {
+    use aluminium_core::{Figures, FontFamily};
+    let (mut ui, errors) = example("fonts.ts");
+    no_errors(&errors);
+    let samples: Vec<_> = all(&ui, WidgetKind::Label)
+        .into_iter()
+        .filter(|(_, w)| w.text.starts_with("Sphinx"))
+        .map(|(_, w)| (w.font_family, w.frame.width))
+        .collect();
+    assert_eq!(samples.len(), 2, "{samples:?}");
+    let typable = FontFamily::named("Typable Sans");
+    assert_eq!(samples[0].0, FontFamily::System);
+    assert_eq!(samples[1].0, typable);
+    assert!(
+        aluminium_core::fonts::is_registered(match typable {
+            FontFamily::Named(id) => id,
+            _ => unreachable!(),
+        }),
+        "the module's relative paths reached the files"
+    );
+    assert!(
+        (samples[0].1 - samples[1].1).abs() > 2.0,
+        "Typable and the system font measure alike: {samples:?}"
+    );
+    let count = all(&ui, WidgetKind::Label)
+        .into_iter()
+        .find(|(_, w)| w.text.ends_with("items"))
+        .map(|(id, w)| (id, w.figures))
+        .expect("the counter");
+    assert_eq!(count.1, Figures::Tabular);
+    let width = |ui: &ScriptUi| ui.widgets[&count.0].frame.width;
+    let before = width(&ui);
+    ui.click("+1111");
+    assert!(ui.has_text("2345 items"), "{:?}", ui.texts());
+    // Headless measures tabular figures in the Tnum face: every digit one
+    // advance, so the label keeps its width.
+    assert_eq!(width(&ui), before);
+}

@@ -49,6 +49,18 @@ export function entryUrl(entry) {
   throw new TypeError(`aluminium: an app's entry is a path or a URL, not ${typeof entry === 'object' ? JSON.stringify(entry) : String(entry)}`);
 }
 
+/** The family of a batch that is one `RegisterFont` op, else null. */
+function fontOf(batch) {
+  // Cheap first: a font batch starts with its op.
+  if (!batch.startsWith('[{"RegisterFont"')) return null;
+  try {
+    const ops = JSON.parse(batch);
+    return ops.length === 1 && ops[0].RegisterFont ? ops[0].RegisterFont.family : null;
+  } catch {
+    return null;
+  }
+}
+
 function startWorker(native, entryUrl, handle, state) {
   const worker = new Worker(new URL(WORKER), {
     workerData: { entry: entryUrl, aluminium: ALUMINIUM, adapter: native.workerAdapter, handle, state },
@@ -153,7 +165,20 @@ async function prepare(native, entry) {
     throw new Error(why);
   }
   try {
-    for (const batch of ready.batches) native.applyOps(app, batch);
+    for (const batch of ready.batches) {
+      try {
+        native.applyOps(app, batch);
+      } catch (e) {
+        // `registerFont` sends its op as a batch of its own: a font the
+        // core refuses (an unreadable file) is the app's error, reported,
+        // not a broken first frame.
+        const font = fontOf(batch);
+        if (!font) throw e;
+        // The core's message names the family.
+        process.stderr.write(`aluminium: registerFont(): ${e.message.replace(/^aluminium: /, '')}\n`);
+        Atomics.add(state, 0, 1);
+      }
+    }
   } catch (e) {
     native.free(app);
     await stopWorker(channel);

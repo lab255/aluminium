@@ -1071,7 +1071,7 @@ pub fn no_clipped_text(layout: &Layout) -> Vec<Violation> {
             let widest = node
                 .text
                 .split_whitespace()
-                .map(|word| (word, measure(word, &node.font, None).width))
+                .map(|word| (word, measure(node.platform, word, &node.font, None).width))
                 .max_by(|a, b| a.1.total_cmp(&b.1));
             if let Some((word, width)) = widest.filter(|(_, w)| *w > room.0 + EPSILON) {
                 out.push(violation(
@@ -1806,14 +1806,15 @@ pub fn command_reachability(layout: &Layout) -> Vec<Violation> {
     out
 }
 
-/// Measure `text` with the headless heuristic (what [`mount`] lays out
-/// with).
+/// Measure `text` with the headless heuristic for `platform` (what
+/// [`mount`] lays out with).
 pub(crate) fn measure(
+    platform: aluminium_core::Platform,
     text: &str,
     font: &TextStyle,
     max_width: Option<f32>,
 ) -> aluminium_core::Size {
-    HeuristicMeasurer.measure(text, font, max_width)
+    HeuristicMeasurer::for_platform(platform).measure(text, font, max_width)
 }
 
 /// The window of a node, for messages.

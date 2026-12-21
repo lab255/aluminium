@@ -343,7 +343,7 @@ pub(super) fn keyed_reconcile(
     }
     enum Slot {
         Reused(usize),
-        Fresh(View),
+        Fresh(Box<View>),
     }
     let mut used = vec![false; old.len()];
     let mut slots: Vec<Slot> = Vec::with_capacity(plan.len());
@@ -355,9 +355,9 @@ pub(super) fn keyed_reconcile(
                     used[i] = true;
                     Slot::Reused(i)
                 }
-                Err(view) => Slot::Fresh(*view),
+                Err(view) => Slot::Fresh(view),
             },
-            None => Slot::Fresh(view),
+            None => Slot::Fresh(Box::new(view)),
         };
         slots.push(slot);
     }
@@ -390,7 +390,7 @@ pub(super) fn keyed_reconcile(
     // already in place.
     for (index, slot) in slots.into_iter().enumerate() {
         if let Slot::Fresh(view) = slot {
-            mount_view_at(rc, view, host, Some(index));
+            mount_view_at(rc, *view, host, Some(index));
         }
     }
 }

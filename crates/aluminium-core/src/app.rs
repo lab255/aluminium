@@ -312,6 +312,23 @@ impl App {
         Self::default()
     }
 
+    /// Bundle a font: register `source` under `family` for the process
+    /// ([`fonts::register_font`](crate::fonts::register_font)), to select
+    /// with [`FontFamily::named`](crate::FontFamily::named) on text, or for
+    /// a whole theme through its type scale's
+    /// [`FontSlots`](crate::theme::FontSlots). Call it once per file (a
+    /// family's weights, its variable font, its tabular static).
+    ///
+    /// A file that cannot be registered is reported on standard error and
+    /// the family draws in the system font, so a broken bundle never stops
+    /// the app; call `fonts::register_font` directly to handle the error.
+    pub fn font(self, family: &str, source: crate::fonts::FontSource) -> Self {
+        if let Err(error) = crate::fonts::register_font(family, source) {
+            eprintln!("aluminium: {error}; font family \"{family}\" draws in the system font");
+        }
+        self
+    }
+
     pub fn window(mut self, window: Window) -> Self {
         self.windows.push(window);
         self
