@@ -652,19 +652,24 @@ fn cmap12_subtable(groups: &[(char, char, u16)]) -> Vec<u8> {
     sub
 }
 
-/// `font` with its `cmap` replaced by `subtables` (platform, encoding,
-/// subtable), put at the end of the file.
-fn with_cmap(font: &[u8], subtables: &[(u16, u16, Vec<u8>)]) -> Vec<u8> {
-    let mut cmap = vec![0, 0];
-    cmap.extend_from_slice(&(subtables.len() as u16).to_be_bytes());
-    let mut at = 4 + 8 * subtables.len() as u32;
-    for (platform, encoding, sub) in subtables {
-        cmap.extend_from_slice(&platform.to_be_bytes());
-        cmap.extend_from_slice(&encoding.to_be_bytes());
-        cmap.extend_from_slice(&at.to_be_bytes());
+/// `font` with its `cmap` replaced by `subtables` and `records` (platform,
+/// encoding, index of the subtable), put at the end of the file. Records
+/// may share a subtable.
+fn with_cmap(font: &[u8], subtables: &[Vec<u8>], records: &[(u16, u16, usize)]) -> Vec<u8> {
+    let mut offsets = Vec::new();
+    let mut at = 4 + 8 * records.len() as u32;
+    for sub in subtables {
+        offsets.push(at);
         at += sub.len() as u32;
     }
-    for (.., sub) in subtables {
+    let mut cmap = vec![0, 0];
+    cmap.extend_from_slice(&(records.len() as u16).to_be_bytes());
+    for &(platform, encoding, index) in records {
+        cmap.extend_from_slice(&platform.to_be_bytes());
+        cmap.extend_from_slice(&encoding.to_be_bytes());
+        cmap.extend_from_slice(&offsets[index].to_be_bytes());
+    }
+    for sub in subtables {
         cmap.extend_from_slice(sub);
     }
     let mut font = font.to_vec();
@@ -691,51 +696,73 @@ fn delta(c: char, glyph: u16) -> u16 {
     glyph.wrapping_sub(c as u16)
 }
 
-/// A format 4 cmap whose overlapping segments agree: A–B then B–C, one
-/// delta, so B is W + 1 either way.
-fn agreeing_overlaps() -> Vec<u8> {
-    let d = delta('A', GLYPH_W);
-    with_cmap(
-        REGULAR,
-        &[(3, 1, cmap4_subtable(&[('A', 'B', d), ('B', 'C', d)]))],
-    )
+/// Astra's fonts (#128, round 2), and a format 12 beside an overlapping
+/// format 4: registered, they measure as the platform reads them; or they
+/// are refused.
+struct CmapCases {
+    /// No overlaps; (0, 0) names a narrow subtable, (0, 1) and (3, 1) a
+    /// wide one: (3, 1) ranks first, so A is m.
+    shared_rank: Vec<u8>,
+    /// A format 12 (A–B as m and the glyph after) beside a format 4 whose
+    /// segments overlap: the format 12 is read.
+    format12_first: Vec<u8>,
+    /// Refused: a clean (0, 3) beside an overlapping (3, 1); segments B–B
+    /// then A–C, which agree on B; Druk's shape, A–B then B–B.
+    refused: [Vec<u8>; 3],
 }
 
-/// A format 12 cmap (A–B as m and the glyph after) beside a format 4 whose
-/// overlapping segments disagree on B (W + 1 against i).
-fn clean_12_beside_ambiguous_4() -> Vec<u8> {
+fn cmap_cases() -> CmapCases {
+    let narrow = cmap4_subtable(&[('A', 'B', delta('A', GLYPH_I))]);
+    let wide = cmap4_subtable(&[('A', 'B', delta('A', GLYPH_M))]);
     let ambiguous = cmap4_subtable(&[
         ('A', 'B', delta('A', GLYPH_W)),
         ('B', 'B', delta('B', GLYPH_I)),
     ]);
-    with_cmap(
-        REGULAR,
-        &[
-            (3, 1, ambiguous),
-            (3, 10, cmap12_subtable(&[('A', 'B', GLYPH_M)])),
+    let reaching_left = cmap4_subtable(&[
+        ('B', 'B', delta('B', GLYPH_W)),
+        ('A', 'C', delta('A', GLYPH_W)),
+    ]);
+    let format12 = cmap12_subtable(&[('A', 'B', GLYPH_M)]);
+    CmapCases {
+        shared_rank: with_cmap(
+            REGULAR,
+            &[narrow.clone(), wide],
+            &[(0, 0, 0), (0, 1, 1), (3, 1, 1)],
+        ),
+        format12_first: with_cmap(
+            REGULAR,
+            &[ambiguous.clone(), format12],
+            &[(3, 1, 0), (3, 10, 1)],
+        ),
+        refused: [
+            with_cmap(
+                REGULAR,
+                &[narrow, ambiguous.clone()],
+                &[(0, 3, 0), (3, 1, 1)],
+            ),
+            with_cmap(REGULAR, &[reaching_left], &[(3, 1, 0)]),
+            with_cmap(REGULAR, &[ambiguous], &[(3, 1, 0)]),
         ],
-    )
+    }
 }
-/// Fonts with a generated cmap measure natively as headless: overlapping
-/// format 4 segments that agree (any reading gives one glyph), and a
-/// format 12 beside a format 4 whose overlaps disagree (every stack takes
-/// the format 12). The original face measures otherwise, so the generated
-/// cmap is the one in use.
+/// Fonts with a generated cmap: those registered measure natively as
+/// headless, by the subtable the platform reads (and differently from the
+/// face's own cmap, so the generated one is in use); those whose cmap the
+/// platforms would read differently are refused.
 fn generated_cmaps_measure_alike_headless_and_pango() {
     let plain = family("Typable Cmap Plain Gtk", &[REGULAR]);
     let mut driver = driver(App::new().window(Window::new("Cmap", || Text::new("cmap").into())));
-    let agreeing = agreeing_overlaps();
-    let format12 = clean_12_beside_ambiguous_4();
+    let cases = cmap_cases();
     for (name, font, text) in [
         (
-            "Typable Cmap Agreeing Gtk",
-            agreeing.as_slice(),
-            "ABCABCABC",
+            "Typable Cmap Shared Rank Gtk",
+            cases.shared_rank.as_slice(),
+            "AAAA",
         ),
         (
             "Typable Cmap Format 12 Gtk",
-            format12.as_slice(),
-            "ABABABAB",
+            cases.format12_first.as_slice(),
+            "AAAA",
         ),
     ] {
         let generated = family(name, &[font]);
@@ -752,6 +779,16 @@ fn generated_cmaps_measure_alike_headless_and_pango() {
         assert!(
             (native - original).abs() > 2.0,
             "{name}: {native} as wide as the original cmap's {original}"
+        );
+    }
+    for (i, font) in cases.refused.iter().enumerate() {
+        let name = format!("Typable Cmap Refused {i} Gtk");
+        assert!(
+            matches!(
+                register_font(&name, FontSource::bytes(font)),
+                Err(aluminium_core::fonts::FontError::Unsupported { .. })
+            ),
+            "{name}"
         );
     }
     driver.pump(SETTLE);
