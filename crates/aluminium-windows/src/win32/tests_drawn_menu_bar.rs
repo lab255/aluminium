@@ -32,8 +32,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_DOWN, VK_ESCAPE, VK_F10, VK_LEFT, VK_MENU, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClientRect, GetMenu, SendMessageW, SetWindowPos, MINMAXINFO, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOZORDER, WM_GETMINMAXINFO,
+    GetClientRect, GetMenu, SendMessageW, SetWindowPos, MINMAXINFO, SC_KEYMENU, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOZORDER, WM_GETMINMAXINFO, WM_SYSCOMMAND,
 };
 
 type Log = Rc<RefCell<Vec<String>>>;
@@ -966,6 +966,11 @@ fn a_modal_surface_closes_the_open_menu_and_keeps_the_strip_from_input() {
     to_front(&mut driver);
     focus(&mut driver, WidgetKind::TextInput);
     let file = title_at(&driver, "File");
+    // The pointer is off the window: no move the modal's coming makes
+    // (Windows sends one when a window appears under the cursor) ends the
+    // menu in its place.
+    let outer = super::tests::screen_rect(driver.window_hwnd(W).unwrap());
+    move_to(&mut driver, (outer.right + 40, outer.bottom + 40));
     key_alt(&mut driver, 'f');
     until(&mut driver, "File opens", |d| shown(d).len() == 1);
     arm.set(true);
@@ -983,6 +988,23 @@ fn a_modal_surface_closes_the_open_menu_and_keeps_the_strip_from_input() {
     driver.run_for(SETTLE);
     assert!(shown(&driver).is_empty(), "no menu by the keyboard");
     assert_eq!(highlighted(&driver), None, "no bar mode by the keyboard");
+    // The system's own menu key (as another program or the system sends
+    // it), with a letter and alone.
+    let root = driver.window_hwnd(W).unwrap();
+    for c in ['f', '\0'] {
+        // SAFETY: a message to a live window of this thread.
+        unsafe {
+            SendMessageW(
+                root,
+                WM_SYSCOMMAND,
+                Some(WPARAM(SC_KEYMENU as usize)),
+                Some(LPARAM(c as isize)),
+            )
+        };
+        driver.run_for(SETTLE);
+    }
+    assert!(shown(&driver).is_empty(), "no menu by the menu key");
+    assert_eq!(highlighted(&driver), None, "no bar mode by the menu key");
     click(&mut driver, file);
     driver.run_for(SETTLE);
     assert!(shown(&driver).is_empty(), "no menu by the pointer");
