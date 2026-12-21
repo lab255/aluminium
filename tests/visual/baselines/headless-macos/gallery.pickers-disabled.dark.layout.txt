@@ -136,94 +136,94 @@ window 1 "Controls" 960x640
             Label #302 "Sun" [169,24 22x14]
             Label #303 "40" [4,43 16x14]
             Surface #304 [24,38 24x24] disabled
-              Label #305 "30" [2,3 19x19]
+              Label #305 "30" [2,3 20x19]
             Surface #306 [48,38 24x24] disabled
-              Label #307 "1" [2,3 19x19]
+              Label #307 "1" [2,3 20x19]
             Surface #308 [72,38 24x24] disabled
-              Label #309 "2" [2,3 19x19]
+              Label #309 "2" [2,3 20x19]
             Surface #310 [96,38 24x24] disabled
-              Label #311 "3" [2,3 19x19]
+              Label #311 "3" [2,3 20x19]
             Surface #312 [120,38 24x24] disabled
-              Label #313 "4" [2,3 19x19]
+              Label #313 "4" [2,3 20x19]
             Surface #314 [144,38 24x24] disabled
-              Label #315 "5" [2,3 19x19]
+              Label #315 "5" [2,3 20x19]
             Surface #316 [168,38 24x24] disabled
-              Label #317 "6" [2,3 19x19]
+              Label #317 "6" [2,3 20x19]
             Label #318 "41" [4,67 16x14]
             Surface #319 [24,62 24x24] disabled
-              Label #320 "7" [2,3 19x19]
+              Label #320 "7" [2,3 20x19]
             Surface #321 [48,62 24x24] disabled
-              Label #322 "8" [2,3 19x19]
+              Label #322 "8" [2,3 20x19]
             Surface #323 [72,62 24x24] disabled
-              Label #324 "9" [2,3 19x19]
+              Label #324 "9" [2,3 20x19]
             Surface #325 [96,62 24x24] disabled
-              Label #326 "10" [2,3 19x19]
+              Label #326 "10" [2,3 20x19]
             Surface #327 [120,62 24x24] disabled
-              Label #328 "11" [2,3 19x19]
+              Label #328 "11" [2,3 20x19]
             Surface #329 [144,62 24x24] disabled
-              Label #330 "12" [2,3 19x19]
+              Label #330 "12" [2,3 20x19]
             Surface #331 [168,62 24x24] disabled
-              Label #332 "13" [2,3 19x19]
+              Label #332 "13" [2,3 20x19]
             Label #333 "42" [4,91 16x14]
             Surface #334 [24,86 24x24] disabled
-              Label #335 "14" [2,3 19x19]
+              Label #335 "14" [2,3 20x19]
             Surface #336 [48,86 24x24] disabled
-              Label #337 "15" [2,3 19x19]
+              Label #337 "15" [2,3 20x19]
             Surface #338 [72,86 24x24] disabled
-              Label #339 "16" [2,3 19x19]
+              Label #339 "16" [2,3 20x19]
             Surface #340 [96,86 24x24] disabled
-              Label #341 "17" [2,3 19x19]
+              Label #341 "17" [2,3 20x19]
             Surface #342 [120,86 24x24] disabled
-              Label #343 "18" [2,3 19x19]
+              Label #343 "18" [2,3 20x19]
             Surface #344 [144,86 24x24] disabled
-              Label #345 "19" [2,3 19x19]
+              Label #345 "19" [2,3 20x19]
             Surface #346 [168,86 24x24] disabled
-              Label #347 "20" [2,3 19x19]
+              Label #347 "20" [2,3 20x19]
             Label #348 "43" [4,115 16x14]
             Surface #349 [24,110 24x24] disabled
-              Label #350 "21" [2,3 19x19]
+              Label #350 "21" [2,3 20x19]
             Surface #351 [48,110 24x24] disabled
-              Label #352 "22" [2,3 19x19]
+              Label #352 "22" [2,3 20x19]
             Surface #353 [72,110 24x24] disabled
-              Label #354 "23" [2,3 19x19]
+              Label #354 "23" [2,3 20x19]
             Surface #355 [96,110 24x24] disabled
-              Label #356 "24" [2,3 19x19]
+              Label #356 "24" [2,3 20x19]
             Surface #357 [120,110 24x24] disabled
-              Label #358 "25" [2,3 19x19]
+              Label #358 "25" [2,3 20x19]
             Surface #359 [144,110 24x24] disabled
-              Label #360 "26" [2,3 19x19]
+              Label #360 "26" [2,3 20x19]
             Surface #361 [168,110 24x24] disabled
-              Label #362 "27" [2,3 19x19]
+              Label #362 "27" [2,3 20x19]
             Label #363 "44" [4,139 16x14]
             Surface #364 [24,134 24x24] disabled
-              Label #365 "28" [2,3 19x19]
+              Label #365 "28" [2,3 20x19]
             Surface #366 [48,134 24x24] disabled
-              Label #367 "29" [2,3 19x19]
+              Label #367 "29" [2,3 20x19]
             Surface #368 [72,134 24x24] disabled
-              Label #369 "30" [2,3 19x19]
+              Label #369 "30" [2,3 20x19]
             Surface #370 [96,134 24x24] disabled
-              Label #371 "31" [2,3 19x19]
+              Label #371 "31" [2,3 20x19]
             Surface #372 [120,134 24x24] disabled
-              Label #373 "1" [2,3 19x19]
+              Label #373 "1" [2,3 20x19]
             Surface #374 [144,134 24x24] disabled
-              Label #375 "2" [2,3 19x19]
+              Label #375 "2" [2,3 20x19]
             Surface #376 [168,134 24x24] disabled
-              Label #377 "3" [2,3 19x19]
+              Label #377 "3" [2,3 20x19]
             Label #378 "45" [4,163 16x14]
             Surface #379 [24,158 24x24] disabled
-              Label #380 "4" [2,3 19x19]
+              Label #380 "4" [2,3 20x19]
             Surface #381 [48,158 24x24] disabled
-              Label #382 "5" [2,3 19x19]
+              Label #382 "5" [2,3 20x19]
             Surface #383 [72,158 24x24] disabled
-              Label #384 "6" [2,3 19x19]
+              Label #384 "6" [2,3 20x19]
             Surface #385 [96,158 24x24] disabled
-              Label #386 "7" [2,3 19x19]
+              Label #386 "7" [2,3 20x19]
             Surface #387 [120,158 24x24] disabled
-              Label #388 "8" [2,3 19x19]
+              Label #388 "8" [2,3 20x19]
             Surface #389 [144,158 24x24] disabled
-              Label #390 "9" [2,3 19x19]
+              Label #390 "9" [2,3 20x19]
             Surface #391 [168,158 24x24] disabled
-              Label #392 "10" [2,3 19x19]
+              Label #392 "10" [2,3 20x19]
             Surface #393 [144,0 24x24] disabled
               Shape #394 [5,6 13x13]
             Surface #395 [168,0 24x24] disabled

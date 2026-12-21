@@ -347,6 +347,10 @@ impl Month {
 
 /// The names of the week's days, then the days.
 fn grid(month: &Rc<Month>, side: Memo<f32>) -> View {
+    let number = {
+        let q = month.p.clone();
+        memo(move || number_width(&q, side.get()))
+    };
     let weeks = month.p.week_numbers;
     let columns = if weeks { DAYS + 1 } else { DAYS };
     let mut grid = Grid::new()
@@ -370,7 +374,7 @@ fn grid(month: &Rc<Month>, side: Memo<f32>) -> View {
         if weeks {
             row.push(GridItem::new(week_number(month, week)));
         }
-        row.extend((0..DAYS).map(|i| GridItem::new(day(month, side, week * DAYS + i))));
+        row.extend((0..DAYS).map(|i| GridItem::new(day(month, side, number, week * DAYS + i))));
         grid = grid.row(row);
     }
     grid.into()
@@ -442,7 +446,7 @@ fn week_number(month: &Rc<Month>, week: usize) -> Text {
 }
 
 /// The day in cell `index`.
-fn day(month: &Rc<Month>, side: Memo<f32>, index: usize) -> Surface {
+fn day(month: &Rc<Month>, side: Memo<f32>, number: Memo<f32>, index: usize) -> Surface {
     let p = &month.p;
     let (start, first) = (month.start, month.first);
     // `None` past the last day there is.
@@ -487,17 +491,8 @@ fn day(month: &Rc<Month>, side: Memo<f32>, index: usize) -> Surface {
         .dynamic_color(move || paint.foreground())
         .a11y_hidden(true);
 
-    // The label keeps inside the day's outline: a Win32 label is a window of
-    // its own, and would cover the outline's sides. It is one width for all
-    // numbers, so another number moves nothing; a day too small for number
-    // and outline (macOS, whose labels cover nothing) gives the number room.
-    let theme = p.theme.clone();
-    let inner = memo(move || {
-        let ring = theme.with(chosen_ring);
-        side.get() - 2.0 * ring.min(side.get() / 10.0)
-    });
     text.el_mut().interaction.restyle = Some(Rc::new(move |style: &mut Style| {
-        style.width = Dim::Px(inner.get());
+        style.width = Dim::Px(number.get());
         style.max_width = Dim::Percent(100.0);
     }));
 
@@ -619,6 +614,16 @@ fn day(month: &Rc<Month>, side: Memo<f32>, index: usize) -> Surface {
         style.height = Dim::Px(side.get());
     }));
     surface
+}
+
+/// The width of a day's number's label in a day `side` wide. It keeps
+/// inside the day's outline: a Win32 label is a window of its own, and would
+/// cover the outline's sides. It is one width for all numbers, so another
+/// number moves nothing, and has room for the widest in a day too small for
+/// both (macOS, whose labels cover nothing).
+fn number_width(p: &Picker, side: f32) -> f32 {
+    let widest = p.digits_width(2, TextRole::Body) + p.label_chrome();
+    (side - 2.0 * p.theme.with(chosen_ring)).max(widest.ceil())
 }
 
 /// The width of the chosen day's focus ring. A two-tone ring has its second
