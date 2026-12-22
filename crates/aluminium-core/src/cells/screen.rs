@@ -863,13 +863,14 @@ impl Screen {
     }
 
     /// Replace the history with `lines`, oldest first, for an emulator that
-    /// reflows. The screen keeps its line numbers' end: the history now
-    /// ends where it did.
+    /// reflows. Every line is kept, up to the history's capacity (the
+    /// newest ones). The screen keeps its line numbers when the new
+    /// history fits below them; when it does not, line numbers move up
+    /// (they never go below 0, and never down).
     pub fn replace_history(&mut self, lines: Vec<CellLine>) {
         let screen = self.screen_line();
         self.history.clear();
-        // Line numbers never go below 0, so at most `screen` lines fit.
-        let keep = lines.len().min(self.cap).min(screen as usize);
+        let keep = lines.len().min(self.cap);
         let skip = lines.len() - keep;
         for cell_line in lines.into_iter().skip(skip) {
             let mut line = Line::blank(self.columns);
@@ -882,7 +883,7 @@ impl Screen {
             line.trim();
             self.history.push_back(Arc::new(line));
         }
-        self.first_line = screen - self.history.len() as u64;
+        self.first_line = screen.saturating_sub(self.history.len() as u64);
         self.history_generation += 1;
         self.changes.history_replaced = true;
         self.changes.everything();
@@ -1253,10 +1254,36 @@ mod tests {
             CellLine::new(vec![("y".into(), CellStyle::new())], false),
             CellLine::new(vec![("z".into(), CellStyle::new())], false),
         ]);
-        // Three lines cannot end at line 2: the oldest is left out.
-        assert_eq!((s.first_line(), s.screen_line()), (0, 2));
-        assert_eq!(s.line(0).unwrap().text(), "y");
-        assert!(!s.line(0).unwrap().wrapped);
-        assert_eq!(s.line(1).unwrap().text(), "z");
+        // Three lines do not fit below line 2: all are kept, and the
+        // screen's row 0 moves up to line 3.
+        assert_eq!((s.first_line(), s.screen_line()), (0, 3));
+        assert_eq!(s.line(0).unwrap().text(), "x");
+        assert!(s.line(0).unwrap().wrapped);
+        assert_eq!(s.line(1).unwrap().text(), "y");
+        assert!(!s.line(1).unwrap().wrapped);
+        assert_eq!(s.line(2).unwrap().text(), "z");
+        // Two fit below line 3: the screen keeps its number.
+        s.replace_history(vec![
+            CellLine::new(vec![("p".into(), CellStyle::new())], false),
+            CellLine::new(vec![("q".into(), CellStyle::new())], false),
+        ]);
+        assert_eq!((s.first_line(), s.screen_line()), (1, 3));
+        assert_eq!(s.line(1).unwrap().text(), "p");
+        assert_eq!(s.line(2).unwrap().text(), "q");
+    }
+
+    #[test]
+    fn replace_history_keeps_lines_up_to_the_capacity() {
+        let line = |t: &str| CellLine::new(vec![(t.into(), CellStyle::new())], false);
+        // A fresh grid: nothing above the screen yet.
+        let mut s = Screen::new(8, 1, 3);
+        s.replace_history(vec![line("restored")]);
+        assert_eq!(s.history_len(), 1);
+        assert_eq!(s.line(s.first_line()).unwrap().text(), "restored");
+        // More than the capacity: the newest three.
+        s.replace_history(vec![line("a"), line("b"), line("c"), line("d")]);
+        assert_eq!(s.history_len(), 3);
+        assert_eq!(s.line(s.first_line()).unwrap().text(), "b");
+        assert_eq!(s.line(s.screen_line() - 1).unwrap().text(), "d");
     }
 }

@@ -437,6 +437,15 @@ mod tests {
         let t = cache.publish(&s);
         assert_eq!((t.first_line(), t.end_line()), (0, 4));
         assert_eq!(t.line(1), Some("new1"));
+        // A longer history moves the screen's line numbers up: the text
+        // follows, screen and all.
+        s.put(0, 0, "screen", &CellStyle::new());
+        cache.publish(&s);
+        s.replace_history((0..5).map(|i| new(&format!("re{i}"))).collect());
+        let t = cache.publish(&s);
+        assert_eq!((t.first_line(), t.end_line()), (0, 6));
+        assert_eq!(t.line(4), Some("re4"));
+        assert_eq!(t.line(5), Some("screen"));
     }
 
     /// The text shares the screen's history lines, and makes a block's
