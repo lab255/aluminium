@@ -1078,6 +1078,30 @@ pub(crate) fn scope_is_alive(scope: Scope) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A tracker hears a change to what a `track` call read, once, and
+    /// then only what the next `track` reads; it ends with its scope.
+    #[test]
+    fn a_tracker_hears_what_track_read_once_and_ends_with_its_scope() {
+        let (a, b) = (signal(0), signal(0));
+        let heard = Rc::new(Cell::new(0));
+        let h = heard.clone();
+        let (scope, t) = create_scope(|| tracker(move || h.set(h.get() + 1)));
+        assert_eq!(t.track(|| a.get() + b.get()), 0);
+        a.set(1);
+        assert_eq!(heard.get(), 1);
+        b.set(1);
+        assert_eq!(heard.get(), 1, "forgotten after the change");
+        t.track(|| b.get());
+        a.set(2);
+        assert_eq!(heard.get(), 1, "a is no longer tracked");
+        b.set(2);
+        assert_eq!(heard.get(), 2);
+        t.track(|| a.get());
+        dispose_scope(scope);
+        a.set(3);
+        assert_eq!(heard.get(), 2, "disposed with its scope");
+    }
     use std::cell::Cell;
 
     #[test]
