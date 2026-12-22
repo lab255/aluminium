@@ -1509,3 +1509,78 @@ fn an_unselectable_grid_refuses_select_all_and_assistive_selection() {
     assert!(g.ui.context_menu_item(&["Copy"]).is_some());
     assert!(g.ui.context_menu_item(&["Select All"]).is_none());
 }
+
+/// The documented pattern (`CellGrid`'s example): the handle is made in
+/// the view and dropped there, kept only by the grid. Its contents survive
+/// the mount, natively and in the fallback, and a sender kept elsewhere
+/// still reaches the grid after it is mounted.
+#[test]
+fn a_grid_whose_handle_lives_only_in_the_view_keeps_its_contents() {
+    use std::sync::{Arc, Mutex};
+    for native in [true, false] {
+        let mut caps = aluminium_core::headless::headless_capabilities();
+        caps.cell_grid = native;
+        type Kept = Arc<Mutex<Option<aluminium_core::cells::CellGridSender>>>;
+        let kept: Kept = Arc::default();
+        let (done_tx, done) = std::sync::mpsc::channel();
+        let mut ui = {
+            let kept = kept.clone();
+            HeadlessUi::with_capabilities(
+                App::new().window(Window::new("t", move || {
+                    // As the example has it, a writer thread included.
+                    let console = CellGridHandle::new();
+                    let sender = console.sender();
+                    let done_tx = done_tx.clone();
+                    std::thread::spawn(move || {
+                        sender.update(|frame| {
+                            frame.put(
+                                0,
+                                0,
+                                "$ cargo test",
+                                CellStyle::new().foreground(Ansi::Green).bold(),
+                            );
+                            frame.cursor(Some(CellCursor::new(0, 12)));
+                        });
+                        let _ = done_tx.send(());
+                    });
+                    *kept.lock().unwrap() = Some(console.sender());
+                    CellGrid::new(&console)
+                        .label("build-01 console")
+                        .on_input(|_| {})
+                        .into()
+                })),
+                caps,
+            )
+        };
+        done.recv().unwrap();
+        let settle = |ui: &mut HeadlessUi| {
+            ui.flush();
+            for _ in 0..3 {
+                ui.advance_timers(16);
+            }
+            ui.flush();
+        };
+        settle(&mut ui);
+        let shows = |ui: &HeadlessUi, text: &str| match native {
+            true => {
+                let id = ui.only(WidgetKind::CellGrid);
+                ui.grid(id)
+                    .state
+                    .viewport
+                    .rows_text()
+                    .iter()
+                    .any(|r| r.contains(text))
+            }
+            false => ui.texts().iter().any(|t| t.contains(text)),
+        };
+        assert!(
+            shows(&ui, "$ cargo test"),
+            "native {native}: the example's write"
+        );
+        kept.lock().unwrap().as_ref().unwrap().update(|f| {
+            f.put(1, 0, "late", CellStyle::new());
+        });
+        settle(&mut ui);
+        assert!(shows(&ui, "late"), "native {native}: a write after mount");
+    }
+}

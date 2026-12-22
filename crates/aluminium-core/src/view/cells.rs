@@ -321,6 +321,14 @@ impl From<CellGrid> for View {
             native,
         } = grid;
         let core = handle.0.clone();
+        // The view keeps the grid for as long as the scope that built it:
+        // a handle made in the view and dropped there (the example above)
+        // is otherwise gone before the mounted widget's owner takes it,
+        // and the fallback has no owner at all.
+        {
+            let keep = core.clone();
+            crate::reactive::on_cleanup(move || drop(keep));
+        }
         let interactive = config.interactive();
         let selectable = config.options.selectable;
         let options = config.options.clone();
