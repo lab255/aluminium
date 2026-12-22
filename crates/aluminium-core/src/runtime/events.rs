@@ -137,6 +137,22 @@ impl UiCore {
         self.inner.borrow_mut().tree.record_user_value(&event);
         let _current_core = CurrentCoreGuard::enter(&self.inner);
         let _current_window = CurrentWindowGuard::enter(self.event_window(&event));
+        // A widget a table cell hosts: the table's rows core hears its
+        // focus, marked text and pointer too, to keep its row built (W6-C).
+        let hosted = match &event {
+            Event::FocusChanged { id, .. }
+            | Event::TextEdited(TextEdit { id, .. })
+            | Event::Pointer(PointerEvent { id, .. }) => self
+                .inner
+                .borrow()
+                .tree
+                .cell_of_widget(*id)
+                .map(|cell| (cell.table, event.clone())),
+            _ => None,
+        };
+        if let Some((table, event)) = hosted {
+            let _ = self.route_to_owner(table, event);
+        }
         let flow = match owned {
             // A widget its owner created outside the tree has no handlers
             // and no bookkeeping there: its owner hears everything.

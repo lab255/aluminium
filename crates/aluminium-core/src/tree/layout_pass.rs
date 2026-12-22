@@ -59,6 +59,7 @@ impl Tree {
             taffy,
             nodes,
             windows,
+            cells,
             mutations,
             measurer,
             metrics,
@@ -77,21 +78,27 @@ impl Tree {
         let measurer = measurer.clone();
         let metrics = metrics.clone();
 
-        for window in windows.iter_mut() {
-            let (w, h) = window.size;
-            let root = window.root;
+        // Each window's root at the window's size, then each table cell's
+        // root (W6-C) at the cell's content box, in its window's scale.
+        let scales: std::collections::HashMap<crate::protocol::WindowId, f32> =
+            windows.iter().map(|w| (w.id, w.scale)).collect();
+        let roots = windows
+            .iter_mut()
+            .map(|w| (w.root, w.size, w.scale, &mut w.last_layout_size))
+            .chain(cells.iter_mut().map(|c| {
+                let scale = scales.get(&c.window).copied().unwrap_or(1.0);
+                (c.root, c.size, scale, &mut c.last_layout_size)
+            }));
+        for (root, (w, h), scale, last_layout_size) in roots {
             let root_taffy = nodes[root].taffy;
 
             // Pin the root to the window's content size (skipped when unchanged:
             // `set_style` would needlessly invalidate the root's taffy cache).
-            if window.last_layout_size != Some((w, h)) {
-                if window
-                    .last_layout_size
-                    .is_some_and(|(before, _)| before != w)
-                {
+            if *last_layout_size != Some((w, h)) {
+                if last_layout_size.is_some_and(|(before, _)| before != w) {
                     layout::unstack_grids(nodes, taffy, root);
                 }
-                window.last_layout_size = Some((w, h));
+                *last_layout_size = Some((w, h));
                 // Everything but the size is the root's own style (a `Row`
                 // root stays a row).
                 let mut root_style = taffy.style(root_taffy).expect("taffy style").clone();
@@ -178,11 +185,8 @@ impl Tree {
 
             let touched = semantics.touched();
             let root_layout = *taffy.layout(root_taffy).expect("taffy layout");
-            let root_box = snapping::root_box(
-                root_layout.size.width,
-                root_layout.size.height,
-                window.scale,
-            );
+            let root_box =
+                snapping::root_box(root_layout.size.width, root_layout.size.height, scale);
             let mut emitter = FrameEmitter {
                 nodes,
                 taffy,
@@ -191,7 +195,7 @@ impl Tree {
                 mutations,
                 hidden_applied,
                 pending_creates,
-                scale: window.scale,
+                scale,
                 memo: layout_memo,
                 touched: &touched,
                 // A widget created in this batch needs its first frame even

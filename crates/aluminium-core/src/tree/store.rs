@@ -97,6 +97,18 @@ pub(crate) struct TreeWindow {
     pub transient: bool,
 }
 
+/// A cell root (W6-C, by exception): the core widgets a table cell hosts
+/// (`NativeParent::TableCell`), laid out as a root of their own at the
+/// cell's content box, which the rows core sets from the row's height and
+/// the column's width. It goes with its table's widget.
+pub(crate) struct TreeCell {
+    pub cell: crate::protocol::CellKey,
+    pub root: LKey,
+    pub window: WindowId,
+    pub size: (f32, f32),
+    pub last_layout_size: Option<(f32, f32)>,
+}
+
 /// IME state of one composing text input, from `TextEdit::composing`.
 #[derive(Default)]
 pub(crate) struct Composition {
@@ -153,6 +165,8 @@ pub(crate) struct Tree {
     pub ids: HashMap<NodeId, LKey>,
     pub widget_lookup: HashMap<WidgetId, LKey>,
     pub windows: Vec<TreeWindow>,
+    /// Table cells' roots (W6-C).
+    pub cells: Vec<TreeCell>,
     /// Every window id ever opened; ids are never reused.
     pub used_windows: HashSet<WindowId>,
     /// What the backend declared (mirrored from `set_capabilities`).
@@ -526,6 +540,7 @@ impl Tree {
             ids: HashMap::new(),
             widget_lookup: HashMap::new(),
             windows: Vec::new(),
+            cells: Vec::new(),
             used_windows: HashSet::new(),
             capabilities: crate::protocol::Capabilities::default(),
             never_activated: false,
@@ -1004,6 +1019,19 @@ impl Tree {
             self.retired.insert(node.id);
         }
         if let Some(id) = node.widget {
+            // A table's cell roots go first: their widgets are inside it.
+            if node.kind == ElementKind::Table {
+                let cells: Vec<LKey> = self
+                    .cells
+                    .iter()
+                    .filter(|c| c.cell.table == id)
+                    .map(|c| c.root)
+                    .collect();
+                self.cells.retain(|c| c.cell.table != id);
+                for root in cells {
+                    self.remove_subtree(root, removed);
+                }
+            }
             self.mutations.push(Mutation::Destroy { id });
             self.widget_lookup.remove(&id);
             self.native_text.remove(&id);
@@ -1713,6 +1741,109 @@ impl Tree {
         });
         self.attach(root, NativeParent::Window(window), window);
         self.layout_dirty = true;
+    }
+
+    /// Register the detached node `root` as the content of table cell
+    /// `cell` in `window`, `size` points, and create its widgets under
+    /// `NativeParent::TableCell(cell)`.
+    pub(crate) fn open_cell(
+        &mut self,
+        cell: crate::protocol::CellKey,
+        root: LKey,
+        window: WindowId,
+        size: (f32, f32),
+    ) {
+        self.nodes[root].is_root = true;
+        self.cells.push(TreeCell {
+            cell,
+            root,
+            window,
+            size,
+            last_layout_size: None,
+        });
+        self.attach(root, NativeParent::TableCell(cell), window);
+        self.layout_dirty = true;
+    }
+
+    /// The size cell `cell`'s content takes at its natural size, or, given
+    /// `width`, at that width: laid out apart from any window.
+    pub(crate) fn measure_cell(
+        &mut self,
+        cell: crate::protocol::CellKey,
+        width: Option<f32>,
+    ) -> (f32, f32) {
+        let Some(root) = self.cells.iter().find(|c| c.cell == cell).map(|c| c.root) else {
+            return (0.0, 0.0);
+        };
+        let root_taffy = self.nodes[root].taffy;
+        let mut style = self.taffy.style(root_taffy).expect("taffy style").clone();
+        style.size = taffy::Size::auto();
+        self.taffy
+            .set_style(root_taffy, style)
+            .expect("taffy set_style");
+        let available = taffy::Size {
+            width: width.map_or(
+                taffy::AvailableSpace::MaxContent,
+                taffy::AvailableSpace::Definite,
+            ),
+            height: taffy::AvailableSpace::MaxContent,
+        };
+        let (measurer, metrics) = (self.measurer.clone(), self.metrics.clone());
+        let policies = &self.text_policies;
+        self.taffy
+            .compute_layout_with_measure(
+                root_taffy,
+                available,
+                |known, available, node, ctx, style| {
+                    super::layout_pass::measure_with_policy(
+                        crate::layout::without_padding(known, style),
+                        available,
+                        ctx.map(|c| &*c),
+                        policies.get(&node),
+                        measurer.as_ref(),
+                        metrics.as_ref(),
+                    )
+                },
+            )
+            .expect("taffy compute_layout");
+        let size = self.taffy.layout(root_taffy).expect("taffy layout").size;
+        // Pinned again at the next layout.
+        if let Some(c) = self.cells.iter_mut().find(|c| c.cell == cell) {
+            c.last_layout_size = None;
+        }
+        self.layout_dirty = true;
+        (size.width.ceil(), size.height.ceil())
+    }
+
+    /// The table cell whose root holds widget `id`, if one does.
+    pub(crate) fn cell_of_widget(&self, id: WidgetId) -> Option<crate::protocol::CellKey> {
+        if self.cells.is_empty() {
+            return None;
+        }
+        let mut key = *self.widget_lookup.get(&id)?;
+        while let Some(parent) = self.nodes[key].parent {
+            key = parent;
+        }
+        self.cells.iter().find(|c| c.root == key).map(|c| c.cell)
+    }
+
+    /// Lay cell `cell`'s content out at `size` from the next layout on.
+    pub(crate) fn resize_cell(&mut self, cell: crate::protocol::CellKey, size: (f32, f32)) {
+        if let Some(c) = self.cells.iter_mut().find(|c| c.cell == cell) {
+            if c.size != size {
+                c.size = size;
+                self.layout_dirty = true;
+            }
+        }
+    }
+
+    /// Remove cell `cell`'s root and content.
+    pub(crate) fn close_cell(&mut self, cell: crate::protocol::CellKey) -> Removed {
+        let Some(index) = self.cells.iter().position(|c| c.cell == cell) else {
+            return Removed::default();
+        };
+        let root = self.cells.remove(index).root;
+        self.remove(root)
     }
 
     /// Whether the user may close `window` (`WindowControls::closable`).

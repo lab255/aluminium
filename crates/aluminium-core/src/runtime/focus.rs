@@ -211,6 +211,25 @@ impl FocusHandle {
         true
     }
 
+    /// The cell of the bound table whose content holds widget `id`.
+    pub(crate) fn cell_of_widget(&self, id: WidgetId) -> Option<crate::protocol::CellKey> {
+        let core = self.slot.target.borrow().as_ref()?.1.upgrade()?;
+        let inner = core.try_borrow().ok()?;
+        inner.tree.cell_of_widget(id)
+    }
+
+    /// Mount `content` in hosted cell `cell` of the bound table, as a cell
+    /// root in a scope under `parent` (W6-C). `None` while unbound.
+    pub(crate) fn mount_cell(
+        &self,
+        cell: crate::protocol::CellKey,
+        parent: Option<crate::reactive::Scope>,
+        content: Rc<dyn Fn() -> crate::view::View>,
+    ) -> Option<super::mount::CellRoot> {
+        let core = self.slot.target.borrow().as_ref()?.1.upgrade()?;
+        super::mount::mount_cell(&core, cell, parent, content)
+    }
+
     /// Whether the bound widget has keyboard focus, as last reported by the
     /// backend. Not reactive: read it in a handler, or use `.on_focus()` to
     /// track focus in a signal.

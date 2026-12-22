@@ -337,7 +337,7 @@ mod context;
 mod events;
 mod focus;
 mod interaction;
-mod mount;
+pub(crate) mod mount;
 pub(crate) mod overlay;
 mod panic;
 mod props;
@@ -553,6 +553,12 @@ impl UiCore {
     /// [`ReturnKey`](crate::theme::ReturnKey)).
     pub fn return_key(&self) -> crate::theme::ReturnKey {
         crate::theme::ReturnKey::for_platform(self.inner.borrow().tree.metrics.platform())
+    }
+
+    /// How many table cell roots are mounted (W6-C), for leak tests.
+    #[doc(hidden)]
+    pub fn tree_cell_roots(&self) -> usize {
+        self.inner.borrow().tree.cells.len()
     }
 
     /// The polish tag a component gave widget `id` (`.polish_tag`), if
