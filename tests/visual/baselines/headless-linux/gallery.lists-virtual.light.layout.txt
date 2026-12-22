@@ -42,8 +42,8 @@ window 1 "Lists" 960x640
       Surface #208 [380,96 339x116]
         Table #209 [2,2 335x112]
       Label #210 "Rows with detail" [18,232 344x19]
-      Surface #211 [20,257 340x88]
-        Table #212 [2,2 336x84]
+      Surface #211 [20,257 340x121]
+        Table #212 [2,2 336x117]
       Label #213 "Empty" [378,232 343x19]
       Surface #214 [380,257 339x220]
         Table #215 [2,2 0x0] hidden
