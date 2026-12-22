@@ -29,7 +29,8 @@ use super::tests_drawn_menus::{
 
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    VK_DOWN, VK_ESCAPE, VK_F10, VK_LEFT, VK_MENU, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB,
+    VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_F10, VK_LBUTTON, VK_LEFT, VK_MENU, VK_RETURN, VK_RIGHT,
+    VK_SHIFT, VK_SPACE, VK_TAB,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClientRect, GetMenu, SendMessageW, SetWindowPos, MINMAXINFO, SC_KEYMENU, SWP_NOACTIVATE,
@@ -309,9 +310,17 @@ fn a_native_menu_stays_native_in_more() {
     // leaves bar mode.
     let close_all = |driver: &mut Win32TestDriver, after: &str| {
         tap(driver, VK_ESCAPE);
-        until(driver, &format!("Escape closes {after}"), |d| {
-            classes().is_empty() && highlighted(d).is_some()
-        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !(classes().is_empty() && highlighted(driver).is_some()) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "never: Escape closes {after}; popups {:?}, highlighted {:?}, keys down {:?}",
+                classes(),
+                highlighted(driver),
+                keys_down()
+            );
+            driver.run_for(std::time::Duration::from_millis(5));
+        }
         tap(driver, VK_ESCAPE);
         until(driver, &format!("out of bar mode after {after}"), |d| {
             classes().is_empty() && highlighted(d).is_none()
@@ -350,6 +359,24 @@ fn a_native_menu_stays_native_in_more() {
     close_all(&mut driver, "Help from its row");
     assert!(log.borrow().is_empty());
     assert!(driver.take_error().is_none());
+}
+
+/// The keys and buttons a failing test may have left down.
+fn keys_down() -> Vec<&'static str> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+    [
+        (VK_MENU, "Alt"),
+        (VK_SHIFT, "Shift"),
+        (VK_CONTROL, "Ctrl"),
+        (VK_ESCAPE, "Escape"),
+        (VK_F10, "F10"),
+        (VK_LBUTTON, "left button"),
+    ]
+    .into_iter()
+    // SAFETY: a plain query.
+    .filter(|(k, _)| unsafe { GetAsyncKeyState(k.0 as i32) } as u16 & 0x8000 != 0)
+    .map(|(_, name)| name)
+    .collect()
 }
 
 /// Review round 2, major 1: one stroke from a native menu to a drawn one.
