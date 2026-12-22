@@ -154,6 +154,27 @@ pub fn click_row(
 }
 
 /// The state of row `key` of `list`.
+/// Ask for the context menu of the row of `list` whose key is `key`, as a
+/// secondary click on it: the table's row (the rows core picks what the
+/// menu acts on), or the composed row's widget.
+pub fn context_click_row(
+    target: &mut dyn ScenarioTarget,
+    list: WidgetId,
+    key: &str,
+) -> Result<(), String> {
+    let tree = target.tree();
+    if is_table(&tree, list)? {
+        let index = table_row(target, list, key)?.index;
+        return target.context_click_table_row(list, index);
+    }
+    let row = composed_row(&tree, list, key)?;
+    target.input(&Input::SecondaryClick {
+        id: row.id,
+        x: 4.0,
+        y: 4.0,
+    })
+}
+
 pub fn row_state(
     target: &dyn ScenarioTarget,
     list: WidgetId,

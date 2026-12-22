@@ -1176,6 +1176,32 @@ impl HeadlessUi {
         self.click_named_row(id, index, modifiers, 1);
     }
 
+    /// The user asks for a context menu on row `index` (`None`: the empty
+    /// area below the rows): the rows core picks what it acts on, then the
+    /// menu opens as for any widget. Returns whether the table has a menu.
+    pub fn context_click_row(&mut self, id: WidgetId, index: Option<u32>) -> bool {
+        let (revision, row, y) = {
+            let t = self.table(id);
+            let row = index.map(|i| RowRef::new(i, t.row(i).map(|r| r.id)));
+            let y = index.map_or(t.top_of(t.count) as f32 + 1.0, |i| t.top_of(i) as f32 + 1.0)
+                - t.offset() as f32;
+            (t.revision, row, y)
+        };
+        let w = &self.widgets[&id];
+        if !w.context_menu || !w.enabled || self.is_hidden(id) {
+            return false;
+        }
+        self.context_menu = None;
+        self.event(Event::RowMenuRequested {
+            id,
+            revision,
+            row,
+            x: 4.0,
+            y,
+        });
+        true
+    }
+
     /// The user double-clicks row `index`: a click, then the activation of
     /// the row that was clicked, wherever the click's own handlers moved it.
     /// A row or a table they removed activates nothing. With

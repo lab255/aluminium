@@ -101,8 +101,20 @@ pub struct Effects {
     pub sort: Option<ColumnId>,
     /// The user resized or moved a column.
     pub columns_changed: bool,
-    /// The context menu is for the selection (or this row).
-    pub menu: bool,
+    /// A context menu was asked for: what it acts on.
+    pub menu: Option<MenuTarget>,
+}
+
+/// What a context menu acts on (`docs/COMPONENTS.md`, List, "Context
+/// menu").
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MenuTarget {
+    /// No menu: a disabled row, or one that is gone.
+    None,
+    /// The selection (perhaps just made of the row, or empty).
+    Selection,
+    /// This row alone, outside the selection, which is left as it is.
+    Row(u32),
 }
 
 /// Why a row stays built whatever is in view.
@@ -142,6 +154,9 @@ pub struct RowsCore<K> {
     overscan: Overscan,
     /// Build every row and release none (`BuildRows::All` on a table).
     build_all: bool,
+    /// A context click on a row outside the selection selects it (a
+    /// sidebar's source list acts on it and leaves the selection).
+    menu_selects: bool,
     selection: SelectionModel,
     /// Enabled bits of rows asked about: 0 unknown, 1 enabled, 2 disabled.
     enabled: Vec<u8>,
@@ -194,6 +209,7 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
             wanted: VecDeque::new(),
             overscan,
             build_all,
+            menu_selects: true,
             selection: SelectionModel::new(selection),
             enabled: Vec::new(),
             hosts: HashMap::new(),
@@ -290,6 +306,10 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
         if let Some(b) = self.enabled.get_mut(index as usize) {
             *b = 0;
         }
+    }
+
+    pub fn set_menu_selects(&mut self, selects: bool) {
+        self.menu_selects = selects;
     }
 
     pub fn set_can_activate(&mut self, can: bool) {
@@ -1173,26 +1193,37 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
                 }
             }
             Event::RowMenuRequested { revision, row, .. } => {
-                // A context click on a row outside the selection selects it
-                // first; then the menu is for the selection.
-                if let Some(row) = row {
-                    let index = match row.id {
-                        Some(id) => self.keys.position(id),
-                        None => match self.log.map_index(*revision, row.index) {
-                            Mapped::Index(i) => Some(i),
-                            _ => None,
-                        },
-                    };
-                    if let Some(i) = index.filter(|i| !self.selection.contains(*i)) {
-                        if self.selection.mode() != TableSelection::None
-                            && self.is_enabled(i, source)
-                        {
-                            self.select(vec![range(i, 1)], Some(i), source, out);
-                            fx.selection_changed = true;
+                // On the empty area: the selection. On a row: none for a
+                // disabled row or one that is gone; the selection when the
+                // row is in it; otherwise the row, selected first unless
+                // the list does not select or is a source list.
+                let target = match row {
+                    None => MenuTarget::Selection,
+                    Some(row) => {
+                        let index = match row.id {
+                            Some(id) => self.keys.position(id),
+                            None => match self.log.map_index(*revision, row.index) {
+                                Mapped::Index(i) => Some(i),
+                                _ => None,
+                            },
+                        };
+                        match index {
+                            None => MenuTarget::None,
+                            Some(i) if !self.is_enabled(i, source) => MenuTarget::None,
+                            Some(i) if self.selection.contains(i) => MenuTarget::Selection,
+                            Some(i)
+                                if self.selection.mode() != TableSelection::None
+                                    && self.menu_selects =>
+                            {
+                                self.select(vec![range(i, 1)], Some(i), source, out);
+                                fx.selection_changed = true;
+                                MenuTarget::Selection
+                            }
+                            Some(i) => MenuTarget::Row(i),
                         }
                     }
-                }
-                fx.menu = true;
+                };
+                fx.menu = Some(target);
             }
             Event::RowHeld { row, held, .. } => {
                 if self.keys.position(*row).is_some() {

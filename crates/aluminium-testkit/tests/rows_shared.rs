@@ -5,7 +5,9 @@
 
 use aluminium_core::components::content::BuildRows;
 use aluminium_core::components::{List, ListRow};
-use aluminium_core::{signal, App, Column, Key, Modifiers, Signal, Text, Window, WindowId};
+use aluminium_core::{
+    signal, App, Column, Key, Menu, MenuItem, Modifiers, Signal, Text, Window, WindowId,
+};
 use aluminium_testkit::logical_rows::RowState;
 use aluminium_testkit::scenario::{run, Locator, Scenario, Step};
 use aluminium_testkit::HeadlessTarget;
@@ -36,6 +38,9 @@ fn greek(
                 .label("Greek")
                 .on_activate(move |keys: Vec<&'static str>| {
                     activated.set(format!("activated: {}", keys.join(", ")))
+                })
+                .context_menu(|keys: Vec<&'static str>| {
+                    Menu::new("").item(MenuItem::new(format!("Act on {}", keys.join(", ")), || {}))
                 })
                 .empty(|| Text::new("No letters"));
                 list = match multiple {
@@ -238,4 +243,53 @@ fn a_repeated_letter_steps_through_the_rows_it_starts_the_same_on_both_lists() {
         |build| Box::new(greek(build, vec!["Alpha", "Gamma", "Gimel", "Golf"], false)),
         steps,
     );
+}
+
+fn menu_on(key: &str) -> [Step; 2] {
+    [
+        Step::HoldNextContextMenu,
+        Step::ContextClickRow {
+            list: list(),
+            key: key.into(),
+        },
+    ]
+}
+
+fn menu(items: &[&str]) -> Vec<Step> {
+    vec![
+        Step::ExpectContextMenu {
+            window: WINDOW,
+            items: items.iter().map(|s| s.to_string()).collect(),
+        },
+        // Closes the menu held open.
+        Step::RespondToNextContextMenu(None),
+    ]
+}
+
+#[test]
+fn a_context_menu_acts_on_the_selection_or_the_row_the_same_on_both_lists() {
+    for multiple in [false, true] {
+        let mut steps = vec![click("Alpha", Modifiers::NONE)];
+        // On a selected row: the selection.
+        steps.extend(menu_on("Alpha"));
+        steps.extend(menu(&["Act on Alpha"]));
+        // On a row outside it: that row, which becomes the selection.
+        steps.extend(menu_on("Gamma"));
+        steps.extend(menu(&["Act on Gamma"]));
+        steps.extend(selected(&["Gamma"]));
+        // On a disabled row: no menu, and the selection stays.
+        steps.extend(menu_on("Delta"));
+        steps.push(Step::ExpectNoContextMenu { window: WINDOW });
+        steps.extend(selected(&["Gamma"]));
+        if multiple {
+            steps.push(click("Beta", Modifiers::PRIMARY));
+            steps.extend(menu_on("Beta"));
+            steps.extend(menu(&["Act on Beta, Gamma"]));
+        }
+        on_both(
+            &format!("context menu, multiple {multiple}"),
+            all_greek(multiple),
+            steps,
+        );
+    }
 }

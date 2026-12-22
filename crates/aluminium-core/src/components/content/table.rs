@@ -650,6 +650,9 @@ pub(crate) struct NativeParts<T: 'static, K: 'static> {
     /// The drawn look, where the platform does not draw its own (tracked).
     pub look: Rc<dyn Fn() -> Option<crate::protocol::TableLook>>,
     pub test_id: Option<String>,
+    /// A context click on a row outside the selection selects it (not in
+    /// a sidebar's source list).
+    pub menu_selects: bool,
 }
 
 /// A row's hosted views, by column.
@@ -723,6 +726,9 @@ struct Native<T: 'static, K: 'static> {
     dirty_tick: Signal<u64>,
     /// What the info of rows not built read (`row_info`).
     info_tracker: crate::reactive::Tracker,
+    /// What the context menu being opened acts on, from the row asked
+    /// about: `Some(None)` for none, `None` for the selection.
+    menu_target: RefCell<Option<Option<Vec<K>>>>,
 }
 
 impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
@@ -1228,6 +1234,14 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
                 f(keys);
             }
         }
+        if let Some(target) = fx.menu {
+            use crate::rows::core::MenuTarget;
+            *self.menu_target.borrow_mut() = Some(match target {
+                MenuTarget::None => None,
+                MenuTarget::Selection => Some(self.targets()),
+                MenuTarget::Row(i) => Some(self.keys_of(&[i])),
+            });
+        }
         if let (Some(column), Some(sort)) = (fx.sort, &self.on_sort) {
             sort(column);
         }
@@ -1384,6 +1398,7 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
         max_height,
         test_id,
         look,
+        menu_selects,
     } = parts;
     let mode = match selection.mode() {
         SelectionMode::None => crate::protocol::TableSelection::None,
@@ -1392,6 +1407,7 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
     };
     let mut core = RowsCore::new(mode, overscan, build_all);
     core.set_can_activate(on_activate.is_some());
+    core.set_menu_selects(menu_selects);
     let store = match &items {
         Items::Store(s) => Some(s.clone()),
         Items::Closure(_) => None,
@@ -1431,6 +1447,7 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
         cells: RefCell::new(HashMap::new()),
         scope: crate::reactive::current_scope(),
         row_scopes: RefCell::default(),
+        menu_target: RefCell::new(None),
         dirty: dirty.clone(),
         dirty_tick,
         info_tracker: {
@@ -1575,7 +1592,13 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
     if let Some(menu) = context_menu {
         let native = native.clone();
         el.handlers.context_menu = Some(crate::view::presentation::ContextMenuSource {
-            build: Rc::new(move || menu(native.targets())),
+            // What the row asked about acts on, or the selection (the Menu
+            // key); an empty menu shows none.
+            build: Rc::new(move || match native.menu_target.take() {
+                Some(None) => Menu::new(""),
+                Some(Some(keys)) => menu(keys),
+                None => menu(native.targets()),
+            }),
             owner: crate::reactive::current_scope(),
             mounted: None,
         });
@@ -2480,6 +2503,7 @@ fn native_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>) 
         order,
         max_height: None,
         test_id: None,
+        menu_selects: style != super::list::ListStyle::Sidebar,
         look: {
             let theme = use_theme();
             let platform = mounting_platform();
