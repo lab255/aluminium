@@ -1468,7 +1468,7 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
     }
 }
 
-/// A store's edit of the keys, for [`RowsCore::store_edit`].
+/// A store's edit of the keys, for [`RowsCore::store_edits`].
 /// The revision and the last row id a table's widget reached, carried to
 /// the core that takes it over in a rebuild.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
