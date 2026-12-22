@@ -466,7 +466,7 @@ fn a_row_of_more_opens_its_own_menu_whatever_its_title() {
         let first = nth_spot(&driver, 0, TOOLS, 0);
         click(&mut driver, first);
         until(&mut driver, "the first Tools opens drawn", |d| {
-            classes() == [DRAWN]
+            classes() == [DRAWN, DRAWN]
                 && shown(d)
                     .get(1)
                     .is_some_and(|m| m.rows.iter().any(|r| r.0 == "First tool"))
