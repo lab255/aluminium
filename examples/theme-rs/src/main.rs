@@ -1673,9 +1673,12 @@ fn contrast(state: State) -> View {
 /// every other warning trailing.
 pub fn status_text(warnings: &[aluminium::theme::KitWarning]) -> (String, String) {
     use aluminium::theme::KitWarning;
+    // A cell grid's pairs are checked by `validate` too, but the
+    // playground shows only `CONTRAST_PAIRS`; the bar counts what the
+    // contrast tab shows.
     let contrast = warnings
         .iter()
-        .filter(|w| matches!(w, KitWarning::Contrast(_)))
+        .filter(|w| matches!(w, KitWarning::Contrast(i) if i.terminal.is_none()))
         .count();
     let leading = match contrast {
         0 => "✓ No contrast issues".to_string(),

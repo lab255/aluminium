@@ -331,7 +331,11 @@ fn status_bar_counts(mut ui: HeadlessUi) {
         let warnings = kit.validate_for(platform);
         let contrast = warnings
             .iter()
-            .filter(|w| matches!(w, KitWarning::Contrast(_)))
+            .filter(|w| matches!(w, KitWarning::Contrast(i) if i.terminal.is_none()))
+            .count();
+        let terminal = warnings
+            .iter()
+            .filter(|w| matches!(w, KitWarning::Contrast(i) if i.terminal.is_some()))
             .count();
         let leading = ui.widget(id(ui, "status.contrast")).text.clone();
         let trailing = ui.widget(id(ui, "status.warnings")).text.clone();
@@ -347,7 +351,7 @@ fn status_bar_counts(mut ui: HeadlessUi) {
             .and_then(|n| n.parse().ok())
             .unwrap_or(0);
         assert_eq!(shown, contrast, "{what}: {leading:?}");
-        let others = warnings.len() - contrast;
+        let others = warnings.len() - contrast - terminal;
         let shown_others: usize = trailing
             .split_whitespace()
             .next()
@@ -374,6 +378,33 @@ fn status_bar_counts(mut ui: HeadlessUi) {
         "the weak accent must produce warnings"
     );
     check(&ui, &shown, "weak accent");
+}
+
+#[test]
+fn the_status_bar_leaves_out_a_cell_grids_pairs() {
+    // On Linux the weak accent fails the terminal's selection pairs as
+    // well as the table's; the bar counts only what the contrast tab
+    // shows.
+    let mut failed_terminal = false;
+    for platform in [Platform::MacOS, Platform::Windows, Platform::Linux] {
+        let warnings = weak_accent().validate_for(platform);
+        failed_terminal |= warnings
+            .iter()
+            .any(|w| matches!(w, KitWarning::Contrast(i) if i.terminal.is_some()));
+        let table = warnings
+            .iter()
+            .filter(|w| matches!(w, KitWarning::Contrast(i) if i.terminal.is_none()))
+            .count();
+        let (leading, trailing) = playground::status_text(&warnings);
+        let want = match table {
+            0 => "✓ No contrast issues".to_string(),
+            1 => "1 contrast issue".to_string(),
+            n => format!("{n} contrast issues"),
+        };
+        assert_eq!(leading, want, "{platform:?}");
+        assert!(!trailing.contains("other"), "{platform:?}: {trailing:?}");
+    }
+    assert!(failed_terminal, "the weak accent must fail a terminal pair");
 }
 
 /// The issues as (foreground, background, appearance, high contrast).
