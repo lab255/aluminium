@@ -583,8 +583,12 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
                 StoreKeys::Splice { at, removed, keys } => {
                     // The rows that end: removed, and not inserted again.
                     let staying: HashSet<&K> = keys.iter().collect();
-                    let survives = (at..at + removed)
-                        .any(|i| self.keys.key(i).is_some_and(|k| staying.contains(k)));
+                    // The rows that stay: their value is the new one.
+                    let survivors: Vec<RowId> = (at..at + removed)
+                        .filter(|i| self.keys.key(*i).is_some_and(|k| staying.contains(k)))
+                        .filter_map(|i| self.keys.id(i))
+                        .collect();
+                    let survives = !survivors.is_empty();
                     let gone: Vec<RowId> = (at..at + removed)
                         .filter(|i| self.keys.key(*i).is_none_or(|k| !staying.contains(k)))
                         .filter_map(|i| self.keys.id(i))
@@ -612,6 +616,12 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
                         }
                         let anchor = anchor(&edit);
                         self.record(edit, anchor, out);
+                    }
+                    for id in survivors {
+                        if let Some(index) = self.keys.position(id) {
+                            self.forget_info_of(index);
+                        }
+                        changed.push(id);
                     }
                 }
                 StoreKeys::Move { from, count, to } => {

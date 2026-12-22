@@ -2045,6 +2045,51 @@ fn a_store_splice_that_keeps_a_key_keeps_its_row_id_and_selection() {
     assert!(ui.table(table).selection.iter().any(|r| r.contains(3)));
 }
 
+/// A same-key splice with a new value keeps the row and shows the new
+/// value: its text, and a disabled one leaves the selection and can't be
+/// activated.
+#[test]
+fn a_store_splice_that_keeps_a_key_with_a_new_value_shows_the_new_value() {
+    let store = RowStore::new(vms(5));
+    let selection: Signal<Vec<u32>> = signal(vec![2]);
+    let activated = Rc::new(RefCell::new(Vec::new()));
+    let mut ui = run(macos(), 480.0, 400.0, {
+        let (store, log) = (store.clone(), activated.clone());
+        move || {
+            let log = log.clone();
+            Table::from_store(&store, |vm: &Vm| vm.id)
+                .multi_selection(selection)
+                .disabled(|vm| vm.cpu % 11 == 0)
+                .on_activate(move |keys| log.borrow_mut().push(keys))
+                .column(TableColumn::new("name", "Name", |vm: &Vm| {
+                    Cell::text(vm.name.clone())
+                }))
+                .into()
+        }
+    });
+    let table = the_table(&ui);
+    let before = ui.table(table).row(2).map(|r| r.id);
+    // Warm what the core knows of row 2: it is enabled.
+    assert!(ui.press_return_in_table(table));
+    assert_eq!(*activated.borrow(), [vec![2]]);
+    let replacement = Vm {
+        id: 2,
+        name: "NEW".into(),
+        cpu: 22,
+    };
+    store.splice(2..3, [replacement]);
+    ui.flush();
+    let row = ui.table(table).row(2).cloned().expect("row 2");
+    assert_eq!(Some(row.id), before, "the same row");
+    assert_eq!(
+        (row.cells[0].text.as_str(), row.enabled, selection.get()),
+        ("NEW", false, vec![])
+    );
+    ui.double_click_row(table, 2);
+    assert!(!ui.press_return_in_table(table));
+    assert_eq!(*activated.borrow(), [vec![2]], "no activation since");
+}
+
 /// A table of a store sorts by its columns as one of a closure does: the
 /// native table, and the composed one without `tables`.
 #[test]
