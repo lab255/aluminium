@@ -80,6 +80,20 @@ fn is_table(tree: &Tree, list: WidgetId) -> Result<bool, String> {
     Ok(node.state.as_ref().map(|s| s.kind) == Some(WidgetKind::Table))
 }
 
+/// Scroll table `list` until row `top` is at its top. A composed list
+/// (a backend without a native table) has no hook that scrolls it: the
+/// step fails as that missing hook, which the backend's native table adds.
+pub fn scroll_table(
+    target: &mut dyn ScenarioTarget,
+    list: WidgetId,
+    top: u32,
+) -> Result<(), String> {
+    if !is_table(&target.tree(), list)? {
+        return Err(crate::native::hooks::missing_hook_named("scroll_table"));
+    }
+    target.scroll_table(list, top)
+}
+
 /// Table row `key`, among the rows the table holds. A table only knows the
 /// rows it holds: scroll a far row into view first.
 fn table_row(
@@ -221,6 +235,11 @@ pub fn rows_in_view(target: &dyn ScenarioTarget, list: WidgetId) -> Result<Vec<S
             continue;
         }
         let (_, frame) = target.window_frame(row.id)?;
+        // Rows go top to bottom: past the list's bottom edge, none follows
+        // in view (a long composed list is not read row by row to its end).
+        if frame.height > 0.0 && frame.y >= bounds.y + bounds.height {
+            break;
+        }
         let meets = frame.y < bounds.y + bounds.height
             && frame.y + frame.height > bounds.y
             && frame.height > 0.0;

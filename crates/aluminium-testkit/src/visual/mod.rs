@@ -75,6 +75,11 @@ pub enum Outcome {
     /// Listed as a scene the platform cannot capture, but it captured: the
     /// entry (held here, as written) must be removed. Always a failure.
     UnexpectedPass(String),
+    /// Not run natively: the scene is `headless-only`, for this reason
+    /// ([`scenes::Scene::headless_only`]). Neither a pass nor a failure;
+    /// the report lists it so a skipped scene is never taken for a
+    /// captured one.
+    Skipped(String),
 }
 
 impl Outcome {
@@ -84,7 +89,8 @@ impl Outcome {
             Outcome::Pass
             | Outcome::New
             | Outcome::NoPixels(_)
-            | Outcome::ExpectedFailure { .. } => false,
+            | Outcome::ExpectedFailure { .. }
+            | Outcome::Skipped(_) => false,
             Outcome::LayoutChanged(_)
             | Outcome::Blank(_)
             | Outcome::NotCaptured(_)
@@ -134,6 +140,7 @@ impl Outcome {
             Outcome::NotCaptured(_) => "NOT CAPTURED",
             Outcome::ExpectedFailure { .. } => "expected failure",
             Outcome::UnexpectedPass(_) => "UNEXPECTED PASS",
+            Outcome::Skipped(_) => "skipped",
         }
     }
 
@@ -147,6 +154,7 @@ impl Outcome {
             Outcome::UnexpectedPass(entry) => {
                 format!("remove it from the expected-failure list (it was listed as: {entry})")
             }
+            Outcome::Skipped(why) => format!("headless-only: {why}"),
         }
     }
 }
@@ -160,6 +168,13 @@ pub struct SceneResult {
 }
 
 impl SceneResult {
+    /// The row for a scene a native run skips (`headless-only`, `why`).
+    pub fn skipped(name: &str, why: &str) -> Self {
+        let mut result = Self::not_captured(name, format!("headless-only: {why}"));
+        result.outcome = Outcome::Skipped(why.to_string());
+        result
+    }
+
     /// The row for a requested scene that produced no capture (the child
     /// failed, or wrote nothing): in the report like any other scene.
     pub fn not_captured(name: &str, why: String) -> Self {
@@ -710,6 +725,31 @@ mod tests {
             image,
             no_image: None,
         }
+    }
+
+    /// A headless-only scene in a native run is skipped: listed with its
+    /// reason, neither a failure nor a capture, and not a pass the
+    /// manifest could take for one.
+    #[test]
+    fn a_skipped_scene_is_listed_but_neither_fails_nor_counts_as_captured() {
+        let skipped = SceneResult::skipped("gallery.tables.light", "no native table yet");
+        assert_eq!(
+            skipped.outcome,
+            Outcome::Skipped("no native table yet".into())
+        );
+        assert_eq!(skipped.outcome.label(), "skipped");
+        assert_eq!(
+            skipped.outcome.detail(),
+            "headless-only: no native table yet"
+        );
+        assert!(!skipped.outcome.failed() && !skipped.outcome.broken());
+        assert!(!skipped.outcome.changed() && !skipped.outcome.compared());
+        assert!(!run_fails(std::slice::from_ref(&skipped), 0, false, false));
+        let manifest = manifest("abc", &["gallery.tables.light".into()], &[skipped]);
+        assert!(
+            manifest.contains("missing gallery.tables.light"),
+            "{manifest}"
+        );
     }
 
     #[test]

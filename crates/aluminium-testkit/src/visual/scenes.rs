@@ -45,6 +45,7 @@
 //! | `scale N` | move the window to a display of backing scale N (`2`, `1.5`); where the platform cannot render at N (a 1x display on macOS) only the layout follows. A window the platform makes smaller to keep it on screen is followed by the reference |
 //! | `high-contrast` | hold the environment at increased contrast (the capture's other settings kept: reduced motion, no accent); what Aluminium draws turns high contrast, native controls follow only where the platform reads the simulated setting |
 //! | `continuous-motion` | not a step: the scene shows something that never stops (a spinner), so it is captured in motion; without it, a window that does not come to rest is `NOT CAPTURED`. Before the first `scene` line it declares this of the example's initial window |
+//! | `headless-only "why" macos windows linux` | not a step: on the platforms named (one or more), the scene is captured headless only. A native run there reports it `skipped`, with the reason, and neither captures nor compares it. For a scene a native backend cannot take yet (a 10,000-row table where the platform composes every row, which hangs rather than failing at a step, so no expected-failure entry can hold it); the work that lifts it removes its platform from the line |
 //! | `capture-newest-window` | not a step: the capture is of the window opened last and still open, not of the main window (a Settings window, which GNOME shows as a dialog in the main window instead) |
 //! | `wait MS` | let MS milliseconds pass |
 //! | `expect-shown "text"` | fail unless some widget shows exactly this text |
@@ -114,6 +115,10 @@ pub enum SceneStep {
     ContinuousMotion,
     /// Capture the window opened last ([`Scenario::capture_newest_window`]).
     CaptureNewestWindow,
+    /// Captured headless only on these platforms
+    /// ([`crate::conformance::PLATFORMS`]), for this reason
+    /// ([`Scene::headless_only`]).
+    HeadlessOnly(String, Vec<String>),
     ExpectShown(String),
     ExpectHidden(String),
     ExpectCaptured(String),
@@ -132,6 +137,18 @@ impl Scene {
             None => short.to_string(),
             Some(state) => format!("{short}.{state}"),
         }
+    }
+
+    /// Why the scene is captured headless only on `platform` (`macos`,
+    /// `windows`, `linux`: `headless-only "why" <platform>…`), or `None`:
+    /// it is captured natively there too.
+    pub fn headless_only(&self, platform: &str) -> Option<&str> {
+        self.steps.iter().find_map(|step| match step {
+            SceneStep::HeadlessOnly(why, platforms) if platforms.iter().any(|p| p == platform) => {
+                Some(why.as_str())
+            }
+            _ => None,
+        })
     }
 
     /// The scenario: start the example (timers frozen, as for every
@@ -388,6 +405,8 @@ pub fn apply(mut s: Scenario, steps: &[SceneStep]) -> Scenario {
             SceneStep::HighContrast => s.simulate_environment(high_contrast_environment()),
             SceneStep::ContinuousMotion => s.continuous_motion(),
             SceneStep::CaptureNewestWindow => s.capture_newest_window(),
+            // The runner's to read (`Scene::headless_only`).
+            SceneStep::HeadlessOnly(..) => s,
             SceneStep::ExpectShown(text) => s.expect_shown(&text),
             SceneStep::ExpectHidden(text) => s.expect_hidden_text(&text),
             SceneStep::ExpectCaptured(text) => s.expect_captured(&text),
@@ -689,6 +708,26 @@ fn step(verb: &str, args: &[Word]) -> Result<SceneStep, String> {
             none(args)?;
             SceneStep::CaptureNewestWindow
         }
+        "headless-only" => match args {
+            [why, platforms @ ..]
+                if why.quoted && !why.text.trim().is_empty() && !platforms.is_empty() =>
+            {
+                let mut named = Vec::new();
+                for p in platforms {
+                    let known = crate::conformance::PLATFORMS.contains(&p.text.as_str());
+                    if p.quoted || !known || named.contains(&p.text) {
+                        return Err(format!(
+                            "`headless-only`: {:?} is not a platform once ({})",
+                            p.text,
+                            crate::conformance::PLATFORMS.join(", ")
+                        ));
+                    }
+                    named.push(p.text.clone());
+                }
+                SceneStep::HeadlessOnly(why.text.clone(), named)
+            }
+            _ => return Err("`headless-only` takes the reason, quoted, then the platforms".into()),
+        },
         "wait" => match args {
             [ms] => SceneStep::Wait(
                 ms.text
@@ -1003,6 +1042,45 @@ mod tests {
             .key(aluminium_core::Key::Tab)
             .expect_shown("last rename");
         run(&answered, &mut HeadlessTarget::new(app())).unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    /// `headless-only "why"` marks its scene with the reason, takes nothing
+    /// else, and leaves the scenario's steps as they are.
+    #[test]
+    fn headless_only_marks_the_scene_with_its_reason() {
+        let states = parse(
+            "scene a\n  headless-only \"no native table yet\" macos linux\n  wait 1\nscene b\n  wait 1\n",
+        )
+        .unwrap();
+        let scene = |(name, steps): &(String, Vec<SceneStep>)| Scene {
+            example: "x-rs",
+            state: Some(name.clone()),
+            steps: steps.clone(),
+        };
+        assert_eq!(
+            scene(&states[0]).headless_only("macos"),
+            Some("no native table yet")
+        );
+        assert_eq!(
+            scene(&states[0]).headless_only("linux"),
+            Some("no native table yet")
+        );
+        assert_eq!(scene(&states[0]).headless_only("windows"), None);
+        assert_eq!(scene(&states[1]).headless_only("macos"), None);
+        let a = apply(Scenario::new("a", aluminium_core::App::new), &states[0].1);
+        let b = apply(Scenario::new("b", aluminium_core::App::new), &states[1].1);
+        assert_eq!(a.steps.len(), b.steps.len());
+        for bad in [
+            "headless-only",
+            "headless-only \"why\"",
+            "headless-only why macos",
+            "headless-only \"\" macos",
+            "headless-only \"a\" \"macos\"",
+            "headless-only \"a\" ios",
+            "headless-only \"a\" macos macos",
+        ] {
+            assert!(parse(&format!("scene a\n  {bad}\n")).is_err(), "{bad}");
+        }
     }
 
     /// `continuous-motion` belongs to the scene it stands in, or, before the

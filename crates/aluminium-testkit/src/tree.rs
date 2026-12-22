@@ -281,6 +281,14 @@ impl Tree {
             for n in self.nodes.iter().filter(|n| n.parent == parent) {
                 found.push(n.id);
                 frontier.extend(content_parents(n.id));
+                // A table's hosted cells, which no id names in advance.
+                for m in &self.nodes {
+                    if let NativeParent::TableCell(cell) = m.parent {
+                        if cell.table == n.id && !frontier.contains(&m.parent) {
+                            frontier.push(m.parent);
+                        }
+                    }
+                }
             }
         }
         found
