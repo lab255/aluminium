@@ -1662,7 +1662,7 @@ impl HeadlessUi {
         let w = self.widgets.get_mut(&id).expect("unknown number input");
         assert_eq!(w.kind, WidgetKind::NumberInput);
         let delta = if up { w.step } else { -w.step };
-        let value = (w.value + delta).clamp(w.min, w.max);
+        let value = (w.value + delta).max(w.min).min(w.max);
         if value == w.value {
             return;
         }
@@ -1675,7 +1675,7 @@ impl HeadlessUi {
     pub fn commit_number(&mut self, id: WidgetId, value: f64) {
         let w = self.widgets.get_mut(&id).expect("unknown number input");
         assert_eq!(w.kind, WidgetKind::NumberInput);
-        let value = value.clamp(w.min, w.max);
+        let value = value.max(w.min).min(w.max);
         w.value = value;
         self.event(Event::ValueChanged { id, value });
     }
@@ -3445,7 +3445,8 @@ fn apply_prop(w: &mut FakeWidget, prop: Prop) {
         // bars record as-is. Neither ever emits.
         Prop::Value(v) => {
             w.value = if w.kind == WidgetKind::NumberInput {
-                v.clamp(w.min, w.max)
+                // Never `f64::clamp`: a client may send max below min.
+                v.max(w.min).min(w.max)
             } else {
                 v
             };
@@ -3454,7 +3455,7 @@ fn apply_prop(w: &mut FakeWidget, prop: Prop) {
             w.min = min;
             w.max = max;
             if w.kind == WidgetKind::NumberInput {
-                w.value = w.value.clamp(min, max);
+                w.value = w.value.max(min).min(max);
             }
         }
         Prop::Enabled(e) => w.enabled = e,

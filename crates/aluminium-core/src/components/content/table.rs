@@ -16,9 +16,9 @@
 use super::list::{RowIcon, Selection, SelectionMode};
 use super::slot::{self, Slot};
 use crate::protocol::{
-    AccessibilityRole, ColumnId, Event, Icon, Mutation, Prop, RowAlign, RowEdit, RowRange,
-    SortDirection, TableCell, TableColumnSpec, TableIcon, TableModel, TableSemantics,
-    TableSort, TextAlign, Truncation, WidgetId,
+    ColumnId, Event, Mutation, Prop, RowAlign, RowEdit, RowRange, SortDirection, TableCell,
+    TableColumnSpec, TableIcon, TableModel, TableSemantics, TableSort, TextAlign, Truncation,
+    WidgetId,
 };
 use crate::reactive::{effect, memo, signal, untrack, Memo, Signal};
 use crate::rows::{Info, Out, Overscan, RowContent, RowSource, RowStore, RowsCore};
@@ -32,7 +32,6 @@ use std::collections::HashMap;
 use std::hash::Hash;
 use std::ops::Range;
 use std::rc::{Rc, Weak};
-
 
 // ---------------------------------------------------------------------------
 // Options (§3.3)
@@ -551,10 +550,7 @@ pub fn natural_cmp(a: &str, b: &str) -> Ordering {
                 }
             }
             (Some(x), Some(y)) => {
-                let order = x
-                    .to_lowercase()
-                    .cmp(y.to_lowercase())
-                    .then(Ordering::Equal);
+                let order = x.to_lowercase().cmp(y.to_lowercase()).then(Ordering::Equal);
                 if order != Ordering::Equal {
                     return order;
                 }
@@ -604,7 +600,7 @@ impl RowMetrics {
             self.inset
         };
         let text = lines.max(1) as f32 * self.line + detail_lines as f32 * self.detail_line;
-        self.height.max((text + 2.0 * inset).ceil())
+        self.height.max((text + 2.0 * inset).ceil()) // an inset above and below
     }
 }
 
@@ -926,7 +922,9 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
                 .collect(),
         );
         let mut out = Vec::new();
-        self.core.borrow_mut().select(ranges, lead, &**self, &mut out);
+        self.core
+            .borrow_mut()
+            .select(ranges, lead, &**self, &mut out);
         self.apply(out);
         // Rows the core refused (disabled, gone) leave the app's signal.
         self.write_selection();
@@ -1034,8 +1032,7 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
 impl<T: 'static, K: Eq + Hash + Clone + 'static> RowSource for Native<T, K> {
     fn build(&self, index: u32) -> RowContent {
         let metrics = self.metrics.get();
-        untrack(|| self.with_item(index, |t| (self.content)(t, &metrics)))
-            .expect("a row in range")
+        untrack(|| self.with_item(index, |t| (self.content)(t, &metrics))).expect("a row in range")
     }
 
     fn info(&self, index: u32) -> Info {
@@ -1073,9 +1070,7 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> WidgetOwner for Owner<T, K> {
 /// Follows the table widget: mounted, taken over by a rebuild, gone.
 struct Observer<T: 'static, K: 'static>(Weak<Native<T, K>>);
 
-impl<T: 'static, K: Eq + Hash + Clone + 'static> crate::runtime::MountObserver
-    for Observer<T, K>
-{
+impl<T: 'static, K: Eq + Hash + Clone + 'static> crate::runtime::MountObserver for Observer<T, K> {
     fn mounted(
         &self,
         handle: &FocusHandle,
@@ -1261,10 +1256,7 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
                 if native.metrics.get() != m {
                     native.metrics.set(m);
                     let mut out = Vec::new();
-                    native
-                        .core
-                        .borrow_mut()
-                        .forget_heights(&*native, &mut out);
+                    native.core.borrow_mut().forget_heights(&*native, &mut out);
                     native.apply(out);
                 }
             });
@@ -1371,22 +1363,14 @@ pub(crate) fn semantics(table: bool) -> TableSemantics {
 }
 
 /// The sort mark of `order` among `columns` (by id).
-pub(crate) fn table_sort(order: Option<&SortOrder>, columns: &[(String, ColumnId)]) -> Option<TableSort> {
+pub(crate) fn table_sort(
+    order: Option<&SortOrder>,
+    columns: &[(String, ColumnId)],
+) -> Option<TableSort> {
     let order = order?;
     let column = columns.iter().find(|(id, _)| *id == order.column)?.1;
     Some(TableSort::new(column, order.direction))
 }
-
-#[allow(dead_code)]
-fn icon_of(icon: &RowIcon) -> Icon {
-    match icon {
-        RowIcon::Icon(icon) => *icon,
-        RowIcon::Symbol(_) => super::list::FALLBACK_ICON,
-    }
-}
-
-#[allow(dead_code)]
-const _: AccessibilityRole = AccessibilityRole::Table;
 
 // ---------------------------------------------------------------------------
 // Warnings (§3.3)
@@ -1429,8 +1413,9 @@ pub(crate) fn list_name(label: &Option<String>) -> String {
 pub(crate) fn thousands(n: usize) -> String {
     let s = n.to_string();
     let mut out = String::new();
+    let group = 3; // digits between separators
     for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i) % 3 == 0 {
+        if i > 0 && (s.len() - i) % group == 0 {
             out.push(',');
         }
         out.push(c);
@@ -1789,13 +1774,16 @@ impl<K: Eq + Hash + Clone + 'static> Table<TableItem<K>, K> {
         let read = items.reader();
         let mut table = Self::new(move || read(), |item: &TableItem<K>| item.key.clone());
         for (i, c) in columns.into_iter().enumerate() {
-            let mut column = TableColumn::new(c.id.clone(), c.title.clone(), move |item: &TableItem<K>| Cell {
-                props: item.cells.get(i).cloned().unwrap_or_default(),
-                view: None,
-            })
-            .width(c.width)
-            .resizable(c.resizable)
-            .align(c.align);
+            let mut column =
+                TableColumn::new(c.id.clone(), c.title.clone(), move |item: &TableItem<K>| {
+                    Cell {
+                        props: item.cells.get(i).cloned().unwrap_or_default(),
+                        view: None,
+                    }
+                })
+                .width(c.width)
+                .resizable(c.resizable)
+                .align(c.align);
             if !c.sortable {
                 column = column.unsortable();
             }
@@ -1807,7 +1795,9 @@ impl<K: Eq + Hash + Clone + 'static> Table<TableItem<K>, K> {
     }
 }
 
-impl<K: Eq + Hash + Clone + 'static> From<Vec<TableItem<K>>> for super::slot::Bound<Vec<TableItem<K>>> {
+impl<K: Eq + Hash + Clone + 'static> From<Vec<TableItem<K>>>
+    for super::slot::Bound<Vec<TableItem<K>>>
+{
     fn from(items: Vec<TableItem<K>>) -> Self {
         super::slot::Bound::Value(items)
     }
@@ -1825,8 +1815,8 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> From<Table<T, K>> for View {
 }
 
 fn build_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>) -> View {
-    let tables = crate::runtime::with_current_host(|host, _, _| host.capabilities().tables)
-        .unwrap_or(false);
+    let tables =
+        crate::runtime::with_current_host(|host, _, _| host.capabilities().tables).unwrap_or(false);
     let rows = table.build_rows;
     let name = list_name(&table.label).replace("the list", "the table");
     if !tables {
@@ -1865,9 +1855,10 @@ fn column_widths<T>(columns: &[TableColumn<T>], sortable: &[bool]) -> Vec<(f32, 
         .iter()
         .zip(sortable)
         .map(|(c, sorts)| {
-            let title = crate::runtime::with_current_host(|host, _, _| host.text_width(&c.title, &style))
-                .unwrap_or(c.title.chars().count() as f32 * style.size * 0.6);
-            let least = (title + 2.0 * pad + if *sorts { mark } else { 0.0 }).ceil();
+            let title =
+                crate::runtime::with_current_host(|host, _, _| host.text_width(&c.title, &style))
+                    .unwrap_or(c.title.chars().count() as f32 * style.size * 0.6); // an average glyph, headless only
+            let least = (title + 2.0 * pad + if *sorts { mark } else { 0.0 }).ceil(); // padding each side
             theme.with(|t| match c.width {
                 TableColumnWidth::Fixed(l) => {
                     let w = l.resolve(t);
@@ -1939,11 +1930,7 @@ fn native_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>) 
             let mut spec = column_spec(column_id(i), &c.title, width);
             spec.min = min;
             spec.max = max;
-            spec.align = if c.align == TextAlign::Start && i > 0 && false {
-                TextAlign::End
-            } else {
-                c.align
-            };
+            spec.align = c.align;
             spec.resizable = c.resizable;
             spec.sortable = sortable[i];
             spec
@@ -1997,7 +1984,11 @@ fn native_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>) 
         let row_info = row_info.clone();
         Rc::new(move |item: &T, m: &RowMetrics| {
             let cells: Vec<Cell> = cell_fns.iter().map(|f| f(item)).collect();
-            let lines = cells.iter().map(|c| c.props.lines as u32).max().unwrap_or(1);
+            let lines = cells
+                .iter()
+                .map(|c| c.props.lines as u32)
+                .max()
+                .unwrap_or(1);
             let detail = cells
                 .iter()
                 .filter(|c| !c.props.detail.is_empty())
@@ -2213,13 +2204,21 @@ fn fallback_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>
             None => !disabled.as_ref().is_some_and(|d| d(item)),
         };
         row = row.disabled(!enabled);
-        if let Some(id) = test_id.as_ref().map(|f| f(item)).filter(|id| !id.is_empty()) {
+        if let Some(id) = test_id
+            .as_ref()
+            .map(|f| f(item))
+            .filter(|id| !id.is_empty())
+        {
             row = row.test_id(id);
         }
         FallbackRow {
             key: key(item),
             row,
-            cells: cells.into_iter().skip(1).map(|c| (c.props, c.view)).collect(),
+            cells: cells
+                .into_iter()
+                .skip(1)
+                .map(|c| (c.props, c.view))
+                .collect(),
         }
     };
     let read: Rc<dyn Fn() -> Vec<FallbackRow<K>>> = match items {
@@ -2311,12 +2310,9 @@ fn fallback_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>
                         .child(mark),
                 );
             } else {
-                bar = bar.child(
-                    crate::view::Column::new().width(width).child(
-                        crate::view::Text::new(title)
-                            .color(crate::theme::ColorToken::SecondaryLabel),
-                    ),
-                );
+                bar = bar.child(crate::view::Column::new().width(width).child(
+                    crate::view::Text::new(title).color(crate::theme::ColorToken::SecondaryLabel),
+                ));
             }
         }
         column = column.child(bar);
@@ -2326,7 +2322,11 @@ fn fallback_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>
 
 /// Order `items` by `order`'s column's comparison: stable, so ties keep
 /// their order.
-fn sort_items<T>(items: &mut [T], order: Option<&SortOrder>, compares: &[(String, Option<Compare<T>>)]) {
+fn sort_items<T>(
+    items: &mut [T],
+    order: Option<&SortOrder>,
+    compares: &[(String, Option<Compare<T>>)],
+) {
     let Some(order) = order else {
         return;
     };
@@ -2342,3 +2342,290 @@ fn sort_items<T>(items: &mut [T], order: Option<&SortOrder>, compares: &[(String
         _ => items.sort_by(|a, b| cmp(a, b)),
     }
 }
+
+// ---------------------------------------------------------------------------
+// The composite kind (tree ops)
+
+use crate::tree::composite::{
+    Composite, CompositeSpec, FieldSpec, PropDefault, PropSpec, PropType, Record, SlotSpec, Value,
+};
+use crate::tree::NodeEventKind;
+
+/// A `rows` stream write: a list of edits, applied in order. Each edit is
+/// one of `{ at, remove, insert }`, `{ from, count, to }`, `{ at, set }`
+/// or `{ order }` (the old index of each row, in its new order).
+pub(crate) const fn row_edit_fields(rows: &'static [FieldSpec]) -> [FieldSpec; 8] {
+    [
+        FieldSpec::count("at"),
+        FieldSpec::count("remove"),
+        FieldSpec::new("insert", PropType::Records(rows)),
+        FieldSpec::count("from"),
+        FieldSpec::count("count"),
+        FieldSpec::count("to"),
+        FieldSpec::new("set", PropType::Records(rows)),
+        FieldSpec::new("order", PropType::IntList),
+    ]
+}
+
+/// The records of the field `name` of `edit`.
+fn records_in(edit: &Record, name: &str) -> Vec<Record> {
+    match edit.get(name) {
+        Some(Value::List(items)) => items
+            .iter()
+            .filter_map(|v| match v {
+                Value::Record(fields) => Some(Record(fields.clone())),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Apply one `rows` stream write to `store`, making each new row with
+/// `make(index, record)`. An edit out of range is skipped whole; the
+/// writes before and after it still apply.
+pub(crate) fn apply_row_stream<T: Clone + 'static>(
+    store: &RowStore<T>,
+    write: Value,
+    make: &dyn Fn(usize, &Record) -> T,
+) {
+    let Value::List(edits) = write else {
+        return;
+    };
+    for edit in edits {
+        let Value::Record(fields) = edit else {
+            continue;
+        };
+        let edit = Record(fields);
+        let len = store.len();
+        let n = |name: &str| edit.count(name).map(|v| v as usize);
+        if let Some(Value::List(order)) = edit.get("order") {
+            let order: Option<Vec<usize>> = order
+                .iter()
+                .map(|v| match v {
+                    Value::Int(i) => usize::try_from(*i).ok().filter(|i| *i < len),
+                    _ => None,
+                })
+                .collect();
+            // A permutation of every row, or nothing.
+            let Some(order) = order.filter(|o| {
+                let mut seen = vec![false; len];
+                o.len() == len && o.iter().all(|&i| !std::mem::replace(&mut seen[i], true))
+            }) else {
+                continue;
+            };
+            let rows = store.with(|rows| order.iter().map(|&i| rows[i].clone()).collect());
+            store.set_all(rows);
+        } else if let (Some(from), Some(count), Some(to)) = (n("from"), n("count"), n("to")) {
+            if from + count <= len && to + count <= len {
+                store.move_row(from, count, to);
+            }
+        } else if edit.get("set").is_some() {
+            let at = n("at").unwrap_or(0);
+            let rows = records_in(&edit, "set");
+            if at + rows.len() <= len {
+                let made: Vec<T> = rows
+                    .iter()
+                    .enumerate()
+                    .map(|(i, r)| make(at + i, r))
+                    .collect();
+                for (i, row) in made.into_iter().enumerate() {
+                    store.update(at + i, |t| *t = row);
+                }
+            }
+        } else {
+            let at = n("at").unwrap_or(len);
+            let remove = n("remove").unwrap_or(0);
+            if at + remove <= len {
+                let rows = records_in(&edit, "insert");
+                let made: Vec<T> = rows
+                    .iter()
+                    .enumerate()
+                    .map(|(i, r)| make(at + i, r))
+                    .collect();
+                store.splice(at..at + remove, made);
+            }
+        }
+    }
+}
+
+/// A single selection kept in step with a list of selected keys (the
+/// bound `selected` prop): the first key.
+pub(crate) fn single_of(selected: Signal<Vec<String>>) -> Signal<Option<String>> {
+    let one = signal(untrack(|| selected.with(|keys| keys.first().cloned())));
+    effect(move || {
+        let first = selected.with(|keys| keys.first().cloned());
+        if untrack(|| one.with(|o| *o != first)) {
+            one.set(first);
+        }
+    });
+    effect(move || {
+        let keys: Vec<String> = one.get().into_iter().collect();
+        if untrack(|| selected.with(|s| *s != keys)) {
+            selected.set(keys);
+        }
+    });
+    one
+}
+
+/// `BuildRows` from a `buildRows` prop.
+pub(crate) fn build_rows_of(c: &Composite) -> BuildRows {
+    match c.choice("buildRows").as_str() {
+        "All" => BuildRows::All,
+        _ => BuildRows::Visible,
+    }
+}
+
+const TABLE_ROW_FIELDS: &[FieldSpec] = &[
+    FieldSpec::text("key"),
+    FieldSpec::new("cells", PropType::TextList),
+    FieldSpec::flag("disabled"),
+];
+
+const TABLE_EDIT_FIELDS: &[FieldSpec] = &row_edit_fields(TABLE_ROW_FIELDS);
+
+const TABLE_COLUMN_FIELDS: &[FieldSpec] = &[
+    FieldSpec::text("key"),
+    FieldSpec::text("title"),
+    FieldSpec::number("width"),
+    FieldSpec::text("align"),
+    FieldSpec::flag("sortable"),
+];
+
+/// A row of a `Table` composite.
+#[derive(Clone)]
+struct RecordRow {
+    key: String,
+    cells: Rc<[String]>,
+    disabled: bool,
+}
+
+fn record_row(i: usize, record: &Record) -> RecordRow {
+    let cells: Vec<String> = match record.get("cells") {
+        Some(Value::List(items)) => items
+            .iter()
+            .map(|v| match v {
+                Value::Text(t) => t.clone(),
+                _ => String::new(),
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    RecordRow {
+        key: record.text("key").unwrap_or_else(|| i.to_string()),
+        cells: cells.into(),
+        disabled: record.flag("disabled").unwrap_or(false),
+    }
+}
+
+pub(crate) static TABLE: CompositeSpec =
+    CompositeSpec::new("Table", "components::content::Table", |c| {
+        let rows: Vec<RecordRow> = c
+            .records("items")
+            .iter()
+            .enumerate()
+            .map(|(i, r)| record_row(i, r))
+            .collect();
+        let store = RowStore::new(rows);
+        {
+            let store = store.clone();
+            c.stream("rows", move |write| {
+                apply_row_stream(&store, write, &record_row)
+            });
+        }
+        let mut table = Table::from_store(&store, |r: &RecordRow| r.key.clone())
+            .disabled(|r| r.disabled)
+            .build_rows(build_rows_of(c))
+            .header(c.flag("header"))
+            .on_activate(c.emitter_with(NodeEventKind::Activated));
+        for (i, column) in c.records("columns").iter().enumerate() {
+            let key = column.text("key").unwrap_or_else(|| i.to_string());
+            let title = column.text("title").unwrap_or_default();
+            let mut col = TableColumn::new(key, title, move |r: &RecordRow| {
+                Cell::text(r.cells.get(i).cloned().unwrap_or_default())
+            });
+            if let Some(width) = column.number("width").filter(|w| *w > 0.0) {
+                col = col.width(TableColumnWidth::Fixed(Length::Points(width as f32)));
+            }
+            col = col.align(match column.text("align").as_deref() {
+                Some("Center") => TextAlign::Center,
+                Some("End") => TextAlign::End,
+                _ => TextAlign::Start,
+            });
+            if column.flag("sortable") == Some(false) {
+                col = col.unsortable();
+            } else {
+                col = col.sort_by(move |a: &RecordRow, b: &RecordRow| {
+                    let cell = |r: &RecordRow| r.cells.get(i).cloned().unwrap_or_default();
+                    natural_cmp(&cell(a), &cell(b))
+                });
+            }
+            table = table.column(col);
+        }
+        if let Some(label) = c.opt_text("label") {
+            table = table.label(label);
+        }
+        let selected =
+            c.bound_reporting::<Vec<String>>("selected", c.emitter_with(NodeEventKind::Selected));
+        match c.choice("selection").as_str() {
+            "Multiple" => table = table.multi_selection(selected),
+            "Single" => table = table.selection(single_of(selected)),
+            _ => {}
+        }
+        if let Some(empty) = c.first("empty").map(Rc::new) {
+            table = table.empty(move || empty.view());
+        }
+        table.into()
+    })
+    .doc(
+        "A table of rows from data, under column headers. Reports `Selected` with \
+         the selected keys when the user changes the selection, and `Activated` on \
+         a double click or Return. A header click sorts by that column.",
+    )
+    .props(&[
+        PropSpec::new(
+            "columns",
+            PropType::Records(TABLE_COLUMN_FIELDS),
+            PropDefault::Null,
+            "The columns: records with a `key`, `title`, `width` (points; fitted when unset), `align` (`Start`, `Center` or `End`) and `sortable` (yes when unset).",
+        ),
+        PropSpec::new(
+            "items",
+            PropType::Records(TABLE_ROW_FIELDS),
+            PropDefault::Null,
+            "The rows: records with a `key` (its index when unset), `cells` (one text per column) and `disabled`.",
+        ),
+        PropSpec::new(
+            "rows",
+            PropType::Records(TABLE_EDIT_FIELDS),
+            PropDefault::Null,
+            "Each write edits the rows in order: `{ at, remove, insert }`, `{ from, count, to }`, `{ at, set }` or `{ order }` (old indexes in their new order). Rows keep their keys, so the selection survives.",
+        )
+        .stream(),
+        PropSpec::opt_text("label", "The table's accessible name."),
+        PropSpec::choice(
+            "selection",
+            &["None", "Single", "Multiple"],
+            "Single",
+            "How many rows can be selected.",
+        ),
+        PropSpec::new(
+            "selected",
+            PropType::TextList,
+            PropDefault::Null,
+            "The selected rows' keys; the user's selection writes it back.",
+        )
+        .bound(),
+        PropSpec::choice(
+            "buildRows",
+            &["All", "Visible"],
+            "Visible",
+            "Which rows exist as widgets: only those on screen (and a few beyond), or all.",
+        ),
+        PropSpec::flag("header", true, "Show the column headers."),
+    ])
+    .slots(&[SlotSpec::new(
+        "empty",
+        "Shown instead of the rows while there are none.",
+    )])
+    .events(&["Selected", "Activated"]);

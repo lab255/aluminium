@@ -924,6 +924,7 @@ fn random_value(rng: &mut Rng, ty: PropType) -> Value {
             _ => LengthSpec::Points(8.0),
         }),
         PropType::TextList => Value::List(vec![text("a"), text("b")]),
+        PropType::IntList => Value::List(vec![Value::Int(1), Value::Int(0)]),
         PropType::Records(_) => Value::List(vec![Value::Record(vec![
             ("key".into(), text("k")),
             ("title".into(), text("Row")),

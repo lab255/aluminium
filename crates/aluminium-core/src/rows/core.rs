@@ -81,7 +81,10 @@ pub enum Out {
     Mutation(Mutation),
     /// Build the hosted content of `cell`, which is in row `index`: after
     /// the row's `PutRows`, which comes before.
-    Mount { cell: CellKey, index: u32 },
+    Mount {
+        cell: CellKey,
+        index: u32,
+    },
     /// End the hosted content of `cell`: before the release or edit that
     /// ends its row, which comes after.
     Unmount(CellKey),
@@ -363,7 +366,9 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
                 }
                 self.enabled = vec![0; self.keys.len()];
                 self.visible = self.visible.and_then(|v| {
-                    let count = (self.keys.len() as u32).saturating_sub(v.first).min(v.count);
+                    let count = (self.keys.len() as u32)
+                        .saturating_sub(v.first)
+                        .min(v.count);
                     RowRange::new(v.first, count).filter(|r| r.count > 0)
                 });
             }
@@ -439,7 +444,9 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
         };
         // What the removed rows host goes before the edit that ends them.
         self.end_rows(&gone, out);
-        let edits = self.keys.diff(new, &|id| held.contains(&id) && !gone.contains(&id));
+        let edits = self
+            .keys
+            .diff(new, &|id| held.contains(&id) && !gone.contains(&id));
         let reset = edits.iter().any(|e| matches!(e, RowEdit::Reset { .. }));
         for edit in edits {
             let rule = anchor(&edit);
@@ -663,7 +670,11 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
             return;
         };
         let missing: Vec<u32> = (first..end)
-            .filter(|i| self.keys.id(*i).is_some_and(|id| !self.held.contains_key(&id)))
+            .filter(|i| {
+                self.keys
+                    .id(*i)
+                    .is_some_and(|id| !self.held.contains_key(&id))
+            })
             .collect();
         self.put(&missing, source, out);
     }
@@ -1015,13 +1026,11 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
         }
         let needle = text.to_lowercase();
         let start = self.selection.lead().filter(|l| *l < count).unwrap_or(0);
-        (0..count)
-            .map(|k| (start + k) % count)
-            .find(|i| {
-                self.stats.infos += 1;
-                let info = source.info(*i);
-                info.enabled && info.search.to_lowercase().starts_with(&needle)
-            })
+        (0..count).map(|k| (start + k) % count).find(|i| {
+            self.stats.infos += 1;
+            let info = source.info(*i);
+            info.enabled && info.search.to_lowercase().starts_with(&needle)
+        })
     }
 
     /// Forget every height (a font, scale or width change): one

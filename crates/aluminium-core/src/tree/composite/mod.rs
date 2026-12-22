@@ -239,9 +239,40 @@ const PROP_ALIASES: &[(&str, &str)] = &[
     ("columnSpacing", "columnGap"),
 ];
 
-/// The fields of a record that hold a count ([`Value::Int`]) rather than
-/// text.
-const COUNT_FIELDS: &[&str] = &["titleLines", "subtitleLines"];
+/// One field of a [`PropType::Records`] prop: its name and the type of
+/// its value (`Null` always allowed: the field is unset).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct FieldSpec {
+    pub name: &'static str,
+    pub ty: PropType,
+}
+
+impl FieldSpec {
+    /// A field of type `ty`.
+    pub const fn new(name: &'static str, ty: PropType) -> Self {
+        Self { name, ty }
+    }
+
+    /// A text field.
+    pub const fn text(name: &'static str) -> Self {
+        Self::new(name, PropType::Text)
+    }
+
+    /// A count field ([`Value::Int`]).
+    pub const fn count(name: &'static str) -> Self {
+        Self::new(name, PropType::Int)
+    }
+
+    /// A number field (an `Int` is accepted too).
+    pub const fn number(name: &'static str) -> Self {
+        Self::new(name, PropType::Number)
+    }
+
+    /// A flag field.
+    pub const fn flag(name: &'static str) -> Self {
+        Self::new(name, PropType::Bool)
+    }
+}
 
 /// The type a composite prop takes.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -261,10 +292,11 @@ pub enum PropType {
     Length,
     /// A list of [`Value::Text`].
     TextList,
-    /// A list of [`Value::Record`]s with these fields: each a text, or
-    /// `Null`, except that a line count (`titleLines`, `subtitleLines`) is
-    /// a [`Value::Int`].
-    Records(&'static [&'static str]),
+    /// A list of [`Value::Int`]s (a list of indexes).
+    IntList,
+    /// A list of [`Value::Record`]s with these fields, each of its own
+    /// type or `Null`.
+    Records(&'static [FieldSpec]),
 }
 
 impl PropType {
@@ -280,14 +312,24 @@ impl PropType {
             PropType::Color => "Color",
             PropType::Length => "Length",
             PropType::TextList => "TextList",
+            PropType::IntList => "IntList",
             PropType::Records(_) => "Records",
         }
     }
 
-    /// An enumeration's names, or a records type's fields.
-    pub fn names(self) -> &'static [&'static str] {
+    /// An enumeration's names, or a records type's field names.
+    pub fn names(self) -> Vec<&'static str> {
         match self {
-            PropType::Enum(names) | PropType::Records(names) => names,
+            PropType::Enum(names) => names.to_vec(),
+            PropType::Records(fields) => fields.iter().map(|f| f.name).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// A records type's fields (none for any other type).
+    pub fn fields(self) -> &'static [FieldSpec] {
+        match self {
+            PropType::Records(fields) => fields,
             _ => &[],
         }
     }
@@ -304,19 +346,16 @@ impl PropType {
             (PropType::Color, Value::Color(color)) => values::color_is_valid(color),
             (PropType::Length, Value::Length(length)) => values::length_is_valid(length),
             (PropType::Length, Value::Number(_) | Value::Int(_)) => true,
+            (PropType::IntList, Value::List(items)) => {
+                items.iter().all(|v| matches!(v, Value::Int(_)))
+            }
             (PropType::TextList, Value::List(items)) => {
                 items.iter().all(|v| matches!(v, Value::Text(_)))
             }
             (PropType::Records(fields), Value::List(items)) => items.iter().all(|item| {
                 matches!(item, Value::Record(entries)
                 if entries.iter().all(|(name, v)| {
-                    let typed = match v {
-                        Value::Null => true,
-                        Value::Int(_) => COUNT_FIELDS.contains(&name.as_str()),
-                        Value::Text(_) => !COUNT_FIELDS.contains(&name.as_str()),
-                        _ => false,
-                    };
-                    typed && fields.contains(&name.as_str())
+                    fields.iter().any(|f| f.name == name && f.ty.accepts(v))
                 }))
             }),
             _ => false,

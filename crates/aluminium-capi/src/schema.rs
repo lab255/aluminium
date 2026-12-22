@@ -431,6 +431,10 @@ pub fn composites() -> Value {
                         "name": p.name,
                         "type": p.ty.name(),
                         "names": p.ty.names(),
+                        "fields": p.ty.fields().iter().map(|f| json!({
+                            "name": f.name,
+                            "type": f.ty.name(),
+                        })).collect::<Vec<_>>(),
                         "default": default(p.default),
                         "bound": p.bound,
                         "stream": p.stream,

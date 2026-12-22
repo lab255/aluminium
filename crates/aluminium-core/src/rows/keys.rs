@@ -194,11 +194,8 @@ impl<K: Eq + Hash + Clone> RowKeys<K> {
         }
         // A sort or a large change: one reset that keeps each kept key's
         // id.
-        let ids_by_old: HashMap<usize, RowId> = kept
-            .iter()
-            .flatten()
-            .map(|&i| (i, self.ids[i]))
-            .collect();
+        let ids_by_old: HashMap<usize, RowId> =
+            kept.iter().flatten().map(|&i| (i, self.ids[i])).collect();
         let mut ids: Vec<RowId> = Vec::with_capacity(m);
         ids.extend_from_slice(&self.ids[..prefix]);
         for k in &kept {
@@ -273,7 +270,12 @@ impl<K: Eq + Hash + Clone> RowKeys<K> {
     /// Replace every key with `new`, as one `Reset` that keeps the ids of
     /// the keys that stay. For a store's `set_all`.
     pub fn reset(&mut self, new: Vec<K>, held: &dyn Fn(RowId) -> bool) -> RowEdit {
-        let old: HashMap<&K, RowId> = self.keys.iter().zip(&self.ids).map(|(k, id)| (k, *id)).collect();
+        let old: HashMap<&K, RowId> = self
+            .keys
+            .iter()
+            .zip(&self.ids)
+            .map(|(k, id)| (k, *id))
+            .collect();
         let mut used = HashSet::new();
         let kept: Vec<Option<RowId>> = new
             .iter()

@@ -1164,7 +1164,7 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
         let activating = if self.single_click {
             clicks == 1
         } else {
-            clicks >= 2
+            clicks >= 2 // the second press of a double click
         };
         if activating && !modified {
             let targets = match self.mode() {
@@ -1583,8 +1583,8 @@ fn mount<T: 'static, K: Eq + Hash + Clone + 'static>(
     key: Rc<dyn Fn(&T) -> K>,
     row: RowFn<T>,
 ) -> View {
-    let tables = crate::runtime::with_current_host(|host, _, _| host.capabilities().tables)
-        .unwrap_or(false);
+    let tables =
+        crate::runtime::with_current_host(|host, _, _| host.capabilities().tables).unwrap_or(false);
     let name = table::list_name(&parts.label);
     let visible = options.build_rows == Some(BuildRows::Visible);
     // A sidebar's destination list keeps its composed rows.
@@ -1679,8 +1679,8 @@ fn native_list<T: 'static, K: Eq + Hash + Clone + 'static>(
             if let Some(s) = &props.subtitle {
                 cell.detail = s.clone();
             }
-            cell.text_lines = props.title_lines.clamp(1, 255) as u8;
-            cell.detail_lines = props.subtitle_lines.clamp(1, 255) as u8;
+            cell.text_lines = props.title_lines.clamp(1, 255) as u8; // the wire carries a u8
+            cell.detail_lines = props.subtitle_lines.clamp(1, 255) as u8; // the wire carries a u8
             cell.icon = props.icon.as_ref().map(table::table_icon);
             if accessory.is_some() || props.detail.is_some() {
                 cell.hosted = Some(HostedCell::new(0, 0.0, 0.0, HostedPlacement::Trailing));
@@ -1689,8 +1689,13 @@ fn native_list<T: 'static, K: Eq + Hash + Clone + 'static>(
                 Some(info) => info(item).enabled,
                 None => !props.disabled,
             };
-            let (label, help) = match (&props.subtitle, props.subtitle_accessibility.resolve(platform_kind)) {
-                (Some(s), SubtitleAccessibility::Name) => (format!("{}, {s}", props.title), String::new()),
+            let (label, help) = match (
+                &props.subtitle,
+                props.subtitle_accessibility.resolve(platform_kind),
+            ) {
+                (Some(s), SubtitleAccessibility::Name) => {
+                    (format!("{}, {s}", props.title), String::new())
+                }
                 (Some(s), SubtitleAccessibility::Description) => (props.title.clone(), s.clone()),
                 _ => (props.title.clone(), String::new()),
             };
@@ -1724,8 +1729,11 @@ fn native_list<T: 'static, K: Eq + Hash + Clone + 'static>(
                 true => {}
                 false => return Vec::new(),
             }
-            let build: Rc<dyn Fn() -> View> =
-                Rc::new(move || cell.borrow_mut().take().unwrap_or_else(|| Column::new().into()));
+            let build: Rc<dyn Fn() -> View> = Rc::new(move || {
+                cell.borrow_mut()
+                    .take()
+                    .unwrap_or_else(|| Column::new().into())
+            });
             vec![(ColumnId(1), build)]
         })
     };

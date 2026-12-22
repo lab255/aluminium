@@ -23,7 +23,11 @@ pub(crate) enum StoreEdit {
         inserted: usize,
     },
     /// `count` rows from `from` to `to` (counted after the removal).
-    Move { from: usize, count: usize, to: usize },
+    Move {
+        from: usize,
+        count: usize,
+        to: usize,
+    },
     /// The row at `index` has new content and the same key.
     Changed(usize),
     /// Every row replaced: keys that stay keep their rows.
@@ -115,10 +119,7 @@ impl<T: 'static> RowStore<T> {
     /// A new reader: it receives every edit made from now on.
     pub(crate) fn subscribe(&self) -> Inbox {
         let inbox: Inbox = Rc::default();
-        self.inner
-            .borrow_mut()
-            .readers
-            .push(Rc::downgrade(&inbox));
+        self.inner.borrow_mut().readers.push(Rc::downgrade(&inbox));
         inbox
     }
 
