@@ -1202,6 +1202,35 @@ impl BackendTestDriver for HeadlessUi {
         Ok(())
     }
 
+    fn table_rows_in_view(&self, id: WidgetId) -> DriverResult<Vec<u32>> {
+        let table = self
+            .tables
+            .get(&id)
+            .ok_or_else(|| format!("{id} is not a table"))?;
+        Ok(table
+            .visible()
+            .map(|r| (r.first..r.first + r.count).collect())
+            .unwrap_or_default())
+    }
+
+    fn click_table_row(
+        &mut self,
+        id: WidgetId,
+        index: u32,
+        modifiers: crate::protocol::Modifiers,
+    ) -> DriverResult {
+        let count = self
+            .tables
+            .get(&id)
+            .ok_or_else(|| format!("{id} is not a table"))?
+            .count;
+        if index >= count {
+            return Err(format!("row {index} of {count}"));
+        }
+        self.click_row_with(id, index, modifiers);
+        Ok(())
+    }
+
     fn cells(&self, id: WidgetId) -> DriverResult<crate::inspect::CellsSnapshot> {
         self.grids
             .get(&id)

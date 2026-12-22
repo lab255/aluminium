@@ -11,3 +11,13 @@
 # Only that exact failure is accepted; anything else, a pass, or a process
 # failure (crash, panic, hang) fails CI. See tests/conformance/README.md.
 # Remove an entry in the PR that makes the scenario pass.
+
+# The W6-C2 table scenarios (WAVE6.md §3.9). AppKit keeps `tables` off until
+# W6-G adds its native table; the composed fallback passes the rest.
+table-scroll: step 1 missing-hook scroll_table — AppKit has no native table yet (W6-G), so the core composes the table as a List, which no driver hook scrolls (owner WS-4G)
+table-select: step 3 missing-hook table_selection — AppKit has no native table yet (W6-G), so the core composes the table as a List: there is no native table selection to read back (owner WS-4G)
+table-keys: step 3 missing-hook table_selection — AppKit has no native table yet (W6-G), so the core composes the table as a List: there is no native table selection to read back (owner WS-4G)
+table-sort: step 2 expectation — AppKit has no native table yet (W6-G), so the core composes the table as a List, which builds every row and so does not keep the lead row in place after a sort (AfterReorder needs the rows built natively) (owner WS-4G)
+table-hosted-focus: step 2 missing-hook scroll_table — AppKit has no native table yet (W6-G), so the core composes the table as a List, which no driver hook scrolls (owner WS-4G)
+table-splice-while-scrolled: step 0 missing-hook scroll_table — AppKit has no native table yet (W6-G), so the core composes the table as a List, which no driver hook scrolls (owner WS-4G)
+table-anchor: step 0 missing-hook scroll_table — AppKit has no native table yet (W6-G), so the core composes the table as a List, which no driver hook scrolls (owner WS-4G)

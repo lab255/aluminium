@@ -22,3 +22,13 @@
 # and WS-6E; what is left depends on the run's environment or the design.
 status-item: step 0 missing-hook click_status_item — GTK declares `status_items` only when a StatusNotifierWatcher with a registered host is on the session bus, checked at startup; the conformance run's session bus (dbus-run-session) has none, so the status item is left out and there is nothing to click. Natively tested against a fake watcher in aluminium-gtk's tests/native/tray.rs; the scenario needs a watcher in the run (owner WS-7)
 reopen: step 0 missing-hook simulate_reopen — GTK leaves `reopen` off by design: an Aluminium GTK app is not a unique-instance GApplication, so nothing reactivates a running one (owner WS-6)
+
+# The W6-C2 table scenarios (WAVE6.md §3.9). GTK keeps `tables` off until
+# W6-I adds its native table; the composed fallback passes the rest.
+table-scroll: step 1 missing-hook scroll_table — GTK has no native table yet (W6-I), so the core composes the table as a List, which no driver hook scrolls (owner WS-6G)
+table-select: step 3 missing-hook table_selection — GTK has no native table yet (W6-I), so the core composes the table as a List: there is no native table selection to read back (owner WS-6G)
+table-keys: step 3 missing-hook table_selection — GTK has no native table yet (W6-I), so the core composes the table as a List: there is no native table selection to read back (owner WS-6G)
+table-sort: step 2 expectation — GTK has no native table yet (W6-I), so the core composes the table as a List, which builds every row and so does not keep the lead row in place after a sort (AfterReorder needs the rows built natively) (owner WS-6G)
+table-hosted-focus: step 2 missing-hook scroll_table — GTK has no native table yet (W6-I), so the core composes the table as a List, which no driver hook scrolls (owner WS-6G)
+table-splice-while-scrolled: step 0 missing-hook scroll_table — GTK has no native table yet (W6-I), so the core composes the table as a List, which no driver hook scrolls (owner WS-6G)
+table-anchor: step 0 missing-hook scroll_table — GTK has no native table yet (W6-I), so the core composes the table as a List, which no driver hook scrolls (owner WS-6G)

@@ -599,6 +599,9 @@ pub enum Step {
     /// The keys of the located list's rows in view, top to bottom
     /// ([`crate::logical_rows`]).
     ExpectRowsInView { list: Locator, keys: Vec<String> },
+    /// The located list's first rows in view are `keys`, in order; more
+    /// may follow, as many as the platform's row height lets fit.
+    ExpectTopRowsInView { list: Locator, keys: Vec<String> },
     /// Ask for the context menu of the located list's row `key`, as a
     /// secondary click on it: a logical-row operation, on the composed
     /// `List` and on a native table alike.
@@ -842,6 +845,9 @@ impl fmt::Display for Step {
             }
             Step::ExpectRowsInView { list, keys } => {
                 write!(f, "expect {list} to show rows {keys:?}")
+            }
+            Step::ExpectTopRowsInView { list, keys } => {
+                write!(f, "expect {list} to show rows {keys:?} first")
             }
             Step::ContextClickRow { list, key } => {
                 write!(f, "ask for the context menu of row {key:?} of {list}")
@@ -1406,6 +1412,14 @@ impl Scenario {
     /// Expect a list's rows in view ([`Step::ExpectRowsInView`]).
     pub fn expect_rows_in_view(self, list: impl Into<Locator>, keys: &[&str]) -> Self {
         self.step(Step::ExpectRowsInView {
+            list: list.into(),
+            keys: keys.iter().map(|k| k.to_string()).collect(),
+        })
+    }
+
+    /// Expect a list's first rows in view ([`Step::ExpectTopRowsInView`]).
+    pub fn expect_top_rows_in_view(self, list: impl Into<Locator>, keys: &[&str]) -> Self {
+        self.step(Step::ExpectTopRowsInView {
             list: list.into(),
             keys: keys.iter().map(|k| k.to_string()).collect(),
         })
@@ -2709,7 +2723,7 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
                 top,
             } => locator
                 .resolve(&target.tree())
-                .and_then(|id| target.scroll_table(id, *top)),
+                .and_then(|id| crate::logical_rows::scroll_table(&mut *target, id, *top)),
             Step::ExpectTableRows {
                 target: locator,
                 rows,
@@ -2839,6 +2853,17 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
                     Ok(())
                 } else {
                     Err(format!("expected rows {keys:?} in view, found {have:?}"))
+                }
+            })(),
+            Step::ExpectTopRowsInView { list, keys } => (|| {
+                let id = list.resolve(&target.tree())?;
+                let have = crate::logical_rows::rows_in_view(&*target, id)?;
+                if have.starts_with(keys) {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "expected rows {keys:?} first in view, found {have:?}"
+                    ))
                 }
             })(),
             Step::ContextClickRow { list, key } => list

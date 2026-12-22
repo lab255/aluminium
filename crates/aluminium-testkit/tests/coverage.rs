@@ -88,7 +88,14 @@ fn scenario_coverage() -> Coverage {
         let mut steps = scenario.clone();
         steps.steps.retain(|s| !matches!(s, Step::A11y { .. }));
         let mut recorder = RecordingTarget::for_scenario(&scenario);
-        run(&steps, &mut recorder).unwrap_or_else(|e| panic!("{e}"));
+        let result = run(&steps, &mut recorder);
+        // The recorder models no table rows (it never reports rows in view,
+        // so none are built): the table scenarios (`conformance/tables.rs`)
+        // run as far as it can follow them, keeping what the mount and the
+        // steps before produced. Every other scenario runs to its end.
+        if !scenario.name.starts_with("table-") {
+            result.unwrap_or_else(|e| panic!("{e}"));
+        }
         total.extend(recorder.coverage());
     }
     total

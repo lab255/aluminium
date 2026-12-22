@@ -1171,17 +1171,31 @@ impl<D: TestDriverExt> ScenarioTarget for DriverTarget<D> {
         }
     }
 
-    /// `BackendTestDriver` has no readback of the rows in view: taking
-    /// them from `presented` would take the frames a later
-    /// [`Step::ExpectNoPlaceholder`] reads. A backend phase that needs
-    /// logical rows natively adds the hook.
-    ///
-    /// [`Step::ExpectNoPlaceholder`]: crate::scenario::Step::ExpectNoPlaceholder
+    /// The native rows in view, which must equal the reference's.
     fn table_rows_in_view(&self, id: WidgetId) -> Result<Vec<u32>, String> {
-        let _ = id;
-        Err(crate::native::hooks::missing_readback_named(
-            "table_rows_in_view",
-        ))
+        let have = BackendTestDriver::table_rows_in_view(&self.driver, id).map_err(refused)?;
+        let want = self.shadow.table_rows_in_view(id)?;
+        if have == want {
+            Ok(have)
+        } else {
+            Err(format!(
+                "table {id} shows rows {have:?} natively, {want:?} in the reference"
+            ))
+        }
+    }
+
+    fn click_table_row(
+        &mut self,
+        id: WidgetId,
+        index: u32,
+        modifiers: aluminium_core::Modifiers,
+    ) -> Result<(), String> {
+        self.shadow.click_table_row(id, index, modifiers)?;
+        BackendTestDriver::click_table_row(&mut self.driver, id, index, modifiers)
+            .map_err(refused)?;
+        self.driver.pump(self.settle);
+        self.retire();
+        Ok(())
     }
 
     fn scroll_table(&mut self, id: WidgetId, top: u32) -> Result<(), String> {
@@ -1527,6 +1541,19 @@ impl BackendTestDriver for HeadlessDriver {
 
     fn scroll_table(&mut self, id: WidgetId, top: u32) -> Result<(), String> {
         self.target.scroll_table(id, top)
+    }
+
+    fn table_rows_in_view(&self, id: WidgetId) -> Result<Vec<u32>, String> {
+        self.target.table_rows_in_view(id)
+    }
+
+    fn click_table_row(
+        &mut self,
+        id: WidgetId,
+        index: u32,
+        modifiers: aluminium_core::Modifiers,
+    ) -> Result<(), String> {
+        self.target.click_table_row(id, index, modifiers)
     }
 
     fn cells(&self, id: WidgetId) -> Result<aluminium_core::inspect::CellsSnapshot, String> {
