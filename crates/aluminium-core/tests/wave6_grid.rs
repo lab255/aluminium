@@ -1780,3 +1780,51 @@ fn a_grid_in_a_removed_child_is_freed() {
         }
     }
 }
+
+/// A word or line selection keeps the cells it covered when the text
+/// changes around it: text written beside it, with or without a scroll in
+/// the same frame, is not taken in (Astra r3 #2).
+#[test]
+fn a_word_selection_does_not_grow_into_text_written_beside_it() {
+    for scrolled in [true, false] {
+        let mut g = G::new(|grid| grid);
+        g.write(|f| {
+            f.put(0, 0, "status", CellStyle::new());
+            f.put(2, 0, "hello", CellStyle::new());
+        });
+        g.drag((2, 1), (2, 1), Modifiers::NONE, 2);
+        assert_eq!(g.handle.selected_text().as_deref(), Some("hello"));
+        g.write(|f| {
+            let row = if scrolled {
+                f.scroll(1..5, 1);
+                1
+            } else {
+                2
+            };
+            f.put(row, 5, "X", CellStyle::new());
+        });
+        let row = if scrolled { 1 } else { 2 };
+        assert_eq!(g.rows()[row], "helloX", "scrolled {scrolled}");
+        assert_eq!(
+            g.handle.selected_text().as_deref(),
+            Some("hello"),
+            "scrolled {scrolled}"
+        );
+        assert_eq!(
+            g.viewport().selection,
+            [CellSpan::new(row as u16, 0, 5)],
+            "scrolled {scrolled}"
+        );
+    }
+    // A line selection keeps its lines' cells.
+    let mut g = G::new(|grid| grid);
+    g.write(|f| {
+        f.put(2, 0, "hello", CellStyle::new());
+    });
+    g.drag((2, 1), (2, 1), Modifiers::NONE, 3);
+    g.write(|f| {
+        f.scroll(1..5, 1);
+        f.put(2, 0, "below", CellStyle::new());
+    });
+    assert_eq!(g.handle.selected_text().as_deref(), Some("hello"));
+}

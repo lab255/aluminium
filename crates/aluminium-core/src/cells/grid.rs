@@ -842,6 +842,11 @@ impl GridCore {
             {
                 st.selection = None;
                 st.drag = None;
+            } else if changes.any {
+                // Kept: as the cells it covered, which text written beside
+                // a word or line must not join (a drag in progress keeps
+                // its own anchor and mode).
+                st.selection = extent;
             }
         }
         // The published text.
