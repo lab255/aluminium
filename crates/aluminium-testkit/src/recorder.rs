@@ -472,7 +472,7 @@ impl Mirror {
                 // Animation is a native concern; the changes it covers are
                 // applied as they come.
                 Mutation::Transaction { .. } => {}
-                Mutation::SetMenuBar { menus } => self.menu_bar = menus.clone(),
+                Mutation::SetMenuBar { menus, .. } => self.menu_bar = menus.clone(),
                 Mutation::SetMenuItemState {
                     item,
                     enabled,

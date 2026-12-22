@@ -141,6 +141,44 @@ fn with_drawn_menus_auto_is_drawn_on_windows_and_each_level_overrides() {
     }
 }
 
+/// The bar's own presentation travels with `SetMenuBar` (version 19),
+/// resolved as a menu's: it says how the strip of titles is drawn, which a
+/// menu's own value cannot (a drawn bar may hold a native menu, and a
+/// native bar keeps a menu that asks to be drawn native).
+#[test]
+fn the_bar_sends_its_own_presentation() {
+    use P::{Auto as A, Drawn as D, Native as N};
+    for (_, platform) in PLATFORMS {
+        let auto = match platform {
+            Platform::Windows => D,
+            _ => N,
+        };
+        // (app, bar, a menu's own, drawn_menus) → the strip
+        let cases = [
+            (None, A, A, true, auto),
+            (None, A, N, true, auto),
+            (None, N, D, true, N),
+            (None, D, N, true, D),
+            (Some(N), A, D, true, N),
+            (Some(D), A, N, true, D),
+            (Some(N), D, A, true, D),
+            (Some(D), D, D, false, N),
+            (None, A, A, false, N),
+        ];
+        for (app_wide, bar, own, drawn, want) in cases {
+            let caps = match drawn {
+                true => Caps::DrawnMenus,
+                false => Caps::Full,
+            };
+            let ui = mount(app(app_wide, bar, own), platform, caps);
+            assert_eq!(
+                ui.menu_bar_presentation, want,
+                "{platform:?} app {app_wide:?} bar {bar:?} own {own:?} drawn {drawn}"
+            );
+        }
+    }
+}
+
 /// A value from a newer peer reads as `Auto`.
 #[test]
 fn an_unknown_presentation_is_auto() {

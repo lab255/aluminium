@@ -1,6 +1,9 @@
 //! Native tests for menus (`menus.rs`): the menu bar `HMENU`, its commands
 //! and shortcuts, item state, roles, and context menus shown with
 //! `TrackPopupMenuEx`.
+//!
+//! Their bars ask to be native: on Windows a bar is drawn unless it does
+//! (`tests_drawn_menu_bar.rs` has the drawn one's).
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -8,7 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use aluminium_core::inspect::BackendTestDriver;
 use aluminium_core::prelude::*;
-use aluminium_core::protocol::{Event, Key, Modifiers, WidgetKind, WindowId};
+use aluminium_core::protocol::{Event, Key, MenuPresentation, Modifiers, WidgetKind, WindowId};
 
 use super::driver::Win32TestDriver;
 use super::tests::{nth, serial, start, UiProbe, SETTLE};
@@ -21,6 +24,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 type Log = Rc<RefCell<Vec<String>>>;
+
+/// A bar that is an `HMENU` in its windows.
+fn native_bar() -> MenuBar {
+    MenuBar::new().presentation(MenuPresentation::Native)
+}
 
 fn menu_app(log: Log, enabled: Signal<bool>, checked: Signal<bool>) -> App {
     let save = log.clone();
@@ -35,7 +43,7 @@ fn menu_app(log: Log, enabled: Signal<bool>, checked: Signal<bool>) -> App {
         )
         .menu_bar(move || {
             let (save, export, toggle) = (save.clone(), export.clone(), toggle.clone());
-            MenuBar::new()
+            native_bar()
                 .menu(
                     Menu::new("File")
                         .item(
@@ -144,7 +152,7 @@ fn server_app(log: &Log, running: Signal<bool>) -> App {
             let title = if running.get() { "Stop" } else { "Start" };
             let l = l.clone();
             let run = move || l.borrow_mut().push(title.to_string());
-            MenuBar::new().menu(Menu::new("Server").item(MenuItem::new(title, run)))
+            native_bar().menu(Menu::new("Server").item(MenuItem::new(title, run)))
         })
 }
 
@@ -225,7 +233,10 @@ fn a_command_among_release_messages_never_runs_an_item_of_the_next_bar() {
             let item = NativeMenuItem::new(MenuItemId(id), title);
             menu.entries.push(NativeMenuEntry::Item(item));
             let menus = Some(vec![menu]);
-            Mutation::SetMenuBar { menus }
+            Mutation::SetMenuBar {
+                menus,
+                presentation: aluminium_core::protocol::MenuPresentation::Native,
+            }
         };
         let command = || {
             // SAFETY: plain queries on live menus.
@@ -304,7 +315,7 @@ fn a_bar_that_changes_at_every_turn_still_changes() {
             .window(Window::new("Menus", || Text::new("menus").into()).size(360.0, 220.0))
             .menu_bar(move || {
                 let item = MenuItem::new(format!("Run {}", n.get()), || {});
-                MenuBar::new().menu(Menu::new("Server").item(item))
+                native_bar().menu(Menu::new("Server").item(item))
             }),
     );
     let set = driver.core().handle().setter(&n);
@@ -364,7 +375,7 @@ fn an_open_bar_menu_is_a_snapshot() {
                 let _held = &token;
                 l.borrow_mut().push(t.clone());
             };
-            MenuBar::new().menu(Menu::new("Server").item(MenuItem::new(title, run).enabled(on)))
+            native_bar().menu(Menu::new("Server").item(MenuItem::new(title, run).enabled(on)))
         });
     let mut driver = start(app);
     let core = driver.core().handle();

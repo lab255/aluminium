@@ -41,7 +41,9 @@ impl HeldMenuUpdates {
         } = update
         {
             let mut menus = self.0.iter_mut().flat_map(|held| match held {
-                Mutation::SetMenuBar { menus: Some(menus) } => menus.as_mut_slice(),
+                Mutation::SetMenuBar {
+                    menus: Some(menus), ..
+                } => menus.as_mut_slice(),
                 Mutation::SetStatusItem {
                     item: Some(status), ..
                 } => status.menu.as_mut_slice(),
@@ -162,7 +164,10 @@ mod tests {
             id: StatusItemId(id),
             item: None,
         };
-        let bar = || Mutation::SetMenuBar { menus: None };
+        let bar = || Mutation::SetMenuBar {
+            menus: None,
+            presentation: crate::protocol::MenuPresentation::Native,
+        };
         let mut held = HeldMenuUpdates::default();
         for update in [
             state(1, false),
@@ -193,6 +198,7 @@ mod tests {
             menu.entries.push(NativeMenuEntry::Submenu(more));
             Mutation::SetMenuBar {
                 menus: Some(vec![menu]),
+                presentation: crate::protocol::MenuPresentation::Native,
             }
         };
         let off = |n| Mutation::SetMenuItemState {

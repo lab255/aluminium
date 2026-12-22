@@ -373,7 +373,10 @@ fn the_quit_role_closes_windows_through_the_core() {
 /// `SetMenuBar { menus: None }` restores AppKit's standard bar.
 fn no_bar_restores_the_standard_one() {
     let mut driver = driver(app(false));
-    driver.apply(vec![Mutation::SetMenuBar { menus: None }]);
+    driver.apply(vec![Mutation::SetMenuBar {
+        menus: None,
+        presentation: aluminium_core::protocol::MenuPresentation::Native,
+    }]);
     let top = titles(&main_menu());
     assert_eq!(top[1..], ["Edit", "Window", "Help"]);
     driver.pump(Duration::from_millis(10));

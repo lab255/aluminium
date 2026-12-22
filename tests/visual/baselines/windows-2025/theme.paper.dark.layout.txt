@@ -1,6 +1,6 @@
 platform accent #0078D4
-window 1 "Kit Playground" 1028x681
-  Scroll #1 [0,0 320x654]
+window 1 "Kit Playground" 1028x661
+  Scroll #1 [0,0 320x634]
     Surface #2 [24,24 0x0] hidden
     Surface #3 [24,24 272x68]
     Label #4 "Preset" [24,24 0x0] hidden
@@ -310,7 +310,7 @@ window 1 "Kit Playground" 1028x681
     Surface #308 [188,2494 92x32]
       Label #309 "System" [12,7 46x19]
       Shape #310 [66,9 14x14]
-  Divider #311 [320,0 1x654]
+  Divider #311 [320,0 1x634]
   Surface #312 [345,24 659x32]
     Surface #313 [0,0 80x32]
       Label #314 "Preview" [12,4 56x19]
@@ -324,7 +324,7 @@ window 1 "Kit Playground" 1028x681
     Surface #322 [208,0 79x32]
       Label #323 "Contrast" [12,4 55x19]
       Surface #324 [32,25 16x3]
-  Scroll #325 [345,64 659x566]
+  Scroll #325 [345,64 659x546]
     Label #326 "Platform default" [0,0 327x19]
     Label #327 "Theme::system()" [0,27 327x16]
     Surface #328 [0,73 0x0] hidden
@@ -795,7 +795,7 @@ window 1 "Kit Playground" 1028x681
     Label #793 "9.92 ✓" [0,0 0x0] hidden
     Label #794 "11.98 ✓" [0,0 0x0] hidden
     Label #795 "4.5 / 4.5" [0,0 0x0] hidden
-  Surface #796 [0,654 1028x27]
+  Surface #796 [0,634 1028x27]
     Surface #797 [0,0 1028x1]
     Label #798 "✓ No contrast issues" [16,4 128x19]
     Label #799 "1 warning: hit target" [888,4 124x19]

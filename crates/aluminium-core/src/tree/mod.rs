@@ -173,7 +173,11 @@ pub(crate) use store::{TextOutcome, Tree};
 /// `style` (a `MenuItemStyle`: `Normal` or `Destructive`), which drawn
 /// menus show. The ops vocabulary is unchanged: a `CommandSpec` already
 /// carries both.
-pub const PROTOCOL_VERSION: u32 = 18;
+///
+/// Version 19 (wave 6, W6-M1 part 2): `Mutation::SetMenuBar` ends with
+/// `presentation`, the bar's own resolved presentation, by which a backend
+/// that draws its menu bar draws the strip of titles.
+pub const PROTOCOL_VERSION: u32 = 19;
 
 /// A node, named by the client. Ids are allocated by the client and never
 /// reused. Ids with the top bit set are reserved for the core's own Rust

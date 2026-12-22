@@ -61,6 +61,8 @@ mod draw;
 mod drawn_alert;
 mod drawn_alert_uia;
 mod drawn_menu;
+mod drawn_menu_bar;
+mod drawn_menu_bar_uia;
 mod drawn_menu_uia;
 pub(crate) mod driver;
 mod driver_alerts;
@@ -120,6 +122,8 @@ mod tests_drawing;
 mod tests_drawn_alert_rules;
 #[cfg(test)]
 mod tests_drawn_alerts;
+#[cfg(test)]
+mod tests_drawn_menu_bar;
 #[cfg(test)]
 mod tests_drawn_menus;
 #[cfg(test)]
@@ -197,7 +201,7 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, DispatchMessageW, GetAncestor, GetMessageW, IsDialogMessageW,
     LoadCursorW, PostQuitMessage, RegisterClassW, TranslateMessage, GA_ROOT, HWND_MESSAGE,
-    IDC_ARROW, MSG, WINDOW_EX_STYLE, WINDOW_STYLE, WM_USER, WNDCLASSW,
+    IDC_ARROW, MSG, WINDOW_EX_STYLE, WINDOW_STYLE, WM_SYSCHAR, WM_USER, WNDCLASSW,
 };
 
 /// Class name for top-level Aluminium windows.
@@ -616,7 +620,8 @@ fn process_message(shared: &Rc<Shared>, msg: &MSG) {
     // (a key, UI Automation) is, when it is reported (`focus.rs`).
     let _press = focus::PointerPress::enter(shared, focus::is_pointer_press(msg.message));
     // An open menu that the backend draws has the keyboard and the pointer.
-    if drawn_menu::filter(shared, msg) {
+    // Then a drawn menu bar in bar mode has the keyboard.
+    if drawn_menu::filter(shared, msg) || drawn_menu_bar::filter(shared, msg) {
         pump(shared);
         absorb_panic(shared);
         return;
@@ -664,7 +669,16 @@ fn process_message(shared: &Rc<Shared>, msg: &MSG) {
     {
         // SAFETY: msg came from GetMessageW/PeekMessageW on this thread;
         // root is a live top-level window of this session.
-        let handled = dialog.is_some_and(|root| unsafe { IsDialogMessageW(root, msg) }.as_bool());
+        // Alt and a letter on a window with a menu bar, itself focused
+        // (nothing inside it has the focus), is the bar's, not the dialog
+        // manager's: it would swallow it, and the window would never see
+        // the bar's key (`SC_KEYMENU`). A window with no bar keeps the
+        // dialog manager's handling.
+        let own_menu_key = dialog.is_some_and(|root| {
+            msg.hwnd == root && msg.message == WM_SYSCHAR && chrome::has_menu_bar(root)
+        });
+        let handled = !own_menu_key
+            && dialog.is_some_and(|root| unsafe { IsDialogMessageW(root, msg) }.as_bool());
         if !handled {
             // SAFETY: as above.
             unsafe {
@@ -756,6 +770,12 @@ fn register_classes(hinstance: HINSTANCE) -> Result<(), AluError> {
     register(
         drawn_menu::MENU_CLASS,
         drawn_menu::menu_proc,
+        HBRUSH::default(),
+    )?;
+    // Paints its whole client area in WM_PAINT and skips erasing.
+    register(
+        drawn_menu_bar::STRIP_CLASS,
+        drawn_menu_bar::strip_proc,
         HBRUSH::default(),
     )?;
     Ok(())

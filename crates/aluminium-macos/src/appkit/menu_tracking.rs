@@ -138,7 +138,7 @@ impl Shared {
 
     fn apply_menu_update(self: &Rc<Self>, update: Mutation) {
         match update {
-            Mutation::SetMenuBar { menus } => self.set_menu_bar(menus),
+            Mutation::SetMenuBar { menus, .. } => self.set_menu_bar(menus),
             Mutation::SetStatusItem { id, item } => self.set_status_item(id, item),
             Mutation::SetMenuItemState {
                 item,

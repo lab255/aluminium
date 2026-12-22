@@ -2024,6 +2024,12 @@ pub enum Mutation {
     /// is new. Destructure with `..`: fields may be added.
     SetMenuBar {
         menus: Option<Vec<NativeMenu>>,
+        /// How the bar itself is drawn, resolved as a menu's is: `Native`
+        /// or `Drawn` ([`MenuBar::presentation`](crate::MenuBar::presentation),
+        /// else the app's). A backend that draws its bar draws the strip of
+        /// titles by this, whatever its menus say; one that does not
+        /// ignores it. From protocol version 19.
+        presentation: MenuPresentation,
     },
     /// Update the state of an item of the current menu bar or of the
     /// context menu being shown. Ignore an id that is in neither (a menu

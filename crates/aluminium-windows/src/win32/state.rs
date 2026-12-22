@@ -64,6 +64,8 @@ pub(super) struct WindowData {
     pub(super) subtitle: String,
     /// The toolbar's command bar (`SetToolbar`; `command_bar.rs`).
     pub(super) bar: Option<super::command_bar::CommandBar>,
+    /// The drawn menu bar's strip of titles (`drawn_menu_bar.rs`).
+    pub(super) strip: Option<super::drawn_menu_bar::Strip>,
     /// What the user may do to the window (`CreateWindow`'s `controls`):
     /// its style bits, the system menu's Close and the `WM_SYSCOMMAND`s it
     /// takes (`procs.rs`).
