@@ -599,7 +599,10 @@ impl Screen {
             return column;
         }
         let first = at;
-        line.unsplit(at);
+        // The columns this write changed, including the other halves of
+        // wide characters it split. Nothing is touched until a grapheme
+        // is written: an empty or zero-width write changes nothing.
+        let (mut lo, mut hi) = (at, at);
         for grapheme in text.graphemes(true) {
             if at >= columns {
                 break;
@@ -608,14 +611,15 @@ impl Screen {
             if width == 0 {
                 continue;
             }
+            // Writing over half of a wide character blanks its other half.
+            if line.cells[at].is_trail() {
+                line.unsplit(at);
+                lo = lo.min(at - 1);
+            }
             if width == 2 && at + 1 >= columns {
                 line.cells[at] = Cell::blank(style);
                 at += 1;
                 break;
-            }
-            // Writing over half of a wide character blanks its other half.
-            if line.cells[at].is_trail() {
-                line.unsplit(at);
             }
             let mut chars = grapheme.chars();
             let (c, rest) = (chars.next(), chars.next());
@@ -627,6 +631,7 @@ impl Screen {
             if width == 2 {
                 if at + 2 < line.cells.len() && line.cells[at + 2].is_trail() {
                     line.unsplit(at + 2);
+                    hi = hi.max(at + 3);
                 }
                 line.cells[at] = Cell {
                     code: code | TAG_WIDE,
@@ -640,6 +645,7 @@ impl Screen {
             } else {
                 if at + 1 < line.cells.len() && line.cells[at + 1].is_trail() {
                     line.unsplit(at + 1);
+                    hi = hi.max(at + 2);
                 }
                 line.cells[at] = Cell { code, style };
                 at += 1;
@@ -647,7 +653,7 @@ impl Screen {
         }
         if at > first {
             let number = self.screen_line() + row as u64;
-            self.changes.write(number, first as u16, at as u16);
+            self.changes.write(number, lo as u16, hi.max(at) as u16);
             self.touched();
         }
         at as u16
@@ -669,12 +675,21 @@ impl Screen {
         if first >= end {
             return;
         }
+        // A wide character cut at either end is blanked whole: count its
+        // other half as written too.
+        let cut = |column: u16| {
+            line.cells
+                .get(column as usize)
+                .is_some_and(|c| c.is_trail())
+        };
+        let lo = if cut(first) { first - 1 } else { first };
+        let hi = if cut(end) { end + 1 } else { end };
         line.blank_range(first as usize, end as usize, style);
         if first == 0 && end == self.columns {
             line.wrapped = false;
             line.clusters.clear();
         }
-        self.changes.write(number, first, end);
+        self.changes.write(number, lo, hi);
         self.touched();
     }
 
@@ -1027,6 +1042,54 @@ mod tests {
         (0..screen.size().1)
             .map(|r| screen.row(r).unwrap().text())
             .collect()
+    }
+
+    /// The columns `changes` counts as written on line `line`.
+    fn written(changes: &Changes, line: u64) -> Vec<(u16, u16)> {
+        changes
+            .written
+            .as_ref()
+            .unwrap()
+            .iter()
+            .filter(|w| w.0 == line)
+            .map(|w| (w.1, w.2))
+            .collect()
+    }
+
+    #[test]
+    fn a_write_of_nothing_keeps_a_wide_character() {
+        let style = CellStyle::new();
+        for nothing in ["", "\u{301}", "\u{200b}"] {
+            let mut s = Screen::new(6, 1, 10);
+            s.put(0, 0, "漢", &style);
+            s.take_changes();
+            assert_eq!(s.put(0, 1, nothing, &style), 1, "{nothing:?}");
+            assert_eq!(s.row(0).unwrap().text(), "漢", "{nothing:?}");
+            assert!(!s.changes().any, "{nothing:?} changed nothing");
+        }
+    }
+
+    #[test]
+    fn splitting_a_wide_character_counts_both_halves_as_written() {
+        let style = CellStyle::new();
+        // Over its trailing half.
+        let mut s = Screen::new(6, 1, 10);
+        s.put(0, 0, "漢", &style);
+        s.take_changes();
+        s.put(0, 1, "x", &style);
+        assert_eq!(s.row(0).unwrap().text(), " x");
+        assert_eq!(written(&s.take_changes(), 0), vec![(0, 2)]);
+        // Over its leading half.
+        s.put(0, 2, "漢", &style);
+        s.take_changes();
+        s.put(0, 2, "y", &style);
+        assert_eq!(written(&s.take_changes(), 0), vec![(2, 4)]);
+        // Cut by a clear at either end.
+        s.put(0, 0, "漢漢", &style);
+        s.take_changes();
+        s.clear(0, 1, 3);
+        assert_eq!(s.row(0).unwrap().text(), "");
+        assert_eq!(written(&s.take_changes(), 0), vec![(0, 4)]);
     }
 
     #[test]
