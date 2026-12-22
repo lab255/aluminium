@@ -2569,7 +2569,9 @@ pub(crate) fn resolve_separators(
 struct FallbackRow<K> {
     key: K,
     row: super::list::ListRowProps,
-    cells: Vec<(CellProps, Option<ViewFn>)>,
+    /// The cells after the title (and the first, if it hosts a view), by
+    /// column index.
+    cells: Vec<(usize, CellProps, Option<ViewFn>)>,
 }
 
 impl<K: Clone> Clone for FallbackRow<K> {
@@ -2599,6 +2601,9 @@ fn fallback_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>
         test_id,
         header,
         handle,
+        activation,
+        type_select,
+        style,
         ..
     } = table;
     let sort = sort.unwrap_or_else(|| signal(None));
@@ -2634,13 +2639,16 @@ fn fallback_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>
         {
             row = row.test_id(id);
         }
+        // The first column is the row's title; a view there (a control)
+        // goes before the other columns' cells.
         FallbackRow {
             key: key(item),
             row,
             cells: cells
                 .into_iter()
-                .skip(1)
-                .map(|c| (c.props, c.view))
+                .enumerate()
+                .filter(|(i, c)| *i > 0 || c.view.is_some())
+                .map(|(i, c)| (i, c.props, c.view))
                 .collect(),
         }
     };
@@ -2655,7 +2663,7 @@ fn fallback_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>
             s.with(|rows| in_order(rows, sort_mode, sort, &compares, &to_row))
         }),
     };
-    let rest_widths: Vec<f32> = widths.iter().skip(1).map(|w| w.1).collect();
+    let all_widths: Vec<f32> = widths.iter().map(|w| w.1).collect();
     let row = move |r: &FallbackRow<K>| {
         let mut row = super::list::ListRow {
             props: r.row.clone(),
@@ -2663,12 +2671,13 @@ fn fallback_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>
         };
         if !r.cells.is_empty() {
             let mut accessory = crate::view::Row::new();
-            for ((props, view), width) in r.cells.iter().zip(&rest_widths) {
+            for (i, props, view) in &r.cells {
                 let view: View = match view {
                     Some(build) => build(),
                     None => crate::view::Text::new(props.text.clone()).into(),
                 };
-                accessory = accessory.child(crate::view::Column::new().width(*width).child(view));
+                let width = all_widths.get(*i).copied().unwrap_or_default();
+                accessory = accessory.child(crate::view::Column::new().width(width).child(view));
             }
             row = row.accessory(accessory);
         }
@@ -2686,6 +2695,10 @@ fn fallback_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>
     if let Some(f) = on_activate {
         list = list.on_activate(move |keys| f(keys));
     }
+    list = list
+        .activation(activation)
+        .type_select(type_select)
+        .style(style);
     if let Some(menu) = context_menu {
         list = list.context_menu(move |keys| menu(keys));
     }
@@ -2739,8 +2752,6 @@ fn fallback_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>
     column.child(list).into()
 }
 
-/// Order `items` by `order`'s column's comparison: stable, so ties keep
-/// their order.
 /// The indexes of `items` in `order` by its column's comparator, stable;
 /// `None` when nothing sorts (no order, or a column without one).
 fn sort_permutation<T>(

@@ -2026,3 +2026,48 @@ fn a_built_row_follows_its_signals_and_its_effects_end_with_it() {
     ui.flush();
     assert_eq!(runs.get(), after, "the released row's effect is gone");
 }
+
+/// Without `tables`, a table's hosted controls are there (in the first
+/// column too) and its activation override holds.
+#[test]
+fn the_composed_table_shows_hosted_controls_and_follows_activation() {
+    use crate::components::content::Activation;
+    let composed = |table: Rc<dyn Fn() -> Table<Vm, u32>>| {
+        without_tables(
+            App::new()
+                .window(Window::new("t", move || table().into()))
+                .theme(macos()),
+        )
+    };
+    let stop = |vm: &Vm| {
+        let name = format!("Stop {}", vm.name);
+        Cell::view(move || crate::view::Button::new(name.clone()))
+    };
+    // One column, a control.
+    let ui = composed(Rc::new(move || {
+        Table::new(|| vms(3), |vm: &Vm| vm.id)
+            .label("Machines")
+            .column(TableColumn::new("stop", "Stop", stop))
+    }));
+    assert!(
+        ui.find_by_text("Stop vm 1").is_some(),
+        "the first column's control"
+    );
+    // A single click activates.
+    let opened = Rc::new(RefCell::new(Vec::new()));
+    let o = opened.clone();
+    let mut ui = composed(Rc::new(move || {
+        let o = o.clone();
+        Table::new(|| vms(3), |vm: &Vm| vm.id)
+            .label("Machines")
+            .activation(Activation::SingleClick)
+            .on_activate(move |keys| o.borrow_mut().push(keys))
+            .column(TableColumn::new("name", "Name", |vm: &Vm| {
+                Cell::text(vm.name.clone())
+            }))
+            .column(TableColumn::new("stop", "Stop", stop))
+    }));
+    assert!(ui.find_by_text("Stop vm 2").is_some());
+    list::click(&mut ui, "vm 2", Modifiers::NONE, 1);
+    assert_eq!(*opened.borrow(), [vec![2]]);
+}
