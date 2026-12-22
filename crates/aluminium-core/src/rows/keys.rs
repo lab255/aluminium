@@ -351,7 +351,6 @@ mod tests {
                 }
                 *model = fresh;
             }
-            _ => unreachable!(),
         }
     }
 

@@ -1826,6 +1826,11 @@ fn build_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>) -
         }
         return fallback_table(table);
     }
+    // A native table needs a column: one with none is composed, its
+    // rows untitled.
+    if table.columns.is_empty() {
+        return fallback_table(table);
+    }
     native_table(table)
 }
 

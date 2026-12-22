@@ -591,6 +591,9 @@ pub fn headless_capabilities() -> Capabilities {
         text_area_scroll_bars_after_creation: true,
         // WS-9 Phase D: recorded on the `FakeWindow`.
         window_background_updates: true,
+        // Wave 6 (W6-C): modelled (`headless/table.rs`), driven by the
+        // rows core.
+        tables: true,
         ..Capabilities::default()
     }
 }

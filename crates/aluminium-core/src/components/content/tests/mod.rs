@@ -8,6 +8,7 @@ mod form_rows;
 mod list;
 mod literals;
 mod polish;
+mod table;
 
 use crate::headless::HeadlessUi;
 use crate::protocol::{Rect, WidgetId};
