@@ -1219,6 +1219,19 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
     pub fn height_of(&self, id: RowId) -> Option<f32> {
         self.heights.get(&id).copied()
     }
+
+    /// The top of row `index` from the top of the first row, as the
+    /// backend works it out: `estimate` (the model's row height) and `gap`
+    /// for each row before, corrected by the heights it was given.
+    pub fn top_of(&self, index: u32, estimate: f32, gap: f32) -> f64 {
+        let known: f64 = self
+            .heights
+            .iter()
+            .filter(|(id, _)| self.keys.position(**id).is_some_and(|i| i < index))
+            .map(|(_, h)| f64::from(*h) - f64::from(estimate))
+            .sum();
+        f64::from(index) * f64::from(estimate + gap) + known
+    }
 }
 
 /// A store's edit of the keys, for [`RowsCore::store_edit`].

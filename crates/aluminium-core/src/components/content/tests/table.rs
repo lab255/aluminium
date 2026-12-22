@@ -278,7 +278,7 @@ fn a_table_builds_visible_rows_by_default_and_every_row_with_all() {
 #[test]
 fn rows_not_built_take_their_state_from_the_row_closure_or_row_info() {
     // Every third row is disabled. Select All never built most of them.
-    let disabled = |vm: &Vm| vm.id % 3 == 0;
+    let disabled = |vm: &Vm| vm.id.is_multiple_of(3);
     for with_info in [false, true] {
         let selection: Signal<Vec<u32>> = signal(Vec::new());
         let (mut ui, table, _) = mount(3_000, move |t| {
@@ -1167,7 +1167,7 @@ fn select_all_is_one_range_and_with_every_second_row_disabled_one_range_a_row() 
         let picked: Signal<Vec<u64>> = signal(Vec::new());
         let (mut ui, table) = fixture(100_000, calls, move |t| {
             t.multi_selection(picked)
-                .row_info(move |k: &u64| RowInfo::new("").enabled(!holes || k % 2 == 0))
+                .row_info(move |k: &u64| RowInfo::new("").enabled(!holes || k.is_multiple_of(2)))
         });
         ui.focus(table);
         ui.select_intent(table, SelectIntent::All);
@@ -1371,4 +1371,61 @@ fn a_focused_hosted_control_keeps_its_row_and_tab_order_is_inside_the_table() {
     ui.focus(ui.find_by_text("Before").unwrap());
     ui.scroll_table_to(table, 801);
     assert!(ui.table(table).row(0).is_none());
+}
+
+#[test]
+fn a_popover_anchored_in_a_hosted_cell_opens_at_the_cell_by_the_rows_geometry() {
+    let items = signal(vms(1_000));
+    let mut ui = run(macos(), 480.0, 400.0, move || {
+        crate::view::Column::new()
+            .padding(20.0)
+            .child(
+                Table::new(move || items.get(), |vm: &Vm| vm.id)
+                    .column(TableColumn::new("name", "Name", |vm: &Vm| {
+                        Cell::text(vm.name.clone())
+                    }))
+                    .column(TableColumn::new("act", "Info", |vm: &Vm| {
+                        let id = vm.id;
+                        Cell::view(move || {
+                            let anchor = crate::runtime::FocusHandle::new();
+                            let a = anchor.clone();
+                            Button::new(format!("Info {id}"))
+                                .focus_handle(&anchor)
+                                .on_click(move || {
+                                    crate::Popover::new(move || {
+                                        crate::view::Text::new(format!("Details {id}"))
+                                            .test_id("details")
+                                            .into()
+                                    })
+                                    .anchor(&a)
+                                    .edge(crate::Edge::Bottom)
+                                    .show();
+                                })
+                        })
+                    })),
+            )
+            .into()
+    });
+    let table = the_table(&ui);
+    // Scrolled, so the row's place comes from the offset and row tops.
+    ui.scroll_table_to(table, 500);
+    let row = 503;
+    let button = ui.find_by_text(&format!("Info {row}")).expect("in view");
+    let (cell, inside) = ui.host_placement(button).unwrap();
+    assert!(inside);
+    let t = ui.absolute_frame(table);
+    let (ax, ay) = (t.x + cell.x, t.y + cell.y);
+    ui.click(&format!("Info {row}"));
+    let details = ui.find_by_test_id("details").expect("popover shown");
+    assert_eq!(ui.widget(details).text, format!("Details {row}"));
+    let d = ui.absolute_frame(details);
+    assert!(
+        d.y >= ay + cell.height + crate::view::POPOVER_GAP - 0.5
+            && d.y <= ay + cell.height + crate::view::POPOVER_GAP + 40.0,
+        "{d:?} just below the button at {ax},{ay} {cell:?}"
+    );
+    assert!(
+        d.x >= ax - 0.5 && d.x <= ax + cell.width,
+        "{d:?} lined up with the button at {ax},{ay} {cell:?}"
+    );
 }

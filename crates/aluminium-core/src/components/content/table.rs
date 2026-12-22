@@ -620,7 +620,7 @@ pub(crate) struct NativeParts<T: 'static, K: 'static> {
     pub items: Items<T>,
     pub key: Rc<dyn Fn(&T) -> K>,
     /// A row's content.
-    pub content: Rc<dyn Fn(&T, &RowMetrics) -> RowContent>,
+    pub content: ContentFn<T>,
     /// A row's hosted views, by column.
     pub hosted: Option<HostedFn<T>>,
     /// Whether a row is enabled and its search text.
@@ -642,16 +642,25 @@ pub(crate) struct NativeParts<T: 'static, K: 'static> {
     /// A header click asked for a sort by this column.
     pub on_sort: Option<Rc<dyn Fn(ColumnId)>>,
     /// The user resized or moved a column (`ColumnResized`, `ColumnMoved`).
-    pub on_columns: Option<Rc<dyn Fn(&Event)>>,
+    pub on_columns: Option<ColumnsFn>,
     /// The rows' order, applied to the closure's items (a built-in sort).
-    pub order: Option<Rc<dyn Fn(&mut Vec<T>)>>,
+    pub order: Option<OrderFn<T>>,
     /// How the element sizes: fill (grow) or at most this height.
     pub max_height: Option<f32>,
     pub test_id: Option<String>,
 }
 
 /// A row's hosted views, by column.
-pub(crate) type HostedFn<T> = Rc<dyn Fn(&T) -> Vec<(ColumnId, Rc<dyn Fn() -> View>)>>;
+pub(crate) type HostedFn<T> = Rc<dyn Fn(&T) -> Vec<(ColumnId, ViewFn)>>;
+/// A row's content from its item.
+pub(crate) type ContentFn<T> = Rc<dyn Fn(&T, &RowMetrics) -> RowContent>;
+/// Told of a column resized or moved.
+pub(crate) type ColumnsFn = Rc<dyn Fn(&Event)>;
+/// Puts the items in the rows' order.
+pub(crate) type OrderFn<T> = Rc<dyn Fn(&mut Vec<T>)>;
+type RowPred<T> = Rc<dyn Fn(&T) -> bool>;
+type RowText<T> = Rc<dyn Fn(&T) -> String>;
+pub(crate) type ViewFn = Rc<dyn Fn() -> View>;
 
 struct Native<T: 'static, K: 'static> {
     core: RefCell<RowsCore<K>>,
@@ -660,7 +669,7 @@ struct Native<T: 'static, K: 'static> {
     store: Option<RowStore<T>>,
     inbox: Option<crate::rows::store::Inbox>,
     key: Rc<dyn Fn(&T) -> K>,
-    content: Rc<dyn Fn(&T, &RowMetrics) -> RowContent>,
+    content: ContentFn<T>,
     hosted: Option<HostedFn<T>>,
     info: Rc<dyn Fn(&T) -> Info>,
     identifier: Rc<dyn Fn(&T) -> String>,
@@ -671,7 +680,7 @@ struct Native<T: 'static, K: 'static> {
     insertion: Insertion,
     type_select: bool,
     on_sort: Option<Rc<dyn Fn(ColumnId)>>,
-    on_columns: Option<Rc<dyn Fn(&Event)>>,
+    on_columns: Option<ColumnsFn>,
     handle: FocusHandle,
     rows_handle: Option<RowsHandle<K>>,
     /// The keys as of the last read, before the table is mounted.
@@ -689,8 +698,10 @@ struct Native<T: 'static, K: 'static> {
     /// The scope the table was built in: its cells' scopes go under it,
     /// so they see what it sees (the theme).
     scope: Option<crate::reactive::Scope>,
-    /// Each column's width in the model, for its hosted cells.
-    widths: RefCell<HashMap<ColumnId, f32>>,
+    /// The model's columns and their widths, in order, and its row height
+    /// and gap: where and how big hosted cells are.
+    widths: RefCell<Vec<(ColumnId, f32)>>,
+    rows_geometry: StdCell<(f32, f32)>,
 }
 
 impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
@@ -728,6 +739,12 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
         }
         self.flush(&mut batch);
         self.revision.set(self.core.borrow().revision());
+        // Rows above may have moved what is mounted.
+        if let Ok(cells) = self.cells.try_borrow() {
+            for (cell, root) in cells.iter() {
+                self.place_cell(*cell, root);
+            }
+        }
     }
 
     fn flush(&self, batch: &mut Vec<Mutation>) {
@@ -776,9 +793,9 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
             let width = self
                 .widths
                 .borrow()
-                .get(&cell.column)
-                .copied()
-                .unwrap_or(0.0);
+                .iter()
+                .find(|(c, _)| *c == cell.column)
+                .map_or(0.0, |(_, w)| *w);
             // A taller view grows its row where the height is automatic.
             let grows = self.metrics.get().mode == RowHeight::Automatic;
             let (size, needs) = match placement {
@@ -797,6 +814,26 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
             root.resize(size);
             self.core.borrow_mut().cell_sized(cell, size, grow, out);
         }
+        self.place_cell(cell, root);
+    }
+
+    /// Tell `cell`'s root where the cell is in the table, by the rows
+    /// core's row geometry.
+    fn place_cell(&self, cell: crate::protocol::CellKey, root: &crate::rows::hosted::CellMount) {
+        let core = self.core.borrow();
+        let Some(index) = core.index_of_id(cell.row) else {
+            return;
+        };
+        let (estimate, gap) = self.rows_geometry.get();
+        let y = core.top_of(index, estimate, gap) as f32;
+        let x = self
+            .widths
+            .borrow()
+            .iter()
+            .take_while(|(c, _)| *c != cell.column)
+            .map(|(_, w)| w)
+            .sum();
+        root.place((x, y));
     }
 
     fn unmount_cell(&self, cell: crate::protocol::CellKey) {
@@ -860,7 +897,7 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
     }
 
     /// Read the items again (tracked by the caller's effect).
-    fn read_keys(&self, items: &Items<T>, order: &Option<Rc<dyn Fn(&mut Vec<T>)>>) -> Vec<K> {
+    fn read_keys(&self, items: &Items<T>, order: &Option<OrderFn<T>>) -> Vec<K> {
         match items {
             Items::Closure(f) => {
                 let mut items = f();
@@ -1277,7 +1314,8 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
         written: RefCell::new(None),
         cells: RefCell::new(HashMap::new()),
         scope: crate::reactive::current_scope(),
-        widths: RefCell::new(HashMap::new()),
+        widths: RefCell::new(Vec::new()),
+        rows_geometry: StdCell::new((0.0, 0.0)),
     });
     if let Some(h) = &rows_handle {
         let target: Rc<dyn HandleTarget<K>> = native.clone();
@@ -1320,6 +1358,9 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
     let column_widths = |m: &TableModel| m.columns.iter().map(|c| (c.id, c.width)).collect();
     *native.widths.borrow_mut() = column_widths(&first_model);
     native
+        .rows_geometry
+        .set((first_model.row_height, first_model.row_gap));
+    native
         .core
         .borrow_mut()
         .set_columns(column_ids(&first_model), &*native, &mut Vec::new());
@@ -1339,6 +1380,7 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
                     *last.borrow_mut() = now.clone();
                     let columns = column_ids(&now);
                     *native.widths.borrow_mut() = column_widths(&now);
+                    native.rows_geometry.set((now.row_height, now.row_gap));
                     native.handle.emit_all(vec![Mutation::SetProp {
                         id,
                         prop: Prop::TableModel(Box::new(now)),
@@ -1515,7 +1557,7 @@ pub(crate) fn thousands(n: usize) -> String {
     let mut out = String::new();
     let group = 3; // digits between separators
     for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i) % group == 0 {
+        if i > 0 && (s.len() - i).is_multiple_of(group) {
             out.push(',');
         }
         out.push(c);
@@ -1666,8 +1708,8 @@ pub struct Table<T: 'static, K: 'static> {
     handle: Option<RowsHandle<K>>,
     style: super::list::ListStyle,
     strings: TableStrings,
-    disabled: Option<Rc<dyn Fn(&T) -> bool>>,
-    test_id: Option<Rc<dyn Fn(&T) -> String>>,
+    disabled: Option<RowPred<T>>,
+    test_id: Option<RowText<T>>,
 }
 
 impl<T: 'static, K: Eq + Hash + Clone + 'static> Table<T, K> {
@@ -2083,7 +2125,7 @@ fn native_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>) 
         }) as Rc<dyn Fn() -> TableModel>
     };
     let cell_fns: Vec<CellFn<T>> = columns.iter().map(|c| c.cell.clone()).collect();
-    let content: Rc<dyn Fn(&T, &RowMetrics) -> RowContent> = {
+    let content: ContentFn<T> = {
         let ids = ids.clone();
         let cell_fns = cell_fns.clone();
         let disabled = disabled.clone();
@@ -2166,7 +2208,7 @@ fn native_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>) 
         None => Rc::new(|_| String::new()),
     };
     // A built-in sort orders the closure's items.
-    let order: Option<Rc<dyn Fn(&mut Vec<T>)>> = match sort_mode {
+    let order: Option<OrderFn<T>> = match sort_mode {
         SortMode::App => None,
         SortMode::Builtin => {
             let compares: Vec<(String, Option<Compare<T>>)> = columns
@@ -2212,7 +2254,7 @@ fn native_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>) 
         }))
     };
     // Resizes and moves are kept in the app's layout, if it gave one.
-    let on_columns: Option<Rc<dyn Fn(&Event)>> = layout.map(|layout| {
+    let on_columns: Option<ColumnsFn> = layout.map(|layout| {
         let ids = ids.clone();
         Rc::new(move |event: &Event| {
             let name = |column: ColumnId| {
@@ -2329,7 +2371,7 @@ pub(crate) fn resolve_separators(
 struct FallbackRow<K> {
     key: K,
     row: super::list::ListRowProps,
-    cells: Vec<(CellProps, Option<Rc<dyn Fn() -> View>>)>,
+    cells: Vec<(CellProps, Option<ViewFn>)>,
 }
 
 impl<K: Clone> Clone for FallbackRow<K> {

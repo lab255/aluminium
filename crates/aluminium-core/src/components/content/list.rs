@@ -359,7 +359,7 @@ impl<K: Eq + Hash + Clone + 'static, T: 'static> List<K, T> {
         Self {
             props: ListProps {
                 label: None,
-                items: items.into(),
+                items,
                 selection: Selection::None,
                 style: ListStyle::Plain,
                 sizing: ListSizing::Fill,
@@ -1670,7 +1670,7 @@ fn native_list<T: 'static, K: Eq + Hash + Clone + 'static>(
     });
     let metrics = table::row_metrics(height, options.row_height);
     let platform_kind = crate::runtime::keyboard_platform();
-    let content: Rc<dyn Fn(&T, &table::RowMetrics) -> crate::rows::RowContent> = {
+    let content: table::ContentFn<T> = {
         let row = row.clone();
         let info = options.row_info.clone();
         Rc::new(move |item: &T, m: &table::RowMetrics| {
