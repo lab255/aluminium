@@ -1337,3 +1337,40 @@ fn the_fallback_keeps_the_grids_test_id_label_and_tooltip() {
     ui.flush();
     assert_eq!(ui.widgets[&scroll].a11y_label.as_deref(), Some("Test log"));
 }
+
+/// `.selectable(false)` turns off every way of selecting: the keyboard's
+/// Select All, the handle's, assistive selection, and the menu's item.
+#[test]
+fn an_unselectable_grid_refuses_select_all_and_assistive_selection() {
+    for (platform, all) in [
+        (Platform::MacOS, Modifiers::META),
+        (Platform::Linux, ctrl_shift()),
+    ] {
+        let mut g = G::new(|grid| grid.selectable(false));
+        g.platform(platform);
+        g.write(|f| {
+            f.put(0, 0, "alpha beta", CellStyle::new());
+        });
+        g.press(Key::Character('a'), all);
+        assert_eq!(g.handle.selected_text(), None, "{platform:?}");
+    }
+    let mut g = G::new(|grid| grid.selectable(false));
+    let id = g.id();
+    g.write(|f| {
+        f.put(0, 0, "alpha beta", CellStyle::new());
+    });
+    g.handle.select_all();
+    g.settle();
+    assert_eq!(g.handle.selected_text(), None);
+    g.ui.deliver(Event::CellSelectRequested {
+        id,
+        start: TextPoint::new(0, 6),
+        end: TextPoint::new(0, 10),
+    });
+    g.settle();
+    assert_eq!(g.handle.selected_text(), None);
+    assert_eq!(g.ui.core().cell_text(id).unwrap().selection, None);
+    assert!(g.ui.request_context_menu(id, 5.0, 5.0));
+    assert!(g.ui.context_menu_item(&["Copy"]).is_some());
+    assert!(g.ui.context_menu_item(&["Select All"]).is_none());
+}

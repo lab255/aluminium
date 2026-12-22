@@ -979,6 +979,10 @@ impl GridCore {
     }
 
     fn select_all(&self) {
+        // `.selectable(false)` turns every way of selecting off.
+        if !self.config.borrow().options.selectable {
+            return;
+        }
         let text = self.text.borrow().clone();
         let all = Selection::all(text.first_line(), text.end_line(), self.columns());
         self.st.borrow_mut().selection = Some(all);
@@ -1470,7 +1474,10 @@ impl WidgetOwner for GridCore {
                 self.st.borrow_mut().snapshot = true;
                 self.refresh();
             }
-            Event::CellSelectRequested { start, end, .. } => {
+            // `.selectable(false)` refuses assistive selection too.
+            Event::CellSelectRequested { start, end, .. }
+                if self.config.borrow().options.selectable =>
+            {
                 let text = self.text.borrow().clone();
                 self.st.borrow_mut().selection = Selection::from_points(&text, start, end);
                 self.refresh();
@@ -1561,7 +1568,8 @@ impl CellGridHandle {
         self.0.selected_text()
     }
 
-    /// Select the whole history and screen.
+    /// Select the whole history and screen; nothing when the grid is not
+    /// [`selectable`](crate::view::CellGrid::selectable).
     pub fn select_all(&self) {
         self.0.select_all();
     }

@@ -277,7 +277,7 @@ fn warn_once(message: &'static str) {
 }
 
 /// The standard context menu.
-fn standard_menu(core: Weak<GridCore>, interactive: bool) -> Menu {
+fn standard_menu(core: Weak<GridCore>, interactive: bool, selectable: bool) -> Menu {
     let handle = move || core.upgrade().map(CellGridHandle);
     let (copy, paste, all, clear) = (handle.clone(), handle.clone(), handle.clone(), handle);
     let mut menu = Menu::new("").item(MenuItem::new("Copy", move || {
@@ -293,20 +293,23 @@ fn standard_menu(core: Weak<GridCore>, interactive: bool) -> Menu {
             }
         }));
     }
-    menu.separator()
-        .item(MenuItem::new("Select All", move || {
+    menu = menu.separator();
+    // A grid that can't be selected has no Select All.
+    if selectable {
+        menu = menu.item(MenuItem::new("Select All", move || {
             if let Some(h) = all() {
                 h.select_all();
             }
-        }))
-        .item(MenuItem::new("Clear", move || {
-            if let Some(h) = clear() {
-                h.update(|frame| {
-                    frame.clear_all();
-                    frame.clear_history();
-                });
-            }
-        }))
+        }));
+    }
+    menu.item(MenuItem::new("Clear", move || {
+        if let Some(h) = clear() {
+            h.update(|frame| {
+                frame.clear_all();
+                frame.clear_history();
+            });
+        }
+    }))
 }
 
 impl From<CellGrid> for View {
@@ -319,6 +322,7 @@ impl From<CellGrid> for View {
         } = grid;
         let core = handle.0.clone();
         let interactive = config.interactive();
+        let selectable = config.options.selectable;
         let options = config.options.clone();
         core.configure(config);
         // The theme's colours, followed.
@@ -384,8 +388,10 @@ impl From<CellGrid> for View {
         let menu = match options.menu {
             GridMenu::Standard => {
                 let weak = Rc::downgrade(&core);
-                Some(Rc::new(move || standard_menu(weak.clone(), interactive))
-                    as Rc<dyn Fn() -> Menu>)
+                Some(
+                    Rc::new(move || standard_menu(weak.clone(), interactive, selectable))
+                        as Rc<dyn Fn() -> Menu>,
+                )
             }
             GridMenu::Custom(menu) => Some(menu),
             GridMenu::None => None,
