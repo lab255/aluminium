@@ -682,6 +682,9 @@ struct Native<T: 'static, K: 'static> {
     info: Rc<dyn Fn(&T) -> Info>,
     identifier: Rc<dyn Fn(&T) -> String>,
     metrics: StdCell<RowMetrics>,
+    /// Under `RowHeight::Uniform`, the first row's height by the automatic
+    /// rule: every row's height, and the model's estimate.
+    uniform: Signal<Option<f32>>,
     selection: Selection<K>,
     on_activate: Option<Rc<dyn Fn(Vec<K>)>>,
     after_reorder: AfterReorder,
@@ -735,6 +738,31 @@ struct Native<T: 'static, K: 'static> {
 }
 
 impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
+    /// Under `RowHeight::Uniform`, measure the first row again; a change
+    /// reaches the model and every row's height (the model's effect).
+    fn measure_uniform(&self) {
+        let m = self.metrics.get();
+        let height = match m.mode {
+            RowHeight::Uniform => {
+                let auto = RowMetrics {
+                    mode: RowHeight::Automatic,
+                    ..m
+                };
+                // In a scope of its own, ended at once: what the row's
+                // closure makes is not kept.
+                let (scope, h) = crate::reactive::create_scope(|| {
+                    untrack(|| self.with_item(0, |t| (self.content)(t, &auto).height))
+                });
+                crate::reactive::dispose_scope(scope);
+                h
+            }
+            _ => None,
+        };
+        if self.uniform.get_untracked() != height {
+            self.uniform.set(height);
+        }
+    }
+
     fn with_item<R>(&self, index: u32, f: impl FnOnce(&T) -> R) -> Option<R> {
         match &self.store {
             Some(store) => {
@@ -1001,6 +1029,7 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
     /// The items changed: tell the backend.
     fn items_changed(self: &Rc<Self>, keys: Option<Vec<K>>) {
         *self.key_index.borrow_mut() = None;
+        self.measure_uniform();
         if self.table().is_none() {
             if let Some(keys) = keys {
                 self.count.set(keys.len());
@@ -1322,7 +1351,13 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> RowSource for Native<T, K> {
             _ => make(),
         };
         self.row_scopes.borrow_mut().insert(id, scope);
-        content.expect("a row in range")
+        let mut content = content.expect("a row in range");
+        if metrics.mode == RowHeight::Uniform {
+            if let Some(height) = self.uniform.get_untracked() {
+                content.height = height;
+            }
+        }
+        content
     }
 
     fn info(&self, index: u32) -> Info {
@@ -1481,6 +1516,7 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
         info,
         identifier,
         metrics: StdCell::new(untrack(|| metrics())),
+        uniform: signal(None),
         selection,
         on_activate,
         after_reorder,
@@ -1554,7 +1590,15 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
     }
     // The model: resent whole on a change; a new row metric forgets every
     // height.
-    let first_model = untrack(|| model());
+    let uniform = native.uniform;
+    let model = move || {
+        let mut m = model();
+        if let Some(height) = uniform.get() {
+            m.row_height = height;
+        }
+        m
+    };
+    let first_model = untrack(&model);
     let column_ids = |m: &TableModel| m.columns.iter().map(|c| c.id).collect::<Vec<_>>();
     let column_widths = |m: &TableModel| m.columns.iter().map(|c| (c.id, c.width)).collect();
     *native.widths.borrow_mut() = column_widths(&first_model);
@@ -1568,9 +1612,11 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
     {
         let native = native.clone();
         let last = RefCell::new(first_model.clone());
+        let last_uniform = StdCell::new(untrack(|| uniform.get()));
         effect(move || {
             let now = model();
             let m = metrics();
+            let u = uniform.get();
             untrack(|| {
                 let Some(id) = native.table() else {
                     *last.borrow_mut() = now;
@@ -1596,8 +1642,11 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
                     native.resize_cells(&mut out);
                     native.apply(out);
                 }
-                if native.metrics.get() != m {
+                let remeasured = last_uniform.replace(u) != u;
+                if native.metrics.get() != m || remeasured {
                     native.metrics.set(m);
+                    // The first row's height is by the new metrics too.
+                    native.measure_uniform();
                     let mut out = Vec::new();
                     native.core.borrow_mut().forget_heights(&*native, &mut out);
                     native.apply(out);

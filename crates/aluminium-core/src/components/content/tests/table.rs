@@ -2272,3 +2272,46 @@ fn a_rows_least_height_follows_a_theme_switch() {
         assert_eq!(ui.table(the_table(&ui)).height_of(0), want);
     }
 }
+
+/// `RowHeight::Uniform`: every row is as tall as the first row measures,
+/// built or not, and follows the first row when it changes.
+#[test]
+fn uniform_rows_are_as_tall_as_the_first_row_measures() {
+    let first_lines = signal(5u8);
+    let items = signal(vms(200));
+    let table = move |mode: RowHeight| {
+        Table::new(move || items.get(), |vm: &Vm| vm.id)
+            .row_height(mode)
+            .column(TableColumn::new("name", "Name", move |vm: &Vm| {
+                let lines = if vm.id == 0 {
+                    first_lines.get_untracked()
+                } else {
+                    1
+                };
+                Cell::text(vm.name.clone()).lines(lines)
+            }))
+    };
+    // What the first row measures by the automatic rule.
+    let auto = run(macos(), 480.0, 400.0, move || {
+        table(RowHeight::Automatic).into()
+    });
+    let want = auto.table(the_table(&auto)).height_of(0);
+    let single = auto.table(the_table(&auto)).height_of(1);
+    assert!(want > single, "{want} > {single}");
+    let mut ui = run(macos(), 480.0, 400.0, move || {
+        table(RowHeight::Uniform).into()
+    });
+    let t = the_table(&ui);
+    assert_eq!(ui.table(t).height_of(0), want);
+    assert_eq!(ui.table(t).height_of(1), want);
+    assert_eq!(ui.table(t).model.as_ref().unwrap().row_height, want);
+    // Far rows, built later, are the same.
+    ui.scroll_table_to(t, 150);
+    assert_eq!(ui.table(t).height_of(150), want);
+    // The first row changes: every row follows.
+    first_lines.set(1);
+    items.update(|v| v[0].name = "vm 0*".into());
+    ui.flush();
+    assert_eq!(ui.table(t).height_of(150), single);
+    assert_eq!(ui.table(t).model.as_ref().unwrap().row_height, single);
+}
