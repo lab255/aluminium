@@ -1709,7 +1709,8 @@ fn focus_moving_from_a_row_with_a_deferred_update_lands_on_its_target() {
     assert_eq!(ui.focused(), Some(b), "B has focus");
     // Focus leaves the row: the update is applied.
     ui.focus(table);
-    ui.run_until_idle(std::time::Duration::from_millis(100));
+    ui.run_until_idle(std::time::Duration::from_millis(100))
+        .expect("the settle timer goes idle");
     assert!(ui.find_by_text("A changed").is_some());
     assert!(ui.find_by_text("B changed").is_some());
     assert_eq!(buttons(&ui).len(), 11);
@@ -1721,7 +1722,8 @@ fn focus_moving_from_a_row_with_a_deferred_update_lands_on_its_target() {
     ui.flush();
     let other = ui.find_by_text("B vm 3").expect("row 3's B");
     ui.focus(other);
-    ui.run_until_idle(std::time::Duration::from_millis(100));
+    ui.run_until_idle(std::time::Duration::from_millis(100))
+        .expect("the settle timer goes idle");
     assert_eq!(ui.focused(), Some(other), "row 3's B has focus");
     assert!(ui.find_by_text("A again").is_some(), "row 1 updated");
     assert_eq!(buttons(&ui).len(), 11);
@@ -1733,7 +1735,8 @@ fn focus_moving_from_a_row_with_a_deferred_update_lands_on_its_target() {
     ui.flush();
     let outside = ui.find_by_text("Outside").unwrap();
     ui.focus(outside);
-    ui.run_until_idle(std::time::Duration::from_millis(100));
+    ui.run_until_idle(std::time::Duration::from_millis(100))
+        .expect("the settle timer goes idle");
     assert_eq!(ui.focused(), Some(outside));
     assert!(ui.find_by_text("A out").is_some(), "row 4 updated");
     assert_eq!(buttons(&ui).len(), 11);
