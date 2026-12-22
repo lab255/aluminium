@@ -26,7 +26,7 @@ reopen: step 0 missing-hook simulate_reopen — GTK leaves `reopen` off by desig
 # The W6-C2 table scenarios (WAVE6.md §3.9). GTK keeps `tables` off until
 # W6-I adds its native table; the composed fallback passes the rest.
 table-scroll: step 1 missing-hook scroll_table — GTK has no native table yet (W6-I), so the core composes the table as a List, which no driver hook scrolls (owner WS-6G)
-table-select: step 3 missing-hook table_selection — GTK has no native table yet (W6-I), so the core composes the table as a List: there is no native table selection to read back (owner WS-6G)
+table-select: step 2 refused — GtkTestDriver::pointer_button presses with no modifiers held, so the Shift-click on a row cannot be driven; with W6-I's native table the click goes through the table hook instead (owner WS-6G)
 table-keys: step 3 missing-hook table_selection — GTK has no native table yet (W6-I), so the core composes the table as a List: there is no native table selection to read back (owner WS-6G)
 table-sort: step 2 expectation — GTK has no native table yet (W6-I), so the core composes the table as a List, which builds every row and so does not keep the lead row in place after a sort (AfterReorder needs the rows built natively) (owner WS-6G)
 table-hosted-focus: step 2 missing-hook scroll_table — GTK has no native table yet (W6-I), so the core composes the table as a List, which no driver hook scrolls (owner WS-6G)
