@@ -647,6 +647,8 @@ pub(crate) struct NativeParts<T: 'static, K: 'static> {
     pub order: Option<OrderFn<T>>,
     /// How the element sizes: fill (grow) or at most this height.
     pub max_height: Option<f32>,
+    /// The drawn look, where the platform does not draw its own (tracked).
+    pub look: Rc<dyn Fn() -> Option<crate::protocol::TableLook>>,
     pub test_id: Option<String>,
 }
 
@@ -1273,6 +1275,7 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
         order,
         max_height,
         test_id,
+        look,
     } = parts;
     let mode = match selection.mode() {
         SelectionMode::None => crate::protocol::TableSelection::None,
@@ -1407,6 +1410,27 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
 
     let mut el = Box::new(Element::new(ElementKind::Table));
     el.push_static_prop(Prop::TableModel(Box::new(first_model)));
+    let first_look = look();
+    if let Some(l) = first_look {
+        el.push_static_prop(Prop::TableLook(Some(Box::new(l))));
+    }
+    {
+        // A theme or appearance change sends the new look (or none).
+        let native = native.clone();
+        let last = std::cell::Cell::new(first_look);
+        effect(move || {
+            let now = look();
+            if last.get() != now {
+                last.set(now);
+                if let Some(id) = untrack(|| native.table()) {
+                    native.handle.emit_all(vec![Mutation::SetProp {
+                        id,
+                        prop: Prop::TableLook(now.map(Box::new)),
+                    }]);
+                }
+            }
+        });
+    }
     el.style.flex_grow = 1.0;
     el.style.flex_shrink = 1.0;
     el.style.min_height = crate::style::Dim::Px(0.0);
@@ -2328,6 +2352,10 @@ fn native_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>) 
         order,
         max_height: None,
         test_id: None,
+        look: {
+            let theme = use_theme();
+            Rc::new(move || super::list::table_look(&theme, super::list::ListStyle::Plain))
+        },
     };
     mount_native(parts)
 }

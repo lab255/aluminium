@@ -1840,6 +1840,10 @@ fn native_list<T: 'static, K: Eq + Hash + Clone + 'static>(
         order: None,
         max_height: None,
         test_id: None,
+        look: {
+            let theme = theme.clone();
+            Rc::new(move || table_look(&theme, list_style))
+        },
     });
     // In the list's box, inset as the composed list's rows are: the rows
     // fall at the same frames either way.
@@ -2085,6 +2089,70 @@ fn paint_list(surface: Surface, list_style: ListStyle) -> Surface {
     }
 }
 
+/// The look a table of `list_style` rows is drawn with where the platform
+/// does not draw its own (`theme::sends_table_look`): the composed list's
+/// paints, state by state, so the two lists look the same. Tracked: the
+/// theme and the appearance.
+pub(crate) fn table_look(
+    theme: &ThemeHandle,
+    list_style: ListStyle,
+) -> Option<crate::protocol::TableLook> {
+    use crate::protocol::{RowLook as Look, TableLook};
+    let platform = crate::runtime::with_current_host(|host, _, _| host.platform())
+        .unwrap_or_else(crate::runtime::host_platform);
+    if !theme.with(|t| crate::theme::sends_table_look(t, platform)) {
+        return None;
+    }
+    let rows = RowLook::resolve(theme, list_style);
+    let row = |p: RowPaint| Look::new(p.background, p.title, p.subtitle);
+    let (list, header, divider) = theme.with(|t| {
+        let c = style::content_styles(t);
+        (
+            c.list.resolve(ControlState::Rest),
+            t.components.table_header.resolve(ControlState::Rest),
+            t.components.divider.resolve(ControlState::Rest),
+        )
+    });
+    let clear = || Color::Rgba(style::CLEAR);
+    let boxed = list_style == ListStyle::Plain;
+    let background = match list_style {
+        ListStyle::Sidebar => theme.resolve(clear()),
+        _ => theme.resolve(list.background.unwrap_or_else(clear)),
+    };
+    let mut look = TableLook::new(background, row(rows.rest));
+    look.header = Look::new(
+        theme.resolve(header.background.unwrap_or_else(clear)),
+        theme.resolve(
+            header
+                .foreground
+                .unwrap_or(ColorToken::SecondaryLabel.into()),
+        ),
+        theme.resolve(ColorToken::SecondaryLabel),
+    );
+    look.hovered = row(rows.hovered);
+    look.selected = row(rows.selected);
+    look.selected_unfocused = row(rows.unfocused);
+    look.disabled = row(rows.disabled);
+    look.alternate = Look {
+        background: theme.resolve(ColorToken::GroupBackground),
+        ..row(rows.rest)
+    };
+    look.separator = theme.resolve(divider.background.unwrap_or(ColorToken::Separator.into()));
+    theme.with(|t| {
+        let width = |w: Option<crate::theme::Length>| w.map_or(0.0, |w| w.resolve(t));
+        look.separator_width = width(header.border_width).max(width(divider.height));
+        if boxed {
+            look.border_width = width(list.border_width);
+            look.corner_radius = width(list.radius);
+        }
+    });
+    if boxed {
+        look.border = theme.resolve(list.border.unwrap_or_else(clear));
+    }
+    look.row_radius = rows.selected.radius;
+    Some(look)
+}
+
 /// The state a row is drawn in, for a view in it (a sidebar's badge) whose
 /// colour depends on the row's fill: context of the accessory's scope.
 #[derive(Clone)]
@@ -2117,6 +2185,9 @@ struct RowLook {
     /// theme draws one ([`Components::row_indicator`](crate::theme::Components)).
     indicator: Option<(f32, f32, f32)>,
     rest: RowPaint,
+    /// Under the pointer: what a native table draws (a composed row takes
+    /// its hover from the style's reactive props).
+    hovered: RowPaint,
     selected: RowPaint,
     unfocused: RowPaint,
     focused: RowPaint,
@@ -2227,6 +2298,7 @@ impl RowLook {
             gap: spaces.2,
             indicator,
             rest: paint(ControlState::Rest, ColorToken::SecondaryLabel),
+            hovered: paint(ControlState::Hover, ColorToken::SecondaryLabel),
             selected: paint(ControlState::Selected, ColorToken::SelectedLabel),
             // A style whose unfocused selection takes the selected text
             // (Fluent's) gives the subtitle that colour too under high

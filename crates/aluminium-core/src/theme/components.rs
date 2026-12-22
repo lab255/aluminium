@@ -309,7 +309,7 @@ pub struct Components {
     pub status_bar: ComponentStyle,
     /// A table's column header row (wave 6, W6-C): `rest` the header,
     /// `hover` and `pressed` a clickable header, `selected` the sorted
-    /// column's. Empty for now; W6-C fills it in `theme/table.rs`.
+    /// column's (`theme/table.rs`).
     pub table_header: ComponentStyle,
     /// A cell grid's colours (wave 6, W6-D): default text, cursor,
     /// selection and the 16 ANSI colours. Empty for now; W6-D fills it in
@@ -411,7 +411,7 @@ impl Components {
             status_bar: s::status_bar(),
             // Wave 6's styles, declared plain (W6-A1); each widget's
             // phase fills its own.
-            table_header: ComponentStyle::default(),
+            table_header: super::table::table_header(),
             terminal: TerminalStyle::default(),
             calendar_day: super::date::calendar_day(),
             swatch: ComponentStyle::default(),

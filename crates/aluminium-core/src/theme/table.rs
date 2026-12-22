@@ -1,0 +1,32 @@
+//! The table's one component style of its own (`WAVE6.md` §3, "Look"),
+//! and when a table is sent a drawn look.
+
+use super::components::{ComponentStyle, StateStyle};
+use super::{ColorToken as T, MetricToken as M, Platform, Theme};
+
+/// A table's column header row: secondary text on the control background,
+/// with a hairline separator under it. A clickable header washes on hover
+/// and press as a list row does; the sorted column's title is the label's
+/// colour, so it stands out from the others.
+#[inline(never)]
+pub(super) fn table_header() -> ComponentStyle {
+    ComponentStyle {
+        rest: StateStyle::default()
+            .background(T::ControlBackground)
+            .foreground(T::SecondaryLabel)
+            .border(T::Separator, M::StrokeHairline),
+        hover: StateStyle::default().background(T::FillHover),
+        pressed: StateStyle::default().background(T::FillPressed),
+        selected: StateStyle::default().foreground(T::Label),
+        disabled: StateStyle::default().foreground(T::TertiaryLabel),
+        ..ComponentStyle::default()
+    }
+}
+
+/// Whether a table drawn on `platform` under `theme` is sent a
+/// `TableLook`: when the theme is not the platform's own preset (a kit,
+/// another platform's preset), and always on Win32, which draws its rows.
+/// The platform's own table draws the platform's own theme.
+pub fn sends_table_look(theme: &Theme, platform: Platform) -> bool {
+    platform == Platform::Windows || theme.native_palette != Some(platform)
+}

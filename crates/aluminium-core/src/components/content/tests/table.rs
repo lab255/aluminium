@@ -1619,3 +1619,57 @@ fn lists_pair_rows_have_the_same_frames_built_either_way() {
         }
     }
 }
+
+/// A table is sent a `TableLook` only where the platform does not draw
+/// its own: under a kit or another platform's preset, and always on
+/// Win32. The look is the composed list's paint, and a theme change sends
+/// the new one (`WAVE6.md` §2.1).
+#[test]
+fn a_table_look_is_sent_for_a_theme_not_the_platforms_own_and_follows_it() {
+    use crate::theme::{sends_table_look, ColorToken, Platform, Theme, ThemeScope};
+    // The rule.
+    for p in [Platform::MacOS, Platform::Windows, Platform::Linux] {
+        let own = Theme::for_platform(p);
+        assert_eq!(sends_table_look(&own, p), p == Platform::Windows, "{p:?}");
+        assert!(sends_table_look(&Theme::aluminium(), p), "{p:?}: a kit");
+        let other = match p {
+            Platform::MacOS => Platform::Linux,
+            _ => Platform::MacOS,
+        };
+        assert!(sends_table_look(&Theme::for_platform(other), p));
+    }
+    // The headless host is the platform compiled for.
+    let platform = Platform::current();
+    let theme = signal(Theme::for_platform(platform));
+    let items = signal(vms(20));
+    let mut ui = HeadlessUi::new(App::new().window(Window::new("t", move || {
+        ThemeScope::new(theme, vm_table(items)).into()
+    })));
+    let table = the_table(&ui);
+    assert_eq!(
+        ui.table(table).look.is_some(),
+        platform == Platform::Windows,
+        "the platform's own theme on {platform:?}"
+    );
+    theme.set(Theme::aluminium());
+    ui.flush();
+    let look = ui.table(table).look.expect("a kit's look is sent");
+    let kit = Theme::aluminium();
+    let appearance = crate::protocol::Appearance::Light;
+    assert_eq!(
+        look.selected.background,
+        kit.resolve(ColorToken::SelectedBackground, appearance)
+    );
+    assert_eq!(
+        look.header.title,
+        kit.resolve(ColorToken::SecondaryLabel, appearance)
+    );
+    assert!(look.separator_width > 0.0);
+    // Back to the platform's own: the look is taken away (but on Win32).
+    theme.set(Theme::for_platform(platform));
+    ui.flush();
+    assert_eq!(
+        ui.table(table).look.is_some(),
+        platform == Platform::Windows
+    );
+}
