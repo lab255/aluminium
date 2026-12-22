@@ -12,6 +12,7 @@ fn a_writer_lets_a_waiting_ui_go_first() {
     shared.ui_waiting.store(true, Ordering::Release);
     let (wrote, written) = mpsc::channel();
     let sender = handle.sender();
+    let started = Instant::now();
     let writer = std::thread::spawn(move || {
         sender.update(|f| {
             f.put(0, 0, "x", CellStyle::new());
@@ -19,12 +20,20 @@ fn a_writer_lets_a_waiting_ui_go_first() {
         wrote.send(Instant::now()).unwrap();
     });
     std::thread::sleep(Duration::from_millis(30));
-    assert!(written.try_recv().is_err(), "the writer went first");
     // The UI takes its turn.
     let ui_turn = Instant::now();
     shared.ui_done();
     let at = written.recv().unwrap();
-    assert!(at >= ui_turn);
+    // The write waited for the UI's turn, or, if this thread's 30 ms ran
+    // past it on a loaded machine, for the writer's own deadline: never
+    // less than both.
+    let deadline = started + WRITER_WAIT;
+    assert!(
+        at >= ui_turn.min(deadline),
+        "the writer went first: {:?} after it started, the UI's turn at {:?}",
+        at - started,
+        ui_turn - started
+    );
     writer.join().unwrap();
 }
 

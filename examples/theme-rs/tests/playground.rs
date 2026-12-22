@@ -377,11 +377,14 @@ fn status_bar_counts(mut ui: HeadlessUi) {
 }
 
 /// The issues as (foreground, background, appearance, high contrast).
+/// The cells of `CONTRAST_PAIRS` that `contrast_issues` fails; a cell
+/// grid's pairs (`ContrastIssue::terminal`) are not in the table.
 fn issue_cells(kit: &DesignKit, platform: Platform) -> Vec<String> {
     let mut out: Vec<String> = kit
         .build_for(platform)
         .contrast_issues(platform)
         .iter()
+        .filter(|i| i.terminal.is_none())
         .map(|i| {
             format!(
                 "{:?}/{:?} {:?} {}",
@@ -428,7 +431,11 @@ fn the_contrast_tab_fails_exactly_the_contrast_issues() {
                 kit.name
             );
             // And the ratios are the ones the check measured.
-            for issue in theme.contrast_issues(platform) {
+            for issue in theme
+                .contrast_issues(platform)
+                .into_iter()
+                .filter(|i| i.terminal.is_none())
+            {
                 let row = pairs
                     .iter()
                     .position(|&(f, b, _)| f == issue.foreground && b == issue.background)
@@ -453,6 +460,37 @@ fn the_contrast_tab_fails_exactly_the_contrast_issues() {
     );
 }
 
+/// A cell grid's pair names the tokens it stands for (here the list's
+/// selection, which the grid's selection uses), but the table is
+/// `CONTRAST_PAIRS`: an unreadable grid selection leaves the list's cell
+/// passing.
+#[test]
+fn a_cell_grid_issue_does_not_fail_the_tables_pair() {
+    use aluminium::theme::{Color, ColorToken, Theme};
+    let platform = Platform::MacOS;
+    let mut theme = Theme::for_platform(platform);
+    // Near the selection's own blue: unreadable on it.
+    theme.components.terminal.selected_text = Some(Color::Rgba(Rgba::rgb(0, 100, 230)));
+    let grid_issue = theme.contrast_issues(platform).into_iter().any(|i| {
+        i.terminal.is_some()
+            && (i.foreground, i.background)
+                == (ColorToken::SelectedLabel, ColorToken::SelectedBackground)
+    });
+    assert!(grid_issue, "the grid's selection fails");
+    let row = aluminium::theme::kit::CONTRAST_PAIRS
+        .iter()
+        .position(|&(f, b, _)| {
+            (f, b) == (ColorToken::SelectedLabel, ColorToken::SelectedBackground)
+        })
+        .unwrap();
+    let table = contrast_table(&theme, platform);
+    assert!(
+        table[row].iter().all(|cell| !cell.fails),
+        "{:?}",
+        table[row]
+    );
+}
+
 #[test]
 fn the_contrast_tab_shows_the_failing_cells() {
     on_every_platform(contrast_tab_fails);
@@ -464,7 +502,9 @@ fn contrast_tab_fails(mut ui: HeadlessUi) {
     let want = weak_accent()
         .build_for(platform)
         .contrast_issues(platform)
-        .len();
+        .iter()
+        .filter(|i| i.terminal.is_none())
+        .count();
     let pairs = aluminium::theme::kit::CONTRAST_PAIRS.len();
     let failing = (0..pairs)
         .flat_map(|row| (0..CONDITIONS.len()).map(move |column| (row, column)))
