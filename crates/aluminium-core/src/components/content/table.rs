@@ -751,7 +751,7 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
         let height = {
             let core = self.core.borrow();
             let (estimate, gap) = self.rows_geometry.get();
-            let n = core.len() as u32;
+            let n = core.len();
             match n {
                 0 => 0.0,
                 _ => (core.top_of(n, estimate, gap) - f64::from(gap)) as f32,
