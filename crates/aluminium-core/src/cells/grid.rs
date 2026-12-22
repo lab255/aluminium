@@ -427,8 +427,6 @@ pub(crate) struct Config {
     pub on_input: Option<Rc<dyn Fn(CellInput)>>,
     pub on_resize: Option<Rc<dyn Fn(GridDimensions)>>,
     pub mouse: Option<Rc<dyn Fn() -> CellMouse>>,
-    /// macOS key rules.
-    pub mac: bool,
 }
 
 impl Config {
@@ -912,10 +910,15 @@ impl GridCore {
     }
 
     fn copy(&self) -> bool {
-        match self.selected_text() {
-            Some(text) if !text.is_empty() => crate::view::set_clipboard_text(text),
-            _ => false,
-        }
+        let Some(text) = self.selected_text().filter(|t| !t.is_empty()) else {
+            return false;
+        };
+        // Through the grid's own core, so a handle used outside an event
+        // copies too; the mutation goes with the next batch.
+        self.focus.emit_if(
+            |c| c.clipboard_write,
+            |_| Mutation::SetClipboardText { text },
+        )
     }
 
     fn select_all(&self) {
@@ -973,11 +976,12 @@ impl GridCore {
     }
 
     fn key(&self, id: crate::protocol::WidgetId, key: Key, modifiers: Modifiers) -> OwnerReply {
+        let mac = mac_keys();
         let action = {
             let config = self.config.borrow();
             let st = self.st.borrow();
             let cx = KeyContext {
-                mac: config.mac,
+                mac,
                 interactive: config.interactive(),
                 tab: config.options.tab_key,
                 copy_key: config.options.copy_key,
@@ -995,7 +999,7 @@ impl GridCore {
             KeyAction::Copy => {
                 self.copy();
                 // Ctrl-C copies and clears; ⌘C and Ctrl-Shift-C keep it.
-                if !self.config.borrow().mac && modifiers == Modifiers::CONTROL {
+                if !mac && modifiers == Modifiers::CONTROL {
                     self.clear_selection();
                 }
                 OwnerReply::consumed(Vec::new())
@@ -1033,12 +1037,15 @@ impl GridCore {
 
     fn pointer(&self, p: PointerEvent) {
         let (row, column) = self.cell_at(p.x, p.y);
+        let dragging = self.st.borrow().drag.is_some();
         let (report, selectable, copy_on_select) = {
             let config = self.config.borrow();
             (
+                // A selecting drag goes on selecting to its end.
                 config.mouse() == CellMouse::Report
                     && config.interactive()
-                    && !p.modifiers.contains(Modifiers::SHIFT),
+                    && !p.modifiers.contains(Modifiers::SHIFT)
+                    && !dragging,
                 config.options.selectable,
                 config.options.copy_on_select,
             )
@@ -1129,6 +1136,11 @@ impl GridCore {
             _ => {}
         }
     }
+}
+
+/// Whether keys follow macOS's rules (the core's keyboard platform).
+fn mac_keys() -> bool {
+    crate::runtime::keyboard_platform() == crate::theme::Platform::MacOS
 }
 
 /// Default painter before the theme's colours arrive.

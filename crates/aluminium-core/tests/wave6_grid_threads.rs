@@ -1,0 +1,222 @@
+//! The cell grid's threads (`WAVE6.md` §6.2, §6.7, §6.9): writers on
+//! other threads against a UI that resizes and draws, through the headless
+//! backend.
+
+use aluminium_core::cells::{CellGridHandle, GridSize};
+use aluminium_core::headless::HeadlessUi;
+use aluminium_core::prelude::*;
+use aluminium_core::protocol::*;
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+const W: WindowId = WindowId(1);
+
+fn grid_ui(
+    handle: &CellGridHandle,
+    size: GridSize,
+    inputs: Rc<RefCell<Vec<CellInput>>>,
+) -> HeadlessUi {
+    let handle = handle.clone();
+    let mut ui = HeadlessUi::new(
+        App::new().window(
+            Window::new("t", move || {
+                let inputs = inputs.clone();
+                CellGrid::new(&handle)
+                    .size(size)
+                    .on_input(move |i| inputs.borrow_mut().push(i))
+                    .into()
+            })
+            .size(800.0, 600.0),
+        ),
+    );
+    ui.flush();
+    ui
+}
+
+/// A line one writer wrote: one character, then blanks.
+fn torn(line: &str) -> bool {
+    let line = line.trim_end();
+    let mut chars = line.chars();
+    match chars.next() {
+        Some(first) => chars.any(|c| c != first),
+        None => false,
+    }
+}
+
+/// §6.9 "Threads": 4 writers and a resizing window for 10 seconds, with no
+/// torn line. Each writer fills whole lines with its own character.
+#[test]
+fn four_writers_and_a_resizing_window_never_tear_a_line() {
+    let handle = CellGridHandle::new();
+    let mut ui = grid_ui(&handle, GridSize::Fit, Rc::default());
+    let id = ui.only(WidgetKind::CellGrid);
+    let stop = Arc::new(AtomicBool::new(false));
+    let updates = Arc::new(AtomicU64::new(0));
+    let writers: Vec<_> = ['a', 'b', 'c', 'd']
+        .into_iter()
+        .enumerate()
+        .map(|(n, ch)| {
+            let sender = handle.sender();
+            let (stop, updates) = (stop.clone(), updates.clone());
+            std::thread::spawn(move || {
+                let mut seed = n as u64 * 7919 + 1;
+                while !stop.load(Ordering::Relaxed) {
+                    sender.update(|f| {
+                        let size = f.size();
+                        seed ^= seed << 13;
+                        seed ^= seed >> 7;
+                        seed ^= seed << 17;
+                        let row = (seed % size.rows as u64) as u16;
+                        if seed % 5 == 0 {
+                            f.scroll(0..size.rows, 1);
+                        }
+                        f.put(
+                            row,
+                            0,
+                            &ch.to_string().repeat(size.columns as usize),
+                            CellStyle::new(),
+                        );
+                    });
+                    updates.fetch_add(1, Ordering::Relaxed);
+                }
+            })
+        })
+        .collect();
+    let started = Instant::now();
+    let mut frames = 0u64;
+    let mut checked_rows = 0u64;
+    while started.elapsed() < Duration::from_secs(10) {
+        // The window resizes every few frames.
+        if frames % 3 == 0 {
+            let w = 300.0 + (frames * 37 % 500) as f32;
+            let h = 200.0 + (frames * 53 % 400) as f32;
+            ui.resize(W, w, h);
+        }
+        ui.advance_timers(16);
+        ui.flush();
+        frames += 1;
+        for row in ui.grid(id).state.viewport.rows_text() {
+            assert!(!torn(&row), "frame {frames}: torn line {row:?}");
+            checked_rows += 1;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    stop.store(true, Ordering::Relaxed);
+    for writer in writers {
+        writer.join().unwrap();
+    }
+    ui.advance_timers(16);
+    ui.flush();
+    // The history too.
+    let text = handle.text();
+    for (line, l) in text.lines() {
+        assert!(!torn(&l.text), "history line {line}: {:?}", l.text);
+    }
+    assert!(updates.load(Ordering::Relaxed) > 1_000, "the writers ran");
+    eprintln!(
+        "threads: {frames} frames, {checked_rows} rows checked, {} updates",
+        updates.load(Ordering::Relaxed)
+    );
+}
+
+/// §6.7: a writer as fast as it can go on another thread. At most one
+/// `UpdateCells` a frame, never two frames in a row without one, a key
+/// press handled within two frames, and the frame number the writer puts
+/// in the corner changes at least 25 times a second.
+#[test]
+fn a_fast_writer_gets_one_patch_a_frame_and_keys_still_get_through() {
+    let handle = CellGridHandle::new();
+    let inputs: Rc<RefCell<Vec<CellInput>>> = Rc::default();
+    let size = GridSize::Fixed {
+        columns: 200,
+        rows: 60,
+    };
+    let mut ui = grid_ui(&handle, size, inputs.clone());
+    let id = ui.only(WidgetKind::CellGrid);
+    ui.focus(id);
+    let stop = Arc::new(AtomicBool::new(false));
+    let cells = Arc::new(AtomicU64::new(0));
+    let writer = {
+        let sender = handle.sender();
+        let (stop, cells) = (stop.clone(), cells.clone());
+        std::thread::spawn(move || {
+            let mut frame = 0u64;
+            let lines: Vec<String> = (0..16)
+                .map(|n| format!("{:0>200}", n).chars().take(200).collect())
+                .collect();
+            let styles: Vec<CellStyle> = (0..16u8)
+                .map(|n| CellStyle::new().foreground(CellColor::Indexed(n)))
+                .collect();
+            while !stop.load(Ordering::Relaxed) {
+                frame += 1;
+                sender.update(|f| {
+                    for row in 0..60u16 {
+                        let n = (frame as usize + row as usize) % 16;
+                        f.put(row, 0, &lines[n], styles[n]);
+                    }
+                    f.put(0, 0, &format!("{frame:>8}"), CellStyle::new());
+                });
+                cells.fetch_add(200 * 60, Ordering::Relaxed);
+            }
+        })
+    };
+    let started = Instant::now();
+    let mut revisions = Vec::new();
+    let mut corners = Vec::new();
+    let mut key_at = None;
+    // Counted in frames, not wall time: a loaded machine stretches a
+    // 16 ms sleep to 100 ms and more.
+    let frames = 120u32;
+    for frame in 0..frames {
+        if frame == 30 {
+            ui.press_key(W, Key::ArrowUp, Modifiers::NONE);
+            key_at = Some((frame, inputs.borrow().len()));
+        }
+        ui.advance_timers(16);
+        ui.flush();
+        let v = &ui.grid(id).state.viewport;
+        revisions.push(v.revision.unwrap_or(0));
+        corners.push(v.row_text(0).chars().take(8).collect::<String>());
+        // The writer runs between frames.
+        std::thread::sleep(Duration::from_millis(4));
+    }
+    let elapsed = started.elapsed();
+    stop.store(true, Ordering::Relaxed);
+    writer.join().unwrap();
+    let rate = cells.load(Ordering::Relaxed) as f64 / elapsed.as_secs_f64();
+    // At most one patch a frame (a snapshot keeps its revision), and never
+    // two frames in a row without one.
+    let steps: Vec<u64> = revisions.windows(2).map(|w| w[1] - w[0]).collect();
+    assert!(
+        steps.iter().all(|&s| s <= 1),
+        "more than one a frame: {steps:?}"
+    );
+    let empty_pairs = steps.windows(2).filter(|w| w[0] == 0 && w[1] == 0).count();
+    assert_eq!(
+        empty_pairs, 0,
+        "two frames in a row without a patch: {steps:?}"
+    );
+    // The key went to the program at once: within the frame it was
+    // pressed in, well within two.
+    let (_, before) = key_at.expect("pressed");
+    assert_eq!(
+        inputs.borrow().get(before - 1),
+        Some(&CellInput::Key {
+            key: Key::ArrowUp,
+            modifiers: Modifiers::NONE
+        })
+    );
+    // The corner's frame number changes at least 25 times a second: at
+    // 60 frames a second, in at least 25 of every 60 frames.
+    let changes = corners.windows(2).filter(|w| w[0] != w[1]).count() as f64;
+    let per_second = changes * 60.0 / (frames - 1) as f64;
+    eprintln!(
+        "fast writer: {:.1} M cells/s over {elapsed:?}, {changes} corner changes in {frames} frames \
+         ({per_second:.1} a second at 60 Hz)",
+        rate / 1e6
+    );
+    assert!(per_second >= 25.0, "{per_second:.1} changes a second");
+}

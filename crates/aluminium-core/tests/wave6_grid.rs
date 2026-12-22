@@ -1,0 +1,1043 @@
+//! The cell grid core (W6-D, `WAVE6.md` §6) through the headless backend:
+//! the handle and its sender, the frame-paced patches, the key table, the
+//! selection, the published text and each default of §6.3 with its
+//! override.
+
+use aluminium_core::cells::{CellGridHandle, GridDimensions};
+use aluminium_core::headless::HeadlessUi;
+use aluminium_core::prelude::*;
+use aluminium_core::protocol::*;
+use std::cell::RefCell;
+use std::rc::Rc;
+
+const W: WindowId = WindowId(1);
+
+type Inputs = Rc<RefCell<Vec<CellInput>>>;
+
+/// A window with a grid above a default and a cancel button.
+struct G {
+    ui: HeadlessUi,
+    handle: CellGridHandle,
+    inputs: Inputs,
+    sizes: Rc<RefCell<Vec<GridDimensions>>>,
+    pressed: Signal<(u32, u32)>,
+}
+
+impl G {
+    /// `make` builds the grid from the one `CellGrid::new` gives, with an
+    /// `on_input` that records into `inputs`.
+    fn new(make: impl Fn(CellGrid) -> CellGrid + 'static) -> Self {
+        Self::with(true, make)
+    }
+
+    /// The same, read-only: no `on_input`.
+    fn read_only(make: impl Fn(CellGrid) -> CellGrid + 'static) -> Self {
+        Self::with(false, make)
+    }
+
+    fn with(input: bool, make: impl Fn(CellGrid) -> CellGrid + 'static) -> Self {
+        let handle = CellGridHandle::new();
+        let inputs: Inputs = Rc::default();
+        let sizes: Rc<RefCell<Vec<GridDimensions>>> = Rc::default();
+        let pressed = signal((0, 0));
+        let ui = {
+            let (handle, inputs, sizes) = (handle.clone(), inputs.clone(), sizes.clone());
+            HeadlessUi::new(
+                App::new().window(
+                    Window::new("t", move || {
+                        let mut grid = CellGrid::new(&handle).label("console");
+                        if input {
+                            let inputs = inputs.clone();
+                            grid = grid.on_input(move |i| inputs.borrow_mut().push(i));
+                        }
+                        let sizes = sizes.clone();
+                        grid = grid.on_resize(move |s| sizes.borrow_mut().push(s));
+                        Column::new()
+                            .child(make(grid))
+                            .child(
+                                Button::new("OK")
+                                    .role(ButtonRole::Default)
+                                    .on_click(move || pressed.update(|p| p.0 += 1)),
+                            )
+                            .child(
+                                Button::new("Cancel")
+                                    .role(ButtonRole::Cancel)
+                                    .on_click(move || pressed.update(|p| p.1 += 1)),
+                            )
+                            .into()
+                    })
+                    .size(640.0, 480.0),
+                ),
+            )
+        };
+        let mut g = G {
+            ui,
+            handle,
+            inputs,
+            sizes,
+            pressed,
+        };
+        g.settle();
+        g
+    }
+
+    fn id(&self) -> WidgetId {
+        self.ui.only(WidgetKind::CellGrid)
+    }
+
+    /// Run posted work and a few frames.
+    fn settle(&mut self) {
+        self.ui.flush();
+        for _ in 0..4 {
+            self.ui.advance_timers(16);
+        }
+        self.ui.flush();
+    }
+
+    fn write(&mut self, edit: impl FnOnce(&mut aluminium_core::cells::GridFrame<'_>)) {
+        self.handle.sender().update(edit);
+        self.settle();
+    }
+
+    /// The rows the backend shows, without trailing blanks.
+    fn rows(&self) -> Vec<String> {
+        self.ui
+            .grid(self.id())
+            .state
+            .viewport
+            .rows_text()
+            .iter()
+            .map(|r| r.trim_end().to_string())
+            .collect()
+    }
+
+    /// The revision the backend shows.
+    fn revision(&self) -> u64 {
+        self.ui.grid(self.id()).state.viewport.revision.unwrap_or(0)
+    }
+
+    fn inputs(&self) -> Vec<CellInput> {
+        std::mem::take(&mut *self.inputs.borrow_mut())
+    }
+
+    fn press(&mut self, key: Key, modifiers: Modifiers) {
+        let id = self.id();
+        if self.ui.focused() != Some(id) {
+            self.ui.focus(id);
+        }
+        // Written for the keyboard platform; headless swaps Control and
+        // Command when that differs from the host's, so swap them back.
+        let modifiers = self.ui.platform_modifiers(modifiers);
+        self.ui.press_key(W, key, modifiers);
+        self.settle();
+    }
+}
+
+#[test]
+fn a_mounted_grid_shows_what_a_sender_writes() {
+    let mut g = G::new(|grid| grid);
+    let id = g.id();
+    // The core sends the cell size and whether the grid takes input.
+    let grid = g.ui.grid(id);
+    assert!(grid.input);
+    assert!(grid
+        .metrics
+        .is_some_and(|m| m.width > 0.0 && m.height > 0.0));
+    let sender = g.handle.sender();
+    std::thread::spawn(move || {
+        sender.update(|f| {
+            f.put(0, 0, "hello", CellStyle::new());
+            f.put(1, 2, "world", CellStyle::new().foreground(Ansi::Red));
+        });
+    })
+    .join()
+    .unwrap();
+    g.settle();
+    let rows = g.rows();
+    assert_eq!(rows[0], "hello");
+    assert_eq!(rows[1], "  world");
+    // The published text reads the same, without waiting for a writer.
+    let text = g.ui.core().cell_text(id).expect("published");
+    assert!(
+        text.visible_text().starts_with("hello\n  world"),
+        "{:?}",
+        text.visible_text()
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+
+impl G {
+    fn viewport(&self) -> &aluminium_core::cells::patch::CellViewport {
+        &self.ui.grid(self.id()).state.viewport
+    }
+
+    fn metrics(&self) -> CellMetrics {
+        self.ui.grid(self.id()).metrics.expect("cell metrics sent")
+    }
+
+    /// The paint the backend has for the cell at (`row`, `column`).
+    fn paint_at(&self, row: u16, column: u16) -> CellPaint {
+        let v = self.viewport();
+        let id = v.cell(row, column).paint();
+        v.paints[&id]
+    }
+
+    /// Fill `lines` lines of output, one at a time, as a shell scrolls.
+    fn output(&mut self, lines: std::ops::Range<u32>) {
+        self.handle.sender().update(|f| {
+            let rows = f.size().rows;
+            for n in lines {
+                f.scroll(0..rows, 1);
+                f.put(rows - 1, 0, &format!("line {n}"), CellStyle::new());
+            }
+        });
+        self.settle();
+    }
+
+    /// Where the window shows cell (`row`, `column`): its centre.
+    fn at(&self, row: u16, column: u16) -> (f32, f32) {
+        let frame = self.ui.absolute_frame(self.id());
+        let m = self.metrics();
+        (
+            frame.x + (column as f32 + 0.5) * m.width,
+            frame.y + (row as f32 + 0.5) * m.height,
+        )
+    }
+
+    fn drag(&mut self, from: (u16, u16), to: (u16, u16), modifiers: Modifiers, clicks: u32) {
+        let (x0, y0) = self.at(from.0, from.1);
+        let (x1, y1) = self.at(to.0, to.1);
+        self.ui
+            .pointer_down_with(W, x0, y0, PointerButton::Primary, modifiers, clicks);
+        if from != to {
+            self.ui.pointer_move(W, x1, y1);
+        }
+        self.ui.pointer_up(W, x1, y1, PointerButton::Primary);
+        self.settle();
+    }
+
+    fn announcements(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.ui.chrome.announcements)
+            .into_iter()
+            .map(|(_, m)| m)
+            .collect()
+    }
+
+    fn platform(&self, platform: aluminium_core::theme::Platform) {
+        self.ui.core().set_keyboard_platform(platform);
+    }
+}
+
+use aluminium_core::theme::Platform;
+
+fn ctrl_shift() -> Modifiers {
+    Modifiers::CONTROL | Modifiers::SHIFT
+}
+
+// ---------------------------------------------------------------------------
+// §6.3: typing
+
+#[test]
+fn typing_is_on_with_an_input_handler_and_return_is_the_programs() {
+    let mut g = G::new(|grid| grid);
+    let id = g.id();
+    assert!(g.ui.grid(id).input);
+    g.ui.focus(id);
+    g.ui.type_cells(id, "ls");
+    g.press(Key::Enter, Modifiers::NONE);
+    g.press(Key::Escape, Modifiers::NONE);
+    assert_eq!(
+        g.inputs(),
+        [
+            CellInput::Focus(true),
+            CellInput::Text("ls".into()),
+            CellInput::Key {
+                key: Key::Enter,
+                modifiers: Modifiers::NONE
+            },
+            CellInput::Key {
+                key: Key::Escape,
+                modifiers: Modifiers::NONE
+            },
+        ]
+    );
+    // Return and Escape belonged to the program: no button fired.
+    assert_eq!(g.pressed.get(), (0, 0));
+}
+
+#[test]
+fn without_an_input_handler_a_grid_is_read_only_and_keys_reach_the_window() {
+    let mut g = G::read_only(|grid| grid);
+    let id = g.id();
+    assert!(!g.ui.grid(id).input);
+    g.press(Key::Enter, Modifiers::NONE);
+    g.press(Key::Escape, Modifiers::NONE);
+    // A key press on a focused read-only grid reaches the Default button.
+    assert_eq!(g.pressed.get(), (1, 1));
+    assert!(g.inputs().is_empty());
+}
+
+#[test]
+fn mode_overrides_whether_the_grid_types() {
+    // Read-only although it has an input handler.
+    let mut g = G::new(|grid| grid.mode(GridMode::ReadOnly));
+    let id = g.id();
+    assert!(!g.ui.grid(id).input);
+    g.press(Key::Enter, Modifiers::NONE);
+    assert_eq!(g.pressed.get(), (1, 0));
+    assert!(g.inputs().iter().all(|i| matches!(i, CellInput::Focus(_))));
+    // Interactive without one: it takes Return, which nothing hears.
+    let mut g = G::read_only(|grid| grid.mode(GridMode::Interactive));
+    assert!(g.ui.grid(g.id()).input);
+    g.press(Key::Enter, Modifiers::NONE);
+    assert_eq!(g.pressed.get(), (0, 0));
+}
+
+// ---------------------------------------------------------------------------
+// §6.3: size
+
+#[test]
+fn a_grid_fits_whole_cells_and_reports_them() {
+    let mut g = G::new(|grid| grid);
+    let id = g.id();
+    let frame = g.ui.widget(id).frame;
+    let m = g.metrics();
+    let fit = GridDimensions {
+        columns: (frame.width / m.width).floor() as u16,
+        rows: (frame.height / m.height).floor() as u16,
+    };
+    assert_eq!(g.handle.size(), fit);
+    assert_eq!(g.sizes.borrow().last(), Some(&fit));
+    // The viewport has one more row, for scrolling by pixels.
+    assert_eq!(g.viewport().size, (fit.columns, fit.rows + 1));
+    // A smaller window has fewer cells.
+    g.ui.resize(W, 400.0, 300.0);
+    g.settle();
+    let now = g.handle.size();
+    assert!(now.columns < fit.columns && now.rows < fit.rows, "{now:?}");
+    assert_eq!(g.sizes.borrow().last(), Some(&now));
+}
+
+#[test]
+fn a_fixed_size_is_the_widgets_natural_size_and_is_not_reported() {
+    let mut g = G::new(|grid| {
+        grid.size(GridSize::Fixed {
+            columns: 40,
+            rows: 10,
+        })
+    });
+    let id = g.id();
+    let m = g.metrics();
+    assert_eq!(
+        g.handle.size(),
+        GridDimensions {
+            columns: 40,
+            rows: 10
+        }
+    );
+    let frame = g.ui.widget(id).frame;
+    assert!((frame.width - 40.0 * m.width).abs() < 1.0, "{frame:?}");
+    assert!((frame.height - 10.0 * m.height).abs() < 1.0, "{frame:?}");
+    g.ui.resize(W, 900.0, 700.0);
+    g.settle();
+    assert_eq!(
+        g.handle.size(),
+        GridDimensions {
+            columns: 40,
+            rows: 10
+        }
+    );
+    assert!(g.sizes.borrow().is_empty(), "{:?}", g.sizes.borrow());
+}
+
+// ---------------------------------------------------------------------------
+// §6.3: font and line height
+
+#[test]
+fn the_font_is_the_body_size_unless_set() {
+    let g = G::new(|grid| grid);
+    let body = g.metrics();
+    let size = body.font_size * 2.0;
+    let g = G::new(move |grid| grid.font_size(size));
+    let big = g.metrics();
+    assert_eq!(big.font_size, body.font_size * 2.0);
+    assert!(big.width > body.width && big.height > body.height);
+    // Only monospaced families: System is refused, and Mono kept.
+    let g = G::new(|grid| grid.font(FontFamily::System));
+    assert_eq!(g.metrics(), body);
+}
+
+#[test]
+fn line_height_is_the_fonts_own_unless_set() {
+    let g = G::new(|grid| grid);
+    let natural = g.metrics();
+    let g = G::new(|grid| grid.line_height(1.5));
+    let tall = g.metrics();
+    assert!(tall.height > natural.height, "{tall:?} {natural:?}");
+    assert_eq!(tall.width, natural.width);
+}
+
+// ---------------------------------------------------------------------------
+// §6.3: colours and contrast
+
+#[test]
+fn colours_are_the_themes_unless_a_palette_is_given() {
+    let mut g = G::new(|grid| grid);
+    g.write(|f| {
+        f.put(0, 0, "red", CellStyle::new().foreground(Ansi::Red));
+    });
+    let themed = g.paint_at(0, 0).foreground;
+    // The default text and the red are the theme's, and differ.
+    assert_ne!(themed, g.paint_at(0, 5).foreground);
+    let mut palette = [Rgba::rgb(0, 0, 0); 16];
+    palette[1] = Rgba::rgb(1, 2, 3);
+    let mut g = G::new(move |grid| grid.palette(TerminalPalette(palette)));
+    g.write(|f| {
+        f.put(0, 0, "red", CellStyle::new().foreground(Ansi::Red));
+    });
+    assert_eq!(
+        g.paint_at(0, 0).foreground,
+        ColorValue::Rgba(Rgba::rgb(1, 2, 3))
+    );
+    assert_ne!(g.paint_at(0, 0).foreground, themed);
+}
+
+#[test]
+fn colours_are_shown_as_given_unless_a_minimum_contrast_is_set() {
+    let pale = Rgba::rgb(250, 250, 250);
+    let mut g = G::new(|grid| grid);
+    g.write(|f| {
+        f.put(0, 0, "pale", CellStyle::new().foreground(pale));
+    });
+    assert_eq!(g.paint_at(0, 0).foreground, ColorValue::Rgba(pale));
+    let mut g = G::new(|grid| grid.minimum_contrast(MinimumContrast::AtLeast(4.5)));
+    g.write(|f| {
+        f.put(0, 0, "pale", CellStyle::new().foreground(pale));
+    });
+    assert_ne!(g.paint_at(0, 0).foreground, ColorValue::Rgba(pale));
+}
+
+#[test]
+fn a_theme_change_resends_the_paints_and_no_text() {
+    let mut g = G::new(|grid| grid);
+    g.write(|f| {
+        f.put(0, 0, "text", CellStyle::new().foreground(Ansi::Blue));
+    });
+    let before = g.viewport().clone();
+    let light = g.paint_at(0, 0);
+    g.ui.set_appearance(Appearance::Dark);
+    g.settle();
+    let after = g.viewport().clone();
+    assert_ne!(g.paint_at(0, 0), light, "the blue is solved for dark");
+    assert_eq!(after.cells, before.cells, "the same cells, by paint id");
+    assert_eq!(after.rows_text(), before.rows_text());
+}
+
+// ---------------------------------------------------------------------------
+// §6.3: history
+
+#[test]
+fn the_history_keeps_ten_thousand_lines_unless_set() {
+    let mut g = G::new(|grid| grid);
+    let rows = g.handle.size().rows as u64;
+    g.output(0..200);
+    let text = g.handle.text();
+    assert_eq!(text.first_line(), 0, "all 200 kept");
+    assert_eq!(text.screen_line(), 200);
+    let mut g = G::new(|grid| grid.history(History::Lines(50)));
+    g.output(0..200);
+    let text = g.handle.text();
+    assert_eq!(text.screen_line() - text.first_line(), 50);
+    let mut g = G::new(|grid| grid.history(History::None));
+    g.output(0..200);
+    let text = g.handle.text();
+    assert_eq!(text.first_line(), text.screen_line());
+    assert_eq!(text.end_line() - text.screen_line(), rows);
+}
+
+// ---------------------------------------------------------------------------
+// §6.3: following output, and typing while scrolled up
+
+#[test]
+fn new_output_leaves_a_scrolled_up_view_unless_follow_says_otherwise() {
+    for (follow, stays) in [(None, true), (Some(Follow::Always), false)] {
+        let mut g = G::new(move |grid| match follow {
+            Some(f) => grid.follow(f),
+            None => grid,
+        });
+        let id = g.id();
+        g.output(0..100);
+        g.ui.scroll_cells(id, 10.0);
+        g.settle();
+        assert_eq!(g.viewport().top_line, 10);
+        g.output(100..110);
+        let top = g.viewport().top_line;
+        if stays {
+            assert_eq!(top, 10, "{follow:?}");
+        } else {
+            assert_eq!(top, g.handle.text().screen_line(), "{follow:?}");
+        }
+    }
+    // At the end, the view follows output by default, and not with Never.
+    let mut g = G::new(|grid| grid);
+    g.output(0..100);
+    assert_eq!(g.viewport().top_line, 100);
+    let mut g = G::new(|grid| grid.follow(Follow::Never));
+    g.output(0..100);
+    assert_eq!(g.viewport().top_line, 0);
+}
+
+#[test]
+fn typing_while_scrolled_up_returns_to_the_end_unless_turned_off() {
+    for back in [true, false] {
+        let mut g = G::new(move |grid| grid.scroll_on_input(back));
+        let id = g.id();
+        g.output(0..100);
+        g.ui.focus(id);
+        g.ui.scroll_cells(id, 5.0);
+        g.settle();
+        g.ui.type_cells(id, "x");
+        g.settle();
+        let top = g.viewport().top_line;
+        assert_eq!(top == 100, back, "scroll_on_input({back}): top {top}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// §6.3: cursor
+
+#[test]
+fn the_cursor_blinks_at_the_platform_rate_unless_set_and_is_steady_without_focus() {
+    let cursor = |g: &G| g.viewport().cursor.expect("cursor shown");
+    let mut g = G::new(|grid| grid);
+    let id = g.id();
+    g.write(|f| f.cursor(Some(CellCursor::new(2, 3))));
+    assert_eq!((cursor(&g).row, cursor(&g).column), (2, 3));
+    assert!(!cursor(&g).blink, "unfocused: steady");
+    g.ui.focus(id);
+    g.settle();
+    assert!(cursor(&g).blink, "focused: blinks");
+    // Reduced motion steadies it.
+    let mut env = Environment::default();
+    env.reduce_motion = true;
+    g.ui.set_environment(env);
+    g.settle();
+    assert!(!cursor(&g).blink, "reduced motion");
+    // `Always` blinks even then; `Never` never does.
+    let mut g = G::new(|grid| grid.cursor_blink(CursorBlink::Always));
+    let id = g.id();
+    g.ui.set_environment(env);
+    g.write(|f| f.cursor(Some(CellCursor::new(0, 0))));
+    g.ui.focus(id);
+    g.settle();
+    assert!(cursor(&g).blink);
+    let mut g = G::new(|grid| grid.cursor_blink(CursorBlink::Never));
+    let id = g.id();
+    g.write(|f| f.cursor(Some(CellCursor::new(0, 0))));
+    g.ui.focus(id);
+    g.settle();
+    assert!(!cursor(&g).blink);
+}
+
+// ---------------------------------------------------------------------------
+// §6.3: pointer and selection
+
+#[test]
+fn dragging_selects_unless_the_program_takes_the_mouse() {
+    let mut g = G::new(|grid| grid);
+    g.write(|f| {
+        f.put(0, 0, "hello world", CellStyle::new());
+    });
+    g.drag((0, 0), (0, 4), Modifiers::NONE, 1);
+    assert_eq!(g.handle.selected_text().as_deref(), Some("hello"));
+    assert_eq!(g.viewport().selection, [CellSpan::new(0, 0, 5)]);
+    // A click without a drag clears it.
+    g.drag((0, 2), (0, 2), Modifiers::NONE, 1);
+    assert_eq!(g.handle.selected_text(), None);
+    assert!(g.viewport().selection.is_empty());
+
+    let mode = signal(CellMouse::Report);
+    let mut g = G::new(move |grid| grid.mouse(mode));
+    g.write(|f| {
+        f.put(0, 0, "hello world", CellStyle::new());
+    });
+    g.inputs();
+    g.drag((0, 0), (0, 4), Modifiers::NONE, 1);
+    let actions: Vec<_> = g
+        .inputs()
+        .into_iter()
+        .filter_map(|i| match i {
+            CellInput::Pointer(p) => Some((p.action, p.row, p.column)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        actions,
+        [
+            (CellPointerAction::Press(PointerButton::Primary), 0, 0),
+            (
+                CellPointerAction::Move {
+                    held: Some(PointerButton::Primary)
+                },
+                0,
+                4
+            ),
+            (CellPointerAction::Release(PointerButton::Primary), 0, 4),
+        ]
+    );
+    assert_eq!(g.handle.selected_text(), None);
+    // Shift-drag still selects.
+    g.drag((0, 6), (0, 10), Modifiers::SHIFT, 1);
+    assert_eq!(g.handle.selected_text().as_deref(), Some("world"));
+    // The signal turns reporting off again.
+    mode.set(CellMouse::Select);
+    g.drag((0, 0), (0, 4), Modifiers::NONE, 1);
+    assert_eq!(g.handle.selected_text().as_deref(), Some("hello"));
+}
+
+#[test]
+fn double_and_triple_clicks_and_alt_drag_select_words_lines_and_blocks() {
+    let mut g = G::new(|grid| grid);
+    g.write(|f| {
+        f.put(0, 0, "cargo test --release", CellStyle::new());
+        f.put(1, 0, "abcdef", CellStyle::new());
+        f.put(2, 0, "ghijkl", CellStyle::new());
+    });
+    g.drag((0, 7), (0, 7), Modifiers::NONE, 2);
+    assert_eq!(g.handle.selected_text().as_deref(), Some("test"));
+    g.drag((0, 7), (0, 7), Modifiers::NONE, 3);
+    assert_eq!(
+        g.handle.selected_text().as_deref(),
+        Some("cargo test --release")
+    );
+    g.drag((1, 1), (2, 3), Modifiers::ALT, 1);
+    assert_eq!(g.handle.selected_text().as_deref(), Some("bcd\nhij"));
+    // Other separators make other words.
+    let mut g = G::new(|grid| grid.word_separators(" -"));
+    g.write(|f| {
+        f.put(0, 0, "a.b.c --x", CellStyle::new());
+    });
+    g.drag((0, 2), (0, 2), Modifiers::NONE, 2);
+    assert_eq!(g.handle.selected_text().as_deref(), Some("a.b.c"));
+}
+
+#[test]
+fn selection_can_be_turned_off() {
+    let mut g = G::new(|grid| grid.selectable(false));
+    g.write(|f| {
+        f.put(0, 0, "hello", CellStyle::new());
+    });
+    g.drag((0, 0), (0, 4), Modifiers::NONE, 1);
+    assert_eq!(g.handle.selected_text(), None);
+}
+
+#[test]
+fn writing_over_the_selection_clears_it_and_output_elsewhere_keeps_it() {
+    let mut g = G::new(|grid| grid);
+    g.write(|f| {
+        f.put(0, 0, "hello world", CellStyle::new());
+    });
+    g.drag((0, 0), (0, 4), Modifiers::NONE, 1);
+    g.write(|f| {
+        f.put(3, 0, "elsewhere", CellStyle::new());
+        f.put(0, 6, "WORLD", CellStyle::new());
+    });
+    assert_eq!(g.handle.selected_text().as_deref(), Some("hello"));
+    // It stays on its text as output scrolls it into the history.
+    g.output(0..3);
+    assert_eq!(g.handle.selected_text().as_deref(), Some("hello"));
+    assert_eq!(g.viewport().top_line, 3);
+    g.ui.scroll_cells(g.id(), 0.0);
+    g.settle();
+    assert_eq!(g.viewport().selection, [CellSpan::new(0, 0, 5)]);
+    // Writing over selected cells clears it.
+    g.write(|f| {
+        f.put(1, 0, "abcdef", CellStyle::new());
+    });
+    g.drag((4, 0), (4, 5), Modifiers::NONE, 1);
+    assert_eq!(g.handle.selected_text().as_deref(), Some("abcdef"));
+    g.write(|f| {
+        f.put(1, 2, "X", CellStyle::new());
+    });
+    assert_eq!(g.handle.selected_text(), None);
+}
+
+// ---------------------------------------------------------------------------
+// §6.3: copying
+
+#[test]
+fn copying_trims_blanks_and_joins_wrapped_lines_and_copy_on_select_is_off() {
+    let mut g = G::new(|grid| grid);
+    let columns = g.handle.size().columns;
+    g.write(|f| {
+        f.put(0, 0, &"a".repeat(columns as usize), CellStyle::new())
+            .wrapped(true);
+        f.put(1, 0, "bc   ", CellStyle::new());
+        f.put(2, 0, "end", CellStyle::new());
+    });
+    g.drag((0, 0), (2, 2), Modifiers::NONE, 1);
+    let expected = format!("{}bc\nend", "a".repeat(columns as usize));
+    assert_eq!(g.handle.selected_text().as_deref(), Some(expected.as_str()));
+    assert_eq!(g.ui.chrome.clipboard, None, "not copied by selecting");
+    assert!(g.handle.copy());
+    // Sent with the next batch.
+    g.settle();
+    assert_eq!(g.ui.chrome.clipboard.as_deref(), Some(expected.as_str()));
+
+    let mut g = G::new(|grid| grid.copy_on_select(true));
+    g.write(|f| {
+        f.put(0, 0, "hello", CellStyle::new());
+    });
+    g.drag((0, 0), (0, 4), Modifiers::NONE, 1);
+    assert_eq!(g.ui.chrome.clipboard.as_deref(), Some("hello"));
+}
+
+#[test]
+fn ctrl_c_copies_a_selection_off_macos_unless_copy_key_says_otherwise() {
+    let ctrl_c = (Key::Character('c'), Modifiers::CONTROL);
+    let mut g = G::new(|grid| grid);
+    g.platform(Platform::Linux);
+    g.write(|f| {
+        f.put(0, 0, "hello", CellStyle::new());
+    });
+    // No selection: the program gets it.
+    g.press(ctrl_c.0, ctrl_c.1);
+    assert!(g.inputs().contains(&CellInput::Key {
+        key: ctrl_c.0,
+        modifiers: ctrl_c.1
+    }));
+    g.drag((0, 0), (0, 4), Modifiers::NONE, 1);
+    g.press(ctrl_c.0, ctrl_c.1);
+    assert_eq!(g.ui.chrome.clipboard.as_deref(), Some("hello"));
+    assert_eq!(g.handle.selected_text(), None, "copied and cleared");
+    assert!(!g
+        .inputs()
+        .iter()
+        .any(|i| matches!(i, CellInput::Key { .. })));
+
+    let mut g = G::new(|grid| grid.copy_key(CopyKey::CtrlShiftOnly));
+    g.platform(Platform::Linux);
+    g.write(|f| {
+        f.put(0, 0, "hello", CellStyle::new());
+    });
+    g.drag((0, 0), (0, 4), Modifiers::NONE, 1);
+    g.press(ctrl_c.0, ctrl_c.1);
+    assert_eq!(g.ui.chrome.clipboard, None);
+    assert!(g.inputs().contains(&CellInput::Key {
+        key: ctrl_c.0,
+        modifiers: ctrl_c.1
+    }));
+    g.press(Key::Character('c'), ctrl_shift());
+    assert_eq!(g.ui.chrome.clipboard.as_deref(), Some("hello"));
+}
+
+// ---------------------------------------------------------------------------
+// §6.3: Option, Tab, context menu
+
+#[test]
+fn option_types_characters_unless_it_is_meta() {
+    let g = G::new(|grid| grid);
+    assert!(!g.ui.grid(g.id()).option_as_meta);
+    let g = G::new(|grid| grid.option_key(OptionKey::Meta));
+    assert!(g.ui.grid(g.id()).option_as_meta);
+}
+
+#[test]
+fn tab_goes_to_the_program_unless_it_moves_focus_and_ctrl_tab_always_leaves() {
+    let tab = CellInput::Key {
+        key: Key::Tab,
+        modifiers: Modifiers::NONE,
+    };
+    let mut g = G::new(|grid| grid);
+    let id = g.id();
+    g.press(Key::Tab, Modifiers::NONE);
+    assert!(g.inputs().contains(&tab));
+    assert_eq!(g.ui.focused(), Some(id));
+    // Ctrl-Tab leaves the grid: the program never hears it.
+    g.press(Key::Tab, Modifiers::CONTROL);
+    assert!(!g
+        .inputs()
+        .iter()
+        .any(|i| matches!(i, CellInput::Key { .. })));
+    assert!(!g.ui.core().key_consumed());
+
+    let mut g = G::new(|grid| grid.tab_key(TabKey::MovesFocus));
+    g.press(Key::Tab, Modifiers::NONE);
+    assert!(!g.inputs().contains(&tab));
+    assert!(!g.ui.core().key_consumed());
+}
+
+#[test]
+fn the_context_menu_is_copy_paste_select_all_clear_unless_replaced_or_removed() {
+    let mut g = G::new(|grid| grid);
+    let id = g.id();
+    g.write(|f| {
+        f.put(0, 0, "hello", CellStyle::new());
+    });
+    assert!(g.ui.request_context_menu(id, 5.0, 5.0));
+    for item in ["Copy", "Paste", "Select All", "Clear"] {
+        assert!(g.ui.context_menu_item(&[item]).is_some(), "{item}");
+    }
+    g.ui.choose_context_menu_item(&["Select All"]).unwrap();
+    g.settle();
+    assert!(g
+        .handle
+        .selected_text()
+        .is_some_and(|t| t.starts_with("hello")));
+    assert!(g.ui.request_context_menu(id, 5.0, 5.0));
+    g.ui.choose_context_menu_item(&["Clear"]).unwrap();
+    g.settle();
+    assert_eq!(g.rows()[0], "");
+
+    let mut g =
+        G::new(|grid| grid.context_menu(|| Menu::new("").item(MenuItem::new("Mine", || {}))));
+    assert!(g.ui.request_context_menu(g.id(), 5.0, 5.0));
+    assert!(g.ui.context_menu_item(&["Mine"]).is_some());
+    assert!(g.ui.context_menu_item(&["Copy"]).is_none());
+    let mut g = G::new(|grid| grid.no_context_menu());
+    assert!(!g.ui.request_context_menu(g.id(), 5.0, 5.0));
+}
+
+// ---------------------------------------------------------------------------
+// §6.3: announcements
+
+#[test]
+fn new_output_is_announced_five_lines_a_second_unless_turned_off() {
+    let mut g = G::new(|grid| grid);
+    g.announcements();
+    g.write(|f| {
+        f.put(0, 0, "Build finished", CellStyle::new());
+    });
+    assert_eq!(g.announcements(), ["Build finished"]);
+    g.write(|f| {
+        for row in 1..9 {
+            f.put(row, 0, &format!("line {row}"), CellStyle::new());
+        }
+    });
+    // The rest of this second's five, then a count of the others.
+    assert_eq!(g.announcements(), ["line 1\nline 2\nline 3\nline 4"]);
+    std::thread::sleep(std::time::Duration::from_millis(1_050));
+    g.write(|f| {
+        f.put(10, 0, "next", CellStyle::new());
+    });
+    assert_eq!(g.announcements(), ["and 4 more lines\nnext"]);
+
+    let mut g = G::new(|grid| grid.announce(Announce::Off));
+    g.announcements();
+    g.write(|f| {
+        f.put(0, 0, "quiet", CellStyle::new());
+    });
+    assert!(g.announcements().is_empty());
+}
+
+#[test]
+fn an_echo_is_not_announced() {
+    let mut g = G::new(|grid| grid);
+    let id = g.id();
+    g.announcements();
+    // The app says so.
+    g.write(|f| {
+        f.put(0, 0, "$ ls", CellStyle::new());
+        f.echo();
+    });
+    assert!(g.announcements().is_empty());
+    // The grid guesses: what was just typed, at the cursor.
+    g.ui.focus(id);
+    g.ui.type_cells(id, "pwd");
+    g.write(|f| {
+        f.put(1, 0, "$ pwd", CellStyle::new());
+        f.cursor(Some(CellCursor::new(1, 5)));
+    });
+    assert!(g.announcements().is_empty());
+    g.write(|f| {
+        f.put(2, 0, "/home", CellStyle::new());
+        f.cursor(Some(CellCursor::new(3, 0)));
+    });
+    assert_eq!(g.announcements(), ["/home"]);
+}
+
+// ---------------------------------------------------------------------------
+// §6.4: clipboard, history keys, pass-through
+
+#[test]
+fn paste_asks_the_backend_and_hands_the_text_to_the_program() {
+    for platform in [Platform::MacOS, Platform::Linux] {
+        let mut g = G::new(|grid| grid);
+        g.platform(platform);
+        g.ui.chrome.clipboard = Some("echo hi".into());
+        let paste = match platform {
+            Platform::MacOS => (Key::Character('v'), Modifiers::META),
+            _ => (Key::Character('v'), ctrl_shift()),
+        };
+        g.press(paste.0, paste.1);
+        assert!(
+            g.inputs().contains(&CellInput::Paste("echo hi".into())),
+            "{platform:?}"
+        );
+    }
+    // A read-only grid does not paste.
+    let mut g = G::read_only(|grid| grid);
+    g.platform(Platform::Linux);
+    g.ui.chrome.clipboard = Some("echo hi".into());
+    g.press(Key::Character('v'), ctrl_shift());
+    assert!(g.ui.grid(g.id()).sent.is_empty());
+}
+
+#[test]
+fn select_all_and_copy_work_from_the_keyboard() {
+    for platform in [Platform::MacOS, Platform::Linux] {
+        let mut g = G::new(|grid| grid);
+        g.platform(platform);
+        g.write(|f| {
+            f.put(0, 0, "one", CellStyle::new());
+            f.put(1, 0, "two", CellStyle::new());
+        });
+        let (all, copy) = match platform {
+            Platform::MacOS => (
+                (Key::Character('a'), Modifiers::META),
+                (Key::Character('c'), Modifiers::META),
+            ),
+            _ => (
+                (Key::Character('a'), ctrl_shift()),
+                (Key::Character('c'), ctrl_shift()),
+            ),
+        };
+        g.press(all.0, all.1);
+        g.press(copy.0, copy.1);
+        let copied = g.ui.chrome.clipboard.clone().unwrap_or_default();
+        assert!(copied.starts_with("one\ntwo"), "{platform:?}: {copied:?}");
+    }
+}
+
+#[test]
+fn shift_page_keys_scroll_the_history_and_plain_ones_only_when_read_only() {
+    let mut g = G::new(|grid| grid);
+    g.output(0..100);
+    g.press(Key::PageUp, Modifiers::SHIFT);
+    let rows = g.handle.size().rows as u64;
+    assert_eq!(g.viewport().top_line, 100 - rows);
+    g.press(Key::End, Modifiers::SHIFT);
+    assert_eq!(g.viewport().top_line, 100);
+    // Plain Page Up is the program's.
+    g.press(Key::PageUp, Modifiers::NONE);
+    assert_eq!(g.viewport().top_line, 100);
+    assert!(g.inputs().contains(&CellInput::Key {
+        key: Key::PageUp,
+        modifiers: Modifiers::NONE
+    }));
+    // Read-only, it scrolls.
+    let mut g = G::read_only(|grid| grid);
+    g.output(0..100);
+    g.press(Key::PageUp, Modifiers::NONE);
+    assert_eq!(g.viewport().top_line, 100 - rows);
+    g.press(Key::Home, Modifiers::NONE);
+    assert_eq!(g.viewport().top_line, 0);
+}
+
+#[test]
+fn pass_through_shortcuts_go_to_the_window_before_the_clipboard() {
+    let paste = Shortcut::new(Key::Character('v'), ctrl_shift());
+    let mut g = G::new(move |grid| grid.pass_through([paste]));
+    g.platform(Platform::Linux);
+    g.ui.chrome.clipboard = Some("x".into());
+    g.press(Key::Character('v'), ctrl_shift());
+    assert!(!g.ui.core().key_consumed());
+    assert!(g.ui.grid(g.id()).sent.is_empty(), "no paste asked for");
+}
+
+// ---------------------------------------------------------------------------
+// Assistive technology
+
+#[test]
+fn a_client_selects_through_the_core_and_reads_the_published_text() {
+    let mut g = G::new(|grid| grid);
+    let id = g.id();
+    g.write(|f| {
+        f.put(0, 0, "alpha beta", CellStyle::new());
+        f.cursor(Some(CellCursor::new(0, 10)));
+    });
+    let text = g.ui.core().cell_text(id).unwrap();
+    assert_eq!(text.caret, Some(TextPoint::new(0, 10)));
+    g.ui.deliver(Event::CellSelectRequested {
+        id,
+        start: TextPoint::new(0, 6),
+        end: TextPoint::new(0, 10),
+    });
+    g.settle();
+    assert_eq!(g.handle.selected_text().as_deref(), Some("beta"));
+    assert_eq!(g.viewport().selection, [CellSpan::new(0, 6, 4)]);
+    let text = g.ui.core().cell_text(id).unwrap();
+    assert_eq!(
+        text.selection,
+        Some((TextPoint::new(0, 6), TextPoint::new(0, 10)))
+    );
+}
+
+#[test]
+fn the_published_text_never_waits_for_a_writer() {
+    let mut g = G::new(|grid| grid);
+    let id = g.id();
+    g.write(|f| {
+        f.put(0, 0, "ready", CellStyle::new());
+    });
+    let sender = g.handle.sender();
+    let (locked, release) = (
+        std::sync::mpsc::channel::<()>(),
+        std::sync::mpsc::channel::<()>(),
+    );
+    let (tell, wait) = (locked.0, release.1);
+    let writer = std::thread::spawn(move || {
+        sender.update(|f| {
+            f.put(1, 0, "busy", CellStyle::new());
+            tell.send(()).unwrap();
+            wait.recv().unwrap();
+        });
+    });
+    locked.1.recv().unwrap();
+    let started = std::time::Instant::now();
+    let text = g.ui.core().cell_text(id).unwrap();
+    // A frame while the writer holds the lock: the UI does not wait.
+    g.ui.advance_timers(16);
+    g.ui.flush();
+    assert!(started.elapsed() < std::time::Duration::from_millis(20));
+    assert!(text.visible_text().starts_with("ready"));
+    release.0.send(()).unwrap();
+    writer.join().unwrap();
+    g.settle();
+    assert_eq!(g.rows()[1], "busy");
+}
+
+// ---------------------------------------------------------------------------
+// The fallback
+
+#[test]
+fn without_the_capability_a_grid_is_monospaced_labels_in_a_scroll_view() {
+    let mut caps = aluminium_core::headless::headless_capabilities();
+    caps.cell_grid = false;
+    let handle = CellGridHandle::new();
+    let mut ui = {
+        let handle = handle.clone();
+        HeadlessUi::with_capabilities(
+            App::new().window(Window::new("t", move || {
+                CellGrid::new(&handle).on_input(|_| {}).into()
+            })),
+            caps,
+        )
+    };
+    ui.flush();
+    handle.sender().update(|f| {
+        f.put(0, 0, "fallback", CellStyle::new().foreground(Ansi::Red));
+        f.put(1, 0, "text", CellStyle::new());
+    });
+    ui.flush();
+    for _ in 0..3 {
+        ui.advance_timers(16);
+    }
+    ui.flush();
+    assert!(ui.has_text("fallback"), "{:?}", ui.texts());
+    assert!(ui.has_text("text"));
+    assert!(ui.widgets.values().all(|w| w.kind != WidgetKind::CellGrid));
+    ui.only(WidgetKind::Scroll);
+}

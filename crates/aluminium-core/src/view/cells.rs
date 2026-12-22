@@ -61,16 +61,10 @@ impl CellGrid {
         let native = super::chrome::supports(|c| c.cell_grid, "cell_grid", "a cell grid");
         let mut el = Box::new(Element::new(ElementKind::CellGrid));
         el.interaction.focus_handle = Some(handle.0.focus.clone());
-        let mac = crate::runtime::with_current_host(|host, _, _| host.platform())
-            .unwrap_or_else(crate::theme::Platform::current)
-            == crate::theme::Platform::MacOS;
         CellGrid {
             el,
             handle: handle.clone(),
-            config: Config {
-                mac,
-                ..Config::default()
-            },
+            config: Config::default(),
             native,
         }
     }

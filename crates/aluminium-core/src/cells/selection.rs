@@ -171,6 +171,11 @@ impl Selection {
                 }
             }
         }
+        // Blank lines at the end (a Select All of a short session) are
+        // not copied.
+        while out.ends_with('\n') {
+            out.pop();
+        }
         out
     }
 

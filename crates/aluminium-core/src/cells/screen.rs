@@ -747,9 +747,10 @@ impl Screen {
         }
     }
 
-    /// Change the size. Rows lost go from the top into the history; rows
-    /// gained are blank, at the bottom. Columns are cut or padded on the
-    /// right. The cursor moves with its row and stays inside.
+    /// Change the size. Rows lost are first the blank ones at the bottom,
+    /// below the cursor, then rows from the top, which go into the history;
+    /// rows gained are blank, at the bottom. Columns are cut or padded on
+    /// the right. The cursor moves with its row and stays inside.
     pub fn resize(&mut self, columns: u16, rows: u16) {
         if (columns, rows) == self.size() {
             return;
@@ -757,7 +758,20 @@ impl Screen {
         let have = self.rows.len() as u16;
         let mut dropped = 0u16;
         if rows < have {
-            dropped = have - rows;
+            // Blank rows below the cursor go first, as a terminal does: a
+            // shell's empty screen loses nothing to the history.
+            let keep = self.cursor.map_or(0, |c| c.row + 1);
+            let mut excess = have - rows;
+            while excess > 0
+                && self.rows.len() as u16 > keep
+                && self.rows.last().is_some_and(|l| {
+                    l.cells().iter().all(|c| c.code == 0 && c.style == 0) && !l.wrapped
+                })
+            {
+                self.rows.pop();
+                excess -= 1;
+            }
+            dropped = excess;
             let removed: Vec<Line> = self.rows.drain(..dropped as usize).collect();
             for line in removed {
                 self.push_history(line);
@@ -1075,6 +1089,35 @@ mod tests {
         assert_eq!(text(&s), ["A", "B"]);
         assert_eq!(s.line(0).unwrap().text(), "b");
         assert_eq!(s.cursor().map(|c| (c.row, c.column)), Some((1, 1)));
+    }
+
+    /// A grid fitted to its frame shrinks its first screen: blank rows
+    /// below the cursor go, and nothing goes to the history (found by the
+    /// grid tests: each session started two lines into its history).
+    #[test]
+    fn resize_drops_blank_rows_below_the_cursor_first() {
+        let mut s = Screen::new(4, 6, 10);
+        s.put(0, 0, "$", &CellStyle::new());
+        s.set_cursor(Some(CellCursor::new(1, 0)));
+        s.resize(4, 3);
+        assert_eq!(s.history_len(), 0);
+        assert_eq!(text(&s), ["$", "", ""]);
+        assert_eq!(s.cursor().map(|c| c.row), Some(1));
+        // A blank row with a background is not blank: it stops them.
+        let mut s = Screen::new(4, 6, 10);
+        s.put(0, 0, "$", &CellStyle::new());
+        s.set_cursor(Some(CellCursor::new(1, 0)));
+        s.clear_styled(4, 0, 4, 1);
+        s.resize(4, 3);
+        assert_eq!(s.history_len(), 2, "row 5 went, then two from the top");
+        assert_eq!(s.line(0).unwrap().text(), "$");
+        // Then rows from the top, as before.
+        let mut s = Screen::new(4, 6, 10);
+        s.put(0, 0, "$", &CellStyle::new());
+        s.set_cursor(Some(CellCursor::new(4, 0)));
+        s.resize(4, 3);
+        assert_eq!(s.history_len(), 2);
+        assert_eq!(s.cursor().map(|c| c.row), Some(2));
     }
 
     #[test]
