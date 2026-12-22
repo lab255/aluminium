@@ -45,6 +45,10 @@ pub const TESTS: &[(&str, fn())] = &[
         a_hidden_labelled_shape_is_not_an_element,
     ),
     (
+        "primitives::a_number_input_takes_an_empty_or_nan_range_without_panicking",
+        a_number_input_takes_an_empty_or_nan_range_without_panicking,
+    ),
+    (
         "primitives::opacity_applies_to_the_view",
         opacity_applies_to_the_view,
     ),
@@ -446,4 +450,34 @@ fn a_border_follows_unequal_corners() {
     );
     // Straight edges still have it.
     assert!(red_at(1.0, height / 2.0), "no border on the left edge");
+}
+
+/// A number input's range as a client may send it, empty or NaN (the
+/// core's own `NumberInput::new` never does), does not panic the backend:
+/// the stepper holds a value between `max` then `min`, as headless does.
+fn a_number_input_takes_an_empty_or_nan_range_without_panicking() {
+    use aluminium_core::protocol::{Mutation, Prop};
+    let mut driver = driver(App::new().window(Window::new("Numbers", || {
+        Column::new()
+            .child(NumberInput::new(0.0, 10.0).bind(signal(3.0)))
+            .into()
+    })));
+    let input = only_kind(&driver, WidgetKind::NumberInput)[0];
+    for (min, max) in [(5.0, -3.0), (f64::NAN, 2.0), (1.0, f64::NAN)] {
+        driver.apply(vec![
+            Mutation::SetProp {
+                id: input,
+                prop: Prop::Range { min, max },
+            },
+            Mutation::SetProp {
+                id: input,
+                prop: Prop::Value(7.0),
+            },
+        ]);
+        let value = driver
+            .snapshot(input)
+            .and_then(|s| s.value)
+            .expect("a value");
+        assert!(!value.is_nan(), "({min}, {max}): {value}");
+    }
 }

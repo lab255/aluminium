@@ -1992,8 +1992,11 @@ impl BackendTestDriver for MacosTestDriver {
                 } else {
                     -stepper.increment()
                 };
-                let next =
-                    (stepper.doubleValue() + delta).clamp(stepper.minValue(), stepper.maxValue());
+                let next = aluminium_core::protocol::clamp_to_range(
+                    stepper.doubleValue() + delta,
+                    stepper.minValue(),
+                    stepper.maxValue(),
+                );
                 stepper.setDoubleValue(next);
                 // SAFETY: as for `SetValue`.
                 unsafe { stepper.sendAction_to(stepper.action(), stepper.target().as_deref()) };

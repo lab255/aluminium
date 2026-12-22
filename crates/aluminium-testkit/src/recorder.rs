@@ -1116,13 +1116,16 @@ fn apply_prop(w: &mut MirrorWidget, prop: &Prop) {
         }
         Prop::Placeholder(p) => w.placeholder = p.clone(),
         Prop::Checked(c) => w.checked = *c,
-        Prop::Value(v) if w.kind == WidgetKind::NumberInput => w.value = v.clamp(w.min, w.max),
+        // As the headless reference: never a panic on an empty or NaN range.
+        Prop::Value(v) if w.kind == WidgetKind::NumberInput => {
+            w.value = aluminium_core::protocol::clamp_to_range(*v, w.min, w.max)
+        }
         Prop::Value(v) => w.value = *v,
         Prop::Range { min, max } => {
             w.min = *min;
             w.max = *max;
             if w.kind == WidgetKind::NumberInput {
-                w.value = w.value.clamp(*min, *max);
+                w.value = aluminium_core::protocol::clamp_to_range(w.value, *min, *max);
             }
         }
         Prop::Enabled(e) => w.enabled = *e,
@@ -2273,7 +2276,7 @@ impl ScenarioTarget for RecordingTarget {
                     Some(Event::ValueChanged { id, value: w.value })
                 }
                 K::NumberInput => {
-                    w.value = value.clamp(w.min, w.max);
+                    w.value = aluminium_core::protocol::clamp_to_range(*value, w.min, w.max);
                     Some(Event::ValueChanged { id, value: w.value })
                 }
                 _ => return wrong_kind(w),
@@ -2282,7 +2285,8 @@ impl ScenarioTarget for RecordingTarget {
             NativeAction::Step(up) => match w.kind {
                 K::NumberInput => {
                     let delta = if *up { w.step } else { -w.step };
-                    let value = (w.value + delta).clamp(w.min, w.max);
+                    let value =
+                        aluminium_core::protocol::clamp_to_range(w.value + delta, w.min, w.max);
                     (value != w.value).then(|| {
                         w.value = value;
                         Event::ValueChanged { id, value }

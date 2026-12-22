@@ -3,7 +3,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use aluminium_core::protocol::{next_step, snap_to_step, Prop, WidgetId};
+use aluminium_core::protocol::{clamp_to_range, next_step, snap_to_step, Prop, WidgetId};
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
@@ -234,7 +234,9 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
             } => {
                 // Clamped to the range on application, silently, per the
                 // contract (`headless.rs` is the reference).
-                let clamped = value.clamp(stepper.minValue(), stepper.maxValue());
+                // Not `f64::clamp`: a range a client sent empty or NaN
+                // must not panic (the core's are never).
+                let clamped = clamp_to_range(value, stepper.minValue(), stepper.maxValue());
                 *stored = clamped;
                 stepper.setDoubleValue(clamped);
                 reflect_number(container, clamped);
@@ -269,7 +271,7 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
                 stepper.setMaxValue(max);
                 // A newly applied range re-clamps the committed value —
                 // silently, per the contract.
-                let clamped = stored.clamp(min, max);
+                let clamped = clamp_to_range(*stored, min, max);
                 *stored = clamped;
                 stepper.setDoubleValue(clamped);
                 reflect_number(container, clamped);

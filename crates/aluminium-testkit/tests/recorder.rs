@@ -45,3 +45,36 @@ fn the_recorder_mirrors_toolbar_search_text_and_focus() {
     assert_eq!(recorder.mirror.focused_toolbar_item.get(&w), Some(&item));
     assert_eq!(recorder.mirror.focused, None, "one focus owner");
 }
+
+/// A number input's range as a client may send it, empty or NaN (the
+/// core's own `NumberInput::new` never does), does not panic the
+/// recorder: a value is held between `max` then `min`, as the headless
+/// reference does.
+#[test]
+fn the_recorder_takes_an_empty_or_nan_number_range_without_panicking() {
+    use aluminium_core::protocol::{Mutation, Prop, WidgetKind};
+    let app = App::new().window(Window::new("Numbers", || {
+        NumberInput::new(0.0, 10.0).bind(signal(3.0)).into()
+    }));
+    let mut recorder = RecordingTarget::new(app);
+    let id = *recorder
+        .mirror
+        .widgets
+        .iter()
+        .find(|(_, w)| w.kind == WidgetKind::NumberInput)
+        .expect("a number input")
+        .0;
+    for (min, max) in [(5.0, -3.0), (f64::NAN, 2.0), (1.0, f64::NAN)] {
+        recorder.mirror.apply(&[
+            Mutation::SetProp {
+                id,
+                prop: Prop::Range { min, max },
+            },
+            Mutation::SetProp {
+                id,
+                prop: Prop::Value(7.0),
+            },
+        ]);
+    }
+    assert!(!recorder.mirror.widgets[&id].value.is_nan());
+}
