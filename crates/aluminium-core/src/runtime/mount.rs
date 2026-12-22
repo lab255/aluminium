@@ -384,6 +384,15 @@ impl CellRoot {
         inner.tree.measure_cell(self.cell, width)
     }
 
+    /// The cell is at `origin` in its table's content.
+    pub(crate) fn place(&self, origin: (f32, f32)) {
+        if let Some(core) = self.core.upgrade() {
+            if let Ok(mut inner) = core.try_borrow_mut() {
+                inner.tree.place_cell(self.cell, origin);
+            }
+        }
+    }
+
     /// Lay the content out at `size` (the cell's content box).
     pub(crate) fn resize(&self, size: (f32, f32)) {
         if let Some(core) = self.core.upgrade() {

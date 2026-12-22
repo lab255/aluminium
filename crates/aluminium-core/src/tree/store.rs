@@ -107,6 +107,9 @@ pub(crate) struct TreeCell {
     pub window: WindowId,
     pub size: (f32, f32),
     pub last_layout_size: Option<(f32, f32)>,
+    /// The cell's top-left in its table's content, from the rows core's
+    /// row geometry: where an overlay anchored inside it is placed.
+    pub origin: (f32, f32),
 }
 
 /// IME state of one composing text input, from `TextEdit::composing`.
@@ -613,6 +616,18 @@ impl Tree {
                 Some(parent) => key = parent,
                 None => break,
             }
+        }
+        // In a table's cell: where the cell is in the table, less how far
+        // the table is scrolled, from the table's own place.
+        if let Some(cell) = self.cells.iter().find(|c| c.root == key) {
+            let table = self.window_rect(cell.cell.table)?;
+            let (ox, oy) = self
+                .geometry
+                .as_ref()
+                .and_then(|g| g.scroll_offset(cell.cell.table))
+                .unwrap_or((0.0, 0.0));
+            x += table.x + cell.origin.0 - ox;
+            y += table.y + cell.origin.1 - oy;
         }
         Some(crate::protocol::Rect::new(x, y, size.width, size.height))
     }
@@ -1760,6 +1775,7 @@ impl Tree {
             window,
             size,
             last_layout_size: None,
+            origin: (0.0, 0.0),
         });
         self.attach(root, NativeParent::TableCell(cell), window);
         self.layout_dirty = true;
@@ -1825,6 +1841,13 @@ impl Tree {
             key = parent;
         }
         self.cells.iter().find(|c| c.root == key).map(|c| c.cell)
+    }
+
+    /// Where cell `cell` is in its table's content (see [`TreeCell::origin`]).
+    pub(crate) fn place_cell(&mut self, cell: crate::protocol::CellKey, origin: (f32, f32)) {
+        if let Some(c) = self.cells.iter_mut().find(|c| c.cell == cell) {
+            c.origin = origin;
+        }
     }
 
     /// Lay cell `cell`'s content out at `size` from the next layout on.

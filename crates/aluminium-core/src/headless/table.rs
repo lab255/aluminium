@@ -1533,6 +1533,15 @@ impl HeadlessUi {
         for table in self.tables.values_mut() {
             table.end_step();
         }
+        // How far each table is scrolled, for the core's
+        // `NativeGeometry::scroll_offset` (W6-C: an overlay anchored in a
+        // hosted cell).
+        {
+            let mut offsets = self.scroll_offsets.borrow_mut();
+            for (id, table) in &self.tables {
+                offsets.insert(*id, (0.0, table.offset as f32));
+            }
+        }
         report.left_over = self.tables.values().any(HeadlessTable::has_pending);
         self.row_step = report;
         // The frame.

@@ -2964,8 +2964,9 @@ pub const CELL_ADVANCE_SLACK: f32 = 0.004;
 pub trait NativeGeometry {
     /// How far the `Scroll` widget `scroll` is scrolled: the point of its
     /// content at the viewport's top-left corner, in logical points (`x`
-    /// to the right, `y` down). `None` when the widget is unknown or not a
-    /// scroll view, which the core takes as `(0, 0)`. The core subtracts
+    /// to the right, `y` down). A `Table` answers the same for its rows,
+    /// from the top of the first row (W6-C). `None` when the widget is
+    /// unknown or neither, which the core takes as `(0, 0)`. The core subtracts
     /// it from the frames of what is inside, so an overlay anchored to a
     /// widget in a scrolled view opens at the widget's on-screen box.
     fn scroll_offset(&self, scroll: WidgetId) -> Option<(f32, f32)>;
