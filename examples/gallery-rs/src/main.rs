@@ -26,6 +26,7 @@
 //! Run natively:            cargo run -p gallery-rs
 //! Validate without a GUI:  ALUMINIUM_HEADLESS=1 cargo run -p gallery-rs
 
+use aluminium::cells::{CellGridHandle, GridFrame, GridSize};
 use aluminium::components::content::NavigableRow;
 use aluminium::components::layout::{ControlSizeScope, Grid, GridColumn, GridItem, PageWidth};
 use aluminium::components::shell::{
@@ -199,6 +200,8 @@ pub struct Gallery {
     pub form_rows: Signal<bool>,
     /// Whether the date pickers are shown instead of the Controls page.
     pub show_pickers: Signal<bool>,
+    /// Whether the terminal is shown instead of the Text page.
+    pub show_terminal: Signal<bool>,
     /// What the last sample command did (the context menu's commands).
     pub last_command: Signal<String>,
     controls: ControlsState,
@@ -207,6 +210,7 @@ pub struct Gallery {
     /// survive a visit to another page.
     kit: [ControlsState; KIT_SPECIMENS],
     pickers: PickersState,
+    terminal: TerminalState,
     forms: FormsState,
     lists: ListsState,
     dialogs: DialogsState,
@@ -225,10 +229,12 @@ impl Gallery {
             overlay: signal(false),
             form_rows: signal(false),
             show_pickers: signal(false),
+            show_terminal: signal(false),
             last_command: signal(String::new()),
             controls: ControlsState::new(),
             kit: std::array::from_fn(|_| ControlsState::new()),
             pickers: PickersState::new(),
+            terminal: TerminalState::new(),
             forms: FormsState::new(),
             lists: ListsState::new(),
             dialogs: DialogsState::new(),
@@ -240,6 +246,11 @@ impl Gallery {
     /// Draw the Pickers page in `design`: 0 the platform's, then each kit.
     pub fn set_picker_design(&self, design: usize) {
         self.pickers.design.set(design);
+    }
+
+    /// Draw the Terminal page in `design`: 0 the platform's, then each kit.
+    pub fn set_terminal_design(&self, design: usize) {
+        self.terminal.design.set(design);
     }
 }
 
@@ -317,6 +328,19 @@ pub fn commands(gallery: Gallery) -> Commands {
                     gallery.show_pickers.update(|on| *on = !*on);
                     if gallery.show_pickers.get() {
                         gallery.selection.set(Some(Destination::Controls));
+                    }
+                }),
+        )
+        .command(
+            CommandGroup::View,
+            Command::new("view.terminal", "Show Terminal")
+                .icon(Icon::Terminal)
+                .help("Show a terminal replaying a recorded session on the Text page")
+                .checked_with(move || gallery.show_terminal.get())
+                .on_invoke(move || {
+                    gallery.show_terminal.update(|on| *on = !*on);
+                    if gallery.show_terminal.get() {
+                        gallery.selection.set(Some(Destination::Text));
                     }
                 }),
         )
@@ -457,9 +481,11 @@ fn fill() -> Style {
 /// The page for `destination`, with its heading and `nav.<id>` test id.
 pub fn page(gallery: Gallery, destination: Destination) -> View {
     let pickers = destination == Destination::Controls && gallery.show_pickers.get();
+    let terminal = destination == Destination::Text && gallery.show_terminal.get();
     let body: Vec<View> = match destination {
         Destination::Controls if pickers => pickers_page(gallery.pickers),
         Destination::Controls => controls_page(gallery.controls, Destination::Controls.id()),
+        Destination::Text if terminal => terminal_page(gallery.terminal),
         Destination::Text => text_page(),
         Destination::Forms if gallery.form_rows.get() => form_rows_page(gallery.forms),
         Destination::Forms => forms_page(gallery.forms),
@@ -483,9 +509,10 @@ pub fn page(gallery: Gallery, destination: Destination) -> View {
     // inset then reads as an off-scale inset (core layout, alignment
     // rects): switch once that is fixed.
     // Sections a group gap apart, as a settings page's (R5-W16).
-    let (title, id) = match pickers {
-        true => ("Pickers", "pickers"),
-        false => (destination.title(), destination.id()),
+    let (title, id) = match (pickers, terminal) {
+        (true, _) => ("Pickers", "pickers"),
+        (_, true) => ("Terminal", "terminal"),
+        _ => (destination.title(), destination.id()),
     };
     let mut page = Page::new().width(width).gap(Space::Group).child(
         Text::new(title)
@@ -1421,6 +1448,195 @@ fn picker_samples(state: PickersState) -> View {
         move || Group::new("Fields").child(fields()).into(),
         move || Group::new("Calendar").child(month()).into(),
     )
+}
+
+// ---------------------------------------------------------------------------
+// Terminal
+
+/// The Terminal page's choices.
+#[derive(Clone, Copy)]
+struct TerminalState {
+    /// Which design draws it: the platform's, then each of [`kits`].
+    design: Signal<usize>,
+}
+
+impl TerminalState {
+    fn new() -> Self {
+        Self { design: signal(0) }
+    }
+}
+
+/// The recorded session the page replays (its format is in the file).
+const SESSION: &str = include_str!("../assets/terminal-session.txt");
+
+/// One command of [`SESSION`].
+#[derive(Clone, Debug, PartialEq)]
+enum Recorded {
+    Text(CellStyle, String),
+    NewLine,
+    Title(String),
+}
+
+/// [`SESSION`]'s frames.
+fn session_frames() -> Vec<Vec<Recorded>> {
+    let mut frames: Vec<Vec<Recorded>> = Vec::new();
+    for line in SESSION.lines() {
+        let line = line.trim_end();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let (command, rest) = line.split_once(' ').unwrap_or((line, ""));
+        let recorded = match command {
+            "frame" => {
+                frames.push(Vec::new());
+                continue;
+            }
+            "nl" => Recorded::NewLine,
+            "title" => Recorded::Title(rest.to_string()),
+            "text" => {
+                let (style, text) = rest.split_once('|').expect("text <style>|<text>|");
+                let text = text.strip_suffix('|').expect("a closing bar");
+                Recorded::Text(session_style(style), text.to_string())
+            }
+            other => panic!("{other:?} is no session command"),
+        };
+        frames.last_mut().expect("a frame first").push(recorded);
+    }
+    frames
+}
+
+fn session_colour(name: &str) -> Ansi {
+    let (bright, name) = match name.strip_prefix("bright-") {
+        Some(name) => (8, name),
+        None => (0, name),
+    };
+    let names = [
+        "black", "red", "green", "yellow", "blue", "magenta", "cyan", "white",
+    ];
+    let index = names
+        .iter()
+        .position(|n| *n == name)
+        .unwrap_or_else(|| panic!("{name:?} is no colour"));
+    Ansi::ALL[index + bright]
+}
+
+fn session_style(spec: &str) -> CellStyle {
+    let mut style = CellStyle::new();
+    for part in spec.split(',').filter(|p| !p.is_empty()) {
+        style = match part.split_once('=') {
+            Some(("fg", c)) => style.foreground(session_colour(c)),
+            Some(("bg", c)) => style.background(session_colour(c)),
+            _ => match part {
+                "bold" => style.bold(),
+                "dim" => style.dim(),
+                "italic" => style.italic(),
+                "underline" => style.underline(Underline::Single),
+                "double" => style.underline(Underline::Double),
+                "curly" => style.underline(Underline::Curly),
+                "strike" => style.strikethrough(),
+                "inverse" => style.inverse(),
+                other => panic!("{other:?} is no style"),
+            },
+        };
+    }
+    style
+}
+
+/// Where the replay writes next.
+#[derive(Clone, Copy, Default)]
+struct ReplayCursor {
+    row: u16,
+    column: u16,
+}
+
+/// Write `frame` at `cursor`, as a program's output would arrive, and show
+/// the cursor after it.
+fn replay(f: &mut GridFrame<'_>, frame: &[Recorded], cursor: &mut ReplayCursor) {
+    let rows = f.size().rows;
+    for command in frame {
+        match command {
+            Recorded::Text(style, text) => {
+                cursor.column = f.put(cursor.row, cursor.column, text, *style).end();
+            }
+            Recorded::NewLine => {
+                cursor.column = 0;
+                if cursor.row + 1 < rows {
+                    cursor.row += 1;
+                } else {
+                    f.scroll(0..rows, 1);
+                }
+            }
+            Recorded::Title(title) => f.title(title.clone()),
+        }
+    }
+    f.cursor(Some(CellCursor::new(cursor.row, cursor.column)));
+}
+
+/// A terminal replaying [`SESSION`], in the design chosen at the top: the
+/// platform's, or one of the kits'. Choosing Show Terminal from the View
+/// menu shows it in place of the Text page. No shell is started: what is
+/// typed into it is echoed, and Return starts a new prompt.
+fn terminal_page(state: TerminalState) -> Vec<View> {
+    let designs: Vec<String> = std::iter::once("Platform")
+        .chain(kits().into_iter().map(|(name, _)| name))
+        .map(str::to_string)
+        .collect();
+    let choices = Form::new()
+        .style(FormStyle::Grouped)
+        .section(Section::untitled().field(Field::new("Design", move || {
+            Select::new(designs.clone())
+                .bind(state.design)
+                .test_id("terminal.design")
+        })));
+    let sample = Dyn::new(move || {
+        let kit = state.design.get().checked_sub(1);
+        let theme = kit.and_then(|i| kits().into_iter().nth(i));
+        match theme {
+            Some((_, theme)) => ThemeScope::new_with(theme, terminal_sample).into(),
+            None => terminal_sample(),
+        }
+    });
+    vec![choices.into(), sample.into()]
+}
+
+/// The terminal, with the whole session replayed into it.
+fn terminal_sample() -> View {
+    let handle = CellGridHandle::new();
+    let cursor = std::rc::Rc::new(std::cell::Cell::new(ReplayCursor::default()));
+    handle.update(|f| {
+        let mut at = cursor.get();
+        for frame in session_frames() {
+            replay(f, &frame, &mut at);
+        }
+        cursor.set(at);
+    });
+    let echo = handle.clone();
+    CellGrid::new(&handle)
+        .label("Recorded session")
+        .size(GridSize::Fixed {
+            columns: 72,
+            rows: 20,
+        })
+        .on_input(move |input| {
+            let frame: Vec<Recorded> = match input {
+                CellInput::Text(text) => vec![Recorded::Text(CellStyle::new(), text)],
+                CellInput::Key {
+                    key: Key::Enter, ..
+                } => {
+                    let mut prompt = session_frames().pop().expect("the prompt");
+                    prompt.insert(0, Recorded::NewLine);
+                    prompt
+                }
+                _ => return,
+            };
+            echo.update(|f| {
+                let mut at = cursor.get();
+                replay(f, &frame, &mut at);
+                cursor.set(at);
+            });
+        })
+        .test_id("terminal.grid")
+        .into()
 }
 
 // ---------------------------------------------------------------------------

@@ -87,8 +87,8 @@
 //! `first_baseline` and `alignment_rect`.
 
 use crate::protocol::{
-    Appearance, ButtonStyle, CellCursor, CellSpan, ControlSize, CursorKind, Environment, Key,
-    Modifiers, PointerButton, Rect, RowId, RowRange, StatusItemId, ToolbarItemId, Truncation,
+    Appearance, ButtonStyle, CellCursor, CellPaint, CellSpan, ControlSize, CursorKind, Environment,
+    Key, Modifiers, PointerButton, Rect, RowId, RowRange, StatusItemId, ToolbarItemId, Truncation,
     WidgetId, WidgetKind, WindowId, WindowInsets,
 };
 use std::path::PathBuf;
@@ -733,7 +733,7 @@ impl TableSelectionSnapshot {
 
 /// A cell grid's viewport as the backend holds it, for
 /// [`BackendTestDriver::cells`].
-#[derive(Clone, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, PartialEq, Debug, Default)]
 #[non_exhaustive]
 pub struct CellsSnapshot {
     /// The revision shown.
@@ -745,6 +745,8 @@ pub struct CellsSnapshot {
     pub rows: Vec<String>,
     /// Each row's paint id per cell.
     pub paints: Vec<Vec<u32>>,
+    /// What each paint id the rows use draws, by id.
+    pub paint_table: Vec<(u32, CellPaint)>,
     pub cursor: Option<CellCursor>,
     pub selection: Vec<CellSpan>,
 }

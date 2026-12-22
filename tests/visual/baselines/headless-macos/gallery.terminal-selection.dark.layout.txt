@@ -1,0 +1,111 @@
+window 1 "Text" 960x640
+  SplitView #1 [0,0 960x640]
+    Surface #2 [0,0 220x640]
+      Scroll #3 [0,0 220x640]
+        Label #4 "Components" [4,4 212x14]
+        Surface #5 [4,24 212x200]
+          Surface #6 [2,2 208x28]
+            Shape #7 [8,6 16x16]
+            Label #8 "Controls" [32,5 168x19]
+          Surface #9 [2,30 208x28]
+            Shape #10 [8,6 16x16]
+            Label #11 "Text" [32,5 168x19]
+          Surface #12 [2,58 208x28]
+            Shape #13 [8,6 16x16]
+            Label #14 "Forms" [32,5 168x19]
+          Surface #15 [2,86 208x28]
+            Shape #16 [8,6 16x16]
+            Label #17 "Lists" [32,5 168x19]
+          Surface #18 [2,114 208x28]
+            Shape #19 [8,6 16x16]
+            Label #20 "Dialogs" [32,5 168x19]
+          Surface #21 [2,142 208x28]
+            Shape #22 [8,6 16x16]
+            Label #23 "Navigation" [32,5 168x19]
+          Surface #24 [2,170 208x28]
+            Shape #25 [8,6 16x16]
+            Label #26 "Feedback" [32,5 168x19]
+        Label #27 "System" [4,230 212x14]
+        Surface #28 [4,250 212x60]
+          Surface #29 [2,2 208x28]
+            Shape #30 [8,6 16x16]
+            Label #31 "Layout" [32,5 168x19]
+          Surface #32 [2,30 208x28]
+            Shape #33 [8,6 16x16]
+            Label #34 "Design kit" [32,5 168x19]
+    Scroll #35 [0,0 739x640]
+      Label #36 "Terminal" [18,20 703x31]
+      Surface #204 [20,71 699x43]
+      Surface #205 [20,71 0x0] hidden
+      Label #206 "Design" [20,71 0x0] hidden
+      Label #207 "Design" [32,71 0x0] hidden
+      Label #208 "Design" [30,83 50x19]
+      Select #209 [607,79 100x27] selected=0
+      CellGrid #210 [20,134 576x380] focused
+  cells #210 72x21 top 0
+    cursor 14,11 Block blink
+    selection 0,0+72 1,0+72 2,0+72 3,0+72 4,0+72 5,0+72 6,0+72 7,0+72 8,0+72 9,0+72 10,0+72 11,0+72 12,0+72 13,0+72 14,0+72 15,0+72 16,0+72 17,0+72 18,0+72 19,0+72
+    row 0 "gallery:~$ palette" 4×7 0×1 5×1 0×63
+    row 1 "black red green yellow blue magenta cyan white" 6×5 0×1 7×3 0×1 8×5 0×1 9×6 0×1 10×4 0×1 11×7 0×1 12×4 0×1 13×5 0×26
+    row 2 "black red green yellow blue magenta cyan white" 14×5 0×1 15×3 0×1 16×5 0×1 17×6 0×1 18×4 0×1 19×7 0×1 20×4 0×1 21×5 0×26
+    row 3 "" 22×2 23×2 24×2 25×2 26×2 27×2 28×2 29×2 30×2 31×2 32×2 33×2 34×2 35×2 36×2 37×2 0×40
+    row 4 "gallery:~$ styles" 4×7 0×1 5×1 0×63
+    row 5 "bold dim italic underline double curly strike inverse" 38×4 0×1 39×3 0×1 40×6 0×1 41×9 0×1 42×6 0×1 43×5 0×1 44×6 0×1 45×7 0×19
+    row 6 "gallery:~$ ls -l" 4×7 0×1 5×1 0×63
+    row 7 "┌────────────┬────────┬────────┐" 0×72
+    row 8 "│ Name       │ Size   │ Kind   │" 0×2 38×10 0×3 38×6 0×3 38×6 0×42
+    row 9 "├────────────┼────────┼────────┤" 0×72
+    row 10 "│ notes.md   │ 4 KB   │ text   │" 0×2 10×10 0×60
+    row 11 "│ 日本語.txt │ 2 KB   │ text   │" 0×2 10×10 0×60
+    row 12 "│ build.sh   │ 1 KB   │ script │" 0×2 4×10 0×60
+    row 13 "└────────────┴────────┴────────┘" 0×72
+    row 14 "gallery:~$" 4×7 0×1 5×1 0×63
+    row 15 "" 0×72
+    row 16 "" 0×72
+    row 17 "" 0×72
+    row 18 "" 0×72
+    row 19 "" 0×72
+    row 20 "" 0×72
+    paint 0 System(Label)
+    paint 4 #2f9f3dff bold
+    paint 5 #3186e9ff bold
+    paint 6 #161616ff
+    paint 7 #df594fff
+    paint 8 #2f9f3dff
+    paint 9 #9e8400ff
+    paint 10 #3186e9ff
+    paint 11 #c35fbcff
+    paint 12 #0098a4ff
+    paint 13 #c4c4c4ff
+    paint 14 #858585ff
+    paint 15 #ff7f73ff
+    paint 16 #61c568ff
+    paint 17 #c9a800ff
+    paint 18 #6dadffff
+    paint 19 #e282daff
+    paint 20 #00c1d0ff
+    paint 21 #f5f5f5ff
+    paint 22 System(Label) on #161616ff
+    paint 23 System(Label) on #df594fff
+    paint 24 System(Label) on #2f9f3dff
+    paint 25 System(Label) on #9e8400ff
+    paint 26 System(Label) on #3186e9ff
+    paint 27 System(Label) on #c35fbcff
+    paint 28 System(Label) on #0098a4ff
+    paint 29 System(Label) on #c4c4c4ff
+    paint 30 System(Label) on #858585ff
+    paint 31 System(Label) on #ff7f73ff
+    paint 32 System(Label) on #61c568ff
+    paint 33 System(Label) on #c9a800ff
+    paint 34 System(Label) on #6dadffff
+    paint 35 System(Label) on #e282daff
+    paint 36 System(Label) on #00c1d0ff
+    paint 37 System(Label) on #f5f5f5ff
+    paint 38 System(Label) bold
+    paint 39 #808080d9
+    paint 40 System(Label) italic
+    paint 41 System(Label) underline Single
+    paint 42 System(Label) underline Double
+    paint 43 System(Label) underline Curly
+    paint 44 System(Label) strike
+    paint 45 System(ControlBackground) on System(Label)

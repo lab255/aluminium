@@ -2844,6 +2844,22 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
                         if let Ok(Some(items)) = target.context_menu_items(*window) {
                             layout.push_str(&format!("  context menu {items:?}\n"));
                         }
+                        // A cell grid draws its cells in one view: list each
+                        // row's text and paints (WAVE6.md §6.9), where the
+                        // target reads them back.
+                        let tree = target.tree();
+                        for node in tree.in_order() {
+                            let grid = node
+                                .state
+                                .as_ref()
+                                .is_some_and(|w| w.kind == WidgetKind::CellGrid);
+                            if !grid || tree.window_of(node.id) != Some(*window) {
+                                continue;
+                            }
+                            if let Ok(cells) = target.cells(node.id) {
+                                layout.push_str(&crate::visual::cells_layout(node.id, &cells));
+                            }
+                        }
                         report.captures.push(crate::visual::Capture {
                             name: name.clone(),
                             layout,

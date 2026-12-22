@@ -5,7 +5,7 @@
 //! widget's module, so the widget modules stay focused on their own props.
 
 use super::{
-    Button, Checkbox, Column, Divider, ElementBuilder, Image, IntoReactive, NumberInput,
+    Button, CellGrid, Checkbox, Column, Divider, ElementBuilder, Image, IntoReactive, NumberInput,
     ProgressBar, RadioGroup, Row, Scroll, SecureInput, Select, Slider, Spacer, Surface, Switch,
     Text, TextArea, TextInput,
 };
@@ -130,6 +130,7 @@ accessibility_methods!(
     Divider,
     Surface,
     Scroll,
+    CellGrid,
 );
 
 /// Focus methods for every builder whose widget can take keyboard focus.

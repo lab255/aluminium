@@ -74,6 +74,37 @@ scene pickers-kit
   select id pickers.design 2
   expect-shown "October 2024"
 
+# The terminal (WAVE6.md §6.9), which the View menu's command shows in
+# place of the Text page: a recorded session of the 16 colours, the styles,
+# a box-drawn table with wide characters, and the block cursor. Without the
+# cell_grid capability (AppKit, GTK and Win32 until W6-E, W6-H and W6-J)
+# the grid is read-only text and cannot take the focus, so these fail at
+# that step there.
+scene terminal
+  menu "View" "Show Terminal"
+  focus id terminal.grid
+  expect-shown "Terminal"
+
+scene terminal-selection
+  menu "View" "Show Terminal"
+  focus id terminal.grid
+  context-menu id terminal.grid "Select All"
+  expect-shown "Terminal"
+
+# The selection and the cursor once the focus has gone.
+scene terminal-unfocused
+  menu "View" "Show Terminal"
+  focus id terminal.grid
+  context-menu id terminal.grid "Select All"
+  focus id terminal.design
+  expect-shown "Terminal"
+
+scene terminal-kit
+  menu "View" "Show Terminal"
+  select id terminal.design 2
+  focus id terminal.grid
+  expect-shown "Terminal"
+
 scene lists
   focus label "Components"
   key l
