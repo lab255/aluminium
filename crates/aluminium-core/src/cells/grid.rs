@@ -287,9 +287,9 @@ impl GridFrame<'_> {
         self.screen.set_wrapped(row, wrapped);
     }
 
-    /// Show the cursor there, or hide it (`None`). A new grid has none
-    /// until a frame shows one, so output that is only read has no cursor;
-    /// [`CellCursor::new`] is the default one, a blinking block.
+    /// Show the cursor there, or hide it (`None`). Until a frame does, an
+    /// interactive grid shows the default cursor, [`CellCursor::new`] at
+    /// (0, 0), a blinking block; a read-only grid shows none (§6.3).
     pub fn cursor(&mut self, cursor: Option<CellCursor>) {
         self.screen.set_cursor(cursor);
     }
@@ -768,6 +768,9 @@ impl GridCore {
                 resized = Some(dims);
             }
         }
+        // §6.3: until the app shows or hides it, an interactive grid has
+        // a blinking block at the origin and a read-only one none.
+        screen.set_default_cursor(config.interactive().then(|| CellCursor::new(0, 0)));
         self.shared.note_size(&screen);
         let changes = screen.take_changes();
         // Renumbered styles: the backend's paints follow the old ids.

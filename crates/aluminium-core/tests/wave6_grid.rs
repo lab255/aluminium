@@ -653,12 +653,12 @@ fn the_cursor_blinks_at_the_platform_rate_unless_set_and_is_steady_without_focus
     let cursor = |g: &G| g.viewport().cursor.expect("cursor shown");
     let mut g = G::new(|grid| grid);
     let id = g.id();
-    // None until the app shows one.
-    assert_eq!(g.viewport().cursor, None);
+    // An interactive grid shows the default before the app sets one: a
+    // block at the origin.
+    assert_eq!((cursor(&g).row, cursor(&g).column), (0, 0));
+    assert_eq!(cursor(&g).shape, CursorShape::Block);
     g.write(|f| f.cursor(Some(CellCursor::new(2, 3))));
     assert_eq!((cursor(&g).row, cursor(&g).column), (2, 3));
-    // The default cursor is a block.
-    assert_eq!(cursor(&g).shape, CursorShape::Block);
     assert!(!cursor(&g).blink, "unfocused: steady");
     g.ui.focus(id);
     g.settle();
@@ -683,6 +683,42 @@ fn the_cursor_blinks_at_the_platform_rate_unless_set_and_is_steady_without_focus
     g.ui.focus(id);
     g.settle();
     assert!(!cursor(&g).blink);
+}
+
+/// §6.3's cursor default follows the mode: a fresh interactive grid shows
+/// the blinking block, a read-only one none. The app overrides either way,
+/// and once it has chosen, the default never comes back.
+#[test]
+fn the_cursor_is_shown_by_default_only_on_an_interactive_grid() {
+    // Interactive (an input handler): the block at the origin, blinking
+    // once focused; hidden by the app, it stays hidden.
+    let mut g = G::new(|grid| grid);
+    let id = g.id();
+    let shown = g.viewport().cursor.expect("an interactive grid's cursor");
+    assert_eq!(
+        (shown.row, shown.column, shown.shape),
+        (0, 0, CursorShape::Block)
+    );
+    g.ui.focus(id);
+    g.settle();
+    assert!(g.viewport().cursor.unwrap().blink);
+    g.write(|f| f.cursor(None));
+    assert_eq!(g.viewport().cursor, None);
+    g.write(|f| {
+        f.put(0, 0, "more", CellStyle::new());
+    });
+    assert_eq!(g.viewport().cursor, None, "the app's choice holds");
+    // Read-only: none, unless the app shows one.
+    let mut g = G::read_only(|grid| grid);
+    assert_eq!(g.viewport().cursor, None);
+    g.write(|f| f.cursor(Some(CellCursor::new(1, 2))));
+    let shown = g.viewport().cursor.expect("the app's cursor");
+    assert_eq!((shown.row, shown.column), (1, 2));
+    // The mode override decides too: interactive without a handler.
+    let g = G::read_only(|grid| grid.mode(GridMode::Interactive));
+    assert!(g.viewport().cursor.is_some());
+    let g = G::new(|grid| grid.mode(GridMode::ReadOnly));
+    assert_eq!(g.viewport().cursor, None);
 }
 
 // ---------------------------------------------------------------------------

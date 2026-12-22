@@ -558,6 +558,9 @@ pub struct Screen {
     cap: usize,
     pub styles: StyleTable,
     cursor: Option<CellCursor>,
+    /// Whether the app has shown or hidden the cursor; until then the
+    /// grid's default applies (`set_default_cursor`).
+    cursor_chosen: bool,
     title: String,
     changes: Changes,
     /// Bumped each time history lines change other than at its ends
@@ -581,6 +584,7 @@ impl Screen {
             cap,
             styles: StyleTable::default(),
             cursor: None,
+            cursor_chosen: false,
             title: String::new(),
             changes: Changes::new(),
             generation: 0,
@@ -959,6 +963,19 @@ impl Screen {
     /// Show the cursor there, or hide it. A cursor outside the screen is
     /// moved inside.
     pub fn set_cursor(&mut self, cursor: Option<CellCursor>) {
+        self.cursor_chosen = true;
+        self.place_cursor(cursor);
+    }
+
+    /// The grid's default cursor, until the app shows or hides one: a
+    /// no-op once it has.
+    pub fn set_default_cursor(&mut self, cursor: Option<CellCursor>) {
+        if !self.cursor_chosen {
+            self.place_cursor(cursor);
+        }
+    }
+
+    fn place_cursor(&mut self, cursor: Option<CellCursor>) {
         let (columns, rows) = self.size();
         let cursor = cursor.and_then(|mut c| {
             if columns == 0 || rows == 0 {
