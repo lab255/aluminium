@@ -446,11 +446,15 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
                     }
                     _ => {}
                 }
+                // Split by a move, the range in view is where most of it
+                // went (the viewport stays with it); never one range
+                // spanning the pieces, which would build all between.
                 self.visible = self.visible.and_then(|v| {
                     let mapped = super::map_ranges(edit, &[v])?;
-                    let first = mapped.first()?.first;
-                    let last = mapped.last()?;
-                    RowRange::new(first, last.first + last.count - first)
+                    mapped
+                        .iter()
+                        .copied()
+                        .reduce(|a, b| if b.count > a.count { b } else { a })
                 });
             }
         }
@@ -918,8 +922,12 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
         }));
     }
 
-    /// The rows kept around the range in view: `first..end`.
+    /// The rows kept around the range in view: `first..end`; every row
+    /// under `BuildRows::All`.
     fn kept(&self) -> Option<(u32, u32)> {
+        if self.build_all {
+            return Some((0, self.len()));
+        }
         let v = self.visible?;
         let over = self.overscan.rows(v.count);
         Some((

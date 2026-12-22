@@ -2345,3 +2345,69 @@ fn a_fit_column_grows_to_its_built_cells() {
     ui.flush();
     assert_eq!(width(&ui), long);
 }
+
+/// Edits keep the rows built to the ones in view: a visible row moved far
+/// away builds no rows between; under `BuildRows::All` a row appended out
+/// of view is built.
+#[test]
+fn edits_build_only_the_rows_they_must() {
+    use std::cell::Cell as Count;
+    // A far move: a store's and the items closure's.
+    for closure in [false, true] {
+        let built = Rc::new(Count::new(0usize));
+        let store = RowStore::new(vms(10_000));
+        let items = signal(vms(10_000));
+        let b = built.clone();
+        let s = store.clone();
+        let mut ui = run(macos(), 480.0, 400.0, move || {
+            let b = b.clone();
+            let table = match closure {
+                true => Table::new(move || items.get(), |vm: &Vm| vm.id),
+                false => Table::from_store(&s, |vm: &Vm| vm.id),
+            };
+            table
+                .column(TableColumn::new("name", "Name", move |vm: &Vm| {
+                    b.set(b.get() + 1);
+                    Cell::text(vm.name.clone())
+                }))
+                .into()
+        });
+        let t = the_table(&ui);
+        let in_view = ui.table(t).rows().count();
+        built.set(0);
+        match closure {
+            true => items.update(|v| {
+                let vm = v.remove(2);
+                v.push(vm);
+            }),
+            false => store.move_row(2, 1, 9_999),
+        }
+        ui.flush();
+        assert!(
+            built.get() <= in_view + 2,
+            "closure {closure}: {} rows built for {in_view} in view",
+            built.get()
+        );
+        assert!(ui.table(t).rows().count() <= in_view + 1);
+    }
+    // An append under BuildRows::All.
+    let store = RowStore::new(vms(100));
+    let s = store.clone();
+    let mut ui = run(macos(), 480.0, 400.0, move || {
+        Table::from_store(&s, |vm: &Vm| vm.id)
+            .build_rows(BuildRows::All)
+            .column(TableColumn::new("name", "Name", |vm: &Vm| {
+                Cell::text(vm.name.clone())
+            }))
+            .into()
+    });
+    let t = the_table(&ui);
+    assert_eq!(ui.table(t).rows().count(), 100);
+    store.push(Vm {
+        id: 100,
+        name: "vm 100".into(),
+        cpu: 0,
+    });
+    ui.flush();
+    assert_eq!(ui.table(t).rows().count(), 101);
+}
