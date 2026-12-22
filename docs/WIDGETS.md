@@ -1538,6 +1538,67 @@ let sender = log.sender();
 std::thread::spawn(move || sender.append("from a worker\n"));
 ```
 
+## CellGrid
+
+```rust
+let screen = CellGridHandle::new();
+CellGrid::new(&screen)
+    .label("Console")
+    .on_input(move |input| pty.write(input))     // typing is on with an on_input
+    .on_resize(move |size| pty.resize(size.columns, size.rows));
+
+let sender = screen.sender();                    // Send + Clone: write from any thread
+std::thread::spawn(move || {
+    sender.update(|f| {
+        f.put(0, 0, "$ ls", CellStyle::new().foreground(Ansi::Green));
+        f.cursor(Some(CellCursor::new(0, 4)));
+    });
+});
+```
+
+A grid of character cells: a terminal's screen, a console, a log with
+colours. It is not an emulator. The app (or a crate such as `vte`) turns a
+program's output into `put`, `clear`, `scroll`, `cursor` and `title` calls
+on a `GridFrame`, and turns `CellInput` (text, keys, pastes, pointer
+reports) into bytes for the program. Each `update` is one atomic change;
+the grid takes what writers changed at most once a frame and sends only
+the difference, so a program that writes as fast as it can costs one small
+update a frame. The handle keeps the history (10,000 lines by default),
+the selection and the text a screen reader reads.
+
+| Behaviour | Default | Override |
+|---|---|---|
+| Typing | On when there is an `on_input`; otherwise read-only, and keys go on to the window (Return to the default button, Escape to the cancel button) | `.mode(GridMode::Interactive \| ReadOnly)` |
+| Size | As many whole cells as fit, reported by `on_resize`; the rest is padding | `.size(GridSize::Fixed { columns, rows })`: the widget takes that natural size and reports none |
+| Font | The platform's monospaced font at body size | `.font_size(..)`, `.font(FontFamily)`: monospaced families only |
+| Line height | The font's own, so box drawing joins | `.line_height(1.2)` |
+| Colours | The theme's `terminal` style: 16 colours solved for contrast in every preset, kit and mode | `.palette(TerminalPalette)`, or an `Rgba` per cell |
+| Minimum contrast | `AsGiven`: the program's colours are shown as sent | `.minimum_contrast(MinimumContrast::AtLeast(4.5))` |
+| History | 10,000 lines | `.history(History::Lines(n) \| History::None)` |
+| New output while scrolled up | The view stays on what the user is reading | `.follow(Follow::Always \| Never)` |
+| Typing while scrolled up | Returns to the end | `.scroll_on_input(false)` |
+| Cursor | A block, blinking at the platform's rate; an outline while unfocused; steady under reduced motion | `frame.cursor(..)`, `.cursor_blink(..)` |
+| Pointer | Drag selects | `.mouse(CellMouse::Report)`, reactive; Shift-drag still selects |
+| Selection | By character; double click a word, triple click a line; Alt-drag a block | `.word_separators(..)`, `.selectable(false)` |
+| Copying | Trailing blanks removed, wrapped lines joined | mark wrapped lines with `f.put(..).wrapped(true)`; `.copy_on_select(true)` |
+| Ctrl-C on Windows and Linux | Copies while there is a selection, else goes to the program | `.copy_key(CopyKey::CtrlShiftOnly)` |
+| Option on macOS | Types the layout's characters | `.option_key(OptionKey::Meta)` |
+| Tab | Goes to the program | `.tab_key(TabKey::MovesFocus)` |
+| Context menu | Copy, Paste, Select All, Clear | `.context_menu(..)`, `.no_context_menu()` |
+| New output for screen readers | Read politely, at most 5 lines a second, then "and N more lines" | `.announce(Announce::Off)`; `f.echo()` marks an echo of typing |
+| Shortcuts the app keeps | None: the grid's keys are the program's | `.pass_through([shortcut, ..])` |
+
+Ctrl-Tab and Ctrl-Shift-Tab always move the focus out of the grid, so a
+keyboard user is never trapped, and a wide character always takes two
+cells (the width table of `unicode-width`, as emulators use). The handle
+also has `select_all`, `copy`, `selected_text`, `scroll_to_end`, `focus`
+and `text()` (the screen and history as plain text).
+
+Natively the grid needs `Capabilities::cell_grid`. Without it the core
+shows a read-only scroll view of monospaced labels in one colour, with the
+grid's label, test id and tooltip; input is not reported, and `on_input`
+warns once in a debug build.
+
 ## App-level operations
 
 * `App::status_item(|| StatusItem::new(..))` puts an item in the menu bar

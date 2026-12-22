@@ -906,7 +906,12 @@ and still open, such as a Settings window, not of the main window),
 "Item" …` (a held menu's top-level items, a submenu as `"Title ▸"`),
 `expect-absent L`, `expect-hidden "text"` (there, but hidden: a collapsed
 sidebar's), `expect-captured "text"` (shown in the window the capture takes,
-not only in some window), `expect-at-most W H` (that window's content size).
+not only in some window), `expect-at-most W H` (that window's content size),
+`expect-cell-line L "line"` (some visible line of a cell grid, without its
+trailing blanks, read through `BackendTestDriver::cells`: a backend without
+the grid fails it as `missing-hook cells`). A cell grid's capture also lists
+its cells in the layout file: its size, top line, cursor and selection, each
+row's text with its paint runs (`paint×count`), and the paints those use.
 Expect what makes the scene the one its name says, so a step that did nothing
 is a failure and not a capture of the wrong state. `select` chooses from the platform's own
 pop-up or from a drop-down Aluminium draws (a themed `Select`): there it
@@ -1020,6 +1025,19 @@ its second attempt, after one attempt with a single benchmark at +68%
 (lower bound). The seeded 2× failed all three attempts, with three or four
 of the four benchmarks over the threshold each time (+48% to +170%, lower
 bounds). A quiet runner separates the two much more cleanly.
+
+`crates/aluminium-testkit/benches/cells.rs` measures the cell grid
+(`WAVE6.md` §6.7): `cells/full_frame` is a whole new 200×60 screen of
+short coloured words on a mounted grid, written, diffed and turned into
+one `UpdateCells` (12,000 cells and 2,070 runs every iteration, alternating
+two screens so each is all new). The target is 3 ms; a full sample on an
+M-series Mac measured 0.82 ms (2026-12-22). It is not yet in CI's
+benchmark job. The grid's other §6.7 numbers are tests rather than
+benches: `tests/cells_counts.rs` (bytes on the wire for a typed character,
+a line of output and a scroll of the history), `aluminium-core`'s
+`tests/cells_memory.rs` (memory for 200 columns × 10,000 lines of history)
+and `tests/wave6_grid_threads.rs` (a fast writer gets one patch a frame
+and keys still get through; several writers never tear a line).
 
 ### Async flows (`until`)
 
