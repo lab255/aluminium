@@ -111,11 +111,6 @@ impl G {
             .collect()
     }
 
-    /// The revision the backend shows.
-    fn revision(&self) -> u64 {
-        self.ui.grid(self.id()).state.viewport.revision.unwrap_or(0)
-    }
-
     fn inputs(&self) -> Vec<CellInput> {
         std::mem::take(&mut *self.inputs.borrow_mut())
     }

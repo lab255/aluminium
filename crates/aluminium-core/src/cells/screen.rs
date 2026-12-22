@@ -17,6 +17,7 @@
 
 use crate::protocol::{CellColor, CellCursor, CellLine, CellStyle, Underline};
 use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -458,7 +459,10 @@ impl Changes {
 pub struct Screen {
     columns: u16,
     rows: Vec<Line>,
-    history: VecDeque<Line>,
+    /// Shared with the published text ([`super::text`]), which reads the
+    /// history from here instead of keeping a copy; a line never changes
+    /// once in the history, but for [`Screen::compact_styles`].
+    history: VecDeque<Arc<Line>>,
     /// The number of the oldest history line (of `rows[0]` with no
     /// history).
     first_line: u64,
@@ -468,6 +472,9 @@ pub struct Screen {
     cursor: Option<CellCursor>,
     title: String,
     changes: Changes,
+    /// Bumped each time history lines change other than at its ends
+    /// (cleared, replaced, restyled), so a copy of it starts again.
+    history_generation: u64,
     /// Edits since the screen was made, for tests and benches.
     pub generation: u64,
 }
@@ -479,6 +486,7 @@ impl Screen {
             columns,
             rows: (0..rows).map(|_| Line::blank(columns)).collect(),
             history: VecDeque::new(),
+            history_generation: 0,
             first_line: 0,
             cap,
             styles: StyleTable::default(),
@@ -513,6 +521,18 @@ impl Screen {
         self.history.len()
     }
 
+    /// History line `line`, shared, if it is kept.
+    pub fn history_line(&self, line: u64) -> Option<&Arc<Line>> {
+        let index = line.checked_sub(self.first_line)? as usize;
+        self.history.get(index)
+    }
+
+    /// Changes each time the history is cleared, replaced or restyled:
+    /// lines kept from it before are stale.
+    pub fn history_generation(&self) -> u64 {
+        self.history_generation
+    }
+
     /// The most history lines kept.
     pub fn history_cap(&self) -> usize {
         self.cap
@@ -522,7 +542,7 @@ impl Screen {
     pub fn line(&self, line: u64) -> Option<&Line> {
         let index = line.checked_sub(self.first_line)? as usize;
         if index < self.history.len() {
-            self.history.get(index)
+            self.history.get(index).map(|l| &**l)
         } else {
             self.rows.get(index - self.history.len())
         }
@@ -740,7 +760,7 @@ impl Screen {
             return;
         }
         line.trim();
-        self.history.push_back(line);
+        self.history.push_back(Arc::new(line));
         while self.history.len() > self.cap {
             self.history.pop_front();
             self.first_line += 1;
@@ -822,6 +842,7 @@ impl Screen {
     pub fn clear_history(&mut self) {
         self.first_line += self.history.len() as u64;
         self.history.clear();
+        self.history_generation += 1;
         self.changes.history_replaced = true;
         self.touched();
     }
@@ -844,9 +865,10 @@ impl Screen {
             }
             line.wrapped = cell_line.wrapped;
             line.trim();
-            self.history.push_back(line);
+            self.history.push_back(Arc::new(line));
         }
         self.first_line = screen - self.history.len() as u64;
+        self.history_generation += 1;
         self.changes.history_replaced = true;
         self.changes.everything();
         self.touched();
@@ -886,9 +908,12 @@ impl Screen {
         let mut used = vec![u32::MAX; self.styles.len()];
         used[0] = 0;
         let mut kept = vec![self.styles.get(0)];
+        // A history line the published text still shares is copied here
+        // (copy on write); the next publish lets go of the old one.
         let mut lines: Vec<&mut Line> = self
             .history
             .iter_mut()
+            .map(Arc::make_mut)
             .chain(self.rows.iter_mut())
             .collect();
         for line in &mut lines {
@@ -926,6 +951,7 @@ impl Screen {
             table.styles.push(style);
         }
         self.styles = table;
+        self.history_generation += 1;
         self.changes.everything();
         self.touched();
         true
@@ -939,8 +965,10 @@ impl Screen {
                 + l.clusters.capacity() * std::mem::size_of::<Box<str>>()
                 + l.clusters.iter().map(|c| c.len()).sum::<usize>()
         };
-        self.history.iter().map(line).sum::<usize>()
-            + self.history.capacity() * std::mem::size_of::<Line>()
+        // Each history line is in its own `Arc`: the line and two counts.
+        let shared = std::mem::size_of::<Line>() + 2 * std::mem::size_of::<usize>();
+        self.history.iter().map(|l| line(l) + shared).sum::<usize>()
+            + self.history.capacity() * std::mem::size_of::<Arc<Line>>()
             + self.rows.iter().map(line).sum::<usize>()
             + self.rows.capacity() * std::mem::size_of::<Line>()
     }

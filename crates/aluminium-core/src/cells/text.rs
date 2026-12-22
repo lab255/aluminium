@@ -5,7 +5,11 @@
 //!
 //! The history goes in shared blocks of [`BLOCK`] lines, aligned to line
 //! numbers: once full, a block never changes, so publishing a frame copies
-//! only the block being filled and the screen.
+//! only the block being filled and the screen. A block holds the screen's
+//! own history lines (`Arc<Line>`, never changed once there) and makes
+//! their text the first time a client reads it: the history is not kept
+//! twice (`WAVE6.md` §6.7's memory target), and a grid nobody reads costs
+//! no text at all.
 //!
 //! **Offsets.** The text is the lines joined with `\n`, without trailing
 //! blanks; a wide character is one character. Offsets count characters
@@ -14,7 +18,7 @@
 use super::screen::{Line, Screen, TextOf};
 use crate::protocol::TextPoint;
 use std::collections::VecDeque;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// Lines per shared block of history.
 pub const BLOCK: u64 = 256;
@@ -132,7 +136,21 @@ impl TextLine {
 #[derive(Clone, Debug, Default)]
 pub struct TextBlock {
     pub first: u64,
-    pub lines: Vec<TextLine>,
+    /// The screen's history lines, shared.
+    lines: Vec<Arc<Line>>,
+    /// Their text, made on the first read.
+    text: OnceLock<Vec<TextLine>>,
+}
+
+impl TextBlock {
+    fn texts(&self) -> &[TextLine] {
+        self.text
+            .get_or_init(|| self.lines.iter().map(|l| TextLine::from_line(l)).collect())
+    }
+
+    fn len(&self) -> usize {
+        self.lines.len()
+    }
 }
 
 /// A grid's text, published by the UI each time it takes the writers'
@@ -180,7 +198,7 @@ impl CellText {
             return self.screen.get((line - self.screen_line) as usize);
         }
         if line >= self.tail.first {
-            return self.tail.lines.get((line - self.tail.first) as usize);
+            return self.tail.texts().get((line - self.tail.first) as usize);
         }
         let first_block = self.blocks.first()?.first;
         // Blocks end at multiples of BLOCK; only the first may start
@@ -188,7 +206,7 @@ impl CellText {
         let block = self
             .blocks
             .get((line / BLOCK - first_block / BLOCK) as usize)?;
-        block.lines.get((line - block.first) as usize)
+        block.texts().get((line - block.first) as usize)
     }
 
     /// Line `line`'s text.
@@ -262,6 +280,9 @@ pub struct TextCache {
     tail: TextBlock,
     /// One past the last history line in the cache.
     end: u64,
+    /// The screen's [`Screen::history_generation`] the cache was made
+    /// from.
+    generation: u64,
 }
 
 impl TextCache {
@@ -275,8 +296,12 @@ impl TextCache {
     pub fn publish(&mut self, screen: &Screen) -> CellText {
         let first = screen.first_line();
         let history_end = screen.screen_line();
-        if self.end > history_end || self.end < first {
+        if self.end > history_end
+            || self.end < first
+            || self.generation != screen.history_generation()
+        {
             self.reset();
+            self.generation = screen.history_generation();
         }
         if self.end < first {
             self.end = first;
@@ -286,10 +311,7 @@ impl TextCache {
             self.tail.first = first;
         }
         while self.end < history_end {
-            let line = screen
-                .line(self.end)
-                .map(TextLine::from_line)
-                .unwrap_or_default();
+            let line = screen.history_line(self.end).cloned().unwrap_or_default();
             if self.tail.lines.is_empty() {
                 self.tail.first = self.end;
             }
@@ -304,14 +326,14 @@ impl TextCache {
         while self
             .blocks
             .front()
-            .is_some_and(|b| b.first + b.lines.len() as u64 <= first)
+            .is_some_and(|b| b.first + b.len() as u64 <= first)
         {
             self.blocks.pop_front();
         }
         let tail = if self.tail.lines.is_empty() {
             TextBlock {
                 first: self.end,
-                lines: Vec::new(),
+                ..TextBlock::default()
             }
         } else {
             self.tail.clone()
@@ -396,5 +418,62 @@ mod tests {
         s.clear_history();
         let t = cache.publish(&s);
         assert_eq!((t.first_line(), t.end_line()), (1000, 1001));
+    }
+
+    /// An emulator that reflows replaces the history with as many lines as
+    /// it had: the line numbers stay, the text must not.
+    #[test]
+    fn a_replaced_history_is_read_again() {
+        let mut s = Screen::new(8, 1, 100);
+        let mut cache = TextCache::default();
+        for i in 0..3 {
+            s.put(0, 0, &format!("old{i}"), &CellStyle::new());
+            s.scroll(0, 1, 1);
+        }
+        assert_eq!(cache.publish(&s).line(1), Some("old1"));
+        let new =
+            |t: &str| crate::protocol::CellLine::new(vec![(t.into(), CellStyle::new())], false);
+        s.replace_history(vec![new("new0"), new("new1"), new("new2")]);
+        let t = cache.publish(&s);
+        assert_eq!((t.first_line(), t.end_line()), (0, 4));
+        assert_eq!(t.line(1), Some("new1"));
+    }
+
+    /// The text shares the screen's history lines, and makes a block's
+    /// text only when it is read.
+    #[test]
+    fn the_history_is_shared_and_its_text_made_when_read() {
+        let mut s = Screen::new(8, 1, 1_000);
+        let mut cache = TextCache::default();
+        for i in 0..300 {
+            s.put(0, 0, &format!("l{i}"), &CellStyle::new());
+            s.scroll(0, 1, 1);
+        }
+        let t = cache.publish(&s);
+        assert!(Arc::ptr_eq(
+            &t.blocks[0].lines[7],
+            s.history_line(7).unwrap()
+        ));
+        assert!(t.blocks[0].text.get().is_none(), "not read yet");
+        assert_eq!(t.line(7), Some("l7"));
+        assert!(t.blocks[0].text.get().is_some());
+        // Restyling copies a shared line, and the next text lets go of the
+        // old one.
+        for i in 0..60 {
+            let style = CellStyle::new().foreground(crate::protocol::Rgba::rgb(i, 0, 0));
+            s.put(0, 0, "x", &style);
+        }
+        s.put(0, 0, "x", &CellStyle::new());
+        assert!(s.compact_styles(4));
+        let u = cache.publish(&s);
+        assert!(!Arc::ptr_eq(
+            &t.blocks[0].lines[7],
+            s.history_line(7).unwrap()
+        ));
+        assert!(Arc::ptr_eq(
+            &u.blocks[0].lines[7],
+            s.history_line(7).unwrap()
+        ));
+        assert_eq!(u.line(7), Some("l7"));
     }
 }

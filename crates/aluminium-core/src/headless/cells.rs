@@ -28,6 +28,9 @@ pub struct HeadlessGrid {
     pub metrics: Option<CellMetrics>,
     pub input: bool,
     pub option_as_meta: bool,
+    /// Every patch received since [`HeadlessUi::log_cell_patches`], for
+    /// the counts of `WAVE6.md` §6.7; `None` when not logging.
+    pub patches: Option<Vec<CellPatch>>,
 }
 
 impl HeadlessGrid {
@@ -129,6 +132,37 @@ impl HeadlessUi {
             .unwrap_or_else(|| panic!("{id} is not a cell grid"))
     }
 
+    /// Keep every `CellPatch` cell grid `id` receives from now on; take
+    /// them with [`HeadlessUi::take_cell_patches`].
+    ///
+    /// # Panics
+    ///
+    /// If `id` is not a cell grid.
+    pub fn log_cell_patches(&mut self, id: WidgetId) {
+        let grid = self
+            .grids
+            .get_mut(&id)
+            .unwrap_or_else(|| panic!("{id} is not a cell grid"));
+        grid.patches = Some(Vec::new());
+    }
+
+    /// The patches cell grid `id` received since the last call, in order;
+    /// empty when not logging.
+    ///
+    /// # Panics
+    ///
+    /// If `id` is not a cell grid.
+    pub fn take_cell_patches(&mut self, id: WidgetId) -> Vec<CellPatch> {
+        let grid = self
+            .grids
+            .get_mut(&id)
+            .unwrap_or_else(|| panic!("{id} is not a cell grid"));
+        grid.patches
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
+    }
+
     pub(super) fn grid_created(&mut self, id: WidgetId, kind: WidgetKind) {
         if kind == WidgetKind::CellGrid {
             self.grids.insert(id, HeadlessGrid::default());
@@ -157,6 +191,9 @@ impl HeadlessUi {
                     .grids
                     .get_mut(id)
                     .unwrap_or_else(|| panic!("UpdateCells for {id}, which is not a cell grid"));
+                if let Some(log) = grid.patches.as_mut() {
+                    log.push(patch.as_ref().clone());
+                }
                 match grid.state.receive(patch) {
                     // What an earlier patch of the batch lacked, this one
                     // made up for: nothing is missing any more.

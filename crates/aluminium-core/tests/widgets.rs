@@ -423,7 +423,7 @@ fn number_input_commit_clamps_and_programmatic_never_echoes() {
 /// an empty range panics (found by the composite fuzz test, seed 127).
 #[test]
 fn an_empty_number_range_holds_its_minimum() {
-    let mut ui = app(|| {
+    let ui = app(|| {
         Column::new()
             .child(NumberInput::new(5.0, -3.0))
             .child(NumberInput::new(f64::NAN, 2.0))
