@@ -94,3 +94,9 @@ harness = false
 [[bench]]
 name = "wave6"
 harness = false
+
+# The cell grid's whole new screen (WAVE6.md §6.7, `cells/full_frame`,
+# 3 ms); W6-D. Not in CI's comparison yet.
+[[bench]]
+name = "cells"
+harness = false
