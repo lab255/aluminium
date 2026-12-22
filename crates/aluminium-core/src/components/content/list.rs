@@ -1,12 +1,18 @@
-//! `List` and `ListRow`, first version.
+//! `List` and `ListRow`.
 //!
-//! Keyed rows in a scroll view, with single or multiple selection, arrow
-//! keys, Return to activate, and a context-menu hook that acts on the
-//! selection. Rows are real widgets, one subtree per item: the list is
-//! **not virtualised**, and is meant for up to a few hundred rows (a
-//! 500-row list mounts within the operation budget its tests pin). The
-//! virtualised list and table arrive as native kinds behind this API in a
-//! later wave (`DESIGN_SYSTEM.md` §10.2, wave 6).
+//! Keyed rows with single or multiple selection, arrow keys, Return to
+//! activate, and a context-menu hook that acts on the selection.
+//!
+//! Virtualisation is opt-in. `.build_rows(BuildRows::Visible)` builds
+//! only the rows on screen and a few around them, as a one-column native
+//! table on the rows core ([`crate::rows`], `WAVE6.md` §3), so a list of a
+//! million rows costs what a screenful does; use it for any list that can
+//! grow past a few hundred rows. Without it a list builds every row as a
+//! widget subtree in a scroll view, as it always has: meant for up to a few
+//! hundred rows (a 500-row list mounts within the operation budget its
+//! tests pin), and warning once in debug builds past 500. `FitContent`,
+//! and a backend without the `tables` capability, use that composed list
+//! too. The two look and behave the same.
 
 use super::form::scoped;
 use super::slot::{self, tagged, tags, Bound, Slot};
