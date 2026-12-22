@@ -5,9 +5,9 @@ fonts are registered with the core by family name, and text names the
 family. The system font stays the default everywhere: no preset, theme or
 widget changes font unless the app asks for one.
 
-The repository bundles the **interim** build of Typable Sans
-(`tests/fonts/typable-sans-interim/`) for tests and examples. It is not
-the release build: see that directory's README.
+The repository bundles **Typable Sans 0.300** for tests and examples
+(`tests/fonts/typable-sans-0.300/`, see [below](#typable-sans-in-this-repository)).
+No preset uses it: it is there to test the font path and to show it.
 
 ## Registering a family
 
@@ -54,7 +54,24 @@ App::new()
   name inside the file.
 * Files are TrueType or OpenType (`.ttf`, `.otf`); of a collection
   (`.ttc`) the first face is read. WOFF and WOFF2 are refused with
-  `FontError::Unsupported`.
+  `FontError::Unsupported`, and so are bitmap-only fonts (Apple's, with a
+  `bhed` table and no outlines, such as NISC18030), which nothing here can
+  measure.
+* The character map read is the one the platforms read: of the `cmap`
+  records, the first in the order HarfBuzz, Core Text and FreeType share
+  (full Unicode first: (3, 10), (0, 6), (0, 4); then the BMP: (3, 1),
+  (0, 3), (0, 2), (0, 1), (0, 0)), and never another in its place. It must
+  be format 12 or format 4; another format (LastResort's format 13) is
+  `FontError::Unsupported`. Two records of that platform and encoding
+  naming different subtables are `FontError::Malformed` (OpenType allows
+  each once, and the platforms would each read another).
+* A format 4 `cmap` whose segments overlap (a segment beginning inside the
+  one before, as some real fonts have) is `FontError::Unsupported`, naming
+  the first code point two segments cover: the platforms read overlaps
+  differently (Core Text and FreeType take the first segment, HarfBuzz
+  another; Druk Wide Medium Italic's U+0394 is a different glyph on each),
+  so text in it would lay out differently on each. Segments out of order by
+  their ends, or reaching outside their subtable, are `Malformed`.
 
 `FontRegistration` sets the rest: `FontRegistration::new(family,
 source).figures(Figures::Tabular)` marks a face as having tabular digits
@@ -170,13 +187,54 @@ only. So on Windows:
 * Advances and kerning are whole pixels, as in all text GDI draws, and a
   font needs a `GSUB` table to be kerned at all.
 * GDI's line height comes from the face's Windows metrics
-  (`usWinAscent + usWinDescent`), not its typographic ones. The interim
-  Typable build's Windows metrics are taller than its typographic line
-  (1.6 em against 1.25 em), so its lines are taller on Windows than on
-  macOS and GTK. Layout uses the Windows measurer, so nothing is clipped,
-  and headless layout with Windows metrics is as tall.
+  (`usWinAscent + usWinDescent`), not its typographic ones. Typable
+  0.300's Windows metrics (1150/450) are taller than its typographic line
+  (975/275: 1.6 em against 1.25 em), so its lines are taller on Windows than on
+  macOS and GTK (see [the table](#typable-sans-in-this-repository)). Layout
+  uses the Windows measurer, so nothing is clipped, and headless layout
+  with Windows metrics is as tall. This is Typable's to change, not worked
+  around here.
 
 DirectWrite (variable instances, features, colour fonts) is not used yet.
+
+## Typable Sans in this repository
+
+`tests/fonts/typable-sans-0.300/` holds files of the public **Typable Sans
+0.300 alpha**, byte for byte as released in
+[lab255/typable](https://github.com/lab255/typable) at commit `6413a63`:
+
+* `TypableSans-{Regular,Medium,SemiBold,Bold}.ttf` from `fonts/static/`;
+* `TypableSansTnum-{Regular,Medium,SemiBold,Bold}.ttf` from `fonts/static/`,
+  the same weights with tabular digits by default (family "Typable Sans
+  Tnum"), which Windows draws for `Figures::Tabular`;
+* `TypableSans[wght,opsz,GRAD].ttf` from `fonts/variable/`;
+* `OFL.txt`, the repository's licence.
+
+The release's other weights, its WOFF2 and print builds, and Typable Luxe
+Sans and Typable Technical Sans are not copied: nothing uses them. An app
+that wants Typable takes the files from Typable's own repository, not from
+here. Typable is an alpha: its drawings, spacing and line metrics may change
+between releases, and text set in it may reflow when the files are updated.
+
+Every face has the `tnum` feature and GPOS kerning, so on every backend
+tabular digits share one advance, a kerned pair measures narrower than its
+two glyphs, and Bold measures wider than Regular; each backend's native font
+tests check all three.
+
+Line heights for one line of Typable Sans, in points (pixels on Windows at
+96 dpi), from the measurers and Core Text on macOS 27:
+
+| Size | Core Text, Pango, headless | GDI, headless for Windows |
+|---|---|---|
+| 11 | 14 | 18 |
+| 13 | 17 | 21 |
+| 14 | 18 | 22 |
+| 17 | 22 | 28 |
+| 28 | 35 | 45 |
+
+Core Text's are measured; Pango's agree with headless within a point and
+GDI's exactly (each backend's native tests). The first column is
+`ceil(1.25 × size)`, the second `round(1.15 × size) + round(0.45 × size)`.
 
 ## TypeScript
 
@@ -199,7 +257,7 @@ run({ title: 'App' }, () => Text('Hello').fontFamily('Typable Sans').figures('ta
 * A file that cannot be registered is reported as the app's error (`alu`
   exits with status 1); the rest of the app runs.
 
-`examples/fonts.ts` and `examples/fonts-rs` show the interim Typable Sans.
+`examples/fonts.ts` and `examples/fonts-rs` show Typable Sans 0.300.
 
 ## Wire protocol
 
@@ -218,9 +276,10 @@ licence. Typable Sans is under the SIL Open Font License 1.1, which allows
 bundling with any app (commercial included) provided that:
 
 * the licence text goes with the font (in the app's notices, or beside the
-  files: `tests/fonts/typable-sans-interim/OFL.txt` here);
+  files: `tests/fonts/typable-sans-0.300/OFL.txt` here);
 * the font is not sold on its own;
 * a modified version is not given a Reserved Font Name.
 
-Check each other font's licence before bundling it. Many system fonts
+Typable is licensed with no Reserved Font Name. Check each other font's
+licence before bundling it. Many system fonts
 (San Francisco, Segoe UI) may not be redistributed.

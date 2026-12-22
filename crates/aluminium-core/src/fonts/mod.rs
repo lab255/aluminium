@@ -697,6 +697,17 @@ pub fn register(registration: FontRegistration) -> Result<FamilyId, FontError> {
     let face = sfnt::parse(&data).map_err(|e| match e {
         sfnt::ParseError::Unsupported(r) => FontError::Unsupported { reason: r.into() },
         sfnt::ParseError::Malformed(r) => FontError::Malformed { reason: r.into() },
+        sfnt::ParseError::DuplicateCmapRecord(platform, encoding) => FontError::Malformed {
+            reason: format!(
+                "cmap: more than one ({platform}, {encoding}) record, naming different subtables"
+            ),
+        },
+        sfnt::ParseError::OverlappingCmap(c) => FontError::Unsupported {
+            reason: format!(
+                "cmap: format 4 segments overlap at U+{c:04X}, \
+                 which the platforms read differently"
+            ),
+        },
     })?;
     let tabular = match figures {
         Some(Figures::Tabular) => true,

@@ -1,5 +1,5 @@
 //! The registry, the sfnt reader and the headless measurer, against the
-//! interim Typable Sans build vendored under `tests/fonts/`.
+//! public Typable Sans 0.300 vendored under `tests/fonts/typable-sans-0.300/`.
 
 use super::*;
 use crate::protocol::{FontFamily, Mutation, Prop, TextMeasurer, WidgetKind, WindowId};
@@ -10,7 +10,7 @@ macro_rules! font {
     ($file:literal) => {
         include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/fonts/typable-sans-interim/",
+            "/../../tests/fonts/typable-sans-0.300/",
             $file
         ))
     };
@@ -102,7 +102,7 @@ fn the_reader_maps_characters_and_advances() {
 fn the_reader_reads_gpos_pair_kerning() {
     let face = parse(REGULAR);
     let g = |c| face.glyphs.glyph(c).unwrap();
-    // The interim build is kerned (README); among the classic pairs at
+    // Typable Sans is kerned (GPOS `kern`); among the classic pairs at
     // least some must be, and none may be positive.
     let pairs = ["AV", "To", "Ty", "LT", "Yo", "VA", "Te", "P."];
     let kerned: Vec<(&str, f32)> = pairs
@@ -147,7 +147,7 @@ fn woff_and_garbage_are_refused_and_paths_are_read() {
     assert!(!is_registered(FamilyId::new("Refused")));
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/fonts/typable-sans-interim/TypableSans-Bold.ttf"
+        "/../../tests/fonts/typable-sans-0.300/TypableSans-Bold.ttf"
     );
     let id = register_font("Read From Disk", FontSource::path(path)).unwrap();
     let faces = faces(id);
@@ -583,6 +583,333 @@ fn pair_subtables(font: &[u8]) -> Vec<(usize, usize)> {
         .collect()
 }
 
+/// A format 4 subtable of `segments` (start, end, idDelta, idRangeOffset)
+/// and the terminator, followed by `glyph_ids`.
+fn cmap4_subtable(segments: &[(u16, u16, u16, u16)], glyph_ids: &[u16]) -> Vec<u8> {
+    let mut segments = segments.to_vec();
+    segments.push((0xFFFF, 0xFFFF, 1, 0));
+    let n = segments.len() as u16;
+    let len = 16 + 8 * n + 2 * glyph_ids.len() as u16;
+    let mut sub = Vec::new();
+    for v in [4, len, 0, 2 * n, 0, 0, 0] {
+        sub.extend_from_slice(&v.to_be_bytes());
+    }
+    for column in 0..4 {
+        if column == 1 {
+            sub.extend_from_slice(&[0, 0]); // reservedPad
+        }
+        for &(start, end, delta, range) in &segments {
+            sub.extend_from_slice(&[end, start, delta, range][column].to_be_bytes());
+        }
+    }
+    for g in glyph_ids {
+        sub.extend_from_slice(&g.to_be_bytes());
+    }
+    sub
+}
+
+/// A format 12 subtable of `groups` (start, end, first glyph).
+fn cmap12_subtable(groups: &[(u32, u32, u32)]) -> Vec<u8> {
+    let mut sub = vec![0, 12, 0, 0];
+    sub.extend_from_slice(&(16 + 12 * groups.len() as u32).to_be_bytes());
+    sub.extend_from_slice(&[0; 4]);
+    sub.extend_from_slice(&(groups.len() as u32).to_be_bytes());
+    for &(start, end, glyph) in groups {
+        for v in [start, end, glyph] {
+            sub.extend_from_slice(&v.to_be_bytes());
+        }
+    }
+    sub
+}
+
+/// `font` with its `cmap` replaced by `subtables` and `records`
+/// (platform, encoding, index of the subtable), put at the end of the file.
+/// Records may share a subtable.
+fn with_shared_cmap(font: &[u8], subtables: &[Vec<u8>], records: &[(u16, u16, usize)]) -> Vec<u8> {
+    let mut offsets = Vec::new();
+    let mut at = 4 + 8 * records.len() as u32;
+    for sub in subtables {
+        offsets.push(at);
+        at += sub.len() as u32;
+    }
+    let mut cmap = vec![0, 0];
+    cmap.extend_from_slice(&(records.len() as u16).to_be_bytes());
+    for &(platform, encoding, index) in records {
+        cmap.extend_from_slice(&platform.to_be_bytes());
+        cmap.extend_from_slice(&encoding.to_be_bytes());
+        cmap.extend_from_slice(&offsets[index].to_be_bytes());
+    }
+    for sub in subtables {
+        cmap.extend_from_slice(sub);
+    }
+    let mut font = font.to_vec();
+    let start = font.len();
+    font.extend_from_slice(&cmap);
+    let record = record_of(&font, b"cmap");
+    font[record + 8..record + 12].copy_from_slice(&(start as u32).to_be_bytes());
+    font[record + 12..record + 16].copy_from_slice(&(cmap.len() as u32).to_be_bytes());
+    font
+}
+
+/// `font` with its `cmap` replaced by `subtables` (platform, encoding,
+/// subtable), one record each.
+fn with_cmap(font: &[u8], subtables: &[(u16, u16, Vec<u8>)]) -> Vec<u8> {
+    let subs: Vec<Vec<u8>> = subtables.iter().map(|(.., sub)| sub.clone()).collect();
+    let records: Vec<(u16, u16, usize)> = subtables
+        .iter()
+        .enumerate()
+        .map(|(i, &(p, e, _))| (p, e, i))
+        .collect();
+    with_shared_cmap(font, &subs, &records)
+}
+
+/// Glyphs of Typable Sans 0.300 Regular with far-apart advances.
+const GLYPH_W: u16 = 35;
+const GLYPH_I: u16 = 170;
+const GLYPH_M: u16 = 180;
+
+/// The idDelta that maps `c` to `glyph`.
+fn delta(c: char, glyph: u16) -> u16 {
+    glyph.wrapping_sub(c as u16)
+}
+
+#[test]
+fn the_test_glyphs_are_wide_and_narrow() {
+    let face = parse(REGULAR);
+    assert_eq!(face.glyphs.glyph('W'), Some(GLYPH_W));
+    assert_eq!(face.glyphs.glyph('i'), Some(GLYPH_I));
+    assert_eq!(face.glyphs.glyph('m'), Some(GLYPH_M));
+}
+
+/// One code point in two segments.
+fn overlapping(first: (char, char, u16), second: (char, char, u16)) -> Vec<u8> {
+    let seg = |(a, b, d): (char, char, u16)| (a as u16, b as u16, d, 0);
+    cmap4_subtable(&[seg(first), seg(second)], &[])
+}
+
+/// Format 4 segments that overlap are read differently by the platforms
+/// (Core Text and FreeType take the first, HarfBuzz another; Druk Wide
+/// Medium Italic, iMovie's, maps U+0394 in two), so the font is refused,
+/// naming the first code point two segments cover, even where they agree.
+#[test]
+fn a_cmap_whose_segments_overlap_is_refused() {
+    let d = delta('A', GLYPH_W);
+    for (name, sub, at) in [
+        // Disagreeing on B.
+        (
+            "Disagreeing",
+            overlapping(('A', 'B', d), ('B', 'B', delta('B', GLYPH_I))),
+            "U+0042",
+        ),
+        // Agreeing on B, at one delta.
+        (
+            "Agreeing",
+            overlapping(('A', 'B', d), ('B', 'C', d)),
+            "U+0042",
+        ),
+        // Agreeing on B, but A is the later segment's only: the
+        // platforms do not agree on A.
+        (
+            "Reaching Left",
+            overlapping(('B', 'B', delta('B', GLYPH_W)), ('A', 'C', d)),
+            "U+0042",
+        ),
+    ] {
+        let font = with_cmap(REGULAR, &[(3, 1, sub)]);
+        let err = register_font(name, FontSource::bytes(&font)).unwrap_err();
+        assert!(
+            matches!(&err, FontError::Unsupported { reason } if reason.contains(at)),
+            "{name}: {err:?}"
+        );
+        assert!(!is_registered(FamilyId::new(name)));
+    }
+}
+
+/// The subtable read is the platforms' choice: the first record in
+/// HarfBuzz's order, which Core Text and FreeType share, whatever other
+/// record names the same subtable, and never another because that one is
+/// overlapping or of a format not read here.
+#[test]
+fn the_cmap_read_is_the_one_the_platforms_choose() {
+    let narrow = cmap4_subtable(&[('A' as u16, 'B' as u16, delta('A', GLYPH_I), 0)], &[]);
+    let wide = cmap4_subtable(&[('A' as u16, 'B' as u16, delta('A', GLYPH_M), 0)], &[]);
+    // (0, 0) names the narrow one; (0, 1) and then (3, 1) the wide one,
+    // which (3, 1) ranks first.
+    let shared = with_shared_cmap(
+        REGULAR,
+        &[narrow.clone(), wide.clone()],
+        &[(0, 0, 0), (0, 1, 1), (3, 1, 1)],
+    );
+    assert_eq!(parse(&shared).glyphs.glyph('A'), Some(GLYPH_M));
+    // A format 12 comes before every format 4, overlapping or not.
+    let ambiguous = overlapping(
+        ('A', 'B', delta('A', GLYPH_W)),
+        ('B', 'B', delta('B', GLYPH_I)),
+    );
+    let full = cmap12_subtable(&[('A' as u32, 'B' as u32, u32::from(GLYPH_M))]);
+    let face = parse(&with_cmap(
+        REGULAR,
+        &[(3, 1, ambiguous.clone()), (3, 10, full)],
+    ));
+    assert_eq!(face.glyphs.glyph('A'), Some(GLYPH_M));
+    assert_eq!(face.glyphs.glyph('B'), Some(GLYPH_M + 1));
+    // A clean (0, 3) beside an overlapping (3, 1): the platforms read
+    // (3, 1), so the font is refused, not read by (0, 3).
+    let font = with_cmap(REGULAR, &[(0, 3, narrow.clone()), (3, 1, ambiguous)]);
+    assert!(matches!(
+        register_font("Clean Below Overlapping", FontSource::bytes(&font)),
+        Err(FontError::Unsupported { .. })
+    ));
+    // The chosen subtable in a format not read here is refused too, not
+    // passed over for a format 4.
+    // Format 6: length 12, language 0, first code A, one entry.
+    let mut format6 = vec![0, 6, 0, 12, 0, 0, 0, b'A', 0, 1];
+    format6.extend_from_slice(&GLYPH_W.to_be_bytes());
+    let font = with_cmap(REGULAR, &[(3, 1, format6), (0, 3, narrow)]);
+    assert!(matches!(
+        register_font("Format 6 First", FontSource::bytes(&font)),
+        Err(FontError::Unsupported { reason }) if reason.contains("format")
+    ));
+}
+
+/// OpenType allows each platform and encoding once. Two records of the
+/// chosen one naming different subtables are damage: Core Text, HarfBuzz
+/// and FreeType each read another (three (3, 1) records, A as W, i and m:
+/// 104 headless and on AppKit, 27 on GTK). Records naming one subtable, or
+/// of different ranks sharing one, are fine.
+#[test]
+fn records_of_the_chosen_encoding_naming_different_subtables_are_refused() {
+    let one = |glyph| cmap4_subtable(&[('A' as u16, 'A' as u16, delta('A', glyph), 0)], &[]);
+    let subs = [one(GLYPH_W), one(GLYPH_I), one(GLYPH_M)];
+    let tied = with_shared_cmap(REGULAR, &subs, &[(3, 1, 0), (3, 1, 1), (3, 1, 2)]);
+    let err = register_font("Tied Records", FontSource::bytes(&tied)).unwrap_err();
+    assert!(
+        matches!(&err, FontError::Malformed { reason } if reason.contains("(3, 1)")),
+        "{err:?}"
+    );
+    assert!(!is_registered(FamilyId::new("Tied Records")));
+    // Two (3, 1) records naming one subtable.
+    let same = with_shared_cmap(REGULAR, &subs, &[(3, 1, 2), (3, 1, 2)]);
+    assert_eq!(parse(&same).glyphs.glyph('A'), Some(GLYPH_M));
+    // A tie below the chosen rank does not matter.
+    let below = with_shared_cmap(REGULAR, &subs, &[(0, 3, 0), (0, 3, 1), (3, 1, 2)]);
+    assert_eq!(parse(&below).glyphs.glyph('A'), Some(GLYPH_M));
+}
+
+/// A format 4 subtable is read within its own declared length, though the
+/// `cmap` table goes on after it.
+#[test]
+fn a_cmap_subtable_is_read_within_its_declared_length() {
+    let mut sub = cmap4_subtable(&[('A' as u16, 'B' as u16, delta('A', GLYPH_W), 0)], &[]);
+    let whole = parse(&with_cmap(REGULAR, &[(3, 1, sub.clone())]));
+    assert_eq!(whole.glyphs.glyph('A'), Some(GLYPH_W));
+    // One word shorter: the terminator's idRangeOffset is outside it.
+    let len = u16::from_be_bytes([sub[2], sub[3]]) - 2;
+    sub[2..4].copy_from_slice(&len.to_be_bytes());
+    refused(&with_cmap(REGULAR, &[(3, 1, sub)]), "cmap");
+}
+
+/// Every segment's glyph indices must lie inside the subtable, including
+/// those of a segment whose code points another covers too.
+#[test]
+fn a_covered_segment_with_glyph_indices_outside_the_subtable_is_refused() {
+    let sub = cmap4_subtable(
+        &[
+            ('A' as u16, 'C' as u16, delta('A', GLYPH_W), 0),
+            // Inside A–C, its glyph indices far past the end.
+            ('B' as u16, 'C' as u16, 0, 0x4000),
+        ],
+        &[],
+    );
+    let font = with_cmap(REGULAR, &[(3, 1, sub)]);
+    // Damage, not an overlap: the extent is checked first.
+    assert!(matches!(
+        register_font("Wild Covered Segment", FontSource::bytes(&font)),
+        Err(FontError::Malformed { reason }) if reason == "cmap"
+    ));
+    // Segments out of order by end are damage too.
+    let unsorted = cmap4_subtable(
+        &[
+            ('A' as u16, 'C' as u16, delta('A', GLYPH_W), 0),
+            ('A' as u16, 'B' as u16, delta('A', GLYPH_W), 0),
+        ],
+        &[],
+    );
+    refused(&with_cmap(REGULAR, &[(3, 1, unsorted)]), "cmap");
+}
+
+/// A font file of `tables`, in this order, each padded to four bytes.
+fn sfnt(tables: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
+    let n = tables.len() as u16;
+    let mut file = vec![0, 1, 0, 0];
+    for v in [n, 0, 0, 0] {
+        file.extend_from_slice(&v.to_be_bytes());
+    }
+    let mut at = 12 + 16 * tables.len();
+    let mut data = Vec::new();
+    for (tag, bytes) in tables {
+        file.extend_from_slice(*tag);
+        file.extend_from_slice(&[0; 4]);
+        file.extend_from_slice(&(at as u32).to_be_bytes());
+        file.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
+        data.extend_from_slice(bytes);
+        data.resize(data.len().next_multiple_of(4), 0);
+        at = 12 + 16 * tables.len() + data.len();
+    }
+    file.extend_from_slice(&data);
+    file
+}
+
+/// Table `tag` of `font`.
+fn table(font: &[u8], tag: &[u8; 4]) -> Vec<u8> {
+    let (at, len) = table_of(font, tag);
+    font[at..at + len].to_vec()
+}
+
+/// An Apple bitmap-only font (NISC18030) has `bhed` where `head` would be,
+/// `bdat` and `bloc` for its bitmaps, and no outlines or horizontal metrics:
+/// it is not damaged, just not a kind this can measure. A font with
+/// outlines and no `head` is damaged, whatever else it has.
+#[test]
+fn a_bitmap_only_font_is_unsupported_not_malformed() {
+    let shared: Vec<(&[u8; 4], Vec<u8>)> = [b"OS/2", b"cmap", b"maxp", b"name", b"post"]
+        .into_iter()
+        .map(|t| (t, table(REGULAR, t)))
+        .collect();
+    let with = |extra: &[(&[u8; 4], Vec<u8>)]| {
+        let mut tables: Vec<(&[u8; 4], &[u8])> =
+            shared.iter().map(|(t, b)| (*t, b.as_slice())).collect();
+        tables.extend(extra.iter().map(|(t, b)| (*t, b.as_slice())));
+        tables.sort_by_key(|(t, _)| **t);
+        sfnt(&tables)
+    };
+    // The bitmap header is a head; the strike tables need only exist.
+    let bitmap_tables = [
+        (b"bhed", table(REGULAR, b"head")),
+        (b"bdat", vec![0, 2, 0, 0]),
+        (b"bloc", vec![0, 2, 0, 0, 0, 0, 0, 0]),
+    ];
+    let bitmap = with(&bitmap_tables);
+    assert!(matches!(
+        register_font("Bitmap Only", FontSource::bytes(&bitmap)),
+        Err(FontError::Unsupported { reason }) if reason.contains("bitmap-only")
+    ));
+    assert!(!is_registered(FamilyId::new("Bitmap Only")));
+    // With outlines beside the bitmaps, a missing head is damage.
+    let mut outlined = bitmap_tables.to_vec();
+    outlined.extend([
+        (b"glyf", table(REGULAR, b"glyf")),
+        (b"loca", table(REGULAR, b"loca")),
+    ]);
+    refused(&with(&outlined), "head");
+    // So it is for an outline font whose head is renamed bhed, or gone.
+    let mut renamed = REGULAR.to_vec();
+    let record = record_of(&renamed, b"head");
+    renamed[record..record + 4].copy_from_slice(b"bhed");
+    refused(&renamed, "head");
+    refused(&without(REGULAR, b"head"), "head");
+}
+
 #[test]
 fn a_truncated_gpos_is_refused_not_read_as_a_shorter_one() {
     let (_, len) = table_of(REGULAR, b"GPOS");
@@ -966,7 +1293,8 @@ fn weights_match_in_css_order() {
 const SPECIMEN: &str = "WAVE 6 BUNDLES TYPABLE 2048";
 
 /// `SPECIMEN`'s advances without kerning, in units, at (weight, size):
-/// from fontTools' instancer, a second implementation.
+/// from fontTools' instancer, a second implementation (fontTools 4.60,
+/// Typable 0.300; the same as the interim build's).
 const ADVANCES: [(f32, [(u16, f32); 4]); 3] = [
     (
         8.0,
@@ -1026,7 +1354,8 @@ fn a_variable_face_has_the_advances_of_the_instance_asked_for() {
 fn a_variable_face_kerns_as_the_instance_asked_for() {
     let id = family_with("Instance Kerning", &[VARIABLE]);
     let face = &faces(id)[0];
-    // Core Text's widths, kerning included, in units per em.
+    // Core Text's widths, kerning included, in units per em (macOS 27,
+    // Typable 0.300).
     for (size, weights) in [
         (
             8.0,
@@ -1076,15 +1405,17 @@ fn a_variable_face_kerns_as_the_instance_asked_for() {
 fn both_formats_of_pair_kerning_vary_with_the_instance() {
     let id = family_with("Pair Formats", &[VARIABLE]);
     let face = &faces(id)[0];
-    // Core Text's widths of twelve pairs in points: "Tř", "47", "AV".
+    // Core Text's widths of twelve pairs in points: "Tř", "47", "AV"
+    // (macOS 27, Typable 0.300, which kerns "Tř" tighter than the interim
+    // build).
     for (size, weight, expected) in [
-        (8.0, 100, [90.91, 111.95, 111.46]),
-        (8.0, 900, [115.30, 119.91, 139.13]),
-        (17.0, 100, [180.80, 226.01, 222.40]),
-        (17.0, 600, [206.06, 233.39, 254.29]),
-        (17.0, 900, [230.72, 240.94, 279.86]),
-        (28.0, 100, [289.01, 359.41, 358.97]),
-        (28.0, 900, [372.97, 392.60, 454.17]),
+        (8.0, 100, [90.82, 111.95, 111.46]),
+        (8.0, 900, [115.20, 119.91, 139.13]),
+        (17.0, 100, [180.29, 226.01, 222.40]),
+        (17.0, 600, [205.06, 233.39, 254.29]),
+        (17.0, 900, [230.21, 240.94, 279.86]),
+        (28.0, 100, [286.65, 359.41, 358.97]),
+        (28.0, 900, [370.61, 392.60, 454.17]),
     ] {
         let style = TextStyle::new(size).weight(FontWeight(weight));
         let coords = face.coordinates(&style, TextStack::Shaping);

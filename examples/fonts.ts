@@ -5,13 +5,13 @@
 // Run natively:            cargo run -p alu -- run examples/fonts.ts
 // Validate without a GUI:  cargo run -p alu -- run examples/fonts.ts --headless
 //
-// The faces are the interim Typable Sans build (OFL, see
-// tests/fonts/typable-sans-interim/README.md). A relative path is relative
+// The faces are Typable Sans 0.300 alpha (OFL, see
+// tests/fonts/typable-sans-0.300/README.md). A relative path is relative
 // to this file, wherever `alu` is run from.
 
 import { signal, Column, Row, Text, Button, registerFont, run } from 'aluminium';
 
-const DIR = '../tests/fonts/typable-sans-interim/';
+const DIR = '../tests/fonts/typable-sans-0.300/';
 for (const face of ['Regular', 'Medium', 'SemiBold', 'Bold']) {
   registerFont('Typable Sans', `${DIR}TypableSans-${face}.ttf`);
   // The same weight with tabular digits. GDI (Windows) draws it for tabular

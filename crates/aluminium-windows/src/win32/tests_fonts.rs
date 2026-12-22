@@ -30,7 +30,7 @@ macro_rules! font {
     ($file:literal) => {
         include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/fonts/typable-sans-interim/",
+            "/../../tests/fonts/typable-sans-0.300/",
             $file
         ))
     };
@@ -502,19 +502,194 @@ fn tabular_figures_select_the_tnum_static() {
                 .weight(FontWeight(weight))
                 .family(typable)
                 .figures(figures);
-            (
-                gdi.measure("1111", &style, None).width,
-                gdi.measure("0000", &style, None).width,
-            )
+            // Ten of each digit, so a difference in advance outgrows the
+            // whole-pixel rounding.
+            ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+                .map(|d| gdi.measure(&d.repeat(10), &style, None).width)
         };
-        let (ones, zeros) = digits(Figures::Tabular);
-        assert_eq!(ones, zeros, "tabular digits share one advance at {weight}");
-        let (ones, zeros) = digits(Figures::Proportional);
+        let tabular = digits(Figures::Tabular);
+        assert!(
+            tabular.iter().all(|&w| w == tabular[0]),
+            "tabular digits share one advance at {weight}: {tabular:?}"
+        );
+        let proportional = digits(Figures::Proportional);
+        let (ones, zeros) = (proportional[1], proportional[0]);
         assert!(
             ones < zeros,
             "proportional ones are narrower at {weight}: {ones} vs {zeros}"
         );
     }
+}
+
+/// The same file with one table renamed out of reach, as if it had none.
+fn without(font: &[u8], tag: &[u8; 4]) -> Vec<u8> {
+    let mut font = font.to_vec();
+    let count = usize::from(u16::from_be_bytes([font[4], font[5]]));
+    let record = (0..count)
+        .map(|i| 12 + i * 16)
+        .find(|&at| &font[at..at + 4] == tag)
+        .expect("the table");
+    font[record..record + 4].copy_from_slice(b"none");
+    font
+}
+
+/// GDI kerns a font with layout tables (Uniscribe shapes it): a kerned
+/// pair is narrower than its two glyphs apart, by the pair's kerning in
+/// whole pixels. The same font without `GSUB` is the control: GDI does not
+/// shape it, so the pair is exactly its glyphs.
+#[test]
+fn a_kerned_pair_measures_narrower_than_its_glyphs() {
+    let _serial = serial();
+    let kerned =
+        FontFamily::Named(register_font("Typable Win Kerned", FontSource::bytes(REGULAR)).unwrap());
+    let unshaped = FontFamily::Named(
+        register_font(
+            "Typable Win Unshaped Kerning",
+            FontSource::bytes(without(REGULAR, b"GSUB")),
+        )
+        .unwrap(),
+    );
+    // Rows keep both at their natural widths.
+    let driver = start(window(move || {
+        Column::new()
+            .child(Row::new().child(Text::new("AVATAR").font_family(kerned).font_size(72.0)))
+            .child(Row::new().child(Text::new("AVATAR").font_family(unshaped).font_size(72.0)))
+            .into()
+    }));
+    let gdi = measurer();
+    let width = |family, text: &str| {
+        gdi.measure(text, &TextStyle::new(72.0).family(family), None)
+            .width
+    };
+    // Typable 0.300 kerns these by 50 to 77 units per em, so by 3.6 to
+    // 5.5 px at 72 (a 72 px em at 96 dpi), whole pixels in GDI.
+    for pair in ["AV", "To", "LT", "P."] {
+        let (left, right) = pair.split_at(1);
+        let apart = width(kerned, left) + width(kerned, right);
+        assert_eq!(
+            apart,
+            width(unshaped, left) + width(unshaped, right),
+            "{pair}"
+        );
+        let together = width(kerned, pair);
+        assert!(
+            together <= apart - 3.0,
+            "{pair}: {together} together, {apart} apart"
+        );
+        assert_eq!(width(unshaped, pair), apart, "{pair} unshaped");
+        let style = TextStyle::new(72.0).family(kerned);
+        assert_eq!(
+            GdiHeuristicMeasurer.measure(pair, &style, None).width,
+            together,
+            "{pair}: headless and GDI"
+        );
+    }
+    // On screen, in the window's DPI: the labels are drawn in the face, and
+    // their frames differ by what the measurer says kerning takes off (a
+    // frame adds the label's own padding to the text).
+    let label = |n| driver.hwnd(nth(&driver, WidgetKind::Label, n)).unwrap();
+    drawn(label(0)).is(REGULAR, 400);
+    let gdi = measurer_at(window_dpi(&driver));
+    let style = |family| TextStyle::new(72.0).family(family);
+    let kerned_width = gdi.measure("AVATAR", &style(kerned), None).width;
+    let unshaped_width = gdi.measure("AVATAR", &style(unshaped), None).width;
+    let frame = |n| {
+        driver
+            .snapshot(nth(&driver, WidgetKind::Label, n))
+            .unwrap()
+            .frame
+            .width
+    };
+    let (frames, measured) = (frame(1) - frame(0), unshaped_width - kerned_width);
+    assert!(
+        measured > 3.0 && (frames - measured).abs() <= 1.0,
+        "the frames differ by {frames}, the measurer by {measured}"
+    );
+}
+
+/// Regular and Bold are different statics, drawn and measured as such:
+/// Bold is wider. A family with only the regular static is the control:
+/// bold text in it is the regular face at its own weight, which GDI does
+/// not embolden, as wide as regular text.
+#[test]
+fn bold_draws_and_measures_wider_than_regular() {
+    let _serial = serial();
+    let typable = family("Typable Win Weights");
+    let regular_only = FontFamily::Named(
+        register_font("Typable Win Regular Only", FontSource::bytes(REGULAR)).unwrap(),
+    );
+    let driver = start(window(move || {
+        Column::new()
+            .child(Row::new().child(Text::new(TEXT).font_family(typable).font_size(13.0)))
+            .child(Row::new().child(Text::new(TEXT).font_family(typable).font_size(13.0).bold()))
+            .child(
+                Row::new().child(
+                    Text::new(TEXT)
+                        .font_family(regular_only)
+                        .font_size(13.0)
+                        .bold(),
+                ),
+            )
+            .into()
+    }));
+    let label = |n| driver.hwnd(nth(&driver, WidgetKind::Label, n)).unwrap();
+    drawn(label(0)).is(REGULAR, 400);
+    drawn(label(1)).is(BOLD, 700);
+    drawn(label(2)).is(REGULAR, 400);
+    let frame = |n| {
+        driver
+            .snapshot(nth(&driver, WidgetKind::Label, n))
+            .unwrap()
+            .frame
+            .width
+    };
+    assert!(
+        frame(1) > frame(0) + 5.0,
+        "bold {}, regular {}",
+        frame(1),
+        frame(0)
+    );
+    assert_eq!(frame(2), frame(0), "regular-only bold");
+    let gdi = measurer();
+    let width = |family, bold| {
+        gdi.measure(TEXT, &TextStyle::new(13.0).bold(bold).family(family), None)
+            .width
+    };
+    assert!(width(typable, true) > width(typable, false) + 5.0);
+    assert_eq!(width(regular_only, true), width(regular_only, false));
+}
+
+/// GDI's line height for Typable is its Windows metrics (usWinAscent 1150,
+/// usWinDescent 450: 1.6 em, each part rounded), where Core Text and Pango
+/// use the typographic ones (975 + 275: 1.25 em). Recorded for Typable
+/// (docs/FONTS.md); Aluminium does not work around it.
+#[test]
+fn gdi_lines_are_the_windows_metrics() {
+    let _serial = serial();
+    let typable = family("Typable Win Lines");
+    let gdi = measurer();
+    let mut table = Vec::new();
+    for size in [11.0f32, 13.0, 14.0, 17.0, 28.0] {
+        let style = TextStyle::new(size).family(typable);
+        // A `size` px em at 96 dpi (see `create_font`).
+        let gdi_line = gdi.measure("Typable", &style, None).height;
+        assert_eq!(
+            gdi_line,
+            (1.15 * size).round() + (0.45 * size).round(),
+            "at {size}"
+        );
+        assert_eq!(
+            gdi_line,
+            GdiHeuristicMeasurer.measure("Typable", &style, None).height
+        );
+        let typographic = aluminium_core::HeuristicMeasurer
+            .measure("Typable", &style, None)
+            .height;
+        table.push(format!(
+            "{size} pt: GDI {gdi_line}, typographic {typographic}"
+        ));
+    }
+    println!("{}", table.join("\n"));
 }
 
 /// The registry refuses a face whose tables overlap; the rebuild does not

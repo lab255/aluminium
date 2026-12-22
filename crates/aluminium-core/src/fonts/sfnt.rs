@@ -23,11 +23,18 @@ use std::sync::Arc;
 /// Why a font file could not be read.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) enum ParseError {
-    /// Not an sfnt font: WOFF, WOFF2, or something else entirely.
+    /// Not an sfnt font with outlines: WOFF, WOFF2, a bitmap-only font, or
+    /// something else entirely.
     Unsupported(&'static str),
     /// An sfnt whose tables are truncated or inconsistent; what is wrong,
     /// usually the table's name.
     Malformed(&'static str),
+    /// The face's Unicode `cmap` is a format 4 whose segments overlap, first
+    /// at this code point, which the platforms read differently.
+    OverlappingCmap(u32),
+    /// Two `cmap` records of the chosen (platform, encoding) name different
+    /// subtables.
+    DuplicateCmapRecord(u16, u16),
 }
 
 pub(super) type Parsed<T> = Result<T, ParseError>;
@@ -391,6 +398,15 @@ pub(crate) fn parse(data: &[u8]) -> Parsed<Face> {
         table(t, name).ok_or(ParseError::Malformed(name))
     };
 
+    // Apple's bitmap-only fonts (NISC18030) have `bhed`, `bdat` and `bloc`
+    // in place of `head`, outlines and metrics: nothing here can measure or
+    // draw them, but nothing in them is damaged. A font with outlines but
+    // no `head` is damaged, whatever else it has.
+    let has = |t: &[u8; 4]| tables.contains_key(&tag(t));
+    let outlines = has(b"glyf") || has(b"loca") || has(b"CFF ") || has(b"CFF2");
+    if !has(b"head") && has(b"bhed") && has(b"bdat") && has(b"bloc") && !outlines {
+        return Err(ParseError::Unsupported("a bitmap-only font (bhed)"));
+    }
     let head = required(b"head", "head")?;
     let units_per_em = head.u16(18)?;
     head.ensure((16..=16384).contains(&units_per_em))?;
@@ -618,43 +634,91 @@ fn read_axes(t: Reader<'_>) -> Parsed<Vec<Axis>> {
         .collect()
 }
 
-/// Every code point the best Unicode subtable maps: format 12 (full
-/// Unicode) when there is one, else format 4 (the BMP).
+/// Every code point the face's Unicode `cmap` maps.
+///
+/// The subtable is the one the platforms choose: of the records, the first
+/// in HarfBuzz's order, which Core Text and FreeType share (full Unicode
+/// first: (3, 10), (0, 6), (0, 4); then the BMP: (3, 1), (0, 3), (0, 2),
+/// (0, 1), (0, 0)), whatever other record names the same subtable, and
+/// never another because that one is bad. It must be format 12 or 4. Two
+/// records of that rank naming different subtables are damage.
+///
+/// A format 4 subtable whose segments overlap is refused: the platforms
+/// read overlaps differently (Core Text and FreeType take the first segment
+/// for a code point, HarfBuzz another), so text in it would lay out
+/// differently on each.
 fn read_cmap(t: Reader<'_>, glyph_count: usize) -> Parsed<HashMap<u32, u16>> {
+    const PRIORITY: [(u16, u16); 8] = [
+        (3, 10),
+        (0, 6),
+        (0, 4),
+        (3, 1),
+        (0, 3),
+        (0, 2),
+        (0, 1),
+        (0, 0),
+    ];
     let count = t.n16(2)?;
     let records = t.records(4, count, 8)?;
-    let mut best: Option<(u8, Reader<'_>)> = None;
+    // The best rank's first offset, and whether another record of that
+    // rank names a different subtable.
+    let mut best: Option<(usize, usize, bool)> = None;
     for rec in (0..count).map(|i| i * 8) {
         let (platform, encoding) = (records.u16(rec)?, records.u16(rec + 2)?);
-        let sub = t.from(t.n32(4 + rec + 4)?)?;
-        let rank = match (platform, encoding, sub.u16(0)?) {
-            (3, 10, 12) | (0, 4 | 6, 12) => 0,
-            (3, 1, 4) | (0, 3, 4) => 1,
-            (0, _, 4) => 2,
-            _ => continue,
+        let offset = t.n32(4 + rec + 4)?;
+        let Some(rank) = PRIORITY.iter().position(|&p| p == (platform, encoding)) else {
+            continue;
         };
-        if best.is_none_or(|(r, _)| rank < r) {
-            best = Some((rank, sub));
-        }
+        best = match best {
+            Some((r, at, twice)) if rank == r => Some((r, at, twice || at != offset)),
+            Some((r, ..)) if rank > r => best,
+            _ => Some((rank, offset, false)),
+        };
+    }
+    // OpenType allows each platform and encoding once: platforms pick
+    // different ones of two, so which is read would differ by platform.
+    if let Some((rank, _, true)) = best {
+        let (platform, encoding) = PRIORITY[rank];
+        return Err(ParseError::DuplicateCmapRecord(platform, encoding));
     }
     let mut map = match best {
-        Some((0, sub)) => cmap12(sub)?,
-        Some((_, sub)) => cmap4(sub)?,
         None => HashMap::new(),
+        Some((_, offset, _)) => {
+            let sub = t.from(offset)?;
+            match sub.u16(0)? {
+                12 => cmap12(sub)?,
+                4 => cmap4(sub)?,
+                _ => {
+                    return Err(ParseError::Unsupported(
+                        "a Unicode cmap of another format than 4 or 12",
+                    ))
+                }
+            }
+        }
     };
     // A glyph the face does not have draws as a missing one.
     map.retain(|_, g| usize::from(*g) < glyph_count);
     Ok(map)
 }
 
+/// The most code points a format 4 subtable's segments may cover between
+/// them, overlaps counted again: twice the BMP. Real fonts cover at most
+/// about 39,000; a crafted one could otherwise cost 32767 × 65536.
+const CMAP4_COVERAGE: usize = 2 * 0x1_0000;
+
 fn cmap4(t: Reader<'_>) -> Parsed<HashMap<u32, u16>> {
-    let mut map = HashMap::new();
+    // The subtable is no longer than it says, whatever follows it.
+    let t = Reader::new(t.slice(0, t.n16(2)?)?, "cmap");
     let segs = t.n16(6)? / 2;
     let ends = 14;
     let starts = ends + segs * 2 + 2;
     let deltas = starts + segs * 2;
     let ranges = deltas + segs * 2;
     t.records(ranges, segs, 2)?;
+    // Every code point a segment covers, missing glyphs included.
+    let mut map: HashMap<u16, u16> = HashMap::new();
+    let mut overlap: Option<u16> = None;
+    let mut coverage = 0usize;
     let mut previous_end: Option<u16> = None;
     for s in 0..segs {
         let (end, start) = (t.u16(ends + s * 2)?, t.u16(starts + s * 2)?);
@@ -664,9 +728,17 @@ fn cmap4(t: Reader<'_>) -> Parsed<HashMap<u32, u16>> {
         if start == 0xFFFF {
             break;
         }
-        // Ascending and apart, so a code point is mapped once.
-        t.ensure(start <= end && previous_end.is_none_or(|p| p < start))?;
+        // Sorted by end, as the format requires.
+        t.ensure(start <= end && previous_end.is_none_or(|p| p <= end))?;
         previous_end = Some(end);
+        let span = usize::from(end - start) + 1;
+        coverage += span;
+        t.ensure(coverage <= CMAP4_COVERAGE)?;
+        // Every glyph index the segment refers to lies inside the
+        // subtable.
+        if range != 0 {
+            t.records(ranges + s * 2 + range, span, 2)?;
+        }
         for c in start..=end {
             let glyph = if range == 0 {
                 c.wrapping_add(delta)
@@ -676,12 +748,20 @@ fn cmap4(t: Reader<'_>) -> Parsed<HashMap<u32, u16>> {
                     g => g.wrapping_add(delta),
                 }
             };
-            if glyph != 0 {
-                map.insert(u32::from(c), glyph);
+            if map.insert(c, glyph).is_some() {
+                overlap = Some(overlap.map_or(c, |o| o.min(c)));
             }
         }
     }
-    Ok(map)
+    // Checked after every segment, so damage anywhere is still damage.
+    if let Some(c) = overlap {
+        return Err(ParseError::OverlappingCmap(u32::from(c)));
+    }
+    Ok(map
+        .into_iter()
+        .filter(|&(_, g)| g != 0)
+        .map(|(c, g)| (u32::from(c), g))
+        .collect())
 }
 
 fn cmap12(t: Reader<'_>) -> Parsed<HashMap<u32, u16>> {

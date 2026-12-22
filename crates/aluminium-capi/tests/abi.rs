@@ -667,9 +667,9 @@ fn a_driver_refuses_impossible_window_sizes_and_keeps_the_window() {
 fn a_c_client_registers_fonts_by_path_and_by_bytes() {
     use aluminium_core::fonts::{is_registered, FamilyId, FontSource};
     let font = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/fonts/typable-sans-interim/TypableSans-Regular.ttf")
+        .join("../../tests/fonts/typable-sans-0.300/TypableSans-Regular.ttf")
         .canonicalize()
-        .expect("the interim font");
+        .expect("the Typable font");
     let app = new_app(ALU_FORMAT_JSON);
     let batch = serde_json::json!([
         {"RegisterFont": {"family": "C Typable", "source": {"Path": {"Utf8": font}}, "figures": null}}
