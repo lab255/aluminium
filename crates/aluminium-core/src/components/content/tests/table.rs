@@ -1612,6 +1612,69 @@ fn a_focused_hosted_controls_deferred_update_is_applied_when_focus_leaves() {
     assert_eq!(buttons(&ui).len(), 5);
 }
 
+/// A hosted control outlives no state its callbacks read: a focused
+/// control kept across its row's rebuild still reads its row's draft, and
+/// a cell's cleanup reads its draft as the row scrolls away.
+#[test]
+fn a_hosted_controls_callbacks_read_live_state_until_it_is_unmounted() {
+    // A focused button in a visible List row, its item updated.
+    let items = signal(vms(1_000));
+    let clicked: Rc<RefCell<Vec<String>>> = Rc::default();
+    let log = clicked.clone();
+    let mut ui = run(macos(), 480.0, 400.0, move || {
+        let log = log.clone();
+        List::new(
+            move || items.get(),
+            |vm: &Vm| vm.id,
+            move |vm: &Vm| {
+                let draft = signal(format!("draft {}", vm.name));
+                let log = log.clone();
+                ListRow::new(vm.name.clone()).accessory(
+                    Button::new(format!("Go {}", vm.id)).on_click(move || {
+                        log.borrow_mut().push(draft.get());
+                    }),
+                )
+            },
+        )
+        .label("Machines")
+        .build_rows(BuildRows::Visible)
+        .into()
+    });
+    let button = ui.find_by_text("Go 2").expect("row 2's button");
+    ui.focus(button);
+    items.update(|v| v[2].name = "changed".into());
+    ui.flush();
+    assert_eq!(ui.focused(), Some(button), "kept while focused");
+    ui.click_id(button);
+    assert_eq!(*clicked.borrow(), ["draft vm 2"]);
+
+    // A hosted table cell whose cleanup saves its draft.
+    let items = signal(vms(1_000));
+    let saved: Rc<RefCell<Vec<String>>> = Rc::default();
+    let log = saved.clone();
+    let mut ui = run(macos(), 480.0, 400.0, move || {
+        let log = log.clone();
+        Table::new(move || items.get(), |vm: &Vm| vm.id)
+            .column(TableColumn::new("note", "Note", move |vm: &Vm| {
+                let draft = signal(format!("note {}", vm.id));
+                let log = log.clone();
+                Cell::view(move || {
+                    let log = log.clone();
+                    crate::reactive::on_cleanup(move || log.borrow_mut().push(draft.get()));
+                    TextInput::new().bind(draft)
+                })
+            }))
+            .into()
+    });
+    let table = the_table(&ui);
+    ui.scroll_table_to(table, 900);
+    assert!(
+        saved.borrow().iter().any(|s| s == "note 0"),
+        "row 0's cleanup read its draft: {:?}",
+        &saved.borrow()[..saved.borrow().len().min(3)]
+    );
+}
+
 #[test]
 fn a_popover_anchored_in_a_hosted_cell_opens_at_the_cell_by_the_rows_geometry() {
     let items = signal(vms(1_000));

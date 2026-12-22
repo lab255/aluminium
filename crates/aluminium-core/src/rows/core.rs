@@ -937,10 +937,8 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
 
     /// End the hosted content of `rows` (before the edit or release that
     /// ends them) and forget them as held.
+    /// Their controls are unmounted before their rows' scopes go.
     fn end_rows(&mut self, rows: &[RowId], out: &mut Vec<Out>) {
-        if !rows.is_empty() {
-            out.push(Out::Released(rows.to_vec()));
-        }
         for id in rows {
             if let Some(cells) = self.hosts.remove(id) {
                 out.extend(cells.into_iter().map(Out::Unmount));
@@ -951,6 +949,9 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
             self.stale.remove(id);
             self.sent.remove(id);
             self.wanted.retain(|w| w != id);
+        }
+        if !rows.is_empty() {
+            out.push(Out::Released(rows.to_vec()));
         }
     }
 

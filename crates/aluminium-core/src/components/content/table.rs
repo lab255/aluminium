@@ -731,6 +731,11 @@ struct Native<T: 'static, K: 'static> {
     /// in a row closure) and the tracker of what it read. Disposed when
     /// the row is built again or released.
     row_scopes: RefCell<HashMap<crate::protocol::RowId, crate::reactive::Scope>>,
+    /// Each mounted hosted cell's scope, under the table's: what reading
+    /// its content made (a List's row closure runs again for it). Disposed
+    /// only after the cell's controls are unmounted, so no control outlives
+    /// state its callbacks read, a row rebuilt while one is focused included.
+    cell_scopes: RefCell<HashMap<crate::protocol::CellKey, crate::reactive::Scope>>,
     /// Popovers anchored in hosted cells, by row, and whether each is
     /// still open: their rows are pinned (`Pin::Popover`) until they close.
     popovers: RefCell<Vec<(crate::protocol::RowId, IsOpen)>>,
@@ -860,20 +865,31 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
         let Some(hosted) = &self.hosted else {
             return;
         };
-        // In the row's scope: what the builder makes (a List's row closure
-        // runs again) ends with the row.
-        let row_scope = self.row_scopes.borrow().get(&cell.row).copied();
-        let read = || untrack(|| self.with_item(index, |t| hosted(t)));
-        let views = match row_scope {
-            Some(scope) if crate::reactive::scope_is_alive(scope) => {
-                crate::reactive::run_in_scope(scope, read)
+        // A root already there goes first, controls then state.
+        if self.cells.borrow().contains_key(&cell) {
+            self.unmount_cell(cell);
+        }
+        // In the cell's own scope: what the builder makes (a List's row
+        // closure runs again) ends when the cell is unmounted, not before.
+        let read =
+            || crate::reactive::create_scope(|| untrack(|| self.with_item(index, |t| hosted(t))));
+        let (scope, views) = match self.scope {
+            Some(table) if crate::reactive::scope_is_alive(table) => {
+                crate::reactive::run_in_scope(table, read)
             }
             _ => read(),
-        }
-        .unwrap_or_default();
-        let Some((_, build)) = views.into_iter().find(|(c, _)| *c == cell.column) else {
+        };
+        let Some((_, build)) = views
+            .unwrap_or_default()
+            .into_iter()
+            .find(|(c, _)| *c == cell.column)
+        else {
+            crate::reactive::dispose_scope(scope);
             return;
         };
+        if let Some(old) = self.cell_scopes.borrow_mut().insert(cell, scope) {
+            crate::reactive::dispose_scope(old);
+        }
         let Some(root) = self.handle.mount_cell(cell, self.scope, build) else {
             return;
         };
@@ -948,6 +964,11 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
     fn unmount_cell(&self, cell: crate::protocol::CellKey) {
         let mount = self.cells.borrow_mut().remove(&cell);
         drop(mount);
+        // Then what its controls read.
+        let scope = self.cell_scopes.borrow_mut().remove(&cell);
+        if let Some(scope) = scope {
+            crate::reactive::dispose_scope(scope);
+        }
     }
 
     /// Where `key` is now.
@@ -1614,6 +1635,7 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
         cells: RefCell::new(HashMap::new()),
         scope: crate::reactive::current_scope(),
         row_scopes: RefCell::default(),
+        cell_scopes: RefCell::default(),
         popovers: RefCell::default(),
         menu_target: RefCell::new(None),
         dirty: dirty.clone(),
