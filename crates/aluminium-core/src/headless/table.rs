@@ -368,6 +368,15 @@ impl HeadlessTable {
             != Some((model.row_height, model.row_gap));
         if estimate_changed {
             self.ensure_anchor();
+            // Held rows given at the old estimate keep the height they
+            // were given (only exceptions to the estimate are stored).
+            if self.model.is_some() {
+                let old = self.estimate();
+                let held: Vec<u32> = self.rows.keys().copied().collect();
+                for i in held {
+                    self.heights.entry(i).or_insert(old);
+                }
+            }
         }
         self.model = Some(model);
         if estimate_changed {
@@ -612,7 +621,13 @@ impl HeadlessTable {
                     format!("{:?} put at {} while held at {other}", row.id, row.index),
                 );
             }
-            self.heights.insert(row.index, row.height);
+            // Only the exceptions to the estimate: geometry stays O(log n)
+            // in the rows given, however far the table has scrolled.
+            if row.height == self.estimate() {
+                self.heights.remove(&row.index);
+            } else {
+                self.heights.insert(row.index, row.height);
+            }
             self.rows.insert(row.index, row);
         }
         self.restore_anchor();

@@ -695,6 +695,9 @@ struct Native<T: 'static, K: 'static> {
     count: Signal<usize>,
     /// The selection last written to the app's signal, as indexes.
     written: RefCell<Option<Vec<u32>>>,
+    /// The same, as the keys written: the signal's echo of them needs no
+    /// lookup (no key-to-index map of every row after a click).
+    written_keys: RefCell<Option<Vec<K>>>,
     /// The hosted cells mounted, by cell.
     cells: RefCell<HashMap<crate::protocol::CellKey, crate::rows::hosted::CellMount>>,
     /// The scope the table was built in: its cells' scopes go under it,
@@ -1017,6 +1020,10 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
         if self.table().is_none() {
             return;
         }
+        // What the core just wrote, coming back: nothing to select.
+        if self.written_keys.borrow().as_ref() == Some(&keys) {
+            return;
+        }
         let mut rows: Vec<u32> = keys.iter().filter_map(|k| self.index_of(k)).collect();
         rows.sort_unstable();
         if self.written.borrow().as_ref() == Some(&rows) {
@@ -1050,12 +1057,14 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
                 let lead = self.core.borrow().selection().lead();
                 let row = lead.filter(|l| rows.contains(l)).or(rows.first().copied());
                 let key = row.and_then(|r| self.keys_of(&[r]).pop());
+                *self.written_keys.borrow_mut() = Some(key.iter().cloned().collect());
                 if untrack(|| sig.get()) != key {
                     sig.set(key);
                 }
             }
             Selection::Multiple(sig) => {
                 let keys = self.keys_of(&rows);
+                *self.written_keys.borrow_mut() = Some(keys.clone());
                 if untrack(|| sig.with(|cur| *cur != keys)) {
                     sig.set(keys);
                 }
@@ -1315,6 +1324,7 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
         revision: Rc::new(StdCell::new(0)),
         count: signal(0),
         written: RefCell::new(None),
+        written_keys: RefCell::new(None),
         cells: RefCell::new(HashMap::new()),
         scope: crate::reactive::current_scope(),
         widths: RefCell::new(Vec::new()),

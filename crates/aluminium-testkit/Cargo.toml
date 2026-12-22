@@ -94,3 +94,8 @@ harness = false
 [[bench]]
 name = "wave6"
 harness = false
+
+# The rows core with the real Table (WAVE6.md §3.8, W6-C).
+[[bench]]
+name = "rows"
+harness = false

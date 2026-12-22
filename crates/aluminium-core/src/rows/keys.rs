@@ -12,9 +12,11 @@
 //!   change) becomes one `Reset`. The edits never send a kept key as a
 //!   removal and an insertion.
 //!
-//! Memory: two words a row (the key, if it is a `u64`, and its id). The
-//! map from id to position is built only when asked for and dropped at the
-//! next edit.
+//! Memory: two words a row (the key, if it is a `u64`, and its id). Ids
+//! are handed out in ascending order, so while no move or reset has
+//! reordered them a position is a binary search; only then is the map from
+//! id to position built, when first asked for, and dropped at the next
+//! edit (`WAVE6.md` §3.8: 64 bytes a row).
 
 use crate::protocol::{RowEdit, RowId};
 use std::cell::RefCell;
@@ -33,8 +35,12 @@ pub struct RowKeys<K> {
     keys: Vec<K>,
     ids: Vec<RowId>,
     next_id: u64,
-    /// Where each id is, built when first asked for after an edit.
+    /// Where each id is, built when first asked for after an edit, if the
+    /// ids are not in ascending order.
     positions: RefCell<Option<HashMap<RowId, u32>>>,
+    /// Whether the ids are in ascending order, found when first asked for
+    /// after an edit.
+    sorted: std::cell::Cell<Option<bool>>,
 }
 
 impl<K> Default for RowKeys<K> {
@@ -44,6 +50,7 @@ impl<K> Default for RowKeys<K> {
             ids: Vec::new(),
             next_id: 0,
             positions: RefCell::new(None),
+            sorted: std::cell::Cell::new(None),
         }
     }
 }
@@ -84,10 +91,19 @@ impl<K: Eq + Hash + Clone> RowKeys<K> {
 
     fn edited(&mut self) {
         *self.positions.get_mut() = None;
+        self.sorted.set(None);
     }
 
     /// Where `id` is now; `None` once its key has left.
     pub fn position(&self, id: RowId) -> Option<u32> {
+        let sorted = self.sorted.get().unwrap_or_else(|| {
+            let sorted = self.ids.windows(2).all(|w| w[0] < w[1]);
+            self.sorted.set(Some(sorted));
+            sorted
+        });
+        if sorted {
+            return self.ids.binary_search(&id).ok().map(|i| i as u32);
+        }
         let mut positions = self.positions.borrow_mut();
         let map = positions.get_or_insert_with(|| {
             self.ids
