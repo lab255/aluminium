@@ -1687,8 +1687,12 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
     }
 }
 
-/// The row metrics of the theme in scope, for a list style's rows.
-pub(crate) fn row_metrics(height: f32, mode: RowHeight) -> Rc<dyn Fn() -> RowMetrics> {
+/// The row metrics of the theme in scope, for a list style's rows, whose
+/// least height `height` reads from the theme (so it follows a switch).
+pub(crate) fn row_metrics(
+    height: impl Fn(&crate::theme::Theme) -> f32 + 'static,
+    mode: RowHeight,
+) -> Rc<dyn Fn() -> RowMetrics> {
     let theme = use_theme();
     // Kept from the mount: a theme change reads the metrics again outside
     // any core.
@@ -1701,7 +1705,7 @@ pub(crate) fn row_metrics(height: f32, mode: RowHeight) -> Rc<dyn Fn() -> RowMet
         theme.with(|t| {
             let height = match mode {
                 RowHeight::Fixed(l) => l.resolve(t),
-                _ => height,
+                _ => height(t),
             };
             let (inset, detail_inset) = (
                 t.space(Space::Xxs),
@@ -2326,8 +2330,10 @@ fn native_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>) 
         .enumerate()
         .map(|(i, c)| (c.id.clone(), column_id(i)))
         .collect();
-    let base = theme.with(|t| t.layout.row_height(crate::protocol::ControlSize::Regular));
-    let metrics = row_metrics(base, row_height);
+    let metrics = row_metrics(
+        |t| t.layout.row_height(crate::protocol::ControlSize::Regular),
+        row_height,
+    );
     let platform = theme.with(|t| t.idiom.platform);
     let specs: Vec<TableColumnSpec> = columns
         .iter()

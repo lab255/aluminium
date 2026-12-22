@@ -1666,16 +1666,14 @@ fn native_list<T: 'static, K: Eq + Hash + Clone + 'static>(
         ..
     } = parts;
     let theme = use_theme();
-    let (height, platform) = theme.with(|t| {
-        (
-            match list_style {
-                ListStyle::Sidebar => sidebar_row_height(t),
-                _ => t.layout.row_height(ControlSize::Regular),
-            },
-            t.idiom.platform,
-        )
-    });
-    let metrics = table::row_metrics(height, options.row_height);
+    let platform = theme.with(|t| t.idiom.platform);
+    let metrics = table::row_metrics(
+        move |t| match list_style {
+            ListStyle::Sidebar => sidebar_row_height(t),
+            _ => t.layout.row_height(ControlSize::Regular),
+        },
+        options.row_height,
+    );
     let platform_kind = crate::runtime::keyboard_platform();
     let content: table::ContentFn<T> = {
         let row = row.clone();
@@ -1813,6 +1811,7 @@ fn native_list<T: 'static, K: Eq + Hash + Clone + 'static>(
     let max_height = match sizing {
         ListSizing::MaxVisibleRows(rows) => {
             let rows = f32::from(rows.max(1));
+            let height = untrack(|| metrics().height);
             Some(rows * height + (rows - 1.0) * row_gap + 2.0 * inset) // an inset at each end
         }
         _ => None,

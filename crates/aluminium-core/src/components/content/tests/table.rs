@@ -2236,3 +2236,39 @@ fn the_tree_lists_the_virtual_rows_and_a_sort_is_announced() {
         .collect();
     assert_eq!(said, ["Sorted by Name, ascending", "Name: Z to A"]);
 }
+
+/// A single-line row's least height is the theme's: it follows a switch
+/// to another theme as a fresh mount there has it, for a table and a list.
+#[test]
+fn a_rows_least_height_follows_a_theme_switch() {
+    use crate::theme::{Theme, ThemeScope};
+    let table = || {
+        Table::new(|| vms(5), |vm: &Vm| vm.id)
+            .column(TableColumn::new("name", "Name", |vm: &Vm| {
+                Cell::text(vm.name.clone())
+            }))
+            .into()
+    };
+    let list = || {
+        List::new(
+            || vms(5),
+            |vm: &Vm| vm.id,
+            |vm: &Vm| ListRow::new(vm.name.clone()),
+        )
+        .build_rows(BuildRows::Visible)
+        .into()
+    };
+    for view in [table as fn() -> crate::View, list] {
+        let fresh = run(Theme::aluminium(), 480.0, 400.0, view);
+        let want = fresh.table(the_table(&fresh)).height_of(0);
+        let theme = signal(macos());
+        let mut ui = run(macos(), 480.0, 400.0, move || {
+            ThemeScope::new(theme, view()).into()
+        });
+        let before = ui.table(the_table(&ui)).height_of(0);
+        assert_ne!(before, want, "the two themes' rows differ");
+        theme.set(Theme::aluminium());
+        ui.flush();
+        assert_eq!(ui.table(the_table(&ui)).height_of(0), want);
+    }
+}
