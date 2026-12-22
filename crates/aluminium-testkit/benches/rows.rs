@@ -219,8 +219,9 @@ fn rows(c: &mut Criterion) {
         });
     }
 
-    // Select All with the rows' metadata cold: the items read again
-    // (untimed) forget what was known of the rows not built.
+    // Select All with the rows' metadata cold: the selection cut to one
+    // row first, so pruning it reads nothing of the rows not built, then
+    // the items read again (untimed) forget what was known of them.
     for (name, holes) in [("core_select_all", false), ("core_select_all_holes", true)] {
         let items = signal(hundred_k.clone());
         let mut ui = closure_table(items, holes);
@@ -230,9 +231,9 @@ fn rows(c: &mut Criterion) {
                 let mut total = Duration::ZERO;
                 for _ in 0..iters {
                     for _ in 0..n {
+                        ui.click_row(table, 0);
                         items.set(hundred_k.clone());
                         ui.flush();
-                        ui.click_row(table, 0);
                         let start = Instant::now();
                         ui.select_intent(table, SelectIntent::All);
                         total += start.elapsed();
