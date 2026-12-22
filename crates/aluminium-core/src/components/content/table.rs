@@ -822,13 +822,8 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
         // The rows' height is the table's natural height: as tall as its
         // rows where nothing else sizes it, as a composed list is.
         let height = {
-            let core = self.core.borrow();
             let (estimate, gap) = self.rows_geometry.get();
-            let n = core.len();
-            match n {
-                0 => 0.0,
-                _ => (core.top_of(n, estimate, gap) - f64::from(gap)) as f32,
-            }
+            self.core.borrow().total_height(estimate, gap) as f32
         };
         if self.natural.get() != Some(height) && self.handle.set_natural_height(Some(height)) {
             self.natural.set(Some(height));

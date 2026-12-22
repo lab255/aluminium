@@ -144,6 +144,9 @@ pub struct RowsCore<K> {
     /// Heights measured, kept after release: the exceptions to the
     /// estimate.
     heights: HashMap<RowId, f32>,
+    /// The sum of `heights`, kept as they change: the rows' total height
+    /// without a walk of every height measured.
+    heights_sum: f64,
     /// An edit since the last [`RowsCore::prune_heights`] removed rows.
     removed_rows: bool,
     pins: HashMap<RowId, Vec<Pin>>,
@@ -206,6 +209,7 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
             held: BTreeMap::new(),
             sent: HashMap::new(),
             heights: HashMap::new(),
+            heights_sum: 0.0,
             removed_rows: false,
             pins: HashMap::new(),
             visible: None,
@@ -355,6 +359,7 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
             let all: Vec<u32> = (0..self.len()).collect();
             self.put(&all, source, out);
         }
+        self.prune_heights();
         self.sync_activates(source, out);
     }
 
@@ -429,7 +434,7 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
                 }
                 for id in removed {
                     self.held.remove(&id);
-                    self.heights.remove(&id);
+                    self.forget_height(id);
                     self.sent.remove(&id);
                 }
                 match *edit {
@@ -793,7 +798,7 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
         if self.sent.get(&row.id) == Some(&row) {
             return;
         }
-        self.heights.insert(row.id, row.height);
+        self.set_height(row.id, row.height);
         self.sent.insert(row.id, row.clone());
         self.stats.put_rows += 1;
         out.push(Out::Mutation(Mutation::PutRows {
@@ -848,7 +853,7 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
                 out.extend(old.into_iter().map(Out::Unmount));
             }
             self.held.insert(row.id, row.index);
-            self.heights.insert(row.id, row.height);
+            self.set_height(row.id, row.height);
             if self.hosts.contains_key(&row.id) {
                 self.stamp_mounts(row);
             } else {
@@ -954,7 +959,15 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
             return;
         }
         let keys = &self.keys;
-        self.heights.retain(|id, _| keys.position(*id).is_some());
+        let mut gone = 0.0;
+        self.heights.retain(|id, h| {
+            let stays = keys.position(*id).is_some();
+            if !stays {
+                gone += f64::from(*h);
+            }
+            stays
+        });
+        self.heights_sum -= gone;
         self.grown.retain(|id, _| keys.position(*id).is_some());
     }
 
@@ -1373,6 +1386,7 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
             return;
         };
         self.heights.clear();
+        self.heights_sum = 0.0;
         out.push(Out::Mutation(Mutation::ForgetRowHeights { id }));
         let rows = self.held();
         self.sent.clear();
@@ -1410,6 +1424,29 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
         self.end_rows(&rows, out);
         self.table = None;
         self.held.clear();
+    }
+
+    fn set_height(&mut self, id: RowId, height: f32) {
+        let old = self.heights.insert(id, height).unwrap_or(0.0);
+        self.heights_sum += f64::from(height) - f64::from(old);
+    }
+
+    fn forget_height(&mut self, id: RowId) {
+        if let Some(old) = self.heights.remove(&id) {
+            self.heights_sum -= f64::from(old);
+        }
+    }
+
+    /// The rows' total height, gaps between them, as the backend works it
+    /// out (`top_of` the end, less the last gap), without a walk of every
+    /// height measured.
+    pub fn total_height(&self, estimate: f32, gap: f32) -> f64 {
+        let n = self.len();
+        if n == 0 {
+            return 0.0;
+        }
+        let known = self.heights_sum - self.heights.len() as f64 * f64::from(estimate);
+        f64::from(n) * f64::from(estimate + gap) + known - f64::from(gap)
     }
 
     /// The height last measured for `id`.
@@ -1526,5 +1563,38 @@ mod tests {
             &mut out,
         );
         assert_eq!(core.height_of(six), None);
+    }
+
+    /// The rows' total height, kept as heights change, is what `top_of`
+    /// works out for the end, less a gap; deletions and a reset included.
+    #[test]
+    fn the_total_height_is_the_end_of_the_rows() {
+        let mut core: RowsCore<u32> =
+            RowsCore::new(TableSelection::None, Overscan::Automatic, false);
+        let mut out = Vec::new();
+        core.mount(WidgetId(1), (0..300).collect(), false, &Source, &mut out);
+        let check = |core: &RowsCore<u32>| {
+            let end = core.top_of(core.len(), 24.0, 2.0) - 2.0;
+            assert_eq!(core.total_height(24.0, 2.0), end);
+        };
+        for first in [0, 100, 200, 50] {
+            let event = Event::RowsVisible {
+                id: WidgetId(1),
+                revision: core.revision(),
+                rows: RowRange::new(first, 10).unwrap(),
+            };
+            core.event(&event, &Source, &mut out);
+            check(&core);
+        }
+        let keys: Vec<u32> = (0..300).filter(|k| k % 7 != 0).collect();
+        core.set_keys(keys, |_| AnchorRule::KeepTop, &Source, &mut out);
+        check(&core);
+        core.set_keys(
+            (500..520).collect(),
+            |_| AnchorRule::KeepTop,
+            &Source,
+            &mut out,
+        );
+        check(&core);
     }
 }
