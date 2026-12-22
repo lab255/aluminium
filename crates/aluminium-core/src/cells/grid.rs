@@ -541,7 +541,10 @@ impl GridCore {
             epoch: StdCell::new(0),
             timers: StdCell::new(true),
         });
-        core.focus.set_observer(core.clone());
+        // Weakly: the handle is the core's own, so a strong observer would
+        // keep the core, its history and its callbacks alive for ever. A
+        // mounted grid is kept by its widget's owner entry instead.
+        core.focus.set_observer(Rc::new(WeakGrid(core.me.clone())));
         core
     }
 
@@ -1342,6 +1345,25 @@ impl MountObserver for GridCore {
         }
         // Not stopped here: the core may be borrowed. It stops it.
         self.timer.borrow_mut().take().map(|timer| timer.id)
+    }
+
+    fn ends_mid_line(&self) -> bool {
+        false
+    }
+}
+
+/// The focus handle's observer: the grid, without keeping it.
+struct WeakGrid(Weak<GridCore>);
+
+impl MountObserver for WeakGrid {
+    fn mounted(&self, handle: &FocusHandle, ui: UiHandle, previous: Option<Rc<dyn MountObserver>>) {
+        if let Some(core) = self.0.upgrade() {
+            core.mounted(handle, ui, previous);
+        }
+    }
+
+    fn unmounted(&self) -> Option<u64> {
+        self.0.upgrade().and_then(|core| core.unmounted())
     }
 
     fn ends_mid_line(&self) -> bool {

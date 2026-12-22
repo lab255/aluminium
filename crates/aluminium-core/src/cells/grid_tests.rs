@@ -61,3 +61,36 @@ fn writes_before_the_first_mount_wait_in_the_screen() {
     assert!(!handle.0.shared.link().scheduled, "nothing posted");
     assert_eq!(handle.0.shared.lock().row(0).unwrap().text(), "early");
 }
+
+/// The focus handle the core owns must not own the core back.
+#[test]
+fn dropping_the_handle_frees_the_grid() {
+    let handle = CellGridHandle::new();
+    let core = Rc::downgrade(&handle.0);
+    drop(handle);
+    assert!(core.upgrade().is_none(), "the grid outlived its handle");
+}
+
+/// Nor after it has been mounted and its window closed.
+#[test]
+fn a_grid_whose_window_closed_is_freed_with_its_handle() {
+    use crate::headless::HeadlessUi;
+    use crate::prelude::*;
+    let handle = CellGridHandle::new();
+    let core = Rc::downgrade(&handle.0);
+    {
+        let h = handle.clone();
+        let ui = HeadlessUi::new(App::new().window(Window::new("t", move || {
+            CellGrid::new(&h).on_input(|_| {}).into()
+        })));
+        handle.sender().update(|f| {
+            f.put(0, 0, "kept", CellStyle::new());
+        });
+        drop(ui);
+    }
+    drop(handle);
+    assert!(
+        core.upgrade().is_none(),
+        "the grid outlived its window and handle"
+    );
+}
