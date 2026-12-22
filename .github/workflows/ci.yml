@@ -673,13 +673,17 @@ jobs:
   bench:
     name: bench
     runs-on: ubuntu-26.04
-    timeout-minutes: 30
+    # The rows bench runs about six times (base, head, the self-test's
+    # head and its three slowed attempts), 1.5-3 minutes each.
+    timeout-minutes: 50
     env:
       CRITERION_HOME: ${{ github.workspace }}/target/criterion
       BENCH: cargo bench -p aluminium-testkit --bench list --locked --
-      # Head's benches: list, and wave 6's groups rows, cells and controls
-      # (benches/wave6.rs). The base runs wave6 only once it has it.
-      BENCH_HEAD: cargo bench -p aluminium-testkit --bench list --bench wave6 --locked --
+      # Head's benches: list, wave 6's groups rows, cells and controls
+      # (benches/wave6.rs) and the rows core with the real Table
+      # (benches/rows.rs, W6-C). The base runs each only once it has it.
+      BENCH_WAVE6: cargo bench -p aluminium-testkit --bench list --bench wave6 --locked --
+      BENCH_HEAD: cargo bench -p aluminium-testkit --bench list --bench wave6 --bench rows --locked --
     steps:
       - uses: actions/checkout@v4
         with:
@@ -714,9 +718,13 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
-          if [[ -n "$BASE" ]] && git cat-file -e "$BASE:crates/aluminium-testkit/benches/wave6.rs" 2>/dev/null; then
-            echo "BASE_HAS_WAVE6=1" >> "$GITHUB_ENV"
+          has() { [[ -n "$BASE" ]] && git cat-file -e "$BASE:crates/aluminium-testkit/benches/$1" 2>/dev/null; }
+          if has rows.rs; then
+            echo "BASE_BENCH=BENCH_HEAD" >> "$GITHUB_ENV"
             BENCH="$BENCH_HEAD" .github/scripts/bench-base.sh "$BASE" ../base
+          elif has wave6.rs; then
+            echo "BASE_BENCH=BENCH_WAVE6" >> "$GITHUB_ENV"
+            BENCH="$BENCH_WAVE6" .github/scripts/bench-base.sh "$BASE" ../base
           else
             .github/scripts/bench-base.sh "$BASE" ../base
           fi
@@ -725,13 +733,18 @@ jobs:
         shell: bash
         run: |
           if [[ -d target/criterion ]] && find target/criterion -path '*/base/estimates.json' | grep -q .; then
-            if [[ -n "${BASE_HAS_WAVE6:-}" ]]; then
-              BENCH="$BENCH_HEAD" .github/scripts/bench-check.sh base 3
-            else
-              .github/scripts/bench-check.sh base 3
-              cargo bench -p aluminium-testkit --bench wave6 --locked -- --noplot
-              echo "::notice::the base has no wave6 benchmarks; wave6 measured only"
-            fi
+            case "${BASE_BENCH:-}" in
+              BENCH_HEAD)
+                BENCH="$BENCH_HEAD" .github/scripts/bench-check.sh base 3 ;;
+              BENCH_WAVE6)
+                BENCH="$BENCH_WAVE6" .github/scripts/bench-check.sh base 3
+                cargo bench -p aluminium-testkit --bench rows --locked -- --noplot
+                echo "::notice::the base has no rows benchmarks; rows measured only" ;;
+              *)
+                .github/scripts/bench-check.sh base 3
+                cargo bench -p aluminium-testkit --bench wave6 --bench rows --locked -- --noplot
+                echo "::notice::the base has no wave6 or rows benchmarks; measured only" ;;
+            esac
           else
             $BENCH_HEAD --noplot
             echo "::notice::no base benchmarks; head measured only"
