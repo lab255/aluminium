@@ -74,6 +74,12 @@ pub struct HeadlessTable {
     dirty: bool,
     /// Requests the dispatcher sent, by kind, for tests.
     pub sent: Vec<Event>,
+    /// `PutRows` and `ReleaseRows` received, and the rows they named:
+    /// the counts `WAVE6.md` §3.8 gates.
+    pub puts: u64,
+    pub put_rows: u64,
+    pub releases: u64,
+    pub released_rows: u64,
 }
 
 /// The row of a click, kept from before the click dispatches anything: any
@@ -957,8 +963,16 @@ impl HeadlessUi {
                 self.table_mut(*id)
                     .edit(*id, *revision, edit.clone(), *anchor);
             }
-            Mutation::PutRows { id, rows } => self.table_mut(*id).put(*id, rows.clone()),
+            Mutation::PutRows { id, rows } => {
+                let table = self.table_mut(*id);
+                table.puts += 1;
+                table.put_rows += rows.len() as u64;
+                table.put(*id, rows.clone())
+            }
             Mutation::ReleaseRows { id, rows } => {
+                let table = self.table_mut(*id);
+                table.releases += 1;
+                table.released_rows += rows.len() as u64;
                 for row in rows {
                     let hosts = self.hosts_of(*id, *row);
                     if !hosts.is_empty() {

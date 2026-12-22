@@ -69,10 +69,6 @@ pub trait RowSource {
     fn info(&self, index: u32) -> Info;
     /// The test identifier of row `index`.
     fn identifier(&self, index: u32) -> String;
-    /// The columns whose cells in row `index` host a view.
-    fn hosted_columns(&self, _index: u32) -> Vec<ColumnId> {
-        Vec::new()
-    }
 }
 
 /// One step of the core's output, applied in order.
@@ -148,6 +144,9 @@ pub struct RowsCore<K> {
     /// The hosts of each held row's cells, and the next mount number.
     hosts: HashMap<RowId, Vec<CellKey>>,
     next_mount: u32,
+    /// The model's columns, in order: cell `i` of a row is in column
+    /// `columns[i]`.
+    columns: Vec<ColumnId>,
     /// Widgets hosted in rows, to the row: what pins their row.
     hosted_widgets: HashMap<WidgetId, RowId>,
     /// Whether Return would activate a row now (`TableActivates`), as
@@ -192,6 +191,7 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
             enabled: Vec::new(),
             hosts: HashMap::new(),
             next_mount: 0,
+            columns: vec![ColumnId(1)],
             hosted_widgets: HashMap::new(),
             activates: false,
             can_activate: false,
@@ -430,6 +430,7 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
         out: &mut Vec<Out>,
     ) -> bool {
         let selected = self.selected_ids();
+        let original = (self.selection.ranges().to_vec(), self.selection.lead());
         let held: HashSet<RowId> = self.held.keys().copied().collect();
         let gone: Vec<RowId> = {
             let keep: HashSet<&K> = new.iter().collect();
@@ -461,16 +462,30 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
         if reset {
             self.reselect(&selected.0, selected.1, source);
         }
+        // A selected row the update disabled leaves the selection.
+        let pruned = self.prune_disabled(source);
         // Every built row again: the ones whose content differs are sent.
         let built: Vec<u32> = self.held();
         self.refresh(&built, source, out);
         self.fill_visible(source, out);
-        let changed = reset || before != (self.selection.ranges().to_vec(), self.selection.lead());
-        if reset || changed {
+        let now = (self.selection.ranges().to_vec(), self.selection.lead());
+        if reset || pruned || before != now {
             self.push_selection(out);
         }
         self.sync_activates(source, out);
-        changed
+        reset || pruned || original != now
+    }
+
+    /// Take the selected rows that are disabled now out of the selection.
+    /// Returns whether any went.
+    fn prune_disabled(&mut self, source: &dyn RowSource) -> bool {
+        if self.selection.is_empty() {
+            return false;
+        }
+        let mut model = std::mem::take(&mut self.selection);
+        let pruned = model.drop_disabled(&mut |i| self.is_enabled(i, source));
+        self.selection = model;
+        pruned
     }
 
     /// A store's splice, move or reset of its keys (`RowStore`).
@@ -515,15 +530,25 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
 
     /// Row `index` has new content with the same key: one `PutRows` with
     /// that row if it is built, else nothing.
-    pub fn changed(&mut self, index: u32, source: &dyn RowSource, out: &mut Vec<Out>) {
+    ///
+    /// Returns whether the selection changed: a selected row the change
+    /// disabled leaves it.
+    pub fn changed(&mut self, index: u32, source: &dyn RowSource, out: &mut Vec<Out>) -> bool {
         self.forget_info_of(index);
         let Some(id) = self.keys.id(index) else {
-            return;
+            return false;
         };
         if self.held.contains_key(&id) {
             self.refresh(&[index], source, out);
         }
+        let pruned = self.selection.contains(index)
+            && !self.is_enabled(index, source)
+            && self.prune_disabled(source);
+        if pruned {
+            self.push_selection(out);
+        }
         self.sync_activates(source, out);
+        pruned
     }
 
     /// Rebuild `rows` (built rows) and send those whose content differs.
@@ -544,7 +569,7 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
             }
         }
         if !put.is_empty() {
-            self.emit_put(put, source, out);
+            self.emit_put(put, out);
         }
     }
 
@@ -559,7 +584,38 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
         row.label = content.label;
         row.help = content.help;
         row.identifier = content.identifier;
+        self.stamp_mounts(&mut row);
         row
+    }
+
+    /// Give `row`'s hosted cells the mount they already have, if any.
+    fn stamp_mounts(&self, row: &mut TableRow) {
+        let Some(keys) = self.hosts.get(&row.id) else {
+            return;
+        };
+        for (i, cell) in row.cells.iter_mut().enumerate() {
+            if let (Some(hosted), Some(column)) = (cell.hosted.as_mut(), self.columns.get(i)) {
+                if let Some(key) = keys.iter().find(|k| k.column == *column) {
+                    hosted.mount = key.mount;
+                }
+            }
+        }
+    }
+
+    /// The model's columns changed (`SetProp TableModel`): rows are put
+    /// again with their cells in the new order.
+    pub fn set_columns(
+        &mut self,
+        columns: Vec<ColumnId>,
+        source: &dyn RowSource,
+        out: &mut Vec<Out>,
+    ) {
+        if columns == self.columns {
+            return;
+        }
+        self.columns = columns;
+        let built = self.held();
+        self.refresh(&built, source, out);
     }
 
     /// Put `rows` (indexes); each one is then held.
@@ -574,14 +630,14 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
             .into_iter()
             .map(|(i, id)| self.make_row(i, id, source))
             .collect();
-        self.emit_put(made, source, out);
+        self.emit_put(made, out);
     }
 
-    fn emit_put(&mut self, rows: Vec<TableRow>, source: &dyn RowSource, out: &mut Vec<Out>) {
+    fn emit_put(&mut self, mut rows: Vec<TableRow>, out: &mut Vec<Out>) {
         let id = self.id();
         // A row whose hosted content is built anew: the old goes first.
         let mut mounts = Vec::new();
-        for row in &rows {
+        for row in &mut rows {
             let fresh = !self.held.contains_key(&row.id);
             if !fresh && !self.pinned(row.id) {
                 let old = self.hosts.remove(&row.id).unwrap_or_default();
@@ -589,19 +645,32 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
             }
             self.held.insert(row.id, row.index);
             self.heights.insert(row.id, row.height);
-            self.sent.insert(row.id, row.clone());
-            if !self.hosts.contains_key(&row.id) {
-                let columns = source.hosted_columns(row.index);
-                if !columns.is_empty() {
+            if self.hosts.contains_key(&row.id) {
+                self.stamp_mounts(row);
+            } else {
+                // The cells with a view, by the column they are in.
+                let hosted: Vec<(usize, ColumnId)> = row
+                    .cells
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, c)| c.hosted.is_some())
+                    .filter_map(|(i, _)| Some((i, *self.columns.get(i)?)))
+                    .collect();
+                if !hosted.is_empty() {
                     self.next_mount += 1;
-                    let cells: Vec<CellKey> = columns
-                        .iter()
-                        .map(|c| CellKey::new(id, row.id, *c, self.next_mount))
-                        .collect();
+                    let mount = self.next_mount;
+                    let mut cells = Vec::with_capacity(hosted.len());
+                    for (i, column) in hosted {
+                        if let Some(h) = row.cells[i].hosted.as_mut() {
+                            h.mount = mount;
+                        }
+                        cells.push(CellKey::new(id, row.id, column, mount));
+                    }
                     mounts.extend(cells.iter().map(|c| (*c, row.index)));
                     self.hosts.insert(row.id, cells);
                 }
             }
+            self.sent.insert(row.id, row.clone());
         }
         self.stats.put_rows += 1;
         out.push(Out::Mutation(Mutation::PutRows { id, rows }));
@@ -1053,7 +1122,7 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
             .map(|(i, id)| self.make_row(i, id, source))
             .collect();
         if !made.is_empty() {
-            self.emit_put(made, source, out);
+            self.emit_put(made, out);
         }
     }
 

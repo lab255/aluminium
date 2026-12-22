@@ -423,6 +423,16 @@ impl SelectionModel {
         self.fit_mode();
     }
 
+    /// Take out the selected rows `enabled` now refuses (a row became
+    /// disabled), keeping the lead and the anchor. Returns whether any
+    /// went.
+    pub fn drop_disabled(&mut self, enabled: &mut dyn FnMut(u32) -> bool) -> bool {
+        let kept = enabled_only(self.ranges.clone(), enabled);
+        let changed = kept != self.ranges;
+        self.ranges = kept;
+        changed
+    }
+
     /// A selection the platform made with the pointer (already mapped to
     /// the current revision). Disabled rows are taken out. Returns whether
     /// the result differs from what was reported, in which case the core

@@ -899,7 +899,7 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
                         out,
                     );
                 }
-                StoreEdit::Changed(index) => core.changed(index as u32, &**self, out),
+                StoreEdit::Changed(index) => changed |= core.changed(index as u32, &**self, out),
                 StoreEdit::All => {
                     let keys = store.with(|items| items.iter().map(|t| (self.key)(t)).collect());
                     changed |= core.store_edit(StoreKeys::All(keys), rule, &**self, out);
@@ -1054,14 +1054,6 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> RowSource for Native<T, K> {
 
     fn identifier(&self, index: u32) -> String {
         untrack(|| self.with_item(index, |t| (self.identifier)(t))).unwrap_or_default()
-    }
-
-    fn hosted_columns(&self, index: u32) -> Vec<ColumnId> {
-        let Some(hosted) = &self.hosted else {
-            return Vec::new();
-        };
-        untrack(|| self.with_item(index, |t| hosted(t).into_iter().map(|(c, _)| c).collect()))
-            .unwrap_or_default()
     }
 }
 
@@ -1246,6 +1238,11 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
     // The model: resent whole on a change; a new row metric forgets every
     // height.
     let first_model = untrack(|| model());
+    let column_ids = |m: &TableModel| m.columns.iter().map(|c| c.id).collect::<Vec<_>>();
+    native
+        .core
+        .borrow_mut()
+        .set_columns(column_ids(&first_model), &*native, &mut Vec::new());
     {
         let native = native.clone();
         let last = RefCell::new(first_model.clone());
@@ -1260,10 +1257,18 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
                 };
                 if *last.borrow() != now {
                     *last.borrow_mut() = now.clone();
+                    let columns = column_ids(&now);
                     native.handle.emit_all(vec![Mutation::SetProp {
                         id,
                         prop: Prop::TableModel(Box::new(now)),
                     }]);
+                    // Rows follow the columns' new order.
+                    let mut out = Vec::new();
+                    native
+                        .core
+                        .borrow_mut()
+                        .set_columns(columns, &*native, &mut out);
+                    native.apply(out);
                 }
                 if native.metrics.get() != m {
                     native.metrics.set(m);
@@ -1996,6 +2001,7 @@ fn native_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>) 
     };
     let cell_fns: Vec<CellFn<T>> = columns.iter().map(|c| c.cell.clone()).collect();
     let content: Rc<dyn Fn(&T, &RowMetrics) -> RowContent> = {
+        let ids = ids.clone();
         let cell_fns = cell_fns.clone();
         let disabled = disabled.clone();
         let test_id = test_id.clone();
@@ -2022,8 +2028,18 @@ fn native_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>) 
                 .find(|c| !c.props.text.is_empty())
                 .map(|c| c.props.text.clone())
                 .unwrap_or_default();
+            // In the columns' order on screen (the layout's).
+            let mut table_cells: Vec<Option<TableCell>> =
+                cells.iter().map(|c| Some(c.table_cell())).collect();
+            let order = match layout {
+                Some(layout) => untrack(|| layout.with(|l| layout_positions(&ids, &l.order))),
+                None => (0..table_cells.len()).collect(),
+            };
             RowContent {
-                cells: cells.iter().map(Cell::table_cell).collect(),
+                cells: order
+                    .into_iter()
+                    .filter_map(|i| table_cells[i].take())
+                    .collect(),
                 height: m.height_of(lines, detail),
                 enabled,
                 label,
@@ -2183,19 +2199,26 @@ fn in_layout_order(
     ids: &[(String, ColumnId)],
     order: &[String],
 ) -> Vec<TableColumnSpec> {
-    if order.is_empty() {
-        return specs;
-    }
-    let mut rest: Vec<Option<TableColumnSpec>> = specs.into_iter().map(Some).collect();
-    let mut out = Vec::with_capacity(rest.len());
+    let mut specs: Vec<Option<TableColumnSpec>> = specs.into_iter().map(Some).collect();
+    layout_positions(ids, order)
+        .into_iter()
+        .filter_map(|i| specs[i].take())
+        .collect()
+}
+
+/// The declared index of each column in the layout's `order`; columns
+/// it does not name follow in their declared order.
+fn layout_positions(ids: &[(String, ColumnId)], order: &[String]) -> Vec<usize> {
+    let mut seen = vec![false; ids.len()];
+    let mut out = Vec::with_capacity(ids.len());
     for name in order {
         if let Some(i) = ids.iter().position(|(c, _)| c == name) {
-            if let Some(spec) = rest[i].take() {
-                out.push(spec);
+            if !std::mem::replace(&mut seen[i], true) {
+                out.push(i);
             }
         }
     }
-    out.extend(rest.into_iter().flatten());
+    out.extend((0..ids.len()).filter(|i| !seen[*i]));
     out
 }
 

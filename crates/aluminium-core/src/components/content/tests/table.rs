@@ -627,6 +627,12 @@ fn column_changes_are_forgotten_by_default_and_kept_in_a_layout() {
     let model = ui.table(table).model.clone().unwrap();
     assert_eq!(model.columns[0].id, ColumnId(2));
     assert_eq!(model.columns[0].width, 90.0);
+    // The cells follow their columns.
+    let row = ui.table(table).row(1).unwrap().clone();
+    assert_eq!(
+        (row.cells[0].text.as_str(), row.cells[1].text.as_str()),
+        ("7", "vm 1")
+    );
     // A stored layout is applied at mount.
     let stored = signal(TableLayout {
         widths: vec![("name".into(), 77.0)],
@@ -926,4 +932,272 @@ fn row_readback_carries_enabled_and_the_identifier() {
     assert!(t.row(1).unwrap().enabled);
     assert!(!t.row(2).unwrap().enabled);
     assert_eq!(t.row(3).unwrap().identifier, "vm-3");
+}
+
+// ---------------------------------------------------------------------------
+// Random edits, and the gating counts of §3.8
+
+/// A small xorshift generator: the same edits every run.
+struct Rng(u64);
+
+impl Rng {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % n.max(1) as u64) as usize
+    }
+}
+
+fn store_table(store: &RowStore<Vm>, selection: Signal<Vec<u32>>) -> crate::view::View {
+    Table::from_store(store, |vm: &Vm| vm.id)
+        .multi_selection(selection)
+        .disabled(|vm| vm.cpu % 11 == 0)
+        .column(TableColumn::new("name", "Name", |vm: &Vm| {
+            Cell::text(vm.name.clone())
+        }))
+        .into()
+}
+
+/// What a table shows: its count, the rows in view (index, title,
+/// enabled), its selection and lead.
+fn shown(ui: &HeadlessUi, table: WidgetId) -> (u32, Vec<(u32, String, bool)>, Vec<RowRange>) {
+    let t = ui.table(table);
+    let rows = match t.visible() {
+        Some(v) => (v.first..v.first + v.count)
+            .map(|i| {
+                let r = t
+                    .row(i)
+                    .unwrap_or_else(|| panic!("visible row {i} not held"));
+                (i, r.cells[0].text.clone(), r.enabled)
+            })
+            .collect(),
+        None => Vec::new(),
+    };
+    (t.count, rows, t.selection.clone())
+}
+
+#[test]
+fn ten_thousand_random_store_edits_leave_the_table_a_fresh_mount_shows() {
+    let mut rng = Rng(0x5eed_1234_abcd);
+    let store = RowStore::new(vms(200));
+    let selection: Signal<Vec<u32>> = signal(Vec::new());
+    let s = store.clone();
+    let mut ui = run(macos(), 480.0, 400.0, move || store_table(&s, selection));
+    let table = the_table(&ui);
+    let mut next = 10_000;
+    let mut fresh_vm = |rng: &mut Rng| {
+        next += 1;
+        Vm {
+            id: next,
+            name: format!("new {next}"),
+            cpu: rng.below(100) as u32,
+        }
+    };
+    for step in 1..=10_000 {
+        let len = store.len();
+        match rng.below(9) {
+            // Grows the rows toward 400, so the table keeps scrolling.
+            0 if len < 400 => {
+                let at = rng.below(len + 1);
+                let items: Vec<Vm> = (0..1 + rng.below(4)).map(|_| fresh_vm(&mut rng)).collect();
+                store.splice(at..at, items);
+            }
+            1 if len > 0 => {
+                store.remove(rng.below(len));
+            }
+            2 => {
+                let at = rng.below(len + 1);
+                let removed = rng.below((len - at).min(5) + 1);
+                let items: Vec<Vm> = (0..rng.below(5)).map(|_| fresh_vm(&mut rng)).collect();
+                store.splice(at..at + removed, items);
+            }
+            3 if len > 0 => {
+                let i = rng.below(len);
+                let cpu = rng.below(100) as u32;
+                store.update(i, |vm| {
+                    vm.cpu = cpu;
+                    vm.name.push('*');
+                });
+            }
+            4 if len > 1 => {
+                let count = 1 + rng.below(len.min(4));
+                let from = rng.below(len - count + 1);
+                let to = rng.below(len - count + 1);
+                store.move_row(from, count, to);
+            }
+            5 if len > 1 && rng.below(20) == 0 => {
+                // A sort: every row kept, in a new order.
+                let mut all = store.with(|rows| rows.to_vec());
+                let key = rng.below(3);
+                all.sort_by_key(|vm| match key {
+                    0 => vm.cpu,
+                    1 => u32::MAX - vm.id,
+                    _ => vm.id,
+                });
+                store.set_all(all);
+            }
+            6 if len > 0 => {
+                let top = rng.below(len) as u32;
+                ui.scroll_table_to(table, top);
+            }
+            7 if len > 0 => {
+                let row = rng.below(len) as u32;
+                let t = ui.table(table);
+                if t.visible().is_some_and(|v| v.contains(row)) {
+                    let modifiers = if rng.below(2) == 0 {
+                        Modifiers::SHIFT
+                    } else {
+                        Modifiers::NONE
+                    };
+                    ui.click_row_with(table, row, modifiers);
+                }
+            }
+            _ => {}
+        }
+        ui.flush();
+        if step % 500 == 0 || step == 10_000 {
+            // A fresh mount of the same rows, the same selection and the
+            // same scroll shows the same.
+            let items = store.with(|rows| rows.to_vec());
+            let fresh = RowStore::new(items);
+            let keys = selection.get();
+            let picked: Signal<Vec<u32>> = signal(keys);
+            let f = fresh.clone();
+            let mut other = run(macos(), 480.0, 400.0, move || store_table(&f, picked));
+            let other_table = the_table(&other);
+            if let Some(v) = ui.table(table).visible() {
+                other.scroll_table_to(other_table, v.first);
+            }
+            let (mine, theirs) = (shown(&ui, table), shown(&other, other_table));
+            assert_eq!(mine.0, theirs.0, "count after {step} edits");
+            assert_eq!(mine.1, theirs.1, "rows in view after {step} edits");
+            assert_eq!(mine.2, theirs.2, "selection after {step} edits");
+            assert_eq!(picked.get(), selection.get());
+        }
+    }
+}
+
+/// §3.8's fixture: four text columns of 12 ASCII characters, `u64` keys,
+/// all rows enabled, a 600pt viewport. Counts the first column's calls.
+fn fixture(
+    n: u64,
+    calls: Rc<std::cell::Cell<u64>>,
+    table: impl Fn(Table<u64, u64>) -> Table<u64, u64> + 'static,
+) -> (HeadlessUi, WidgetId) {
+    let items: Rc<Vec<u64>> = Rc::new((0..n).collect());
+    let ui = run(macos(), 640.0, 600.0, move || {
+        let items = items.clone();
+        let calls = calls.clone();
+        let mut t = Table::new(move || (*items).clone(), |k: &u64| *k);
+        for c in 0..4 {
+            let calls = calls.clone();
+            t = t.column(TableColumn::new(
+                format!("c{c}"),
+                format!("Column {c}"),
+                move |k: &u64| {
+                    if c == 0 {
+                        calls.set(calls.get() + 1);
+                    }
+                    Cell::text(format!("{c}-{k:010}"))
+                },
+            ));
+        }
+        table(t).into()
+    });
+    let id = the_table(&ui);
+    (ui, id)
+}
+
+#[test]
+fn the_gating_counts_hold_at_a_thousand_a_hundred_thousand_and_a_million_rows() {
+    for n in [1_000u64, 100_000, 1_000_000] {
+        let calls = Rc::new(std::cell::Cell::new(0));
+        let (mut ui, table) = fixture(n, calls.clone(), |t| t);
+        let (rows, visible) = built(&ui, table);
+        assert_eq!(ui.table(table).count as u64, n);
+        assert!(
+            rows as u32 <= 2 * visible + 8,
+            "{n}: {rows} built, {visible} visible"
+        );
+        assert!(
+            calls.get() <= rows as u64,
+            "{n}: {} row calls for {rows} built",
+            calls.get()
+        );
+
+        // One scroll step of 3 rows: at most one PutRows and one
+        // ReleaseRows.
+        let middle = (n / 2) as u32;
+        ui.scroll_table_to(table, middle);
+        let (puts, releases) = (ui.table(table).puts, ui.table(table).releases);
+        ui.scroll_table_to(table, middle + 3);
+        let t = ui.table(table);
+        assert!(
+            t.puts - puts <= 1,
+            "{n}: {} PutRows for a step",
+            t.puts - puts
+        );
+        assert!(
+            t.releases - releases <= 1,
+            "{n}: {} ReleaseRows",
+            t.releases - releases
+        );
+        assert!(t.visible().unwrap().contains(middle + 3));
+        let (rows, visible) = built(&ui, table);
+        assert!(rows as u32 <= 2 * visible + 8);
+
+        // A jump to the last row.
+        ui.scroll_table_to(table, (n - 1) as u32);
+        let t = ui.table(table);
+        assert!(t.visible().unwrap().contains((n - 1) as u32));
+        assert_eq!(
+            t.row((n - 1) as u32).unwrap().cells[0].text,
+            format!("0-{:010}", n - 1)
+        );
+        let (rows, visible) = built(&ui, table);
+        assert!(rows as u32 <= 2 * visible + 8);
+    }
+}
+
+#[test]
+fn select_all_is_one_range_and_with_every_second_row_disabled_one_range_a_row() {
+    for holes in [false, true] {
+        let calls = Rc::new(std::cell::Cell::new(0));
+        let picked: Signal<Vec<u64>> = signal(Vec::new());
+        let (mut ui, table) = fixture(100_000, calls, move |t| {
+            t.multi_selection(picked)
+                .row_info(move |k: &u64| RowInfo::new("").enabled(!holes || k % 2 == 0))
+        });
+        ui.focus(table);
+        ui.select_intent(table, SelectIntent::All);
+        let ranges = ui.table(table).selection.len();
+        assert_eq!(ranges, if holes { 50_000 } else { 1 });
+        assert_eq!(picked.get().len(), if holes { 50_000 } else { 100_000 });
+    }
+}
+
+#[test]
+fn one_changed_row_in_a_store_of_a_hundred_thousand_is_one_put_of_one_row_or_nothing() {
+    let store = RowStore::new(vms(100_000));
+    let s = store.clone();
+    let mut ui = run(macos(), 480.0, 600.0, move || {
+        Table::from_store(&s, |vm: &Vm| vm.id)
+            .column(TableColumn::new("name", "Name", |vm: &Vm| {
+                Cell::text(vm.name.clone())
+            }))
+            .into()
+    });
+    let table = the_table(&ui);
+    let (puts, rows) = (ui.table(table).puts, ui.table(table).put_rows);
+    store.update(3, |vm| vm.name = "changed".into());
+    ui.flush();
+    let t = ui.table(table);
+    assert_eq!((t.puts - puts, t.put_rows - rows), (1, 1));
+    assert_eq!(t.row(3).unwrap().cells[0].text, "changed");
+    // Not built: nothing.
+    store.update(90_000, |vm| vm.name = "far".into());
+    ui.flush();
+    let t = ui.table(table);
+    assert_eq!((t.puts - puts, t.put_rows - rows), (1, 1));
 }
