@@ -650,6 +650,9 @@ pub(crate) struct NativeParts<T: 'static, K: 'static> {
     /// The drawn look, where the platform does not draw its own (tracked).
     pub look: Rc<dyn Fn() -> Option<crate::protocol::TableLook>>,
     pub test_id: Option<String>,
+    /// Run after each batch of rows is sent, with nothing borrowed: a
+    /// table's `Fit` columns grow to what its built cells measured.
+    pub after_rows: Option<Rc<dyn Fn()>>,
     /// A context click on a row outside the selection selects it (not in
     /// a sidebar's source list).
     pub menu_selects: bool,
@@ -685,6 +688,7 @@ struct Native<T: 'static, K: 'static> {
     /// Under `RowHeight::Uniform`, the first row's height by the automatic
     /// rule: every row's height, and the model's estimate.
     uniform: Signal<Option<f32>>,
+    after_rows: Option<Rc<dyn Fn()>>,
     selection: Selection<K>,
     on_activate: Option<Rc<dyn Fn(Vec<K>)>>,
     after_reorder: AfterReorder,
@@ -830,6 +834,9 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
             for (cell, root) in cells.iter() {
                 self.place_cell(*cell, root);
             }
+        }
+        if let Some(f) = &self.after_rows {
+            f();
         }
     }
 
@@ -1487,6 +1494,7 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
         test_id,
         look,
         menu_selects,
+        after_rows,
     } = parts;
     let mode = match selection.mode() {
         SelectionMode::None => crate::protocol::TableSelection::None,
@@ -1517,6 +1525,7 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
         identifier,
         metrics: StdCell::new(untrack(|| metrics())),
         uniform: signal(None),
+        after_rows,
         selection,
         on_activate,
         after_reorder,
@@ -2374,6 +2383,42 @@ fn native_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>) 
         .map(|c| c.sortable && (c.sort_by.is_some() || sort_mode == SortMode::App))
         .collect();
     let widths = column_widths(&columns, &sortable);
+    // `Fit` columns grow to the widest cell built so far: what the rows'
+    // building measured (`grown`), then the model's widths (`fit`).
+    let fits: Vec<usize> = columns
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.width == TableColumnWidth::Fit)
+        .map(|(i, _)| i)
+        .collect();
+    let fit = signal(vec![0.0f32; columns.len()]);
+    let grown: Rc<RefCell<Vec<f32>>> = Rc::new(RefCell::new(vec![0.0; columns.len()]));
+    let measure_cell: Rc<dyn Fn(&str) -> f32> = {
+        let measurer = crate::runtime::current_measurer();
+        let style = theme.type_style(TextRole::Body).text_style();
+        let pad = theme.with(|t| t.space(Space::Sm));
+        Rc::new(move |text: &str| {
+            let w = match &measurer {
+                Some(m) => m.measure(text, &style, None).width,
+                None => text.chars().count() as f32 * style.size * 0.6, // an average glyph
+            };
+            (w + 2.0 * pad).ceil() // padding each side
+        })
+    };
+    let after_rows: Rc<dyn Fn()> = {
+        let grown = grown.clone();
+        Rc::new(move || {
+            let g = grown.borrow().clone();
+            let wider = untrack(|| fit.with(|f| g.iter().zip(f).any(|(a, b)| a > b)));
+            if wider {
+                fit.update(|f| {
+                    for (a, b) in f.iter_mut().zip(&g) {
+                        *a = a.max(*b);
+                    }
+                });
+            }
+        })
+    };
     let ids: Vec<(String, ColumnId)> = columns
         .iter()
         .enumerate()
@@ -2406,6 +2451,11 @@ fn native_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>) 
             let order = sort.get();
             let m = metrics();
             let mut specs = specs.clone();
+            fit.with(|f| {
+                for (spec, w) in specs.iter_mut().zip(f) {
+                    spec.width = spec.width.max(*w);
+                }
+            });
             if let Some(layout) = layout {
                 layout.with(|l| {
                     for (id, w) in &l.widths {
@@ -2446,8 +2496,18 @@ fn native_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>) 
         let disabled = disabled.clone();
         let test_id = test_id.clone();
         let row_info = row_info.clone();
+        let fits = fits.clone();
+        let grown = grown.clone();
+        let measure_cell = measure_cell.clone();
         Rc::new(move |item: &T, m: &RowMetrics| {
             let cells: Vec<Cell> = cell_fns.iter().map(|f| f(item)).collect();
+            if !fits.is_empty() {
+                let mut grown = grown.borrow_mut();
+                for &i in &fits {
+                    let w = measure_cell(&cells[i].props.text);
+                    grown[i] = grown[i].max(w);
+                }
+            }
             let lines = cells
                 .iter()
                 .map(|c| c.props.lines as u32)
@@ -2618,6 +2678,7 @@ fn native_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>) 
         order,
         max_height: None,
         test_id: None,
+        after_rows: Some(after_rows),
         menu_selects: style != super::list::ListStyle::Sidebar,
         look: {
             let theme = use_theme();

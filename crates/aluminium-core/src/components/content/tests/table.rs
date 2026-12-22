@@ -2315,3 +2315,33 @@ fn uniform_rows_are_as_tall_as_the_first_row_measures() {
     assert_eq!(ui.table(t).height_of(150), single);
     assert_eq!(ui.table(t).model.as_ref().unwrap().row_height, single);
 }
+
+/// A `Fit` column is as wide as its header and the widest cell built so
+/// far, and only grows.
+#[test]
+fn a_fit_column_grows_to_its_built_cells() {
+    let items = signal(vms(3));
+    let mut ui = run(macos(), 900.0, 400.0, move || {
+        Table::new(move || items.get(), |vm: &Vm| vm.id)
+            .column(
+                TableColumn::new("x", "X", |vm: &Vm| Cell::text(vm.name.clone()))
+                    .width(TableColumnWidth::Fit),
+            )
+            .column(TableColumn::new("cpu", "CPU", |vm: &Vm| {
+                Cell::text(vm.cpu.to_string())
+            }))
+            .into()
+    });
+    let t = the_table(&ui);
+    let width = |ui: &HeadlessUi| ui.table(t).model.as_ref().unwrap().columns[0].width;
+    let short = width(&ui);
+    assert!(short > 24.0, "the cells are wider than the title: {short}");
+    items.update(|v| v[1].name = "W".repeat(80));
+    ui.flush();
+    let long = width(&ui);
+    assert!(long > short * 4.0, "{long} after {short}");
+    // It only grows.
+    items.update(|v| v[1].name = "w".into());
+    ui.flush();
+    assert_eq!(width(&ui), long);
+}

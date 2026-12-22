@@ -1845,6 +1845,7 @@ fn native_list<T: 'static, K: Eq + Hash + Clone + 'static>(
         order: None,
         max_height: None,
         test_id: None,
+        after_rows: None,
         menu_selects: list_style != ListStyle::Sidebar,
         look: {
             let theme = theme.clone();
