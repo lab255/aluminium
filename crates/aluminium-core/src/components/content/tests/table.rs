@@ -1704,3 +1704,44 @@ fn a_table_look_is_sent_for_a_theme_not_the_platforms_own_and_follows_it() {
         );
     }
 }
+
+/// A theme change measures the rows again as a fresh mount under the new
+/// theme does: the row metrics are read with the core's measurer even when
+/// the change runs outside a host.
+#[test]
+fn a_theme_change_leaves_the_row_heights_a_fresh_mount_has() {
+    use crate::theme::{Platform, Theme, ThemeScope};
+    let table_of = |items: Signal<Vec<Vm>>| {
+        Table::new(move || items.get(), |vm: &Vm| vm.id)
+            .label("Machines")
+            .column(TableColumn::new("name", "Name", |vm: &Vm| {
+                Cell::text(vm.name.clone())
+                    .detail(format!("{} %", vm.cpu))
+                    .lines(2)
+            }))
+    };
+    let heights = |ui: &HeadlessUi| {
+        let t = ui.table(the_table(ui));
+        (0..5).map(|i| t.height_of(i)).collect::<Vec<_>>()
+    };
+    let [a, b] = [
+        Theme::for_platform(Platform::MacOS),
+        Theme::for_platform(Platform::Windows),
+    ];
+    let fresh = {
+        let (b, items) = (b.clone(), signal(vms(20)));
+        let ui = HeadlessUi::new(App::new().window(Window::new("t", move || {
+            ThemeScope::new(signal(b.clone()), table_of(items)).into()
+        })));
+        heights(&ui)
+    };
+    let theme = signal(a);
+    let items = signal(vms(20));
+    let mut ui = HeadlessUi::new(App::new().window(Window::new("t", move || {
+        ThemeScope::new(theme, table_of(items)).into()
+    })));
+    let before = heights(&ui);
+    theme.set(b);
+    ui.flush();
+    assert_eq!(heights(&ui), fresh, "before the change: {before:?}");
+}

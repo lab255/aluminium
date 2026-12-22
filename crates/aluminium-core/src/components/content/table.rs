@@ -1513,6 +1513,11 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
 /// The row metrics of the theme in scope, for a list style's rows.
 pub(crate) fn row_metrics(height: f32, mode: RowHeight) -> Rc<dyn Fn() -> RowMetrics> {
     let theme = use_theme();
+    // Kept from the mount: a theme change reads the metrics again outside
+    // any core.
+    let measurer = crate::runtime::current_measurer();
+    let line_height =
+        move |style: &crate::theme::TypeStyle| line_height(measurer.as_deref(), style);
     Rc::new(move || {
         let body = theme.type_style(TextRole::Body);
         let footnote = theme.type_style(TextRole::Footnote);
@@ -1544,7 +1549,10 @@ pub(crate) fn row_metrics(height: f32, mode: RowHeight) -> Rc<dyn Fn() -> RowMet
 /// One line of `style` as the backend measures it, which a native table
 /// draws its text at (the type style's own line height is for themed
 /// controls): the same as a composed row's text.
-fn line_height(style: &crate::theme::TypeStyle) -> f32 {
+fn line_height(
+    measurer: Option<&dyn crate::protocol::TextMeasurer>,
+    style: &crate::theme::TypeStyle,
+) -> f32 {
     let text = crate::protocol::TextStyle {
         size: style.size,
         weight: style.weight,
@@ -1552,8 +1560,7 @@ fn line_height(style: &crate::theme::TypeStyle) -> f32 {
         line_height: None,
         figures: style.figures,
     };
-    crate::runtime::current_measurer()
-        .map_or(style.line_height, |m| m.measure("", &text, None).height)
+    measurer.map_or(style.line_height, |m| m.measure("", &text, None).height)
 }
 
 /// A column's spec at mount: its id, title and width bounds.
