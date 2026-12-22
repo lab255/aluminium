@@ -520,8 +520,16 @@ impl Changes {
     /// Widen [`jumbled`](Self::jumbled) to the lines `m` takes text from
     /// or to.
     fn jumble(&mut self, m: LineMove) {
-        let first = m.first.saturating_add_signed(m.by.min(0));
-        let end = m.end.saturating_add_signed(m.by.max(0));
+        // A region scroll (`clip`) keeps its text inside the region; only
+        // the rows below a scroll into the history land elsewhere.
+        let (first, end) = if m.clip {
+            (m.first, m.end)
+        } else {
+            (
+                m.first.saturating_add_signed(m.by.min(0)),
+                m.end.saturating_add_signed(m.by.max(0)),
+            )
+        };
         self.jumbled = Some(match self.jumbled {
             Some((a, b)) => (a.min(first), b.max(end)),
             None => (first, end),

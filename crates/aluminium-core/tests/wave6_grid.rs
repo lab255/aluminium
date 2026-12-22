@@ -1890,3 +1890,24 @@ fn a_double_click_on_a_line_ending_wide_cluster_selects_both_cells() {
         );
     }
 }
+
+/// More region scrolls than are tracked reach only their region: the rows
+/// right above and right below it keep their selections (Astra r3 #6).
+#[test]
+fn rows_next_to_an_overflowing_scroll_region_keep_their_selection() {
+    for (row, word) in [(1u16, "status"), (5, "below")] {
+        let mut g = G::new(|grid| grid);
+        g.write(|f| {
+            f.put(row, 0, word, CellStyle::new());
+            f.put(3, 0, "inside", CellStyle::new());
+        });
+        g.drag((row, 1), (row, 1), Modifiers::NONE, 2);
+        g.write(|f| {
+            for i in 0..257 {
+                f.scroll(2..5, if i % 2 == 0 { 1 } else { -1 });
+            }
+        });
+        assert_eq!(g.rows()[row as usize], word);
+        assert_eq!(g.handle.selected_text().as_deref(), Some(word), "row {row}");
+    }
+}
