@@ -359,7 +359,6 @@ impl UiCore {
             | Event::RowSelectIntent { id, .. }
             | Event::RowsActivated { id, .. }
             | Event::LocateRow { id, .. }
-            | Event::RowMenuRequested { id, .. }
             | Event::RowHeld { id, .. }
             | Event::TableTypeSelect { id, .. }
             | Event::ColumnResized { id, .. }
@@ -373,6 +372,12 @@ impl UiCore {
             | Event::CellScrolled { id, .. }
             | Event::CellSnapshotRequested { id, .. }
             | Event::CellSelectRequested { id, .. } => self.route_to_owner(id, event),
+            // W6-C: the rows core selects the row first, then the table's
+            // context menu (if it has one) is shown for the selection.
+            Event::RowMenuRequested { id, x, y, .. } => {
+                let _ = self.route_to_owner(id, event);
+                self.context_menu_requested(id, x, y)
+            }
             Event::ToolbarSearchChanged { item, text, .. } => {
                 chrome::toolbar_search(&super::context::host_handle(&self.inner), item, text);
                 Flow::Finish
@@ -882,6 +887,22 @@ pub(crate) struct WidgetOwners {
     /// Where each widget outside the tree goes, from
     /// [`UiCore::reserve_widget_id`] until its owner is removed.
     places: HashMap<WidgetId, NativeParent>,
+}
+
+impl WidgetOwners {
+    /// Register (or, with `None`, remove) the owner of a widget of the
+    /// tree, for a component that owns the widget it built (W6-C's rows
+    /// core). Returns the owner replaced, to drop with the core released.
+    pub(crate) fn own(
+        &mut self,
+        id: WidgetId,
+        owner: Option<Rc<dyn WidgetOwner>>,
+    ) -> Option<Rc<dyn WidgetOwner>> {
+        match owner {
+            Some(owner) => self.owners.insert(id, owner),
+            None => self.owners.remove(&id),
+        }
+    }
 }
 
 /// What a widget is in, as far as the tree knows it.

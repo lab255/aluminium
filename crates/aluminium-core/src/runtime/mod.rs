@@ -229,6 +229,9 @@ impl CoreInner {
             // core is released: their `Drop` may touch the UI.
             let handlers = self.handlers.remove(&id);
             self.presentation.park(handlers);
+            // W6-C: the owner of a widget of the tree goes with it.
+            let owner = self.owners.own(id, None);
+            self.presentation.park(owner);
             if let Some(handle) = self.focus_handles.remove(&id) {
                 let timer = focus::unbind(&handle, id, self);
                 self.stop_timer(timer);

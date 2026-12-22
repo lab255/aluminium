@@ -34,6 +34,8 @@ pub(crate) enum ElementKind {
     SplitView,
     WebView,
     LogView,
+    /// W6-C: a list or table the rows core drives (`components::content::table`).
+    Table,
 }
 
 // `Rc`, not `Box`: the runtime's reconciler clones each closure into its

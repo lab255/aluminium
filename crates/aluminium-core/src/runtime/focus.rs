@@ -178,6 +178,39 @@ impl FocusHandle {
         true
     }
 
+    /// Make `owner` the [`WidgetOwner`](super::WidgetOwner) of the bound
+    /// widget, which hears its events after the app's own handlers (W6-C:
+    /// a table's rows core). It goes with the widget. `false` while
+    /// unbound or with the core busy.
+    pub(crate) fn own(&self, owner: Rc<dyn super::WidgetOwner>) -> bool {
+        let target = self.slot.target.borrow().clone();
+        let Some((id, core)) = target.and_then(|(id, core)| Some((id, core.upgrade()?))) else {
+            return false;
+        };
+        let Ok(mut inner) = core.try_borrow_mut() else {
+            return false;
+        };
+        let replaced = inner.owners.own(id, Some(owner));
+        inner.presentation.park(replaced);
+        true
+    }
+
+    /// Queue `mutations` for the bound widget's core in the current batch,
+    /// in order, without running queued effects first (W6-C: a rows core
+    /// sends its output in the order it made it). `false` (and nothing
+    /// sent) while unbound or with the core busy.
+    pub(crate) fn emit_all(&self, mutations: Vec<crate::protocol::Mutation>) -> bool {
+        let target = self.slot.target.borrow().clone();
+        let Some((_, core)) = target.and_then(|(id, core)| Some((id, core.upgrade()?))) else {
+            return false;
+        };
+        let Ok(mut inner) = core.try_borrow_mut() else {
+            return false;
+        };
+        inner.tree.mutations.extend(mutations);
+        true
+    }
+
     /// Whether the bound widget has keyboard focus, as last reported by the
     /// backend. Not reactive: read it in a handler, or use `.on_focus()` to
     /// track focus in a signal.
