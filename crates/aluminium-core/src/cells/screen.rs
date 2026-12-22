@@ -805,8 +805,7 @@ impl Screen {
         // Where the text went: moved text is not written (an announcement
         // does not read it again, a selection moves with it). The rows the
         // scroll blanks are.
-        let blanked;
-        if by > 0 {
+        let blanked = if by > 0 {
             let removed: Vec<Line> = self
                 .rows
                 .splice(top as usize..(top as i32 + by) as usize, std::iter::empty())
@@ -837,7 +836,7 @@ impl Screen {
                     clip: true,
                 });
             }
-            blanked = bottom - by as u16..bottom;
+            bottom - by as u16..bottom
         } else {
             let by = -by;
             let at = (bottom as i32 - by) as usize;
@@ -852,8 +851,8 @@ impl Screen {
                 by: by as i64,
                 clip: true,
             });
-            blanked = top..top + by as u16;
-        }
+            top..top + by as u16
+        };
         self.changes.scrolls.push(ScrollHint {
             top,
             bottom,
