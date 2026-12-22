@@ -5,9 +5,12 @@
 //! backends' tests use. W6-D adds the screen, the history, the diff and
 //! the handle beside it.
 
+pub mod boxes;
+pub mod diff;
 pub mod patch;
 pub mod screen;
-pub mod diff;
+
+pub use boxes::{box_glyph, BoxCell, BoxPart, Quarter};
 
 #[cfg(test)]
 mod diff_tests;
