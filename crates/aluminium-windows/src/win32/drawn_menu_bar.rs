@@ -1103,20 +1103,9 @@ pub(super) fn native_in_more(
     entry: usize,
     keyboard: bool,
 ) -> bool {
-    let Some(menus) = super::menus::bar_menus(shared) else {
+    let Some(index) = native_index_in_more(shared, window, entry) else {
         return false;
     };
-    // The menu of that row: by its place in "…", never by its title, which
-    // another menu may share.
-    let Some(index) = read_strip(shared, window, |s, _| s.more_from + entry) else {
-        return false;
-    };
-    if menus
-        .get(index)
-        .is_none_or(|m| m.presentation != MenuPresentation::Native)
-    {
-        return false;
-    }
     with_strip(shared, window, |s| {
         s.after = After::Switch;
         s.open = Some(Slot::More);
@@ -1126,6 +1115,24 @@ pub(super) fn native_in_more(
     let how = if keyboard { OPENED_BY_KEYBOARD } else { 0 };
     post_open(shared, window, Slot::More, how, Some(index));
     true
+}
+
+/// Whether row `entry` of window `window`'s open "…" is a menu that asks
+/// for `Native`.
+pub(super) fn is_native_in_more(shared: &Shared, window: WindowId, entry: usize) -> bool {
+    native_index_in_more(shared, window, entry).is_some()
+}
+
+/// The bar index of row `entry` of the open "…", if its menu asks for
+/// `Native`: by its place in "…", never by its title, which another menu
+/// may share.
+fn native_index_in_more(shared: &Shared, window: WindowId, entry: usize) -> Option<usize> {
+    let menus = super::menus::bar_menus(shared)?;
+    let index = read_strip(shared, window, |s, _| s.more_from + entry)?;
+    menus
+        .get(index)
+        .is_some_and(|m| m.presentation == MenuPresentation::Native)
+        .then_some(index)
 }
 
 /// Whether the keyboard stays in window `window`'s bar as its open menu

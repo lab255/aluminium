@@ -69,10 +69,11 @@ use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::Ime::ImmGetVirtualKey;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetActiveWindow, GetCapture, GetFocus, GetKeyboardLayout, GetKeyboardState, IsWindowEnabled,
-    ReleaseCapture, SetCapture, SetFocus, ToUnicodeEx, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
-    VIRTUAL_KEY, VK_APPS, VK_DOWN, VK_END, VK_ESCAPE, VK_F10, VK_HOME, VK_LEFT, VK_MENU, VK_NEXT,
-    VK_PACKET, VK_PRIOR, VK_PROCESSKEY, VK_RETURN, VK_RIGHT, VK_SPACE, VK_UP,
+    GetActiveWindow, GetCapture, GetFocus, GetKeyState, GetKeyboardLayout, GetKeyboardState,
+    IsWindowEnabled, ReleaseCapture, SetCapture, SetFocus, ToUnicodeEx, TrackMouseEvent, TME_LEAVE,
+    TRACKMOUSEEVENT, VIRTUAL_KEY, VK_APPS, VK_DOWN, VK_END, VK_ESCAPE, VK_F10, VK_HOME, VK_LBUTTON,
+    VK_LEFT, VK_MENU, VK_NEXT, VK_PACKET, VK_PRIOR, VK_PROCESSKEY, VK_RETURN, VK_RIGHT, VK_SPACE,
+    VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DestroyWindow, EndMenu, GetCursorPos, IsWindowVisible,
@@ -1500,7 +1501,14 @@ fn open_submenu(shared: &Rc<Shared>, level: usize, row: usize, into: bool) {
     // In a bar's "…", a hidden menu that asks for `Native` is native there
     // too: it opens in place of "…" (`drawn_menu_bar::native_in_more`).
     if let Some((window, crate::menu_bar_logic::Slot::More)) = bar_of(shared) {
-        if level == 0 && super::drawn_menu_bar::native_in_more(shared, window, entry, into) {
+        if level == 0 && super::drawn_menu_bar::is_native_in_more(shared, window, entry) {
+            // Not under a held button (a press, or a rest with the button
+            // down): Windows' menu loop would start as a drag, waiting for
+            // a release it may never see, and ignore the keyboard. The
+            // release on the row opens it (`released`).
+            if !left_button_down() {
+                super::drawn_menu_bar::native_in_more(shared, window, entry, into);
+            }
             return;
         }
     }
@@ -1733,6 +1741,12 @@ fn pressed(shared: &Rc<Shared>, level: usize, spot: Spot) {
         }
         _ => {}
     }
+}
+
+/// Whether the left button is down, as this thread's messages so far say.
+fn left_button_down() -> bool {
+    // SAFETY: a plain query.
+    (unsafe { GetKeyState(VK_LBUTTON.0 as i32) }) < 0
 }
 
 fn selectable(shared: &Shared, level: usize, row: usize) -> bool {

@@ -349,12 +349,18 @@ fn a_native_menu_stays_native_in_more() {
     assert!(popup.y >= more.y + more.h, "under the strip: {popup:?}");
     close_all(&mut driver, "Help from Alt+H in \"…\"");
 
-    // "…" itself is drawn; Help's row in it opens Help natively.
+    // "…" itself is drawn; Help's row in it opens Help natively, on the
+    // release: a native menu loop started under the held button would
+    // wait for its release as a drag, and ignore the keyboard.
     let more = title_at(&driver, "…");
     click(&mut driver, more);
     until(&mut driver, "\"…\" opens drawn", |_| classes() == [DRAWN]);
     let help = super::tests_drawn_menus::spot(&driver, 0, "Help");
-    click(&mut driver, help);
+    move_to(&mut driver, help);
+    left(&mut driver, true);
+    driver.run_for(SETTLE);
+    assert_eq!(classes(), [DRAWN], "not under the held button");
+    left(&mut driver, false);
     until(&mut driver, "Help natively from its row", |_| {
         classes() == [NATIVE]
     });
