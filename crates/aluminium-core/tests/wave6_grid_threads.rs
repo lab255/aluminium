@@ -180,8 +180,15 @@ fn a_fast_writer_gets_one_patch_a_frame_and_keys_still_get_through() {
         let v = &ui.grid(id).state.viewport;
         revisions.push(v.revision.unwrap_or(0));
         corners.push(v.row_text(0).chars().take(8).collect::<String>());
-        // The writer runs between frames.
-        std::thread::sleep(Duration::from_millis(4));
+        // The writer runs between frames: wait for one whole update after
+        // this frame, so a loaded machine (a debug build's update takes
+        // about a frame) cannot starve a frame of anything to send.
+        let seen = cells.load(Ordering::Relaxed);
+        let waited = Instant::now();
+        while cells.load(Ordering::Relaxed) == seen && waited.elapsed() < Duration::from_millis(500)
+        {
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
     let elapsed = started.elapsed();
     stop.store(true, Ordering::Relaxed);

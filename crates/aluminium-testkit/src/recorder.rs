@@ -2590,6 +2590,7 @@ impl ScenarioTarget for RecordingTarget {
         snapshot.top_line = v.top_line;
         snapshot.rows = v.rows_text();
         snapshot.paints = v.rows_paints();
+        snapshot.paint_table = v.paints_in_use();
         snapshot.cursor = v.cursor;
         snapshot.selection = v.selection.clone();
         Ok(snapshot)

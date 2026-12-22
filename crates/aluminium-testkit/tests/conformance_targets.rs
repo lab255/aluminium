@@ -2,7 +2,7 @@
 //! target agrees after every step, and the expected-failure lists are
 //! well formed. The native run itself is `tests/conformance.rs`.
 
-use aluminium_core::inspect::NativeAction;
+use aluminium_core::inspect::{CellsSnapshot, NativeAction};
 use aluminium_core::{WidgetId, WindowId};
 use aluminium_testkit::conformance::{self, scenario_names, scenarios, PLATFORMS};
 use aluminium_testkit::{
@@ -160,6 +160,24 @@ impl<A: ScenarioTarget, B: ScenarioTarget> ScenarioTarget for Lockstep<A, B> {
             Ok(a)
         } else {
             Err(format!("targets disagree on {id} {field}: {a:?} and {b:?}"))
+        }
+    }
+    fn cells(&self, id: WidgetId) -> Result<CellsSnapshot, String> {
+        let (a, b) = (self.a.cells(id)?, self.b.cells(id)?);
+        if a == b {
+            Ok(a)
+        } else {
+            Err(format!("targets disagree on {id}'s cells: {a:?} and {b:?}"))
+        }
+    }
+    fn cell_text(&self, id: WidgetId) -> Result<String, String> {
+        let (a, b) = (self.a.cell_text(id)?, self.b.cell_text(id)?);
+        if a == b {
+            Ok(a)
+        } else {
+            Err(format!(
+                "targets disagree on {id}'s cell text: {a:?} and {b:?}"
+            ))
         }
     }
 }

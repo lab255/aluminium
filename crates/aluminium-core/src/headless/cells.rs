@@ -46,15 +46,7 @@ impl HeadlessGrid {
             top_line: v.top_line,
             rows: v.rows_text(),
             paints: v.rows_paints(),
-            paint_table: {
-                let used: std::collections::BTreeSet<u32> =
-                    v.rows_paints().into_iter().flatten().collect();
-                v.paints
-                    .iter()
-                    .filter(|(id, _)| used.contains(id))
-                    .map(|(id, paint)| (*id, *paint))
-                    .collect()
-            },
+            paint_table: v.paints_in_use(),
             cursor: v.cursor,
             selection: v.selection.clone(),
         }

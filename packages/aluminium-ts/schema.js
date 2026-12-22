@@ -2627,6 +2627,153 @@ export const schema = {
       "tag": 1907237612
     },
     {
+      "builder": "view::CellGrid",
+      "doc": "A terminal's grid of character cells with a history, written with `Op::UpdateCells` (the app's emulator decides what goes in each cell). Reports `CellInput` (what the user typed, pasted or did with the pointer) and `CellsResized` (how many whole cells fit).",
+      "events": [
+        "CellInput",
+        "CellsResized"
+      ],
+      "name": "CellGrid",
+      "props": [
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The accessible name.",
+          "name": "label",
+          "names": [],
+          "stream": false,
+          "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": "auto",
+          "doc": "Whether the grid takes keys: `auto` does when the client listens for `CellInput`.",
+          "name": "mode",
+          "names": [
+            "auto",
+            "interactive",
+            "readOnly"
+          ],
+          "stream": false,
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": 0.0,
+          "doc": "With `rows`, a fixed size in cells; 0 fits the cells to the frame.",
+          "name": "columns",
+          "names": [],
+          "stream": false,
+          "type": "Number"
+        },
+        {
+          "bound": false,
+          "default": 0.0,
+          "doc": "See `columns`.",
+          "name": "rows",
+          "names": [],
+          "stream": false,
+          "type": "Number"
+        },
+        {
+          "bound": false,
+          "default": 10000.0,
+          "doc": "Lines the history keeps (0 for none).",
+          "name": "history",
+          "names": [],
+          "stream": false,
+          "type": "Number"
+        },
+        {
+          "bound": false,
+          "default": "whenAtEnd",
+          "doc": "Where the view goes when output arrives while scrolled up.",
+          "name": "follow",
+          "names": [
+            "whenAtEnd",
+            "always",
+            "never"
+          ],
+          "stream": false,
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": true,
+          "doc": "Typing while scrolled up returns to the end.",
+          "name": "scrollOnInput",
+          "names": [],
+          "stream": false,
+          "type": "Bool"
+        },
+        {
+          "bound": false,
+          "default": 0.0,
+          "doc": "Text size in points; 0 for the body size.",
+          "name": "fontSize",
+          "names": [],
+          "stream": false,
+          "type": "Number"
+        },
+        {
+          "bound": false,
+          "default": true,
+          "doc": "The user can select text.",
+          "name": "selectable",
+          "names": [],
+          "stream": false,
+          "type": "Bool"
+        },
+        {
+          "bound": false,
+          "default": false,
+          "doc": "Copy what is selected as it is.",
+          "name": "copyOnSelect",
+          "names": [],
+          "stream": false,
+          "type": "Bool"
+        },
+        {
+          "bound": false,
+          "default": false,
+          "doc": "Tab moves the focus instead of going to the program.",
+          "name": "tabMovesFocus",
+          "names": [],
+          "stream": false,
+          "type": "Bool"
+        },
+        {
+          "bound": false,
+          "default": false,
+          "doc": "Option on macOS is Meta.",
+          "name": "optionAsMeta",
+          "names": [],
+          "stream": false,
+          "type": "Bool"
+        },
+        {
+          "bound": false,
+          "default": false,
+          "doc": "Report the pointer as `CellInput` instead of selecting (Shift-drag still selects).",
+          "name": "mouseReport",
+          "names": [],
+          "stream": false,
+          "type": "Bool"
+        },
+        {
+          "bound": false,
+          "default": true,
+          "doc": "Read new output to screen readers.",
+          "name": "announce",
+          "names": [],
+          "stream": false,
+          "type": "Bool"
+        }
+      ],
+      "slots": [],
+      "tag": 3026363169
+    },
+    {
       "builder": "view::IconView",
       "doc": "A standard icon: the platform's symbol where it has one, else the drawn fallback. Unknown names render nothing.",
       "events": [],

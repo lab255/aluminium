@@ -1614,8 +1614,8 @@ fn terminal_sample() -> View {
     CellGrid::new(&handle)
         .label("Recorded session")
         .size(GridSize::Fixed {
-            columns: 72,
-            rows: 20,
+            columns: 72, // the recorded session's width, in cells, not points
+            rows: 20,    // its height: a size in cells has no token
         })
         .on_input(move |input| {
             let frame: Vec<Recorded> = match input {
