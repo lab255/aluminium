@@ -698,6 +698,8 @@ struct Native<T: 'static, K: 'static> {
     /// The same, as the keys written: the signal's echo of them needs no
     /// lookup (no key-to-index map of every row after a click).
     written_keys: RefCell<Option<Vec<K>>>,
+    /// The natural height last given the table: its rows' height.
+    natural: StdCell<Option<f32>>,
     /// The hosted cells mounted, by cell.
     cells: RefCell<HashMap<crate::protocol::CellKey, crate::rows::hosted::CellMount>>,
     /// The scope the table was built in: its cells' scopes go under it,
@@ -744,6 +746,20 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
         }
         self.flush(&mut batch);
         self.revision.set(self.core.borrow().revision());
+        // The rows' height is the table's natural height: as tall as its
+        // rows where nothing else sizes it, as a composed list is.
+        let height = {
+            let core = self.core.borrow();
+            let (estimate, gap) = self.rows_geometry.get();
+            let n = core.len() as u32;
+            match n {
+                0 => 0.0,
+                _ => (core.top_of(n, estimate, gap) - f64::from(gap)) as f32,
+            }
+        };
+        if self.natural.get() != Some(height) && self.handle.set_natural_height(Some(height)) {
+            self.natural.set(Some(height));
+        }
         // Rows above may have moved what is mounted.
         if let Ok(cells) = self.cells.try_borrow() {
             for (cell, root) in cells.iter() {
@@ -1325,6 +1341,7 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
         count: signal(0),
         written: RefCell::new(None),
         written_keys: RefCell::new(None),
+        natural: StdCell::new(None),
         cells: RefCell::new(HashMap::new()),
         scope: crate::reactive::current_scope(),
         widths: RefCell::new(Vec::new()),

@@ -211,6 +211,20 @@ impl FocusHandle {
         true
     }
 
+    /// Give the bound widget a natural height (`Tree::set_natural_height`):
+    /// a table's rows' height (W6-C). `false` while unbound or busy.
+    pub(crate) fn set_natural_height(&self, height: Option<f32>) -> bool {
+        let target = self.slot.target.borrow().clone();
+        let Some((id, core)) = target.and_then(|(id, core)| Some((id, core.upgrade()?))) else {
+            return false;
+        };
+        let Ok(mut inner) = core.try_borrow_mut() else {
+            return false;
+        };
+        inner.tree.set_natural_height(id, height);
+        true
+    }
+
     /// The cell of the bound table whose content holds widget `id`.
     pub(crate) fn cell_of_widget(&self, id: WidgetId) -> Option<crate::protocol::CellKey> {
         let core = self.slot.target.borrow().as_ref()?.1.upgrade()?;

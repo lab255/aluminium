@@ -690,6 +690,26 @@ impl Tree {
         }
     }
 
+    /// Give widget `widget`'s node a natural height (`None`: its kind's
+    /// default), for a view onto content of any size whose content height
+    /// only its component knows (W6-C: a table's rows). It is what
+    /// [`layout::measure`] gives the node where nothing else sizes it; the
+    /// node still stretches, flexes and shrinks as its style says.
+    pub(crate) fn set_natural_height(&mut self, widget: WidgetId, height: Option<f32>) {
+        let Some(&key) = self.widget_lookup.get(&widget) else {
+            return;
+        };
+        let taffy_node = self.nodes[key].taffy;
+        let Some(ctx) = self.taffy.get_node_context_mut(taffy_node) else {
+            return;
+        };
+        if ctx.natural_height != height {
+            ctx.natural_height = height;
+            self.taffy.mark_dirty(taffy_node).expect("taffy mark_dirty");
+            self.layout_dirty = true;
+        }
+    }
+
     pub(crate) fn node_of(&self, widget: WidgetId) -> Option<NodeId> {
         self.widget_lookup.get(&widget).map(|k| self.nodes[*k].id)
     }
@@ -863,6 +883,7 @@ impl Tree {
                 });
                 let ctx = MeasureCtx {
                     view_box,
+                    natural_height: None,
                     kind: wkind,
                     text,
                     items,
