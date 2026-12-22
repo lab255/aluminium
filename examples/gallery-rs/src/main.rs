@@ -50,6 +50,8 @@ pub const MIN_SIZE: (f32, f32) = (480.0, 400.0);
 /// on a scrolling page, in points. A frame inside a scroll view has no
 /// height of its own to fill, and no token gives a specimen's height.
 const FRAME_HEIGHT: f32 = 220.0;
+/// The process table's height on the Tables page.
+const TABLE_HEIGHT: f32 = 320.0;
 
 // ---------------------------------------------------------------------------
 // Destinations
@@ -199,6 +201,11 @@ pub struct Gallery {
     pub form_rows: Signal<bool>,
     /// Whether the date pickers are shown instead of the Controls page.
     pub show_pickers: Signal<bool>,
+    /// Whether the Lists page builds only its visible rows (a native table
+    /// where the backend has one), for comparing the two lists.
+    pub visible_rows: Signal<bool>,
+    /// Whether the Tables page is shown instead of the Lists page.
+    pub show_tables: Signal<bool>,
     /// What the last sample command did (the context menu's commands).
     pub last_command: Signal<String>,
     controls: ControlsState,
@@ -207,6 +214,7 @@ pub struct Gallery {
     /// survive a visit to another page.
     kit: [ControlsState; KIT_SPECIMENS],
     pickers: PickersState,
+    tables: TablesState,
     forms: FormsState,
     lists: ListsState,
     dialogs: DialogsState,
@@ -225,10 +233,13 @@ impl Gallery {
             overlay: signal(false),
             form_rows: signal(false),
             show_pickers: signal(false),
+            visible_rows: signal(false),
+            show_tables: signal(false),
             last_command: signal(String::new()),
             controls: ControlsState::new(),
             kit: std::array::from_fn(|_| ControlsState::new()),
             pickers: PickersState::new(),
+            tables: TablesState::new(),
             forms: FormsState::new(),
             lists: ListsState::new(),
             dialogs: DialogsState::new(),
@@ -240,6 +251,11 @@ impl Gallery {
     /// Draw the Pickers page in `design`: 0 the platform's, then each kit.
     pub fn set_picker_design(&self, design: usize) {
         self.pickers.design.set(design);
+    }
+
+    /// Draw the Tables page in `design`: 0 the platform's, then each kit.
+    pub fn set_table_design(&self, design: usize) {
+        self.tables.design.set(design);
     }
 }
 
@@ -317,6 +333,31 @@ pub fn commands(gallery: Gallery) -> Commands {
                     gallery.show_pickers.update(|on| *on = !*on);
                     if gallery.show_pickers.get() {
                         gallery.selection.set(Some(Destination::Controls));
+                    }
+                }),
+        )
+        .command(
+            CommandGroup::View,
+            Command::new("view.visible-rows", "Build Only Visible Rows")
+                .icon(Icon::List)
+                .help("Build only the visible rows of the lists on the Lists page")
+                .checked_with(move || gallery.visible_rows.get())
+                .on_invoke(move || {
+                    gallery.visible_rows.update(|on| *on = !*on);
+                    gallery.show_tables.set(false);
+                    gallery.selection.set(Some(Destination::Lists));
+                }),
+        )
+        .command(
+            CommandGroup::View,
+            Command::new("view.tables", "Show Tables")
+                .icon(Icon::Grid)
+                .help("Show the tables on the Lists page")
+                .checked_with(move || gallery.show_tables.get())
+                .on_invoke(move || {
+                    gallery.show_tables.update(|on| *on = !*on);
+                    if gallery.show_tables.get() {
+                        gallery.selection.set(Some(Destination::Lists));
                     }
                 }),
         )
@@ -457,13 +498,15 @@ fn fill() -> Style {
 /// The page for `destination`, with its heading and `nav.<id>` test id.
 pub fn page(gallery: Gallery, destination: Destination) -> View {
     let pickers = destination == Destination::Controls && gallery.show_pickers.get();
+    let tables = destination == Destination::Lists && gallery.show_tables.get();
     let body: Vec<View> = match destination {
         Destination::Controls if pickers => pickers_page(gallery.pickers),
         Destination::Controls => controls_page(gallery.controls, Destination::Controls.id()),
         Destination::Text => text_page(),
         Destination::Forms if gallery.form_rows.get() => form_rows_page(gallery.forms),
         Destination::Forms => forms_page(gallery.forms),
-        Destination::Lists => lists_page(gallery.lists),
+        Destination::Lists if tables => tables_page(gallery.tables),
+        Destination::Lists => lists_page(gallery.lists, gallery.visible_rows.get()),
         Destination::Dialogs => dialogs_page(gallery.dialogs),
         Destination::Navigation => navigation_page(gallery),
         Destination::Feedback => feedback_page(gallery.feedback),
@@ -483,9 +526,10 @@ pub fn page(gallery: Gallery, destination: Destination) -> View {
     // inset then reads as an off-scale inset (core layout, alignment
     // rects): switch once that is fixed.
     // Sections a group gap apart, as a settings page's (R5-W16).
-    let (title, id) = match pickers {
-        true => ("Pickers", "pickers"),
-        false => (destination.title(), destination.id()),
+    let (title, id) = match (pickers, tables) {
+        (true, _) => ("Pickers", "pickers"),
+        (_, true) => ("Tables", "tables"),
+        _ => (destination.title(), destination.id()),
     };
     let mut page = Page::new().width(width).gap(Space::Group).child(
         Text::new(title)
@@ -1476,9 +1520,29 @@ const EVENTS: [(&str, &str, &str, Icon); 3] = [
     ("sync", "Weekly sync", "Friday, 14:30", Icon::Users),
 ];
 
-fn lists_page(state: ListsState) -> Vec<View> {
+/// `list` as tall as its rows; with `visible`, building only the rows in
+/// view, at most `rows` rows tall (FitContent needs every row built).
+fn sized<K: Eq + std::hash::Hash + Clone + 'static, T: 'static>(
+    list: List<K, T>,
+    rows: usize,
+    visible: bool,
+) -> List<K, T> {
+    use aluminium::components::content::{BuildRows, ListSizing};
+    match visible {
+        true => list
+            .build_rows(BuildRows::Visible)
+            .sizing(ListSizing::MaxVisibleRows(rows as u16)),
+        false => list.sizing(ListSizing::FitContent),
+    }
+}
+
+/// The Lists page. With `visible` (View > Build Only Visible Rows) each
+/// list builds only the rows in view, as tall as all of its rows: the two
+/// ways of building must look the same (`lists-pair`, WAVE6 §3.9).
+fn lists_page(state: ListsState, visible: bool) -> Vec<View> {
+    use aluminium::components::content::BuildRows;
     let single = move || -> View {
-        List::new(
+        let list = List::new(
             || MAILBOXES.to_vec(),
             |m| m.0,
             |m| {
@@ -1495,19 +1559,17 @@ fn lists_page(state: ListsState) -> Vec<View> {
             },
         )
         .label("Mailboxes")
-        .selection(state.mailbox)
-        .sizing(aluminium::components::content::ListSizing::FitContent)
-        .into()
+        .selection(state.mailbox);
+        sized(list, MAILBOXES.len(), visible).into()
     };
     let multiple = move || -> View {
-        List::new(|| FILES.to_vec(), |f| f.0, |f| ListRow::new(f.1).icon(f.2))
+        let list = List::new(|| FILES.to_vec(), |f| f.0, |f| ListRow::new(f.1).icon(f.2))
             .label("Files")
-            .multi_selection(state.files)
-            .sizing(aluminium::components::content::ListSizing::FitContent)
-            .into()
+            .multi_selection(state.files);
+        sized(list, FILES.len(), visible).into()
     };
     let detail = move || -> View {
-        List::new(
+        let list = List::new(
             || EVENTS.to_vec(),
             |e| e.0,
             |e| {
@@ -1518,9 +1580,8 @@ fn lists_page(state: ListsState) -> Vec<View> {
             },
         )
         .label("Events")
-        .selection(state.event)
-        .sizing(aluminium::components::content::ListSizing::FitContent)
-        .into()
+        .selection(state.event);
+        sized(list, EVENTS.len(), visible).into()
     };
     let empty = move || -> View {
         let items = state.items;
@@ -1528,11 +1589,17 @@ fn lists_page(state: ListsState) -> Vec<View> {
             .height(FRAME_HEIGHT)
             .min_height(FRAME_HEIGHT)
             .child(
-                List::new(
-                    move || items.get(),
-                    |i| i.clone(),
-                    |i| ListRow::new(i.clone()),
-                )
+                {
+                    let list = List::new(
+                        move || items.get(),
+                        |i| i.clone(),
+                        |i| ListRow::new(i.clone()),
+                    );
+                    match visible {
+                        true => list.build_rows(BuildRows::Visible),
+                        false => list,
+                    }
+                }
                 .label("Items")
                 .empty(move || {
                     EmptyState::new("No Items")
@@ -1562,6 +1629,198 @@ fn lists_page(state: ListsState) -> Vec<View> {
         )
         .into(),
     ]
+}
+
+// ---------------------------------------------------------------------------
+// Tables
+
+/// A row of the Tables page's process table.
+#[derive(Clone, PartialEq, Debug)]
+struct Process {
+    pid: u32,
+    name: String,
+    /// Tenths of a percent.
+    cpu: u32,
+    /// Megabytes.
+    memory: u32,
+}
+
+/// The process table's rows: 10,000 of them, the same on every run.
+fn processes() -> Vec<Process> {
+    const NAMES: [&str; 8] = [
+        "Mail", "Music", "Photos", "Notes", "Calendar", "Terminal", "Weather", "Maps",
+    ];
+    (0..10_000u32)
+        .map(|i| Process {
+            pid: 100 + i,
+            name: format!("{} Helper {}", NAMES[(i % 8) as usize], i / 8 + 1),
+            cpu: (i * 37) % 1000,
+            memory: (i * 7919) % 4096 + 16,
+        })
+        .collect()
+}
+
+#[derive(Clone, Copy)]
+struct TablesState {
+    rows: Signal<std::rc::Rc<Vec<Process>>>,
+    selection: Signal<Vec<u32>>,
+    sort: Signal<Option<aluminium::components::content::SortOrder>>,
+    /// The design the tables are drawn in: 0 the platform's, then each kit.
+    design: Signal<usize>,
+    /// What a double-click or Return opened last.
+    opened: Signal<String>,
+}
+
+impl TablesState {
+    fn new() -> Self {
+        use aluminium::components::content::SortOrder;
+        use aluminium::protocol::SortDirection;
+        Self {
+            rows: signal(std::rc::Rc::new(processes())),
+            selection: signal(vec![102, 105]),
+            sort: signal(Some(SortOrder::new("cpu", SortDirection::Descending))),
+            design: signal(0),
+            opened: signal("Nothing opened yet".to_string()),
+        }
+    }
+}
+
+/// The Tables page: a long table with a header, a sort mark, number
+/// columns and a selection; an empty one; both in the design chosen at the
+/// top. Choosing Show Tables from the View menu shows it in place of the
+/// Lists page.
+fn tables_page(state: TablesState) -> Vec<View> {
+    let designs: Vec<String> = std::iter::once("Platform")
+        .chain(kits().into_iter().map(|(name, _)| name))
+        .map(str::to_string)
+        .collect();
+    let choices = Form::new()
+        .style(FormStyle::Grouped)
+        .section(Section::untitled().field(Field::new("Design", move || {
+            Select::new(designs.clone())
+                .bind(state.design)
+                .test_id("tables.design")
+        })));
+    let samples = Dyn::new(move || {
+        let kit = state.design.get().checked_sub(1);
+        let theme = kit.and_then(|i| kits().into_iter().nth(i));
+        match theme {
+            Some((_, theme)) => ThemeScope::new_with(theme, move || table_samples(state)).into(),
+            None => table_samples(state),
+        }
+    });
+    vec![choices.into(), samples.into()]
+}
+
+fn table_samples(state: TablesState) -> View {
+    use aluminium::components::content::{
+        natural_cmp, Cell, RowsHandle, Table, TableColumn, TableColumnWidth,
+    };
+    use aluminium::protocol::RowAlign;
+    let handle = RowsHandle::new();
+    let processes = {
+        let handle = handle.clone();
+        let rows = state.rows;
+        move || -> View {
+            let number = |id: &str, title: &str, f: fn(&Process) -> String| {
+                TableColumn::new(id, title, move |p: &Process| Cell::number(f(p))).width(
+                    TableColumnWidth::Fixed(aluminium::theme::Length::Points(88.0)),
+                )
+            };
+            let table = Table::new(move || (*rows.get()).clone(), |p: &Process| p.pid)
+                .label("Processes")
+                .column(
+                    TableColumn::new("name", "Name", |p: &Process| Cell::text(p.name.clone()))
+                        .sort_by(|a: &Process, b: &Process| natural_cmp(&a.name, &b.name)),
+                )
+                .column(
+                    number("pid", "PID", |p| p.pid.to_string())
+                        .sort_by(|a: &Process, b: &Process| a.pid.cmp(&b.pid)),
+                )
+                .column(
+                    number("cpu", "% CPU", |p| format!("{}.{}", p.cpu / 10, p.cpu % 10))
+                        .sort_by(|a: &Process, b: &Process| a.cpu.cmp(&b.cpu)),
+                )
+                .column(
+                    number("memory", "Memory", |p| format!("{} MB", p.memory))
+                        .sort_by(|a: &Process, b: &Process| a.memory.cmp(&b.memory)),
+                )
+                .multi_selection(state.selection)
+                .sort(state.sort)
+                .on_activate(move |pids: Vec<u32>| {
+                    let names: Vec<String> = rows.with(|rows| {
+                        pids.iter()
+                            .filter_map(|pid| rows.iter().find(|p| p.pid == *pid))
+                            .map(|p| p.name.clone())
+                            .collect()
+                    });
+                    state.opened.set(format!("Opened {}", names.join(", ")));
+                })
+                .handle(&handle);
+            Column::new()
+                .height(TABLE_HEIGHT)
+                .min_height(TABLE_HEIGHT)
+                .child(table)
+                .into()
+        }
+    };
+    let go = Button::new("Go to Row 5,000").on_click(move || {
+        // The 5,000th row in the table's order, whatever the sort.
+        let pid = state.rows.with(|rows| {
+            let mut sorted: Vec<&Process> = rows.iter().collect();
+            if let Some(order) = state.sort.get() {
+                use aluminium::protocol::SortDirection;
+                let key = |p: &Process| match order.column.as_str() {
+                    "pid" => p.pid,
+                    "cpu" => p.cpu,
+                    "memory" => p.memory,
+                    _ => 0,
+                };
+                let cmp = |a: &Process, b: &Process| match order.column.as_str() {
+                    "name" => natural_cmp(&a.name, &b.name),
+                    _ => key(a).cmp(&key(b)),
+                };
+                // As the table sorts: stable, ties in their order both ways.
+                sorted.sort_by(|a, b| match order.direction {
+                    SortDirection::Descending => cmp(b, a),
+                    _ => cmp(a, b),
+                });
+            }
+            sorted[4_999].pid
+        });
+        handle.scroll_to(&pid, RowAlign::Start);
+    });
+    let empty = move || -> View {
+        Column::new()
+            .height(FRAME_HEIGHT)
+            .min_height(FRAME_HEIGHT)
+            .child(
+                Table::new(Vec::<Process>::new, |p: &Process| p.pid)
+                    .label("Downloads")
+                    .column(TableColumn::new("name", "Name", |p: &Process| {
+                        Cell::text(p.name.clone())
+                    }))
+                    .column(TableColumn::new("size", "Size", |p: &Process| {
+                        Cell::number(format!("{} MB", p.memory))
+                    }))
+                    .empty(|| {
+                        EmptyState::new("No Downloads")
+                            .icon("tray")
+                            .message("Files you download appear here.")
+                    }),
+            )
+            .into()
+    };
+    VStack::new()
+        .spacing(Space::Group)
+        .child(specimen("Processes", processes()))
+        .child(trigger(go, Text::dynamic(move || state.opened.get())))
+        .child(specimen("Empty", empty()))
+        .child(note(
+            "A click on a column's header sorts by it; a second click reverses \
+             the order. Rows are built only while they are in view.",
+        ))
+        .into()
 }
 
 // ---------------------------------------------------------------------------
