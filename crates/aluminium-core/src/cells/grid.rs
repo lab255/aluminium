@@ -1067,8 +1067,9 @@ impl GridCore {
             KeyAction::Window => OwnerReply::default(),
             KeyAction::Copy => {
                 self.copy();
-                // Ctrl-C copies and clears; ⌘C and Ctrl-Shift-C keep it.
-                if !mac && modifiers == Modifiers::CONTROL {
+                // Ctrl-C copies and clears; ⌘C, Ctrl-Shift-C and
+                // Ctrl-Insert keep it.
+                if !mac && modifiers == Modifiers::CONTROL && key != Key::Insert {
                     self.clear_selection();
                 }
                 OwnerReply::consumed(Vec::new())

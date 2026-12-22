@@ -873,6 +873,23 @@ fn ctrl_c_copies_a_selection_off_macos_unless_copy_key_says_otherwise() {
     assert_eq!(g.ui.chrome.clipboard.as_deref(), Some("hello"));
 }
 
+/// Ctrl-Insert is the old copy key: it copies and keeps the selection, as
+/// Ctrl-Shift-C does; only Ctrl-C clears.
+#[test]
+fn ctrl_insert_copies_and_keeps_the_selection() {
+    let mut g = G::new(|grid| grid);
+    g.platform(Platform::Linux);
+    g.write(|f| {
+        f.put(0, 0, "hello", CellStyle::new());
+    });
+    g.drag((0, 0), (0, 4), Modifiers::NONE, 1);
+    g.press(Key::Insert, Modifiers::CONTROL);
+    assert_eq!(g.ui.chrome.clipboard.as_deref(), Some("hello"));
+    assert_eq!(g.handle.selected_text().as_deref(), Some("hello"));
+    g.press(Key::Character('c'), ctrl_shift());
+    assert_eq!(g.handle.selected_text().as_deref(), Some("hello"));
+}
+
 // ---------------------------------------------------------------------------
 // §6.3: Option, Tab, context menu
 
