@@ -305,14 +305,16 @@ fn a_native_menu_stays_native_in_more() {
     to_front(&mut driver);
     let _rescue = Rescue::start(&driver);
     focus(&mut driver, WidgetKind::TextInput);
+    // Escape closes the popup, its title still highlighted; a second
+    // leaves bar mode.
     let close_all = |driver: &mut Win32TestDriver, after: &str| {
         tap(driver, VK_ESCAPE);
-        tap(driver, VK_ESCAPE);
-        until(driver, &format!("no popup after {after}"), |_| {
-            classes().is_empty()
+        until(driver, &format!("Escape closes {after}"), |d| {
+            classes().is_empty() && highlighted(d).is_some()
         });
+        tap(driver, VK_ESCAPE);
         until(driver, &format!("out of bar mode after {after}"), |d| {
-            highlighted(d).is_none()
+            classes().is_empty() && highlighted(d).is_none()
         });
     };
     assert!(
