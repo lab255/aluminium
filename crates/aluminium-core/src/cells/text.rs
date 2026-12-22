@@ -162,6 +162,29 @@ impl TextLine {
         }
     }
 
+    /// The text drawn in a row `columns` wide: the characters that start
+    /// before the edge, less a wide character the edge splits (the row
+    /// draws a blank there), without trailing blanks.
+    pub fn clipped(&self, columns: u16) -> &str {
+        let mut end = self.index_of(columns);
+        if end > 0
+            && self.column_of(end - 1) + 1 == columns
+            && self
+                .text
+                .chars()
+                .nth(end - 1)
+                .is_some_and(|ch| unicode_width::UnicodeWidthChar::width(ch) == Some(2))
+        {
+            end -= 1;
+        }
+        let stop = self
+            .text
+            .char_indices()
+            .nth(end)
+            .map_or(self.text.len(), |(i, _)| i);
+        self.text[..stop].trim_end_matches(' ')
+    }
+
     /// The characters of columns `first..end`.
     pub fn slice(&self, first: u16, end: u16) -> &str {
         let (a, b) = (self.index_of(first), self.index_of(end));
@@ -222,6 +245,8 @@ pub struct CellText {
     /// The first line shown, while the user reads the history; `None`
     /// at the end, where the screen is shown.
     view_line: Option<u64>,
+    /// The screen's width, which history rows are drawn cut to.
+    columns: u16,
 }
 
 impl CellText {
@@ -360,8 +385,13 @@ impl CellText {
     /// in view ([`set_view`](Self::set_view)).
     pub fn visible_text(&self) -> String {
         let top = self.view_line();
+        // History from a wider grid is drawn cut to the screen's width.
         (top..top + self.screen.len() as u64)
-            .map(|n| self.line(n).unwrap_or(""))
+            .map(|n| match self.text_line(n) {
+                Some(line) if n < self.screen_line => line.clipped(self.columns),
+                Some(line) => line.text.as_str(),
+                None => "",
+            })
             .collect::<Vec<_>>()
             .join("\n")
     }
@@ -478,6 +508,7 @@ impl TextCache {
             selection: None,
             title: screen.title().to_string(),
             view_line: None,
+            columns: screen.size().0,
         }
     }
 }
@@ -502,6 +533,24 @@ mod tests {
         assert_eq!(line.slice(1, 4), "世 ");
         assert_eq!(text.offset(TextPoint::new(1, 1)), 6);
         assert_eq!(text.point(6), TextPoint::new(1, 1));
+    }
+
+    /// History kept from a wider grid is drawn clipped to the viewport's
+    /// width, and its accessible value reads what is drawn (Astra r2 #6).
+    #[test]
+    fn the_visible_text_clips_history_to_the_current_width() {
+        let mut s = Screen::new(8, 2, 100);
+        s.put(0, 0, "abcdefgh", &CellStyle::new());
+        s.scroll(0, 2, 1);
+        s.put(0, 0, "abc世de", &CellStyle::new());
+        s.scroll(0, 2, 1);
+        s.resize(4, 2);
+        let mut text = TextCache::default().publish(&s);
+        text.set_view(text.screen_line() - 2);
+        // A wide character the edge cuts is not drawn.
+        assert_eq!(text.visible_text(), "abcd\nabc");
+        // The whole text is unclipped: only the view is.
+        assert!(text.text().contains("abcdefgh"));
     }
 
     #[test]
