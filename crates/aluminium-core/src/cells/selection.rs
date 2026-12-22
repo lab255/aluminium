@@ -88,10 +88,20 @@ impl Selection {
                 b.1 = b.1.saturating_add(1);
             }
             SelectMode::Word => {
-                a.1 = word_bounds(text.text_line(a.0), a.1, separators).0;
-                b.1 = word_bounds(text.text_line(b.0), b.1, separators).1;
+                a = word_start(text, a, separators);
+                b = word_end(text, b, separators);
             }
             SelectMode::Line => {
+                // The whole line, as wrapping drew it on several rows.
+                while a.0 > text.first_line() && text.text_line(a.0 - 1).is_some_and(|l| l.wrapped)
+                {
+                    a.0 -= 1;
+                }
+                while text.text_line(b.0).is_some_and(|l| l.wrapped)
+                    && text.text_line(b.0 + 1).is_some()
+                {
+                    b.0 += 1;
+                }
                 a.1 = 0;
                 b.1 = columns;
             }
@@ -248,39 +258,91 @@ impl Selection {
     }
 }
 
-/// The columns of the word at `column` of `line`: `first..end`. A
-/// separator or blank is a word of its own run.
-fn word_bounds(line: Option<&TextLine>, column: u16, separators: &str) -> (u16, u16) {
+/// What ends a word: 0 blank, 1 a separator (a word of its own), 2 a
+/// word character.
+fn class(c: char, separators: &str) -> u8 {
+    if c.is_whitespace() {
+        0
+    } else if separators.contains(c) {
+        1
+    } else {
+        2
+    }
+}
+
+/// The columns of the word at `column` of `line`: `first..end`, and its
+/// class. A separator is a word of its own; blanks are a run. A column in
+/// the trailing half of a wide character is that character's.
+fn word_bounds(line: Option<&TextLine>, column: u16, separators: &str) -> (u16, u16, Option<u8>) {
     let Some(line) = line else {
-        return (column, column + 1);
+        return (column, column + 1, None);
     };
     let chars: Vec<char> = line.text.chars().collect();
-    let index = line.index_of(column);
+    let index = line.index_at(column);
     if index >= chars.len() {
-        return (column, column + 1);
+        return (column, column + 1, None);
     }
-    let class = |c: char| {
-        if c.is_whitespace() {
-            0
-        } else if separators.contains(c) {
-            1
-        } else {
-            2
-        }
-    };
-    let k = class(chars[index]);
+    let k = class(chars[index], separators);
     if k == 1 {
-        return (line.column_of(index), line.column_of(index + 1));
+        return (line.column_of(index), line.column_of(index + 1), Some(k));
     }
     let mut first = index;
-    while first > 0 && class(chars[first - 1]) == k {
+    while first > 0 && class(chars[first - 1], separators) == k {
         first -= 1;
     }
     let mut end = index + 1;
-    while end < chars.len() && class(chars[end]) == k {
+    while end < chars.len() && class(chars[end], separators) == k {
         end += 1;
     }
-    (line.column_of(first), line.column_of(end))
+    (line.column_of(first), line.column_of(end), Some(k))
+}
+
+/// Where the word at `at` starts, back over a wrap: the previous line
+/// continues on this one, so a word at its start may begin there.
+fn word_start(text: &CellText, at: CellPoint, separators: &str) -> CellPoint {
+    let (first, _, k) = word_bounds(text.text_line(at.0), at.1, separators);
+    let mut start = (at.0, first);
+    if k != Some(2) {
+        return start;
+    }
+    while start.1 == 0 && start.0 > text.first_line() {
+        let Some(prev) = text.text_line(start.0 - 1).filter(|l| l.wrapped) else {
+            break;
+        };
+        let last = prev.chars();
+        if last == 0 || prev.text.chars().last().map(|c| class(c, separators)) != Some(2) {
+            break;
+        }
+        let first = word_bounds(Some(prev), prev.column_of(last - 1), separators).0;
+        start = (start.0 - 1, first);
+    }
+    start
+}
+
+/// Where the word at `at` ends (exclusive), on over a wrap.
+fn word_end(text: &CellText, at: CellPoint, separators: &str) -> CellPoint {
+    let line = text.text_line(at.0);
+    let (_, end, k) = word_bounds(line, at.1, separators);
+    let mut stop = (at.0, end);
+    if k != Some(2) {
+        return stop;
+    }
+    let mut current = line;
+    while let Some(l) = current.filter(|l| l.wrapped) {
+        // The word must run to the line's end to go on.
+        if stop.1 < l.column_of(l.chars()) {
+            break;
+        }
+        let Some(next) = text.text_line(stop.0 + 1) else {
+            break;
+        };
+        if next.text.chars().next().map(|c| class(c, separators)) != Some(2) {
+            break;
+        }
+        stop = (stop.0 + 1, word_bounds(Some(next), 0, separators).1);
+        current = Some(next);
+    }
+    stop
 }
 
 #[cfg(test)]
@@ -334,6 +396,40 @@ mod tests {
         let t = text(&["abcdefghijkl", "mn   ", "op"], &[0]);
         let s = Selection::all(0, 3, 12);
         assert_eq!(s.copy_text(&t, WORD_SEPARATORS, 12), "abcdefghijklmn\nop");
+    }
+
+    #[test]
+    fn a_word_is_hit_by_either_half_of_a_wide_character() {
+        let t = text(&["界 abc", "a界b c"], &[]);
+        let w = |line, column| {
+            Selection::new((line, column), (line, column), SelectMode::Word).copy_text(
+                &t,
+                WORD_SEPARATORS,
+                12,
+            )
+        };
+        assert_eq!(w(0, 0), "界");
+        assert_eq!(w(0, 1), "界");
+        assert_eq!(w(1, 2), "a界b");
+        assert_eq!(w(1, 3), "a界b");
+    }
+
+    #[test]
+    fn words_and_lines_follow_wrapped_rows() {
+        let t = text(&["xx abcdefghi", "jkl mno", "end"], &[0]);
+        let w = |line, column, mode| {
+            Selection::new((line, column), (line, column), mode).copy_text(&t, WORD_SEPARATORS, 12)
+        };
+        // From either row of the wrapped word.
+        assert_eq!(w(0, 4, SelectMode::Word), "abcdefghijkl");
+        assert_eq!(w(1, 1, SelectMode::Word), "abcdefghijkl");
+        // A word that does not reach the wrap stays on its row.
+        assert_eq!(w(0, 0, SelectMode::Word), "xx");
+        assert_eq!(w(1, 5, SelectMode::Word), "mno");
+        // A line is the whole wrapped line.
+        assert_eq!(w(1, 5, SelectMode::Line), "xx abcdefghijkl mno");
+        assert_eq!(w(0, 0, SelectMode::Line), "xx abcdefghijkl mno");
+        assert_eq!(w(2, 0, SelectMode::Line), "end");
     }
 
     #[test]

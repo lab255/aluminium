@@ -114,6 +114,42 @@ impl TextLine {
         }
     }
 
+    /// The index of the character drawn in `column`: for the trailing half
+    /// of a wide character, the wide character's (the first of its
+    /// cluster). As [`index_of`](Self::index_of) otherwise.
+    pub fn index_at(&self, column: u16) -> usize {
+        let Some(c) = &self.columns else {
+            return self.index_of(column);
+        };
+        let i = c.partition_point(|col| *col < column);
+        if i > 0 && c.get(i).is_none_or(|col| *col != column) {
+            let lead = c[i - 1];
+            if lead + 1 == column && self.is_wide(i - 1) {
+                return c.partition_point(|col| *col < lead);
+            }
+        }
+        i
+    }
+
+    /// Whether the character at `index` starts a cell two columns wide.
+    fn is_wide(&self, index: usize) -> bool {
+        let Some(c) = &self.columns else {
+            return false;
+        };
+        let col = c[index];
+        // The next character that starts a new cell starts two columns on.
+        let next = c[index..].iter().find(|n| **n != col);
+        match next {
+            Some(n) => *n == col + 2,
+            // The last cell: by the character's own width.
+            None => self
+                .text
+                .chars()
+                .nth(index)
+                .is_some_and(|ch| unicode_width::UnicodeWidthChar::width(ch) == Some(2)),
+        }
+    }
+
     /// The characters of columns `first..end`.
     pub fn slice(&self, first: u16, end: u16) -> &str {
         let (a, b) = (self.index_of(first), self.index_of(end));
