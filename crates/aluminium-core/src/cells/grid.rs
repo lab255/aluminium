@@ -825,6 +825,8 @@ impl GridCore {
             reserved: painter.reserved(),
         };
         let fallback = st.fallback;
+        // A new mount shows everything again, the fallback's labels too.
+        let fresh = fallback.is_some() && std::mem::take(&mut st.snapshot);
         let patch = if fallback.is_some() {
             None
         } else {
@@ -838,7 +840,7 @@ impl GridCore {
             )
         };
         let fallback_lines = fallback
-            .filter(|_| changes.any || changes.resized)
+            .filter(|_| fresh || changes.any || changes.resized)
             .map(|_| {
                 (0..rows)
                     .map(|r| text.line(screen_line + r as u64).unwrap_or("").to_string())

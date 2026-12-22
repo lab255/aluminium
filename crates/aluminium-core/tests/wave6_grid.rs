@@ -1173,6 +1173,78 @@ fn without_the_capability_a_grid_is_monospaced_labels_in_a_scroll_view() {
 
 /// What names the grid names its fallback: a test, or an assistive client,
 /// finds it whether the capability is on or not.
+/// The fallback shows the screen as it is when it mounts again, and has a
+/// label for every row after a writer resizes the screen.
+#[test]
+fn the_fallback_shows_the_screen_on_remount_and_after_a_resize() {
+    use aluminium_core::cells::GridSize;
+    let mut caps = aluminium_core::headless::headless_capabilities();
+    caps.cell_grid = false;
+    let handle = CellGridHandle::new();
+    let open = signal(true);
+    let mut ui = {
+        let handle = handle.clone();
+        HeadlessUi::with_capabilities(
+            App::new().window(Window::new("t", move || {
+                let handle = handle.clone();
+                show(
+                    move || open.get(),
+                    move || {
+                        CellGrid::new(&handle)
+                            .size(GridSize::Fixed {
+                                columns: 20,
+                                rows: 3,
+                            })
+                            .on_input(|_| {})
+                            .into()
+                    },
+                )
+            })),
+            caps,
+        )
+    };
+    let settle = |ui: &mut HeadlessUi| {
+        ui.flush();
+        for _ in 0..3 {
+            ui.advance_timers(16);
+        }
+        ui.flush();
+    };
+    settle(&mut ui);
+    handle.sender().update(|f| {
+        f.put(0, 0, "persist", CellStyle::new());
+    });
+    settle(&mut ui);
+    assert!(ui.has_text("persist"), "{:?}", ui.texts());
+    // Closed and opened again on the same handle: no new write.
+    open.set(false);
+    settle(&mut ui);
+    assert!(!ui.has_text("persist"));
+    open.set(true);
+    settle(&mut ui);
+    assert!(ui.has_text("persist"), "after a remount: {:?}", ui.texts());
+    // A writer grows the screen by a row and writes there.
+    handle.sender().update(|f| {
+        f.resize(20, 4);
+        f.put(3, 0, "new row", CellStyle::new());
+    });
+    settle(&mut ui);
+    assert!(ui.has_text("new row"), "after growing: {:?}", ui.texts());
+    // And shrinks it again: one label fewer.
+    let labels = |ui: &HeadlessUi| {
+        ui.widgets
+            .values()
+            .filter(|w| w.kind == WidgetKind::Label)
+            .count()
+    };
+    let before = labels(&ui);
+    handle.sender().update(|f| {
+        f.resize(20, 2);
+    });
+    settle(&mut ui);
+    assert_eq!(labels(&ui), before - 2);
+}
+
 #[test]
 fn the_fallback_keeps_the_grids_test_id_label_and_tooltip() {
     let mut caps = aluminium_core::headless::headless_capabilities();

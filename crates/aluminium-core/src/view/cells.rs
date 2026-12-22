@@ -408,16 +408,23 @@ impl From<CellGrid> for View {
 /// help, tooltip and whether it is hidden, so a test or an assistive
 /// client finds it with the capability on or off.
 fn fallback(mut el: Box<Element>, core: &Rc<GridCore>, handle: &CellGridHandle) -> View {
-    let lines = signal(Vec::<String>::new());
+    // One label per row of the screen: as many as it has now, and as many
+    // as it has after a writer resizes it. The UI fills them on each mount
+    // and change.
+    let rows = handle.size().rows as usize;
+    let lines = signal(vec![String::new(); rows]);
     core.set_fallback(lines);
-    let rows = handle.size().rows;
-    let mut column = Column::new();
-    for row in 0..rows as usize {
-        column = column.child(
-            Text::dynamic(move || lines.with(|l| l.get(row).cloned().unwrap_or_default()))
-                .font_family(FontFamily::Mono),
-        );
-    }
+    let count = crate::reactive::memo(move || lines.with(|l| l.len()));
+    let column = super::Dyn::new(move || {
+        let mut column = Column::new();
+        for row in 0..count.get() {
+            column = column.child(
+                Text::dynamic(move || lines.with(|l| l.get(row).cloned().unwrap_or_default()))
+                    .font_family(FontFamily::Mono),
+            );
+        }
+        column.into()
+    });
     let mut scroll = Scroll::new(column);
     scroll.el_mut().style = el.style;
     if scroll.el_mut().style.flex_grow == 0.0 {
