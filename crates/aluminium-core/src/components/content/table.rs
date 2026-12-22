@@ -963,6 +963,22 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
         core.selection().lead().and_then(|l| core.keys().id(l))
     }
 
+    /// The anchor rule of an edit of the keys read again (a sort or a
+    /// filter): as [`Native::anchor_rule`], except that under
+    /// `AfterReorder::ScrollToTop` any edit but a plain insertion goes to
+    /// the start, as a reset does.
+    fn reorder_rule(
+        &self,
+        edit: &RowEdit,
+        lead: Option<crate::protocol::RowId>,
+    ) -> crate::protocol::AnchorRule {
+        let inserts = matches!(edit, RowEdit::Splice { removed: 0, .. });
+        if self.after_reorder == AfterReorder::ScrollToTop && !inserts {
+            return crate::protocol::AnchorRule::Start;
+        }
+        self.anchor_rule(edit, lead)
+    }
+
     /// The anchor rule of one edit, by §3.3's overrides; `lead` is the
     /// lead row before it ([`Native::lead_id`]).
     fn anchor_rule(
@@ -1060,7 +1076,7 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
                 }
                 let lead = self.lead_id();
                 let mut core = self.core.borrow_mut();
-                core.set_keys(keys, |e| self.anchor_rule(e, lead), &**self, &mut out)
+                core.set_keys(keys, |e| self.reorder_rule(e, lead), &**self, &mut out)
             }
             None => self.store_edits(&mut out),
         };

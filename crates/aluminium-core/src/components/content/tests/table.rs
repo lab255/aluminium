@@ -791,6 +791,28 @@ fn after_a_reorder_the_lead_stays_put_by_default_or_the_view_goes_to_the_top() {
     }
 }
 
+/// A filter (a splice of the keys read again) under `ScrollToTop` goes to
+/// the top too, as a sort does; by default the rows on screen stay.
+#[test]
+fn a_filter_goes_to_the_top_under_scroll_to_top() {
+    for after in [None, Some(AfterReorder::ScrollToTop)] {
+        let (mut ui, table, items) = mount(1_000, move |t| match after {
+            Some(a) => t.after_reorder(a),
+            None => t,
+        });
+        ui.scroll_table_to(table, 500);
+        let before = ui.table(table).offset();
+        // The first 100 rows filtered out.
+        items.set(vms(1_000).into_iter().skip(100).collect());
+        ui.flush();
+        let now = ui.table(table).offset();
+        match after {
+            None => assert!(now > 0.0 && now < before, "{now} after {before}"),
+            Some(_) => assert_eq!(now, 0.0),
+        }
+    }
+}
+
 #[test]
 fn rows_added_above_keep_the_view_still_or_follow_the_top_with_stay_at_start() {
     for insertion in [None, Some(Insertion::StayAtStart)] {
