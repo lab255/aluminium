@@ -32,6 +32,9 @@ pub(crate) enum ParseError {
     /// The face's Unicode `cmap` is a format 4 whose segments overlap, first
     /// at this code point, which the platforms read differently.
     OverlappingCmap(u32),
+    /// Two `cmap` records of the chosen (platform, encoding) name different
+    /// subtables.
+    DuplicateCmapRecord(u16, u16),
 }
 
 pub(super) type Parsed<T> = Result<T, ParseError>;
@@ -637,7 +640,8 @@ fn read_axes(t: Reader<'_>) -> Parsed<Vec<Axis>> {
 /// in HarfBuzz's order, which Core Text and FreeType share (full Unicode
 /// first: (3, 10), (0, 6), (0, 4); then the BMP: (3, 1), (0, 3), (0, 2),
 /// (0, 1), (0, 0)), whatever other record names the same subtable, and
-/// never another because that one is bad. It must be format 12 or 4.
+/// never another because that one is bad. It must be format 12 or 4. Two
+/// records of that rank naming different subtables are damage.
 ///
 /// A format 4 subtable whose segments overlap is refused: the platforms
 /// read overlaps differently (Core Text and FreeType take the first segment
@@ -656,22 +660,30 @@ fn read_cmap(t: Reader<'_>, glyph_count: usize) -> Parsed<HashMap<u32, u16>> {
     ];
     let count = t.n16(2)?;
     let records = t.records(4, count, 8)?;
-    let mut best: Option<(usize, usize)> = None;
+    // The best rank's first offset, and whether another record of that
+    // rank names a different subtable.
+    let mut best: Option<(usize, usize, bool)> = None;
     for rec in (0..count).map(|i| i * 8) {
         let (platform, encoding) = (records.u16(rec)?, records.u16(rec + 2)?);
         let offset = t.n32(4 + rec + 4)?;
         let Some(rank) = PRIORITY.iter().position(|&p| p == (platform, encoding)) else {
             continue;
         };
-        // The first record of the best rank, as a search of the sorted
-        // records finds.
-        if best.is_none_or(|(r, _)| rank < r) {
-            best = Some((rank, offset));
-        }
+        best = match best {
+            Some((r, at, twice)) if rank == r => Some((r, at, twice || at != offset)),
+            Some((r, ..)) if rank > r => best,
+            _ => Some((rank, offset, false)),
+        };
+    }
+    // OpenType allows each platform and encoding once: platforms pick
+    // different ones of two, so which is read would differ by platform.
+    if let Some((rank, _, true)) = best {
+        let (platform, encoding) = PRIORITY[rank];
+        return Err(ParseError::DuplicateCmapRecord(platform, encoding));
     }
     let mut map = match best {
         None => HashMap::new(),
-        Some((_, offset)) => {
+        Some((_, offset, _)) => {
             let sub = t.from(offset)?;
             match sub.u16(0)? {
                 12 => cmap12(sub)?,

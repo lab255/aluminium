@@ -62,7 +62,9 @@ App::new()
   (full Unicode first: (3, 10), (0, 6), (0, 4); then the BMP: (3, 1),
   (0, 3), (0, 2), (0, 1), (0, 0)), and never another in its place. It must
   be format 12 or format 4; another format (LastResort's format 13) is
-  `FontError::Unsupported`.
+  `FontError::Unsupported`. Two records of that platform and encoding
+  naming different subtables are `FontError::Malformed` (OpenType allows
+  each once, and the platforms would each read another).
 * A format 4 `cmap` whose segments overlap (a segment beginning inside the
   one before, as some real fonts have) is `FontError::Unsupported`, naming
   the first code point two segments cover: the platforms read overlaps

@@ -772,6 +772,30 @@ fn the_cmap_read_is_the_one_the_platforms_choose() {
     ));
 }
 
+/// OpenType allows each platform and encoding once. Two records of the
+/// chosen one naming different subtables are damage: Core Text, HarfBuzz
+/// and FreeType each read another (three (3, 1) records, A as W, i and m:
+/// 104 headless and on AppKit, 27 on GTK). Records naming one subtable, or
+/// of different ranks sharing one, are fine.
+#[test]
+fn records_of_the_chosen_encoding_naming_different_subtables_are_refused() {
+    let one = |glyph| cmap4_subtable(&[('A' as u16, 'A' as u16, delta('A', glyph), 0)], &[]);
+    let subs = [one(GLYPH_W), one(GLYPH_I), one(GLYPH_M)];
+    let tied = with_shared_cmap(REGULAR, &subs, &[(3, 1, 0), (3, 1, 1), (3, 1, 2)]);
+    let err = register_font("Tied Records", FontSource::bytes(&tied)).unwrap_err();
+    assert!(
+        matches!(&err, FontError::Malformed { reason } if reason.contains("(3, 1)")),
+        "{err:?}"
+    );
+    assert!(!is_registered(FamilyId::new("Tied Records")));
+    // Two (3, 1) records naming one subtable.
+    let same = with_shared_cmap(REGULAR, &subs, &[(3, 1, 2), (3, 1, 2)]);
+    assert_eq!(parse(&same).glyphs.glyph('A'), Some(GLYPH_M));
+    // A tie below the chosen rank does not matter.
+    let below = with_shared_cmap(REGULAR, &subs, &[(0, 3, 0), (0, 3, 1), (3, 1, 2)]);
+    assert_eq!(parse(&below).glyphs.glyph('A'), Some(GLYPH_M));
+}
+
 /// A format 4 subtable is read within its own declared length, though the
 /// `cmap` table goes on after it.
 #[test]

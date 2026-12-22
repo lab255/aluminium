@@ -707,8 +707,10 @@ struct CmapCases {
     /// segments overlap: the format 12 is read.
     format12_first: Vec<u8>,
     /// Refused: a clean (0, 3) beside an overlapping (3, 1); segments B–B
-    /// then A–C, which agree on B; Druk's shape, A–B then B–B.
-    refused: [Vec<u8>; 3],
+    /// then A–C, which agree on B; Druk's shape, A–B then B–B (all
+    /// Unsupported); three (3, 1) records naming subtables that map A to
+    /// W, i and m, which each platform reads another of (Malformed).
+    refused: [Vec<u8>; 4],
 }
 
 fn cmap_cases() -> CmapCases {
@@ -723,6 +725,12 @@ fn cmap_cases() -> CmapCases {
         ('A', 'C', delta('A', GLYPH_W)),
     ]);
     let format12 = cmap12_subtable(&[('A', 'B', GLYPH_M)]);
+    let one = |glyph| cmap4_subtable(&[('A', 'A', delta('A', glyph))]);
+    let tied = with_cmap(
+        REGULAR,
+        &[one(GLYPH_W), one(GLYPH_I), one(GLYPH_M)],
+        &[(3, 1, 0), (3, 1, 1), (3, 1, 2)],
+    );
     CmapCases {
         shared_rank: with_cmap(
             REGULAR,
@@ -742,6 +750,7 @@ fn cmap_cases() -> CmapCases {
             ),
             with_cmap(REGULAR, &[reaching_left], &[(3, 1, 0)]),
             with_cmap(REGULAR, &[ambiguous], &[(3, 1, 0)]),
+            tied,
         ],
     }
 }
@@ -786,7 +795,8 @@ fn generated_cmaps_measure_alike_headless_and_pango() {
         assert!(
             matches!(
                 register_font(&name, FontSource::bytes(font)),
-                Err(aluminium_core::fonts::FontError::Unsupported { .. })
+                Err(aluminium_core::fonts::FontError::Unsupported { .. }
+                    | aluminium_core::fonts::FontError::Malformed { .. })
             ),
             "{name}"
         );
