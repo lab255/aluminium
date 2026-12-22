@@ -119,6 +119,18 @@ impl TextLine {
     /// cluster). As [`index_of`](Self::index_of) otherwise.
     pub fn index_at(&self, column: u16) -> usize {
         let Some(c) = &self.columns else {
+            // Without a map only the last character can be wide (one
+            // before it would shift the rest): its right half is the
+            // column just past the characters.
+            let chars = self.chars();
+            let last_is_wide = self
+                .text
+                .chars()
+                .last()
+                .is_some_and(|ch| unicode_width::UnicodeWidthChar::width(ch) == Some(2));
+            if column as usize == chars && chars > 0 && last_is_wide {
+                return chars - 1;
+            }
             return self.index_of(column);
         };
         let i = c.partition_point(|col| *col < column);

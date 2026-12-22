@@ -432,6 +432,27 @@ mod tests {
         assert_eq!(w(1, 3), "a界b");
     }
 
+    /// A line that is only a wide character, or ends in one after plain
+    /// text, has every character in the column of its index, so its text
+    /// keeps no column map: the right half still hits it (Astra r2 #5).
+    #[test]
+    fn the_right_half_of_a_wide_character_ending_a_line_hits_it() {
+        let t = text(&["界", "ab 界"], &[]);
+        let w = |line, column| {
+            Selection::new((line, column), (line, column), SelectMode::Word).copy_text(
+                &t,
+                WORD_SEPARATORS,
+                12,
+            )
+        };
+        assert_eq!(w(0, 0), "界");
+        assert_eq!(w(0, 1), "界");
+        assert_eq!(w(1, 3), "界");
+        assert_eq!(w(1, 4), "界");
+        // Past it, nothing.
+        assert_eq!(w(0, 2), "");
+    }
+
     #[test]
     fn words_and_lines_follow_wrapped_rows() {
         let t = text(&["xx abcdefghi", "jkl mno", "end"], &[0]);
