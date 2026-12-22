@@ -381,7 +381,11 @@ fn a_press_dragged_from_a_native_menu_chooses_from_the_drawn_one() {
     assert!(driver.take_error().is_none());
 }
 
-/// A drawn bar whose two menus share the title "Tools", the first `first`
+/// The title two menus share: longer than the narrowest window, so that
+/// neither fits on the strip there.
+const TOOLS: &str = "Tools for Arrangements and Layout";
+
+/// A drawn bar whose two menus share the title [`TOOLS`], the first `first`
 /// and the second native, in a window too narrow for any title: both are
 /// rows of "…".
 fn tools_in_more(first: MenuPresentation) -> (Win32TestDriver, Log) {
@@ -393,12 +397,12 @@ fn tools_in_more(first: MenuPresentation) -> (Win32TestDriver, Log) {
                 MenuBar::new()
                     .presentation(MenuPresentation::Drawn)
                     .menu(
-                        Menu::new("Tools")
+                        Menu::new(TOOLS)
                             .item(MenuItem::new("First tool", say(&l, "first")))
                             .presentation(first),
                     )
                     .menu(
-                        Menu::new("Tools")
+                        Menu::new(TOOLS)
                             .item(MenuItem::new("Second tool", say(&l, "second")))
                             .presentation(MenuPresentation::Native),
                     )
@@ -444,7 +448,7 @@ fn a_row_of_more_opens_its_own_menu_whatever_its_title() {
         let more = title_at(&driver, "…");
         click(&mut driver, more);
         until(&mut driver, "\"…\" opens", |_| classes() == [DRAWN]);
-        let second = nth_spot(&driver, 0, "Tools", 1);
+        let second = nth_spot(&driver, 0, TOOLS, 1);
         click(&mut driver, second);
         until(&mut driver, "the second Tools opens natively", |_| {
             classes() == [NATIVE]
@@ -459,7 +463,7 @@ fn a_row_of_more_opens_its_own_menu_whatever_its_title() {
         let more = title_at(&driver, "…");
         click(&mut driver, more);
         until(&mut driver, "\"…\" opens", |_| classes() == [DRAWN]);
-        let first = nth_spot(&driver, 0, "Tools", 0);
+        let first = nth_spot(&driver, 0, TOOLS, 0);
         click(&mut driver, first);
         until(&mut driver, "the first Tools opens drawn", |d| {
             classes() == [DRAWN]
@@ -467,7 +471,7 @@ fn a_row_of_more_opens_its_own_menu_whatever_its_title() {
                     .get(1)
                     .is_some_and(|m| m.rows.iter().any(|r| r.0 == "First tool"))
         });
-        let second = nth_spot(&driver, 0, "Tools", 1);
+        let second = nth_spot(&driver, 0, TOOLS, 1);
         click(&mut driver, second);
         until(&mut driver, "the second Tools opens natively", |_| {
             classes() == [NATIVE]
