@@ -453,8 +453,8 @@ impl Changes {
     }
 }
 
-/// The screen, its history and its styles: what a [`CellGridHandle`]
-/// (super::CellGridHandle) keeps behind its lock.
+/// The screen, its history and its styles: what a
+/// [`CellGridHandle`](super::CellGridHandle) keeps behind its lock.
 #[derive(Clone, Debug)]
 pub struct Screen {
     columns: u16,

@@ -121,7 +121,7 @@ pub enum SceneStep {
     ExpectAlert(String),
     ExpectContextMenu(Vec<String>),
     /// `expect-cell-line <locator> "<line>"`: some visible line of a cell
-    /// grid, without its trailing blanks ([`Step::ExpectCellLine`]).
+    /// grid, without its trailing blanks ([`Step::ExpectCellLine`](crate::Step::ExpectCellLine)).
     ExpectCellLine(Locator, String),
     ExpectAbsent(Locator),
 }

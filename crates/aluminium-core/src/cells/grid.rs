@@ -14,10 +14,10 @@
 //! go first, so one `update` that returns never makes the UI miss two
 //! frames in a row.
 //!
-//! **Who owns what.** The handle holds the [`GridCore`], the UI side. The
+//! **Who owns what.** The handle holds the `GridCore`, the UI side. The
 //! grid's [`FocusHandle`] holds it too, and the mounted widget holds that
 //! handle; binding it to the widget makes the core the widget's
-//! [`WidgetOwner`] and the observer of its frame ([`MountObserver`]).
+//! [`WidgetOwner`] and the observer of its frame (`MountObserver`).
 
 use super::diff::{Differ, ViewState};
 use super::keys::{classify, KeyAction, KeyContext, ScrollBy};
