@@ -1201,3 +1201,26 @@ fn one_changed_row_in_a_store_of_a_hundred_thousand_is_one_put_of_one_row_or_not
     let t = ui.table(table);
     assert_eq!((t.puts - puts, t.put_rows - rows), (1, 1));
 }
+
+#[test]
+fn shift_click_extends_from_the_anchor_not_from_the_last_click() {
+    let picked: Signal<Vec<u32>> = signal(Vec::new());
+    let (mut ui, table, _) = mount(20, move |t| t.multi_selection(picked));
+    ui.focus(table);
+    ui.click_row(table, 5);
+    ui.click_row_with(table, 8, Modifiers::SHIFT);
+    assert_eq!(picked.get(), vec![5, 6, 7, 8]);
+    // From the anchor (5), not the lead (8).
+    ui.click_row_with(table, 2, Modifiers::SHIFT);
+    assert_eq!(picked.get(), vec![2, 3, 4, 5]);
+    // The keys extend from the same anchor: Shift-Down moves the lead
+    // from 2 to 3.
+    ui.select_intent(
+        table,
+        SelectIntent::Move {
+            step: RowStep::Down,
+            extend: true,
+        },
+    );
+    assert_eq!(picked.get(), vec![3, 4, 5]);
+}

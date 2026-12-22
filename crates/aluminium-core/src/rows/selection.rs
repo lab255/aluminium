@@ -447,7 +447,14 @@ impl SelectionModel {
         let reported = normalize(ranges);
         self.ranges = enabled_only(reported.clone(), enabled);
         self.lead = lead;
-        self.anchor = lead;
+        // A Shift-click extends from the anchor and keeps it: it stays
+        // while it is still selected.
+        let kept = self
+            .anchor
+            .is_some_and(|a| self.ranges.iter().any(|r| r.contains(a)));
+        if !kept {
+            self.anchor = lead;
+        }
         self.fit_mode();
         self.ranges != reported
     }

@@ -35,6 +35,11 @@ pub struct HeadlessTable {
     /// The selection as the backend holds it, at `revision`.
     pub selection: Vec<RowRange>,
     pub lead: Option<u32>,
+    /// Where a Shift-click extends from: the row of the last plain or
+    /// toggling click, which a Shift-click leaves where it is (W6-C). Edits
+    /// shift it; a `SelectRows` that leaves it out of the selection moves
+    /// it to the lead.
+    pub selection_anchor: Option<u32>,
     /// The viewport's top edge, from the top of the first row.
     offset: f64,
     /// The anchor: a row and the distance from the viewport's top edge to
@@ -534,6 +539,7 @@ impl HeadlessTable {
                 self.count = count;
                 self.selection.clear();
                 self.lead = None;
+                self.selection_anchor = None;
                 self.anchor = anchor;
             }
         }
@@ -569,6 +575,12 @@ impl HeadlessTable {
             Mapped::Index(i) => Some(i),
             _ => None,
         });
+        self.selection_anchor = self
+            .selection_anchor
+            .and_then(|a| match map_index(edit, a) {
+                Mapped::Index(i) => Some(i),
+                _ => None,
+            });
     }
 
     fn put(&mut self, id: WidgetId, rows: Vec<TableRow>) {
@@ -630,6 +642,12 @@ impl HeadlessTable {
         }
         self.selection = normalize(ranges);
         self.lead = lead;
+        let anchored = self
+            .selection_anchor
+            .is_some_and(|a| self.selection.iter().any(|r| r.contains(a)));
+        if !anchored {
+            self.selection_anchor = lead;
+        }
         self.dirty = true;
     }
 
@@ -1130,7 +1148,8 @@ impl HeadlessUi {
     }
 
     /// The user clicks row `index` holding `modifiers`, as a native table
-    /// takes it: Shift extends from the lead row to `index`, the platform's
+    /// takes it: Shift extends from the selection anchor (the row of the
+    /// last plain or toggling click) to `index`, the platform's
     /// primary modifier (⌘, Ctrl elsewhere) adds or removes `index`, both
     /// only in a multiple selection; anything else is a plain click
     /// ([`HeadlessUi::click_row`]). The table reports the result as
@@ -1306,6 +1325,7 @@ impl HeadlessUi {
         };
         table.selection = ranges.clone();
         table.lead = Some(index);
+        table.selection_anchor = Some(index);
         let event = Event::RowSelectionChanged {
             id,
             revision: table.revision,
@@ -1321,13 +1341,14 @@ impl HeadlessUi {
             .model
             .as_ref()
             .is_some_and(|m| m.selection == TableSelection::Multiple);
-        let extend = modifiers.contains(Modifiers::SHIFT) && table.lead.is_some();
+        let from = table.selection_anchor.or(table.lead);
+        let extend = modifiers.contains(Modifiers::SHIFT) && from.is_some();
         let toggle = modifiers.contains(Modifiers::PRIMARY);
         if !multiple || !(extend || toggle) {
             return self.select_plainly(id, index);
         }
         let ranges = if extend {
-            let from = table.lead.unwrap_or(index);
+            let from = from.unwrap_or(index);
             let (first, last) = (from.min(index), from.max(index));
             RowRange::new(first, last - first + 1).into_iter().collect()
         } else if table.selection.iter().any(|r| r.contains(index)) {
@@ -1349,6 +1370,9 @@ impl HeadlessUi {
         let table = self.table_mut(id);
         table.selection = ranges.clone();
         table.lead = Some(index);
+        if !extend {
+            table.selection_anchor = Some(index);
+        }
         let event = Event::RowSelectionChanged {
             id,
             revision: table.revision,
