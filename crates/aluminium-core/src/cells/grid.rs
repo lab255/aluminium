@@ -736,6 +736,21 @@ impl GridCore {
         }
         // Writing over selected cells clears the selection.
         let old_text = self.text.borrow().clone();
+        // A selection moves with text a scroll moved.
+        if changes.any {
+            if let Some(selection) = st.selection {
+                st.selection = selection.moved(&changes);
+                let anchor = st.drag.as_ref().map(|d| changes.moved_line(d.anchor.0));
+                match (st.selection, anchor) {
+                    (Some(_), Some(Some(line))) => {
+                        if let Some(drag) = &mut st.drag {
+                            drag.anchor.0 = line;
+                        }
+                    }
+                    _ => st.drag = None,
+                }
+            }
+        }
         if let Some(selection) = st.selection {
             if selection_written(
                 &selection,

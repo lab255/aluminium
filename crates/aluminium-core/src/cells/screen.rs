@@ -394,6 +394,37 @@ pub struct ScrollHint {
     pub by: i16,
 }
 
+/// Lines whose text a scroll moved to other line numbers, without changing
+/// it: lines `first..end` became `line + by`. With `clip`, a line moved out
+/// of `first..end` is gone (a region scroll); without, they all stay (the
+/// rows below a region that scrolled into the history).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct LineMove {
+    pub first: u64,
+    pub end: u64,
+    pub by: i64,
+    pub clip: bool,
+}
+
+impl LineMove {
+    /// Where line `line` went: itself if the move did not take it,
+    /// `None` if its text is gone.
+    pub fn apply(&self, line: u64) -> Option<u64> {
+        if line < self.first || line >= self.end {
+            return Some(line);
+        }
+        let to = line as i64 + self.by;
+        if to < 0 || self.clip && (to < self.first as i64 || to >= self.end as i64) {
+            return None;
+        }
+        Some(to as u64)
+    }
+}
+
+/// The most line moves tracked per take; past it they are lost, and so is
+/// a selection, and everything counts as written.
+const MAX_MOVES: usize = 256;
+
 /// What the edits since the UI last took the screen did, beyond the cells
 /// themselves.
 #[derive(Clone, Debug, Default)]
@@ -406,6 +437,10 @@ pub struct Changes {
     pub written: Option<Vec<(u64, u16, u16)>>,
     /// Region scrolls of the screen, in order.
     pub scrolls: Vec<ScrollHint>,
+    /// Text the scrolls moved to other line numbers, in order; `None`
+    /// once there are too many to track. `written` is in the line numbers
+    /// after all of them.
+    pub moves: Option<Vec<LineMove>>,
     /// The size changed.
     pub resized: bool,
     /// The history was replaced or cleared.
@@ -424,8 +459,51 @@ impl Changes {
     fn new() -> Self {
         Changes {
             written: Some(Vec::new()),
+            moves: Some(Vec::new()),
             ..Changes::default()
         }
+    }
+
+    /// Text moved: what was written moves with it.
+    fn moved(&mut self, m: LineMove) {
+        self.any = true;
+        if let Some(written) = &mut self.written {
+            written.retain_mut(|w| match m.apply(w.0) {
+                Some(to) => {
+                    w.0 = to;
+                    true
+                }
+                None => false,
+            });
+            written.sort_by_key(|w| w.0);
+        }
+        let Some(moves) = &mut self.moves else {
+            return;
+        };
+        // The same region scrolling on the same way is one move.
+        if let Some(last) = moves.last_mut() {
+            if (last.first, last.end, last.clip) == (m.first, m.end, m.clip)
+                && last.by.signum() == m.by.signum()
+            {
+                last.by += m.by;
+                return;
+            }
+        }
+        if moves.len() >= MAX_MOVES {
+            self.moves = None;
+            self.written = None;
+            return;
+        }
+        moves.push(m);
+    }
+
+    /// Where line `line`'s text is after the moves; `None` if it is gone,
+    /// or the moves were too many to track.
+    pub fn moved_line(&self, line: u64) -> Option<u64> {
+        self.moves
+            .as_ref()?
+            .iter()
+            .try_fold(line, |line, m| m.apply(line))
     }
 
     fn write(&mut self, line: u64, first: u16, end: u16) {
@@ -433,12 +511,10 @@ impl Changes {
         let Some(written) = &mut self.written else {
             return;
         };
-        if let Some(last) = written.last_mut() {
-            if last.0 == line {
-                last.1 = last.1.min(first);
-                last.2 = last.2.max(end);
-                return;
-            }
+        if let Some(same) = written.iter_mut().rev().take(4).find(|w| w.0 == line) {
+            same.1 = same.1.min(first);
+            same.2 = same.2.max(end);
+            return;
         }
         if written.len() >= MAX_WRITTEN {
             self.written = None;
@@ -725,6 +801,11 @@ impl Screen {
         let span = (bottom - top) as i32;
         let by = by.clamp(-span, span);
         let columns = self.columns;
+        let before = self.screen_line();
+        // Where the text went: moved text is not written (an announcement
+        // does not read it again, a selection moves with it). The rows the
+        // scroll blanks are.
+        let blanked;
         if by > 0 {
             let removed: Vec<Line> = self
                 .rows
@@ -735,18 +816,28 @@ impl Screen {
                 .splice(at..at, (0..by).map(|_| Line::blank(columns)));
             if top == 0 {
                 // Lines numbered from the screen's top move into the
-                // history: the rows below the region are renumbered, so
-                // their lines count as written.
+                // history and keep their numbers; the rows below the
+                // region are renumbered.
                 for line in removed {
                     self.push_history(line);
                 }
                 if bottom < rows {
-                    for row in bottom..rows {
-                        let number = self.screen_line() + row as u64;
-                        self.changes.write(number, 0, columns);
-                    }
+                    self.changes.moved(LineMove {
+                        first: before + bottom as u64,
+                        end: before + rows as u64,
+                        by: by as i64,
+                        clip: false,
+                    });
                 }
+            } else {
+                self.changes.moved(LineMove {
+                    first: before + top as u64,
+                    end: before + bottom as u64,
+                    by: -(by as i64),
+                    clip: true,
+                });
             }
+            blanked = bottom - by as u16..bottom;
         } else {
             let by = -by;
             let at = (bottom as i32 - by) as usize;
@@ -755,16 +846,22 @@ impl Screen {
                 top as usize..top as usize,
                 (0..by).map(|_| Line::blank(columns)),
             );
+            self.changes.moved(LineMove {
+                first: before + top as u64,
+                end: before + bottom as u64,
+                by: by as i64,
+                clip: true,
+            });
+            blanked = top..top + by as u16;
         }
         self.changes.scrolls.push(ScrollHint {
             top,
             bottom,
             by: by as i16,
         });
-        // The rows the scroll blanked or moved count as written.
-        let first = self.screen_line() + top as u64;
-        for number in first..first + (bottom - top) as u64 {
-            self.changes.write(number, 0, columns);
+        let screen = self.screen_line();
+        for row in blanked {
+            self.changes.write(screen + row as u64, 0, columns);
         }
         self.touched();
     }

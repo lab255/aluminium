@@ -40,6 +40,26 @@ impl Selection {
         Selection { anchor, head, mode }
     }
 
+    /// The selection after `changes` moved text to other line numbers: it
+    /// moves with its text, or is gone when a move took part of it, cut
+    /// into it, or was not tracked.
+    pub fn moved(&self, changes: &super::screen::Changes) -> Option<Selection> {
+        let moves = changes.moves.as_ref()?;
+        let mut out = *self;
+        for m in moves {
+            let (a, b) = (out.anchor.0.min(out.head.0), out.anchor.0.max(out.head.0));
+            if b < m.first || a >= m.end {
+                continue;
+            }
+            if a < m.first || b >= m.end {
+                return None;
+            }
+            out.anchor.0 = m.apply(out.anchor.0)?;
+            out.head.0 = m.apply(out.head.0)?;
+        }
+        Some(out)
+    }
+
     /// Everything from `first` to `end` (a Select All).
     pub fn all(first: u64, end: u64, columns: u16) -> Self {
         Selection::new(

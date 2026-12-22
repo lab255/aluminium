@@ -659,6 +659,84 @@ fn writing_over_the_selection_clears_it_and_output_elsewhere_keeps_it() {
     assert_eq!(g.handle.selected_text(), None);
 }
 
+/// A region scroll moves text to other line numbers: the selection goes
+/// with it, either way, and is gone only when its text leaves the region
+/// or the region cuts through it.
+#[test]
+fn a_selection_moves_with_text_a_region_scroll_moves() {
+    let mut g = G::new(|grid| grid);
+    g.write(|f| {
+        f.put(0, 0, "status", CellStyle::new());
+        f.put(2, 0, "hello", CellStyle::new());
+    });
+    g.drag((2, 0), (2, 4), Modifiers::NONE, 1);
+    // Up one, below a status line.
+    g.write(|f| {
+        let rows = f.size().rows;
+        f.scroll(1..rows, 1);
+    });
+    assert_eq!(g.rows()[1], "hello");
+    assert_eq!(g.handle.selected_text().as_deref(), Some("hello"));
+    assert_eq!(g.viewport().selection, [CellSpan::new(1, 0, 5)]);
+    // Down two.
+    g.write(|f| {
+        let rows = f.size().rows;
+        f.scroll(1..rows, -2);
+    });
+    assert_eq!(g.rows()[3], "hello");
+    assert_eq!(g.handle.selected_text().as_deref(), Some("hello"));
+    assert_eq!(g.viewport().selection, [CellSpan::new(3, 0, 5)]);
+    // Out of the region: gone.
+    g.write(|f| {
+        f.scroll(1..4, 3);
+    });
+    assert_eq!(g.handle.selected_text(), None);
+
+    // A region that cuts through a selection changes the text inside it.
+    let mut g = G::new(|grid| grid);
+    g.write(|f| {
+        f.put(0, 0, "first", CellStyle::new());
+        f.put(1, 0, "second", CellStyle::new());
+        f.put(2, 0, "third", CellStyle::new());
+    });
+    g.drag((0, 0), (2, 4), Modifiers::NONE, 1);
+    g.write(|f| {
+        f.scroll(1..5, 1);
+    });
+    assert_eq!(g.handle.selected_text(), None);
+}
+
+/// Text a scroll only moved is not new: it is not read out again.
+#[test]
+fn scrolled_text_is_not_announced_again() {
+    let mut g = G::new(|grid| grid);
+    g.write(|f| {
+        let rows = f.size().rows;
+        f.put(rows - 1, 0, "old", CellStyle::new());
+    });
+    assert_eq!(g.announcements(), ["old"]);
+    std::thread::sleep(std::time::Duration::from_millis(1_050));
+    g.write(|f| {
+        let rows = f.size().rows;
+        f.scroll(0..rows, 1);
+        f.put(rows - 1, 0, "new", CellStyle::new());
+    });
+    assert_eq!(g.announcements(), ["new"]);
+    // Nor in a region below a status line, either way.
+    g.write(|f| {
+        f.put(0, 0, "status", CellStyle::new());
+    });
+    g.announcements();
+    std::thread::sleep(std::time::Duration::from_millis(1_050));
+    g.write(|f| {
+        let rows = f.size().rows;
+        f.scroll(1..rows, 1);
+        f.scroll(1..rows, -1);
+        f.put(2, 0, "fresh", CellStyle::new());
+    });
+    assert_eq!(g.announcements(), ["fresh"]);
+}
+
 // ---------------------------------------------------------------------------
 // §6.3: copying
 
