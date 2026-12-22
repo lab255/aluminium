@@ -361,3 +361,117 @@ pub(super) fn remove_node(inner: &mut CoreInner, node: NodeId) {
     let removed = inner.tree.remove(key);
     inner.forget(removed);
 }
+
+/// A table cell's content mounted as a cell root (W6-C, by exception):
+/// its own reactive scope, under the table's, and a root laid out at the
+/// cell's content box. Dropping it disposes the scope and removes the
+/// root and its widgets, unless the table went first and took them.
+pub(crate) struct CellRoot {
+    core: std::rc::Weak<RefCell<CoreInner>>,
+    cell: crate::protocol::CellKey,
+    scope: Option<Scope>,
+}
+
+impl CellRoot {
+    /// The content's natural size; given `width`, its size at that width.
+    pub(crate) fn measure(&self, width: Option<f32>) -> (f32, f32) {
+        let Some(core) = self.core.upgrade() else {
+            return (0.0, 0.0);
+        };
+        let Ok(mut inner) = core.try_borrow_mut() else {
+            return (0.0, 0.0);
+        };
+        inner.tree.measure_cell(self.cell, width)
+    }
+
+    /// The cell is at `origin` in its table's content.
+    pub(crate) fn place(&self, origin: (f32, f32)) {
+        if let Some(core) = self.core.upgrade() {
+            if let Ok(mut inner) = core.try_borrow_mut() {
+                inner.tree.place_cell(self.cell, origin);
+            }
+        }
+    }
+
+    /// Lay the content out at `size` (the cell's content box).
+    pub(crate) fn resize(&self, size: (f32, f32)) {
+        if let Some(core) = self.core.upgrade() {
+            if let Ok(mut inner) = core.try_borrow_mut() {
+                inner.tree.resize_cell(self.cell, size);
+            }
+        }
+    }
+
+    /// The table went with the core borrowed: its node took the content's
+    /// widgets; only the scope is left to dispose.
+    pub(crate) fn abandon(mut self) {
+        if let Some(scope) = self.scope.take() {
+            crate::reactive::dispose_scope(scope);
+        }
+        self.core = std::rc::Weak::new();
+    }
+}
+
+impl Drop for CellRoot {
+    fn drop(&mut self) {
+        if let Some(scope) = self.scope.take() {
+            dispose_scope(scope);
+        }
+        let Some(core) = self.core.upgrade() else {
+            return;
+        };
+        {
+            let Ok(mut inner) = core.try_borrow_mut() else {
+                return;
+            };
+            let removed = inner.tree.close_cell(self.cell);
+            inner.forget(removed);
+        }
+        super::context::release_parked(&core);
+    }
+}
+
+/// Mount `content` in table cell `cell` of `core`, in a scope under
+/// `parent`. `None` when the table is not in a window.
+pub(crate) fn mount_cell(
+    core: &Rc<RefCell<CoreInner>>,
+    cell: crate::protocol::CellKey,
+    parent: Option<Scope>,
+    content: Rc<dyn Fn() -> View>,
+) -> Option<CellRoot> {
+    let window = core.try_borrow().ok()?.window_of_widget(cell.table)?;
+    let root = {
+        let mut inner = core.borrow_mut();
+        let root = inner.alloc_node();
+        let key = inner
+            .tree
+            .create(
+                root,
+                ElementKind::Column,
+                &Style::default(),
+                Vec::new(),
+                false,
+                0,
+            )
+            .expect("fresh builder node id");
+        inner.tree.open_cell(cell, key, window, (0.0, 0.0));
+        root
+    };
+    let build = || {
+        create_scope(|| {
+            let _context = BuildContextGuard::enter(core, window, None, None);
+            mount_view(core, crate::reactive::untrack(|| content()), root);
+        })
+        .0
+    };
+    let scope = match parent {
+        Some(parent) => run_in_scope(parent, build),
+        None => build(),
+    };
+    super::context::release_parked(core);
+    Some(CellRoot {
+        core: Rc::downgrade(core),
+        cell,
+        scope: Some(scope),
+    })
+}

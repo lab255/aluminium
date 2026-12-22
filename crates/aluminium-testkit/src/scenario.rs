@@ -599,6 +599,13 @@ pub enum Step {
     /// The keys of the located list's rows in view, top to bottom
     /// ([`crate::logical_rows`]).
     ExpectRowsInView { list: Locator, keys: Vec<String> },
+    /// Ask for the context menu of the located list's row `key`, as a
+    /// secondary click on it: a logical-row operation, on the composed
+    /// `List` and on a native table alike.
+    ContextClickRow { list: Locator, key: String },
+    /// `window` shows no context menu (give
+    /// [`Step::HoldNextContextMenu`] before the step that would open one).
+    ExpectNoContextMenu { window: WindowId },
 }
 
 /// A pointer press: WS-1D's `inspect::PointerPress`, mirrored until that
@@ -835,6 +842,12 @@ impl fmt::Display for Step {
             }
             Step::ExpectRowsInView { list, keys } => {
                 write!(f, "expect {list} to show rows {keys:?}")
+            }
+            Step::ContextClickRow { list, key } => {
+                write!(f, "ask for the context menu of row {key:?} of {list}")
+            }
+            Step::ExpectNoContextMenu { window } => {
+                write!(f, "expect no context menu in window {}", window.0)
             }
         }
     }
@@ -1864,6 +1877,16 @@ pub trait ScenarioTarget {
         Err(crate::native::hooks::missing_hook_named("scroll_table"))
     }
 
+    /// Ask for the context menu of row `index` of table `id`, as a
+    /// secondary click on it would, and let the result settle. The default
+    /// refuses as a missing hook.
+    fn context_click_table_row(&mut self, id: WidgetId, index: u32) -> Result<(), String> {
+        let _ = (id, index);
+        Err(crate::native::hooks::missing_hook_named(
+            "context_click_table_row",
+        ))
+    }
+
     /// Click row `index` of table `id` with `modifiers`, as the user would,
     /// and let the result settle. The default refuses as a missing hook.
     fn click_table_row(
@@ -2818,6 +2841,20 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
                     Err(format!("expected rows {keys:?} in view, found {have:?}"))
                 }
             })(),
+            Step::ContextClickRow { list, key } => list
+                .resolve(&target.tree())
+                .and_then(|id| crate::logical_rows::context_click_row(&mut *target, id, key)),
+            Step::ExpectNoContextMenu { window } => {
+                target
+                    .context_menu_items(*window)
+                    .and_then(|have| match have {
+                        None => Ok(()),
+                        Some(have) => Err(format!(
+                            "expected no context menu in window {}, but it shows {have:?}",
+                            window.0
+                        )),
+                    })
+            }
             Step::Capture { name, window } => {
                 let tree = target.tree();
                 let window = &scenario.captured_window(&tree, *window);

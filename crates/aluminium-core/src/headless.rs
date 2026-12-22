@@ -594,6 +594,9 @@ pub fn headless_capabilities() -> Capabilities {
         text_area_scroll_bars_after_creation: true,
         // WS-9 Phase D: recorded on the `FakeWindow`.
         window_background_updates: true,
+        // Wave 6 (W6-C): modelled (`headless/table.rs`), driven by the
+        // rows core.
+        tables: true,
         ..Capabilities::default()
     }
 }
@@ -1670,7 +1673,7 @@ impl HeadlessUi {
         let w = self.widgets.get_mut(&id).expect("unknown number input");
         assert_eq!(w.kind, WidgetKind::NumberInput);
         let delta = if up { w.step } else { -w.step };
-        let value = (w.value + delta).clamp(w.min, w.max);
+        let value = (w.value + delta).max(w.min).min(w.max);
         if value == w.value {
             return;
         }
@@ -1683,7 +1686,7 @@ impl HeadlessUi {
     pub fn commit_number(&mut self, id: WidgetId, value: f64) {
         let w = self.widgets.get_mut(&id).expect("unknown number input");
         assert_eq!(w.kind, WidgetKind::NumberInput);
-        let value = value.clamp(w.min, w.max);
+        let value = value.max(w.min).min(w.max);
         w.value = value;
         self.event(Event::ValueChanged { id, value });
     }
@@ -2602,7 +2605,19 @@ impl HeadlessUi {
                 self.a11y_children(NativeParent::SurfaceContent(id), depth, out);
                 continue;
             }
-            let _ = write!(out, "{}{}", "  ".repeat(depth), w.role().name());
+            // A table with list semantics is a list (`WAVE6.md` §3.6).
+            let list = w.kind == WidgetKind::Table
+                && self.tables.get(&id).is_some_and(|t| {
+                    t.model
+                        .as_ref()
+                        .is_none_or(|m| m.semantics == crate::protocol::TableSemantics::List)
+                });
+            let role = if list {
+                AccessibilityRole::List
+            } else {
+                w.role()
+            };
+            let _ = write!(out, "{}{}", "  ".repeat(depth), role.name());
             if let Some(name) = w.accessible_name() {
                 let _ = write!(out, " {name:?}");
             }
@@ -2667,6 +2682,12 @@ impl HeadlessUi {
                 let _ = write!(out, " focused");
             }
             out.push('\n');
+            // A table's rows, built or not, with its hosted views in their
+            // cells.
+            if w.kind == WidgetKind::Table {
+                self.a11y_table_rows(id, depth + 1, out);
+                continue;
+            }
             for content in self.content_parents(id) {
                 if !self.parent_hides(content) {
                     self.a11y_children(content, depth + 1, out);
@@ -3453,7 +3474,8 @@ fn apply_prop(w: &mut FakeWidget, prop: Prop) {
         // bars record as-is. Neither ever emits.
         Prop::Value(v) => {
             w.value = if w.kind == WidgetKind::NumberInput {
-                v.clamp(w.min, w.max)
+                // Never `f64::clamp`: a client may send max below min.
+                v.max(w.min).min(w.max)
             } else {
                 v
             };
@@ -3462,7 +3484,7 @@ fn apply_prop(w: &mut FakeWidget, prop: Prop) {
             w.min = min;
             w.max = max;
             if w.kind == WidgetKind::NumberInput {
-                w.value = w.value.clamp(min, max);
+                w.value = w.value.max(min).min(max);
             }
         }
         Prop::Enabled(e) => w.enabled = e,

@@ -2,13 +2,14 @@
 //! `components/content/**` or `components/shell/**` without a comment saying why no token fits.
 
 /// The component sources (tests are exempt).
-const SOURCES: [(&str, &str); 6] = [
+const SOURCES: [(&str, &str); 7] = [
     ("feedback.rs", include_str!("../feedback.rs")),
     ("form.rs", include_str!("../form.rs")),
     ("group.rs", include_str!("../group.rs")),
     ("list.rs", include_str!("../list.rs")),
     ("slot.rs", include_str!("../slot.rs")),
     ("style.rs", include_str!("../style.rs")),
+    ("table.rs", include_str!("../table.rs")),
 ];
 
 /// The shell component sources (`components/shell/**`, tests exempt).

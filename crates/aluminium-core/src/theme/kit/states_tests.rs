@@ -424,3 +424,81 @@ fn a_calendar_day_reads_in_every_state_of_every_theme() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// A table's header (`table_header`, W6-C) reads at rest, hovered,
+/// pressed and on the sorted column, in every preset and built-in kit on
+/// every platform, light and dark at every contrast, on every surface a
+/// table sits on. A platform's own preset is exempt where the platform
+/// draws its own header (`sends_table_look`): the style is not drawn there.
+#[test]
+fn a_table_header_reads_in_every_state_of_every_theme() {
+    use super::contrast::{contrast_models, reference_system_color};
+    use crate::theme::ControlState;
+    let platforms = [Platform::MacOS, Platform::Windows, Platform::Linux];
+    let mut themes: Vec<(String, Theme, Platform)> = platforms
+        .into_iter()
+        .map(|p| ("preset".to_owned(), Theme::for_platform(p), p))
+        .collect();
+    for kit in built_in_kits() {
+        for platform in platforms {
+            themes.push((kit.name.clone(), kit.build_for(platform), platform));
+        }
+    }
+    let mut failures = Vec::new();
+    for (name, theme, platform) in &themes {
+        if !crate::theme::sends_table_look(theme, *platform) {
+            continue;
+        }
+        for appearance in [Appearance::Light, Appearance::Dark] {
+            for (high, system) in contrast_models(*platform) {
+                let high = high && (system || !theme.high_contrast_follows_os());
+                let rgba = |color: Color| match theme.resolve_with(color, appearance, high) {
+                    ColorValue::Rgba(c) => c,
+                    ColorValue::System(s) => {
+                        reference_system_color(*platform, s, appearance, system)
+                    }
+                };
+                let window = composite(
+                    rgba(T::WindowBackground.into()),
+                    match appearance {
+                        Appearance::Dark => Rgba::rgb(0, 0, 0),
+                        _ => Rgba::rgb(255, 255, 255),
+                    },
+                );
+                for surface in [
+                    T::WindowBackground,
+                    T::GroupBackground,
+                    T::ElevatedBackground,
+                ] {
+                    let under = composite(rgba(surface.into()), window);
+                    let header = theme.components.table_header;
+                    let rest = header.resolve(ControlState::Rest);
+                    let base = rest
+                        .background
+                        .map_or(under, |fill| composite(rgba(fill), under));
+                    for (what, state) in [
+                        ("a header", ControlState::Rest),
+                        ("a hovered header", ControlState::Hover),
+                        ("a pressed header", ControlState::Pressed),
+                        ("the sorted column's header", ControlState::Selected),
+                    ] {
+                        let style = header.resolve(state);
+                        let fill = match state {
+                            ControlState::Rest => base,
+                            _ => style.background.map_or(base, |f| composite(rgba(f), base)),
+                        };
+                        let text = style.foreground.expect("a header has a text colour");
+                        let ratio = contrast_ratio(composite(rgba(text), fill), fill);
+                        if ratio + 1e-3 < 4.5 {
+                            failures.push(format!(
+                                "{name} on {platform:?} {appearance:?} high {high}, system \
+                                 {system}: {what} on {surface:?} is {ratio:.2}:1"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

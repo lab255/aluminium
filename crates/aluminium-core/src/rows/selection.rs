@@ -161,6 +161,13 @@ impl EditLog {
         self.revision
     }
 
+    /// Carry on from `revision`, with no edit to map through: a table
+    /// mounted on a widget another rows core drove.
+    pub fn continue_from(&mut self, revision: u64) {
+        self.revision = revision;
+        self.edits.clear();
+    }
+
     /// Record one edit; returns the revision it made.
     pub fn record(&mut self, edit: RowEdit) -> u64 {
         self.revision += 1;
@@ -416,6 +423,16 @@ impl SelectionModel {
         self.fit_mode();
     }
 
+    /// Take out the selected rows `enabled` now refuses (a row became
+    /// disabled), keeping the lead and the anchor. Returns whether any
+    /// went.
+    pub fn drop_disabled(&mut self, enabled: &mut dyn FnMut(u32) -> bool) -> bool {
+        let kept = enabled_only(self.ranges.clone(), enabled);
+        let changed = kept != self.ranges;
+        self.ranges = kept;
+        changed
+    }
+
     /// A selection the platform made with the pointer (already mapped to
     /// the current revision). Disabled rows are taken out. Returns whether
     /// the result differs from what was reported, in which case the core
@@ -430,7 +447,14 @@ impl SelectionModel {
         let reported = normalize(ranges);
         self.ranges = enabled_only(reported.clone(), enabled);
         self.lead = lead;
-        self.anchor = lead;
+        // A Shift-click extends from the anchor and keeps it: it stays
+        // while it is still selected.
+        let kept = self
+            .anchor
+            .is_some_and(|a| self.ranges.iter().any(|r| r.contains(a)));
+        if !kept {
+            self.anchor = lead;
+        }
         self.fit_mode();
         self.ranges != reported
     }

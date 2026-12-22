@@ -429,6 +429,28 @@ impl Record {
         })
     }
 
+    /// The number field `name` (an `Int` too), if set.
+    pub fn number(&self, name: &str) -> Option<f64> {
+        self.0.iter().find_map(|(n, v)| match v {
+            Value::Number(x) if n == name => Some(*x),
+            Value::Int(i) if n == name => Some(*i as f64),
+            _ => None,
+        })
+    }
+
+    /// The flag field `name`, if set.
+    pub fn flag(&self, name: &str) -> Option<bool> {
+        self.0.iter().find_map(|(n, v)| match v {
+            Value::Bool(b) if n == name => Some(*b),
+            _ => None,
+        })
+    }
+
+    /// The field `name`'s value, if present.
+    pub fn get(&self, name: &str) -> Option<&Value> {
+        self.0.iter().find_map(|(n, v)| (n == name).then_some(v))
+    }
+
     /// The count field `name`, if set to one (not negative).
     pub fn count(&self, name: &str) -> Option<u32> {
         self.0.iter().find_map(|(n, v)| match v {

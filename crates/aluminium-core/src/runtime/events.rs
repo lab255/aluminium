@@ -137,6 +137,22 @@ impl UiCore {
         self.inner.borrow_mut().tree.record_user_value(&event);
         let _current_core = CurrentCoreGuard::enter(&self.inner);
         let _current_window = CurrentWindowGuard::enter(self.event_window(&event));
+        // A widget a table cell hosts: the table's rows core hears its
+        // focus, marked text and pointer too, to keep its row built (W6-C).
+        let hosted = match &event {
+            Event::FocusChanged { id, .. }
+            | Event::TextEdited(TextEdit { id, .. })
+            | Event::Pointer(PointerEvent { id, .. }) => self
+                .inner
+                .borrow()
+                .tree
+                .cell_of_widget(*id)
+                .map(|cell| (cell.table, event.clone())),
+            _ => None,
+        };
+        if let Some((table, event)) = hosted {
+            let _ = self.route_to_owner(table, event);
+        }
         let flow = match owned {
             // A widget its owner created outside the tree has no handlers
             // and no bookkeeping there: its owner hears everything.
@@ -359,7 +375,6 @@ impl UiCore {
             | Event::RowSelectIntent { id, .. }
             | Event::RowsActivated { id, .. }
             | Event::LocateRow { id, .. }
-            | Event::RowMenuRequested { id, .. }
             | Event::RowHeld { id, .. }
             | Event::TableTypeSelect { id, .. }
             | Event::ColumnResized { id, .. }
@@ -373,6 +388,12 @@ impl UiCore {
             | Event::CellScrolled { id, .. }
             | Event::CellSnapshotRequested { id, .. }
             | Event::CellSelectRequested { id, .. } => self.route_to_owner(id, event),
+            // W6-C: the rows core selects the row first, then the table's
+            // context menu (if it has one) is shown for the selection.
+            Event::RowMenuRequested { id, x, y, .. } => {
+                let _ = self.route_to_owner(id, event);
+                self.context_menu_requested(id, x, y)
+            }
             Event::ToolbarSearchChanged { item, text, .. } => {
                 chrome::toolbar_search(&super::context::host_handle(&self.inner), item, text);
                 Flow::Finish
@@ -841,6 +862,13 @@ impl UiCore {
 pub trait WidgetOwner {
     /// Handle `event`, which names one of the owner's widgets.
     fn event(&self, event: Event) -> OwnerReply;
+
+    /// A popover opened anchored on `widget`, which is hosted in one of the
+    /// owner's widgets (a table's cell): keep the widget built while
+    /// `open` says the popover is. Nothing by default.
+    fn anchor_held(&self, widget: WidgetId, open: Rc<dyn Fn() -> bool>) {
+        let _ = (widget, open);
+    }
 }
 
 /// What a [`WidgetOwner`] answers an event with. A plain `Vec<Mutation>`
@@ -882,6 +910,27 @@ pub(crate) struct WidgetOwners {
     /// Where each widget outside the tree goes, from
     /// [`UiCore::reserve_widget_id`] until its owner is removed.
     places: HashMap<WidgetId, NativeParent>,
+}
+
+impl WidgetOwners {
+    /// The owner of widget `id`, if it has one.
+    pub(crate) fn owner(&self, id: WidgetId) -> Option<Rc<dyn WidgetOwner>> {
+        self.owners.get(&id).cloned()
+    }
+
+    /// Register (or, with `None`, remove) the owner of a widget of the
+    /// tree, for a component that owns the widget it built (W6-C's rows
+    /// core). Returns the owner replaced, to drop with the core released.
+    pub(crate) fn own(
+        &mut self,
+        id: WidgetId,
+        owner: Option<Rc<dyn WidgetOwner>>,
+    ) -> Option<Rc<dyn WidgetOwner>> {
+        match owner {
+            Some(owner) => self.owners.insert(id, owner),
+            None => self.owners.remove(&id),
+        }
+    }
 }
 
 /// What a widget is in, as far as the tree knows it.

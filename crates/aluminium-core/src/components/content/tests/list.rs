@@ -71,7 +71,7 @@ fn single_list(items: Signal<Vec<Vm>>, selection: Signal<Option<u32>>, log: Shar
 
 /// The row titled `title`: its accessible name is the title, followed by
 /// the subtitle where the platform reads it there.
-fn row_widget(ui: &HeadlessUi, title: &str) -> WidgetId {
+pub(super) fn row_widget(ui: &HeadlessUi, title: &str) -> WidgetId {
     let subtitled = format!("{title}, ");
     tagged(ui, tags::LIST_ROW)
         .into_iter()
@@ -84,12 +84,12 @@ fn row_widget(ui: &HeadlessUi, title: &str) -> WidgetId {
         .unwrap_or_else(|| panic!("no row {title:?}"))
 }
 
-fn list_widget(ui: &HeadlessUi) -> WidgetId {
+pub(super) fn list_widget(ui: &HeadlessUi) -> WidgetId {
     tagged(ui, tags::LIST)[0]
 }
 
 /// Press and release the primary button in the middle of a row.
-fn click(ui: &mut HeadlessUi, title: &str, modifiers: Modifiers, clicks: u32) {
+pub(super) fn click(ui: &mut HeadlessUi, title: &str, modifiers: Modifiers, clicks: u32) {
     let id = row_widget(ui, title);
     let f = ui.absolute_frame(id);
     let window = ui.window_of(id);
@@ -99,7 +99,7 @@ fn click(ui: &mut HeadlessUi, title: &str, modifiers: Modifiers, clicks: u32) {
     ui.pointer_up(window, x, y, PointerButton::Primary);
 }
 
-fn key(ui: &mut HeadlessUi, key: Key, modifiers: Modifiers) {
+pub(super) fn key(ui: &mut HeadlessUi, key: Key, modifiers: Modifiers) {
     let list = list_widget(ui);
     ui.key_down(list, key, modifiers);
 }
@@ -1373,7 +1373,7 @@ fn disabled_row(vm: &Vm) -> ListRow {
 
 /// Press and release the primary button on the row `title`, wherever the
 /// press lands.
-fn press(ui: &mut HeadlessUi, title: &str, modifiers: Modifiers) {
+pub(super) fn press(ui: &mut HeadlessUi, title: &str, modifiers: Modifiers) {
     let id = row_widget(ui, title);
     let f = ui.absolute_frame(id);
     let window = ui.window_of(id);

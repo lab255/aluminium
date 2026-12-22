@@ -18,6 +18,7 @@ export const schema = {
           "bound": false,
           "default": "",
           "doc": "The button's title.",
+          "fields": [],
           "name": "label",
           "names": [],
           "stream": false,
@@ -27,6 +28,7 @@ export const schema = {
           "bound": false,
           "default": "Normal",
           "doc": "Default answers Return, Cancel answers Escape.",
+          "fields": [],
           "name": "role",
           "names": [
             "Normal",
@@ -41,6 +43,7 @@ export const schema = {
           "bound": false,
           "default": "Automatic",
           "doc": "The button's visual style (the role's and platform's when Automatic).",
+          "fields": [],
           "name": "buttonStyle",
           "names": [
             "Automatic",
@@ -56,6 +59,7 @@ export const schema = {
           "bound": false,
           "default": true,
           "doc": "Whether the control accepts input.",
+          "fields": [],
           "name": "enabled",
           "names": [],
           "stream": false,
@@ -65,6 +69,7 @@ export const schema = {
           "bound": false,
           "default": "Inherit",
           "doc": "The size class: inherited from the enclosing container by default.",
+          "fields": [],
           "name": "controlSize",
           "names": [
             "Inherit",
@@ -79,6 +84,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "The accessible name, when the visible label is not enough.",
+          "fields": [],
           "name": "a11yLabel",
           "names": [],
           "stream": false,
@@ -88,6 +94,7 @@ export const schema = {
           "bound": false,
           "default": "Auto",
           "doc": "Which tier draws the control: the platform's widget, the themed composition, or the theme's pick.",
+          "fields": [],
           "name": "controlStyle",
           "names": [
             "Auto",
@@ -114,6 +121,7 @@ export const schema = {
           "bound": true,
           "default": "",
           "doc": "The text; the control writes the user's edits back.",
+          "fields": [],
           "name": "text",
           "names": [],
           "stream": false,
@@ -123,6 +131,7 @@ export const schema = {
           "bound": false,
           "default": "",
           "doc": "Shown while the text is empty.",
+          "fields": [],
           "name": "placeholder",
           "names": [],
           "stream": false,
@@ -132,6 +141,7 @@ export const schema = {
           "bound": false,
           "default": true,
           "doc": "Whether the control accepts input.",
+          "fields": [],
           "name": "enabled",
           "names": [],
           "stream": false,
@@ -141,6 +151,7 @@ export const schema = {
           "bound": false,
           "default": "Inherit",
           "doc": "The size class: inherited from the enclosing container by default.",
+          "fields": [],
           "name": "controlSize",
           "names": [
             "Inherit",
@@ -155,6 +166,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "The accessible name, when the visible label is not enough.",
+          "fields": [],
           "name": "a11yLabel",
           "names": [],
           "stream": false,
@@ -164,6 +176,7 @@ export const schema = {
           "bound": false,
           "default": "Auto",
           "doc": "Which tier draws the control: the platform's widget, the themed composition, or the theme's pick.",
+          "fields": [],
           "name": "controlStyle",
           "names": [
             "Auto",
@@ -190,6 +203,7 @@ export const schema = {
           "bound": true,
           "default": "",
           "doc": "The text; the control writes the user's edits back.",
+          "fields": [],
           "name": "text",
           "names": [],
           "stream": false,
@@ -199,6 +213,7 @@ export const schema = {
           "bound": false,
           "default": "",
           "doc": "Shown while the text is empty.",
+          "fields": [],
           "name": "placeholder",
           "names": [],
           "stream": false,
@@ -208,6 +223,7 @@ export const schema = {
           "bound": false,
           "default": true,
           "doc": "Whether the control accepts input.",
+          "fields": [],
           "name": "enabled",
           "names": [],
           "stream": false,
@@ -217,6 +233,7 @@ export const schema = {
           "bound": false,
           "default": "Inherit",
           "doc": "The size class: inherited from the enclosing container by default.",
+          "fields": [],
           "name": "controlSize",
           "names": [
             "Inherit",
@@ -231,6 +248,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "The accessible name, when the visible label is not enough.",
+          "fields": [],
           "name": "a11yLabel",
           "names": [],
           "stream": false,
@@ -240,6 +258,7 @@ export const schema = {
           "bound": false,
           "default": "Auto",
           "doc": "Which tier draws the control: the platform's widget, the themed composition, or the theme's pick.",
+          "fields": [],
           "name": "controlStyle",
           "names": [
             "Auto",
@@ -266,6 +285,7 @@ export const schema = {
           "bound": true,
           "default": "",
           "doc": "The query; the field writes the user's edits back.",
+          "fields": [],
           "name": "text",
           "names": [],
           "stream": false,
@@ -275,6 +295,7 @@ export const schema = {
           "bound": false,
           "default": "",
           "doc": "Shown while the query is empty.",
+          "fields": [],
           "name": "placeholder",
           "names": [],
           "stream": false,
@@ -284,6 +305,7 @@ export const schema = {
           "bound": false,
           "default": true,
           "doc": "Whether the control accepts input.",
+          "fields": [],
           "name": "enabled",
           "names": [],
           "stream": false,
@@ -293,6 +315,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "The accessible name, when the visible label is not enough.",
+          "fields": [],
           "name": "a11yLabel",
           "names": [],
           "stream": false,
@@ -314,6 +337,7 @@ export const schema = {
           "bound": false,
           "default": "",
           "doc": "The checkbox's label.",
+          "fields": [],
           "name": "label",
           "names": [],
           "stream": false,
@@ -323,6 +347,7 @@ export const schema = {
           "bound": true,
           "default": false,
           "doc": "Whether it is checked; the user's clicks write it back.",
+          "fields": [],
           "name": "checked",
           "names": [],
           "stream": false,
@@ -332,6 +357,7 @@ export const schema = {
           "bound": false,
           "default": true,
           "doc": "Whether the control accepts input.",
+          "fields": [],
           "name": "enabled",
           "names": [],
           "stream": false,
@@ -341,6 +367,7 @@ export const schema = {
           "bound": false,
           "default": "Inherit",
           "doc": "The size class: inherited from the enclosing container by default.",
+          "fields": [],
           "name": "controlSize",
           "names": [
             "Inherit",
@@ -355,6 +382,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "The accessible name, when the visible label is not enough.",
+          "fields": [],
           "name": "a11yLabel",
           "names": [],
           "stream": false,
@@ -364,6 +392,7 @@ export const schema = {
           "bound": false,
           "default": "Auto",
           "doc": "Which tier draws the control: the platform's widget, the themed composition, or the theme's pick.",
+          "fields": [],
           "name": "controlStyle",
           "names": [
             "Auto",
@@ -389,6 +418,7 @@ export const schema = {
           "bound": true,
           "default": false,
           "doc": "Whether it is on; the user's clicks write it back.",
+          "fields": [],
           "name": "on",
           "names": [],
           "stream": false,
@@ -398,6 +428,7 @@ export const schema = {
           "bound": false,
           "default": true,
           "doc": "Whether the control accepts input.",
+          "fields": [],
           "name": "enabled",
           "names": [],
           "stream": false,
@@ -407,6 +438,7 @@ export const schema = {
           "bound": false,
           "default": "Inherit",
           "doc": "The size class: inherited from the enclosing container by default.",
+          "fields": [],
           "name": "controlSize",
           "names": [
             "Inherit",
@@ -421,6 +453,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "The accessible name, when the visible label is not enough.",
+          "fields": [],
           "name": "a11yLabel",
           "names": [],
           "stream": false,
@@ -430,6 +463,7 @@ export const schema = {
           "bound": false,
           "default": "Auto",
           "doc": "Which tier draws the control: the platform's widget, the themed composition, or the theme's pick.",
+          "fields": [],
           "name": "controlStyle",
           "names": [
             "Auto",
@@ -455,6 +489,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "The choices' titles.",
+          "fields": [],
           "name": "items",
           "names": [],
           "stream": false,
@@ -464,6 +499,7 @@ export const schema = {
           "bound": true,
           "default": 0,
           "doc": "The chosen item's index; the user's choice writes it back.",
+          "fields": [],
           "name": "selected",
           "names": [],
           "stream": false,
@@ -473,6 +509,7 @@ export const schema = {
           "bound": false,
           "default": true,
           "doc": "Whether the control accepts input.",
+          "fields": [],
           "name": "enabled",
           "names": [],
           "stream": false,
@@ -482,6 +519,7 @@ export const schema = {
           "bound": false,
           "default": "Inherit",
           "doc": "The size class: inherited from the enclosing container by default.",
+          "fields": [],
           "name": "controlSize",
           "names": [
             "Inherit",
@@ -496,6 +534,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "The accessible name, when the visible label is not enough.",
+          "fields": [],
           "name": "a11yLabel",
           "names": [],
           "stream": false,
@@ -505,6 +544,7 @@ export const schema = {
           "bound": false,
           "default": "Auto",
           "doc": "Which tier draws the control: the platform's widget, the themed composition, or the theme's pick.",
+          "fields": [],
           "name": "controlStyle",
           "names": [
             "Auto",
@@ -530,6 +570,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "The choices' titles.",
+          "fields": [],
           "name": "items",
           "names": [],
           "stream": false,
@@ -539,6 +580,7 @@ export const schema = {
           "bound": true,
           "default": 0,
           "doc": "The chosen item's index; the user's choice writes it back.",
+          "fields": [],
           "name": "selected",
           "names": [],
           "stream": false,
@@ -548,6 +590,7 @@ export const schema = {
           "bound": false,
           "default": true,
           "doc": "Whether the control accepts input.",
+          "fields": [],
           "name": "enabled",
           "names": [],
           "stream": false,
@@ -557,6 +600,7 @@ export const schema = {
           "bound": false,
           "default": "Inherit",
           "doc": "The size class: inherited from the enclosing container by default.",
+          "fields": [],
           "name": "controlSize",
           "names": [
             "Inherit",
@@ -571,6 +615,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "The accessible name, when the visible label is not enough.",
+          "fields": [],
           "name": "a11yLabel",
           "names": [],
           "stream": false,
@@ -580,6 +625,7 @@ export const schema = {
           "bound": false,
           "default": "Auto",
           "doc": "Which tier draws the control: the platform's widget, the themed composition, or the theme's pick.",
+          "fields": [],
           "name": "controlStyle",
           "names": [
             "Auto",
@@ -605,6 +651,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "The segments' titles.",
+          "fields": [],
           "name": "items",
           "names": [],
           "stream": false,
@@ -614,6 +661,7 @@ export const schema = {
           "bound": true,
           "default": 0,
           "doc": "The chosen segment's index; the user's choice writes it back.",
+          "fields": [],
           "name": "selected",
           "names": [],
           "stream": false,
@@ -623,6 +671,7 @@ export const schema = {
           "bound": false,
           "default": true,
           "doc": "Whether the control accepts input.",
+          "fields": [],
           "name": "enabled",
           "names": [],
           "stream": false,
@@ -632,6 +681,7 @@ export const schema = {
           "bound": false,
           "default": "Inherit",
           "doc": "The size class: inherited from the enclosing container by default.",
+          "fields": [],
           "name": "controlSize",
           "names": [
             "Inherit",
@@ -646,6 +696,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "The accessible name, when the visible label is not enough.",
+          "fields": [],
           "name": "a11yLabel",
           "names": [],
           "stream": false,
@@ -667,6 +718,7 @@ export const schema = {
           "bound": false,
           "default": 0.0,
           "doc": "The smallest value.",
+          "fields": [],
           "name": "min",
           "names": [],
           "stream": false,
@@ -676,6 +728,7 @@ export const schema = {
           "bound": false,
           "default": 1.0,
           "doc": "The largest value.",
+          "fields": [],
           "name": "max",
           "names": [],
           "stream": false,
@@ -685,6 +738,7 @@ export const schema = {
           "bound": true,
           "default": 0.0,
           "doc": "The value; the user's drags write it back.",
+          "fields": [],
           "name": "value",
           "names": [],
           "stream": false,
@@ -694,6 +748,7 @@ export const schema = {
           "bound": false,
           "default": true,
           "doc": "Whether the control accepts input.",
+          "fields": [],
           "name": "enabled",
           "names": [],
           "stream": false,
@@ -703,6 +758,7 @@ export const schema = {
           "bound": false,
           "default": "Inherit",
           "doc": "The size class: inherited from the enclosing container by default.",
+          "fields": [],
           "name": "controlSize",
           "names": [
             "Inherit",
@@ -717,6 +773,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "The accessible name, when the visible label is not enough.",
+          "fields": [],
           "name": "a11yLabel",
           "names": [],
           "stream": false,
@@ -726,6 +783,7 @@ export const schema = {
           "bound": false,
           "default": "Auto",
           "doc": "Which tier draws the control: the platform's widget, the themed composition, or the theme's pick.",
+          "fields": [],
           "name": "controlStyle",
           "names": [
             "Auto",
@@ -751,6 +809,7 @@ export const schema = {
           "bound": false,
           "default": 0.0,
           "doc": "The smallest value.",
+          "fields": [],
           "name": "min",
           "names": [],
           "stream": false,
@@ -760,6 +819,7 @@ export const schema = {
           "bound": false,
           "default": 100.0,
           "doc": "The largest value.",
+          "fields": [],
           "name": "max",
           "names": [],
           "stream": false,
@@ -769,6 +829,7 @@ export const schema = {
           "bound": false,
           "default": 1.0,
           "doc": "The stepper's increment.",
+          "fields": [],
           "name": "step",
           "names": [],
           "stream": false,
@@ -778,6 +839,7 @@ export const schema = {
           "bound": true,
           "default": 0.0,
           "doc": "The value; the user's edits write it back.",
+          "fields": [],
           "name": "value",
           "names": [],
           "stream": false,
@@ -787,6 +849,7 @@ export const schema = {
           "bound": false,
           "default": true,
           "doc": "Whether the control accepts input.",
+          "fields": [],
           "name": "enabled",
           "names": [],
           "stream": false,
@@ -796,6 +859,7 @@ export const schema = {
           "bound": false,
           "default": "Inherit",
           "doc": "The size class: inherited from the enclosing container by default.",
+          "fields": [],
           "name": "controlSize",
           "names": [
             "Inherit",
@@ -810,6 +874,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "The accessible name, when the visible label is not enough.",
+          "fields": [],
           "name": "a11yLabel",
           "names": [],
           "stream": false,
@@ -819,6 +884,7 @@ export const schema = {
           "bound": false,
           "default": "Auto",
           "doc": "Which tier draws the control: the platform's widget, the themed composition, or the theme's pick.",
+          "fields": [],
           "name": "controlStyle",
           "names": [
             "Auto",
@@ -842,6 +908,7 @@ export const schema = {
           "bound": false,
           "default": 0.0,
           "doc": "The smallest value.",
+          "fields": [],
           "name": "min",
           "names": [],
           "stream": false,
@@ -851,6 +918,7 @@ export const schema = {
           "bound": false,
           "default": 1.0,
           "doc": "The largest value.",
+          "fields": [],
           "name": "max",
           "names": [],
           "stream": false,
@@ -860,6 +928,7 @@ export const schema = {
           "bound": true,
           "default": 0.0,
           "doc": "The progress, between min and max.",
+          "fields": [],
           "name": "value",
           "names": [],
           "stream": false,
@@ -869,6 +938,7 @@ export const schema = {
           "bound": false,
           "default": false,
           "doc": "Show activity without a known amount.",
+          "fields": [],
           "name": "indeterminate",
           "names": [],
           "stream": false,
@@ -878,6 +948,7 @@ export const schema = {
           "bound": false,
           "default": "Auto",
           "doc": "Which tier draws the control: the platform's widget, the themed composition, or the theme's pick.",
+          "fields": [],
           "name": "controlStyle",
           "names": [
             "Auto",
@@ -901,6 +972,7 @@ export const schema = {
           "bound": false,
           "default": "Auto",
           "doc": "Which tier draws the control: the platform's widget, the themed composition, or the theme's pick.",
+          "fields": [],
           "name": "controlStyle",
           "names": [
             "Auto",
@@ -927,6 +999,7 @@ export const schema = {
           "bound": true,
           "default": null,
           "doc": "The date, as `YYYY-MM-DD`; the user's changes write it back. Unset, an optional picker is empty and any other shows today.",
+          "fields": [],
           "name": "value",
           "names": [],
           "stream": false,
@@ -936,6 +1009,7 @@ export const schema = {
           "bound": false,
           "default": false,
           "doc": "Whether the user can clear it.",
+          "fields": [],
           "name": "optional",
           "names": [],
           "stream": false,
@@ -945,6 +1019,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "The title of an empty optional picker (\"No date\", translated, when unset).",
+          "fields": [],
           "name": "emptyLabel",
           "names": [],
           "stream": false,
@@ -954,6 +1029,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "The first value the user may choose, as `value` is written.",
+          "fields": [],
           "name": "min",
           "names": [],
           "stream": false,
@@ -963,6 +1039,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "The last value the user may choose, as `value` is written.",
+          "fields": [],
           "name": "max",
           "names": [],
           "stream": false,
@@ -972,6 +1049,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "Days of every week that cannot be chosen, by their English names (`Saturday`).",
+          "fields": [],
           "name": "disabledWeekdays",
           "names": [],
           "stream": false,
@@ -981,6 +1059,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "Days that cannot be chosen, as `YYYY-MM-DD`.",
+          "fields": [],
           "name": "disabledDates",
           "names": [],
           "stream": false,
@@ -990,6 +1069,7 @@ export const schema = {
           "bound": false,
           "default": "Automatic",
           "doc": "A field with a pop-up calendar, or a month in the page.",
+          "fields": [],
           "name": "pickerStyle",
           "names": [
             "Automatic",
@@ -1003,6 +1083,7 @@ export const schema = {
           "bound": false,
           "default": "Automatic",
           "doc": "The first day of the week; the user's own when Automatic.",
+          "fields": [],
           "name": "firstWeekday",
           "names": [
             "Automatic",
@@ -1021,6 +1102,7 @@ export const schema = {
           "bound": false,
           "default": "OnChange",
           "doc": "Report each valid change, or only when the user leaves the picker, presses Return or closes the calendar.",
+          "fields": [],
           "name": "commit",
           "names": [
             "OnChange",
@@ -1033,6 +1115,7 @@ export const schema = {
           "bound": false,
           "default": "Automatic",
           "doc": "Whether choosing a day closes the pop-up calendar; Automatic closes it unless there is a time to set.",
+          "fields": [],
           "name": "closesOnChoice",
           "names": [
             "Automatic",
@@ -1046,6 +1129,7 @@ export const schema = {
           "bound": false,
           "default": false,
           "doc": "Show each week's ISO 8601 number in the calendar.",
+          "fields": [],
           "name": "weekNumbers",
           "names": [],
           "stream": false,
@@ -1055,6 +1139,7 @@ export const schema = {
           "bound": false,
           "default": true,
           "doc": "Whether the control accepts input.",
+          "fields": [],
           "name": "enabled",
           "names": [],
           "stream": false,
@@ -1064,6 +1149,7 @@ export const schema = {
           "bound": false,
           "default": "Inherit",
           "doc": "The size class: inherited from the enclosing container by default.",
+          "fields": [],
           "name": "controlSize",
           "names": [
             "Inherit",
@@ -1078,6 +1164,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "The accessible name, when the visible label is not enough.",
+          "fields": [],
           "name": "a11yLabel",
           "names": [],
           "stream": false,
@@ -1087,6 +1174,7 @@ export const schema = {
           "bound": false,
           "default": "Auto",
           "doc": "Which tier draws the control: the platform's widget, the themed composition, or the theme's pick.",
+          "fields": [],
           "name": "controlStyle",
           "names": [
             "Auto",
@@ -1112,6 +1200,7 @@ export const schema = {
           "bound": true,
           "default": null,
           "doc": "The time, as `HH:MM` or `HH:MM:SS`; the user's changes write it back. Unset, it shows the time now.",
+          "fields": [],
           "name": "value",
           "names": [],
           "stream": false,
@@ -1121,6 +1210,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "The first value the user may choose, as `value` is written.",
+          "fields": [],
           "name": "min",
           "names": [],
           "stream": false,
@@ -1130,6 +1220,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "The last value the user may choose, as `value` is written.",
+          "fields": [],
           "name": "max",
           "names": [],
           "stream": false,
@@ -1139,6 +1230,7 @@ export const schema = {
           "bound": false,
           "default": false,
           "doc": "Show and edit the seconds.",
+          "fields": [],
           "name": "seconds",
           "names": [],
           "stream": false,
@@ -1148,6 +1240,7 @@ export const schema = {
           "bound": false,
           "default": "OnChange",
           "doc": "Report each valid change, or only when the user leaves the picker, presses Return or closes the calendar.",
+          "fields": [],
           "name": "commit",
           "names": [
             "OnChange",
@@ -1160,6 +1253,7 @@ export const schema = {
           "bound": false,
           "default": true,
           "doc": "Whether the control accepts input.",
+          "fields": [],
           "name": "enabled",
           "names": [],
           "stream": false,
@@ -1169,6 +1263,7 @@ export const schema = {
           "bound": false,
           "default": "Inherit",
           "doc": "The size class: inherited from the enclosing container by default.",
+          "fields": [],
           "name": "controlSize",
           "names": [
             "Inherit",
@@ -1183,6 +1278,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "The accessible name, when the visible label is not enough.",
+          "fields": [],
           "name": "a11yLabel",
           "names": [],
           "stream": false,
@@ -1192,6 +1288,7 @@ export const schema = {
           "bound": false,
           "default": "Auto",
           "doc": "Which tier draws the control: the platform's widget, the themed composition, or the theme's pick.",
+          "fields": [],
           "name": "controlStyle",
           "names": [
             "Auto",
@@ -1217,6 +1314,7 @@ export const schema = {
           "bound": true,
           "default": null,
           "doc": "The date and time, as `YYYY-MM-DDTHH:MM`; the user's changes write it back. Unset, it shows the time now.",
+          "fields": [],
           "name": "value",
           "names": [],
           "stream": false,
@@ -1226,6 +1324,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "The first value the user may choose, as `value` is written.",
+          "fields": [],
           "name": "min",
           "names": [],
           "stream": false,
@@ -1235,6 +1334,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "The last value the user may choose, as `value` is written.",
+          "fields": [],
           "name": "max",
           "names": [],
           "stream": false,
@@ -1244,6 +1344,7 @@ export const schema = {
           "bound": false,
           "default": false,
           "doc": "Show and edit the seconds.",
+          "fields": [],
           "name": "seconds",
           "names": [],
           "stream": false,
@@ -1253,6 +1354,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "Days of every week that cannot be chosen, by their English names (`Saturday`).",
+          "fields": [],
           "name": "disabledWeekdays",
           "names": [],
           "stream": false,
@@ -1262,6 +1364,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "Days that cannot be chosen, as `YYYY-MM-DD`.",
+          "fields": [],
           "name": "disabledDates",
           "names": [],
           "stream": false,
@@ -1271,6 +1374,7 @@ export const schema = {
           "bound": false,
           "default": "Automatic",
           "doc": "A field with a pop-up calendar, or a month in the page.",
+          "fields": [],
           "name": "pickerStyle",
           "names": [
             "Automatic",
@@ -1284,6 +1388,7 @@ export const schema = {
           "bound": false,
           "default": "Automatic",
           "doc": "The first day of the week; the user's own when Automatic.",
+          "fields": [],
           "name": "firstWeekday",
           "names": [
             "Automatic",
@@ -1302,6 +1407,7 @@ export const schema = {
           "bound": false,
           "default": "OnChange",
           "doc": "Report each valid change, or only when the user leaves the picker, presses Return or closes the calendar.",
+          "fields": [],
           "name": "commit",
           "names": [
             "OnChange",
@@ -1314,6 +1420,7 @@ export const schema = {
           "bound": false,
           "default": "Automatic",
           "doc": "Whether choosing a day closes the pop-up calendar; Automatic closes it unless there is a time to set.",
+          "fields": [],
           "name": "closesOnChoice",
           "names": [
             "Automatic",
@@ -1327,6 +1434,7 @@ export const schema = {
           "bound": false,
           "default": false,
           "doc": "Show each week's ISO 8601 number in the calendar.",
+          "fields": [],
           "name": "weekNumbers",
           "names": [],
           "stream": false,
@@ -1336,6 +1444,7 @@ export const schema = {
           "bound": false,
           "default": true,
           "doc": "Whether the control accepts input.",
+          "fields": [],
           "name": "enabled",
           "names": [],
           "stream": false,
@@ -1345,6 +1454,7 @@ export const schema = {
           "bound": false,
           "default": "Inherit",
           "doc": "The size class: inherited from the enclosing container by default.",
+          "fields": [],
           "name": "controlSize",
           "names": [
             "Inherit",
@@ -1359,6 +1469,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "The accessible name, when the visible label is not enough.",
+          "fields": [],
           "name": "a11yLabel",
           "names": [],
           "stream": false,
@@ -1368,6 +1479,7 @@ export const schema = {
           "bound": false,
           "default": "Auto",
           "doc": "Which tier draws the control: the platform's widget, the themed composition, or the theme's pick.",
+          "fields": [],
           "name": "controlStyle",
           "names": [
             "Auto",
@@ -1391,6 +1503,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "The gap between children (the theme's default when unset).",
+          "fields": [],
           "name": "gap",
           "names": [],
           "stream": false,
@@ -1400,6 +1513,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "Another name for `gap`.",
+          "fields": [],
           "name": "spacing",
           "names": [],
           "stream": false,
@@ -1409,6 +1523,7 @@ export const schema = {
           "bound": false,
           "default": "Default",
           "doc": "Cross-axis alignment of the children (the stack's default: stretched in a VStack, first baselines in an HStack).",
+          "fields": [],
           "name": "align",
           "names": [
             "Default",
@@ -1425,6 +1540,7 @@ export const schema = {
           "bound": false,
           "default": "Start",
           "doc": "Main-axis distribution of the children.",
+          "fields": [],
           "name": "justify",
           "names": [
             "Start",
@@ -1441,6 +1557,7 @@ export const schema = {
           "bound": false,
           "default": false,
           "doc": "Fill the space the parent leaves.",
+          "fields": [],
           "name": "grow",
           "names": [],
           "stream": false,
@@ -1450,6 +1567,7 @@ export const schema = {
           "bound": false,
           "default": "Inherit",
           "doc": "The size class: inherited from the enclosing container by default.",
+          "fields": [],
           "name": "controlSize",
           "names": [
             "Inherit",
@@ -1479,6 +1597,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "The gap between children (the theme's default when unset).",
+          "fields": [],
           "name": "gap",
           "names": [],
           "stream": false,
@@ -1488,6 +1607,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "Another name for `gap`.",
+          "fields": [],
           "name": "spacing",
           "names": [],
           "stream": false,
@@ -1497,6 +1617,7 @@ export const schema = {
           "bound": false,
           "default": "Default",
           "doc": "Cross-axis alignment of the children (the stack's default: stretched in a VStack, first baselines in an HStack).",
+          "fields": [],
           "name": "align",
           "names": [
             "Default",
@@ -1513,6 +1634,7 @@ export const schema = {
           "bound": false,
           "default": "Start",
           "doc": "Main-axis distribution of the children.",
+          "fields": [],
           "name": "justify",
           "names": [
             "Start",
@@ -1529,6 +1651,7 @@ export const schema = {
           "bound": false,
           "default": false,
           "doc": "Fill the space the parent leaves.",
+          "fields": [],
           "name": "grow",
           "names": [],
           "stream": false,
@@ -1538,6 +1661,7 @@ export const schema = {
           "bound": false,
           "default": "Inherit",
           "doc": "The size class: inherited from the enclosing container by default.",
+          "fields": [],
           "name": "controlSize",
           "names": [
             "Inherit",
@@ -1567,6 +1691,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "The columns: each `fit`, `fill`, `fill:<weight>` or a width in points.",
+          "fields": [],
           "name": "columns",
           "names": [],
           "stream": false,
@@ -1576,6 +1701,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "The gap between rows and columns.",
+          "fields": [],
           "name": "gap",
           "names": [],
           "stream": false,
@@ -1585,6 +1711,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "The gap between rows.",
+          "fields": [],
           "name": "rowGap",
           "names": [],
           "stream": false,
@@ -1594,6 +1721,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "The gap between columns.",
+          "fields": [],
           "name": "columnGap",
           "names": [],
           "stream": false,
@@ -1603,6 +1731,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "Another name for `gap`.",
+          "fields": [],
           "name": "spacing",
           "names": [],
           "stream": false,
@@ -1612,6 +1741,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "Another name for `rowGap`.",
+          "fields": [],
           "name": "rowSpacing",
           "names": [],
           "stream": false,
@@ -1621,6 +1751,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "Another name for `columnGap`.",
+          "fields": [],
           "name": "columnSpacing",
           "names": [],
           "stream": false,
@@ -1630,6 +1761,7 @@ export const schema = {
           "bound": false,
           "default": "Default",
           "doc": "Cells' vertical alignment.",
+          "fields": [],
           "name": "align",
           "names": [
             "Default",
@@ -1646,6 +1778,7 @@ export const schema = {
           "bound": false,
           "default": "Inherit",
           "doc": "The size class: inherited from the enclosing container by default.",
+          "fields": [],
           "name": "controlSize",
           "names": [
             "Inherit",
@@ -1675,6 +1808,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "The margin (the theme's default when unset).",
+          "fields": [],
           "name": "insets",
           "names": [],
           "stream": false,
@@ -1699,6 +1833,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "The page margin (the idiom's when unset).",
+          "fields": [],
           "name": "margin",
           "names": [],
           "stream": false,
@@ -1708,6 +1843,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "The gap between children (the idiom's when unset).",
+          "fields": [],
           "name": "gap",
           "names": [],
           "stream": false,
@@ -1717,6 +1853,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "Another name for `gap`.",
+          "fields": [],
           "name": "spacing",
           "names": [],
           "stream": false,
@@ -1726,6 +1863,7 @@ export const schema = {
           "bound": false,
           "default": "Automatic",
           "doc": "Whether the page scrolls when its content is taller.",
+          "fields": [],
           "name": "scroll",
           "names": [
             "Automatic",
@@ -1738,6 +1876,7 @@ export const schema = {
           "bound": false,
           "default": "Inherit",
           "doc": "The size class: inherited from the enclosing container by default.",
+          "fields": [],
           "name": "controlSize",
           "names": [
             "Inherit",
@@ -1767,6 +1906,7 @@ export const schema = {
           "bound": false,
           "default": "Regular",
           "doc": "The size class the content's controls inherit.",
+          "fields": [],
           "name": "controlSize",
           "names": [
             "Inherit",
@@ -1796,6 +1936,7 @@ export const schema = {
           "bound": false,
           "default": "Automatic",
           "doc": "How labels and controls are laid out.",
+          "fields": [],
           "name": "style",
           "names": [
             "Automatic",
@@ -1810,6 +1951,7 @@ export const schema = {
           "bound": false,
           "default": "Page",
           "doc": "Where the form is presented, for resolving `Automatic`.",
+          "fields": [],
           "name": "context",
           "names": [
             "Page",
@@ -1837,6 +1979,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "The section's title.",
+          "fields": [],
           "name": "title",
           "names": [],
           "stream": false,
@@ -1846,6 +1989,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "Text under the section.",
+          "fields": [],
           "name": "footer",
           "names": [],
           "stream": false,
@@ -1855,6 +1999,7 @@ export const schema = {
           "bound": false,
           "default": "Automatic",
           "doc": "Where grouped rows' labels start when only some rows have an icon: all after the icons, or each on its own.",
+          "fields": [],
           "name": "iconColumn",
           "names": [
             "Automatic",
@@ -1867,6 +2012,7 @@ export const schema = {
           "bound": false,
           "default": true,
           "doc": "Whether the controls in the section's rows are enabled; while not, their labels are drawn disabled too.",
+          "fields": [],
           "name": "enabled",
           "names": [],
           "stream": false,
@@ -1891,6 +2037,7 @@ export const schema = {
           "bound": false,
           "default": "",
           "doc": "The label, and the control's accessible name.",
+          "fields": [],
           "name": "label",
           "names": [],
           "stream": false,
@@ -1900,6 +2047,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "Help text, and the control's accessible description.",
+          "fields": [],
           "name": "help",
           "names": [],
           "stream": false,
@@ -1909,6 +2057,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "An error, shown in the danger colour while set.",
+          "fields": [],
           "name": "error",
           "names": [],
           "stream": false,
@@ -1918,6 +2067,7 @@ export const schema = {
           "bound": false,
           "default": false,
           "doc": "Mark the label with an asterisk.",
+          "fields": [],
           "name": "required",
           "names": [],
           "stream": false,
@@ -1927,6 +2077,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "An icon beside the label, by its semantic name. Decoration: never read aloud.",
+          "fields": [],
           "name": "icon",
           "names": [],
           "stream": false,
@@ -1936,6 +2087,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "The icon's colour (the secondary label's when unset).",
+          "fields": [],
           "name": "iconColor",
           "names": [],
           "stream": false,
@@ -1945,6 +2097,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "A line under the label saying what the row is or its state (none while empty); read first in the control's accessible description.",
+          "fields": [],
           "name": "subtitle",
           "names": [],
           "stream": false,
@@ -1954,6 +2107,7 @@ export const schema = {
           "bound": false,
           "default": 2,
           "doc": "The most lines the subtitle shows, the rest cut with an ellipsis (0 for every line).",
+          "fields": [],
           "name": "subtitleLines",
           "names": [],
           "stream": false,
@@ -1978,6 +2132,7 @@ export const schema = {
           "bound": false,
           "default": "",
           "doc": "The label.",
+          "fields": [],
           "name": "label",
           "names": [],
           "stream": false,
@@ -1987,6 +2142,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "An icon beside the label, by its semantic name. Decoration: never read aloud.",
+          "fields": [],
           "name": "icon",
           "names": [],
           "stream": false,
@@ -1996,6 +2152,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "The icon's colour (the secondary label's when unset).",
+          "fields": [],
           "name": "iconColor",
           "names": [],
           "stream": false,
@@ -2005,6 +2162,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "A line under the label saying what the row is or its state (none while empty); read first in the control's accessible description.",
+          "fields": [],
           "name": "subtitle",
           "names": [],
           "stream": false,
@@ -2014,6 +2172,7 @@ export const schema = {
           "bound": false,
           "default": 2,
           "doc": "The most lines the subtitle shows, the rest cut with an ellipsis (0 for every line).",
+          "fields": [],
           "name": "subtitleLines",
           "names": [],
           "stream": false,
@@ -2040,6 +2199,7 @@ export const schema = {
           "bound": false,
           "default": "",
           "doc": "The label, and the row's accessible name.",
+          "fields": [],
           "name": "label",
           "names": [],
           "stream": false,
@@ -2049,6 +2209,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "A value shown before the chevron.",
+          "fields": [],
           "name": "value",
           "names": [],
           "stream": false,
@@ -2058,6 +2219,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "An icon beside the label, by its semantic name. Decoration: never read aloud.",
+          "fields": [],
           "name": "icon",
           "names": [],
           "stream": false,
@@ -2067,6 +2229,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "The icon's colour (the secondary label's when unset).",
+          "fields": [],
           "name": "iconColor",
           "names": [],
           "stream": false,
@@ -2076,6 +2239,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "A line under the label saying what the row is or its state (none while empty); read first in the control's accessible description.",
+          "fields": [],
           "name": "subtitle",
           "names": [],
           "stream": false,
@@ -2085,6 +2249,7 @@ export const schema = {
           "bound": false,
           "default": 2,
           "doc": "The most lines the subtitle shows, the rest cut with an ellipsis (0 for every line).",
+          "fields": [],
           "name": "subtitleLines",
           "names": [],
           "stream": false,
@@ -2104,6 +2269,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "The group's title.",
+          "fields": [],
           "name": "title",
           "names": [],
           "stream": false,
@@ -2113,6 +2279,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "The padding inside the box (the theme's when unset).",
+          "fields": [],
           "name": "padding",
           "names": [],
           "stream": false,
@@ -2122,6 +2289,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "The gap between children (the theme's when unset).",
+          "fields": [],
           "name": "gap",
           "names": [],
           "stream": false,
@@ -2131,6 +2299,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "Another name for `gap`.",
+          "fields": [],
           "name": "spacing",
           "names": [],
           "stream": false,
@@ -2157,7 +2326,44 @@ export const schema = {
         {
           "bound": false,
           "default": null,
-          "doc": "The rows: records with a `key` (its index when unset), `title`, `subtitle` and `icon`, and `titleLines` and `subtitleLines` (numbers) where a row differs from the list's.",
+          "doc": "The rows: records with a `key` (its index when unset), `title`, `subtitle` and `icon`, `disabled`, and `titleLines` and `subtitleLines` (numbers) where a row differs from the list's.",
+          "fields": [
+            {
+              "fields": [],
+              "name": "key",
+              "type": "Text"
+            },
+            {
+              "fields": [],
+              "name": "title",
+              "type": "Text"
+            },
+            {
+              "fields": [],
+              "name": "subtitle",
+              "type": "Text"
+            },
+            {
+              "fields": [],
+              "name": "icon",
+              "type": "Text"
+            },
+            {
+              "fields": [],
+              "name": "titleLines",
+              "type": "Int"
+            },
+            {
+              "fields": [],
+              "name": "subtitleLines",
+              "type": "Int"
+            },
+            {
+              "fields": [],
+              "name": "disabled",
+              "type": "Bool"
+            }
+          ],
           "name": "items",
           "names": [
             "key",
@@ -2165,7 +2371,8 @@ export const schema = {
             "subtitle",
             "icon",
             "titleLines",
-            "subtitleLines"
+            "subtitleLines",
+            "disabled"
           ],
           "stream": false,
           "type": "Records"
@@ -2173,7 +2380,153 @@ export const schema = {
         {
           "bound": false,
           "default": null,
+          "doc": "Each write edits the rows in order: `{ at, remove, insert }`, `{ from, count, to }`, `{ at, set }` or `{ order }` (old indexes in their new order). Rows keep their keys, so the selection survives.",
+          "fields": [
+            {
+              "fields": [],
+              "name": "at",
+              "type": "Int"
+            },
+            {
+              "fields": [],
+              "name": "remove",
+              "type": "Int"
+            },
+            {
+              "fields": [
+                {
+                  "fields": [],
+                  "name": "key",
+                  "type": "Text"
+                },
+                {
+                  "fields": [],
+                  "name": "title",
+                  "type": "Text"
+                },
+                {
+                  "fields": [],
+                  "name": "subtitle",
+                  "type": "Text"
+                },
+                {
+                  "fields": [],
+                  "name": "icon",
+                  "type": "Text"
+                },
+                {
+                  "fields": [],
+                  "name": "titleLines",
+                  "type": "Int"
+                },
+                {
+                  "fields": [],
+                  "name": "subtitleLines",
+                  "type": "Int"
+                },
+                {
+                  "fields": [],
+                  "name": "disabled",
+                  "type": "Bool"
+                }
+              ],
+              "name": "insert",
+              "type": "Records"
+            },
+            {
+              "fields": [],
+              "name": "from",
+              "type": "Int"
+            },
+            {
+              "fields": [],
+              "name": "count",
+              "type": "Int"
+            },
+            {
+              "fields": [],
+              "name": "to",
+              "type": "Int"
+            },
+            {
+              "fields": [
+                {
+                  "fields": [],
+                  "name": "key",
+                  "type": "Text"
+                },
+                {
+                  "fields": [],
+                  "name": "title",
+                  "type": "Text"
+                },
+                {
+                  "fields": [],
+                  "name": "subtitle",
+                  "type": "Text"
+                },
+                {
+                  "fields": [],
+                  "name": "icon",
+                  "type": "Text"
+                },
+                {
+                  "fields": [],
+                  "name": "titleLines",
+                  "type": "Int"
+                },
+                {
+                  "fields": [],
+                  "name": "subtitleLines",
+                  "type": "Int"
+                },
+                {
+                  "fields": [],
+                  "name": "disabled",
+                  "type": "Bool"
+                }
+              ],
+              "name": "set",
+              "type": "Records"
+            },
+            {
+              "fields": [],
+              "name": "order",
+              "type": "IntList"
+            }
+          ],
+          "name": "rows",
+          "names": [
+            "at",
+            "remove",
+            "insert",
+            "from",
+            "count",
+            "to",
+            "set",
+            "order"
+          ],
+          "stream": true,
+          "type": "Records"
+        },
+        {
+          "bound": false,
+          "default": "All",
+          "doc": "Which rows exist as widgets: all of them, or only those on screen (and a few beyond) for a long list.",
+          "fields": [],
+          "name": "buildRows",
+          "names": [
+            "All",
+            "Visible"
+          ],
+          "stream": false,
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": null,
           "doc": "The list's accessible name.",
+          "fields": [],
           "name": "label",
           "names": [],
           "stream": false,
@@ -2183,6 +2536,7 @@ export const schema = {
           "bound": false,
           "default": "None",
           "doc": "How many rows can be selected.",
+          "fields": [],
           "name": "selection",
           "names": [
             "None",
@@ -2196,6 +2550,7 @@ export const schema = {
           "bound": true,
           "default": null,
           "doc": "The selected rows' keys; the user's selection writes it back.",
+          "fields": [],
           "name": "selected",
           "names": [],
           "stream": false,
@@ -2205,6 +2560,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "The row key of each `accessory` slot child, in order.",
+          "fields": [],
           "name": "accessoryKeys",
           "names": [],
           "stream": false,
@@ -2214,6 +2570,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "The gap between rows (the theme's when unset).",
+          "fields": [],
           "name": "gap",
           "names": [],
           "stream": false,
@@ -2223,6 +2580,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "Another name for `gap`.",
+          "fields": [],
           "name": "spacing",
           "names": [],
           "stream": false,
@@ -2232,6 +2590,7 @@ export const schema = {
           "bound": false,
           "default": 1,
           "doc": "The most lines a row's title shows, the rest cut with an ellipsis (0 for every line).",
+          "fields": [],
           "name": "titleLines",
           "names": [],
           "stream": false,
@@ -2241,6 +2600,7 @@ export const schema = {
           "bound": false,
           "default": 1,
           "doc": "The most lines a row's subtitle shows, the rest cut with an ellipsis (0 for every line).",
+          "fields": [],
           "name": "subtitleLines",
           "names": [],
           "stream": false,
@@ -2260,6 +2620,245 @@ export const schema = {
       "tag": 2368288673
     },
     {
+      "builder": "components::content::Table",
+      "doc": "A table of rows from data, under column headers. Reports `Selected` with the selected keys when the user changes the selection, and `Activated` on a double click or Return. A header click sorts by that column.",
+      "events": [
+        "Selected",
+        "Activated"
+      ],
+      "name": "Table",
+      "props": [
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The columns: records with a `key`, `title`, `width` (points; fitted when unset), `align` (`Start`, `Center` or `End`) and `sortable` (yes when unset).",
+          "fields": [
+            {
+              "fields": [],
+              "name": "key",
+              "type": "Text"
+            },
+            {
+              "fields": [],
+              "name": "title",
+              "type": "Text"
+            },
+            {
+              "fields": [],
+              "name": "width",
+              "type": "Number"
+            },
+            {
+              "fields": [],
+              "name": "align",
+              "type": "Text"
+            },
+            {
+              "fields": [],
+              "name": "sortable",
+              "type": "Bool"
+            }
+          ],
+          "name": "columns",
+          "names": [
+            "key",
+            "title",
+            "width",
+            "align",
+            "sortable"
+          ],
+          "stream": false,
+          "type": "Records"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The rows: records with a `key` (its index when unset), `cells` (one text per column) and `disabled`.",
+          "fields": [
+            {
+              "fields": [],
+              "name": "key",
+              "type": "Text"
+            },
+            {
+              "fields": [],
+              "name": "cells",
+              "type": "TextList"
+            },
+            {
+              "fields": [],
+              "name": "disabled",
+              "type": "Bool"
+            }
+          ],
+          "name": "items",
+          "names": [
+            "key",
+            "cells",
+            "disabled"
+          ],
+          "stream": false,
+          "type": "Records"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "Each write edits the rows in order: `{ at, remove, insert }`, `{ from, count, to }`, `{ at, set }` or `{ order }` (old indexes in their new order). Rows keep their keys, so the selection survives.",
+          "fields": [
+            {
+              "fields": [],
+              "name": "at",
+              "type": "Int"
+            },
+            {
+              "fields": [],
+              "name": "remove",
+              "type": "Int"
+            },
+            {
+              "fields": [
+                {
+                  "fields": [],
+                  "name": "key",
+                  "type": "Text"
+                },
+                {
+                  "fields": [],
+                  "name": "cells",
+                  "type": "TextList"
+                },
+                {
+                  "fields": [],
+                  "name": "disabled",
+                  "type": "Bool"
+                }
+              ],
+              "name": "insert",
+              "type": "Records"
+            },
+            {
+              "fields": [],
+              "name": "from",
+              "type": "Int"
+            },
+            {
+              "fields": [],
+              "name": "count",
+              "type": "Int"
+            },
+            {
+              "fields": [],
+              "name": "to",
+              "type": "Int"
+            },
+            {
+              "fields": [
+                {
+                  "fields": [],
+                  "name": "key",
+                  "type": "Text"
+                },
+                {
+                  "fields": [],
+                  "name": "cells",
+                  "type": "TextList"
+                },
+                {
+                  "fields": [],
+                  "name": "disabled",
+                  "type": "Bool"
+                }
+              ],
+              "name": "set",
+              "type": "Records"
+            },
+            {
+              "fields": [],
+              "name": "order",
+              "type": "IntList"
+            }
+          ],
+          "name": "rows",
+          "names": [
+            "at",
+            "remove",
+            "insert",
+            "from",
+            "count",
+            "to",
+            "set",
+            "order"
+          ],
+          "stream": true,
+          "type": "Records"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The table's accessible name.",
+          "fields": [],
+          "name": "label",
+          "names": [],
+          "stream": false,
+          "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": "Single",
+          "doc": "How many rows can be selected.",
+          "fields": [],
+          "name": "selection",
+          "names": [
+            "None",
+            "Single",
+            "Multiple"
+          ],
+          "stream": false,
+          "type": "Enum"
+        },
+        {
+          "bound": true,
+          "default": null,
+          "doc": "The selected rows' keys; the user's selection writes it back.",
+          "fields": [],
+          "name": "selected",
+          "names": [],
+          "stream": false,
+          "type": "TextList"
+        },
+        {
+          "bound": false,
+          "default": "Visible",
+          "doc": "Which rows exist as widgets: only those on screen (and a few beyond), or all.",
+          "fields": [],
+          "name": "buildRows",
+          "names": [
+            "All",
+            "Visible"
+          ],
+          "stream": false,
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": true,
+          "doc": "Show the column headers.",
+          "fields": [],
+          "name": "header",
+          "names": [],
+          "stream": false,
+          "type": "Bool"
+        }
+      ],
+      "slots": [
+        {
+          "doc": "Shown instead of the rows while there are none.",
+          "name": "empty"
+        }
+      ],
+      "tag": 3607948159
+    },
+    {
       "builder": "components::content::EmptyState",
       "doc": "A placeholder for empty content. Reports `Invoked` when its action is pressed.",
       "events": [
@@ -2271,6 +2870,7 @@ export const schema = {
           "bound": false,
           "default": "",
           "doc": "The headline.",
+          "fields": [],
           "name": "title",
           "names": [],
           "stream": false,
@@ -2280,6 +2880,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "Explanatory text.",
+          "fields": [],
           "name": "message",
           "names": [],
           "stream": false,
@@ -2289,6 +2890,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "A symbol name.",
+          "fields": [],
           "name": "icon",
           "names": [],
           "stream": false,
@@ -2298,6 +2900,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "The action button's title (no button when unset).",
+          "fields": [],
           "name": "action",
           "names": [],
           "stream": false,
@@ -2320,6 +2923,7 @@ export const schema = {
           "bound": false,
           "default": "Info",
           "doc": "How serious the message is.",
+          "fields": [],
           "name": "severity",
           "names": [
             "Info",
@@ -2334,6 +2938,7 @@ export const schema = {
           "bound": false,
           "default": "",
           "doc": "The headline.",
+          "fields": [],
           "name": "title",
           "names": [],
           "stream": false,
@@ -2343,6 +2948,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "Explanatory text.",
+          "fields": [],
           "name": "message",
           "names": [],
           "stream": false,
@@ -2352,6 +2958,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "A symbol name (the severity's when unset).",
+          "fields": [],
           "name": "icon",
           "names": [],
           "stream": false,
@@ -2361,6 +2968,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "The action button's title (no button when unset).",
+          "fields": [],
           "name": "action",
           "names": [],
           "stream": false,
@@ -2370,6 +2978,7 @@ export const schema = {
           "bound": false,
           "default": false,
           "doc": "Show a close button.",
+          "fields": [],
           "name": "dismissible",
           "names": [],
           "stream": false,
@@ -2379,6 +2988,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "The close button's accessible name.",
+          "fields": [],
           "name": "dismissTitle",
           "names": [],
           "stream": false,
@@ -2398,6 +3008,7 @@ export const schema = {
           "bound": true,
           "default": 0.0,
           "doc": "The progress, between min and max.",
+          "fields": [],
           "name": "value",
           "names": [],
           "stream": false,
@@ -2407,6 +3018,7 @@ export const schema = {
           "bound": false,
           "default": 0.0,
           "doc": "The smallest value.",
+          "fields": [],
           "name": "min",
           "names": [],
           "stream": false,
@@ -2416,6 +3028,7 @@ export const schema = {
           "bound": false,
           "default": 1.0,
           "doc": "The largest value.",
+          "fields": [],
           "name": "max",
           "names": [],
           "stream": false,
@@ -2425,6 +3038,7 @@ export const schema = {
           "bound": false,
           "default": false,
           "doc": "Show activity without a known amount.",
+          "fields": [],
           "name": "indeterminate",
           "names": [],
           "stream": false,
@@ -2434,6 +3048,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "The label above the bar.",
+          "fields": [],
           "name": "label",
           "names": [],
           "stream": false,
@@ -2443,6 +3058,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "Text describing the value (a percentage when unset).",
+          "fields": [],
           "name": "valueLabel",
           "names": [],
           "stream": false,
@@ -2464,6 +3080,7 @@ export const schema = {
           "bound": false,
           "default": 0.0,
           "doc": "Collapse the first collapsible pane when narrower than this (0 for never).",
+          "fields": [],
           "name": "collapseBelow",
           "names": [],
           "stream": false,
@@ -2473,6 +3090,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "A name to save the pane sizes under.",
+          "fields": [],
           "name": "autosave",
           "names": [],
           "stream": false,
@@ -2497,6 +3115,7 @@ export const schema = {
           "bound": false,
           "default": 240.0,
           "doc": "The initial width (ignored for the last pane).",
+          "fields": [],
           "name": "size",
           "names": [],
           "stream": false,
@@ -2506,6 +3125,7 @@ export const schema = {
           "bound": false,
           "default": 0.0,
           "doc": "The narrowest the user may drag it.",
+          "fields": [],
           "name": "min",
           "names": [],
           "stream": false,
@@ -2515,6 +3135,7 @@ export const schema = {
           "bound": false,
           "default": 0.0,
           "doc": "The widest the user may drag it (0 for no limit).",
+          "fields": [],
           "name": "max",
           "names": [],
           "stream": false,
@@ -2524,6 +3145,7 @@ export const schema = {
           "bound": false,
           "default": false,
           "doc": "Let the user collapse it.",
+          "fields": [],
           "name": "collapsible",
           "names": [],
           "stream": false,
@@ -2533,6 +3155,7 @@ export const schema = {
           "bound": false,
           "default": false,
           "doc": "Start collapsed (implies collapsible).",
+          "fields": [],
           "name": "collapsed",
           "names": [],
           "stream": false,
@@ -2562,6 +3185,7 @@ export const schema = {
           "bound": false,
           "default": "",
           "doc": "The page's address.",
+          "fields": [],
           "name": "url",
           "names": [],
           "stream": false,
@@ -2571,6 +3195,7 @@ export const schema = {
           "bound": false,
           "default": "",
           "doc": "Each write sends its text to the page, in order.",
+          "fields": [],
           "name": "postMessage",
           "names": [],
           "stream": true,
@@ -2590,6 +3215,7 @@ export const schema = {
           "bound": false,
           "default": "",
           "doc": "Each write appends its text, in order (lines end with a newline).",
+          "fields": [],
           "name": "append",
           "names": [],
           "stream": true,
@@ -2599,6 +3225,7 @@ export const schema = {
           "bound": false,
           "default": 0.0,
           "doc": "Drop the oldest lines past this many (0 for no limit).",
+          "fields": [],
           "name": "maxLines",
           "names": [],
           "stream": false,
@@ -2608,6 +3235,7 @@ export const schema = {
           "bound": false,
           "default": true,
           "doc": "Keep the newest line in view.",
+          "fields": [],
           "name": "followTail",
           "names": [],
           "stream": false,
@@ -2617,6 +3245,7 @@ export const schema = {
           "bound": false,
           "default": true,
           "doc": "Wrap long lines at the view's width, or keep each on one line and scroll sideways. Decided when the log is first shown.",
+          "fields": [],
           "name": "wrap",
           "names": [],
           "stream": false,
@@ -2636,6 +3265,7 @@ export const schema = {
           "bound": false,
           "default": "",
           "doc": "The icon's kebab-case name (`chevron-left`).",
+          "fields": [],
           "name": "icon",
           "names": [],
           "stream": false,
@@ -2645,6 +3275,7 @@ export const schema = {
           "bound": false,
           "default": 0.0,
           "doc": "The size in points (the body text size when 0).",
+          "fields": [],
           "name": "size",
           "names": [],
           "stream": false,
@@ -2654,6 +3285,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "The tint (the label colour when unset).",
+          "fields": [],
           "name": "color",
           "names": [],
           "stream": false,
@@ -2663,6 +3295,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "The accessible name (decorative when unset).",
+          "fields": [],
           "name": "a11yLabel",
           "names": [],
           "stream": false,
@@ -2682,6 +3315,7 @@ export const schema = {
           "bound": false,
           "default": "Group",
           "doc": "What the surface is.",
+          "fields": [],
           "name": "role",
           "names": [
             "Group",
@@ -2713,6 +3347,7 @@ export const schema = {
           "bound": false,
           "default": 600.0,
           "doc": "The window width below which the sidebar collapses.",
+          "fields": [],
           "name": "collapseBelow",
           "names": [],
           "stream": false,
@@ -2722,6 +3357,7 @@ export const schema = {
           "bound": false,
           "default": 1000.0,
           "doc": "The window width below which the inspector hides.",
+          "fields": [],
           "name": "inspectorCollapseBelow",
           "names": [],
           "stream": false,
@@ -2731,6 +3367,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "A name to save the divider positions under.",
+          "fields": [],
           "name": "autosave",
           "names": [],
           "stream": false,
@@ -2765,6 +3402,33 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "The destinations: records with a `key` (its index when unset), `title`, `icon` (a symbol name), `badge` and `section` (consecutive items with the same section title share a section; none: untitled).",
+          "fields": [
+            {
+              "fields": [],
+              "name": "key",
+              "type": "Text"
+            },
+            {
+              "fields": [],
+              "name": "title",
+              "type": "Text"
+            },
+            {
+              "fields": [],
+              "name": "icon",
+              "type": "Text"
+            },
+            {
+              "fields": [],
+              "name": "badge",
+              "type": "Text"
+            },
+            {
+              "fields": [],
+              "name": "section",
+              "type": "Text"
+            }
+          ],
           "name": "items",
           "names": [
             "key",
@@ -2780,6 +3444,33 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "Destinations pinned at the foot of the sidebar, sharing the selection.",
+          "fields": [
+            {
+              "fields": [],
+              "name": "key",
+              "type": "Text"
+            },
+            {
+              "fields": [],
+              "name": "title",
+              "type": "Text"
+            },
+            {
+              "fields": [],
+              "name": "icon",
+              "type": "Text"
+            },
+            {
+              "fields": [],
+              "name": "badge",
+              "type": "Text"
+            },
+            {
+              "fields": [],
+              "name": "section",
+              "type": "Text"
+            }
+          ],
           "name": "footer",
           "names": [
             "key",
@@ -2795,6 +3486,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "The sidebar's accessible name.",
+          "fields": [],
           "name": "label",
           "names": [],
           "stream": false,
@@ -2804,6 +3496,7 @@ export const schema = {
           "bound": true,
           "default": null,
           "doc": "The current destination's key; the user's choice writes it back.",
+          "fields": [],
           "name": "selected",
           "names": [],
           "stream": false,
@@ -2825,6 +3518,23 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "The tabs: records with a `key` (its index when unset), `title` and `icon`; the `content` slot child at the same index is the tab's content.",
+          "fields": [
+            {
+              "fields": [],
+              "name": "key",
+              "type": "Text"
+            },
+            {
+              "fields": [],
+              "name": "title",
+              "type": "Text"
+            },
+            {
+              "fields": [],
+              "name": "icon",
+              "type": "Text"
+            }
+          ],
           "name": "tabs",
           "names": [
             "key",
@@ -2838,6 +3548,7 @@ export const schema = {
           "bound": true,
           "default": "",
           "doc": "The current tab's key; the user's choice writes it back. Set it to a tab's key.",
+          "fields": [],
           "name": "selected",
           "names": [],
           "stream": false,
@@ -2847,6 +3558,7 @@ export const schema = {
           "bound": false,
           "default": "Automatic",
           "doc": "How the tab strip is presented.",
+          "fields": [],
           "name": "style",
           "names": [
             "Automatic",
@@ -2860,6 +3572,7 @@ export const schema = {
           "bound": false,
           "default": "Tabs",
           "doc": "The tab strip's accessible name.",
+          "fields": [],
           "name": "label",
           "names": [],
           "stream": false,
@@ -2884,6 +3597,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "Leading status text, before the leading items.",
+          "fields": [],
           "name": "text",
           "names": [],
           "stream": false,
@@ -2893,6 +3607,7 @@ export const schema = {
           "bound": false,
           "default": null,
           "doc": "Trailing status text, before the trailing items.",
+          "fields": [],
           "name": "trailingText",
           "names": [],
           "stream": false,

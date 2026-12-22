@@ -490,6 +490,49 @@ pub fn effect(f: impl FnMut() + 'static) {
     batch(|| run_effect(key));
 }
 
+/// Reads collected outside an effect's run: each [`Tracker::track`] call
+/// subscribes the tracker to what it reads, and the first change among them
+/// calls `on_change` (untracked) and forgets them all, until the next
+/// `track`. Owned by the current scope, as an effect is. For a source read
+/// on demand in pieces (a table's rows, built as they scroll into view).
+pub(crate) struct Tracker(EffectKey);
+
+/// A [`Tracker`] that calls `on_change` when something it tracked changes.
+pub(crate) fn tracker(mut on_change: impl FnMut() + 'static) -> Tracker {
+    let key = with_rt(|rt| {
+        let order = rt.next_order;
+        rt.next_order += 1;
+        let key = rt.effects.insert(EffectState {
+            // Runs only on a change: nothing is read here, so the tracker
+            // listens again only to what the next `track` reads.
+            f: Rc::new(RefCell::new(move || untrack(&mut on_change))),
+            deps: Vec::new(),
+            alive: true,
+            queued: false,
+            order,
+            generation: 0,
+            owner: rt.current_scope,
+        });
+        if let Some(scope) = rt.current_scope {
+            if let Some(state) = rt.scopes.get_mut(scope) {
+                state.effects.push(key);
+            }
+        }
+        key
+    });
+    Tracker(key)
+}
+
+impl Tracker {
+    /// Run `f`, subscribing the tracker to what it reads.
+    pub(crate) fn track<R>(&self, f: impl FnOnce() -> R) -> R {
+        let key = self.0;
+        let prev = with_rt(|rt| rt.observer.replace(key));
+        let _restore = Restore(move |rt: &mut Runtime| rt.observer = prev);
+        f()
+    }
+}
+
 /// Run `f` without dependency tracking (reads inside don't subscribe).
 pub fn untrack<R>(f: impl FnOnce() -> R) -> R {
     let prev = with_rt(|rt| rt.observer.take());
@@ -1035,6 +1078,30 @@ pub(crate) fn scope_is_alive(scope: Scope) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A tracker hears a change to what a `track` call read, once, and
+    /// then only what the next `track` reads; it ends with its scope.
+    #[test]
+    fn a_tracker_hears_what_track_read_once_and_ends_with_its_scope() {
+        let (a, b) = (signal(0), signal(0));
+        let heard = Rc::new(Cell::new(0));
+        let h = heard.clone();
+        let (scope, t) = create_scope(|| tracker(move || h.set(h.get() + 1)));
+        assert_eq!(t.track(|| a.get() + b.get()), 0);
+        a.set(1);
+        assert_eq!(heard.get(), 1);
+        b.set(1);
+        assert_eq!(heard.get(), 1, "forgotten after the change");
+        t.track(|| b.get());
+        a.set(2);
+        assert_eq!(heard.get(), 1, "a is no longer tracked");
+        b.set(2);
+        assert_eq!(heard.get(), 2);
+        t.track(|| a.get());
+        dispose_scope(scope);
+        a.set(3);
+        assert_eq!(heard.get(), 2, "disposed with its scope");
+    }
     use std::cell::Cell;
 
     #[test]
