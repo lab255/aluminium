@@ -585,6 +585,18 @@ impl GridCore {
         self.st.borrow_mut().natural_scale = Some(scale);
     }
 
+    /// The screen's rows as text, if no writer holds the lock: what a
+    /// fallback built now shows before its first pump.
+    pub(crate) fn screen_rows(&self) -> Option<Vec<String>> {
+        let screen = self.shared.try_lock()?;
+        let (_, rows) = screen.size();
+        Some(
+            (0..rows)
+                .map(|r| screen.row(r).map(|l| l.text()).unwrap_or_default())
+                .collect(),
+        )
+    }
+
     /// Show the composed fallback's `lines` instead of a native widget.
     pub(crate) fn set_fallback(&self, lines: crate::reactive::Signal<Vec<String>>) {
         self.st.borrow_mut().fallback = Some(lines);

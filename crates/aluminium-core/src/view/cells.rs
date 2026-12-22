@@ -432,10 +432,14 @@ impl From<CellGrid> for View {
 /// client finds it with the capability on or off.
 fn fallback(mut el: Box<Element>, core: &Rc<GridCore>, handle: &CellGridHandle) -> View {
     // One label per row of the screen: as many as it has now, and as many
-    // as it has after a writer resizes it. The UI fills them on each mount
-    // and change.
+    // as it has after a writer resizes it. Filled now from the screen, so
+    // the first frame shows it, unless a writer holds the lock; then by
+    // the UI on each mount and change.
     let rows = handle.size().rows as usize;
-    let lines = signal(vec![String::new(); rows]);
+    let lines = signal(
+        core.screen_rows()
+            .unwrap_or_else(|| vec![String::new(); rows]),
+    );
     core.set_fallback(lines);
     let count = crate::reactive::memo(move || lines.with(|l| l.len()));
     let column = super::Dyn::new(move || {
