@@ -1828,3 +1828,41 @@ fn a_word_selection_does_not_grow_into_text_written_beside_it() {
     });
     assert_eq!(g.handle.selected_text().as_deref(), Some("hello"));
 }
+
+/// Writes on both sides of a selection, none on it, keep it: the cells
+/// written are recorded as they were, not as one span from the first to
+/// the last (Astra r3 #3). After a scroll, and on a row that stays put
+/// beside more region scrolls than are tracked.
+#[test]
+fn writes_on_both_sides_of_a_selection_keep_it() {
+    let both_sides = |f: &mut aluminium_core::cells::GridFrame, row: u16| {
+        f.put(row, 0, "X", CellStyle::new());
+        f.put(row, 7, "Y", CellStyle::new());
+    };
+    let mut g = G::new(|grid| grid);
+    g.write(|f| {
+        f.put(2, 2, "word", CellStyle::new());
+    });
+    g.drag((2, 3), (2, 3), Modifiers::NONE, 2);
+    assert_eq!(g.handle.selected_text().as_deref(), Some("word"));
+    g.write(|f| {
+        f.scroll(1..5, 1);
+        both_sides(f, 1);
+    });
+    assert_eq!(g.rows()[1], "X word Y");
+    assert_eq!(g.handle.selected_text().as_deref(), Some("word"));
+
+    let mut g = G::new(|grid| grid);
+    g.write(|f| {
+        f.put(0, 2, "word", CellStyle::new());
+    });
+    g.drag((0, 3), (0, 3), Modifiers::NONE, 2);
+    g.write(|f| {
+        for i in 0..257 {
+            f.scroll(2..5, if i % 2 == 0 { 1 } else { -1 });
+        }
+        both_sides(f, 0);
+    });
+    assert_eq!(g.rows()[0], "X word Y");
+    assert_eq!(g.handle.selected_text().as_deref(), Some("word"));
+}

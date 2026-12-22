@@ -441,9 +441,9 @@ const MAX_MOVES: usize = 256;
 pub struct Changes {
     /// Something changed at all.
     pub any: bool,
-    /// The lines written, as `(line, first column, end column)`, merged
-    /// per line; `None` once there are too many to track (everything
-    /// counts as written).
+    /// The lines written, as `(line, first column, end column)`, writes
+    /// that overlap or touch merged; `None` once there are too many to
+    /// track (everything counts as written).
     pub written: Option<Vec<(u64, u16, u16)>>,
     /// Region scrolls of the screen, in order.
     pub scrolls: Vec<ScrollHint>,
@@ -548,7 +548,14 @@ impl Changes {
         let Some(written) = &mut self.written else {
             return;
         };
-        if let Some(same) = written.iter_mut().rev().take(4).find(|w| w.0 == line) {
+        // Joined only to a recent write it overlaps or touches: writes on
+        // either side of a selection must not count as one span over it.
+        if let Some(same) = written
+            .iter_mut()
+            .rev()
+            .take(4)
+            .find(|w| w.0 == line && first <= w.2 && w.1 <= end)
+        {
             same.1 = same.1.min(first);
             same.2 = same.2.max(end);
             return;
