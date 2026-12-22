@@ -1468,3 +1468,37 @@ fn a_press_on_a_disabled_row_focuses_the_list_and_selects_nothing() {
         assert_eq!(selection.get(), Some(1), "{build:?}: nothing selected");
     }
 }
+
+/// A hosted widget is placed with its parent, the table's cell, so it
+/// belongs to the table's window: its handlers run with that window
+/// current, in the second of two windows too.
+#[test]
+fn a_hosted_widget_belongs_to_its_tables_window() {
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let s = seen.clone();
+    let mut ui = HeadlessUi::new(
+        App::new()
+            .window(Window::new("first", || Button::new("Elsewhere").into()))
+            .window(Window::new("second", move || {
+                let s = s.clone();
+                Table::new(|| vms(3), |vm: &Vm| vm.id)
+                    .column(TableColumn::new("act", "Act", move |vm: &Vm| {
+                        let (s, id) = (s.clone(), vm.id);
+                        Cell::view(move || {
+                            let s = s.clone();
+                            Button::new(format!("Go {id}")).on_click(move || {
+                                s.borrow_mut()
+                                    .push(crate::runtime::WindowHandle::current().map(|w| w.id()))
+                            })
+                        })
+                    }))
+                    .into()
+            })),
+    );
+    let table = the_table(&ui);
+    let window = ui.window_of(table);
+    let button = ui.find_by_text("Go 1").unwrap();
+    assert_eq!(ui.window_of(button), window);
+    ui.click("Go 1");
+    assert_eq!(*seen.borrow(), vec![Some(window)]);
+}
