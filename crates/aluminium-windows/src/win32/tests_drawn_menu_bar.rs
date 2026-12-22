@@ -314,10 +314,12 @@ fn a_native_menu_stays_native_in_more() {
         while !(classes().is_empty() && highlighted(driver).is_some()) {
             assert!(
                 std::time::Instant::now() < deadline,
-                "never: Escape closes {after}; popups {:?}, highlighted {:?}, keys down {:?}",
+                "never: Escape closes {after}; popups {:?}, highlighted {:?}, keys down {:?}, \
+                 {}",
                 classes(),
                 highlighted(driver),
-                keys_down()
+                keys_down(),
+                foreground()
             );
             driver.run_for(std::time::Duration::from_millis(5));
         }
@@ -359,6 +361,30 @@ fn a_native_menu_stays_native_in_more() {
     close_all(&mut driver, "Help from its row");
     assert!(log.borrow().is_empty());
     assert!(driver.take_error().is_none());
+}
+
+/// Which window has the keyboard, for a test whose keys went nowhere: its
+/// class, whether this thread's, and whether the native popup's loop waits
+/// to be woken.
+fn foreground() -> String {
+    use windows::Win32::System::Threading::GetCurrentThreadId;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetClassNameW, GetForegroundWindow, GetWindowThreadProcessId,
+    };
+    // SAFETY: plain queries.
+    unsafe {
+        let fg = GetForegroundWindow();
+        let mut name = [0u16; 64];
+        let n = GetClassNameW(fg, &mut name);
+        let ours = GetWindowThreadProcessId(fg, None) == GetCurrentThreadId();
+        // The thread's own view of the left button, as a menu loop sees it.
+        let left = windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(VK_LBUTTON.0 as i32);
+        format!(
+            "foreground {:?} (ours: {ours}), native idle {:?}, left button for this thread {left:#x}",
+            String::from_utf16_lossy(&name[..n.max(0) as usize]),
+            super::drawn_menu_bar::native_idle_popup()
+        )
+    }
 }
 
 /// The keys and buttons a failing test may have left down.
@@ -460,7 +486,17 @@ fn nth_spot(driver: &Win32TestDriver, level: usize, title: &str, nth: usize) -> 
 fn choose_first_natively(driver: &mut Win32TestDriver) {
     tap(driver, VK_DOWN);
     tap(driver, VK_RETURN);
-    until(driver, "the native popup goes", |_| classes().is_empty());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !classes().is_empty() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "never: the native popup goes; popups {:?}, keys down {:?}, {}",
+            classes(),
+            keys_down(),
+            foreground()
+        );
+        driver.run_for(std::time::Duration::from_millis(5));
+    }
     driver.run_for(SETTLE);
 }
 
