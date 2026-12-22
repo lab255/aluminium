@@ -445,6 +445,9 @@ pub struct HeadlessUi {
     /// The app's menu bar as last set; `None` is the platform's standard
     /// bar (which headless does not model).
     pub menu_bar: Option<Vec<NativeMenu>>,
+    /// How the bar's strip of titles is drawn, as the last `SetMenuBar`
+    /// said (protocol version 19).
+    pub menu_bar_presentation: crate::protocol::MenuPresentation,
     /// The bar as it was when the user opened one of its menus
     /// ([`HeadlessUi::open_menu_bar`]), until it closes: a snapshot.
     open_bar: Option<Vec<NativeMenu>>,
@@ -696,6 +699,7 @@ impl HeadlessUi {
             focused: None,
             composition_base: HashMap::new(),
             menu_bar: None,
+            menu_bar_presentation: crate::protocol::MenuPresentation::Native,
             open_bar: None,
             context_menu: None,
             alerts: HashMap::new(),
@@ -1019,13 +1023,17 @@ impl HeadlessUi {
                     // A zero duration ends animation.
                     transaction = (duration_ms > 0).then_some((duration_ms, curve));
                 }
-                Mutation::SetMenuBar { menus } => {
+                Mutation::SetMenuBar {
+                    menus,
+                    presentation,
+                } => {
                     if let Some(menus) = &menus {
                         for menu in menus {
                             self.check_new_menu(menu);
                         }
                     }
                     self.menu_bar = menus;
+                    self.menu_bar_presentation = presentation;
                 }
                 Mutation::SetMenuItemState {
                     item,

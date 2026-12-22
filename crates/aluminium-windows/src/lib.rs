@@ -87,6 +87,8 @@ mod drawn_menu_logic;
 #[cfg(any(target_os = "windows", test))]
 mod logic;
 #[cfg(any(target_os = "windows", test))]
+mod menu_bar_logic;
+#[cfg(any(target_os = "windows", test))]
 mod menu_logic;
 #[cfg(any(target_os = "windows", test))]
 mod skipped;

@@ -50,13 +50,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
     BM_SETCHECK, BN_CLICKED, CBN_SELCHANGE, CB_GETCURSEL, CB_SETCURSEL, CREATESTRUCTW, EN_CHANGE,
     EN_KILLFOCUS, GA_ROOT, GWLP_USERDATA, HTCLIENT, MINMAXINFO, MSGF_MENU, SB_BOTTOM, SB_LINEDOWN,
     SB_LINEUP, SB_PAGEDOWN, SB_PAGEUP, SB_THUMBPOSITION, SB_THUMBTRACK, SB_TOP, SB_VERT,
-    SCROLLBAR_COMMAND, SCROLLINFO, SC_CLOSE, SC_MAXIMIZE, SC_MINIMIZE, SC_SIZE, SIF_TRACKPOS,
-    SIZE_MINIMIZED, SPI_GETWHEELSCROLLLINES, SWP_NOACTIVATE, SWP_NOZORDER,
+    SCROLLBAR_COMMAND, SCROLLINFO, SC_CLOSE, SC_KEYMENU, SC_MAXIMIZE, SC_MINIMIZE, SC_SIZE,
+    SIF_TRACKPOS, SIZE_MINIMIZED, SPI_GETWHEELSCROLLLINES, SWP_NOACTIVATE, SWP_NOZORDER,
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WA_INACTIVE, WM_ACTIVATE, WM_CLOSE, WM_COMMAND,
     WM_CONTEXTMENU, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC,
     WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENABLE, WM_ENTERIDLE, WM_ENTERMENULOOP, WM_ENTERSIZEMOVE,
     WM_ERASEBKGND, WM_EXITMENULOOP, WM_GETMINMAXINFO, WM_GETOBJECT, WM_HSCROLL, WM_KILLFOCUS,
-    WM_MOUSEWHEEL, WM_MOVE, WM_NCCREATE, WM_NCDESTROY, WM_NOTIFY, WM_NULL, WM_PAINT,
+    WM_MENUSELECT, WM_MOUSEWHEEL, WM_MOVE, WM_NCCREATE, WM_NCDESTROY, WM_NOTIFY, WM_NULL, WM_PAINT,
     WM_PRINTCLIENT, WM_SETCURSOR, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOMMAND, WM_TIMER,
     WM_UPDATEUISTATE, WM_VSCROLL,
 };
@@ -854,6 +854,11 @@ pub(super) fn handle_top_level(
             super::menus::bar_closed(shared, hwnd);
             None
         }
+        // Where a drawn bar's native popup has its highlight.
+        WM_MENUSELECT => {
+            super::drawn_menu_bar::menu_selected(wparam, lparam);
+            None
+        }
         // The cursor of the widget under the pointer, passed up by the
         // default procedure of each window from it to here.
         WM_SETCURSOR if super::drawn_menu::is_open(shared) => {
@@ -897,6 +902,13 @@ pub(super) fn handle_top_level(
         // What the window's controls leave out is refused on every path to
         // it: the title bar's buttons and double click, the system menu,
         // Alt+F4, the taskbar and Win+arrow all arrive as these.
+        // Alt or F10 alone, or Alt and a letter, for a drawn menu bar.
+        WM_SYSCOMMAND
+            if (wparam.0 & 0xFFF0) as u32 == SC_KEYMENU
+                && super::drawn_menu_bar::key_menu(shared, hwnd, lparam) =>
+        {
+            Some(LRESULT(0))
+        }
         WM_SYSCOMMAND => {
             let controls = top_level_controls(shared, hwnd)?;
             let refused = match (wparam.0 & 0xFFF0) as u32 {
@@ -926,6 +938,7 @@ pub(super) fn handle_top_level(
         WM_ENABLE | WM_ENTERSIZEMOVE | WM_DISPLAYCHANGE => {
             if msg != WM_ENABLE || wparam.0 == 0 {
                 super::drawn_menu::owner_changed(shared, hwnd);
+                super::drawn_menu_bar::window_left(shared, hwnd);
             }
             None
         }
@@ -1000,6 +1013,7 @@ fn on_activate(shared: &Rc<Shared>, hwnd: HWND, wparam: WPARAM) -> Option<LRESUL
         super::pointer::window_deactivated(shared, hwnd);
         super::tray::window_deactivated(shared, hwnd);
         super::drawn_menu::owner_changed(shared, hwnd);
+        super::drawn_menu_bar::window_left(shared, hwnd);
         // SAFETY: plain query.
         let focus = unsafe { GetFocus() };
         if is_live_child(hwnd, focus) {

@@ -311,7 +311,7 @@ fn release_bar(shared: &Rc<Shared>) {
     let held = shared.menus.borrow_mut().held.take();
     for update in held {
         match update {
-            Mutation::SetMenuBar { menus } => set_bar(shared, menus),
+            Mutation::SetMenuBar { menus, .. } => set_bar(shared, menus),
             Mutation::SetMenuItemState {
                 item,
                 enabled,

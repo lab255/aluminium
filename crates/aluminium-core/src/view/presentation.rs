@@ -427,18 +427,19 @@ pub(crate) fn install_menu_bar(handle: HostHandle, builder: Rc<dyn Fn() -> MenuB
             let Some(ids) = ids else {
                 return;
             };
-            let (scope, (menus, mut items)) = create_scope(|| {
+            let (scope, (menus, presentation, mut items)) = create_scope(|| {
                 let bar = match &context {
                     Some(context) => context.enter(|| builder()),
                     None => builder(),
                 };
+                let presentation = bar.own_presentation();
                 let mut items = Vec::new();
                 let menus = bar
                     .into_menus()
                     .into_iter()
                     .map(|m| menu::lower(m, MenuOwner::Bar, &ids, &handle, &mut items))
                     .collect::<Vec<_>>();
-                (menus, items)
+                (menus, presentation, items)
             });
             let item_ids = items.iter().map(|(id, _)| *id).collect();
             bars.borrow_mut().push((scope, item_ids));
@@ -446,6 +447,7 @@ pub(crate) fn install_menu_bar(handle: HostHandle, builder: Rc<dyn Fn() -> MenuB
                 host.presentation().menu_items.extend(items.drain(..));
                 host.emit(Mutation::SetMenuBar {
                     menus: Some(menus.clone()),
+                    presentation,
                 });
             });
         });

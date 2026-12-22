@@ -50,6 +50,11 @@ impl MenuBar {
         self
     }
 
+    /// The bar's own presentation, before it is resolved.
+    pub(crate) fn own_presentation(&self) -> MenuPresentation {
+        self.presentation
+    }
+
     /// The top-level menus, each with the bar's presentation unless it has
     /// its own.
     pub(crate) fn into_menus(self) -> Vec<Menu> {

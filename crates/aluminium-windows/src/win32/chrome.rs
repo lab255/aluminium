@@ -140,10 +140,16 @@ fn button_enabled(hwnd: HWND, hit: u32) -> bool {
 }
 
 /// Whether the window `hwnd` (style `style`) draws its own title band:
-/// `FullSizeContent` without a menu bar.
+/// `FullSizeContent` without a menu bar, native or drawn.
 fn custom(style: WindowStyle, hwnd: HWND) -> bool {
+    style == WindowStyle::FullSizeContent && !has_menu_bar(hwnd)
+}
+
+/// Whether top-level `hwnd` has a menu bar: an `HMENU`, or a drawn one's
+/// strip (`drawn_menu_bar.rs`).
+pub(super) fn has_menu_bar(hwnd: HWND) -> bool {
     // SAFETY: plain query on a live window.
-    style == WindowStyle::FullSizeContent && unsafe { GetMenu(hwnd) }.0.is_null()
+    !unsafe { GetMenu(hwnd) }.0.is_null() || super::drawn_menu_bar::has_strip(hwnd)
 }
 
 /// The style of the window `hwnd`, if it is one of this session's.
@@ -304,8 +310,7 @@ pub(super) fn refresh(shared: &Rc<Shared>, hwnd: HWND) {
     if style != WindowStyle::FullSizeContent {
         return;
     }
-    // SAFETY: plain query on a live top-level window.
-    if !unsafe { GetMenu(hwnd) }.0.is_null() {
+    if has_menu_bar(hwnd) {
         note(
             shared,
             "win32: FullSizeContent is refused for a window with a menu bar (the bar lives \

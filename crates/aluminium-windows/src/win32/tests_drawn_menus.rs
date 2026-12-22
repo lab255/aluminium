@@ -47,7 +47,7 @@ fn send(input: INPUT) {
     assert_eq!(sent, 1, "{}", windows::core::Error::from_thread());
 }
 
-fn key_event(vk: VIRTUAL_KEY, up: bool) {
+pub(super) fn key_event(vk: VIRTUAL_KEY, up: bool) {
     // SAFETY: a plain query.
     let scan = unsafe { MapVirtualKeyW(vk.0.into(), MAPVK_VK_TO_VSC) } as u16;
     send(INPUT {
@@ -86,7 +86,11 @@ fn mouse_event(flags: MOUSE_EVENT_FLAGS, data: i32) {
 
 /// Pump until `done`, which must be within ten seconds.
 #[track_caller]
-fn until(driver: &mut Win32TestDriver, what: &str, done: impl Fn(&Win32TestDriver) -> bool) {
+pub(super) fn until(
+    driver: &mut Win32TestDriver,
+    what: &str,
+    done: impl Fn(&Win32TestDriver) -> bool,
+) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while !done(driver) {
         assert!(
@@ -103,23 +107,23 @@ fn arrive(driver: &mut Win32TestDriver) {
     driver.run_for(Duration::from_millis(80));
 }
 
-fn tap(driver: &mut Win32TestDriver, vk: VIRTUAL_KEY) {
+pub(super) fn tap(driver: &mut Win32TestDriver, vk: VIRTUAL_KEY) {
     key_event(vk, false);
     key_event(vk, true);
     arrive(driver);
 }
 
-fn letter(driver: &mut Win32TestDriver, c: char) {
+pub(super) fn letter(driver: &mut Win32TestDriver, c: char) {
     tap(driver, VIRTUAL_KEY(c.to_ascii_uppercase() as u16));
 }
 
-fn move_to(driver: &mut Win32TestDriver, (x, y): (i32, i32)) {
+pub(super) fn move_to(driver: &mut Win32TestDriver, (x, y): (i32, i32)) {
     // SAFETY: a plain cursor call.
     unsafe { SetCursorPos(x, y) }.unwrap();
     arrive(driver);
 }
 
-fn left(driver: &mut Win32TestDriver, down: bool) {
+pub(super) fn left(driver: &mut Win32TestDriver, down: bool) {
     let flags = if down {
         MOUSEEVENTF_LEFTDOWN
     } else {
@@ -136,7 +140,7 @@ fn right_click_at(driver: &mut Win32TestDriver, at: (i32, i32)) {
     arrive(driver);
 }
 
-fn centre(a: Area) -> (i32, i32) {
+pub(super) fn centre(a: Area) -> (i32, i32) {
     (a.x + a.w / 2, a.y + a.h / 2)
 }
 
@@ -220,7 +224,7 @@ fn launch() -> (Win32TestDriver, Log) {
 
 /// [`raise`] window 1, and leave its menus to the user, as in an app: a
 /// test driver's session dismisses each menu it has no armed answer for.
-fn to_front(driver: &mut Win32TestDriver) {
+pub(super) fn to_front(driver: &mut Win32TestDriver) {
     let shared = driver.session().shared.clone();
     *shared.context_responses.borrow_mut() = None;
     *shared.bar_menu_responses.borrow_mut() = None;
@@ -240,7 +244,7 @@ fn row(driver: &Win32TestDriver) -> HWND {
     driver.hwnd(nth(driver, WidgetKind::Surface, 0)).unwrap()
 }
 
-fn area_of(hwnd: HWND) -> Area {
+pub(super) fn area_of(hwnd: HWND) -> Area {
     let r = super::tests::screen_rect(hwnd);
     Area {
         x: r.left,
@@ -256,7 +260,7 @@ fn in_row(driver: &Win32TestDriver) -> LPARAM {
     LPARAM(((at.y as isize + 6) << 16) | (at.x as isize + 6))
 }
 
-fn shown(driver: &Win32TestDriver) -> Vec<Shown> {
+pub(super) fn shown(driver: &Win32TestDriver) -> Vec<Shown> {
     drawn_menu::shown(&driver.session().shared)
 }
 
@@ -272,7 +276,7 @@ fn lit(titles: &[&str]) -> Vec<Option<String>> {
 
 /// The middle of row `title` of level `level`, on the screen.
 #[track_caller]
-fn spot(driver: &Win32TestDriver, level: usize, title: &str) -> (i32, i32) {
+pub(super) fn spot(driver: &Win32TestDriver, level: usize, title: &str) -> (i32, i32) {
     let levels = shown(driver);
     let rows = &levels.get(level).expect("a level").rows;
     let (_, area) = rows.iter().find(|(t, _)| t == title).expect("a row");
@@ -293,7 +297,7 @@ fn closed_events(driver: &mut Win32TestDriver) -> usize {
         .count()
 }
 
-fn focus(driver: &mut Win32TestDriver, kind: WidgetKind) -> WidgetId {
+pub(super) fn focus(driver: &mut Win32TestDriver, kind: WidgetKind) -> WidgetId {
     let id = nth(driver, kind, 0);
     driver.perform(id, NativeAction::Focus);
     driver.pump(SETTLE);
@@ -1346,7 +1350,7 @@ fn a_contrast_theme_paints_a_menu_in_its_own_colours() {
 }
 
 /// The class names of the popup menus on screen.
-fn classes() -> Vec<String> {
+pub(super) fn classes() -> Vec<String> {
     super::driver::popup_menus()
         .into_iter()
         .map(|hwnd| {
@@ -1360,8 +1364,8 @@ fn classes() -> Vec<String> {
 }
 
 /// Every surface with a menu, in one app: each menu's presentation is what
-/// the innermost of the four overrides says. The bar's stay native for now
-/// (W6-M1's second part draws them), whatever they are sent as.
+/// the innermost of the four overrides says. The bar's menu is the bar's
+/// (it has none of its own): a drawn bar's is drawn, a native one's native.
 #[test]
 fn each_menu_is_drawn_or_native_as_the_overrides_say() {
     use std::sync::{Arc, Mutex};
@@ -1370,15 +1374,15 @@ fn each_menu_is_drawn_or_native_as_the_overrides_say() {
     const DRAWN: &str = "AluminiumMenu";
     const NATIVE: &str = "#32768";
     // The app's, the bar's, one menu's, the overflow's; what opens for the
-    // context and status menus, and for the overflow.
+    // context and status menus, for the overflow, and for the bar.
     let cases = [
-        (Auto, Auto, Auto, Auto, DRAWN, DRAWN),
-        (Native, Auto, Auto, Auto, NATIVE, NATIVE),
-        (Native, Drawn, Drawn, Drawn, DRAWN, DRAWN),
-        (Auto, Native, Native, Native, NATIVE, NATIVE),
-        (Auto, Auto, Native, Auto, NATIVE, DRAWN),
+        (Auto, Auto, Auto, Auto, DRAWN, DRAWN, DRAWN),
+        (Native, Auto, Auto, Auto, NATIVE, NATIVE, NATIVE),
+        (Native, Drawn, Drawn, Drawn, DRAWN, DRAWN, DRAWN),
+        (Auto, Native, Native, Native, NATIVE, NATIVE, NATIVE),
+        (Auto, Auto, Native, Auto, NATIVE, DRAWN, DRAWN),
     ];
-    for (of_app, of_bar, of_menu, of_overflow, menus, overflow) in cases {
+    for (of_app, of_bar, of_menu, of_overflow, menus, overflow, bar) in cases {
         let menu = move || {
             Menu::new("Menu")
                 .item(MenuItem::new("Open", || {}))
@@ -1443,25 +1447,36 @@ fn each_menu_is_drawn_or_native_as_the_overrides_say() {
         driver.pump(SETTLE);
         assert_eq!(take(), [overflow], "overflow, {case:?}");
 
-        watch();
-        // Chosen from: one Escape would leave the bar itself waiting for a
-        // key, with the menu gone.
-        super::driver::answer_context_menu(Some(vec!["New".into()]));
-        post_alt(&driver, 'f');
-        driver.pump(SETTLE * 2);
-        assert_eq!(take(), [NATIVE], "menu bar, {case:?}");
+        if bar == NATIVE {
+            watch();
+            // Chosen from: one Escape would leave the bar itself waiting
+            // for a key, with the menu gone.
+            super::driver::answer_context_menu(Some(vec!["New".into()]));
+            post_alt(&driver, 'f');
+            driver.pump(SETTLE * 2);
+            assert_eq!(take(), [NATIVE], "menu bar, {case:?}");
+        } else {
+            // A drawn menu needs no answer: it stays up, and goes with
+            // Escape (back to its title) and Escape (out of the bar).
+            post_alt(&driver, 'f');
+            driver.pump(SETTLE * 2);
+            assert_eq!(classes(), [DRAWN], "menu bar, {case:?}");
+            tap(&mut driver, VK_ESCAPE);
+            tap(&mut driver, VK_ESCAPE);
+            assert!(classes().is_empty(), "closed, {case:?}");
+        }
         assert!(driver.take_error().is_none());
     }
 }
 
 /// Ends a native menu that waits for a user for too long, so that the test
 /// fails and does not hang: its loop is Windows' own.
-struct Rescue {
+pub(super) struct Rescue {
     _done: std::sync::mpsc::Sender<()>,
 }
 
 impl Rescue {
-    fn start(driver: &Win32TestDriver) -> Rescue {
+    pub(super) fn start(driver: &Win32TestDriver) -> Rescue {
         let hwnd = driver.window_hwnd(W).unwrap().0 as isize;
         let (done, wait) = std::sync::mpsc::channel::<()>();
         std::thread::spawn(move || {
@@ -1484,7 +1499,7 @@ impl Rescue {
 }
 
 /// Alt and a letter, as the bar hears it.
-fn post_alt(driver: &Win32TestDriver, c: char) {
+pub(super) fn post_alt(driver: &Win32TestDriver, c: char) {
     use windows::Win32::UI::WindowsAndMessaging::SC_KEYMENU;
     let hwnd = driver.window_hwnd(W).unwrap();
     // SAFETY: a post to a live window of this thread.
@@ -1511,7 +1526,9 @@ fn a_native_bar_menu_and_a_drawn_menu_give_way_to_each_other() {
     let mut driver = start(app(log.clone()).menu_bar(move || {
         let l = l.clone();
         let new = MenuItem::new("New", move || l.borrow_mut().push("new".into()));
-        MenuBar::new().menu(Menu::new("File").item(new))
+        MenuBar::new()
+            .presentation(MenuPresentation::Native)
+            .menu(Menu::new("File").item(new))
     }));
     to_front(&mut driver);
     let _rescue = Rescue::start(&driver);
@@ -2478,7 +2495,7 @@ fn a_thousand_menus_leave_nothing_behind() {
 
 /// Windows, GDI and USER objects of this process and thread, and the hooks
 /// and timers the menus hold.
-fn in_use() -> [i64; 5] {
+pub(super) fn in_use() -> [i64; 5] {
     use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentThreadId};
     use windows::Win32::UI::WindowsAndMessaging::EnumThreadWindows;
     unsafe extern "system" fn count(_: HWND, data: LPARAM) -> windows::core::BOOL {
