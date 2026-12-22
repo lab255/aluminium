@@ -689,8 +689,9 @@ struct Native<T: 'static, K: 'static> {
     pending: RefCell<Option<Vec<K>>>,
     /// Where each key is, built when the app's selection is read.
     key_index: RefCell<Option<HashMap<K, u32>>>,
-    /// The revision reached, carried to a core that takes the widget over.
-    revision: Rc<StdCell<u64>>,
+    /// The revision and the last row id reached, carried to a core that
+    /// takes the widget over.
+    revision: Rc<StdCell<crate::rows::core::Carried>>,
     /// The number of rows, for the empty slot.
     count: Signal<usize>,
     /// The selection last written to the app's signal, as indexes.
@@ -745,7 +746,7 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
             }
         }
         self.flush(&mut batch);
-        self.revision.set(self.core.borrow().revision());
+        self.revision.set(self.core.borrow().carried());
         // The rows' height is the table's natural height: as tall as its
         // rows where nothing else sizes it, as a composed list is.
         let height = {
@@ -1091,7 +1092,7 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
         self.keys_of(&rows)
     }
 
-    fn mounted(self: &Rc<Self>, taken_over: Option<u64>) {
+    fn mounted(self: &Rc<Self>, taken_over: Option<crate::rows::core::Carried>) {
         let Some(table) = self.handle.widget() else {
             return;
         };
@@ -1101,8 +1102,8 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
         let mut out = Vec::new();
         {
             let mut core = self.core.borrow_mut();
-            if let Some(revision) = taken_over {
-                core.take_over(revision);
+            if let Some(carried) = taken_over {
+                core.take_over(carried);
             }
             core.mount(table, keys, taken_over.is_some(), &**self, &mut out);
         }
@@ -1201,7 +1202,7 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> crate::runtime::MountObserver f
     ) {
         let carried = handle
             .take_carried()
-            .and_then(|c| c.downcast::<StdCell<u64>>().ok())
+            .and_then(|c| c.downcast::<StdCell<crate::rows::core::Carried>>().ok())
             .map(|c| c.get());
         if let Some(native) = self.0.upgrade() {
             native.mounted(carried);
@@ -1317,7 +1318,7 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
         rows_handle: rows_handle.clone(),
         pending: RefCell::new(None),
         key_index: RefCell::new(None),
-        revision: Rc::new(StdCell::new(0)),
+        revision: Rc::new(StdCell::new(Default::default())),
         count: signal(0),
         written: RefCell::new(None),
         written_keys: RefCell::new(None),

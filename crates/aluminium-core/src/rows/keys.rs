@@ -60,6 +60,20 @@ impl<K: Eq + Hash + Clone> RowKeys<K> {
         Self::default()
     }
 
+    /// No rows, with ids going on after `last`: a core that takes over a
+    /// widget never gives an id the backend had for another key.
+    pub fn continuing(last: u64) -> Self {
+        Self {
+            next_id: last,
+            ..Self::default()
+        }
+    }
+
+    /// The last id given.
+    pub fn last_id(&self) -> u64 {
+        self.next_id
+    }
+
     pub fn len(&self) -> usize {
         self.keys.len()
     }

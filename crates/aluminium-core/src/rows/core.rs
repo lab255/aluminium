@@ -310,8 +310,9 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
     ) {
         self.table = Some(table);
         if taken_over {
-            // The backend holds the previous core's rows: every row is new.
-            self.keys = RowKeys::new();
+            // The backend holds the previous core's rows: every row is new,
+            // with an id the previous core never gave.
+            self.keys = RowKeys::continuing(self.keys.last_id());
             let edit = self.keys.reset(keys, &|_| false);
             self.held.clear();
             self.sent.clear();
@@ -332,8 +333,17 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
 
     /// The table was remounted on a widget that a previous core drove:
     /// carry on from its revision, with every row new to the backend.
-    pub fn take_over(&mut self, revision: u64) {
-        self.log.continue_from(revision);
+    pub fn take_over(&mut self, carried: Carried) {
+        self.log.continue_from(carried.revision);
+        self.keys = RowKeys::continuing(carried.last_id.max(self.keys.last_id()));
+    }
+
+    /// What a core that takes the widget over carries on from.
+    pub fn carried(&self) -> Carried {
+        Carried {
+            revision: self.revision(),
+            last_id: self.keys.last_id(),
+        }
     }
 
     fn id(&self) -> WidgetId {
@@ -1293,6 +1303,14 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
 }
 
 /// A store's edit of the keys, for [`RowsCore::store_edit`].
+/// The revision and the last row id a table's widget reached, carried to
+/// the core that takes it over in a rebuild.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct Carried {
+    pub revision: u64,
+    pub last_id: u64,
+}
+
 pub enum StoreKeys<K> {
     Splice {
         at: u32,

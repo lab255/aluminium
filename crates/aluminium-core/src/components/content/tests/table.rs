@@ -1814,3 +1814,49 @@ fn a_theme_change_leaves_the_row_heights_a_fresh_mount_has() {
     ui.flush();
     assert_eq!(heights(&ui), fresh, "before the change: {before:?}");
 }
+
+/// A rebuild that takes the table widget over gives its rows ids the old
+/// core never gave, so an activation from before the rebuild reaches no
+/// row (§2.1: an id lasts as long as its key).
+#[test]
+fn a_rebuild_that_takes_the_widget_over_never_reuses_a_row_id() {
+    use crate::protocol::{ActivationTargets, Event, RowRef};
+    let page = signal(0u32);
+    let opened: Rc<RefCell<Vec<Vec<u32>>>> = Rc::default();
+    let o = opened.clone();
+    let mut ui = run(macos(), 480.0, 400.0, move || {
+        let o = o.clone();
+        crate::view::Dyn::new(move || {
+            let base = page.get() * 100;
+            let o = o.clone();
+            Table::new(move || vec![base, base + 1], |k: &u32| *k)
+                .label("Pages")
+                .column(TableColumn::new("n", "N", |k: &u32| Cell::text(k.to_string())))
+                .on_activate(move |keys| o.borrow_mut().push(keys))
+                .into()
+        })
+        .into()
+    });
+    let table = the_table(&ui);
+    let (old_revision, old_id) = {
+        let t = ui.table(table);
+        (t.revision, t.row(0).expect("row 0 built").id)
+    };
+    page.set(1);
+    ui.flush();
+    assert_eq!(the_table(&ui), table, "the rebuild takes the widget over");
+    let t = ui.table(table);
+    let new_ids: Vec<_> = (0..2).filter_map(|i| t.row(i).map(|r| r.id)).collect();
+    assert_eq!(new_ids.len(), 2);
+    assert!(!new_ids.contains(&old_id), "{old_id:?} given again: {new_ids:?}");
+    // The activation the backend sent before the rebuild arrives late.
+    ui.deliver(Event::RowsActivated {
+        id: table,
+        revision: old_revision,
+        targets: ActivationTargets::Row(RowRef::new(0, Some(old_id))),
+    });
+    assert!(opened.borrow().is_empty(), "{:?}", opened.borrow());
+    // And a fresh one reaches the new row.
+    ui.double_click_row(table, 0);
+    assert_eq!(*opened.borrow(), [vec![100]]);
+}
