@@ -727,6 +727,31 @@ mod tests {
         }
     }
 
+    /// A headless-only scene in a native run is skipped: listed with its
+    /// reason, neither a failure nor a capture, and not a pass the
+    /// manifest could take for one.
+    #[test]
+    fn a_skipped_scene_is_listed_but_neither_fails_nor_counts_as_captured() {
+        let skipped = SceneResult::skipped("gallery.tables.light", "no native table yet");
+        assert_eq!(
+            skipped.outcome,
+            Outcome::Skipped("no native table yet".into())
+        );
+        assert_eq!(skipped.outcome.label(), "skipped");
+        assert_eq!(
+            skipped.outcome.detail(),
+            "headless-only: no native table yet"
+        );
+        assert!(!skipped.outcome.failed() && !skipped.outcome.broken());
+        assert!(!skipped.outcome.changed() && !skipped.outcome.compared());
+        assert!(!run_fails(&[skipped.clone()], 0, false, false));
+        let manifest = manifest("abc", &["gallery.tables.light".into()], &[skipped]);
+        assert!(
+            manifest.contains("missing gallery.tables.light"),
+            "{manifest}"
+        );
+    }
+
     #[test]
     fn layout_is_compared_before_pixels() {
         let dir = std::env::temp_dir().join(format!("alu-visual-{}", std::process::id()));
