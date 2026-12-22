@@ -83,13 +83,17 @@ impl Harness {
         let changes = self.screen.take_changes();
         let view = self.view();
         let resolver = &mut self.resolver;
-        let patch = self.differ.diff(
+        let Some(patch) = self.differ.diff(
             &self.screen,
             &view,
             &changes.scrolls,
             &mut |s| resolver.paint(s),
             snapshot,
-        )?;
+        ) else {
+            // Nothing to send: what the backend shows must still be right.
+            self.check();
+            return None;
+        };
         assert_eq!(
             self.backend.receive(&patch),
             Ok(Received::Applied),
@@ -372,6 +376,22 @@ fn b6_a_snapshot_of_a_delivered_viewport_keeps_its_revision() {
     assert_eq!(h.take().unwrap().base, Some(first + 1));
 }
 
+/// Scrolling between identical rows changes no cell, but the backend
+/// must still learn the new top line.
+#[test]
+fn scrolling_between_identical_rows_moves_the_top_line() {
+    let mut h = Harness::new(4, 1);
+    for _ in 0..3 {
+        h.screen.scroll(0, 1, 1);
+    }
+    h.screen.set_cursor(None);
+    h.take_with(true);
+    assert_eq!(h.backend.viewport.top_line, 3);
+    h.top = Some(0);
+    h.take();
+    assert_eq!(h.backend.viewport.top_line, 0);
+}
+
 #[test]
 fn nothing_changed_sends_nothing() {
     let mut h = Harness::new(4, 2);
@@ -537,7 +557,19 @@ fn random_edit(h: &mut Harness, rng: &mut Rng) {
 
 #[test]
 fn ten_thousand_random_frames_drained_at_random_moments() {
-    for seed in [1u64, 0x9e37_79b9_7f4a_7c15, 42] {
+    let seeds = [
+        1u64,
+        0x9e37_79b9_7f4a_7c15,
+        42,
+        7,
+        0xdead_beef,
+        0x0123_4567_89ab_cdef,
+        99,
+        2026,
+        0xfeed_f00d,
+        31_337,
+    ];
+    for seed in seeds {
         let mut rng = Rng(seed);
         let mut h = Harness::new(8, 4);
         h.screen.set_history_cap(30);

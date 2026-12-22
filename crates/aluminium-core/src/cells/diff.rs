@@ -139,7 +139,9 @@ impl Differ {
             self.apply_shift(shift);
             patch.shift = Some(shift);
         }
-        self.top_line = view.top_line;
+        // A scroll between identical rows changes no cell: the top line
+        // alone must still reach the backend.
+        let moved = std::mem::replace(&mut self.top_line, view.top_line) != view.top_line;
         // Runs for each row that differs.
         let columns = size.0 as usize;
         for (r, want) in wanted.iter().enumerate() {
@@ -172,7 +174,8 @@ impl Differ {
             patch.selection = Some(view.selection.clone());
             self.selection = view.selection.clone();
         }
-        let changed = !patch.paints.is_empty()
+        let changed = moved
+            || !patch.paints.is_empty()
             || patch.shift.is_some()
             || !patch.runs.is_empty()
             || patch.cursor != CursorPatch::Unchanged
