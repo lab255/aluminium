@@ -403,7 +403,11 @@ impl From<CellGrid> for View {
 
 /// Without `cell_grid`: a read-only scroll view with one monospaced label
 /// per line of the screen, in one colour.
-fn fallback(el: Box<Element>, core: &Rc<GridCore>, handle: &CellGridHandle) -> View {
+///
+/// The scroll view takes over what names the grid: its test id, label,
+/// help, tooltip and whether it is hidden, so a test or an assistive
+/// client finds it with the capability on or off.
+fn fallback(mut el: Box<Element>, core: &Rc<GridCore>, handle: &CellGridHandle) -> View {
     let lines = signal(Vec::<String>::new());
     core.set_fallback(lines);
     let rows = handle.size().rows;
@@ -420,6 +424,24 @@ fn fallback(el: Box<Element>, core: &Rc<GridCore>, handle: &CellGridHandle) -> V
         scroll.el_mut().style.flex_grow = 1.0;
     }
     // Bound so writers wake the UI, which fills the labels.
-    scroll.el_mut().interaction.focus_handle = el.interaction.focus_handle;
+    scroll.el_mut().interaction.focus_handle = el.interaction.focus_handle.take();
+    scroll.el_mut().interaction.hidden = el.interaction.hidden.take();
+    let names = [
+        Prop::AccessibilityIdentifier(String::new()),
+        Prop::AccessibilityLabel(String::new()),
+        Prop::AccessibilityHelp(String::new()),
+        Prop::AccessibilityHidden(false),
+        Prop::Tooltip(String::new()),
+    ]
+    .map(|p| std::mem::discriminant(&p));
+    let target = scroll.el_mut();
+    target.props.extend(
+        el.props
+            .drain(..)
+            .filter(|p| names.contains(&std::mem::discriminant(p))),
+    );
+    target
+        .dyn_props
+        .extend(el.dyn_props.drain(..).filter(|p| names.contains(&p.kind())));
     scroll.into()
 }

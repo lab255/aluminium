@@ -22,3 +22,19 @@
 # and WS-6E; what is left depends on the run's environment or the design.
 status-item: step 0 missing-hook click_status_item — GTK declares `status_items` only when a StatusNotifierWatcher with a registered host is on the session bus, checked at startup; the conformance run's session bus (dbus-run-session) has none, so the status item is left out and there is nothing to click. Natively tested against a fake watcher in aluminium-gtk's tests/native/tray.rs; the scenario needs a watcher in the run (owner WS-7)
 reopen: step 0 missing-hook simulate_reopen — GTK leaves `reopen` off by design: an Aluminium GTK app is not a unique-instance GApplication, so nothing reactivates a running one (owner WS-6)
+
+# The cell grid's scenarios and scenes (W6-D, WAVE6.md §6.9). GTK keeps
+# `cell_grid` off until W6-H (WS-6F), which implements the grid and the
+# `cells` and `cell_text` hooks and removes these lines.
+cells-type: step 0 missing-hook cells — GTK does not declare `cell_grid` until W6-H, so the grid is the core's read-only fallback (WAVE6.md §6.6): the driver has no `cells` hook to read its screen back (owner WS-6F)
+cells-keys: step 4 expectation — GTK does not declare `cell_grid` until W6-H, so the grid is the core's read-only fallback (WAVE6.md §6.6), which does not report keys, so Return, Escape and Tab never reach the program's log (owner WS-6F)
+cells-compose: step 1 refused — GTK does not declare `cell_grid` until W6-H, so the grid is the core's read-only fallback (WAVE6.md §6.6), a scroll view with no input method, so the driver refuses to compose in it (owner WS-6F)
+cells-select-copy: step 0 missing-hook cells — GTK does not declare `cell_grid` until W6-H, so the grid is the core's read-only fallback (WAVE6.md §6.6): the driver has no `cells` hook to read its screen back (owner WS-6F)
+cells-scroll-history: step 0 missing-hook cells — GTK does not declare `cell_grid` until W6-H, so the grid is the core's read-only fallback (WAVE6.md §6.6): the driver has no `cells` hook to read its screen back (owner WS-6F)
+cells-resize: step 1 expectation — GTK does not declare `cell_grid` until W6-H, so the grid is the core's read-only fallback (WAVE6.md §6.6), which shows the handle's rows and never measures a fitting size, so the program hears no resize (owner WS-6F)
+cells-paste: step 0 missing-hook cells — GTK does not declare `cell_grid` until W6-H, so the grid is the core's read-only fallback (WAVE6.md §6.6): the driver has no `cells` hook to read its screen back (owner WS-6F)
+cells-focus-escape: step 2 expectation — GTK does not declare `cell_grid` until W6-H, so the grid is the core's read-only fallback (WAVE6.md §6.6), a scroll view the platform does not put in the key view loop, so focusing it leaves the focus where it was (owner WS-6F)
+visual/gallery.terminal: step 1 missing-hook cells — GTK does not declare `cell_grid` until W6-H, so the grid is the core's read-only fallback (WAVE6.md §6.6): the scene reads the grid's last line back and the driver has no `cells` hook (owner WS-6F)
+visual/gallery.terminal-selection: step 1 missing-hook cells — GTK does not declare `cell_grid` until W6-H, so the grid is the core's read-only fallback (WAVE6.md §6.6): the scene reads the grid's last line back and the driver has no `cells` hook (owner WS-6F)
+visual/gallery.terminal-unfocused: step 1 missing-hook cells — GTK does not declare `cell_grid` until W6-H, so the grid is the core's read-only fallback (WAVE6.md §6.6): the scene reads the grid's last line back and the driver has no `cells` hook (owner WS-6F)
+visual/gallery.terminal-kit: step 1 missing-hook cells — GTK does not declare `cell_grid` until W6-H, so the grid is the core's read-only fallback (WAVE6.md §6.6): the scene reads the grid's last line back and the driver has no `cells` hook (owner WS-6F)

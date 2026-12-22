@@ -3471,11 +3471,14 @@ fn cells_type() -> Scenario {
     let s = expect_console(s, &["$"])
         .focus(Locator::test_id("console"))
         .type_text(Locator::test_id("console"), "ls")
-        .expect_shown("log text:ls")
+        .expect(Locator::test_id("log"), Expect::Text("log text:ls".into()))
         .wait(FRAME_WAIT);
     expect_console(s, &["$ ls"])
         .key(Key::Enter)
-        .expect_shown("log text:ls Enter")
+        .expect(
+            Locator::test_id("log"),
+            Expect::Text("log text:ls Enter".into()),
+        )
         .wait(FRAME_WAIT)
         .expect_cell_text(Locator::test_id("console"), "$ ls\n$")
 }
@@ -3495,17 +3498,32 @@ fn cells_keys() -> Scenario {
         .key(Key::Enter)
         .key(Key::Escape)
         .key(Key::Tab)
-        .expect_shown("log Enter Escape Tab")
-        .expect_shown("pressed ")
+        .expect(
+            Locator::test_id("log"),
+            Expect::Text("log Enter Escape Tab".into()),
+        )
+        .expect(Locator::test_id("pressed"), Expect::Text("pressed ".into()))
         .focus(Locator::test_id("passing"))
         .key_with(Key::Character('v'), special)
-        .expect_shown("log Enter Escape Tab")
-        .expect_shown("pressed V")
+        .expect(
+            Locator::test_id("log"),
+            Expect::Text("log Enter Escape Tab".into()),
+        )
+        .expect(
+            Locator::test_id("pressed"),
+            Expect::Text("pressed V".into()),
+        )
         .focus(Locator::test_id("viewer"))
         .key(Key::Enter)
-        .expect_shown("pressed VO")
+        .expect(
+            Locator::test_id("pressed"),
+            Expect::Text("pressed VO".into()),
+        )
         .key(Key::Escape)
-        .expect_shown("pressed VOC")
+        .expect(
+            Locator::test_id("pressed"),
+            Expect::Text("pressed VOC".into()),
+        )
 }
 
 /// The input method: marked text reaches the program only when committed,
@@ -3514,22 +3532,29 @@ fn cells_compose() -> Scenario {
     let s = Scenario::new("cells-compose", || cells_window(|g| g))
         .focus(Locator::test_id("console"))
         .compose(Locator::test_id("console"), "にほ")
-        .expect_shown("log")
+        .expect(Locator::test_id("log"), Expect::Text("log".into()))
         .wait(FRAME_WAIT);
     let s = expect_console(s, &["$"])
         .commit_composition(Locator::test_id("console"), "日本")
-        .expect_shown("log text:日本")
+        .expect(
+            Locator::test_id("log"),
+            Expect::Text("log text:日本".into()),
+        )
         .wait(FRAME_WAIT);
     expect_console(s, &["$ 日本"])
         .compose(Locator::test_id("console"), "ご")
         .cancel_composition(Locator::test_id("console"))
-        .expect_shown("log text:日本")
+        .expect(
+            Locator::test_id("log"),
+            Expect::Text("log text:日本".into()),
+        )
 }
 
 /// Select All and Copy from the context menu put the grid's text, without
 /// trailing blanks, on the clipboard.
 fn cells_select_copy() -> Scenario {
-    Scenario::new("cells-select-copy", || cells_window(|g| g))
+    let s = Scenario::new("cells-select-copy", || cells_window(|g| g));
+    expect_console(s, &["$"])
         .focus(Locator::test_id("console"))
         .type_text(Locator::test_id("console"), "echo hi")
         .wait(FRAME_WAIT)
@@ -3545,8 +3570,8 @@ fn cells_select_copy() -> Scenario {
 /// Output scrolls into the history; Shift-Page Up shows it and Shift-End
 /// comes back, the program hearing neither.
 fn cells_scroll_history() -> Scenario {
-    let mut s = Scenario::new("cells-scroll-history", || cells_window(|g| g))
-        .focus(Locator::test_id("console"));
+    let s = Scenario::new("cells-scroll-history", || cells_window(|g| g));
+    let mut s = expect_console(s, &["$"]).focus(Locator::test_id("console"));
     for n in 0..8 {
         s = s
             .type_text(Locator::test_id("console"), &format!("{n}"))
@@ -3561,9 +3586,13 @@ fn cells_scroll_history() -> Scenario {
     let s = expect_console(s, &["$ 0", "$ 1", "$ 2", "$ 3", "$ 4", "$ 5", "$ 6"])
         .key_with(Key::End, Modifiers::SHIFT)
         .wait(FRAME_WAIT);
-    expect_console(s, &end).expect_shown(
-        "log text:0 Enter text:1 Enter text:2 Enter text:3 Enter text:4 Enter text:5 Enter \
-         text:6 Enter text:7 Enter",
+    expect_console(s, &end).expect(
+        Locator::test_id("log"),
+        Expect::Text(
+            "log text:0 Enter text:1 Enter text:2 Enter text:3 Enter text:4 Enter text:5 \
+             Enter text:6 Enter text:7 Enter"
+                .into(),
+        ),
     )
 }
 
@@ -3587,7 +3616,8 @@ fn cells_resize() -> Scenario {
 /// Paste from the context menu: the clipboard's text reaches the program
 /// once, as a paste.
 fn cells_paste() -> Scenario {
-    Scenario::new("cells-paste", || cells_window(|g| g))
+    let s = Scenario::new("cells-paste", || cells_window(|g| g));
+    expect_console(s, &["$"])
         .focus(Locator::test_id("console"))
         .type_text(Locator::test_id("console"), "abc")
         .wait(FRAME_WAIT)
@@ -3600,7 +3630,10 @@ fn cells_paste() -> Scenario {
         .respond_to_next_context_menu(Some(&["Paste"]))
         .secondary_click(Locator::test_id("console"), 20.0, 10.0)
         .wait(FRAME_WAIT)
-        .expect_shown("log text:abc paste:$ abc")
+        .expect(
+            Locator::test_id("log"),
+            Expect::Text("log text:abc paste:$ abc".into()),
+        )
 }
 
 /// Ctrl-Tab leaves the grid (Tab is the program's), and Ctrl-Shift-Tab
@@ -3615,7 +3648,7 @@ fn cells_focus_escape() -> Scenario {
         .expect_focused(Locator::test_id("passing"), true)
         .key_with(Key::Tab, Modifiers::CONTROL | Modifiers::SHIFT)
         .expect_focused(Locator::test_id("console"), true)
-        .expect_shown("log Tab")
+        .expect(Locator::test_id("log"), Expect::Text("log Tab".into()))
 }
 
 #[cfg(test)]

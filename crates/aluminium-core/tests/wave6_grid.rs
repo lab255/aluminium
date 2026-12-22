@@ -1067,3 +1067,36 @@ fn without_the_capability_a_grid_is_monospaced_labels_in_a_scroll_view() {
     assert!(ui.widgets.values().all(|w| w.kind != WidgetKind::CellGrid));
     ui.only(WidgetKind::Scroll);
 }
+
+/// What names the grid names its fallback: a test, or an assistive client,
+/// finds it whether the capability is on or not.
+#[test]
+fn the_fallback_keeps_the_grids_test_id_label_and_tooltip() {
+    let mut caps = aluminium_core::headless::headless_capabilities();
+    caps.cell_grid = false;
+    let handle = CellGridHandle::new();
+    let label = signal("Build log".to_string());
+    let mut ui = {
+        let handle = handle.clone();
+        HeadlessUi::with_capabilities(
+            App::new().window(Window::new("t", move || {
+                CellGrid::new(&handle)
+                    .label(label)
+                    .tooltip("The last build")
+                    .test_id("log")
+                    .into()
+            })),
+            caps,
+        )
+    };
+    ui.flush();
+    let scroll = ui.only(WidgetKind::Scroll);
+    assert_eq!(ui.find_by_test_id("log"), Some(scroll));
+    let w = &ui.widgets[&scroll];
+    assert_eq!(w.a11y_label.as_deref(), Some("Build log"));
+    assert_eq!(w.tooltip.as_deref(), Some("The last build"));
+    // A reactive label stays reactive.
+    label.set("Test log".into());
+    ui.flush();
+    assert_eq!(ui.widgets[&scroll].a11y_label.as_deref(), Some("Test log"));
+}
