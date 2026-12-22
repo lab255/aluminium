@@ -94,3 +94,36 @@ fn a_grid_whose_window_closed_is_freed_with_its_handle() {
         "the grid outlived its window and handle"
     );
 }
+
+/// What was typed is kept to tell an echo from output that is read out:
+/// with announcements off, not at all; on, for no longer than an echo.
+#[test]
+fn typed_text_is_kept_only_while_announcements_need_it() {
+    use crate::headless::HeadlessUi;
+    use crate::prelude::*;
+    use crate::protocol::WidgetKind;
+    for announce in [Announce::Off, Announce::Output] {
+        let handle = CellGridHandle::new();
+        let h = handle.clone();
+        let mut ui = HeadlessUi::new(App::new().window(Window::new("t", move || {
+            CellGrid::new(&h).announce(announce).on_input(|_| {}).into()
+        })));
+        let id = ui.only(WidgetKind::CellGrid);
+        for _ in 0..64 {
+            ui.type_cells(id, "x");
+        }
+        let kept = handle.0.st.borrow().typed.len();
+        match announce {
+            Announce::Off => assert_eq!(kept, 0),
+            _ => assert_eq!(kept, 64),
+        }
+        if announce == Announce::Output {
+            // Older than an echo: dropped by the next keystroke.
+            for (at, _) in handle.0.st.borrow_mut().typed.iter_mut() {
+                *at -= ECHO * 2;
+            }
+            ui.type_cells(id, "y");
+            assert_eq!(handle.0.st.borrow().typed.len(), 1);
+        }
+    }
+}

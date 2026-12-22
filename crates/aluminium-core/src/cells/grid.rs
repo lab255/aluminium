@@ -1433,11 +1433,16 @@ impl WidgetOwner for GridCore {
         match event {
             Event::KeyDown { id, key, modifiers } => return self.key(id, key, modifiers),
             Event::CellText { text, .. } => {
-                if self.config.borrow().interactive() && !text.is_empty() {
-                    self.st
-                        .borrow_mut()
-                        .typed
-                        .push_back((Instant::now(), text.clone()));
+                let config = self.config.borrow();
+                if config.interactive() && !text.is_empty() {
+                    // Kept only to tell an echo from output that is read
+                    // out; not kept when nothing is, and never for long.
+                    if config.options.announce == Announce::Output {
+                        let mut st = self.st.borrow_mut();
+                        expire_typed(&mut st.typed);
+                        st.typed.push_back((Instant::now(), text.clone()));
+                    }
+                    drop(config);
                     self.input_scrolls();
                     self.send_input(CellInput::Text(text));
                 }
