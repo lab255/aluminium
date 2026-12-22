@@ -154,8 +154,11 @@ pub enum ListSizing {
     /// As tall as its rows, without scrolling: a short list in a page or a
     /// sidebar section, which an enclosing scroll view scrolls.
     FitContent,
-    /// As tall as its rows up to this many rows (at the row height), then
-    /// scroll.
+    /// As tall as its first this-many rows, then scroll. Each row counts
+    /// at its own height: a row with a subtitle or more title lines is
+    /// taller than the platform's row height. A list with fewer rows is as
+    /// tall as they are (an empty one keeps room for one row), and a change
+    /// to one of the first rows resizes the list.
     MaxVisibleRows(u16),
 }
 
