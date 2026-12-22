@@ -110,7 +110,15 @@ impl Selection {
         };
         match self.mode {
             SelectMode::Character => {
-                b.1 = b.1.saturating_add(1);
+                // Whole clusters: either half of a wide character takes
+                // both cells.
+                if let Some(line) = text.text_line(a.0) {
+                    a.1 = line.cluster_start(a.1);
+                }
+                b.1 = match text.text_line(b.0) {
+                    Some(line) => line.cluster_end(b.1),
+                    None => b.1.saturating_add(1),
+                };
             }
             SelectMode::Word => {
                 a = word_start(text, a, separators);
@@ -309,7 +317,8 @@ fn word_bounds(line: Option<&TextLine>, column: u16, separators: &str) -> (u16, 
     }
     let k = class(chars[index], separators);
     if k == 1 {
-        return (line.column_of(index), line.column_of(index + 1), Some(k));
+        let (first, end) = line.cluster_range(index, index + 1);
+        return (line.column_of(first), line.column_of(end), Some(k));
     }
     let mut first = index;
     while first > 0 && class(chars[first - 1], separators) == k {
@@ -319,6 +328,8 @@ fn word_bounds(line: Option<&TextLine>, column: u16, separators: &str) -> (u16, 
     while end < chars.len() && class(chars[end], separators) == k {
         end += 1;
     }
+    // A combining mark goes with its base, whatever its class.
+    let (first, end) = line.cluster_range(first, end);
     (line.column_of(first), line.column_of(end), Some(k))
 }
 
@@ -458,6 +469,53 @@ mod tests {
         assert_eq!(w(1, 4), "界");
         // Past it, nothing.
         assert_eq!(w(0, 2), "");
+    }
+
+    /// A wide character, with or without a combining mark after it, is
+    /// one cluster two cells wide wherever it is on the line: either half
+    /// selects it, a character selection that reaches either half takes
+    /// it whole, and the span the backend draws covers both cells (Astra
+    /// r3 #4).
+    #[test]
+    fn a_wide_cluster_is_selected_and_drawn_whole() {
+        let t = text(&["界", "界\u{301}", "ab 界\u{301}", "界\u{301} x"], &[]);
+        let word = |line, column| Selection::new((line, column), (line, column), SelectMode::Word);
+        let chars = |line, a, b| Selection::new((line, a), (line, b), SelectMode::Character);
+        // (line, column clicked, the cluster, its first column)
+        for (line, at, cluster, first) in [
+            (0, 0, "界", 0),
+            (0, 1, "界", 0),
+            (1, 0, "界\u{301}", 0),
+            (1, 1, "界\u{301}", 0),
+            (2, 3, "界\u{301}", 3),
+            (2, 4, "界\u{301}", 3),
+            (3, 1, "界\u{301}", 0),
+        ] {
+            let case = format!("line {line}, column {at}");
+            let w = word(line, at);
+            assert_eq!(
+                w.copy_text(&t, WORD_SEPARATORS, 12),
+                cluster,
+                "word, {case}"
+            );
+            assert_eq!(
+                w.columns_on(line, &t, WORD_SEPARATORS, 12),
+                Some((first, first + 2)),
+                "word, {case}"
+            );
+            // A character selection of either half alone.
+            let c = chars(line, at, at);
+            assert_eq!(
+                c.copy_text(&t, WORD_SEPARATORS, 12),
+                cluster,
+                "chars, {case}"
+            );
+            assert_eq!(
+                c.spans(&t, WORD_SEPARATORS, line, 1, 12),
+                [CellSpan::new(0, first, 2)],
+                "chars, {case}"
+            );
+        }
     }
 
     #[test]

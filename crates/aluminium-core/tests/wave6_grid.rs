@@ -1866,3 +1866,27 @@ fn writes_on_both_sides_of_a_selection_keep_it() {
     assert_eq!(g.rows()[0], "X word Y");
     assert_eq!(g.handle.selected_text().as_deref(), Some("word"));
 }
+
+/// Astra r3 #4 through the grid: a double click on the right half of a
+/// wide character ending a line selects it, alone or with a combining
+/// mark, and the backend is sent a span of both its cells.
+#[test]
+fn a_double_click_on_a_line_ending_wide_cluster_selects_both_cells() {
+    for cluster in ["界", "界\u{301}"] {
+        let mut g = G::new(|grid| grid);
+        g.write(|f| {
+            f.put(1, 0, cluster, CellStyle::new());
+        });
+        g.drag((1, 1), (1, 1), Modifiers::NONE, 2);
+        assert_eq!(
+            g.handle.selected_text().as_deref(),
+            Some(cluster),
+            "{cluster:?}"
+        );
+        assert_eq!(
+            g.viewport().selection,
+            [CellSpan::new(1, 0, 2)],
+            "{cluster:?}"
+        );
+    }
+}

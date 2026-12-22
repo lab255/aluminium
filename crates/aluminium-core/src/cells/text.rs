@@ -91,16 +91,19 @@ impl TextLine {
     }
 
     /// The column character `index` starts in (past the end: as if every
-    /// later cell were one blank).
+    /// cell after the last cluster were one blank).
     pub fn column_of(&self, index: usize) -> u16 {
+        let chars = self.chars();
+        if index >= chars {
+            // After the last cluster, however wide it is.
+            let end = match chars {
+                0 => 0,
+                n => self.column_of(n - 1) + self.width_at(n - 1),
+            };
+            return end + (index - chars) as u16;
+        }
         match &self.columns {
-            Some(c) => match c.get(index) {
-                Some(col) => *col,
-                None => {
-                    let end = c.last().map_or(0, |l| l + 1);
-                    end + (index - c.len()) as u16
-                }
-            },
+            Some(c) => c[index],
             None => index as u16,
         }
     }
@@ -118,48 +121,83 @@ impl TextLine {
     /// of a wide character, the wide character's (the first of its
     /// cluster). As [`index_of`](Self::index_of) otherwise.
     pub fn index_at(&self, column: u16) -> usize {
-        let Some(c) = &self.columns else {
-            // Without a map only the last character can be wide (one
-            // before it would shift the rest): its right half is the
-            // column just past the characters.
-            let chars = self.chars();
-            let last_is_wide = self
-                .text
-                .chars()
-                .last()
-                .is_some_and(|ch| unicode_width::UnicodeWidthChar::width(ch) == Some(2));
-            if column as usize == chars && chars > 0 && last_is_wide {
-                return chars - 1;
-            }
-            return self.index_of(column);
-        };
-        let i = c.partition_point(|col| *col < column);
-        if i > 0 && c.get(i).is_none_or(|col| *col != column) {
-            let lead = c[i - 1];
-            if lead + 1 == column && self.is_wide(i - 1) {
-                return c.partition_point(|col| *col < lead);
+        let i = self.index_of(column);
+        if i > 0 && (i == self.chars() || self.column_of(i) != column) {
+            let lead = self.lead(i - 1);
+            if self.column_of(lead) + self.width_at(lead) > column {
+                return lead;
             }
         }
         i
     }
 
-    /// Whether the character at `index` starts a cell two columns wide.
-    fn is_wide(&self, index: usize) -> bool {
-        let Some(c) = &self.columns else {
-            return false;
-        };
-        let col = c[index];
-        // The next character that starts a new cell starts two columns on.
-        let next = c[index..].iter().find(|n| **n != col);
-        match next {
-            Some(n) => *n == col + 2,
-            // The last cell: by the character's own width.
-            None => self
-                .text
-                .chars()
-                .nth(index)
-                .is_some_and(|ch| unicode_width::UnicodeWidthChar::width(ch) == Some(2)),
+    /// The first character of the cluster character `index` is in (a
+    /// combining mark's base).
+    fn lead(&self, index: usize) -> usize {
+        match &self.columns {
+            Some(c) => c.partition_point(|col| *col < c[index]),
+            None => index,
         }
+    }
+
+    /// The cells the cluster of character `index` takes: 2 for a wide
+    /// one. Read from the next cluster's column, or for the last one from
+    /// its first character (a combining mark after it has no width).
+    fn width_at(&self, index: usize) -> u16 {
+        let lead = self.lead(index);
+        if let Some(c) = &self.columns {
+            let col = c[lead];
+            if let Some(next) = c[lead..].iter().find(|n| **n != col) {
+                return (next - col).min(2);
+            }
+        }
+        let wide = self
+            .text
+            .chars()
+            .nth(lead)
+            .is_some_and(|ch| unicode_width::UnicodeWidthChar::width(ch) == Some(2));
+        if wide {
+            2
+        } else {
+            1
+        }
+    }
+
+    /// The column the cluster drawn in `column` starts in (`column` past
+    /// the text).
+    pub fn cluster_start(&self, column: u16) -> u16 {
+        let i = self.index_at(column);
+        if i < self.chars() && self.column_of(i) <= column {
+            self.column_of(i)
+        } else {
+            column
+        }
+    }
+
+    /// The column after the cluster drawn in `column` (`column + 1` past
+    /// the text).
+    pub fn cluster_end(&self, column: u16) -> u16 {
+        let i = self.index_at(column);
+        if i < self.chars() && self.column_of(i) <= column {
+            self.column_of(i) + self.width_at(i)
+        } else {
+            column + 1
+        }
+    }
+
+    /// The characters from `first` and before `end`, widened to whole
+    /// clusters: a combining mark goes with its base.
+    pub fn cluster_range(&self, first: usize, end: usize) -> (usize, usize) {
+        let first = if first < self.chars() {
+            self.lead(first)
+        } else {
+            first
+        };
+        let mut end = end;
+        while end > 0 && end < self.chars() && self.lead(end) < end {
+            end += 1;
+        }
+        (first, end)
     }
 
     /// The text drawn in a row `columns` wide: the characters that start
