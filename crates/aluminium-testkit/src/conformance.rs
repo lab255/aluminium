@@ -3356,8 +3356,7 @@ fn cells_window(console: impl Fn(CellGrid) -> CellGrid + Clone + 'static) -> App
             let pressed = signal(String::new());
             let size = signal(String::new());
             let widest = signal(None::<u16>);
-            // The console has six rows; the other two need only two, which
-            // keeps the window short enough for a CI runner's screen.
+            // The console has six rows; the other two need only two.
             let grid = |handle: &CellGridHandle, id: &str, rows: u16| {
                 CellGrid::new(handle)
                     .label(id)
@@ -3433,7 +3432,8 @@ fn cells_window(console: impl Fn(CellGrid) -> CellGrid + Clone + 'static) -> App
                 )
                 .into()
         })
-        .size(520.0, 720.0),
+        // Under 600 points: CI's macOS runner caps a taller window.
+        .size(520.0, 560.0),
     )
 }
 
