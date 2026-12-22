@@ -1007,14 +1007,19 @@ impl Screen {
     /// (they never go below 0, and never down).
     pub fn replace_history(&mut self, lines: Vec<CellLine>) {
         let screen = self.screen_line();
-        self.compact_if_grown();
         self.history.clear();
         let keep = lines.len().min(self.cap);
         let skip = lines.len() - keep;
         for cell_line in lines.into_iter().skip(skip) {
+            // As the lines come: the old history's styles are unused now.
+            self.compact_if_grown();
             let mut line = Line::blank(self.columns);
             let mut column = 0u16;
             for (text, style) in &cell_line.runs {
+                // What is cut takes no style.
+                if column >= self.columns {
+                    break;
+                }
                 let id = self.styles.id(style);
                 column = write_line(&mut line, self.columns, column, text, id);
             }
@@ -1470,5 +1475,50 @@ mod tests {
         assert_eq!(s.history_len(), 3);
         assert_eq!(s.line(s.first_line()).unwrap().text(), "b");
         assert_eq!(s.line(s.screen_line() - 1).unwrap().text(), "d");
+    }
+
+    /// Runs past the grid's width are cut, so their styles must not stay
+    /// in the table (Astra r2 #8); styles the kept text uses compact as
+    /// the lines come, not only before them.
+    #[test]
+    fn replace_history_keeps_no_styles_for_what_it_cuts() {
+        let style = |n: u32| {
+            CellStyle::new().foreground(CellColor::Rgba(crate::protocol::Rgba::rgb(
+                (n % 256) as u8,
+                (n / 256 % 256) as u8,
+                (n / 65536) as u8,
+            )))
+        };
+        let mut n = 0;
+        let mut next = || {
+            n += 1;
+            style(n)
+        };
+        let mut s = Screen::new(8, 1, 10_000);
+        // 768 lines of 96 runs: the first fills the 8 columns.
+        let lines: Vec<CellLine> = (0..768)
+            .map(|_| {
+                let mut runs = vec![("abcdefgh".to_string(), CellStyle::new())];
+                runs.extend((0..95).map(|_| ("x".to_string(), next())));
+                CellLine::new(runs, false)
+            })
+            .collect();
+        s.replace_history(lines);
+        assert_eq!(s.history_len(), 768);
+        assert!(s.styles.len() <= 2, "{} styles", s.styles.len());
+        // A history of 1,000 lines in their own styles, replaced by
+        // another: the first's styles are unused once it is gone, and
+        // the table does not keep both.
+        let mut s = Screen::new(8, 1, 10_000);
+        let mut history = |s: &mut Screen| {
+            let lines: Vec<CellLine> = (0..1000)
+                .map(|_| CellLine::new(vec![("a".to_string(), next())], false))
+                .collect();
+            s.replace_history(lines);
+        };
+        history(&mut s);
+        assert!(s.styles.len() > 1000);
+        history(&mut s);
+        assert!(s.styles.len() < 1500, "{} styles", s.styles.len());
     }
 }
