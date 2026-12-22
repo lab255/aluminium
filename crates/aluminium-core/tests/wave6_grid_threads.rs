@@ -122,10 +122,16 @@ fn four_writers_and_a_resizing_window_never_tear_a_line() {
     );
 }
 
-/// §6.7: a writer as fast as it can go on another thread. At most one
-/// `UpdateCells` a frame, never two frames in a row without one, a key
-/// press handled within two frames, and the frame number the writer puts
-/// in the corner changes at least 25 times a second.
+/// §6.7's fast writer, as far as a test can hold it: a writer as fast as
+/// it can go on another thread (whatever rate this build and machine give,
+/// printed; not the 20 million cells a second of §6.7, which a debug build
+/// on a loaded host is far from), and frames counted, not timed. Per
+/// frame it asserts what §6.7 gates: at most one `UpdateCells` a frame,
+/// never two frames in a row without one, a key press handled within two
+/// frames, and the frame number the writer puts in the corner changing in
+/// at least 25 of every 60 frames (25 times a second at 60 Hz). The
+/// wall-clock figures (the writer's rate, the corner's changes a second
+/// of real time) are printed for the PR, not asserted.
 #[test]
 fn a_fast_writer_gets_one_patch_a_frame_and_keys_still_get_through() {
     let handle = CellGridHandle::new();
@@ -219,13 +225,18 @@ fn a_fast_writer_gets_one_patch_a_frame_and_keys_still_get_through() {
     // The corner's frame number changes at least 25 times a second: at
     // 60 frames a second, in at least 25 of every 60 frames.
     let changes = corners.windows(2).filter(|w| w[0] != w[1]).count() as f64;
-    let per_second = changes * 60.0 / (frames - 1) as f64;
+    let per_60_frames = changes * 60.0 / (frames - 1) as f64;
     eprintln!(
-        "fast writer: {:.1} M cells/s over {elapsed:?}, {changes} corner changes in {frames} frames \
-         ({per_second:.1} a second at 60 Hz)",
-        rate / 1e6
+        "fast writer: {:.2} M cells/s of real time over {elapsed:?} ({:.1} corner changes a \
+         second of it); {changes} corner changes in {frames} frames ({per_60_frames:.1} in \
+         every 60)",
+        rate / 1e6,
+        changes / elapsed.as_secs_f64(),
     );
-    assert!(per_second >= 25.0, "{per_second:.1} changes a second");
+    assert!(
+        per_60_frames >= 25.0,
+        "{per_60_frames:.1} corner changes in every 60 frames"
+    );
 }
 
 /// Headless without timers: each pump comes from a wake.
