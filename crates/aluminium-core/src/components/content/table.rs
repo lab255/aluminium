@@ -733,7 +733,7 @@ struct Native<T: 'static, K: 'static> {
     row_scopes: RefCell<HashMap<crate::protocol::RowId, crate::reactive::Scope>>,
     /// Popovers anchored in hosted cells, by row, and whether each is
     /// still open: their rows are pinned (`Pin::Popover`) until they close.
-    popovers: RefCell<Vec<(crate::protocol::RowId, Rc<dyn Fn() -> bool>)>>,
+    popovers: RefCell<Vec<(crate::protocol::RowId, IsOpen)>>,
     /// Rows whose reads changed, and whether the info of rows not built
     /// did; `dirty_tick` runs the effect that rebuilds them.
     dirty: Rc<RefCell<(HashSet<crate::protocol::RowId>, bool)>>,
@@ -2055,6 +2055,9 @@ impl<K: 'static> TableProps<K> {
 }
 
 type RowInfoFn<T> = Rc<dyn for<'a> Fn(&'a T) -> RowInfo<'a>>;
+
+/// Whether a popover is still open.
+type IsOpen = Rc<dyn Fn() -> bool>;
 
 /// A table: keyed rows of cells under column headers.
 ///

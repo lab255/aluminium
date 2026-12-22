@@ -2197,10 +2197,9 @@ fn the_composed_table_shows_hosted_controls_and_follows_activation() {
 #[test]
 fn the_tree_lists_the_virtual_rows_and_a_sort_is_announced() {
     use crate::components::content::{SortOrder, TableStrings};
-    let strings = || {
-        let mut s = TableStrings::default();
-        s.sorted_descending = "{column}: Z to A".into();
-        s
+    let strings = || TableStrings {
+        sorted_descending: "{column}: Z to A".into(),
+        ..TableStrings::default()
     };
     let table = move |sort: Signal<Option<SortOrder>>| {
         Table::new(|| vms(100), |vm: &Vm| vm.id)
@@ -2457,8 +2456,10 @@ fn the_props_alone_decide_what_mounts() {
     let mut ui = run(macos(), 480.0, 400.0, move || {
         let items: Vec<TableItem<u32>> = (0..300)
             .map(|k| {
-                let mut cell = CellProps::default();
-                cell.text = format!("row {k}");
+                let cell = CellProps {
+                    text: format!("row {k}"),
+                    ..CellProps::default()
+                };
                 TableItem::new(k, vec![cell])
             })
             .collect();
