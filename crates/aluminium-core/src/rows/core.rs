@@ -1,0 +1,1068 @@
+//! The rows core of one list or table (`WAVE6.md` §2.1 and §3): a state
+//! machine that turns the app's edits and the backend's requests into the
+//! table's mutations.
+//!
+//! It knows the keys ([`RowKeys`]), the revision ([`EditLog`]), what the
+//! backend holds, the heights it was given, the rows that are pinned, the
+//! selection ([`SelectionModel`]) and, for rows nobody has built, whether
+//! each is enabled ([`RowSource::info`]). It never runs app code itself
+//! but through its [`RowSource`], and it never borrows the UI: the
+//! component that owns it applies its [`Out`]put in order and runs the
+//! app's callbacks once the core is released.
+
+use super::keys::RowKeys;
+use super::selection::{ActivationOutcome, EditLog, SelectionModel, SelectionOutcome};
+use super::{map_index, normalize, Mapped};
+use crate::protocol::*;
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::hash::Hash;
+
+/// How many rows asked for only by `RowWanted` stay built: the 33rd
+/// releases the oldest (`WAVE6.md` §3.6).
+pub const WANTED_KEPT: usize = 32;
+
+/// Rows kept built beyond the viewport, on each side.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[non_exhaustive]
+pub enum Overscan {
+    /// Half a viewport on each side, at least 4 rows.
+    #[default]
+    Automatic,
+    /// This many rows on each side.
+    Rows(u32),
+}
+
+impl Overscan {
+    /// The rows kept on each side of `visible` rows in view.
+    pub fn rows(self, visible: u32) -> u32 {
+        match self {
+            Overscan::Automatic => (visible / 2).max(4),
+            Overscan::Rows(n) => n,
+        }
+    }
+}
+
+/// What one row is, as its source builds it.
+#[derive(Clone, PartialEq, Debug)]
+pub struct RowContent {
+    pub cells: Vec<TableCell>,
+    pub height: f32,
+    pub enabled: bool,
+    pub label: String,
+    pub help: String,
+    pub identifier: String,
+}
+
+/// What the rows core knows of a row nobody has built (`RowInfo`).
+#[derive(Clone, PartialEq, Debug)]
+pub struct Info {
+    pub enabled: bool,
+    pub search: String,
+}
+
+/// Where the rows come from: the component's items and closures.
+pub trait RowSource {
+    /// Build row `index` (its whole content, its exact height).
+    fn build(&self, index: u32) -> RowContent;
+    /// Whether row `index` is enabled, and its search text, cheaply if the
+    /// app gave `row_info`.
+    fn info(&self, index: u32) -> Info;
+    /// The test identifier of row `index`.
+    fn identifier(&self, index: u32) -> String;
+    /// The columns whose cells in row `index` host a view.
+    fn hosted_columns(&self, _index: u32) -> Vec<ColumnId> {
+        Vec::new()
+    }
+}
+
+/// One step of the core's output, applied in order.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Out {
+    Mutation(Mutation),
+    /// Build the hosted content of `cell`, which is in row `index`: after
+    /// the row's `PutRows`, which comes before.
+    Mount { cell: CellKey, index: u32 },
+    /// End the hosted content of `cell`: before the release or edit that
+    /// ends its row, which comes after.
+    Unmount(CellKey),
+}
+
+/// What an event asks the component to do once the core is released.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Effects {
+    /// The selection changed: write the app's signal.
+    pub selection_changed: bool,
+    /// Activate these rows, in list order.
+    pub activate: Vec<u32>,
+    /// The user asked for this column's sort.
+    pub sort: Option<ColumnId>,
+    /// The user resized or moved a column.
+    pub columns_changed: bool,
+    /// The context menu is for the selection (or this row).
+    pub menu: bool,
+}
+
+/// Why a row stays built whatever is in view.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
+pub enum Pin {
+    /// The platform said so (`RowHeld`).
+    Platform,
+    /// A hosted widget has the focus.
+    Focus,
+    /// A hosted widget has marked text.
+    Marked,
+    /// A hosted widget holds the pointer.
+    Pointer,
+    /// A popover is anchored in the row.
+    Popover,
+}
+
+/// The rows core of one table.
+pub struct RowsCore<K> {
+    table: Option<WidgetId>,
+    keys: RowKeys<K>,
+    log: EditLog,
+    /// Every row the backend holds: id to index.
+    held: BTreeMap<RowId, u32>,
+    /// The content last put, by row.
+    sent: HashMap<RowId, TableRow>,
+    /// Heights measured, kept after release: the exceptions to the
+    /// estimate.
+    heights: HashMap<RowId, f32>,
+    pins: HashMap<RowId, Vec<Pin>>,
+    /// The rows in view the backend last reported (at the current
+    /// revision, shifted by edits since).
+    visible: Option<RowRange>,
+    /// Rows built because an accessibility client or a scroll asked:
+    /// newest last.
+    wanted: VecDeque<RowId>,
+    overscan: Overscan,
+    /// Build every row and release none (`BuildRows::All` on a table).
+    build_all: bool,
+    selection: SelectionModel,
+    /// Enabled bits of rows asked about: 0 unknown, 1 enabled, 2 disabled.
+    enabled: Vec<u8>,
+    /// The hosts of each held row's cells, and the next mount number.
+    hosts: HashMap<RowId, Vec<CellKey>>,
+    next_mount: u32,
+    /// Widgets hosted in rows, to the row: what pins their row.
+    hosted_widgets: HashMap<WidgetId, RowId>,
+    /// Whether Return would activate a row now (`TableActivates`), as
+    /// last sent.
+    activates: bool,
+    /// Whether the app has an activation handler.
+    can_activate: bool,
+    /// Counts for the gating tests.
+    pub stats: Stats,
+}
+
+/// What the core did, for the gating counts of `WAVE6.md` §3.8.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Stats {
+    /// Rows built (`RowSource::build` calls).
+    pub built: u64,
+    /// `RowSource::info` calls.
+    pub infos: u64,
+    pub put_rows: u64,
+    pub release_rows: u64,
+}
+
+fn range(first: u32, count: u32) -> RowRange {
+    RowRange::new(first, count).expect("a range within u32")
+}
+
+impl<K: Eq + Hash + Clone> RowsCore<K> {
+    pub fn new(selection: TableSelection, overscan: Overscan, build_all: bool) -> Self {
+        Self {
+            table: None,
+            keys: RowKeys::new(),
+            log: EditLog::new(),
+            held: BTreeMap::new(),
+            sent: HashMap::new(),
+            heights: HashMap::new(),
+            pins: HashMap::new(),
+            visible: None,
+            wanted: VecDeque::new(),
+            overscan,
+            build_all,
+            selection: SelectionModel::new(selection),
+            enabled: Vec::new(),
+            hosts: HashMap::new(),
+            next_mount: 0,
+            hosted_widgets: HashMap::new(),
+            activates: false,
+            can_activate: false,
+            stats: Stats::default(),
+        }
+    }
+
+    // ---- reading -------------------------------------------------------
+
+    pub fn table(&self) -> Option<WidgetId> {
+        self.table
+    }
+
+    pub fn len(&self) -> u32 {
+        self.keys.len() as u32
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.keys.is_empty()
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.log.revision()
+    }
+
+    pub fn keys(&self) -> &RowKeys<K> {
+        &self.keys
+    }
+
+    pub fn selection(&self) -> &SelectionModel {
+        &self.selection
+    }
+
+    pub fn visible(&self) -> Option<RowRange> {
+        self.visible
+    }
+
+    /// The rows the backend holds, in index order.
+    pub fn held(&self) -> Vec<u32> {
+        let mut v: Vec<u32> = self.held.values().copied().collect();
+        v.sort_unstable();
+        v
+    }
+
+    pub fn is_held(&self, id: RowId) -> bool {
+        self.held.contains_key(&id)
+    }
+
+    pub fn pinned(&self, id: RowId) -> bool {
+        self.pins.get(&id).is_some_and(|p| !p.is_empty())
+    }
+
+    /// Where `id` is now.
+    pub fn index_of_id(&self, id: RowId) -> Option<u32> {
+        self.held
+            .get(&id)
+            .copied()
+            .or_else(|| self.keys.position(id))
+    }
+
+    /// Whether row `index` is enabled, asking the source only once.
+    pub fn is_enabled(&mut self, index: u32, source: &dyn RowSource) -> bool {
+        let i = index as usize;
+        if self.enabled.len() < self.keys.len() {
+            self.enabled.resize(self.keys.len(), 0);
+        }
+        match self.enabled.get(i).copied() {
+            Some(1) => true,
+            Some(2) => false,
+            Some(_) => {
+                self.stats.infos += 1;
+                let on = source.info(index).enabled;
+                self.enabled[i] = if on { 1 } else { 2 };
+                on
+            }
+            None => false,
+        }
+    }
+
+    /// Forget what is known of every row's enabled state (the items ran
+    /// again, a signal the info read changed).
+    pub fn forget_info(&mut self) {
+        self.enabled.iter_mut().for_each(|b| *b = 0);
+    }
+
+    /// Forget what is known of row `index` (a store changed it).
+    pub fn forget_info_of(&mut self, index: u32) {
+        if let Some(b) = self.enabled.get_mut(index as usize) {
+            *b = 0;
+        }
+    }
+
+    pub fn set_can_activate(&mut self, can: bool) {
+        self.can_activate = can;
+    }
+
+    pub fn set_overscan(&mut self, overscan: Overscan) {
+        self.overscan = overscan;
+    }
+
+    // ---- mounting --------------------------------------------------------
+
+    /// The table is mounted as `table` with the keys `keys`: the first
+    /// edit and, for `BuildRows::All`, every row.
+    pub fn mount(
+        &mut self,
+        table: WidgetId,
+        keys: Vec<K>,
+        source: &dyn RowSource,
+        out: &mut Vec<Out>,
+    ) {
+        self.table = Some(table);
+        if !keys.is_empty() {
+            let edits = self.keys.diff(keys, &|_| false);
+            for edit in edits {
+                self.record(edit, AnchorRule::KeepTop, out);
+            }
+        }
+        if self.build_all {
+            let all: Vec<u32> = (0..self.len()).collect();
+            self.put(&all, source, out);
+        }
+        self.sync_activates(source, out);
+    }
+
+    /// The table was remounted on a widget that a previous core drove:
+    /// carry on from its revision, with every row new to the backend.
+    pub fn take_over(&mut self, revision: u64) {
+        self.log.continue_from(revision);
+    }
+
+    fn id(&self) -> WidgetId {
+        self.table.expect("the rows core of a mounted table")
+    }
+
+    // ---- edits -------------------------------------------------------------
+
+    /// Record one edit made to the keys and tell the backend.
+    fn record(&mut self, edit: RowEdit, anchor: AnchorRule, out: &mut Vec<Out>) {
+        let Some(id) = self.table else {
+            let _ = self.log.record(edit);
+            return;
+        };
+        self.shift(&edit);
+        let revision = self.log.record(edit.clone());
+        out.push(Out::Mutation(Mutation::EditRows {
+            id,
+            revision,
+            edit,
+            anchor,
+        }));
+    }
+
+    /// Shift what the core keeps by position across `edit`. Before it is
+    /// recorded; `self.keys` is already the new order.
+    fn shift(&mut self, edit: &RowEdit) {
+        match edit {
+            RowEdit::Reset { held, .. } => {
+                let kept: HashMap<RowId, u32> = held.iter().copied().collect();
+                self.held.retain(|id, _| kept.contains_key(id));
+                for (id, index) in self.held.iter_mut() {
+                    *index = kept[id];
+                }
+                self.enabled = vec![0; self.keys.len()];
+                self.visible = self.visible.and_then(|v| {
+                    let count = (self.keys.len() as u32).saturating_sub(v.first).min(v.count);
+                    RowRange::new(v.first, count).filter(|r| r.count > 0)
+                });
+            }
+            _ => {
+                let mut removed = Vec::new();
+                for (id, index) in self.held.iter_mut() {
+                    match map_index(edit, *index) {
+                        Mapped::Index(i) => *index = i,
+                        _ => removed.push(*id),
+                    }
+                }
+                for id in removed {
+                    self.held.remove(&id);
+                    self.heights.remove(&id);
+                    self.sent.remove(&id);
+                }
+                match *edit {
+                    RowEdit::Splice {
+                        at,
+                        removed,
+                        inserted,
+                    } => {
+                        let (a, r) = (at as usize, removed as usize);
+                        let end = (a + r).min(self.enabled.len());
+                        if a <= self.enabled.len() {
+                            self.enabled
+                                .splice(a..end, std::iter::repeat_n(0, inserted as usize));
+                        }
+                    }
+                    RowEdit::Move { from, count, to } => {
+                        let (f, c) = (from as usize, count as usize);
+                        if f + c <= self.enabled.len() {
+                            let moved: Vec<u8> = self.enabled.drain(f..f + c).collect();
+                            let to = (to as usize).min(self.enabled.len());
+                            self.enabled.splice(to..to, moved);
+                        }
+                    }
+                    _ => {}
+                }
+                self.visible = self.visible.and_then(|v| {
+                    let mapped = super::map_ranges(edit, &[v])?;
+                    let first = mapped.first()?.first;
+                    let last = mapped.last()?;
+                    RowRange::new(first, last.first + last.count - first)
+                });
+            }
+        }
+        self.enabled.resize(self.keys.len(), 0);
+    }
+
+    /// The keys are now `new` (the items closure ran again): the diff's
+    /// edits, the changed content of every built row, the holes of the
+    /// range in view, and the selection.
+    pub fn set_keys(
+        &mut self,
+        new: Vec<K>,
+        anchor: impl Fn(&RowEdit) -> AnchorRule,
+        source: &dyn RowSource,
+        out: &mut Vec<Out>,
+    ) -> bool {
+        let selected = self.selected_ids();
+        let held: HashSet<RowId> = self.held.keys().copied().collect();
+        let gone: Vec<RowId> = {
+            let keep: HashSet<&K> = new.iter().collect();
+            self.held
+                .keys()
+                .copied()
+                .filter(|id| {
+                    let index = self.held[id];
+                    self.keys.key(index).is_none_or(|k| !keep.contains(k))
+                })
+                .collect()
+        };
+        // What the removed rows host goes before the edit that ends them.
+        self.end_rows(&gone, out);
+        let edits = self.keys.diff(new, &|id| held.contains(&id) && !gone.contains(&id));
+        let reset = edits.iter().any(|e| matches!(e, RowEdit::Reset { .. }));
+        for edit in edits {
+            let rule = anchor(&edit);
+            match &edit {
+                RowEdit::Reset { .. } => {}
+                _ => self.selection.apply_edit(&edit),
+            }
+            self.record(edit, rule, out);
+        }
+        self.forget_info();
+        let before = (self.selection.ranges().to_vec(), self.selection.lead());
+        if reset {
+            self.reselect(&selected.0, selected.1, source);
+        }
+        // Every built row again: the ones whose content differs are sent.
+        let built: Vec<u32> = self.held();
+        self.refresh(&built, source, out);
+        self.fill_visible(source, out);
+        let changed = reset || before != (self.selection.ranges().to_vec(), self.selection.lead());
+        if reset || changed {
+            self.push_selection(out);
+        }
+        self.sync_activates(source, out);
+        changed
+    }
+
+    /// A store's splice, move or reset of its keys (`RowStore`).
+    pub fn store_edit(
+        &mut self,
+        edit: StoreKeys<K>,
+        anchor: AnchorRule,
+        source: &dyn RowSource,
+        out: &mut Vec<Out>,
+    ) -> bool {
+        let before = (self.selection.ranges().to_vec(), self.selection.lead());
+        match edit {
+            StoreKeys::Splice { at, removed, keys } => {
+                let gone: Vec<RowId> = (at..at + removed)
+                    .filter_map(|i| self.keys.id(i))
+                    .filter(|id| self.held.contains_key(id))
+                    .collect();
+                self.end_rows(&gone, out);
+                let edit = self.keys.splice(at, removed, keys);
+                self.selection.apply_edit(&edit);
+                self.record(edit, anchor, out);
+            }
+            StoreKeys::Move { from, count, to } => {
+                let edit = self.keys.move_rows(from, count, to);
+                self.selection.apply_edit(&edit);
+                self.record(edit, anchor, out);
+            }
+            StoreKeys::All(keys) => {
+                return self.set_keys(keys, |_| anchor, source, out);
+            }
+        }
+        self.fill_visible(source, out);
+        let changed = before != (self.selection.ranges().to_vec(), self.selection.lead());
+        if changed {
+            self.push_selection(out);
+        }
+        self.sync_activates(source, out);
+        changed
+    }
+
+    /// Row `index` has new content with the same key: one `PutRows` with
+    /// that row if it is built, else nothing.
+    pub fn changed(&mut self, index: u32, source: &dyn RowSource, out: &mut Vec<Out>) {
+        self.forget_info_of(index);
+        let Some(id) = self.keys.id(index) else {
+            return;
+        };
+        if self.held.contains_key(&id) {
+            self.refresh(&[index], source, out);
+        }
+        self.sync_activates(source, out);
+    }
+
+    /// Rebuild `rows` (built rows) and send those whose content differs.
+    fn refresh(&mut self, rows: &[u32], source: &dyn RowSource, out: &mut Vec<Out>) {
+        let mut put = Vec::new();
+        for &index in rows {
+            let Some(id) = self.keys.id(index) else {
+                continue;
+            };
+            let row = self.make_row(index, id, source);
+            let same = self.sent.get(&id).is_some_and(|sent| {
+                let mut sent = sent.clone();
+                sent.index = index;
+                sent == row
+            });
+            if !same {
+                put.push(row);
+            }
+        }
+        if !put.is_empty() {
+            self.emit_put(put, source, out);
+        }
+    }
+
+    fn make_row(&mut self, index: u32, id: RowId, source: &dyn RowSource) -> TableRow {
+        self.stats.built += 1;
+        let content = source.build(index);
+        if let Some(b) = self.enabled.get_mut(index as usize) {
+            *b = if content.enabled { 1 } else { 2 };
+        }
+        let mut row = TableRow::new(id, index, content.height, content.cells);
+        row.enabled = content.enabled;
+        row.label = content.label;
+        row.help = content.help;
+        row.identifier = content.identifier;
+        row
+    }
+
+    /// Put `rows` (indexes); each one is then held.
+    fn put(&mut self, rows: &[u32], source: &dyn RowSource, out: &mut Vec<Out>) {
+        if rows.is_empty() {
+            return;
+        }
+        let made: Vec<TableRow> = rows
+            .iter()
+            .filter_map(|&i| Some((i, self.keys.id(i)?)))
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|(i, id)| self.make_row(i, id, source))
+            .collect();
+        self.emit_put(made, source, out);
+    }
+
+    fn emit_put(&mut self, rows: Vec<TableRow>, source: &dyn RowSource, out: &mut Vec<Out>) {
+        let id = self.id();
+        // A row whose hosted content is built anew: the old goes first.
+        let mut mounts = Vec::new();
+        for row in &rows {
+            let fresh = !self.held.contains_key(&row.id);
+            if !fresh && !self.pinned(row.id) {
+                let old = self.hosts.remove(&row.id).unwrap_or_default();
+                out.extend(old.into_iter().map(Out::Unmount));
+            }
+            self.held.insert(row.id, row.index);
+            self.heights.insert(row.id, row.height);
+            self.sent.insert(row.id, row.clone());
+            if !self.hosts.contains_key(&row.id) {
+                let columns = source.hosted_columns(row.index);
+                if !columns.is_empty() {
+                    self.next_mount += 1;
+                    let cells: Vec<CellKey> = columns
+                        .iter()
+                        .map(|c| CellKey::new(id, row.id, *c, self.next_mount))
+                        .collect();
+                    mounts.extend(cells.iter().map(|c| (*c, row.index)));
+                    self.hosts.insert(row.id, cells);
+                }
+            }
+        }
+        self.stats.put_rows += 1;
+        out.push(Out::Mutation(Mutation::PutRows { id, rows }));
+        out.extend(
+            mounts
+                .into_iter()
+                .map(|(cell, index)| Out::Mount { cell, index }),
+        );
+    }
+
+    /// End the hosted content of `rows` (before the edit or release that
+    /// ends them) and forget them as held.
+    fn end_rows(&mut self, rows: &[RowId], out: &mut Vec<Out>) {
+        for id in rows {
+            if let Some(cells) = self.hosts.remove(id) {
+                out.extend(cells.into_iter().map(Out::Unmount));
+            }
+            self.hosted_widgets.retain(|_, r| r != id);
+            self.pins.remove(id);
+            self.sent.remove(id);
+            self.wanted.retain(|w| w != id);
+        }
+    }
+
+    /// Release the held rows outside what is kept.
+    fn release_excess(&mut self, out: &mut Vec<Out>) {
+        if self.build_all {
+            return;
+        }
+        let keep = self.kept();
+        let excess: Vec<RowId> = self
+            .held
+            .iter()
+            .filter(|(id, index)| {
+                !keep.is_some_and(|(a, b)| **index >= a && **index < b)
+                    && !self.pinned(**id)
+                    && !self.wanted.contains(id)
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        if excess.is_empty() {
+            return;
+        }
+        self.end_rows(&excess, out);
+        for id in &excess {
+            self.held.remove(id);
+        }
+        self.stats.release_rows += 1;
+        out.push(Out::Mutation(Mutation::ReleaseRows {
+            id: self.id(),
+            rows: excess,
+        }));
+    }
+
+    /// The rows kept around the range in view: `first..end`.
+    fn kept(&self) -> Option<(u32, u32)> {
+        let v = self.visible?;
+        let over = self.overscan.rows(v.count);
+        Some((
+            v.first.saturating_sub(over),
+            (v.first + v.count).saturating_add(over).min(self.len()),
+        ))
+    }
+
+    /// Put what is missing of the rows kept around the range in view.
+    fn fill_visible(&mut self, source: &dyn RowSource, out: &mut Vec<Out>) {
+        let Some((first, end)) = self.kept() else {
+            return;
+        };
+        let missing: Vec<u32> = (first..end)
+            .filter(|i| self.keys.id(*i).is_some_and(|id| !self.held.contains_key(&id)))
+            .collect();
+        self.put(&missing, source, out);
+    }
+
+    // ---- selection ---------------------------------------------------------
+
+    /// The selected rows' ids and the lead's.
+    fn selected_ids(&self) -> (Vec<RowId>, Option<RowId>) {
+        let ids = self
+            .selection
+            .ranges()
+            .iter()
+            .flat_map(|r| r.first..r.first + r.count)
+            .filter_map(|i| self.keys.id(i))
+            .collect();
+        (ids, self.selection.lead().and_then(|l| self.keys.id(l)))
+    }
+
+    /// Select `ids` again where they are now (after a reset).
+    fn reselect(&mut self, ids: &[RowId], lead: Option<RowId>, source: &dyn RowSource) {
+        let ranges: Vec<RowRange> = ids
+            .iter()
+            .filter_map(|id| self.keys.position(*id))
+            .map(|i| range(i, 1))
+            .collect();
+        let lead = lead.and_then(|l| self.keys.position(l));
+        let mut model = std::mem::take(&mut self.selection);
+        model.set(normalize(ranges), lead, &mut |i| self.is_enabled(i, source));
+        self.selection = model;
+    }
+
+    /// The selected rows, as indexes in list order.
+    pub fn selected(&self) -> Vec<u32> {
+        self.selection
+            .ranges()
+            .iter()
+            .flat_map(|r| r.first..r.first + r.count)
+            .collect()
+    }
+
+    /// The app set the selection to `rows` (indexes), with `lead`.
+    pub fn select(
+        &mut self,
+        rows: Vec<RowRange>,
+        lead: Option<u32>,
+        source: &dyn RowSource,
+        out: &mut Vec<Out>,
+    ) {
+        let before = (self.selection.ranges().to_vec(), self.selection.lead());
+        let lead = lead.or(self.selection.lead());
+        let mut model = std::mem::take(&mut self.selection);
+        model.set(rows, lead, &mut |i| self.is_enabled(i, source));
+        self.selection = model;
+        if before != (self.selection.ranges().to_vec(), self.selection.lead()) {
+            self.push_selection(out);
+        }
+        self.sync_activates(source, out);
+    }
+
+    fn push_selection(&mut self, out: &mut Vec<Out>) {
+        if let Some(id) = self.table {
+            out.push(Out::Mutation(Mutation::SelectRows {
+                id,
+                ranges: self.selection.ranges().to_vec(),
+                lead: self.selection.lead(),
+            }));
+        }
+    }
+
+    /// Send `TableActivates` if it changed: there is a handler, and the
+    /// selection (or, in a table that does not select, the lead) holds an
+    /// enabled row.
+    fn sync_activates(&mut self, source: &dyn RowSource, out: &mut Vec<Out>) {
+        let Some(id) = self.table else {
+            return;
+        };
+        let now = self.can_activate
+            && match self.selection.mode() {
+                TableSelection::None => self
+                    .selection
+                    .lead()
+                    .filter(|l| *l < self.len())
+                    .is_some_and(|l| self.is_enabled(l, source)),
+                _ => {
+                    let ranges = self.selection.ranges().to_vec();
+                    // Disabled rows never stay selected: one range is
+                    // enough, but check its first row.
+                    ranges
+                        .first()
+                        .is_some_and(|r| self.is_enabled(r.first, source))
+                }
+            };
+        if now != self.activates {
+            self.activates = now;
+            out.push(Out::Mutation(Mutation::SetProp {
+                id,
+                prop: Prop::TableActivates(now),
+            }));
+        }
+    }
+
+    /// Whether `TableActivates` was last sent true.
+    pub fn activates(&self) -> bool {
+        self.activates
+    }
+
+    // ---- pins ----------------------------------------------------------------
+
+    /// Pin row `id` for `why`, or unpin it; unpinning may release it.
+    pub fn pin(&mut self, id: RowId, why: Pin, on: bool, out: &mut Vec<Out>) {
+        let pins = self.pins.entry(id).or_default();
+        if on {
+            if !pins.contains(&why) {
+                pins.push(why);
+            }
+            return;
+        }
+        pins.retain(|p| *p != why);
+        if pins.is_empty() {
+            self.pins.remove(&id);
+            self.release_excess(out);
+        }
+    }
+
+    /// Widget `widget` is hosted in row `row` (its events pin the row).
+    pub fn hosted_widget(&mut self, widget: WidgetId, row: RowId, on: bool) {
+        if on {
+            self.hosted_widgets.insert(widget, row);
+        } else {
+            self.hosted_widgets.remove(&widget);
+        }
+    }
+
+    pub fn row_of_widget(&self, widget: WidgetId) -> Option<RowId> {
+        self.hosted_widgets.get(&widget).copied()
+    }
+
+    // ---- events ----------------------------------------------------------------
+
+    /// Answer an event of the table (or of a widget hosted in it).
+    pub fn event(&mut self, event: &Event, source: &dyn RowSource, out: &mut Vec<Out>) -> Effects {
+        let mut fx = Effects::default();
+        let current = self.revision();
+        let Some(table) = self.table else {
+            return fx;
+        };
+        match event {
+            Event::RowsVisible { revision, rows, .. } => {
+                if *revision != current {
+                    return fx;
+                }
+                self.visible = Some(*rows).filter(|r| r.count > 0);
+                self.fill_visible(source, out);
+                self.release_excess(out);
+            }
+            Event::RowWanted {
+                revision, index, ..
+            } => {
+                if *revision != current || *index >= self.len() {
+                    return fx;
+                }
+                let id = self.keys.id(*index).expect("a row");
+                self.wanted.retain(|w| *w != id);
+                self.wanted.push_back(id);
+                if !self.held.contains_key(&id) {
+                    self.put(&[*index], source, out);
+                }
+                if self.wanted.len() > WANTED_KEPT {
+                    self.wanted.pop_front();
+                    self.release_excess(out);
+                }
+            }
+            Event::LocateRow { request, query, .. } => {
+                let row = self.locate(query, source);
+                out.push(Out::Mutation(Mutation::RowLocated {
+                    id: table,
+                    request: *request,
+                    revision: current,
+                    row,
+                }));
+            }
+            Event::RowSelectionChanged {
+                revision,
+                ranges,
+                lead,
+                ..
+            } => {
+                let keys = &self.keys;
+                let outcome = self
+                    .log
+                    .resolve_selection(*revision, ranges, *lead, |id| keys.position(id));
+                let before = (self.selection.ranges().to_vec(), self.selection.lead());
+                match outcome {
+                    SelectionOutcome::Mapped { ranges, lead } => {
+                        let mut model = std::mem::take(&mut self.selection);
+                        let differs =
+                            model.native(ranges, lead, &mut |i| self.is_enabled(i, source));
+                        self.selection = model;
+                        if differs || *revision != current {
+                            self.push_selection(out);
+                        }
+                    }
+                    SelectionOutcome::Rejected => self.push_selection(out),
+                }
+                fx.selection_changed =
+                    before != (self.selection.ranges().to_vec(), self.selection.lead());
+            }
+            Event::RowSelectIntent { intent, .. } => {
+                let count = self.len();
+                let mut model = std::mem::take(&mut self.selection);
+                let outcome = model.intent(*intent, count, &mut |i| self.is_enabled(i, source));
+                self.selection = model;
+                if outcome.changed {
+                    self.push_selection(out);
+                }
+                if let Some(index) = outcome.scroll_to {
+                    out.push(Out::Mutation(Mutation::ScrollToRow {
+                        id: table,
+                        index,
+                        align: RowAlign::Nearest,
+                    }));
+                }
+                fx.selection_changed = outcome.changed;
+            }
+            Event::RowsActivated {
+                revision, targets, ..
+            } => {
+                let keys = &self.keys;
+                if let ActivationOutcome::Rows(ranges) =
+                    self.log
+                        .resolve_activation(*revision, targets, |id| keys.position(id))
+                {
+                    let rows: Vec<u32> = ranges
+                        .iter()
+                        .flat_map(|r| r.first..r.first + r.count)
+                        .collect();
+                    fx.activate = rows
+                        .into_iter()
+                        .filter(|i| self.is_enabled(*i, source))
+                        .collect();
+                }
+            }
+            Event::RowMenuRequested { revision, row, .. } => {
+                // A context click on a row outside the selection selects it
+                // first; then the menu is for the selection.
+                if let Some(row) = row {
+                    let index = match row.id {
+                        Some(id) => self.keys.position(id),
+                        None => match self.log.map_index(*revision, row.index) {
+                            Mapped::Index(i) => Some(i),
+                            _ => None,
+                        },
+                    };
+                    if let Some(i) = index.filter(|i| !self.selection.contains(*i)) {
+                        if self.selection.mode() != TableSelection::None
+                            && self.is_enabled(i, source)
+                        {
+                            self.select(vec![range(i, 1)], Some(i), source, out);
+                            fx.selection_changed = true;
+                        }
+                    }
+                }
+                fx.menu = true;
+            }
+            Event::RowHeld { row, held, .. } => {
+                if self.keys.position(*row).is_some() {
+                    self.pin(*row, Pin::Platform, *held, out);
+                }
+            }
+            Event::TableTypeSelect { text, .. } => {
+                if let Some(i) = self.type_select(text, source) {
+                    self.select(vec![range(i, 1)], Some(i), source, out);
+                    out.push(Out::Mutation(Mutation::ScrollToRow {
+                        id: table,
+                        index: i,
+                        align: RowAlign::Nearest,
+                    }));
+                    fx.selection_changed = true;
+                }
+            }
+            Event::SortRequested { column, .. } => fx.sort = Some(*column),
+            Event::ColumnResized { .. } | Event::ColumnMoved { .. } => fx.columns_changed = true,
+            // What the hosted widgets report pins their rows.
+            Event::FocusChanged { id, focused } => {
+                if let Some(row) = self.row_of_widget(*id) {
+                    self.pin(row, Pin::Focus, *focused, out);
+                }
+            }
+            Event::TextEdited(edit) => {
+                if let Some(row) = self.row_of_widget(edit.id) {
+                    self.pin(row, Pin::Marked, edit.composing, out);
+                }
+            }
+            Event::Pointer(e) => {
+                if let Some(row) = self.row_of_widget(e.id) {
+                    match e.phase {
+                        PointerPhase::Down => self.pin(row, Pin::Pointer, true, out),
+                        PointerPhase::Up | PointerPhase::Cancel => {
+                            self.pin(row, Pin::Pointer, false, out)
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+        if fx.selection_changed {
+            self.sync_activates(source, out);
+        }
+        fx
+    }
+
+    /// `LocateRow`: an id, or the next row after `after` whose name or
+    /// identifier is the whole text.
+    pub fn locate(&mut self, query: &RowQuery, source: &dyn RowSource) -> Option<RowRef> {
+        let at = |i: u32, keys: &RowKeys<K>| RowRef::new(i, keys.id(i));
+        match query {
+            RowQuery::Id(id) => self.keys.position(*id).map(|i| RowRef::new(i, Some(*id))),
+            RowQuery::Name { text, after } => {
+                let start = after
+                    .and_then(|a| self.keys.position(a))
+                    .map_or(0, |i| i + 1);
+                (start..self.len())
+                    .find(|i| {
+                        self.stats.infos += 1;
+                        source.info(*i).search == *text
+                    })
+                    .map(|i| at(i, &self.keys))
+            }
+            RowQuery::Identifier { text, after } => {
+                let start = after
+                    .and_then(|a| self.keys.position(a))
+                    .map_or(0, |i| i + 1);
+                (start..self.len())
+                    .find(|i| source.identifier(*i) == *text)
+                    .map(|i| at(i, &self.keys))
+            }
+        }
+    }
+
+    /// The row type-to-select lands on: the first enabled row from the
+    /// lead (the lead itself while it still matches, so typing more
+    /// letters stays on it), wrapping around, whose search text starts
+    /// with `text`, ignoring case.
+    pub fn type_select(&mut self, text: &str, source: &dyn RowSource) -> Option<u32> {
+        let count = self.len();
+        if count == 0 || text.is_empty() {
+            return None;
+        }
+        let needle = text.to_lowercase();
+        let start = self.selection.lead().filter(|l| *l < count).unwrap_or(0);
+        (0..count)
+            .map(|k| (start + k) % count)
+            .find(|i| {
+                self.stats.infos += 1;
+                let info = source.info(*i);
+                info.enabled && info.search.to_lowercase().starts_with(&needle)
+            })
+    }
+
+    /// Forget every height (a font, scale or width change): one
+    /// `ForgetRowHeights`, then the held rows again with their heights.
+    pub fn forget_heights(&mut self, source: &dyn RowSource, out: &mut Vec<Out>) {
+        let Some(id) = self.table else {
+            return;
+        };
+        self.heights.clear();
+        out.push(Out::Mutation(Mutation::ForgetRowHeights { id }));
+        let rows = self.held();
+        self.sent.clear();
+        let made: Vec<TableRow> = rows
+            .iter()
+            .filter_map(|&i| Some((i, self.keys.id(i)?)))
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|(i, id)| self.make_row(i, id, source))
+            .collect();
+        if !made.is_empty() {
+            self.emit_put(made, source, out);
+        }
+    }
+
+    /// Scroll so row `index` shows, aligned as `align` says.
+    pub fn scroll_to(&self, index: u32, align: RowAlign, out: &mut Vec<Out>) {
+        if let Some(id) = self.table {
+            if index < self.len() {
+                out.push(Out::Mutation(Mutation::ScrollToRow { id, index, align }));
+            }
+        }
+    }
+
+    /// The table goes: every hosted cell ends.
+    pub fn unmount(&mut self, out: &mut Vec<Out>) {
+        let rows: Vec<RowId> = self.hosts.keys().copied().collect();
+        self.end_rows(&rows, out);
+        self.table = None;
+        self.held.clear();
+    }
+
+    /// The height last measured for `id`.
+    pub fn height_of(&self, id: RowId) -> Option<f32> {
+        self.heights.get(&id).copied()
+    }
+}
+
+/// A store's edit of the keys, for [`RowsCore::store_edit`].
+pub enum StoreKeys<K> {
+    Splice { at: u32, removed: u32, keys: Vec<K> },
+    Move { from: u32, count: u32, to: u32 },
+    All(Vec<K>),
+}

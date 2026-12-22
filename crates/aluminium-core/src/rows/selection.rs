@@ -161,6 +161,13 @@ impl EditLog {
         self.revision
     }
 
+    /// Carry on from `revision`, with no edit to map through: a table
+    /// mounted on a widget another rows core drove.
+    pub fn continue_from(&mut self, revision: u64) {
+        self.revision = revision;
+        self.edits.clear();
+    }
+
     /// Record one edit; returns the revision it made.
     pub fn record(&mut self, edit: RowEdit) -> u64 {
         self.revision += 1;
