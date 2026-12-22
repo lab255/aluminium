@@ -62,8 +62,9 @@ pub struct Info {
 
 /// Where the rows come from: the component's items and closures.
 pub trait RowSource {
-    /// Build row `index` (its whole content, its exact height).
-    fn build(&self, index: u32) -> RowContent;
+    /// Build row `index`, whose id is `id` (its whole content, its exact
+    /// height). A row built again replaces what was built for `id`.
+    fn build(&self, index: u32, id: RowId) -> RowContent;
     /// Whether row `index` is enabled, and its search text, cheaply if the
     /// app gave `row_info`.
     fn info(&self, index: u32) -> Info;
@@ -84,6 +85,9 @@ pub enum Out {
     /// End the hosted content of `cell`: before the release or edit that
     /// ends its row, which comes after.
     Unmount(CellKey),
+    /// These rows are no longer built (released or removed): what their
+    /// building made (a reactive scope) can go.
+    Released(Vec<RowId>),
 }
 
 /// What an event asks the component to do once the core is released.
@@ -626,6 +630,33 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
         selection_changed
     }
 
+    /// Something built rows `ids` read changed, or (`info`) something the
+    /// row info of rows not built read: build those rows again, sending the
+    /// ones that differ, and take rows that are disabled now out of the
+    /// selection. Returns whether the selection changed.
+    pub fn rows_changed(
+        &mut self,
+        ids: &[RowId],
+        info: bool,
+        source: &dyn RowSource,
+        out: &mut Vec<Out>,
+    ) -> bool {
+        if info {
+            self.forget_info();
+        }
+        let rows: Vec<u32> = ids
+            .iter()
+            .filter_map(|id| self.held.get(id).copied())
+            .collect();
+        self.refresh(&rows, source, out);
+        let pruned = self.prune_disabled(source);
+        if pruned {
+            self.push_selection(out);
+        }
+        self.sync_activates(source, out);
+        pruned
+    }
+
     /// Rebuild `rows` (built rows) and send those whose content differs.
     fn refresh(&mut self, rows: &[u32], source: &dyn RowSource, out: &mut Vec<Out>) {
         let mut put = Vec::new();
@@ -650,7 +681,7 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
 
     fn make_row(&mut self, index: u32, id: RowId, source: &dyn RowSource) -> TableRow {
         self.stats.built += 1;
-        let content = source.build(index);
+        let content = source.build(index, id);
         if let Some(b) = self.enabled.get_mut(index as usize) {
             *b = if content.enabled { 1 } else { 2 };
         }
@@ -818,6 +849,9 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
     /// End the hosted content of `rows` (before the edit or release that
     /// ends them) and forget them as held.
     fn end_rows(&mut self, rows: &[RowId], out: &mut Vec<Out>) {
+        if !rows.is_empty() {
+            out.push(Out::Released(rows.to_vec()));
+        }
         for id in rows {
             if let Some(cells) = self.hosts.remove(id) {
                 out.extend(cells.into_iter().map(Out::Unmount));
@@ -1300,7 +1334,14 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
 
     /// The table goes: every hosted cell ends.
     pub fn unmount(&mut self, out: &mut Vec<Out>) {
-        let rows: Vec<RowId> = self.hosts.keys().copied().collect();
+        let rows: Vec<RowId> = self
+            .held
+            .keys()
+            .chain(self.hosts.keys())
+            .copied()
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
         self.end_rows(&rows, out);
         self.table = None;
         self.held.clear();

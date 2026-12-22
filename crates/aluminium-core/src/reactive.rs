@@ -490,6 +490,49 @@ pub fn effect(f: impl FnMut() + 'static) {
     batch(|| run_effect(key));
 }
 
+/// Reads collected outside an effect's run: each [`Tracker::track`] call
+/// subscribes the tracker to what it reads, and the first change among them
+/// calls `on_change` (untracked) and forgets them all, until the next
+/// `track`. Owned by the current scope, as an effect is. For a source read
+/// on demand in pieces (a table's rows, built as they scroll into view).
+pub(crate) struct Tracker(EffectKey);
+
+/// A [`Tracker`] that calls `on_change` when something it tracked changes.
+pub(crate) fn tracker(mut on_change: impl FnMut() + 'static) -> Tracker {
+    let key = with_rt(|rt| {
+        let order = rt.next_order;
+        rt.next_order += 1;
+        let key = rt.effects.insert(EffectState {
+            // Runs only on a change: nothing is read here, so the tracker
+            // listens again only to what the next `track` reads.
+            f: Rc::new(RefCell::new(move || untrack(&mut on_change))),
+            deps: Vec::new(),
+            alive: true,
+            queued: false,
+            order,
+            generation: 0,
+            owner: rt.current_scope,
+        });
+        if let Some(scope) = rt.current_scope {
+            if let Some(state) = rt.scopes.get_mut(scope) {
+                state.effects.push(key);
+            }
+        }
+        key
+    });
+    Tracker(key)
+}
+
+impl Tracker {
+    /// Run `f`, subscribing the tracker to what it reads.
+    pub(crate) fn track<R>(&self, f: impl FnOnce() -> R) -> R {
+        let key = self.0;
+        let prev = with_rt(|rt| rt.observer.replace(key));
+        let _restore = Restore(move |rt: &mut Runtime| rt.observer = prev);
+        f()
+    }
+}
+
 /// Run `f` without dependency tracking (reads inside don't subscribe).
 pub fn untrack<R>(f: impl FnOnce() -> R) -> R {
     let prev = with_rt(|rt| rt.observer.take());

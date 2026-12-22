@@ -1950,3 +1950,79 @@ fn a_store_table_sorts_natively_and_composed() {
     let y = |title: &str| ui.absolute_frame(list::row_widget(&ui, title)).y;
     assert!(y("vm 2") < y("vm 1") && y("vm 1") < y("vm 0"));
 }
+
+/// A built row follows the signals its building read: its text, and
+/// whether it is enabled; and what a row closure creates (an effect) ends
+/// with the row.
+#[test]
+fn a_built_row_follows_its_signals_and_its_effects_end_with_it() {
+    use crate::components::content::RowInfo;
+    let title = signal("first".to_string());
+    let locked = signal(false);
+    let mut ui = run(macos(), 480.0, 400.0, move || {
+        Table::new(|| vms(1000), |vm: &Vm| vm.id)
+            .label("Machines")
+            .multi_selection(signal(Vec::new()))
+            .row_info(move |vm: &Vm| RowInfo::new(vm.name.clone()).enabled(!locked.get()))
+            .column(TableColumn::new("name", "Name", move |vm: &Vm| {
+                Cell::text(if vm.id == 0 {
+                    title.get()
+                } else {
+                    vm.name.clone()
+                })
+            }))
+            .into()
+    });
+    let table = the_table(&ui);
+    assert_eq!(names(&ui, table, 1), ["first"]);
+    title.set("second".into());
+    ui.flush();
+    assert_eq!(names(&ui, table, 1), ["second"]);
+    // Disabled by the info's signal: built rows and rows not built.
+    locked.set(true);
+    ui.flush();
+    assert!(!ui.table(table).row(1).unwrap().enabled);
+    ui.click_row(table, 1);
+    assert!(
+        ui.table(table).selection.is_empty(),
+        "a disabled row is not selected"
+    );
+    ui.select_intent(table, crate::protocol::SelectIntent::All);
+    assert!(ui.table(table).selection.is_empty(), "rows not built too");
+
+    // An effect in a visible list's row closure ends when the row goes.
+    let runs = Rc::new(std::cell::Cell::new(0));
+    let tick = signal(0);
+    let r = runs.clone();
+    let mut ui = run(macos(), 480.0, 400.0, move || {
+        let r = r.clone();
+        List::new(
+            || vms(1000),
+            |vm: &Vm| vm.id,
+            move |vm: &Vm| {
+                if vm.id == 0 {
+                    let r = r.clone();
+                    crate::reactive::effect(move || {
+                        tick.get();
+                        r.set(r.get() + 1);
+                    });
+                }
+                ListRow::new(vm.name.clone())
+            },
+        )
+        .label("Machines")
+        .build_rows(BuildRows::Visible)
+        .into()
+    });
+    let table = the_table(&ui);
+    let before = runs.get();
+    tick.set(1);
+    ui.flush();
+    assert_eq!(runs.get(), before + 1, "alive while the row is built");
+    ui.scroll_table_to(table, 900);
+    assert!(ui.table(table).row(0).is_none(), "row 0 released");
+    let after = runs.get();
+    tick.set(2);
+    ui.flush();
+    assert_eq!(runs.get(), after, "the released row's effect is gone");
+}

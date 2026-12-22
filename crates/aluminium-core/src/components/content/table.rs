@@ -28,7 +28,7 @@ use crate::view::{Element, ElementKind, Menu, View, ViewNode};
 use std::borrow::Cow;
 use std::cell::{Cell as StdCell, RefCell};
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 use std::ops::Range;
 use std::rc::{Rc, Weak};
@@ -713,6 +713,16 @@ struct Native<T: 'static, K: 'static> {
     /// and gap: where and how big hosted cells are.
     widths: RefCell<Vec<(ColumnId, f32)>>,
     rows_geometry: StdCell<(f32, f32)>,
+    /// Each built row's reactive scope: what its building made (effects
+    /// in a row closure) and the tracker of what it read. Disposed when
+    /// the row is built again or released.
+    row_scopes: RefCell<HashMap<crate::protocol::RowId, crate::reactive::Scope>>,
+    /// Rows whose reads changed, and whether the info of rows not built
+    /// did; `dirty_tick` runs the effect that rebuilds them.
+    dirty: Rc<RefCell<(HashSet<crate::protocol::RowId>, bool)>>,
+    dirty_tick: Signal<u64>,
+    /// What the info of rows not built read (`row_info`).
+    info_tracker: crate::reactive::Tracker,
 }
 
 impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
@@ -751,6 +761,14 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
                 Out::Unmount(cell) => {
                     self.flush(&mut batch);
                     self.unmount_cell(cell);
+                }
+                Out::Released(rows) => {
+                    let mut scopes = self.row_scopes.borrow_mut();
+                    let gone: Vec<_> = rows.iter().filter_map(|id| scopes.remove(id)).collect();
+                    drop(scopes);
+                    for scope in gone {
+                        crate::reactive::dispose_scope(scope);
+                    }
                 }
             }
         }
@@ -1130,6 +1148,27 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
         self.keys_of(&rows)
     }
 
+    /// Build again the rows whose reads changed.
+    fn rows_dirty(self: &Rc<Self>) {
+        let (ids, info) = {
+            let mut dirty = self.dirty.borrow_mut();
+            let ids: Vec<_> = dirty.0.drain().collect();
+            (ids, std::mem::take(&mut dirty.1))
+        };
+        if (ids.is_empty() && !info) || self.table().is_none() {
+            return;
+        }
+        let mut out = Vec::new();
+        let changed = self
+            .core
+            .borrow_mut()
+            .rows_changed(&ids, info, &**self, &mut out);
+        self.apply(out);
+        if changed {
+            self.write_selection();
+        }
+    }
+
     fn mounted(self: &Rc<Self>, taken_over: Option<crate::rows::core::Carried>) {
         let Some(table) = self.handle.widget() else {
             return;
@@ -1199,13 +1238,38 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
 }
 
 impl<T: 'static, K: Eq + Hash + Clone + 'static> RowSource for Native<T, K> {
-    fn build(&self, index: u32) -> RowContent {
+    fn build(&self, index: u32, id: crate::protocol::RowId) -> RowContent {
+        use crate::reactive::{create_scope, dispose_scope, run_in_scope, tracker};
         let metrics = self.metrics.get();
-        untrack(|| self.with_item(index, |t| (self.content)(t, &metrics))).expect("a row in range")
+        if let Some(old) = self.row_scopes.borrow_mut().remove(&id) {
+            dispose_scope(old);
+        }
+        // The row's own scope, under the table's, and a tracker of what
+        // its building reads: a change builds it again.
+        let (dirty, tick) = (self.dirty.clone(), self.dirty_tick);
+        let make = || {
+            create_scope(|| {
+                let reads = tracker(move || {
+                    dirty.borrow_mut().0.insert(id);
+                    tick.update(|t| *t += 1);
+                });
+                untrack(|| reads.track(|| self.with_item(index, |t| (self.content)(t, &metrics))))
+            })
+        };
+        let (scope, content) = match self.scope {
+            Some(table) if crate::reactive::scope_is_alive(table) => run_in_scope(table, make),
+            _ => make(),
+        };
+        self.row_scopes.borrow_mut().insert(id, scope);
+        content.expect("a row in range")
     }
 
     fn info(&self, index: u32) -> Info {
-        untrack(|| self.with_item(index, |t| (self.info)(t))).unwrap_or(Info {
+        untrack(|| {
+            self.info_tracker
+                .track(|| self.with_item(index, |t| (self.info)(t)))
+        })
+        .unwrap_or(Info {
             enabled: false,
             search: String::new(),
         })
@@ -1334,6 +1398,8 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
     };
     let inbox = store.as_ref().map(|s| s.subscribe(key.clone()));
     let handle = FocusHandle::new();
+    let dirty: Rc<RefCell<(HashSet<crate::protocol::RowId>, bool)>> = Rc::default();
+    let dirty_tick = signal(0u64);
     let native = Rc::new(Native {
         core: RefCell::new(core),
         items: RefCell::new(Rc::new(Vec::new())),
@@ -1364,6 +1430,16 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
         natural: StdCell::new(None),
         cells: RefCell::new(HashMap::new()),
         scope: crate::reactive::current_scope(),
+        row_scopes: RefCell::default(),
+        dirty: dirty.clone(),
+        dirty_tick,
+        info_tracker: {
+            let dirty = dirty.clone();
+            crate::reactive::tracker(move || {
+                dirty.borrow_mut().1 = true;
+                dirty_tick.update(|t| *t += 1);
+            })
+        },
         widths: RefCell::new(Vec::new()),
         rows_geometry: StdCell::new((0.0, 0.0)),
     });
@@ -1383,6 +1459,14 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
         effect(move || {
             let keys = native.read_keys(&items, &order, first.replace(false));
             untrack(|| native.items_changed(keys));
+        });
+    }
+    // Rows whose reads changed: built again (sent if they differ).
+    {
+        let native = native.clone();
+        effect(move || {
+            dirty_tick.get();
+            untrack(|| native.rows_dirty());
         });
     }
     // The app's selection.
