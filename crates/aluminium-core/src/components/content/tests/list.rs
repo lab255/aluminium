@@ -1373,7 +1373,7 @@ fn disabled_row(vm: &Vm) -> ListRow {
 
 /// Press and release the primary button on the row `title`, wherever the
 /// press lands.
-fn press(ui: &mut HeadlessUi, title: &str, modifiers: Modifiers) {
+pub(super) fn press(ui: &mut HeadlessUi, title: &str, modifiers: Modifiers) {
     let id = row_widget(ui, title);
     let f = ui.absolute_frame(id);
     let window = ui.window_of(id);

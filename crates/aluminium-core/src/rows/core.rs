@@ -1011,6 +1011,13 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
                     .resolve_selection(*revision, ranges, *lead, |id| keys.position(id));
                 let before = (self.selection.ranges().to_vec(), self.selection.lead());
                 match outcome {
+                    // A click on a disabled row takes nothing, as on the
+                    // composed list: the selection stays as it was.
+                    SelectionOutcome::Mapped { lead: Some(l), .. }
+                        if !self.is_enabled(l, source) =>
+                    {
+                        self.push_selection(out)
+                    }
                     SelectionOutcome::Mapped { ranges, lead } => {
                         let mut model = std::mem::take(&mut self.selection);
                         let differs =

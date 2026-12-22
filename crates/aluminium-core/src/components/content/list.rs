@@ -1124,11 +1124,12 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
         if self.primary != Modifiers::CONTROL && modifiers.contains(Modifiers::CONTROL) {
             return;
         }
-        // A disabled row takes no click.
+        // The list takes focus, as a native table does (W6-C), but a
+        // disabled row takes no click.
+        self.focus.focus();
         if self.is_disabled(key) {
             return;
         }
-        self.focus.focus();
         match self.mode() {
             SelectionMode::Multiple if modifiers.contains(self.primary) => {
                 let mut keys = self.selected_keys();

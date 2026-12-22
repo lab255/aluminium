@@ -1429,3 +1429,42 @@ fn a_popover_anchored_in_a_hosted_cell_opens_at_the_cell_by_the_rows_geometry() 
         "{d:?} lined up with the button at {ax},{ay} {cell:?}"
     );
 }
+
+/// A press on a disabled row focuses the list, as the native tables do,
+/// and selects nothing: the same with or without `BuildRows::Visible`.
+#[test]
+fn a_press_on_a_disabled_row_focuses_the_list_and_selects_nothing() {
+    for build in [None, Some(BuildRows::Visible)] {
+        let items = signal(vms(5));
+        let selection = signal(Some(1u32));
+        let mut ui = run(macos(), 400.0, 400.0, move || {
+            let mut list = List::new(
+                move || items.get(),
+                |vm: &Vm| vm.id,
+                |vm: &Vm| ListRow::new(vm.name.clone()).disabled(vm.id == 2),
+            )
+            .selection(selection);
+            if let Some(build) = build {
+                list = list.build_rows(build);
+            }
+            crate::view::Column::new()
+                .child(Button::new("Before"))
+                .child(list)
+                .into()
+        });
+        ui.focus(ui.find_by_text("Before").unwrap());
+        let list = match build {
+            Some(_) => {
+                let table = the_table(&ui);
+                ui.click_row(table, 2);
+                table
+            }
+            None => {
+                list::press(&mut ui, "vm 2", Modifiers::NONE);
+                list::list_widget(&ui)
+            }
+        };
+        assert_eq!(ui.focused(), Some(list), "{build:?}: the list takes focus");
+        assert_eq!(selection.get(), Some(1), "{build:?}: nothing selected");
+    }
+}
