@@ -2475,3 +2475,40 @@ fn the_props_alone_decide_what_mounts() {
     ui.click_row(t, 4);
     assert_eq!(selection.get(), Some(4));
 }
+
+/// A store's update costs what it changed: the key of the row updated,
+/// not of every row (the Size paragraph of `COMPONENTS.md`).
+#[test]
+fn a_store_update_reads_the_key_of_the_row_it_changed() {
+    use std::cell::Cell as Count;
+    for list in [false, true] {
+        let reads = Rc::new(Count::new(0usize));
+        let store = RowStore::new(vms(100_000));
+        let (s, r) = (store.clone(), reads.clone());
+        let mut ui = run(macos(), 480.0, 400.0, move || {
+            let r = r.clone();
+            let key = move |vm: &Vm| {
+                r.set(r.get() + 1);
+                vm.id
+            };
+            match list {
+                false => Table::from_store(&s, key)
+                    .column(TableColumn::new("name", "Name", |vm: &Vm| {
+                        Cell::text(vm.name.clone())
+                    }))
+                    .into(),
+                true => List::from_store(&s, key, |vm: &Vm| ListRow::new(vm.name.clone()))
+                    .build_rows(BuildRows::Visible)
+                    .into(),
+            }
+        });
+        reads.set(0);
+        store.update(50_000, |vm| vm.name = "changed".into());
+        ui.flush();
+        store.update(3, |vm| vm.name = "changed".into());
+        ui.flush();
+        assert!(reads.get() <= 4, "list {list}: {} keys read", reads.get());
+        let t = the_table(&ui);
+        assert_eq!(ui.table(t).row(3).unwrap().cells[0].text, "changed");
+    }
+}
