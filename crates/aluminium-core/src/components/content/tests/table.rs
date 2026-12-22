@@ -1502,3 +1502,53 @@ fn a_hosted_widget_belongs_to_its_tables_window() {
     ui.click("Go 1");
     assert_eq!(*seen.borrow(), vec![Some(window)]);
 }
+
+/// Return with no enabled row selected is not the list's: the default
+/// button takes it, on both lists. With an enabled row it activates and
+/// the default button does not.
+#[test]
+fn return_with_no_enabled_row_selected_presses_the_default_button_on_both_lists() {
+    use crate::protocol::ButtonRole;
+    for build in [None, Some(BuildRows::Visible)] {
+        for (what, selected, activates) in [
+            ("nothing selected", None, false),
+            ("a disabled row selected", Some(2u32), false),
+            ("an enabled row selected", Some(1), true),
+        ] {
+            let selection = signal(selected);
+            let activated = Rc::new(RefCell::new(Vec::<Vec<u32>>::new()));
+            let a = activated.clone();
+            let submits = signal(0u32);
+            let mut ui = run(macos(), 400.0, 400.0, move || {
+                let a = a.clone();
+                let mut list = List::new(
+                    || vms(5),
+                    |vm: &Vm| vm.id,
+                    |vm: &Vm| ListRow::new(vm.name.clone()).disabled(vm.id == 2),
+                )
+                .selection(selection)
+                .on_activate(move |ids| a.borrow_mut().push(ids));
+                if let Some(build) = build {
+                    list = list.build_rows(build);
+                }
+                crate::view::Column::new()
+                    .child(list)
+                    .child(
+                        Button::new("Submit")
+                            .role(ButtonRole::Default)
+                            .on_click(move || submits.update(|n| *n += 1)),
+                    )
+                    .into()
+            });
+            let list = match build {
+                Some(_) => the_table(&ui),
+                None => list::list_widget(&ui),
+            };
+            ui.focus(list);
+            ui.key_down(list, Key::Enter, Modifiers::NONE);
+            let rows = usize::from(activates);
+            assert_eq!(activated.borrow().len(), rows, "{build:?}, {what}");
+            assert_eq!(submits.get(), 1 - rows as u32, "{build:?}, {what}");
+        }
+    }
+}
