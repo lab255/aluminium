@@ -144,6 +144,8 @@ pub struct RowsCore<K> {
     /// Heights measured, kept after release: the exceptions to the
     /// estimate.
     heights: HashMap<RowId, f32>,
+    /// An edit since the last [`RowsCore::prune_heights`] removed rows.
+    removed_rows: bool,
     pins: HashMap<RowId, Vec<Pin>>,
     /// The rows in view the backend last reported (at the current
     /// revision, shifted by edits since).
@@ -204,6 +206,7 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
             held: BTreeMap::new(),
             sent: HashMap::new(),
             heights: HashMap::new(),
+            removed_rows: false,
             pins: HashMap::new(),
             visible: None,
             wanted: VecDeque::new(),
@@ -395,6 +398,12 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
     /// Shift what the core keeps by position across `edit`. Before it is
     /// recorded; `self.keys` is already the new order.
     fn shift(&mut self, edit: &RowEdit) {
+        if matches!(
+            edit,
+            RowEdit::Reset { .. } | RowEdit::Splice { removed: 1.., .. }
+        ) {
+            self.removed_rows = true;
+        }
         match edit {
             RowEdit::Reset { held, .. } => {
                 let kept: HashMap<RowId, u32> = held.iter().copied().collect();
@@ -484,6 +493,7 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
         // Every built row again: the ones whose content differs are sent.
         let built: Vec<u32> = self.held();
         self.refresh(&built, true, source, out);
+        self.prune_heights();
         self.fill_visible(source, out);
         let now = (self.selection.ranges().to_vec(), self.selection.lead());
         if reset || pruned || before != now {
@@ -644,6 +654,7 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
                 .collect()
         };
         self.refresh(&rebuild, true, source, out);
+        self.prune_heights();
         self.fill_visible(source, out);
         let now = (self.selection.ranges().to_vec(), self.selection.lead());
         let selection_changed = before != now;
@@ -934,6 +945,17 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
             v.first.saturating_sub(over),
             (v.first + v.count).saturating_add(over).min(self.len()),
         ))
+    }
+
+    /// Forget the measured heights of rows that are gone (once a batch of
+    /// edits that removed rows): released rows keep theirs while they stay.
+    fn prune_heights(&mut self) {
+        if !std::mem::take(&mut self.removed_rows) || self.heights.is_empty() {
+            return;
+        }
+        let keys = &self.keys;
+        self.heights.retain(|id, _| keys.position(*id).is_some());
+        self.grown.retain(|id, _| keys.position(*id).is_some());
     }
 
     /// Put what is missing of the rows kept around the range in view.
@@ -1432,4 +1454,77 @@ pub enum StoreKeys<K> {
     /// The row at this index (then) has new content and the same key.
     Changed(u32),
     All(Vec<K>),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Rows `index` tall.
+    struct Source;
+
+    impl RowSource for Source {
+        fn build(&self, index: u32, _id: RowId) -> RowContent {
+            RowContent {
+                cells: vec![TableCell::text(index.to_string())],
+                height: 20.0 + index as f32,
+                enabled: true,
+                label: String::new(),
+                help: String::new(),
+                identifier: String::new(),
+            }
+        }
+
+        fn info(&self, _index: u32) -> Info {
+            Info {
+                enabled: true,
+                search: String::new(),
+            }
+        }
+
+        fn identifier(&self, _index: u32) -> String {
+            String::new()
+        }
+    }
+
+    /// A deleted row's measured height goes with it, built or released;
+    /// a released row that stays keeps its height.
+    #[test]
+    fn a_deleted_row_drops_its_height() {
+        let mut core: RowsCore<u32> =
+            RowsCore::new(TableSelection::None, Overscan::Automatic, false);
+        let mut out = Vec::new();
+        core.mount(WidgetId(1), (0..100).collect(), false, &Source, &mut out);
+        let visible = |core: &mut RowsCore<u32>, first: u32| {
+            let event = Event::RowsVisible {
+                id: WidgetId(1),
+                revision: core.revision(),
+                rows: RowRange::new(first, 10).unwrap(),
+            };
+            core.event(&event, &Source, &mut Vec::new());
+        };
+        visible(&mut core, 0);
+        let (five, six) = (core.keys().id(5).unwrap(), core.keys().id(6).unwrap());
+        assert_eq!(core.height_of(five), Some(25.0));
+        // Released: the heights stay, the exceptions to the estimate.
+        visible(&mut core, 80);
+        assert!(!core.is_held(five), "released");
+        assert_eq!(core.height_of(five), Some(25.0));
+        // Deleted (the keys read again, and a store's splice).
+        let keys: Vec<u32> = (0..100).filter(|k| *k != 5).collect();
+        core.set_keys(keys, |_| AnchorRule::KeepTop, &Source, &mut out);
+        assert_eq!(core.height_of(five), None);
+        assert_eq!(core.height_of(six), Some(26.0), "a row that stays keeps it");
+        core.store_edits(
+            vec![StoreKeys::Splice {
+                at: 5,
+                removed: 1,
+                keys: Vec::new(),
+            }],
+            |_| AnchorRule::KeepTop,
+            &Source,
+            &mut out,
+        );
+        assert_eq!(core.height_of(six), None);
+    }
 }
