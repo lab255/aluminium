@@ -1060,6 +1060,11 @@ impl Screen {
                 if column >= self.columns {
                     break;
                 }
+                // Nor a run that draws no cell (nothing visible, or a
+                // first character too wide for what is left).
+                if !draws(text, column, self.columns) {
+                    continue;
+                }
                 let id = self.styles.id(style);
                 column = write_line(&mut line, self.columns, column, text, id);
             }
@@ -1188,6 +1193,15 @@ impl Screen {
             + self.rows.iter().map(line).sum::<usize>()
             + self.rows.capacity() * std::mem::size_of::<Line>()
     }
+}
+
+/// Whether [`write_line`] draws any cell of `text` from `column`: it
+/// stops at the first character that does not fit.
+fn draws(text: &str, column: u16, columns: u16) -> bool {
+    text.graphemes(true)
+        .map(|g| grapheme_width(g) as u16)
+        .find(|w| *w > 0)
+        .is_some_and(|w| column + w <= columns)
 }
 
 /// Write `text` into a line being built (no change tracking), from
@@ -1560,5 +1574,28 @@ mod tests {
         assert!(s.styles.len() > 1000);
         history(&mut s);
         assert!(s.styles.len() < 1500, "{} styles", s.styles.len());
+    }
+
+    /// A run that draws no cell takes no style, though the line is not
+    /// full: wide characters on a one-column grid never fit (Astra r3 #7).
+    #[test]
+    fn replace_history_keeps_no_styles_for_runs_that_draw_nothing() {
+        let mut n = 0u32;
+        let mut s = Screen::new(1, 1, 10);
+        let runs: Vec<(String, CellStyle)> = (0..2000)
+            .map(|_| {
+                n += 1;
+                let rgb = crate::protocol::Rgba::rgb((n % 256) as u8, (n / 256) as u8, 3);
+                (
+                    "界".to_string(),
+                    CellStyle::new().foreground(CellColor::Rgba(rgb)),
+                )
+            })
+            .chain([("".to_string(), CellStyle::new().bold())])
+            .collect();
+        s.replace_history(vec![CellLine::new(runs, false)]);
+        assert_eq!(s.history_len(), 1);
+        assert_eq!(s.line(s.first_line()).unwrap().text(), "");
+        assert!(s.styles.len() <= 1, "{} styles", s.styles.len());
     }
 }
