@@ -1380,9 +1380,13 @@ impl UiState {
         }
         for line in lines {
             if spoken.lines < ANNOUNCED_PER_SECOND {
-                spoken.lines += 1;
                 // Not `line`: that would make and keep its block's text.
                 let said = text.line_once(line).unwrap_or_default();
+                // White space alone says nothing and costs nothing.
+                if said.trim().is_empty() {
+                    continue;
+                }
+                spoken.lines += 1;
                 out.push(said.trim_end().to_string());
             } else {
                 spoken.skipped += 1;

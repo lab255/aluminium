@@ -306,7 +306,7 @@ impl CellText {
             return self
                 .screen
                 .get((line - self.screen_line) as usize)
-                .is_some_and(|l| !l.text.trim_end().is_empty());
+                .is_some_and(|l| !l.text.trim().is_empty());
         }
         let block = if line >= self.tail.first {
             Some(&*self.tail)
@@ -319,7 +319,14 @@ impl CellText {
         };
         block
             .and_then(|b| b.lines.get((line - b.first) as usize))
-            .is_some_and(|l| l.cells().iter().any(|c| !c.is_blank()))
+            .is_some_and(|l| {
+                // Not white space alone (an ideographic space included).
+                l.cells().iter().any(|&c| match l.text_of(c) {
+                    TextOf::None => false,
+                    TextOf::Char(ch) => !ch.is_whitespace(),
+                    TextOf::Str(s) => !s.trim().is_empty(),
+                })
+            })
     }
 
     /// Line `line`'s text without making its block's: the block's text

@@ -956,6 +956,35 @@ fn scrolled_text_is_not_announced_again() {
     assert_eq!(g.announcements(), ["fresh"]);
 }
 
+/// Lines of only white space, ideographic spaces included, are not read
+/// out and do not use up the second's lines (Astra r2 #7).
+#[test]
+fn white_space_lines_are_not_announced() {
+    let mut g = G::new(|grid| grid);
+    g.write(|f| {
+        let rows = f.size().rows;
+        for _ in 0..5 {
+            f.put(rows - 1, 0, "\u{3000}\u{3000}\u{3000}", CellStyle::new());
+            f.scroll(0..rows, 1);
+        }
+        f.put(rows - 1, 0, "     ", CellStyle::new().bold());
+        f.scroll(0..rows, 1);
+        f.put(rows - 1, 0, "ready", CellStyle::new());
+    });
+    assert_eq!(g.announcements(), ["ready"]);
+    // Five such rows at the top, scrolled into the history at once.
+    let mut g = G::new(|grid| grid);
+    g.write(|f| {
+        for r in 0..5 {
+            f.put(r, 0, "\u{3000}", CellStyle::new());
+        }
+        let rows = f.size().rows;
+        f.scroll(0..rows, 5);
+        f.put(0, 0, "ready", CellStyle::new());
+    });
+    assert_eq!(g.announcements(), ["ready"]);
+}
+
 // ---------------------------------------------------------------------------
 // §6.3: copying
 
