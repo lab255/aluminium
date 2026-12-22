@@ -741,9 +741,8 @@ struct Native<T: 'static, K: 'static> {
     /// What the info of rows not built read (`row_info`).
     info_tracker: crate::reactive::Tracker,
     /// What measuring the first row under `RowHeight::Uniform` read: a
-    /// change bumps `uniform_tick`, which measures it again.
+    /// change bumps the tick an effect measures it again on.
     uniform_tracker: crate::reactive::Tracker,
-    uniform_tick: Signal<u64>,
     /// What the context menu being opened acts on, from the row asked
     /// about: `Some(None)` for none, `None` for the selection.
     menu_target: RefCell<Option<Option<Vec<K>>>>,
@@ -1627,7 +1626,6 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
             })
         },
         uniform_tracker: crate::reactive::tracker(move || uniform_tick.update(|t| *t += 1)),
-        uniform_tick,
         widths: RefCell::new(Vec::new()),
         rows_geometry: StdCell::new((0.0, 0.0)),
     });
