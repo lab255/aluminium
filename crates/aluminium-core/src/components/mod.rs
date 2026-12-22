@@ -64,6 +64,7 @@ pub const COMPOSITES: &[&CompositeSpec] = &[
     &k::content::NAVIGABLE_ROW,
     &k::content::GROUP,
     &k::content::LIST,
+    &content::table::TABLE,
     &k::content::EMPTY_STATE,
     &k::content::BANNER,
     &k::content::PROGRESS_VIEW,

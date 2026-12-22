@@ -131,6 +131,7 @@ let list: View = List::new(move || vms.get(), |vm| vm.id, |vm| {
         ListRow::new(vm.name.clone()).subtitle(vm.state.clone())
     })
     .label("Virtual machines")
+    .build_rows(BuildRows::Visible)           // build only the rows on screen
     .multi_selection(selected)                // Signal<Vec<Id>>, kept in list order
     .on_activate(|ids| open(ids))             // Return, or a double click
     .context_menu(|ids| Menu::new("")
@@ -138,6 +139,8 @@ let list: View = List::new(move || vms.get(), |vm| vm.id, |vm| {
     .empty(|| EmptyState::new("No Virtual Machines"))
     .into();
 ```
+
+**Which rows it builds.** `.build_rows(BuildRows::Visible)` builds only the rows on screen and a few around them, as the user scrolls, so a list of a million rows costs what a screenful does. Use it for any list that can grow past a few hundred rows (files, messages, log lines, search results), and keep state that must outlive scrolling (a text being typed, an expanded disclosure) outside the row: a row scrolled far away is dropped and built again. Without `build_rows` a list builds every row when it is mounted, as `BuildRows::All` does; that is right for a short list whose rows hold their own state, and it is what `ListSizing::FitContent` always does, since a list as tall as its rows needs every row. Virtualisation is opt-in, so an existing list mounts exactly what it did. The two look and behave the same: the same row heights, insets, selection rules and keys. `.row_info(|t| RowInfo::new(&t.name).enabled(..))` tells a `Visible` list each row's type-to-select text and whether it is enabled without building it; without it the row closure runs for the rows asked about. A `Visible` list needs the backend's `tables` capability; without it (the AppKit, Win32 and GTK backends in wave 6) it mounts the composed list and warns once in debug builds if it holds more than 500 rows.
 
 **Data.** The list's props are plain data: `List::from_items(items)` takes `ListItem { key, row: ListRowProps }`s, a `Vec` or a `Signal<Vec<..>>`, with accessories by key from `.accessory(|key| ..)`. `List::new(items, key, row)` is the Rust adapter that derives the rows from app values; its rows can carry their own accessory.
 
@@ -179,7 +182,7 @@ A click focuses the list. On macOS a Control-click is left to the context menu, 
 
 Return an empty menu to show none. The empty slot, while shown, fills the list's frame, so an `EmptyState` centres in the list.
 
-**Size.** The list is not virtualised: every row is a widget. It is meant for up to a few hundred rows. Its tests pin the cost: a 500-row list mounts with three widgets and a fixed number of mutations a row; moving the selection repaints only the two rows involved (and scrolls one into view); appending, editing or removing a row creates or destroys only that row's widgets. Moving a row reuses every widget with one `Reorder`, but every row it passes moves, so moving the last of 500 rows to the top also sends a frame update for each (about 500 mutations, no widget created or destroyed). In a release build on an M-series Mac, mounting 500 rows takes about 23 ms and an item update about 20 ms, which is the cost of laying out the scroll view's content. A virtualised list and a table arrive as native kinds behind the same API in a later wave.
+**Size.** A `Visible` list's cost does not depend on its length. Its benchmark (`crates/aluminium-testkit/benches/rows.rs`, criterion, optimised, on an M-series Mac) mounts 100,000 rows in about 0.15 ms, scrolls one step in about 3.6 µs at a thousand rows and at a million, jumps a page of a million rows in about 20 µs, selects all of 100,000 rows, none of them known yet, in about 1.4 ms (2.2 ms with every other row disabled), and holds about 38 bytes a row. Editing one row of a `RowStore` (`List::from_store`) costs what it changed and reads only that row's key (about 1.2 µs at 100,000 rows); a closure of items (`List::new`) is read whole and diffed by key, about 0.25 ms at 100,000 rows when one changes. A list that builds every row is meant for up to a few hundred rows; every row is a widget. Its tests pin the cost: a 500-row list mounts with three widgets and a fixed number of mutations a row; moving the selection repaints only the two rows involved (and scrolls one into view); appending, editing or removing a row creates or destroys only that row's widgets. Moving a row reuses every widget with one `Reorder`, but every row it passes moves, so moving the last of 500 rows to the top also sends a frame update for each (about 500 mutations, no widget created or destroyed). In a release build on an M-series Mac, mounting 500 rows takes about 23 ms and an item update about 20 ms, which is the cost of laying out the scroll view's content. Without `build_rows`, such a list warns once in debug builds when it passes 500 rows and names `BuildRows::Visible`; `.build_rows(BuildRows::All)` keeps every row and silences it. A `Visible` list with `ListSizing::FitContent` builds every row and warns at mount that the size needs them, naming `ListSizing::Fill` and `MaxVisibleRows(n)`. `.overscan`, `.after_reorder`, `.insertion`, `RowsHandle::visible_rows` and an aligned `RowsHandle::scroll_to` need the rows built natively, and warn once on a list that builds every row.
 
 **Disabled rows and test ids.** `ListRow::disabled(true)` shows a row that is there but unavailable: drawn in the style's `disabled` foreground (the tertiary label colour by default), reported disabled, and never selected or activated. Clicks, the arrow keys (which step over it), Home and End, Select All, Shift ranges, type-to-select and Return all pass it by; a context click on it shows no menu. `ListRow::test_id(id)` gives a row an identifier for UI tests.
 
@@ -187,7 +190,28 @@ Return an empty menu to show none. The empty slot, while shown, fills the list's
 
 **Style, size, gap, icons.** `.style(ListStyle::Sidebar)` draws rows in the theme's `sidebar_row` style on a clear background (a `Sidebar` uses it). `.style(ListStyle::Pane)` is for a list that fills a split pane edge to edge (a mail or notes app's middle column): the `list` style's background without its box (no border, no rounded corners), with `list_row` rows. `.sizing(..)` sets how tall the list is: `ListSizing::Fill` (the default: it fills the height it is given and scrolls), `FitContent` (as tall as its rows, no scroll view: a short list in a page), or `MaxVisibleRows(n)` (as tall as its rows up to `n` rows, then it scrolls). `.gap(space)` separates rows. (`gap` is the name of this setter on every container; `spacing` is the same setter under its older name.) `ListRow::icon` takes a semantic `Icon` (or its name; an unknown name warns in debug builds and draws `FALLBACK_ICON`), drawn at the theme's row icon size (`LayoutMetrics::row_icon_size`, 16 points); `ListRow::symbol` is the escape hatch for a platform symbol name.
 
-**Not yet:** sorting, drag and drop, and `Table` with column headers.
+**Not yet:** sorting a list (a `Table` sorts), and dragging rows (it waits for general drag and drop).
+
+## Table
+
+```rust
+let table: View = Table::new(move || vms.get(), |vm| vm.id)
+    .label("Virtual machines")
+    .column(TableColumn::new("name", "Name", |vm: &Vm| Cell::text(vm.name.clone()).icon(Icon::Terminal))
+        .width(TableColumnWidth::flexible())
+        .sort_by(|a, b| natural_cmp(&a.name, &b.name)))
+    .column(TableColumn::new("cpu", "CPU", |vm: &Vm| Cell::number(format!("{:.0}%", vm.cpu * 100.0)))
+        .sort_by(|a, b| a.cpu.total_cmp(&b.cpu)))
+    .sort(sort)                                // Signal<Option<SortOrder>>
+    .multi_selection(selected)
+    .on_activate(|ids| open(ids))
+    .empty(|| EmptyState::new("No Virtual Machines"))
+    .into();
+```
+
+Keyed rows of cells under column headers, on the same rows core as a `Visible` list: the selection table above, type-to-select, Return and the context menu work the same, and a table builds only the rows on screen unless `.build_rows(BuildRows::All)` says otherwise. Text cells (`Cell::text`, `Cell::number`, with `detail`, `icon`, `lines`, `secondary`) are data the backend draws natively; `Cell::view` hosts any view in the cell, a real widget that stays built while it has focus. Clicking a sortable header sets `sort` (ascending, then descending); `.sort_mode(SortMode::App)` leaves the order to the app's items. `RowsHandle` scrolls to a key (`.handle(&h)`, `h.scroll_to(&key, RowAlign::Center)`) and reports the rows in view. Every behaviour has a typed default and an override: `row_height`, `activation`, `separators`, `header`, `reorderable_columns`, `layout`, `after_reorder`, `insertion`, `type_select`, `overscan`, `style`, `strings`.
+
+Without the backend's `tables` capability a table mounts a composed grid in a scroll view: header buttons that sort, the same cells as labels, no column resizing or reordering. It builds every row and warns once in debug builds past 500. Where a theme is not the platform's own, the core sends the table its `TableLook` (`Components::table_header` and the list row style's paints) and the backend draws the header and rows in it.
 
 ## EmptyState
 

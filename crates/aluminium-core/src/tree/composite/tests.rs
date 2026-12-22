@@ -927,6 +927,7 @@ fn random_value(rng: &mut Rng, ty: PropType) -> Value {
             _ => LengthSpec::Points(8.0),
         }),
         PropType::TextList => Value::List(vec![text("a"), text("b")]),
+        PropType::IntList => Value::List(vec![Value::Int(1), Value::Int(0)]),
         PropType::Records(_) => Value::List(vec![Value::Record(vec![
             ("key".into(), text("k")),
             ("title".into(), text("Row")),
@@ -2793,4 +2794,49 @@ fn both_walks_agree_on_what_draws_its_own_disabled_text() {
             assert_eq!(shown(&ui), Some(OWN), "{what}: enabled");
         }
     }
+}
+
+/// A `Table` composite (a store underneath) sorts by a header click.
+#[test]
+fn a_table_composite_sorts_by_a_header_click() {
+    let row = |key: &str, cell: &str| {
+        Value::Record(vec![
+            ("key".into(), text(key)),
+            ("cells".into(), Value::List(vec![text(cell)])),
+        ])
+    };
+    let mut ui = client(&[
+        create(1, "Table"),
+        prop(
+            1,
+            "columns",
+            Value::List(vec![Value::Record(vec![
+                ("key".into(), text("name")),
+                ("title".into(), text("Name")),
+            ])]),
+        ),
+        prop(
+            1,
+            "items",
+            Value::List(vec![row("a", "beta"), row("b", "alpha"), row("c", "gamma")]),
+        ),
+        open(1),
+    ]);
+    let table = *ui
+        .widgets
+        .iter()
+        .find(|(_, w)| w.kind == WidgetKind::Table)
+        .expect("a native table")
+        .0;
+    let names = |ui: &HeadlessUi| {
+        (0..3)
+            .map(|i| ui.table(table).row(i).unwrap().cells[0].text.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(&ui), ["beta", "alpha", "gamma"]);
+    let column = ui.table(table).model.as_ref().unwrap().columns[0].id;
+    ui.click_table_header(table, column);
+    assert_eq!(names(&ui), ["alpha", "beta", "gamma"]);
+    ui.click_table_header(table, column);
+    assert_eq!(names(&ui), ["gamma", "beta", "alpha"]);
 }

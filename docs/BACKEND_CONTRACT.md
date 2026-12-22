@@ -2785,6 +2785,22 @@ the prop in the batch that changes it, so the backend never asks.
 **Sorting** is the core's. A native sorter only makes the header clickable;
 the mark follows `TableModel.sort`.
 
+**Typing.** The backend collects the typed prefix itself, resetting it
+after the platform's interval (`TYPEAHEAD_TIMEOUT_MS` in the headless
+reference), and sends the whole prefix in each `TableTypeSelect`. The core
+searches from the lead row (one letter repeated steps on from the row after
+it) and answers with `SelectRows` and `ScrollToRow`.
+
+**Geometry** (W6-C). `NativeGeometry::scroll_offset` answers for a table
+with its rows' scroll offset, so the core frames a hosted cell's window
+rectangle (a popover anchored in it, the accessibility frame) as the
+table's rectangle plus the cell's origin minus that offset. A table fills
+the place it is given; with no height from its parent, its natural height
+is its rows' height, which the core sets through its layout (a list in a
+page that sizes to its content). The core insets a `List`'s rows inside
+the list's box by `Space::Xxs` itself; the backend adds no content inset of
+its own.
+
 **A core bug** (an index out of range, an empty column list, a wrong cell
 count, a revision that skips) panics in the headless reference. Native
 backends log once and ignore the message.

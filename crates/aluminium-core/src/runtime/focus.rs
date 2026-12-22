@@ -178,6 +178,72 @@ impl FocusHandle {
         true
     }
 
+    /// Make `owner` the [`WidgetOwner`](super::WidgetOwner) of the bound
+    /// widget, which hears its events after the app's own handlers (W6-C:
+    /// a table's rows core). It goes with the widget. `false` while
+    /// unbound or with the core busy.
+    pub(crate) fn own(&self, owner: Rc<dyn super::WidgetOwner>) -> bool {
+        let target = self.slot.target.borrow().clone();
+        let Some((id, core)) = target.and_then(|(id, core)| Some((id, core.upgrade()?))) else {
+            return false;
+        };
+        let Ok(mut inner) = core.try_borrow_mut() else {
+            return false;
+        };
+        let replaced = inner.owners.own(id, Some(owner));
+        inner.presentation.park(replaced);
+        true
+    }
+
+    /// Queue `mutations` for the bound widget's core in the current batch,
+    /// in order, without running queued effects first (W6-C: a rows core
+    /// sends its output in the order it made it). `false` (and nothing
+    /// sent) while unbound or with the core busy.
+    pub(crate) fn emit_all(&self, mutations: Vec<crate::protocol::Mutation>) -> bool {
+        let target = self.slot.target.borrow().clone();
+        let Some((_, core)) = target.and_then(|(id, core)| Some((id, core.upgrade()?))) else {
+            return false;
+        };
+        let Ok(mut inner) = core.try_borrow_mut() else {
+            return false;
+        };
+        inner.tree.mutations.extend(mutations);
+        true
+    }
+
+    /// Give the bound widget a natural height (`Tree::set_natural_height`):
+    /// a table's rows' height (W6-C). `false` while unbound or busy.
+    pub(crate) fn set_natural_height(&self, height: Option<f32>) -> bool {
+        let target = self.slot.target.borrow().clone();
+        let Some((id, core)) = target.and_then(|(id, core)| Some((id, core.upgrade()?))) else {
+            return false;
+        };
+        let Ok(mut inner) = core.try_borrow_mut() else {
+            return false;
+        };
+        inner.tree.set_natural_height(id, height);
+        true
+    }
+
+    /// The cell of the bound table whose content holds widget `id`.
+    pub(crate) fn cell_of_widget(&self, id: WidgetId) -> Option<crate::protocol::CellKey> {
+        let core = self.slot.target.borrow().as_ref()?.1.upgrade()?;
+        let inner = core.try_borrow().ok()?;
+        inner.tree.cell_of_widget(id)
+    }
+
+    /// Mount `content` in hosted cell `cell` of the bound table, as a cell
+    /// root in a scope under `parent` (W6-C). `None` while unbound.
+    pub(crate) fn mount_cell(
+        &self,
+        cell: crate::protocol::CellKey,
+        parent: Option<crate::reactive::Scope>,
+        content: Rc<dyn Fn() -> crate::view::View>,
+    ) -> Option<super::mount::CellRoot> {
+        let core = self.slot.target.borrow().as_ref()?.1.upgrade()?;
+        super::mount::mount_cell(&core, cell, parent, content)
+    }
+
     /// Whether the bound widget has keyboard focus, as last reported by the
     /// backend. Not reactive: read it in a handler, or use `.on_focus()` to
     /// track focus in a signal.

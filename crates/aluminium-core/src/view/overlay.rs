@@ -726,10 +726,16 @@ impl Popover {
         let handle = OverlayHandle {
             mount,
             on_close: on_dismiss,
-            focus: Some((anchor_focus, focus_on_close)),
+            focus: Some((anchor_focus.clone(), focus_on_close)),
             window: None,
         };
         *slot.borrow_mut() = Some(handle.clone());
+        // An anchor in a table's hosted cell: its row stays built while
+        // the popover is open, though it scrolls out of view.
+        if let Some(widget) = anchor_focus.and_then(|a| a.widget()) {
+            let open = handle.clone();
+            crate::runtime::hold_anchor(widget, Rc::new(move || open.is_open()));
+        }
         handle
     }
 }

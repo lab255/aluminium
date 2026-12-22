@@ -1,0 +1,2839 @@
+//! `Table`, and `List` with `BuildRows::Visible`, over the rows core and
+//! the headless reference table (`WAVE6.md` §3).
+
+use super::{list, macos, run};
+use crate::components::content::{
+    take_rows_warnings, BuildRows, Cell, List, ListRow, RowStore, Table, TableColumn,
+};
+use crate::headless::{headless_capabilities, HeadlessUi};
+use crate::protocol::{Capabilities, Key, Modifiers, RowRange, WidgetId, WidgetKind};
+use crate::reactive::{signal, Signal};
+use crate::{App, Window};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+#[derive(Clone, PartialEq, Debug)]
+pub(super) struct Vm {
+    pub id: u32,
+    pub name: String,
+    pub cpu: u32,
+}
+
+pub(super) fn vms(n: u32) -> Vec<Vm> {
+    (0..n)
+        .map(|id| Vm {
+            id,
+            name: format!("vm {id}"),
+            cpu: (id * 7) % 100,
+        })
+        .collect()
+}
+
+/// A two-column table of `items`.
+pub(super) fn vm_table(items: Signal<Vec<Vm>>) -> Table<Vm, u32> {
+    Table::new(move || items.get(), |vm: &Vm| vm.id)
+        .label("Machines")
+        .column(TableColumn::new("name", "Name", |vm: &Vm| {
+            Cell::text(vm.name.clone())
+        }))
+        .column(TableColumn::new("cpu", "CPU", |vm: &Vm| {
+            Cell::number(vm.cpu.to_string())
+        }))
+}
+
+/// The one table widget in `ui`.
+pub(super) fn the_table(ui: &HeadlessUi) -> WidgetId {
+    let tables: Vec<WidgetId> = ui
+        .widgets
+        .iter()
+        .filter(|(_, w)| w.kind == WidgetKind::Table)
+        .map(|(id, _)| *id)
+        .collect();
+    assert_eq!(tables.len(), 1, "one table: {tables:?}");
+    tables[0]
+}
+
+/// Rows the backend holds, and the visible range's length.
+fn built(ui: &HeadlessUi, table: WidgetId) -> (usize, u32) {
+    let t = ui.table(table);
+    (t.rows().count(), t.visible().map_or(0, |r| r.count))
+}
+
+fn without_tables(app: App) -> HeadlessUi {
+    HeadlessUi::with_capabilities(
+        app,
+        Capabilities {
+            tables: false,
+            ..headless_capabilities()
+        },
+    )
+}
+
+#[test]
+fn a_table_mounts_a_native_table_and_builds_only_rows_near_the_viewport() {
+    take_rows_warnings();
+    for n in [1_000, 100_000] {
+        let items = signal(vms(n));
+        let mut ui = run(macos(), 480.0, 400.0, move || vm_table(items).into());
+        let table = the_table(&ui);
+        let t = ui.table(table);
+        assert_eq!(t.count, n);
+        let model = t.model.as_ref().unwrap();
+        assert_eq!(model.columns.len(), 2);
+        let (rows, visible) = built(&ui, table);
+        assert!(visible > 0);
+        assert!(
+            rows as u32 <= 2 * visible + 8,
+            "{n} rows: {rows} built for {visible} visible"
+        );
+        // A scroll far down builds there and lets the top go.
+        ui.scroll_table_to(table, n / 2);
+        let (rows, visible) = built(&ui, table);
+        assert!(
+            rows as u32 <= 2 * visible + 8,
+            "after scroll: {rows} for {visible}"
+        );
+        let t = ui.table(table);
+        assert!(t.row(n / 2).is_some());
+        assert!(t.row(0).is_none());
+    }
+    assert!(take_rows_warnings().is_empty());
+}
+
+#[test]
+fn a_click_selects_and_a_double_click_activates_by_key() {
+    let items = signal(vms(50));
+    let selection: Signal<Option<u32>> = signal(None);
+    let activated = Rc::new(RefCell::new(Vec::new()));
+    let log = activated.clone();
+    let mut ui = run(macos(), 480.0, 400.0, move || {
+        let log = log.clone();
+        vm_table(items)
+            .selection(selection)
+            .on_activate(move |keys| log.borrow_mut().push(keys))
+            .into()
+    });
+    let table = the_table(&ui);
+    ui.click_row(table, 3);
+    assert_eq!(selection.get(), Some(3));
+    assert_eq!(
+        ui.table(table).selection,
+        vec![RowRange { first: 3, count: 1 }]
+    );
+    ui.double_click_row(table, 4);
+    assert_eq!(selection.get(), Some(4));
+    assert_eq!(*activated.borrow(), vec![vec![4]]);
+    // The app's selection reaches the table.
+    selection.set(Some(10));
+    ui.flush();
+    assert_eq!(
+        ui.table(table).selection,
+        vec![RowRange {
+            first: 10,
+            count: 1
+        }]
+    );
+    // Return activates the selected row.
+    assert!(ui.press_return_in_table(table));
+    assert_eq!(activated.borrow().last(), Some(&vec![10]));
+}
+
+#[test]
+fn a_list_without_build_rows_is_composed_and_with_visible_is_a_table() {
+    let items = signal(vms(20));
+    let ui = run(macos(), 480.0, 400.0, move || {
+        List::new(
+            move || items.get(),
+            |vm: &Vm| vm.id,
+            |vm| ListRow::new(vm.name.clone()),
+        )
+        .into()
+    });
+    assert!(!ui.widgets.values().any(|w| w.kind == WidgetKind::Table));
+
+    let items = signal(vms(20));
+    let ui = run(macos(), 480.0, 400.0, move || {
+        List::new(
+            move || items.get(),
+            |vm: &Vm| vm.id,
+            |vm| ListRow::new(vm.name.clone()),
+        )
+        .build_rows(BuildRows::Visible)
+        .into()
+    });
+    let table = the_table(&ui);
+    let t = ui.table(table);
+    assert_eq!(t.count, 20);
+    assert_eq!(t.model.as_ref().unwrap().columns.len(), 1);
+    assert_eq!(t.row(0).unwrap().cells[0].text, "vm 0");
+}
+
+#[test]
+fn with_tables_off_a_table_is_composed_and_still_selects_and_activates() {
+    let items = signal(vms(30));
+    let selection: Signal<Option<u32>> = signal(None);
+    let activated = Rc::new(RefCell::new(Vec::new()));
+    let log = activated.clone();
+    let mut ui = without_tables(
+        App::new()
+            .window(Window::new("t", move || {
+                let log = log.clone();
+                vm_table(items)
+                    .selection(selection)
+                    .on_activate(move |keys| log.borrow_mut().push(keys))
+                    .into()
+            }))
+            .theme(macos()),
+    );
+    assert!(!ui.widgets.values().any(|w| w.kind == WidgetKind::Table));
+    list::click(&mut ui, "vm 3", Modifiers::NONE, 1);
+    assert_eq!(selection.get(), Some(3));
+    list::key(&mut ui, Key::Enter, Modifiers::NONE);
+    assert_eq!(*activated.borrow(), vec![vec![3]]);
+    list::click(&mut ui, "vm 5", Modifiers::NONE, 2);
+    assert_eq!(selection.get(), Some(5));
+    assert_eq!(activated.borrow().last(), Some(&vec![5]));
+}
+
+#[test]
+fn row_store_edits_reach_the_table_in_place() {
+    let store = RowStore::new(vms(1_000));
+    let s = store.clone();
+    let mut ui = run(macos(), 480.0, 400.0, move || {
+        Table::from_store(&s, |vm: &Vm| vm.id)
+            .column(TableColumn::new("name", "Name", |vm: &Vm| {
+                Cell::text(vm.name.clone())
+            }))
+            .into()
+    });
+    let table = the_table(&ui);
+    let before = ui.table(table).revision;
+    store.update(2, |vm| vm.name = "renamed".into());
+    ui.flush();
+    assert_eq!(ui.table(table).row(2).unwrap().cells[0].text, "renamed");
+    store.insert(
+        0,
+        Vm {
+            id: 5_000,
+            name: "new".into(),
+            cpu: 1,
+        },
+    );
+    ui.flush();
+    let t = ui.table(table);
+    assert_eq!(t.count, 1_001);
+    assert!(t.revision > before);
+    assert_eq!(t.row(0).unwrap().cells[0].text, "new");
+}
+
+// ---------------------------------------------------------------------------
+// §3.3: every behaviour's default and its override
+
+use super::{gnome, windows};
+use crate::components::content::{
+    Activation, AfterReorder, Insertion, ListSizing, Overscan, RowHeight, RowInfo, Separators,
+    SortMode, SortOrder, TableColumnWidth, TableLayout,
+};
+use crate::protocol::{
+    ColumnId, Event, RowActivation, RowQuery, RowSeparators, RowStep, SelectIntent, SortDirection,
+    TableSelection,
+};
+
+use crate::theme::{Length, Theme};
+
+/// Mount `table(vms(n))` under `theme` in a 480×400 window.
+fn mount_with(
+    theme: Theme,
+    n: u32,
+    table: impl Fn(Table<Vm, u32>) -> Table<Vm, u32> + 'static,
+) -> (HeadlessUi, WidgetId, Signal<Vec<Vm>>) {
+    let items = signal(vms(n));
+    let ui = run(theme, 480.0, 400.0, move || table(vm_table(items)).into());
+    let id = the_table(&ui);
+    (ui, id, items)
+}
+
+fn mount(
+    n: u32,
+    table: impl Fn(Table<Vm, u32>) -> Table<Vm, u32> + 'static,
+) -> (HeadlessUi, WidgetId, Signal<Vec<Vm>>) {
+    mount_with(macos(), n, table)
+}
+
+#[test]
+fn a_table_builds_visible_rows_by_default_and_every_row_with_all() {
+    let (mut ui, table, _) = mount(300, |t| t);
+    let (rows, visible) = built(&ui, table);
+    assert!((rows as u32) < 300 && rows as u32 <= 2 * visible + 8);
+
+    let (mut all, id, _) = mount(300, |t| t.build_rows(BuildRows::All));
+    assert_eq!(built(&all, id).0, 300, "All puts every row");
+    // Scrolling releases nothing.
+    all.scroll_table_to(id, 250);
+    assert_eq!(built(&all, id).0, 300);
+    ui.scroll_table_to(table, 250);
+    assert!(ui.table(table).row(0).is_none());
+}
+
+#[test]
+fn rows_not_built_take_their_state_from_the_row_closure_or_row_info() {
+    // Every third row is disabled. Select All never built most of them.
+    let disabled = |vm: &Vm| vm.id.is_multiple_of(3);
+    for with_info in [false, true] {
+        let selection: Signal<Vec<u32>> = signal(Vec::new());
+        let (mut ui, table, _) = mount(3_000, move |t| {
+            let t = t.multi_selection(selection);
+            if with_info {
+                t.row_info(move |vm: &Vm| RowInfo::new(vm.name.as_str()).enabled(!disabled(vm)))
+            } else {
+                t.disabled(disabled)
+            }
+        });
+        ui.focus(table);
+        ui.select_intent(table, SelectIntent::All);
+        let keys = selection.get();
+        assert_eq!(keys.len(), 2_000, "with row_info: {with_info}");
+        assert!(keys.iter().all(|k| k % 3 != 0));
+        assert_eq!(ui.table(table).selection.len(), 1_000);
+        // Shift-End from row 1 extends over unbuilt rows, skipping the
+        // disabled ones.
+        ui.click_row(table, 1);
+        ui.select_intent(
+            table,
+            SelectIntent::Move {
+                step: RowStep::End,
+                extend: true,
+            },
+        );
+        let keys = selection.get();
+        assert_eq!(keys.first(), Some(&1));
+        assert_eq!(keys.last(), Some(&2_999));
+        assert!(keys.iter().all(|k| k % 3 != 0));
+        // An arrow from row 2 jumps the disabled row 3.
+        ui.click_row(table, 2);
+        ui.select_intent(
+            table,
+            SelectIntent::Move {
+                step: RowStep::Down,
+                extend: false,
+            },
+        );
+        assert_eq!(selection.get(), vec![4]);
+    }
+}
+
+#[test]
+fn the_long_list_warning_follows_the_matrix() {
+    let list = |n: u32, f: fn(List<u32, Vm>) -> List<u32, Vm>| {
+        let items = signal(vms(n));
+        let ui = run(macos(), 480.0, 400.0, move || {
+            f(List::new(
+                move || items.get(),
+                |vm: &Vm| vm.id,
+                |vm| ListRow::new(vm.name.clone()),
+            )
+            .label("Virtual machines"))
+            .into()
+        });
+        (ui, items)
+    };
+    take_rows_warnings();
+    // Not set: silent at 500, once at 501, not again at 600.
+    let (mut ui, items) = list(500, |l| l);
+    assert!(take_rows_warnings().is_empty());
+    items.set(vms(501));
+    ui.flush();
+    let warnings = take_rows_warnings();
+    assert_eq!(warnings.len(), 1);
+    assert_eq!(
+        warnings[0],
+        "aluminium: the list \"Virtual machines\" builds all of its 501 rows, which is slow.\n\
+         Add `.build_rows(BuildRows::Visible)` to build only the rows on screen, or\n\
+         `.build_rows(BuildRows::All)` to keep this and silence the warning."
+    );
+    items.set(vms(600));
+    ui.flush();
+    assert!(take_rows_warnings().is_empty());
+    // All: the author chose.
+    list(2_140, |l| l.build_rows(BuildRows::All));
+    assert!(take_rows_warnings().is_empty());
+    // Visible, native: none.
+    list(2_140, |l| l.build_rows(BuildRows::Visible));
+    assert!(take_rows_warnings().is_empty());
+    // Visible with FitContent: at mount, whatever the count.
+    let (ui, _) = list(3, |l| {
+        l.build_rows(BuildRows::Visible)
+            .sizing(ListSizing::FitContent)
+    });
+    let warnings = take_rows_warnings();
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].contains("ListSizing::Fill"), "{}", warnings[0]);
+    assert!(!ui.widgets.values().any(|w| w.kind == WidgetKind::Table));
+
+    // Without tables: Visible lists and tables warn above 500, naming the
+    // backend; All stays silent.
+    let off = |view: fn() -> crate::view::View| {
+        without_tables(App::new().window(Window::new("t", view)).theme(macos()))
+    };
+    off(|| {
+        List::new(
+            || vms(501),
+            |vm: &Vm| vm.id,
+            |vm| ListRow::new(vm.name.clone()),
+        )
+        .build_rows(BuildRows::Visible)
+        .into()
+    });
+    let warnings = take_rows_warnings();
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].contains("this backend has no native table"));
+    off(|| vm_table(signal(vms(501))).into());
+    assert_eq!(take_rows_warnings().len(), 1);
+    off(|| vm_table(signal(vms(501))).build_rows(BuildRows::All).into());
+    off(|| vm_table(signal(vms(500))).into());
+    assert!(take_rows_warnings().is_empty());
+}
+
+#[test]
+fn options_that_need_visible_rows_warn_on_a_composed_list() {
+    take_rows_warnings();
+    let items = signal(vms(10));
+    run(macos(), 480.0, 400.0, move || {
+        List::new(
+            move || items.get(),
+            |vm: &Vm| vm.id,
+            |vm| ListRow::new(vm.name.clone()),
+        )
+        .overscan(Overscan::Rows(2))
+        .into()
+    });
+    let warnings = take_rows_warnings();
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].contains("`.overscan(..)`") && warnings[0].contains("BuildRows::Visible"));
+}
+
+#[test]
+fn overscan_is_half_a_viewport_by_default_and_a_row_count_when_set() {
+    let (mut ui, table, _) = mount(10_000, |t| t);
+    ui.scroll_table_to(table, 5_000);
+    let t = ui.table(table);
+    let visible = t.visible().unwrap();
+    let extra = (visible.count / 2).max(4);
+    let held: Vec<u32> = t.rows().map(|r| r.index).collect();
+    assert_eq!(held.first(), Some(&(visible.first - extra)));
+    assert_eq!(
+        held.last(),
+        Some(&(visible.first + visible.count - 1 + extra))
+    );
+
+    let (mut ui, table, _) = mount(10_000, |t| t.overscan(Overscan::Rows(1)));
+    ui.scroll_table_to(table, 5_000);
+    let t = ui.table(table);
+    let visible = t.visible().unwrap();
+    let held: Vec<u32> = t.rows().map(|r| r.index).collect();
+    assert_eq!(held.first(), Some(&(visible.first - 1)));
+    assert_eq!(held.last(), Some(&(visible.first + visible.count)));
+}
+
+#[test]
+fn row_height_is_the_platforms_by_default_and_fixed_when_set() {
+    let theme = macos();
+    let platform = theme
+        .layout
+        .row_height(crate::protocol::ControlSize::Regular);
+    let (ui, table, _) = mount(10, |t| t);
+    let model = ui.table(table).model.clone().unwrap();
+    assert!(model.row_height >= platform);
+    assert_eq!(ui.table(table).row(0).unwrap().height, model.row_height);
+
+    let (ui, table, _) = mount(10, |t| t.row_height(RowHeight::Fixed(Length::Points(50.0))));
+    assert_eq!(ui.table(table).model.as_ref().unwrap().row_height, 50.0);
+    assert_eq!(ui.table(table).row(3).unwrap().height, 50.0);
+}
+
+#[test]
+fn text_is_one_line_with_an_end_ellipsis_by_default_and_as_set_per_cell() {
+    let (ui, table, _) = mount(3, |t| t);
+    let cell = &ui.table(table).row(0).unwrap().cells[0];
+    assert_eq!((cell.text_lines, cell.detail_lines), (1, 1));
+    assert_eq!(cell.truncation, crate::protocol::Truncation::End);
+
+    let items = signal(vms(3));
+    let ui = run(macos(), 480.0, 400.0, move || {
+        Table::new(move || items.get(), |vm: &Vm| vm.id)
+            .column(TableColumn::new("name", "Name", |vm: &Vm| {
+                Cell::text(vm.name.clone())
+                    .lines(3)
+                    .truncation(crate::protocol::Truncation::Middle)
+            }))
+            .into()
+    });
+    let table = the_table(&ui);
+    let cell = &ui.table(table).row(0).unwrap().cells[0];
+    assert_eq!(cell.text_lines, 3);
+    assert_eq!(cell.truncation, crate::protocol::Truncation::Middle);
+}
+
+#[test]
+fn a_double_click_activates_by_default_and_one_click_with_single_click() {
+    for (activation, clicks_to_activate) in [
+        (None, 2),
+        (Some(Activation::DoubleClick), 2),
+        (Some(Activation::SingleClick), 1),
+    ] {
+        let activated = Rc::new(RefCell::new(Vec::<Vec<u32>>::new()));
+        let log = activated.clone();
+        let (mut ui, table, _) = mount(10, move |t| {
+            let log = log.clone();
+            let t = t.on_activate(move |keys| log.borrow_mut().push(keys));
+            match activation {
+                Some(a) => t.activation(a),
+                None => t,
+            }
+        });
+        let model = ui.table(table).model.clone().unwrap();
+        let expected = if clicks_to_activate == 1 {
+            RowActivation::SingleClick
+        } else {
+            RowActivation::DoubleClick
+        };
+        assert_eq!(model.activation, expected);
+        ui.click_row(table, 2);
+        assert_eq!(activated.borrow().len(), 2 - clicks_to_activate);
+        ui.double_click_row(table, 3);
+        assert_eq!(activated.borrow().last(), Some(&vec![3]));
+        // Return activates whenever there is an `on_activate`.
+        assert!(ui.press_return_in_table(table));
+    }
+}
+
+#[test]
+fn selection_is_none_single_or_multiple_by_the_signal_given() {
+    let (ui, table, _) = mount(5, |t| t);
+    assert_eq!(
+        ui.table(table).model.as_ref().unwrap().selection,
+        TableSelection::None
+    );
+    let one: Signal<Option<u32>> = signal(None);
+    let (ui, table, _) = mount(5, move |t| t.selection(one));
+    assert_eq!(
+        ui.table(table).model.as_ref().unwrap().selection,
+        TableSelection::Single
+    );
+    let many: Signal<Vec<u32>> = signal(Vec::new());
+    let (mut ui, table, _) = mount(5, move |t| t.multi_selection(many));
+    assert_eq!(
+        ui.table(table).model.as_ref().unwrap().selection,
+        TableSelection::Multiple
+    );
+    ui.click_row(table, 1);
+    ui.click_row_with(table, 3, Modifiers::SHIFT);
+    assert_eq!(many.get(), vec![1, 2, 3]);
+}
+
+#[test]
+fn separators_follow_the_platform_on_a_table_and_are_none_on_a_list() {
+    for (theme, expected) in [
+        (macos(), RowSeparators::None),
+        (windows(), RowSeparators::None),
+        (gnome(), RowSeparators::Lines),
+    ] {
+        let (ui, table, _) = mount_with(theme.clone(), 3, |t| t);
+        assert_eq!(ui.table(table).model.as_ref().unwrap().separators, expected);
+        let items = signal(vms(3));
+        let ui = run(theme, 480.0, 400.0, move || {
+            List::new(
+                move || items.get(),
+                |vm: &Vm| vm.id,
+                |vm| ListRow::new(vm.name.clone()),
+            )
+            .build_rows(BuildRows::Visible)
+            .into()
+        });
+        let list = the_table(&ui);
+        assert_eq!(
+            ui.table(list).model.as_ref().unwrap().separators,
+            RowSeparators::None
+        );
+    }
+    let (ui, table, _) = mount_with(gnome(), 3, |t| t.separators(Separators::Alternating));
+    assert_eq!(
+        ui.table(table).model.as_ref().unwrap().separators,
+        RowSeparators::Alternating
+    );
+}
+
+#[test]
+fn a_table_shows_its_header_unless_told_not_to() {
+    let (ui, table, _) = mount(3, |t| t);
+    assert!(ui.table(table).model.as_ref().unwrap().header);
+    let (ui, table, _) = mount(3, |t| t.header(false));
+    let model = ui.table(table).model.clone().unwrap();
+    assert!(!model.header);
+    // Still a table, not a list.
+    assert_eq!(model.semantics, crate::protocol::TableSemantics::Table);
+}
+
+#[test]
+fn columns_are_flexible_and_resizable_by_default_and_as_set() {
+    let (ui, table, _) = mount(3, |t| t);
+    let model = ui.table(table).model.clone().unwrap();
+    assert!(model.columns.iter().all(|c| c.resizable && c.max.is_none()));
+    assert!(!model.reorderable_columns);
+    // `min` fits the title and the sort mark.
+    assert!(model
+        .columns
+        .iter()
+        .all(|c| c.min > 0.0 && c.width >= c.min));
+
+    let items = signal(vms(3));
+    let ui = run(macos(), 480.0, 400.0, move || {
+        Table::new(move || items.get(), |vm: &Vm| vm.id)
+            .column(
+                TableColumn::new("name", "Name", |vm: &Vm| Cell::text(vm.name.clone()))
+                    .width(TableColumnWidth::Fixed(Length::Points(120.0)))
+                    .resizable(false),
+            )
+            .reorderable_columns(true)
+            .into()
+    });
+    let table = the_table(&ui);
+    let model = ui.table(table).model.clone().unwrap();
+    assert_eq!(model.columns[0].width, 120.0);
+    assert!(!model.columns[0].resizable);
+    assert!(model.reorderable_columns);
+}
+
+#[test]
+fn column_changes_are_forgotten_by_default_and_kept_in_a_layout() {
+    let layout = signal(TableLayout::default());
+    let (mut ui, table, _) = mount(3, move |t| t.reorderable_columns(true).layout(layout));
+    ui.deliver(Event::ColumnResized {
+        id: table,
+        column: ColumnId(2),
+        width: 90.0,
+    });
+    ui.deliver(Event::ColumnMoved {
+        id: table,
+        column: ColumnId(2),
+        to: 0,
+    });
+    ui.flush();
+    assert_eq!(layout.get().widths, vec![("cpu".to_string(), 90.0)]);
+    assert_eq!(
+        layout.get().order,
+        vec!["cpu".to_string(), "name".to_string()]
+    );
+    let model = ui.table(table).model.clone().unwrap();
+    assert_eq!(model.columns[0].id, ColumnId(2));
+    assert_eq!(model.columns[0].width, 90.0);
+    // The cells follow their columns.
+    let row = ui.table(table).row(1).unwrap().clone();
+    assert_eq!(
+        (row.cells[0].text.as_str(), row.cells[1].text.as_str()),
+        ("7", "vm 1")
+    );
+    // A stored layout is applied at mount.
+    let stored = signal(TableLayout {
+        widths: vec![("name".into(), 77.0)],
+        order: vec!["cpu".into()],
+    });
+    let (ui, table, _) = mount(3, move |t| t.layout(stored));
+    let model = ui.table(table).model.clone().unwrap();
+    assert_eq!(model.columns[0].id, ColumnId(2));
+    assert_eq!(model.columns[1].width, 77.0);
+
+    // Without a layout nothing is kept, and nothing fails.
+    let (mut ui, table, _) = mount(3, |t| t);
+    ui.deliver(Event::ColumnResized {
+        id: table,
+        column: ColumnId(1),
+        width: 90.0,
+    });
+}
+
+fn names(ui: &HeadlessUi, table: WidgetId, n: u32) -> Vec<String> {
+    (0..n)
+        .map(|i| ui.table(table).row(i).unwrap().cells[0].text.clone())
+        .collect()
+}
+
+#[test]
+fn a_header_click_sorts_ascending_then_descending_or_leaves_it_to_the_app() {
+    // A column without `sort_by` does not sort in the built-in mode.
+    let (ui, table, _) = mount(4, |t| t);
+    assert!(ui
+        .table(table)
+        .model
+        .as_ref()
+        .unwrap()
+        .columns
+        .iter()
+        .all(|c| !c.sortable));
+
+    // With `sort_by`, the rows follow.
+    let items = signal(vec![
+        Vm {
+            id: 1,
+            name: "b".into(),
+            cpu: 0,
+        },
+        Vm {
+            id: 2,
+            name: "c".into(),
+            cpu: 0,
+        },
+        Vm {
+            id: 3,
+            name: "a".into(),
+            cpu: 0,
+        },
+    ]);
+    let selection: Signal<Option<u32>> = signal(Some(2));
+    let mut ui = run(macos(), 480.0, 400.0, move || {
+        Table::new(move || items.get(), |vm: &Vm| vm.id)
+            .selection(selection)
+            .column(
+                TableColumn::new("name", "Name", |vm: &Vm| Cell::text(vm.name.clone()))
+                    .sort_by(|a, b| a.name.cmp(&b.name)),
+            )
+            .into()
+    });
+    let table = the_table(&ui);
+    ui.click_table_header(table, ColumnId(1));
+    assert_eq!(names(&ui, table, 3), ["a", "b", "c"]);
+    // The selection is kept by key.
+    assert_eq!(selection.get(), Some(2));
+    assert_eq!(
+        ui.table(table).selection,
+        vec![RowRange { first: 2, count: 1 }]
+    );
+    ui.click_table_header(table, ColumnId(1));
+    assert_eq!(names(&ui, table, 3), ["c", "b", "a"]);
+    assert_eq!(
+        ui.table(table)
+            .model
+            .as_ref()
+            .unwrap()
+            .sort
+            .map(|s| s.direction),
+        Some(SortDirection::Descending)
+    );
+
+    // App mode: only the signal changes.
+    let sort = signal(None::<SortOrder>);
+    let items = signal(vec![
+        Vm {
+            id: 1,
+            name: "b".into(),
+            cpu: 0,
+        },
+        Vm {
+            id: 2,
+            name: "a".into(),
+            cpu: 0,
+        },
+    ]);
+    let mut ui = run(macos(), 480.0, 400.0, move || {
+        Table::new(move || items.get(), |vm: &Vm| vm.id)
+            .sort(sort)
+            .sort_mode(SortMode::App)
+            .column(
+                TableColumn::new("name", "Name", |vm: &Vm| Cell::text(vm.name.clone()))
+                    .sort_by(|a, b| a.name.cmp(&b.name)),
+            )
+            .column(
+                TableColumn::new("cpu", "CPU", |vm: &Vm| Cell::text(vm.cpu.to_string()))
+                    .unsortable(),
+            )
+            .into()
+    });
+    let table = the_table(&ui);
+    ui.click_table_header(table, ColumnId(1));
+    assert_eq!(sort.get(), Some(SortOrder::ascending("name")));
+    assert_eq!(names(&ui, table, 2), ["b", "a"]);
+    assert!(!ui.table(table).model.as_ref().unwrap().columns[1].sortable);
+    ui.click_table_header(table, ColumnId(2));
+    assert_eq!(sort.get(), Some(SortOrder::ascending("name")));
+}
+
+#[test]
+fn after_a_reorder_the_lead_stays_put_by_default_or_the_view_goes_to_the_top() {
+    let reversed = |n: u32| {
+        let mut v = vms(n);
+        v.reverse();
+        v
+    };
+    for after in [None, Some(AfterReorder::ScrollToTop)] {
+        let selection: Signal<Option<u32>> = signal(None);
+        let (mut ui, table, items) = mount(1_000, move |t| {
+            let t = t.selection(selection);
+            match after {
+                Some(a) => t.after_reorder(a),
+                None => t,
+            }
+        });
+        ui.scroll_table_to(table, 500);
+        ui.click_row(table, 505);
+        let top = |ui: &HeadlessUi| ui.table(table).top_of(505) - ui.table(table).offset();
+        let before = top(&ui);
+        items.set(reversed(1_000));
+        ui.flush();
+        assert_eq!(selection.get(), Some(505));
+        match after {
+            None => {
+                // Row 505 is now at index 494, where it was on screen.
+                let now = ui.table(table).top_of(494) - ui.table(table).offset();
+                assert!((now - before).abs() < 0.5, "{now} vs {before}");
+            }
+            Some(_) => assert_eq!(ui.table(table).offset(), 0.0),
+        }
+    }
+}
+
+/// A filter (a splice of the keys read again) under `ScrollToTop` goes to
+/// the top too, as a sort does; by default the rows on screen stay.
+#[test]
+fn a_filter_goes_to_the_top_under_scroll_to_top() {
+    for after in [None, Some(AfterReorder::ScrollToTop)] {
+        let (mut ui, table, items) = mount(1_000, move |t| match after {
+            Some(a) => t.after_reorder(a),
+            None => t,
+        });
+        ui.scroll_table_to(table, 500);
+        let before = ui.table(table).offset();
+        // The first 100 rows filtered out.
+        items.set(vms(1_000).into_iter().skip(100).collect());
+        ui.flush();
+        let now = ui.table(table).offset();
+        match after {
+            None => assert!(now > 0.0 && now < before, "{now} after {before}"),
+            Some(_) => assert_eq!(now, 0.0),
+        }
+        // The same filter of a store that is not sorted: its `set_all`.
+        let store = RowStore::new(vms(1_000));
+        let mut ui = run(macos(), 480.0, 400.0, {
+            let store = store.clone();
+            move || {
+                let t = Table::from_store(&store, |vm: &Vm| vm.id).column(TableColumn::new(
+                    "name",
+                    "Name",
+                    |vm: &Vm| Cell::text(vm.name.clone()),
+                ));
+                match after {
+                    Some(a) => t.after_reorder(a),
+                    None => t,
+                }
+                .into()
+            }
+        });
+        let table = the_table(&ui);
+        ui.scroll_table_to(table, 500);
+        let before = ui.table(table).offset();
+        store.set_all(vms(1_000).into_iter().skip(100).collect());
+        ui.flush();
+        let now = ui.table(table).offset();
+        match after {
+            None => assert!(now > 0.0 && now < before, "store: {now} after {before}"),
+            Some(_) => assert_eq!(now, 0.0, "store"),
+        }
+    }
+}
+
+#[test]
+fn rows_added_above_keep_the_view_still_or_follow_the_top_with_stay_at_start() {
+    for insertion in [None, Some(Insertion::StayAtStart)] {
+        let (mut ui, table, items) = mount(100, move |t| match insertion {
+            Some(i) => t.insertion(i),
+            None => t,
+        });
+        // At the top, rows arrive above.
+        let mut more = vec![Vm {
+            id: 9_000,
+            name: "new".into(),
+            cpu: 0,
+        }];
+        more.extend(vms(100));
+        items.set(more);
+        ui.flush();
+        let first = ui.table(table).visible().unwrap().first;
+        match insertion {
+            None => assert_eq!(first, 1, "the rows on screen did not move"),
+            Some(_) => assert_eq!(first, 0, "the top is followed"),
+        }
+    }
+}
+
+#[test]
+fn typing_selects_the_next_match_unless_type_select_is_off() {
+    for on in [true, false] {
+        let selection: Signal<Option<u32>> = signal(None);
+        let (mut ui, table, _) = mount(10_000, move |t| t.selection(selection).type_select(on));
+        ui.focus(table);
+        ui.deliver(Event::TableTypeSelect {
+            id: table,
+            text: "VM 9876".into(),
+        });
+        ui.flush();
+        if on {
+            // Far out of view: found, selected and scrolled to.
+            assert_eq!(selection.get(), Some(9_876));
+            assert!(ui.table(table).visible().unwrap().contains(9_876));
+        } else {
+            assert_eq!(selection.get(), None);
+        }
+    }
+}
+
+#[test]
+fn rows_scrolled_away_are_dropped_with_visible_and_kept_with_all() {
+    let (mut ui, table, _) = mount(1_000, |t| t);
+    ui.scroll_table_to(table, 900);
+    assert!(ui.table(table).row(0).is_none());
+    let (mut ui, table, _) = mount(1_000, |t| t.build_rows(BuildRows::All));
+    ui.scroll_table_to(table, 900);
+    assert!(ui.table(table).row(0).is_some());
+}
+
+#[test]
+fn lookup_finds_rows_by_name_after_a_row_and_by_identifier() {
+    let items = signal(vec![
+        Vm {
+            id: 1,
+            name: "twin".into(),
+            cpu: 0,
+        },
+        Vm {
+            id: 2,
+            name: "solo".into(),
+            cpu: 0,
+        },
+        Vm {
+            id: 3,
+            name: "twin".into(),
+            cpu: 0,
+        },
+    ]);
+    let mut ui = run(macos(), 480.0, 400.0, move || {
+        Table::new(move || items.get(), |vm: &Vm| vm.id)
+            .column(TableColumn::new("name", "Name", |vm: &Vm| {
+                Cell::text(vm.name.clone())
+            }))
+            .row_test_id(|vm| format!("vm-{}", vm.id))
+            .into()
+    });
+    let table = the_table(&ui);
+    let first = ui.table(table).row(0).unwrap().id;
+    let r = ui.locate_row(
+        table,
+        RowQuery::Name {
+            text: "twin".into(),
+            after: None,
+        },
+    );
+    ui.flush();
+    assert_eq!(
+        ui.table(table).located(r).unwrap().1.map(|r| r.index),
+        Some(0)
+    );
+    let r = ui.locate_row(
+        table,
+        RowQuery::Name {
+            text: "twin".into(),
+            after: Some(first),
+        },
+    );
+    ui.flush();
+    assert_eq!(
+        ui.table(table).located(r).unwrap().1.map(|r| r.index),
+        Some(2)
+    );
+    let r = ui.locate_row(
+        table,
+        RowQuery::Identifier {
+            text: "vm-2".into(),
+            after: None,
+        },
+    );
+    ui.flush();
+    assert_eq!(
+        ui.table(table).located(r).unwrap().1.map(|r| r.index),
+        Some(1)
+    );
+    let r = ui.locate_row(
+        table,
+        RowQuery::Name {
+            text: "none".into(),
+            after: None,
+        },
+    );
+    ui.flush();
+    assert_eq!(ui.table(table).located(r).unwrap().1, None);
+}
+
+#[test]
+fn row_readback_carries_enabled_and_the_identifier() {
+    let (ui, table, _) = mount(5, |t| {
+        t.disabled(|vm| vm.id == 2)
+            .row_test_id(|vm| format!("vm-{}", vm.id))
+    });
+    let t = ui.table(table);
+    assert!(t.row(1).unwrap().enabled);
+    assert!(!t.row(2).unwrap().enabled);
+    assert_eq!(t.row(3).unwrap().identifier, "vm-3");
+}
+
+// ---------------------------------------------------------------------------
+// Random edits, and the gating counts of §3.8
+
+/// A small xorshift generator: the same edits every run.
+struct Rng(u64);
+
+impl Rng {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % n.max(1) as u64) as usize
+    }
+}
+
+fn store_table(store: &RowStore<Vm>, selection: Signal<Vec<u32>>) -> crate::view::View {
+    Table::from_store(store, |vm: &Vm| vm.id)
+        .multi_selection(selection)
+        .disabled(|vm| vm.cpu % 11 == 0)
+        .column(TableColumn::new("name", "Name", |vm: &Vm| {
+            Cell::text(vm.name.clone())
+        }))
+        .into()
+}
+
+/// What a table shows: its count, the rows in view (index, title,
+/// enabled), its selection and lead.
+fn shown(ui: &HeadlessUi, table: WidgetId) -> (u32, Vec<(u32, String, bool)>, Vec<RowRange>) {
+    let t = ui.table(table);
+    let rows = match t.visible() {
+        Some(v) => (v.first..v.first + v.count)
+            .map(|i| {
+                let r = t
+                    .row(i)
+                    .unwrap_or_else(|| panic!("visible row {i} not held"));
+                (i, r.cells[0].text.clone(), r.enabled)
+            })
+            .collect(),
+        None => Vec::new(),
+    };
+    (t.count, rows, t.selection.clone())
+}
+
+/// Edits made between two flushes replay against the rows each one saw:
+/// a row pushed and removed again before the table reads them.
+#[test]
+fn a_batch_that_pushes_and_removes_a_row_replays_against_each_edits_rows() {
+    let store = RowStore::new(vms(3));
+    let selection: Signal<Vec<u32>> = signal(Vec::new());
+    let s = store.clone();
+    let mut ui = run(macos(), 480.0, 400.0, move || store_table(&s, selection));
+    let table = the_table(&ui);
+    crate::reactive::batch(|| {
+        store.push(Vm {
+            id: 50,
+            name: "new".into(),
+            cpu: 0,
+        });
+        store.remove(3);
+        store.insert(
+            0,
+            Vm {
+                id: 60,
+                name: "first".into(),
+                cpu: 0,
+            },
+        );
+        store.remove(1);
+    });
+    ui.flush();
+    let t = ui.table(table);
+    assert_eq!(t.count, 3);
+    assert_eq!(
+        (0..3)
+            .map(|i| t.row(i).map(|r| r.cells[0].text.clone()))
+            .collect::<Vec<_>>(),
+        [
+            Some("first".to_string()),
+            Some("vm 1".into()),
+            Some("vm 2".into())
+        ]
+    );
+}
+
+#[test]
+fn ten_thousand_random_store_edits_leave_the_table_a_fresh_mount_shows() {
+    let mut rng = Rng(0x5eed_1234_abcd);
+    let store = RowStore::new(vms(200));
+    let selection: Signal<Vec<u32>> = signal(Vec::new());
+    let s = store.clone();
+    let mut ui = run(macos(), 480.0, 400.0, move || store_table(&s, selection));
+    let table = the_table(&ui);
+    let mut next = 10_000;
+    let mut fresh_vm = |rng: &mut Rng| {
+        next += 1;
+        Vm {
+            id: next,
+            name: format!("new {next}"),
+            cpu: rng.below(100) as u32,
+        }
+    };
+    // Edits come in batches of one to eight (`batch`), so the table reads
+    // edits whose rows later edits of the batch moved or removed.
+    let mut step = 0;
+    let mut next_check = 500;
+    while step < 10_000 {
+        let pick = rng.below(9);
+        let len = store.len();
+        match pick {
+            6 if len > 0 => {
+                step += 1;
+                let top = rng.below(len) as u32;
+                ui.scroll_table_to(table, top);
+            }
+            7 if len > 0 => {
+                step += 1;
+                let row = rng.below(len) as u32;
+                let t = ui.table(table);
+                if t.visible().is_some_and(|v| v.contains(row)) {
+                    let modifiers = if rng.below(2) == 0 {
+                        Modifiers::SHIFT
+                    } else {
+                        Modifiers::NONE
+                    };
+                    ui.click_row_with(table, row, modifiers);
+                }
+            }
+            6 | 7 => step += 1,
+            _ => {
+                let n = (1 + rng.below(8)).min(10_000 - step);
+                step += n;
+                crate::reactive::batch(|| {
+                    for _ in 0..n {
+                        random_store_edit(&mut rng, &store, &mut fresh_vm);
+                    }
+                });
+            }
+        }
+        ui.flush();
+        if step >= next_check || step == 10_000 {
+            next_check += 500;
+            // A fresh mount of the same rows, the same selection and the
+            // same scroll shows the same.
+            let items = store.with(|rows| rows.to_vec());
+            let fresh = RowStore::new(items);
+            let keys = selection.get();
+            let picked: Signal<Vec<u32>> = signal(keys);
+            let f = fresh.clone();
+            let mut other = run(macos(), 480.0, 400.0, move || store_table(&f, picked));
+            let other_table = the_table(&other);
+            if let Some(v) = ui.table(table).visible() {
+                other.scroll_table_to(other_table, v.first);
+            }
+            let (mine, theirs) = (shown(&ui, table), shown(&other, other_table));
+            assert_eq!(mine.0, theirs.0, "count after {step} edits");
+            assert_eq!(mine.1, theirs.1, "rows in view after {step} edits");
+            assert_eq!(mine.2, theirs.2, "selection after {step} edits");
+            assert_eq!(picked.get(), selection.get());
+        }
+    }
+}
+
+/// One random edit of `store`, growing it toward 400 rows.
+fn random_store_edit(
+    rng: &mut Rng,
+    store: &RowStore<Vm>,
+    fresh_vm: &mut impl FnMut(&mut Rng) -> Vm,
+) {
+    let len = store.len();
+    match rng.below(6) {
+        0 if len < 400 => {
+            let at = rng.below(len + 1);
+            let items: Vec<Vm> = (0..1 + rng.below(4)).map(|_| fresh_vm(rng)).collect();
+            store.splice(at..at, items);
+        }
+        1 if len > 0 => {
+            store.remove(rng.below(len));
+        }
+        2 => {
+            let at = rng.below(len + 1);
+            let removed = rng.below((len - at).min(5) + 1);
+            let items: Vec<Vm> = (0..rng.below(5)).map(|_| fresh_vm(rng)).collect();
+            store.splice(at..at + removed, items);
+        }
+        3 if len > 0 => {
+            let i = rng.below(len);
+            let cpu = rng.below(100) as u32;
+            store.update(i, |vm| {
+                vm.cpu = cpu;
+                vm.name.push('*');
+            });
+        }
+        4 if len > 1 => {
+            let count = 1 + rng.below(len.min(4));
+            let from = rng.below(len - count + 1);
+            let to = rng.below(len - count + 1);
+            store.move_row(from, count, to);
+        }
+        5 if len > 1 && rng.below(20) == 0 => {
+            // A sort: every row kept, in a new order.
+            let mut all = store.with(|rows| rows.to_vec());
+            let key = rng.below(3);
+            all.sort_by_key(|vm| match key {
+                0 => vm.cpu,
+                1 => u32::MAX - vm.id,
+                _ => vm.id,
+            });
+            store.set_all(all);
+        }
+        _ => {}
+    }
+}
+
+/// §3.8's fixture: four text columns of 12 ASCII characters, `u64` keys,
+/// all rows enabled, a 600pt viewport. Counts the first column's calls.
+fn fixture(
+    n: u64,
+    calls: Rc<std::cell::Cell<u64>>,
+    table: impl Fn(Table<u64, u64>) -> Table<u64, u64> + 'static,
+) -> (HeadlessUi, WidgetId) {
+    let items: Rc<Vec<u64>> = Rc::new((0..n).collect());
+    let ui = run(macos(), 640.0, 600.0, move || {
+        let items = items.clone();
+        let calls = calls.clone();
+        let mut t = Table::new(move || (*items).clone(), |k: &u64| *k);
+        for c in 0..4 {
+            let calls = calls.clone();
+            t = t.column(TableColumn::new(
+                format!("c{c}"),
+                format!("Column {c}"),
+                move |k: &u64| {
+                    if c == 0 {
+                        calls.set(calls.get() + 1);
+                    }
+                    Cell::text(format!("{c}-{k:010}"))
+                },
+            ));
+        }
+        table(t).into()
+    });
+    let id = the_table(&ui);
+    (ui, id)
+}
+
+#[test]
+fn the_gating_counts_hold_at_a_thousand_a_hundred_thousand_and_a_million_rows() {
+    for n in [1_000u64, 100_000, 1_000_000] {
+        let calls = Rc::new(std::cell::Cell::new(0));
+        let (mut ui, table) = fixture(n, calls.clone(), |t| t);
+        let (rows, visible) = built(&ui, table);
+        assert_eq!(ui.table(table).count as u64, n);
+        assert!(
+            rows as u32 <= 2 * visible + 8,
+            "{n}: {rows} built, {visible} visible"
+        );
+        assert!(
+            calls.get() <= rows as u64,
+            "{n}: {} row calls for {rows} built",
+            calls.get()
+        );
+
+        // One scroll step of 3 rows: at most one PutRows and one
+        // ReleaseRows.
+        let middle = (n / 2) as u32;
+        ui.scroll_table_to(table, middle);
+        let (puts, releases) = (ui.table(table).puts, ui.table(table).releases);
+        ui.scroll_table_to(table, middle + 3);
+        let t = ui.table(table);
+        assert!(
+            t.puts - puts <= 1,
+            "{n}: {} PutRows for a step",
+            t.puts - puts
+        );
+        assert!(
+            t.releases - releases <= 1,
+            "{n}: {} ReleaseRows",
+            t.releases - releases
+        );
+        assert!(t.visible().unwrap().contains(middle + 3));
+        let (rows, visible) = built(&ui, table);
+        assert!(rows as u32 <= 2 * visible + 8);
+
+        // A jump to the last row.
+        ui.scroll_table_to(table, (n - 1) as u32);
+        let t = ui.table(table);
+        assert!(t.visible().unwrap().contains((n - 1) as u32));
+        assert_eq!(
+            t.row((n - 1) as u32).unwrap().cells[0].text,
+            format!("0-{:010}", n - 1)
+        );
+        let (rows, visible) = built(&ui, table);
+        assert!(rows as u32 <= 2 * visible + 8);
+    }
+}
+
+#[test]
+fn select_all_is_one_range_and_with_every_second_row_disabled_one_range_a_row() {
+    for holes in [false, true] {
+        let calls = Rc::new(std::cell::Cell::new(0));
+        let picked: Signal<Vec<u64>> = signal(Vec::new());
+        let (mut ui, table) = fixture(100_000, calls, move |t| {
+            t.multi_selection(picked)
+                .row_info(move |k: &u64| RowInfo::new("").enabled(!holes || k.is_multiple_of(2)))
+        });
+        ui.focus(table);
+        ui.select_intent(table, SelectIntent::All);
+        let ranges = ui.table(table).selection.len();
+        assert_eq!(ranges, if holes { 50_000 } else { 1 });
+        assert_eq!(picked.get().len(), if holes { 50_000 } else { 100_000 });
+    }
+}
+
+#[test]
+fn one_changed_row_in_a_store_of_a_hundred_thousand_is_one_put_of_one_row_or_nothing() {
+    let store = RowStore::new(vms(100_000));
+    let s = store.clone();
+    let mut ui = run(macos(), 480.0, 600.0, move || {
+        Table::from_store(&s, |vm: &Vm| vm.id)
+            .column(TableColumn::new("name", "Name", |vm: &Vm| {
+                Cell::text(vm.name.clone())
+            }))
+            .into()
+    });
+    let table = the_table(&ui);
+    let (puts, rows) = (ui.table(table).puts, ui.table(table).put_rows);
+    store.update(3, |vm| vm.name = "changed".into());
+    ui.flush();
+    let t = ui.table(table);
+    assert_eq!((t.puts - puts, t.put_rows - rows), (1, 1));
+    assert_eq!(t.row(3).unwrap().cells[0].text, "changed");
+    // Not built: nothing.
+    store.update(90_000, |vm| vm.name = "far".into());
+    ui.flush();
+    let t = ui.table(table);
+    assert_eq!((t.puts - puts, t.put_rows - rows), (1, 1));
+}
+
+#[test]
+fn shift_click_extends_from_the_anchor_not_from_the_last_click() {
+    let picked: Signal<Vec<u32>> = signal(Vec::new());
+    let (mut ui, table, _) = mount(20, move |t| t.multi_selection(picked));
+    ui.focus(table);
+    ui.click_row(table, 5);
+    ui.click_row_with(table, 8, Modifiers::SHIFT);
+    assert_eq!(picked.get(), vec![5, 6, 7, 8]);
+    // From the anchor (5), not the lead (8).
+    ui.click_row_with(table, 2, Modifiers::SHIFT);
+    assert_eq!(picked.get(), vec![2, 3, 4, 5]);
+    // The keys extend from the same anchor: Shift-Down moves the lead
+    // from 2 to 3.
+    ui.select_intent(
+        table,
+        SelectIntent::Move {
+            step: RowStep::Down,
+            extend: true,
+        },
+    );
+    assert_eq!(picked.get(), vec![3, 4, 5]);
+}
+
+// ---------------------------------------------------------------------------
+// Hosted cells: cell roots
+
+use crate::view::{Button, TextInput};
+
+/// A table whose second column hosts a button titled after the row.
+fn hosted_table(items: Signal<Vec<Vm>>) -> Table<Vm, u32> {
+    Table::new(move || items.get(), |vm: &Vm| vm.id)
+        .column(TableColumn::new("name", "Name", |vm: &Vm| {
+            Cell::text(vm.name.clone())
+        }))
+        .column(TableColumn::new("act", "Action", |vm: &Vm| {
+            let title = format!("Stop {}", vm.id);
+            Cell::view(move || Button::new(title.clone()))
+        }))
+}
+
+fn buttons(ui: &HeadlessUi) -> Vec<WidgetId> {
+    let mut ids: Vec<WidgetId> = ui
+        .widgets
+        .iter()
+        .filter(|(_, w)| w.kind == WidgetKind::Button)
+        .map(|(id, _)| *id)
+        .collect();
+    ids.sort();
+    ids
+}
+
+#[test]
+fn a_cell_root_lays_out_at_its_cells_box_and_follows_the_row_and_column() {
+    let items = signal(vms(5));
+    let layout = signal(TableLayout::default());
+    let mut ui = run(macos(), 480.0, 400.0, move || {
+        hosted_table(items).layout(layout).into()
+    });
+    let table = the_table(&ui);
+    let button = ui.find_by_text("Stop 2").expect("row 2's button");
+    let (frame, inside) = ui.host_placement(button).unwrap();
+    assert!(inside);
+    let t = ui.table(table);
+    let model = t.model.clone().unwrap();
+    // In row 2's cell of the second column, within its box.
+    let x = model.columns[0].width;
+    let (top, height) = (t.top_of(2) - t.offset(), t.height_of(2));
+    assert!(
+        frame.x >= x - 0.5 && frame.x + frame.width <= x + model.columns[1].width + 0.5,
+        "{frame:?} in column at {x}"
+    );
+    assert!(
+        frame.y >= top as f32 - 0.5 && frame.y + frame.height <= top as f32 + height + 0.5,
+        "{frame:?} in row at {top}, {height} tall"
+    );
+    // The row is at least the button's height.
+    assert!(height >= frame.height);
+    // The column narrows: the cell root follows.
+    ui.deliver(Event::ColumnResized {
+        id: table,
+        column: ColumnId(1),
+        width: 60.0,
+    });
+    ui.flush();
+    let (moved, _) = ui.host_placement(button).unwrap();
+    assert!((moved.x - 60.0).abs() < 0.5, "{moved:?}");
+    // The cell's box is the column's width: the second column widens.
+    ui.deliver(Event::ColumnResized {
+        id: table,
+        column: ColumnId(2),
+        width: 222.0,
+    });
+    ui.flush();
+    let hosted = ui.table(table).row(2).unwrap().cells[1].hosted.unwrap();
+    assert_eq!(hosted.width, 222.0);
+    assert!(hosted.height >= frame.height);
+}
+
+#[test]
+fn a_cell_root_follows_a_column_resize_without_a_layout_signal() {
+    let items = signal(vms(5));
+    let mut ui = run(macos(), 480.0, 400.0, move || hosted_table(items).into());
+    let table = the_table(&ui);
+    ui.deliver(Event::ColumnResized {
+        id: table,
+        column: ColumnId(2),
+        width: 222.0,
+    });
+    ui.flush();
+    let hosted = ui.table(table).row(2).unwrap().cells[1].hosted.unwrap();
+    assert_eq!(hosted.width, 222.0);
+    let button = ui.find_by_text("Stop 2").expect("row 2's button");
+    let (frame, _) = ui.host_placement(button).unwrap();
+    assert!(frame.width <= 222.0 + 0.5, "{frame:?}");
+    // The first column narrows: the cell root moves with it.
+    ui.deliver(Event::ColumnResized {
+        id: table,
+        column: ColumnId(1),
+        width: 60.0,
+    });
+    ui.flush();
+    let (moved, _) = ui.host_placement(button).unwrap();
+    assert!((moved.x - 60.0).abs() < 0.5, "{moved:?}");
+}
+
+/// A table whose second column hosts a button titled with the row's name,
+/// which nothing else in the row shows.
+fn named_buttons(table: Table<Vm, u32>) -> Table<Vm, u32> {
+    table
+        .column(TableColumn::new("id", "Id", |vm: &Vm| {
+            Cell::text(vm.id.to_string())
+        }))
+        .column(TableColumn::new("act", "Action", |vm: &Vm| {
+            let title = format!("Stop {}", vm.name);
+            Cell::view(move || Button::new(title.clone()))
+        }))
+}
+
+#[test]
+fn a_cell_root_is_built_again_when_its_row_changes() {
+    // The items closure runs again.
+    let items = signal(vms(5));
+    let mut ui = run(macos(), 480.0, 400.0, move || {
+        named_buttons(Table::new(move || items.get(), |vm: &Vm| vm.id)).into()
+    });
+    let name = |i: u32| vms(5)[i as usize].name.clone();
+    assert!(ui.find_by_text(&format!("Stop {}", name(2))).is_some());
+    items.update(|v| v[2].name = "renamed".into());
+    ui.flush();
+    assert!(
+        ui.find_by_text("Stop renamed").is_some(),
+        "row 2's button follows"
+    );
+    assert!(ui.find_by_text(&format!("Stop {}", name(2))).is_none());
+    assert!(
+        ui.find_by_text(&format!("Stop {}", name(3))).is_some(),
+        "the other rows keep theirs"
+    );
+    // A store's update.
+    let store = RowStore::new(vms(5));
+    let mut ui = run(macos(), 480.0, 400.0, {
+        let store = store.clone();
+        move || named_buttons(Table::from_store(&store, |vm: &Vm| vm.id)).into()
+    });
+    store.update(2, |vm| vm.name = "renamed".into());
+    ui.flush();
+    assert!(
+        ui.find_by_text("Stop renamed").is_some(),
+        "row 2's button follows"
+    );
+    assert!(ui.find_by_text(&format!("Stop {}", name(2))).is_none());
+}
+
+#[test]
+fn two_updates_to_one_hosted_row_in_a_batch_build_it_once() {
+    let store = RowStore::new(vms(1_000));
+    let mut ui = run(macos(), 480.0, 400.0, {
+        let store = store.clone();
+        move || named_buttons(Table::from_store(&store, |vm: &Vm| vm.id)).into()
+    });
+    let table = the_table(&ui);
+    let one_each = |ui: &HeadlessUi| buttons(ui).len() == ui.table(table).rows().count();
+    assert!(one_each(&ui));
+    crate::reactive::batch(|| {
+        store.update(2, |vm| vm.name = "first".into());
+        store.update(2, |vm| vm.name = "second".into());
+    });
+    ui.flush();
+    assert!(one_each(&ui), "one button for row 2");
+    assert!(ui.find_by_text("Stop second").is_some());
+    assert!(ui.find_by_text("Stop first").is_none());
+    // Scrolled away, the row goes with everything it hosts.
+    ui.scroll_table_to(table, 600);
+    assert!(ui.find_by_text("Stop second").is_none());
+    assert!(one_each(&ui), "nothing orphaned");
+}
+
+#[test]
+fn a_cell_root_goes_with_its_row_and_its_table_and_leaves_nothing() {
+    let items = signal(vms(1_000));
+    let shown = signal(true);
+    let mut ui = run(macos(), 480.0, 400.0, move || {
+        crate::view::Dyn::new(move || match shown.get() {
+            true => hosted_table(items).into(),
+            false => crate::view::Text::new("gone").into(),
+        })
+        .into()
+    });
+    let table = the_table(&ui);
+    let baseline = ui.widgets.len();
+    let held = || {};
+    let _ = held;
+    // One button a built row.
+    assert_eq!(buttons(&ui).len(), ui.table(table).rows().count());
+    assert!(ui.find_by_text("Stop 0").is_some());
+    ui.scroll_table_to(table, 600);
+    assert!(
+        ui.find_by_text("Stop 0").is_none(),
+        "row 0's content went with it"
+    );
+    assert_eq!(buttons(&ui).len(), ui.table(table).rows().count());
+    ui.scroll_table_to(table, 0);
+    assert!(ui.find_by_text("Stop 0").is_some());
+    assert_eq!(ui.widgets.len(), baseline, "nothing leaked");
+    // The table goes, and every hosted widget with it.
+    shown.set(false);
+    ui.flush();
+    assert!(buttons(&ui).is_empty());
+    assert!(ui.core().tree_cell_roots() == 0);
+}
+
+#[test]
+fn a_focused_hosted_control_keeps_its_row_and_tab_order_is_inside_the_table() {
+    let items = signal(vms(1_000));
+    let mut ui = run(macos(), 480.0, 400.0, move || {
+        crate::view::Column::new()
+            .child(Button::new("Before"))
+            .child(
+                Table::new(move || items.get(), |vm: &Vm| vm.id).column(TableColumn::new(
+                    "note",
+                    "Note",
+                    |vm: &Vm| {
+                        let id = vm.id;
+                        Cell::view(move || TextInput::new().bind(signal(format!("note {id}"))))
+                    },
+                )),
+            )
+            .child(Button::new("After"))
+            .into()
+    });
+    let table = the_table(&ui);
+    let window = ui.window_of(table);
+    // Tab order: Before, the table, its hosted inputs in row order, After.
+    ui.focus(ui.find_by_text("Before").unwrap());
+    ui.tab(window, true);
+    assert_eq!(ui.focused(), Some(table));
+    ui.tab(window, true);
+    let first = ui.focused().unwrap();
+    assert_eq!(ui.widget(first).text, "note 0");
+    // Focused, its row stays built when scrolled far away, with its text.
+    ui.scroll_table_to(table, 800);
+    assert_eq!(ui.focused(), Some(first));
+    assert_eq!(ui.widget(first).text, "note 0");
+    assert!(ui.table(table).row(0).is_some(), "the focused row is kept");
+    // Focus leaves: the row goes at the next scroll.
+    ui.focus(ui.find_by_text("Before").unwrap());
+    ui.scroll_table_to(table, 801);
+    assert!(ui.table(table).row(0).is_none());
+}
+
+/// An update to a focused hosted control's row waits for focus to leave,
+/// and is applied then with the row still in view.
+#[test]
+fn a_focused_hosted_controls_deferred_update_is_applied_when_focus_leaves() {
+    let items = signal(vms(5));
+    let mut ui = run(macos(), 480.0, 400.0, move || {
+        named_buttons(Table::new(move || items.get(), |vm: &Vm| vm.id)).into()
+    });
+    let table = the_table(&ui);
+    let button = ui.find_by_text("Stop vm 2").expect("row 2's button");
+    ui.focus(button);
+    items.update(|v| v[2].name = "changed".into());
+    ui.flush();
+    assert_eq!(ui.focused(), Some(button), "the focused control stays");
+    assert!(ui.find_by_text("Stop changed").is_none(), "deferred");
+    ui.focus(table);
+    ui.flush();
+    assert!(ui.find_by_text("Stop changed").is_some(), "applied");
+    assert!(ui.find_by_text("Stop vm 2").is_none());
+    assert_eq!(buttons(&ui).len(), 5);
+}
+
+/// A hosted control outlives no state its callbacks read: a focused
+/// control kept across its row's rebuild still reads its row's draft, and
+/// a cell's cleanup reads its draft as the row scrolls away.
+#[test]
+fn a_hosted_controls_callbacks_read_live_state_until_it_is_unmounted() {
+    // A focused button in a visible List row, its item updated.
+    let items = signal(vms(1_000));
+    let clicked: Rc<RefCell<Vec<String>>> = Rc::default();
+    let log = clicked.clone();
+    let mut ui = run(macos(), 480.0, 400.0, move || {
+        let log = log.clone();
+        List::new(
+            move || items.get(),
+            |vm: &Vm| vm.id,
+            move |vm: &Vm| {
+                let draft = signal(format!("draft {}", vm.name));
+                let log = log.clone();
+                ListRow::new(vm.name.clone()).accessory(
+                    Button::new(format!("Go {}", vm.id)).on_click(move || {
+                        log.borrow_mut().push(draft.get());
+                    }),
+                )
+            },
+        )
+        .label("Machines")
+        .build_rows(BuildRows::Visible)
+        .into()
+    });
+    let button = ui.find_by_text("Go 2").expect("row 2's button");
+    ui.focus(button);
+    items.update(|v| v[2].name = "changed".into());
+    ui.flush();
+    assert_eq!(ui.focused(), Some(button), "kept while focused");
+    ui.click_id(button);
+    assert_eq!(*clicked.borrow(), ["draft vm 2"]);
+
+    // A hosted table cell whose cleanup saves its draft.
+    let items = signal(vms(1_000));
+    let saved: Rc<RefCell<Vec<String>>> = Rc::default();
+    let log = saved.clone();
+    let mut ui = run(macos(), 480.0, 400.0, move || {
+        let log = log.clone();
+        Table::new(move || items.get(), |vm: &Vm| vm.id)
+            .column(TableColumn::new("note", "Note", move |vm: &Vm| {
+                let draft = signal(format!("note {}", vm.id));
+                let log = log.clone();
+                Cell::view(move || {
+                    let log = log.clone();
+                    crate::reactive::on_cleanup(move || log.borrow_mut().push(draft.get()));
+                    TextInput::new().bind(draft)
+                })
+            }))
+            .into()
+    });
+    let table = the_table(&ui);
+    ui.scroll_table_to(table, 900);
+    assert!(
+        saved.borrow().iter().any(|s| s == "note 0"),
+        "row 0's cleanup read its draft: {:?}",
+        &saved.borrow()[..saved.borrow().len().min(3)]
+    );
+}
+
+/// Focus moving from a hosted control in a row with a deferred update
+/// lands where it was sent: another control of that row, or one of
+/// another row; the update is applied once focus has left the row.
+#[test]
+fn focus_moving_from_a_row_with_a_deferred_update_lands_on_its_target() {
+    let items = signal(vms(5));
+    let mut ui = run(macos(), 480.0, 400.0, move || {
+        crate::view::Column::new()
+            .child(Button::new("Outside"))
+            .child(
+                Table::new(move || items.get(), |vm: &Vm| vm.id)
+                    .column(TableColumn::new("a", "A", |vm: &Vm| {
+                        let title = format!("A {}", vm.name);
+                        Cell::view(move || Button::new(title.clone()))
+                    }))
+                    .column(TableColumn::new("b", "B", |vm: &Vm| {
+                        let title = format!("B {}", vm.name);
+                        Cell::view(move || Button::new(title.clone()))
+                    })),
+            )
+            .into()
+    });
+    let table = the_table(&ui);
+    // A to B in the one updated row.
+    let a = ui.find_by_text("A vm 2").expect("A");
+    let b = ui.find_by_text("B vm 2").expect("B");
+    ui.focus(a);
+    items.update(|v| v[2].name = "changed".into());
+    ui.flush();
+    ui.focus(b);
+    ui.flush();
+    assert_eq!(ui.focused(), Some(b), "B has focus");
+    // Focus leaves the row: the update is applied.
+    ui.focus(table);
+    ui.run_until_idle(std::time::Duration::from_millis(100))
+        .expect("the settle timer goes idle");
+    assert!(ui.find_by_text("A changed").is_some());
+    assert!(ui.find_by_text("B changed").is_some());
+    assert_eq!(buttons(&ui).len(), 11);
+
+    // A to a control of another row.
+    let a = ui.find_by_text("A vm 1").expect("A");
+    ui.focus(a);
+    items.update(|v| v[1].name = "again".into());
+    ui.flush();
+    let other = ui.find_by_text("B vm 3").expect("row 3's B");
+    ui.focus(other);
+    ui.run_until_idle(std::time::Duration::from_millis(100))
+        .expect("the settle timer goes idle");
+    assert_eq!(ui.focused(), Some(other), "row 3's B has focus");
+    assert!(ui.find_by_text("A again").is_some(), "row 1 updated");
+    assert_eq!(buttons(&ui).len(), 11);
+
+    // Out of the table: the update follows once focus has moved.
+    let a = ui.find_by_text("A vm 4").expect("A");
+    ui.focus(a);
+    items.update(|v| v[4].name = "out".into());
+    ui.flush();
+    let outside = ui.find_by_text("Outside").unwrap();
+    ui.focus(outside);
+    ui.run_until_idle(std::time::Duration::from_millis(100))
+        .expect("the settle timer goes idle");
+    assert_eq!(ui.focused(), Some(outside));
+    assert!(ui.find_by_text("A out").is_some(), "row 4 updated");
+    assert_eq!(buttons(&ui).len(), 11);
+}
+
+#[test]
+fn a_popover_anchored_in_a_hosted_cell_opens_at_the_cell_by_the_rows_geometry() {
+    let items = signal(vms(1_000));
+    let shown: Rc<RefCell<Option<crate::OverlayHandle>>> = Rc::default();
+    let slot = shown.clone();
+    let mut ui = run(macos(), 480.0, 400.0, move || {
+        let slot = slot.clone();
+        crate::view::Column::new()
+            .padding(20.0)
+            .child(
+                Table::new(move || items.get(), |vm: &Vm| vm.id)
+                    .column(TableColumn::new("name", "Name", |vm: &Vm| {
+                        Cell::text(vm.name.clone())
+                    }))
+                    .column(TableColumn::new("act", "Info", move |vm: &Vm| {
+                        let id = vm.id;
+                        let slot = slot.clone();
+                        Cell::view(move || {
+                            let slot = slot.clone();
+                            let anchor = crate::runtime::FocusHandle::new();
+                            let a = anchor.clone();
+                            Button::new(format!("Info {id}"))
+                                .focus_handle(&anchor)
+                                .on_click(move || {
+                                    *slot.borrow_mut() = Some(
+                                        crate::Popover::new(move || {
+                                            crate::view::Text::new(format!("Details {id}"))
+                                                .test_id("details")
+                                                .into()
+                                        })
+                                        .anchor(&a)
+                                        .edge(crate::Edge::Bottom)
+                                        .show(),
+                                    );
+                                })
+                        })
+                    })),
+            )
+            .into()
+    });
+    let table = the_table(&ui);
+    // Scrolled, so the row's place comes from the offset and row tops.
+    ui.scroll_table_to(table, 500);
+    let row = 503;
+    let button = ui.find_by_text(&format!("Info {row}")).expect("in view");
+    let (cell, inside) = ui.host_placement(button).unwrap();
+    assert!(inside);
+    let t = ui.absolute_frame(table);
+    let (ax, ay) = (t.x + cell.x, t.y + cell.y);
+    ui.click(&format!("Info {row}"));
+    let details = ui.find_by_test_id("details").expect("popover shown");
+    assert_eq!(ui.widget(details).text, format!("Details {row}"));
+    let d = ui.absolute_frame(details);
+    assert!(
+        d.y >= ay + cell.height + crate::view::POPOVER_GAP - 0.5
+            && d.y <= ay + cell.height + crate::view::POPOVER_GAP + 40.0,
+        "{d:?} just below the button at {ax},{ay} {cell:?}"
+    );
+    assert!(
+        d.x >= ax - 0.5 && d.x <= ax + cell.width,
+        "{d:?} lined up with the button at {ax},{ay} {cell:?}"
+    );
+    // Scrolled far away, the anchor's row stays built while it is open.
+    ui.scroll_table_to(table, 900);
+    assert!(
+        ui.table(table).row(row).is_some(),
+        "the anchor's row is held"
+    );
+    assert!(ui.find_by_text(&format!("Info {row}")).is_some());
+    // Closed, it goes with the next scroll.
+    let handle = shown.borrow_mut().take().expect("shown");
+    handle.close();
+    ui.flush();
+    ui.scroll_table_to(table, 901);
+    assert!(ui.table(table).row(row).is_none(), "released once closed");
+    assert!(ui.find_by_text(&format!("Info {row}")).is_none());
+}
+
+/// A press on a disabled row focuses the list, as the native tables do,
+/// and selects nothing: the same with or without `BuildRows::Visible`.
+#[test]
+fn a_press_on_a_disabled_row_focuses_the_list_and_selects_nothing() {
+    for build in [None, Some(BuildRows::Visible)] {
+        let items = signal(vms(5));
+        let selection = signal(Some(1u32));
+        let mut ui = run(macos(), 400.0, 400.0, move || {
+            let mut list = List::new(
+                move || items.get(),
+                |vm: &Vm| vm.id,
+                |vm: &Vm| ListRow::new(vm.name.clone()).disabled(vm.id == 2),
+            )
+            .selection(selection);
+            if let Some(build) = build {
+                list = list.build_rows(build);
+            }
+            crate::view::Column::new()
+                .child(Button::new("Before"))
+                .child(list)
+                .into()
+        });
+        ui.focus(ui.find_by_text("Before").unwrap());
+        let list = match build {
+            Some(_) => {
+                let table = the_table(&ui);
+                ui.click_row(table, 2);
+                table
+            }
+            None => {
+                list::press(&mut ui, "vm 2", Modifiers::NONE);
+                list::list_widget(&ui)
+            }
+        };
+        assert_eq!(ui.focused(), Some(list), "{build:?}: the list takes focus");
+        assert_eq!(selection.get(), Some(1), "{build:?}: nothing selected");
+    }
+}
+
+/// A hosted widget is placed with its parent, the table's cell, so it
+/// belongs to the table's window: its handlers run with that window
+/// current, in the second of two windows too.
+#[test]
+fn a_hosted_widget_belongs_to_its_tables_window() {
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let s = seen.clone();
+    let mut ui = HeadlessUi::new(
+        App::new()
+            .window(Window::new("first", || Button::new("Elsewhere").into()))
+            .window(Window::new("second", move || {
+                let s = s.clone();
+                Table::new(|| vms(3), |vm: &Vm| vm.id)
+                    .column(TableColumn::new("act", "Act", move |vm: &Vm| {
+                        let (s, id) = (s.clone(), vm.id);
+                        Cell::view(move || {
+                            let s = s.clone();
+                            Button::new(format!("Go {id}")).on_click(move || {
+                                s.borrow_mut()
+                                    .push(crate::runtime::WindowHandle::current().map(|w| w.id()))
+                            })
+                        })
+                    }))
+                    .into()
+            })),
+    );
+    let table = the_table(&ui);
+    let window = ui.window_of(table);
+    let button = ui.find_by_text("Go 1").unwrap();
+    assert_eq!(ui.window_of(button), window);
+    ui.click("Go 1");
+    assert_eq!(*seen.borrow(), vec![Some(window)]);
+}
+
+/// Return with no enabled row selected is not the list's: the default
+/// button takes it, on both lists. With an enabled row it activates and
+/// the default button does not.
+#[test]
+fn return_with_no_enabled_row_selected_presses_the_default_button_on_both_lists() {
+    use crate::protocol::ButtonRole;
+    for build in [None, Some(BuildRows::Visible)] {
+        for (what, selected, activates) in [
+            ("nothing selected", None, false),
+            ("a disabled row selected", Some(2u32), false),
+            ("an enabled row selected", Some(1), true),
+        ] {
+            let selection = signal(selected);
+            let activated = Rc::new(RefCell::new(Vec::<Vec<u32>>::new()));
+            let a = activated.clone();
+            let submits = signal(0u32);
+            let mut ui = run(macos(), 400.0, 400.0, move || {
+                let a = a.clone();
+                let mut list = List::new(
+                    || vms(5),
+                    |vm: &Vm| vm.id,
+                    |vm: &Vm| ListRow::new(vm.name.clone()).disabled(vm.id == 2),
+                )
+                .selection(selection)
+                .on_activate(move |ids| a.borrow_mut().push(ids));
+                if let Some(build) = build {
+                    list = list.build_rows(build);
+                }
+                crate::view::Column::new()
+                    .child(list)
+                    .child(
+                        Button::new("Submit")
+                            .role(ButtonRole::Default)
+                            .on_click(move || submits.update(|n| *n += 1)),
+                    )
+                    .into()
+            });
+            let list = match build {
+                Some(_) => the_table(&ui),
+                None => list::list_widget(&ui),
+            };
+            ui.focus(list);
+            ui.key_down(list, Key::Enter, Modifiers::NONE);
+            let rows = usize::from(activates);
+            assert_eq!(activated.borrow().len(), rows, "{build:?}, {what}");
+            assert_eq!(submits.get(), 1 - rows as u32, "{build:?}, {what}");
+        }
+    }
+}
+
+/// `lists-pair`, headless: the same list built every row and only the
+/// visible rows puts its rows at the same frames, in each style, with one
+/// and two lines, icons and accessories (`WAVE6.md` §3.9).
+#[test]
+fn lists_pair_rows_have_the_same_frames_built_either_way() {
+    use crate::components::content::ListStyle;
+    for (idiom, theme) in super::IDIOMS {
+        for style in [ListStyle::Plain, ListStyle::Sidebar, ListStyle::Pane] {
+            for two_lines in [false, true] {
+                let frames = |build: Option<BuildRows>| {
+                    let ui = run(theme(), 400.0, 600.0, move || {
+                        let mut list = List::new(
+                            || vms(8),
+                            |vm: &Vm| vm.id,
+                            move |vm: &Vm| {
+                                let mut row = ListRow::new(vm.name.clone())
+                                    .disabled(vm.id == 5)
+                                    .test_id(format!("vm.{}", vm.id));
+                                if two_lines {
+                                    row = row.subtitle(format!("{} %", vm.cpu));
+                                }
+                                if vm.id % 2 == 1 {
+                                    row = row.icon(crate::protocol::Icon::Settings);
+                                }
+                                row
+                            },
+                        )
+                        .label("Pair")
+                        .style(style);
+                        if let Some(build) = build {
+                            list = list.build_rows(build);
+                        }
+                        list.into()
+                    });
+                    match build {
+                        Some(_) => {
+                            let table = the_table(&ui);
+                            let t = ui.table(table);
+                            let f = ui.absolute_frame(table);
+                            (0..8)
+                                .map(|i| {
+                                    let y = f.y + (t.top_of(i) - t.offset()) as f32;
+                                    (f.x, y, f.width, t.height_of(i))
+                                })
+                                .collect::<Vec<_>>()
+                        }
+                        None => (0..8)
+                            .map(|i| {
+                                let row = ui.find_by_test_id(&format!("vm.{i}")).unwrap();
+                                let f = ui.absolute_frame(row);
+                                (f.x, f.y, f.width, f.height)
+                            })
+                            .collect(),
+                    }
+                };
+                let (composed, table) = (frames(None), frames(Some(BuildRows::Visible)));
+                for (i, (c, t)) in composed.iter().zip(&table).enumerate() {
+                    assert!(
+                        [c.0 - t.0, c.1 - t.1, c.2 - t.2, c.3 - t.3].iter().all(|d| d.abs() < 0.5),
+                        "{idiom} {style:?} two lines {two_lines}: row {i} composed {c:?}, table {t:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// A table is sent a `TableLook` only where the platform does not draw
+/// its own: under a kit or another platform's preset, and always on
+/// Win32. The look is the composed list's paint, and a theme change sends
+/// the new one (`WAVE6.md` §2.1).
+#[test]
+fn a_table_look_is_sent_for_a_theme_not_the_platforms_own_and_follows_it() {
+    use crate::theme::{sends_table_look, ColorToken, Platform, Theme, ThemeScope};
+    // The rule.
+    for p in [Platform::MacOS, Platform::Windows, Platform::Linux] {
+        let own = Theme::for_platform(p);
+        assert_eq!(sends_table_look(&own, p), p == Platform::Windows, "{p:?}");
+        assert!(sends_table_look(&Theme::aluminium(), p), "{p:?}: a kit");
+        let other = match p {
+            Platform::MacOS => Platform::Linux,
+            _ => Platform::MacOS,
+        };
+        assert!(sends_table_look(&Theme::for_platform(other), p));
+    }
+    // On each platform's host (the headless host reports macOS unless
+    // its metrics say otherwise).
+    struct On(Platform);
+    impl crate::metrics::PlatformMetrics for On {
+        fn control_metrics(
+            &self,
+            kind: crate::protocol::WidgetKind,
+            size: crate::protocol::ControlSize,
+        ) -> crate::metrics::ControlMetrics {
+            crate::metrics::DefaultMetrics.control_metrics(kind, size)
+        }
+        fn body_font(&self) -> crate::protocol::TextStyle {
+            crate::metrics::DefaultMetrics.body_font()
+        }
+        fn system_color(
+            &self,
+            color: crate::protocol::SystemColor,
+            appearance: crate::protocol::Appearance,
+        ) -> crate::protocol::Rgba {
+            crate::metrics::DefaultMetrics.system_color(color, appearance)
+        }
+        fn platform(&self) -> Platform {
+            self.0
+        }
+    }
+    for platform in [Platform::MacOS, Platform::Windows, Platform::Linux] {
+        let theme = signal(Theme::for_platform(platform));
+        let items = signal(vms(20));
+        let mut ui = HeadlessUi::with_metrics(
+            App::new().window(Window::new("t", move || {
+                ThemeScope::new(theme, vm_table(items)).into()
+            })),
+            On(platform),
+        );
+        let table = the_table(&ui);
+        assert_eq!(
+            ui.table(table).look.is_some(),
+            platform == Platform::Windows,
+            "the platform's own theme on {platform:?}"
+        );
+        theme.set(Theme::aluminium());
+        ui.flush();
+        let look = ui.table(table).look.expect("a kit's look is sent");
+        let kit = Theme::aluminium();
+        let appearance = crate::protocol::Appearance::Light;
+        assert_eq!(
+            look.selected.background,
+            kit.resolve(ColorToken::SelectedBackground, appearance),
+            "{platform:?}"
+        );
+        assert_eq!(
+            look.header.title,
+            kit.resolve(ColorToken::SecondaryLabel, appearance),
+            "{platform:?}"
+        );
+        assert!(look.separator_width > 0.0);
+        // Back to the platform's own: the look is taken away (but on Win32).
+        theme.set(Theme::for_platform(platform));
+        ui.flush();
+        assert_eq!(
+            ui.table(table).look.is_some(),
+            platform == Platform::Windows,
+            "{platform:?}"
+        );
+    }
+}
+
+/// A theme change measures the rows again as a fresh mount under the new
+/// theme does: the row metrics are read with the core's measurer even when
+/// the change runs outside a host.
+#[test]
+fn a_theme_change_leaves_the_row_heights_a_fresh_mount_has() {
+    use crate::theme::{Platform, Theme, ThemeScope};
+    let table_of = |items: Signal<Vec<Vm>>| {
+        Table::new(move || items.get(), |vm: &Vm| vm.id)
+            .label("Machines")
+            .column(TableColumn::new("name", "Name", |vm: &Vm| {
+                Cell::text(vm.name.clone())
+                    .detail(format!("{} %", vm.cpu))
+                    .lines(2)
+            }))
+    };
+    let heights = |ui: &HeadlessUi| {
+        let t = ui.table(the_table(ui));
+        (0..5).map(|i| t.height_of(i)).collect::<Vec<_>>()
+    };
+    let [a, b] = [
+        Theme::for_platform(Platform::MacOS),
+        Theme::for_platform(Platform::Windows),
+    ];
+    let fresh = {
+        let (b, items) = (b.clone(), signal(vms(20)));
+        let ui = HeadlessUi::new(App::new().window(Window::new("t", move || {
+            ThemeScope::new(signal(b.clone()), table_of(items)).into()
+        })));
+        heights(&ui)
+    };
+    let theme = signal(a);
+    let items = signal(vms(20));
+    let mut ui = HeadlessUi::new(App::new().window(Window::new("t", move || {
+        ThemeScope::new(theme, table_of(items)).into()
+    })));
+    let before = heights(&ui);
+    theme.set(b);
+    ui.flush();
+    assert_eq!(heights(&ui), fresh, "before the change: {before:?}");
+}
+
+/// A rebuild that takes the table widget over gives its rows ids the old
+/// core never gave, so an activation from before the rebuild reaches no
+/// row (§2.1: an id lasts as long as its key).
+#[test]
+fn a_rebuild_that_takes_the_widget_over_never_reuses_a_row_id() {
+    use crate::protocol::{ActivationTargets, Event, RowRef};
+    let page = signal(0u32);
+    let opened: Rc<RefCell<Vec<Vec<u32>>>> = Rc::default();
+    let o = opened.clone();
+    let mut ui = run(macos(), 480.0, 400.0, move || {
+        let o = o.clone();
+        crate::view::Dyn::new(move || {
+            let base = page.get() * 100;
+            let o = o.clone();
+            Table::new(move || vec![base, base + 1], |k: &u32| *k)
+                .label("Pages")
+                .column(TableColumn::new("n", "N", |k: &u32| {
+                    Cell::text(k.to_string())
+                }))
+                .on_activate(move |keys| o.borrow_mut().push(keys))
+                .into()
+        })
+        .into()
+    });
+    let table = the_table(&ui);
+    let (old_revision, old_id) = {
+        let t = ui.table(table);
+        (t.revision, t.row(0).expect("row 0 built").id)
+    };
+    page.set(1);
+    ui.flush();
+    assert_eq!(the_table(&ui), table, "the rebuild takes the widget over");
+    let t = ui.table(table);
+    let new_ids: Vec<_> = (0..2).filter_map(|i| t.row(i).map(|r| r.id)).collect();
+    assert_eq!(new_ids.len(), 2);
+    assert!(
+        !new_ids.contains(&old_id),
+        "{old_id:?} given again: {new_ids:?}"
+    );
+    // The activation the backend sent before the rebuild arrives late.
+    ui.deliver(Event::RowsActivated {
+        id: table,
+        revision: old_revision,
+        targets: ActivationTargets::Row(RowRef::new(0, Some(old_id))),
+    });
+    assert!(opened.borrow().is_empty(), "{:?}", opened.borrow());
+    // And a fresh one reaches the new row.
+    ui.double_click_row(table, 0);
+    assert_eq!(*opened.borrow(), [vec![100]]);
+}
+
+/// A store splice that removes and inserts the same key keeps that row:
+/// its id and its selection (§2.1), as a remove and an insert in separate
+/// updates make it a new row.
+#[test]
+fn a_store_splice_that_keeps_a_key_keeps_its_row_id_and_selection() {
+    let store = RowStore::new(vms(5));
+    let selection: Signal<Vec<u32>> = signal(vec![2]);
+    let s = store.clone();
+    let mut ui = run(macos(), 480.0, 400.0, move || store_table(&s, selection));
+    let table = the_table(&ui);
+    let id_of = |ui: &HeadlessUi, i: u32| ui.table(table).row(i).map(|r| r.id);
+    let before = id_of(&ui, 2);
+    let copy = store.get(2).expect("row 2");
+    store.splice(2..3, [copy.clone()]);
+    ui.flush();
+    assert_eq!(id_of(&ui, 2), before, "the same row");
+    assert_eq!(selection.get(), [2]);
+    assert!(ui.table(table).selection.iter().any(|r| r.contains(2)));
+    // Kept among new rows, in order: splices around it.
+    let new_vm = |id| Vm {
+        id,
+        name: format!("new {id}"),
+        cpu: 0,
+    };
+    store.splice(1..4, [new_vm(70), copy.clone(), new_vm(71)]);
+    ui.flush();
+    assert_eq!(id_of(&ui, 2), before);
+    assert_eq!(selection.get(), [2]);
+    // Out of order with another kept key: one reset, still the same row.
+    let three = store.get(3).expect("row 3");
+    store.splice(2..4, [three, copy]);
+    ui.flush();
+    assert_eq!(id_of(&ui, 3), before);
+    assert_eq!(selection.get(), [2]);
+    assert!(ui.table(table).selection.iter().any(|r| r.contains(3)));
+}
+
+/// A same-key splice with a new value keeps the row and shows the new
+/// value: its text, and a disabled one leaves the selection and can't be
+/// activated.
+#[test]
+fn a_store_splice_that_keeps_a_key_with_a_new_value_shows_the_new_value() {
+    let store = RowStore::new(vms(5));
+    let selection: Signal<Vec<u32>> = signal(vec![2]);
+    let activated = Rc::new(RefCell::new(Vec::new()));
+    let mut ui = run(macos(), 480.0, 400.0, {
+        let (store, log) = (store.clone(), activated.clone());
+        move || {
+            let log = log.clone();
+            Table::from_store(&store, |vm: &Vm| vm.id)
+                .multi_selection(selection)
+                .disabled(|vm| vm.cpu % 11 == 0)
+                .on_activate(move |keys| log.borrow_mut().push(keys))
+                .column(TableColumn::new("name", "Name", |vm: &Vm| {
+                    Cell::text(vm.name.clone())
+                }))
+                .into()
+        }
+    });
+    let table = the_table(&ui);
+    let before = ui.table(table).row(2).map(|r| r.id);
+    // Warm what the core knows of row 2: it is enabled.
+    assert!(ui.press_return_in_table(table));
+    assert_eq!(*activated.borrow(), [vec![2]]);
+    let replacement = Vm {
+        id: 2,
+        name: "NEW".into(),
+        cpu: 22,
+    };
+    store.splice(2..3, [replacement]);
+    ui.flush();
+    let row = ui.table(table).row(2).cloned().expect("row 2");
+    assert_eq!(Some(row.id), before, "the same row");
+    assert_eq!(
+        (row.cells[0].text.as_str(), row.enabled, selection.get()),
+        ("NEW", false, vec![])
+    );
+    ui.double_click_row(table, 2);
+    assert!(!ui.press_return_in_table(table));
+    assert_eq!(*activated.borrow(), [vec![2]], "no activation since");
+}
+
+/// A table of a store sorts by its columns as one of a closure does: the
+/// native table, and the composed one without `tables`.
+#[test]
+fn a_store_table_sorts_natively_and_composed() {
+    use crate::components::content::SortOrder;
+    let sorted = |store: &RowStore<Vm>, sort: Signal<Option<SortOrder>>| {
+        Table::from_store(store, |vm: &Vm| vm.id)
+            .label("Machines")
+            .sort(sort)
+            .column(
+                TableColumn::new("name", "Name", |vm: &Vm| Cell::text(vm.name.clone()))
+                    .sort_by(|a: &Vm, b: &Vm| a.id.cmp(&b.id)),
+            )
+    };
+    // Native: a header click sorts, and edits keep the order.
+    let store = RowStore::new(vms(3));
+    let sort = signal(None);
+    let s = store.clone();
+    let mut ui = run(macos(), 480.0, 400.0, move || sorted(&s, sort).into());
+    let table = the_table(&ui);
+    ui.click_table_header(table, ColumnId(1));
+    ui.click_table_header(table, ColumnId(1));
+    assert_eq!(names(&ui, table, 3), ["vm 2", "vm 1", "vm 0"]);
+    store.push(Vm {
+        id: 9,
+        name: "vm 9".into(),
+        cpu: 0,
+    });
+    store.update(0, |vm| vm.name = "vm 0*".into());
+    ui.flush();
+    assert_eq!(names(&ui, table, 4), ["vm 9", "vm 2", "vm 1", "vm 0*"]);
+    // Unsorted again: the store's own order.
+    sort.set(None);
+    ui.flush();
+    assert_eq!(names(&ui, table, 4), ["vm 0*", "vm 1", "vm 2", "vm 9"]);
+    // Composed: the rows in the sort's order.
+    let store = RowStore::new(vms(3));
+    let sort = signal(Some(SortOrder::descending("name")));
+    let s = store.clone();
+    let ui = without_tables(
+        App::new()
+            .window(Window::new("t", move || sorted(&s, sort).into()))
+            .theme(macos()),
+    );
+    let y = |title: &str| ui.absolute_frame(list::row_widget(&ui, title)).y;
+    assert!(y("vm 2") < y("vm 1") && y("vm 1") < y("vm 0"));
+}
+
+/// A built row follows the signals its building read: its text, and
+/// whether it is enabled; and what a row closure creates (an effect) ends
+/// with the row.
+#[test]
+fn a_built_row_follows_its_signals_and_its_effects_end_with_it() {
+    use crate::components::content::RowInfo;
+    let title = signal("first".to_string());
+    let locked = signal(false);
+    let mut ui = run(macos(), 480.0, 400.0, move || {
+        Table::new(|| vms(1000), |vm: &Vm| vm.id)
+            .label("Machines")
+            .multi_selection(signal(Vec::new()))
+            .row_info(move |vm: &Vm| RowInfo::new(vm.name.clone()).enabled(!locked.get()))
+            .column(TableColumn::new("name", "Name", move |vm: &Vm| {
+                Cell::text(if vm.id == 0 {
+                    title.get()
+                } else {
+                    vm.name.clone()
+                })
+            }))
+            .into()
+    });
+    let table = the_table(&ui);
+    assert_eq!(names(&ui, table, 1), ["first"]);
+    title.set("second".into());
+    ui.flush();
+    assert_eq!(names(&ui, table, 1), ["second"]);
+    // Disabled by the info's signal: built rows and rows not built.
+    locked.set(true);
+    ui.flush();
+    assert!(!ui.table(table).row(1).unwrap().enabled);
+    ui.click_row(table, 1);
+    assert!(
+        ui.table(table).selection.is_empty(),
+        "a disabled row is not selected"
+    );
+    ui.select_intent(table, crate::protocol::SelectIntent::All);
+    assert!(ui.table(table).selection.is_empty(), "rows not built too");
+
+    // An effect in a visible list's row closure ends when the row goes.
+    let runs = Rc::new(std::cell::Cell::new(0));
+    let tick = signal(0);
+    let r = runs.clone();
+    let mut ui = run(macos(), 480.0, 400.0, move || {
+        let r = r.clone();
+        List::new(
+            || vms(1000),
+            |vm: &Vm| vm.id,
+            move |vm: &Vm| {
+                if vm.id == 0 {
+                    let r = r.clone();
+                    crate::reactive::effect(move || {
+                        tick.get();
+                        r.set(r.get() + 1);
+                    });
+                }
+                ListRow::new(vm.name.clone())
+            },
+        )
+        .label("Machines")
+        .build_rows(BuildRows::Visible)
+        .into()
+    });
+    let table = the_table(&ui);
+    let before = runs.get();
+    tick.set(1);
+    ui.flush();
+    assert_eq!(runs.get(), before + 1, "alive while the row is built");
+    ui.scroll_table_to(table, 900);
+    assert!(ui.table(table).row(0).is_none(), "row 0 released");
+    let after = runs.get();
+    tick.set(2);
+    ui.flush();
+    assert_eq!(runs.get(), after, "the released row's effect is gone");
+
+    // And with a hosted accessory: its content is built in the row's scope.
+    let runs = Rc::new(std::cell::Cell::new(0));
+    let tick = signal(0);
+    let r = runs.clone();
+    let mut ui = run(macos(), 480.0, 400.0, move || {
+        let r = r.clone();
+        List::new(
+            || vms(1000),
+            |vm: &Vm| vm.id,
+            move |vm: &Vm| {
+                if vm.id == 0 {
+                    let r = r.clone();
+                    crate::reactive::effect(move || {
+                        tick.get();
+                        r.set(r.get() + 1);
+                    });
+                }
+                ListRow::new(vm.name.clone()).accessory(Button::new("Go"))
+            },
+        )
+        .label("Machines")
+        .build_rows(BuildRows::Visible)
+        .into()
+    });
+    let table = the_table(&ui);
+    ui.scroll_table_to(table, 900);
+    assert!(ui.table(table).row(0).is_none(), "row 0 released");
+    let after = runs.get();
+    tick.set(1);
+    ui.flush();
+    assert_eq!(
+        runs.get(),
+        after,
+        "the released row's effects are gone, the accessory's too"
+    );
+}
+
+/// Without `tables`, a table's hosted controls are there (in the first
+/// column too) and its activation override holds.
+#[test]
+fn the_composed_table_shows_hosted_controls_and_follows_activation() {
+    use crate::components::content::Activation;
+    let composed = |table: Rc<dyn Fn() -> Table<Vm, u32>>| {
+        without_tables(
+            App::new()
+                .window(Window::new("t", move || table().into()))
+                .theme(macos()),
+        )
+    };
+    let stop = |vm: &Vm| {
+        let name = format!("Stop {}", vm.name);
+        Cell::view(move || crate::view::Button::new(name.clone()))
+    };
+    // One column, a control.
+    let ui = composed(Rc::new(move || {
+        Table::new(|| vms(3), |vm: &Vm| vm.id)
+            .label("Machines")
+            .column(TableColumn::new("stop", "Stop", stop))
+    }));
+    assert!(
+        ui.find_by_text("Stop vm 1").is_some(),
+        "the first column's control"
+    );
+    // A single click activates.
+    let opened = Rc::new(RefCell::new(Vec::new()));
+    let o = opened.clone();
+    let mut ui = composed(Rc::new(move || {
+        let o = o.clone();
+        Table::new(|| vms(3), |vm: &Vm| vm.id)
+            .label("Machines")
+            .activation(Activation::SingleClick)
+            .on_activate(move |keys| o.borrow_mut().push(keys))
+            .column(TableColumn::new("name", "Name", |vm: &Vm| {
+                Cell::text(vm.name.clone())
+            }))
+            .column(TableColumn::new("stop", "Stop", stop))
+    }));
+    assert!(ui.find_by_text("Stop vm 2").is_some());
+    list::click(&mut ui, "vm 2", Modifiers::NONE, 1);
+    assert_eq!(*opened.borrow(), [vec![2]]);
+}
+
+/// The headless accessibility tree lists a table's built rows by name,
+/// with their position in the total, their cells, and how many rows are
+/// not built; a sort is announced, in the app's words (`TableStrings`),
+/// natively and composed.
+#[test]
+fn the_tree_lists_the_virtual_rows_and_a_sort_is_announced() {
+    use crate::components::content::{SortOrder, TableStrings};
+    let strings = || TableStrings {
+        sorted_descending: "{column}: Z to A".into(),
+        ..TableStrings::default()
+    };
+    let table = move |sort: Signal<Option<SortOrder>>| {
+        Table::new(|| vms(100), |vm: &Vm| vm.id)
+            .label("Machines")
+            .sort(sort)
+            .strings(strings())
+            .column(
+                TableColumn::new("name", "Name", |vm: &Vm| Cell::text(vm.name.clone()))
+                    .sort_by(|a: &Vm, b: &Vm| a.id.cmp(&b.id)),
+            )
+            .column(TableColumn::new("cpu", "CPU", |vm: &Vm| {
+                Cell::text(format!("{}%", vm.cpu))
+            }))
+    };
+    let sort = signal(None);
+    let mut ui = run(macos(), 480.0, 400.0, move || table(sort).into());
+    let tree = ui.a11y_tree();
+    let built = ui.table(the_table(&ui)).rows().count();
+    assert!(built < 100);
+    assert!(tree.contains("  table \"Machines\""), "{tree}");
+    assert!(tree.contains("    row \"vm 0\" row=1/100\n"), "{tree}");
+    assert!(tree.contains("      cell \"vm 0\"\n"), "{tree}");
+    assert!(
+        tree.contains(&format!("      cell \"{}%\"\n", vms(1)[0].cpu)),
+        "{tree}"
+    );
+    assert!(
+        tree.contains(&format!("    … {} more rows\n", 100 - built)),
+        "{tree}"
+    );
+    let t = the_table(&ui);
+    ui.click_table_header(t, ColumnId(1));
+    ui.click_table_header(t, ColumnId(1));
+    let said: Vec<&str> = ui
+        .chrome
+        .announcements
+        .iter()
+        .map(|(_, m)| m.as_str())
+        .collect();
+    assert_eq!(said, ["Sorted by Name, ascending", "Name: Z to A"]);
+    // Composed.
+    let sort = signal(None);
+    let mut ui = without_tables(
+        App::new()
+            .window(Window::new("t", move || table(sort).into()))
+            .theme(macos()),
+    );
+    ui.click("Name");
+    ui.click("Name");
+    let said: Vec<&str> = ui
+        .chrome
+        .announcements
+        .iter()
+        .map(|(_, m)| m.as_str())
+        .collect();
+    assert_eq!(said, ["Sorted by Name, ascending", "Name: Z to A"]);
+}
+
+/// A single-line row's least height is the theme's: it follows a switch
+/// to another theme as a fresh mount there has it, for a table and a list.
+#[test]
+fn a_rows_least_height_follows_a_theme_switch() {
+    use crate::theme::{Theme, ThemeScope};
+    let table = || {
+        Table::new(|| vms(5), |vm: &Vm| vm.id)
+            .column(TableColumn::new("name", "Name", |vm: &Vm| {
+                Cell::text(vm.name.clone())
+            }))
+            .into()
+    };
+    let list = || {
+        List::new(
+            || vms(5),
+            |vm: &Vm| vm.id,
+            |vm: &Vm| ListRow::new(vm.name.clone()),
+        )
+        .build_rows(BuildRows::Visible)
+        .into()
+    };
+    for view in [table as fn() -> crate::View, list] {
+        let fresh = run(Theme::aluminium(), 480.0, 400.0, view);
+        let want = fresh.table(the_table(&fresh)).height_of(0);
+        let theme = signal(macos());
+        let mut ui = run(macos(), 480.0, 400.0, move || {
+            ThemeScope::new(theme, view()).into()
+        });
+        let before = ui.table(the_table(&ui)).height_of(0);
+        assert_ne!(before, want, "the two themes' rows differ");
+        theme.set(Theme::aluminium());
+        ui.flush();
+        assert_eq!(ui.table(the_table(&ui)).height_of(0), want);
+    }
+}
+
+/// `RowHeight::Uniform`: every row is as tall as the first row measures,
+/// built or not, and follows the first row when it changes.
+#[test]
+fn uniform_rows_are_as_tall_as_the_first_row_measures() {
+    let first_lines = signal(5u8);
+    let items = signal(vms(200));
+    let table = move |mode: RowHeight| {
+        Table::new(move || items.get(), |vm: &Vm| vm.id)
+            .row_height(mode)
+            .column(TableColumn::new("name", "Name", move |vm: &Vm| {
+                let lines = if vm.id == 0 { first_lines.get() } else { 1 };
+                Cell::text(vm.name.clone()).lines(lines)
+            }))
+    };
+    // What the first row measures by the automatic rule.
+    let auto = run(macos(), 480.0, 400.0, move || {
+        table(RowHeight::Automatic).into()
+    });
+    let want = auto.table(the_table(&auto)).height_of(0);
+    let single = auto.table(the_table(&auto)).height_of(1);
+    assert!(want > single, "{want} > {single}");
+    let mut ui = run(macos(), 480.0, 400.0, move || {
+        table(RowHeight::Uniform).into()
+    });
+    let t = the_table(&ui);
+    assert_eq!(ui.table(t).height_of(0), want);
+    assert_eq!(ui.table(t).height_of(1), want);
+    assert_eq!(ui.table(t).model.as_ref().unwrap().row_height, want);
+    // Far rows, built later, are the same.
+    ui.scroll_table_to(t, 150);
+    assert_eq!(ui.table(t).height_of(150), want);
+    // The first row's signal changes, not the items: every row follows.
+    first_lines.set(1);
+    ui.flush();
+    assert_eq!(ui.table(t).height_of(150), single);
+    assert_eq!(ui.table(t).model.as_ref().unwrap().row_height, single);
+    // And back, by an edit of the items this time.
+    first_lines.set(5);
+    items.update(|v| v[0].name = "vm 0*".into());
+    ui.flush();
+    assert_eq!(ui.table(t).height_of(150), want);
+}
+
+/// A `Fit` column is as wide as its header and the widest cell built so
+/// far, and only grows.
+#[test]
+fn a_fit_column_grows_to_its_built_cells() {
+    let items = signal(vms(3));
+    let mut ui = run(macos(), 900.0, 400.0, move || {
+        Table::new(move || items.get(), |vm: &Vm| vm.id)
+            .column(
+                TableColumn::new("x", "X", |vm: &Vm| Cell::text(vm.name.clone()))
+                    .width(TableColumnWidth::Fit),
+            )
+            .column(TableColumn::new("cpu", "CPU", |vm: &Vm| {
+                Cell::text(vm.cpu.to_string())
+            }))
+            .into()
+    });
+    let t = the_table(&ui);
+    let width = |ui: &HeadlessUi| ui.table(t).model.as_ref().unwrap().columns[0].width;
+    let short = width(&ui);
+    assert!(short > 24.0, "the cells are wider than the title: {short}");
+    items.update(|v| v[1].name = "W".repeat(80));
+    ui.flush();
+    let long = width(&ui);
+    assert!(long > short * 4.0, "{long} after {short}");
+    // It only grows.
+    items.update(|v| v[1].name = "w".into());
+    ui.flush();
+    assert_eq!(width(&ui), long);
+
+    // A cell's detail is measured too.
+    let detail = signal(String::new());
+    let mut ui = run(macos(), 900.0, 400.0, move || {
+        Table::new(|| vms(3), |vm: &Vm| vm.id)
+            .column(
+                TableColumn::new("x", "X", move |_: &Vm| Cell::text("X").detail(detail.get()))
+                    .width(TableColumnWidth::Fit),
+            )
+            .into()
+    });
+    let t = the_table(&ui);
+    let width = |ui: &HeadlessUi| ui.table(t).model.as_ref().unwrap().columns[0].width;
+    let short = width(&ui);
+    detail.set("W".repeat(80));
+    ui.flush();
+    let long = width(&ui);
+    assert!(long > short * 4.0, "{long} after {short}");
+}
+
+/// Edits keep the rows built to the ones in view: a visible row moved far
+/// away builds no rows between; under `BuildRows::All` a row appended out
+/// of view is built.
+#[test]
+fn edits_build_only_the_rows_they_must() {
+    use std::cell::Cell as Count;
+    // A far move: a store's and the items closure's.
+    for closure in [false, true] {
+        let built = Rc::new(Count::new(0usize));
+        let store = RowStore::new(vms(10_000));
+        let items = signal(vms(10_000));
+        let b = built.clone();
+        let s = store.clone();
+        let mut ui = run(macos(), 480.0, 400.0, move || {
+            let b = b.clone();
+            let table = match closure {
+                true => Table::new(move || items.get(), |vm: &Vm| vm.id),
+                false => Table::from_store(&s, |vm: &Vm| vm.id),
+            };
+            table
+                .column(TableColumn::new("name", "Name", move |vm: &Vm| {
+                    b.set(b.get() + 1);
+                    Cell::text(vm.name.clone())
+                }))
+                .into()
+        });
+        let t = the_table(&ui);
+        let in_view = ui.table(t).rows().count();
+        built.set(0);
+        match closure {
+            true => items.update(|v| {
+                let vm = v.remove(2);
+                v.push(vm);
+            }),
+            false => store.move_row(2, 1, 9_999),
+        }
+        ui.flush();
+        assert!(
+            built.get() <= in_view + 2,
+            "closure {closure}: {} rows built for {in_view} in view",
+            built.get()
+        );
+        assert!(ui.table(t).rows().count() <= in_view + 1);
+    }
+    // An append under BuildRows::All.
+    let store = RowStore::new(vms(100));
+    let s = store.clone();
+    let mut ui = run(macos(), 480.0, 400.0, move || {
+        Table::from_store(&s, |vm: &Vm| vm.id)
+            .build_rows(BuildRows::All)
+            .column(TableColumn::new("name", "Name", |vm: &Vm| {
+                Cell::text(vm.name.clone())
+            }))
+            .into()
+    });
+    let t = the_table(&ui);
+    assert_eq!(ui.table(t).rows().count(), 100);
+    store.push(Vm {
+        id: 100,
+        name: "vm 100".into(),
+        cpu: 0,
+    });
+    ui.flush();
+    assert_eq!(ui.table(t).rows().count(), 101);
+}
+
+/// The props are the one source of truth: a list's `build_rows` set on
+/// its props mounts the native rows, as the builder does; a table of
+/// plain data takes every prop in one `TableProps`.
+#[test]
+fn the_props_alone_decide_what_mounts() {
+    use crate::components::content::{
+        CellProps, Selection, TableColumnProps, TableItem, TableProps,
+    };
+    let ui = run(macos(), 480.0, 400.0, move || {
+        let mut l = List::new(
+            || vms(5),
+            |vm: &Vm| vm.id,
+            |vm: &Vm| ListRow::new(vm.name.clone()),
+        );
+        l.props.build_rows = Some(BuildRows::Visible);
+        l.into()
+    });
+    assert_eq!(ui.table(the_table(&ui)).count, 5, "native rows");
+    // TableProps.
+    let selection = signal(Some(2u32));
+    let mut ui = run(macos(), 480.0, 400.0, move || {
+        let items: Vec<TableItem<u32>> = (0..300)
+            .map(|k| {
+                let cell = CellProps {
+                    text: format!("row {k}"),
+                    ..CellProps::default()
+                };
+                TableItem::new(k, vec![cell])
+            })
+            .collect();
+        let mut props = TableProps::new(vec![TableColumnProps::new("name", "Name")], items);
+        props.label = Some("Rows".into());
+        props.selection = Selection::Single(selection);
+        props.build_rows = Some(BuildRows::All);
+        Table::from_props(props).into()
+    });
+    let t = the_table(&ui);
+    assert_eq!(ui.table(t).rows().count(), 300, "BuildRows::All");
+    assert!(ui.a11y_tree().contains("table \"Rows\""));
+    assert_eq!(ui.table(t).selection, vec![RowRange::new(2, 1).unwrap()]);
+    ui.click_row(t, 4);
+    assert_eq!(selection.get(), Some(4));
+}
+
+/// A store's update costs what it changed: the key of the row updated,
+/// not of every row (the Size paragraph of `COMPONENTS.md`).
+#[test]
+fn a_store_update_reads_the_key_of_the_row_it_changed() {
+    use std::cell::Cell as Count;
+    for list in [false, true] {
+        let reads = Rc::new(Count::new(0usize));
+        let store = RowStore::new(vms(100_000));
+        let (s, r) = (store.clone(), reads.clone());
+        let mut ui = run(macos(), 480.0, 400.0, move || {
+            let r = r.clone();
+            let key = move |vm: &Vm| {
+                r.set(r.get() + 1);
+                vm.id
+            };
+            match list {
+                false => Table::from_store(&s, key)
+                    .column(TableColumn::new("name", "Name", |vm: &Vm| {
+                        Cell::text(vm.name.clone())
+                    }))
+                    .into(),
+                true => List::from_store(&s, key, |vm: &Vm| ListRow::new(vm.name.clone()))
+                    .build_rows(BuildRows::Visible)
+                    .into(),
+            }
+        });
+        reads.set(0);
+        store.update(50_000, |vm| vm.name = "changed".into());
+        ui.flush();
+        store.update(3, |vm| vm.name = "changed".into());
+        ui.flush();
+        assert!(reads.get() <= 4, "list {list}: {} keys read", reads.get());
+        let t = the_table(&ui);
+        assert_eq!(ui.table(t).row(3).unwrap().cells[0].text, "changed");
+    }
+}
+
+/// Two rows with one key: a warning, once, naming the list.
+#[test]
+fn a_repeated_key_warns_once() {
+    use crate::components::content::take_rows_warnings;
+    let items = signal(vms(5));
+    let _ = take_rows_warnings();
+    let mut ui = run(macos(), 480.0, 400.0, move || {
+        Table::new(move || items.get(), |vm: &Vm| vm.id.min(3))
+            .label("Machines")
+            .column(TableColumn::new("name", "Name", |vm: &Vm| {
+                Cell::text(vm.name.clone())
+            }))
+            .into()
+    });
+    items.update(|v| v.push(v[0].clone()));
+    ui.flush();
+    let warnings = take_rows_warnings();
+    let repeated: Vec<&String> = warnings.iter().filter(|w| w.contains("same key")).collect();
+    assert_eq!(repeated.len(), 1, "{warnings:?}");
+    assert!(repeated[0].contains("\"Machines\""), "{}", repeated[0]);
+}

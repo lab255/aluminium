@@ -28,22 +28,23 @@ fn wave6_flags(c: &Capabilities) -> [(&'static str, bool); 9] {
 }
 
 #[test]
-fn every_wave6_capability_is_off_by_default_and_in_headless_until_its_phase_lands() {
+fn every_wave6_capability_is_off_by_default_and_headless_until_its_phase() {
     for (name, on) in wave6_flags(&Capabilities::default()) {
         assert!(!on, "Capabilities::default().{name}");
     }
-    // On as each phase lands: the cell grid with its core (W6-D).
-    let landed = |name: &str| name == "cell_grid";
+    // Each flag comes on headless when its phase lands: `tables` with
+    // the rows core (W6-C), `cell_grid` with the cell grid core (W6-D).
+    let landed = ["tables", "cell_grid"];
     for (name, on) in wave6_flags(&headless_capabilities()) {
         assert_eq!(
             on,
-            landed(name),
+            landed.contains(&name),
             "headless_capabilities().{name}: on only when its phase lands"
         );
     }
     let ui = HeadlessUi::new(App::new().window(Window::new("t", || Column::new().into())));
     for (name, on) in wave6_flags(&ui.core().capabilities()) {
-        assert_eq!(on, landed(name), "the headless core's {name}");
+        assert_eq!(on, landed.contains(&name), "the headless core's {name}");
     }
 }
 

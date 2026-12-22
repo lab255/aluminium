@@ -1,14 +1,15 @@
 //! Kinds for the semantic components: forms, groups, lists and feedback.
 
 use super::{children, length, pick};
+use crate::components::content::table::{apply_row_stream, row_edit_fields, single_of};
 use crate::components::content::{
-    Banner, Bound, EmptyState, Field, Form, FormRow, Group, IconColumn, LabeledContent, List,
-    ListItem, ListRowProps, NavigableRow, ProgressView, Section, Severity,
+    Banner, BuildRows, EmptyState, Field, Form, FormRow, Group, IconColumn, LabeledContent, List,
+    ListItem, ListRow, ListRowProps, NavigableRow, ProgressView, RowStore, Section, Severity,
 };
-use crate::reactive::{effect, signal, untrack};
 use crate::theme::{FormContext, FormStyle};
 use crate::tree::composite::{
-    Composite, CompositeSpec, PropDefault, PropSpec, PropType, SlotChild, SlotSpec, Value,
+    Composite, CompositeSpec, FieldSpec, PropDefault, PropSpec, PropType, Record, SlotChild,
+    SlotSpec, Value,
 };
 use crate::tree::NodeEventKind;
 use crate::view::Column;
@@ -312,14 +313,17 @@ pub(crate) static GROUP: CompositeSpec =
 
 // --- List ---------------------------------------------------------------------
 
-const ROW_FIELDS: &[&str] = &[
-    "key",
-    "title",
-    "subtitle",
-    "icon",
-    "titleLines",
-    "subtitleLines",
+const ROW_FIELDS: &[FieldSpec] = &[
+    FieldSpec::text("key"),
+    FieldSpec::text("title"),
+    FieldSpec::text("subtitle"),
+    FieldSpec::text("icon"),
+    FieldSpec::count("titleLines"),
+    FieldSpec::count("subtitleLines"),
+    FieldSpec::flag("disabled"),
 ];
+
+const LIST_EDIT_FIELDS: &[FieldSpec] = &row_edit_fields(ROW_FIELDS);
 
 /// The line count prop `name`: 1 when unset or not a count.
 fn lines(c: &Composite, name: &str) -> u32 {
@@ -329,32 +333,66 @@ fn lines(c: &Composite, name: &str) -> u32 {
     }
 }
 
+/// A list row from a record of `ROW_FIELDS`.
+fn list_item(i: usize, record: &Record, title_lines: u32, subtitle_lines: u32) -> ListItem<String> {
+    let title = record.text("title").unwrap_or_default();
+    let key = record.text("key").unwrap_or_else(|| i.to_string());
+    let mut row = ListRowProps::new(title)
+        .title_lines(record.count("titleLines").unwrap_or(title_lines))
+        .subtitle_lines(record.count("subtitleLines").unwrap_or(subtitle_lines))
+        .disabled(record.flag("disabled").unwrap_or(false));
+    if let Some(subtitle) = record.text("subtitle") {
+        row = row.subtitle(subtitle);
+    }
+    if let Some(icon) = record.text("icon") {
+        row = row.icon(icon);
+    }
+    ListItem::new(key, row)
+}
+
 pub(crate) static LIST: CompositeSpec = CompositeSpec::new(
     "List",
     "components::content::List",
     |c| {
         let (title_lines, subtitle_lines) = (lines(c, "titleLines"), lines(c, "subtitleLines"));
+        let make = move |i: usize, record: &Record| list_item(i, record, title_lines, subtitle_lines);
         let items: Vec<ListItem<String>> = c
             .records("items")
-            .into_iter()
+            .iter()
             .enumerate()
-            .map(|(i, record)| {
-                let title = record.text("title").unwrap_or_default();
-                let key = record.text("key").unwrap_or_else(|| i.to_string());
-                let mut row = ListRowProps::new(title)
-                    .title_lines(record.count("titleLines").unwrap_or(title_lines))
-                    .subtitle_lines(record.count("subtitleLines").unwrap_or(subtitle_lines));
-                if let Some(subtitle) = record.text("subtitle") {
-                    row = row.subtitle(subtitle);
-                }
-                if let Some(icon) = record.text("icon") {
-                    row = row.icon(icon);
-                }
-                ListItem::new(key, row)
-            })
+            .map(|(i, record)| make(i, record))
             .collect();
-        let mut list = List::from_items(Bound::Value(items))
-            .on_activate(c.emitter_with(NodeEventKind::Activated));
+        // The rows live in a store so `rows` writes edit them in place.
+        let store = RowStore::new(items);
+        {
+            let store = store.clone();
+            c.stream("rows", move |write| apply_row_stream(&store, write, &make));
+        }
+        // Each accessory slot child is the trailing view of the row whose
+        // key is at its index in `accessoryKeys`.
+        let accessories: Rc<Vec<(String, Rc<SlotChild>)>> = Rc::new(
+            c.texts("accessoryKeys")
+                .into_iter()
+                .zip(c.slot("accessory").into_iter().map(Rc::new))
+                .collect(),
+        );
+        let mut list = List::from_store(
+            &store,
+            |item: &ListItem<String>| item.key.clone(),
+            move |item: &ListItem<String>| {
+                let mut row = ListRow::new("");
+                row.props = item.row.clone();
+                row.accessory = accessories
+                    .iter()
+                    .find(|(k, _)| *k == item.key)
+                    .map(|(_, child)| child.view());
+                row
+            },
+        )
+        .on_activate(c.emitter_with(NodeEventKind::Activated));
+        if c.choice("buildRows") == "Visible" {
+            list = list.build_rows(BuildRows::Visible);
+        }
         if let Some(label) = c.opt_text("label") {
             list = list.label(label);
         }
@@ -366,41 +404,11 @@ pub(crate) static LIST: CompositeSpec = CompositeSpec::new(
             c.bound_reporting::<Vec<String>>("selected", c.emitter_with(NodeEventKind::Selected));
         match c.choice("selection").as_str() {
             "Multiple" => list = list.multi_selection(selected),
-            "Single" => {
-                let one = signal(untrack(|| selected.with(|keys| keys.first().cloned())));
-                effect(move || {
-                    let first = selected.with(|keys| keys.first().cloned());
-                    if untrack(|| one.with(|o| *o != first)) {
-                        one.set(first);
-                    }
-                });
-                effect(move || {
-                    let keys: Vec<String> = one.get().into_iter().collect();
-                    if untrack(|| selected.with(|s| *s != keys)) {
-                        selected.set(keys);
-                    }
-                });
-                list = list.selection(one);
-            }
+            "Single" => list = list.selection(single_of(selected)),
             _ => {}
         }
         if let Some(empty) = c.first("empty").map(Rc::new) {
             list = list.empty(move || empty.view());
-        }
-        // Each accessory slot child is the trailing view of the row whose
-        // key is at its index in `accessoryKeys`.
-        let accessories: Vec<(String, Rc<SlotChild>)> = c
-            .texts("accessoryKeys")
-            .into_iter()
-            .zip(c.slot("accessory").into_iter().map(Rc::new))
-            .collect();
-        if !accessories.is_empty() {
-            list = list.accessory(move |key: &String| {
-                accessories
-                    .iter()
-                    .find(|(k, _)| k == key)
-                    .map(|(_, child)| child.view())
-            });
         }
         list.into()
     },
@@ -415,7 +423,20 @@ pub(crate) static LIST: CompositeSpec = CompositeSpec::new(
         "items",
         PropType::Records(ROW_FIELDS),
         PropDefault::Null,
-        "The rows: records with a `key` (its index when unset), `title`, `subtitle` and `icon`, and `titleLines` and `subtitleLines` (numbers) where a row differs from the list's.",
+        "The rows: records with a `key` (its index when unset), `title`, `subtitle` and `icon`, `disabled`, and `titleLines` and `subtitleLines` (numbers) where a row differs from the list's.",
+    ),
+    PropSpec::new(
+        "rows",
+        PropType::Records(LIST_EDIT_FIELDS),
+        PropDefault::Null,
+        "Each write edits the rows in order: `{ at, remove, insert }`, `{ from, count, to }`, `{ at, set }` or `{ order }` (old indexes in their new order). Rows keep their keys, so the selection survives.",
+    )
+    .stream(),
+    PropSpec::choice(
+        "buildRows",
+        &["All", "Visible"],
+        "All",
+        "Which rows exist as widgets: all of them, or only those on screen (and a few beyond) for a long list.",
     ),
     PropSpec::opt_text("label", "The list's accessible name."),
     PropSpec::choice(

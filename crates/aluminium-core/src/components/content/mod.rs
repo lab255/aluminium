@@ -25,10 +25,12 @@ mod group;
 mod list;
 mod slot;
 mod style;
+pub(crate) mod table;
 
 #[cfg(test)]
 mod tests;
 
+pub use crate::rows::{Overscan, RowStore};
 pub use feedback::{
     Banner, BannerProps, EmptyState, EmptyStateProps, ProgressView, ProgressViewProps, Severity,
 };
@@ -51,3 +53,9 @@ pub(crate) use slot::{build as build_slot, tag as slot_tag, tagged as slot_tagge
 pub use slot::{slot, tags, Bound, Slot};
 pub use style::{content_styles, ContentStyles};
 pub(crate) use style::{paint_component, paint_component_in, paint_with};
+pub use table::{
+    natural_cmp, take_rows_warnings, Activation, AfterReorder, BuildRows, Cell, CellProps,
+    Insertion, RowHeight, RowInfo, RowsHandle, Separators, SortMode, SortOrder, Table, TableColumn,
+    TableColumnProps, TableColumnWidth, TableItem, TableLayout, TableProps, TableStrings,
+    LONG_LIST,
+};

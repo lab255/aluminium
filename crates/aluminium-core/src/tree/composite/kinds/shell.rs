@@ -11,7 +11,7 @@ use crate::components::shell::{
 use crate::protocol::Icon;
 use crate::tree::composite::PropDefault;
 use crate::tree::composite::{
-    Composite, CompositeSpec, PropSpec, PropType, Record, SlotChild, SlotSpec,
+    Composite, CompositeSpec, FieldSpec, PropSpec, PropType, Record, SlotChild, SlotSpec,
 };
 use crate::tree::NodeEventKind;
 use crate::view::{Column, View};
@@ -72,7 +72,13 @@ pub(crate) static NAVIGATION_SPLIT: CompositeSpec = CompositeSpec::new(
 
 // --- Sidebar ------------------------------------------------------------------
 
-const ITEM_FIELDS: &[&str] = &["key", "title", "icon", "badge", "section"];
+const ITEM_FIELDS: &[FieldSpec] = &[
+    FieldSpec::text("key"),
+    FieldSpec::text("title"),
+    FieldSpec::text("icon"),
+    FieldSpec::text("badge"),
+    FieldSpec::text("section"),
+];
 
 fn sidebar_item(i: usize, record: &Record) -> SidebarItem<String> {
     let key = record.text("key").unwrap_or_else(|| i.to_string());
@@ -154,7 +160,11 @@ pub(crate) static SIDEBAR: CompositeSpec =
 
 // --- Tabs -----------------------------------------------------------------------
 
-const TAB_FIELDS: &[&str] = &["key", "title", "icon"];
+const TAB_FIELDS: &[FieldSpec] = &[
+    FieldSpec::text("key"),
+    FieldSpec::text("title"),
+    FieldSpec::text("icon"),
+];
 
 pub(crate) static TABS: CompositeSpec =
     CompositeSpec::new("Tabs", "components::shell::Tabs", |c| {

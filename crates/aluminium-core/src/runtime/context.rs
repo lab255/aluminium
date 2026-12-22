@@ -535,6 +535,30 @@ pub fn try_use_appearance_setter() -> Result<impl Fn(WindowAppearance) + Clone, 
     current_window_appearance_setter().ok_or(ContextError::NoWindow)
 }
 
+/// A popover opened anchored on `widget`: if the widget is hosted in a
+/// table's cell, the table keeps its row built while `open` says the
+/// popover is (W6-C, `Pin::Popover`). Call with nothing borrowed.
+pub(crate) fn hold_anchor(widget: WidgetId, open: Rc<dyn Fn() -> bool>) {
+    let Some(core) = CURRENT_CORE
+        .with(|slot| slot.borrow().clone())
+        .and_then(|w| w.upgrade())
+    else {
+        return;
+    };
+    let owner = {
+        let Ok(inner) = core.try_borrow() else {
+            return;
+        };
+        inner
+            .tree
+            .cell_of_widget(widget)
+            .and_then(|cell| inner.owners.owner(cell.table))
+    };
+    if let Some(owner) = owner {
+        owner.anchor_held(widget, open);
+    }
+}
+
 /// The text measurer of the core current on this thread: the backend's,
 /// so a native table's rows are as tall as the lines it draws (W6-C).
 pub(crate) fn current_measurer() -> Option<Rc<dyn crate::protocol::TextMeasurer>> {

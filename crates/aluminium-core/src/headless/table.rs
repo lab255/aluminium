@@ -35,6 +35,11 @@ pub struct HeadlessTable {
     /// The selection as the backend holds it, at `revision`.
     pub selection: Vec<RowRange>,
     pub lead: Option<u32>,
+    /// Where a Shift-click extends from: the row of the last plain or
+    /// toggling click, which a Shift-click leaves where it is (W6-C). Edits
+    /// shift it; a `SelectRows` that leaves it out of the selection moves
+    /// it to the lead.
+    pub selection_anchor: Option<u32>,
     /// The viewport's top edge, from the top of the first row.
     offset: f64,
     /// The anchor: a row and the distance from the viewport's top edge to
@@ -70,10 +75,19 @@ pub struct HeadlessTable {
     pub misses: u64,
     /// Rows the platform holds (`RowHeld`), as reported.
     pub platform_held: BTreeSet<RowId>,
+    /// What has been typed to select a row, and the headless clock's time
+    /// of the last character: a pause of the platform's interval clears it.
+    typed: (String, u64),
     frames: Vec<PresentedFrame>,
     dirty: bool,
     /// Requests the dispatcher sent, by kind, for tests.
     pub sent: Vec<Event>,
+    /// `PutRows` and `ReleaseRows` received, and the rows they named:
+    /// the counts `WAVE6.md` §3.8 gates.
+    pub puts: u64,
+    pub put_rows: u64,
+    pub releases: u64,
+    pub released_rows: u64,
 }
 
 /// The row of a click, kept from before the click dispatches anything: any
@@ -354,6 +368,15 @@ impl HeadlessTable {
             != Some((model.row_height, model.row_gap));
         if estimate_changed {
             self.ensure_anchor();
+            // Held rows given at the old estimate keep the height they
+            // were given (only exceptions to the estimate are stored).
+            if self.model.is_some() {
+                let old = self.estimate();
+                let held: Vec<u32> = self.rows.keys().copied().collect();
+                for i in held {
+                    self.heights.entry(i).or_insert(old);
+                }
+            }
         }
         self.model = Some(model);
         if estimate_changed {
@@ -528,6 +551,7 @@ impl HeadlessTable {
                 self.count = count;
                 self.selection.clear();
                 self.lead = None;
+                self.selection_anchor = None;
                 self.anchor = anchor;
             }
         }
@@ -563,6 +587,12 @@ impl HeadlessTable {
             Mapped::Index(i) => Some(i),
             _ => None,
         });
+        self.selection_anchor = self
+            .selection_anchor
+            .and_then(|a| match map_index(edit, a) {
+                Mapped::Index(i) => Some(i),
+                _ => None,
+            });
     }
 
     fn put(&mut self, id: WidgetId, rows: Vec<TableRow>) {
@@ -591,7 +621,13 @@ impl HeadlessTable {
                     format!("{:?} put at {} while held at {other}", row.id, row.index),
                 );
             }
-            self.heights.insert(row.index, row.height);
+            // Only the exceptions to the estimate: geometry stays O(log n)
+            // in the rows given, however far the table has scrolled.
+            if row.height == self.estimate() {
+                self.heights.remove(&row.index);
+            } else {
+                self.heights.insert(row.index, row.height);
+            }
             self.rows.insert(row.index, row);
         }
         self.restore_anchor();
@@ -624,6 +660,12 @@ impl HeadlessTable {
         }
         self.selection = normalize(ranges);
         self.lead = lead;
+        let anchored = self
+            .selection_anchor
+            .is_some_and(|a| self.selection.iter().any(|r| r.contains(a)));
+        if !anchored {
+            self.selection_anchor = lead;
+        }
         self.dirty = true;
     }
 
@@ -842,6 +884,76 @@ impl HeadlessUi {
         cells.into_iter().map(NativeParent::TableCell).collect()
     }
 
+    /// `table`'s rows in `a11y_tree` (`WAVE6.md` §3.6): each built row with
+    /// its name, ` row=i/n` and its state, then its cells (a table's) with
+    /// their text and their hosted views, then one line for the rows not
+    /// built.
+    pub(super) fn a11y_table_rows(&self, table: WidgetId, depth: usize, out: &mut String) {
+        use std::fmt::Write as _;
+        let Some(state) = self.tables.get(&table) else {
+            return;
+        };
+        let list = state
+            .model
+            .as_ref()
+            .is_none_or(|m| m.semantics == TableSemantics::List);
+        let columns: Vec<ColumnId> = state
+            .model
+            .iter()
+            .flat_map(|m| m.columns.iter().map(|c| c.id))
+            .collect();
+        let pad = |depth: usize| "  ".repeat(depth);
+        for row in state.rows.values() {
+            let role = if list { "list-item" } else { "row" };
+            let _ = write!(
+                out,
+                "{}{role} {:?} row={}/{}",
+                pad(depth),
+                row.label,
+                row.index + 1,
+                state.count
+            );
+            if !row.help.is_empty() {
+                let _ = write!(out, " help={:?}", row.help);
+            }
+            if !row.identifier.is_empty() {
+                let _ = write!(out, " id={:?}", row.identifier);
+            }
+            if state.selection.iter().any(|r| r.contains(row.index)) {
+                let _ = write!(out, " selected");
+            }
+            if !row.enabled {
+                let _ = write!(out, " disabled");
+            }
+            out.push('\n');
+            for (i, cell) in row.cells.iter().enumerate() {
+                // A list's row is its one cell: its hosted views are the
+                // row's children.
+                let inner = if list {
+                    depth + 1
+                } else {
+                    let _ = write!(out, "{}cell", pad(depth + 1));
+                    if !cell.text.is_empty() {
+                        let _ = write!(out, " {:?}", cell.text);
+                    }
+                    if !cell.detail.is_empty() {
+                        let _ = write!(out, " description={:?}", cell.detail);
+                    }
+                    out.push('\n');
+                    depth + 2
+                };
+                if let (Some(hosted), Some(column)) = (cell.hosted, columns.get(i)) {
+                    let key = CellKey::new(table, row.id, *column, hosted.mount);
+                    self.a11y_children(NativeParent::TableCell(key), inner, out);
+                }
+            }
+        }
+        let more = (state.count as usize).saturating_sub(state.rows.len());
+        if more > 0 {
+            let _ = writeln!(out, "{}… {more} more rows", pad(depth));
+        }
+    }
+
     /// Where cell `key`'s content box starts, in its table's coordinates:
     /// the column's leading edge and the row's top, less the scroll offset.
     pub(super) fn cell_origin(&self, key: CellKey) -> (f32, f32) {
@@ -957,8 +1069,16 @@ impl HeadlessUi {
                 self.table_mut(*id)
                     .edit(*id, *revision, edit.clone(), *anchor);
             }
-            Mutation::PutRows { id, rows } => self.table_mut(*id).put(*id, rows.clone()),
+            Mutation::PutRows { id, rows } => {
+                let table = self.table_mut(*id);
+                table.puts += 1;
+                table.put_rows += rows.len() as u64;
+                table.put(*id, rows.clone())
+            }
             Mutation::ReleaseRows { id, rows } => {
+                let table = self.table_mut(*id);
+                table.releases += 1;
+                table.released_rows += rows.len() as u64;
                 for row in rows {
                     let hosts = self.hosts_of(*id, *row);
                     if !hosts.is_empty() {
@@ -1116,13 +1236,40 @@ impl HeadlessUi {
     }
 
     /// The user clicks row `index` holding `modifiers`, as a native table
-    /// takes it: Shift extends from the lead row to `index`, the platform's
+    /// takes it: Shift extends from the selection anchor (the row of the
+    /// last plain or toggling click) to `index`, the platform's
     /// primary modifier (⌘, Ctrl elsewhere) adds or removes `index`, both
     /// only in a multiple selection; anything else is a plain click
     /// ([`HeadlessUi::click_row`]). The table reports the result as
     /// `RowSelectionChanged`, with `index` as the lead.
     pub fn click_row_with(&mut self, id: WidgetId, index: u32, modifiers: Modifiers) {
         self.click_named_row(id, index, modifiers, 1);
+    }
+
+    /// The user asks for a context menu on row `index` (`None`: the empty
+    /// area below the rows): the rows core picks what it acts on, then the
+    /// menu opens as for any widget. Returns whether the table has a menu.
+    pub fn context_click_row(&mut self, id: WidgetId, index: Option<u32>) -> bool {
+        let (revision, row, y) = {
+            let t = self.table(id);
+            let row = index.map(|i| RowRef::new(i, t.row(i).map(|r| r.id)));
+            let y = index.map_or(t.top_of(t.count) as f32 + 1.0, |i| t.top_of(i) as f32 + 1.0)
+                - t.offset() as f32;
+            (t.revision, row, y)
+        };
+        let w = &self.widgets[&id];
+        if !w.context_menu || !w.enabled || self.is_hidden(id) {
+            return false;
+        }
+        self.context_menu = None;
+        self.event(Event::RowMenuRequested {
+            id,
+            revision,
+            row,
+            x: 4.0,
+            y,
+        });
+        true
     }
 
     /// The user double-clicks row `index`: a click, then the activation of
@@ -1292,6 +1439,7 @@ impl HeadlessUi {
         };
         table.selection = ranges.clone();
         table.lead = Some(index);
+        table.selection_anchor = Some(index);
         let event = Event::RowSelectionChanged {
             id,
             revision: table.revision,
@@ -1307,13 +1455,14 @@ impl HeadlessUi {
             .model
             .as_ref()
             .is_some_and(|m| m.selection == TableSelection::Multiple);
-        let extend = modifiers.contains(Modifiers::SHIFT) && table.lead.is_some();
+        let from = table.selection_anchor.or(table.lead);
+        let extend = modifiers.contains(Modifiers::SHIFT) && from.is_some();
         let toggle = modifiers.contains(Modifiers::PRIMARY);
         if !multiple || !(extend || toggle) {
             return self.select_plainly(id, index);
         }
         let ranges = if extend {
-            let from = table.lead.unwrap_or(index);
+            let from = from.unwrap_or(index);
             let (first, last) = (from.min(index), from.max(index));
             RowRange::new(first, last - first + 1).into_iter().collect()
         } else if table.selection.iter().any(|r| r.contains(index)) {
@@ -1335,6 +1484,9 @@ impl HeadlessUi {
         let table = self.table_mut(id);
         table.selection = ranges.clone();
         table.lead = Some(index);
+        if !extend {
+            table.selection_anchor = Some(index);
+        }
         let event = Event::RowSelectionChanged {
             id,
             revision: table.revision,
@@ -1401,6 +1553,21 @@ impl HeadlessUi {
                     && platform != crate::theme::Platform::MacOS =>
             {
                 self.select_intent(id, SelectIntent::ToggleLead);
+                return true;
+            }
+            // Typing collects a prefix until a pause, as the platforms
+            // do, and sends all of it.
+            Key::Character(c) if modifiers.is_empty() || extend => {
+                let now = self.chrome.clock_ms;
+                let pause = crate::components::content::TYPEAHEAD_TIMEOUT_MS;
+                let typed = &mut self.table_mut(id).typed;
+                if now.saturating_sub(typed.1) >= pause {
+                    typed.0.clear();
+                }
+                typed.0.push(c);
+                typed.1 = now;
+                let text = typed.0.clone();
+                self.event(Event::TableTypeSelect { id, text });
                 return true;
             }
             _ if !(modifiers.is_empty() || extend) => return false,
@@ -1494,6 +1661,15 @@ impl HeadlessUi {
         }
         for table in self.tables.values_mut() {
             table.end_step();
+        }
+        // How far each table is scrolled, for the core's
+        // `NativeGeometry::scroll_offset` (W6-C: an overlay anchored in a
+        // hosted cell).
+        {
+            let mut offsets = self.scroll_offsets.borrow_mut();
+            for (id, table) in &self.tables {
+                offsets.insert(*id, (0.0, table.offset as f32));
+            }
         }
         report.left_over = self.tables.values().any(HeadlessTable::has_pending);
         self.row_step = report;

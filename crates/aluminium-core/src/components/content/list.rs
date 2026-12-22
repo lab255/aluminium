@@ -1,12 +1,18 @@
-//! `List` and `ListRow`, first version.
+//! `List` and `ListRow`.
 //!
-//! Keyed rows in a scroll view, with single or multiple selection, arrow
-//! keys, Return to activate, and a context-menu hook that acts on the
-//! selection. Rows are real widgets, one subtree per item: the list is
-//! **not virtualised**, and is meant for up to a few hundred rows (a
-//! 500-row list mounts within the operation budget its tests pin). The
-//! virtualised list and table arrive as native kinds behind this API in a
-//! later wave (`DESIGN_SYSTEM.md` §10.2, wave 6).
+//! Keyed rows with single or multiple selection, arrow keys, Return to
+//! activate, and a context-menu hook that acts on the selection.
+//!
+//! Virtualisation is opt-in. `.build_rows(BuildRows::Visible)` builds
+//! only the rows on screen and a few around them, as a one-column native
+//! table on the rows core ([`crate::rows`], `WAVE6.md` §3), so a list of a
+//! million rows costs what a screenful does; use it for any list that can
+//! grow past a few hundred rows. Without it a list builds every row as a
+//! widget subtree in a scroll view, as it always has: meant for up to a few
+//! hundred rows (a 500-row list mounts within the operation budget its
+//! tests pin), and warning once in debug builds past 500. `FitContent`,
+//! and a backend without the `tables` capability, use that composed list
+//! too. The two look and behave the same.
 
 use super::form::scoped;
 use super::slot::{self, tagged, tags, Bound, Slot};
@@ -29,6 +35,12 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 use std::rc::Rc;
+
+use super::table::{
+    self, Activation, AfterReorder, BuildRows, Insertion, RowHeight, RowInfo, RowsHandle,
+    Separators,
+};
+use crate::rows::{Overscan, RowStore};
 
 /// How many rows a list lets the user select.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
@@ -110,6 +122,9 @@ pub struct ListProps<K: 'static> {
     pub sizing: ListSizing,
     /// Extra space between rows (`None`: rows touch, as platform lists do).
     pub gap: Option<Length>,
+    /// Which rows are built (`None`: every row, with the long-list warning;
+    /// see [`List::build_rows`]).
+    pub build_rows: Option<BuildRows>,
 }
 
 /// How a [`List`] draws its rows.
@@ -153,6 +168,7 @@ impl<K: Clone + 'static> Clone for ListProps<K> {
             style: self.style,
             sizing: self.sizing,
             gap: self.gap,
+            build_rows: self.build_rows,
         }
     }
 }
@@ -187,7 +203,7 @@ impl<K: Clone + 'static> Clone for ListProps<K> {
 /// .empty(|| EmptyState::new("No Virtual Machines"))
 /// .into();
 /// ```
-pub struct List<K: 'static> {
+pub struct List<K: 'static, T: 'static = ListItem<K>> {
     /// The list's props.
     pub props: ListProps<K>,
     /// The `activate` event (Return, or a double click), with the rows it
@@ -201,9 +217,11 @@ pub struct List<K: 'static> {
     /// The `accessory` slot of a data row, by key (see
     /// [`List::accessory`]).
     pub accessory: Option<Accessory<K>>,
-    /// The [`List::new`] adapter: mounts the list from app values instead
-    /// of `props.items`.
-    adapter: Option<Adapter<K>>,
+    /// Mounts the list: from app values ([`List::new`]), a store
+    /// ([`List::from_store`]) or `props.items` ([`List::from_items`]).
+    adapter: Option<Adapter<K, T>>,
+    /// How the rows are built and the options that go with it (§3.3).
+    rows: RowOptions<K, T>,
     /// While this is false the list draws no row selected, whatever its
     /// selection holds (a sidebar while another destination, the settings
     /// page, is shown).
@@ -218,11 +236,49 @@ pub type Accessory<K> = Rc<dyn Fn(&K) -> Option<View>>;
 /// Builds a row's view-level description from an item.
 type RowFn<T> = Rc<dyn Fn(&T) -> ListRow>;
 
-/// Mounts a list from app values (see [`List::new`]).
-type Adapter<K> = Box<dyn FnOnce(Parts<K>) -> View>;
+/// Mounts a list (see [`List::new`]).
+type Adapter<K, T> = Box<dyn FnOnce(Parts<K>, RowOptions<K, T>) -> View>;
+
+/// A list's `row_info` closure.
+type RowInfoFn<T> = Rc<dyn for<'a> Fn(&'a T) -> RowInfo<'a>>;
+
+/// How a list builds its rows, and the options that need the native
+/// rows (`WAVE6.md` §3.3). `None`: not chosen.
+pub(crate) struct RowOptions<K: 'static, T: 'static> {
+    build_rows: Option<BuildRows>,
+    row_info: Option<RowInfoFn<T>>,
+    overscan: Option<Overscan>,
+    row_height: RowHeight,
+    activation: Activation,
+    separators: Separators,
+    after_reorder: Option<AfterReorder>,
+    insertion: Option<Insertion>,
+    type_select: bool,
+    handle: Option<RowsHandle<K>>,
+}
+
+impl<K: 'static, T: 'static> Default for RowOptions<K, T> {
+    fn default() -> Self {
+        Self {
+            build_rows: None,
+            row_info: None,
+            overscan: None,
+            row_height: RowHeight::Automatic,
+            activation: Activation::Automatic,
+            separators: Separators::Automatic,
+            after_reorder: None,
+            insertion: None,
+            type_select: true,
+            handle: None,
+        }
+    }
+}
 
 /// Everything a list mounts with besides its rows.
 struct Parts<K: 'static> {
+    /// `props.items`, for [`List::from_items`].
+    items: Bound<Vec<ListItem<K>>>,
+    accessory: Option<Accessory<K>>,
     label: Option<String>,
     style: ListStyle,
     sizing: ListSizing,
@@ -238,24 +294,169 @@ struct Parts<K: 'static> {
 impl<K: Eq + Hash + Clone + 'static> List<K> {
     /// A list of the keyed rows `items`: a `Vec<ListItem<K>>`, or a signal
     /// of one.
+    ///
+    /// Keys must be unique: two rows with one key are two rows, but a
+    /// selection by that key picks only one (debug builds warn once).
     pub fn from_items(items: impl Into<Bound<Vec<ListItem<K>>>>) -> Self {
+        let mut list = Self::bare(items.into());
+        list.adapter = Some(Box::new(|parts: Parts<K>, options| {
+            let items: Rc<dyn Fn() -> Vec<ListItem<K>>> = parts.items.reader();
+            let accessory = parts.accessory.clone();
+            let row: RowFn<ListItem<K>> = Rc::new(move |item| ListRow {
+                props: item.row.clone(),
+                accessory: accessory.as_ref().and_then(|a| a(&item.key)),
+            });
+            mount(
+                parts,
+                options,
+                items,
+                None,
+                Rc::new(|item: &ListItem<K>| item.key.clone()),
+                row,
+            )
+        }));
+        list
+    }
+
+    /// A list of app values `items`, keyed by `key`, each shown as the row
+    /// `row` builds: a Rust adapter over [`List::from_items`]. `items` is
+    /// read reactively; a row may carry an accessory view.
+    ///
+    /// Without [`build_rows`](List::build_rows) a list builds every row,
+    /// which suits up to a few hundred rows; a longer list builds only
+    /// the rows on screen with `.build_rows(BuildRows::Visible)`. Keys
+    /// must be unique, as for [`List::from_items`].
+    pub fn new<T: 'static>(
+        items: impl Fn() -> Vec<T> + 'static,
+        key: impl Fn(&T) -> K + 'static,
+        row: impl Fn(&T) -> ListRow + 'static,
+    ) -> List<K, T> {
+        let mut list = List::<K, T>::bare(Bound::Value(Vec::new()));
+        let items: Rc<dyn Fn() -> Vec<T>> = Rc::new(items);
+        let key: Rc<dyn Fn(&T) -> K> = Rc::new(key);
+        let row: RowFn<T> = Rc::new(row);
+        list.adapter = Some(Box::new(move |parts, options| {
+            mount(parts, options, items, None, key, row)
+        }));
+        list
+    }
+
+    /// A list of a [`RowStore`]: each edit of the store costs what it
+    /// changed (with `.build_rows(BuildRows::Visible)`). Keys must be
+    /// unique, as for [`List::from_items`].
+    pub fn from_store<T: Clone + 'static>(
+        store: &RowStore<T>,
+        key: impl Fn(&T) -> K + 'static,
+        row: impl Fn(&T) -> ListRow + 'static,
+    ) -> List<K, T> {
+        let mut list = List::<K, T>::bare(Bound::Value(Vec::new()));
+        let read = store.clone();
+        let items: Rc<dyn Fn() -> Vec<T>> = Rc::new(move || {
+            read.track();
+            read.with(|rows| rows.to_vec())
+        });
+        let store = store.clone();
+        let key: Rc<dyn Fn(&T) -> K> = Rc::new(key);
+        let row: RowFn<T> = Rc::new(row);
+        list.adapter = Some(Box::new(move |parts, options| {
+            mount(parts, options, items, Some(store), key, row)
+        }));
+        list
+    }
+}
+
+impl<K: Eq + Hash + Clone + 'static, T: 'static> List<K, T> {
+    fn bare(items: Bound<Vec<ListItem<K>>>) -> Self {
         Self {
             props: ListProps {
                 label: None,
-                items: items.into(),
+                items,
                 selection: Selection::None,
                 style: ListStyle::Plain,
                 sizing: ListSizing::Fill,
                 gap: None,
+                build_rows: None,
             },
             on_activate: None,
             context_menu: None,
             empty: None,
             accessory: None,
             adapter: None,
+            rows: RowOptions::default(),
             selection_shown: None,
             invoke: None,
         }
+    }
+
+    /// Which rows the list builds. Without it a list builds every row, as
+    /// [`BuildRows::All`] does, and warns in debug builds once it holds
+    /// more than 500. [`BuildRows::Visible`] builds only the rows on
+    /// screen and a few around them, so a list of a million rows costs
+    /// what a screenful does; state kept inside a row is then dropped
+    /// when the row scrolls far away (keep it outside the row).
+    pub fn build_rows(mut self, build: BuildRows) -> Self {
+        self.props.build_rows = Some(build);
+        self
+    }
+
+    /// Whether each row is enabled, and its text for type-to-select,
+    /// Select All and search, for rows nobody has built: cheap, so these
+    /// need not build every row. It wins over [`ListRow::disabled`] and
+    /// the title, and a built row is drawn disabled by it too. Without it,
+    /// the row closure runs for each row asked about.
+    pub fn row_info(mut self, info: impl for<'a> Fn(&'a T) -> RowInfo<'a> + 'static) -> Self {
+        self.rows.row_info = Some(Rc::new(info));
+        self
+    }
+
+    /// Rows kept built beyond the viewport ([`BuildRows::Visible`] only).
+    pub fn overscan(mut self, overscan: Overscan) -> Self {
+        self.rows.overscan = Some(overscan);
+        self
+    }
+
+    /// How tall rows are.
+    pub fn row_height(mut self, height: RowHeight) -> Self {
+        self.rows.row_height = height;
+        self
+    }
+
+    /// What activates a row with the pointer: a double click by default.
+    pub fn activation(mut self, activation: Activation) -> Self {
+        self.rows.activation = activation;
+        self
+    }
+
+    /// How rows are told apart: none by default on a list.
+    pub fn separators(mut self, separators: Separators) -> Self {
+        self.rows.separators = separators;
+        self
+    }
+
+    /// What stays in place after a sort or a filter
+    /// ([`BuildRows::Visible`] only).
+    pub fn after_reorder(mut self, after: AfterReorder) -> Self {
+        self.rows.after_reorder = Some(after);
+        self
+    }
+
+    /// What rows added above the viewport do ([`BuildRows::Visible`]
+    /// only).
+    pub fn insertion(mut self, insertion: Insertion) -> Self {
+        self.rows.insertion = Some(insertion);
+        self
+    }
+
+    /// Type-to-select (on by default).
+    pub fn type_select(mut self, on: bool) -> Self {
+        self.rows.type_select = on;
+        self
+    }
+
+    /// Scroll the list from code and read the rows in view.
+    pub fn handle(mut self, handle: &RowsHandle<K>) -> Self {
+        self.rows.handle = Some(handle.clone());
+        self
     }
 
     /// Make each row a button for `f`, as a destination entry is: a click,
@@ -273,22 +474,6 @@ impl<K: Eq + Hash + Clone + 'static> List<K> {
     pub(crate) fn selection_shown(mut self, shown: impl Fn() -> bool + 'static) -> Self {
         self.selection_shown = Some(Rc::new(shown));
         self
-    }
-
-    /// A list of app values `items`, keyed by `key`, each shown as the row
-    /// `row` builds: a Rust adapter over [`List::from_items`]. `items` is
-    /// read reactively; a row may carry an accessory view.
-    pub fn new<T: 'static>(
-        items: impl Fn() -> Vec<T> + 'static,
-        key: impl Fn(&T) -> K + 'static,
-        row: impl Fn(&T) -> ListRow + 'static,
-    ) -> Self {
-        let mut list = Self::from_items(Vec::new());
-        let items: Rc<dyn Fn() -> Vec<T>> = Rc::new(items);
-        let key: Rc<dyn Fn(&T) -> K> = Rc::new(key);
-        let row: RowFn<T> = Rc::new(row);
-        list.adapter = Some(Box::new(move |parts| mount(parts, items, key, row)));
-        list
     }
 
     /// How rows are drawn (see [`ListStyle`]).
@@ -812,6 +997,10 @@ struct State<K: 'static> {
     selection_shown: Option<Rc<dyn Fn() -> bool>>,
     /// [`List::invoke`].
     invoke: Option<Rc<dyn Fn()>>,
+    /// [`Activation::SingleClick`]: one click activates.
+    single_click: bool,
+    /// [`List::type_select`].
+    type_select: bool,
 }
 
 /// How long a pause in typing ends a type-to-select search, in
@@ -945,11 +1134,12 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
         if self.primary != Modifiers::CONTROL && modifiers.contains(Modifiers::CONTROL) {
             return;
         }
-        // A disabled row takes no click.
+        // The list takes focus, as a native table does (W6-C), but a
+        // disabled row takes no click.
+        self.focus.focus();
         if self.is_disabled(key) {
             return;
         }
-        self.focus.focus();
         match self.mode() {
             SelectionMode::Multiple if modifiers.contains(self.primary) => {
                 let mut keys = self.selected_keys();
@@ -980,8 +1170,14 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
         }
         // A modified click edits the selection only.
         let modified = modifiers.contains(Modifiers::SHIFT) || modifiers.contains(self.primary);
-        // The second press of a double click (or a later one).
-        if clicks >= 2 && !modified {
+        // The second press of a double click (or a later one), or the
+        // first with single-click activation.
+        let activating = if self.single_click {
+            clicks == 1
+        } else {
+            clicks >= 2 // the second press of a double click
+        };
+        if activating && !modified {
             let targets = match self.mode() {
                 SelectionMode::None => vec![key.clone()],
                 _ => self.targets(),
@@ -1045,6 +1241,7 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
             }
             Key::Character(c)
                 if count > 0
+                    && self.type_select
                     && mode != SelectionMode::None
                     && !c.is_control()
                     // A space starts nothing (it may be the platform's
@@ -1324,6 +1521,16 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
     }
 }
 
+impl<K: Eq + Hash + Clone + 'static> table::HandleTarget<K> for State<K> {
+    fn scroll_to(&self, key: &K, _align: crate::protocol::RowAlign) -> bool {
+        if self.index_of(key).is_none() {
+            return false;
+        }
+        self.reveal(key);
+        true
+    }
+}
+
 /// What a list remembers for its widget across rebuilds: the row last
 /// clicked or moved to (the cursor) and the range anchor. An ancestor
 /// rebuilding the list reuses its native widget but makes a new list with
@@ -1335,8 +1542,8 @@ type Memory<K> = RefCell<(Option<K>, Option<K>)>;
 // ---------------------------------------------------------------------------
 // Presentation
 
-impl<K: Eq + Hash + Clone + 'static> From<List<K>> for View {
-    fn from(list: List<K>) -> View {
+impl<K: Eq + Hash + Clone + 'static, T: 'static> From<List<K, T>> for View {
+    fn from(list: List<K, T>) -> View {
         let List {
             props,
             on_activate,
@@ -1344,6 +1551,7 @@ impl<K: Eq + Hash + Clone + 'static> From<List<K>> for View {
             empty,
             accessory,
             adapter,
+            rows,
             selection_shown,
             invoke,
         } = list;
@@ -1354,8 +1562,14 @@ impl<K: Eq + Hash + Clone + 'static> From<List<K>> for View {
             style: list_style,
             sizing,
             gap,
+            build_rows,
         } = props;
+        // The props are the one source of truth (set by `build_rows` or
+        // directly).
+        let rows = RowOptions { build_rows, ..rows };
         let parts = Parts {
+            items,
+            accessory,
             label,
             style: list_style,
             sizing,
@@ -1367,27 +1581,305 @@ impl<K: Eq + Hash + Clone + 'static> From<List<K>> for View {
             selection_shown,
             invoke,
         };
-        scoped(move || match adapter {
-            Some(adapter) => adapter(parts),
-            None => {
-                let items: Rc<dyn Fn() -> Vec<ListItem<K>>> = items.reader();
-                let row: RowFn<ListItem<K>> = Rc::new(move |item| ListRow {
-                    props: item.row.clone(),
-                    accessory: accessory.as_ref().and_then(|a| a(&item.key)),
-                });
-                mount(
-                    parts,
-                    items,
-                    Rc::new(|item: &ListItem<K>| item.key.clone()),
-                    row,
-                )
-            }
-        })
+        let adapter = adapter.expect("every list has an adapter");
+        scoped(move || adapter(parts, rows))
     }
 }
 
+/// Mount a list: native rows for `BuildRows::Visible` where the backend
+/// has them and the sizing allows, else the composed list (§3.3's
+/// matrix, with its warnings).
 fn mount<T: 'static, K: Eq + Hash + Clone + 'static>(
     parts: Parts<K>,
+    options: RowOptions<K, T>,
+    items: Rc<dyn Fn() -> Vec<T>>,
+    store: Option<RowStore<T>>,
+    key: Rc<dyn Fn(&T) -> K>,
+    row: RowFn<T>,
+) -> View {
+    let tables =
+        crate::runtime::with_current_host(|host, _, _| host.capabilities().tables).unwrap_or(false);
+    let name = table::list_name(&parts.label);
+    let visible = options.build_rows == Some(BuildRows::Visible);
+    // A sidebar's destination list keeps its composed rows.
+    let sidebar_only = parts.invoke.is_some() || parts.selection_shown.is_some();
+    let count = {
+        let items = items.clone();
+        move || memo(move || items().len())
+    };
+    match options.build_rows {
+        None => table::warn_when_long(name.clone(), None, count()),
+        Some(BuildRows::Visible) if parts.sizing == ListSizing::FitContent => {
+            table::warn(format!(
+                "aluminium: {name} asks for `BuildRows::Visible` with \
+                 `ListSizing::FitContent`; this size needs every row, so it builds them all. \
+                 Use `ListSizing::Fill` or `ListSizing::MaxVisibleRows(n)` to build only the \
+                 rows on screen."
+            ));
+        }
+        Some(BuildRows::Visible) if !tables => table::warn_when_long(
+            name.clone(),
+            Some("this backend has no native table"),
+            count(),
+        ),
+        _ => {}
+    }
+    if visible && tables && parts.sizing != ListSizing::FitContent && !sidebar_only {
+        return native_list(parts, options, items, store, key, row);
+    }
+    let needs_visible = [
+        options.overscan.map(|_| "overscan"),
+        options.after_reorder.map(|_| "after_reorder"),
+        options.insertion.map(|_| "insertion"),
+    ];
+    for option in needs_visible.into_iter().flatten() {
+        table::warn(format!(
+            "aluminium: {name} builds every row, so `.{option}(..)` does nothing; it needs \
+             `.build_rows(BuildRows::Visible)`."
+        ));
+    }
+    // `row_info` wins over the row's own disabled state.
+    let row: RowFn<T> = match options.row_info.clone() {
+        Some(info) => Rc::new(move |item: &T| {
+            let mut r = row(item);
+            r.props.disabled = !info(item).enabled;
+            r
+        }),
+        None => row,
+    };
+    mount_composed(parts, options, items, key, row)
+}
+
+/// The native list: one `Table` of one column, without a header, that
+/// builds only the rows in view.
+fn native_list<T: 'static, K: Eq + Hash + Clone + 'static>(
+    parts: Parts<K>,
+    options: RowOptions<K, T>,
+    items: Rc<dyn Fn() -> Vec<T>>,
+    store: Option<RowStore<T>>,
+    key: Rc<dyn Fn(&T) -> K>,
+    row: RowFn<T>,
+) -> View {
+    use crate::protocol::{ColumnId, HostedCell, HostedPlacement, TableSelection};
+    let Parts {
+        label,
+        style: list_style,
+        sizing,
+        gap,
+        selection,
+        on_activate,
+        context_menu,
+        empty,
+        ..
+    } = parts;
+    let theme = use_theme();
+    let platform = theme.with(|t| t.idiom.platform);
+    let metrics = table::row_metrics(
+        move |t| match list_style {
+            ListStyle::Sidebar => sidebar_row_height(t),
+            _ => t.layout.row_height(ControlSize::Regular),
+        },
+        options.row_height,
+    );
+    let platform_kind = crate::runtime::keyboard_platform();
+    let content: table::ContentFn<T> = {
+        let row = row.clone();
+        let info = options.row_info.clone();
+        Rc::new(move |item: &T, m: &table::RowMetrics| {
+            let ListRow { props, accessory } = row(item);
+            let mut cell = crate::protocol::TableCell::text(props.title.clone());
+            if let Some(s) = &props.subtitle {
+                cell.detail = s.clone();
+            }
+            cell.text_lines = props.title_lines.clamp(1, 255) as u8; // the wire carries a u8
+            cell.detail_lines = props.subtitle_lines.clamp(1, 255) as u8; // the wire carries a u8
+            cell.icon = props.icon.as_ref().map(table::table_icon);
+            if accessory.is_some() || props.detail.is_some() {
+                cell.hosted = Some(HostedCell::new(0, 0.0, 0.0, HostedPlacement::Trailing));
+            }
+            let enabled = match &info {
+                Some(info) => info(item).enabled,
+                None => !props.disabled,
+            };
+            let (label, help) = match (
+                &props.subtitle,
+                props.subtitle_accessibility.resolve(platform_kind),
+            ) {
+                (Some(s), SubtitleAccessibility::Name) => {
+                    (format!("{}, {s}", props.title), String::new())
+                }
+                (Some(s), SubtitleAccessibility::Description) => (props.title.clone(), s.clone()),
+                _ => (props.title.clone(), String::new()),
+            };
+            let detail_lines = if props.subtitle.is_some() {
+                props.subtitle_lines.max(1)
+            } else {
+                0
+            };
+            crate::rows::RowContent {
+                height: m.height_of(props.title_lines.max(1), detail_lines),
+                cells: vec![cell],
+                enabled,
+                label,
+                help,
+                identifier: props.test_id.clone().unwrap_or_default(),
+            }
+        })
+    };
+    let hosted: table::HostedFn<T> = {
+        let row = row.clone();
+        Rc::new(move |item: &T| {
+            let ListRow { props, accessory } = row(item);
+            let view: Option<View> = match (accessory, props.detail) {
+                (Some(a), Some(d)) => Some(Row::new().child(Text::new(d)).child(a).into()),
+                (Some(a), None) => Some(a),
+                (None, Some(d)) => Some(Text::new(d).color(ColorToken::SecondaryLabel).into()),
+                (None, None) => None,
+            };
+            let cell = RefCell::new(view);
+            match cell.borrow().is_some() {
+                true => {}
+                false => return Vec::new(),
+            }
+            let build: Rc<dyn Fn() -> View> = Rc::new(move || {
+                cell.borrow_mut()
+                    .take()
+                    .unwrap_or_else(|| Column::new().into())
+            });
+            vec![(ColumnId(1), build)]
+        })
+    };
+    let info: Rc<dyn Fn(&T) -> crate::rows::Info> = match options.row_info.clone() {
+        Some(f) => Rc::new(move |item: &T| {
+            let i = f(item);
+            crate::rows::Info {
+                enabled: i.enabled,
+                search: i.search.into_owned(),
+            }
+        }),
+        // The row closure, in a scope that is thrown away: an accessory in
+        // it is never mounted.
+        None => {
+            let row = row.clone();
+            Rc::new(move |item: &T| {
+                let (scope, info) = crate::reactive::create_scope(|| {
+                    let r = row(item);
+                    crate::rows::Info {
+                        enabled: !r.props.disabled,
+                        search: r.props.title,
+                    }
+                });
+                crate::reactive::dispose_scope(scope);
+                info
+            })
+        }
+    };
+    let identifier: Rc<dyn Fn(&T) -> String> = {
+        let row = row.clone();
+        Rc::new(move |item: &T| {
+            let (scope, id) = crate::reactive::create_scope(|| row(item).props.test_id);
+            crate::reactive::dispose_scope(scope);
+            id.unwrap_or_default()
+        })
+    };
+    let mode = selection.mode();
+    let activation = options.activation;
+    let separators = options.separators;
+    let row_gap = gap.map(|g| theme.with(|t| g.resolve(t))).unwrap_or(0.0);
+    let model: Rc<dyn Fn() -> crate::protocol::TableModel> = {
+        let metrics = metrics.clone();
+        let label = label.clone().unwrap_or_default();
+        Rc::new(move || {
+            let m = metrics();
+            let column = table::column_spec(ColumnId(1), &label, 0.0);
+            let mut model = crate::protocol::TableModel::new(vec![column], m.height);
+            model.semantics = table::semantics(false);
+            model.selection = match mode {
+                SelectionMode::None => TableSelection::None,
+                SelectionMode::Single => TableSelection::Single,
+                _ => TableSelection::Multiple,
+            };
+            model.activation = match activation {
+                Activation::SingleClick => crate::protocol::RowActivation::SingleClick,
+                _ => crate::protocol::RowActivation::DoubleClick,
+            };
+            model.style = match list_style {
+                ListStyle::Sidebar => crate::protocol::TableStyle::Sidebar,
+                ListStyle::Pane => crate::protocol::TableStyle::Pane,
+                ListStyle::Plain => crate::protocol::TableStyle::Plain,
+            };
+            model.separators = table::resolve_separators(separators, false, platform);
+            model.row_gap = row_gap;
+            model
+        })
+    };
+    // The rows' inset in the list's box, as on the composed list.
+    let inset = theme.with(|t| t.space(Space::Xxs));
+    let max_height = match sizing {
+        ListSizing::MaxVisibleRows(rows) => {
+            let rows = f32::from(rows.max(1));
+            let height = untrack(|| metrics().height);
+            Some(rows * height + (rows - 1.0) * row_gap + 2.0 * inset) // an inset at each end
+        }
+        _ => None,
+    };
+    let items = match store {
+        Some(store) => table::Items::Store(store),
+        None => table::Items::Closure(items),
+    };
+    let table = table::mount_native(table::NativeParts {
+        label,
+        items,
+        key,
+        content,
+        hosted: Some(hosted),
+        info,
+        identifier,
+        model,
+        metrics,
+        selection,
+        on_activate,
+        context_menu,
+        empty,
+        overscan: options.overscan.unwrap_or_default(),
+        build_all: false,
+        after_reorder: options.after_reorder.unwrap_or_default(),
+        insertion: options.insertion.unwrap_or_default(),
+        type_select: options.type_select,
+        handle: options.handle,
+        on_sort: None,
+        on_columns: None,
+        order: None,
+        max_height: None,
+        test_id: None,
+        after_rows: None,
+        menu_selects: list_style != ListStyle::Sidebar,
+        look: {
+            let theme = theme.clone();
+            let platform = table::mounting_platform();
+            Rc::new(move || table_look(&theme, list_style, platform))
+        },
+    });
+    // In the list's box, inset as the composed list's rows are: the rows
+    // fall at the same frames either way.
+    let mut surface = Surface::new().grow().min_height(0.0).child(
+        Column::new()
+            .padding(Space::Xxs)
+            .grow()
+            .min_height(0.0)
+            .child(table),
+    );
+    if let Some(h) = max_height {
+        surface = surface.max_height(h);
+        surface.el_mut().style.flex_shrink = 1.0;
+    }
+    paint_list(surface, list_style).into()
+}
+
+/// Today's composed list: every row is a subtree of widgets.
+fn mount_composed<T: 'static, K: Eq + Hash + Clone + 'static>(
+    parts: Parts<K>,
+    options: RowOptions<K, T>,
     items: Rc<dyn Fn() -> Vec<T>>,
     key: Rc<dyn Fn(&T) -> K>,
     row: RowFn<T>,
@@ -1403,6 +1895,7 @@ fn mount<T: 'static, K: Eq + Hash + Clone + 'static>(
         empty,
         selection_shown,
         invoke,
+        ..
     } = parts;
     let theme = use_theme();
     let look = {
@@ -1449,11 +1942,24 @@ fn mount<T: 'static, K: Eq + Hash + Clone + 'static>(
         primary: Modifiers::primary_for(crate::runtime::keyboard_platform()),
         selection_shown,
         invoke,
+        single_click: options.activation == Activation::SingleClick,
+        type_select: options.type_select,
     });
 
     {
         let state = state.clone();
         on_cleanup(move || state.leave_memory());
+    }
+    // A handle sees every row; scrolling to one brings it into view.
+    if let Some(handle) = &options.handle {
+        let target: Rc<dyn table::HandleTarget<K>> = state.clone();
+        handle.attach(Rc::downgrade(&target));
+        crate::reactive::on_cleanup(move || drop(target));
+        let handle = handle.clone();
+        effect(move || {
+            let n = keys.with(Vec::len);
+            untrack(|| handle.set_visible(0..n));
+        });
     }
 
     // Prune the selection of rows that leave the list.
@@ -1570,7 +2076,14 @@ fn mount<T: 'static, K: Eq + Hash + Clone + 'static>(
         let state = state.clone();
         surface = surface.context_menu(move || menu(state.targets()));
     }
-    let surface = match list_style {
+    let surface = paint_list(surface, list_style);
+    tagged(surface, tags::LIST).into()
+}
+
+/// A list's box in `style`: the same for the composed list and a table of
+/// visible rows, so the two look the same (`lists-pair`).
+fn paint_list(surface: Surface, list_style: ListStyle) -> Surface {
+    match list_style {
         ListStyle::Plain => style::paint(surface, |c| c.list, || ControlState::Rest),
         ListStyle::Sidebar => style::paint(
             surface,
@@ -1588,8 +2101,70 @@ fn mount<T: 'static, K: Eq + Hash + Clone + 'static>(
             },
             || ControlState::Rest,
         ),
+    }
+}
+
+/// The look a table of `list_style` rows is drawn with on `platform`
+/// where the platform does not draw its own (`theme::sends_table_look`):
+/// the composed list's paints, state by state, so the two lists look the
+/// same. Tracked: the theme and the appearance.
+pub(crate) fn table_look(
+    theme: &ThemeHandle,
+    list_style: ListStyle,
+    platform: crate::theme::Platform,
+) -> Option<crate::protocol::TableLook> {
+    use crate::protocol::{RowLook as Look, TableLook};
+    if !theme.with(|t| crate::theme::sends_table_look(t, platform)) {
+        return None;
+    }
+    let rows = RowLook::resolve(theme, list_style);
+    let row = |p: RowPaint| Look::new(p.background, p.title, p.subtitle);
+    let (list, header, divider) = theme.with(|t| {
+        let c = style::content_styles(t);
+        (
+            c.list.resolve(ControlState::Rest),
+            t.components.table_header.resolve(ControlState::Rest),
+            t.components.divider.resolve(ControlState::Rest),
+        )
+    });
+    let clear = || Color::Rgba(style::CLEAR);
+    let boxed = list_style == ListStyle::Plain;
+    let background = match list_style {
+        ListStyle::Sidebar => theme.resolve(clear()),
+        _ => theme.resolve(list.background.unwrap_or_else(clear)),
     };
-    tagged(surface, tags::LIST).into()
+    let mut look = TableLook::new(background, row(rows.rest));
+    look.header = Look::new(
+        theme.resolve(header.background.unwrap_or_else(clear)),
+        theme.resolve(
+            header
+                .foreground
+                .unwrap_or(ColorToken::SecondaryLabel.into()),
+        ),
+        theme.resolve(ColorToken::SecondaryLabel),
+    );
+    look.hovered = row(rows.hovered);
+    look.selected = row(rows.selected);
+    look.selected_unfocused = row(rows.unfocused);
+    look.disabled = row(rows.disabled);
+    look.alternate = Look {
+        background: theme.resolve(ColorToken::GroupBackground),
+        ..row(rows.rest)
+    };
+    look.separator = theme.resolve(divider.background.unwrap_or(ColorToken::Separator.into()));
+    theme.with(|t| {
+        let width = |w: Option<crate::theme::Length>| w.map_or(0.0, |w| w.resolve(t));
+        look.separator_width = width(header.border_width).max(width(divider.height));
+        if boxed {
+            look.border_width = width(list.border_width);
+            look.corner_radius = width(list.radius);
+        }
+    });
+    if boxed {
+        look.border = theme.resolve(list.border.unwrap_or_else(clear));
+    }
+    look.row_radius = rows.selected.radius;
+    Some(look)
 }
 
 /// The state a row is drawn in, for a view in it (a sidebar's badge) whose
@@ -1624,6 +2199,9 @@ struct RowLook {
     /// theme draws one ([`Components::row_indicator`](crate::theme::Components)).
     indicator: Option<(f32, f32, f32)>,
     rest: RowPaint,
+    /// Under the pointer: what a native table draws (a composed row takes
+    /// its hover from the style's reactive props).
+    hovered: RowPaint,
     selected: RowPaint,
     unfocused: RowPaint,
     focused: RowPaint,
@@ -1734,6 +2312,7 @@ impl RowLook {
             gap: spaces.2,
             indicator,
             rest: paint(ControlState::Rest, ColorToken::SecondaryLabel),
+            hovered: paint(ControlState::Hover, ColorToken::SecondaryLabel),
             selected: paint(ControlState::Selected, ColorToken::SelectedLabel),
             // A style whose unfocused selection takes the selected text
             // (Fluent's) gives the subtitle that colour too under high

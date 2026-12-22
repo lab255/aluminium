@@ -815,6 +815,17 @@ impl ScenarioTarget for HeadlessTarget {
         self.answer_pending()
     }
 
+    fn context_click_table_row(&mut self, id: WidgetId, index: u32) -> Result<(), String> {
+        let w = self.widget(id)?;
+        refuse_if_disabled(id, w.enabled, &NativeAction::Click)?;
+        let count = self.ui.table(id).count;
+        if index >= count {
+            return Err(format!("row {index} of {count}"));
+        }
+        self.ui.context_click_row(id, Some(index));
+        self.answer_pending()
+    }
+
     fn presented(
         &mut self,
         id: WidgetId,

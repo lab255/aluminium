@@ -99,6 +99,10 @@ pub(crate) struct MeasureCtx {
     pub control_size: ControlSize,
     /// `Shape` only: its path's view box, the shape's natural size.
     pub view_box: Option<crate::protocol::Size>,
+    /// A view onto content of any size whose component knows its content's
+    /// height (a table's rows): its natural height
+    /// (`Tree::set_natural_height`).
+    pub natural_height: Option<f32>,
 }
 
 /// The native widget an element kind becomes, if any (`Column`, `Row` and
@@ -126,6 +130,7 @@ pub(crate) fn widget_kind(kind: ElementKind) -> Option<WidgetKind> {
         ElementKind::WebView => WidgetKind::WebView,
         ElementKind::LogView => WidgetKind::LogView,
         ElementKind::CellGrid => WidgetKind::CellGrid,
+        ElementKind::Table => WidgetKind::Table,
         ElementKind::Column | ElementKind::Row | ElementKind::Spacer => return None,
     })
 }
@@ -203,7 +208,7 @@ pub(crate) fn pads_content(kind: ElementKind) -> bool {
 pub(crate) fn fills_its_space(kind: WidgetKind) -> bool {
     matches!(
         kind,
-        WidgetKind::WebView | WidgetKind::LogView | WidgetKind::CellGrid
+        WidgetKind::WebView | WidgetKind::LogView | WidgetKind::CellGrid | WidgetKind::Table
     )
 }
 
@@ -547,7 +552,11 @@ pub(crate) fn measure(
         };
         return taffy::Size {
             width: known.width.unwrap_or(width),
-            height: known.height.or(m.default_height).unwrap_or(0.0),
+            height: known
+                .height
+                .or(ctx.natural_height)
+                .or(m.default_height)
+                .unwrap_or(0.0),
         };
     }
     let insets = chrome(ctx, metrics);

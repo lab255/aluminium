@@ -340,7 +340,7 @@ mod context;
 mod events;
 mod focus;
 mod interaction;
-mod mount;
+pub(crate) mod mount;
 pub(crate) mod overlay;
 mod panic;
 mod props;
@@ -362,8 +362,8 @@ pub use crate::timer::try_interval;
 use context::CURRENT_CORE;
 pub(crate) use context::{
     after_batch, core_context, current_appearance, current_measurer,
-    current_window_appearance_setter, current_window_size, register_timer, request_file_dialog,
-    set_current_window_appearance, with_current_host, TimerRegistration,
+    current_window_appearance_setter, current_window_size, hold_anchor, register_timer,
+    request_file_dialog, set_current_window_appearance, with_current_host, TimerRegistration,
 };
 pub(crate) use reconcile::reused_editor_text;
 
@@ -556,6 +556,12 @@ impl UiCore {
     /// [`ReturnKey`](crate::theme::ReturnKey)).
     pub fn return_key(&self) -> crate::theme::ReturnKey {
         crate::theme::ReturnKey::for_platform(self.inner.borrow().tree.metrics.platform())
+    }
+
+    /// How many table cell roots are mounted (W6-C), for leak tests.
+    #[doc(hidden)]
+    pub fn tree_cell_roots(&self) -> usize {
+        self.inner.borrow().tree.cells.len()
     }
 
     /// The polish tag a component gave widget `id` (`.polish_tag`), if
