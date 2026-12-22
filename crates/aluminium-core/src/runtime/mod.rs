@@ -359,8 +359,8 @@ pub use crate::timer::try_interval;
 use context::CURRENT_CORE;
 pub(crate) use context::{
     after_batch, core_context, current_appearance, current_measurer,
-    current_window_appearance_setter, current_window_size, register_timer, request_file_dialog,
-    set_current_window_appearance, with_current_host, TimerRegistration,
+    current_window_appearance_setter, current_window_size, hold_anchor, register_timer,
+    request_file_dialog, set_current_window_appearance, with_current_host, TimerRegistration,
 };
 pub(crate) use reconcile::reused_editor_text;
 

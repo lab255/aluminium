@@ -720,6 +720,9 @@ struct Native<T: 'static, K: 'static> {
     /// in a row closure) and the tracker of what it read. Disposed when
     /// the row is built again or released.
     row_scopes: RefCell<HashMap<crate::protocol::RowId, crate::reactive::Scope>>,
+    /// Popovers anchored in hosted cells, by row, and whether each is
+    /// still open: their rows are pinned (`Pin::Popover`) until they close.
+    popovers: RefCell<Vec<(crate::protocol::RowId, Rc<dyn Fn() -> bool>)>>,
     /// Rows whose reads changed, and whether the info of rows not built
     /// did; `dirty_tick` runs the effect that rebuilds them.
     dirty: Rc<RefCell<(HashSet<crate::protocol::RowId>, bool)>>,
@@ -1203,10 +1206,54 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
         }
     }
 
+    /// A popover opened anchored on hosted widget `widget`: its row stays
+    /// built until the popover closes.
+    fn popover_opened(self: &Rc<Self>, widget: WidgetId, open: Rc<dyn Fn() -> bool>) {
+        let Some(cell) = self.handle.cell_of_widget(widget) else {
+            return;
+        };
+        let mut out = Vec::new();
+        self.core
+            .borrow_mut()
+            .pin(cell.row, crate::rows::core::Pin::Popover, true, &mut out);
+        self.popovers.borrow_mut().push((cell.row, open));
+        self.apply(out);
+    }
+
+    /// Unpin the rows of popovers that have closed since (before the rows
+    /// core hears an event that may release rows).
+    fn unpin_closed_popovers(self: &Rc<Self>) {
+        let closed: Vec<crate::protocol::RowId> = {
+            let mut popovers = self.popovers.borrow_mut();
+            if popovers.is_empty() {
+                return;
+            }
+            let mut closed = Vec::new();
+            popovers.retain(|(row, open)| {
+                let keep = open();
+                if !keep {
+                    closed.push(*row);
+                }
+                keep
+            });
+            // A row another open popover is anchored in stays pinned.
+            closed.retain(|row| !popovers.iter().any(|(r, _)| r == row));
+            closed
+        };
+        let mut out = Vec::new();
+        for row in closed {
+            self.core
+                .borrow_mut()
+                .pin(row, crate::rows::core::Pin::Popover, false, &mut out);
+        }
+        self.apply(out);
+    }
+
     fn event(self: &Rc<Self>, event: Event) {
         if matches!(event, Event::TableTypeSelect { .. }) && !self.type_select {
             return;
         }
+        self.unpin_closed_popovers();
         // A widget in a hosted cell: the core learns its row.
         let hosted = match &event {
             Event::FocusChanged { id, .. }
@@ -1303,6 +1350,12 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> WidgetOwner for Owner<T, K> {
             native.event(event);
         }
         OwnerReply::default()
+    }
+
+    fn anchor_held(&self, widget: WidgetId, open: Rc<dyn Fn() -> bool>) {
+        if let Some(native) = self.0.upgrade() {
+            native.popover_opened(widget, open);
+        }
     }
 }
 
@@ -1447,6 +1500,7 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
         cells: RefCell::new(HashMap::new()),
         scope: crate::reactive::current_scope(),
         row_scopes: RefCell::default(),
+        popovers: RefCell::default(),
         menu_target: RefCell::new(None),
         dirty: dirty.clone(),
         dirty_tick,

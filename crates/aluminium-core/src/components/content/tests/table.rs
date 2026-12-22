@@ -1520,7 +1520,10 @@ fn a_focused_hosted_control_keeps_its_row_and_tab_order_is_inside_the_table() {
 #[test]
 fn a_popover_anchored_in_a_hosted_cell_opens_at_the_cell_by_the_rows_geometry() {
     let items = signal(vms(1_000));
+    let shown: Rc<RefCell<Option<crate::OverlayHandle>>> = Rc::default();
+    let slot = shown.clone();
     let mut ui = run(macos(), 480.0, 400.0, move || {
+        let slot = slot.clone();
         crate::view::Column::new()
             .padding(20.0)
             .child(
@@ -1528,22 +1531,26 @@ fn a_popover_anchored_in_a_hosted_cell_opens_at_the_cell_by_the_rows_geometry() 
                     .column(TableColumn::new("name", "Name", |vm: &Vm| {
                         Cell::text(vm.name.clone())
                     }))
-                    .column(TableColumn::new("act", "Info", |vm: &Vm| {
+                    .column(TableColumn::new("act", "Info", move |vm: &Vm| {
                         let id = vm.id;
+                        let slot = slot.clone();
                         Cell::view(move || {
+                            let slot = slot.clone();
                             let anchor = crate::runtime::FocusHandle::new();
                             let a = anchor.clone();
                             Button::new(format!("Info {id}"))
                                 .focus_handle(&anchor)
                                 .on_click(move || {
-                                    crate::Popover::new(move || {
-                                        crate::view::Text::new(format!("Details {id}"))
-                                            .test_id("details")
-                                            .into()
-                                    })
-                                    .anchor(&a)
-                                    .edge(crate::Edge::Bottom)
-                                    .show();
+                                    *slot.borrow_mut() = Some(
+                                        crate::Popover::new(move || {
+                                            crate::view::Text::new(format!("Details {id}"))
+                                                .test_id("details")
+                                                .into()
+                                        })
+                                        .anchor(&a)
+                                        .edge(crate::Edge::Bottom)
+                                        .show(),
+                                    );
                                 })
                         })
                     })),
@@ -1572,6 +1579,20 @@ fn a_popover_anchored_in_a_hosted_cell_opens_at_the_cell_by_the_rows_geometry() 
         d.x >= ax - 0.5 && d.x <= ax + cell.width,
         "{d:?} lined up with the button at {ax},{ay} {cell:?}"
     );
+    // Scrolled far away, the anchor's row stays built while it is open.
+    ui.scroll_table_to(table, 900);
+    assert!(
+        ui.table(table).row(row).is_some(),
+        "the anchor's row is held"
+    );
+    assert!(ui.find_by_text(&format!("Info {row}")).is_some());
+    // Closed, it goes with the next scroll.
+    let handle = shown.borrow_mut().take().expect("shown");
+    handle.close();
+    ui.flush();
+    ui.scroll_table_to(table, 901);
+    assert!(ui.table(table).row(row).is_none(), "released once closed");
+    assert!(ui.find_by_text(&format!("Info {row}")).is_none());
 }
 
 /// A press on a disabled row focuses the list, as the native tables do,

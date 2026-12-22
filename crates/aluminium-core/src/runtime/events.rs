@@ -862,6 +862,13 @@ impl UiCore {
 pub trait WidgetOwner {
     /// Handle `event`, which names one of the owner's widgets.
     fn event(&self, event: Event) -> OwnerReply;
+
+    /// A popover opened anchored on `widget`, which is hosted in one of the
+    /// owner's widgets (a table's cell): keep the widget built while
+    /// `open` says the popover is. Nothing by default.
+    fn anchor_held(&self, widget: WidgetId, open: Rc<dyn Fn() -> bool>) {
+        let _ = (widget, open);
+    }
 }
 
 /// What a [`WidgetOwner`] answers an event with. A plain `Vec<Mutation>`
@@ -906,6 +913,11 @@ pub(crate) struct WidgetOwners {
 }
 
 impl WidgetOwners {
+    /// The owner of widget `id`, if it has one.
+    pub(crate) fn owner(&self, id: WidgetId) -> Option<Rc<dyn WidgetOwner>> {
+        self.owners.get(&id).cloned()
+    }
+
     /// Register (or, with `None`, remove) the owner of a widget of the
     /// tree, for a component that owns the widget it built (W6-C's rows
     /// core). Returns the owner replaced, to drop with the core released.
