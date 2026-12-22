@@ -350,6 +350,134 @@ fn a_native_menu_stays_native_in_more() {
     assert!(driver.take_error().is_none());
 }
 
+/// Review round 2, major 1: one stroke from a native menu to a drawn one.
+/// The button goes down on Help (native), the pointer drags across to
+/// View (drawn), whose menu opens under the held button, and the button
+/// comes up on Zoom: it runs, once.
+#[test]
+fn a_press_dragged_from_a_native_menu_chooses_from_the_drawn_one() {
+    let _serial = serial();
+    let (mut driver, log) = launch(MenuPresentation::Drawn, MenuPresentation::Native);
+    let _rescue = Rescue::start(&driver);
+    let (help, view) = (title_at(&driver, "Help"), title_at(&driver, "View"));
+    move_to(&mut driver, help);
+    left(&mut driver, true);
+    until(&mut driver, "Help opens natively on the press", |_| {
+        classes() == [NATIVE]
+    });
+    move_to(&mut driver, view);
+    until(&mut driver, "View opens drawn under the held button", |d| {
+        classes() == [DRAWN]
+            && shown(d)
+                .first()
+                .is_some_and(|m| m.rows.iter().any(|r| r.0 == "Zoom"))
+    });
+    let zoom = super::tests_drawn_menus::spot(&driver, 0, "Zoom");
+    move_to(&mut driver, zoom);
+    left(&mut driver, false);
+    driver.run_for(SETTLE);
+    assert_eq!(*log.borrow(), ["zoom"], "chosen, once");
+    assert!(classes().is_empty());
+    assert!(driver.take_error().is_none());
+}
+
+/// A drawn bar whose two menus share the title "Tools", the first `first`
+/// and the second native, in a window too narrow for any title: both are
+/// rows of "…".
+fn tools_in_more(first: MenuPresentation) -> (Win32TestDriver, Log) {
+    let log = Log::default();
+    let l = log.clone();
+    let mut driver = start(
+        App::new()
+            .menu_bar(move || {
+                MenuBar::new()
+                    .presentation(MenuPresentation::Drawn)
+                    .menu(
+                        Menu::new("Tools")
+                            .item(MenuItem::new("First tool", say(&l, "first")))
+                            .presentation(first),
+                    )
+                    .menu(
+                        Menu::new("Tools")
+                            .item(MenuItem::new("Second tool", say(&l, "second")))
+                            .presentation(MenuPresentation::Native),
+                    )
+            })
+            .window(window(false)),
+    );
+    to_front(&mut driver);
+    set_width(&mut driver, 40);
+    assert_eq!(titles(&driver), ["…"], "both in \"…\"");
+    (driver, log)
+}
+
+/// The centre of the `nth` row titled `title` in level `level`.
+fn nth_spot(driver: &Win32TestDriver, level: usize, title: &str, nth: usize) -> (i32, i32) {
+    let levels = shown(driver);
+    let rows = &levels.get(level).expect("a level").rows;
+    let (_, area) = rows
+        .iter()
+        .filter(|(t, _)| t == title)
+        .nth(nth)
+        .expect("a row");
+    centre(*area)
+}
+
+/// Choose the first item of the open native popup by the keyboard.
+fn choose_first_natively(driver: &mut Win32TestDriver) {
+    tap(driver, VK_DOWN);
+    tap(driver, VK_RETURN);
+    until(driver, "the native popup goes", |_| classes().is_empty());
+    driver.run_for(SETTLE);
+}
+
+/// Review round 2, major 2: a row of "…" opens its own menu, not the
+/// first one with its title. Two native "Tools": the second row's runs
+/// the second's command. A drawn "Tools" then a native one: the first row
+/// opens drawn, with the drawn one's items, and the second natively.
+#[test]
+fn a_row_of_more_opens_its_own_menu_whatever_its_title() {
+    let _serial = serial();
+    {
+        let (mut driver, log) = tools_in_more(MenuPresentation::Native);
+        let _rescue = Rescue::start(&driver);
+        let more = title_at(&driver, "…");
+        click(&mut driver, more);
+        until(&mut driver, "\"…\" opens", |_| classes() == [DRAWN]);
+        let second = nth_spot(&driver, 0, "Tools", 1);
+        click(&mut driver, second);
+        until(&mut driver, "the second Tools opens natively", |_| {
+            classes() == [NATIVE]
+        });
+        choose_first_natively(&mut driver);
+        assert_eq!(*log.borrow(), ["second"], "the second's command");
+        assert!(driver.take_error().is_none());
+    }
+    {
+        let (mut driver, log) = tools_in_more(MenuPresentation::Drawn);
+        let _rescue = Rescue::start(&driver);
+        let more = title_at(&driver, "…");
+        click(&mut driver, more);
+        until(&mut driver, "\"…\" opens", |_| classes() == [DRAWN]);
+        let first = nth_spot(&driver, 0, "Tools", 0);
+        click(&mut driver, first);
+        until(&mut driver, "the first Tools opens drawn", |d| {
+            classes() == [DRAWN]
+                && shown(d)
+                    .get(1)
+                    .is_some_and(|m| m.rows.iter().any(|r| r.0 == "First tool"))
+        });
+        let second = nth_spot(&driver, 0, "Tools", 1);
+        click(&mut driver, second);
+        until(&mut driver, "the second Tools opens natively", |_| {
+            classes() == [NATIVE]
+        });
+        choose_first_natively(&mut driver);
+        assert_eq!(*log.borrow(), ["second"]);
+        assert!(driver.take_error().is_none());
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Size and place
 // ---------------------------------------------------------------------------
@@ -1177,6 +1305,7 @@ fn assistive_technology_finds_the_titles_and_hears_menu_mode() {
             ("File", "Focus"),
             ("Edit", "Focus"),
             ("Menu bar", "MenuModeEnd"),
+            ("content", "Focus"),
         ]
     );
 
@@ -1189,8 +1318,15 @@ fn assistive_technology_finds_the_titles_and_hears_menu_mode() {
     until(&mut driver, "File closes", |d| shown(d).is_empty());
     assert_eq!(highlighted(&driver).as_deref(), Some("File"));
     assert_eq!(raised(), [("File".to_string(), "Focus")]);
+    // The second leaves bar mode, and the field is heard again.
     tap(&mut driver, VK_ESCAPE);
-    assert_eq!(raised(), [("Menu bar".to_string(), "MenuModeEnd")]);
+    assert_eq!(
+        raised(),
+        [
+            ("Menu bar".to_string(), "MenuModeEnd"),
+            ("content".to_string(), "Focus")
+        ]
+    );
 }
 
 /// Whether `input` opens the window's system menu: a watcher closes it
@@ -1300,6 +1436,38 @@ fn tab_and_a_held_escape_leave_bar_mode_and_nothing_else() {
     tap(&mut driver, VK_ESCAPE);
     driver.run_for(SETTLE);
     assert_eq!(*log.borrow(), ["cancel"]);
+    assert!(driver.take_error().is_none());
+}
+
+/// Review round 2, minor: a held arrow keeps moving across the titles in
+/// bar mode; only the repeats of a key whose press ended bar mode are
+/// swallowed.
+#[test]
+fn a_held_arrow_keeps_moving_across_the_titles() {
+    use super::tests_drawn_menus::key_event;
+    let _serial = serial();
+    let (mut driver, log) = launch(MenuPresentation::Auto, MenuPresentation::Auto);
+    focus(&mut driver, WidgetKind::TextInput);
+    tap(&mut driver, VK_F10);
+    assert_eq!(highlighted(&driver).as_deref(), Some("File"));
+    // Down, then two repeats, then up: File, Edit, View, Help.
+    for _ in 0..3 {
+        key_event(VK_RIGHT, false);
+        driver.run_for(std::time::Duration::from_millis(40));
+    }
+    key_event(VK_RIGHT, true);
+    driver.run_for(SETTLE);
+    assert_eq!(
+        highlighted(&driver).as_deref(),
+        Some("Help"),
+        "moved thrice"
+    );
+    tap(&mut driver, VK_LEFT);
+    assert_eq!(highlighted(&driver).as_deref(), Some("View"));
+    tap(&mut driver, VK_ESCAPE);
+    driver.run_for(SETTLE);
+    assert_eq!(highlighted(&driver), None);
+    assert!(log.borrow().is_empty());
     assert!(driver.take_error().is_none());
 }
 

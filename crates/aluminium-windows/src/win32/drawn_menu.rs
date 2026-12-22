@@ -1350,9 +1350,10 @@ pub(super) fn mark_pressed(shared: &Shared) {
     }
 }
 
-/// Go into the submenu titled `title` of the menu just opened, its first
-/// item highlighted: Alt and the letter of a title in the bar's "…".
-pub(super) fn enter_submenu(shared: &Rc<Shared>, title: &str) {
+/// Go into the submenu of entry `entry` of the menu just opened, its first
+/// item highlighted: Alt and the letter of a title in the bar's "…" (by
+/// its place, as two menus may share a title).
+pub(super) fn enter_submenu(shared: &Rc<Shared>, entry: usize) {
     let row = {
         let menus = shared.drawn_menus.borrow();
         let level = menus.open.as_ref().and_then(|o| o.levels.first());
@@ -1360,7 +1361,7 @@ pub(super) fn enter_submenu(shared: &Rc<Shared>, title: &str) {
             l.layout
                 .rows
                 .iter()
-                .position(|r| submenu_of(&l.menu, r).is_some_and(|sub| sub.title == title))
+                .position(|r| r.entry == entry && submenu_of(&l.menu, r).is_some())
         })
     };
     if let Some(row) = row {
@@ -1488,19 +1489,18 @@ fn open_submenu(shared: &Rc<Shared>, level: usize, row: usize, into: bool) {
             .layout
             .rows
             .get(row)
-            .and_then(|r| submenu_of(&l.menu, r))
-            .cloned();
+            .and_then(|r| submenu_of(&l.menu, r).map(|sub| (r.entry, sub.clone())));
         let already = open
             .levels
             .get(level + 1)
             .is_some_and(|c| c.from == Some(row));
         (sub, already)
     };
-    let Some(sub) = sub else { return };
+    let Some((entry, sub)) = sub else { return };
     // In a bar's "…", a hidden menu that asks for `Native` is native there
     // too: it opens in place of "…" (`drawn_menu_bar::native_in_more`).
     if let Some((window, crate::menu_bar_logic::Slot::More)) = bar_of(shared) {
-        if level == 0 && super::drawn_menu_bar::native_in_more(shared, window, &sub.title, into) {
+        if level == 0 && super::drawn_menu_bar::native_in_more(shared, window, entry, into) {
             return;
         }
     }
