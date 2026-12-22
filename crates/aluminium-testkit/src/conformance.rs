@@ -3636,19 +3636,30 @@ fn cells_paste() -> Scenario {
         )
 }
 
-/// Ctrl-Tab leaves the grid (Tab is the program's), and Ctrl-Shift-Tab
-/// comes back.
+/// §6.4 step 2, the focus escape: with `.tab_key(TabKey::MovesFocus)`, Tab
+/// leaves the grid for the next control and Shift-Tab for the previous one
+/// (round to the last), and the program hears neither. (That Tab is
+/// otherwise the program's: `cells-keys`. Ctrl-Tab, which leaves every
+/// grid, is the physical Control key on every platform, which a scenario
+/// cannot press: the reference targets read a test's Control as the
+/// host's primary modifier, Command on their macOS keyboard when the host
+/// is not a Mac. The core's tests press it on every host,
+/// `aluminium-core/tests/wave6_grid.rs`.)
 fn cells_focus_escape() -> Scenario {
-    Scenario::new("cells-focus-escape", || cells_window(|g| g))
+    use aluminium_core::cells::TabKey;
+    let s = Scenario::new("cells-focus-escape", || {
+        cells_window(|g| g.tab_key(TabKey::MovesFocus))
+    });
+    expect_console(s, &["$"])
         .focus(Locator::test_id("console"))
         .key(Key::Tab)
-        .expect_focused(Locator::test_id("console"), true)
-        .key_with(Key::Tab, Modifiers::CONTROL)
         .expect_focused(Locator::test_id("console"), false)
         .expect_focused(Locator::test_id("passing"), true)
-        .key_with(Key::Tab, Modifiers::CONTROL | Modifiers::SHIFT)
-        .expect_focused(Locator::test_id("console"), true)
-        .expect(Locator::test_id("log"), Expect::Text("log Tab".into()))
+        .focus(Locator::test_id("console"))
+        .key_with(Key::Tab, Modifiers::SHIFT)
+        .expect_focused(Locator::test_id("console"), false)
+        .expect_focused(Locator::text("Special"), true)
+        .expect(Locator::test_id("log"), Expect::Text("log".into()))
 }
 
 #[cfg(test)]
