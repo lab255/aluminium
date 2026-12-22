@@ -79,6 +79,31 @@ scene lists
   key l
   expect-shown "Single selection"
 
+# The same lists with only their rows in view built (View ▸ Build Only
+# Visible Rows): they look the same as the built ones.
+scene lists-virtual
+  menu "View" "Build Only Visible Rows"
+  expect-shown "Single selection"
+
+# The Lists page's tables (View ▸ Show Tables): 10,000 processes sorted by
+# CPU, two of them selected, and an empty table; only the rows in view are
+# built.
+scene tables
+  menu "View" "Show Tables"
+  expect-shown "Nothing opened yet"
+
+# Scrolled to the 5,000th row by the table's handle.
+scene tables-scrolled
+  menu "View" "Show Tables"
+  click "Go to Row 5,000"
+  expect-shown "Nothing opened yet"
+
+# The tables in the second design (the first kit).
+scene tables-kit
+  menu "View" "Show Tables"
+  select id tables.design 1
+  expect-shown "Nothing opened yet"
+
 scene dialogs-dialog
   focus label "Components"
   key d
