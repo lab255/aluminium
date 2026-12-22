@@ -133,18 +133,25 @@ fn rows(c: &mut Criterion) {
         })
     });
 
-    // A step of 3 rows, the same cost at 1,000 and 1,000,000 rows.
+    // A step of 3 rows, the same cost at 1,000 and 1,000,000 rows: the
+    // same step each iteration, from a viewport reset (untimed) to the
+    // middle of the rows.
     for count in [1_000u64, 1_000_000] {
         let mut ui = closure_table(signal(Rc::new((0..count).collect())), false);
         let table = the_table(&ui);
-        let last = (count as u32).saturating_sub(60);
-        let mut top = 0u32;
+        let base = count as u32 / 2;
         group.bench_function(format!("core_scroll_step_{count}"), |b| {
-            b.iter(|| {
-                for _ in 0..n {
-                    top = if top + 3 > last { 0 } else { top + 3 };
-                    ui.scroll_table_to(table, top);
+            b.iter_custom(|iters| {
+                let mut total = Duration::ZERO;
+                for _ in 0..iters {
+                    for _ in 0..n {
+                        ui.scroll_table_to(table, base);
+                        let start = Instant::now();
+                        ui.scroll_table_to(table, base + 3);
+                        total += start.elapsed();
+                    }
                 }
+                total
             })
         });
     }
@@ -183,10 +190,20 @@ fn rows(c: &mut Criterion) {
     }
 
     {
-        let store = RowStore::new((0..100_000u64).collect());
+        // Rows of a key and a value: an update changes the value and keeps
+        // the key, as `RowStore::update` requires.
+        let store = RowStore::new((0..100_000u64).map(|k| (k, 0u64)).collect());
         let s = store.clone();
         let mut ui = HeadlessUi::new(window(move || {
-            columns(Table::from_store(&s, |k: &u64| *k)).into()
+            let mut t = Table::from_store(&s, |r: &(u64, u64)| r.0);
+            for c in 0..4 {
+                t = t.column(TableColumn::new(
+                    format!("c{c}"),
+                    format!("Column {c}"),
+                    move |r: &(u64, u64)| Cell::text(format!("{c}-{:05}-{:04}", r.0, r.1)),
+                ));
+            }
+            t.into()
         }));
         let mut k = 0u64;
         group.bench_function("store_update_100k", |b| {
@@ -195,21 +212,26 @@ fn rows(c: &mut Criterion) {
                     // A built row and one far away, in turn.
                     k += 1;
                     let at = if k.is_multiple_of(2) { 5 } else { 90_000 };
-                    store.update(at, |v| *v = 2_000_000 + k);
+                    store.update(at, |r| r.1 = k % 10_000);
                     ui.flush();
                 }
             })
         });
     }
 
+    // Select All with the rows' metadata cold: the items read again
+    // (untimed) forget what was known of the rows not built.
     for (name, holes) in [("core_select_all", false), ("core_select_all_holes", true)] {
-        let mut ui = closure_table(signal(hundred_k.clone()), holes);
+        let items = signal(hundred_k.clone());
+        let mut ui = closure_table(items, holes);
         let table = the_table(&ui);
         group.bench_function(name, |b| {
             b.iter_custom(|iters| {
                 let mut total = Duration::ZERO;
                 for _ in 0..iters {
                     for _ in 0..n {
+                        items.set(hundred_k.clone());
+                        ui.flush();
                         ui.click_row(table, 0);
                         let start = Instant::now();
                         ui.select_intent(table, SelectIntent::All);
