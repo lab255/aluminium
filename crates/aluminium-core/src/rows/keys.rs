@@ -41,6 +41,9 @@ pub struct RowKeys<K> {
     /// Whether the ids are in ascending order, found when first asked for
     /// after an edit.
     sorted: std::cell::Cell<Option<bool>>,
+    /// The ids splices removed since [`RowKeys::take_removed`]; `None`
+    /// once a reset removed some, which it does not list.
+    removed: Option<Vec<RowId>>,
 }
 
 impl<K> Default for RowKeys<K> {
@@ -51,6 +54,7 @@ impl<K> Default for RowKeys<K> {
             next_id: 0,
             positions: RefCell::new(None),
             sorted: std::cell::Cell::new(None),
+            removed: Some(Vec::new()),
         }
     }
 }
@@ -108,6 +112,19 @@ impl<K: Eq + Hash + Clone> RowKeys<K> {
         self.sorted.set(None);
     }
 
+    /// The ids removed since the last call, or `None` if a reset removed
+    /// some (any id may have gone); the log starts again.
+    pub fn take_removed(&mut self) -> Option<Vec<RowId>> {
+        self.removed.replace(Vec::new())
+    }
+
+    /// Whether an index of every row's position is built (tests: an edit
+    /// of a few rows builds none).
+    #[cfg(test)]
+    pub(crate) fn indexed(&self) -> bool {
+        self.positions.borrow().is_some()
+    }
+
     /// Where `id` is now; `None` once its key has left.
     pub fn position(&self, id: RowId) -> Option<u32> {
         let sorted = self.sorted.get().unwrap_or_else(|| {
@@ -147,7 +164,11 @@ impl<K: Eq + Hash + Clone> RowKeys<K> {
         let inserted = keys.len() as u32;
         let ids: Vec<RowId> = (0..keys.len()).map(|_| self.fresh()).collect();
         self.keys.splice(start..end, keys);
-        self.ids.splice(start..end, ids);
+        let gone = self.ids.splice(start..end, ids);
+        match &mut self.removed {
+            Some(removed) => removed.extend(gone),
+            None => drop(gone),
+        }
         self.edited();
         RowEdit::Splice {
             at,
@@ -289,6 +310,7 @@ impl<K: Eq + Hash + Clone> RowKeys<K> {
             .collect();
         self.keys = new;
         self.ids = ids;
+        self.removed = None;
         self.edited();
         vec![RowEdit::Reset {
             count: m as u32,
@@ -370,6 +392,7 @@ impl<K: Eq + Hash + Clone> RowKeys<K> {
         let count = new.len() as u32;
         self.keys = new;
         self.ids = ids;
+        self.removed = None;
         self.edited();
         RowEdit::Reset { count, held }
     }

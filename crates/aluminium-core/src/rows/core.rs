@@ -523,16 +523,35 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
         out: &mut Vec<Out>,
     ) -> bool {
         let held: HashSet<RowId> = self.held.keys().copied().collect();
+        // The held rows whose keys go. Only the middle the old and new keys
+        // do not share can lose any: a set of its keys, not of every key.
         let gone: Vec<RowId> = {
-            let keep: HashSet<&K> = new.iter().collect();
-            self.held
-                .keys()
-                .copied()
-                .filter(|id| {
-                    let index = self.held[id];
-                    self.keys.key(index).is_none_or(|k| !keep.contains(k))
-                })
-                .collect()
+            let old = self.keys.keys();
+            let (n, m) = (old.len(), new.len());
+            let prefix = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+            let suffix = old[prefix..]
+                .iter()
+                .rev()
+                .zip(new[prefix..].iter().rev())
+                .take_while(|(a, b)| a == b)
+                .count();
+            let (mid, new_mid) = (prefix..n - suffix, &new[prefix..m - suffix]);
+            let candidates: Vec<(RowId, u32)> = self
+                .held
+                .iter()
+                .filter(|(_, i)| mid.contains(&(**i as usize)))
+                .map(|(id, i)| (*id, *i))
+                .collect();
+            if candidates.is_empty() {
+                Vec::new()
+            } else {
+                let keep: HashSet<&K> = new_mid.iter().collect();
+                candidates
+                    .into_iter()
+                    .filter(|(_, i)| self.keys.key(*i).is_none_or(|k| !keep.contains(k)))
+                    .map(|(id, _)| id)
+                    .collect()
+            }
         };
         // What the removed rows host goes before the edit that ends them.
         self.end_rows(&gone, out);
@@ -982,20 +1001,35 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
     /// Forget the measured heights of rows that are gone (once a batch of
     /// edits that removed rows): released rows keep theirs while they stay.
     fn prune_heights(&mut self) {
+        // The ids splices removed, without an index of every row; after a
+        // reset, every height is looked up.
+        let removed = self.keys.take_removed();
         if !std::mem::take(&mut self.removed_rows) || self.heights.is_empty() {
             return;
         }
-        let keys = &self.keys;
         let mut gone = 0.0;
-        self.heights.retain(|id, h| {
-            let stays = keys.position(*id).is_some();
-            if !stays {
-                gone += f64::from(*h);
+        match removed {
+            Some(ids) => {
+                for id in ids {
+                    if let Some(h) = self.heights.remove(&id) {
+                        gone += f64::from(h);
+                    }
+                    self.grown.remove(&id);
+                }
             }
-            stays
-        });
+            None => {
+                let keys = &self.keys;
+                self.heights.retain(|id, h| {
+                    let stays = keys.position(*id).is_some();
+                    if !stays {
+                        gone += f64::from(*h);
+                    }
+                    stays
+                });
+                self.grown.retain(|id, _| keys.position(*id).is_some());
+            }
+        }
         self.heights_sum -= gone;
-        self.grown.retain(|id, _| keys.position(*id).is_some());
     }
 
     /// Put what is missing of the rows kept around the range in view.
@@ -1604,6 +1638,55 @@ mod tests {
             &mut out,
         );
         assert_eq!(core.height_of(six), None);
+    }
+
+    /// A key that counts its hashing.
+    #[derive(Clone, PartialEq, Eq, Debug)]
+    struct Counted(u32);
+
+    thread_local! {
+        static HASHED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    }
+
+    impl Hash for Counted {
+        fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+            HASHED.with(|h| h.set(h.get() + 1));
+            self.0.hash(state);
+        }
+    }
+
+    /// The keys read again with one changed (§3.8's closure update) cost
+    /// what changed, not the rows: no key of every row hashed, and no index
+    /// of every row's position built, the measured heights pruned included.
+    #[test]
+    fn one_changed_key_in_a_hundred_thousand_hashes_no_row_it_keeps() {
+        let n = 100_000u32;
+        let mut core: RowsCore<Counted> =
+            RowsCore::new(TableSelection::Multiple, Overscan::Automatic, false);
+        let mut out = Vec::new();
+        core.mount(
+            WidgetId(1),
+            (0..n).map(Counted).collect(),
+            false,
+            &Source,
+            &mut out,
+        );
+        let event = Event::RowsVisible {
+            id: WidgetId(1),
+            revision: core.revision(),
+            rows: RowRange::new(n / 2 - 5, 10).unwrap(),
+        };
+        core.event(&event, &Source, &mut out);
+        for k in 1..=3 {
+            let mut keys: Vec<Counted> = (0..n).map(Counted).collect();
+            keys[(n / 2) as usize] = Counted(n + k);
+            HASHED.with(|h| h.set(0));
+            core.set_keys(keys, |_| AnchorRule::KeepTop, &Source, &mut out);
+            let hashed = HASHED.with(|h| h.get());
+            assert!(hashed < 100, "update {k}: {hashed} keys hashed");
+            assert!(!core.keys().indexed(), "update {k}: every position indexed");
+            assert_eq!(core.keys().key(n / 2), Some(&Counted(n + k)));
+        }
     }
 
     /// The rows' total height, kept as heights change, is what `top_of`
