@@ -1833,6 +1833,7 @@ fn native_list<T: 'static, K: Eq + Hash + Clone + 'static>(
         type_select: options.type_select,
         handle: options.handle,
         on_sort: None,
+        on_columns: None,
         order: None,
         max_height,
         test_id: None,

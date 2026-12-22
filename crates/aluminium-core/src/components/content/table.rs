@@ -631,6 +631,8 @@ pub(crate) struct NativeParts<T: 'static, K: 'static> {
     pub handle: Option<RowsHandle<K>>,
     /// A header click asked for a sort by this column.
     pub on_sort: Option<Rc<dyn Fn(ColumnId)>>,
+    /// The user resized or moved a column (`ColumnResized`, `ColumnMoved`).
+    pub on_columns: Option<Rc<dyn Fn(&Event)>>,
     /// The rows' order, applied to the closure's items (a built-in sort).
     pub order: Option<Rc<dyn Fn(&mut Vec<T>)>>,
     /// How the element sizes: fill (grow) or at most this height.
@@ -659,6 +661,7 @@ struct Native<T: 'static, K: 'static> {
     insertion: Insertion,
     type_select: bool,
     on_sort: Option<Rc<dyn Fn(ColumnId)>>,
+    on_columns: Option<Rc<dyn Fn(&Event)>>,
     handle: FocusHandle,
     rows_handle: Option<RowsHandle<K>>,
     /// The keys as of the last read, before the table is mounted.
@@ -759,14 +762,24 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
             .collect()
     }
 
-    /// The anchor rule of one edit, by §3.3's overrides.
-    fn anchor_rule(&self, edit: &RowEdit) -> crate::protocol::AnchorRule {
+    /// The lead row's id, read before an edit: [`Native::anchor_rule`]
+    /// runs while the core is being edited.
+    fn lead_id(&self) -> Option<crate::protocol::RowId> {
+        let core = self.core.borrow();
+        core.selection().lead().and_then(|l| core.keys().id(l))
+    }
+
+    /// The anchor rule of one edit, by §3.3's overrides; `lead` is the
+    /// lead row before it ([`Native::lead_id`]).
+    fn anchor_rule(
+        &self,
+        edit: &RowEdit,
+        lead: Option<crate::protocol::RowId>,
+    ) -> crate::protocol::AnchorRule {
         use crate::protocol::AnchorRule;
         match edit {
             RowEdit::Reset { held, .. } => match self.after_reorder {
                 AfterReorder::KeepLead => {
-                    let core = self.core.borrow();
-                    let lead = core.selection().lead().and_then(|l| core.keys().id(l));
                     match lead.filter(|id| held.iter().any(|(h, _)| h == id)) {
                         Some(id) => AnchorRule::KeepRow(id),
                         None => AnchorRule::KeepTop,
@@ -821,8 +834,9 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
         let mut out = Vec::new();
         let changed = match keys {
             Some(keys) => {
+                let lead = self.lead_id();
                 let mut core = self.core.borrow_mut();
-                core.set_keys(keys, |e| self.anchor_rule(e), &**self, &mut out)
+                core.set_keys(keys, |e| self.anchor_rule(e, lead), &**self, &mut out)
             }
             None => self.store_edits(&mut out),
         };
@@ -847,6 +861,8 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
         let edits: Vec<StoreEdit> = inbox.borrow_mut().drain(..).collect();
         let mut changed = false;
         for edit in edits {
+            let lead = self.lead_id();
+            let rule = |e: &RowEdit| self.anchor_rule(e, lead);
             let mut core = self.core.borrow_mut();
             match edit {
                 StoreEdit::Splice {
@@ -859,11 +875,6 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
                             .iter()
                             .map(|t| (self.key)(t))
                             .collect()
-                    });
-                    let rule = self.anchor_rule(&RowEdit::Splice {
-                        at: at as u32,
-                        removed: removed as u32,
-                        inserted: inserted as u32,
                     });
                     changed |= core.store_edit(
                         StoreKeys::Splice {
@@ -883,7 +894,7 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
                             count: count as u32,
                             to: to as u32,
                         },
-                        crate::protocol::AnchorRule::KeepTop,
+                        |_| crate::protocol::AnchorRule::KeepTop,
                         &**self,
                         out,
                     );
@@ -891,10 +902,6 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
                 StoreEdit::Changed(index) => core.changed(index as u32, &**self, out),
                 StoreEdit::All => {
                     let keys = store.with(|items| items.iter().map(|t| (self.key)(t)).collect());
-                    let rule = self.anchor_rule(&RowEdit::Reset {
-                        count: 0,
-                        held: Vec::new(),
-                    });
                     changed |= core.store_edit(StoreKeys::All(keys), rule, &**self, out);
                 }
             }
@@ -1026,6 +1033,9 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
         if let (Some(column), Some(sort)) = (fx.sort, &self.on_sort) {
             sort(column);
         }
+        if let (true, Some(columns)) = (fx.columns_changed, &self.on_columns) {
+            columns(&event);
+        }
     }
 }
 
@@ -1154,6 +1164,7 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
         type_select,
         handle: rows_handle,
         on_sort,
+        on_columns,
         order,
         max_height,
         test_id,
@@ -1188,6 +1199,7 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
         insertion,
         type_select,
         on_sort,
+        on_columns,
         handle: handle.clone(),
         rows_handle: rows_handle.clone(),
         pending: RefCell::new(None),
@@ -1956,6 +1968,7 @@ fn native_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>) 
                             specs[i].width = *w;
                         }
                     }
+                    specs = in_layout_order(specs.clone(), &ids, &l.order);
                 });
             }
             let mut model = TableModel::new(specs, m.height);
@@ -2099,6 +2112,41 @@ fn native_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>) 
             sort.set(Some(next));
         }))
     };
+    // Resizes and moves are kept in the app's layout, if it gave one.
+    let on_columns: Option<Rc<dyn Fn(&Event)>> = layout.map(|layout| {
+        let ids = ids.clone();
+        Rc::new(move |event: &Event| {
+            let name = |column: ColumnId| {
+                ids.iter()
+                    .find(|(_, c)| *c == column)
+                    .map(|(id, _)| id.clone())
+            };
+            match *event {
+                Event::ColumnResized { column, width, .. } => {
+                    let Some(id) = name(column) else { return };
+                    layout.update(|l| match l.widths.iter_mut().find(|(c, _)| *c == id) {
+                        Some(entry) => entry.1 = width,
+                        None => l.widths.push((id, width)),
+                    });
+                }
+                Event::ColumnMoved { column, to, .. } => {
+                    let Some(id) = name(column) else { return };
+                    layout.update(|l| {
+                        let mut order: Vec<String> = if l.order.is_empty() {
+                            ids.iter().map(|(c, _)| c.clone()).collect()
+                        } else {
+                            l.order.clone()
+                        };
+                        order.retain(|c| *c != id);
+                        let to = (to as usize).min(order.len());
+                        order.insert(to, id);
+                        l.order = order;
+                    });
+                }
+                _ => {}
+            }
+        }) as Rc<dyn Fn(&Event)>
+    });
     let parts = NativeParts {
         label,
         items,
@@ -2120,11 +2168,35 @@ fn native_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>) 
         type_select,
         handle,
         on_sort,
+        on_columns,
         order,
         max_height: None,
         test_id: None,
     };
     mount_native(parts)
+}
+
+/// `specs` in the layout's `order` (column ids); columns it does not
+/// name follow in their declared order.
+fn in_layout_order(
+    specs: Vec<TableColumnSpec>,
+    ids: &[(String, ColumnId)],
+    order: &[String],
+) -> Vec<TableColumnSpec> {
+    if order.is_empty() {
+        return specs;
+    }
+    let mut rest: Vec<Option<TableColumnSpec>> = specs.into_iter().map(Some).collect();
+    let mut out = Vec::with_capacity(rest.len());
+    for name in order {
+        if let Some(i) = ids.iter().position(|(c, _)| c == name) {
+            if let Some(spec) = rest[i].take() {
+                out.push(spec);
+            }
+        }
+    }
+    out.extend(rest.into_iter().flatten());
+    out
 }
 
 /// What [`Separators::Automatic`] means: none on a list; on a table, none

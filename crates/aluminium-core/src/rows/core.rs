@@ -477,7 +477,7 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
     pub fn store_edit(
         &mut self,
         edit: StoreKeys<K>,
-        anchor: AnchorRule,
+        anchor: impl Fn(&RowEdit) -> AnchorRule,
         source: &dyn RowSource,
         out: &mut Vec<Out>,
     ) -> bool {
@@ -491,15 +491,17 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
                 self.end_rows(&gone, out);
                 let edit = self.keys.splice(at, removed, keys);
                 self.selection.apply_edit(&edit);
+                let anchor = anchor(&edit);
                 self.record(edit, anchor, out);
             }
             StoreKeys::Move { from, count, to } => {
                 let edit = self.keys.move_rows(from, count, to);
                 self.selection.apply_edit(&edit);
+                let anchor = anchor(&edit);
                 self.record(edit, anchor, out);
             }
             StoreKeys::All(keys) => {
-                return self.set_keys(keys, |_| anchor, source, out);
+                return self.set_keys(keys, anchor, source, out);
             }
         }
         self.fill_visible(source, out);
