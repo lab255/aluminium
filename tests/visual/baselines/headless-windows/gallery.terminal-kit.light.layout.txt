@@ -65,7 +65,7 @@ window 1 "Text" 960x640
     row 18 "" 0×72
     row 19 "" 0×72
     row 20 "" 0×72
-    paint 0 #1b1b1bff
+    paint 0 #1b1b1bff on #ffffffff
     paint 4 #098926ff bold
     paint 5 #1f76d9ff bold
     paint 6 #161616ff
