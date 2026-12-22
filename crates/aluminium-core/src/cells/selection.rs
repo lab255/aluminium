@@ -1,0 +1,286 @@
+//! A grid's selection (`WAVE6.md` §6.3, §6.4): kept by line number, so it
+//! stays on its text as output scrolls, and read from the published text,
+//! so selecting never waits for a writer.
+
+use super::text::{CellText, TextLine};
+use crate::protocol::{CellSpan, TextPoint};
+
+/// What a drag selects.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[non_exhaustive]
+pub enum SelectMode {
+    /// Character by character, as text flows (a plain drag).
+    #[default]
+    Character,
+    /// Whole words (a double click).
+    Word,
+    /// Whole lines (a triple click).
+    Line,
+    /// A rectangle of columns (Alt-drag).
+    Block,
+}
+
+/// The characters, besides white space, that end a word for a double
+/// click: the default of `.word_separators(..)`.
+pub const WORD_SEPARATORS: &str = " \t()[]{}<>'\"`,;:|│";
+
+/// A cell of the session: a line and a column.
+pub type CellPoint = (u64, u16);
+
+/// A selection from where the drag started to where it is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Selection {
+    pub anchor: CellPoint,
+    pub head: CellPoint,
+    pub mode: SelectMode,
+}
+
+impl Selection {
+    pub fn new(anchor: CellPoint, head: CellPoint, mode: SelectMode) -> Self {
+        Selection { anchor, head, mode }
+    }
+
+    /// Everything from `first` to `end` (a Select All).
+    pub fn all(first: u64, end: u64, columns: u16) -> Self {
+        Selection::new(
+            (first, 0),
+            (end.saturating_sub(1), columns.saturating_sub(1)),
+            SelectMode::Line,
+        )
+    }
+
+    /// The selected cells, as `(start, end)`: from `start` on its line to
+    /// just before `end` on its own, by flow; for a block, the same
+    /// columns on every line.
+    pub fn bounds(&self, text: &CellText, separators: &str, columns: u16) -> (CellPoint, CellPoint) {
+        let (mut a, mut b) = if self.anchor <= self.head {
+            (self.anchor, self.head)
+        } else {
+            (self.head, self.anchor)
+        };
+        match self.mode {
+            SelectMode::Character => {
+                b.1 = b.1.saturating_add(1);
+            }
+            SelectMode::Word => {
+                a.1 = word_bounds(text.text_line(a.0), a.1, separators).0;
+                b.1 = word_bounds(text.text_line(b.0), b.1, separators).1;
+            }
+            SelectMode::Line => {
+                a.1 = 0;
+                b.1 = columns;
+            }
+            SelectMode::Block => {
+                let (l, r) = (self.anchor.1.min(self.head.1), self.anchor.1.max(self.head.1));
+                a.1 = l;
+                b.1 = r.saturating_add(1);
+            }
+        }
+        // Lines that left the history: from the first one left.
+        if a.0 < text.first_line() {
+            a = (text.first_line(), 0);
+        }
+        (a, (b.0, b.1.min(columns)))
+    }
+
+    /// The columns selected on `line`, if any: `first..end`.
+    pub fn columns_on(
+        &self,
+        line: u64,
+        text: &CellText,
+        separators: &str,
+        columns: u16,
+    ) -> Option<(u16, u16)> {
+        let (a, b) = self.bounds(text, separators, columns);
+        if line < a.0 || line > b.0 {
+            return None;
+        }
+        let range = if self.mode == SelectMode::Block {
+            (a.1, b.1)
+        } else {
+            let first = if line == a.0 { a.1 } else { 0 };
+            let end = if line == b.0 { b.1 } else { columns };
+            (first, end)
+        };
+        (range.0 < range.1).then_some(range)
+    }
+
+    /// The spans of the viewport's rows `rows` from `top_line`.
+    pub fn spans(
+        &self,
+        text: &CellText,
+        separators: &str,
+        top_line: u64,
+        rows: u16,
+        columns: u16,
+    ) -> Vec<CellSpan> {
+        (0..rows)
+            .filter_map(|r| {
+                let (first, end) = self.columns_on(top_line + r as u64, text, separators, columns)?;
+                Some(CellSpan::new(r, first, end - first))
+            })
+            .collect()
+    }
+
+    /// Whether writing `first..end` of `line` touches the selection.
+    pub fn touches(&self, line: u64, first: u16, end: u16, text: &CellText, separators: &str, columns: u16) -> bool {
+        self.columns_on(line, text, separators, columns)
+            .is_some_and(|(a, b)| first < b && a < end)
+    }
+
+    /// The selected text as copying gives it: trailing blanks removed from
+    /// each line, a wrapped line joined to the next (not for a block).
+    pub fn copy_text(&self, text: &CellText, separators: &str, columns: u16) -> String {
+        let (a, b) = self.bounds(text, separators, columns);
+        let mut out = String::new();
+        for line in a.0..=b.0 {
+            let Some((first, end)) = self.columns_on(line, text, separators, columns) else {
+                if line < b.0 {
+                    out.push('\n');
+                }
+                continue;
+            };
+            let Some(tl) = text.text_line(line) else { continue };
+            let piece = tl.slice(first, end);
+            let wrapped_on = tl.wrapped && self.mode != SelectMode::Block && line < b.0;
+            if wrapped_on {
+                out.push_str(piece);
+            } else {
+                out.push_str(piece.trim_end_matches(' '));
+                if line < b.0 {
+                    out.push('\n');
+                }
+            }
+        }
+        out
+    }
+
+    /// As points of the published text (for assistive technology).
+    pub fn points(&self, text: &CellText, separators: &str, columns: u16) -> (TextPoint, TextPoint) {
+        let (a, b) = self.bounds(text, separators, columns);
+        let point = |(line, column): CellPoint| {
+            let index = text.text_line(line).map_or(0, |l| l.index_of(column).min(l.chars()));
+            TextPoint::new(line, index as u32)
+        };
+        (point(a), point(b))
+    }
+
+    /// From a client's points (`CellSelectRequested`).
+    pub fn from_points(text: &CellText, start: TextPoint, end: TextPoint) -> Option<Self> {
+        let cell = |p: TextPoint| -> CellPoint {
+            let column = text.text_line(p.line).map_or(p.character as u16, |l| l.column_of(p.character as usize));
+            (p.line, column)
+        };
+        let (start, end) = if start <= end { (start, end) } else { (end, start) };
+        if start == end {
+            return None;
+        }
+        let (a, b) = (cell(start), cell(end));
+        // `end` is exclusive: the last cell is the one before it.
+        let head = if b.1 > 0 {
+            (b.0, b.1 - 1)
+        } else if b.0 > a.0 {
+            let prev = text.text_line(b.0 - 1).map_or(0, |l| l.column_of(l.chars()));
+            (b.0 - 1, prev.saturating_sub(1))
+        } else {
+            return None;
+        };
+        Some(Selection::new(a, head, SelectMode::Character))
+    }
+}
+
+/// The columns of the word at `column` of `line`: `first..end`. A
+/// separator or blank is a word of its own run.
+fn word_bounds(line: Option<&TextLine>, column: u16, separators: &str) -> (u16, u16) {
+    let Some(line) = line else {
+        return (column, column + 1);
+    };
+    let chars: Vec<char> = line.text.chars().collect();
+    let index = line.index_of(column);
+    if index >= chars.len() {
+        return (column, column + 1);
+    }
+    let class = |c: char| {
+        if c.is_whitespace() {
+            0
+        } else if separators.contains(c) {
+            1
+        } else {
+            2
+        }
+    };
+    let k = class(chars[index]);
+    if k == 1 {
+        return (line.column_of(index), line.column_of(index + 1));
+    }
+    let mut first = index;
+    while first > 0 && class(chars[first - 1]) == k {
+        first -= 1;
+    }
+    let mut end = index + 1;
+    while end < chars.len() && class(chars[end]) == k {
+        end += 1;
+    }
+    (line.column_of(first), line.column_of(end))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cells::screen::Screen;
+    use crate::cells::text::TextCache;
+    use crate::protocol::CellStyle;
+
+    fn text(lines: &[&str], wrapped: &[u16]) -> CellText {
+        let mut s = Screen::new(12, lines.len() as u16, 10);
+        for (r, l) in lines.iter().enumerate() {
+            s.put(r as u16, 0, l, &CellStyle::new());
+        }
+        for r in wrapped {
+            s.set_wrapped(*r, true);
+        }
+        TextCache::default().publish(&s)
+    }
+
+    #[test]
+    fn every_selection_mode() {
+        let t = text(&["one two  ", "three(four)", "x世y"], &[]);
+        let sel = |a, h, m| Selection::new(a, h, m).copy_text(&t, WORD_SEPARATORS, 12);
+        assert_eq!(sel((0, 2), (1, 2), SelectMode::Character), "e two\nthr");
+        assert_eq!(sel((0, 5), (0, 5), SelectMode::Word), "two");
+        assert_eq!(sel((1, 6), (1, 6), SelectMode::Word), "four");
+        assert_eq!(sel((1, 5), (1, 5), SelectMode::Word), "(");
+        assert_eq!(sel((0, 1), (1, 1), SelectMode::Line), "one two\nthree(four)");
+        assert_eq!(sel((0, 1), (2, 2), SelectMode::Block), "ne\nhr\n世");
+        // Backwards is the same.
+        assert_eq!(sel((1, 2), (0, 2), SelectMode::Character), "e two\nthr");
+        // The spans of a block are the same columns on every row.
+        let spans = Selection::new((0, 1), (2, 2), SelectMode::Block).spans(&t, WORD_SEPARATORS, 0, 4, 12);
+        assert_eq!(spans, [CellSpan::new(0, 1, 2), CellSpan::new(1, 1, 2), CellSpan::new(2, 1, 2)]);
+    }
+
+    #[test]
+    fn copying_joins_wrapped_lines_and_drops_trailing_blanks() {
+        let t = text(&["abcdefghijkl", "mn   ", "op"], &[0]);
+        let s = Selection::all(0, 3, 12);
+        assert_eq!(s.copy_text(&t, WORD_SEPARATORS, 12), "abcdefghijklmn\nop");
+    }
+
+    #[test]
+    fn custom_word_separators() {
+        let t = text(&["a/b/c d"], &[]);
+        let w = |seps| Selection::new((0, 2), (0, 2), SelectMode::Word).copy_text(&t, seps, 12);
+        assert_eq!(w(WORD_SEPARATORS), "a/b/c");
+        assert_eq!(w(" /"), "b");
+    }
+
+    #[test]
+    fn points_and_back() {
+        let t = text(&["x世y", "abc"], &[]);
+        let s = Selection::new((0, 3), (1, 1), SelectMode::Character);
+        let (a, b) = s.points(&t, WORD_SEPARATORS, 12);
+        assert_eq!((a, b), (TextPoint::new(0, 2), TextPoint::new(1, 2)));
+        let back = Selection::from_points(&t, a, b).unwrap();
+        assert_eq!(back.copy_text(&t, WORD_SEPARATORS, 12), "y\nab");
+    }
+}

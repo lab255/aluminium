@@ -63,6 +63,7 @@ impl Tree {
             measurer,
             metrics,
             frames,
+            frame_observers,
             scroll_content,
             layout_dirty,
             layouts,
@@ -187,6 +188,7 @@ impl Tree {
                 nodes,
                 taffy,
                 frames,
+                frame_observers,
                 scroll_content,
                 mutations,
                 hidden_applied,
@@ -354,6 +356,7 @@ struct FrameEmitter<'a> {
     nodes: &'a SlotMap<LKey, Node>,
     taffy: &'a taffy::TaffyTree<MeasureCtx>,
     frames: &'a mut HashMap<WidgetId, Rect>,
+    frame_observers: &'a HashMap<WidgetId, std::rc::Rc<dyn Fn(Rect, f32)>>,
     scroll_content: &'a mut HashMap<WidgetId, Size>,
     mutations: &'a mut Vec<Mutation>,
     hidden_applied: &'a mut HashMap<WidgetId, bool>,
@@ -418,6 +421,9 @@ impl FrameEmitter<'_> {
                     (x.snapped_far - left).max(0.0),
                     (y.snapped_far - top).max(0.0),
                 );
+                if let Some(observer) = self.frame_observers.get(&id) {
+                    observer(frame, scale);
+                }
                 if self.frames.get(&id) != Some(&frame) {
                     let before = self.frames.insert(id, frame);
                     self.mutations.push(Mutation::SetFrame { id, frame });

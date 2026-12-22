@@ -78,13 +78,6 @@ impl Differ {
         self.revision
     }
 
-    #[cfg(test)]
-    pub(crate) fn debug_paints(&self) -> (Vec<Option<u32>>, Vec<(u32, u32)>) {
-        let mut m: Vec<(u32, u32)> = self.style_paint.iter().map(|(a, b)| (*a, *b)).collect();
-        m.sort();
-        (self.paints.iter().map(|p| p.0).collect(), m)
-    }
-
     /// The delivered size.
     pub fn size(&self) -> (u16, u16) {
         self.size

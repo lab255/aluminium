@@ -191,6 +191,19 @@ impl FocusHandle {
         }
     }
 
+    /// Run `f` with the core and the widget this handle is bound to, if it
+    /// is mounted and its core is alive (W6-D: a cell grid registers itself
+    /// as its widget's owner when it mounts).
+    pub(crate) fn with_core<R>(
+        &self,
+        f: impl FnOnce(&Rc<RefCell<CoreInner>>, WidgetId) -> R,
+    ) -> Option<R> {
+        let target = self.slot.target.borrow().clone();
+        let (id, core) = target?;
+        let core = core.upgrade()?;
+        Some(f(&core, id))
+    }
+
     /// The widget this handle is bound to, if it is mounted.
     pub fn widget(&self) -> Option<WidgetId> {
         self.slot.target.borrow().as_ref().map(|(id, _)| *id)

@@ -1,0 +1,387 @@
+//! The text a grid publishes for copying, selection and assistive
+//! technology (`WAVE6.md` §6.8): an immutable [`CellText`], made each time
+//! the UI takes the writers' changes, so a client's query never takes the
+//! screen's lock.
+//!
+//! The history goes in shared blocks of [`BLOCK`] lines, aligned to line
+//! numbers: once full, a block never changes, so publishing a frame copies
+//! only the block being filled and the screen.
+//!
+//! **Offsets.** The text is the lines joined with `\n`, without trailing
+//! blanks; a wide character is one character. Offsets count characters
+//! (Unicode scalar values).
+
+use super::screen::{Line, Screen, TextOf};
+use crate::protocol::TextPoint;
+use std::collections::VecDeque;
+use std::sync::Arc;
+
+/// Lines per shared block of history.
+pub const BLOCK: u64 = 256;
+
+/// One line's text, and where its characters are.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct TextLine {
+    /// Without trailing blanks; each character once.
+    pub text: String,
+    /// The line continues on the next (it was wrapped).
+    pub wrapped: bool,
+    /// The column each character starts in, when it is not its index (a
+    /// wide character or a cluster came before it); `None`: character `i`
+    /// is in column `i`.
+    columns: Option<Box<[u16]>>,
+}
+
+impl TextLine {
+    /// From a screen or history line.
+    pub fn from_line(line: &Line) -> Self {
+        let mut text = String::new();
+        let mut columns: Vec<u16> = Vec::new();
+        let mut plain = true;
+        let mut spaces: Vec<u16> = Vec::new();
+        for (column, &cell) in line.cells().iter().enumerate() {
+            let column = column as u16;
+            match line.text_of(cell) {
+                TextOf::None if cell.is_trail() => {}
+                TextOf::None => spaces.push(column),
+                t => {
+                    for c in spaces.drain(..) {
+                        text.push(' ');
+                        columns.push(c);
+                    }
+                    match t {
+                        TextOf::Char(ch) => {
+                            text.push(ch);
+                            columns.push(column);
+                        }
+                        TextOf::Str(s) => {
+                            for ch in s.chars() {
+                                text.push(ch);
+                                columns.push(column);
+                            }
+                        }
+                        TextOf::None => {}
+                    }
+                }
+            }
+        }
+        for (i, c) in columns.iter().enumerate() {
+            if *c as usize != i {
+                plain = false;
+                break;
+            }
+        }
+        TextLine {
+            text,
+            wrapped: line.wrapped,
+            columns: (!plain).then(|| columns.into_boxed_slice()),
+        }
+    }
+
+    /// The number of characters.
+    pub fn chars(&self) -> usize {
+        match &self.columns {
+            Some(c) => c.len(),
+            None => self.text.chars().count(),
+        }
+    }
+
+    /// The column character `index` starts in (past the end: as if every
+    /// later cell were one blank).
+    pub fn column_of(&self, index: usize) -> u16 {
+        match &self.columns {
+            Some(c) => match c.get(index) {
+                Some(col) => *col,
+                None => {
+                    let end = c.last().map_or(0, |l| l + 1);
+                    end + (index - c.len()) as u16
+                }
+            },
+            None => index as u16,
+        }
+    }
+
+    /// The index of the character in `column` (or of the first one after
+    /// it; the length past the end).
+    pub fn index_of(&self, column: u16) -> usize {
+        match &self.columns {
+            Some(c) => c.partition_point(|col| *col < column),
+            None => (column as usize).min(self.chars()),
+        }
+    }
+
+    /// The characters of columns `first..end`.
+    pub fn slice(&self, first: u16, end: u16) -> &str {
+        let (a, b) = (self.index_of(first), self.index_of(end));
+        let start = self.text.char_indices().nth(a).map_or(self.text.len(), |(i, _)| i);
+        let stop = self.text.char_indices().nth(b).map_or(self.text.len(), |(i, _)| i);
+        &self.text[start..stop.max(start)]
+    }
+}
+
+/// [`BLOCK`] lines of history, from a line number that is a multiple of
+/// it.
+#[derive(Clone, Debug, Default)]
+pub struct TextBlock {
+    pub first: u64,
+    pub lines: Vec<TextLine>,
+}
+
+/// A grid's text, published by the UI each time it takes the writers'
+/// changes ([`UiCore::cell_text`](crate::UiCore::cell_text)).
+#[derive(Clone, Debug, Default)]
+pub struct CellText {
+    first_line: u64,
+    /// Full blocks of history, shared between snapshots.
+    blocks: Vec<Arc<TextBlock>>,
+    /// The block being filled.
+    tail: Arc<TextBlock>,
+    /// The screen's rows, from `screen_line`.
+    screen_line: u64,
+    screen: Arc<Vec<TextLine>>,
+    /// Where the cursor is, if shown.
+    pub caret: Option<TextPoint>,
+    /// The selection, start to end, if any.
+    pub selection: Option<(TextPoint, TextPoint)>,
+    /// The session's title.
+    pub title: String,
+}
+
+impl CellText {
+    /// The oldest line.
+    pub fn first_line(&self) -> u64 {
+        self.first_line
+    }
+
+    /// One past the newest line.
+    pub fn end_line(&self) -> u64 {
+        self.screen_line + self.screen.len() as u64
+    }
+
+    /// The screen's first line.
+    pub fn screen_line(&self) -> u64 {
+        self.screen_line
+    }
+
+    /// Line `line`'s text and where its characters are.
+    pub fn text_line(&self, line: u64) -> Option<&TextLine> {
+        if line < self.first_line || line >= self.end_line() {
+            return None;
+        }
+        if line >= self.screen_line {
+            return self.screen.get((line - self.screen_line) as usize);
+        }
+        if line >= self.tail.first {
+            return self.tail.lines.get((line - self.tail.first) as usize);
+        }
+        let first_block = self.blocks.first()?.first;
+        // Blocks end at multiples of BLOCK; only the first may start
+        // later than one.
+        let block = self.blocks.get((line / BLOCK - first_block / BLOCK) as usize)?;
+        block.lines.get((line - block.first) as usize)
+    }
+
+    /// Line `line`'s text.
+    pub fn line(&self, line: u64) -> Option<&str> {
+        self.text_line(line).map(|l| l.text.as_str())
+    }
+
+    /// Every line, oldest first, with its number.
+    pub fn lines(&self) -> impl Iterator<Item = (u64, &TextLine)> + '_ {
+        (self.first_line..self.end_line()).filter_map(move |n| Some((n, self.text_line(n)?)))
+    }
+
+    /// The whole text: the lines joined with `\n`.
+    pub fn text(&self) -> String {
+        let mut out = String::new();
+        for (n, line) in self.lines() {
+            if n > self.first_line {
+                out.push('\n');
+            }
+            out.push_str(&line.text);
+        }
+        out
+    }
+
+    /// The screen's lines joined with `\n`: a grid's accessible value.
+    pub fn visible_text(&self) -> String {
+        self.screen
+            .iter()
+            .map(|l| l.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// The character offset of `point` in [`text`](Self::text). A point
+    /// before the first line is 0; past a line's end, its end.
+    pub fn offset(&self, point: TextPoint) -> usize {
+        let mut offset = 0;
+        for (n, line) in self.lines() {
+            if n == point.line {
+                return offset + (point.character as usize).min(line.chars());
+            }
+            if n > point.line {
+                return offset;
+            }
+            offset += line.chars() + 1;
+        }
+        offset.saturating_sub(1)
+    }
+
+    /// The point at character offset `offset` of [`text`](Self::text).
+    pub fn point(&self, offset: usize) -> TextPoint {
+        let mut left = offset;
+        let mut last = TextPoint::new(self.first_line, 0);
+        for (n, line) in self.lines() {
+            let len = line.chars();
+            if left <= len {
+                return TextPoint::new(n, left as u32);
+            }
+            left -= len + 1;
+            last = TextPoint::new(n, len as u32);
+        }
+        last
+    }
+}
+
+/// The UI side of the published text: the history's blocks, kept between
+/// frames.
+#[derive(Clone, Debug, Default)]
+pub struct TextCache {
+    blocks: VecDeque<Arc<TextBlock>>,
+    tail: TextBlock,
+    /// One past the last history line in the cache.
+    end: u64,
+}
+
+impl TextCache {
+    /// Forget everything (the history was replaced).
+    pub fn reset(&mut self) {
+        *self = TextCache::default();
+    }
+
+    /// Bring the cache up to `screen`'s history and publish it with the
+    /// screen's rows.
+    pub fn publish(&mut self, screen: &Screen) -> CellText {
+        let first = screen.first_line();
+        let history_end = screen.screen_line();
+        if self.end > history_end || self.end < first {
+            self.reset();
+        }
+        if self.end < first {
+            self.end = first;
+        }
+        if self.blocks.is_empty() && self.tail.lines.is_empty() {
+            self.end = first;
+            self.tail.first = first;
+        }
+        while self.end < history_end {
+            let line = screen.line(self.end).map(TextLine::from_line).unwrap_or_default();
+            if self.tail.lines.is_empty() {
+                self.tail.first = self.end;
+            }
+            self.tail.lines.push(line);
+            self.end += 1;
+            if self.end % BLOCK == 0 {
+                let full = std::mem::take(&mut self.tail);
+                self.blocks.push_back(Arc::new(full));
+            }
+        }
+        // Drop blocks wholly before the first line kept.
+        while self
+            .blocks
+            .front()
+            .is_some_and(|b| b.first + b.lines.len() as u64 <= first)
+        {
+            self.blocks.pop_front();
+        }
+        let tail = if self.tail.lines.is_empty() {
+            TextBlock {
+                first: self.end,
+                lines: Vec::new(),
+            }
+        } else {
+            self.tail.clone()
+        };
+        let blocks: Vec<Arc<TextBlock>> = self.blocks.iter().cloned().collect();
+        let screen_lines: Vec<TextLine> = (0..screen.size().1)
+            .map(|r| screen.row(r).map(TextLine::from_line).unwrap_or_default())
+            .collect();
+        CellText {
+            first_line: first,
+            blocks,
+            tail: Arc::new(tail),
+            screen_line: history_end,
+            screen: Arc::new(screen_lines),
+            caret: None,
+            selection: None,
+            title: screen.title().to_string(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::CellStyle;
+
+    #[test]
+    fn the_text_is_the_lines_joined_without_trailing_blanks() {
+        let mut s = Screen::new(6, 2, 100);
+        s.put(0, 0, "a世 b  ", &CellStyle::new());
+        s.put(1, 1, "x", &CellStyle::new());
+        let text = TextCache::default().publish(&s);
+        assert_eq!(text.text(), "a世 b\n x");
+        assert_eq!(text.visible_text(), "a世 b\n x");
+        // `b` is the fourth character and in column 4.
+        let line = text.text_line(0).unwrap();
+        assert_eq!(line.column_of(3), 4);
+        assert_eq!(line.index_of(4), 3);
+        assert_eq!(line.slice(1, 4), "世 ");
+        assert_eq!(text.offset(TextPoint::new(1, 1)), 6);
+        assert_eq!(text.point(6), TextPoint::new(1, 1));
+    }
+
+    #[test]
+    fn history_blocks_are_shared_between_snapshots() {
+        let mut s = Screen::new(8, 1, 10_000);
+        let mut cache = TextCache::default();
+        for i in 0..600 {
+            s.put(0, 0, &format!("l{i}"), &CellStyle::new());
+            s.scroll(0, 1, 1);
+        }
+        let a = cache.publish(&s);
+        s.put(0, 0, "more", &CellStyle::new());
+        s.scroll(0, 1, 1);
+        let b = cache.publish(&s);
+        assert!(Arc::ptr_eq(&a.blocks[0], &b.blocks[0]));
+        assert_eq!(b.line(0), Some("l0"));
+        assert_eq!(b.line(599), Some("l599"));
+        assert_eq!(b.line(600), Some("more"));
+        assert_eq!(b.line(601), Some(""));
+        assert_eq!((b.first_line(), b.end_line()), (0, 602));
+    }
+
+    #[test]
+    fn dropped_history_moves_the_first_line() {
+        let mut s = Screen::new(8, 1, 300);
+        let mut cache = TextCache::default();
+        for i in 0..1000 {
+            s.put(0, 0, &format!("l{i}"), &CellStyle::new());
+            s.scroll(0, 1, 1);
+            if i % 97 == 0 {
+                cache.publish(&s);
+            }
+        }
+        let t = cache.publish(&s);
+        assert_eq!(t.first_line(), 700);
+        for n in 700..1000 {
+            assert_eq!(t.line(n), Some(format!("l{n}").as_str()), "line {n}");
+        }
+        assert_eq!(t.line(699), None);
+        // Replacing the history starts again.
+        s.clear_history();
+        let t = cache.publish(&s);
+        assert_eq!((t.first_line(), t.end_line()), (1000, 1001));
+    }
+}

@@ -7,10 +7,14 @@
 
 pub mod boxes;
 pub mod diff;
+pub mod keys;
 pub mod patch;
 pub mod screen;
+pub mod selection;
+pub mod text;
 
 pub use boxes::{box_glyph, BoxCell, BoxPart, Quarter};
+pub use text::{CellText, TextLine};
 
 #[cfg(test)]
 mod diff_tests;

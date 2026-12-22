@@ -841,6 +841,12 @@ impl UiCore {
 pub trait WidgetOwner {
     /// Handle `event`, which names one of the owner's widgets.
     fn event(&self, event: Event) -> OwnerReply;
+
+    /// A cell grid's published text ([`UiCore::cell_text`]); `None` for
+    /// any other widget.
+    fn cell_text(&self) -> Option<std::sync::Arc<crate::cells::CellText>> {
+        None
+    }
 }
 
 /// What a [`WidgetOwner`] answers an event with. A plain `Vec<Mutation>`
@@ -882,6 +888,22 @@ pub(crate) struct WidgetOwners {
     /// Where each widget outside the tree goes, from
     /// [`UiCore::reserve_widget_id`] until its owner is removed.
     places: HashMap<WidgetId, NativeParent>,
+}
+
+impl WidgetOwners {
+    /// Register (or, with `None`, remove) the owner of a widget of the
+    /// tree, for a component that owns the widget it built (W6-C's rows
+    /// core). Returns the owner replaced, to drop with the core released.
+    pub(crate) fn own(
+        &mut self,
+        id: WidgetId,
+        owner: Option<Rc<dyn WidgetOwner>>,
+    ) -> Option<Rc<dyn WidgetOwner>> {
+        match owner {
+            Some(owner) => self.owners.insert(id, owner),
+            None => self.owners.remove(&id),
+        }
+    }
 }
 
 /// What a widget is in, as far as the tree knows it.
@@ -950,6 +972,15 @@ impl UiCore {
         };
         // An owner's captures are dropped with the core released.
         drop(replaced);
+    }
+
+    /// Cell grid `id`'s text as assistive technology reads it: the latest
+    /// snapshot the grid published (`WAVE6.md` §6.8). Never waits for a
+    /// writer: it does not take the grid's screen lock. `None` if `id` is
+    /// not a mounted cell grid.
+    pub fn cell_text(&self, id: WidgetId) -> Option<std::sync::Arc<crate::cells::CellText>> {
+        let owner = self.inner.borrow().owners.owners.get(&id).cloned()?;
+        owner.cell_text()
     }
 
     /// Whether widget `id` has an owner.

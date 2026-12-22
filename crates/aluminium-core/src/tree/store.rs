@@ -201,6 +201,10 @@ pub(crate) struct Tree {
     /// composition, or suppressed as an echo of what the input already has.
     pub wanted_text: HashMap<WidgetId, String>,
     pub frames: HashMap<WidgetId, Rect>,
+    /// Told each widget's frame and its window's scale whenever a layout
+    /// places it (W6-D: a cell grid counts the cells that fit). Called
+    /// with the tree borrowed: an observer only records or posts.
+    pub frame_observers: HashMap<WidgetId, Rc<dyn Fn(Rect, f32)>>,
     pub scroll_content: HashMap<WidgetId, Size>,
     /// The `Hidden` value last sent for each widget (absent means visible).
     pub hidden_applied: HashMap<WidgetId, bool>,
@@ -547,6 +551,7 @@ impl Tree {
             composition: HashMap::new(),
             wanted_text: HashMap::new(),
             frames: HashMap::new(),
+            frame_observers: HashMap::new(),
             scroll_content: HashMap::new(),
             hidden_applied: HashMap::new(),
             text_policies: HashMap::new(),

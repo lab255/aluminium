@@ -534,3 +534,11 @@ pub fn try_use_appearance() -> Result<impl Fn() -> Appearance, ContextError> {
 pub fn try_use_appearance_setter() -> Result<impl Fn(WindowAppearance) + Clone, ContextError> {
     current_window_appearance_setter().ok_or(ContextError::NoWindow)
 }
+
+/// The text measurer of the core current on this thread: the backend's,
+/// so a native table's rows are as tall as the lines it draws (W6-C).
+pub(crate) fn current_measurer() -> Option<Rc<dyn crate::protocol::TextMeasurer>> {
+    let core = CURRENT_CORE.with(|slot| slot.borrow().clone())?.upgrade()?;
+    let inner = core.try_borrow().ok()?;
+    Some(inner.tree.measurer.clone())
+}

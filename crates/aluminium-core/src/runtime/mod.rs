@@ -229,6 +229,12 @@ impl CoreInner {
             // core is released: their `Drop` may touch the UI.
             let handlers = self.handlers.remove(&id);
             self.presentation.park(handlers);
+            // W6-C: the owner of a widget of the tree goes with it.
+            let owner = self.owners.own(id, None);
+            self.presentation.park(owner);
+            // W6-D: so does what watches its frame.
+            let observer = self.tree.frame_observers.remove(&id);
+            self.presentation.park(observer);
             if let Some(handle) = self.focus_handles.remove(&id) {
                 let timer = focus::unbind(&handle, id, self);
                 self.stop_timer(timer);
@@ -355,9 +361,9 @@ pub use windows::{
 pub use crate::timer::try_interval;
 use context::CURRENT_CORE;
 pub(crate) use context::{
-    after_batch, core_context, current_appearance, current_window_appearance_setter,
-    current_window_size, register_timer, request_file_dialog, set_current_window_appearance,
-    with_current_host, TimerRegistration,
+    after_batch, core_context, current_appearance, current_measurer,
+    current_window_appearance_setter, current_window_size, register_timer, request_file_dialog,
+    set_current_window_appearance, with_current_host, TimerRegistration,
 };
 pub(crate) use reconcile::reused_editor_text;
 
