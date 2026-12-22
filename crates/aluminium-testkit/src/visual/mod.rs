@@ -744,7 +744,7 @@ mod tests {
         );
         assert!(!skipped.outcome.failed() && !skipped.outcome.broken());
         assert!(!skipped.outcome.changed() && !skipped.outcome.compared());
-        assert!(!run_fails(&[skipped.clone()], 0, false, false));
+        assert!(!run_fails(std::slice::from_ref(&skipped), 0, false, false));
         let manifest = manifest("abc", &["gallery.tables.light".into()], &[skipped]);
         assert!(
             manifest.contains("missing gallery.tables.light"),
