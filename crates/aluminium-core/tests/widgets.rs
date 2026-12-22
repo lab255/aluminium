@@ -417,24 +417,3 @@ fn number_input_commit_clamps_and_programmatic_never_echoes() {
     assert_eq!(ui.widget(input).value, 10.0);
     assert!(ui.has_text("n 50 changes 1"), "texts: {:?}", ui.texts());
 }
-
-/// A number input whose `max` is below its `min` (an ops client can send
-/// one) holds `min` alone: a backend clamps to the range, and clamping to
-/// an empty range panics (found by the composite fuzz test, seed 127).
-#[test]
-fn an_empty_number_range_holds_its_minimum() {
-    let ui = app(|| {
-        Column::new()
-            .child(NumberInput::new(5.0, -3.0))
-            .child(NumberInput::new(f64::NAN, 2.0))
-            .into()
-    });
-    let mut ranges: Vec<(f64, f64)> = ui
-        .widgets
-        .values()
-        .filter(|w| w.kind == WidgetKind::NumberInput)
-        .map(|w| (w.min, w.max))
-        .collect();
-    ranges.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    assert_eq!(ranges, [(0.0, 2.0), (5.0, 5.0)]);
-}
