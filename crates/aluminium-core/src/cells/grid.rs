@@ -795,8 +795,9 @@ impl GridCore {
         } else {
             Vec::new()
         };
-        // The view.
+        // The view; the published text reads what it shows.
         let top = st.top.unwrap_or(screen_line);
+        text.set_view(top);
         let view_rows = rows.saturating_add(1);
         let cursor = screen.cursor().and_then(|c| {
             let row = (screen_line + c.row as u64).checked_sub(top)?;

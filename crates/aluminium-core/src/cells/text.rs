@@ -207,9 +207,23 @@ pub struct CellText {
     pub selection: Option<(TextPoint, TextPoint)>,
     /// The session's title.
     pub title: String,
+    /// The first line shown, while the user reads the history; `None`
+    /// at the end, where the screen is shown.
+    view_line: Option<u64>,
 }
 
 impl CellText {
+    /// The lines shown: from `top`, as many as the screen has rows. At the
+    /// screen's own line, the screen.
+    pub fn set_view(&mut self, top: u64) {
+        self.view_line = (top != self.screen_line).then_some(top);
+    }
+
+    /// The first line shown.
+    pub fn view_line(&self) -> u64 {
+        self.view_line.unwrap_or(self.screen_line)
+    }
+
     /// The oldest line.
     pub fn first_line(&self) -> u64 {
         self.first_line
@@ -267,11 +281,13 @@ impl CellText {
         out
     }
 
-    /// The screen's lines joined with `\n`: a grid's accessible value.
+    /// The lines shown joined with `\n`: a grid's accessible value. The
+    /// screen's, unless the user is reading the history, then the lines
+    /// in view ([`set_view`](Self::set_view)).
     pub fn visible_text(&self) -> String {
-        self.screen
-            .iter()
-            .map(|l| l.text.as_str())
+        let top = self.view_line();
+        (top..top + self.screen.len() as u64)
+            .map(|n| self.line(n).unwrap_or(""))
             .collect::<Vec<_>>()
             .join("\n")
     }
@@ -387,6 +403,7 @@ impl TextCache {
             caret: None,
             selection: None,
             title: screen.title().to_string(),
+            view_line: None,
         }
     }
 }

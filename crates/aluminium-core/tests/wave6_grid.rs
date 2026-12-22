@@ -1079,6 +1079,31 @@ fn a_client_selects_through_the_core_and_reads_the_published_text() {
     );
 }
 
+/// The accessible value is what the grid shows: the history's lines in
+/// view while the user reads them, the screen again at the end.
+#[test]
+fn the_accessible_value_follows_the_view_into_the_history() {
+    use aluminium_core::cells::GridSize;
+    let mut g = G::new(|grid| {
+        grid.size(GridSize::Fixed {
+            columns: 10,
+            rows: 2,
+        })
+    });
+    g.output(0..8);
+    let id = g.id();
+    let text = |g: &G| g.ui.core().cell_text(id).unwrap().visible_text();
+    assert_eq!(text(&g), "line 6\nline 7");
+    // The screen's two first rows went into the history before line 0.
+    g.ui.scroll_cells(id, 3.0);
+    g.settle();
+    assert_eq!(g.rows()[0], "line 1");
+    assert_eq!(text(&g), "line 1\nline 2");
+    g.handle.scroll_to_end();
+    g.settle();
+    assert_eq!(text(&g), "line 6\nline 7");
+}
+
 #[test]
 fn the_published_text_never_waits_for_a_writer() {
     let mut g = G::new(|grid| grid);
