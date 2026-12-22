@@ -259,6 +259,32 @@ impl CellText {
         block.texts().get((line - block.first) as usize)
     }
 
+    /// Whether line `line` shows anything but blanks, without making the
+    /// text of its block of history.
+    pub fn has_text(&self, line: u64) -> bool {
+        if line < self.first_line || line >= self.end_line() {
+            return false;
+        }
+        if line >= self.screen_line {
+            return self
+                .screen
+                .get((line - self.screen_line) as usize)
+                .is_some_and(|l| !l.text.trim_end().is_empty());
+        }
+        let block = if line >= self.tail.first {
+            Some(&*self.tail)
+        } else {
+            self.blocks.first().and_then(|first| {
+                self.blocks
+                    .get((line / BLOCK - first.first / BLOCK) as usize)
+                    .map(|b| &**b)
+            })
+        };
+        block
+            .and_then(|b| b.lines.get((line - b.first) as usize))
+            .is_some_and(|l| l.cells().iter().any(|c| !c.is_blank()))
+    }
+
     /// Line `line`'s text.
     pub fn line(&self, line: u64) -> Option<&str> {
         self.text_line(line).map(|l| l.text.as_str())

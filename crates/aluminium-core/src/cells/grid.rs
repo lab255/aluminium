@@ -899,7 +899,7 @@ impl GridCore {
         let on_resize = config.on_resize.clone();
         drop(config);
         // Read out at most a few lines a second; count the rest.
-        let announce = st.spoken_lines(spoken);
+        let announce = st.spoken_lines(spoken, &text);
         drop(st);
         *self.text.borrow_mut() = Arc::new(text);
         // Send.
@@ -1261,7 +1261,9 @@ fn selection_written(
 }
 
 /// The lines this take wrote, for reading out: each with text, not an
-/// echo of what was typed in the last half second.
+/// echo of what was typed in the last half second. Only their numbers:
+/// a line's text is made when it is read out (most of a flood is only
+/// counted, and its history blocks need no text).
 fn new_lines(
     changes: &Changes,
     text: &CellText,
@@ -1269,14 +1271,8 @@ fn new_lines(
     rows: u16,
     typed: &mut VecDeque<(Instant, String)>,
     caret: Option<TextPoint>,
-) -> Vec<String> {
-    let now = Instant::now();
-    while typed
-        .front()
-        .is_some_and(|(at, _)| now.duration_since(*at) > ECHO)
-    {
-        typed.pop_front();
-    }
+) -> Vec<u64> {
+    expire_typed(typed);
     let typed_text: String = typed.iter().map(|(_, t)| t.as_str()).collect();
     let mut lines: Vec<u64> = match &changes.written {
         Some(written) => written.iter().map(|w| w.0).collect(),
@@ -1284,29 +1280,36 @@ fn new_lines(
     };
     lines.sort_unstable();
     lines.dedup();
-    let mut out = Vec::new();
-    for line in lines {
-        let Some(shown) = text.line(line) else {
-            continue;
-        };
-        let shown = shown.trim_end();
-        if shown.is_empty() {
-            continue;
+    lines.retain(|&line| {
+        if !text.has_text(line) {
+            return false;
         }
         // An echo: what was typed, appearing at the cursor.
         let at_cursor = caret.is_some_and(|c| c.line == line);
-        if at_cursor && !typed_text.trim().is_empty() && shown.ends_with(typed_text.trim()) {
-            continue;
-        }
-        out.push(shown.to_string());
+        !(at_cursor
+            && !typed_text.trim().is_empty()
+            && text
+                .line(line)
+                .is_some_and(|shown| shown.trim_end().ends_with(typed_text.trim())))
+    });
+    lines
+}
+
+/// Forget what was typed longer ago than an echo takes.
+fn expire_typed(typed: &mut VecDeque<(Instant, String)>) {
+    let now = Instant::now();
+    while typed
+        .front()
+        .is_some_and(|(at, _)| now.duration_since(*at) > ECHO)
+    {
+        typed.pop_front();
     }
-    out
 }
 
 impl UiState {
-    /// What to announce now of `lines`: at most [`ANNOUNCED_PER_SECOND`] a
-    /// second, then "and N more lines".
-    fn spoken_lines(&mut self, lines: Vec<String>) -> String {
+    /// What to announce now of `lines` of `text`: at most
+    /// [`ANNOUNCED_PER_SECOND`] a second, then "and N more lines".
+    fn spoken_lines(&mut self, lines: Vec<u64>, text: &CellText) -> String {
         let now = Instant::now();
         let spoken = &mut self.spoken;
         let mut out = Vec::new();
@@ -1324,7 +1327,7 @@ impl UiState {
         for line in lines {
             if spoken.lines < ANNOUNCED_PER_SECOND {
                 spoken.lines += 1;
-                out.push(line);
+                out.push(text.line(line).unwrap_or("").trim_end().to_string());
             } else {
                 spoken.skipped += 1;
             }
