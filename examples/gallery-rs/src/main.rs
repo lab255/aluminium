@@ -1724,7 +1724,7 @@ fn table_samples(state: TablesState) -> View {
         move || -> View {
             let number = |id: &str, title: &str, f: fn(&Process) -> String| {
                 TableColumn::new(id, title, move |p: &Process| Cell::number(f(p))).width(
-                    TableColumnWidth::Fixed(aluminium::theme::Length::Points(88.0)),
+                    TableColumnWidth::Fixed(aluminium::theme::Length::Points(88.0)), // a number column: "100.0 %" in the body font, no token is a column width
                 )
             };
             let table = Table::new(move || (*rows.get()).clone(), |p: &Process| p.pid)
