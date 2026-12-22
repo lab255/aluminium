@@ -498,6 +498,9 @@ struct UiState {
     spoken: Spoken,
     /// The composed fallback's lines.
     fallback: Option<crate::reactive::Signal<Vec<String>>>,
+    /// The scale a fixed-size grid's natural size was measured at: set to
+    /// the window's, so the widget is restyled to whole cells there.
+    natural_scale: Option<crate::reactive::Signal<f32>>,
 }
 
 /// The UI side of a grid. Lives on the UI thread.
@@ -574,6 +577,12 @@ impl GridCore {
         st.history_cap = None;
         st.metrics = None;
         st.metrics_scale = None;
+    }
+
+    /// A fixed-size grid's natural size follows `scale`: the pump sets it
+    /// to the window's.
+    pub(crate) fn set_natural_scale(&self, scale: crate::reactive::Signal<f32>) {
+        self.st.borrow_mut().natural_scale = Some(scale);
     }
 
     /// Show the composed fallback's `lines` instead of a native widget.
@@ -861,6 +870,9 @@ impl GridCore {
             reserved: painter.reserved(),
         };
         let fallback = st.fallback;
+        let natural_scale = st
+            .natural_scale
+            .filter(|s| s.try_get().is_some_and(|v| v != scale));
         // A new mount shows everything again, the fallback's labels too.
         let fresh = fallback.is_some() && std::mem::take(&mut st.snapshot);
         let patch = if fallback.is_some() {
@@ -923,6 +935,9 @@ impl GridCore {
         }
         if let (Some(signal), Some(lines)) = (fallback, fallback_lines) {
             let _ = signal.try_set(lines);
+        }
+        if let Some(signal) = natural_scale {
+            let _ = signal.try_set(scale);
         }
         if !announce.is_empty() && announcements() {
             crate::view::announce(announce);

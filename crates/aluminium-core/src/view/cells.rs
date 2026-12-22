@@ -372,16 +372,30 @@ impl From<CellGrid> for View {
                 el.style.flex_grow = 1.0;
             }
             GridSize::Fixed { columns, rows } => {
+                // Whole cells at the window's scale, which cells round to:
+                // measured again when the pump finds another scale.
                 let style = cell_style(&options);
-                let m = match crate::runtime::current_measurer() {
-                    Some(measurer) => measurer.cell_metrics(&style, 1.0),
-                    None => crate::protocol::HeuristicMeasurer.cell_metrics(&style, 1.0),
+                let measurer = crate::runtime::current_measurer();
+                let measure = move |scale: f32| match &measurer {
+                    Some(measurer) => measurer.cell_metrics(&style, scale),
+                    None => crate::protocol::HeuristicMeasurer.cell_metrics(&style, scale),
                 };
-                if el.style.width == Dim::Auto {
-                    el.style.width = Dim::Px(columns as f32 * m.width);
-                }
-                if el.style.height == Dim::Auto {
-                    el.style.height = Dim::Px(rows as f32 * m.height);
+                let (auto_width, auto_height) =
+                    (el.style.width == Dim::Auto, el.style.height == Dim::Auto);
+                let scale = signal(1.0f32);
+                core.set_natural_scale(scale);
+                let size = move |style: &mut Style| {
+                    let m = measure(scale.get());
+                    if auto_width {
+                        style.width = Dim::Px(columns as f32 * m.width);
+                    }
+                    if auto_height {
+                        style.height = Dim::Px(rows as f32 * m.height);
+                    }
+                };
+                size(&mut el.style);
+                if auto_width || auto_height {
+                    el.interaction.restyle = Some(Rc::new(size));
                 }
             }
         }

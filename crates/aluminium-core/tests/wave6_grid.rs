@@ -347,6 +347,52 @@ fn a_fixed_size_is_the_widgets_natural_size_and_is_not_reported() {
     assert!(g.sizes.borrow().is_empty(), "{:?}", g.sizes.borrow());
 }
 
+/// Cells round to device pixels, so their size depends on the window's
+/// scale: a fixed grid's natural size is whole cells at that scale, not at
+/// 1×, and follows the window to another scale.
+#[test]
+fn a_fixed_size_follows_the_windows_scale() {
+    // A size whose cells round differently at 1× and 2×.
+    let size = (100..400)
+        .map(|tenths| tenths as f32 / 10.0)
+        .find(|&size| {
+            let style = TextStyle::new(size).family(FontFamily::Mono);
+            let one = HeuristicMeasurer.cell_metrics(&style, 1.0);
+            let two = HeuristicMeasurer.cell_metrics(&style, 2.0);
+            one.width != two.width
+        })
+        .expect("a size that rounds differently");
+    let mut g = G::new(move |grid| {
+        grid.font_size(size).size(GridSize::Fixed {
+            columns: 40,
+            rows: 10,
+        })
+    });
+    let id = g.id();
+    let at_one = g.metrics();
+    for scale in [2.0, 1.0] {
+        g.ui.set_scale(W, scale);
+        g.settle();
+        let m = g.metrics();
+        if scale == 2.0 {
+            assert_ne!(m, at_one, "measured again at 2×");
+        }
+        let frame = g.ui.widget(id).frame;
+        assert!(
+            (frame.width - 40.0 * m.width).abs() < 0.01
+                && (frame.height - 10.0 * m.height).abs() < 0.01,
+            "{scale}×: {frame:?} for {m:?}"
+        );
+        assert_eq!(
+            g.handle.size(),
+            GridDimensions {
+                columns: 40,
+                rows: 10
+            }
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // §6.3: font and line height
 
