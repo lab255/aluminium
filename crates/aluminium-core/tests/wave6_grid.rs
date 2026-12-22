@@ -1177,7 +1177,6 @@ fn without_the_capability_a_grid_is_monospaced_labels_in_a_scroll_view() {
 /// label for every row after a writer resizes the screen.
 #[test]
 fn the_fallback_shows_the_screen_on_remount_and_after_a_resize() {
-    use aluminium_core::cells::GridSize;
     let mut caps = aluminium_core::headless::headless_capabilities();
     caps.cell_grid = false;
     let handle = CellGridHandle::new();
@@ -1190,13 +1189,7 @@ fn the_fallback_shows_the_screen_on_remount_and_after_a_resize() {
                 show(
                     move || open.get(),
                     move || {
-                        CellGrid::new(&handle)
-                            .size(GridSize::Fixed {
-                                columns: 20,
-                                rows: 3,
-                            })
-                            .on_input(|_| {})
-                            .into()
+                        CellGrid::new(&handle).on_input(|_| {}).into()
                     },
                 )
             })),
@@ -1223,10 +1216,13 @@ fn the_fallback_shows_the_screen_on_remount_and_after_a_resize() {
     open.set(true);
     settle(&mut ui);
     assert!(ui.has_text("persist"), "after a remount: {:?}", ui.texts());
-    // A writer grows the screen by a row and writes there.
+    // A writer grows the screen by a row and writes there (without
+    // `cell_grid`, a fitting grid is the writer's size).
+    let rows = handle.size().rows;
     handle.sender().update(|f| {
-        f.resize(20, 4);
-        f.put(3, 0, "new row", CellStyle::new());
+        let columns = f.size().columns;
+        f.resize(columns, rows + 1);
+        f.put(rows, 0, "new row", CellStyle::new());
     });
     settle(&mut ui);
     assert!(ui.has_text("new row"), "after growing: {:?}", ui.texts());
@@ -1239,7 +1235,8 @@ fn the_fallback_shows_the_screen_on_remount_and_after_a_resize() {
     };
     let before = labels(&ui);
     handle.sender().update(|f| {
-        f.resize(20, 2);
+        let columns = f.size().columns;
+        f.resize(columns, rows - 1);
     });
     settle(&mut ui);
     assert_eq!(labels(&ui), before - 2);
