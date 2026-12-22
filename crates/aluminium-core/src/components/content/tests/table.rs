@@ -2458,11 +2458,7 @@ fn uniform_rows_are_as_tall_as_the_first_row_measures() {
         Table::new(move || items.get(), |vm: &Vm| vm.id)
             .row_height(mode)
             .column(TableColumn::new("name", "Name", move |vm: &Vm| {
-                let lines = if vm.id == 0 {
-                    first_lines.get_untracked()
-                } else {
-                    1
-                };
+                let lines = if vm.id == 0 { first_lines.get() } else { 1 };
                 Cell::text(vm.name.clone()).lines(lines)
             }))
     };
@@ -2483,12 +2479,16 @@ fn uniform_rows_are_as_tall_as_the_first_row_measures() {
     // Far rows, built later, are the same.
     ui.scroll_table_to(t, 150);
     assert_eq!(ui.table(t).height_of(150), want);
-    // The first row changes: every row follows.
+    // The first row's signal changes, not the items: every row follows.
     first_lines.set(1);
-    items.update(|v| v[0].name = "vm 0*".into());
     ui.flush();
     assert_eq!(ui.table(t).height_of(150), single);
     assert_eq!(ui.table(t).model.as_ref().unwrap().row_height, single);
+    // And back, by an edit of the items this time.
+    first_lines.set(5);
+    items.update(|v| v[0].name = "vm 0*".into());
+    ui.flush();
+    assert_eq!(ui.table(t).height_of(150), want);
 }
 
 /// A `Fit` column is as wide as its header and the widest cell built so

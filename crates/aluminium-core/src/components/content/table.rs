@@ -740,6 +740,10 @@ struct Native<T: 'static, K: 'static> {
     dirty_tick: Signal<u64>,
     /// What the info of rows not built read (`row_info`).
     info_tracker: crate::reactive::Tracker,
+    /// What measuring the first row under `RowHeight::Uniform` read: a
+    /// change bumps `uniform_tick`, which measures it again.
+    uniform_tracker: crate::reactive::Tracker,
+    uniform_tick: Signal<u64>,
     /// What the context menu being opened acts on, from the row asked
     /// about: `Some(None)` for none, `None` for the selection.
     menu_target: RefCell<Option<Option<Vec<K>>>>,
@@ -747,7 +751,8 @@ struct Native<T: 'static, K: 'static> {
 
 impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
     /// Under `RowHeight::Uniform`, measure the first row again; a change
-    /// reaches the model and every row's height (the model's effect).
+    /// reaches the model and every row's height (the model's effect). What
+    /// the measuring reads is tracked: a change measures it again.
     fn measure_uniform(&self) {
         let m = self.metrics.get();
         let height = match m.mode {
@@ -759,7 +764,10 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
                 // In a scope of its own, ended at once: what the row's
                 // closure makes is not kept.
                 let (scope, h) = crate::reactive::create_scope(|| {
-                    untrack(|| self.with_item(0, |t| (self.content)(t, &auto).height))
+                    untrack(|| {
+                        self.uniform_tracker
+                            .track(|| self.with_item(0, |t| (self.content)(t, &auto).height))
+                    })
                 });
                 crate::reactive::dispose_scope(scope);
                 h
@@ -1571,6 +1579,7 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
     let handle = FocusHandle::new();
     let dirty: Rc<RefCell<(HashSet<crate::protocol::RowId>, bool)>> = Rc::default();
     let dirty_tick = signal(0u64);
+    let uniform_tick = signal(0u64);
     let native = Rc::new(Native {
         core: RefCell::new(core),
         items: RefCell::new(Rc::new(Vec::new())),
@@ -1617,6 +1626,8 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
                 dirty_tick.update(|t| *t += 1);
             })
         },
+        uniform_tracker: crate::reactive::tracker(move || uniform_tick.update(|t| *t += 1)),
+        uniform_tick,
         widths: RefCell::new(Vec::new()),
         rows_geometry: StdCell::new((0.0, 0.0)),
     });
@@ -1644,6 +1655,16 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
         effect(move || {
             dirty_tick.get();
             untrack(|| native.rows_dirty());
+        });
+    }
+    // What the first row's measuring read changed (`RowHeight::Uniform`):
+    // measure it again; the model's effect follows `uniform`.
+    {
+        let native = native.clone();
+        effect(move || {
+            if uniform_tick.get() > 0 {
+                untrack(|| native.measure_uniform());
+            }
         });
     }
     // The app's selection.
