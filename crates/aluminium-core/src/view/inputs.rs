@@ -322,14 +322,6 @@ pub struct NumberInput {
     tier: Option<ControlStyle>,
 }
 
-/// `NumberInput::new`'s range: a NaN bound is no bound, and an empty
-/// range is `min` alone.
-fn number_range(min: f64, max: f64) -> (f64, f64) {
-    let min = if min.is_nan() { f64::MIN } else { min };
-    let max = if max.is_nan() { f64::MAX } else { max };
-    (min, max.max(min))
-}
-
 impl NumberInput {
     /// A field for values from `min` to `max`. A bound that is not a
     /// number is no bound on that side (`f64::MIN` or `f64::MAX`); a range
@@ -337,7 +329,7 @@ impl NumberInput {
     /// every value to the range, and clamping to an empty or NaN range is
     /// undefined (Rust's `f64::clamp` panics on it).
     pub fn new(min: f64, max: f64) -> Self {
-        let (min, max) = number_range(min, max);
+        let (min, max) = crate::protocol::number_range(min, max);
         let mut el = Box::new(Element::new(ElementKind::NumberInput));
         el.push_static_prop(Prop::Range { min, max });
         el.push_static_prop(Prop::Step(1.0));

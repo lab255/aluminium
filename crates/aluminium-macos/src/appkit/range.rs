@@ -3,7 +3,9 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use aluminium_core::protocol::{clamp_to_range, next_step, snap_to_step, Prop, WidgetId};
+use aluminium_core::protocol::{
+    clamp_to_range, next_step, number_range, snap_to_step, Prop, WidgetId,
+};
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
@@ -267,6 +269,9 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
                 value: stored,
                 ..
             } => {
+                // Never an empty or NaN range: NSStepper reports NaN for a
+                // NaN bound on some macOS versions.
+                let (min, max) = number_range(min, max);
                 stepper.setMinValue(min);
                 stepper.setMaxValue(max);
                 // A newly applied range re-clamps the committed value —

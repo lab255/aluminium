@@ -453,8 +453,9 @@ fn a_border_follows_unequal_corners() {
 }
 
 /// A number input's range as a client may send it, empty or NaN (the
-/// core's own `NumberInput::new` never does), does not panic the backend:
-/// the stepper holds a value between `max` then `min`, as headless does.
+/// core's own `NumberInput::new` never does), does not panic the backend,
+/// and the stepper takes the range `number_range` makes of it, never a
+/// NaN one (NSStepper then reports NaN on some macOS versions).
 fn a_number_input_takes_an_empty_or_nan_range_without_panicking() {
     use aluminium_core::protocol::{Mutation, Prop};
     let mut driver = driver(App::new().window(Window::new("Numbers", || {
@@ -463,7 +464,9 @@ fn a_number_input_takes_an_empty_or_nan_range_without_panicking() {
             .into()
     })));
     let input = only_kind(&driver, WidgetKind::NumberInput)[0];
-    for (min, max) in [(5.0, -3.0), (f64::NAN, 2.0), (1.0, f64::NAN)] {
+    // 7 held to the range the backend makes of each: `min` alone, below
+    // 2, and no upper bound.
+    for (min, max, want) in [(5.0, -3.0, 5.0), (f64::NAN, 2.0, 2.0), (1.0, f64::NAN, 7.0)] {
         driver.apply(vec![
             Mutation::SetProp {
                 id: input,
@@ -478,6 +481,6 @@ fn a_number_input_takes_an_empty_or_nan_range_without_panicking() {
             .snapshot(input)
             .and_then(|s| s.value)
             .expect("a value");
-        assert!(!value.is_nan(), "({min}, {max}): {value}");
+        assert_eq!(value, want, "({min}, {max})");
     }
 }
