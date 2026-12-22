@@ -51,3 +51,4 @@ window 1 "Lists" 960x640
       Label #217 "No Downloads" [308,686 123x24]
       Label #218 "Files you download appear here." [251,716 238x19]
       Label #219 "A click on a column's header sorts by it; a second click reverses the order. Rows are built only while they are in view." [18,811 703x32]
+      Label #220 "Native tables are coming to macOS, Windows and Linux; until then the platform builds every row, so these 10,000 take a while to appear." [18,863 703x32]

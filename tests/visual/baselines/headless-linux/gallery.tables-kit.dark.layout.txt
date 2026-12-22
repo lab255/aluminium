@@ -43,8 +43,8 @@ window 1 "Lists" 960x640
       Select #209 [607,79 100x27] selected=1
       Label #210 "Processes" [18,134 703x20]
       Table #211 [20,162 699x320]
-      Surface #220 [20,506 150x30]
-        Label #221 "Go to Row 5,000" [12,5 126x20]
+      Surface #221 [20,506 150x30]
+        Label #222 "Go to Row 5,000" [12,5 126x20]
       Label #213 "Nothing opened yet" [176,512 140x19]
       Label #214 "Empty" [18,560 703x20]
       Table #215 [20,571 0x0] hidden
@@ -52,3 +52,4 @@ window 1 "Lists" 960x640
       Label #217 "No Downloads" [295,704 150x28]
       Label #218 "Files you download appear here." [251,736 238x19]
       Label #219 "A click on a column's header sorts by it; a second click reverses the order. Rows are built only while they are in view." [18,832 703x34]
+      Label #220 "Native tables are coming to macOS, Windows and Linux; until then the platform builds every row, so these 10,000 take a while to appear." [18,890 703x34]
