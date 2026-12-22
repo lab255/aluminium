@@ -6,3 +6,8 @@
 //! the handle beside it.
 
 pub mod patch;
+pub mod screen;
+pub mod diff;
+
+#[cfg(test)]
+mod diff_tests;
