@@ -2212,6 +2212,42 @@ fn a_built_row_follows_its_signals_and_its_effects_end_with_it() {
     tick.set(2);
     ui.flush();
     assert_eq!(runs.get(), after, "the released row's effect is gone");
+
+    // And with a hosted accessory: its content is built in the row's scope.
+    let runs = Rc::new(std::cell::Cell::new(0));
+    let tick = signal(0);
+    let r = runs.clone();
+    let mut ui = run(macos(), 480.0, 400.0, move || {
+        let r = r.clone();
+        List::new(
+            || vms(1000),
+            |vm: &Vm| vm.id,
+            move |vm: &Vm| {
+                if vm.id == 0 {
+                    let r = r.clone();
+                    crate::reactive::effect(move || {
+                        tick.get();
+                        r.set(r.get() + 1);
+                    });
+                }
+                ListRow::new(vm.name.clone()).accessory(Button::new("Go"))
+            },
+        )
+        .label("Machines")
+        .build_rows(BuildRows::Visible)
+        .into()
+    });
+    let table = the_table(&ui);
+    ui.scroll_table_to(table, 900);
+    assert!(ui.table(table).row(0).is_none(), "row 0 released");
+    let after = runs.get();
+    tick.set(1);
+    ui.flush();
+    assert_eq!(
+        runs.get(),
+        after,
+        "the released row's effects are gone, the accessory's too"
+    );
 }
 
 /// Without `tables`, a table's hosted controls are there (in the first

@@ -853,7 +853,17 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
         let Some(hosted) = &self.hosted else {
             return;
         };
-        let views = untrack(|| self.with_item(index, |t| hosted(t))).unwrap_or_default();
+        // In the row's scope: what the builder makes (a List's row closure
+        // runs again) ends with the row.
+        let row_scope = self.row_scopes.borrow().get(&cell.row).copied();
+        let read = || untrack(|| self.with_item(index, |t| hosted(t)));
+        let views = match row_scope {
+            Some(scope) if crate::reactive::scope_is_alive(scope) => {
+                crate::reactive::run_in_scope(scope, read)
+            }
+            _ => read(),
+        }
+        .unwrap_or_default();
         let Some((_, build)) = views.into_iter().find(|(c, _)| *c == cell.column) else {
             return;
         };
