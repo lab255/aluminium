@@ -1077,41 +1077,39 @@ impl Screen {
         if self.styles.len() <= limit {
             return false;
         }
+        // Decide from a read of the cells first: renumbering writes them,
+        // and a history line the published text still shares is copied
+        // on write, so a declined compaction must not have touched one.
         let mut used = vec![u32::MAX; self.styles.len()];
         used[0] = 0;
         let mut kept = vec![self.styles.get(0)];
-        // A history line the published text still shares is copied here
-        // (copy on write); the next publish lets go of the old one.
-        let mut lines: Vec<&mut Line> = self
+        let cells = self
+            .history
+            .iter()
+            .map(|l| &**l)
+            .chain(self.rows.iter())
+            .flat_map(|l| l.cells.iter());
+        for cell in cells {
+            let old = cell.style as usize;
+            if used[old] == u32::MAX {
+                used[old] = kept.len() as u32;
+                kept.push(self.styles.styles[old]);
+            }
+        }
+        if kept.len() * 2 > self.styles.len() {
+            return false;
+        }
+        // The copies are made here; the next publish lets go of the old
+        // lines.
+        for line in self
             .history
             .iter_mut()
             .map(Arc::make_mut)
             .chain(self.rows.iter_mut())
-            .collect();
-        for line in &mut lines {
+        {
             for cell in &mut line.cells {
-                let old = cell.style as usize;
-                if used[old] == u32::MAX {
-                    used[old] = kept.len() as u32;
-                    kept.push(self.styles.styles[old]);
-                }
-                cell.style = used[old];
+                cell.style = used[cell.style as usize];
             }
-        }
-        if kept.len() * 2 > self.styles.len() {
-            // Not worth it: undo the renumbering.
-            let back: HashMap<u32, u32> = used
-                .iter()
-                .enumerate()
-                .filter(|(_, n)| **n != u32::MAX)
-                .map(|(o, n)| (*n, o as u32))
-                .collect();
-            for line in &mut lines {
-                for cell in &mut line.cells {
-                    cell.style = back[&cell.style];
-                }
-            }
-            return false;
         }
         let mut table = StyleTable {
             styles: Vec::new(),
