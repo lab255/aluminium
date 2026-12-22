@@ -411,7 +411,7 @@ fn ts(format: &Format) -> String {
 /// The composite kinds (`tree::composite`): each one's tag, props, slots
 /// and events, for generated bindings.
 pub fn composites() -> Value {
-    use aluminium_core::tree::composite::{registry, PropDefault};
+    use aluminium_core::tree::composite::{registry, PropDefault, PropType};
     let default = |d: PropDefault| match d {
         PropDefault::Null => Value::Null,
         PropDefault::Bool(b) => json!(b),
@@ -420,6 +420,20 @@ pub fn composites() -> Value {
         PropDefault::Text(t) => json!(t),
         _ => Value::Null,
     };
+    /// A records type's fields, each with its own fields if it holds
+    /// records.
+    fn fields_json(ty: PropType) -> Vec<Value> {
+        ty.fields()
+            .iter()
+            .map(|f| {
+                json!({
+                    "name": f.name,
+                    "type": f.ty.name(),
+                    "fields": fields_json(f.ty),
+                })
+            })
+            .collect()
+    }
     let kinds: Vec<Value> = registry()
         .iter()
         .map(|spec| {
@@ -431,10 +445,7 @@ pub fn composites() -> Value {
                         "name": p.name,
                         "type": p.ty.name(),
                         "names": p.ty.names(),
-                        "fields": p.ty.fields().iter().map(|f| json!({
-                            "name": f.name,
-                            "type": f.ty.name(),
-                        })).collect::<Vec<_>>(),
+                        "fields": fields_json(p.ty),
                         "default": default(p.default),
                         "bound": p.bound,
                         "stream": p.stream,
