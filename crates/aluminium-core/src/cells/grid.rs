@@ -550,11 +550,16 @@ impl GridCore {
 
     /// The view was built with `config`.
     pub(crate) fn configure(&self, config: Config) {
+        // Never waits for a writer: a size that already matches takes no
+        // lock, and a held lock leaves the resize to the next pump.
         if let GridSize::Fixed { columns, rows } = config.options.size {
-            let mut screen = self.shared.lock();
-            if screen.size() != (columns, rows) {
-                screen.resize(columns, rows);
-                self.shared.note_size(&screen);
+            if self.shared.size() != (columns, rows) {
+                if let Some(mut screen) = self.shared.try_lock() {
+                    if screen.size() != (columns, rows) {
+                        screen.resize(columns, rows);
+                        self.shared.note_size(&screen);
+                    }
+                }
             }
         }
         *self.config.borrow_mut() = config;
@@ -644,6 +649,21 @@ impl GridCore {
         }
     }
 
+    /// The lock was held: make sure a pump comes after the writer. The
+    /// frame timer will; without one, the writer's own wake must, so the
+    /// grid is unscheduled. A writer that let go before that saw it still
+    /// scheduled and posted nothing: then post the wake here.
+    fn retry_later(&self) {
+        self.ensure_timer();
+        if self.timer.borrow().is_some() {
+            return;
+        }
+        self.shared.link().scheduled = false;
+        if self.shared.try_lock().is_some() {
+            self.shared.schedule();
+        }
+    }
+
     fn stop_timer(&self) {
         let timer = self.timer.borrow_mut().take();
         if let Some(timer) = timer {
@@ -683,7 +703,7 @@ impl GridCore {
     fn pump(&self, from_tick: bool) -> Pumped {
         let Some(mut screen) = self.shared.try_lock() else {
             self.shared.ui_waiting.store(true, Ordering::Release);
-            self.ensure_timer();
+            self.retry_later();
             return Pumped::Locked;
         };
         let mut st = self.st.borrow_mut();
@@ -701,16 +721,21 @@ impl GridCore {
         }
         // The size that fits.
         let mut resized = None;
-        if st.fallback.is_none() {
-            if let Some((columns, rows)) = self.fitting(&st) {
-                if screen.size() != (columns, rows) {
-                    screen.resize(columns, rows);
-                }
-                let dims = GridDimensions { columns, rows };
-                if options.size == GridSize::Fit && st.reported != Some(dims) {
-                    st.reported = Some(dims);
-                    resized = Some(dims);
-                }
+        // A fixed size holds for the fallback too (configure leaves it
+        // here when a writer held the lock).
+        let fits = match (st.fallback.is_none(), options.size) {
+            (true, _) => self.fitting(&st),
+            (false, GridSize::Fixed { columns, rows }) => Some((columns, rows)),
+            (false, GridSize::Fit) => None,
+        };
+        if let Some((columns, rows)) = fits {
+            if screen.size() != (columns, rows) {
+                screen.resize(columns, rows);
+            }
+            let dims = GridDimensions { columns, rows };
+            if options.size == GridSize::Fit && st.reported != Some(dims) {
+                st.reported = Some(dims);
+                resized = Some(dims);
             }
         }
         self.shared.note_size(&screen);

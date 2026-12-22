@@ -227,3 +227,117 @@ fn a_fast_writer_gets_one_patch_a_frame_and_keys_still_get_through() {
     );
     assert!(per_second >= 25.0, "{per_second:.1} changes a second");
 }
+
+/// Headless without timers: each pump comes from a wake.
+fn untimed_ui(handle: &CellGridHandle, size: GridSize) -> HeadlessUi {
+    let mut caps = aluminium_core::headless::headless_capabilities();
+    caps.timers = false;
+    let handle = handle.clone();
+    let mut ui = HeadlessUi::with_capabilities(
+        App::new().window(
+            Window::new("t", move || {
+                CellGrid::new(&handle).size(size).on_input(|_| {}).into()
+            })
+            .size(800.0, 600.0),
+        ),
+        caps,
+    );
+    ui.flush();
+    ui
+}
+
+/// A writer that takes the lock and holds it until told: returns once it
+/// holds it, with the sender of its release.
+fn hold_lock(
+    handle: &CellGridHandle,
+    then: &'static str,
+) -> (std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>) {
+    let (locked, is_locked) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let sender = handle.sender();
+    let writer = std::thread::spawn(move || {
+        sender.update(|f| {
+            locked.send(()).unwrap();
+            let _ = released.recv();
+            f.put(0, 0, then, CellStyle::new());
+        });
+    });
+    is_locked.recv().unwrap();
+    (release, writer)
+}
+
+/// Mounting a grid whose fixed size the screen already has takes no lock,
+/// so a writer holding it does not hold up the UI.
+#[test]
+fn mounting_a_grid_of_the_screens_size_does_not_wait_for_a_writer() {
+    let handle = CellGridHandle::new();
+    let size = handle.size();
+    let (release, writer) = hold_lock(&handle, "late");
+    // Let go after two seconds whatever happens, so a UI that waits for
+    // the lock fails here instead of hanging.
+    let watchdog = {
+        let release = release.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(2));
+            let _ = release.send(());
+        })
+    };
+    let started = Instant::now();
+    let ui = untimed_ui(
+        &handle,
+        GridSize::Fixed {
+            columns: size.columns,
+            rows: size.rows,
+        },
+    );
+    let took = started.elapsed();
+    let _ = release.send(());
+    writer.join().unwrap();
+    watchdog.join().unwrap();
+    drop(ui);
+    assert!(
+        took < Duration::from_secs(1),
+        "mounting waited {took:?} for the writer"
+    );
+}
+
+/// With no frame timer, a pump that finds the lock held must still be
+/// followed by one once the writer lets go.
+#[test]
+fn a_pump_that_finds_the_lock_held_runs_again_after_the_writer() {
+    let handle = CellGridHandle::new();
+    let mut ui = untimed_ui(
+        &handle,
+        GridSize::Fixed {
+            columns: 20,
+            rows: 2,
+        },
+    );
+    let id = ui.only(WidgetKind::CellGrid);
+    let row0 = |ui: &HeadlessUi| {
+        ui.grid(id).state.viewport.rows_text()[0]
+            .trim_end()
+            .to_string()
+    };
+    // A first write posts a wake; a second writer takes the lock before
+    // the UI runs it.
+    handle.sender().update(|f| {
+        f.put(0, 0, "first", CellStyle::new());
+    });
+    let (release, writer) = hold_lock(&handle, "second");
+    ui.flush();
+    release.send(()).unwrap();
+    writer.join().unwrap();
+    for _ in 0..3 {
+        ui.flush();
+    }
+    assert_eq!(row0(&ui), "second");
+    // And when the writer let go before the UI unscheduled.
+    let (release, writer) = hold_lock(&handle, "latest");
+    release.send(()).unwrap();
+    writer.join().unwrap();
+    for _ in 0..3 {
+        ui.flush();
+    }
+    assert_eq!(row0(&ui), "latest");
+}
