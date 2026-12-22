@@ -977,6 +977,47 @@ fn shown(ui: &HeadlessUi, table: WidgetId) -> (u32, Vec<(u32, String, bool)>, Ve
     (t.count, rows, t.selection.clone())
 }
 
+/// Edits made between two flushes replay against the rows each one saw:
+/// a row pushed and removed again before the table reads them.
+#[test]
+fn a_batch_that_pushes_and_removes_a_row_replays_against_each_edits_rows() {
+    let store = RowStore::new(vms(3));
+    let selection: Signal<Vec<u32>> = signal(Vec::new());
+    let s = store.clone();
+    let mut ui = run(macos(), 480.0, 400.0, move || store_table(&s, selection));
+    let table = the_table(&ui);
+    crate::reactive::batch(|| {
+        store.push(Vm {
+            id: 50,
+            name: "new".into(),
+            cpu: 0,
+        });
+        store.remove(3);
+        store.insert(
+            0,
+            Vm {
+                id: 60,
+                name: "first".into(),
+                cpu: 0,
+            },
+        );
+        store.remove(1);
+    });
+    ui.flush();
+    let t = ui.table(table);
+    assert_eq!(t.count, 3);
+    assert_eq!(
+        (0..3)
+            .map(|i| t.row(i).map(|r| r.cells[0].text.clone()))
+            .collect::<Vec<_>>(),
+        [
+            Some("first".to_string()),
+            Some("vm 1".into()),
+            Some("vm 2".into())
+        ]
+    );
+}
+
 #[test]
 fn ten_thousand_random_store_edits_leave_the_table_a_fresh_mount_shows() {
     let mut rng = Rng(0x5eed_1234_abcd);
@@ -994,54 +1035,21 @@ fn ten_thousand_random_store_edits_leave_the_table_a_fresh_mount_shows() {
             cpu: rng.below(100) as u32,
         }
     };
-    for step in 1..=10_000 {
+    // Edits come in batches of one to eight (`batch`), so the table reads
+    // edits whose rows later edits of the batch moved or removed.
+    let mut step = 0;
+    let mut next_check = 500;
+    while step < 10_000 {
+        let pick = rng.below(9);
         let len = store.len();
-        match rng.below(9) {
-            // Grows the rows toward 400, so the table keeps scrolling.
-            0 if len < 400 => {
-                let at = rng.below(len + 1);
-                let items: Vec<Vm> = (0..1 + rng.below(4)).map(|_| fresh_vm(&mut rng)).collect();
-                store.splice(at..at, items);
-            }
-            1 if len > 0 => {
-                store.remove(rng.below(len));
-            }
-            2 => {
-                let at = rng.below(len + 1);
-                let removed = rng.below((len - at).min(5) + 1);
-                let items: Vec<Vm> = (0..rng.below(5)).map(|_| fresh_vm(&mut rng)).collect();
-                store.splice(at..at + removed, items);
-            }
-            3 if len > 0 => {
-                let i = rng.below(len);
-                let cpu = rng.below(100) as u32;
-                store.update(i, |vm| {
-                    vm.cpu = cpu;
-                    vm.name.push('*');
-                });
-            }
-            4 if len > 1 => {
-                let count = 1 + rng.below(len.min(4));
-                let from = rng.below(len - count + 1);
-                let to = rng.below(len - count + 1);
-                store.move_row(from, count, to);
-            }
-            5 if len > 1 && rng.below(20) == 0 => {
-                // A sort: every row kept, in a new order.
-                let mut all = store.with(|rows| rows.to_vec());
-                let key = rng.below(3);
-                all.sort_by_key(|vm| match key {
-                    0 => vm.cpu,
-                    1 => u32::MAX - vm.id,
-                    _ => vm.id,
-                });
-                store.set_all(all);
-            }
+        match pick {
             6 if len > 0 => {
+                step += 1;
                 let top = rng.below(len) as u32;
                 ui.scroll_table_to(table, top);
             }
             7 if len > 0 => {
+                step += 1;
                 let row = rng.below(len) as u32;
                 let t = ui.table(table);
                 if t.visible().is_some_and(|v| v.contains(row)) {
@@ -1053,10 +1061,20 @@ fn ten_thousand_random_store_edits_leave_the_table_a_fresh_mount_shows() {
                     ui.click_row_with(table, row, modifiers);
                 }
             }
-            _ => {}
+            6 | 7 => step += 1,
+            _ => {
+                let n = (1 + rng.below(8)).min(10_000 - step);
+                step += n;
+                crate::reactive::batch(|| {
+                    for _ in 0..n {
+                        random_store_edit(&mut rng, &store, &mut fresh_vm);
+                    }
+                });
+            }
         }
         ui.flush();
-        if step % 500 == 0 || step == 10_000 {
+        if step >= next_check || step == 10_000 {
+            next_check += 500;
             // A fresh mount of the same rows, the same selection and the
             // same scroll shows the same.
             let items = store.with(|rows| rows.to_vec());
@@ -1075,6 +1093,57 @@ fn ten_thousand_random_store_edits_leave_the_table_a_fresh_mount_shows() {
             assert_eq!(mine.2, theirs.2, "selection after {step} edits");
             assert_eq!(picked.get(), selection.get());
         }
+    }
+}
+
+/// One random edit of `store`, growing it toward 400 rows.
+fn random_store_edit(
+    rng: &mut Rng,
+    store: &RowStore<Vm>,
+    fresh_vm: &mut impl FnMut(&mut Rng) -> Vm,
+) {
+    let len = store.len();
+    match rng.below(6) {
+        0 if len < 400 => {
+            let at = rng.below(len + 1);
+            let items: Vec<Vm> = (0..1 + rng.below(4)).map(|_| fresh_vm(rng)).collect();
+            store.splice(at..at, items);
+        }
+        1 if len > 0 => {
+            store.remove(rng.below(len));
+        }
+        2 => {
+            let at = rng.below(len + 1);
+            let removed = rng.below((len - at).min(5) + 1);
+            let items: Vec<Vm> = (0..rng.below(5)).map(|_| fresh_vm(rng)).collect();
+            store.splice(at..at + removed, items);
+        }
+        3 if len > 0 => {
+            let i = rng.below(len);
+            let cpu = rng.below(100) as u32;
+            store.update(i, |vm| {
+                vm.cpu = cpu;
+                vm.name.push('*');
+            });
+        }
+        4 if len > 1 => {
+            let count = 1 + rng.below(len.min(4));
+            let from = rng.below(len - count + 1);
+            let to = rng.below(len - count + 1);
+            store.move_row(from, count, to);
+        }
+        5 if len > 1 && rng.below(20) == 0 => {
+            // A sort: every row kept, in a new order.
+            let mut all = store.with(|rows| rows.to_vec());
+            let key = rng.below(3);
+            all.sort_by_key(|vm| match key {
+                0 => vm.cpu,
+                1 => u32::MAX - vm.id,
+                _ => vm.id,
+            });
+            store.set_all(all);
+        }
+        _ => {}
     }
 }
 

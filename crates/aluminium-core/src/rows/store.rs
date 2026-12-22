@@ -34,12 +34,73 @@ pub(crate) enum StoreEdit {
     All,
 }
 
-/// Edits waiting for one reader.
-pub(crate) type Inbox = Rc<RefCell<VecDeque<StoreEdit>>>;
+/// One edit as a reader keeps it: a splice's new keys and a reset's keys
+/// are read when the edit is made, so a batch of edits replays against
+/// the rows each edit saw, not the final ones.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) enum KeyedEdit<K> {
+    Splice {
+        at: usize,
+        removed: usize,
+        keys: Vec<K>,
+    },
+    Move {
+        from: usize,
+        count: usize,
+        to: usize,
+    },
+    Changed(usize),
+    All(Vec<K>),
+}
+
+/// Something that reads a store's edits as they are made.
+pub(crate) trait StoreReader<T> {
+    /// `edit` was just made; `items` are the rows after it.
+    fn edit(&self, edit: &StoreEdit, items: &[T]);
+}
+
+/// Edits waiting for one reader, with their keys.
+pub(crate) struct Inbox<T, K> {
+    key: Rc<dyn Fn(&T) -> K>,
+    queue: RefCell<VecDeque<KeyedEdit<K>>>,
+}
+
+impl<T, K> Inbox<T, K> {
+    pub(crate) fn drain(&self) -> Vec<KeyedEdit<K>> {
+        self.queue.borrow_mut().drain(..).collect()
+    }
+
+    pub(crate) fn clear(&self) {
+        self.queue.borrow_mut().clear();
+    }
+}
+
+impl<T, K> StoreReader<T> for Inbox<T, K> {
+    fn edit(&self, edit: &StoreEdit, items: &[T]) {
+        let keyed = match *edit {
+            StoreEdit::Splice {
+                at,
+                removed,
+                inserted,
+            } => KeyedEdit::Splice {
+                at,
+                removed,
+                keys: items[at..at + inserted]
+                    .iter()
+                    .map(|t| (self.key)(t))
+                    .collect(),
+            },
+            StoreEdit::Move { from, count, to } => KeyedEdit::Move { from, count, to },
+            StoreEdit::Changed(i) => KeyedEdit::Changed(i),
+            StoreEdit::All => KeyedEdit::All(items.iter().map(|t| (self.key)(t)).collect()),
+        };
+        self.queue.borrow_mut().push_back(keyed);
+    }
+}
 
 struct Inner<T> {
     items: Vec<T>,
-    readers: Vec<Weak<RefCell<VecDeque<StoreEdit>>>>,
+    readers: Vec<Weak<dyn StoreReader<T>>>,
 }
 
 /// Rows of `T` that change in place: `RowStore<T>` is cheap to clone (a
@@ -103,23 +164,29 @@ impl<T: 'static> RowStore<T> {
     }
 
     fn record(&self, edit: StoreEdit) {
-        {
+        let readers: Vec<Rc<dyn StoreReader<T>>> = {
             let mut inner = self.inner.borrow_mut();
-            inner.readers.retain(|r| match r.upgrade() {
-                Some(inbox) => {
-                    inbox.borrow_mut().push_back(edit.clone());
-                    true
-                }
-                None => false,
-            });
+            inner.readers.retain(|r| r.strong_count() > 0);
+            inner.readers.iter().filter_map(Weak::upgrade).collect()
+        };
+        {
+            let inner = self.inner.borrow();
+            for reader in &readers {
+                reader.edit(&edit, &inner.items);
+            }
         }
         self.version.update(|v| *v += 1);
     }
 
-    /// A new reader: it receives every edit made from now on.
-    pub(crate) fn subscribe(&self) -> Inbox {
-        let inbox: Inbox = Rc::default();
-        self.inner.borrow_mut().readers.push(Rc::downgrade(&inbox));
+    /// A new reader: it receives every edit made from now on, keyed by
+    /// `key` as it is made.
+    pub(crate) fn subscribe<K: 'static>(&self, key: Rc<dyn Fn(&T) -> K>) -> Rc<Inbox<T, K>> {
+        let inbox = Rc::new(Inbox {
+            key,
+            queue: RefCell::default(),
+        });
+        let reader: Rc<dyn StoreReader<T>> = inbox.clone();
+        self.inner.borrow_mut().readers.push(Rc::downgrade(&reader));
         inbox
     }
 
@@ -258,38 +325,46 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_edit_reaches_every_reader_in_order() {
+    fn every_edit_reaches_every_reader_in_order_with_the_keys_it_saw() {
         let store = RowStore::new(vec![1, 2, 3]);
-        let a = store.subscribe();
+        let key: Rc<dyn Fn(&i32) -> i32> = Rc::new(|n| *n);
+        let a = store.subscribe(key.clone());
         store.push(4);
-        let b = store.subscribe();
+        let b = store.subscribe(key);
         store.update(0, |n| *n = 10);
         store.move_row(0, 1, 3);
         store.splice(1..=2, [7]);
+        // Removed before anyone reads: the push still saw its key.
+        store.remove(2);
         store.set_all(vec![]);
         assert_eq!(
-            a.borrow().iter().cloned().collect::<Vec<_>>(),
+            a.drain(),
             [
-                StoreEdit::Splice {
+                KeyedEdit::Splice {
                     at: 3,
                     removed: 0,
-                    inserted: 1
+                    keys: vec![4]
                 },
-                StoreEdit::Changed(0),
-                StoreEdit::Move {
+                KeyedEdit::Changed(0),
+                KeyedEdit::Move {
                     from: 0,
                     count: 1,
                     to: 3
                 },
-                StoreEdit::Splice {
+                KeyedEdit::Splice {
                     at: 1,
                     removed: 2,
-                    inserted: 1
+                    keys: vec![7]
                 },
-                StoreEdit::All,
+                KeyedEdit::Splice {
+                    at: 2,
+                    removed: 1,
+                    keys: vec![]
+                },
+                KeyedEdit::All(vec![]),
             ]
         );
-        assert_eq!(b.borrow().len(), 4);
+        assert_eq!(b.drain().len(), 5);
         drop(a);
         store.push(1);
         assert_eq!(store.inner.borrow().readers.len(), 1);

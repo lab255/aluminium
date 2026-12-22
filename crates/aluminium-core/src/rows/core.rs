@@ -435,6 +435,36 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
     ) -> bool {
         let selected = self.selected_ids();
         let original = (self.selection.ranges().to_vec(), self.selection.lead());
+        let reset = self.diff_keys(new, &anchor, out);
+        self.forget_info();
+        let before = (self.selection.ranges().to_vec(), self.selection.lead());
+        if reset {
+            self.reselect(&selected.0, selected.1, source);
+        }
+        // A selected row the update disabled leaves the selection.
+        let pruned = self.prune_disabled(source);
+        // Every built row again: the ones whose content differs are sent.
+        let built: Vec<u32> = self.held();
+        self.refresh(&built, source, out);
+        self.fill_visible(source, out);
+        let now = (self.selection.ranges().to_vec(), self.selection.lead());
+        if reset || pruned || before != now {
+            self.push_selection(out);
+        }
+        self.sync_activates(source, out);
+        reset || pruned || original != now
+    }
+
+    /// The keys part of [`RowsCore::set_keys`]: the diff's edits, recorded,
+    /// and the selection moved with them (but across a `Reset`, which the
+    /// caller answers by selecting the same ids again). Reads no row.
+    /// Returns whether the diff was a `Reset`.
+    fn diff_keys(
+        &mut self,
+        new: Vec<K>,
+        anchor: &dyn Fn(&RowEdit) -> AnchorRule,
+        out: &mut Vec<Out>,
+    ) -> bool {
         let held: HashSet<RowId> = self.held.keys().copied().collect();
         let gone: Vec<RowId> = {
             let keep: HashSet<&K> = new.iter().collect();
@@ -461,23 +491,7 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
             }
             self.record(edit, rule, out);
         }
-        self.forget_info();
-        let before = (self.selection.ranges().to_vec(), self.selection.lead());
-        if reset {
-            self.reselect(&selected.0, selected.1, source);
-        }
-        // A selected row the update disabled leaves the selection.
-        let pruned = self.prune_disabled(source);
-        // Every built row again: the ones whose content differs are sent.
-        let built: Vec<u32> = self.held();
-        self.refresh(&built, source, out);
-        self.fill_visible(source, out);
-        let now = (self.selection.ranges().to_vec(), self.selection.lead());
-        if reset || pruned || before != now {
-            self.push_selection(out);
-        }
-        self.sync_activates(source, out);
-        reset || pruned || original != now
+        reset
     }
 
     /// Take the selected rows that are disabled now out of the selection.
@@ -492,67 +506,91 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
         pruned
     }
 
-    /// A store's splice, move or reset of its keys (`RowStore`).
-    pub fn store_edit(
+    /// A batch of a store's edits (`RowStore`), in the order they were
+    /// made. The keys of each edit are those it saw, so the batch replays
+    /// edit by edit; no row is read until the last, and then against the
+    /// final rows: the changed rows that are built, the rows now in view,
+    /// the selection and `TableActivates`.
+    ///
+    /// Returns whether the selection changed.
+    pub fn store_edits(
         &mut self,
-        edit: StoreKeys<K>,
+        edits: Vec<StoreKeys<K>>,
         anchor: impl Fn(&RowEdit) -> AnchorRule,
         source: &dyn RowSource,
         out: &mut Vec<Out>,
     ) -> bool {
         let before = (self.selection.ranges().to_vec(), self.selection.lead());
-        match edit {
-            StoreKeys::Splice { at, removed, keys } => {
-                let gone: Vec<RowId> = (at..at + removed)
-                    .filter_map(|i| self.keys.id(i))
-                    .filter(|id| self.held.contains_key(id))
-                    .collect();
-                self.end_rows(&gone, out);
-                let edit = self.keys.splice(at, removed, keys);
-                self.selection.apply_edit(&edit);
-                let anchor = anchor(&edit);
-                self.record(edit, anchor, out);
-            }
-            StoreKeys::Move { from, count, to } => {
-                let edit = self.keys.move_rows(from, count, to);
-                self.selection.apply_edit(&edit);
-                let anchor = anchor(&edit);
-                self.record(edit, anchor, out);
-            }
-            StoreKeys::All(keys) => {
-                return self.set_keys(keys, anchor, source, out);
+        // The selection's ids before the first reset, selected again after.
+        let mut reselect: Option<(Vec<RowId>, Option<RowId>)> = None;
+        let mut changed: Vec<RowId> = Vec::new();
+        let mut rebuild_all = false;
+        for edit in edits {
+            match edit {
+                StoreKeys::Splice { at, removed, keys } => {
+                    let gone: Vec<RowId> = (at..at + removed)
+                        .filter_map(|i| self.keys.id(i))
+                        .filter(|id| self.held.contains_key(id))
+                        .collect();
+                    self.end_rows(&gone, out);
+                    let edit = self.keys.splice(at, removed, keys);
+                    self.selection.apply_edit(&edit);
+                    let anchor = anchor(&edit);
+                    self.record(edit, anchor, out);
+                }
+                StoreKeys::Move { from, count, to } => {
+                    let edit = self.keys.move_rows(from, count, to);
+                    self.selection.apply_edit(&edit);
+                    let anchor = anchor(&edit);
+                    self.record(edit, anchor, out);
+                }
+                StoreKeys::Changed(index) => {
+                    self.forget_info_of(index);
+                    if let Some(id) = self.keys.id(index) {
+                        changed.push(id);
+                    }
+                }
+                StoreKeys::All(keys) => {
+                    let selected = self.selected_ids();
+                    if self.diff_keys(keys, &anchor, out) && reselect.is_none() {
+                        reselect = Some(selected);
+                    }
+                    self.forget_info();
+                    rebuild_all = true;
+                }
             }
         }
-        self.fill_visible(source, out);
-        let changed = before != (self.selection.ranges().to_vec(), self.selection.lead());
-        if changed {
-            self.push_selection(out);
+        let was_reset = reselect.is_some();
+        if let Some((ids, lead)) = reselect {
+            self.reselect(&ids, lead, source);
         }
-        self.sync_activates(source, out);
-        changed
-    }
-
-    /// Row `index` has new content with the same key: one `PutRows` with
-    /// that row if it is built, else nothing.
-    ///
-    /// Returns whether the selection changed: a selected row the change
-    /// disabled leaves it.
-    pub fn changed(&mut self, index: u32, source: &dyn RowSource, out: &mut Vec<Out>) -> bool {
-        self.forget_info_of(index);
-        let Some(id) = self.keys.id(index) else {
-            return false;
+        // A selected row the batch disabled leaves the selection.
+        let disabled = rebuild_all
+            || changed.iter().any(|id| {
+                self.keys
+                    .position(*id)
+                    .is_some_and(|i| self.selection.contains(i) && !self.is_enabled(i, source))
+            });
+        if disabled {
+            self.prune_disabled(source);
+        }
+        let rebuild: Vec<u32> = if rebuild_all {
+            self.held()
+        } else {
+            changed
+                .iter()
+                .filter_map(|id| self.held.get(id).copied())
+                .collect()
         };
-        if self.held.contains_key(&id) {
-            self.refresh(&[index], source, out);
-        }
-        let pruned = self.selection.contains(index)
-            && !self.is_enabled(index, source)
-            && self.prune_disabled(source);
-        if pruned {
+        self.refresh(&rebuild, source, out);
+        self.fill_visible(source, out);
+        let now = (self.selection.ranges().to_vec(), self.selection.lead());
+        let selection_changed = before != now;
+        if selection_changed || was_reset {
             self.push_selection(out);
         }
         self.sync_activates(source, out);
-        pruned
+        selection_changed
     }
 
     /// Rebuild `rows` (built rows) and send those whose content differs.
@@ -1256,7 +1294,17 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
 
 /// A store's edit of the keys, for [`RowsCore::store_edit`].
 pub enum StoreKeys<K> {
-    Splice { at: u32, removed: u32, keys: Vec<K> },
-    Move { from: u32, count: u32, to: u32 },
+    Splice {
+        at: u32,
+        removed: u32,
+        keys: Vec<K>,
+    },
+    Move {
+        from: u32,
+        count: u32,
+        to: u32,
+    },
+    /// The row at this index (then) has new content and the same key.
+    Changed(u32),
     All(Vec<K>),
 }

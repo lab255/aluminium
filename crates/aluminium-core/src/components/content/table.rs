@@ -669,7 +669,7 @@ struct Native<T: 'static, K: 'static> {
     /// The closure's items as last read, in their order.
     items: RefCell<Rc<Vec<T>>>,
     store: Option<RowStore<T>>,
-    inbox: Option<crate::rows::store::Inbox>,
+    inbox: Option<Rc<crate::rows::store::Inbox<T, K>>>,
     key: Rc<dyn Fn(&T) -> K>,
     content: ContentFn<T>,
     hosted: Option<HostedFn<T>>,
@@ -946,7 +946,7 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
             } else if let Some(store) = &self.store {
                 self.count.set(store.len());
                 if let Some(inbox) = &self.inbox {
-                    inbox.borrow_mut().clear();
+                    inbox.clear();
                 }
                 *self.pending.borrow_mut() =
                     Some(store.with(|items| items.iter().map(|t| (self.key)(t)).collect()));
@@ -976,59 +976,39 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
     /// Drain the store's edits into the rows core.
     fn store_edits(self: &Rc<Self>, out: &mut Vec<Out>) -> bool {
         use crate::rows::core::StoreKeys;
-        use crate::rows::store::StoreEdit;
-        let (Some(store), Some(inbox)) = (&self.store, &self.inbox) else {
+        use crate::rows::store::KeyedEdit;
+        let Some(inbox) = &self.inbox else {
             return false;
         };
-        let edits: Vec<StoreEdit> = inbox.borrow_mut().drain(..).collect();
-        let mut changed = false;
-        for edit in edits {
-            let lead = self.lead_id();
-            let rule = |e: &RowEdit| self.anchor_rule(e, lead);
-            let mut core = self.core.borrow_mut();
-            match edit {
-                StoreEdit::Splice {
-                    at,
-                    removed,
-                    inserted,
-                } => {
-                    let keys = store.with(|items| {
-                        items[at..at + inserted]
-                            .iter()
-                            .map(|t| (self.key)(t))
-                            .collect()
-                    });
-                    changed |= core.store_edit(
-                        StoreKeys::Splice {
-                            at: at as u32,
-                            removed: removed as u32,
-                            keys,
-                        },
-                        rule,
-                        &**self,
-                        out,
-                    );
-                }
-                StoreEdit::Move { from, count, to } => {
-                    changed |= core.store_edit(
-                        StoreKeys::Move {
-                            from: from as u32,
-                            count: count as u32,
-                            to: to as u32,
-                        },
-                        |_| crate::protocol::AnchorRule::KeepTop,
-                        &**self,
-                        out,
-                    );
-                }
-                StoreEdit::Changed(index) => changed |= core.changed(index as u32, &**self, out),
-                StoreEdit::All => {
-                    let keys = store.with(|items| items.iter().map(|t| (self.key)(t)).collect());
-                    changed |= core.store_edit(StoreKeys::All(keys), rule, &**self, out);
-                }
-            }
+        let edits: Vec<StoreKeys<K>> = inbox
+            .drain()
+            .into_iter()
+            .map(|edit| match edit {
+                KeyedEdit::Splice { at, removed, keys } => StoreKeys::Splice {
+                    at: at as u32,
+                    removed: removed as u32,
+                    keys,
+                },
+                KeyedEdit::Move { from, count, to } => StoreKeys::Move {
+                    from: from as u32,
+                    count: count as u32,
+                    to: to as u32,
+                },
+                KeyedEdit::Changed(index) => StoreKeys::Changed(index as u32),
+                KeyedEdit::All(keys) => StoreKeys::All(keys),
+            })
+            .collect();
+        if edits.is_empty() {
+            return false;
         }
-        changed
+        let lead = self.lead_id();
+        let rule = |e: &RowEdit| match e {
+            // A moved block keeps the rows on screen where they are.
+            RowEdit::Move { .. } => crate::protocol::AnchorRule::KeepTop,
+            _ => self.anchor_rule(e, lead),
+        };
+        let mut core = self.core.borrow_mut();
+        core.store_edits(edits, rule, &**self, out)
     }
 
     /// The app's selection signal changed: select its keys.
@@ -1313,7 +1293,7 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
         Items::Store(s) => Some(s.clone()),
         Items::Closure(_) => None,
     };
-    let inbox = store.as_ref().map(RowStore::subscribe);
+    let inbox = store.as_ref().map(|s| s.subscribe(key.clone()));
     let handle = FocusHandle::new();
     let native = Rc::new(Native {
         core: RefCell::new(core),
