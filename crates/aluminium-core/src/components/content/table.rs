@@ -658,14 +658,17 @@ pub(crate) type HostedFn<T> = Rc<dyn Fn(&T) -> Vec<(ColumnId, ViewFn)>>;
 pub(crate) type ContentFn<T> = Rc<dyn Fn(&T, &RowMetrics) -> RowContent>;
 /// Told of a column resized or moved.
 pub(crate) type ColumnsFn = Rc<dyn Fn(&Event)>;
-/// Puts the items in the rows' order.
-pub(crate) type OrderFn<T> = Rc<dyn Fn(&mut Vec<T>)>;
+/// The rows' order: the items' indexes in the order the rows show them,
+/// or `None` for the items' own order. Tracked (the sort signal).
+pub(crate) type OrderFn<T> = Rc<dyn Fn(&[T]) -> Option<Vec<usize>>>;
 type RowPred<T> = Rc<dyn Fn(&T) -> bool>;
 type RowText<T> = Rc<dyn Fn(&T) -> String>;
 pub(crate) type ViewFn = Rc<dyn Fn() -> View>;
 
 struct Native<T: 'static, K: 'static> {
     core: RefCell<RowsCore<K>>,
+    /// A sorted store's rows in the order shown, as store indexes.
+    store_order: RefCell<Option<Vec<usize>>>,
     /// The closure's items as last read, in their order.
     items: RefCell<Rc<Vec<T>>>,
     store: Option<RowStore<T>>,
@@ -715,7 +718,13 @@ struct Native<T: 'static, K: 'static> {
 impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
     fn with_item<R>(&self, index: u32, f: impl FnOnce(&T) -> R) -> Option<R> {
         match &self.store {
-            Some(store) => store.with_row(index as usize, f),
+            Some(store) => {
+                let at = match &*self.store_order.borrow() {
+                    Some(order) => *order.get(index as usize)?,
+                    None => index as usize,
+                };
+                store.with_row(at, f)
+            }
             None => self.items.borrow().get(index as usize).map(f),
         }
     }
@@ -918,21 +927,46 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
         }
     }
 
-    /// Read the items again (tracked by the caller's effect).
-    fn read_keys(&self, items: &Items<T>, order: &Option<OrderFn<T>>) -> Vec<K> {
+    /// Read the items again (tracked by the caller's effect): their keys
+    /// in the rows' order, or `None` for a store that is not sorted (its
+    /// edits say what changed, without a key of every row). `first` reads
+    /// a store's keys too.
+    fn read_keys(
+        &self,
+        items: &Items<T>,
+        order: &Option<OrderFn<T>>,
+        first: bool,
+    ) -> Option<Vec<K>> {
         match items {
             Items::Closure(f) => {
                 let mut items = f();
-                if let Some(order) = order {
-                    order(&mut items);
+                if let Some(perm) = order.as_ref().and_then(|o| o(&items)) {
+                    let mut slots: Vec<Option<T>> = items.into_iter().map(Some).collect();
+                    items = perm
+                        .into_iter()
+                        .filter_map(|i| slots.get_mut(i).and_then(Option::take))
+                        .collect();
                 }
                 let keys = items.iter().map(|t| (self.key)(t)).collect();
                 *self.items.borrow_mut() = Rc::new(items);
-                keys
+                Some(keys)
             }
             Items::Store(store) => {
                 store.track();
-                store.with(|items| items.iter().map(|t| (self.key)(t)).collect())
+                store.with(|rows| {
+                    let perm = order.as_ref().and_then(|o| o(rows));
+                    let was_sorted = self.store_order.borrow().is_some();
+                    let keys = match &perm {
+                        Some(perm) => Some(perm.iter().map(|i| (self.key)(&rows[*i])).collect()),
+                        // Back in the store's order: every key, once.
+                        None if first || was_sorted => {
+                            Some(rows.iter().map(|t| (self.key)(t)).collect())
+                        }
+                        None => None,
+                    };
+                    *self.store_order.borrow_mut() = perm;
+                    keys
+                })
             }
         }
     }
@@ -957,6 +991,10 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
         let mut out = Vec::new();
         let changed = match keys {
             Some(keys) => {
+                // Read whole: the store's edits are in them.
+                if let Some(inbox) = &self.inbox {
+                    inbox.clear();
+                }
                 let lead = self.lead_id();
                 let mut core = self.core.borrow_mut();
                 core.set_keys(keys, |e| self.anchor_rule(e, lead), &**self, &mut out)
@@ -1299,6 +1337,7 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
     let native = Rc::new(Native {
         core: RefCell::new(core),
         items: RefCell::new(Rc::new(Vec::new())),
+        store_order: RefCell::new(None),
         store,
         inbox,
         key,
@@ -1342,12 +1381,8 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
         let native = native.clone();
         let first = StdCell::new(true);
         effect(move || {
-            let keys = native.read_keys(&items, &order);
-            let first = first.replace(false);
-            untrack(|| match (&native.store, first) {
-                (Some(_), false) => native.items_changed(None),
-                _ => native.items_changed(Some(keys)),
-            });
+            let keys = native.read_keys(&items, &order, first.replace(false));
+            untrack(|| native.items_changed(keys));
         });
     }
     // The app's selection.
@@ -2276,21 +2311,8 @@ fn native_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>) 
                 .iter()
                 .map(|c| (c.id.clone(), c.sort_by.clone()))
                 .collect();
-            Some(Rc::new(move |items: &mut Vec<T>| {
-                let Some(order) = sort.get() else {
-                    return;
-                };
-                let Some(Some(cmp)) = compares
-                    .iter()
-                    .find(|(id, _)| *id == order.column)
-                    .map(|(_, c)| c.clone())
-                else {
-                    return;
-                };
-                match order.direction {
-                    SortDirection::Descending => items.sort_by(|a, b| cmp(b, a)),
-                    _ => items.sort_by(|a, b| cmp(a, b)),
-                }
+            Some(Rc::new(move |items: &[T]| {
+                sort_permutation(items, sort.get().as_ref(), &compares)
             }))
         }
     };
@@ -2516,17 +2538,13 @@ fn fallback_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>
     };
     let read: Rc<dyn Fn() -> Vec<FallbackRow<K>>> = match items {
         Items::Closure(f) => Rc::new(move || {
-            let mut items = f();
-            if sort_mode == SortMode::Builtin {
-                sort_items(&mut items, sort.get().as_ref(), &compares);
-            }
-            items.iter().map(&to_row).collect()
+            let items = f();
+            in_order(&items, sort_mode, sort, &compares, &to_row)
         }),
-        // A store is shown in its own order: the fallback builds every row
-        // anyway.
+        // The fallback builds every row anyway: a store is read whole.
         Items::Store(s) => Rc::new(move || {
             s.track();
-            s.with(|rows| rows.iter().map(&to_row).collect())
+            s.with(|rows| in_order(rows, sort_mode, sort, &compares, &to_row))
         }),
     };
     let rest_widths: Vec<f32> = widths.iter().skip(1).map(|w| w.1).collect();
@@ -2615,24 +2633,41 @@ fn fallback_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>
 
 /// Order `items` by `order`'s column's comparison: stable, so ties keep
 /// their order.
-fn sort_items<T>(
-    items: &mut [T],
+/// The indexes of `items` in `order` by its column's comparator, stable;
+/// `None` when nothing sorts (no order, or a column without one).
+fn sort_permutation<T>(
+    items: &[T],
     order: Option<&SortOrder>,
     compares: &[(String, Option<Compare<T>>)],
-) {
-    let Some(order) = order else {
-        return;
-    };
-    let Some(Some(cmp)) = compares
+) -> Option<Vec<usize>> {
+    let order = order?;
+    let cmp = compares
         .iter()
         .find(|(id, _)| *id == order.column)
-        .map(|(_, c)| c.clone())
-    else {
-        return;
-    };
+        .and_then(|(_, c)| c.clone())?;
+    let mut perm: Vec<usize> = (0..items.len()).collect();
     match order.direction {
-        SortDirection::Descending => items.sort_by(|a, b| cmp(b, a)),
-        _ => items.sort_by(|a, b| cmp(a, b)),
+        SortDirection::Descending => perm.sort_by(|a, b| cmp(&items[*b], &items[*a])),
+        _ => perm.sort_by(|a, b| cmp(&items[*a], &items[*b])),
+    }
+    Some(perm)
+}
+
+/// The fallback's rows of `items`, sorted by a built-in sort.
+fn in_order<T, R>(
+    items: &[T],
+    sort_mode: SortMode,
+    sort: Signal<Option<SortOrder>>,
+    compares: &[(String, Option<Compare<T>>)],
+    to_row: &dyn Fn(&T) -> R,
+) -> Vec<R> {
+    let perm = match sort_mode {
+        SortMode::Builtin => sort_permutation(items, sort.get().as_ref(), compares),
+        SortMode::App => None,
+    };
+    match perm {
+        Some(perm) => perm.iter().map(|i| to_row(&items[*i])).collect(),
+        None => items.iter().map(to_row).collect(),
     }
 }
 

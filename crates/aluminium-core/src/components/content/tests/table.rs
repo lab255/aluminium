@@ -1902,3 +1902,51 @@ fn a_store_splice_that_keeps_a_key_keeps_its_row_id_and_selection() {
     assert_eq!(selection.get(), [2]);
     assert!(ui.table(table).selection.iter().any(|r| r.contains(3)));
 }
+
+/// A table of a store sorts by its columns as one of a closure does: the
+/// native table, and the composed one without `tables`.
+#[test]
+fn a_store_table_sorts_natively_and_composed() {
+    use crate::components::content::SortOrder;
+    let sorted = |store: &RowStore<Vm>, sort: Signal<Option<SortOrder>>| {
+        Table::from_store(store, |vm: &Vm| vm.id)
+            .label("Machines")
+            .sort(sort)
+            .column(
+                TableColumn::new("name", "Name", |vm: &Vm| Cell::text(vm.name.clone()))
+                    .sort_by(|a: &Vm, b: &Vm| a.id.cmp(&b.id)),
+            )
+    };
+    // Native: a header click sorts, and edits keep the order.
+    let store = RowStore::new(vms(3));
+    let sort = signal(None);
+    let s = store.clone();
+    let mut ui = run(macos(), 480.0, 400.0, move || sorted(&s, sort).into());
+    let table = the_table(&ui);
+    ui.click_table_header(table, ColumnId(1));
+    ui.click_table_header(table, ColumnId(1));
+    assert_eq!(names(&ui, table, 3), ["vm 2", "vm 1", "vm 0"]);
+    store.push(Vm {
+        id: 9,
+        name: "vm 9".into(),
+        cpu: 0,
+    });
+    store.update(0, |vm| vm.name = "vm 0*".into());
+    ui.flush();
+    assert_eq!(names(&ui, table, 4), ["vm 9", "vm 2", "vm 1", "vm 0*"]);
+    // Unsorted again: the store's own order.
+    sort.set(None);
+    ui.flush();
+    assert_eq!(names(&ui, table, 4), ["vm 0*", "vm 1", "vm 2", "vm 9"]);
+    // Composed: the rows in the sort's order.
+    let store = RowStore::new(vms(3));
+    let sort = signal(Some(SortOrder::descending("name")));
+    let s = store.clone();
+    let ui = without_tables(
+        App::new()
+            .window(Window::new("t", move || sorted(&s, sort).into()))
+            .theme(macos()),
+    );
+    let y = |title: &str| ui.absolute_frame(list::row_widget(&ui, title)).y;
+    assert!(y("vm 2") < y("vm 1") && y("vm 1") < y("vm 0"));
+}
