@@ -1224,3 +1224,151 @@ fn shift_click_extends_from_the_anchor_not_from_the_last_click() {
     );
     assert_eq!(picked.get(), vec![3, 4, 5]);
 }
+
+// ---------------------------------------------------------------------------
+// Hosted cells: cell roots
+
+use crate::view::{Button, TextInput};
+
+/// A table whose second column hosts a button titled after the row.
+fn hosted_table(items: Signal<Vec<Vm>>) -> Table<Vm, u32> {
+    Table::new(move || items.get(), |vm: &Vm| vm.id)
+        .column(TableColumn::new("name", "Name", |vm: &Vm| {
+            Cell::text(vm.name.clone())
+        }))
+        .column(TableColumn::new("act", "Action", |vm: &Vm| {
+            let title = format!("Stop {}", vm.id);
+            Cell::view(move || Button::new(title.clone()))
+        }))
+}
+
+fn buttons(ui: &HeadlessUi) -> Vec<WidgetId> {
+    let mut ids: Vec<WidgetId> = ui
+        .widgets
+        .iter()
+        .filter(|(_, w)| w.kind == WidgetKind::Button)
+        .map(|(id, _)| *id)
+        .collect();
+    ids.sort();
+    ids
+}
+
+#[test]
+fn a_cell_root_lays_out_at_its_cells_box_and_follows_the_row_and_column() {
+    let items = signal(vms(5));
+    let layout = signal(TableLayout::default());
+    let mut ui = run(macos(), 480.0, 400.0, move || {
+        hosted_table(items).layout(layout).into()
+    });
+    let table = the_table(&ui);
+    let button = ui.find_by_text("Stop 2").expect("row 2's button");
+    let (frame, inside) = ui.host_placement(button).unwrap();
+    assert!(inside);
+    let t = ui.table(table);
+    let model = t.model.clone().unwrap();
+    // In row 2's cell of the second column, within its box.
+    let x = model.columns[0].width;
+    let (top, height) = (t.top_of(2) - t.offset(), t.height_of(2));
+    assert!(
+        frame.x >= x - 0.5 && frame.x + frame.width <= x + model.columns[1].width + 0.5,
+        "{frame:?} in column at {x}"
+    );
+    assert!(
+        frame.y >= top as f32 - 0.5 && frame.y + frame.height <= top as f32 + height + 0.5,
+        "{frame:?} in row at {top}, {height} tall"
+    );
+    // The row is at least the button's height.
+    assert!(height >= frame.height);
+    // The column narrows: the cell root follows.
+    ui.deliver(Event::ColumnResized {
+        id: table,
+        column: ColumnId(1),
+        width: 60.0,
+    });
+    ui.flush();
+    let (moved, _) = ui.host_placement(button).unwrap();
+    assert!((moved.x - 60.0).abs() < 0.5, "{moved:?}");
+    // The cell's box is the column's width: the second column widens.
+    ui.deliver(Event::ColumnResized {
+        id: table,
+        column: ColumnId(2),
+        width: 222.0,
+    });
+    ui.flush();
+    let hosted = ui.table(table).row(2).unwrap().cells[1].hosted.unwrap();
+    assert_eq!(hosted.width, 222.0);
+    assert!(hosted.height >= frame.height);
+}
+
+#[test]
+fn a_cell_root_goes_with_its_row_and_its_table_and_leaves_nothing() {
+    let items = signal(vms(1_000));
+    let shown = signal(true);
+    let mut ui = run(macos(), 480.0, 400.0, move || {
+        crate::view::Dyn::new(move || match shown.get() {
+            true => hosted_table(items).into(),
+            false => crate::view::Text::new("gone").into(),
+        })
+        .into()
+    });
+    let table = the_table(&ui);
+    let baseline = ui.widgets.len();
+    let held = || {};
+    let _ = held;
+    // One button a built row.
+    assert_eq!(buttons(&ui).len(), ui.table(table).rows().count());
+    assert!(ui.find_by_text("Stop 0").is_some());
+    ui.scroll_table_to(table, 600);
+    assert!(
+        ui.find_by_text("Stop 0").is_none(),
+        "row 0's content went with it"
+    );
+    assert_eq!(buttons(&ui).len(), ui.table(table).rows().count());
+    ui.scroll_table_to(table, 0);
+    assert!(ui.find_by_text("Stop 0").is_some());
+    assert_eq!(ui.widgets.len(), baseline, "nothing leaked");
+    // The table goes, and every hosted widget with it.
+    shown.set(false);
+    ui.flush();
+    assert!(buttons(&ui).is_empty());
+    assert!(ui.core().tree_cell_roots() == 0);
+}
+
+#[test]
+fn a_focused_hosted_control_keeps_its_row_and_tab_order_is_inside_the_table() {
+    let items = signal(vms(1_000));
+    let mut ui = run(macos(), 480.0, 400.0, move || {
+        crate::view::Column::new()
+            .child(Button::new("Before"))
+            .child(
+                Table::new(move || items.get(), |vm: &Vm| vm.id).column(TableColumn::new(
+                    "note",
+                    "Note",
+                    |vm: &Vm| {
+                        let id = vm.id;
+                        Cell::view(move || TextInput::new().bind(signal(format!("note {id}"))))
+                    },
+                )),
+            )
+            .child(Button::new("After"))
+            .into()
+    });
+    let table = the_table(&ui);
+    let window = ui.window_of(table);
+    // Tab order: Before, the table, its hosted inputs in row order, After.
+    ui.focus(ui.find_by_text("Before").unwrap());
+    ui.tab(window, true);
+    assert_eq!(ui.focused(), Some(table));
+    ui.tab(window, true);
+    let first = ui.focused().unwrap();
+    assert_eq!(ui.widget(first).text, "note 0");
+    // Focused, its row stays built when scrolled far away, with its text.
+    ui.scroll_table_to(table, 800);
+    assert_eq!(ui.focused(), Some(first));
+    assert_eq!(ui.widget(first).text, "note 0");
+    assert!(ui.table(table).row(0).is_some(), "the focused row is kept");
+    // Focus leaves: the row goes at the next scroll.
+    ui.focus(ui.find_by_text("Before").unwrap());
+    ui.scroll_table_to(table, 801);
+    assert!(ui.table(table).row(0).is_none());
+}

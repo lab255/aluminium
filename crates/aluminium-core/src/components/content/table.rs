@@ -430,7 +430,17 @@ impl Cell {
     }
 
     fn table_cell(&self) -> TableCell {
-        table_cell(&self.props)
+        let mut cell = table_cell(&self.props);
+        // Its mount and size are the rows core's to fill in.
+        if self.view.is_some() {
+            cell.hosted = Some(crate::protocol::HostedCell::new(
+                0,
+                0.0,
+                0.0,
+                crate::protocol::HostedPlacement::Fill,
+            ));
+        }
+        cell
     }
 }
 
@@ -676,6 +686,11 @@ struct Native<T: 'static, K: 'static> {
     written: RefCell<Option<Vec<u32>>>,
     /// The hosted cells mounted, by cell.
     cells: RefCell<HashMap<crate::protocol::CellKey, crate::rows::hosted::CellMount>>,
+    /// The scope the table was built in: its cells' scopes go under it,
+    /// so they see what it sees (the theme).
+    scope: Option<crate::reactive::Scope>,
+    /// Each column's width in the model, for its hosted cells.
+    widths: RefCell<HashMap<ColumnId, f32>>,
 }
 
 impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
@@ -698,7 +713,12 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
                 Out::Mutation(m) => batch.push(m),
                 Out::Mount { cell, index } => {
                     self.flush(&mut batch);
-                    self.mount_cell(cell, index);
+                    let mut sized = Vec::new();
+                    self.mount_cell(cell, index, &mut sized);
+                    batch.extend(sized.into_iter().filter_map(|o| match o {
+                        Out::Mutation(m) => Some(m),
+                        _ => None,
+                    }));
                 }
                 Out::Unmount(cell) => {
                     self.flush(&mut batch);
@@ -718,21 +738,65 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
         debug_assert!(sent, "a mounted table's mutations could not be sent");
     }
 
-    fn mount_cell(self: &Rc<Self>, cell: crate::protocol::CellKey, index: u32) {
+    /// Mount `cell`'s content as a cell root, size it, and put its row
+    /// again with that size (`out`).
+    fn mount_cell(self: &Rc<Self>, cell: crate::protocol::CellKey, index: u32, out: &mut Vec<Out>) {
         let Some(hosted) = &self.hosted else {
             return;
         };
-        let views = self.with_item(index, |t| hosted(t)).unwrap_or_default();
+        let views = untrack(|| self.with_item(index, |t| hosted(t))).unwrap_or_default();
         let Some((_, build)) = views.into_iter().find(|(c, _)| *c == cell.column) else {
             return;
         };
-        let me = Rc::downgrade(self);
-        let mount = crate::rows::hosted::mount(cell, build, move |widget, on| {
-            if let Some(me) = me.upgrade() {
-                me.core.borrow_mut().hosted_widget(widget, cell.row, on);
-            }
-        });
-        self.cells.borrow_mut().insert(cell, mount);
+        let Some(root) = self.handle.mount_cell(cell, self.scope, build) else {
+            return;
+        };
+        self.size_cell(cell, &root, out);
+        self.cells.borrow_mut().insert(cell, root);
+    }
+
+    /// Size every mounted cell again: the columns' widths changed.
+    fn resize_cells(&self, out: &mut Vec<Out>) {
+        let cells = self.cells.borrow();
+        for (cell, root) in cells.iter() {
+            self.size_cell(*cell, root, out);
+        }
+    }
+
+    /// Lay `cell`'s content out at its cell's box, and put its row again
+    /// with that size (`out`).
+    fn size_cell(
+        &self,
+        cell: crate::protocol::CellKey,
+        root: &crate::rows::hosted::CellMount,
+        out: &mut Vec<Out>,
+    ) {
+        let slot = self.core.borrow().hosted_slot(cell);
+        if let Some((placement, row_height)) = slot {
+            let width = self
+                .widths
+                .borrow()
+                .get(&cell.column)
+                .copied()
+                .unwrap_or(0.0);
+            // A taller view grows its row where the height is automatic.
+            let grows = self.metrics.get().mode == RowHeight::Automatic;
+            let (size, needs) = match placement {
+                // Its own size, no wider than the column.
+                crate::protocol::HostedPlacement::Trailing => {
+                    let (w, h) = root.measure(None);
+                    ((w.min(width), h), h)
+                }
+                // The column's width and the row's height.
+                _ => {
+                    let (_, h) = root.measure(Some(width));
+                    ((width, h.max(row_height)), h)
+                }
+            };
+            let grow = grows.then_some(needs);
+            root.resize(size);
+            self.core.borrow_mut().cell_sized(cell, size, grow, out);
+        }
     }
 
     fn unmount_cell(&self, cell: crate::protocol::CellKey) {
@@ -1015,6 +1079,18 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
         if matches!(event, Event::TableTypeSelect { .. }) && !self.type_select {
             return;
         }
+        // A widget in a hosted cell: the core learns its row.
+        let hosted = match &event {
+            Event::FocusChanged { id, .. }
+            | Event::TextEdited(crate::protocol::TextEdit { id, .. })
+            | Event::Pointer(crate::protocol::PointerEvent { id, .. }) => Some(*id),
+            _ => None,
+        };
+        if let Some(widget) = hosted.filter(|id| Some(*id) != self.table()) {
+            if let Some(cell) = self.handle.cell_of_widget(widget) {
+                self.core.borrow_mut().hosted_widget(widget, cell.row, true);
+            }
+        }
         let mut out = Vec::new();
         let fx = self.core.borrow_mut().event(&event, &**self, &mut out);
         self.apply(out);
@@ -1101,7 +1177,7 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> crate::runtime::MountObserver f
                 drop(cells);
                 // Each mount's own drop parks what it holds.
                 for (_, mount) in gone {
-                    mount.forget();
+                    mount.abandon();
                 }
             }
         }
@@ -1200,6 +1276,8 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
         count: signal(0),
         written: RefCell::new(None),
         cells: RefCell::new(HashMap::new()),
+        scope: crate::reactive::current_scope(),
+        widths: RefCell::new(HashMap::new()),
     });
     if let Some(h) = &rows_handle {
         let target: Rc<dyn HandleTarget<K>> = native.clone();
@@ -1239,6 +1317,8 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
     // height.
     let first_model = untrack(|| model());
     let column_ids = |m: &TableModel| m.columns.iter().map(|c| c.id).collect::<Vec<_>>();
+    let column_widths = |m: &TableModel| m.columns.iter().map(|c| (c.id, c.width)).collect();
+    *native.widths.borrow_mut() = column_widths(&first_model);
     native
         .core
         .borrow_mut()
@@ -1258,6 +1338,7 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
                 if *last.borrow() != now {
                     *last.borrow_mut() = now.clone();
                     let columns = column_ids(&now);
+                    *native.widths.borrow_mut() = column_widths(&now);
                     native.handle.emit_all(vec![Mutation::SetProp {
                         id,
                         prop: Prop::TableModel(Box::new(now)),
@@ -1268,6 +1349,8 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
                         .core
                         .borrow_mut()
                         .set_columns(columns, &*native, &mut out);
+                    // Hosted cells take their columns' new widths.
+                    native.resize_cells(&mut out);
                     native.apply(out);
                 }
                 if native.metrics.get() != m {
