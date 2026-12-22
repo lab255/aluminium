@@ -620,6 +620,15 @@ pub fn scenarios() -> Vec<Scenario> {
         date_limits(),
         date_calendar_choose(),
         date_optional(),
+        // W6-D: the cell grid (WAVE6.md §6.9).
+        cells_type(),
+        cells_keys(),
+        cells_compose(),
+        cells_select_copy(),
+        cells_scroll_history(),
+        cells_resize(),
+        cells_paste(),
+        cells_focus_escape(),
     ]
     .into_iter()
     .chain(
@@ -3260,6 +3269,353 @@ fn date_optional() -> Scenario {
     .expect_shown("due 2024-10-16")
     .pointer_click(Locator::test_id("due.clear"))
     .expect_shown("never")
+}
+
+// ---------------------------------------------------------------------------
+// W6-D: the cell grid (WAVE6.md §6.4, §6.9)
+
+/// The program behind the cell scenarios' console, as a shell would be: a
+/// `$ ` prompt, what is typed echoed after it, Return a new prompt, a paste
+/// written out. Every input is also listed in the window's `log` text.
+#[derive(Clone)]
+struct StandInShell {
+    handle: aluminium_core::cells::CellGridHandle,
+    /// Where the next character goes.
+    at: Rc<std::cell::Cell<(u16, u16)>>,
+}
+
+impl StandInShell {
+    fn new(handle: &aluminium_core::cells::CellGridHandle) -> Self {
+        let shell = Self {
+            handle: handle.clone(),
+            at: Rc::default(),
+        };
+        shell.write("$ ");
+        shell
+    }
+
+    fn write(&self, text: &str) {
+        let (row, mut column) = self.at.get();
+        self.handle.update(|f| {
+            column = f.put(row, column, text, CellStyle::new()).end();
+            f.cursor(Some(CellCursor::new(row, column)));
+        });
+        self.at.set((row, column));
+    }
+
+    fn new_line(&self) {
+        let (mut row, _) = self.at.get();
+        self.handle.update(|f| {
+            let rows = f.size().rows;
+            if row + 1 < rows {
+                row += 1;
+            } else {
+                f.scroll(0..rows, 1);
+            }
+        });
+        self.at.set((row, 0));
+    }
+
+    fn input(&self, input: CellInput, log: Signal<String>) {
+        let entry = match &input {
+            CellInput::Text(t) => format!("text:{t}"),
+            CellInput::Paste(t) => format!("paste:{t}"),
+            CellInput::Key { key, modifiers } if modifiers.is_empty() => format!("{key:?}"),
+            CellInput::Key { key, modifiers } => format!("{modifiers:?}+{key:?}"),
+            // The focus reports and the pointer are not what these are about.
+            _ => return,
+        };
+        log.update(|l| {
+            l.push(' ');
+            l.push_str(&entry);
+        });
+        match input {
+            CellInput::Text(t) | CellInput::Paste(t) => self.write(&t),
+            CellInput::Key {
+                key: Key::Enter, ..
+            } => {
+                self.new_line();
+                self.write("$ ");
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The cell scenarios' window: a 40 × 6 console (test id `console`) with a
+/// 100-line history and a stand-in shell; a console that passes
+/// Primary-Shift-V on to the window (`passing`); a read-only grid
+/// (`viewer`); a default and a cancel button, a button whose shortcut is
+/// Primary-Shift-V; and texts with what the program got (`log`), the
+/// buttons' presses (`pressed`) and the console's size (`size`).
+fn cells_window(console: impl Fn(CellGrid) -> CellGrid + Clone + 'static) -> App {
+    use aluminium_core::cells::{CellGridHandle, GridSize, History};
+    App::new().window(
+        Window::new("Console", move || {
+            let log = signal(String::from("log"));
+            let pressed = signal(String::new());
+            let size = signal(String::new());
+            let widest = signal(None::<u16>);
+            let grid = |handle: &CellGridHandle, id: &str| {
+                CellGrid::new(handle)
+                    .label(id)
+                    .test_id(id)
+                    .size(GridSize::Fixed {
+                        columns: 40,
+                        rows: 6,
+                    })
+                    .history(History::Lines(100))
+            };
+            let handle = CellGridHandle::new();
+            let shell = StandInShell::new(&handle);
+            let passing = CellGridHandle::new();
+            let passing_shell = StandInShell::new(&passing);
+            let viewer = CellGridHandle::new();
+            viewer.update(|f| {
+                f.put(0, 0, "read only", CellStyle::new());
+            });
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .align(Align::Start)
+                .child(Text::dynamic(move || log.get()).test_id("log"))
+                .child(
+                    Text::dynamic(move || format!("pressed {}", pressed.get())).test_id("pressed"),
+                )
+                .child(Text::dynamic(move || format!("size {}", size.get())).test_id("size"))
+                .child(
+                    console(grid(&handle, "console"))
+                        .on_input(move |i| shell.input(i, log))
+                        .on_resize(move |d| {
+                            // The first size the program hears, then whether
+                            // a later one is narrower.
+                            let first = widest.get().unwrap_or(d.columns);
+                            widest.set(Some(first));
+                            size.set(
+                                if d.columns < first {
+                                    "narrower"
+                                } else {
+                                    "wide"
+                                }
+                                .into(),
+                            );
+                        }),
+                )
+                .child(
+                    grid(&passing, "passing")
+                        .on_input(move |i| passing_shell.input(i, log))
+                        .pass_through([Shortcut::new(
+                            Key::Character('v'),
+                            Modifiers::PRIMARY | Modifiers::SHIFT,
+                        )]),
+                )
+                .child(grid(&viewer, "viewer"))
+                .child(
+                    Row::new()
+                        .gap(8.0)
+                        .child(
+                            Button::new("Cancel")
+                                .role(ButtonRole::Cancel)
+                                .on_click(move || pressed.update(|p| p.push('C'))),
+                        )
+                        .child(
+                            Button::new("OK")
+                                .role(ButtonRole::Default)
+                                .on_click(move || pressed.update(|p| p.push('O'))),
+                        )
+                        .child(
+                            Button::new("Special")
+                                .shortcut(Shortcut::new(
+                                    Key::Character('v'),
+                                    Modifiers::PRIMARY | Modifiers::SHIFT,
+                                ))
+                                .on_click(move || pressed.update(|p| p.push('V'))),
+                        ),
+                )
+                .into()
+        })
+        .size(520.0, 720.0),
+    )
+}
+
+/// The console's rows as `expect_cell_rows` reads them: 40 columns, the
+/// screen's 6 rows and the one below it, blanks as spaces, a wide
+/// character (the CJK of these scenarios) once for its two columns.
+fn console_rows(lines: &[&str]) -> Vec<String> {
+    (0..7)
+        .map(|r| {
+            let line = lines.get(r).copied().unwrap_or("");
+            let width: usize = line
+                .chars()
+                .map(|c| if c as u32 >= 0x2E80 { 2 } else { 1 })
+                .sum();
+            format!("{line}{}", " ".repeat(40 - width))
+        })
+        .collect()
+}
+
+fn expect_console(scenario: Scenario, lines: &[&str]) -> Scenario {
+    let rows = console_rows(lines);
+    let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
+    scenario.expect_cell_rows(Locator::test_id("console"), &rows)
+}
+
+/// A frame for the grid to take the program's output (`WAVE6.md` §6.7: one
+/// patch a frame).
+const FRAME_WAIT: u64 = 50;
+
+/// Typing: what is typed reaches the program once, as text, and what the
+/// program writes back is on screen and in the text a screen reader reads.
+fn cells_type() -> Scenario {
+    let s = Scenario::new("cells-type", || cells_window(|g| g));
+    let s = expect_console(s, &["$"])
+        .focus(Locator::test_id("console"))
+        .type_text(Locator::test_id("console"), "ls")
+        .expect_shown("log text:ls")
+        .wait(FRAME_WAIT);
+    expect_console(s, &["$ ls"])
+        .key(Key::Enter)
+        .expect_shown("log text:ls Enter")
+        .wait(FRAME_WAIT)
+        .expect_cell_text(Locator::test_id("console"), "$ ls\n$")
+}
+
+/// §6.4's table: Return, Escape and Tab are the program's, so no button
+/// fires; a shortcut in `.pass_through` (Primary-Shift-V, which is the
+/// grid's paste on Linux and Windows) goes on to the window; a read-only
+/// grid passes Return and Escape on to the default and cancel buttons.
+/// (Shift-Page Up: `cells-scroll-history`; Ctrl-Tab: `cells-focus-escape`.
+/// Where Primary-Shift-V goes without `.pass_through` depends on the
+/// keyboard's platform, which the reference targets fix at macOS: the
+/// core's tests cover both, `aluminium-core/tests/wave6_grid.rs`.)
+fn cells_keys() -> Scenario {
+    let special = Modifiers::PRIMARY | Modifiers::SHIFT;
+    Scenario::new("cells-keys", || cells_window(|g| g))
+        .focus(Locator::test_id("console"))
+        .key(Key::Enter)
+        .key(Key::Escape)
+        .key(Key::Tab)
+        .expect_shown("log Enter Escape Tab")
+        .expect_shown("pressed ")
+        .focus(Locator::test_id("passing"))
+        .key_with(Key::Character('v'), special)
+        .expect_shown("log Enter Escape Tab")
+        .expect_shown("pressed V")
+        .focus(Locator::test_id("viewer"))
+        .key(Key::Enter)
+        .expect_shown("pressed VO")
+        .key(Key::Escape)
+        .expect_shown("pressed VOC")
+}
+
+/// The input method: marked text reaches the program only when committed,
+/// once; a cancelled composition reaches it not at all.
+fn cells_compose() -> Scenario {
+    let s = Scenario::new("cells-compose", || cells_window(|g| g))
+        .focus(Locator::test_id("console"))
+        .compose(Locator::test_id("console"), "にほ")
+        .expect_shown("log")
+        .wait(FRAME_WAIT);
+    let s = expect_console(s, &["$"])
+        .commit_composition(Locator::test_id("console"), "日本")
+        .expect_shown("log text:日本")
+        .wait(FRAME_WAIT);
+    expect_console(s, &["$ 日本"])
+        .compose(Locator::test_id("console"), "ご")
+        .cancel_composition(Locator::test_id("console"))
+        .expect_shown("log text:日本")
+}
+
+/// Select All and Copy from the context menu put the grid's text, without
+/// trailing blanks, on the clipboard.
+fn cells_select_copy() -> Scenario {
+    Scenario::new("cells-select-copy", || cells_window(|g| g))
+        .focus(Locator::test_id("console"))
+        .type_text(Locator::test_id("console"), "echo hi")
+        .wait(FRAME_WAIT)
+        .respond_to_next_context_menu(Some(&["Select All"]))
+        .secondary_click(Locator::test_id("console"), 20.0, 10.0)
+        .wait(FRAME_WAIT)
+        .respond_to_next_context_menu(Some(&["Copy"]))
+        .secondary_click(Locator::test_id("console"), 20.0, 10.0)
+        .wait(FRAME_WAIT)
+        .expect_clipboard(Some("$ echo hi"))
+}
+
+/// Output scrolls into the history; Shift-Page Up shows it and Shift-End
+/// comes back, the program hearing neither.
+fn cells_scroll_history() -> Scenario {
+    let mut s = Scenario::new("cells-scroll-history", || cells_window(|g| g))
+        .focus(Locator::test_id("console"));
+    for n in 0..8 {
+        s = s
+            .type_text(Locator::test_id("console"), &format!("{n}"))
+            .key(Key::Enter)
+            .wait(FRAME_WAIT);
+    }
+    let end = ["$ 3", "$ 4", "$ 5", "$ 6", "$ 7", "$"];
+    let s = expect_console(s, &end)
+        .key_with(Key::PageUp, Modifiers::SHIFT)
+        .wait(FRAME_WAIT);
+    // The history holds three lines: a page up stops at the first.
+    let s = expect_console(s, &["$ 0", "$ 1", "$ 2", "$ 3", "$ 4", "$ 5", "$ 6"])
+        .key_with(Key::End, Modifiers::SHIFT)
+        .wait(FRAME_WAIT);
+    expect_console(s, &end).expect_shown(
+        "log text:0 Enter text:1 Enter text:2 Enter text:3 Enter text:4 Enter text:5 Enter \
+         text:6 Enter text:7 Enter",
+    )
+}
+
+/// A grid that fits its space tells the program its size, and again when
+/// the window makes it narrower.
+fn cells_resize() -> Scenario {
+    use aluminium_core::cells::GridSize;
+    Scenario::new("cells-resize", || {
+        cells_window(|g| g.size(GridSize::Fit).height(120.0).width_percent(100.0))
+    })
+    .wait(FRAME_WAIT)
+    .expect(Locator::test_id("size"), Expect::Text("size wide".into()))
+    .resize(300.0, 720.0)
+    .wait(FRAME_WAIT)
+    .expect(
+        Locator::test_id("size"),
+        Expect::Text("size narrower".into()),
+    )
+}
+
+/// Paste from the context menu: the clipboard's text reaches the program
+/// once, as a paste.
+fn cells_paste() -> Scenario {
+    Scenario::new("cells-paste", || cells_window(|g| g))
+        .focus(Locator::test_id("console"))
+        .type_text(Locator::test_id("console"), "abc")
+        .wait(FRAME_WAIT)
+        .respond_to_next_context_menu(Some(&["Select All"]))
+        .secondary_click(Locator::test_id("console"), 20.0, 10.0)
+        .wait(FRAME_WAIT)
+        .respond_to_next_context_menu(Some(&["Copy"]))
+        .secondary_click(Locator::test_id("console"), 20.0, 10.0)
+        .wait(FRAME_WAIT)
+        .respond_to_next_context_menu(Some(&["Paste"]))
+        .secondary_click(Locator::test_id("console"), 20.0, 10.0)
+        .wait(FRAME_WAIT)
+        .expect_shown("log text:abc paste:$ abc")
+}
+
+/// Ctrl-Tab leaves the grid (Tab is the program's), and Ctrl-Shift-Tab
+/// comes back.
+fn cells_focus_escape() -> Scenario {
+    Scenario::new("cells-focus-escape", || cells_window(|g| g))
+        .focus(Locator::test_id("console"))
+        .key(Key::Tab)
+        .expect_focused(Locator::test_id("console"), true)
+        .key_with(Key::Tab, Modifiers::CONTROL)
+        .expect_focused(Locator::test_id("console"), false)
+        .expect_focused(Locator::test_id("passing"), true)
+        .key_with(Key::Tab, Modifiers::CONTROL | Modifiers::SHIFT)
+        .expect_focused(Locator::test_id("console"), true)
+        .expect_shown("log Tab")
 }
 
 #[cfg(test)]

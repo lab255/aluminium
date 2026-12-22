@@ -510,6 +510,9 @@ impl ScenarioTarget for HeadlessTarget {
         refuse_if_disabled(id, w.enabled, action)?;
         match action {
             NativeAction::Click => self.ui.click_id(id),
+            // Typed into a cell grid, through its text system (it holds no
+            // text to replace).
+            NativeAction::SetText(text) if w.kind == K::CellGrid => self.ui.type_cells(id, text),
             NativeAction::SetText(text) => {
                 expect_kind(w, &[K::TextInput, K::SecureInput, K::TextArea], action)?;
                 self.ui.type_text(id, text);
@@ -596,11 +599,33 @@ impl ScenarioTarget for HeadlessTarget {
                 // included: with marked text, it consumes the key and focus
                 // stays put.
                 match tab_direction(*key, *modifiers) {
+                    // A cell grid has the first say on Tab, which is its
+                    // program's unless it moves the focus (WAVE6.md §6.4);
+                    // a Tab it does not take moves the focus as usual.
+                    Some(forward) if !self.composing_in(*window) && self.grid_focused() => {
+                        self.ui.press_key(*window, *key, *modifiers);
+                        if !self.ui.core().key_consumed() {
+                            self.ui.tab(*window, forward);
+                        }
+                    }
                     Some(forward) if !self.composing_in(*window) => self.ui.tab(*window, forward),
                     _ => {
                         self.ui.press_key(*window, *key, *modifiers);
                     }
                 }
+            }
+            // A cell grid's input method (WAVE6.md §6.4): marked text, then
+            // a commit or a cancel.
+            Input::Compose { id, text } if self.is_grid(*id) => {
+                self.ui.compose_cells(*id, text);
+            }
+            Input::CommitComposition { id, text } if self.is_grid(*id) => {
+                self.grid_composing(*id)?;
+                self.ui.commit_cells(*id, text);
+            }
+            Input::CancelComposition { id } if self.is_grid(*id) => {
+                self.grid_composing(*id)?;
+                self.ui.cancel_cells_composition(*id);
             }
             Input::Compose { id, text } => {
                 self.text_input(*id)?;
@@ -913,6 +938,22 @@ impl HeadlessTarget {
         match w.kind {
             WidgetKind::TextInput | WidgetKind::SecureInput | WidgetKind::TextArea => Ok(w),
             kind => Err(format!("IME composition does not apply to a {kind:?}")),
+        }
+    }
+
+    fn grid_focused(&self) -> bool {
+        self.ui.focused().is_some_and(|id| self.is_grid(id))
+    }
+
+    fn is_grid(&self, id: WidgetId) -> bool {
+        self.widget(id)
+            .is_ok_and(|w| w.kind == WidgetKind::CellGrid)
+    }
+
+    fn grid_composing(&self, id: WidgetId) -> Result<(), String> {
+        match self.ui.grid(id).composing {
+            Some(_) => Ok(()),
+            None => Err(format!("no composition in progress on {id}")),
         }
     }
 

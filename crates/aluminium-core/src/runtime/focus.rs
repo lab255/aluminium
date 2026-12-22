@@ -217,6 +217,62 @@ impl FocusHandle {
         Some(placed)
     }
 
+    /// The widget Tab (`forward`) or Shift-Tab moves the focus to from the
+    /// bound one: the next (or previous) focusable, enabled and shown widget
+    /// of its window in document order, which is the native Tab order
+    /// (wrapping round). `None` while unbound, with the core busy, or with
+    /// nothing else to focus.
+    pub(crate) fn neighbour(&self, forward: bool) -> Option<WidgetId> {
+        use crate::tree::store::{LKey, Tree};
+        use crate::view::ElementKind as K;
+        fn collect(tree: &Tree, key: LKey, out: &mut Vec<WidgetId>) {
+            let node = &tree.nodes[key];
+            if node.hidden {
+                return;
+            }
+            let kind_focusable = matches!(
+                node.kind,
+                K::Button
+                    | K::TextInput
+                    | K::SecureInput
+                    | K::TextArea
+                    | K::Checkbox
+                    | K::Switch
+                    | K::Slider
+                    | K::Select
+                    | K::RadioGroup
+                    | K::NumberInput
+                    | K::CellGrid
+            );
+            let focusable = node.explicit_focusable.unwrap_or(kind_focusable)
+                || node
+                    .applied_props
+                    .contains(&crate::protocol::Prop::Focusable(true));
+            let disabled = node
+                .applied_props
+                .contains(&crate::protocol::Prop::Enabled(false));
+            if let (true, false, Some(widget)) = (focusable, disabled, node.widget) {
+                out.push(widget);
+            }
+            for child in &node.children {
+                collect(tree, *child, out);
+            }
+        }
+        let target = self.slot.target.borrow().clone();
+        let (id, core) = target.and_then(|(id, core)| Some((id, core.upgrade()?)))?;
+        let inner = core.try_borrow().ok()?;
+        let tree = &inner.tree;
+        let window = tree.window_of(tree.node_of(id)?)?;
+        let mut order = Vec::new();
+        collect(tree, tree.window(window)?.root, &mut order);
+        if !forward {
+            order.reverse();
+        }
+        let at = order.iter().position(|w| *w == id)?;
+        let next = order[(at + 1) % order.len()];
+        (next != id).then_some(next)
+    }
+
     /// The widget this handle is bound to, if it is mounted.
     pub fn widget(&self) -> Option<WidgetId> {
         self.slot.target.borrow().as_ref().map(|(id, _)| *id)

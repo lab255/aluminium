@@ -58,6 +58,8 @@ pub struct MirrorWidget {
     pub scroll_content: Option<(f32, f32)>,
     /// `Prop::Focusable`, which makes a surface keyboard-focusable.
     pub focusable: bool,
+    /// `Prop::CellInput`: a cell grid takes typed text.
+    pub cell_input: bool,
     /// `Prop::Clickable`.
     pub clickable: bool,
     /// `Prop::AccessibilityIdentifier`.
@@ -103,6 +105,18 @@ pub struct MirrorWidget {
     pub split_panes: Vec<SplitPane>,
 }
 
+/// A cell grid as the mirror holds it, as `HeadlessGrid` does.
+#[derive(Clone, Debug, Default)]
+pub struct MirrorGrid {
+    pub state: aluminium_core::cells::patch::CellGridState,
+    /// A `CellSnapshotRequested` to send: the revision held.
+    snapshot: Option<Option<u64>>,
+    /// Pastes to send, in order.
+    pastes: Vec<String>,
+    /// The input method's marked text, while composing.
+    composing: Option<String>,
+}
+
 impl MirrorWidget {
     /// Whether this widget can take keyboard focus, ignoring visibility:
     /// the same rule as the headless reference.
@@ -118,7 +132,8 @@ impl MirrorWidget {
             | WidgetKind::Select
             | WidgetKind::Switch
             | WidgetKind::RadioGroup
-            | WidgetKind::NumberInput => self.enabled,
+            | WidgetKind::NumberInput
+            | WidgetKind::CellGrid => self.enabled,
             _ => false,
         }
     }
@@ -205,6 +220,8 @@ pub struct Mirror {
     /// The status items shown.
     pub status_items: BTreeMap<StatusItemId, NativeStatusItem>,
     pub clipboard: Option<String>,
+    /// Each cell grid's viewport and what it asks for (`WAVE6.md` §2.4).
+    pub grids: HashMap<WidgetId, MirrorGrid>,
     pub opened_urls: Vec<String>,
     /// The core's decisions, by navigation id.
     pub navigation_decisions: BTreeMap<u64, bool>,
@@ -336,6 +353,7 @@ impl Mirror {
                         hidden: false,
                         scroll_content: None,
                         focusable: false,
+                        cell_input: false,
                         clickable: false,
                         test_id: None,
                         a11y_label: None,
@@ -365,6 +383,9 @@ impl Mirror {
                     };
                     for prop in props {
                         apply_prop(&mut w, prop);
+                    }
+                    if *kind == WidgetKind::CellGrid {
+                        self.grids.insert(*id, MirrorGrid::default());
                     }
                     self.widgets.insert(*id, w);
                     created.push(*id);
@@ -405,6 +426,7 @@ impl Mirror {
                         "contract: Destroy {id} while children {inside:?} still exist"
                     );
                     self.scroll_offsets.borrow_mut().remove(id);
+                    self.grids.remove(id);
                     let gone = self.widgets.remove(id);
                     let gone =
                         gone.unwrap_or_else(|| panic!("contract: Destroy for unknown widget {id}"));
@@ -669,6 +691,29 @@ impl Mirror {
                     }
                 }
                 Mutation::SetClipboardText { text } => self.clipboard = Some(text.clone()),
+                // A cell grid applies each patch with the reference applier;
+                // one it cannot apply asks for a snapshot once.
+                Mutation::UpdateCells { id, patch } => {
+                    let grid = self.grids.get_mut(id).unwrap_or_else(|| {
+                        panic!("contract: UpdateCells for {id}, not a cell grid")
+                    });
+                    use aluminium_core::cells::patch::{PatchError, Received};
+                    match grid.state.receive(patch) {
+                        Ok(Received::Applied) => grid.snapshot = None,
+                        Ok(Received::RequestSnapshot { have }) => grid.snapshot = Some(have),
+                        Ok(Received::Ignored) => {}
+                        Err(PatchError::Invalid(why)) => panic!("contract: cell grid {id}: {why}"),
+                        Err(PatchError::MissingBase { have }) => grid.snapshot = Some(have),
+                    }
+                }
+                Mutation::PasteCells { id } => {
+                    let text = self.clipboard.clone().unwrap_or_default();
+                    self.grids
+                        .get_mut(id)
+                        .unwrap_or_else(|| panic!("contract: PasteCells for {id}, not a cell grid"))
+                        .pastes
+                        .push(text);
+                }
                 Mutation::OpenUrl { url } => {
                     assert!(!url.is_empty(), "contract: OpenUrl without a URL");
                     self.opened_urls.push(url.clone());
@@ -1134,6 +1179,7 @@ fn apply_prop(w: &mut MirrorWidget, prop: &Prop) {
         Prop::Step(s) => w.step = *s,
         Prop::Hidden(h) => w.hidden = *h,
         Prop::Focusable(f) => w.focusable = *f,
+        Prop::CellInput(on) => w.cell_input = *on,
         Prop::Clickable(c) => w.clickable = *c,
         Prop::AccessibilityIdentifier(id) => w.test_id = Some(id.clone()),
         Prop::AccessibilityLabel(label) => w.a11y_label = Some(label.clone()),
@@ -1894,6 +1940,23 @@ impl RecordingTarget {
         for (window, insets) in std::mem::take(&mut self.mirror.inset_reports) {
             self.event(Event::WindowInsetsChanged { window, insets });
         }
+        // A cell grid's requests: a snapshot it lacks, then pastes.
+        let grids: Vec<WidgetId> = self.mirror.grids.keys().copied().collect();
+        for id in grids {
+            while let Some(grid) = self.mirror.grids.get_mut(&id) {
+                let request = if let Some(have) = grid.snapshot.take() {
+                    Event::CellSnapshotRequested { id, have }
+                } else if !grid.pastes.is_empty() {
+                    Event::CellPaste {
+                        id,
+                        text: grid.pastes.remove(0),
+                    }
+                } else {
+                    break;
+                };
+                self.event(request);
+            }
+        }
     }
 
     /// Move focus to `target` (or clear it), as the headless reference
@@ -2130,6 +2193,19 @@ impl RecordingTarget {
                         return;
                     }
                 }
+                // The core decides whose a grid's keys are (WAVE6.md §6.4);
+                // what the text system types is not a key too.
+                WidgetKind::CellGrid => {
+                    let types = matches!(key, Key::Character(_) | Key::Space)
+                        && (plain || modifiers == Modifiers::SHIFT);
+                    if types && self.mirror.widgets[&id].cell_input {
+                        return;
+                    }
+                    self.event(Event::KeyDown { id, key, modifiers });
+                    if self.core.key_consumed() || self.topmost_modal(window) != modal {
+                        return;
+                    }
+                }
                 WidgetKind::Slider | WidgetKind::Select | WidgetKind::RadioGroup
                     if matches!(
                         key,
@@ -2248,6 +2324,13 @@ impl ScenarioTarget for RecordingTarget {
                         })
                     }
                 }
+                // Typed into a cell grid through its text system, as in the
+                // headless reference; a read-only grid takes none.
+                K::CellGrid if w.cell_input => Some(Event::CellText {
+                    id,
+                    text: text.clone(),
+                }),
+                K::CellGrid => None,
                 _ => return wrong_kind(w),
             },
             NativeAction::Submit => match w.kind {
@@ -2340,10 +2423,60 @@ impl ScenarioTarget for RecordingTarget {
                 // The input method has first refusal on every key, Tab
                 // included (see the headless reference).
                 let modifiers = self.platform_modifiers(*modifiers);
+                let grid_focused = self
+                    .mirror
+                    .focused
+                    .is_some_and(|id| self.mirror.grids.contains_key(&id));
                 match tab_direction(*key, modifiers) {
+                    // A cell grid has the first say on Tab (see the headless
+                    // driver).
+                    Some(forward) if !self.composing_in(*window) && grid_focused => {
+                        self.press_key(*window, *key, modifiers);
+                        if !self.core.key_consumed() {
+                            self.tab(*window, forward);
+                        }
+                    }
                     Some(forward) if !self.composing_in(*window) => self.tab(*window, forward),
                     _ => self.press_key(*window, *key, modifiers),
                 }
+            }
+            // A cell grid's input method, as in the headless reference.
+            Input::Compose { id, text } if self.mirror.grids.contains_key(id) => {
+                let w = self.widget(*id)?;
+                if w.cell_input && w.enabled {
+                    self.mirror.grids.get_mut(id).expect("a grid").composing = Some(text.clone());
+                    self.event(Event::CellComposition {
+                        id: *id,
+                        text: text.clone(),
+                        caret: text.chars().count() as u32,
+                    });
+                }
+            }
+            Input::CommitComposition { id, text } if self.mirror.grids.contains_key(id) => {
+                let grid = self.mirror.grids.get_mut(id).expect("a grid");
+                if grid.composing.take().is_none() {
+                    return Err(format!("no composition in progress on {id}"));
+                }
+                self.event(Event::CellText {
+                    id: *id,
+                    text: text.clone(),
+                });
+                self.event(Event::CellComposition {
+                    id: *id,
+                    text: String::new(),
+                    caret: 0,
+                });
+            }
+            Input::CancelComposition { id } if self.mirror.grids.contains_key(id) => {
+                let grid = self.mirror.grids.get_mut(id).expect("a grid");
+                if grid.composing.take().is_none() {
+                    return Err(format!("no composition in progress on {id}"));
+                }
+                self.event(Event::CellComposition {
+                    id: *id,
+                    text: String::new(),
+                    caret: 0,
+                });
             }
             Input::Compose { id, text } => {
                 let w = self.text_input(*id)?;
@@ -2442,6 +2575,30 @@ impl ScenarioTarget for RecordingTarget {
             other => self.chrome_input(other)?,
         }
         self.answer_pending()
+    }
+
+    fn cells(&self, id: WidgetId) -> Result<aluminium_core::inspect::CellsSnapshot, String> {
+        let grid = self
+            .mirror
+            .grids
+            .get(&id)
+            .ok_or_else(|| format!("{id} is not a cell grid"))?;
+        let v = &grid.state.viewport;
+        let mut snapshot = aluminium_core::inspect::CellsSnapshot::default();
+        snapshot.revision = v.revision;
+        snapshot.size = v.size;
+        snapshot.top_line = v.top_line;
+        snapshot.rows = v.rows_text();
+        snapshot.paints = v.rows_paints();
+        snapshot.cursor = v.cursor;
+        snapshot.selection = v.selection.clone();
+        Ok(snapshot)
+    }
+
+    fn cell_text(&self, id: WidgetId) -> Result<String, String> {
+        let rows = self.cells(id)?.rows;
+        let lines: Vec<&str> = rows.iter().map(|l| l.trim_end_matches(' ')).collect();
+        Ok(lines.join("\n").trim_end_matches('\n').to_string())
     }
 
     fn clipboard(&self) -> Result<Option<String>, String> {

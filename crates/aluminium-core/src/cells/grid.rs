@@ -992,10 +992,18 @@ impl GridCore {
             classify(key, modifiers, &cx)
         };
         match action {
-            // The window moves the focus on: a grid never traps it.
-            KeyAction::FocusNext | KeyAction::FocusPrevious | KeyAction::Window => {
-                OwnerReply::default()
+            // Step 2 (§6.4): the grid moves the focus on itself, in the
+            // window's Tab order, since no platform's own traversal takes
+            // Ctrl-Tab from every view (Win32's dialog navigation does
+            // not). With nothing else to focus the key goes on.
+            KeyAction::FocusNext | KeyAction::FocusPrevious => {
+                let forward = action == KeyAction::FocusNext;
+                match self.focus.neighbour(forward) {
+                    Some(id) => OwnerReply::consumed(vec![Mutation::Focus { id }]),
+                    None => OwnerReply::default(),
+                }
             }
+            KeyAction::Window => OwnerReply::default(),
             KeyAction::Copy => {
                 self.copy();
                 // Ctrl-C copies and clears; ⌘C and Ctrl-Shift-C keep it.

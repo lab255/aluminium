@@ -2426,6 +2426,11 @@ impl HeadlessUi {
                 expect(&[K::Button, K::Surface])?;
                 self.click_id(id);
             }
+            // A cell grid's text is what is typed into it (it holds no
+            // text to replace).
+            NativeAction::SetText(text) if self.widgets[&id].kind == K::CellGrid => {
+                self.type_cells(id, text);
+            }
             NativeAction::SetText(text) => {
                 expect(&[K::TextInput, K::SecureInput, K::TextArea])?;
                 self.type_text(id, text);

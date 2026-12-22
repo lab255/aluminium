@@ -28,6 +28,9 @@ pub struct HeadlessGrid {
     pub metrics: Option<CellMetrics>,
     pub input: bool,
     pub option_as_meta: bool,
+    /// The input method's marked text, while composing
+    /// ([`HeadlessUi::compose_cells`]).
+    pub composing: Option<String>,
     /// Every patch received since [`HeadlessUi::log_cell_patches`], for
     /// the counts of `WAVE6.md` §6.7; `None` when not logging.
     pub patches: Option<Vec<CellPatch>>,
@@ -58,15 +61,18 @@ impl HeadlessGrid {
     }
 
     /// Readback for [`crate::inspect::BackendTestDriver::cell_text`]: the
-    /// lines without trailing blanks, joined with `\n`.
+    /// lines without trailing blanks, joined with `\n`, without the blank
+    /// lines at the end (`WAVE6.md` §6.8; the viewport's extra row is not
+    /// on screen).
     pub fn text(&self) -> String {
-        self.state
+        let lines: Vec<String> = self
+            .state
             .viewport
             .rows_text()
             .iter()
             .map(|l| l.trim_end_matches(' ').to_string())
-            .collect::<Vec<_>>()
-            .join("\n")
+            .collect();
+        lines.join("\n").trim_end_matches('\n').to_string()
     }
 }
 
@@ -288,6 +294,58 @@ impl HeadlessUi {
         self.event(Event::CellText {
             id,
             text: text.into(),
+        });
+    }
+
+    /// The input method marks `text` in cell grid `id` (`WAVE6.md` §6.4,
+    /// step 1): the core hears `CellComposition` with the caret at its end;
+    /// the program hears nothing yet. A read-only or disabled grid takes no
+    /// text.
+    pub fn compose_cells(&mut self, id: WidgetId, text: &str) {
+        if !self.grid(id).input || !self.widgets[&id].enabled {
+            return;
+        }
+        self.grids.get_mut(&id).expect("a grid").composing = Some(text.to_string());
+        self.event(Event::CellComposition {
+            id,
+            text: text.into(),
+            caret: text.chars().count() as u32,
+        });
+    }
+
+    /// The input method commits `text` in cell grid `id`: one `CellText`,
+    /// then an empty `CellComposition` (§6.4, "Commit").
+    ///
+    /// # Panics
+    ///
+    /// If nothing is being composed there.
+    pub fn commit_cells(&mut self, id: WidgetId, text: &str) {
+        let grid = self.grids.get_mut(&id).expect("a grid");
+        assert!(grid.composing.take().is_some(), "no composition in {id}");
+        self.event(Event::CellText {
+            id,
+            text: text.into(),
+        });
+        self.end_cells_composition(id);
+    }
+
+    /// The composition in cell grid `id` is cancelled (Escape, or the input
+    /// method): an empty `CellComposition`, and the program gets nothing.
+    ///
+    /// # Panics
+    ///
+    /// If nothing is being composed there.
+    pub fn cancel_cells_composition(&mut self, id: WidgetId) {
+        let grid = self.grids.get_mut(&id).expect("a grid");
+        assert!(grid.composing.take().is_some(), "no composition in {id}");
+        self.end_cells_composition(id);
+    }
+
+    fn end_cells_composition(&mut self, id: WidgetId) {
+        self.event(Event::CellComposition {
+            id,
+            text: String::new(),
+            caret: 0,
         });
     }
 

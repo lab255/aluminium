@@ -739,6 +739,10 @@ fn option_types_characters_unless_it_is_meta() {
     assert!(g.ui.grid(g.id()).option_as_meta);
 }
 
+/// Tab is the program's; Ctrl-Tab and Ctrl-Shift-Tab leave the grid, which
+/// moves the focus itself in the window's Tab order (§6.4 step 2: no
+/// platform's own traversal takes Ctrl-Tab from every view), and so does
+/// Tab with `TabKey::MovesFocus`.
 #[test]
 fn tab_goes_to_the_program_unless_it_moves_focus_and_ctrl_tab_always_leaves() {
     let tab = CellInput::Key {
@@ -747,21 +751,48 @@ fn tab_goes_to_the_program_unless_it_moves_focus_and_ctrl_tab_always_leaves() {
     };
     let mut g = G::new(|grid| grid);
     let id = g.id();
+    let ok = g.ui.find_by_text("OK").expect("the default button");
+    let cancel = g.ui.find_by_text("Cancel").expect("the cancel button");
     g.press(Key::Tab, Modifiers::NONE);
     assert!(g.inputs().contains(&tab));
     assert_eq!(g.ui.focused(), Some(id));
-    // Ctrl-Tab leaves the grid: the program never hears it.
+    // Ctrl-Tab leaves the grid for the next control: the program never
+    // hears it, and the window's own traversal has nothing left to do.
     g.press(Key::Tab, Modifiers::CONTROL);
     assert!(!g
         .inputs()
         .iter()
         .any(|i| matches!(i, CellInput::Key { .. })));
-    assert!(!g.ui.core().key_consumed());
+    assert!(g.ui.core().key_consumed());
+    assert_eq!(g.ui.focused(), Some(ok));
+    // Ctrl-Shift-Tab goes back round, to the last control.
+    g.ui.focus(id);
+    g.press(Key::Tab, Modifiers::CONTROL | Modifiers::SHIFT);
+    assert_eq!(g.ui.focused(), Some(cancel));
 
     let mut g = G::new(|grid| grid.tab_key(TabKey::MovesFocus));
+    let ok = g.ui.find_by_text("OK").expect("the default button");
     g.press(Key::Tab, Modifiers::NONE);
     assert!(!g.inputs().contains(&tab));
-    assert!(!g.ui.core().key_consumed());
+    assert_eq!(g.ui.focused(), Some(ok));
+}
+
+/// With nothing else to focus, Ctrl-Tab goes on to the window.
+#[test]
+fn ctrl_tab_in_a_window_of_one_grid_goes_on() {
+    let handle = CellGridHandle::new();
+    let mut ui = {
+        let handle = handle.clone();
+        HeadlessUi::new(App::new().window(Window::new("t", move || {
+            CellGrid::new(&handle).on_input(|_| {}).into()
+        })))
+    };
+    let id = ui.only(WidgetKind::CellGrid);
+    ui.focus(id);
+    let ctrl = ui.platform_modifiers(Modifiers::CONTROL);
+    ui.press_key(W, Key::Tab, ctrl);
+    assert!(!ui.core().key_consumed());
+    assert_eq!(ui.focused(), Some(id));
 }
 
 #[test]
