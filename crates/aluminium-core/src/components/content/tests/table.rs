@@ -2512,3 +2512,25 @@ fn a_store_update_reads_the_key_of_the_row_it_changed() {
         assert_eq!(ui.table(t).row(3).unwrap().cells[0].text, "changed");
     }
 }
+
+/// Two rows with one key: a warning, once, naming the list.
+#[test]
+fn a_repeated_key_warns_once() {
+    use crate::components::content::take_rows_warnings;
+    let items = signal(vms(5));
+    let _ = take_rows_warnings();
+    let mut ui = run(macos(), 480.0, 400.0, move || {
+        Table::new(move || items.get(), |vm: &Vm| vm.id.min(3))
+            .label("Machines")
+            .column(TableColumn::new("name", "Name", |vm: &Vm| {
+                Cell::text(vm.name.clone())
+            }))
+            .into()
+    });
+    items.update(|v| v.push(v[0].clone()));
+    ui.flush();
+    let warnings = take_rows_warnings();
+    let repeated: Vec<&String> = warnings.iter().filter(|w| w.contains("same key")).collect();
+    assert_eq!(repeated.len(), 1, "{warnings:?}");
+    assert!(repeated[0].contains("\"Machines\""), "{}", repeated[0]);
+}

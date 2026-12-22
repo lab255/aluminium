@@ -294,6 +294,9 @@ struct Parts<K: 'static> {
 impl<K: Eq + Hash + Clone + 'static> List<K> {
     /// A list of the keyed rows `items`: a `Vec<ListItem<K>>`, or a signal
     /// of one.
+    ///
+    /// Keys must be unique: two rows with one key are two rows, but a
+    /// selection by that key picks only one (debug builds warn once).
     pub fn from_items(items: impl Into<Bound<Vec<ListItem<K>>>>) -> Self {
         let mut list = Self::bare(items.into());
         list.adapter = Some(Box::new(|parts: Parts<K>, options| {
@@ -321,7 +324,8 @@ impl<K: Eq + Hash + Clone + 'static> List<K> {
     ///
     /// Without [`build_rows`](List::build_rows) a list builds every row,
     /// which suits up to a few hundred rows; a longer list builds only
-    /// the rows on screen with `.build_rows(BuildRows::Visible)`.
+    /// the rows on screen with `.build_rows(BuildRows::Visible)`. Keys
+    /// must be unique, as for [`List::from_items`].
     pub fn new<T: 'static>(
         items: impl Fn() -> Vec<T> + 'static,
         key: impl Fn(&T) -> K + 'static,
@@ -338,7 +342,8 @@ impl<K: Eq + Hash + Clone + 'static> List<K> {
     }
 
     /// A list of a [`RowStore`]: each edit of the store costs what it
-    /// changed (with `.build_rows(BuildRows::Visible)`).
+    /// changed (with `.build_rows(BuildRows::Visible)`). Keys must be
+    /// unique, as for [`List::from_items`].
     pub fn from_store<T: Clone + 'static>(
         store: &RowStore<T>,
         key: impl Fn(&T) -> K + 'static,

@@ -714,6 +714,10 @@ struct Native<T: 'static, K: 'static> {
     written_keys: RefCell<Option<Vec<K>>>,
     /// The natural height last given the table: its rows' height.
     natural: StdCell<Option<f32>>,
+    /// For the duplicate-key warning (debug builds, once): the list's name,
+    /// and whether it was given.
+    name: String,
+    warned_duplicates: StdCell<bool>,
     /// The hosted cells mounted, by cell.
     cells: RefCell<HashMap<crate::protocol::CellKey, crate::rows::hosted::CellMount>>,
     /// The scope the table was built in: its cells' scopes go under it,
@@ -1052,6 +1056,9 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
     /// The items changed: tell the backend.
     fn items_changed(self: &Rc<Self>, keys: Option<Vec<K>>) {
         *self.key_index.borrow_mut() = None;
+        if let Some(keys) = &keys {
+            self.check_unique(keys);
+        }
         self.measure_uniform();
         if self.table().is_none() {
             if let Some(keys) = keys {
@@ -1091,6 +1098,24 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
         self.publish_visible();
     }
 
+    /// Keys must be unique: a repeated key is a row of its own, which a
+    /// selection by that key cannot tell from the other. Warn once, in
+    /// debug builds, on the keys read whole (not a store's single edits).
+    fn check_unique(&self, keys: &[K]) {
+        if !cfg!(debug_assertions) || self.warned_duplicates.get() {
+            return;
+        }
+        let mut seen = HashSet::with_capacity(keys.len());
+        if keys.iter().any(|k| !seen.insert(k)) {
+            self.warned_duplicates.set(true);
+            warn(format!(
+                "aluminium: {} has two rows with the same key; keys must be unique (each \
+                 such row is a row of its own, and a selection by that key picks only one)",
+                self.name
+            ));
+        }
+    }
+
     /// Drain the store's edits into the rows core.
     fn store_edits(self: &Rc<Self>, out: &mut Vec<Out>) -> bool {
         use crate::rows::core::StoreKeys;
@@ -1113,7 +1138,10 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
                     to: to as u32,
                 },
                 KeyedEdit::Changed(index) => StoreKeys::Changed(index as u32),
-                KeyedEdit::All(keys) => StoreKeys::All(keys),
+                KeyedEdit::All(keys) => {
+                    self.check_unique(&keys);
+                    StoreKeys::All(keys)
+                }
             })
             .collect();
         if edits.is_empty() {
@@ -1558,6 +1586,8 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
         written: RefCell::new(None),
         written_keys: RefCell::new(None),
         natural: StdCell::new(None),
+        name: list_name(&label),
+        warned_duplicates: StdCell::new(false),
         cells: RefCell::new(HashMap::new()),
         scope: crate::reactive::current_scope(),
         row_scopes: RefCell::default(),
@@ -2086,12 +2116,16 @@ pub struct Table<T: 'static, K: 'static> {
 impl<T: 'static, K: Eq + Hash + Clone + 'static> Table<T, K> {
     /// A table of app values `items`, keyed by `key`. Add columns with
     /// [`column`](Self::column).
+    ///
+    /// Keys must be unique: two rows with one key are two rows, but a
+    /// selection by that key picks only one (debug builds warn once).
     pub fn new(items: impl Fn() -> Vec<T> + 'static, key: impl Fn(&T) -> K + 'static) -> Self {
         Self::with_items(Items::Closure(Rc::new(items)), Rc::new(key))
     }
 
     /// A table of a [`RowStore`]: each edit of the store costs what it
-    /// changed, not the length.
+    /// changed, not the length. Keys must be unique, as for
+    /// [`Table::new`].
     pub fn from_store(store: &RowStore<T>, key: impl Fn(&T) -> K + 'static) -> Self {
         Self::with_items(Items::Store(store.clone()), Rc::new(key))
     }
@@ -2296,7 +2330,8 @@ impl<K: Eq + Hash + Clone + 'static> Table<TableItem<K>, K> {
         table
     }
 
-    /// A table of plain data: column props and items (rule 10).
+    /// A table of plain data: column props and items (rule 10). The
+    /// items' keys must be unique, as for [`Table::new`].
     pub fn from_items(
         columns: Vec<TableColumnProps>,
         items: impl Into<super::slot::Bound<Vec<TableItem<K>>>>,
