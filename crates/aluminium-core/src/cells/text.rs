@@ -34,6 +34,11 @@ pub struct TextLine {
     /// wide character or a cluster came before it); `None`: character `i`
     /// is in column `i`.
     columns: Option<Box<[u16]>>,
+    /// The last cluster was drawn two cells wide. The writer's width, not
+    /// one read again from its characters (a variation selector makes
+    /// `❤️` wide though `❤` alone is not); the other clusters' widths are
+    /// where the next one starts.
+    last_wide: bool,
 }
 
 impl TextLine {
@@ -43,6 +48,7 @@ impl TextLine {
         let mut columns: Vec<u16> = Vec::new();
         let mut plain = true;
         let mut spaces: Vec<u16> = Vec::new();
+        let mut last_wide = false;
         for (column, &cell) in line.cells().iter().enumerate() {
             let column = column as u16;
             match line.text_of(cell) {
@@ -53,6 +59,7 @@ impl TextLine {
                         text.push(' ');
                         columns.push(c);
                     }
+                    last_wide = cell.is_wide();
                     match t {
                         TextOf::Char(ch) => {
                             text.push(ch);
@@ -79,6 +86,7 @@ impl TextLine {
             text,
             wrapped: line.wrapped,
             columns: (!plain).then(|| columns.into_boxed_slice()),
+            last_wide,
         }
     }
 
@@ -141,8 +149,8 @@ impl TextLine {
     }
 
     /// The cells the cluster of character `index` takes: 2 for a wide
-    /// one. Read from the next cluster's column, or for the last one from
-    /// its first character (a combining mark after it has no width).
+    /// one. Read from the next cluster's column, or for the last one as
+    /// it was drawn.
     fn width_at(&self, index: usize) -> u16 {
         let lead = self.lead(index);
         if let Some(c) = &self.columns {
@@ -151,12 +159,12 @@ impl TextLine {
                 return (next - col).min(2);
             }
         }
-        let wide = self
-            .text
-            .chars()
-            .nth(lead)
-            .is_some_and(|ch| unicode_width::UnicodeWidthChar::width(ch) == Some(2));
-        if wide {
+        // Without a map only the last cluster can be wide.
+        if self.columns.is_none() && lead + 1 < self.chars() {
+            return 1;
+        }
+        // The last cluster: as the writer drew it.
+        if self.last_wide {
             2
         } else {
             1
@@ -610,6 +618,21 @@ mod tests {
         text.set_view(text.screen_line() - 2);
         // Split at the edge: left out. Whole before it: kept, mark and all.
         assert_eq!(text.visible_text(), "abc\nab界\u{301}");
+    }
+
+    /// A cluster made wide by a variation selector (`❤️`) is cut by the
+    /// width it was drawn at (Astra r4 #2).
+    #[test]
+    fn the_visible_text_clips_a_cluster_by_its_drawn_width() {
+        let mut s = Screen::new(8, 2, 100);
+        s.put(0, 0, "abc❤\u{fe0f}", &CellStyle::new());
+        s.scroll(0, 2, 1);
+        s.put(0, 0, "ab❤\u{fe0f}", &CellStyle::new());
+        s.scroll(0, 2, 1);
+        s.resize(4, 2);
+        let mut text = TextCache::default().publish(&s);
+        text.set_view(text.screen_line() - 2);
+        assert_eq!(text.visible_text(), "abc\nab❤\u{fe0f}");
     }
 
     #[test]

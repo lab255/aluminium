@@ -1967,3 +1967,18 @@ fn a_grid_remounted_in_a_host_with_other_capabilities_shows_its_screen() {
         assert!(shows(&ui, then, "second"), "{case}: a write after it");
     }
 }
+
+/// A cluster is as wide as the writer drew it: `❤️` (a heart and VS16) is
+/// two cells though its first character alone is one. A double click on
+/// its right cell at the end of a line selects it, and a history row the
+/// screen's edge cuts through it does not read it out (Astra r4 #2).
+#[test]
+fn a_cluster_is_as_wide_as_it_was_drawn() {
+    let mut g = G::new(|grid| grid);
+    g.write(|f| {
+        f.put(1, 0, "❤\u{fe0f}", CellStyle::new());
+    });
+    g.drag((1, 1), (1, 1), Modifiers::NONE, 2);
+    assert_eq!(g.handle.selected_text().as_deref(), Some("❤\u{fe0f}"));
+    assert_eq!(g.viewport().selection, [CellSpan::new(1, 0, 2)]);
+}
