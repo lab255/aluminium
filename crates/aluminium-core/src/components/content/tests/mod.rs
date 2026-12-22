@@ -9,6 +9,7 @@ mod list;
 mod literals;
 mod polish;
 mod table;
+mod traces;
 
 use crate::headless::HeadlessUi;
 use crate::protocol::{Rect, WidgetId};
