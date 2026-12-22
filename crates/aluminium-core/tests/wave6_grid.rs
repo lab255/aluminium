@@ -891,6 +891,40 @@ fn a_selection_moves_with_text_a_region_scroll_moves() {
     assert_eq!(g.handle.selected_text(), None);
 }
 
+/// A scroll and a write over the moved selection in one frame: the write
+/// is checked against the selection's own text, not what its new line
+/// numbers held before the scroll (Astra r2 #4).
+#[test]
+fn writing_over_a_selection_a_scroll_moved_in_the_same_frame_clears_it() {
+    for (mode, clicks) in [("word", 2), ("line", 3)] {
+        let mut g = G::new(|grid| grid);
+        g.write(|f| {
+            f.put(0, 0, "status", CellStyle::new());
+            f.put(2, 0, "hello", CellStyle::new());
+        });
+        g.drag((2, 1), (2, 1), Modifiers::NONE, clicks);
+        assert_eq!(g.handle.selected_text().as_deref(), Some("hello"), "{mode}");
+        g.write(|f| {
+            f.scroll(1..5, 1);
+            f.put(1, 4, "X", CellStyle::new());
+        });
+        assert_eq!(g.rows()[1], "hellX", "{mode}");
+        assert_eq!(g.handle.selected_text(), None, "{mode}");
+    }
+    // A write beside the moved word keeps it.
+    let mut g = G::new(|grid| grid);
+    g.write(|f| {
+        f.put(1, 0, "abcdefghij", CellStyle::new());
+        f.put(2, 0, "hello", CellStyle::new());
+    });
+    g.drag((2, 1), (2, 1), Modifiers::NONE, 2);
+    g.write(|f| {
+        f.scroll(1..5, 1);
+        f.put(1, 8, "X", CellStyle::new());
+    });
+    assert_eq!(g.handle.selected_text().as_deref(), Some("hello"));
+}
+
 /// Text a scroll only moved is not new: it is not read out again.
 #[test]
 fn scrolled_text_is_not_announced_again() {

@@ -60,6 +60,24 @@ impl Selection {
         Some(out)
     }
 
+    /// The cells selected, as a character (or block) selection, read from
+    /// `text`: what a word or line selection covers there, kept when
+    /// later text at its line numbers differs.
+    pub fn resolved(&self, text: &CellText, separators: &str, columns: u16) -> Selection {
+        if self.mode == SelectMode::Block {
+            return *self;
+        }
+        let (a, b) = self.bounds(text, separators, columns);
+        let head = if b.1 > 0 {
+            (b.0, b.1 - 1)
+        } else if b.0 > a.0 {
+            (b.0 - 1, columns.saturating_sub(1))
+        } else {
+            a
+        };
+        Selection::new(a, head, SelectMode::Character)
+    }
+
     /// Everything from `first` to `end` (a Select All).
     pub fn all(first: u64, end: u64, columns: u16) -> Self {
         Selection::new(

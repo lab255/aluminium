@@ -811,10 +811,17 @@ impl GridCore {
         }
         // Writing over selected cells clears the selection.
         let old_text = self.text.borrow().clone();
+        // The cells it covers, read from the text it was made on: a word
+        // or line selection moved by a scroll must not be measured against
+        // what its new line numbers held before.
+        let mut extent = st
+            .selection
+            .map(|s| s.resolved(&old_text, &options.word_separators, columns));
         // A selection moves with text a scroll moved.
         if changes.any {
             if let Some(selection) = st.selection {
                 st.selection = selection.moved(&changes);
+                extent = extent.and_then(|e| e.moved(&changes));
                 let anchor = st.drag.as_ref().map(|d| changes.moved_line(d.anchor.0));
                 match (st.selection, anchor) {
                     (Some(_), Some(Some(line))) => {
@@ -827,14 +834,11 @@ impl GridCore {
             }
         }
         if let Some(selection) = st.selection {
-            if selection_written(
-                &selection,
-                &changes,
-                &old_text,
-                options,
-                columns,
-                screen_line,
-            ) || selection.anchor.0.max(selection.head.0) < first_line
+            // An extent a move cut into (a wrapped word or line reaching
+            // past its anchor's rows) had its text changed.
+            if extent.is_none_or(|extent| {
+                selection_written(&extent, &changes, &old_text, options, columns, screen_line)
+            }) || selection.anchor.0.max(selection.head.0) < first_line
             {
                 st.selection = None;
                 st.drag = None;
