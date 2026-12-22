@@ -1174,8 +1174,21 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
         if count == 0 || text.is_empty() {
             return None;
         }
-        let needle = text.to_lowercase();
-        let start = self.selection.lead().filter(|l| *l < count).unwrap_or(0);
+        let mut needle = text.to_lowercase();
+        let lead = self.selection.lead().filter(|l| *l < count);
+        // A growing prefix may still match the lead; one letter repeated
+        // steps past it through the rows that start with it, as on the
+        // composed list.
+        let mut chars = needle.chars();
+        let first = chars.next();
+        let repeated = needle.chars().count() > 1 && first.is_some_and(|f| chars.all(|c| c == f));
+        let start = match (repeated, lead) {
+            (true, Some(l)) => (l + 1) % count,
+            _ => lead.unwrap_or(0),
+        };
+        if repeated {
+            needle = first.map(String::from).unwrap_or_default();
+        }
         (0..count).map(|k| (start + k) % count).find(|i| {
             self.stats.infos += 1;
             let info = source.info(*i);

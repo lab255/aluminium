@@ -75,6 +75,9 @@ pub struct HeadlessTable {
     pub misses: u64,
     /// Rows the platform holds (`RowHeld`), as reported.
     pub platform_held: BTreeSet<RowId>,
+    /// What has been typed to select a row, and the headless clock's time
+    /// of the last character: a pause of the platform's interval clears it.
+    typed: (String, u64),
     frames: Vec<PresentedFrame>,
     dirty: bool,
     /// Requests the dispatcher sent, by kind, for tests.
@@ -1439,6 +1442,21 @@ impl HeadlessUi {
                     && platform != crate::theme::Platform::MacOS =>
             {
                 self.select_intent(id, SelectIntent::ToggleLead);
+                return true;
+            }
+            // Typing collects a prefix until a pause, as the platforms
+            // do, and sends all of it.
+            Key::Character(c) if modifiers.is_empty() || extend => {
+                let now = self.chrome.clock_ms;
+                let pause = crate::components::content::TYPEAHEAD_TIMEOUT_MS;
+                let typed = &mut self.table_mut(id).typed;
+                if now.saturating_sub(typed.1) >= pause {
+                    typed.0.clear();
+                }
+                typed.0.push(c);
+                typed.1 = now;
+                let text = typed.0.clone();
+                self.event(Event::TableTypeSelect { id, text });
                 return true;
             }
             _ if !(modifiers.is_empty() || extend) => return false,
