@@ -287,7 +287,9 @@ impl GridFrame<'_> {
         self.screen.set_wrapped(row, wrapped);
     }
 
-    /// Show the cursor there, or hide it (`None`).
+    /// Show the cursor there, or hide it (`None`). A new grid has none
+    /// until a frame shows one, so output that is only read has no cursor;
+    /// [`CellCursor::new`] is the default one, a blinking block.
     pub fn cursor(&mut self, cursor: Option<CellCursor>) {
         self.screen.set_cursor(cursor);
     }

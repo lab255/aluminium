@@ -396,8 +396,40 @@ fn a_fixed_size_follows_the_windows_scale() {
 // ---------------------------------------------------------------------------
 // §6.3: font and line height
 
+/// The default metrics with another body font size.
+struct Body(f32);
+
+impl aluminium_core::PlatformMetrics for Body {
+    fn control_metrics(
+        &self,
+        kind: WidgetKind,
+        size: ControlSize,
+    ) -> aluminium_core::ControlMetrics {
+        aluminium_core::DefaultMetrics.control_metrics(kind, size)
+    }
+    fn body_font(&self) -> TextStyle {
+        TextStyle::new(self.0)
+    }
+    fn system_color(&self, color: SystemColor, appearance: Appearance) -> Rgba {
+        aluminium_core::DefaultMetrics.system_color(color, appearance)
+    }
+}
+
 #[test]
 fn the_font_is_the_body_size_unless_set() {
+    // The platform's body size, whatever it is.
+    for body in [11.0, 17.0] {
+        let handle = CellGridHandle::new();
+        let content = handle.clone();
+        let mut ui = HeadlessUi::with_metrics(
+            App::new().window(Window::new("t", move || CellGrid::new(&content).into())),
+            Body(body),
+        );
+        ui.flush();
+        let id = ui.only(WidgetKind::CellGrid);
+        let m = ui.grid(id).metrics.expect("cell metrics sent");
+        assert_eq!(m.font_size, body);
+    }
     let g = G::new(|grid| grid);
     let body = g.metrics();
     let size = body.font_size * 2.0;
@@ -621,8 +653,12 @@ fn the_cursor_blinks_at_the_platform_rate_unless_set_and_is_steady_without_focus
     let cursor = |g: &G| g.viewport().cursor.expect("cursor shown");
     let mut g = G::new(|grid| grid);
     let id = g.id();
+    // None until the app shows one.
+    assert_eq!(g.viewport().cursor, None);
     g.write(|f| f.cursor(Some(CellCursor::new(2, 3))));
     assert_eq!((cursor(&g).row, cursor(&g).column), (2, 3));
+    // The default cursor is a block.
+    assert_eq!(cursor(&g).shape, CursorShape::Block);
     assert!(!cursor(&g).blink, "unfocused: steady");
     g.ui.focus(id);
     g.settle();
