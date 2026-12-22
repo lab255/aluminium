@@ -205,15 +205,13 @@ impl TextLine {
     /// draws a blank there), without trailing blanks.
     pub fn clipped(&self, columns: u16) -> &str {
         let mut end = self.index_of(columns);
-        if end > 0
-            && self.column_of(end - 1) + 1 == columns
-            && self
-                .text
-                .chars()
-                .nth(end - 1)
-                .is_some_and(|ch| unicode_width::UnicodeWidthChar::width(ch) == Some(2))
-        {
-            end -= 1;
+        if end > 0 {
+            // The last cluster that starts before the edge, by its width
+            // (its first character's: a mark after it has none).
+            let lead = self.lead(end - 1);
+            if self.column_of(lead) + self.width_at(lead) > columns {
+                end = lead;
+            }
         }
         let stop = self
             .text
@@ -596,6 +594,22 @@ mod tests {
         assert_eq!(text.visible_text(), "abcd\nabc");
         // The whole text is unclipped: only the view is.
         assert!(text.text().contains("abcdefgh"));
+    }
+
+    /// The edge cuts a cluster by its width, not its last character's: a
+    /// wide character with a combining mark is two cells (Astra r3 #5).
+    #[test]
+    fn the_visible_text_clips_a_wide_cluster_the_edge_splits() {
+        let mut s = Screen::new(8, 2, 100);
+        s.put(0, 0, "abc界\u{301}x", &CellStyle::new());
+        s.scroll(0, 2, 1);
+        s.put(0, 0, "ab界\u{301}x", &CellStyle::new());
+        s.scroll(0, 2, 1);
+        s.resize(4, 2);
+        let mut text = TextCache::default().publish(&s);
+        text.set_view(text.screen_line() - 2);
+        // Split at the edge: left out. Whole before it: kept, mark and all.
+        assert_eq!(text.visible_text(), "abc\nab界\u{301}");
     }
 
     #[test]
