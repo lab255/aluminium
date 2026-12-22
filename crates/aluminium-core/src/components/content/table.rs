@@ -1650,6 +1650,13 @@ pub(crate) fn long_list_warning(name: &str, rows: usize, why: Option<&str>) -> S
 }
 
 /// Warn once, the first time `rows()` passes [`LONG_LIST`].
+/// The platform of the host mounting a table, read once: a theme change
+/// later runs outside any host, where only the compiled platform is known.
+pub(crate) fn mounting_platform() -> crate::theme::Platform {
+    crate::runtime::with_current_host(|host, _, _| host.platform())
+        .unwrap_or_else(crate::runtime::host_platform)
+}
+
 pub(crate) fn warn_when_long(name: String, why: Option<&'static str>, rows: Memo<usize>) {
     let warned = StdCell::new(false);
     effect(move || {
@@ -2381,7 +2388,10 @@ fn native_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>) 
         test_id: None,
         look: {
             let theme = use_theme();
-            Rc::new(move || super::list::table_look(&theme, super::list::ListStyle::Plain))
+            let platform = mounting_platform();
+            Rc::new(move || {
+                super::list::table_look(&theme, super::list::ListStyle::Plain, platform)
+            })
         },
     };
     mount_native(parts)

@@ -1638,38 +1638,69 @@ fn a_table_look_is_sent_for_a_theme_not_the_platforms_own_and_follows_it() {
         };
         assert!(sends_table_look(&Theme::for_platform(other), p));
     }
-    // The headless host is the platform compiled for.
-    let platform = Platform::current();
-    let theme = signal(Theme::for_platform(platform));
-    let items = signal(vms(20));
-    let mut ui = HeadlessUi::new(App::new().window(Window::new("t", move || {
-        ThemeScope::new(theme, vm_table(items)).into()
-    })));
-    let table = the_table(&ui);
-    assert_eq!(
-        ui.table(table).look.is_some(),
-        platform == Platform::Windows,
-        "the platform's own theme on {platform:?}"
-    );
-    theme.set(Theme::aluminium());
-    ui.flush();
-    let look = ui.table(table).look.expect("a kit's look is sent");
-    let kit = Theme::aluminium();
-    let appearance = crate::protocol::Appearance::Light;
-    assert_eq!(
-        look.selected.background,
-        kit.resolve(ColorToken::SelectedBackground, appearance)
-    );
-    assert_eq!(
-        look.header.title,
-        kit.resolve(ColorToken::SecondaryLabel, appearance)
-    );
-    assert!(look.separator_width > 0.0);
-    // Back to the platform's own: the look is taken away (but on Win32).
-    theme.set(Theme::for_platform(platform));
-    ui.flush();
-    assert_eq!(
-        ui.table(table).look.is_some(),
-        platform == Platform::Windows
-    );
+    // On each platform's host (the headless host reports macOS unless
+    // its metrics say otherwise).
+    struct On(Platform);
+    impl crate::metrics::PlatformMetrics for On {
+        fn control_metrics(
+            &self,
+            kind: crate::protocol::WidgetKind,
+            size: crate::protocol::ControlSize,
+        ) -> crate::metrics::ControlMetrics {
+            crate::metrics::DefaultMetrics.control_metrics(kind, size)
+        }
+        fn body_font(&self) -> crate::protocol::TextStyle {
+            crate::metrics::DefaultMetrics.body_font()
+        }
+        fn system_color(
+            &self,
+            color: crate::protocol::SystemColor,
+            appearance: crate::protocol::Appearance,
+        ) -> crate::protocol::Rgba {
+            crate::metrics::DefaultMetrics.system_color(color, appearance)
+        }
+        fn platform(&self) -> Platform {
+            self.0
+        }
+    }
+    for platform in [Platform::MacOS, Platform::Windows, Platform::Linux] {
+        let theme = signal(Theme::for_platform(platform));
+        let items = signal(vms(20));
+        let mut ui = HeadlessUi::with_metrics(
+            App::new().window(Window::new("t", move || {
+                ThemeScope::new(theme, vm_table(items)).into()
+            })),
+            On(platform),
+        );
+        let table = the_table(&ui);
+        assert_eq!(
+            ui.table(table).look.is_some(),
+            platform == Platform::Windows,
+            "the platform's own theme on {platform:?}"
+        );
+        theme.set(Theme::aluminium());
+        ui.flush();
+        let look = ui.table(table).look.expect("a kit's look is sent");
+        let kit = Theme::aluminium();
+        let appearance = crate::protocol::Appearance::Light;
+        assert_eq!(
+            look.selected.background,
+            kit.resolve(ColorToken::SelectedBackground, appearance),
+            "{platform:?}"
+        );
+        assert_eq!(
+            look.header.title,
+            kit.resolve(ColorToken::SecondaryLabel, appearance),
+            "{platform:?}"
+        );
+        assert!(look.separator_width > 0.0);
+        // Back to the platform's own: the look is taken away (but on Win32).
+        theme.set(Theme::for_platform(platform));
+        ui.flush();
+        assert_eq!(
+            ui.table(table).look.is_some(),
+            platform == Platform::Windows,
+            "{platform:?}"
+        );
+    }
 }

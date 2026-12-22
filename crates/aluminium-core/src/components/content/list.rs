@@ -1848,7 +1848,8 @@ fn native_list<T: 'static, K: Eq + Hash + Clone + 'static>(
         test_id: None,
         look: {
             let theme = theme.clone();
-            Rc::new(move || table_look(&theme, list_style))
+            let platform = table::mounting_platform();
+            Rc::new(move || table_look(&theme, list_style, platform))
         },
     });
     // In the list's box, inset as the composed list's rows are: the rows
@@ -2095,17 +2096,16 @@ fn paint_list(surface: Surface, list_style: ListStyle) -> Surface {
     }
 }
 
-/// The look a table of `list_style` rows is drawn with where the platform
-/// does not draw its own (`theme::sends_table_look`): the composed list's
-/// paints, state by state, so the two lists look the same. Tracked: the
-/// theme and the appearance.
+/// The look a table of `list_style` rows is drawn with on `platform`
+/// where the platform does not draw its own (`theme::sends_table_look`):
+/// the composed list's paints, state by state, so the two lists look the
+/// same. Tracked: the theme and the appearance.
 pub(crate) fn table_look(
     theme: &ThemeHandle,
     list_style: ListStyle,
+    platform: crate::theme::Platform,
 ) -> Option<crate::protocol::TableLook> {
     use crate::protocol::{RowLook as Look, TableLook};
-    let platform = crate::runtime::with_current_host(|host, _, _| host.platform())
-        .unwrap_or_else(crate::runtime::host_platform);
     if !theme.with(|t| crate::theme::sends_table_look(t, platform)) {
         return None;
     }
