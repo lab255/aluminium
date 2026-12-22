@@ -323,7 +323,13 @@ pub struct NumberInput {
 }
 
 impl NumberInput {
+    /// A field for values from `min` to `max`. A bound that is not a
+    /// number is no bound on that side (`f64::MIN` or `f64::MAX`); a range
+    /// whose `max` is below its `min` holds `min` alone. Backends clamp
+    /// every value to the range, and clamping to an empty or NaN range is
+    /// undefined (Rust's `f64::clamp` panics on it).
     pub fn new(min: f64, max: f64) -> Self {
+        let (min, max) = crate::protocol::number_range(min, max);
         let mut el = Box::new(Element::new(ElementKind::NumberInput));
         el.push_static_prop(Prop::Range { min, max });
         el.push_static_prop(Prop::Step(1.0));

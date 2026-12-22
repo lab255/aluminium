@@ -1779,6 +1779,26 @@ impl ScrollBars {
 /// [`Prop::MaxRestarts`] of a web view the app set none for.
 pub const DEFAULT_WEB_VIEW_RESTARTS: u32 = 3;
 
+/// A number input's range from the bounds an app gave: a NaN bound is no
+/// bound on that side (`f64::MIN`, `f64::MAX`), and an empty range (`max`
+/// below `min`) is `min` alone. `NumberInput::new` sends only such ranges;
+/// a backend whose control misbehaves on others (AppKit's `NSStepper`
+/// reports NaN for a NaN bound on some macOS versions) applies it to a
+/// range a client sent raw.
+pub fn number_range(min: f64, max: f64) -> (f64, f64) {
+    let min = if min.is_nan() { f64::MIN } else { min };
+    let max = if max.is_nan() { f64::MAX } else { max };
+    (min, max.max(min))
+}
+
+/// `value` held to the range `min` to `max`, as a number input holds it,
+/// without `f64::clamp`'s panic on a range that is empty or not a number:
+/// an empty range (`max` below `min`) holds `min`, as AppKit's stepper
+/// does; a NaN bound is no bound; a NaN value becomes `max`.
+pub fn clamp_to_range(value: f64, min: f64, max: f64) -> f64 {
+    value.min(max).max(min)
+}
+
 /// `value` as a slider from `min` to `max` in steps of `step` takes it from
 /// the user: the nearest of `min`, `min + step`, `min + 2 * step`... and
 /// `max`, which can always be reached even when the steps miss it. A `step`

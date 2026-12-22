@@ -417,3 +417,44 @@ fn number_input_commit_clamps_and_programmatic_never_echoes() {
     assert_eq!(ui.widget(input).value, 10.0);
     assert!(ui.has_text("n 50 changes 1"), "texts: {:?}", ui.texts());
 }
+
+/// A number input built with `max` below `min`, or with a bound that is
+/// not a number, never panics, mounts, and keeps every value it takes
+/// (typed, stepped or set by the app) at a number inside its range: an
+/// empty range holds `min` alone; a NaN bound is no bound at all.
+#[test]
+fn a_number_input_with_an_empty_or_nan_range_never_panics() {
+    for (min, max, want) in [
+        (5.0, -3.0, (5.0, 5.0)),
+        (f64::NAN, 2.0, (f64::MIN, 2.0)),
+        (1.0, f64::NAN, (1.0, f64::MAX)),
+        (f64::NAN, f64::NAN, (f64::MIN, f64::MAX)),
+    ] {
+        let mut ui = app(move || {
+            let n = signal(0.0_f64);
+            Column::new()
+                .child(NumberInput::new(min, max).bind(n))
+                .child(Button::new("set").on_click(move || n.set(7.0)))
+                .into()
+        });
+        let input = ui.only(WidgetKind::NumberInput);
+        let w = ui.widget(input);
+        assert_eq!((w.min, w.max), want, "NumberInput::new({min}, {max})");
+        for value in [-100.0, 0.0, 100.0, f64::NAN] {
+            ui.commit_number(input, value);
+            let v = ui.widget(input).value;
+            assert!(
+                !v.is_nan() && v >= want.0 && v <= want.1,
+                "{min} {max}: {value} → {v}"
+            );
+        }
+        ui.spin(input, true);
+        ui.spin(input, false);
+        ui.click("set");
+        let v = ui.widget(input).value;
+        assert!(
+            !v.is_nan() && v >= want.0 && v <= want.1,
+            "{min} {max}: set 7 → {v}"
+        );
+    }
+}

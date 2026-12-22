@@ -4,7 +4,7 @@
 
 use std::rc::{Rc, Weak};
 
-use aluminium_core::protocol::Event;
+use aluminium_core::protocol::{clamp_to_range, Event};
 
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -426,7 +426,7 @@ define_class!(
                     // Finite only: "inf" and "NaN" parse as `f64` but are
                     // not numbers a spin box can hold.
                     Ok(typed) if typed.is_finite() => {
-                        let new = typed.clamp(stepper.minValue(), stepper.maxValue());
+                        let new = clamp_to_range(typed, stepper.minValue(), stepper.maxValue());
                         (id, new, new != *value)
                     }
                     _ => (id, *value, false), // revert, silently
