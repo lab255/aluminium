@@ -1158,8 +1158,10 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
             RowEdit::Move { .. } => crate::protocol::AnchorRule::KeepTop,
             _ => self.anchor_rule(e, lead),
         };
+        // `set_all`: the keys read again, as a closure's are.
+        let reorder = |e: &RowEdit| self.reorder_rule(e, lead);
         let mut core = self.core.borrow_mut();
-        core.store_edits(edits, rule, &**self, out)
+        core.store_edits(edits, rule, reorder, &**self, out)
     }
 
     /// The app's selection signal changed: select its keys.

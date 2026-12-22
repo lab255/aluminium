@@ -567,13 +567,16 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
     /// made. The keys of each edit are those it saw, so the batch replays
     /// edit by edit; no row is read until the last, and then against the
     /// final rows: the changed rows that are built, the rows now in view,
-    /// the selection and `TableActivates`.
+    /// the selection and `TableActivates`. `anchor` is the anchor rule of
+    /// an edit; `reorder` that of the edits of every key read again
+    /// (`StoreKeys::All`: a filter, or a new order).
     ///
     /// Returns whether the selection changed.
     pub fn store_edits(
         &mut self,
         edits: Vec<StoreKeys<K>>,
         anchor: impl Fn(&RowEdit) -> AnchorRule,
+        reorder: impl Fn(&RowEdit) -> AnchorRule,
         source: &dyn RowSource,
         out: &mut Vec<Out>,
     ) -> bool {
@@ -642,7 +645,7 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
                 }
                 StoreKeys::All(keys) => {
                     let selected = self.selected_ids();
-                    if self.diff_keys(keys, &anchor, out) && reselect.is_none() {
+                    if self.diff_keys(keys, &reorder, out) && reselect.is_none() {
                         reselect = Some(selected);
                     }
                     self.forget_info();
@@ -1595,6 +1598,7 @@ mod tests {
                 removed: 1,
                 keys: Vec::new(),
             }],
+            |_| AnchorRule::KeepTop,
             |_| AnchorRule::KeepTop,
             &Source,
             &mut out,

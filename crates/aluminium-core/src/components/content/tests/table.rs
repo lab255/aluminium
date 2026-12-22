@@ -810,6 +810,33 @@ fn a_filter_goes_to_the_top_under_scroll_to_top() {
             None => assert!(now > 0.0 && now < before, "{now} after {before}"),
             Some(_) => assert_eq!(now, 0.0),
         }
+        // The same filter of a store that is not sorted: its `set_all`.
+        let store = RowStore::new(vms(1_000));
+        let mut ui = run(macos(), 480.0, 400.0, {
+            let store = store.clone();
+            move || {
+                let t = Table::from_store(&store, |vm: &Vm| vm.id).column(TableColumn::new(
+                    "name",
+                    "Name",
+                    |vm: &Vm| Cell::text(vm.name.clone()),
+                ));
+                match after {
+                    Some(a) => t.after_reorder(a),
+                    None => t,
+                }
+                .into()
+            }
+        });
+        let table = the_table(&ui);
+        ui.scroll_table_to(table, 500);
+        let before = ui.table(table).offset();
+        store.set_all(vms(1_000).into_iter().skip(100).collect());
+        ui.flush();
+        let now = ui.table(table).offset();
+        match after {
+            None => assert!(now > 0.0 && now < before, "store: {now} after {before}"),
+            Some(_) => assert_eq!(now, 0.0, "store"),
+        }
     }
 }
 
