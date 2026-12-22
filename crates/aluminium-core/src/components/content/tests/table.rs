@@ -1563,6 +1563,28 @@ fn a_focused_hosted_control_keeps_its_row_and_tab_order_is_inside_the_table() {
     assert!(ui.table(table).row(0).is_none());
 }
 
+/// An update to a focused hosted control's row waits for focus to leave,
+/// and is applied then with the row still in view.
+#[test]
+fn a_focused_hosted_controls_deferred_update_is_applied_when_focus_leaves() {
+    let items = signal(vms(5));
+    let mut ui = run(macos(), 480.0, 400.0, move || {
+        named_buttons(Table::new(move || items.get(), |vm: &Vm| vm.id)).into()
+    });
+    let table = the_table(&ui);
+    let button = ui.find_by_text("Stop vm 2").expect("row 2's button");
+    ui.focus(button);
+    items.update(|v| v[2].name = "changed".into());
+    ui.flush();
+    assert_eq!(ui.focused(), Some(button), "the focused control stays");
+    assert!(ui.find_by_text("Stop changed").is_none(), "deferred");
+    ui.focus(table);
+    ui.flush();
+    assert!(ui.find_by_text("Stop changed").is_some(), "applied");
+    assert!(ui.find_by_text("Stop vm 2").is_none());
+    assert_eq!(buttons(&ui).len(), 5);
+}
+
 #[test]
 fn a_popover_anchored_in_a_hosted_cell_opens_at_the_cell_by_the_rows_geometry() {
     let items = signal(vms(1_000));

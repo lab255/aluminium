@@ -1298,9 +1298,13 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
             return;
         };
         let mut out = Vec::new();
-        self.core
-            .borrow_mut()
-            .pin(cell.row, crate::rows::core::Pin::Popover, true, &mut out);
+        self.core.borrow_mut().pin(
+            cell.row,
+            crate::rows::core::Pin::Popover,
+            true,
+            &**self,
+            &mut out,
+        );
         self.popovers.borrow_mut().push((cell.row, open));
         self.apply(out);
     }
@@ -1327,9 +1331,13 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
         };
         let mut out = Vec::new();
         for row in closed {
-            self.core
-                .borrow_mut()
-                .pin(row, crate::rows::core::Pin::Popover, false, &mut out);
+            self.core.borrow_mut().pin(
+                row,
+                crate::rows::core::Pin::Popover,
+                false,
+                &**self,
+                &mut out,
+            );
         }
         self.apply(out);
     }

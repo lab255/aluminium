@@ -150,6 +150,9 @@ pub struct RowsCore<K> {
     /// An edit since the last [`RowsCore::prune_heights`] removed rows.
     removed_rows: bool,
     pins: HashMap<RowId, Vec<Pin>>,
+    /// Pinned rows whose hosted cells an items change would have built
+    /// again: built when the last pin goes, if still held.
+    stale: HashSet<RowId>,
     /// The rows in view the backend last reported (at the current
     /// revision, shifted by edits since).
     visible: Option<RowRange>,
@@ -212,6 +215,7 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
             heights_sum: 0.0,
             removed_rows: false,
             pins: HashMap::new(),
+            stale: HashSet::new(),
             visible: None,
             wanted: VecDeque::new(),
             overscan,
@@ -728,7 +732,11 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
                 sent.index = index;
                 sent == row
             });
-            let rebuild = items && self.hosts.contains_key(&id) && !self.pinned(id);
+            let hosts = items && self.hosts.contains_key(&id);
+            let rebuild = hosts && !self.pinned(id);
+            if hosts && !rebuild {
+                self.stale.insert(id);
+            }
             if !same || rebuild {
                 put.push(row);
             }
@@ -918,6 +926,7 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
             self.hosted_widgets.retain(|_, r| r != id);
             self.grown.remove(id);
             self.pins.remove(id);
+            self.stale.remove(id);
             self.sent.remove(id);
             self.wanted.retain(|w| w != id);
         }
@@ -1105,8 +1114,16 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
 
     // ---- pins ----------------------------------------------------------------
 
-    /// Pin row `id` for `why`, or unpin it; unpinning may release it.
-    pub fn pin(&mut self, id: RowId, why: Pin, on: bool, out: &mut Vec<Out>) {
+    /// Pin row `id` for `why`, or unpin it; unpinning may release it, or
+    /// build its hosted cells again if its items changed while pinned.
+    pub fn pin(
+        &mut self,
+        id: RowId,
+        why: Pin,
+        on: bool,
+        source: &dyn RowSource,
+        out: &mut Vec<Out>,
+    ) {
         let pins = self.pins.entry(id).or_default();
         if on {
             if !pins.contains(&why) {
@@ -1118,6 +1135,11 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
         if pins.is_empty() {
             self.pins.remove(&id);
             self.release_excess(out);
+            if self.stale.remove(&id) {
+                if let Some(index) = self.held.get(&id).copied() {
+                    self.refresh(&[index], true, source, out);
+                }
+            }
         }
     }
 
@@ -1289,7 +1311,7 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
             }
             Event::RowHeld { row, held, .. } => {
                 if self.keys.position(*row).is_some() {
-                    self.pin(*row, Pin::Platform, *held, out);
+                    self.pin(*row, Pin::Platform, *held, source, out);
                 }
             }
             Event::TableTypeSelect { text, .. } => {
@@ -1308,20 +1330,20 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
             // What the hosted widgets report pins their rows.
             Event::FocusChanged { id, focused } => {
                 if let Some(row) = self.row_of_widget(*id) {
-                    self.pin(row, Pin::Focus, *focused, out);
+                    self.pin(row, Pin::Focus, *focused, source, out);
                 }
             }
             Event::TextEdited(edit) => {
                 if let Some(row) = self.row_of_widget(edit.id) {
-                    self.pin(row, Pin::Marked, edit.composing, out);
+                    self.pin(row, Pin::Marked, edit.composing, source, out);
                 }
             }
             Event::Pointer(e) => {
                 if let Some(row) = self.row_of_widget(e.id) {
                     match e.phase {
-                        PointerPhase::Down => self.pin(row, Pin::Pointer, true, out),
+                        PointerPhase::Down => self.pin(row, Pin::Pointer, true, source, out),
                         PointerPhase::Up | PointerPhase::Cancel => {
-                            self.pin(row, Pin::Pointer, false, out)
+                            self.pin(row, Pin::Pointer, false, source, out)
                         }
                         _ => {}
                     }
