@@ -1552,3 +1552,70 @@ fn return_with_no_enabled_row_selected_presses_the_default_button_on_both_lists(
         }
     }
 }
+
+/// `lists-pair`, headless: the same list built every row and only the
+/// visible rows puts its rows at the same frames, in each style, with one
+/// and two lines, icons and accessories (`WAVE6.md` §3.9).
+#[test]
+fn lists_pair_rows_have_the_same_frames_built_either_way() {
+    use crate::components::content::ListStyle;
+    for (idiom, theme) in super::IDIOMS {
+        for style in [ListStyle::Plain, ListStyle::Sidebar, ListStyle::Pane] {
+            for two_lines in [false, true] {
+                let frames = |build: Option<BuildRows>| {
+                    let ui = run(theme(), 400.0, 600.0, move || {
+                        let mut list = List::new(
+                            || vms(8),
+                            |vm: &Vm| vm.id,
+                            move |vm: &Vm| {
+                                let mut row = ListRow::new(vm.name.clone())
+                                    .disabled(vm.id == 5)
+                                    .test_id(format!("vm.{}", vm.id));
+                                if two_lines {
+                                    row = row.subtitle(format!("{} %", vm.cpu));
+                                }
+                                if vm.id % 2 == 1 {
+                                    row = row.icon(crate::protocol::Icon::Settings);
+                                }
+                                row
+                            },
+                        )
+                        .label("Pair")
+                        .style(style);
+                        if let Some(build) = build {
+                            list = list.build_rows(build);
+                        }
+                        list.into()
+                    });
+                    match build {
+                        Some(_) => {
+                            let table = the_table(&ui);
+                            let t = ui.table(table);
+                            let f = ui.absolute_frame(table);
+                            (0..8)
+                                .map(|i| {
+                                    let y = f.y + (t.top_of(i) - t.offset()) as f32;
+                                    (f.x, y, f.width, t.height_of(i))
+                                })
+                                .collect::<Vec<_>>()
+                        }
+                        None => (0..8)
+                            .map(|i| {
+                                let row = ui.find_by_test_id(&format!("vm.{i}")).unwrap();
+                                let f = ui.absolute_frame(row);
+                                (f.x, f.y, f.width, f.height)
+                            })
+                            .collect(),
+                    }
+                };
+                let (composed, table) = (frames(None), frames(Some(BuildRows::Visible)));
+                for (i, (c, t)) in composed.iter().zip(&table).enumerate() {
+                    assert!(
+                        [c.0 - t.0, c.1 - t.1, c.2 - t.2, c.3 - t.3].iter().all(|d| d.abs() < 0.5),
+                        "{idiom} {style:?} two lines {two_lines}: row {i} composed {c:?}, table {t:?}"
+                    );
+                }
+            }
+        }
+    }
+}

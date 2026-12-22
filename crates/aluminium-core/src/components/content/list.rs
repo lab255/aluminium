@@ -1802,10 +1802,12 @@ fn native_list<T: 'static, K: Eq + Hash + Clone + 'static>(
             model
         })
     };
+    // The rows' inset in the list's box, as on the composed list.
+    let inset = theme.with(|t| t.space(Space::Xxs));
     let max_height = match sizing {
         ListSizing::MaxVisibleRows(rows) => {
             let rows = f32::from(rows.max(1));
-            Some(rows * height + (rows - 1.0) * row_gap)
+            Some(rows * height + (rows - 1.0) * row_gap + 2.0 * inset) // an inset at each end
         }
         _ => None,
     };
@@ -1813,7 +1815,7 @@ fn native_list<T: 'static, K: Eq + Hash + Clone + 'static>(
         Some(store) => table::Items::Store(store),
         None => table::Items::Closure(items),
     };
-    table::mount_native(table::NativeParts {
+    let table = table::mount_native(table::NativeParts {
         label,
         items,
         key,
@@ -1836,9 +1838,23 @@ fn native_list<T: 'static, K: Eq + Hash + Clone + 'static>(
         on_sort: None,
         on_columns: None,
         order: None,
-        max_height,
+        max_height: None,
         test_id: None,
-    })
+    });
+    // In the list's box, inset as the composed list's rows are: the rows
+    // fall at the same frames either way.
+    let mut surface = Surface::new().grow().min_height(0.0).child(
+        Column::new()
+            .padding(Space::Xxs)
+            .grow()
+            .min_height(0.0)
+            .child(table),
+    );
+    if let Some(h) = max_height {
+        surface = surface.max_height(h);
+        surface.el_mut().style.flex_shrink = 1.0;
+    }
+    paint_list(surface, list_style).into()
 }
 
 /// Today's composed list: every row is a subtree of widgets.
@@ -2041,7 +2057,14 @@ fn mount_composed<T: 'static, K: Eq + Hash + Clone + 'static>(
         let state = state.clone();
         surface = surface.context_menu(move || menu(state.targets()));
     }
-    let surface = match list_style {
+    let surface = paint_list(surface, list_style);
+    tagged(surface, tags::LIST).into()
+}
+
+/// A list's box in `style`: the same for the composed list and a table of
+/// visible rows, so the two look the same (`lists-pair`).
+fn paint_list(surface: Surface, list_style: ListStyle) -> Surface {
+    match list_style {
         ListStyle::Plain => style::paint(surface, |c| c.list, || ControlState::Rest),
         ListStyle::Sidebar => style::paint(
             surface,
@@ -2059,8 +2082,7 @@ fn mount_composed<T: 'static, K: Eq + Hash + Clone + 'static>(
             },
             || ControlState::Rest,
         ),
-    };
-    tagged(surface, tags::LIST).into()
+    }
 }
 
 /// The state a row is drawn in, for a view in it (a sidebar's badge) whose

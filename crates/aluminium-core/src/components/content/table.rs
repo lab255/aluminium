@@ -1480,14 +1480,29 @@ pub(crate) fn row_metrics(height: f32, mode: RowHeight) -> Rc<dyn Fn() -> RowMet
             );
             RowMetrics {
                 height,
-                line: body.line_height,
-                detail_line: footnote.line_height,
+                line: line_height(&body),
+                detail_line: line_height(&footnote),
                 inset,
                 detail_inset,
                 mode,
             }
         })
     })
+}
+
+/// One line of `style` as the backend measures it, which a native table
+/// draws its text at (the type style's own line height is for themed
+/// controls): the same as a composed row's text.
+fn line_height(style: &crate::theme::TypeStyle) -> f32 {
+    let text = crate::protocol::TextStyle {
+        size: style.size,
+        weight: style.weight,
+        family: style.family,
+        line_height: None,
+        figures: style.figures,
+    };
+    crate::runtime::current_measurer()
+        .map_or(style.line_height, |m| m.measure("", &text, None).height)
 }
 
 /// A column's spec at mount: its id, title and width bounds.
