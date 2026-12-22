@@ -317,7 +317,7 @@ impl TextCache {
             }
             self.tail.lines.push(line);
             self.end += 1;
-            if self.end % BLOCK == 0 {
+            if self.end.is_multiple_of(BLOCK) {
                 let full = std::mem::take(&mut self.tail);
                 self.blocks.push_back(Arc::new(full));
             }

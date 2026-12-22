@@ -1173,7 +1173,7 @@ pub(crate) fn cell_style(options: &GridOptions) -> TextStyle {
     });
     TextStyle {
         size,
-        family: options.font.clone(),
+        family: options.font,
         line_height: options.line_height,
         ..TextStyle::default()
     }

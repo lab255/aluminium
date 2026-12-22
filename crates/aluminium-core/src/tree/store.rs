@@ -14,6 +14,10 @@ use slotmap::{new_key_type, SlotMap};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+/// Told a widget's frame and its window's scale whenever a layout places it
+/// (`Tree::frame_observers`).
+pub(crate) type FrameObserver = Rc<dyn Fn(Rect, f32)>;
+
 new_key_type! {
     pub(crate) struct LKey;
 }
@@ -204,7 +208,7 @@ pub(crate) struct Tree {
     /// Told each widget's frame and its window's scale whenever a layout
     /// places it (W6-D: a cell grid counts the cells that fit). Called
     /// with the tree borrowed: an observer only records or posts.
-    pub frame_observers: HashMap<WidgetId, Rc<dyn Fn(Rect, f32)>>,
+    pub frame_observers: HashMap<WidgetId, FrameObserver>,
     pub scroll_content: HashMap<WidgetId, Size>,
     /// The `Hidden` value last sent for each widget (absent means visible).
     pub hidden_applied: HashMap<WidgetId, bool>,

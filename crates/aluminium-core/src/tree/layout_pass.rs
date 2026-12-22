@@ -356,7 +356,7 @@ struct FrameEmitter<'a> {
     nodes: &'a SlotMap<LKey, Node>,
     taffy: &'a taffy::TaffyTree<MeasureCtx>,
     frames: &'a mut HashMap<WidgetId, Rect>,
-    frame_observers: &'a HashMap<WidgetId, std::rc::Rc<dyn Fn(Rect, f32)>>,
+    frame_observers: &'a HashMap<WidgetId, super::store::FrameObserver>,
     scroll_content: &'a mut HashMap<WidgetId, Size>,
     mutations: &'a mut Vec<Mutation>,
     hidden_applied: &'a mut HashMap<WidgetId, bool>,

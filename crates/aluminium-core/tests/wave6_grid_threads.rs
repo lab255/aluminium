@@ -70,7 +70,7 @@ fn four_writers_and_a_resizing_window_never_tear_a_line() {
                         seed ^= seed >> 7;
                         seed ^= seed << 17;
                         let row = (seed % size.rows as u64) as u16;
-                        if seed % 5 == 0 {
+                        if seed.is_multiple_of(5) {
                             f.scroll(0..size.rows, 1);
                         }
                         f.put(
@@ -90,7 +90,7 @@ fn four_writers_and_a_resizing_window_never_tear_a_line() {
     let mut checked_rows = 0u64;
     while started.elapsed() < Duration::from_secs(10) {
         // The window resizes every few frames.
-        if frames % 3 == 0 {
+        if frames.is_multiple_of(3) {
             let w = 300.0 + (frames * 37 % 500) as f32;
             let h = 200.0 + (frames * 53 % 400) as f32;
             ui.resize(W, w, h);

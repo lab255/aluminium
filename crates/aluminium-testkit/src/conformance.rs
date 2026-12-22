@@ -3574,7 +3574,7 @@ fn cells_scroll_history() -> Scenario {
     let mut s = expect_console(s, &["$"]).focus(Locator::test_id("console"));
     for n in 0..8 {
         s = s
-            .type_text(Locator::test_id("console"), &format!("{n}"))
+            .type_text(Locator::test_id("console"), format!("{n}"))
             .key(Key::Enter)
             .wait(FRAME_WAIT);
     }

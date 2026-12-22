@@ -391,9 +391,10 @@ impl Differ {
         let columns = self.size.0 as usize;
         let old = self.rows.clone();
         let blank = full_width(&Line::default(), columns);
-        for r in shift.top as usize..shift.bottom as usize {
+        let (top, bottom) = (shift.top as usize, shift.bottom as usize);
+        for (r, row) in self.rows.iter_mut().enumerate().take(bottom).skip(top) {
             let from = r as i64 + shift.by as i64;
-            self.rows[r] = if from >= shift.top as i64 && from < shift.bottom as i64 {
+            *row = if from >= shift.top as i64 && from < shift.bottom as i64 {
                 old[from as usize].clone()
             } else {
                 blank.clone()
