@@ -2433,3 +2433,45 @@ fn edits_build_only_the_rows_they_must() {
     ui.flush();
     assert_eq!(ui.table(t).rows().count(), 101);
 }
+
+/// The props are the one source of truth: a list's `build_rows` set on
+/// its props mounts the native rows, as the builder does; a table of
+/// plain data takes every prop in one `TableProps`.
+#[test]
+fn the_props_alone_decide_what_mounts() {
+    use crate::components::content::{
+        CellProps, Selection, TableColumnProps, TableItem, TableProps,
+    };
+    let ui = run(macos(), 480.0, 400.0, move || {
+        let mut l = List::new(
+            || vms(5),
+            |vm: &Vm| vm.id,
+            |vm: &Vm| ListRow::new(vm.name.clone()),
+        );
+        l.props.build_rows = Some(BuildRows::Visible);
+        l.into()
+    });
+    assert_eq!(ui.table(the_table(&ui)).count, 5, "native rows");
+    // TableProps.
+    let selection = signal(Some(2u32));
+    let mut ui = run(macos(), 480.0, 400.0, move || {
+        let items: Vec<TableItem<u32>> = (0..300)
+            .map(|k| {
+                let mut cell = CellProps::default();
+                cell.text = format!("row {k}");
+                TableItem::new(k, vec![cell])
+            })
+            .collect();
+        let mut props = TableProps::new(vec![TableColumnProps::new("name", "Name")], items);
+        props.label = Some("Rows".into());
+        props.selection = Selection::Single(selection);
+        props.build_rows = Some(BuildRows::All);
+        Table::from_props(props).into()
+    });
+    let t = the_table(&ui);
+    assert_eq!(ui.table(t).rows().count(), 300, "BuildRows::All");
+    assert!(ui.a11y_tree().contains("table \"Rows\""));
+    assert_eq!(ui.table(t).selection, vec![RowRange::new(2, 1).unwrap()]);
+    ui.click_row(t, 4);
+    assert_eq!(selection.get(), Some(4));
+}

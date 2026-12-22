@@ -1988,6 +1988,42 @@ impl TableColumnProps {
     }
 }
 
+/// The props of a [`Table`] of plain data (rule 10, `WAVE6.md` §3.2): its
+/// columns and keyed items (a value, or a signal the app writes), and the
+/// selection and sort signals it reads and writes. [`Table::from_props`]
+/// mounts them; the builder methods set the rest.
+#[non_exhaustive]
+pub struct TableProps<K: 'static> {
+    /// The table's accessible name ("Virtual machines").
+    pub label: Option<String>,
+    pub columns: Vec<TableColumnProps>,
+    /// The rows, in order.
+    pub items: super::slot::Bound<Vec<TableItem<K>>>,
+    pub selection: Selection<K>,
+    /// The sort (`None`: the table keeps one of its own).
+    pub sort: Option<Signal<Option<SortOrder>>>,
+    /// Which rows are built (`None`: the rows on screen; see
+    /// [`Table::build_rows`]).
+    pub build_rows: Option<BuildRows>,
+}
+
+impl<K: 'static> TableProps<K> {
+    /// `columns` over `items`, with no label, selection or sort.
+    pub fn new(
+        columns: Vec<TableColumnProps>,
+        items: impl Into<super::slot::Bound<Vec<TableItem<K>>>>,
+    ) -> Self {
+        Self {
+            label: None,
+            columns,
+            items: items.into(),
+            selection: Selection::None,
+            sort: None,
+            build_rows: None,
+        }
+    }
+}
+
 type RowInfoFn<T> = Rc<dyn for<'a> Fn(&'a T) -> RowInfo<'a>>;
 
 /// A table: keyed rows of cells under column headers.
@@ -2242,6 +2278,24 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Table<T, K> {
 }
 
 impl<K: Eq + Hash + Clone + 'static> Table<TableItem<K>, K> {
+    /// A table of plain data, all its props in one ([`TableProps`]).
+    pub fn from_props(props: TableProps<K>) -> Self {
+        let TableProps {
+            label,
+            columns,
+            items,
+            selection,
+            sort,
+            build_rows,
+        } = props;
+        let mut table = Self::from_items(columns, items);
+        table.label = label;
+        table.selection = selection;
+        table.sort = sort;
+        table.build_rows = build_rows;
+        table
+    }
+
     /// A table of plain data: column props and items (rule 10).
     pub fn from_items(
         columns: Vec<TableColumnProps>,

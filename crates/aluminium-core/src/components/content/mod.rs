@@ -56,5 +56,6 @@ pub(crate) use style::{paint_component, paint_component_in, paint_with};
 pub use table::{
     natural_cmp, take_rows_warnings, Activation, AfterReorder, BuildRows, Cell, CellProps,
     Insertion, RowHeight, RowInfo, RowsHandle, Separators, SortMode, SortOrder, Table, TableColumn,
-    TableColumnProps, TableColumnWidth, TableItem, TableLayout, TableStrings, LONG_LIST,
+    TableColumnProps, TableColumnWidth, TableItem, TableLayout, TableProps, TableStrings,
+    LONG_LIST,
 };

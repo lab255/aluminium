@@ -390,7 +390,6 @@ impl<K: Eq + Hash + Clone + 'static, T: 'static> List<K, T> {
     /// what a screenful does; state kept inside a row is then dropped
     /// when the row scrolls far away (keep it outside the row).
     pub fn build_rows(mut self, build: BuildRows) -> Self {
-        self.rows.build_rows = Some(build);
         self.props.build_rows = Some(build);
         self
     }
@@ -1558,8 +1557,11 @@ impl<K: Eq + Hash + Clone + 'static, T: 'static> From<List<K, T>> for View {
             style: list_style,
             sizing,
             gap,
-            build_rows: _,
+            build_rows,
         } = props;
+        // The props are the one source of truth (set by `build_rows` or
+        // directly).
+        let rows = RowOptions { build_rows, ..rows };
         let parts = Parts {
             items,
             accessory,
