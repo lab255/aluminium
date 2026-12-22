@@ -2605,7 +2605,19 @@ impl HeadlessUi {
                 self.a11y_children(NativeParent::SurfaceContent(id), depth, out);
                 continue;
             }
-            let _ = write!(out, "{}{}", "  ".repeat(depth), w.role().name());
+            // A table with list semantics is a list (`WAVE6.md` §3.6).
+            let list = w.kind == WidgetKind::Table
+                && self.tables.get(&id).is_some_and(|t| {
+                    t.model
+                        .as_ref()
+                        .is_none_or(|m| m.semantics == crate::protocol::TableSemantics::List)
+                });
+            let role = if list {
+                AccessibilityRole::List
+            } else {
+                w.role()
+            };
+            let _ = write!(out, "{}{}", "  ".repeat(depth), role.name());
             if let Some(name) = w.accessible_name() {
                 let _ = write!(out, " {name:?}");
             }
@@ -2670,6 +2682,12 @@ impl HeadlessUi {
                 let _ = write!(out, " focused");
             }
             out.push('\n');
+            // A table's rows, built or not, with its hosted views in their
+            // cells.
+            if w.kind == WidgetKind::Table {
+                self.a11y_table_rows(id, depth + 1, out);
+                continue;
+            }
             for content in self.content_parents(id) {
                 if !self.parent_hides(content) {
                     self.a11y_children(content, depth + 1, out);

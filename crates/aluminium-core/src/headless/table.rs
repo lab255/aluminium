@@ -884,6 +884,76 @@ impl HeadlessUi {
         cells.into_iter().map(NativeParent::TableCell).collect()
     }
 
+    /// `table`'s rows in `a11y_tree` (`WAVE6.md` §3.6): each built row with
+    /// its name, ` row=i/n` and its state, then its cells (a table's) with
+    /// their text and their hosted views, then one line for the rows not
+    /// built.
+    pub(super) fn a11y_table_rows(&self, table: WidgetId, depth: usize, out: &mut String) {
+        use std::fmt::Write as _;
+        let Some(state) = self.tables.get(&table) else {
+            return;
+        };
+        let list = state
+            .model
+            .as_ref()
+            .is_none_or(|m| m.semantics == TableSemantics::List);
+        let columns: Vec<ColumnId> = state
+            .model
+            .iter()
+            .flat_map(|m| m.columns.iter().map(|c| c.id))
+            .collect();
+        let pad = |depth: usize| "  ".repeat(depth);
+        for row in state.rows.values() {
+            let role = if list { "list-item" } else { "row" };
+            let _ = write!(
+                out,
+                "{}{role} {:?} row={}/{}",
+                pad(depth),
+                row.label,
+                row.index + 1,
+                state.count
+            );
+            if !row.help.is_empty() {
+                let _ = write!(out, " help={:?}", row.help);
+            }
+            if !row.identifier.is_empty() {
+                let _ = write!(out, " id={:?}", row.identifier);
+            }
+            if state.selection.iter().any(|r| r.contains(row.index)) {
+                let _ = write!(out, " selected");
+            }
+            if !row.enabled {
+                let _ = write!(out, " disabled");
+            }
+            out.push('\n');
+            for (i, cell) in row.cells.iter().enumerate() {
+                // A list's row is its one cell: its hosted views are the
+                // row's children.
+                let inner = if list {
+                    depth + 1
+                } else {
+                    let _ = write!(out, "{}cell", pad(depth + 1));
+                    if !cell.text.is_empty() {
+                        let _ = write!(out, " {:?}", cell.text);
+                    }
+                    if !cell.detail.is_empty() {
+                        let _ = write!(out, " description={:?}", cell.detail);
+                    }
+                    out.push('\n');
+                    depth + 2
+                };
+                if let (Some(hosted), Some(column)) = (cell.hosted, columns.get(i)) {
+                    let key = CellKey::new(table, row.id, *column, hosted.mount);
+                    self.a11y_children(NativeParent::TableCell(key), inner, out);
+                }
+            }
+        }
+        let more = (state.count as usize).saturating_sub(state.rows.len());
+        if more > 0 {
+            let _ = writeln!(out, "{}… {more} more rows", pad(depth));
+        }
+    }
+
     /// Where cell `key`'s content box starts, in its table's coordinates:
     /// the column's leading edge and the row's top, less the scroll offset.
     pub(super) fn cell_origin(&self, key: CellKey) -> (f32, f32) {

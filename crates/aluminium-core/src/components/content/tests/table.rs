@@ -2167,3 +2167,72 @@ fn the_composed_table_shows_hosted_controls_and_follows_activation() {
     list::click(&mut ui, "vm 2", Modifiers::NONE, 1);
     assert_eq!(*opened.borrow(), [vec![2]]);
 }
+
+/// The headless accessibility tree lists a table's built rows by name,
+/// with their position in the total, their cells, and how many rows are
+/// not built; a sort is announced, in the app's words (`TableStrings`),
+/// natively and composed.
+#[test]
+fn the_tree_lists_the_virtual_rows_and_a_sort_is_announced() {
+    use crate::components::content::{SortOrder, TableStrings};
+    let strings = || {
+        let mut s = TableStrings::default();
+        s.sorted_descending = "{column}: Z to A".into();
+        s
+    };
+    let table = move |sort: Signal<Option<SortOrder>>| {
+        Table::new(|| vms(100), |vm: &Vm| vm.id)
+            .label("Machines")
+            .sort(sort)
+            .strings(strings())
+            .column(
+                TableColumn::new("name", "Name", |vm: &Vm| Cell::text(vm.name.clone()))
+                    .sort_by(|a: &Vm, b: &Vm| a.id.cmp(&b.id)),
+            )
+            .column(TableColumn::new("cpu", "CPU", |vm: &Vm| {
+                Cell::text(format!("{}%", vm.cpu))
+            }))
+    };
+    let sort = signal(None);
+    let mut ui = run(macos(), 480.0, 400.0, move || table(sort).into());
+    let tree = ui.a11y_tree();
+    let built = ui.table(the_table(&ui)).rows().count();
+    assert!(built < 100);
+    assert!(tree.contains("  table \"Machines\""), "{tree}");
+    assert!(tree.contains("    row \"vm 0\" row=1/100\n"), "{tree}");
+    assert!(tree.contains("      cell \"vm 0\"\n"), "{tree}");
+    assert!(
+        tree.contains(&format!("      cell \"{}%\"\n", vms(1)[0].cpu)),
+        "{tree}"
+    );
+    assert!(
+        tree.contains(&format!("    … {} more rows\n", 100 - built)),
+        "{tree}"
+    );
+    let t = the_table(&ui);
+    ui.click_table_header(t, ColumnId(1));
+    ui.click_table_header(t, ColumnId(1));
+    let said: Vec<&str> = ui
+        .chrome
+        .announcements
+        .iter()
+        .map(|(_, m)| m.as_str())
+        .collect();
+    assert_eq!(said, ["Sorted by Name, ascending", "Name: Z to A"]);
+    // Composed.
+    let sort = signal(None);
+    let mut ui = without_tables(
+        App::new()
+            .window(Window::new("t", move || table(sort).into()))
+            .theme(macos()),
+    );
+    ui.click("Name");
+    ui.click("Name");
+    let said: Vec<&str> = ui
+        .chrome
+        .announcements
+        .iter()
+        .map(|(_, m)| m.as_str())
+        .collect();
+    assert_eq!(said, ["Sorted by Name, ascending", "Name: Z to A"]);
+}

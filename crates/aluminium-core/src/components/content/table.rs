@@ -2307,7 +2307,7 @@ fn native_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>) 
         type_select,
         handle,
         style,
-        strings: _,
+        strings,
         disabled,
         test_id,
     } = table;
@@ -2483,6 +2483,7 @@ fn native_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>) 
     let on_sort: Option<Rc<dyn Fn(ColumnId)>> = {
         let ids = ids.clone();
         let sortable = sortable.clone();
+        let titles: Vec<String> = columns.iter().map(|c| c.title.clone()).collect();
         Some(Rc::new(move |column: ColumnId| {
             let Some(i) = ids.iter().position(|(_, c)| *c == column) else {
                 return;
@@ -2497,7 +2498,9 @@ fn native_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>) 
                 }
                 _ => SortOrder::ascending(id),
             };
+            let said = strings.sorted(&titles[i], next.direction);
             sort.set(Some(next));
+            crate::view::chrome::announce(said);
         }))
     };
     // Resizes and moves are kept in the layout.
@@ -2661,6 +2664,7 @@ fn fallback_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>
         activation,
         type_select,
         style,
+        strings,
         ..
     } = table;
     let sort = sort.unwrap_or_else(|| signal(None));
@@ -2775,6 +2779,7 @@ fn fallback_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>
             let width = widths[i].1;
             if sortable[i] {
                 let id = c.id.clone();
+                let said = (strings.clone(), title.clone());
                 let button = crate::view::Button::new(title).on_click(move || {
                     let next = match untrack(|| sort.get()) {
                         Some(o) if o.column == id && o.direction == SortDirection::Ascending => {
@@ -2782,7 +2787,9 @@ fn fallback_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>
                         }
                         _ => SortOrder::ascending(id.clone()),
                     };
+                    let message = said.0.sorted(&said.1, next.direction);
                     sort.set(Some(next));
+                    crate::view::chrome::announce(message);
                 });
                 let id = c.id.clone();
                 let mark = crate::view::Text::dynamic(move || match sort.get() {
