@@ -302,6 +302,13 @@ impl GridFrame<'_> {
         self.screen.clear_all();
     }
 
+    /// How many styles the screen keeps: those its cells use, and up to as
+    /// many again written since they were last counted.
+    #[doc(hidden)]
+    pub fn style_count(&self) -> usize {
+        self.screen.styles.len()
+    }
+
     /// Forget the history.
     pub fn clear_history(&mut self) {
         self.screen.clear_history();
@@ -740,6 +747,10 @@ impl GridCore {
         }
         self.shared.note_size(&screen);
         let changes = screen.take_changes();
+        // Renumbered styles: the backend's paints follow the old ids.
+        if changes.restyled {
+            st.snapshot = true;
+        }
         let (columns, rows) = screen.size();
         let screen_line = screen.screen_line();
         let first_line = screen.first_line();

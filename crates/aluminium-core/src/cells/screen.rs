@@ -421,6 +421,15 @@ impl LineMove {
     }
 }
 
+/// The most scroll hints kept per take: the differ finds a shift by
+/// comparing rows, and a hint only suggests one, so later ones are
+/// dropped.
+const MAX_SCROLL_HINTS: usize = 64;
+
+/// The style table's size at which a write first looks for styles no cell
+/// uses any more.
+const COMPACT_FIRST: usize = 1024;
+
 /// The most line moves tracked per take; past it they are lost, and so is
 /// a selection, and everything counts as written.
 const MAX_MOVES: usize = 256;
@@ -449,6 +458,9 @@ pub struct Changes {
     pub echo: bool,
     /// The title changed.
     pub title: bool,
+    /// The styles were renumbered ([`Screen::compact_styles`]): style
+    /// ids taken before mean nothing now, so the UI sends a snapshot.
+    pub restyled: bool,
 }
 
 /// The most written ranges tracked per take before everything counts as
@@ -553,6 +565,8 @@ pub struct Screen {
     history_generation: u64,
     /// Edits since the screen was made, for tests and benches.
     pub generation: u64,
+    /// The style table's size at which the next write compacts it.
+    compact_at: usize,
 }
 
 impl Screen {
@@ -570,6 +584,7 @@ impl Screen {
             title: String::new(),
             changes: Changes::new(),
             generation: 0,
+            compact_at: COMPACT_FIRST,
         }
     }
 
@@ -661,6 +676,7 @@ impl Screen {
     /// the right edge leaves a blank. Controls and lone zero-width
     /// characters are skipped. Returns the column after the text.
     pub fn put(&mut self, row: u16, column: u16, text: &str, style: &CellStyle) -> u16 {
+        self.compact_if_grown();
         let style = self.styles.id(style);
         self.put_id(row, column, text, style)
     }
@@ -853,11 +869,20 @@ impl Screen {
             });
             top..top + by as u16
         };
-        self.changes.scrolls.push(ScrollHint {
-            top,
-            bottom,
-            by: by as i16,
-        });
+        let hints = &mut self.changes.scrolls;
+        let full = hints.len() >= MAX_SCROLL_HINTS;
+        match hints.last_mut() {
+            // Repeats of one region add up.
+            Some(last) if (last.top, last.bottom) == (top, bottom) => {
+                last.by = last.by.saturating_add(by as i16)
+            }
+            _ if !full => hints.push(ScrollHint {
+                top,
+                bottom,
+                by: by as i16,
+            }),
+            _ => {}
+        }
         let screen = self.screen_line();
         for row in blanked {
             self.changes.write(screen + row as u64, 0, columns);
@@ -965,6 +990,7 @@ impl Screen {
     /// (they never go below 0, and never down).
     pub fn replace_history(&mut self, lines: Vec<CellLine>) {
         let screen = self.screen_line();
+        self.compact_if_grown();
         self.history.clear();
         let keep = lines.len().min(self.cap);
         let skip = lines.len() - keep;
@@ -1014,6 +1040,23 @@ impl Screen {
     /// did. The UI side's own ids are style ids of the screen's table, so
     /// it must forget them (the caller sends a snapshot).
     pub fn compact_styles(&mut self, limit: usize) -> bool {
+        let done = self.compact_styles_now(limit);
+        // The next try when the table has doubled again.
+        self.compact_at = (self.styles.len() * 2).max(COMPACT_FIRST);
+        done
+    }
+
+    /// Before interning a style: when the table has grown to twice what it
+    /// was at the last try, drop the styles no cell uses. A true-colour
+    /// program's table so stays within twice what its screen and history
+    /// use, and each try is paid for by the styles added since the last.
+    fn compact_if_grown(&mut self) {
+        if self.styles.len() >= self.compact_at {
+            self.compact_styles(0);
+        }
+    }
+
+    fn compact_styles_now(&mut self, limit: usize) -> bool {
         if self.styles.len() <= limit {
             return false;
         }
@@ -1064,7 +1107,8 @@ impl Screen {
         }
         self.styles = table;
         self.history_generation += 1;
-        self.changes.everything();
+        // No text changed: what was written, moved and selected stands.
+        self.changes.restyled = true;
         self.touched();
         true
     }
@@ -1187,6 +1231,36 @@ mod tests {
         s.clear(0, 1, 3);
         assert_eq!(s.row(0).unwrap().text(), "");
         assert_eq!(written(&s.take_changes(), 0), vec![(0, 4)]);
+    }
+
+    /// A writer's bookkeeping is bounded by the screen, not by how much
+    /// was written: styles no cell uses are dropped, scroll hints capped.
+    #[test]
+    fn styles_and_scroll_hints_stay_bounded() {
+        let mut s = Screen::new(1, 1, 0);
+        for i in 0..65_536u32 {
+            let style = CellStyle::new().foreground(crate::protocol::Rgba::rgb(
+                (i >> 16) as u8,
+                (i >> 8) as u8,
+                i as u8,
+            ));
+            s.put(0, 0, "x", &style);
+            s.scroll(0, 1, 1);
+        }
+        assert!(
+            s.styles.len() <= 2 * COMPACT_FIRST,
+            "{} styles",
+            s.styles.len()
+        );
+        let changes = s.take_changes();
+        assert!(changes.restyled);
+        assert!(changes.scrolls.len() <= MAX_SCROLL_HINTS);
+        // Region scrolls that alternate are capped too.
+        let mut s = Screen::new(4, 4, 0);
+        for i in 0..1_000 {
+            s.scroll(i % 3, 4, 1);
+        }
+        assert_eq!(s.take_changes().scrolls.len(), MAX_SCROLL_HINTS);
     }
 
     #[test]

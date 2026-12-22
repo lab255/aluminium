@@ -414,6 +414,37 @@ fn colours_are_shown_as_given_unless_a_minimum_contrast_is_set() {
     assert_ne!(g.paint_at(0, 0).foreground, ColorValue::Rgba(pale));
 }
 
+/// A true-colour program writes thousands of styles; those no cell uses
+/// any more are dropped as it goes, and what is shown keeps its colours,
+/// though the styles it uses were renumbered.
+#[test]
+fn styles_no_cell_uses_are_dropped_and_the_colours_stay() {
+    let (a, b) = (Rgba::rgb(1, 2, 3), Rgba::rgb(4, 5, 6));
+    let last = Rgba::rgb(200, 100, 50);
+    let mut g = G::new(|grid| grid);
+    // Shown before the table is compacted, and not written again.
+    g.write(|f| {
+        f.put(1, 0, "a", CellStyle::new().foreground(a));
+        f.put(1, 1, "b", CellStyle::new().foreground(b));
+    });
+    assert_eq!(g.paint_at(1, 1).foreground, ColorValue::Rgba(b));
+    // Over a thousand colours on another cell, in one update: the table is
+    // compacted once, the cell written over first, so `a` and `b` move up.
+    g.write(|f| {
+        for n in 0..1_100u32 {
+            let style = CellStyle::new().foreground(Rgba::rgb(9, (n >> 8) as u8, n as u8));
+            f.put(0, 0, "x", style);
+        }
+        f.put(0, 0, "z", CellStyle::new().foreground(last));
+    });
+    assert_eq!(g.rows()[..2], ["z", "ab"]);
+    assert_eq!(g.paint_at(0, 0).foreground, ColorValue::Rgba(last));
+    assert_eq!(g.paint_at(1, 0).foreground, ColorValue::Rgba(a));
+    assert_eq!(g.paint_at(1, 1).foreground, ColorValue::Rgba(b));
+    let styles = g.handle.sender().update(|f| f.style_count());
+    assert!(styles < 1_024, "{styles} styles kept");
+}
+
 #[test]
 fn a_theme_change_resends_the_paints_and_no_text() {
     let mut g = G::new(|grid| grid);
@@ -1188,9 +1219,7 @@ fn the_fallback_shows_the_screen_on_remount_and_after_a_resize() {
                 let handle = handle.clone();
                 show(
                     move || open.get(),
-                    move || {
-                        CellGrid::new(&handle).on_input(|_| {}).into()
-                    },
+                    move || CellGrid::new(&handle).on_input(|_| {}).into(),
                 )
             })),
             caps,
