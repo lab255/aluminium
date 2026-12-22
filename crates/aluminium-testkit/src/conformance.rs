@@ -3356,14 +3356,13 @@ fn cells_window(console: impl Fn(CellGrid) -> CellGrid + Clone + 'static) -> App
             let pressed = signal(String::new());
             let size = signal(String::new());
             let widest = signal(None::<u16>);
-            let grid = |handle: &CellGridHandle, id: &str| {
+            // The console has six rows; the other two need only two, which
+            // keeps the window short enough for a CI runner's screen.
+            let grid = |handle: &CellGridHandle, id: &str, rows: u16| {
                 CellGrid::new(handle)
                     .label(id)
                     .test_id(id)
-                    .size(GridSize::Fixed {
-                        columns: 40,
-                        rows: 6,
-                    })
+                    .size(GridSize::Fixed { columns: 40, rows })
                     .history(History::Lines(100))
             };
             let handle = CellGridHandle::new();
@@ -3384,7 +3383,7 @@ fn cells_window(console: impl Fn(CellGrid) -> CellGrid + Clone + 'static) -> App
                 )
                 .child(Text::dynamic(move || format!("size {}", size.get())).test_id("size"))
                 .child(
-                    console(grid(&handle, "console"))
+                    console(grid(&handle, "console", 6))
                         .on_input(move |i| shell.input(i, log))
                         .on_resize(move |d| {
                             // The first size the program hears, then whether
@@ -3402,14 +3401,14 @@ fn cells_window(console: impl Fn(CellGrid) -> CellGrid + Clone + 'static) -> App
                         }),
                 )
                 .child(
-                    grid(&passing, "passing")
+                    grid(&passing, "passing", 2)
                         .on_input(move |i| passing_shell.input(i, log))
                         .pass_through([Shortcut::new(
                             Key::Character('v'),
                             Modifiers::PRIMARY | Modifiers::SHIFT,
                         )]),
                 )
-                .child(grid(&viewer, "viewer"))
+                .child(grid(&viewer, "viewer", 2))
                 .child(
                     Row::new()
                         .gap(8.0)
@@ -3605,7 +3604,7 @@ fn cells_resize() -> Scenario {
     })
     .wait(FRAME_WAIT)
     .expect(Locator::test_id("size"), Expect::Text("size wide".into()))
-    .resize(300.0, 720.0)
+    .resize(300.0, 480.0)
     .wait(FRAME_WAIT)
     .expect(
         Locator::test_id("size"),
