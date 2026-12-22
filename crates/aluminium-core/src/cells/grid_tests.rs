@@ -127,3 +127,38 @@ fn typed_text_is_kept_only_while_announcements_need_it() {
         }
     }
 }
+
+/// Announcing new lines reads only those lines: output that scrolls
+/// straight into the history makes no block of history text, which would
+/// stay alive as long as the block (§6.7's memory gate). Which lines are
+/// read out depends on the time, so kept blocks made memory vary.
+#[test]
+fn announcing_history_lines_makes_no_block_of_text() {
+    use crate::headless::HeadlessUi;
+    use crate::prelude::*;
+    use crate::protocol::CellStyle;
+    let handle = CellGridHandle::new();
+    let h = handle.clone();
+    let mut ui = HeadlessUi::new(App::new().window(Window::new("t", move || {
+        CellGrid::new(&h).announce(Announce::Output).into()
+    })));
+    let rows = handle.size().rows;
+    handle.sender().update(|f| {
+        for n in 0..600 {
+            f.put(rows - 1, 0, &format!("line {n}"), CellStyle::new());
+            f.scroll(0..rows, 1);
+        }
+    });
+    ui.flush();
+    ui.advance_timers(16);
+    ui.flush();
+    let spoken: Vec<&str> = ui
+        .chrome
+        .announcements
+        .iter()
+        .map(|(_, a)| a.as_str())
+        .collect();
+    let spoken = spoken.join("\n");
+    assert!(spoken.contains("line 0"), "announced: {spoken:?}");
+    assert_eq!(handle.text().made_blocks(), 0);
+}

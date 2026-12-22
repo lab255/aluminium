@@ -1361,7 +1361,9 @@ impl UiState {
         for line in lines {
             if spoken.lines < ANNOUNCED_PER_SECOND {
                 spoken.lines += 1;
-                out.push(text.line(line).unwrap_or("").trim_end().to_string());
+                // Not `line`: that would make and keep its block's text.
+                let said = text.line_once(line).unwrap_or_default();
+                out.push(said.trim_end().to_string());
             } else {
                 spoken.skipped += 1;
             }

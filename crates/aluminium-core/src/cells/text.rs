@@ -285,6 +285,42 @@ impl CellText {
             .is_some_and(|l| l.cells().iter().any(|c| !c.is_blank()))
     }
 
+    /// Line `line`'s text without making its block's: the block's text
+    /// if a read already made it, else the line's alone. For a reader of
+    /// a few lines (announcements), whose reads would otherwise keep
+    /// whole blocks of text alive.
+    pub(crate) fn line_once(&self, line: u64) -> Option<std::borrow::Cow<'_, str>> {
+        use std::borrow::Cow;
+        if line < self.first_line || line >= self.end_line() {
+            return None;
+        }
+        if line >= self.screen_line {
+            return self.line(line).map(Cow::Borrowed);
+        }
+        let block = if line >= self.tail.first {
+            &*self.tail
+        } else {
+            let first = self.blocks.first()?.first;
+            &**self.blocks.get((line / BLOCK - first / BLOCK) as usize)?
+        };
+        let at = (line - block.first) as usize;
+        match block.text.get() {
+            Some(texts) => texts.get(at).map(|t| Cow::Borrowed(t.text.as_str())),
+            None => block.lines.get(at).map(|l| Cow::Owned(l.text())),
+        }
+    }
+
+    /// How many blocks of history (the tail too) have made their text.
+    #[cfg(test)]
+    pub(crate) fn made_blocks(&self) -> usize {
+        self.blocks
+            .iter()
+            .map(|b| &**b)
+            .chain([&*self.tail])
+            .filter(|b| b.text.get().is_some())
+            .count()
+    }
+
     /// Line `line`'s text.
     pub fn line(&self, line: u64) -> Option<&str> {
         self.text_line(line).map(|l| l.text.as_str())
