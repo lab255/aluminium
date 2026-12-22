@@ -358,6 +358,9 @@ impl From<CellGrid> for View {
             return fallback(el, &core, &handle);
         }
         el.push_static_prop(Prop::CellInput(interactive));
+        // The family the core measured with, for the backend to draw in
+        // (the size is in `CellMetrics`).
+        el.push_static_prop(Prop::FontFamily(options.font.clone()));
         el.push_static_prop(Prop::OptionAsMeta(options.option_key == OptionKey::Meta));
         el.push_static_prop(Prop::PointerEvents(PointerMask::ALL));
         match options.size {

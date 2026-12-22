@@ -2872,8 +2872,11 @@ adds or subtracts `step`, and the core clamps.
 screen, without an emulator). It takes `Prop::CellMetrics` (cell width,
 height, baseline and font size, from `TextMeasurer::cell_metrics`),
 `Prop::CellInput` (false: read-only) and `Prop::OptionAsMeta`, and also the
-existing `Prop::PointerEvents` and `Event::Pointer`. Its role is
-`Terminal`. `Key::Insert` is new for it.
+existing `Prop::PointerEvents`, `Prop::FontFamily` (the family the core
+measured the cells in: draw in it) and `Event::Pointer`. Its role is
+`Terminal`. `Key::Insert` is new for it. Fill the grid, and every cell
+whose paint has no background, with paint 0's background: the terminal
+background the colours were solved against.
 
 `Mutation::UpdateCells { id, patch }` carries a **patch**: the difference
 between the viewport the backend shows (`base`) and the one it should show
@@ -2885,12 +2888,14 @@ it uses and the reserved ones and states the cursor and selection. A run
 replaces exactly `columns` cells of one row (`Single`, `Wide` or
 `Cluster { occupied }`), blanking what its text does not reach, and never
 splits a wide character. The core segments graphemes, so no backend needs
-a width table. Lines are numbered from the start of the session and never
-renumbered.
+a width table. Lines are numbered from the start of the session; a number
+never goes down, and changes only when an emulator replaces the history
+with more lines than fit below the screen, which moves every number up
+(the patch then rewrites the viewport and gives the new top line).
 
 | Paint | Used for |
 |---|---|
-| `PAINT_DEFAULT` (0) | default text on the default background; blanks |
+| `PAINT_DEFAULT` (0) | default text on the terminal background, which it carries; blanks |
 | `PAINT_CURSOR` (1) | the cursor |
 | `PAINT_SELECTION` (2) | selected cells while the grid has focus |
 | `PAINT_SELECTION_UNFOCUSED` (3) | the same without focus |

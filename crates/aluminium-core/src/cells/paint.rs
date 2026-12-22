@@ -35,8 +35,9 @@ impl Painter {
         })
     }
 
-    /// Paint 0 to 3: default text, the cursor, the selection with and
-    /// without focus.
+    /// Paint 0 to 3: default text on the grid's background (the backend
+    /// fills the grid with paint 0's background), the cursor, the
+    /// selection with and without focus.
     pub fn reserved(&self) -> [CellPaint; 4] {
         let c = &self.colors;
         let on = |fg: ColorValue, bg: ColorValue| {
@@ -45,7 +46,7 @@ impl Painter {
             p
         };
         [
-            CellPaint::new(c.foreground),
+            on(c.foreground, c.background),
             on(c.cursor_text, c.cursor),
             on(c.selected_text, c.selection),
             on(c.unfocused_selected_text, c.unfocused_selection),
@@ -122,8 +123,18 @@ mod tests {
             p.paint(&cube).foreground,
             ColorValue::Rgba(Rgba::rgb(255, 0, 0))
         );
+        // Plain text is paint 0's, which also carries the grid's
+        // background for the backend to fill with.
         let plain = p.paint(&CellStyle::new());
-        assert_eq!(plain, p.reserved()[0]);
+        let zero = p.reserved()[0];
+        assert_eq!(zero.background, Some(c.background));
+        assert_eq!(
+            CellPaint {
+                background: None,
+                ..zero
+            },
+            plain
+        );
     }
 
     #[test]

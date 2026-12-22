@@ -364,6 +364,42 @@ fn the_font_is_the_body_size_unless_set() {
     assert_eq!(g.metrics(), body);
 }
 
+/// The backend draws what the core measured: the font family is sent,
+/// and paint 0 carries the terminal background the colours were solved
+/// against.
+#[test]
+fn the_backend_gets_the_font_family_and_the_background() {
+    let g = G::new(|grid| grid);
+    assert_eq!(g.ui.widget(g.id()).font_family, FontFamily::Mono);
+    assert!(g.viewport().paints[&0].background.is_some());
+    // A named family is sent as named.
+    let g = G::new(|grid| grid.font(FontFamily::named("Typable Mono")));
+    assert_eq!(
+        g.ui.widget(g.id()).font_family,
+        FontFamily::named("Typable Mono")
+    );
+    // A theme's own terminal background reaches the backend as given.
+    let custom = Rgba::rgb(40, 30, 20);
+    let handle = CellGridHandle::new();
+    let mut ui = {
+        let handle = handle.clone();
+        HeadlessUi::new(
+            App::new()
+                .map_theme(move |mut theme| {
+                    theme.components.terminal.background = Some(custom.into());
+                    theme
+                })
+                .window(Window::new("t", move || CellGrid::new(&handle).into())),
+        )
+    };
+    ui.flush();
+    let id = ui.only(WidgetKind::CellGrid);
+    assert_eq!(
+        ui.grid(id).state.viewport.paints[&0].background,
+        Some(ColorValue::Rgba(custom))
+    );
+}
+
 #[test]
 fn line_height_is_the_fonts_own_unless_set() {
     let g = G::new(|grid| grid);
