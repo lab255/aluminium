@@ -1,0 +1,2344 @@
+//! `Table`, and the native rows both it and a `List` that builds only the
+//! visible rows stand on (`WAVE6.md` §3).
+//!
+//! A table is keyed rows of cells under column headers. Its text cells are
+//! data the backend draws natively; a view the app puts in a cell
+//! ([`Cell::view`]) is a core widget hosted in it. It builds only the rows
+//! on screen and a few around them ([`BuildRows::Visible`], the default
+//! for a table), so it scales to a million rows; the rows core
+//! ([`crate::rows`]) keeps the keys, the selection and what the backend
+//! holds.
+//!
+//! Without [`Capabilities::tables`](crate::Capabilities::tables) a table
+//! is a composed grid in a scroll view (header buttons, the same cells as
+//! labels) that builds every row; a `List` is today's composed list.
+
+use super::list::{RowIcon, Selection, SelectionMode};
+use super::slot::{self, Slot};
+use crate::protocol::{
+    AccessibilityRole, ColumnId, Event, Icon, Mutation, Prop, RowAlign, RowEdit, RowRange,
+    SortDirection, TableCell, TableColumnSpec, TableIcon, TableModel, TableSemantics,
+    TableSort, TextAlign, Truncation, WidgetId,
+};
+use crate::reactive::{effect, memo, signal, untrack, Memo, Signal};
+use crate::rows::{Info, Out, Overscan, RowContent, RowSource, RowStore, RowsCore};
+use crate::runtime::{FocusHandle, OwnerReply, WidgetOwner};
+use crate::theme::{use_theme, Length, Space, TextRole};
+use crate::view::{Element, ElementKind, Menu, View, ViewNode};
+use std::borrow::Cow;
+use std::cell::{Cell as StdCell, RefCell};
+use std::cmp::Ordering;
+use std::collections::HashMap;
+use std::hash::Hash;
+use std::ops::Range;
+use std::rc::{Rc, Weak};
+
+
+// ---------------------------------------------------------------------------
+// Options (§3.3)
+
+/// Which rows a list or table builds.
+#[doc(alias = "virtualization")]
+#[doc(alias = "virtualisation")]
+#[doc(alias = "virtualized")]
+#[doc(alias = "virtualised")]
+#[doc(alias = "lazy")]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
+pub enum BuildRows {
+    /// Every row, when the list is mounted. State inside a row lasts as
+    /// long as the row.
+    All,
+    /// The rows on screen and a few around them, as the user scrolls.
+    Visible,
+}
+
+/// What the rows core knows of a row nobody has built: whether it is
+/// enabled, and its text for type-to-select and search. Cheap to make;
+/// see [`List::row_info`](super::List::row_info).
+#[derive(Clone, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub struct RowInfo<'a> {
+    pub search: Cow<'a, str>,
+    pub enabled: bool,
+}
+
+impl<'a> RowInfo<'a> {
+    /// An enabled row found by `search`.
+    pub fn new(search: impl Into<Cow<'a, str>>) -> Self {
+        Self {
+            search: search.into(),
+            enabled: true,
+        }
+    }
+
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+}
+
+/// How tall rows are.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+#[non_exhaustive]
+pub enum RowHeight {
+    /// The platform's row height or the row's text lines, whichever is
+    /// taller.
+    #[default]
+    Automatic,
+    /// The first row's height for every row.
+    Uniform,
+    /// This height for every row.
+    Fixed(Length),
+}
+
+/// What activates a row with the pointer. Return always activates when
+/// there is an `on_activate`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[non_exhaustive]
+pub enum Activation {
+    /// A double click.
+    #[default]
+    Automatic,
+    SingleClick,
+    DoubleClick,
+}
+
+/// How rows are told apart.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[non_exhaustive]
+pub enum Separators {
+    /// On a `List`, none. On a `Table`, none on macOS and Windows and lines
+    /// on GNOME.
+    #[default]
+    Automatic,
+    None,
+    Lines,
+    Alternating,
+}
+
+/// What stays in place after a sort or a filter.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[non_exhaustive]
+pub enum AfterReorder {
+    /// The lead row stays where it was on screen if it can.
+    #[default]
+    KeepLead,
+    /// The scroll offset stays.
+    KeepOffset,
+    /// Back to the first row.
+    ScrollToTop,
+}
+
+/// What rows added above the viewport do.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[non_exhaustive]
+pub enum Insertion {
+    /// The rows on screen do not move.
+    #[default]
+    KeepVisible,
+    /// While the list is scrolled to its top, it stays there and shows
+    /// the new rows.
+    StayAtStart,
+}
+
+/// Who sorts the rows.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[non_exhaustive]
+pub enum SortMode {
+    /// A click on a column with `sort_by` sorts the rows: ascending, then
+    /// descending. Ties keep their order.
+    #[default]
+    Builtin,
+    /// Only the sort signal changes; the app sorts its items.
+    App,
+}
+
+/// The column the rows are sorted by, and how.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
+pub struct SortOrder {
+    /// The column's id (`TableColumn::new`'s first argument).
+    pub column: String,
+    pub direction: SortDirection,
+}
+
+impl SortOrder {
+    pub fn new(column: impl Into<String>, direction: SortDirection) -> Self {
+        Self {
+            column: column.into(),
+            direction,
+        }
+    }
+
+    pub fn ascending(column: impl Into<String>) -> Self {
+        Self::new(column, SortDirection::Ascending)
+    }
+
+    pub fn descending(column: impl Into<String>) -> Self {
+        Self::new(column, SortDirection::Descending)
+    }
+}
+
+/// Column widths and order, as plain data an app may store and give back
+/// ([`Table::layout`]).
+#[derive(Clone, PartialEq, Debug, Default)]
+#[non_exhaustive]
+pub struct TableLayout {
+    /// Each resized column's width, by column id.
+    pub widths: Vec<(String, f32)>,
+    /// The columns' order, by id; empty for the declared order.
+    pub order: Vec<String>,
+}
+
+/// The strings a list or table speaks, for localising.
+#[derive(Clone, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub struct TableStrings {
+    /// Announced after a sort: `{column}` is the column's title.
+    pub sorted_ascending: String,
+    pub sorted_descending: String,
+}
+
+impl Default for TableStrings {
+    fn default() -> Self {
+        Self {
+            sorted_ascending: "Sorted by {column}, ascending".into(),
+            sorted_descending: "Sorted by {column}, descending".into(),
+        }
+    }
+}
+
+impl TableStrings {
+    /// What a sort by `column` in `direction` announces.
+    pub fn sorted(&self, column: &str, direction: SortDirection) -> String {
+        let pattern = match direction {
+            SortDirection::Descending => &self.sorted_descending,
+            _ => &self.sorted_ascending,
+        };
+        pattern.replace("{column}", column)
+    }
+}
+
+/// A column's width.
+#[derive(Clone, Copy, PartialEq, Debug)]
+#[non_exhaustive]
+pub enum TableColumnWidth {
+    /// As wide as its header and the rows built so far; it only grows.
+    Fit,
+    /// This width.
+    Fixed(Length),
+    /// Between `min` and `max`, sharing the width left with the other
+    /// flexible columns. `None` for each takes it from the content: `min`
+    /// fits the title and the sort mark.
+    Flexible {
+        min: Option<Length>,
+        ideal: Option<Length>,
+        max: Option<Length>,
+    },
+}
+
+impl TableColumnWidth {
+    /// Flexible, every bound from the content.
+    pub const fn flexible() -> Self {
+        TableColumnWidth::Flexible {
+            min: None,
+            ideal: None,
+            max: None,
+        }
+    }
+}
+
+impl Default for TableColumnWidth {
+    fn default() -> Self {
+        Self::flexible()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Scrolling from code
+
+struct HandleState<K> {
+    /// Scroll requests made before the table was mounted, or between.
+    target: RefCell<Option<Weak<dyn HandleTarget<K>>>>,
+    visible: Signal<Range<usize>>,
+}
+
+pub(crate) trait HandleTarget<K> {
+    fn scroll_to(&self, key: &K, align: RowAlign) -> bool;
+}
+
+/// Scrolls a list or table from code and reports the rows in view.
+///
+/// ```
+/// use aluminium_core::prelude::*;
+/// use aluminium_core::components::content::{BuildRows, List, ListRow, RowsHandle};
+/// use aluminium_core::protocol::RowAlign;
+///
+/// let handle = RowsHandle::new();
+/// let list: View = List::new(|| (0..10_000u32).collect(), |n| *n, |n| ListRow::new(n.to_string()))
+///     .build_rows(BuildRows::Visible)
+///     .handle(&handle)
+///     .into();
+/// handle.scroll_to(&5_000, RowAlign::Center);
+/// ```
+pub struct RowsHandle<K: 'static>(Rc<HandleState<K>>);
+
+impl<K: 'static> Clone for RowsHandle<K> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl<K: 'static> Default for RowsHandle<K> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<K: 'static> RowsHandle<K> {
+    pub fn new() -> Self {
+        Self(Rc::new(HandleState {
+            target: RefCell::new(None),
+            visible: signal(0..0),
+        }))
+    }
+
+    /// Scroll so the row of `key` shows, aligned as `align` says. A list
+    /// that builds every row brings it into view (`Nearest`). Returns
+    /// whether the row is in a mounted list.
+    pub fn scroll_to(&self, key: &K, align: RowAlign) -> bool {
+        let target = self.0.target.borrow().as_ref().and_then(Weak::upgrade);
+        target.is_some_and(|t| t.scroll_to(key, align))
+    }
+
+    /// The rows in view, as indexes; the whole list where every row is
+    /// built.
+    pub fn visible_rows(&self) -> Memo<Range<usize>> {
+        let visible = self.0.visible;
+        memo(move || visible.get())
+    }
+
+    pub(crate) fn attach(&self, target: Weak<dyn HandleTarget<K>>) {
+        *self.0.target.borrow_mut() = Some(target);
+    }
+
+    pub(crate) fn set_visible(&self, rows: Range<usize>) {
+        if self.0.visible.get_untracked() != rows {
+            self.0.visible.set(rows);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Cells and columns
+
+/// One cell of a [`Table`]: text the backend draws, or a view.
+#[derive(Clone)]
+pub struct Cell {
+    pub props: CellProps,
+    /// A view hosted in the cell (`Cell::view`).
+    view: Option<Rc<dyn Fn() -> View>>,
+}
+
+/// A cell as plain data (rule 10).
+#[derive(Clone, PartialEq, Debug)]
+#[non_exhaustive]
+pub struct CellProps {
+    pub text: String,
+    pub detail: String,
+    pub icon: Option<RowIcon>,
+    /// The most lines of the text and the detail; at least 1.
+    pub lines: u8,
+    pub detail_lines: u8,
+    pub truncation: Truncation,
+    /// Tabular digits, aligned at the trailing edge.
+    pub digits: bool,
+    pub secondary: bool,
+}
+
+impl Default for CellProps {
+    fn default() -> Self {
+        Self {
+            text: String::new(),
+            detail: String::new(),
+            icon: None,
+            lines: 1,
+            detail_lines: 1,
+            truncation: Truncation::End,
+            digits: false,
+            secondary: false,
+        }
+    }
+}
+
+impl Cell {
+    /// A text cell.
+    pub fn text(text: impl Into<String>) -> Self {
+        Self {
+            props: CellProps {
+                text: text.into(),
+                ..CellProps::default()
+            },
+            view: None,
+        }
+    }
+
+    /// A number: tabular digits, at the trailing edge.
+    pub fn number(text: impl Into<String>) -> Self {
+        let mut cell = Self::text(text);
+        cell.props.digits = true;
+        cell
+    }
+
+    /// A view hosted in the cell: any core widget. It keeps its row built
+    /// while it has the focus, marked text or a held pointer.
+    pub fn view<V: Into<View>>(build: impl Fn() -> V + 'static) -> Self {
+        Self {
+            props: CellProps::default(),
+            view: Some(Rc::new(move || build().into())),
+        }
+    }
+
+    /// A second line, in the secondary colour.
+    pub fn detail(mut self, detail: impl Into<String>) -> Self {
+        self.props.detail = detail.into();
+        self
+    }
+
+    /// An icon at the leading edge.
+    pub fn icon(mut self, icon: impl Into<RowIcon>) -> Self {
+        self.props.icon = Some(icon.into());
+        self
+    }
+
+    /// At most `lines` lines of text (1 by default).
+    pub fn lines(mut self, lines: u8) -> Self {
+        self.props.lines = lines.max(1);
+        self
+    }
+
+    /// How text that does not fit is cut (at the end by default).
+    pub fn truncation(mut self, truncation: Truncation) -> Self {
+        self.props.truncation = truncation;
+        self
+    }
+
+    /// In the secondary colour.
+    pub fn secondary(mut self) -> Self {
+        self.props.secondary = true;
+        self
+    }
+
+    fn table_cell(&self) -> TableCell {
+        table_cell(&self.props)
+    }
+}
+
+pub(crate) fn table_icon(icon: &RowIcon) -> TableIcon {
+    match icon {
+        RowIcon::Icon(icon) => TableIcon::Icon(*icon),
+        RowIcon::Symbol(name) => TableIcon::Symbol(name.clone()),
+    }
+}
+
+fn table_cell(p: &CellProps) -> TableCell {
+    let mut cell = TableCell::text(p.text.clone());
+    cell.detail = p.detail.clone();
+    cell.text_lines = p.lines.max(1);
+    cell.detail_lines = p.detail_lines.max(1);
+    cell.truncation = p.truncation;
+    cell.icon = p.icon.as_ref().map(table_icon);
+    cell.digits = p.digits;
+    cell.tone = if p.secondary {
+        crate::protocol::CellTone::Secondary
+    } else {
+        crate::protocol::CellTone::Primary
+    };
+    cell
+}
+
+type CellFn<T> = Rc<dyn Fn(&T) -> Cell>;
+type Compare<T> = Rc<dyn Fn(&T, &T) -> Ordering>;
+
+/// One column of a [`Table`].
+pub struct TableColumn<T: 'static> {
+    id: String,
+    title: String,
+    cell: CellFn<T>,
+    width: TableColumnWidth,
+    sort_by: Option<Compare<T>>,
+    sortable: bool,
+    resizable: bool,
+    align: TextAlign,
+}
+
+impl<T: 'static> TableColumn<T> {
+    /// A column `id` (stable, for sorting and the layout) titled `title`,
+    /// whose cell for each item `cell` makes.
+    pub fn new(
+        id: impl Into<String>,
+        title: impl Into<String>,
+        cell: impl Fn(&T) -> Cell + 'static,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            cell: Rc::new(cell),
+            width: TableColumnWidth::default(),
+            sort_by: None,
+            sortable: true,
+            resizable: true,
+            align: TextAlign::Start,
+        }
+    }
+
+    pub fn width(mut self, width: TableColumnWidth) -> Self {
+        self.width = width;
+        self
+    }
+
+    /// Sort the rows by this column with `compare` when its header is
+    /// clicked: ascending, then descending. Ties keep their order.
+    pub fn sort_by(mut self, compare: impl Fn(&T, &T) -> Ordering + 'static) -> Self {
+        self.sort_by = Some(Rc::new(compare));
+        self
+    }
+
+    /// A header click never sorts by this column.
+    pub fn unsortable(mut self) -> Self {
+        self.sortable = false;
+        self
+    }
+
+    /// Whether the user can resize the column (yes by default).
+    pub fn resizable(mut self, resizable: bool) -> Self {
+        self.resizable = resizable;
+        self
+    }
+
+    /// Align the column's text (leading by default; a number column's
+    /// cells are trailing).
+    pub fn align(mut self, align: TextAlign) -> Self {
+        self.align = align;
+        self
+    }
+}
+
+/// Natural order of two strings: case is ignored and runs of digits
+/// compare by value, so "file 9" comes before "file 10".
+pub fn natural_cmp(a: &str, b: &str) -> Ordering {
+    let (mut a, mut b) = (a.chars().peekable(), b.chars().peekable());
+    loop {
+        match (a.peek().copied(), b.peek().copied()) {
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(x), Some(y)) if x.is_ascii_digit() && y.is_ascii_digit() => {
+                let take = |it: &mut std::iter::Peekable<std::str::Chars>| {
+                    let mut s = String::new();
+                    while let Some(c) = it.peek().copied().filter(char::is_ascii_digit) {
+                        s.push(c);
+                        it.next();
+                    }
+                    s
+                };
+                let (da, db) = (take(&mut a), take(&mut b));
+                let (ta, tb) = (da.trim_start_matches('0'), db.trim_start_matches('0'));
+                let order = ta.len().cmp(&tb.len()).then_with(|| ta.cmp(tb));
+                if order != Ordering::Equal {
+                    return order;
+                }
+            }
+            (Some(x), Some(y)) => {
+                let order = x
+                    .to_lowercase()
+                    .cmp(y.to_lowercase())
+                    .then(Ordering::Equal);
+                if order != Ordering::Equal {
+                    return order;
+                }
+                a.next();
+                b.next();
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The native rows: one `WidgetKind::Table` the rows core drives
+
+/// Where a native list's or table's items come from.
+pub(crate) enum Items<T: 'static> {
+    /// A closure, read reactively; every run is diffed by key.
+    Closure(Rc<dyn Fn() -> Vec<T>>),
+    /// A store: each edit costs what it changed.
+    Store(RowStore<T>),
+}
+
+/// What a row's height and text lines are measured with, from the theme.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct RowMetrics {
+    /// The platform's row height: the estimate, and every row's least.
+    pub height: f32,
+    /// One line of a title and of a subtitle.
+    pub line: f32,
+    pub detail_line: f32,
+    /// Above and below a row's text, without and with a subtitle.
+    pub inset: f32,
+    pub detail_inset: f32,
+    pub mode: RowHeight,
+}
+
+impl RowMetrics {
+    /// The height of a row whose tallest cell shows `lines` title lines
+    /// and `detail_lines` subtitle lines (0 for no subtitle).
+    pub fn height_of(&self, lines: u32, detail_lines: u32) -> f32 {
+        match self.mode {
+            RowHeight::Fixed(_) | RowHeight::Uniform => return self.height,
+            RowHeight::Automatic => {}
+        }
+        let inset = if detail_lines > 0 {
+            self.detail_inset
+        } else {
+            self.inset
+        };
+        let text = lines.max(1) as f32 * self.line + detail_lines as f32 * self.detail_line;
+        self.height.max((text + 2.0 * inset).ceil())
+    }
+}
+
+/// Everything a native list or table mounts with.
+pub(crate) struct NativeParts<T: 'static, K: 'static> {
+    pub label: Option<String>,
+    pub items: Items<T>,
+    pub key: Rc<dyn Fn(&T) -> K>,
+    /// A row's content.
+    pub content: Rc<dyn Fn(&T, &RowMetrics) -> RowContent>,
+    /// A row's hosted views, by column.
+    pub hosted: Option<HostedFn<T>>,
+    /// Whether a row is enabled and its search text.
+    pub info: Rc<dyn Fn(&T) -> Info>,
+    pub identifier: Rc<dyn Fn(&T) -> String>,
+    /// Everything but the rows (tracked: the theme, the sort, the columns).
+    pub model: Rc<dyn Fn() -> TableModel>,
+    pub metrics: Rc<dyn Fn() -> RowMetrics>,
+    pub selection: Selection<K>,
+    pub on_activate: Option<Rc<dyn Fn(Vec<K>)>>,
+    pub context_menu: Option<Rc<dyn Fn(Vec<K>) -> Menu>>,
+    pub empty: Option<Slot>,
+    pub overscan: Overscan,
+    pub build_all: bool,
+    pub after_reorder: AfterReorder,
+    pub insertion: Insertion,
+    pub type_select: bool,
+    pub handle: Option<RowsHandle<K>>,
+    /// A header click asked for a sort by this column.
+    pub on_sort: Option<Rc<dyn Fn(ColumnId)>>,
+    /// The rows' order, applied to the closure's items (a built-in sort).
+    pub order: Option<Rc<dyn Fn(&mut Vec<T>)>>,
+    /// How the element sizes: fill (grow) or at most this height.
+    pub max_height: Option<f32>,
+    pub test_id: Option<String>,
+}
+
+/// A row's hosted views, by column.
+pub(crate) type HostedFn<T> = Rc<dyn Fn(&T) -> Vec<(ColumnId, Rc<dyn Fn() -> View>)>>;
+
+struct Native<T: 'static, K: 'static> {
+    core: RefCell<RowsCore<K>>,
+    /// The closure's items as last read, in their order.
+    items: RefCell<Rc<Vec<T>>>,
+    store: Option<RowStore<T>>,
+    inbox: Option<crate::rows::store::Inbox>,
+    key: Rc<dyn Fn(&T) -> K>,
+    content: Rc<dyn Fn(&T, &RowMetrics) -> RowContent>,
+    hosted: Option<HostedFn<T>>,
+    info: Rc<dyn Fn(&T) -> Info>,
+    identifier: Rc<dyn Fn(&T) -> String>,
+    metrics: StdCell<RowMetrics>,
+    selection: Selection<K>,
+    on_activate: Option<Rc<dyn Fn(Vec<K>)>>,
+    after_reorder: AfterReorder,
+    insertion: Insertion,
+    type_select: bool,
+    on_sort: Option<Rc<dyn Fn(ColumnId)>>,
+    handle: FocusHandle,
+    rows_handle: Option<RowsHandle<K>>,
+    /// The keys as of the last read, before the table is mounted.
+    pending: RefCell<Option<Vec<K>>>,
+    /// Where each key is, built when the app's selection is read.
+    key_index: RefCell<Option<HashMap<K, u32>>>,
+    /// The revision reached, carried to a core that takes the widget over.
+    revision: Rc<StdCell<u64>>,
+    /// The number of rows, for the empty slot.
+    count: Signal<usize>,
+    /// The selection last written to the app's signal, as indexes.
+    written: RefCell<Option<Vec<u32>>>,
+    /// The hosted cells mounted, by cell.
+    cells: RefCell<HashMap<crate::protocol::CellKey, crate::rows::hosted::CellMount>>,
+}
+
+impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
+    fn with_item<R>(&self, index: u32, f: impl FnOnce(&T) -> R) -> Option<R> {
+        match &self.store {
+            Some(store) => store.with_row(index as usize, f),
+            None => self.items.borrow().get(index as usize).map(f),
+        }
+    }
+
+    fn table(&self) -> Option<WidgetId> {
+        self.core.borrow().table()
+    }
+
+    /// Apply the rows core's output, in order.
+    fn apply(self: &Rc<Self>, outs: Vec<Out>) {
+        let mut batch = Vec::new();
+        for out in outs {
+            match out {
+                Out::Mutation(m) => batch.push(m),
+                Out::Mount { cell, index } => {
+                    self.flush(&mut batch);
+                    self.mount_cell(cell, index);
+                }
+                Out::Unmount(cell) => {
+                    self.flush(&mut batch);
+                    self.unmount_cell(cell);
+                }
+            }
+        }
+        self.flush(&mut batch);
+        self.revision.set(self.core.borrow().revision());
+    }
+
+    fn flush(&self, batch: &mut Vec<Mutation>) {
+        if batch.is_empty() {
+            return;
+        }
+        let sent = self.handle.emit_all(std::mem::take(batch));
+        debug_assert!(sent, "a mounted table's mutations could not be sent");
+    }
+
+    fn mount_cell(self: &Rc<Self>, cell: crate::protocol::CellKey, index: u32) {
+        let Some(hosted) = &self.hosted else {
+            return;
+        };
+        let views = self.with_item(index, |t| hosted(t)).unwrap_or_default();
+        let Some((_, build)) = views.into_iter().find(|(c, _)| *c == cell.column) else {
+            return;
+        };
+        let me = Rc::downgrade(self);
+        let mount = crate::rows::hosted::mount(cell, build, move |widget, on| {
+            if let Some(me) = me.upgrade() {
+                me.core.borrow_mut().hosted_widget(widget, cell.row, on);
+            }
+        });
+        self.cells.borrow_mut().insert(cell, mount);
+    }
+
+    fn unmount_cell(&self, cell: crate::protocol::CellKey) {
+        let mount = self.cells.borrow_mut().remove(&cell);
+        drop(mount);
+    }
+
+    /// Where `key` is now.
+    fn index_of(&self, key: &K) -> Option<u32> {
+        let mut index = self.key_index.borrow_mut();
+        let map = index.get_or_insert_with(|| {
+            let core = self.core.borrow();
+            core.keys()
+                .keys()
+                .iter()
+                .enumerate()
+                .map(|(i, k)| (k.clone(), i as u32))
+                .collect()
+        });
+        map.get(key).copied()
+    }
+
+    fn keys_of(&self, rows: &[u32]) -> Vec<K> {
+        let core = self.core.borrow();
+        rows.iter()
+            .filter_map(|i| core.keys().key(*i).cloned())
+            .collect()
+    }
+
+    /// The anchor rule of one edit, by §3.3's overrides.
+    fn anchor_rule(&self, edit: &RowEdit) -> crate::protocol::AnchorRule {
+        use crate::protocol::AnchorRule;
+        match edit {
+            RowEdit::Reset { held, .. } => match self.after_reorder {
+                AfterReorder::KeepLead => {
+                    let core = self.core.borrow();
+                    let lead = core.selection().lead().and_then(|l| core.keys().id(l));
+                    match lead.filter(|id| held.iter().any(|(h, _)| h == id)) {
+                        Some(id) => AnchorRule::KeepRow(id),
+                        None => AnchorRule::KeepTop,
+                    }
+                }
+                AfterReorder::KeepOffset => AnchorRule::KeepOffset,
+                AfterReorder::ScrollToTop => AnchorRule::Start,
+            },
+            _ => match self.insertion {
+                Insertion::KeepVisible => AnchorRule::KeepTop,
+                Insertion::StayAtStart => AnchorRule::StartIfAtStart,
+            },
+        }
+    }
+
+    /// Read the items again (tracked by the caller's effect).
+    fn read_keys(&self, items: &Items<T>, order: &Option<Rc<dyn Fn(&mut Vec<T>)>>) -> Vec<K> {
+        match items {
+            Items::Closure(f) => {
+                let mut items = f();
+                if let Some(order) = order {
+                    order(&mut items);
+                }
+                let keys = items.iter().map(|t| (self.key)(t)).collect();
+                *self.items.borrow_mut() = Rc::new(items);
+                keys
+            }
+            Items::Store(store) => {
+                store.track();
+                store.with(|items| items.iter().map(|t| (self.key)(t)).collect())
+            }
+        }
+    }
+
+    /// The items changed: tell the backend.
+    fn items_changed(self: &Rc<Self>, keys: Option<Vec<K>>) {
+        *self.key_index.borrow_mut() = None;
+        if self.table().is_none() {
+            if let Some(keys) = keys {
+                self.count.set(keys.len());
+                *self.pending.borrow_mut() = Some(keys);
+            } else if let Some(store) = &self.store {
+                self.count.set(store.len());
+                if let Some(inbox) = &self.inbox {
+                    inbox.borrow_mut().clear();
+                }
+                *self.pending.borrow_mut() =
+                    Some(store.with(|items| items.iter().map(|t| (self.key)(t)).collect()));
+            }
+            return;
+        }
+        let mut out = Vec::new();
+        let changed = match keys {
+            Some(keys) => {
+                let mut core = self.core.borrow_mut();
+                core.set_keys(keys, |e| self.anchor_rule(e), &**self, &mut out)
+            }
+            None => self.store_edits(&mut out),
+        };
+        let count = self.core.borrow().len() as usize;
+        self.apply(out);
+        if self.count.get_untracked() != count {
+            self.count.set(count);
+        }
+        if changed {
+            self.write_selection();
+        }
+        self.publish_visible();
+    }
+
+    /// Drain the store's edits into the rows core.
+    fn store_edits(self: &Rc<Self>, out: &mut Vec<Out>) -> bool {
+        use crate::rows::core::StoreKeys;
+        use crate::rows::store::StoreEdit;
+        let (Some(store), Some(inbox)) = (&self.store, &self.inbox) else {
+            return false;
+        };
+        let edits: Vec<StoreEdit> = inbox.borrow_mut().drain(..).collect();
+        let mut changed = false;
+        for edit in edits {
+            let mut core = self.core.borrow_mut();
+            match edit {
+                StoreEdit::Splice {
+                    at,
+                    removed,
+                    inserted,
+                } => {
+                    let keys = store.with(|items| {
+                        items[at..at + inserted]
+                            .iter()
+                            .map(|t| (self.key)(t))
+                            .collect()
+                    });
+                    let rule = self.anchor_rule(&RowEdit::Splice {
+                        at: at as u32,
+                        removed: removed as u32,
+                        inserted: inserted as u32,
+                    });
+                    changed |= core.store_edit(
+                        StoreKeys::Splice {
+                            at: at as u32,
+                            removed: removed as u32,
+                            keys,
+                        },
+                        rule,
+                        &**self,
+                        out,
+                    );
+                }
+                StoreEdit::Move { from, count, to } => {
+                    changed |= core.store_edit(
+                        StoreKeys::Move {
+                            from: from as u32,
+                            count: count as u32,
+                            to: to as u32,
+                        },
+                        crate::protocol::AnchorRule::KeepTop,
+                        &**self,
+                        out,
+                    );
+                }
+                StoreEdit::Changed(index) => core.changed(index as u32, &**self, out),
+                StoreEdit::All => {
+                    let keys = store.with(|items| items.iter().map(|t| (self.key)(t)).collect());
+                    let rule = self.anchor_rule(&RowEdit::Reset {
+                        count: 0,
+                        held: Vec::new(),
+                    });
+                    changed |= core.store_edit(StoreKeys::All(keys), rule, &**self, out);
+                }
+            }
+        }
+        changed
+    }
+
+    /// The app's selection signal changed: select its keys.
+    fn app_selected(self: &Rc<Self>, keys: Vec<K>) {
+        if self.table().is_none() {
+            return;
+        }
+        let mut rows: Vec<u32> = keys.iter().filter_map(|k| self.index_of(k)).collect();
+        rows.sort_unstable();
+        if self.written.borrow().as_ref() == Some(&rows) {
+            return;
+        }
+        let lead = match self.selection {
+            Selection::Single(_) => rows.last().copied(),
+            _ => None,
+        };
+        let ranges = crate::rows::normalize(
+            rows.iter()
+                .map(|i| RowRange::new(*i, 1).expect("one row"))
+                .collect(),
+        );
+        let mut out = Vec::new();
+        self.core.borrow_mut().select(ranges, lead, &**self, &mut out);
+        self.apply(out);
+        // Rows the core refused (disabled, gone) leave the app's signal.
+        self.write_selection();
+    }
+
+    /// Write the core's selection to the app's signal, if it differs.
+    fn write_selection(&self) {
+        let rows = self.core.borrow().selected();
+        *self.written.borrow_mut() = Some(rows.clone());
+        match self.selection {
+            Selection::None => {}
+            Selection::Single(sig) => {
+                let lead = self.core.borrow().selection().lead();
+                let row = lead.filter(|l| rows.contains(l)).or(rows.first().copied());
+                let key = row.and_then(|r| self.keys_of(&[r]).pop());
+                if untrack(|| sig.get()) != key {
+                    sig.set(key);
+                }
+            }
+            Selection::Multiple(sig) => {
+                let keys = self.keys_of(&rows);
+                if untrack(|| sig.with(|cur| *cur != keys)) {
+                    sig.set(keys);
+                }
+            }
+        }
+    }
+
+    fn publish_visible(&self) {
+        let Some(handle) = &self.rows_handle else {
+            return;
+        };
+        let range = self
+            .core
+            .borrow()
+            .visible()
+            .map_or(0..0, |r| r.first as usize..(r.first + r.count) as usize);
+        handle.set_visible(range);
+    }
+
+    /// The rows an action acts on: the selected, enabled rows in list
+    /// order.
+    fn targets(&self) -> Vec<K> {
+        let rows = self.core.borrow().selected();
+        let rows: Vec<u32> = rows
+            .into_iter()
+            .filter(|i| self.core.borrow_mut().is_enabled(*i, self))
+            .collect();
+        self.keys_of(&rows)
+    }
+
+    fn mounted(self: &Rc<Self>, taken_over: Option<u64>) {
+        let Some(table) = self.handle.widget() else {
+            return;
+        };
+        let me: Rc<dyn WidgetOwner> = Rc::new(Owner(Rc::downgrade(self)));
+        self.handle.own(me);
+        let keys = self.pending.borrow_mut().take().unwrap_or_default();
+        let mut out = Vec::new();
+        {
+            let mut core = self.core.borrow_mut();
+            if let Some(revision) = taken_over {
+                core.take_over(revision);
+            }
+            core.mount(table, keys, taken_over.is_some(), &**self, &mut out);
+        }
+        self.apply(out);
+        self.handle.set_carried(self.revision.clone());
+        // The app's selection, now that rows have ids.
+        let selected: Vec<K> = untrack(|| match self.selection {
+            Selection::None => Vec::new(),
+            Selection::Single(sig) => sig.get().into_iter().collect(),
+            Selection::Multiple(sig) => sig.get(),
+        });
+        if !selected.is_empty() {
+            self.app_selected(selected);
+        }
+    }
+
+    fn event(self: &Rc<Self>, event: Event) {
+        if matches!(event, Event::TableTypeSelect { .. }) && !self.type_select {
+            return;
+        }
+        let mut out = Vec::new();
+        let fx = self.core.borrow_mut().event(&event, &**self, &mut out);
+        self.apply(out);
+        if fx.selection_changed {
+            self.write_selection();
+        }
+        if matches!(event, Event::RowsVisible { .. }) {
+            self.publish_visible();
+        }
+        if !fx.activate.is_empty() {
+            if let Some(f) = &self.on_activate {
+                let keys = self.keys_of(&fx.activate);
+                f(keys);
+            }
+        }
+        if let (Some(column), Some(sort)) = (fx.sort, &self.on_sort) {
+            sort(column);
+        }
+    }
+}
+
+impl<T: 'static, K: Eq + Hash + Clone + 'static> RowSource for Native<T, K> {
+    fn build(&self, index: u32) -> RowContent {
+        let metrics = self.metrics.get();
+        untrack(|| self.with_item(index, |t| (self.content)(t, &metrics)))
+            .expect("a row in range")
+    }
+
+    fn info(&self, index: u32) -> Info {
+        untrack(|| self.with_item(index, |t| (self.info)(t))).unwrap_or(Info {
+            enabled: false,
+            search: String::new(),
+        })
+    }
+
+    fn identifier(&self, index: u32) -> String {
+        untrack(|| self.with_item(index, |t| (self.identifier)(t))).unwrap_or_default()
+    }
+
+    fn hosted_columns(&self, index: u32) -> Vec<ColumnId> {
+        let Some(hosted) = &self.hosted else {
+            return Vec::new();
+        };
+        untrack(|| self.with_item(index, |t| hosted(t).into_iter().map(|(c, _)| c).collect()))
+            .unwrap_or_default()
+    }
+}
+
+/// The rows core as the widget's owner: hears its events.
+struct Owner<T: 'static, K: 'static>(Weak<Native<T, K>>);
+
+impl<T: 'static, K: Eq + Hash + Clone + 'static> WidgetOwner for Owner<T, K> {
+    fn event(&self, event: Event) -> OwnerReply {
+        if let Some(native) = self.0.upgrade() {
+            native.event(event);
+        }
+        OwnerReply::default()
+    }
+}
+
+/// Follows the table widget: mounted, taken over by a rebuild, gone.
+struct Observer<T: 'static, K: 'static>(Weak<Native<T, K>>);
+
+impl<T: 'static, K: Eq + Hash + Clone + 'static> crate::runtime::MountObserver
+    for Observer<T, K>
+{
+    fn mounted(
+        &self,
+        handle: &FocusHandle,
+        _ui: crate::runtime::UiHandle,
+        _previous: Option<Rc<dyn crate::runtime::MountObserver>>,
+    ) {
+        let carried = handle
+            .take_carried()
+            .and_then(|c| c.downcast::<StdCell<u64>>().ok())
+            .map(|c| c.get());
+        if let Some(native) = self.0.upgrade() {
+            native.mounted(carried);
+        }
+    }
+
+    fn unmounted(&self) -> Option<u64> {
+        // The core is borrowed: only forget the widget. Its hosted cells'
+        // roots go with the table's node.
+        if let Some(native) = self.0.upgrade() {
+            if let Ok(mut core) = native.core.try_borrow_mut() {
+                let mut out = Vec::new();
+                core.unmount(&mut out);
+            }
+            if let Ok(mut cells) = native.cells.try_borrow_mut() {
+                let gone: Vec<_> = cells.drain().collect();
+                drop(cells);
+                // Each mount's own drop parks what it holds.
+                for (_, mount) in gone {
+                    mount.forget();
+                }
+            }
+        }
+        None
+    }
+
+    fn ends_mid_line(&self) -> bool {
+        false
+    }
+}
+
+impl<T: 'static, K: Eq + Hash + Clone + 'static> HandleTarget<K> for Native<T, K> {
+    fn scroll_to(&self, key: &K, align: RowAlign) -> bool {
+        let Some(index) = self.index_of(key) else {
+            return false;
+        };
+        let mut out = Vec::new();
+        self.core.borrow().scroll_to(index, align, &mut out);
+        let ms: Vec<Mutation> = out
+            .into_iter()
+            .filter_map(|o| match o {
+                Out::Mutation(m) => Some(m),
+                _ => None,
+            })
+            .collect();
+        !ms.is_empty() && self.handle.emit_all(ms)
+    }
+}
+
+/// Mount a native list or table.
+pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
+    parts: NativeParts<T, K>,
+) -> View {
+    let NativeParts {
+        label,
+        items,
+        key,
+        content,
+        hosted,
+        info,
+        identifier,
+        model,
+        metrics,
+        selection,
+        on_activate,
+        context_menu,
+        empty,
+        overscan,
+        build_all,
+        after_reorder,
+        insertion,
+        type_select,
+        handle: rows_handle,
+        on_sort,
+        order,
+        max_height,
+        test_id,
+    } = parts;
+    let mode = match selection.mode() {
+        SelectionMode::None => crate::protocol::TableSelection::None,
+        SelectionMode::Single => crate::protocol::TableSelection::Single,
+        _ => crate::protocol::TableSelection::Multiple,
+    };
+    let mut core = RowsCore::new(mode, overscan, build_all);
+    core.set_can_activate(on_activate.is_some());
+    let store = match &items {
+        Items::Store(s) => Some(s.clone()),
+        Items::Closure(_) => None,
+    };
+    let inbox = store.as_ref().map(RowStore::subscribe);
+    let handle = FocusHandle::new();
+    let native = Rc::new(Native {
+        core: RefCell::new(core),
+        items: RefCell::new(Rc::new(Vec::new())),
+        store,
+        inbox,
+        key,
+        content,
+        hosted,
+        info,
+        identifier,
+        metrics: StdCell::new(untrack(|| metrics())),
+        selection,
+        on_activate,
+        after_reorder,
+        insertion,
+        type_select,
+        on_sort,
+        handle: handle.clone(),
+        rows_handle: rows_handle.clone(),
+        pending: RefCell::new(None),
+        key_index: RefCell::new(None),
+        revision: Rc::new(StdCell::new(0)),
+        count: signal(0),
+        written: RefCell::new(None),
+        cells: RefCell::new(HashMap::new()),
+    });
+    if let Some(h) = &rows_handle {
+        let target: Rc<dyn HandleTarget<K>> = native.clone();
+        h.attach(Rc::downgrade(&target));
+        // The handle holds the target weakly: the effect below keeps it.
+        let keep = target;
+        crate::reactive::on_cleanup(move || drop(keep));
+    }
+    handle.set_observer(Rc::new(Observer(Rc::downgrade(&native))));
+
+    // The items: diffed by key on every run, or a store's edits.
+    {
+        let native = native.clone();
+        let first = StdCell::new(true);
+        effect(move || {
+            let keys = native.read_keys(&items, &order);
+            let first = first.replace(false);
+            untrack(|| match (&native.store, first) {
+                (Some(_), false) => native.items_changed(None),
+                _ => native.items_changed(Some(keys)),
+            });
+        });
+    }
+    // The app's selection.
+    {
+        let native = native.clone();
+        effect(move || {
+            let keys: Vec<K> = match native.selection {
+                Selection::None => Vec::new(),
+                Selection::Single(sig) => sig.get().into_iter().collect(),
+                Selection::Multiple(sig) => sig.get(),
+            };
+            untrack(|| native.app_selected(keys));
+        });
+    }
+    // The model: resent whole on a change; a new row metric forgets every
+    // height.
+    let first_model = untrack(|| model());
+    {
+        let native = native.clone();
+        let last = RefCell::new(first_model.clone());
+        effect(move || {
+            let now = model();
+            let m = metrics();
+            untrack(|| {
+                let Some(id) = native.table() else {
+                    *last.borrow_mut() = now;
+                    native.metrics.set(m);
+                    return;
+                };
+                if *last.borrow() != now {
+                    *last.borrow_mut() = now.clone();
+                    native.handle.emit_all(vec![Mutation::SetProp {
+                        id,
+                        prop: Prop::TableModel(Box::new(now)),
+                    }]);
+                }
+                if native.metrics.get() != m {
+                    native.metrics.set(m);
+                    let mut out = Vec::new();
+                    native
+                        .core
+                        .borrow_mut()
+                        .forget_heights(&*native, &mut out);
+                    native.apply(out);
+                }
+            });
+        });
+    }
+
+    let mut el = Box::new(Element::new(ElementKind::Table));
+    el.push_static_prop(Prop::TableModel(Box::new(first_model)));
+    el.style.flex_grow = 1.0;
+    el.style.flex_shrink = 1.0;
+    el.style.min_height = crate::style::Dim::Px(0.0);
+    el.style.min_width = crate::style::Dim::Px(0.0);
+    if let Some(h) = max_height {
+        el.style.max_height = crate::style::Dim::Px(h);
+    }
+    if let Some(label) = label {
+        el.push_static_prop(Prop::AccessibilityLabel(label));
+    }
+    if let Some(id) = test_id {
+        el.props.push(Prop::AccessibilityIdentifier(id));
+    }
+    el.interaction.focus_handle = Some(handle);
+    if let Some(menu) = context_menu {
+        let native = native.clone();
+        el.handlers.context_menu = Some(crate::view::presentation::ContextMenuSource {
+            build: Rc::new(move || menu(native.targets())),
+            owner: crate::reactive::current_scope(),
+            mounted: None,
+        });
+        el.push_static_prop(Prop::ContextMenu(true));
+    }
+    let count = native.count;
+    let has_empty = empty.is_some();
+    el.interaction.hidden = Some(crate::view::Reactive::Dynamic(Rc::new(move || {
+        has_empty && count.get() == 0
+    })));
+    // Keep the rows core alive with the view.
+    {
+        let keep = native;
+        crate::reactive::on_cleanup(move || drop(keep));
+    }
+    let table = View {
+        node: ViewNode::Element(el),
+    };
+    match empty {
+        None => table,
+        Some(empty) => crate::view::Column::new()
+            .grow()
+            .min_height(0.0)
+            .child(table)
+            .child(
+                crate::view::Column::new()
+                    .grow()
+                    .hidden(move || count.get() != 0)
+                    .child(slot::build(&empty)),
+            )
+            .into(),
+    }
+}
+
+/// The row metrics of the theme in scope, for a list style's rows.
+pub(crate) fn row_metrics(height: f32, mode: RowHeight) -> Rc<dyn Fn() -> RowMetrics> {
+    let theme = use_theme();
+    Rc::new(move || {
+        let body = theme.type_style(TextRole::Body);
+        let footnote = theme.type_style(TextRole::Footnote);
+        theme.with(|t| {
+            let height = match mode {
+                RowHeight::Fixed(l) => l.resolve(t),
+                _ => height,
+            };
+            let (inset, detail_inset) = (
+                t.space(Space::Xxs),
+                if t.idiom.platform == crate::theme::Platform::Windows {
+                    t.space(Space::Md)
+                } else {
+                    t.space(Space::Xxs)
+                },
+            );
+            RowMetrics {
+                height,
+                line: body.line_height,
+                detail_line: footnote.line_height,
+                inset,
+                detail_inset,
+                mode,
+            }
+        })
+    })
+}
+
+/// A column's spec at mount: its id, title and width bounds.
+pub(crate) fn column_spec(id: ColumnId, title: &str, width: f32) -> TableColumnSpec {
+    TableColumnSpec::new(id, title, width)
+}
+
+/// The rows are a list to assistive technology, or a table.
+pub(crate) fn semantics(table: bool) -> TableSemantics {
+    if table {
+        TableSemantics::Table
+    } else {
+        TableSemantics::List
+    }
+}
+
+/// The sort mark of `order` among `columns` (by id).
+pub(crate) fn table_sort(order: Option<&SortOrder>, columns: &[(String, ColumnId)]) -> Option<TableSort> {
+    let order = order?;
+    let column = columns.iter().find(|(id, _)| *id == order.column)?.1;
+    Some(TableSort::new(column, order.direction))
+}
+
+#[allow(dead_code)]
+fn icon_of(icon: &RowIcon) -> Icon {
+    match icon {
+        RowIcon::Icon(icon) => *icon,
+        RowIcon::Symbol(_) => super::list::FALLBACK_ICON,
+    }
+}
+
+#[allow(dead_code)]
+const _: AccessibilityRole = AccessibilityRole::Table;
+
+// ---------------------------------------------------------------------------
+// Warnings (§3.3)
+
+thread_local! {
+    static WARNINGS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Print a list's or table's warning, in debug builds only, and keep it
+/// for [`take_rows_warnings`].
+pub(crate) fn warn(text: String) {
+    if cfg!(debug_assertions) {
+        eprintln!("{text}");
+        WARNINGS.with(|w| w.borrow_mut().push(text));
+    }
+}
+
+/// The warnings lists and tables printed on this thread since the last
+/// call (debug builds only). For tests: no example or gallery page prints
+/// one.
+#[doc(hidden)]
+pub fn take_rows_warnings() -> Vec<String> {
+    WARNINGS.with(|w| std::mem::take(&mut *w.borrow_mut()))
+}
+
+/// How many rows a list that was not told how to build them holds before
+/// it warns (§3.3: the documentation promises a few hundred, and the
+/// tests pin 500).
+pub const LONG_LIST: usize = 500;
+
+/// A list's name for the warning.
+pub(crate) fn list_name(label: &Option<String>) -> String {
+    match label {
+        Some(l) => format!("the list \"{l}\""),
+        None => "a list".to_string(),
+    }
+}
+
+/// Count with a thousands separator, as the warning prints it.
+pub(crate) fn thousands(n: usize) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// The long-list warning of a list that builds every row because it was
+/// not told otherwise (`why` is `None`), or because it cannot build only
+/// the visible ones.
+pub(crate) fn long_list_warning(name: &str, rows: usize, why: Option<&str>) -> String {
+    match why {
+        None => format!(
+            "aluminium: {name} builds all of its {} rows, which is slow.\n\
+             Add `.build_rows(BuildRows::Visible)` to build only the rows on screen, or\n\
+             `.build_rows(BuildRows::All)` to keep this and silence the warning.",
+            thousands(rows)
+        ),
+        Some(why) => format!(
+            "aluminium: {name} builds all of its {} rows, which is slow: {why}.",
+            thousands(rows)
+        ),
+    }
+}
+
+/// Warn once, the first time `rows()` passes [`LONG_LIST`].
+pub(crate) fn warn_when_long(name: String, why: Option<&'static str>, rows: Memo<usize>) {
+    let warned = StdCell::new(false);
+    effect(move || {
+        let n = rows.get();
+        if n > LONG_LIST && !warned.replace(true) {
+            warn(long_list_warning(&name, n, why));
+        }
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Table
+
+/// One row of a [`Table`] as data: its key and its cells, one per column.
+#[derive(Clone, PartialEq, Debug)]
+#[non_exhaustive]
+pub struct TableItem<K> {
+    pub key: K,
+    pub cells: Vec<CellProps>,
+    pub disabled: bool,
+    pub test_id: Option<String>,
+}
+
+impl<K> TableItem<K> {
+    pub fn new(key: K, cells: Vec<CellProps>) -> Self {
+        Self {
+            key,
+            cells,
+            disabled: false,
+            test_id: None,
+        }
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    pub fn test_id(mut self, id: impl Into<String>) -> Self {
+        self.test_id = Some(id.into());
+        self
+    }
+}
+
+/// A column of a [`Table`] as data.
+#[derive(Clone, PartialEq, Debug)]
+#[non_exhaustive]
+pub struct TableColumnProps {
+    pub id: String,
+    pub title: String,
+    pub width: TableColumnWidth,
+    pub resizable: bool,
+    pub sortable: bool,
+    pub align: TextAlign,
+}
+
+impl TableColumnProps {
+    pub fn new(id: impl Into<String>, title: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            width: TableColumnWidth::default(),
+            resizable: true,
+            sortable: false,
+            align: TextAlign::Start,
+        }
+    }
+}
+
+type RowInfoFn<T> = Rc<dyn for<'a> Fn(&'a T) -> RowInfo<'a>>;
+
+/// A table: keyed rows of cells under column headers.
+///
+/// It builds only the rows on screen and a few around them unless told
+/// otherwise ([`build_rows`](Self::build_rows)), sorts by a column with
+/// `sort_by` when its header is clicked, and keeps its selection by key
+/// across sorts and edits. See `WAVE6.md` §3.3 for every default and its
+/// override.
+///
+/// ```
+/// use aluminium_core::prelude::*;
+/// use aluminium_core::components::content::{Cell, Table, TableColumn};
+///
+/// #[derive(Clone)]
+/// struct Vm { id: u64, name: String, cpu: f32 }
+///
+/// let vms = signal(vec![Vm { id: 1, name: "build-01".into(), cpu: 0.25 }]);
+/// let selected = signal(Vec::<u64>::new());
+/// let table: View = Table::new(move || vms.get(), |vm| vm.id)
+///     .label("Virtual machines")
+///     .column(TableColumn::new("name", "Name", |vm: &Vm| Cell::text(vm.name.clone()))
+///         .sort_by(|a, b| a.name.cmp(&b.name)))
+///     .column(TableColumn::new("cpu", "CPU", |vm: &Vm| Cell::number(format!("{:.0}%", vm.cpu * 100.0)))
+///         .sort_by(|a, b| a.cpu.total_cmp(&b.cpu)))
+///     .multi_selection(selected)
+///     .on_activate(|ids| println!("open {ids:?}"))
+///     .into();
+/// ```
+pub struct Table<T: 'static, K: 'static> {
+    items: Items<T>,
+    key: Rc<dyn Fn(&T) -> K>,
+    columns: Vec<TableColumn<T>>,
+    label: Option<String>,
+    sort: Option<Signal<Option<SortOrder>>>,
+    sort_mode: SortMode,
+    selection: Selection<K>,
+    on_activate: Option<Rc<dyn Fn(Vec<K>)>>,
+    context_menu: Option<Rc<dyn Fn(Vec<K>) -> Menu>>,
+    empty: Option<Slot>,
+    build_rows: Option<BuildRows>,
+    row_info: Option<RowInfoFn<T>>,
+    overscan: Overscan,
+    row_height: RowHeight,
+    activation: Activation,
+    separators: Separators,
+    header: bool,
+    reorderable_columns: bool,
+    layout: Option<Signal<TableLayout>>,
+    after_reorder: AfterReorder,
+    insertion: Insertion,
+    type_select: bool,
+    handle: Option<RowsHandle<K>>,
+    style: super::list::ListStyle,
+    strings: TableStrings,
+    disabled: Option<Rc<dyn Fn(&T) -> bool>>,
+    test_id: Option<Rc<dyn Fn(&T) -> String>>,
+}
+
+impl<T: 'static, K: Eq + Hash + Clone + 'static> Table<T, K> {
+    /// A table of app values `items`, keyed by `key`. Add columns with
+    /// [`column`](Self::column).
+    pub fn new(items: impl Fn() -> Vec<T> + 'static, key: impl Fn(&T) -> K + 'static) -> Self {
+        Self::with_items(Items::Closure(Rc::new(items)), Rc::new(key))
+    }
+
+    /// A table of a [`RowStore`]: each edit of the store costs what it
+    /// changed, not the length.
+    pub fn from_store(store: &RowStore<T>, key: impl Fn(&T) -> K + 'static) -> Self {
+        Self::with_items(Items::Store(store.clone()), Rc::new(key))
+    }
+
+    fn with_items(items: Items<T>, key: Rc<dyn Fn(&T) -> K>) -> Self {
+        Self {
+            items,
+            key,
+            columns: Vec::new(),
+            label: None,
+            sort: None,
+            sort_mode: SortMode::Builtin,
+            selection: Selection::None,
+            on_activate: None,
+            context_menu: None,
+            empty: None,
+            build_rows: None,
+            row_info: None,
+            overscan: Overscan::Automatic,
+            row_height: RowHeight::Automatic,
+            activation: Activation::Automatic,
+            separators: Separators::Automatic,
+            header: true,
+            reorderable_columns: false,
+            layout: None,
+            after_reorder: AfterReorder::KeepLead,
+            insertion: Insertion::KeepVisible,
+            type_select: true,
+            handle: None,
+            style: super::list::ListStyle::Plain,
+            strings: TableStrings::default(),
+            disabled: None,
+            test_id: None,
+        }
+    }
+
+    pub fn column(mut self, column: TableColumn<T>) -> Self {
+        self.columns.push(column);
+        self
+    }
+
+    /// The table's accessible name.
+    pub fn label(mut self, label: impl Into<String>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+
+    /// The sort the table shows and, with [`SortMode::Builtin`], applies.
+    pub fn sort(mut self, sort: Signal<Option<SortOrder>>) -> Self {
+        self.sort = Some(sort);
+        self
+    }
+
+    pub fn sort_mode(mut self, mode: SortMode) -> Self {
+        self.sort_mode = mode;
+        self
+    }
+
+    pub fn selection(mut self, selection: Signal<Option<K>>) -> Self {
+        self.selection = Selection::Single(selection);
+        self
+    }
+
+    pub fn multi_selection(mut self, selection: Signal<Vec<K>>) -> Self {
+        self.selection = Selection::Multiple(selection);
+        self
+    }
+
+    /// Return, or the click [`activation`](Self::activation) names, on
+    /// enabled rows: their keys in list order.
+    pub fn on_activate(mut self, f: impl Fn(Vec<K>) + 'static) -> Self {
+        self.on_activate = Some(Rc::new(f));
+        self
+    }
+
+    /// The menu of a context click, for the rows it acts on (the
+    /// selection, after a click on an unselected row selects it).
+    pub fn context_menu(mut self, menu: impl Fn(Vec<K>) -> Menu + 'static) -> Self {
+        self.context_menu = Some(Rc::new(menu));
+        self
+    }
+
+    /// Shown instead of the rows while there are none.
+    pub fn empty<V: Into<View>>(mut self, empty: impl Fn() -> V + 'static) -> Self {
+        self.empty = Some(Rc::new(move || empty().into()));
+        self
+    }
+
+    /// Which rows are built: [`BuildRows::Visible`] by default for a table.
+    pub fn build_rows(mut self, build: BuildRows) -> Self {
+        self.build_rows = Some(build);
+        self
+    }
+
+    /// Whether a row is enabled, and its text for type-to-select and
+    /// search, cheaply, for rows nobody has built. Without it every row
+    /// is enabled and the search text is the first text column.
+    pub fn row_info(mut self, info: impl for<'a> Fn(&'a T) -> RowInfo<'a> + 'static) -> Self {
+        self.row_info = Some(Rc::new(info));
+        self
+    }
+
+    pub fn overscan(mut self, overscan: Overscan) -> Self {
+        self.overscan = overscan;
+        self
+    }
+
+    pub fn row_height(mut self, height: RowHeight) -> Self {
+        self.row_height = height;
+        self
+    }
+
+    pub fn activation(mut self, activation: Activation) -> Self {
+        self.activation = activation;
+        self
+    }
+
+    pub fn separators(mut self, separators: Separators) -> Self {
+        self.separators = separators;
+        self
+    }
+
+    /// Show the column headers (yes by default).
+    pub fn header(mut self, header: bool) -> Self {
+        self.header = header;
+        self
+    }
+
+    pub fn reorderable_columns(mut self, reorderable: bool) -> Self {
+        self.reorderable_columns = reorderable;
+        self
+    }
+
+    /// Keep the columns' widths and order in `layout`, which the app may
+    /// store.
+    pub fn layout(mut self, layout: Signal<TableLayout>) -> Self {
+        self.layout = Some(layout);
+        self
+    }
+
+    pub fn after_reorder(mut self, after: AfterReorder) -> Self {
+        self.after_reorder = after;
+        self
+    }
+
+    pub fn insertion(mut self, insertion: Insertion) -> Self {
+        self.insertion = insertion;
+        self
+    }
+
+    /// Type-to-select (on by default).
+    pub fn type_select(mut self, on: bool) -> Self {
+        self.type_select = on;
+        self
+    }
+
+    pub fn handle(mut self, handle: &RowsHandle<K>) -> Self {
+        self.handle = Some(handle.clone());
+        self
+    }
+
+    pub fn style(mut self, style: super::list::ListStyle) -> Self {
+        self.style = style;
+        self
+    }
+
+    pub fn strings(mut self, strings: TableStrings) -> Self {
+        self.strings = strings;
+        self
+    }
+
+    /// Rows for which `f` is true are drawn but cannot be selected or
+    /// activated.
+    pub fn disabled(mut self, f: impl Fn(&T) -> bool + 'static) -> Self {
+        self.disabled = Some(Rc::new(f));
+        self
+    }
+
+    /// A stable identifier for UI tests on each row.
+    pub fn row_test_id(mut self, f: impl Fn(&T) -> String + 'static) -> Self {
+        self.test_id = Some(Rc::new(f));
+        self
+    }
+}
+
+impl<K: Eq + Hash + Clone + 'static> Table<TableItem<K>, K> {
+    /// A table of plain data: column props and items (rule 10).
+    pub fn from_items(
+        columns: Vec<TableColumnProps>,
+        items: impl Into<super::slot::Bound<Vec<TableItem<K>>>>,
+    ) -> Self {
+        let items: super::slot::Bound<Vec<TableItem<K>>> = items.into();
+        let read = items.reader();
+        let mut table = Self::new(move || read(), |item: &TableItem<K>| item.key.clone());
+        for (i, c) in columns.into_iter().enumerate() {
+            let mut column = TableColumn::new(c.id.clone(), c.title.clone(), move |item: &TableItem<K>| Cell {
+                props: item.cells.get(i).cloned().unwrap_or_default(),
+                view: None,
+            })
+            .width(c.width)
+            .resizable(c.resizable)
+            .align(c.align);
+            if !c.sortable {
+                column = column.unsortable();
+            }
+            table = table.column(column);
+        }
+        table
+            .disabled(|item| item.disabled)
+            .row_test_id(|item| item.test_id.clone().unwrap_or_default())
+    }
+}
+
+impl<K: Eq + Hash + Clone + 'static> From<Vec<TableItem<K>>> for super::slot::Bound<Vec<TableItem<K>>> {
+    fn from(items: Vec<TableItem<K>>) -> Self {
+        super::slot::Bound::Value(items)
+    }
+}
+
+/// A column's id on the wire: its place, from 1.
+fn column_id(index: usize) -> ColumnId {
+    ColumnId(index as u32 + 1)
+}
+
+impl<T: 'static, K: Eq + Hash + Clone + 'static> From<Table<T, K>> for View {
+    fn from(table: Table<T, K>) -> View {
+        super::form::scoped(move || build_table(table))
+    }
+}
+
+fn build_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>) -> View {
+    let tables = crate::runtime::with_current_host(|host, _, _| host.capabilities().tables)
+        .unwrap_or(false);
+    let rows = table.build_rows;
+    let name = list_name(&table.label).replace("the list", "the table");
+    if !tables {
+        if rows != Some(BuildRows::All) {
+            let count = table_count(&table.items);
+            warn_when_long(name, Some("this backend has no native table"), count);
+        }
+        return fallback_table(table);
+    }
+    native_table(table)
+}
+
+/// The number of rows, tracked.
+fn table_count<T: 'static>(items: &Items<T>) -> Memo<usize> {
+    match items {
+        Items::Closure(f) => {
+            let f = f.clone();
+            memo(move || f().len())
+        }
+        Items::Store(s) => {
+            let s = s.clone();
+            memo(move || {
+                s.track();
+                s.len()
+            })
+        }
+    }
+}
+
+/// The columns' widths from the theme and their titles: (min, width, max).
+fn column_widths<T>(columns: &[TableColumn<T>], sortable: &[bool]) -> Vec<(f32, f32, Option<f32>)> {
+    let theme = use_theme();
+    let (pad, mark) = theme.with(|t| (t.space(Space::Sm), t.layout.row_icon_size));
+    let style = theme.type_style(TextRole::Body).text_style();
+    columns
+        .iter()
+        .zip(sortable)
+        .map(|(c, sorts)| {
+            let title = crate::runtime::with_current_host(|host, _, _| host.text_width(&c.title, &style))
+                .unwrap_or(c.title.chars().count() as f32 * style.size * 0.6);
+            let least = (title + 2.0 * pad + if *sorts { mark } else { 0.0 }).ceil();
+            theme.with(|t| match c.width {
+                TableColumnWidth::Fixed(l) => {
+                    let w = l.resolve(t);
+                    (w, w, Some(w))
+                }
+                TableColumnWidth::Fit => (least, least, None),
+                TableColumnWidth::Flexible { min, ideal, max } => {
+                    let min = min.map_or(least, |l| l.resolve(t));
+                    // No token names a column's ideal width: twice what
+                    // the title needs, so a flexible column has room.
+                    let ideal = ideal.map_or(min * 2.0, |l| l.resolve(t)).max(min);
+                    (min, ideal, max.map(|l| l.resolve(t)))
+                }
+            })
+        })
+        .collect()
+}
+
+fn native_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>) -> View {
+    let Table {
+        items,
+        key,
+        columns,
+        label,
+        sort,
+        sort_mode,
+        selection,
+        on_activate,
+        context_menu,
+        empty,
+        build_rows,
+        row_info,
+        overscan,
+        row_height,
+        activation,
+        separators,
+        header,
+        reorderable_columns,
+        layout,
+        after_reorder,
+        insertion,
+        type_select,
+        handle,
+        style,
+        strings: _,
+        disabled,
+        test_id,
+    } = table;
+    let theme = use_theme();
+    let sort = sort.unwrap_or_else(|| signal(None));
+    let sortable: Vec<bool> = columns
+        .iter()
+        .map(|c| c.sortable && (c.sort_by.is_some() || sort_mode == SortMode::App))
+        .collect();
+    let widths = column_widths(&columns, &sortable);
+    let ids: Vec<(String, ColumnId)> = columns
+        .iter()
+        .enumerate()
+        .map(|(i, c)| (c.id.clone(), column_id(i)))
+        .collect();
+    let base = theme.with(|t| t.layout.row_height(crate::protocol::ControlSize::Regular));
+    let metrics = row_metrics(base, row_height);
+    let platform = theme.with(|t| t.idiom.platform);
+    let specs: Vec<TableColumnSpec> = columns
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            let (min, width, max) = widths[i];
+            let mut spec = column_spec(column_id(i), &c.title, width);
+            spec.min = min;
+            spec.max = max;
+            spec.align = if c.align == TextAlign::Start && i > 0 && false {
+                TextAlign::End
+            } else {
+                c.align
+            };
+            spec.resizable = c.resizable;
+            spec.sortable = sortable[i];
+            spec
+        })
+        .collect();
+    let model = {
+        let ids = ids.clone();
+        let metrics = metrics.clone();
+        let mode = selection.mode();
+        Rc::new(move || {
+            let order = sort.get();
+            let m = metrics();
+            let mut specs = specs.clone();
+            if let Some(layout) = layout {
+                layout.with(|l| {
+                    for (id, w) in &l.widths {
+                        if let Some(i) = ids.iter().position(|(c, _)| c == id) {
+                            specs[i].width = *w;
+                        }
+                    }
+                });
+            }
+            let mut model = TableModel::new(specs, m.height);
+            model.semantics = TableSemantics::Table;
+            model.header = header;
+            model.reorderable_columns = reorderable_columns;
+            model.selection = match mode {
+                SelectionMode::None => crate::protocol::TableSelection::None,
+                SelectionMode::Single => crate::protocol::TableSelection::Single,
+                _ => crate::protocol::TableSelection::Multiple,
+            };
+            model.activation = match activation {
+                Activation::SingleClick => crate::protocol::RowActivation::SingleClick,
+                _ => crate::protocol::RowActivation::DoubleClick,
+            };
+            model.style = match style {
+                super::list::ListStyle::Sidebar => crate::protocol::TableStyle::Sidebar,
+                super::list::ListStyle::Pane => crate::protocol::TableStyle::Pane,
+                _ => crate::protocol::TableStyle::Plain,
+            };
+            model.separators = resolve_separators(separators, true, platform);
+            model.sort = table_sort(order.as_ref(), &ids);
+            model
+        }) as Rc<dyn Fn() -> TableModel>
+    };
+    let cell_fns: Vec<CellFn<T>> = columns.iter().map(|c| c.cell.clone()).collect();
+    let content: Rc<dyn Fn(&T, &RowMetrics) -> RowContent> = {
+        let cell_fns = cell_fns.clone();
+        let disabled = disabled.clone();
+        let test_id = test_id.clone();
+        let row_info = row_info.clone();
+        Rc::new(move |item: &T, m: &RowMetrics| {
+            let cells: Vec<Cell> = cell_fns.iter().map(|f| f(item)).collect();
+            let lines = cells.iter().map(|c| c.props.lines as u32).max().unwrap_or(1);
+            let detail = cells
+                .iter()
+                .filter(|c| !c.props.detail.is_empty())
+                .map(|c| c.props.detail_lines as u32)
+                .max()
+                .unwrap_or(0);
+            let enabled = match &row_info {
+                Some(info) => info(item).enabled,
+                None => !disabled.as_ref().is_some_and(|d| d(item)),
+            };
+            let label = cells
+                .iter()
+                .find(|c| !c.props.text.is_empty())
+                .map(|c| c.props.text.clone())
+                .unwrap_or_default();
+            RowContent {
+                cells: cells.iter().map(Cell::table_cell).collect(),
+                height: m.height_of(lines, detail),
+                enabled,
+                label,
+                help: String::new(),
+                identifier: test_id.as_ref().map(|f| f(item)).unwrap_or_default(),
+            }
+        })
+    };
+    let hosted: Option<HostedFn<T>> = {
+        let cell_fns = cell_fns.clone();
+        Some(Rc::new(move |item: &T| {
+            cell_fns
+                .iter()
+                .enumerate()
+                .filter_map(|(i, f)| f(item).view.map(|v| (column_id(i), v)))
+                .collect()
+        }))
+    };
+    let info: Rc<dyn Fn(&T) -> Info> = match row_info {
+        Some(f) => Rc::new(move |item: &T| {
+            let i = f(item);
+            Info {
+                enabled: i.enabled,
+                search: i.search.into_owned(),
+            }
+        }),
+        None => {
+            let cell_fns = cell_fns.clone();
+            Rc::new(move |item: &T| Info {
+                enabled: !disabled.as_ref().is_some_and(|d| d(item)),
+                search: cell_fns
+                    .iter()
+                    .map(|f| f(item).props.text)
+                    .find(|t| !t.is_empty())
+                    .unwrap_or_default(),
+            })
+        }
+    };
+    let identifier: Rc<dyn Fn(&T) -> String> = match test_id {
+        Some(f) => f,
+        None => Rc::new(|_| String::new()),
+    };
+    // A built-in sort orders the closure's items.
+    let order: Option<Rc<dyn Fn(&mut Vec<T>)>> = match sort_mode {
+        SortMode::App => None,
+        SortMode::Builtin => {
+            let compares: Vec<(String, Option<Compare<T>>)> = columns
+                .iter()
+                .map(|c| (c.id.clone(), c.sort_by.clone()))
+                .collect();
+            Some(Rc::new(move |items: &mut Vec<T>| {
+                let Some(order) = sort.get() else {
+                    return;
+                };
+                let Some(Some(cmp)) = compares
+                    .iter()
+                    .find(|(id, _)| *id == order.column)
+                    .map(|(_, c)| c.clone())
+                else {
+                    return;
+                };
+                match order.direction {
+                    SortDirection::Descending => items.sort_by(|a, b| cmp(b, a)),
+                    _ => items.sort_by(|a, b| cmp(a, b)),
+                }
+            }))
+        }
+    };
+    let on_sort: Option<Rc<dyn Fn(ColumnId)>> = {
+        let ids = ids.clone();
+        let sortable = sortable.clone();
+        Some(Rc::new(move |column: ColumnId| {
+            let Some(i) = ids.iter().position(|(_, c)| *c == column) else {
+                return;
+            };
+            if !sortable[i] {
+                return;
+            }
+            let id = ids[i].0.clone();
+            let next = match untrack(|| sort.get()) {
+                Some(o) if o.column == id && o.direction == SortDirection::Ascending => {
+                    SortOrder::descending(id)
+                }
+                _ => SortOrder::ascending(id),
+            };
+            sort.set(Some(next));
+        }))
+    };
+    let parts = NativeParts {
+        label,
+        items,
+        key,
+        content,
+        hosted,
+        info,
+        identifier,
+        model,
+        metrics,
+        selection,
+        on_activate,
+        context_menu,
+        empty,
+        overscan,
+        build_all: build_rows == Some(BuildRows::All),
+        after_reorder,
+        insertion,
+        type_select,
+        handle,
+        on_sort,
+        order,
+        max_height: None,
+        test_id: None,
+    };
+    mount_native(parts)
+}
+
+/// What [`Separators::Automatic`] means: none on a list; on a table, none
+/// on macOS and Windows and lines on GNOME.
+pub(crate) fn resolve_separators(
+    separators: Separators,
+    table: bool,
+    platform: crate::theme::Platform,
+) -> crate::protocol::RowSeparators {
+    use crate::protocol::RowSeparators as R;
+    match separators {
+        Separators::None => R::None,
+        Separators::Lines => R::Lines,
+        Separators::Alternating => R::Alternating,
+        Separators::Automatic if table && platform == crate::theme::Platform::Linux => R::Lines,
+        Separators::Automatic => R::None,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The fallback without `tables`: a composed grid on the composed list
+
+/// One row of the fallback, as data: what the composed list shows.
+struct FallbackRow<K> {
+    key: K,
+    row: super::list::ListRowProps,
+    cells: Vec<(CellProps, Option<Rc<dyn Fn() -> View>>)>,
+}
+
+impl<K: Clone> Clone for FallbackRow<K> {
+    fn clone(&self) -> Self {
+        Self {
+            key: self.key.clone(),
+            row: self.row.clone(),
+            cells: self.cells.clone(),
+        }
+    }
+}
+
+fn fallback_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>) -> View {
+    let Table {
+        items,
+        key,
+        columns,
+        label,
+        sort,
+        sort_mode,
+        selection,
+        on_activate,
+        context_menu,
+        empty,
+        disabled,
+        row_info,
+        test_id,
+        header,
+        handle,
+        ..
+    } = table;
+    let sort = sort.unwrap_or_else(|| signal(None));
+    let sortable: Vec<bool> = columns
+        .iter()
+        .map(|c| c.sortable && (c.sort_by.is_some() || sort_mode == SortMode::App))
+        .collect();
+    let widths = column_widths(&columns, &sortable);
+    let cell_fns: Vec<CellFn<T>> = columns.iter().map(|c| c.cell.clone()).collect();
+    let compares: Vec<(String, Option<Compare<T>>)> = columns
+        .iter()
+        .map(|c| (c.id.clone(), c.sort_by.clone()))
+        .collect();
+    // Each item as the composed list's data, in the sort's order.
+    let to_row = move |item: &T| -> FallbackRow<K> {
+        let cells: Vec<Cell> = cell_fns.iter().map(|f| f(item)).collect();
+        let first = cells.first().cloned().unwrap_or_else(|| Cell::text(""));
+        let mut row = super::list::ListRowProps::new(first.props.text.clone());
+        if !first.props.detail.is_empty() {
+            row = row.subtitle(first.props.detail.clone());
+        }
+        row.icon = first.props.icon.clone();
+        row.title_lines = first.props.lines as u32;
+        let enabled = match &row_info {
+            Some(info) => info(item).enabled,
+            None => !disabled.as_ref().is_some_and(|d| d(item)),
+        };
+        row = row.disabled(!enabled);
+        if let Some(id) = test_id.as_ref().map(|f| f(item)).filter(|id| !id.is_empty()) {
+            row = row.test_id(id);
+        }
+        FallbackRow {
+            key: key(item),
+            row,
+            cells: cells.into_iter().skip(1).map(|c| (c.props, c.view)).collect(),
+        }
+    };
+    let read: Rc<dyn Fn() -> Vec<FallbackRow<K>>> = match items {
+        Items::Closure(f) => Rc::new(move || {
+            let mut items = f();
+            if sort_mode == SortMode::Builtin {
+                sort_items(&mut items, sort.get().as_ref(), &compares);
+            }
+            items.iter().map(&to_row).collect()
+        }),
+        // A store is shown in its own order: the fallback builds every row
+        // anyway.
+        Items::Store(s) => Rc::new(move || {
+            s.track();
+            s.with(|rows| rows.iter().map(&to_row).collect())
+        }),
+    };
+    let rest_widths: Vec<f32> = widths.iter().skip(1).map(|w| w.1).collect();
+    let row = move |r: &FallbackRow<K>| {
+        let mut row = super::list::ListRow {
+            props: r.row.clone(),
+            accessory: None,
+        };
+        if !r.cells.is_empty() {
+            let mut accessory = crate::view::Row::new();
+            for ((props, view), width) in r.cells.iter().zip(&rest_widths) {
+                let view: View = match view {
+                    Some(build) => build(),
+                    None => crate::view::Text::new(props.text.clone()).into(),
+                };
+                accessory = accessory.child(crate::view::Column::new().width(*width).child(view));
+            }
+            row = row.accessory(accessory);
+        }
+        row
+    };
+    let mut list = super::list::List::new(move || read(), |r: &FallbackRow<K>| r.key.clone(), row);
+    if let Some(label) = label {
+        list = list.label(label);
+    }
+    list = match selection {
+        Selection::Single(s) => list.selection(s),
+        Selection::Multiple(s) => list.multi_selection(s),
+        Selection::None => list,
+    };
+    if let Some(f) = on_activate {
+        list = list.on_activate(move |keys| f(keys));
+    }
+    if let Some(menu) = context_menu {
+        list = list.context_menu(move |keys| menu(keys));
+    }
+    if let Some(empty) = empty {
+        list = list.empty(move || empty());
+    }
+    // Every row is built (and the warning was the table's to give).
+    list = list.build_rows(BuildRows::All);
+    if let Some(h) = handle {
+        list = list.handle(&h);
+    }
+    let mut column = crate::view::Column::new().grow().min_height(0.0);
+    if header {
+        let mut bar = crate::view::Row::new();
+        for (i, c) in columns.iter().enumerate() {
+            let title = c.title.clone();
+            let width = widths[i].1;
+            if sortable[i] {
+                let id = c.id.clone();
+                let button = crate::view::Button::new(title).on_click(move || {
+                    let next = match untrack(|| sort.get()) {
+                        Some(o) if o.column == id && o.direction == SortDirection::Ascending => {
+                            SortOrder::descending(id.clone())
+                        }
+                        _ => SortOrder::ascending(id.clone()),
+                    };
+                    sort.set(Some(next));
+                });
+                let id = c.id.clone();
+                let mark = crate::view::Text::dynamic(move || match sort.get() {
+                    Some(o) if o.column == id => match o.direction {
+                        SortDirection::Descending => "▼".to_string(),
+                        _ => "▲".to_string(),
+                    },
+                    _ => String::new(),
+                });
+                bar = bar.child(
+                    crate::view::Row::new()
+                        .width(width)
+                        .child(button)
+                        .child(mark),
+                );
+            } else {
+                bar = bar.child(
+                    crate::view::Column::new().width(width).child(
+                        crate::view::Text::new(title)
+                            .color(crate::theme::ColorToken::SecondaryLabel),
+                    ),
+                );
+            }
+        }
+        column = column.child(bar);
+    }
+    column.child(list).into()
+}
+
+/// Order `items` by `order`'s column's comparison: stable, so ties keep
+/// their order.
+fn sort_items<T>(items: &mut [T], order: Option<&SortOrder>, compares: &[(String, Option<Compare<T>>)]) {
+    let Some(order) = order else {
+        return;
+    };
+    let Some(Some(cmp)) = compares
+        .iter()
+        .find(|(id, _)| *id == order.column)
+        .map(|(_, c)| c.clone())
+    else {
+        return;
+    };
+    match order.direction {
+        SortDirection::Descending => items.sort_by(|a, b| cmp(b, a)),
+        _ => items.sort_by(|a, b| cmp(a, b)),
+    }
+}

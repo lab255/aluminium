@@ -11,6 +11,7 @@
 //! - [`step`] (from W6-A2): the native backends' row-step dispatcher.
 
 pub mod core;
+pub(crate) mod hosted;
 pub mod keys;
 pub mod selection;
 pub mod step;

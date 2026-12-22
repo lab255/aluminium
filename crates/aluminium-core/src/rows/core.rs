@@ -297,11 +297,20 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
         &mut self,
         table: WidgetId,
         keys: Vec<K>,
+        taken_over: bool,
         source: &dyn RowSource,
         out: &mut Vec<Out>,
     ) {
         self.table = Some(table);
-        if !keys.is_empty() {
+        if taken_over {
+            // The backend holds the previous core's rows: every row is new.
+            self.keys = RowKeys::new();
+            let edit = self.keys.reset(keys, &|_| false);
+            self.held.clear();
+            self.sent.clear();
+            self.record(edit, AnchorRule::KeepOffset, out);
+            self.push_selection(out);
+        } else if !keys.is_empty() {
             let edits = self.keys.diff(keys, &|_| false);
             for edit in edits {
                 self.record(edit, AnchorRule::KeepTop, out);
