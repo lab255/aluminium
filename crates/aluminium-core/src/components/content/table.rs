@@ -2259,6 +2259,9 @@ fn native_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>) 
     } = table;
     let theme = use_theme();
     let sort = sort.unwrap_or_else(|| signal(None));
+    // The columns' widths and order live in a layout: the app's, or one
+    // of the table's own, so hosted cells follow a resize either way.
+    let layout = Some(layout.unwrap_or_else(|| signal(TableLayout::default())));
     let sortable: Vec<bool> = columns
         .iter()
         .map(|c| c.sortable && (c.sort_by.is_some() || sort_mode == SortMode::App))
@@ -2443,7 +2446,7 @@ fn native_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>) 
             sort.set(Some(next));
         }))
     };
-    // Resizes and moves are kept in the app's layout, if it gave one.
+    // Resizes and moves are kept in the layout.
     let on_columns: Option<ColumnsFn> = layout.map(|layout| {
         let ids = ids.clone();
         Rc::new(move |event: &Event| {

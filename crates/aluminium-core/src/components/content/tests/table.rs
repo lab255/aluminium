@@ -1370,6 +1370,33 @@ fn a_cell_root_lays_out_at_its_cells_box_and_follows_the_row_and_column() {
 }
 
 #[test]
+fn a_cell_root_follows_a_column_resize_without_a_layout_signal() {
+    let items = signal(vms(5));
+    let mut ui = run(macos(), 480.0, 400.0, move || hosted_table(items).into());
+    let table = the_table(&ui);
+    ui.deliver(Event::ColumnResized {
+        id: table,
+        column: ColumnId(2),
+        width: 222.0,
+    });
+    ui.flush();
+    let hosted = ui.table(table).row(2).unwrap().cells[1].hosted.unwrap();
+    assert_eq!(hosted.width, 222.0);
+    let button = ui.find_by_text("Stop 2").expect("row 2's button");
+    let (frame, _) = ui.host_placement(button).unwrap();
+    assert!(frame.width <= 222.0 + 0.5, "{frame:?}");
+    // The first column narrows: the cell root moves with it.
+    ui.deliver(Event::ColumnResized {
+        id: table,
+        column: ColumnId(1),
+        width: 60.0,
+    });
+    ui.flush();
+    let (moved, _) = ui.host_placement(button).unwrap();
+    assert!((moved.x - 60.0).abs() < 0.5, "{moved:?}");
+}
+
+#[test]
 fn a_cell_root_goes_with_its_row_and_its_table_and_leaves_nothing() {
     let items = signal(vms(1_000));
     let shown = signal(true);
