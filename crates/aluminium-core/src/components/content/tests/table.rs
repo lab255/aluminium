@@ -1831,7 +1831,9 @@ fn a_rebuild_that_takes_the_widget_over_never_reuses_a_row_id() {
             let o = o.clone();
             Table::new(move || vec![base, base + 1], |k: &u32| *k)
                 .label("Pages")
-                .column(TableColumn::new("n", "N", |k: &u32| Cell::text(k.to_string())))
+                .column(TableColumn::new("n", "N", |k: &u32| {
+                    Cell::text(k.to_string())
+                }))
                 .on_activate(move |keys| o.borrow_mut().push(keys))
                 .into()
         })
@@ -1848,7 +1850,10 @@ fn a_rebuild_that_takes_the_widget_over_never_reuses_a_row_id() {
     let t = ui.table(table);
     let new_ids: Vec<_> = (0..2).filter_map(|i| t.row(i).map(|r| r.id)).collect();
     assert_eq!(new_ids.len(), 2);
-    assert!(!new_ids.contains(&old_id), "{old_id:?} given again: {new_ids:?}");
+    assert!(
+        !new_ids.contains(&old_id),
+        "{old_id:?} given again: {new_ids:?}"
+    );
     // The activation the backend sent before the rebuild arrives late.
     ui.deliver(Event::RowsActivated {
         id: table,
@@ -1859,4 +1864,41 @@ fn a_rebuild_that_takes_the_widget_over_never_reuses_a_row_id() {
     // And a fresh one reaches the new row.
     ui.double_click_row(table, 0);
     assert_eq!(*opened.borrow(), [vec![100]]);
+}
+
+/// A store splice that removes and inserts the same key keeps that row:
+/// its id and its selection (§2.1), as a remove and an insert in separate
+/// updates make it a new row.
+#[test]
+fn a_store_splice_that_keeps_a_key_keeps_its_row_id_and_selection() {
+    let store = RowStore::new(vms(5));
+    let selection: Signal<Vec<u32>> = signal(vec![2]);
+    let s = store.clone();
+    let mut ui = run(macos(), 480.0, 400.0, move || store_table(&s, selection));
+    let table = the_table(&ui);
+    let id_of = |ui: &HeadlessUi, i: u32| ui.table(table).row(i).map(|r| r.id);
+    let before = id_of(&ui, 2);
+    let copy = store.get(2).expect("row 2");
+    store.splice(2..3, [copy.clone()]);
+    ui.flush();
+    assert_eq!(id_of(&ui, 2), before, "the same row");
+    assert_eq!(selection.get(), [2]);
+    assert!(ui.table(table).selection.iter().any(|r| r.contains(2)));
+    // Kept among new rows, in order: splices around it.
+    let new_vm = |id| Vm {
+        id,
+        name: format!("new {id}"),
+        cpu: 0,
+    };
+    store.splice(1..4, [new_vm(70), copy.clone(), new_vm(71)]);
+    ui.flush();
+    assert_eq!(id_of(&ui, 2), before);
+    assert_eq!(selection.get(), [2]);
+    // Out of order with another kept key: one reset, still the same row.
+    let three = store.get(3).expect("row 3");
+    store.splice(2..4, [three, copy]);
+    ui.flush();
+    assert_eq!(id_of(&ui, 3), before);
+    assert_eq!(selection.get(), [2]);
+    assert!(ui.table(table).selection.iter().any(|r| r.contains(3)));
 }

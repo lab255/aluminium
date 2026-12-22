@@ -156,6 +156,51 @@ impl<K: Eq + Hash + Clone> RowKeys<K> {
         }
     }
 
+    /// Replace `removed` keys at `at` with `keys`, as a store's splice:
+    /// a key both removed and inserted here keeps its id (and so its
+    /// selection), as §2.1 asks of a key that stays. Without such a key it
+    /// is one `Splice`; with them, the splices around the kept keys while
+    /// they keep their order, and otherwise one `Reset`.
+    pub fn splice_keeping(
+        &mut self,
+        at: u32,
+        removed: u32,
+        keys: Vec<K>,
+        held: &dyn Fn(RowId) -> bool,
+    ) -> Vec<RowEdit> {
+        let (start, end) = (at as usize, at as usize + removed as usize);
+        let old_index: HashMap<&K, usize> = self.keys[start..end]
+            .iter()
+            .enumerate()
+            .map(|(i, k)| (k, start + i))
+            .collect();
+        let mut seen: HashSet<usize> = HashSet::new();
+        let kept: Vec<Option<usize>> = keys
+            .iter()
+            .map(|k| old_index.get(k).copied().filter(|i| seen.insert(*i)))
+            .collect();
+        drop(old_index);
+        if kept.iter().all(Option::is_none) {
+            return vec![self.splice(at, removed, keys)];
+        }
+        let in_order = kept
+            .iter()
+            .flatten()
+            .try_fold(None::<usize>, |last, &i| match last {
+                Some(l) if i <= l => None,
+                _ => Some(Some(i)),
+            })
+            .is_some();
+        if in_order {
+            if let Some(edits) = self.splices(&(start..end), &keys, &(0..keys.len()), &kept) {
+                return edits;
+            }
+        }
+        let mut all = self.keys.clone();
+        all.splice(start..end, keys);
+        vec![self.reset(all, held)]
+    }
+
     /// Move `count` keys from `from` to `to` (counted after the removal):
     /// one `Move`; the keys keep their ids.
     pub fn move_rows(&mut self, from: u32, count: u32, to: u32) -> RowEdit {

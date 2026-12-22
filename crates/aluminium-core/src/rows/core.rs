@@ -538,15 +538,38 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
         for edit in edits {
             match edit {
                 StoreKeys::Splice { at, removed, keys } => {
+                    // The rows that end: removed, and not inserted again.
+                    let staying: HashSet<&K> = keys.iter().collect();
+                    let survives = (at..at + removed)
+                        .any(|i| self.keys.key(i).is_some_and(|k| staying.contains(k)));
                     let gone: Vec<RowId> = (at..at + removed)
+                        .filter(|i| self.keys.key(*i).is_none_or(|k| !staying.contains(k)))
                         .filter_map(|i| self.keys.id(i))
                         .filter(|id| self.held.contains_key(id))
                         .collect();
+                    drop(staying);
                     self.end_rows(&gone, out);
-                    let edit = self.keys.splice(at, removed, keys);
-                    self.selection.apply_edit(&edit);
-                    let anchor = anchor(&edit);
-                    self.record(edit, anchor, out);
+                    let held: HashSet<RowId> = self.held.keys().copied().collect();
+                    // Only a splice that keeps keys can be a reset.
+                    let selected = if survives {
+                        self.selected_ids()
+                    } else {
+                        Default::default()
+                    };
+                    let edits = self.keys.splice_keeping(at, removed, keys, &|id| {
+                        held.contains(&id) && !gone.contains(&id)
+                    });
+                    for edit in edits {
+                        if matches!(edit, RowEdit::Reset { .. }) {
+                            if reselect.is_none() {
+                                reselect = Some(selected.clone());
+                            }
+                        } else {
+                            self.selection.apply_edit(&edit);
+                        }
+                        let anchor = anchor(&edit);
+                        self.record(edit, anchor, out);
+                    }
                 }
                 StoreKeys::Move { from, count, to } => {
                     let edit = self.keys.move_rows(from, count, to);
