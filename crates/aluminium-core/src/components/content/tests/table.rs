@@ -1675,6 +1675,70 @@ fn a_hosted_controls_callbacks_read_live_state_until_it_is_unmounted() {
     );
 }
 
+/// Focus moving from a hosted control in a row with a deferred update
+/// lands where it was sent: another control of that row, or one of
+/// another row; the update is applied once focus has left the row.
+#[test]
+fn focus_moving_from_a_row_with_a_deferred_update_lands_on_its_target() {
+    let items = signal(vms(5));
+    let mut ui = run(macos(), 480.0, 400.0, move || {
+        crate::view::Column::new()
+            .child(Button::new("Outside"))
+            .child(
+                Table::new(move || items.get(), |vm: &Vm| vm.id)
+                    .column(TableColumn::new("a", "A", |vm: &Vm| {
+                        let title = format!("A {}", vm.name);
+                        Cell::view(move || Button::new(title.clone()))
+                    }))
+                    .column(TableColumn::new("b", "B", |vm: &Vm| {
+                        let title = format!("B {}", vm.name);
+                        Cell::view(move || Button::new(title.clone()))
+                    })),
+            )
+            .into()
+    });
+    let table = the_table(&ui);
+    // A to B in the one updated row.
+    let a = ui.find_by_text("A vm 2").expect("A");
+    let b = ui.find_by_text("B vm 2").expect("B");
+    ui.focus(a);
+    items.update(|v| v[2].name = "changed".into());
+    ui.flush();
+    ui.focus(b);
+    ui.flush();
+    assert_eq!(ui.focused(), Some(b), "B has focus");
+    // Focus leaves the row: the update is applied.
+    ui.focus(table);
+    ui.run_until_idle(std::time::Duration::from_millis(100));
+    assert!(ui.find_by_text("A changed").is_some());
+    assert!(ui.find_by_text("B changed").is_some());
+    assert_eq!(buttons(&ui).len(), 11);
+
+    // A to a control of another row.
+    let a = ui.find_by_text("A vm 1").expect("A");
+    ui.focus(a);
+    items.update(|v| v[1].name = "again".into());
+    ui.flush();
+    let other = ui.find_by_text("B vm 3").expect("row 3's B");
+    ui.focus(other);
+    ui.run_until_idle(std::time::Duration::from_millis(100));
+    assert_eq!(ui.focused(), Some(other), "row 3's B has focus");
+    assert!(ui.find_by_text("A again").is_some(), "row 1 updated");
+    assert_eq!(buttons(&ui).len(), 11);
+
+    // Out of the table: the update follows once focus has moved.
+    let a = ui.find_by_text("A vm 4").expect("A");
+    ui.focus(a);
+    items.update(|v| v[4].name = "out".into());
+    ui.flush();
+    let outside = ui.find_by_text("Outside").unwrap();
+    ui.focus(outside);
+    ui.run_until_idle(std::time::Duration::from_millis(100));
+    assert_eq!(ui.focused(), Some(outside));
+    assert!(ui.find_by_text("A out").is_some(), "row 4 updated");
+    assert_eq!(buttons(&ui).len(), 11);
+}
+
 #[test]
 fn a_popover_anchored_in_a_hosted_cell_opens_at_the_cell_by_the_rows_geometry() {
     let items = signal(vms(1_000));

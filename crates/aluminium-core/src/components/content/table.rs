@@ -736,6 +736,8 @@ struct Native<T: 'static, K: 'static> {
     /// only after the cell's controls are unmounted, so no control outlives
     /// state its callbacks read, a row rebuilt while one is focused included.
     cell_scopes: RefCell<HashMap<crate::protocol::CellKey, crate::reactive::Scope>>,
+    /// The fallback that settles rows unpinned by focus leaving the table.
+    settle_timer: RefCell<Option<crate::timer::IntervalHandle>>,
     /// Popovers anchored in hosted cells, by row, and whether each is
     /// still open: their rows are pinned (`Pin::Popover`) until they close.
     popovers: RefCell<Vec<(crate::protocol::RowId, IsOpen)>>,
@@ -1328,13 +1330,9 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
             return;
         };
         let mut out = Vec::new();
-        self.core.borrow_mut().pin(
-            cell.row,
-            crate::rows::core::Pin::Popover,
-            true,
-            &**self,
-            &mut out,
-        );
+        self.core
+            .borrow_mut()
+            .pin(cell.row, crate::rows::core::Pin::Popover, true, &mut out);
         self.popovers.borrow_mut().push((cell.row, open));
         self.apply(out);
     }
@@ -1361,21 +1359,47 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
         };
         let mut out = Vec::new();
         for row in closed {
-            self.core.borrow_mut().pin(
-                row,
-                crate::rows::core::Pin::Popover,
-                false,
-                &**self,
-                &mut out,
-            );
+            self.core
+                .borrow_mut()
+                .pin(row, crate::rows::core::Pin::Popover, false, &mut out);
         }
         self.apply(out);
+    }
+
+    /// Build the rows waiting to settle (`now`), and if rows still wait,
+    /// arm a timer to: focus that leaves the table brings it no event.
+    fn settle(self: &Rc<Self>, now: bool) {
+        if now {
+            let mut out = Vec::new();
+            self.core.borrow_mut().settle(&**self, &mut out);
+            self.apply(out);
+        }
+        if !self.core.borrow().has_settling() {
+            return;
+        }
+        if let Some(old) = self.settle_timer.borrow_mut().take() {
+            old.cancel();
+        }
+        let native = Rc::downgrade(self);
+        let timer = crate::timer::try_interval(1, move || {
+            if let Some(native) = native.upgrade() {
+                if let Some(t) = native.settle_timer.borrow().as_ref() {
+                    t.cancel();
+                }
+                native.settle(true);
+            }
+        })
+        .ok();
+        *self.settle_timer.borrow_mut() = timer;
     }
 
     fn event(self: &Rc<Self>, event: Event) {
         if matches!(event, Event::TableTypeSelect { .. }) && !self.type_select {
             return;
         }
+        // Rows an earlier event unpinned are built again after this one's
+        // pins (focus arriving in their row pins it again first).
+        let settle = self.core.borrow().has_settling();
         self.unpin_closed_popovers();
         // A widget in a hosted cell: the core learns its row.
         let hosted = match &event {
@@ -1392,6 +1416,7 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
         let mut out = Vec::new();
         let fx = self.core.borrow_mut().event(&event, &**self, &mut out);
         self.apply(out);
+        self.settle(settle);
         if fx.selection_changed {
             self.write_selection();
         }
@@ -1636,6 +1661,7 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
         scope: crate::reactive::current_scope(),
         row_scopes: RefCell::default(),
         cell_scopes: RefCell::default(),
+        settle_timer: RefCell::new(None),
         popovers: RefCell::default(),
         menu_target: RefCell::new(None),
         dirty: dirty.clone(),
