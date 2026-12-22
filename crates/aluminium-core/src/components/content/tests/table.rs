@@ -2519,6 +2519,24 @@ fn a_fit_column_grows_to_its_built_cells() {
     items.update(|v| v[1].name = "w".into());
     ui.flush();
     assert_eq!(width(&ui), long);
+
+    // A cell's detail is measured too.
+    let detail = signal(String::new());
+    let mut ui = run(macos(), 900.0, 400.0, move || {
+        Table::new(|| vms(3), |vm: &Vm| vm.id)
+            .column(
+                TableColumn::new("x", "X", move |_: &Vm| Cell::text("X").detail(detail.get()))
+                    .width(TableColumnWidth::Fit),
+            )
+            .into()
+    });
+    let t = the_table(&ui);
+    let width = |ui: &HeadlessUi| ui.table(t).model.as_ref().unwrap().columns[0].width;
+    let short = width(&ui);
+    detail.set("W".repeat(80));
+    ui.flush();
+    let long = width(&ui);
+    assert!(long > short * 4.0, "{long} after {short}");
 }
 
 /// Edits keep the rows built to the ones in view: a visible row moved far

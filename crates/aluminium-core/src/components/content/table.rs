@@ -2537,15 +2537,23 @@ fn native_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>) 
         .collect();
     let fit = signal(vec![0.0f32; columns.len()]);
     let grown: Rc<RefCell<Vec<f32>>> = Rc::new(RefCell::new(vec![0.0; columns.len()]));
-    let measure_cell: Rc<dyn Fn(&str) -> f32> = {
+    // A cell's width: the wider of its text and its detail.
+    let measure_cell: Rc<dyn Fn(&Cell) -> f32> = {
         let measurer = crate::runtime::current_measurer();
-        let style = theme.type_style(TextRole::Body).text_style();
+        let body = theme.type_style(TextRole::Body).text_style();
+        let footnote = theme.type_style(TextRole::Footnote).text_style();
         let pad = theme.with(|t| t.space(Space::Sm));
-        Rc::new(move |text: &str| {
-            let w = match &measurer {
-                Some(m) => m.measure(text, &style, None).width,
-                None => text.chars().count() as f32 * style.size * 0.6, // an average glyph
+        Rc::new(move |cell: &Cell| {
+            let measure = |text: &str, style: &crate::protocol::TextStyle| {
+                if text.is_empty() {
+                    return 0.0;
+                }
+                match &measurer {
+                    Some(m) => m.measure(text, style, None).width,
+                    None => text.chars().count() as f32 * style.size * 0.6, // an average glyph
+                }
             };
+            let w = measure(&cell.props.text, &body).max(measure(&cell.props.detail, &footnote));
             (w + 2.0 * pad).ceil() // padding each side
         })
     };
@@ -2648,7 +2656,7 @@ fn native_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>) 
             if !fits.is_empty() {
                 let mut grown = grown.borrow_mut();
                 for &i in &fits {
-                    let w = measure_cell(&cells[i].props.text);
+                    let w = measure_cell(&cells[i]);
                     grown[i] = grown[i].max(w);
                 }
             }
