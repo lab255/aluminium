@@ -36,12 +36,11 @@ impl Tree {
                 };
                 return Err(OpError::NeedsRuntime(id));
             }
-            // Wave 6 (protocol version 16). The cell grid has no element
-            // until W6-D gives it one.
+            // A cell grid is a composite of the runtime's (W6-D).
             Op::CreateNode {
+                id,
                 kind: super::NodeKind::CellGrid,
-                ..
-            } => return Err(OpError::Unsupported("NodeKind::CellGrid".into())),
+            } => return Err(OpError::NeedsRuntime(id)),
             // The app shell needs the runtime (alerts, menus, toolbars and
             // toasts live there): `runtime::shell_ops` carries these out.
             op @ (Op::ShowAlert { .. }

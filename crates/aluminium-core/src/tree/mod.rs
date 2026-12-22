@@ -228,8 +228,8 @@ pub enum NodeKind {
     Composite(composite::CompositeKind),
     /// A terminal's cell grid, written with [`Op::UpdateCells`]; reports
     /// [`NodeEventKind::CellInput`] and [`NodeEventKind::CellsResized`]
-    /// (version 16). Refused with [`OpError::Unsupported`] until the cell
-    /// grid's core lands (W6-D).
+    /// (version 16). The runtime makes it the `CellGrid` composite (W6-D);
+    /// a standalone [`Ui`] refuses it ([`OpError::NeedsRuntime`]).
     CellGrid,
 }
 

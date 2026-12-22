@@ -323,8 +323,12 @@ pub struct NumberInput {
 }
 
 impl NumberInput {
+    /// A field for values from `min` to `max`. A range that is empty
+    /// (`max` below `min`) or not a number holds `min` alone.
     pub fn new(min: f64, max: f64) -> Self {
         let mut el = Box::new(Element::new(ElementKind::NumberInput));
+        let min = if min.is_nan() { 0.0 } else { min };
+        let max = if max.is_nan() || max < min { min } else { max };
         el.push_static_prop(Prop::Range { min, max });
         el.push_static_prop(Prop::Step(1.0));
         Self { el, tier: None }

@@ -191,17 +191,30 @@ impl FocusHandle {
         }
     }
 
-    /// Run `f` with the core and the widget this handle is bound to, if it
-    /// is mounted and its core is alive (W6-D: a cell grid registers itself
-    /// as its widget's owner when it mounts).
-    pub(crate) fn with_core<R>(
+    /// Make `owner` the owner of the widget this handle is bound to, and
+    /// `frame` the observer of its frame (W6-D: a cell grid, from its
+    /// `MountObserver::mounted`). Returns the widget's frame and its
+    /// window's scale if layout placed it already; `None` while unbound or
+    /// with the core busy.
+    pub(crate) fn own_widget(
         &self,
-        f: impl FnOnce(&Rc<RefCell<CoreInner>>, WidgetId) -> R,
-    ) -> Option<R> {
+        owner: Rc<dyn super::WidgetOwner>,
+        frame: Rc<dyn Fn(crate::protocol::Rect, f32)>,
+    ) -> Option<Option<(crate::protocol::Rect, f32)>> {
         let target = self.slot.target.borrow().clone();
-        let (id, core) = target?;
-        let core = core.upgrade()?;
-        Some(f(&core, id))
+        let (id, core) = target.and_then(|(id, core)| Some((id, core.upgrade()?)))?;
+        let mut inner = core.try_borrow_mut().ok()?;
+        let replaced = inner.owners.own(id, Some(owner));
+        inner.tree.frame_observers.insert(id, frame);
+        let placed = inner.tree.frames.get(&id).copied().and_then(|rect| {
+            let node = inner.tree.node_of(id)?;
+            let window = inner.tree.window_of(node)?;
+            Some((rect, inner.tree.window(window)?.scale))
+        });
+        drop(inner);
+        // An owner's captures are dropped with the core released.
+        drop(replaced);
+        Some(placed)
     }
 
     /// The widget this handle is bound to, if it is mounted.

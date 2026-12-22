@@ -52,7 +52,12 @@ impl Selection {
     /// The selected cells, as `(start, end)`: from `start` on its line to
     /// just before `end` on its own, by flow; for a block, the same
     /// columns on every line.
-    pub fn bounds(&self, text: &CellText, separators: &str, columns: u16) -> (CellPoint, CellPoint) {
+    pub fn bounds(
+        &self,
+        text: &CellText,
+        separators: &str,
+        columns: u16,
+    ) -> (CellPoint, CellPoint) {
         let (mut a, mut b) = if self.anchor <= self.head {
             (self.anchor, self.head)
         } else {
@@ -71,7 +76,10 @@ impl Selection {
                 b.1 = columns;
             }
             SelectMode::Block => {
-                let (l, r) = (self.anchor.1.min(self.head.1), self.anchor.1.max(self.head.1));
+                let (l, r) = (
+                    self.anchor.1.min(self.head.1),
+                    self.anchor.1.max(self.head.1),
+                );
                 a.1 = l;
                 b.1 = r.saturating_add(1);
             }
@@ -116,14 +124,23 @@ impl Selection {
     ) -> Vec<CellSpan> {
         (0..rows)
             .filter_map(|r| {
-                let (first, end) = self.columns_on(top_line + r as u64, text, separators, columns)?;
+                let (first, end) =
+                    self.columns_on(top_line + r as u64, text, separators, columns)?;
                 Some(CellSpan::new(r, first, end - first))
             })
             .collect()
     }
 
     /// Whether writing `first..end` of `line` touches the selection.
-    pub fn touches(&self, line: u64, first: u16, end: u16, text: &CellText, separators: &str, columns: u16) -> bool {
+    pub fn touches(
+        &self,
+        line: u64,
+        first: u16,
+        end: u16,
+        text: &CellText,
+        separators: &str,
+        columns: u16,
+    ) -> bool {
         self.columns_on(line, text, separators, columns)
             .is_some_and(|(a, b)| first < b && a < end)
     }
@@ -140,7 +157,9 @@ impl Selection {
                 }
                 continue;
             };
-            let Some(tl) = text.text_line(line) else { continue };
+            let Some(tl) = text.text_line(line) else {
+                continue;
+            };
             let piece = tl.slice(first, end);
             let wrapped_on = tl.wrapped && self.mode != SelectMode::Block && line < b.0;
             if wrapped_on {
@@ -156,10 +175,17 @@ impl Selection {
     }
 
     /// As points of the published text (for assistive technology).
-    pub fn points(&self, text: &CellText, separators: &str, columns: u16) -> (TextPoint, TextPoint) {
+    pub fn points(
+        &self,
+        text: &CellText,
+        separators: &str,
+        columns: u16,
+    ) -> (TextPoint, TextPoint) {
         let (a, b) = self.bounds(text, separators, columns);
         let point = |(line, column): CellPoint| {
-            let index = text.text_line(line).map_or(0, |l| l.index_of(column).min(l.chars()));
+            let index = text
+                .text_line(line)
+                .map_or(0, |l| l.index_of(column).min(l.chars()));
             TextPoint::new(line, index as u32)
         };
         (point(a), point(b))
@@ -168,10 +194,16 @@ impl Selection {
     /// From a client's points (`CellSelectRequested`).
     pub fn from_points(text: &CellText, start: TextPoint, end: TextPoint) -> Option<Self> {
         let cell = |p: TextPoint| -> CellPoint {
-            let column = text.text_line(p.line).map_or(p.character as u16, |l| l.column_of(p.character as usize));
+            let column = text
+                .text_line(p.line)
+                .map_or(p.character as u16, |l| l.column_of(p.character as usize));
             (p.line, column)
         };
-        let (start, end) = if start <= end { (start, end) } else { (end, start) };
+        let (start, end) = if start <= end {
+            (start, end)
+        } else {
+            (end, start)
+        };
         if start == end {
             return None;
         }
@@ -180,7 +212,9 @@ impl Selection {
         let head = if b.1 > 0 {
             (b.0, b.1 - 1)
         } else if b.0 > a.0 {
-            let prev = text.text_line(b.0 - 1).map_or(0, |l| l.column_of(l.chars()));
+            let prev = text
+                .text_line(b.0 - 1)
+                .map_or(0, |l| l.column_of(l.chars()));
             (b.0 - 1, prev.saturating_sub(1))
         } else {
             return None;
@@ -250,13 +284,24 @@ mod tests {
         assert_eq!(sel((0, 5), (0, 5), SelectMode::Word), "two");
         assert_eq!(sel((1, 6), (1, 6), SelectMode::Word), "four");
         assert_eq!(sel((1, 5), (1, 5), SelectMode::Word), "(");
-        assert_eq!(sel((0, 1), (1, 1), SelectMode::Line), "one two\nthree(four)");
+        assert_eq!(
+            sel((0, 1), (1, 1), SelectMode::Line),
+            "one two\nthree(four)"
+        );
         assert_eq!(sel((0, 1), (2, 2), SelectMode::Block), "ne\nhr\n世");
         // Backwards is the same.
         assert_eq!(sel((1, 2), (0, 2), SelectMode::Character), "e two\nthr");
         // The spans of a block are the same columns on every row.
-        let spans = Selection::new((0, 1), (2, 2), SelectMode::Block).spans(&t, WORD_SEPARATORS, 0, 4, 12);
-        assert_eq!(spans, [CellSpan::new(0, 1, 2), CellSpan::new(1, 1, 2), CellSpan::new(2, 1, 2)]);
+        let spans =
+            Selection::new((0, 1), (2, 2), SelectMode::Block).spans(&t, WORD_SEPARATORS, 0, 4, 12);
+        assert_eq!(
+            spans,
+            [
+                CellSpan::new(0, 1, 2),
+                CellSpan::new(1, 1, 2),
+                CellSpan::new(2, 1, 2)
+            ]
+        );
     }
 
     #[test]

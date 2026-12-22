@@ -249,6 +249,7 @@ pub(crate) fn native_kind(kind: ElementKind) -> Option<WidgetKind> {
         ElementKind::SplitView => Some(WidgetKind::SplitView),
         ElementKind::WebView => Some(WidgetKind::WebView),
         ElementKind::LogView => Some(WidgetKind::LogView),
+        ElementKind::CellGrid => Some(WidgetKind::CellGrid),
         ElementKind::Column | ElementKind::Row | ElementKind::Spacer => None,
     }
 }

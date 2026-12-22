@@ -34,6 +34,8 @@ pub(crate) enum ElementKind {
     SplitView,
     WebView,
     LogView,
+    /// W6-D: a terminal's cell grid (`WidgetKind::CellGrid`).
+    CellGrid,
 }
 
 // `Rc`, not `Box`: the runtime's reconciler clones each closure into its

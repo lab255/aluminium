@@ -28,19 +28,22 @@ fn wave6_flags(c: &Capabilities) -> [(&'static str, bool); 9] {
 }
 
 #[test]
-fn every_wave6_capability_is_off_by_default_and_headless() {
+fn every_wave6_capability_is_off_by_default_and_in_headless_until_its_phase_lands() {
     for (name, on) in wave6_flags(&Capabilities::default()) {
         assert!(!on, "Capabilities::default().{name}");
     }
+    // On as each phase lands: the cell grid with its core (W6-D).
+    let landed = |name: &str| name == "cell_grid";
     for (name, on) in wave6_flags(&headless_capabilities()) {
-        assert!(
-            !on,
+        assert_eq!(
+            on,
+            landed(name),
             "headless_capabilities().{name}: on only when its phase lands"
         );
     }
     let ui = HeadlessUi::new(App::new().window(Window::new("t", || Column::new().into())));
     for (name, on) in wave6_flags(&ui.core().capabilities()) {
-        assert!(!on, "the headless core's {name}");
+        assert_eq!(on, landed(name), "the headless core's {name}");
     }
 }
 
@@ -290,20 +293,21 @@ fn a_standalone_tree_refuses_the_shell_ops_by_name() {
             Ok(())
         );
     }
+    // A cell grid is a composite of the runtime's since W6-D.
     let mut ui = Ui::new();
     assert_eq!(
         ui.apply(&[Op::CreateNode {
             id: NodeId(1),
             kind: NodeKind::CellGrid,
         }]),
-        Err(OpError::Unsupported("NodeKind::CellGrid".into()))
+        Err(OpError::NeedsRuntime(NodeId(1)))
     );
 }
 
 /// The runtime carries out each new op for an ops client with a window of
 /// its own (W6-A2; `tests/wave6_ops.rs` tests each in depth). A cell grid
-/// node waits for W6-D, and `UpdateCells` for a node that is not one names
-/// the kind it needs.
+/// node takes `UpdateCells` (W6-D), and `UpdateCells` for a node that is
+/// not one names the kind it needs.
 #[test]
 fn the_runtime_carries_out_each_new_op() {
     let core = UiCore::new(App::new());
@@ -377,11 +381,22 @@ fn the_runtime_carries_out_each_new_op() {
         }
     }
     assert_eq!(
-        ui.core().apply_ops(&[Op::CreateNode {
-            id: NodeId(1000),
-            kind: NodeKind::CellGrid,
-        }]),
-        Err(OpError::Unsupported("NodeKind::CellGrid".into()))
+        ui.core().apply_ops(&[
+            Op::CreateNode {
+                id: NodeId(1000),
+                kind: NodeKind::CellGrid,
+            },
+            Op::UpdateCells {
+                id: NodeId(1000),
+                frame: CellFrame::new(vec![CellEdit::Put {
+                    row: 0,
+                    column: 0,
+                    text: "ok".into(),
+                    style: CellStyle::new(),
+                }]),
+            },
+        ]),
+        Ok(())
     );
 }
 

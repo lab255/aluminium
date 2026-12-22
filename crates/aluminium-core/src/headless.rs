@@ -594,6 +594,9 @@ pub fn headless_capabilities() -> Capabilities {
         text_area_scroll_bars_after_creation: true,
         // WS-9 Phase D: recorded on the `FakeWindow`.
         window_background_updates: true,
+        // W6-D: the reference applier of `cells/patch.rs` (W6-A2) shows
+        // the grid the core drives (`HeadlessUi::grid`).
+        cell_grid: true,
         ..Capabilities::default()
     }
 }
@@ -3536,7 +3539,8 @@ fn apply_prop(w: &mut FakeWidget, prop: Prop) {
             expect_kind(
                 w,
                 "PointerEvents",
-                &[WidgetKind::Surface, WidgetKind::Shape],
+                // A cell grid takes them too (`BACKEND_CONTRACT.md`).
+                &[WidgetKind::Surface, WidgetKind::Shape, WidgetKind::CellGrid],
             );
             w.pointer_events = mask;
         }

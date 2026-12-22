@@ -216,11 +216,7 @@ impl Differ {
         let clipped = viewport_lines(screen, view.top_line, size);
         let wanted: Vec<Option<&Line>> = clipped.iter().map(|l| l.as_deref()).collect();
         let needed = needed_styles(&wanted);
-        self.paints = view
-            .reserved
-            .iter()
-            .map(|p| (None, Some(*p)))
-            .collect();
+        self.paints = view.reserved.iter().map(|p| (None, Some(*p))).collect();
         for (id, p) in view.reserved.iter().enumerate() {
             patch.paints.push((id as u32, *p));
         }

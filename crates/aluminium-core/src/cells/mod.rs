@@ -7,13 +7,22 @@
 
 pub mod boxes;
 pub mod diff;
+pub mod grid;
 pub mod keys;
+pub mod options;
+pub mod paint;
 pub mod patch;
 pub mod screen;
 pub mod selection;
 pub mod text;
 
 pub use boxes::{box_glyph, BoxCell, BoxPart, Quarter};
+pub use grid::{CellGridHandle, CellGridSender, GridFrame, Put};
+pub use keys::{CopyKey, TabKey};
+pub use options::{
+    Announce, CellMouse, CursorBlink, Follow, GridDimensions, GridMenu, GridMode, GridSize,
+    History, MinimumContrast, OptionKey, TerminalPalette,
+};
 pub use text::{CellText, TextLine};
 
 #[cfg(test)]

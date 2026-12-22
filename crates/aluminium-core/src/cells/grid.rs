@@ -1,0 +1,1499 @@
+//! A grid's handle, its sender and its UI side (`WAVE6.md` §6.2).
+//!
+//! **Threads.** The [`CellGridHandle`] owns a [`Screen`] behind a mutex.
+//! [`CellGridSender::update`] locks it, runs the closure on the calling
+//! thread and posts one wake to the UI thread if none is coming. The UI
+//! takes the changes at most once per frame: a wake takes them at once and
+//! starts a frame timer, which takes what arrived meanwhile once per frame
+//! and stops after a frame with nothing new. What is sent is the
+//! difference to the viewport last delivered ([`Differ`]), so frames the
+//! user never saw are merged and a fast writer queues nothing.
+//!
+//! The UI never waits for the lock: if a writer holds it, the UI leaves a
+//! flag and tries again next frame. A writer that sees the flag lets the UI
+//! go first, so one `update` that returns never makes the UI miss two
+//! frames in a row.
+//!
+//! **Who owns what.** The handle holds the [`GridCore`], the UI side. The
+//! grid's [`FocusHandle`] holds it too, and the mounted widget holds that
+//! handle; binding it to the widget makes the core the widget's
+//! [`WidgetOwner`] and the observer of its frame ([`MountObserver`]).
+
+use super::diff::{Differ, ViewState};
+use super::keys::{classify, KeyAction, KeyContext, ScrollBy};
+use super::options::{
+    Announce, CellMouse, CursorBlink, Follow, GridDimensions, GridMode, GridOptions, GridSize,
+};
+use super::paint::Painter;
+use super::screen::{Changes, Screen};
+use super::selection::{CellPoint, SelectMode, Selection};
+use super::text::{CellText, TextCache};
+use crate::protocol::{
+    CellCursor, CellEdit, CellInput, CellLine, CellMetrics, CellPointer, CellPointerAction,
+    CellStyle, Event, Key, Modifiers, Mutation, PointerButton, PointerEvent, PointerPhase, Prop,
+    Rect, TextMeasurer, TextPoint, TextStyle,
+};
+use crate::runtime::{
+    register_timer, with_current_host, FocusHandle, MountObserver, OwnerReply, TimerRegistration,
+    UiHandle, WidgetOwner,
+};
+use crate::theme::TerminalColors;
+use std::cell::{Cell as StdCell, RefCell};
+use std::collections::{HashMap, VecDeque};
+use std::fmt;
+use std::ops::Range;
+use std::rc::{Rc, Weak};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, TryLockError};
+use std::time::{Duration, Instant};
+
+/// How often the UI takes a busy grid's changes: once per frame.
+pub(crate) const FRAME_MS: u64 = 16;
+
+/// Typed text that appears within this long is taken as its echo (§6.8).
+const ECHO: Duration = Duration::from_millis(500);
+
+/// New lines read out per second at most (§6.3); the rest are counted.
+const ANNOUNCED_PER_SECOND: usize = 5;
+
+/// The longest a writer waits for the UI to take its turn: a UI that is
+/// gone or stuck never blocks a writer for good.
+const WRITER_WAIT: Duration = Duration::from_millis(100);
+
+/// The size of a screen before its widget has one.
+pub(crate) const UNPLACED: (u16, u16) = (80, 24);
+
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+// ---------------------------------------------------------------------------
+// The shared screen
+
+/// Where a grid's writers deliver.
+#[derive(Default)]
+enum Phase {
+    /// Not mounted: changes wait in the screen.
+    #[default]
+    Waiting,
+    /// Mounted in this core: post wakes to it.
+    Mounted(UiHandle),
+}
+
+#[derive(Default)]
+struct Link {
+    phase: Phase,
+    /// Counts mounts: a wake from an earlier one does nothing.
+    epoch: u64,
+    /// A wake is posted, or the frame timer runs: writers post nothing.
+    scheduled: bool,
+}
+
+/// What a grid's handle and senders share.
+struct Shared {
+    /// The grid's key in the UI thread's [`GRIDS`].
+    id: u64,
+    screen: Mutex<Screen>,
+    /// The screen's columns and rows, readable without the lock.
+    size: AtomicU32,
+    /// The UI found the lock held and waits for its turn.
+    ui_waiting: AtomicBool,
+    gate: Mutex<()>,
+    turn: Condvar,
+    link: Mutex<Link>,
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, Screen> {
+        self.screen.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn try_lock(&self) -> Option<MutexGuard<'_, Screen>> {
+        match self.screen.try_lock() {
+            Ok(screen) => Some(screen),
+            Err(TryLockError::Poisoned(p)) => Some(p.into_inner()),
+            Err(TryLockError::WouldBlock) => None,
+        }
+    }
+
+    fn link(&self) -> MutexGuard<'_, Link> {
+        self.link.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn note_size(&self, screen: &Screen) {
+        let (c, r) = screen.size();
+        self.size
+            .store(((c as u32) << 16) | r as u32, Ordering::Relaxed);
+    }
+
+    fn size(&self) -> (u16, u16) {
+        let v = self.size.load(Ordering::Relaxed);
+        ((v >> 16) as u16, v as u16)
+    }
+
+    /// A writer about to lock: if the UI is waiting for the lock, let it go
+    /// first.
+    fn wait_for_ui(&self) {
+        if !self.ui_waiting.load(Ordering::Acquire) {
+            return;
+        }
+        let deadline = Instant::now() + WRITER_WAIT;
+        let mut gate = self.gate.lock().unwrap_or_else(PoisonError::into_inner);
+        while self.ui_waiting.load(Ordering::Acquire) {
+            let now = Instant::now();
+            if now >= deadline {
+                break;
+            }
+            gate = match self.turn.wait_timeout(gate, deadline - now) {
+                Ok((gate, _)) => gate,
+                Err(e) => e.into_inner().0,
+            };
+        }
+    }
+
+    /// The UI had its turn.
+    fn ui_done(&self) {
+        if self.ui_waiting.swap(false, Ordering::AcqRel) {
+            let _gate = self.gate.lock().unwrap_or_else(PoisonError::into_inner);
+            self.turn.notify_all();
+        }
+    }
+
+    /// After a change: wake the UI if no wake is coming.
+    fn schedule(self: &Arc<Self>) {
+        let post = {
+            let mut link = self.link();
+            let ui = match &link.phase {
+                Phase::Mounted(ui) if !link.scheduled => Some(ui.clone()),
+                _ => None,
+            };
+            ui.map(|ui| {
+                link.scheduled = true;
+                (ui, link.epoch)
+            })
+        };
+        if let Some((ui, epoch)) = post {
+            let wake = Wake {
+                shared: self.clone(),
+                epoch,
+                done: false,
+            };
+            // Refused by a core that quit: dropping the wake unschedules.
+            let _ = ui.run_on_ui(move || wake.run());
+        }
+    }
+}
+
+/// A posted wake. Dropped unrun (its core refused it, or ended), it leaves
+/// the grid unscheduled, so a later mount is woken again.
+struct Wake {
+    shared: Arc<Shared>,
+    epoch: u64,
+    done: bool,
+}
+
+impl Wake {
+    fn run(mut self) {
+        self.done = true;
+        let core = GRIDS.with(|g| g.borrow().get(&self.shared.id).and_then(Weak::upgrade));
+        match core {
+            Some(core) if core.epoch.get() == self.epoch => core.woken(),
+            _ => self.unschedule(),
+        }
+    }
+
+    fn unschedule(&self) {
+        let mut link = self.shared.link();
+        if link.epoch == self.epoch {
+            link.scheduled = false;
+        }
+    }
+}
+
+impl Drop for Wake {
+    fn drop(&mut self) {
+        if !self.done {
+            self.unschedule();
+        }
+    }
+}
+
+thread_local! {
+    /// This (UI) thread's mounted grids, by id. Weak: the widget owns its
+    /// core.
+    static GRIDS: RefCell<HashMap<u64, Weak<GridCore>>> = RefCell::default();
+}
+
+// ---------------------------------------------------------------------------
+// Editing a screen
+
+/// The screen as [`CellGridSender::update`] edits it. Rows and columns
+/// count from 0 at the screen's top left; edits outside it are clipped.
+pub struct GridFrame<'a> {
+    screen: &'a mut Screen,
+}
+
+/// What [`GridFrame::put`] wrote: mark its row as wrapped from here.
+pub struct Put<'f> {
+    screen: &'f mut Screen,
+    row: u16,
+    end: u16,
+}
+
+impl Put<'_> {
+    /// Mark the row as continuing on the next one (wrapped by the program,
+    /// not ended), so copying joins them.
+    pub fn wrapped(self, wrapped: bool) -> Self {
+        self.screen.set_wrapped(self.row, wrapped);
+        self
+    }
+
+    /// The column after the last cell written.
+    pub fn end(&self) -> u16 {
+        self.end
+    }
+}
+
+impl GridFrame<'_> {
+    /// Columns and rows of the screen.
+    pub fn size(&self) -> GridDimensions {
+        let (columns, rows) = self.screen.size();
+        GridDimensions { columns, rows }
+    }
+
+    /// Write `text` from (`row`, `column`) in `style`: one cell per
+    /// character, two per wide one (by `unicode-width`), combining marks
+    /// with what they follow.
+    pub fn put(&mut self, row: u16, column: u16, text: &str, style: CellStyle) -> Put<'_> {
+        let end = self.screen.put(row, column, text, &style);
+        Put {
+            screen: self.screen,
+            row,
+            end,
+        }
+    }
+
+    /// Blank `columns` of `row`.
+    pub fn clear(&mut self, row: u16, columns: Range<u16>) {
+        self.screen.clear(row, columns.start, columns.end);
+    }
+
+    /// Move `rows` up by `by` (down if negative). Rows that leave the top
+    /// of the whole screen go to the history.
+    pub fn scroll(&mut self, rows: Range<u16>, by: i32) {
+        self.screen.scroll(rows.start, rows.end, by);
+    }
+
+    /// Mark `row` as continuing on the next one, for copying.
+    pub fn wrapped(&mut self, row: u16, wrapped: bool) {
+        self.screen.set_wrapped(row, wrapped);
+    }
+
+    /// Show the cursor there, or hide it (`None`).
+    pub fn cursor(&mut self, cursor: Option<CellCursor>) {
+        self.screen.set_cursor(cursor);
+    }
+
+    /// Change the screen's size. Rows lost go from the top into the history.
+    pub fn resize(&mut self, columns: u16, rows: u16) {
+        self.screen.resize(columns, rows);
+    }
+
+    /// Blank the whole screen.
+    pub fn clear_all(&mut self) {
+        self.screen.clear_all();
+    }
+
+    /// Forget the history.
+    pub fn clear_history(&mut self) {
+        self.screen.clear_history();
+    }
+
+    /// Replace the history, for an emulator that reflows it.
+    pub fn replace_history(&mut self, lines: Vec<CellLine>) {
+        self.screen.replace_history(lines);
+    }
+
+    /// The session's title, which assistive technology reads.
+    pub fn title(&mut self, title: impl Into<String>) {
+        self.screen.set_title(title.into());
+    }
+
+    /// This frame's new text is an echo of what the user typed: it is not
+    /// announced (§6.8).
+    pub fn echo(&mut self) {
+        self.screen.echo();
+    }
+
+    /// Apply one edit.
+    pub fn apply(&mut self, edit: CellEdit) {
+        apply_edit(self.screen, edit);
+    }
+}
+
+/// Apply one edit to `screen`.
+pub(crate) fn apply_edit(screen: &mut Screen, edit: CellEdit) {
+    match edit {
+        CellEdit::Put {
+            row,
+            column,
+            text,
+            style,
+        } => {
+            screen.put(row, column, &text, &style);
+        }
+        CellEdit::Clear { row, first, end } => screen.clear(row, first, end),
+        CellEdit::Scroll { top, bottom, by } => screen.scroll(top, bottom, by as i32),
+        CellEdit::Wrapped { row, wrapped } => screen.set_wrapped(row, wrapped),
+        CellEdit::Resize { columns, rows } => screen.resize(columns, rows),
+        CellEdit::Cursor(cursor) => screen.set_cursor(cursor),
+        CellEdit::ClearAll => screen.clear_all(),
+        CellEdit::ClearHistory => screen.clear_history(),
+        CellEdit::ReplaceHistory(lines) => screen.replace_history(lines),
+        CellEdit::Title(title) => screen.set_title(title),
+        CellEdit::Echo => screen.echo(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The sender
+
+/// Writes to a [`CellGrid`](crate::view::CellGrid)'s screen from any
+/// thread. Made by [`CellGridHandle::sender`], then cloned and moved to the
+/// thread that runs the emulator.
+///
+/// `CellGridSender` is `Send + Sync + Clone`. Each
+/// [`update`](Self::update) applies its edits in order to the grid's
+/// screen, which always holds the latest state; the UI shows it at its next
+/// frame, sending only what changed since the frame it showed last, so a
+/// writer faster than the display is never queued and memory does not
+/// grow. Unlike a [`LogSender`](crate::view::LogSender), it does not
+/// deliver every intermediate state.
+///
+/// What is written before the grid is mounted, or after its view is gone,
+/// stays in the screen and shows when a view of the handle is mounted.
+#[derive(Clone)]
+pub struct CellGridSender {
+    shared: Arc<Shared>,
+}
+
+impl fmt::Debug for CellGridSender {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CellGridSender")
+            .field("grid", &self.shared.id)
+            .finish()
+    }
+}
+
+impl CellGridSender {
+    /// Edit the screen: lock it, run `edit` on this thread, and have the UI
+    /// show the result at its next frame. Returns what `edit` returns.
+    pub fn update<R>(&self, edit: impl FnOnce(&mut GridFrame<'_>) -> R) -> R {
+        self.shared.wait_for_ui();
+        let out = {
+            let mut screen = self.shared.lock();
+            let out = edit(&mut GridFrame {
+                screen: &mut screen,
+            });
+            self.shared.note_size(&screen);
+            out
+        };
+        self.shared.schedule();
+        out
+    }
+
+    /// Apply a [`CellFrame`](crate::protocol::CellFrame)'s edits, in one
+    /// update.
+    pub fn apply(&self, frame: crate::protocol::CellFrame) {
+        self.update(|f| {
+            for edit in frame.edits {
+                f.apply(edit);
+            }
+        });
+    }
+
+    /// Columns and rows of the screen now.
+    pub fn size(&self) -> GridDimensions {
+        let (columns, rows) = self.shared.size();
+        GridDimensions { columns, rows }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The UI side
+
+/// A grid's settings from its view, and the app's callbacks.
+#[derive(Clone, Default)]
+pub(crate) struct Config {
+    pub options: GridOptions,
+    pub on_input: Option<Rc<dyn Fn(CellInput)>>,
+    pub on_resize: Option<Rc<dyn Fn(GridDimensions)>>,
+    pub mouse: Option<Rc<dyn Fn() -> CellMouse>>,
+    /// macOS key rules.
+    pub mac: bool,
+}
+
+impl Config {
+    /// Whether the grid takes text and keys.
+    pub(crate) fn interactive(&self) -> bool {
+        match self.options.mode {
+            Some(GridMode::Interactive) => true,
+            Some(GridMode::ReadOnly) => false,
+            None => self.on_input.is_some(),
+        }
+    }
+
+    fn mouse(&self) -> CellMouse {
+        self.mouse
+            .as_ref()
+            .map_or(CellMouse::Select, |m| crate::reactive::untrack(|| m()))
+    }
+}
+
+/// A drag that selects.
+#[derive(Clone, Copy, Debug)]
+struct Drag {
+    anchor: CellPoint,
+    mode: SelectMode,
+    moved: bool,
+}
+
+/// Rate limit of announcements.
+#[derive(Default)]
+struct Spoken {
+    since: Option<Instant>,
+    lines: usize,
+    skipped: usize,
+}
+
+#[derive(Default)]
+struct UiState {
+    differ: Differ,
+    cache: TextCache,
+    painter: Option<Painter>,
+    /// The widget's frame and its window's scale.
+    frame: Option<(Rect, f32)>,
+    metrics: Option<CellMetrics>,
+    metrics_scale: Option<f32>,
+    metrics_sent: Option<CellMetrics>,
+    /// The line at the top, while scrolled away from the end.
+    top: Option<u64>,
+    screen_line: u64,
+    first_line: u64,
+    selection: Option<Selection>,
+    drag: Option<Drag>,
+    /// The cell a reported pointer was last in.
+    pointer_cell: Option<(u16, u16)>,
+    focused: bool,
+    reduce_motion: bool,
+    /// Send a snapshot next.
+    snapshot: bool,
+    /// The size last reported to `on_resize`.
+    reported: Option<GridDimensions>,
+    history_cap: Option<usize>,
+    typed: VecDeque<(Instant, String)>,
+    spoken: Spoken,
+    /// The composed fallback's lines.
+    fallback: Option<crate::reactive::Signal<Vec<String>>>,
+}
+
+/// The UI side of a grid. Lives on the UI thread.
+pub(crate) struct GridCore {
+    me: Weak<GridCore>,
+    shared: Arc<Shared>,
+    pub(crate) focus: FocusHandle,
+    config: RefCell<Config>,
+    st: RefCell<UiState>,
+    text: RefCell<Arc<CellText>>,
+    timer: RefCell<Option<TimerRegistration>>,
+    epoch: StdCell<u64>,
+    timers: StdCell<bool>,
+}
+
+/// What a pump found.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Pumped {
+    /// Something was taken or sent.
+    Busy,
+    /// The lock was held: try next frame.
+    Locked,
+    /// Nothing to do: the frame timer may stop.
+    Idle,
+}
+
+impl GridCore {
+    fn new() -> Rc<Self> {
+        let (columns, rows) = UNPLACED;
+        let screen = Screen::new(columns, rows, GridOptions::default().history.lines());
+        let shared = Arc::new(Shared {
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            screen: Mutex::new(screen),
+            size: AtomicU32::new(((columns as u32) << 16) | rows as u32),
+            ui_waiting: AtomicBool::new(false),
+            gate: Mutex::new(()),
+            turn: Condvar::new(),
+            link: Mutex::default(),
+        });
+        let core = Rc::new_cyclic(|me: &Weak<GridCore>| GridCore {
+            me: me.clone(),
+            shared,
+            focus: FocusHandle::new(),
+            config: RefCell::default(),
+            st: RefCell::default(),
+            text: RefCell::new(Arc::new(CellText::default())),
+            timer: RefCell::default(),
+            epoch: StdCell::new(0),
+            timers: StdCell::new(true),
+        });
+        core.focus.set_observer(core.clone());
+        core
+    }
+
+    /// The view was built with `config`.
+    pub(crate) fn configure(&self, config: Config) {
+        if let GridSize::Fixed { columns, rows } = config.options.size {
+            let mut screen = self.shared.lock();
+            if screen.size() != (columns, rows) {
+                screen.resize(columns, rows);
+                self.shared.note_size(&screen);
+            }
+        }
+        *self.config.borrow_mut() = config;
+        let mut st = self.st.borrow_mut();
+        st.history_cap = None;
+        st.metrics = None;
+        st.metrics_scale = None;
+    }
+
+    /// Show the composed fallback's `lines` instead of a native widget.
+    pub(crate) fn set_fallback(&self, lines: crate::reactive::Signal<Vec<String>>) {
+        self.st.borrow_mut().fallback = Some(lines);
+    }
+
+    /// The theme's colours changed (or were first resolved).
+    pub(crate) fn set_colors(&self, colors: TerminalColors) {
+        let minimum = self.config.borrow().options.minimum_contrast;
+        let mut colors = colors;
+        if let Some(palette) = self.config.borrow().options.palette {
+            colors.palette = palette.0;
+        }
+        {
+            let mut st = self.st.borrow_mut();
+            let painter = Painter {
+                colors,
+                minimum_contrast: minimum,
+            };
+            if st.painter == Some(painter) {
+                return;
+            }
+            st.painter = Some(painter);
+            st.differ.forget_paints();
+        }
+        self.refresh();
+    }
+
+    /// The platform asked for reduced motion, or stopped.
+    pub(crate) fn set_reduce_motion(&self, on: bool) {
+        let changed = {
+            let mut st = self.st.borrow_mut();
+            std::mem::replace(&mut st.reduce_motion, on) != on
+        };
+        if changed {
+            self.refresh();
+        }
+    }
+
+    fn mounted_here(&self) -> bool {
+        matches!(self.shared.link().phase, Phase::Mounted(_))
+    }
+
+    /// A UI-side change: show it now if the lock is free, else next frame.
+    fn refresh(&self) {
+        if self.mounted_here() {
+            self.pump(false);
+        }
+    }
+
+    /// Woken by a writer.
+    fn woken(&self) {
+        if self.pump(false) != Pumped::Locked {
+            // Writes that arrive within the frame wait for the timer.
+            if self.timers.get() {
+                self.ensure_timer();
+            } else {
+                self.shared.link().scheduled = false;
+            }
+        }
+    }
+
+    fn ensure_timer(&self) {
+        if self.timer.borrow().is_some() || !self.timers.get() {
+            return;
+        }
+        let me = self.me.clone();
+        let timer = register_timer(FRAME_MS, move || {
+            if let Some(core) = me.upgrade() {
+                if core.pump(true) == Pumped::Idle {
+                    core.stop_timer();
+                }
+            }
+        });
+        match timer {
+            Ok(timer) => *self.timer.borrow_mut() = Some(timer),
+            // No core to time it: take everything on each wake instead.
+            Err(_) => self.shared.link().scheduled = false,
+        }
+    }
+
+    fn stop_timer(&self) {
+        let timer = self.timer.borrow_mut().take();
+        if let Some(timer) = timer {
+            timer.cancel();
+        }
+    }
+
+    /// The cell size at `scale`, from the backend's measurer.
+    fn measure(&self, scale: f32) -> CellMetrics {
+        let config = self.config.borrow();
+        let style = cell_style(&config.options);
+        match crate::runtime::current_measurer() {
+            Some(measurer) => measurer.cell_metrics(&style, scale),
+            None => crate::protocol::HeuristicMeasurer.cell_metrics(&style, scale),
+        }
+    }
+
+    /// Columns and rows that fit the widget, if it has a frame.
+    fn fitting(&self, st: &UiState) -> Option<(u16, u16)> {
+        match self.config.borrow().options.size {
+            GridSize::Fixed { columns, rows } => Some((columns, rows)),
+            GridSize::Fit => {
+                let (frame, _) = st.frame?;
+                let m = st.metrics?;
+                let count = |space: f32, cell: f32| {
+                    if cell <= 0.0 {
+                        return 1;
+                    }
+                    ((space / cell + 1e-3).floor() as i64).clamp(1, u16::MAX as i64) as u16
+                };
+                Some((count(frame.width, m.width), count(frame.height, m.height)))
+            }
+        }
+    }
+
+    /// Take the writers' changes and send what the viewport needs.
+    fn pump(&self, from_tick: bool) -> Pumped {
+        let Some(mut screen) = self.shared.try_lock() else {
+            self.shared.ui_waiting.store(true, Ordering::Release);
+            self.ensure_timer();
+            return Pumped::Locked;
+        };
+        let mut st = self.st.borrow_mut();
+        // The cell size, at the window's scale.
+        let scale = st.frame.map_or(1.0, |(_, scale)| scale);
+        if st.metrics.is_none() || st.metrics_scale != Some(scale) {
+            st.metrics = Some(self.measure(scale));
+            st.metrics_scale = Some(scale);
+        }
+        let config = self.config.borrow();
+        let options = &config.options;
+        if st.history_cap != Some(options.history.lines()) {
+            screen.set_history_cap(options.history.lines());
+            st.history_cap = Some(options.history.lines());
+        }
+        // The size that fits.
+        let mut resized = None;
+        if st.fallback.is_none() {
+            if let Some((columns, rows)) = self.fitting(&st) {
+                if screen.size() != (columns, rows) {
+                    screen.resize(columns, rows);
+                }
+                let dims = GridDimensions { columns, rows };
+                if options.size == GridSize::Fit && st.reported != Some(dims) {
+                    st.reported = Some(dims);
+                    resized = Some(dims);
+                }
+            }
+        }
+        self.shared.note_size(&screen);
+        let changes = screen.take_changes();
+        let (columns, rows) = screen.size();
+        let screen_line = screen.screen_line();
+        let first_line = screen.first_line();
+        // Which lines the view shows.
+        if changes.any {
+            match options.follow {
+                Follow::Always => st.top = None,
+                Follow::Never if st.top.is_none() && screen_line != st.screen_line => {
+                    st.top = Some(st.screen_line);
+                }
+                _ => {}
+            }
+        }
+        st.screen_line = screen_line;
+        st.first_line = first_line;
+        if let Some(top) = st.top {
+            let top = top.clamp(first_line, screen_line);
+            st.top = (top < screen_line).then_some(top);
+        }
+        // Writing over selected cells clears the selection.
+        let old_text = self.text.borrow().clone();
+        if let Some(selection) = st.selection {
+            if selection_written(
+                &selection,
+                &changes,
+                &old_text,
+                options,
+                columns,
+                screen_line,
+            ) || selection.anchor.0.max(selection.head.0) < first_line
+            {
+                st.selection = None;
+                st.drag = None;
+            }
+        }
+        // The published text.
+        let mut text = if changes.any || old_text.end_line() == 0 && screen.end_line() > 0 {
+            st.cache.publish(&screen)
+        } else {
+            (*old_text).clone()
+        };
+        text.caret = screen.cursor().map(|c| {
+            let line = screen_line + c.row as u64;
+            let index = text
+                .text_line(line)
+                .map_or(c.column as usize, |l| l.index_of(c.column));
+            TextPoint::new(line, index as u32)
+        });
+        text.selection = st
+            .selection
+            .map(|s| s.points(&text, &options.word_separators, columns));
+        text.title = screen.title().to_string();
+        // What to read out.
+        let spoken = if options.announce == Announce::Output && changes.any && !changes.echo {
+            new_lines(
+                &changes,
+                &text,
+                screen_line,
+                rows,
+                &mut st.typed,
+                text.caret,
+            )
+        } else {
+            Vec::new()
+        };
+        // The view.
+        let top = st.top.unwrap_or(screen_line);
+        let view_rows = rows.saturating_add(1);
+        let cursor = screen.cursor().and_then(|c| {
+            let row = (screen_line + c.row as u64).checked_sub(top)?;
+            (row < view_rows as u64).then(|| {
+                let mut c = c;
+                c.row = row as u16;
+                c.blink = st.focused
+                    && match options.cursor_blink {
+                        CursorBlink::Platform => c.blink && !st.reduce_motion,
+                        CursorBlink::Always => true,
+                        CursorBlink::Never => false,
+                    };
+                c
+            })
+        });
+        let selection = st.selection.map_or_else(Vec::new, |s| {
+            s.spans(&text, &options.word_separators, top, view_rows, columns)
+        });
+        let painter = st.painter.unwrap_or_else(default_painter);
+        let view = ViewState {
+            top_line: top,
+            rows: view_rows,
+            cursor,
+            selection,
+            reserved: painter.reserved(),
+        };
+        let fallback = st.fallback;
+        let patch = if fallback.is_some() {
+            None
+        } else {
+            let snapshot = std::mem::take(&mut st.snapshot);
+            st.differ.diff(
+                &screen,
+                &view,
+                &changes.scrolls,
+                &mut |style| painter.paint(style),
+                snapshot,
+            )
+        };
+        let fallback_lines = fallback
+            .filter(|_| changes.any || changes.resized)
+            .map(|_| {
+                (0..rows)
+                    .map(|r| text.line(screen_line + r as u64).unwrap_or("").to_string())
+                    .collect::<Vec<_>>()
+            });
+        let metrics = st
+            .metrics
+            .filter(|m| st.metrics_sent != Some(*m) && fallback.is_none());
+        if metrics.is_some() {
+            st.metrics_sent = metrics;
+        }
+        let quiet = !changes.any && patch.is_none() && metrics.is_none() && st.spoken.skipped == 0;
+        if quiet && (from_tick || !self.timers.get()) {
+            // Under the screen lock, so a writer that changes it from now
+            // on sees this and wakes the UI again.
+            self.shared.link().scheduled = false;
+        }
+        drop(screen);
+        self.shared.ui_done();
+        let on_resize = config.on_resize.clone();
+        drop(config);
+        // Read out at most a few lines a second; count the rest.
+        let announce = st.spoken_lines(spoken);
+        drop(st);
+        *self.text.borrow_mut() = Arc::new(text);
+        // Send.
+        if let Some(m) = metrics {
+            self.focus.emit(|id| Mutation::SetProp {
+                id,
+                prop: Prop::CellMetrics(m),
+            });
+        }
+        if let Some(patch) = patch {
+            let sent = self.focus.emit(|id| Mutation::UpdateCells {
+                id,
+                patch: Box::new(patch),
+            });
+            if !sent {
+                // Never delivered: the next patch replaces everything.
+                let mut st = self.st.borrow_mut();
+                st.differ.reset();
+                st.metrics_sent = None;
+            }
+        }
+        if let (Some(signal), Some(lines)) = (fallback, fallback_lines) {
+            let _ = signal.try_set(lines);
+        }
+        if !announce.is_empty() && announcements() {
+            crate::view::announce(announce);
+        }
+        if let Some(dims) = resized {
+            if let Some(on_resize) = on_resize {
+                on_resize(dims);
+            }
+        }
+        if quiet {
+            Pumped::Idle
+        } else {
+            Pumped::Busy
+        }
+    }
+
+    /// The frame layout gave the widget. Called with the tree borrowed:
+    /// only records, and posts a pump.
+    fn observe_frame(&self, frame: Rect, scale: f32) {
+        let Ok(mut st) = self.st.try_borrow_mut() else {
+            return;
+        };
+        if st.frame == Some((frame, scale)) {
+            return;
+        }
+        st.frame = Some((frame, scale));
+        drop(st);
+        self.shared.schedule();
+    }
+
+    // ---- what the handle does ----
+
+    fn columns(&self) -> u16 {
+        self.shared.size().0
+    }
+
+    fn selected_text(&self) -> Option<String> {
+        let selection = self.st.borrow().selection?;
+        let text = self.text.borrow().clone();
+        let config = self.config.borrow();
+        Some(selection.copy_text(&text, &config.options.word_separators, self.columns()))
+    }
+
+    fn copy(&self) -> bool {
+        match self.selected_text() {
+            Some(text) if !text.is_empty() => crate::view::set_clipboard_text(text),
+            _ => false,
+        }
+    }
+
+    fn select_all(&self) {
+        let text = self.text.borrow().clone();
+        let all = Selection::all(text.first_line(), text.end_line(), self.columns());
+        self.st.borrow_mut().selection = Some(all);
+        self.refresh();
+    }
+
+    fn clear_selection(&self) {
+        let had = {
+            let mut st = self.st.borrow_mut();
+            st.drag = None;
+            st.selection.take().is_some()
+        };
+        if had {
+            self.refresh();
+        }
+    }
+
+    /// Scroll the view by `by`.
+    fn scroll(&self, by: ScrollBy) {
+        {
+            let mut st = self.st.borrow_mut();
+            let page = self.shared.size().1.max(1) as i64;
+            let now = st.top.unwrap_or(st.screen_line) as i64;
+            let to = match by {
+                ScrollBy::Lines(n) => now + n as i64,
+                ScrollBy::Pages(n) => now + n as i64 * page,
+                ScrollBy::Start => st.first_line as i64,
+                ScrollBy::End => st.screen_line as i64,
+            };
+            let to = to.clamp(st.first_line as i64, st.screen_line as i64) as u64;
+            st.top = (to < st.screen_line).then_some(to);
+        }
+        self.refresh();
+    }
+
+    /// The user typed or pasted: back to the end, if asked.
+    fn input_scrolls(&self) {
+        if !self.config.borrow().options.scroll_on_input {
+            return;
+        }
+        let moved = self.st.borrow_mut().top.take().is_some();
+        if moved {
+            self.refresh();
+        }
+    }
+
+    fn send_input(&self, input: CellInput) {
+        let on_input = self.config.borrow().on_input.clone();
+        if let Some(on_input) = on_input {
+            on_input(input);
+        }
+    }
+
+    fn key(&self, id: crate::protocol::WidgetId, key: Key, modifiers: Modifiers) -> OwnerReply {
+        let action = {
+            let config = self.config.borrow();
+            let st = self.st.borrow();
+            let cx = KeyContext {
+                mac: config.mac,
+                interactive: config.interactive(),
+                tab: config.options.tab_key,
+                copy_key: config.options.copy_key,
+                has_selection: st.selection.is_some(),
+                has_history: st.first_line < st.screen_line,
+                pass_through: &config.options.pass_through,
+            };
+            classify(key, modifiers, &cx)
+        };
+        match action {
+            // The window moves the focus on: a grid never traps it.
+            KeyAction::FocusNext | KeyAction::FocusPrevious | KeyAction::Window => {
+                OwnerReply::default()
+            }
+            KeyAction::Copy => {
+                self.copy();
+                // Ctrl-C copies and clears; ⌘C and Ctrl-Shift-C keep it.
+                if !self.config.borrow().mac && modifiers == Modifiers::CONTROL {
+                    self.clear_selection();
+                }
+                OwnerReply::consumed(Vec::new())
+            }
+            KeyAction::Paste => OwnerReply::consumed(vec![Mutation::PasteCells { id }]),
+            KeyAction::SelectAll => {
+                self.select_all();
+                OwnerReply::consumed(Vec::new())
+            }
+            KeyAction::Scroll(by) => {
+                self.scroll(by);
+                OwnerReply::consumed(Vec::new())
+            }
+            KeyAction::Program => {
+                self.input_scrolls();
+                self.send_input(CellInput::Key { key, modifiers });
+                OwnerReply::consumed(Vec::new())
+            }
+        }
+    }
+
+    /// The cell under (`x`, `y`) of the widget, in viewport rows.
+    fn cell_at(&self, x: f32, y: f32) -> (u16, u16) {
+        let st = self.st.borrow();
+        let m = st
+            .metrics
+            .unwrap_or(CellMetrics::new(8.0, 16.0, 12.0, 13.0));
+        let (columns, rows) = self.shared.size();
+        let column = (x / m.width.max(1.0))
+            .floor()
+            .clamp(0.0, columns.saturating_sub(1) as f32);
+        let row = (y / m.height.max(1.0)).floor().clamp(0.0, rows as f32);
+        (row as u16, column as u16)
+    }
+
+    fn pointer(&self, p: PointerEvent) {
+        let (row, column) = self.cell_at(p.x, p.y);
+        let (report, selectable, copy_on_select) = {
+            let config = self.config.borrow();
+            (
+                config.mouse() == CellMouse::Report
+                    && config.interactive()
+                    && !p.modifiers.contains(Modifiers::SHIFT),
+                config.options.selectable,
+                config.options.copy_on_select,
+            )
+        };
+        if report {
+            let action = match p.phase {
+                PointerPhase::Down => p.button.map(CellPointerAction::Press),
+                PointerPhase::Up => p.button.map(CellPointerAction::Release),
+                PointerPhase::Move => {
+                    let mut st = self.st.borrow_mut();
+                    let moved = st.pointer_cell != Some((row, column));
+                    st.pointer_cell = Some((row, column));
+                    moved.then_some(CellPointerAction::Move { held: p.button })
+                }
+                _ => None,
+            };
+            if let Some(action) = action {
+                self.send_input(CellInput::Pointer(CellPointer::new(
+                    action,
+                    row,
+                    column,
+                    p.modifiers,
+                )));
+            }
+            return;
+        }
+        if !selectable {
+            return;
+        }
+        let height = self.st.borrow().frame.map_or(f32::MAX, |(f, _)| f.height);
+        let line = |core: &GridCore| {
+            let st = core.st.borrow();
+            st.top.unwrap_or(st.screen_line) + row as u64
+        };
+        match p.phase {
+            PointerPhase::Down if p.button == Some(PointerButton::Primary) => {
+                let mode = match p.click_count {
+                    2 => SelectMode::Word,
+                    n if n >= 3 => SelectMode::Line,
+                    _ if p.modifiers.contains(Modifiers::ALT) => SelectMode::Block,
+                    _ => SelectMode::Character,
+                };
+                let at = (line(self), column);
+                {
+                    let mut st = self.st.borrow_mut();
+                    st.drag = Some(Drag {
+                        anchor: at,
+                        mode,
+                        moved: false,
+                    });
+                    st.selection =
+                        (mode != SelectMode::Character).then(|| Selection::new(at, at, mode));
+                }
+                self.refresh();
+            }
+            PointerPhase::Move => {
+                let Some(drag) = self.st.borrow().drag else {
+                    return;
+                };
+                // Dragging past an edge scrolls.
+                if p.y < 0.0 {
+                    self.scroll(ScrollBy::Lines(-1));
+                } else if p.y > height {
+                    self.scroll(ScrollBy::Lines(1));
+                }
+                let at = (line(self), column);
+                {
+                    let mut st = self.st.borrow_mut();
+                    st.drag = Some(Drag {
+                        moved: true,
+                        ..drag
+                    });
+                    st.selection = Some(Selection::new(drag.anchor, at, drag.mode));
+                }
+                self.refresh();
+            }
+            PointerPhase::Up => {
+                let drag = self.st.borrow_mut().drag.take();
+                if let Some(drag) = drag {
+                    if drag.mode == SelectMode::Character && !drag.moved {
+                        self.clear_selection();
+                    } else if copy_on_select {
+                        self.copy();
+                    }
+                }
+            }
+            PointerPhase::Cancel => self.st.borrow_mut().drag = None,
+            _ => {}
+        }
+    }
+}
+
+/// Default painter before the theme's colours arrive.
+fn default_painter() -> Painter {
+    let platform = crate::theme::Platform::current();
+    let theme = crate::theme::Theme::for_platform(platform);
+    Painter::new(theme.terminal_colors(platform, crate::protocol::Appearance::Light, false))
+}
+
+/// Whether the backend reads announcements, without the debug warning a
+/// grid with nothing to say would cause.
+fn announcements() -> bool {
+    with_current_host(|host, _, _| host.capabilities().announcements).unwrap_or(false)
+}
+
+/// The text style of `options`' cells.
+pub(crate) fn cell_style(options: &GridOptions) -> TextStyle {
+    let size = options.font_size.unwrap_or_else(|| {
+        crate::runtime::current_metrics()
+            .map(|m| m.body_font().size)
+            .unwrap_or(13.0)
+    });
+    TextStyle {
+        size,
+        family: options.font.clone(),
+        line_height: options.line_height,
+        ..TextStyle::default()
+    }
+}
+
+/// Whether `changes` wrote over `selection`.
+fn selection_written(
+    selection: &Selection,
+    changes: &Changes,
+    text: &CellText,
+    options: &GridOptions,
+    columns: u16,
+    screen_line: u64,
+) -> bool {
+    if !changes.any {
+        return false;
+    }
+    if changes.history_replaced {
+        return true;
+    }
+    match &changes.written {
+        Some(written) => written.iter().any(|&(line, first, end)| {
+            selection.touches(line, first, end, text, &options.word_separators, columns)
+        }),
+        // Too many writes to list: any on the screen.
+        None => selection.anchor.0.max(selection.head.0) >= screen_line,
+    }
+}
+
+/// The lines this take wrote, for reading out: each with text, not an
+/// echo of what was typed in the last half second.
+fn new_lines(
+    changes: &Changes,
+    text: &CellText,
+    screen_line: u64,
+    rows: u16,
+    typed: &mut VecDeque<(Instant, String)>,
+    caret: Option<TextPoint>,
+) -> Vec<String> {
+    let now = Instant::now();
+    while typed
+        .front()
+        .is_some_and(|(at, _)| now.duration_since(*at) > ECHO)
+    {
+        typed.pop_front();
+    }
+    let typed_text: String = typed.iter().map(|(_, t)| t.as_str()).collect();
+    let mut lines: Vec<u64> = match &changes.written {
+        Some(written) => written.iter().map(|w| w.0).collect(),
+        None => (screen_line..screen_line + rows as u64).collect(),
+    };
+    lines.sort_unstable();
+    lines.dedup();
+    let mut out = Vec::new();
+    for line in lines {
+        let Some(shown) = text.line(line) else {
+            continue;
+        };
+        let shown = shown.trim_end();
+        if shown.is_empty() {
+            continue;
+        }
+        // An echo: what was typed, appearing at the cursor.
+        let at_cursor = caret.is_some_and(|c| c.line == line);
+        if at_cursor && !typed_text.trim().is_empty() && shown.ends_with(typed_text.trim()) {
+            continue;
+        }
+        out.push(shown.to_string());
+    }
+    out
+}
+
+impl UiState {
+    /// What to announce now of `lines`: at most [`ANNOUNCED_PER_SECOND`] a
+    /// second, then "and N more lines".
+    fn spoken_lines(&mut self, lines: Vec<String>) -> String {
+        let now = Instant::now();
+        let spoken = &mut self.spoken;
+        let mut out = Vec::new();
+        let fresh = spoken
+            .since
+            .is_none_or(|since| now.duration_since(since) >= Duration::from_secs(1));
+        if fresh {
+            if spoken.skipped > 0 {
+                out.push(more_lines(spoken.skipped));
+                spoken.skipped = 0;
+            }
+            spoken.since = Some(now);
+            spoken.lines = 0;
+        }
+        for line in lines {
+            if spoken.lines < ANNOUNCED_PER_SECOND {
+                spoken.lines += 1;
+                out.push(line);
+            } else {
+                spoken.skipped += 1;
+            }
+        }
+        out.join("\n")
+    }
+}
+
+fn more_lines(n: usize) -> String {
+    if n == 1 {
+        "and 1 more line".into()
+    } else {
+        format!("and {n} more lines")
+    }
+}
+
+impl MountObserver for GridCore {
+    fn mounted(
+        &self,
+        handle: &FocusHandle,
+        ui: UiHandle,
+        _previous: Option<Rc<dyn MountObserver>>,
+    ) {
+        let epoch = self.epoch.get() + 1;
+        self.epoch.set(epoch);
+        self.stop_timer();
+        self.timers
+            .set(with_current_host(|host, _, _| host.capabilities().timers).unwrap_or(true));
+        GRIDS.with(|g| g.borrow_mut().insert(self.shared.id, self.me.clone()));
+        let fallback = self.st.borrow().fallback.is_some();
+        if !fallback {
+            let me = self.me.clone();
+            let observe: Rc<dyn Fn(Rect, f32)> = Rc::new(move |frame, scale| {
+                if let Some(core) = me.upgrade() {
+                    core.observe_frame(frame, scale);
+                }
+            });
+            let owner: Option<Rc<dyn WidgetOwner>> =
+                self.me.upgrade().map(|c| c as Rc<dyn WidgetOwner>);
+            if let Some(owner) = owner {
+                if let Some(Some(placed)) = handle.own_widget(owner, observe) {
+                    if let Ok(mut st) = self.st.try_borrow_mut() {
+                        st.frame = Some(placed);
+                    }
+                }
+            }
+        }
+        {
+            let mut st = self.st.borrow_mut();
+            // A new widget: everything is sent again.
+            st.differ.reset();
+            st.snapshot = true;
+            st.metrics_sent = None;
+            st.reported = None;
+            st.focused = false;
+        }
+        {
+            let mut link = self.shared.link();
+            link.phase = Phase::Mounted(ui);
+            link.epoch = epoch;
+            link.scheduled = false;
+        }
+        self.shared.schedule();
+    }
+
+    fn unmounted(&self) -> Option<u64> {
+        let _ = GRIDS.try_with(|g| g.borrow_mut().remove(&self.shared.id));
+        {
+            let mut link = self.shared.link();
+            link.phase = Phase::Waiting;
+            link.scheduled = false;
+        }
+        // Not stopped here: the core may be borrowed. It stops it.
+        self.timer.borrow_mut().take().map(|timer| timer.id)
+    }
+
+    fn ends_mid_line(&self) -> bool {
+        false
+    }
+}
+
+impl WidgetOwner for GridCore {
+    fn event(&self, event: Event) -> OwnerReply {
+        match event {
+            Event::KeyDown { id, key, modifiers } => return self.key(id, key, modifiers),
+            Event::CellText { text, .. } => {
+                if self.config.borrow().interactive() && !text.is_empty() {
+                    self.st
+                        .borrow_mut()
+                        .typed
+                        .push_back((Instant::now(), text.clone()));
+                    self.input_scrolls();
+                    self.send_input(CellInput::Text(text));
+                }
+            }
+            Event::CellPaste { text, .. } => {
+                if self.config.borrow().interactive() && !text.is_empty() {
+                    self.input_scrolls();
+                    self.send_input(CellInput::Paste(text));
+                }
+            }
+            Event::CellScrolled { line, .. } => {
+                {
+                    let mut st = self.st.borrow_mut();
+                    let line = if line.is_finite() {
+                        line.max(0.0) as u64
+                    } else {
+                        0
+                    };
+                    let line = line.clamp(st.first_line, st.screen_line);
+                    st.top = (line < st.screen_line).then_some(line);
+                }
+                self.refresh();
+            }
+            Event::CellSnapshotRequested { .. } => {
+                self.st.borrow_mut().snapshot = true;
+                self.refresh();
+            }
+            Event::CellSelectRequested { start, end, .. } => {
+                let text = self.text.borrow().clone();
+                self.st.borrow_mut().selection = Selection::from_points(&text, start, end);
+                self.refresh();
+            }
+            Event::FocusChanged { focused, .. } => {
+                let changed = {
+                    let mut st = self.st.borrow_mut();
+                    std::mem::replace(&mut st.focused, focused) != focused
+                };
+                if changed {
+                    if self.config.borrow().interactive() {
+                        self.send_input(CellInput::Focus(focused));
+                    }
+                    self.refresh();
+                }
+            }
+            Event::Pointer(p) => self.pointer(p),
+            _ => {}
+        }
+        OwnerReply::default()
+    }
+
+    fn cell_text(&self) -> Option<Arc<CellText>> {
+        Some(self.text.borrow().clone())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The handle
+
+/// A terminal grid's screen and its controls, kept by the app. Make one,
+/// show it with [`CellGrid::new`](crate::view::CellGrid::new), and write
+/// to it from any thread through a [`sender`](Self::sender). Cheap to
+/// clone; clones are the same grid.
+#[derive(Clone)]
+pub struct CellGridHandle(pub(crate) Rc<GridCore>);
+
+impl Default for CellGridHandle {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl fmt::Debug for CellGridHandle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CellGridHandle")
+            .field("grid", &self.0.shared.id)
+            .field("size", &self.size())
+            .finish()
+    }
+}
+
+impl CellGridHandle {
+    pub fn new() -> Self {
+        CellGridHandle(GridCore::new())
+    }
+
+    /// A sender, to write to the screen from any thread.
+    pub fn sender(&self) -> CellGridSender {
+        CellGridSender {
+            shared: self.0.shared.clone(),
+        }
+    }
+
+    /// Edit the screen on the UI thread, as
+    /// [`CellGridSender::update`] does on any other.
+    pub fn update<R>(&self, edit: impl FnOnce(&mut GridFrame<'_>) -> R) -> R {
+        let out = {
+            let mut screen = self.0.shared.lock();
+            let out = edit(&mut GridFrame {
+                screen: &mut screen,
+            });
+            self.0.shared.note_size(&screen);
+            out
+        };
+        self.0.shared.schedule();
+        out
+    }
+
+    /// Columns and rows of the screen.
+    pub fn size(&self) -> GridDimensions {
+        let (columns, rows) = self.0.shared.size();
+        GridDimensions { columns, rows }
+    }
+
+    /// The selected text as copying gives it, if there is a selection.
+    pub fn selected_text(&self) -> Option<String> {
+        self.0.selected_text()
+    }
+
+    /// Select the whole history and screen.
+    pub fn select_all(&self) {
+        self.0.select_all();
+    }
+
+    pub fn clear_selection(&self) {
+        self.0.clear_selection();
+    }
+
+    /// Copy the selection to the clipboard. Returns whether there was one
+    /// to copy and the backend writes the clipboard.
+    pub fn copy(&self) -> bool {
+        self.0.copy()
+    }
+
+    /// Show the end of the output, the screen.
+    pub fn scroll_to_end(&self) {
+        self.0.scroll(ScrollBy::End);
+    }
+
+    /// Give the grid the keyboard focus.
+    pub fn focus(&self) {
+        self.0.focus.focus();
+    }
+
+    /// The text assistive technology reads: the latest published snapshot.
+    pub fn text(&self) -> Arc<CellText> {
+        self.0.text.borrow().clone()
+    }
+
+    /// The core's own copy of what the backend shows, for tests.
+    #[doc(hidden)]
+    pub fn top_line(&self) -> Option<u64> {
+        self.0.st.borrow().top
+    }
+}
+
+#[cfg(test)]
+#[path = "grid_tests.rs"]
+mod tests;

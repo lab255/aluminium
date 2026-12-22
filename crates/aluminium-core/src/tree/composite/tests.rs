@@ -774,6 +774,9 @@ const KNOWN_EVENTS: &[&str] = &[
     "TitleChanged",
     "Message",
     "LoadFailed",
+    // A cell grid's (W6-D).
+    "CellInput",
+    "CellsResized",
 ];
 
 /// Builders that are tree-ops primitives already (a `NodeKind` of their

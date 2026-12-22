@@ -100,7 +100,11 @@ pub fn classify(key: Key, m: Modifiers, cx: &KeyContext<'_>) -> KeyAction {
         }
     }
     // 3. The app's own shortcuts.
-    if cx.pass_through.iter().any(|s| s.key == key && s.modifiers == m) {
+    if cx
+        .pass_through
+        .iter()
+        .any(|s| s.key == key && s.modifiers == m)
+    {
         return KeyAction::Window;
     }
     // 4. Clipboard.
@@ -231,7 +235,10 @@ mod tests {
         };
         assert_eq!(classify(Character('c'), C, &strict), KeyAction::Program);
         // 5.
-        assert_eq!(classify(PageUp, S, &pc), KeyAction::Scroll(ScrollBy::Pages(-1)));
+        assert_eq!(
+            classify(PageUp, S, &pc),
+            KeyAction::Scroll(ScrollBy::Pages(-1))
+        );
         assert_eq!(classify(End, S, &pc), KeyAction::Scroll(ScrollBy::End));
         assert_eq!(classify(PageUp, N, &pc), KeyAction::Program);
         let fresh = KeyContext {
@@ -243,7 +250,14 @@ mod tests {
         assert_eq!(classify(Character('n'), C | S, &pc), KeyAction::Window);
         assert_eq!(classify(F(4), A, &pc), KeyAction::Window);
         // 7.
-        for (k, m) in [(Enter, N), (Escape, N), (Backspace, N), (F(5), N), (Character('c'), C), (ArrowUp, N)] {
+        for (k, m) in [
+            (Enter, N),
+            (Escape, N),
+            (Backspace, N),
+            (F(5), N),
+            (Character('c'), C),
+            (ArrowUp, N),
+        ] {
             assert_eq!(classify(k, m, &pc), KeyAction::Program, "{k:?}");
         }
     }
@@ -275,8 +289,14 @@ mod tests {
             interactive: false,
             ..cx(false)
         };
-        assert_eq!(classify(ArrowUp, N, &ro), KeyAction::Scroll(ScrollBy::Lines(-1)));
-        assert_eq!(classify(PageDown, N, &ro), KeyAction::Scroll(ScrollBy::Pages(1)));
+        assert_eq!(
+            classify(ArrowUp, N, &ro),
+            KeyAction::Scroll(ScrollBy::Lines(-1))
+        );
+        assert_eq!(
+            classify(PageDown, N, &ro),
+            KeyAction::Scroll(ScrollBy::Pages(1))
+        );
         assert_eq!(classify(Home, N, &ro), KeyAction::Scroll(ScrollBy::Start));
         assert_eq!(classify(Enter, N, &ro), KeyAction::Window);
         assert_eq!(classify(Escape, N, &ro), KeyAction::Window);

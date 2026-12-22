@@ -6,8 +6,8 @@ use super::diff::{Differ, ViewState};
 use super::patch::{Cell as VCell, CellGridState, Received};
 use super::screen::{Content, Screen, WideText};
 use crate::protocol::{
-    Ansi, CellColor, CellCursor, CellPaint, CellPatch, CellRun, CellShift, CellStyle,
-    CursorPatch, Rgba, RunShape, PAINT_FIRST_FREE,
+    Ansi, CellColor, CellCursor, CellPaint, CellPatch, CellRun, CellShift, CellStyle, CursorPatch,
+    Rgba, RunShape, PAINT_FIRST_FREE,
 };
 use std::collections::HashMap;
 
@@ -90,7 +90,11 @@ impl Harness {
             &mut |s| resolver.paint(s),
             snapshot,
         )?;
-        assert_eq!(self.backend.receive(&patch), Ok(Received::Applied), "{patch:#?}");
+        assert_eq!(
+            self.backend.receive(&patch),
+            Ok(Received::Applied),
+            "{patch:#?}"
+        );
         self.patches.push(patch.clone());
         self.check();
         Some(patch)
@@ -249,7 +253,10 @@ fn b3_resize() {
     h.screen.set_cursor(Some(CellCursor::new(1, 4)));
     let p = h.take().unwrap();
     assert_eq!((p.base, p.size, p.top_line), (None, (5, 3), 12));
-    assert_eq!(p.runs, [run(0, 0, 1, "A"), run(1, 0, 1, "B"), run(1, 4, 1, "x")]);
+    assert_eq!(
+        p.runs,
+        [run(0, 0, 1, "A"), run(1, 0, 1, "B"), run(1, 4, 1, "x")]
+    );
     assert!(matches!(p.cursor, CursorPatch::At(c) if (c.row, c.column) == (1, 4)));
     assert_eq!(p.selection, Some(Vec::new()));
     let ids: Vec<u32> = p.paints.iter().map(|(i, _)| *i).collect();
@@ -425,7 +432,18 @@ impl Rng {
 }
 
 const SAMPLES: &[&str] = &[
-    "a", "bc", "def ", "  ", "世", "界x", "e\u{301}", "👍🏽", "─┼─", "x世y", "\u{3000}", "ok",
+    "a",
+    "bc",
+    "def ",
+    "  ",
+    "世",
+    "界x",
+    "e\u{301}",
+    "👍🏽",
+    "─┼─",
+    "x世y",
+    "\u{3000}",
+    "ok",
 ];
 
 fn random_style(rng: &mut Rng) -> CellStyle {
@@ -461,7 +479,11 @@ fn random_edit(h: &mut Harness, rng: &mut Rng) {
             h.screen.clear(rng.below(rows as u64) as u16, first, end);
         }
         11 | 12 => {
-            let top = if rng.below(2) == 0 { 0 } else { rng.below(rows as u64) as u16 };
+            let top = if rng.below(2) == 0 {
+                0
+            } else {
+                rng.below(rows as u64) as u16
+            };
             let bottom = top + 1 + rng.below((rows - top) as u64) as u16;
             let by = rng.below(5) as i32 - 2;
             h.screen.scroll(top, bottom, by);
@@ -477,10 +499,8 @@ fn random_edit(h: &mut Harness, rng: &mut Rng) {
         }
         14 => {
             if rng.below(8) == 0 {
-                h.screen.resize(
-                    2 + rng.below(10) as u16,
-                    1 + rng.below(6) as u16,
-                );
+                h.screen
+                    .resize(2 + rng.below(10) as u16, 1 + rng.below(6) as u16);
             }
         }
         15 => {

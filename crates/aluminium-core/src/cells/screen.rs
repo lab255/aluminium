@@ -15,7 +15,7 @@
 //! [`CellStyle`], and the history keeps styles, not paints (§2.4), so a
 //! line scrolled back into view is painted as it was written.
 
-use crate::protocol::{CellCursor, CellLine, CellStyle, CellColor, Underline};
+use crate::protocol::{CellColor, CellCursor, CellLine, CellStyle, Underline};
 use std::collections::{HashMap, VecDeque};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -187,7 +187,8 @@ impl Line {
         if a.code & TAG_CLUSTER == 0 && b.code & TAG_CLUSTER == 0 {
             return a.code == b.code;
         }
-        a.code & (TAG_WIDE | TAG_TRAIL | TAG_CLUSTER) == b.code & (TAG_WIDE | TAG_TRAIL | TAG_CLUSTER)
+        a.code & (TAG_WIDE | TAG_TRAIL | TAG_CLUSTER)
+            == b.code & (TAG_WIDE | TAG_TRAIL | TAG_CLUSTER)
             && self.content(a) == other.content(b)
     }
 
@@ -692,10 +693,7 @@ impl Screen {
         if by > 0 {
             let removed: Vec<Line> = self
                 .rows
-                .splice(
-                    top as usize..(top as i32 + by) as usize,
-                    std::iter::empty(),
-                )
+                .splice(top as usize..(top as i32 + by) as usize, std::iter::empty())
                 .collect();
             let at = (bottom as i32 - by) as usize;
             self.rows
@@ -718,8 +716,10 @@ impl Screen {
             let by = -by;
             let at = (bottom as i32 - by) as usize;
             self.rows.drain(at..bottom as usize);
-            self.rows
-                .splice(top as usize..top as usize, (0..by).map(|_| Line::blank(columns)));
+            self.rows.splice(
+                top as usize..top as usize,
+                (0..by).map(|_| Line::blank(columns)),
+            );
         }
         self.changes.scrolls.push(ScrollHint {
             top,
@@ -772,7 +772,10 @@ impl Screen {
         }
         self.columns = columns;
         if let Some(cursor) = &mut self.cursor {
-            cursor.row = cursor.row.saturating_sub(dropped).min(rows.saturating_sub(1));
+            cursor.row = cursor
+                .row
+                .saturating_sub(dropped)
+                .min(rows.saturating_sub(1));
             cursor.column = cursor.column.min(columns.saturating_sub(1));
             if cursor.wide && cursor.column + 1 >= columns {
                 cursor.wide = false;
@@ -869,7 +872,11 @@ impl Screen {
         let mut used = vec![u32::MAX; self.styles.len()];
         used[0] = 0;
         let mut kept = vec![self.styles.get(0)];
-        let mut lines: Vec<&mut Line> = self.history.iter_mut().chain(self.rows.iter_mut()).collect();
+        let mut lines: Vec<&mut Line> = self
+            .history
+            .iter_mut()
+            .chain(self.rows.iter_mut())
+            .collect();
         for line in &mut lines {
             for cell in &mut line.cells {
                 let old = cell.style as usize;
@@ -992,7 +999,10 @@ mod tests {
         assert_eq!(s.put(0, 0, "a世e\u{301}", &style), 4);
         let line = s.row(0).unwrap();
         assert_eq!(line.content(line.cell(0)), Content::Char('a'));
-        assert_eq!(line.content(line.cell(1)), Content::Wide(WideText::Char('世')));
+        assert_eq!(
+            line.content(line.cell(1)),
+            Content::Wide(WideText::Char('世'))
+        );
         assert_eq!(line.content(line.cell(2)), Content::Trail);
         assert_eq!(line.content(line.cell(3)), Content::Cluster("e\u{301}"));
         assert_eq!(line.text(), "a世e\u{301}");
@@ -1084,7 +1094,12 @@ mod tests {
     fn compacting_styles_renumbers_cells() {
         let mut s = Screen::new(4, 1, 0);
         for i in 0..100u8 {
-            s.put(0, 0, "x", &CellStyle::new().foreground(CellColor::Indexed(i)));
+            s.put(
+                0,
+                0,
+                "x",
+                &CellStyle::new().foreground(CellColor::Indexed(i)),
+            );
         }
         assert!(s.compact_styles(50));
         assert_eq!(s.styles.len(), 2);

@@ -125,6 +125,7 @@ pub(crate) fn widget_kind(kind: ElementKind) -> Option<WidgetKind> {
         ElementKind::SplitView => WidgetKind::SplitView,
         ElementKind::WebView => WidgetKind::WebView,
         ElementKind::LogView => WidgetKind::LogView,
+        ElementKind::CellGrid => WidgetKind::CellGrid,
         ElementKind::Column | ElementKind::Row | ElementKind::Spacer => return None,
     })
 }
@@ -200,7 +201,10 @@ pub(crate) fn pads_content(kind: ElementKind) -> bool {
 /// where there is none to take (a scroll view's height, an `align` other
 /// than stretch).
 pub(crate) fn fills_its_space(kind: WidgetKind) -> bool {
-    matches!(kind, WidgetKind::WebView | WidgetKind::LogView)
+    matches!(
+        kind,
+        WidgetKind::WebView | WidgetKind::LogView | WidgetKind::CellGrid
+    )
 }
 
 /// Default frame size for controls whose style leaves an axis `Auto`, from

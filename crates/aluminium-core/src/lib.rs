@@ -305,6 +305,16 @@ pub mod prelude {
     // a handle or a signal setter; keyed lists can have reactive rows.
     pub use crate::runtime::{spawn_local, ui_handle, SignalSetter, UiHandle};
     pub use crate::view::list_keyed_with;
+    // The terminal cell grid (W6-D).
+    pub use crate::cells::{
+        Announce, CellGridHandle, CellGridSender, CellMouse, CopyKey, CursorBlink, Follow,
+        GridDimensions, GridFrame, GridMode, GridSize, History, MinimumContrast, OptionKey, TabKey,
+        TerminalPalette,
+    };
+    pub use crate::protocol::{
+        Ansi, CellColor, CellCursor, CellInput, CellStyle, CursorShape, Underline,
+    };
+    pub use crate::view::CellGrid;
     // Windows, quitting, and the non-panicking forms of the window-scoped
     // functions (WS-3A).
     pub use crate::chrome_exports::*;

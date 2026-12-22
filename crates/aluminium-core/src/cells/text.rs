@@ -113,8 +113,16 @@ impl TextLine {
     /// The characters of columns `first..end`.
     pub fn slice(&self, first: u16, end: u16) -> &str {
         let (a, b) = (self.index_of(first), self.index_of(end));
-        let start = self.text.char_indices().nth(a).map_or(self.text.len(), |(i, _)| i);
-        let stop = self.text.char_indices().nth(b).map_or(self.text.len(), |(i, _)| i);
+        let start = self
+            .text
+            .char_indices()
+            .nth(a)
+            .map_or(self.text.len(), |(i, _)| i);
+        let stop = self
+            .text
+            .char_indices()
+            .nth(b)
+            .map_or(self.text.len(), |(i, _)| i);
         &self.text[start..stop.max(start)]
     }
 }
@@ -177,7 +185,9 @@ impl CellText {
         let first_block = self.blocks.first()?.first;
         // Blocks end at multiples of BLOCK; only the first may start
         // later than one.
-        let block = self.blocks.get((line / BLOCK - first_block / BLOCK) as usize)?;
+        let block = self
+            .blocks
+            .get((line / BLOCK - first_block / BLOCK) as usize)?;
         block.lines.get((line - block.first) as usize)
     }
 
@@ -276,7 +286,10 @@ impl TextCache {
             self.tail.first = first;
         }
         while self.end < history_end {
-            let line = screen.line(self.end).map(TextLine::from_line).unwrap_or_default();
+            let line = screen
+                .line(self.end)
+                .map(TextLine::from_line)
+                .unwrap_or_default();
             if self.tail.lines.is_empty() {
                 self.tail.first = self.end;
             }
