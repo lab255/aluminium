@@ -312,8 +312,8 @@ pub struct Components {
     /// column's. Empty for now; W6-C fills it in `theme/table.rs`.
     pub table_header: ComponentStyle,
     /// A cell grid's colours (wave 6, W6-D): default text, cursor,
-    /// selection and the 16 ANSI colours. Empty for now; W6-D fills it in
-    /// `theme/terminal.rs`.
+    /// selection and the 16 ANSI colours, from `theme/terminal.rs`;
+    /// resolved by [`Theme::terminal_colors`](super::Theme::terminal_colors).
     pub terminal: TerminalStyle,
     /// A day of the drawn calendar (wave 6, W6-K1): `selected` the chosen
     /// day (and the part of a date field being edited), `focused` the
@@ -340,7 +340,11 @@ pub struct Components {
 
 /// A cell grid's colours ([`Components::terminal`]): they reach the
 /// backend as the grid's reserved paints and its palette (`WAVE6.md`
-/// §6.6). A `None` is not set yet; the cell grid's phase fills every one.
+/// §6.6). The standard style sets every reserved colour to a token and
+/// leaves the palette `None`. A reserved colour left `None` takes the
+/// standard style's token; an ANSI colour left `None` is solved from its
+/// hue against the grid's background, and one set is used as given (see
+/// [`Theme::terminal_colors`](super::Theme::terminal_colors)).
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 #[non_exhaustive]
 pub struct TerminalStyle {
@@ -412,7 +416,7 @@ impl Components {
             // Wave 6's styles, declared plain (W6-A1); each widget's
             // phase fills its own.
             table_header: ComponentStyle::default(),
-            terminal: TerminalStyle::default(),
+            terminal: super::terminal::terminal(),
             calendar_day: super::date::calendar_day(),
             swatch: ComponentStyle::default(),
             menu: super::menu::menu(),
