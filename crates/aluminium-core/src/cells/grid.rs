@@ -655,8 +655,21 @@ impl GridCore {
             if self.timers.get() {
                 self.ensure_timer();
             } else {
-                self.shared.link().scheduled = false;
+                self.unschedule();
             }
+        }
+    }
+
+    /// Without a frame timer, the next write posts the next wake. A write
+    /// made while this pump ran its callbacks (an `on_resize` that writes
+    /// through a sender, say) saw the grid still scheduled and posted
+    /// nothing, so look for one after unmarking it. A writer holding the
+    /// lock now sees the mark gone and posts its own wake.
+    fn unschedule(&self) {
+        self.shared.link().scheduled = false;
+        let pending = self.shared.try_lock().is_some_and(|s| s.changes().any);
+        if pending {
+            self.shared.schedule();
         }
     }
 
@@ -675,7 +688,7 @@ impl GridCore {
         match timer {
             Ok(timer) => *self.timer.borrow_mut() = Some(timer),
             // No core to time it: take everything on each wake instead.
-            Err(_) => self.shared.link().scheduled = false,
+            Err(_) => self.unschedule(),
         }
     }
 

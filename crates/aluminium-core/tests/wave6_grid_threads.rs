@@ -352,3 +352,43 @@ fn a_pump_that_finds_the_lock_held_runs_again_after_the_writer() {
     }
     assert_eq!(row0(&ui), "latest");
 }
+
+/// A write made while a pump runs its callbacks (here `on_resize`, through
+/// the sender) is not lost without timers: the pump's wake is still
+/// marked as posted then, so the writer posts nothing, and the grid must
+/// look again once it unmarks it.
+#[test]
+fn a_write_from_a_pumps_callback_is_shown_without_timers() {
+    let handle = CellGridHandle::new();
+    let mut caps = aluminium_core::headless::headless_capabilities();
+    caps.timers = false;
+    let mut ui = {
+        let handle = handle.clone();
+        HeadlessUi::with_capabilities(
+            App::new().window(
+                Window::new("t", move || {
+                    let sender = handle.sender();
+                    CellGrid::new(&handle)
+                        .on_input(|_| {})
+                        .on_resize(move |_| {
+                            sender.update(|f| {
+                                f.put(0, 0, "callback", CellStyle::new());
+                            });
+                        })
+                        .into()
+                })
+                .size(800.0, 600.0),
+            ),
+            caps,
+        )
+    };
+    for _ in 0..4 {
+        ui.flush();
+    }
+    let id = ui.only(WidgetKind::CellGrid);
+    assert!(
+        ui.grid(id).state.viewport.rows_text()[0].starts_with("callback"),
+        "{:?}",
+        ui.grid(id).state.viewport.rows_text()[0]
+    );
+}
