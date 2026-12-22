@@ -700,13 +700,18 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
     /// Rebuild `rows` (built rows) and send those whose content differs.
     /// Where their items changed (`items`), rows with hosted cells are sent
     /// too, and their cells built again: what a cell's builder captured is
-    /// not in the row to compare. A pinned row keeps its cells.
+    /// not in the row to compare. A pinned row keeps its cells. A row
+    /// named twice (two updates in one batch) is built once.
     fn refresh(&mut self, rows: &[u32], items: bool, source: &dyn RowSource, out: &mut Vec<Out>) {
         let mut put = Vec::new();
+        let mut seen = HashSet::new();
         for &index in rows {
             let Some(id) = self.keys.id(index) else {
                 continue;
             };
+            if !seen.insert(id) {
+                continue;
+            }
             let row = self.make_row(index, id, source);
             let same = self.sent.get(&id).is_some_and(|sent| {
                 let mut sent = sent.clone();

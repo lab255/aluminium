@@ -1467,6 +1467,30 @@ fn a_cell_root_is_built_again_when_its_row_changes() {
 }
 
 #[test]
+fn two_updates_to_one_hosted_row_in_a_batch_build_it_once() {
+    let store = RowStore::new(vms(1_000));
+    let mut ui = run(macos(), 480.0, 400.0, {
+        let store = store.clone();
+        move || named_buttons(Table::from_store(&store, |vm: &Vm| vm.id)).into()
+    });
+    let table = the_table(&ui);
+    let one_each = |ui: &HeadlessUi| buttons(ui).len() == ui.table(table).rows().count();
+    assert!(one_each(&ui));
+    crate::reactive::batch(|| {
+        store.update(2, |vm| vm.name = "first".into());
+        store.update(2, |vm| vm.name = "second".into());
+    });
+    ui.flush();
+    assert!(one_each(&ui), "one button for row 2");
+    assert!(ui.find_by_text("Stop second").is_some());
+    assert!(ui.find_by_text("Stop first").is_none());
+    // Scrolled away, the row goes with everything it hosts.
+    ui.scroll_table_to(table, 600);
+    assert!(ui.find_by_text("Stop second").is_none());
+    assert!(one_each(&ui), "nothing orphaned");
+}
+
+#[test]
 fn a_cell_root_goes_with_its_row_and_its_table_and_leaves_nothing() {
     let items = signal(vms(1_000));
     let shown = signal(true);
