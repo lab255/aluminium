@@ -22,7 +22,6 @@ Event::ToolbarOverflowShown: new in #96 (wire 14); only a backend that runs its 
 # Wave 6 (W6-A1, wire 16). Each line names the phase whose scenario removes it.
 # W6-A2 gives the headless reference and the scenario steps; the phase named
 # mounts the component that sends or answers the message in a scenario.
-Prop::TableModel: new in W6-A1 (wire 16); the headless reference refuses it until W6-A2, and the first scenario that produces it comes with W6-C (the Table component, WAVE6.md §3)
 Prop::TableLook: new in W6-A1 (wire 16); the headless reference refuses it until W6-A2, and the first scenario that produces it comes with W6-C (the Table component, WAVE6.md §3)
 Prop::TableActivates: new in W6-A1 (wire 16); the headless reference refuses it until W6-A2, and the first scenario that produces it comes with W6-C (the Table component, WAVE6.md §3)
 Event::RowsVisible: new in W6-A1 (wire 16); the headless reference refuses it until W6-A2, and the first scenario that produces it comes with W6-C (the rows core, WAVE6.md §2.1 and §3)
@@ -37,11 +36,9 @@ Event::TableTypeSelect: new in W6-A1 (wire 16); the headless reference refuses i
 Event::ColumnResized: new in W6-A1 (wire 16); the headless reference refuses it until W6-A2, and the first scenario that produces it comes with W6-C (the rows core, WAVE6.md §2.1 and §3)
 Event::ColumnMoved: new in W6-A1 (wire 16); the headless reference refuses it until W6-A2, and the first scenario that produces it comes with W6-C (the rows core, WAVE6.md §2.1 and §3)
 Event::SortRequested: new in W6-A1 (wire 16); the headless reference refuses it until W6-A2, and the first scenario that produces it comes with W6-C (the rows core, WAVE6.md §2.1 and §3)
-Mutation::EditRows: new in W6-A1 (wire 16); the headless reference refuses it until W6-A2, and the first scenario that produces it comes with W6-C (the rows core, WAVE6.md §2.1 and §3)
 Mutation::PutRows: new in W6-A1 (wire 16); the headless reference refuses it until W6-A2, and the first scenario that produces it comes with W6-C (the rows core, WAVE6.md §2.1 and §3)
 Mutation::ReleaseRows: new in W6-A1 (wire 16); the headless reference refuses it until W6-A2, and the first scenario that produces it comes with W6-C (the rows core, WAVE6.md §2.1 and §3)
 Mutation::ForgetRowHeights: new in W6-A1 (wire 16); the headless reference refuses it until W6-A2, and the first scenario that produces it comes with W6-C (the rows core, WAVE6.md §2.1 and §3)
-Mutation::SelectRows: new in W6-A1 (wire 16); the headless reference refuses it until W6-A2, and the first scenario that produces it comes with W6-C (the rows core, WAVE6.md §2.1 and §3)
 Mutation::ScrollToRow: new in W6-A1 (wire 16); the headless reference refuses it until W6-A2, and the first scenario that produces it comes with W6-C (the rows core, WAVE6.md §2.1 and §3)
 Mutation::RowLocated: new in W6-A1 (wire 16); the headless reference refuses it until W6-A2, and the first scenario that produces it comes with W6-C (the rows core, WAVE6.md §2.1 and §3)
 Prop::DateValue: new in W6-A1 (wire 16); the headless reference refuses it until W6-A2, and the first scenario that produces it comes with W6-K3 (the native date field and calendar, WAVE6.md §4.3; the drawn picker of W6-K1 sends none of them)

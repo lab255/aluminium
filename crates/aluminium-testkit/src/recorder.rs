@@ -718,6 +718,22 @@ impl Mirror {
                     assert!(!url.is_empty(), "contract: OpenUrl without a URL");
                     self.opened_urls.push(url.clone());
                 }
+                // A table's rows (W6-C): the mirror checks each names a
+                // table; what the rows are is the headless reference's.
+                Mutation::EditRows { id, .. }
+                | Mutation::PutRows { id, .. }
+                | Mutation::ReleaseRows { id, .. }
+                | Mutation::ForgetRowHeights { id }
+                | Mutation::SelectRows { id, .. }
+                | Mutation::ScrollToRow { id, .. }
+                | Mutation::RowLocated { id, .. } => {
+                    let w = self.widget_mut(*id, "a rows mutation");
+                    assert_eq!(
+                        w.kind,
+                        WidgetKind::Table,
+                        "contract: a rows mutation to {id}, which is not a table"
+                    );
+                }
                 Mutation::ScrollToVisible { id } => {
                     self.widget_mut(*id, "ScrollToVisible");
                     self.scrolled_into_view.push(*id);

@@ -2036,6 +2036,10 @@ fn table_samples(state: TablesState) -> View {
             "A click on a column's header sorts by it; a second click reverses \
              the order. Rows are built only while they are in view.",
         ))
+        .child(note(
+            "Native tables are coming to macOS, Windows and Linux; until then \
+             the platform builds every row, so these 10,000 take a while to appear.",
+        ))
         .into()
 }
 

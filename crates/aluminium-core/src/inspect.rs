@@ -639,6 +639,20 @@ pub trait BackendTestDriver {
         Err(missing_hook("scroll_table"))
     }
 
+    /// The indexes of the rows table `id` shows in its viewport now, top
+    /// to bottom (the logical-row steps' readback, W6-C2).
+    fn table_rows_in_view(&self, id: WidgetId) -> DriverResult<Vec<u32>> {
+        let _ = id;
+        Err(missing_hook("table_rows_in_view"))
+    }
+
+    /// Click row `index` of table `id` with `modifiers`, as the user would
+    /// (through the platform's events), and let the result settle.
+    fn click_table_row(&mut self, id: WidgetId, index: u32, modifiers: Modifiers) -> DriverResult {
+        let _ = (id, index, modifiers);
+        Err(missing_hook("click_table_row"))
+    }
+
     /// What cell grid `id` shows now: its viewport as the backend holds it.
     fn cells(&self, id: WidgetId) -> DriverResult<CellsSnapshot> {
         let _ = id;

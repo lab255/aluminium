@@ -75,6 +75,9 @@ struct SceneSpec {
     name: String,
     build: Rc<dyn Fn() -> Scenario>,
     appearance: Appearance,
+    /// Why a native run on this platform skips it (`headless-only "why"
+    /// <platform>…`), if it does.
+    headless_only: Option<String>,
 }
 
 fn spec(name: impl Into<String>, build: fn() -> Scenario, appearance: Appearance) -> SceneSpec {
@@ -82,6 +85,7 @@ fn spec(name: impl Into<String>, build: fn() -> Scenario, appearance: Appearance
         name: name.into(),
         build: Rc::new(build),
         appearance,
+        headless_only: None,
     }
 }
 
@@ -118,6 +122,9 @@ fn scenes() -> Result<Vec<SceneSpec>, String> {
             let scene = scene.clone();
             all.push(SceneSpec {
                 name: format!("{}.{suffix}", scene.name()),
+                headless_only: aluminium_testkit::conformance::current_platform()
+                    .and_then(|p| scene.headless_only(p))
+                    .map(str::to_string),
                 build: Rc::new(move || scene.scenario()),
                 appearance,
             });
@@ -592,6 +599,28 @@ fn parent() -> i32 {
     // `NotCaptured` result, in the report like the others.
     for spec in &chosen {
         let entry = visual::listed(&expected, &spec.name);
+        // A headless-only scene is not run natively, and says so: a row
+        // of its own in the report, counted apart from the captures. An
+        // expected-failure entry for it would never be checked.
+        if let (Mode::Native, Some(why)) = (mode, &spec.headless_only) {
+            if let Some(entry) = entry {
+                println!(
+                    "{}: EXPECTED-FAILURE LIST: a headless-only scene is never run natively; \
+                     remove the entry ({entry})",
+                    spec.name
+                );
+                errors += 1;
+            }
+            let result = visual::SceneResult::skipped(&spec.name, why);
+            println!(
+                "{}: {}: {}",
+                spec.name,
+                result.outcome.label(),
+                result.outcome.detail()
+            );
+            results.push(result);
+            continue;
+        }
         let record = actual.join(format!("{}.failure.txt", spec.name));
         let _ = std::fs::remove_file(&record);
         let capture = match spawn(&spec.name, &actual) {
@@ -710,9 +739,13 @@ fn parent() -> i32 {
         }
     }
     let expected = listed.len();
+    let skipped = results
+        .iter()
+        .filter(|r| matches!(r.outcome, Outcome::Skipped(_)))
+        .count();
     println!(
         "visual snapshots: {} scenes, {failed} failed, {broken} not captured or blank, \
-         {expected} expected failures (differences {})",
+         {expected} expected failures, {skipped} skipped as headless-only (differences {})",
         results.len(),
         if gate {
             "fail this run"

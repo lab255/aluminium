@@ -21,6 +21,8 @@
 //! in `tests/conformance/uncovered.txt`.
 
 use crate::examples::Example;
+
+mod tables;
 use crate::scenario::{
     AlertResponse, Expect, FailureKind, Field, Locator, PointerPress, Scenario, ScenarioError,
 };
@@ -631,6 +633,8 @@ pub fn scenarios() -> Vec<Scenario> {
         cells_focus_escape(),
     ]
     .into_iter()
+    // W6-C: the table scenarios.
+    .chain(tables::scenarios())
     .chain(
         crate::examples::ALL
             .iter()

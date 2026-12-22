@@ -202,10 +202,15 @@ fn every_scenario_passes_headless() {
 /// The recorder (whose log the coverage test reads) models every input
 /// exactly as the headless reference does. It has no accessibility dump,
 /// so the accessibility steps are left out here; they read state and
-/// change nothing.
+/// change nothing. Nor does it model a table's rows (it keeps no row
+/// store, so none are built): the table scenarios (`conformance/tables.rs`)
+/// are left out too.
 #[test]
 fn recorder_agrees_with_headless_after_every_step() {
     each(|scenario| {
+        if scenario.name.starts_with("table-") {
+            return Ok(());
+        }
         let mut without_a11y = scenario.clone();
         without_a11y
             .steps
