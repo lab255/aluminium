@@ -1396,6 +1396,54 @@ fn a_cell_root_follows_a_column_resize_without_a_layout_signal() {
     assert!((moved.x - 60.0).abs() < 0.5, "{moved:?}");
 }
 
+/// A table whose second column hosts a button titled with the row's name,
+/// which nothing else in the row shows.
+fn named_buttons(table: Table<Vm, u32>) -> Table<Vm, u32> {
+    table
+        .column(TableColumn::new("id", "Id", |vm: &Vm| {
+            Cell::text(vm.id.to_string())
+        }))
+        .column(TableColumn::new("act", "Action", |vm: &Vm| {
+            let title = format!("Stop {}", vm.name);
+            Cell::view(move || Button::new(title.clone()))
+        }))
+}
+
+#[test]
+fn a_cell_root_is_built_again_when_its_row_changes() {
+    // The items closure runs again.
+    let items = signal(vms(5));
+    let mut ui = run(macos(), 480.0, 400.0, move || {
+        named_buttons(Table::new(move || items.get(), |vm: &Vm| vm.id)).into()
+    });
+    let name = |i: u32| vms(5)[i as usize].name.clone();
+    assert!(ui.find_by_text(&format!("Stop {}", name(2))).is_some());
+    items.update(|v| v[2].name = "renamed".into());
+    ui.flush();
+    assert!(
+        ui.find_by_text("Stop renamed").is_some(),
+        "row 2's button follows"
+    );
+    assert!(ui.find_by_text(&format!("Stop {}", name(2))).is_none());
+    assert!(
+        ui.find_by_text(&format!("Stop {}", name(3))).is_some(),
+        "the other rows keep theirs"
+    );
+    // A store's update.
+    let store = RowStore::new(vms(5));
+    let mut ui = run(macos(), 480.0, 400.0, {
+        let store = store.clone();
+        move || named_buttons(Table::from_store(&store, |vm: &Vm| vm.id)).into()
+    });
+    store.update(2, |vm| vm.name = "renamed".into());
+    ui.flush();
+    assert!(
+        ui.find_by_text("Stop renamed").is_some(),
+        "row 2's button follows"
+    );
+    assert!(ui.find_by_text(&format!("Stop {}", name(2))).is_none());
+}
+
 #[test]
 fn a_cell_root_goes_with_its_row_and_its_table_and_leaves_nothing() {
     let items = signal(vms(1_000));

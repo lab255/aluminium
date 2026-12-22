@@ -479,7 +479,7 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
         let pruned = self.prune_disabled(source);
         // Every built row again: the ones whose content differs are sent.
         let built: Vec<u32> = self.held();
-        self.refresh(&built, source, out);
+        self.refresh(&built, true, source, out);
         self.fill_visible(source, out);
         let now = (self.selection.ranges().to_vec(), self.selection.lead());
         if reset || pruned || before != now {
@@ -639,7 +639,7 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
                 .filter_map(|id| self.held.get(id).copied())
                 .collect()
         };
-        self.refresh(&rebuild, source, out);
+        self.refresh(&rebuild, true, source, out);
         self.fill_visible(source, out);
         let now = (self.selection.ranges().to_vec(), self.selection.lead());
         let selection_changed = before != now;
@@ -668,7 +668,7 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
             .iter()
             .filter_map(|id| self.held.get(id).copied())
             .collect();
-        self.refresh(&rows, source, out);
+        self.refresh(&rows, true, source, out);
         let pruned = self.prune_disabled(source);
         if pruned {
             self.push_selection(out);
@@ -678,7 +678,10 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
     }
 
     /// Rebuild `rows` (built rows) and send those whose content differs.
-    fn refresh(&mut self, rows: &[u32], source: &dyn RowSource, out: &mut Vec<Out>) {
+    /// Where their items changed (`items`), rows with hosted cells are sent
+    /// too, and their cells built again: what a cell's builder captured is
+    /// not in the row to compare. A pinned row keeps its cells.
+    fn refresh(&mut self, rows: &[u32], items: bool, source: &dyn RowSource, out: &mut Vec<Out>) {
         let mut put = Vec::new();
         for &index in rows {
             let Some(id) = self.keys.id(index) else {
@@ -690,7 +693,8 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
                 sent.index = index;
                 sent == row
             });
-            if !same {
+            let rebuild = items && self.hosts.contains_key(&id) && !self.pinned(id);
+            if !same || rebuild {
                 put.push(row);
             }
         }
@@ -796,7 +800,7 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
         }
         self.columns = columns;
         let built = self.held();
-        self.refresh(&built, source, out);
+        self.refresh(&built, false, source, out);
     }
 
     /// Put `rows` (indexes); each one is then held.
