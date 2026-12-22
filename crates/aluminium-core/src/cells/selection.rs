@@ -42,9 +42,16 @@ impl Selection {
 
     /// The selection after `changes` moved text to other line numbers: it
     /// moves with its text, or is gone when a move took part of it, cut
-    /// into it, or was not tracked.
+    /// into it, or reached it untracked.
     pub fn moved(&self, changes: &super::screen::Changes) -> Option<Selection> {
-        let moves = changes.moves.as_ref()?;
+        let Some(moves) = changes.moves.as_ref() else {
+            // Too many moves to follow: kept only where none reached.
+            let (a, b) = (
+                self.anchor.0.min(self.head.0),
+                self.anchor.0.max(self.head.0),
+            );
+            return (!changes.jumbled_lines(a, b)).then_some(*self);
+        };
         let mut out = *self;
         for m in moves {
             let (a, b) = (out.anchor.0.min(out.head.0), out.anchor.0.max(out.head.0));

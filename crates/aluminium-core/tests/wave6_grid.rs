@@ -891,6 +891,40 @@ fn a_selection_moves_with_text_a_region_scroll_moves() {
     assert_eq!(g.handle.selected_text(), None);
 }
 
+/// More region scrolls in one frame than are tracked: a selection none of
+/// them reached keeps its place; one inside them is gone (Astra r2 #9).
+#[test]
+fn a_selection_outside_too_many_region_scrolls_is_kept() {
+    let scrolls = |f: &mut aluminium_core::cells::GridFrame| {
+        for i in 0..257 {
+            f.scroll(2..5, if i % 2 == 0 { 1 } else { -1 });
+        }
+    };
+    let mut g = G::new(|grid| grid);
+    g.write(|f| {
+        f.put(0, 0, "status", CellStyle::new());
+        f.put(3, 0, "inside", CellStyle::new());
+        f.put(6, 0, "below", CellStyle::new());
+    });
+    g.drag((0, 1), (0, 1), Modifiers::NONE, 2);
+    assert_eq!(g.handle.selected_text().as_deref(), Some("status"));
+    g.write(scrolls);
+    assert_eq!(g.handle.selected_text().as_deref(), Some("status"));
+    assert_eq!(g.viewport().selection, [CellSpan::new(0, 0, 6)]);
+    // Below the region too.
+    g.drag((6, 1), (6, 1), Modifiers::NONE, 2);
+    g.write(scrolls);
+    assert_eq!(g.handle.selected_text().as_deref(), Some("below"));
+    // Inside it: where its text went is not known.
+    g.write(|f| {
+        f.put(3, 0, "inside", CellStyle::new());
+    });
+    g.drag((3, 1), (3, 1), Modifiers::NONE, 2);
+    assert_eq!(g.handle.selected_text().as_deref(), Some("inside"));
+    g.write(scrolls);
+    assert_eq!(g.handle.selected_text(), None);
+}
+
 /// A scroll and a write over the moved selection in one frame: the write
 /// is checked against the selection's own text, not what its new line
 /// numbers held before the scroll (Astra r2 #4).

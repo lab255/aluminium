@@ -430,8 +430,9 @@ const MAX_SCROLL_HINTS: usize = 64;
 /// uses any more.
 const COMPACT_FIRST: usize = 1024;
 
-/// The most line moves tracked per take; past it they are lost, and so is
-/// a selection, and everything counts as written.
+/// The most line moves tracked per take; past it only the span of lines
+/// they reached is kept ([`Changes::jumbled`]), and a selection in it is
+/// lost.
 const MAX_MOVES: usize = 256;
 
 /// What the edits since the UI last took the screen did, beyond the cells
@@ -448,8 +449,11 @@ pub struct Changes {
     pub scrolls: Vec<ScrollHint>,
     /// Text the scrolls moved to other line numbers, in order; `None`
     /// once there are too many to track. `written` is in the line numbers
-    /// after all of them.
+    /// after all of them (each move is applied to it as it happens).
     pub moves: Option<Vec<LineMove>>,
+    /// Once `moves` is `None`: the lines `first..end` the moves took text
+    /// from or to. Lines outside it kept their text and numbers.
+    pub jumbled: Option<(u64, u64)>,
     /// The size changed.
     pub resized: bool,
     /// The history was replaced or cleared.
@@ -490,6 +494,7 @@ impl Changes {
             written.sort_by_key(|w| w.0);
         }
         let Some(moves) = &mut self.moves else {
+            self.jumble(m);
             return;
         };
         // The same region scrolling on the same way is one move.
@@ -502,20 +507,40 @@ impl Changes {
             }
         }
         if moves.len() >= MAX_MOVES {
-            self.moves = None;
-            self.written = None;
+            // Too many to follow: keep only where they reached. `written`
+            // stays exact, as each move was applied to it.
+            for m in self.moves.take().into_iter().flatten().chain([m]) {
+                self.jumble(m);
+            }
             return;
         }
         moves.push(m);
     }
 
+    /// Widen [`jumbled`](Self::jumbled) to the lines `m` takes text from
+    /// or to.
+    fn jumble(&mut self, m: LineMove) {
+        let first = m.first.saturating_add_signed(m.by.min(0));
+        let end = m.end.saturating_add_signed(m.by.max(0));
+        self.jumbled = Some(match self.jumbled {
+            Some((a, b)) => (a.min(first), b.max(end)),
+            None => (first, end),
+        });
+    }
+
     /// Where line `line`'s text is after the moves; `None` if it is gone,
-    /// or the moves were too many to track.
+    /// or the moves were too many to track and reached it.
     pub fn moved_line(&self, line: u64) -> Option<u64> {
-        self.moves
-            .as_ref()?
-            .iter()
-            .try_fold(line, |line, m| m.apply(line))
+        match &self.moves {
+            Some(moves) => moves.iter().try_fold(line, |line, m| m.apply(line)),
+            None => (!self.jumbled_lines(line, line)).then_some(line),
+        }
+    }
+
+    /// Whether untracked moves reached any of lines `a..=b`.
+    pub fn jumbled_lines(&self, a: u64, b: u64) -> bool {
+        self.jumbled
+            .is_some_and(|(first, end)| a < end && first <= b)
     }
 
     fn write(&mut self, line: u64, first: u16, end: u16) {
