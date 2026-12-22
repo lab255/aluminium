@@ -1681,3 +1681,102 @@ fn a_grid_whose_handle_lives_only_in_the_view_keeps_its_contents() {
         assert!(shows(&ui, "late"), "native {native}: a write after mount");
     }
 }
+
+/// The view itself keeps its grid until it is mounted (Astra r3 #1): one
+/// built outside any scope, written to, its handle dropped, and mounted
+/// later still shows what was written, natively and in the fallback.
+#[test]
+fn a_grid_view_built_outside_any_scope_keeps_its_contents_until_mounted() {
+    for native in [true, false] {
+        let mut caps = aluminium_core::headless::headless_capabilities();
+        caps.cell_grid = native;
+        let view: View = {
+            let console = CellGridHandle::new();
+            console.sender().update(|f| {
+                f.put(0, 0, "early", CellStyle::new());
+            });
+            CellGrid::new(&console).label("console").into()
+        };
+        let view = RefCell::new(Some(view));
+        let mut ui = HeadlessUi::with_capabilities(
+            App::new().window(Window::new("t", move || {
+                view.borrow_mut()
+                    .take()
+                    .unwrap_or_else(|| Column::new().into())
+            })),
+            caps,
+        );
+        ui.flush();
+        for _ in 0..3 {
+            ui.advance_timers(16);
+        }
+        ui.flush();
+        let shown = match native {
+            true => {
+                let id = ui.only(WidgetKind::CellGrid);
+                ui.grid(id).state.viewport.rows_text()[0].starts_with("early")
+            }
+            false => ui.texts().iter().any(|t| t.contains("early")),
+        };
+        assert!(shown, "native {native}");
+    }
+}
+
+/// A grid lives as long as the node it is mounted in (Astra r3 #1): in a
+/// `show` child, it is freed when the child is removed, not kept until the
+/// window goes, natively and in the fallback. Whether the grid is built in
+/// the child or in the window's scope and only mounted in the child.
+#[test]
+fn a_grid_in_a_removed_child_is_freed() {
+    for native in [true, false] {
+        for built_in_child in [true, false] {
+            let mut caps = aluminium_core::headless::headless_capabilities();
+            caps.cell_grid = native;
+            let shown = signal(true);
+            let probe = Rc::new(());
+            let freed = Rc::downgrade(&probe);
+            let probe = RefCell::new(Some(probe));
+            // Shared, not cloned: a clone would copy the probe's cell.
+            let grid = Rc::new(move || -> View {
+                let console = CellGridHandle::new();
+                let probe = probe.borrow_mut().take();
+                CellGrid::new(&console)
+                    .label("console")
+                    .on_input(move |_| {
+                        let _ = &probe;
+                    })
+                    .into()
+            });
+            let mut ui = HeadlessUi::with_capabilities(
+                App::new().window(Window::new("t", move || {
+                    let child: Rc<dyn Fn() -> View> = if built_in_child {
+                        let grid = grid.clone();
+                        Rc::new(move || grid())
+                    } else {
+                        let view = RefCell::new(Some(grid()));
+                        Rc::new(move || {
+                            view.borrow_mut()
+                                .take()
+                                .unwrap_or_else(|| Column::new().into())
+                        })
+                    };
+                    Column::new()
+                        .child(Text::new("top"))
+                        .child(show(move || shown.get(), move || child()))
+                        .into()
+                })),
+                caps,
+            );
+            ui.flush();
+            let case = format!("native {native}, built in the child {built_in_child}");
+            assert!(freed.upgrade().is_some(), "{case}: alive while shown");
+            shown.set(false);
+            ui.flush();
+            for _ in 0..3 {
+                ui.advance_timers(16);
+            }
+            ui.flush();
+            assert!(freed.upgrade().is_none(), "{case}: freed with its child");
+        }
+    }
+}

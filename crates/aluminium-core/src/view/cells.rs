@@ -1,7 +1,7 @@
 //! [`CellGrid`]: a terminal's grid of character cells (`WAVE6.md` §6).
 
 use super::{Column, Element, ElementBuilder, ElementKind, IntoReactive, Menu, MenuItem, Reactive};
-use super::{Scroll, Text, View, ViewNode};
+use super::{ScopedView, Scroll, Text, View, ViewNode};
 use crate::cells::grid::{cell_style, Config, GridCore};
 use crate::cells::options::*;
 use crate::cells::{CellGridHandle, CopyKey, TabKey};
@@ -58,7 +58,11 @@ pub struct CellGrid {
 impl CellGrid {
     /// A grid showing `handle`'s screen.
     pub fn new(handle: &CellGridHandle) -> Self {
-        let native = super::chrome::supports(|c| c.cell_grid, "cell_grid", "a cell grid");
+        // Only for `on_input`'s warning: the view decides when it is
+        // mounted, in the host it is mounted in (it may be built outside
+        // any).
+        let native = crate::runtime::with_current_host(|host, _, _| host.capabilities().cell_grid)
+            .unwrap_or(true);
         let mut el = Box::new(Element::new(ElementKind::CellGrid));
         el.interaction.focus_handle = Some(handle.0.focus.clone());
         CellGrid {
@@ -313,122 +317,135 @@ fn standard_menu(core: Weak<GridCore>, interactive: bool, selectable: bool) -> M
 }
 
 impl From<CellGrid> for View {
+    /// The view owns its grid: until it is mounted the view value holds
+    /// it (a handle made in the view and dropped there, as the example
+    /// above has it, would otherwise be gone), and once mounted the node's
+    /// own scope does, so the grid is freed when that node is disposed,
+    /// natively and in the fallback.
     fn from(grid: CellGrid) -> View {
-        let CellGrid {
-            mut el,
-            handle,
-            config,
-            native,
-        } = grid;
-        let core = handle.0.clone();
-        // The view keeps the grid for as long as the scope that built it:
-        // a handle made in the view and dropped there (the example above)
-        // is otherwise gone before the mounted widget's owner takes it,
-        // and the fallback has no owner at all.
-        {
-            let keep = core.clone();
-            crate::reactive::on_cleanup(move || drop(keep));
+        View {
+            node: ViewNode::Scoped(ScopedView {
+                build: Box::new(move || {
+                    let keep = grid.handle.0.clone();
+                    crate::reactive::on_cleanup(move || drop(keep));
+                    build(grid)
+                }),
+                scope: None,
+                control: None,
+            }),
         }
-        let interactive = config.interactive();
-        let selectable = config.options.selectable;
-        let options = config.options.clone();
-        core.configure(config);
-        // The theme's colours, followed.
-        let theme = crate::theme::use_theme();
-        let platform = crate::runtime::with_current_host(|host, _, _| host.platform())
-            .unwrap_or_else(crate::theme::Platform::current);
+    }
+}
+
+/// The grid's view, built in the scope of the node it is mounted in.
+fn build(grid: CellGrid) -> View {
+    let CellGrid {
+        mut el,
+        handle,
+        config,
+        native: _,
+    } = grid;
+    // The host it is mounted in decides, not the one it was built in.
+    let native = super::chrome::supports(|c| c.cell_grid, "cell_grid", "a cell grid");
+    let core = handle.0.clone();
+    let interactive = config.interactive();
+    let selectable = config.options.selectable;
+    let options = config.options.clone();
+    core.configure(config);
+    // The theme's colours, followed.
+    let theme = crate::theme::use_theme();
+    let platform = crate::runtime::with_current_host(|host, _, _| host.platform())
+        .unwrap_or_else(crate::theme::Platform::current);
+    let weak = Rc::downgrade(&core);
+    effect(move || {
+        let colors = theme
+            .with(|t| t.terminal_colors(platform, theme.appearance(), theme.increase_contrast()));
+        let core = weak.clone();
+        untrack(move || {
+            if let Some(core) = core.upgrade() {
+                core.set_colors(colors);
+            }
+        });
+    });
+    // Reduced motion steadies the cursor.
+    let environment = crate::runtime::with_current_host(|host, _, _| {
+        super::presentation::environment_signal(host)
+    })
+    .flatten();
+    if let Some(environment) = environment {
         let weak = Rc::downgrade(&core);
         effect(move || {
-            let colors = theme.with(|t| {
-                t.terminal_colors(platform, theme.appearance(), theme.increase_contrast())
-            });
+            let reduce = environment.with(|e| e.reduce_motion);
             let core = weak.clone();
             untrack(move || {
                 if let Some(core) = core.upgrade() {
-                    core.set_colors(colors);
+                    core.set_reduce_motion(reduce);
                 }
             });
         });
-        // Reduced motion steadies the cursor.
-        let environment = crate::runtime::with_current_host(|host, _, _| {
-            super::presentation::environment_signal(host)
-        })
-        .flatten();
-        if let Some(environment) = environment {
-            let weak = Rc::downgrade(&core);
-            effect(move || {
-                let reduce = environment.with(|e| e.reduce_motion);
-                let core = weak.clone();
-                untrack(move || {
-                    if let Some(core) = core.upgrade() {
-                        core.set_reduce_motion(reduce);
-                    }
-                });
-            });
+    }
+    if !native {
+        return fallback(el, &core, &handle);
+    }
+    el.push_static_prop(Prop::CellInput(interactive));
+    // The family the core measured with, for the backend to draw in
+    // (the size is in `CellMetrics`).
+    el.push_static_prop(Prop::FontFamily(options.font));
+    el.push_static_prop(Prop::OptionAsMeta(options.option_key == OptionKey::Meta));
+    el.push_static_prop(Prop::PointerEvents(PointerMask::ALL));
+    match options.size {
+        GridSize::Fit => {
+            el.style.flex_grow = 1.0;
         }
-        if !native {
-            return fallback(el, &core, &handle);
-        }
-        el.push_static_prop(Prop::CellInput(interactive));
-        // The family the core measured with, for the backend to draw in
-        // (the size is in `CellMetrics`).
-        el.push_static_prop(Prop::FontFamily(options.font));
-        el.push_static_prop(Prop::OptionAsMeta(options.option_key == OptionKey::Meta));
-        el.push_static_prop(Prop::PointerEvents(PointerMask::ALL));
-        match options.size {
-            GridSize::Fit => {
-                el.style.flex_grow = 1.0;
-            }
-            GridSize::Fixed { columns, rows } => {
-                // Whole cells at the window's scale, which cells round to:
-                // measured again when the pump finds another scale.
-                let style = cell_style(&options);
-                let measurer = crate::runtime::current_measurer();
-                let measure = move |scale: f32| match &measurer {
-                    Some(measurer) => measurer.cell_metrics(&style, scale),
-                    None => crate::protocol::HeuristicMeasurer.cell_metrics(&style, scale),
-                };
-                let (auto_width, auto_height) =
-                    (el.style.width == Dim::Auto, el.style.height == Dim::Auto);
-                let scale = signal(1.0f32);
-                core.set_natural_scale(scale);
-                let size = move |style: &mut Style| {
-                    let m = measure(scale.get());
-                    if auto_width {
-                        style.width = Dim::Px(columns as f32 * m.width);
-                    }
-                    if auto_height {
-                        style.height = Dim::Px(rows as f32 * m.height);
-                    }
-                };
-                size(&mut el.style);
-                if auto_width || auto_height {
-                    el.interaction.restyle = Some(Rc::new(size));
+        GridSize::Fixed { columns, rows } => {
+            // Whole cells at the window's scale, which cells round to:
+            // measured again when the pump finds another scale.
+            let style = cell_style(&options);
+            let measurer = crate::runtime::current_measurer();
+            let measure = move |scale: f32| match &measurer {
+                Some(measurer) => measurer.cell_metrics(&style, scale),
+                None => crate::protocol::HeuristicMeasurer.cell_metrics(&style, scale),
+            };
+            let (auto_width, auto_height) =
+                (el.style.width == Dim::Auto, el.style.height == Dim::Auto);
+            let scale = signal(1.0f32);
+            core.set_natural_scale(scale);
+            let size = move |style: &mut Style| {
+                let m = measure(scale.get());
+                if auto_width {
+                    style.width = Dim::Px(columns as f32 * m.width);
                 }
+                if auto_height {
+                    style.height = Dim::Px(rows as f32 * m.height);
+                }
+            };
+            size(&mut el.style);
+            if auto_width || auto_height {
+                el.interaction.restyle = Some(Rc::new(size));
             }
         }
-        let menu = match options.menu {
-            GridMenu::Standard => {
-                let weak = Rc::downgrade(&core);
-                Some(
-                    Rc::new(move || standard_menu(weak.clone(), interactive, selectable))
-                        as Rc<dyn Fn() -> Menu>,
-                )
-            }
-            GridMenu::Custom(menu) => Some(menu),
-            GridMenu::None => None,
-        };
-        if let Some(menu) = menu {
-            el.handlers.context_menu = Some(super::presentation::ContextMenuSource {
-                build: menu,
-                owner: crate::reactive::current_scope(),
-                mounted: None,
-            });
-            el.push_static_prop(Prop::ContextMenu(true));
+    }
+    let menu = match options.menu {
+        GridMenu::Standard => {
+            let weak = Rc::downgrade(&core);
+            Some(
+                Rc::new(move || standard_menu(weak.clone(), interactive, selectable))
+                    as Rc<dyn Fn() -> Menu>,
+            )
         }
-        View {
-            node: ViewNode::Element(el),
-        }
+        GridMenu::Custom(menu) => Some(menu),
+        GridMenu::None => None,
+    };
+    if let Some(menu) = menu {
+        el.handlers.context_menu = Some(super::presentation::ContextMenuSource {
+            build: menu,
+            owner: crate::reactive::current_scope(),
+            mounted: None,
+        });
+        el.push_static_prop(Prop::ContextMenu(true));
+    }
+    View {
+        node: ViewNode::Element(el),
     }
 }
 
