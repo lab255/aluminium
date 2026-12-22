@@ -604,6 +604,16 @@ impl GridCore {
         self.st.borrow_mut().fallback = Some(lines);
     }
 
+    /// A view is being built for a new mount: forget what the last one
+    /// set up (its fallback, its natural-size signal). A handle can be
+    /// mounted again in a host with other capabilities, where the grid is
+    /// native after a fallback or the other way.
+    pub(crate) fn new_mount(&self) {
+        let mut st = self.st.borrow_mut();
+        st.fallback = None;
+        st.natural_scale = None;
+    }
+
     /// The theme's colours changed (or were first resolved).
     pub(crate) fn set_colors(&self, colors: TerminalColors) {
         let minimum = self.config.borrow().options.minimum_contrast;

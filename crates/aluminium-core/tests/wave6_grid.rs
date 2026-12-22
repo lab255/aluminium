@@ -1911,3 +1911,59 @@ fn rows_next_to_an_overflowing_scroll_region_keep_their_selection() {
         assert_eq!(g.handle.selected_text().as_deref(), Some(word), "row {row}");
     }
 }
+
+/// One handle mounted in a host without `cell_grid`, then (that host
+/// gone) in one with it, and the other way: each mount shows the screen
+/// its own way, not as the mount before it (Astra r4 #1).
+#[test]
+fn a_grid_remounted_in_a_host_with_other_capabilities_shows_its_screen() {
+    let settle = |ui: &mut HeadlessUi| {
+        ui.flush();
+        for _ in 0..3 {
+            ui.advance_timers(16);
+        }
+        ui.flush();
+    };
+    let shows = |ui: &HeadlessUi, native: bool, text: &str| match native {
+        true => {
+            let id = ui.only(WidgetKind::CellGrid);
+            ui.grid(id)
+                .state
+                .viewport
+                .rows_text()
+                .iter()
+                .any(|r| r.contains(text))
+        }
+        false => ui.texts().iter().any(|t| t.contains(text)),
+    };
+    for (first, then) in [(false, true), (true, false)] {
+        let handle = CellGridHandle::new();
+        let mount = |native: bool| {
+            let mut caps = aluminium_core::headless::headless_capabilities();
+            caps.cell_grid = native;
+            let handle = handle.clone();
+            HeadlessUi::with_capabilities(
+                App::new().window(Window::new("t", move || {
+                    CellGrid::new(&handle).label("console").into()
+                })),
+                caps,
+            )
+        };
+        let case = format!("native {first} then {then}");
+        let mut ui = mount(first);
+        handle.sender().update(|f| {
+            f.put(0, 0, "first", CellStyle::new());
+        });
+        settle(&mut ui);
+        assert!(shows(&ui, first, "first"), "{case}: the first mount");
+        drop(ui);
+        let mut ui = mount(then);
+        settle(&mut ui);
+        assert!(shows(&ui, then, "first"), "{case}: the second mount");
+        handle.sender().update(|f| {
+            f.put(1, 0, "second", CellStyle::new());
+        });
+        settle(&mut ui);
+        assert!(shows(&ui, then, "second"), "{case}: a write after it");
+    }
+}

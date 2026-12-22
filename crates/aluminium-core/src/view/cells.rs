@@ -348,6 +348,7 @@ fn build(grid: CellGrid) -> View {
     // The host it is mounted in decides, not the one it was built in.
     let native = super::chrome::supports(|c| c.cell_grid, "cell_grid", "a cell grid");
     let core = handle.0.clone();
+    core.new_mount();
     let interactive = config.interactive();
     let selectable = config.options.selectable;
     let options = config.options.clone();
