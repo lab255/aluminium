@@ -4,7 +4,7 @@
 use super::color_space::{composite, contrast_ratio};
 use crate::metrics::{DefaultMetrics, PlatformMetrics};
 use crate::protocol::{Appearance, ColorValue, Rgba, SystemColor};
-use crate::theme::{ColorToken, Platform, Theme};
+use crate::theme::{ColorToken, Platform, TerminalPair, Theme};
 
 /// How text or a part of the UI is used, which sets its minimum contrast
 /// (`DESIGN_SYSTEM.md` §9.1: 4.5:1 for text, 3:1 only for large text and
@@ -145,15 +145,23 @@ pub struct ContrastIssue {
     /// The measured ratio, after compositing translucent colours.
     pub ratio: f64,
     pub minimum: f64,
+    /// A cell grid's pair (`WAVE6.md` §6.6), or `None` for a pair of
+    /// [`CONTRAST_PAIRS`]. An ANSI colour has no token: its issue gives the
+    /// grid's background token as both `foreground` and `background`. The
+    /// other pairs give their tokens, or the standard style's where the
+    /// theme's colour is not a token.
+    pub terminal: Option<TerminalPair>,
 }
 
 impl std::fmt::Display for ContrastIssue {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.terminal {
+            Some(pair) => write!(f, "{pair}")?,
+            None => write!(f, "{:?} on {:?}", self.foreground, self.background)?,
+        }
         write!(
             f,
-            "{:?} on {:?} ({:?}{}) is {:.2}:1, below {:.1}:1",
-            self.foreground,
-            self.background,
+            " ({:?}{}) is {:.2}:1, below {:.1}:1",
             self.appearance,
             match (self.high_contrast, self.system_contrast) {
                 (true, true) => ", high contrast",
@@ -191,6 +199,13 @@ impl Theme {
     /// unless this is `platform`'s own preset ([`Theme::native_palette`])
     /// and a [`NativeException`] covers the pair with its colours still the
     /// preset's; those are reported separately.
+    ///
+    /// The cell grid's colours ([`Components::terminal`](crate::theme::Components::terminal))
+    /// are checked too, in each appearance and model: its default text, 15
+    /// of its 16 ANSI colours (all but black on a dark background and
+    /// bright white on a light one), and its cursor's and selections' text
+    /// (`WAVE6.md` §6.6). Their issues name the pair in
+    /// [`ContrastIssue::terminal`]; no native exception applies to them.
     ///
     /// System colours are given the values `platform` is expected to report
     /// (see [`reference_system_color`]); translucent colours are composited
@@ -246,16 +261,128 @@ impl Theme {
                         class,
                         ratio,
                         minimum,
+                        terminal: None,
                     };
                     match native_exception {
                         Some(_) => report.native_exceptions.push(issue),
                         None => report.issues.push(issue),
                     }
                 }
+                terminal_issues(
+                    self,
+                    platform,
+                    appearance,
+                    (high, system),
+                    &mut report.issues,
+                );
             }
         }
         report
     }
+}
+
+/// The cell grid's pairs (`WAVE6.md` §6.6), in one appearance under one
+/// `(high, system)` model: the 15 ANSI colours that have a minimum on the
+/// grid's background at 4.5:1 ([`ContrastClass::SecondaryText`]: every
+/// text colour the toolkit supplies, at every contrast), its default text
+/// as body text ([`ContrastClass::Text`]), and the cursor's and the
+/// selections' text as text on a fill ([`ContrastClass::TextOnFill`]).
+/// No [`NativeException`] applies to them.
+fn terminal_issues(
+    theme: &Theme,
+    platform: Platform,
+    appearance: Appearance,
+    (high, system): (bool, bool),
+    issues: &mut Vec<ContrastIssue>,
+) {
+    use crate::theme::terminal::{measured, terminal};
+    use ContrastClass as C;
+    let m = measured(theme, platform, appearance, (high, system));
+    let style = theme.components.terminal;
+    let standard = terminal();
+    // The token a colour of the style stands for, or the standard style's.
+    let token = |color: Option<crate::theme::Color>, fallback: Option<crate::theme::Color>| {
+        [color, fallback]
+            .into_iter()
+            .flatten()
+            .find_map(|c| match c {
+                crate::theme::Color::Token(t) => Some(t),
+                _ => None,
+            })
+            .unwrap_or(ColorToken::ControlBackground)
+    };
+    let background = token(style.background, standard.background);
+    let mut check =
+        |pair: TerminalPair, fg: Rgba, bg: Rgba, class: C, tokens: (ColorToken, ColorToken)| {
+            let ratio = contrast_ratio(fg, bg);
+            let minimum = class.minimum(high);
+            if ratio + 1e-3 < minimum {
+                issues.push(ContrastIssue {
+                    native_exception: None,
+                    foreground: tokens.0,
+                    background: tokens.1,
+                    appearance,
+                    high_contrast: high,
+                    system_contrast: system,
+                    class,
+                    ratio,
+                    minimum,
+                    terminal: Some(pair),
+                });
+            }
+        };
+    let dark = m.dark();
+    for (ansi, color) in crate::protocol::Ansi::ALL.into_iter().zip(m.palette) {
+        if !TerminalPair::exempt(ansi, dark) {
+            check(
+                TerminalPair::Palette(ansi),
+                color,
+                m.background,
+                C::SecondaryText,
+                (background, background),
+            );
+        }
+    }
+    check(
+        TerminalPair::Text,
+        m.foreground,
+        m.background,
+        C::Text,
+        (token(style.foreground, standard.foreground), background),
+    );
+    check(
+        TerminalPair::Cursor,
+        m.cursor_text,
+        m.cursor,
+        C::TextOnFill,
+        (
+            token(style.cursor_text, standard.cursor_text),
+            token(style.cursor, standard.cursor),
+        ),
+    );
+    check(
+        TerminalPair::Selection,
+        m.selected_text,
+        m.selection,
+        C::TextOnFill,
+        (
+            token(style.selected_text, standard.selected_text),
+            token(style.selection, standard.selection),
+        ),
+    );
+    check(
+        TerminalPair::UnfocusedSelection,
+        m.unfocused_selected_text,
+        m.unfocused_selection,
+        C::TextOnFill,
+        (
+            token(
+                style.unfocused_selected_text,
+                standard.unfocused_selected_text,
+            ),
+            token(style.unfocused_selection, standard.unfocused_selection),
+        ),
+    );
 }
 
 /// The `(high, system)` models [`Theme::contrast_report`] checks on

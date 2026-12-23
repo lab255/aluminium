@@ -907,7 +907,12 @@ and still open, such as a Settings window, not of the main window),
 "Item" …` (a held menu's top-level items, a submenu as `"Title ▸"`),
 `expect-absent L`, `expect-hidden "text"` (there, but hidden: a collapsed
 sidebar's), `expect-captured "text"` (shown in the window the capture takes,
-not only in some window), `expect-at-most W H` (that window's content size).
+not only in some window), `expect-at-most W H` (that window's content size),
+`expect-cell-line L "line"` (some visible line of a cell grid, without its
+trailing blanks, read through `BackendTestDriver::cells`: a backend without
+the grid fails it as `missing-hook cells`). A cell grid's capture also lists
+its cells in the layout file: its size, top line, cursor and selection, each
+row's text with its paint runs (`paint×count`), and the paints those use.
 Expect what makes the scene the one its name says, so a step that did nothing
 is a failure and not a capture of the wrong state. `select` chooses from the platform's own
 pop-up or from a drop-down Aluminium draws (a themed `Select`): there it
@@ -1022,6 +1027,19 @@ its second attempt, after one attempt with a single benchmark at +68%
 of the four benchmarks over the threshold each time (+48% to +170%, lower
 bounds). A quiet runner separates the two much more cleanly.
 
+`crates/aluminium-testkit/benches/cells.rs` measures the cell grid
+(`WAVE6.md` §6.7): `cells/full_frame` is a whole new 200×60 screen of
+short coloured words on a mounted grid, written, diffed and turned into
+one `UpdateCells` (12,000 cells and 2,070 runs every iteration, alternating
+two screens so each is all new). The target is 3 ms; a full sample on an
+M-series Mac measured 0.82 ms (2026-12-22). It is not yet in CI's
+benchmark job. The grid's other §6.7 numbers are tests rather than
+benches: `tests/cells_counts.rs` (bytes on the wire for a typed character,
+a line of output and a scroll of the history), `aluminium-core`'s
+`tests/cells_memory.rs` (memory for 200 columns × 10,000 lines of history)
+and `tests/wave6_grid_threads.rs` (a fast writer gets one patch a frame
+and keys still get through; several writers never tear a line).
+
 ### Async flows (`until`)
 
 A step sees only what is already on screen; a worker's result arrives
@@ -1046,8 +1064,9 @@ numbers without a commit. `ALUMINIUM_RUNNER_IMAGE` is the matrix image.
 
 | Job | Runs on | Blocking | What it does |
 |---|---|---|---|
-| `check (os)` | macOS, Ubuntu, Windows | yes | fmt, clippy (`-D warnings`), rustdoc (`-D warnings`), build, `cargo test --workspace` (test kit included, so a new test there, such as WS-11's `no_literals` source lint, runs on every OS with no CI change; the conformance scenarios on the headless loopback driver; the polish readback through the `HeadlessDriver`), headless smoke of every Rust and TypeScript example; the headless visual report (layouts against `headless-<os>`) uploaded as `visual-headless-<image>` on every run; on Linux also clippy and tests for aluminium-core with `--features wire` (the binary encoding and its tag table), the self-tests of the smoke runner, of the rustdoc exception script and of `ci-ok.sh` and `native-decision.sh` (`.github/scripts/test-ci-ok.sh`); on macOS also check, clippy and rustdoc for the iOS backend |
-| `native (os)` | macOS, Windows (the runner's desktop session), Ubuntu (Xvfb, D-Bus session with AT-SPI) | yes | on the binaries `check` built: every Rust example on the native backend, quit by `ALUMINIUM_SMOKE_MS` and required to stay up that long (less 32 ms of timer slack, since a Windows timer can fire a tick early); then every conformance scenario and example scenario on the native backend against `tests/conformance/expected-fail/<platform>.txt` (`ALUMINIUM_CONFORMANCE=native`); then the polish checks on layouts read back from the native backend (`ALUMINIUM_POLISH=native`, blocking); then the visual snapshots on the native backend (blocking on macOS, Linux and Windows; Linux with GNOME's interface font) and the tolerance calibration (`--tune`, blocking), both uploaded as `visual-<image>` with the §9.3 `review.md`. Skipped on a draft pull request unless it has the `native` label or changes a backend crate, the test kit, the core's components, controls or theme, an example, `tests/conformance/`, `tests/visual/` or `.github/` (`.github/scripts/native-decision.sh`, on the pull request's state read from the API when `check` runs; after labelling a draft, re-run its CI) |
+| `plan` | Ubuntu | yes | decides what the run builds (`.github/scripts/ci-plan.sh`, on the pull request's state read from the API; after labelling a draft, re-run its CI), after the self-test of `ci-ok.sh` and `ci-plan.sh` (`.github/scripts/test-ci-ok.sh`). A **draft** pull request runs `check` on **Linux only**, with no native jobs and no benchmarks, until it has the **`full-ci`** label: push work in progress freely and add `full-ci` for the evidence run. A pull request that changes only `docs/` or top-level `*.md` files builds nothing. A ready pull request, a draft with `full-ci`, and a push to main run `check` and `native` on all three platforms. `bench` runs only when code changes (`crates/`, `examples/`, `Cargo.*`, `.github/`), and its 2x self-test only when the benchmarks or their scripts change, and on main. A `workflow_dispatch` takes `platforms` (`all`, `windows`, `macos`, `linux`): a Windows probe dispatches `windows` only. macOS bills ten times Linux, and a full run costs about 45 macOS minutes. |
+| `check (os)` | macOS, Ubuntu, Windows | yes | fmt, clippy (`-D warnings`), rustdoc (`-D warnings`), build, `cargo test --workspace` (test kit included, so a new test there, such as WS-11's `no_literals` source lint, runs on every OS with no CI change; the conformance scenarios on the headless loopback driver; the polish readback through the `HeadlessDriver`), headless smoke of every Rust and TypeScript example; the headless visual report (layouts against `headless-<os>`) uploaded as `visual-headless-<image>` on every run; on Linux also clippy and tests for aluminium-core with `--features wire` (the binary encoding and its tag table), the self-tests of the smoke runner, of the rustdoc exception script and of the rebaseline rule; on macOS also check, clippy and rustdoc for the iOS backend |
+| `native (os)` | macOS, Windows (the runner's desktop session), Ubuntu (Xvfb, D-Bus session with AT-SPI) | yes | on the binaries `check` built: every Rust example on the native backend, quit by `ALUMINIUM_SMOKE_MS` and required to stay up that long (less 32 ms of timer slack, since a Windows timer can fire a tick early); then every conformance scenario and example scenario on the native backend against `tests/conformance/expected-fail/<platform>.txt` (`ALUMINIUM_CONFORMANCE=native`); then the polish checks on layouts read back from the native backend (`ALUMINIUM_POLISH=native`, blocking); then the visual snapshots on the native backend (blocking on macOS, Linux and Windows; Linux with GNOME's interface font) and the tolerance calibration (`--tune`, blocking), both uploaded as `visual-<image>` with the §9.3 `review.md`. Runs when `plan` says so. |
 | `bench` | Ubuntu | yes | the criterion benchmarks, head against the base branch's on the same runner (`.github/scripts/bench-check.sh`: fails when a benchmark is more than 50% slower with 95% confidence on each of three attempts; passes with a notice when the base has none); then a self-test: the same check on a seeded 2× slowdown (`ALUMINIUM_BENCH_SLOWDOWN=2`) against head must fail |
 | `msrv` | Ubuntu | yes | `cargo check` at the `rust-version` in `Cargo.toml`, for the workspace and for the Win32 and AppKit backends on their targets |
 | `cargo deny` | Ubuntu | yes | advisories, licenses, bans and sources per `deny.toml`; known advisories are ignored there one by one, each with a reason and an owner |

@@ -157,6 +157,11 @@ pub(crate) fn mount_overlay(style: Style, content: Rc<dyn Fn() -> View>) -> Opti
         };
         (layer, scope, inner.tree.focused)
     };
+    // A popover or modal overlay may take the focus: a cell grid handing
+    // its focus on leaves it alone (W6-D).
+    if let Ok(mut inner) = rc.try_borrow_mut() {
+        inner.tree.focus_moves += 1;
+    }
     let (scope, (host, open)) = run_in_scope(window_scope, || {
         create_scope(|| {
             let open = signal(true);

@@ -95,6 +95,12 @@ harness = false
 name = "wave6"
 harness = false
 
+# The cell grid's whole new screen (WAVE6.md §6.7, `cells/full_frame`,
+# 3 ms); W6-D. Not in CI's comparison yet.
+[[bench]]
+name = "cells"
+harness = false
+
 # The rows core with the real Table (WAVE6.md §3.8, W6-C).
 [[bench]]
 name = "rows"

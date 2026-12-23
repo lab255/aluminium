@@ -11,6 +11,10 @@ rust-version.workspace = true
 taffy = { workspace = true }
 slotmap = { workspace = true }
 thiserror = { workspace = true }
+# The cell grid (`cells/`): emulators count cells by `unicode-width`, and
+# the grid must agree with them (`WAVE6.md` §6.3); graphemes for clusters.
+unicode-width = "0.2"
+unicode-segmentation = "1.12"
 serde = { version = "1", features = ["derive"], optional = true }
 postcard = { version = "1", default-features = false, features = ["alloc"], optional = true }
 toml = { version = "1", optional = true }

@@ -34,6 +34,8 @@ pub(crate) enum ElementKind {
     SplitView,
     WebView,
     LogView,
+    /// W6-D: a terminal's cell grid (`WidgetKind::CellGrid`).
+    CellGrid,
     /// W6-C: a list or table the rows core drives (`components::content::table`).
     Table,
 }

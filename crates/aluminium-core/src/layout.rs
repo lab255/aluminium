@@ -129,6 +129,7 @@ pub(crate) fn widget_kind(kind: ElementKind) -> Option<WidgetKind> {
         ElementKind::SplitView => WidgetKind::SplitView,
         ElementKind::WebView => WidgetKind::WebView,
         ElementKind::LogView => WidgetKind::LogView,
+        ElementKind::CellGrid => WidgetKind::CellGrid,
         ElementKind::Table => WidgetKind::Table,
         ElementKind::Column | ElementKind::Row | ElementKind::Spacer => return None,
     })
@@ -207,7 +208,7 @@ pub(crate) fn pads_content(kind: ElementKind) -> bool {
 pub(crate) fn fills_its_space(kind: WidgetKind) -> bool {
     matches!(
         kind,
-        WidgetKind::WebView | WidgetKind::LogView | WidgetKind::Table
+        WidgetKind::WebView | WidgetKind::LogView | WidgetKind::CellGrid | WidgetKind::Table
     )
 }
 

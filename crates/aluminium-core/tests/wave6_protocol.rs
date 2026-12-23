@@ -33,8 +33,8 @@ fn every_wave6_capability_is_off_by_default_and_headless_until_its_phase() {
         assert!(!on, "Capabilities::default().{name}");
     }
     // Each flag comes on headless when its phase lands: `tables` with
-    // the rows core (W6-C).
-    let landed = ["tables"];
+    // the rows core (W6-C), `cell_grid` with the cell grid core (W6-D).
+    let landed = ["tables", "cell_grid"];
     for (name, on) in wave6_flags(&headless_capabilities()) {
         assert_eq!(
             on,
@@ -294,20 +294,21 @@ fn a_standalone_tree_refuses_the_shell_ops_by_name() {
             Ok(())
         );
     }
+    // A cell grid is a composite of the runtime's since W6-D.
     let mut ui = Ui::new();
     assert_eq!(
         ui.apply(&[Op::CreateNode {
             id: NodeId(1),
             kind: NodeKind::CellGrid,
         }]),
-        Err(OpError::Unsupported("NodeKind::CellGrid".into()))
+        Err(OpError::NeedsRuntime(NodeId(1)))
     );
 }
 
 /// The runtime carries out each new op for an ops client with a window of
 /// its own (W6-A2; `tests/wave6_ops.rs` tests each in depth). A cell grid
-/// node waits for W6-D, and `UpdateCells` for a node that is not one names
-/// the kind it needs.
+/// node takes `UpdateCells` (W6-D), and `UpdateCells` for a node that is
+/// not one names the kind it needs.
 #[test]
 fn the_runtime_carries_out_each_new_op() {
     let core = UiCore::new(App::new());
@@ -381,11 +382,22 @@ fn the_runtime_carries_out_each_new_op() {
         }
     }
     assert_eq!(
-        ui.core().apply_ops(&[Op::CreateNode {
-            id: NodeId(1000),
-            kind: NodeKind::CellGrid,
-        }]),
-        Err(OpError::Unsupported("NodeKind::CellGrid".into()))
+        ui.core().apply_ops(&[
+            Op::CreateNode {
+                id: NodeId(1000),
+                kind: NodeKind::CellGrid,
+            },
+            Op::UpdateCells {
+                id: NodeId(1000),
+                frame: CellFrame::new(vec![CellEdit::Put {
+                    row: 0,
+                    column: 0,
+                    text: "ok".into(),
+                    style: CellStyle::new(),
+                }]),
+            },
+        ]),
+        Ok(())
     );
 }
 

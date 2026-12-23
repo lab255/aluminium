@@ -863,6 +863,12 @@ pub trait WidgetOwner {
     /// Handle `event`, which names one of the owner's widgets.
     fn event(&self, event: Event) -> OwnerReply;
 
+    /// A cell grid's published text ([`UiCore::cell_text`]); `None` for
+    /// any other widget.
+    fn cell_text(&self) -> Option<std::sync::Arc<crate::cells::CellText>> {
+        None
+    }
+
     /// A popover opened anchored on `widget`, which is hosted in one of the
     /// owner's widgets (a table's cell): keep the widget built while
     /// `open` says the popover is. Nothing by default.
@@ -999,6 +1005,15 @@ impl UiCore {
         };
         // An owner's captures are dropped with the core released.
         drop(replaced);
+    }
+
+    /// Cell grid `id`'s text as assistive technology reads it: the latest
+    /// snapshot the grid published (`WAVE6.md` §6.8). Never waits for a
+    /// writer: it does not take the grid's screen lock. `None` if `id` is
+    /// not a mounted cell grid.
+    pub fn cell_text(&self, id: WidgetId) -> Option<std::sync::Arc<crate::cells::CellText>> {
+        let owner = self.inner.borrow().owners.owners.get(&id).cloned()?;
+        owner.cell_text()
     }
 
     /// Whether widget `id` has an owner.

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Table tests for ci-ok.sh and native-decision.sh, and a check that the
+# Table tests for ci-ok.sh and ci-plan.sh, and a check that the
 # workflow wires them so that ci-ok always runs.
 set -uo pipefail
 
@@ -8,13 +8,16 @@ workflow="$here/../workflows/ci.yml"
 failures=0
 fail() { echo "FAIL: $*"; failures=$((failures + 1)); }
 
-# needs <check> <native decision> <native> [msrv] [deny] [typescript] [bench]
-#       [rebaseline]
+# needs <plan result> <oses> <native plan> <bench plan> <check> <native> [bench]
+#       [msrv] [deny] [typescript] [rebaseline]
 needs() {
-  jq -n --arg check "$1" --arg decision "$2" --arg native "$3" \
-        --arg msrv "${4:-success}" --arg deny "${5:-success}" --arg ts "${6:-success}" \
-        --arg bench "${7:-success}" --arg rebaseline "${8:-success}" '
-    { check: { result: $check, outputs: (if $decision == "" then {} else { native: $decision } end) },
+  jq -n --arg plan "$1" --arg oses "$2" --arg pnative "$3" --arg pbench "$4" \
+        --arg check "$5" --arg native "$6" --arg bench "${7:-success}" \
+        --arg msrv "${8:-success}" --arg deny "${9:-success}" --arg ts "${10:-success}" \
+        --arg rebaseline "${11:-success}" '
+    { plan: { result: $plan,
+              outputs: (if $plan == "success" then { oses: $oses, native: $pnative, bench: $pbench } else {} end) },
+      check: { result: $check, outputs: {} },
       native: { result: $native, outputs: {} },
       bench: { result: $bench, outputs: {} },
       msrv: { result: $msrv, outputs: {} },
@@ -31,64 +34,75 @@ ok() {
   (( code == want )) || fail "ci-ok $name: exit $code, expected $want"
 }
 
-ok "all succeed"                          0 "$(needs success true success)"
-ok "ready PR, native skipped"             1 "$(needs success true skipped)"
-ok "quiet draft, native skipped"          0 "$(needs success false skipped)"
-ok "quiet draft, native ran and passed"   0 "$(needs success false success)"
-ok "quiet draft, check failed"            1 "$(needs failure false skipped)"
-ok "no decision, native skipped"          1 "$(needs success '' skipped)"
-ok "check cancelled, no decision"         1 "$(needs cancelled '' skipped)"
-ok "native failed"                        1 "$(needs success true failure)"
-ok "native cancelled"                     1 "$(needs success true cancelled)"
-ok "native failed on a quiet draft"       1 "$(needs success false failure)"
-ok "msrv failed"                          1 "$(needs success true success failure)"
-ok "deny cancelled"                       1 "$(needs success true success success cancelled)"
-ok "typescript skipped"                   1 "$(needs success true success success success skipped)"
-ok "a job missing"                        1 "$(needs success true success | jq 'del(.deny)')"
-ok "bench failed"                         1 "$(needs success true success success success success failure)"
-ok "bench missing"                        1 "$(needs success true success | jq 'del(.bench)')"
-ok "rebaseline rule failed"               1 "$(needs success true success success success success success failure)"
-ok "rebaseline missing"                   1 "$(needs success true success | jq 'del(.rebaseline)')"
+ALL='["macos-26","ubuntu-26.04","windows-2025"]'
+LINUX='["ubuntu-26.04"]'
+ok "full, all succeed"                    0 "$(needs success "$ALL" true true success success)"
+ok "full, native skipped"                 1 "$(needs success "$ALL" true true success skipped)"
+ok "full, bench skipped"                  1 "$(needs success "$ALL" true true success success skipped)"
+ok "no bench planned, bench skipped"      0 "$(needs success "$ALL" true false success success skipped)"
+ok "linux draft, native+bench skipped"    0 "$(needs success "$LINUX" false false success skipped skipped)"
+ok "linux draft, check failed"            1 "$(needs success "$LINUX" false false failure skipped skipped)"
+ok "linux draft, check skipped"           1 "$(needs success "$LINUX" false false skipped skipped skipped)"
+ok "docs only, all three skipped"         0 "$(needs success '[]' false false skipped skipped skipped)"
+ok "docs only, msrv failed"               1 "$(needs success '[]' false false skipped skipped skipped failure)"
+ok "plan failed, all skipped"             1 "$(needs failure '' '' '' skipped skipped skipped)"
+ok "plan cancelled"                       1 "$(needs cancelled '' '' '' skipped skipped skipped)"
+ok "native failed"                        1 "$(needs success "$ALL" true true success failure)"
+ok "native cancelled"                     1 "$(needs success "$ALL" true true success cancelled)"
+ok "native failed where not planned"      1 "$(needs success "$LINUX" false false success failure skipped)"
+ok "check failed, native skipped"         1 "$(needs success "$ALL" true true failure skipped)"
+ok "msrv failed"                          1 "$(needs success "$ALL" true true success success success failure)"
+ok "deny cancelled"                       1 "$(needs success "$ALL" true true success success success success cancelled)"
+ok "typescript skipped"                   1 "$(needs success "$ALL" true true success success success success success skipped)"
+ok "rebaseline rule failed"               1 "$(needs success "$ALL" true true success success success success success success failure)"
+ok "a job missing"                        1 "$(needs success "$ALL" true true success success | jq 'del(.deny)')"
+ok "bench missing"                        1 "$(needs success "$ALL" true true success success | jq 'del(.bench)')"
+ok "plan missing"                         1 "$(needs success "$ALL" true true success success | jq 'del(.plan)')"
 ok "not the needs object"                 1 "[]"
 ok "empty"                                1 ""
 
-# decide <name> <expected run> EVENT DRAFT LABELS CHANGED
-decide() {
+# plan <name> <expected "oses native bench selftest"> EVENT DRAFT LABELS CHANGED [PLATFORMS]
+plan() {
   local name=$1 want=$2 have
-  have=$(EVENT=$3 DRAFT=$4 LABELS=$5 CHANGED=$6 "$here/native-decision.sh" 2>/dev/null)
-  [[ $have == "run=$want" ]] || fail "decision $name: '$have', expected run=$want"
+  have=$(EVENT=$3 DRAFT=$4 LABELS=$5 CHANGED=$6 PLATFORMS=${7:-} "$here/ci-plan.sh" 2>/dev/null \
+    | sed 's/^[a-z]*=//' | paste -sd' ' -)
+  [[ $have == "$want" ]] || fail "plan $name: '$have', expected '$want'"
 }
 
 docs=$'docs/TESTING.md\nREADME.md'
-backend=$'crates/aluminium-gtk/src/lib.rs\ndocs/x.md'
-decide "push to main"                    true  push         ""    ""                 "$docs"
-decide "ready PR"                        true  pull_request false ""                 "$docs"
-decide "ready PR, unrelated label"       true  pull_request false $'docs\nwip'       "$docs"
-decide "quiet draft"                     false pull_request true  ""                 "$docs"
-decide "quiet draft, unrelated label"    false pull_request true  $'docs\nnative-ish' "$docs"
-decide "draft, native label"             true  pull_request true  $'docs\nnative'    "$docs"
-decide "draft touching a backend"        true  pull_request true  ""                 "$backend"
-decide "draft touching the test kit"     true  pull_request true  "" "crates/aluminium-testkit/src/lib.rs"
-decide "draft touching a list"           true  pull_request true  "" "tests/conformance/expected-fail/linux.txt"
-decide "draft touching a visual baseline" true pull_request true  "" "tests/visual/baselines/macos-26/gallery.light.png"
-decide "draft touching CI"               true  pull_request true  "" ".github/workflows/ci.yml"
-decide "draft touching the core only"    false pull_request true  "" "crates/aluminium-core/src/lib.rs"
-decide "draft touching a component"      true  pull_request true  "" "crates/aluminium-core/src/components/form.rs"
-decide "draft touching a control"        true  pull_request true  "" $'docs/x.md\ncrates/aluminium-core/src/controls/button.rs'
-decide "draft touching the theme"        true  pull_request true  "" "crates/aluminium-core/src/theme/kit.rs"
-decide "draft touching a Rust example"   true  pull_request true  "" "examples/counter-rs/src/main.rs"
-decide "draft touching a TS example"     true  pull_request true  "" "examples/todo.ts"
-decide "draft touching a visual scene"   true  pull_request true  "" "tests/visual/scenes/counter.scenes"
-decide "draft touching core layout only" false pull_request true  "" $'crates/aluminium-core/src/layout.rs\ncrates/aluminium-core/src/themes.rs'
-decide "draft, nested examples dir"      false pull_request true  "" "docs/examples/counter.md"
-decide "draft, components outside core"  false pull_request true  "" "crates/aluminium-ts/src/components/x.rs"
+core=$'crates/aluminium-core/src/lib.rs\ndocs/x.md'
+backend=$'crates/aluminium-gtk/src/lib.rs'
+benches=$'crates/aluminium-testkit/benches/rows.rs'
+ci=$'.github/scripts/bench-check.sh'
+plan "push to main"                  "$ALL true true true"            push              ""    ""              "$docs"
+plan "dispatch, default"             "$ALL true false false"          workflow_dispatch ""    ""              ""
+plan "dispatch, all"                 "$ALL true false false"          workflow_dispatch ""    ""              ""   all
+plan "dispatch, windows"             '["windows-2025"] true false false' workflow_dispatch "" ""            ""   windows
+plan "dispatch, macos"               '["macos-26"] true false false'  workflow_dispatch ""    ""              ""   macos
+plan "dispatch, linux"               "$LINUX true false false"        workflow_dispatch ""    ""              ""   linux
+plan "ready, docs only"              "[] false false false"           pull_request      false ""              "$docs"
+plan "draft, docs only"              "[] false false false"           pull_request      true  ""              "$docs"
+plan "ready, nested md is not docs"  "$ALL true true false"           pull_request      false ""              "crates/aluminium-core/README.md"
+plan "ready, core change"            "$ALL true true false"           pull_request      false ""              "$core"
+plan "ready, bench change"           "$ALL true true true"            pull_request      false ""              "$benches"
+plan "ready, bench script"           "$ALL true true true"            pull_request      false ""              "$ci"
+plan "ready, tests only"             "$ALL true false false"          pull_request      false ""              "tests/visual/scenes/x.scenes"
+plan "draft, core change"            "$LINUX false false false"       pull_request      true  ""              "$core"
+plan "draft, backend change"         "$LINUX false false false"       pull_request      true  ""              "$backend"
+plan "draft, old native label"       "$LINUX false false false"       pull_request      true  native          "$backend"
+plan "draft, full-ci label"          "$ALL true true false"           pull_request      true  $'x\nfull-ci'   "$backend"
+plan "draft, full-ci-ish label"      "$LINUX false false false"       pull_request      true  "full-ci-ish"   "$backend"
+plan "draft, no changes listed"      "$LINUX false false false"       pull_request      true  ""              ""
+if EVENT=workflow_dispatch PLATFORMS=bsd "$here/ci-plan.sh" >/dev/null 2>&1; then
+  fail "plan accepted an unknown platform"
+fi
 
 # The workflow: ci-ok runs whatever happened (no label or event filter),
 # needs every required job, and no job filters on labels (a label event
 # must never leave ci-ok skipped).
 block=$(awk '/^  ci-ok:/{on=1; next} on && /^  [a-z]/{exit} on' "$workflow")
 grep -qxF '    if: always()' <<<"$block" || fail "ci-ok's if: is not exactly always()"
-grep -qxF '    needs: [check, native, bench, msrv, deny, typescript, rebaseline]' <<<"$block" \
+grep -qxF '    needs: [plan, check, native, bench, msrv, deny, typescript, rebaseline]' <<<"$block" \
   || fail "ci-ok does not need every required job"
 grep -qF 'ci-ok.sh' <<<"$block" || fail "ci-ok does not run ci-ok.sh"
 if grep -nE 'github\.event\.(label|action)' "$workflow"; then
@@ -102,4 +116,4 @@ if (( failures )); then
   echo "$failures failure(s)"
   exit 1
 fi
-echo "ci-ok and native-decision: all cases pass"
+echo "ci-ok and ci-plan: all cases pass"

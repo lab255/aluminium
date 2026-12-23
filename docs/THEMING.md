@@ -517,6 +517,22 @@ DesignKit ──build()──▶ Theme ─────────────�
   `*theme.components`, and a whole replacement is
   `*theme.components = Components::standard()`.
 
+### The terminal style
+
+`theme.components.terminal` (`TerminalStyle`) gives a `CellGrid` its
+colours: the background (the control background), the text (the label
+colour), the cursor (the label colour as a block, with the window
+background for the character under it), the focused and unfocused
+selection (a list's selected row), and the 16 ANSI colours. The standard
+style leaves the ANSI colours `None`, and `TerminalColors::terminal_colors`
+solves each from its hue against the grid's background: it moves the
+colour along its OKLCH lightness until it reads at 4.5:1, or 7:1 at high
+contrast (black on a dark background and bright white on a light one keep
+their seeds). So the palette reads in every preset, kit and appearance,
+which `Theme::contrast_report` checks. A theme or a grid
+(`.palette(TerminalPalette)`) that sets a colour gets it as given;
+`.minimum_contrast(..)` on the grid then moves what the program sends.
+
 ## Giving an app a theme
 
 ```rust

@@ -714,6 +714,92 @@ pub fn line_diff(old: &str, new: &str) -> String {
     out
 }
 
+/// A cell grid's cells as a capture's layout lists them: the size, the
+/// cursor and the selection, then each row's text and its paints (runs of
+/// `id×count`), then what each paint id draws.
+pub fn cells_layout(
+    id: aluminium_core::WidgetId,
+    cells: &aluminium_core::inspect::CellsSnapshot,
+) -> String {
+    use aluminium_core::protocol::{CellPaint, ColorValue, Underline};
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    let (columns, rows) = cells.size;
+    let _ = writeln!(out, "  cells {id} {columns}x{rows} top {}", cells.top_line);
+    match cells.cursor {
+        Some(c) => {
+            let _ = writeln!(
+                out,
+                "    cursor {},{} {:?}{}{}",
+                c.row,
+                c.column,
+                c.shape,
+                if c.wide { " wide" } else { "" },
+                if c.blink { " blink" } else { "" }
+            );
+        }
+        None => out.push_str("    cursor hidden\n"),
+    }
+    if !cells.selection.is_empty() {
+        let spans: Vec<String> = cells
+            .selection
+            .iter()
+            .map(|s| format!("{},{}+{}", s.row, s.first, s.count))
+            .collect();
+        let _ = writeln!(out, "    selection {}", spans.join(" "));
+    }
+    for (row, (text, paints)) in cells.rows.iter().zip(&cells.paints).enumerate() {
+        let mut runs: Vec<(u32, usize)> = Vec::new();
+        for &p in paints {
+            match runs.last_mut() {
+                Some((id, n)) if *id == p => *n += 1,
+                _ => runs.push((p, 1)),
+            }
+        }
+        let runs: Vec<String> = runs.iter().map(|(p, n)| format!("{p}×{n}")).collect();
+        let _ = writeln!(
+            out,
+            "    row {row} {:?} {}",
+            text.trim_end_matches(' '),
+            runs.join(" ")
+        );
+    }
+    let colour = |c: &ColorValue| match c {
+        ColorValue::Rgba(c) => format!("#{:02x}{:02x}{:02x}{:02x}", c.r, c.g, c.b, c.a),
+        other => format!("{other:?}"),
+    };
+    for (id, paint) in &cells.paint_table {
+        let CellPaint {
+            foreground,
+            background,
+            bold,
+            italic,
+            underline,
+            strikethrough,
+            ..
+        } = paint;
+        let mut line = format!("    paint {id} {}", colour(foreground));
+        if let Some(b) = background {
+            let _ = write!(line, " on {}", colour(b));
+        }
+        for (on, name) in [
+            (*bold, "bold"),
+            (*italic, "italic"),
+            (*strikethrough, "strike"),
+        ] {
+            if on {
+                let _ = write!(line, " {name}");
+            }
+        }
+        if *underline != Underline::None {
+            let _ = write!(line, " underline {underline:?}");
+        }
+        out.push_str(&line);
+        out.push('\n');
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

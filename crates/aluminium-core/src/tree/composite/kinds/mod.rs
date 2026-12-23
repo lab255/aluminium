@@ -3,6 +3,7 @@
 //! Components added later declare their kind beside the component and list
 //! it in [`crate::components::COMPOSITES`].
 
+pub(crate) mod cells;
 pub(crate) mod content;
 pub(crate) mod controls;
 pub(crate) mod layout;

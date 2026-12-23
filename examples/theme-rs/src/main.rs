@@ -1510,7 +1510,8 @@ pub fn platform() -> Platform {
 
 /// Every pair of `CONTRAST_PAIRS` in each of [`CONDITIONS`], for `theme`
 /// on `platform`. A cell fails exactly when `Theme::contrast_issues`
-/// reports it; the ratio is measured the way that check measures it
+/// reports that pair (not a cell grid's pair that names the same tokens,
+/// `ContrastIssue::terminal`); the ratio is measured the way that check measures it
 /// (system colours at the platform's reference values, translucent
 /// colours composited over what they sit on).
 pub fn contrast_table(theme: &Theme, platform: Platform) -> Vec<[Cell; 4]> {
@@ -1523,7 +1524,8 @@ pub fn contrast_table(theme: &Theme, platform: Platform) -> Vec<[Cell; 4]> {
         .map(|&(fg, bg, class)| {
             CONDITIONS.map(|(appearance, high)| {
                 let fails = issues.iter().any(|i| {
-                    i.foreground == fg
+                    i.terminal.is_none()
+                        && i.foreground == fg
                         && i.background == bg
                         && i.appearance == appearance
                         && i.high_contrast == high
@@ -1671,9 +1673,12 @@ fn contrast(state: State) -> View {
 /// every other warning trailing.
 pub fn status_text(warnings: &[aluminium::theme::KitWarning]) -> (String, String) {
     use aluminium::theme::KitWarning;
+    // A cell grid's pairs are checked by `validate` too, but the
+    // playground shows only `CONTRAST_PAIRS`; the bar counts what the
+    // contrast tab shows.
     let contrast = warnings
         .iter()
-        .filter(|w| matches!(w, KitWarning::Contrast(_)))
+        .filter(|w| matches!(w, KitWarning::Contrast(i) if i.terminal.is_none()))
         .count();
     let leading = match contrast {
         0 => "✓ No contrast issues".to_string(),

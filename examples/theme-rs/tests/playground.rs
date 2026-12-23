@@ -331,7 +331,11 @@ fn status_bar_counts(mut ui: HeadlessUi) {
         let warnings = kit.validate_for(platform);
         let contrast = warnings
             .iter()
-            .filter(|w| matches!(w, KitWarning::Contrast(_)))
+            .filter(|w| matches!(w, KitWarning::Contrast(i) if i.terminal.is_none()))
+            .count();
+        let terminal = warnings
+            .iter()
+            .filter(|w| matches!(w, KitWarning::Contrast(i) if i.terminal.is_some()))
             .count();
         let leading = ui.widget(id(ui, "status.contrast")).text.clone();
         let trailing = ui.widget(id(ui, "status.warnings")).text.clone();
@@ -347,7 +351,7 @@ fn status_bar_counts(mut ui: HeadlessUi) {
             .and_then(|n| n.parse().ok())
             .unwrap_or(0);
         assert_eq!(shown, contrast, "{what}: {leading:?}");
-        let others = warnings.len() - contrast;
+        let others = warnings.len() - contrast - terminal;
         let shown_others: usize = trailing
             .split_whitespace()
             .next()
@@ -376,12 +380,42 @@ fn status_bar_counts(mut ui: HeadlessUi) {
     check(&ui, &shown, "weak accent");
 }
 
+#[test]
+fn the_status_bar_leaves_out_a_cell_grids_pairs() {
+    // On Linux the weak accent fails the terminal's selection pairs as
+    // well as the table's; the bar counts only what the contrast tab
+    // shows.
+    let mut failed_terminal = false;
+    for platform in [Platform::MacOS, Platform::Windows, Platform::Linux] {
+        let warnings = weak_accent().validate_for(platform);
+        failed_terminal |= warnings
+            .iter()
+            .any(|w| matches!(w, KitWarning::Contrast(i) if i.terminal.is_some()));
+        let table = warnings
+            .iter()
+            .filter(|w| matches!(w, KitWarning::Contrast(i) if i.terminal.is_none()))
+            .count();
+        let (leading, trailing) = playground::status_text(&warnings);
+        let want = match table {
+            0 => "✓ No contrast issues".to_string(),
+            1 => "1 contrast issue".to_string(),
+            n => format!("{n} contrast issues"),
+        };
+        assert_eq!(leading, want, "{platform:?}");
+        assert!(!trailing.contains("other"), "{platform:?}: {trailing:?}");
+    }
+    assert!(failed_terminal, "the weak accent must fail a terminal pair");
+}
+
 /// The issues as (foreground, background, appearance, high contrast).
+/// The cells of `CONTRAST_PAIRS` that `contrast_issues` fails; a cell
+/// grid's pairs (`ContrastIssue::terminal`) are not in the table.
 fn issue_cells(kit: &DesignKit, platform: Platform) -> Vec<String> {
     let mut out: Vec<String> = kit
         .build_for(platform)
         .contrast_issues(platform)
         .iter()
+        .filter(|i| i.terminal.is_none())
         .map(|i| {
             format!(
                 "{:?}/{:?} {:?} {}",
@@ -428,7 +462,11 @@ fn the_contrast_tab_fails_exactly_the_contrast_issues() {
                 kit.name
             );
             // And the ratios are the ones the check measured.
-            for issue in theme.contrast_issues(platform) {
+            for issue in theme
+                .contrast_issues(platform)
+                .into_iter()
+                .filter(|i| i.terminal.is_none())
+            {
                 let row = pairs
                     .iter()
                     .position(|&(f, b, _)| f == issue.foreground && b == issue.background)
@@ -453,6 +491,37 @@ fn the_contrast_tab_fails_exactly_the_contrast_issues() {
     );
 }
 
+/// A cell grid's pair names the tokens it stands for (here the list's
+/// selection, which the grid's selection uses), but the table is
+/// `CONTRAST_PAIRS`: an unreadable grid selection leaves the list's cell
+/// passing.
+#[test]
+fn a_cell_grid_issue_does_not_fail_the_tables_pair() {
+    use aluminium::theme::{Color, ColorToken, Theme};
+    let platform = Platform::MacOS;
+    let mut theme = Theme::for_platform(platform);
+    // Near the selection's own blue: unreadable on it.
+    theme.components.terminal.selected_text = Some(Color::Rgba(Rgba::rgb(0, 100, 230)));
+    let grid_issue = theme.contrast_issues(platform).into_iter().any(|i| {
+        i.terminal.is_some()
+            && (i.foreground, i.background)
+                == (ColorToken::SelectedLabel, ColorToken::SelectedBackground)
+    });
+    assert!(grid_issue, "the grid's selection fails");
+    let row = aluminium::theme::kit::CONTRAST_PAIRS
+        .iter()
+        .position(|&(f, b, _)| {
+            (f, b) == (ColorToken::SelectedLabel, ColorToken::SelectedBackground)
+        })
+        .unwrap();
+    let table = contrast_table(&theme, platform);
+    assert!(
+        table[row].iter().all(|cell| !cell.fails),
+        "{:?}",
+        table[row]
+    );
+}
+
 #[test]
 fn the_contrast_tab_shows_the_failing_cells() {
     on_every_platform(contrast_tab_fails);
@@ -464,7 +533,9 @@ fn contrast_tab_fails(mut ui: HeadlessUi) {
     let want = weak_accent()
         .build_for(platform)
         .contrast_issues(platform)
-        .len();
+        .iter()
+        .filter(|i| i.terminal.is_none())
+        .count();
     let pairs = aluminium::theme::kit::CONTRAST_PAIRS.len();
     let failing = (0..pairs)
         .flat_map(|row| (0..CONDITIONS.len()).map(move |column| (row, column)))

@@ -73,6 +73,8 @@ pub const COMPOSITES: &[&CompositeSpec] = &[
     &k::views::PANE,
     &k::views::WEB_VIEW,
     &k::views::LOG_VIEW,
+    // The terminal cell grid (W6-D).
+    &k::cells::CELL_GRID,
     &k::views::ICON,
     &k::views::SURFACE,
     // App shell views.

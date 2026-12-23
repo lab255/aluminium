@@ -2872,8 +2872,11 @@ adds or subtracts `step`, and the core clamps.
 screen, without an emulator). It takes `Prop::CellMetrics` (cell width,
 height, baseline and font size, from `TextMeasurer::cell_metrics`),
 `Prop::CellInput` (false: read-only) and `Prop::OptionAsMeta`, and also the
-existing `Prop::PointerEvents` and `Event::Pointer`. Its role is
-`Terminal`. `Key::Insert` is new for it.
+existing `Prop::PointerEvents`, `Prop::FontFamily` (the family the core
+measured the cells in: draw in it) and `Event::Pointer`. Its role is
+`Terminal`. `Key::Insert` is new for it. Fill the grid, and every cell
+whose paint has no background, with paint 0's background: the terminal
+background the colours were solved against.
 
 `Mutation::UpdateCells { id, patch }` carries a **patch**: the difference
 between the viewport the backend shows (`base`) and the one it should show
@@ -2885,12 +2888,14 @@ it uses and the reserved ones and states the cursor and selection. A run
 replaces exactly `columns` cells of one row (`Single`, `Wide` or
 `Cluster { occupied }`), blanking what its text does not reach, and never
 splits a wide character. The core segments graphemes, so no backend needs
-a width table. Lines are numbered from the start of the session and never
-renumbered.
+a width table. Lines are numbered from the start of the session; a number
+never goes down, and changes only when an emulator replaces the history
+with more lines than fit below the screen, which moves every number up
+(the patch then rewrites the viewport and gives the new top line).
 
 | Paint | Used for |
 |---|---|
-| `PAINT_DEFAULT` (0) | default text on the default background; blanks |
+| `PAINT_DEFAULT` (0) | default text on the terminal background, which it carries; blanks |
 | `PAINT_CURSOR` (1) | the cursor |
 | `PAINT_SELECTION` (2) | selected cells while the grid has focus |
 | `PAINT_SELECTION_UNFOCUSED` (3) | the same without focus |
@@ -2906,6 +2911,32 @@ dispatcher, and ignores other patches until the snapshot comes.
 a patch for the new top line) and an assistive client's selection
 (`CellSelectRequested`, in `TextPoint`s).
 
+**Keys** (WAVE6.md §6.4). The backend does only step 1, the text system:
+what it composes or commits it reports as `CellComposition` and
+`CellText`, and a press the input method consumed ends there. Every other
+press it sends as `KeyDown`, as for any focusable surface, and
+`UiCore::key_consumed` says whether the key goes on to the window's key
+equivalents, menus and default or cancel button. The core does the rest of
+the table once: Ctrl-Tab and Ctrl-Shift-Tab (and Tab with
+`TabKey::MovesFocus`) **move the focus itself**, to the next or previous
+control in the window in document order, and consume the key, so a
+platform's own traversal must not also act on them; `.pass_through`
+shortcuts, the clipboard and history keys, the window's shortcuts, and
+everything else to the program.
+
+**The fallback.** Without `cell_grid` the core mounts a `Scroll` of one
+monospaced `Label` per row, in one colour, carrying the grid's label,
+test id, help and tooltip. It reports no input. The backend needs nothing
+for it.
+
+**Headless** declares `cell_grid` and is the reference: it applies patches
+to a `CellViewport` (`cells/patch.rs`), answers a missing base with one
+`CellSnapshotRequested`, routes typed text (`NativeAction::SetText`) and
+composition to `CellText` and `CellComposition`, reads the clipboard for
+`PasteCells`, and gives `BackendTestDriver::cells` (with the paints on
+screen) and `cell_text`. The recorder mirrors the same model, so the
+`cells-*` scenarios run on both.
+
 ## Wave 6 capabilities
 
 | Capability | Covers | Headless | Native |
@@ -2918,7 +2949,7 @@ a patch for the new top line) and an assistive client's selection
 | `color_live` | `ColorChanged` while the user drags | off (W6-A2) | off (W6-K3) |
 | `shape_gradients` | `Prop::Gradient` | off (W6-A2) | off (W6-K2) |
 | `accessibility_range` | `Prop::AccessibilityRange` and its event | off (W6-A2) | off (W6-K2) |
-| `cell_grid` | `WidgetKind::CellGrid`, its props, mutations and events | off (W6-A2) | off (W6-E, W6-H, W6-J) |
+| `cell_grid` | `WidgetKind::CellGrid`, its props, mutations and events | **on** (W6-D) | off (W6-E, W6-H, W6-J) |
 
 Each flag turns on when its phase lands; WAVE6.md §2.7 gives the target
 per backend. The iOS scaffold keeps every flag off.

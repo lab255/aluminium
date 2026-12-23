@@ -232,6 +232,9 @@ impl CoreInner {
             // W6-C: the owner of a widget of the tree goes with it.
             let owner = self.owners.own(id, None);
             self.presentation.park(owner);
+            // W6-D: so does what watches its frame.
+            let observer = self.tree.frame_observers.remove(&id);
+            self.presentation.park(observer);
             if let Some(handle) = self.focus_handles.remove(&id) {
                 let timer = focus::unbind(&handle, id, self);
                 self.stop_timer(timer);
@@ -348,7 +351,7 @@ mod windows;
 
 pub use events::{OwnerReply, WidgetOwner};
 pub use focus::FocusHandle;
-pub(crate) use focus::{MountObserver, WeakFocusHandle};
+pub(crate) use focus::{FocusMark, MountObserver, WeakFocusHandle};
 pub use panic::PanicPolicy;
 pub use windows::{
     on_close_requested, open_window, quit, quit_on_last_window_closed, request_quit,

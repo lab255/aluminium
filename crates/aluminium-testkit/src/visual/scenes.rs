@@ -125,6 +125,9 @@ pub enum SceneStep {
     ExpectAtMost(f32, f32),
     ExpectAlert(String),
     ExpectContextMenu(Vec<String>),
+    /// `expect-cell-line <locator> "<line>"`: some visible line of a cell
+    /// grid, without its trailing blanks ([`Step::ExpectCellLine`](crate::Step::ExpectCellLine)).
+    ExpectCellLine(Locator, String),
     ExpectAbsent(Locator),
 }
 
@@ -417,6 +420,7 @@ pub fn apply(mut s: Scenario, steps: &[SceneStep]) -> Scenario {
                 s.expect_context_menu(&items)
             }
             SceneStep::ExpectAbsent(l) => s.expect_absent(l),
+            SceneStep::ExpectCellLine(l, line) => s.expect_cell_line(l, &line),
         };
     }
     s
@@ -596,6 +600,13 @@ fn step(verb: &str, args: &[Word]) -> Result<SceneStep, String> {
             match rest {
                 [w] if w.quoted => SceneStep::Type(l, w.text.clone()),
                 _ => return Err("`type` takes a locator and a quoted string".into()),
+            }
+        }
+        "expect-cell-line" => {
+            let (l, rest) = on()?;
+            match rest {
+                [w] if w.quoted => SceneStep::ExpectCellLine(l, w.text.clone()),
+                _ => return Err("`expect-cell-line` takes a locator and a quoted line".into()),
             }
         }
         "set" => {
@@ -868,6 +879,23 @@ mod tests {
             SceneStep::ExpectContextMenu(vec!["Rename".into(), "Move to ▸".into()])
         );
         for bad in ["expect-context-menu", "expect-context-menu Rename"] {
+            assert!(parse(&format!("scene s\n  {bad}\n")).is_err(), "{bad}");
+        }
+    }
+
+    /// A cell grid's line: a locator and one quoted line.
+    #[test]
+    fn expect_cell_line_takes_a_locator_and_a_quoted_line() {
+        let states = parse("scene s\n  expect-cell-line id term \"gallery:~$\"\n").unwrap();
+        assert_eq!(
+            states[0].1[0],
+            SceneStep::ExpectCellLine(Locator::test_id("term"), "gallery:~$".into())
+        );
+        for bad in [
+            "expect-cell-line id term",
+            "expect-cell-line id term prompt",
+            "expect-cell-line \"prompt\"",
+        ] {
             assert!(parse(&format!("scene s\n  {bad}\n")).is_err(), "{bad}");
         }
     }

@@ -274,6 +274,7 @@ macro_rules! control_view {
     };
 }
 
+pub(crate) mod cells;
 mod choice;
 pub(crate) mod chrome;
 mod containers;
@@ -293,6 +294,7 @@ mod value;
 pub(crate) mod web;
 
 pub use crate::runtime::FocusHandle;
+pub use cells::CellGrid;
 pub use choice::{Checkbox, RadioGroup, Select, Switch};
 pub use chrome::{
     announce, open_url, set_clipboard_text, use_window_insets, SafeArea, StatusItem, Toolbar,
