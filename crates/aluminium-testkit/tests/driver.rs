@@ -585,8 +585,10 @@ fn the_reference_runs_on_the_drivers_platform() {
 }
 
 /// Everything headless that is laid out for a platform measures a
-/// registered font as that platform's text stack does: GDI's line of
-/// Typable at 14 pt is 22 pt high with its baseline 16 down, the others' 18.
+/// registered font as that platform's text stack does. GDI's line is the
+/// font's Windows metrics: for Typable 0.301 (975/275) the same 18 pt at
+/// 14 pt as the others', with its baseline 14 down; for a copy with 0.300's
+/// taller ones (1150/450), 22 pt with its baseline 16 down.
 #[test]
 fn a_registered_font_is_measured_as_on_the_platform_laid_out_for() {
     use aluminium_core::fonts::{register_font, FontSource};
@@ -597,39 +599,55 @@ fn a_registered_font_is_measured_as_on_the_platform_laid_out_for() {
         env!("CARGO_MANIFEST_DIR"),
         "/../../tests/fonts/typable-sans-0.301/TypableSans-Regular.ttf"
     );
-    let id = register_font("Platform Sans", FontSource::path(file)).unwrap();
-    let view = move || -> View {
-        Row::new()
-            .child(
-                Text::new("Typable")
-                    .font_family(FontFamily::Named(id))
-                    .font_size(14.0),
-            )
-            .into()
-    };
-    let app = move || App::new().window(Window::new("Fonts", view));
-    let height = |ui: &aluminium_core::headless::HeadlessUi| {
-        ui.absolute_frame(ui.find_by_text("Typable").unwrap())
-            .height
-    };
-    for (platform, preset, line, baseline) in [
-        (Platform::MacOS, Preset::MacOS, 18.0, 14.15),
-        (Platform::Windows, Preset::Windows, 22.0, 16.0),
-        (Platform::Linux, Preset::Gnome, 18.0, 14.15),
-    ] {
-        let driver = HeadlessDriver::on_platform(app(), headless_capabilities(), platform);
-        assert_eq!(height(driver.ui()), line, "{platform:?}, the driver");
-        let target = DriverTarget::new(driver, app());
-        assert_eq!(height(&target.shadow.ui), line, "{platform:?}, its shadow");
-        // A polish layout adds its preset's label chrome to the frame.
-        let layout = mount(preset, (400.0, 300.0), view);
-        let node = layout.nodes.iter().find(|n| n.text == "Typable").unwrap();
-        assert_eq!(node.text_box().height, line, "{platform:?}, measured");
-        let frame = node.frame.height - node.metrics.chrome.height;
-        assert_eq!(frame, line, "{platform:?}, laid out");
-        assert_eq!(no_clipped_text(&layout), []);
-        let ascent = node.first_baseline().unwrap() - node.text_box().y;
-        assert!((ascent - baseline).abs() < 0.01, "{platform:?}: {ascent}");
+    let typable = register_font("Platform Sans", FontSource::path(file)).unwrap();
+    // The same face with usWinAscent/usWinDescent (OS/2 bytes 74..78) 1150/450.
+    let mut tall = std::fs::read(file).unwrap();
+    let os2 = (0..usize::from(u16::from_be_bytes([tall[4], tall[5]])))
+        .map(|i| 12 + i * 16)
+        .find(|&at| &tall[at..at + 4] == b"OS/2")
+        .map(|at| u32::from_be_bytes(tall[at + 8..at + 12].try_into().unwrap()) as usize)
+        .expect("an OS/2 table");
+    tall[os2 + 74..os2 + 78].copy_from_slice(&[0x04, 0x7e, 0x01, 0xc2]);
+    let tall = register_font("Platform Tall Sans", FontSource::bytes(tall)).unwrap();
+    for (id, windows_line, windows_baseline) in [(typable, 18.0, 14.0), (tall, 22.0, 16.0)] {
+        let view = move || -> View {
+            Row::new()
+                .child(
+                    Text::new("Typable")
+                        .font_family(FontFamily::Named(id))
+                        .font_size(14.0),
+                )
+                .into()
+        };
+        let app = move || App::new().window(Window::new("Fonts", view));
+        let height = |ui: &aluminium_core::headless::HeadlessUi| {
+            ui.absolute_frame(ui.find_by_text("Typable").unwrap())
+                .height
+        };
+        for (platform, preset, line, baseline) in [
+            (Platform::MacOS, Preset::MacOS, 18.0, 14.15),
+            (
+                Platform::Windows,
+                Preset::Windows,
+                windows_line,
+                windows_baseline,
+            ),
+            (Platform::Linux, Preset::Gnome, 18.0, 14.15),
+        ] {
+            let driver = HeadlessDriver::on_platform(app(), headless_capabilities(), platform);
+            assert_eq!(height(driver.ui()), line, "{platform:?}, the driver");
+            let target = DriverTarget::new(driver, app());
+            assert_eq!(height(&target.shadow.ui), line, "{platform:?}, its shadow");
+            // A polish layout adds its preset's label chrome to the frame.
+            let layout = mount(preset, (400.0, 300.0), view);
+            let node = layout.nodes.iter().find(|n| n.text == "Typable").unwrap();
+            assert_eq!(node.text_box().height, line, "{platform:?}, measured");
+            let frame = node.frame.height - node.metrics.chrome.height;
+            assert_eq!(frame, line, "{platform:?}, laid out");
+            assert_eq!(no_clipped_text(&layout), []);
+            let ascent = node.first_baseline().unwrap() - node.text_box().y;
+            assert!((ascent - baseline).abs() < 0.01, "{platform:?}: {ascent}");
+        }
     }
 }
 
