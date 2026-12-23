@@ -35,7 +35,6 @@ use windows::Win32::Graphics::Gdi::{MapWindowPoints, SetWindowRgn};
 use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 
 /// The header's least height, points: Fluent's data grid header.
-const HEADER_MIN: f32 = 32.0;
 /// The sort mark's size, points.
 const SORT_MARK: f32 = 12.0;
 
@@ -115,9 +114,10 @@ fn look_from(
     let step = |f: HFONT| line_height(f).max(1);
     let (title_step, detail_step, header_step) =
         (step(title.font), step(detail.font), step(head.font));
-    let scale = dpi as f32 / 96.0;
+    // The core's height for every backend's header, which the reference
+    // takes from the rows' viewport too.
     let header_pt = if header {
-        HEADER_MIN.max(header_step as f32 / scale + th.space(Space::Sm) * 2.0)
+        aluminium_core::theme::table_header_height(th, &body)
     } else {
         0.0
     };
@@ -186,11 +186,15 @@ pub(super) fn header_height_px(t: &Table, dpi: u32) -> i32 {
     if !t.state.model.as_ref().is_some_and(|m| m.header) {
         return 0;
     }
-    let pt = t.look.as_ref().map_or(HEADER_MIN, |l| l.header_pt);
+    let pt = t
+        .look
+        .as_ref()
+        .map_or(aluminium_core::theme::TABLE_HEADER_MIN, |l| l.header_pt);
     crate::logic::to_px(pt, dpi)
 }
 
-/// The table's outer border width in pixels: the body sits inside it.
+/// The table's outer border width in pixels: the table draws it round
+/// the header, the body round the rows.
 pub(super) fn border_px(t: &Table, dpi: u32) -> i32 {
     let w = t.state.look.as_ref().map_or(0.0, |l| l.border_width);
     if w <= 0.0 {
@@ -199,8 +203,7 @@ pub(super) fn border_px(t: &Table, dpi: u32) -> i32 {
     crate::logic::to_px(w, dpi).max(1)
 }
 
-/// The body's window region: rounded to the table's inner corners, so the
-/// table's border shows round them.
+/// The body's window region: rounded to the table's corners.
 pub(super) fn shape_body(t: &Table, body: HWND, size: (i32, i32), dpi: u32) {
     let radius = t.state.look.as_ref().map_or(0.0, |l| l.corner_radius);
     // SAFETY: a live window of ours; the region passes to the system.
@@ -209,7 +212,9 @@ pub(super) fn shape_body(t: &Table, body: HWND, size: (i32, i32), dpi: u32) {
             let _ = SetWindowRgn(body, None, true);
             return;
         }
-        let inner = (crate::logic::to_px(radius, dpi) - border_px(t, dpi)).max(0) * 2;
+        // The body fills the table below its header, border included: it
+        // draws its part of the border.
+        let inner = crate::logic::to_px(radius, dpi).max(0) * 2;
         // Under a header only the bottom corners round: the region starts
         // above the body, so its top corners fall outside.
         let top = if header_height_px(t, dpi) > 0 {
@@ -392,22 +397,18 @@ fn table_marks(
             let border = border_px(t, dpi) as f32;
             let header_bg = resolve(look.header.background, palette);
             marks.push(Mark::Fill {
-                rect: rect_f(border, border, w - border, header_px + border),
+                rect: rect_f(border, border, w - border, header_px),
                 radius: (radius - border).max(0.0),
                 color: header_bg,
             });
             // Square under the rounded top: the rows meet it flat.
             marks.push(Mark::Fill {
-                rect: rect_f(
-                    border,
-                    header_px / 2.0 + border,
-                    w - border,
-                    header_px + border,
-                ),
+                rect: rect_f(border, header_px / 2.0, w - border, header_px),
                 radius: 0.0,
                 color: header_bg,
             });
-            let mut x = border - (t.state.sideways() as f32) * s;
+            // The columns start where the body's do, at the table's edge.
+            let mut x = -(t.state.sideways() as f32) * s;
             let sep = look.separator_width.max(1.0 / s) * s;
             let sep = sep.round().max(1.0);
             for (i, c) in model.columns.iter().enumerate() {
@@ -425,7 +426,7 @@ fn table_marks(
                 };
                 if let Some(wash) = wash {
                     marks.push(Mark::Fill {
-                        rect: rect_f(left, border, right, header_px + border),
+                        rect: rect_f(left, border, right, header_px),
                         radius: 0.0,
                         color: resolve(wash, palette),
                     });
@@ -481,7 +482,7 @@ fn table_marks(
                     });
                 }
             }
-            let y = border + header_px - sep / 2.0;
+            let y = header_px - sep / 2.0;
             marks.push(Mark::Line {
                 from: (border, y),
                 to: (w - border, y),
@@ -541,11 +542,35 @@ pub(super) fn paint_body(shared: &Shared, hwnd: HWND, hdc: HDC) {
         body_marks(t, &all, dpi, palette, &mut marks, &mut texts);
         paint_marks(shared, dc, &all, &marks);
         draw_texts(dc, texts);
-        // The indicators over the text.
+        // The indicators over the text, and the table's border round the
+        // rows (under a header, its top corners fall above the body).
         let mut bars = Vec::new();
+        border_marks(t, &all, dpi, palette, &mut bars);
         indicator_marks(t, &all, dpi, palette, &mut bars);
         paint_marks(shared, dc, &all, &bars);
         true
+    });
+}
+
+fn border_marks(t: &Table, all: &RECT, dpi: u32, palette: Palette, marks: &mut Vec<Mark>) {
+    let Some(look) = t.state.look.as_ref() else {
+        return;
+    };
+    if look.border_width <= 0.0 {
+        return;
+    }
+    let s = dpi as f32 / 96.0;
+    let radius = look.corner_radius * s;
+    let top = if header_height_px(t, dpi) > 0 {
+        -(radius + look.border_width * s).ceil() - 1.0
+    } else {
+        0.0
+    };
+    marks.push(Mark::Outline {
+        rect: rect_f(0.0, top, all.right as f32, all.bottom as f32),
+        radius,
+        color: resolve(look.border, palette),
+        width: (look.border_width * s).round().max(1.0),
     });
 }
 

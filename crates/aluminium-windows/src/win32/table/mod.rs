@@ -355,19 +355,21 @@ pub(super) fn layout(shared: &Rc<Shared>, id: WidgetId) {
     }
     let dpi = table_dpi(shared, id);
     let scale = f64::from(dpi) / 96.0;
-    let Some((header, border)) = with(shared, id, |t| {
+    let Some(header) = with(shared, id, |t| {
         paint::ensure_look(shared, t, dpi);
-        (paint::header_height_px(t, dpi), paint::border_px(t, dpi))
+        paint::header_height_px(t, dpi)
     }) else {
         return;
     };
-    let top = header + border;
-    let w = (client.right - client.left - 2 * border).max(0);
-    let h = (client.bottom - client.top - top - border).max(0);
+    // The rows fill the frame below the header (the reference's viewport,
+    // `table_header_height`); the body draws its part of the border.
+    let top = header;
+    let w = (client.right - client.left).max(0);
+    let h = (client.bottom - client.top - top).max(0);
     if !body.0.is_null() {
         // SAFETY: the body is a live child of the table.
         unsafe {
-            let _ = SetWindowPos(body, None, border, top, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+            let _ = SetWindowPos(body, None, 0, top, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
         }
         let _ = read(shared, id, |t| paint::shape_body(t, body, (w, h), dpi));
     }
