@@ -111,10 +111,6 @@ impl Heights {
         let (i, before) = sums[at - 1];
         before + f64::from(self.known[&i]) - f64::from(self.estimate)
     }
-
-    pub(crate) fn len(&self) -> usize {
-        self.known.len()
-    }
 }
 
 /// The row of a click, kept from before the click dispatches anything: any
@@ -282,6 +278,7 @@ impl TableState {
         (self.viewport_width, self.viewport)
     }
 
+    #[cfg(test)]
     pub(crate) fn anchor(&self) -> Option<(u32, f64)> {
         self.anchor
     }
@@ -370,10 +367,7 @@ impl TableState {
         self.ids.get(&id).copied()
     }
 
-    pub(crate) fn rows(&self) -> impl Iterator<Item = &TableRow> {
-        self.rows.values()
-    }
-
+    #[cfg(test)]
     pub(crate) fn held(&self) -> usize {
         self.rows.len()
     }
@@ -1178,6 +1172,7 @@ impl TableState {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn has_pending(&self) -> bool {
         !self.locates.is_empty()
             || self

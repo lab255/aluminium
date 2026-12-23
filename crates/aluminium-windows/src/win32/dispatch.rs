@@ -97,6 +97,9 @@ pub(super) fn pump(shared: &Rc<Shared>) {
             shared.core.menu_bar_closed()
         } else {
             shared.core.run_row_step();
+            // The tables' rounds (`table::row_step`), before the windows a
+            // batch created are shown.
+            super::table::row_step(shared);
             // Each reports its size, which is queued.
             show_created_windows(shared);
             if !shared.pending.borrow().is_empty() {
@@ -200,7 +203,14 @@ fn window_touched(st: &super::state::State, mutation: &Mutation) -> Option<Windo
         | Mutation::AppendText { id, .. }
         | Mutation::ScrollToVisible { id }
         | Mutation::PostWebMessage { id, .. }
-        | Mutation::ReloadWebView { id } => st.widgets.get(&id.0).map(|w| w.window),
+        | Mutation::ReloadWebView { id }
+        | Mutation::EditRows { id, .. }
+        | Mutation::PutRows { id, .. }
+        | Mutation::ReleaseRows { id, .. }
+        | Mutation::ForgetRowHeights { id }
+        | Mutation::SelectRows { id, .. }
+        | Mutation::ScrollToRow { id, .. }
+        | Mutation::RowLocated { id, .. } => st.widgets.get(&id.0).map(|w| w.window),
         _ => None,
     }
 }
@@ -451,6 +461,15 @@ fn apply_one(shared: &Rc<Shared>, mutation: Mutation) -> Result<(), AluError> {
                 super::command_bar::focus_item(shared, window, item)
             }
             Mutation::SetStandardMenuBar { bar } => menus::set_standard(shared, bar),
+            m @ (Mutation::EditRows { .. }
+            | Mutation::PutRows { .. }
+            | Mutation::ReleaseRows { .. }
+            | Mutation::ForgetRowHeights { .. }
+            | Mutation::SelectRows { .. }
+            | Mutation::ScrollToRow { .. }
+            | Mutation::RowLocated { .. }) => {
+                super::table::mutation(shared, &m);
+            }
             other => aluminium_core::unhandled!("win32", "Mutation", &other),
         }
     }

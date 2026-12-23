@@ -131,6 +131,7 @@ impl ScrollIndicator {
         self.hot || self.grab.is_some()
     }
 
+    #[cfg(test)]
     pub(crate) fn dragging(&self) -> bool {
         self.grab.is_some()
     }
@@ -308,6 +309,7 @@ impl Wheel {
         whole as i64
     }
 
+    #[cfg(test)]
     /// The direction changed, or the view was scrolled another way: the
     /// remainder goes.
     pub(crate) fn reset(&mut self) {

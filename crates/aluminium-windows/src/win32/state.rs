@@ -512,6 +512,8 @@ pub(super) struct Shared {
     /// The Appliance kinds: web views, log views, tray icons and the app
     /// services (`appliance.rs`).
     pub(super) appliance: super::appliance::Appliance,
+    /// The tables (`table/`).
+    pub(super) tables: RefCell<super::table::Tables>,
 }
 
 impl WidgetData {

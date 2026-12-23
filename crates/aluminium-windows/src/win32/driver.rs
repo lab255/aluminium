@@ -706,6 +706,74 @@ impl BackendTestDriver for Win32TestDriver {
         self.pump_under_alerts(max);
     }
 
+    // ---- tables (W6-F, `table/driver.rs`) --------------------------------
+
+    fn table_rows(
+        &self,
+        id: WidgetId,
+    ) -> DriverResult<Vec<aluminium_core::inspect::TableRowSnapshot>> {
+        super::table::driver::rows(&self.session.shared, id)
+    }
+
+    fn table_selection(
+        &self,
+        id: WidgetId,
+    ) -> DriverResult<aluminium_core::inspect::TableSelectionSnapshot> {
+        super::table::driver::selection(&self.session.shared, id)
+    }
+
+    fn table_rows_in_view(&self, id: WidgetId) -> DriverResult<Vec<u32>> {
+        super::table::driver::rows_in_view(&self.session.shared, id)
+    }
+
+    /// The wheel, through the platform's delivery (the message goes to the
+    /// table's body and on to the window, as a wheel's does), a share of a
+    /// notch at a time until row `top` is at the top edge.
+    fn scroll_table(&mut self, id: WidgetId, top: u32) -> DriverResult {
+        let shared = self.session.shared.clone();
+        for _ in 0..64 {
+            if super::table::driver::at_top(&shared, id, top)? {
+                return Ok(());
+            }
+            if !super::table::driver::wheel_toward(&shared, id, top)? {
+                break;
+            }
+            self.pump(HOOK_SETTLE);
+        }
+        if super::table::driver::at_top(&shared, id, top)? {
+            return Ok(());
+        }
+        let shown = super::table::driver::rows_in_view(&shared, id)?;
+        Err(format!(
+            "table {} did not scroll to row {top}: it shows {shown:?}",
+            id.0
+        ))
+    }
+
+    /// A press and a release on the row, with `modifiers` in the messages'
+    /// key flags and the keyboard state, as the mouse delivers them.
+    fn click_table_row(&mut self, id: WidgetId, index: u32, modifiers: Modifiers) -> DriverResult {
+        let (screen, root) = super::table::driver::row_point(&self.session.shared, id, index)?;
+        self.held_buttons |= 0x0001;
+        let down = self.mouse_at(root, screen, WM_LBUTTONDOWN, modifiers);
+        self.held_buttons &= !0x0001;
+        down?;
+        self.mouse_at(root, screen, WM_LBUTTONUP, modifiers)?;
+        self.pump(HOOK_SETTLE);
+        Ok(())
+    }
+
+    fn presented(
+        &mut self,
+        id: WidgetId,
+    ) -> DriverResult<Vec<aluminium_core::inspect::PresentedFrame>> {
+        super::table::driver::presented(&self.session.shared, id)
+    }
+
+    fn frame_times(&mut self) -> DriverResult<Vec<aluminium_core::inspect::FrameTime>> {
+        Ok(super::table::take_frame_times(&self.session.shared))
+    }
+
     // ---- WS-1D's unified methods, over the inherent ones -----------------
 
     fn window_snapshot(&self, window: WindowId) -> Option<WindowSnapshot> {
