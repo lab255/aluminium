@@ -345,6 +345,11 @@ impl Shared {
         event: &NSEvent,
         native: &dyn Fn() -> bool,
     ) -> bool {
+        // A focused cell grid does step 1 of its own key table, then lets
+        // the core decide (`cell_grid.rs`).
+        if let Some(handled) = self.cell_grid_key(window, event, native) {
+            return handled;
+        }
         if composing(window) {
             return native();
         }
@@ -419,7 +424,7 @@ impl Shared {
     /// key equivalent, a menu shortcut, then the Default or Cancel role;
     /// only inside `modal` when one is shown. Returns whether one of them
     /// handled the key.
-    fn window_key(
+    pub(super) fn window_key(
         self: &Rc<Self>,
         window: &NSWindow,
         key: Key,
@@ -562,7 +567,7 @@ impl Shared {
 
     /// The topmost visible modal surface of `window`: the last in document
     /// order, which AppKit draws over the others.
-    fn topmost_modal(&self, window: &NSWindow) -> Option<Retained<NSView>> {
+    pub(super) fn topmost_modal(&self, window: &NSWindow) -> Option<Retained<NSView>> {
         let ids = self.widgets_in_order(window);
         let st = self.state.borrow();
         ids.iter()
@@ -681,7 +686,7 @@ enum RoleTarget {
 }
 
 /// Whether two topmost-modal readings are the same surface (or both none).
-fn same_modal(a: &Option<Retained<NSView>>, b: &Option<Retained<NSView>>) -> bool {
+pub(super) fn same_modal(a: &Option<Retained<NSView>>, b: &Option<Retained<NSView>>) -> bool {
     match (a, b) {
         (Some(a), Some(b)) => std::ptr::eq(&**a, &**b),
         (None, None) => true,

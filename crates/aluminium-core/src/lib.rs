@@ -307,9 +307,9 @@ pub mod prelude {
     pub use crate::view::list_keyed_with;
     // The terminal cell grid (W6-D).
     pub use crate::cells::{
-        Announce, CellGridHandle, CellGridSender, CellMouse, CopyKey, CursorBlink, Follow,
-        GridDimensions, GridFrame, GridMode, GridSize, History, MinimumContrast, OptionKey, TabKey,
-        TerminalPalette,
+        Announce, CellGridHandle, CellGridSender, CellMouse, CellWidth, CopyKey, CursorBlink,
+        Follow, GridDimensions, GridFrame, GridMode, GridSize, History, MinimumContrast, OptionKey,
+        TabKey, TerminalPalette,
     };
     pub use crate::protocol::{
         Ansi, CellColor, CellCursor, CellInput, CellStyle, CursorShape, Underline,

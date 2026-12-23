@@ -496,6 +496,10 @@ impl MacosTestDriver {
     /// [`key_press`](Self::key_press) in its window goes to this simulated
     /// input method, which consumes the key.
     pub fn compose_text(&mut self, id: WidgetId, text: &str) -> Result<(), String> {
+        // A cell grid composes in its own view (`cell_grid.rs`).
+        if self.shared.cell_view(id).is_some() {
+            return self.compose_cells(id, text);
+        }
         let editor = self.text_editor(id)?;
         // A composition starts a new session: whatever ended the last one
         // (a commit, a cancel, focus leaving, a write after it ended), the
@@ -523,6 +527,10 @@ impl MacosTestDriver {
     /// Simulate the input method committing the composition in `id` so
     /// that the input reads `text`, with `insertText:replacementRange:`.
     pub fn commit_composition(&mut self, id: WidgetId, text: &str) -> Result<(), String> {
+        // A cell grid composes in its own view (`cell_grid.rs`).
+        if self.shared.cell_view(id).is_some() {
+            return self.commit_cells(id, text);
+        }
         let editor = self.composing_editor(id)?;
         let (replace, inserted) = plan_composition(&editor_snapshot(&editor), text)?;
         self.compositions.remove(&id);
@@ -544,6 +552,10 @@ impl MacosTestDriver {
     /// if it discarded a write held during the composition; the core's
     /// reply then brings the app's value back).
     pub fn cancel_composition(&mut self, id: WidgetId) -> Result<(), String> {
+        // A cell grid composes in its own view (`cell_grid.rs`).
+        if self.shared.cell_view(id).is_some() {
+            return self.cancel_cells(id);
+        }
         let editor = self.composing_editor(id)?;
         let base = self.compositions.remove(&id);
         let view = editor
@@ -1493,6 +1505,7 @@ fn input_view(entry: &WidgetEntry) -> &NSView {
     match &entry.widget {
         NativeWidget::NumberInput { field, .. } => field,
         NativeWidget::TextArea { text, .. } => text,
+        NativeWidget::CellGrid(grid) => &grid.view,
         _ => entry.view(),
     }
 }
@@ -1654,6 +1667,37 @@ impl BackendTestDriver for MacosTestDriver {
 
     fn ime_cancel(&mut self, id: WidgetId) -> DriverResult {
         self.cancel_composition(id)
+    }
+
+    fn cells(&self, id: WidgetId) -> DriverResult<aluminium_core::inspect::CellsSnapshot> {
+        Ok(self.cell_view_of(id)?.snapshot())
+    }
+
+    fn cell_text(&self, id: WidgetId) -> DriverResult<String> {
+        self.cell_view_of(id)?
+            .accessible_text()
+            .ok_or_else(|| format!("cell grid {id} has published no text"))
+    }
+
+    fn presented(
+        &mut self,
+        id: WidgetId,
+    ) -> DriverResult<Vec<aluminium_core::inspect::PresentedFrame>> {
+        Ok(self.cell_view_of(id)?.take_presented())
+    }
+
+    fn frame_times(&mut self) -> DriverResult<Vec<aluminium_core::inspect::FrameTime>> {
+        let views: Vec<_> = {
+            let st = self.shared.state.borrow();
+            st.widgets.keys().copied().collect::<Vec<_>>()
+        };
+        let mut times: Vec<_> = views
+            .into_iter()
+            .filter_map(|id| self.shared.cell_view(id))
+            .flat_map(|view| view.take_frame_times())
+            .collect();
+        times.sort_by_key(|t| t.presented);
+        Ok(times)
     }
 
     fn pointer_down(
@@ -1892,6 +1936,8 @@ impl BackendTestDriver for MacosTestDriver {
             // conformance reference reports); a web view's page is the
             // engine's.
             NativeWidget::LogView(log) => snapshot.text = Some(log.string()),
+            // What a grid shows is read with `cells` and `cell_text`.
+            NativeWidget::CellGrid(grid) => snapshot.enabled = grid.view.acceptsFirstResponder(),
             NativeWidget::WebView(_) => {}
         }
         let (baseline, alignment) = super::metrics::readbacks(entry);
@@ -1923,6 +1969,7 @@ impl BackendTestDriver for MacosTestDriver {
             Stepper(Retained<objc2_app_kit::NSStepper>, Retained<NSView>),
             Radio(Vec<Retained<objc2_app_kit::NSButton>>),
             Surface(Retained<super::surface::SurfaceView>),
+            Grid,
             Other(Retained<NSView>),
         }
         let target = {
@@ -1939,6 +1986,7 @@ impl BackendTestDriver for MacosTestDriver {
                 }
                 NativeWidget::RadioGroup { buttons, .. } => Target::Radio(buttons.clone()),
                 NativeWidget::Surface(view) => Target::Surface(view.clone()),
+                NativeWidget::CellGrid(_) => Target::Grid,
                 _ => match entry.control() {
                     Some(control) => Target::Control(control.retain()),
                     None => Target::Other(entry.view().retain()),
@@ -2021,6 +2069,17 @@ impl BackendTestDriver for MacosTestDriver {
             }
             (Target::Surface(view), NativeAction::Focus) => {
                 assert!(self.focus(&view), "could not focus {id}");
+            }
+            // A grid types through its window's key events and the text
+            // system (`cell_grid.rs`).
+            (Target::Grid, NativeAction::SetText(text)) => {
+                if let Err(why) = self.type_cells(id, &text) {
+                    panic!("could not type into {id}: {why}");
+                }
+            }
+            (Target::Grid, NativeAction::Focus) => {
+                let view = self.cell_view_of(id).expect("a grid");
+                assert!(self.focus_cell_view(&view), "could not focus {id}");
             }
             (_, action) => panic!("{action:?} does not apply to widget {id}"),
         }
@@ -2577,7 +2636,11 @@ impl MacosTestDriver {
         let view = native
             .contentView()
             .ok_or("the window has no content view")?;
-        render_view(&native, &view, false)
+        // A cell grid's cursor does not blink in a capture (WAVE6.md §6.9).
+        super::cell_grid::set_steady_cursor(true);
+        let capture = render_view(&native, &view, false);
+        super::cell_grid::set_steady_cursor(false);
+        capture
     }
 }
 

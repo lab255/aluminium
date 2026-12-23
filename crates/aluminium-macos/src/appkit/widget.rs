@@ -96,6 +96,8 @@ pub(super) enum NativeWidget {
     WebView(Box<super::web_view::WebView>),
     /// A read-only text view in a scroll view (`log_view.rs`).
     LogView(Box<super::log_view::LogView>),
+    /// A terminal's cells in a scroll view (`cell_grid.rs`, W6-E).
+    CellGrid(Box<super::cell_grid::CellGrid>),
     /// `SplitView`: an `NSSplitView` holding one container per pane
     /// (`split.rs`).
     SplitView(Retained<super::split::AluSplitView>),
@@ -172,6 +174,7 @@ impl WidgetEntry {
             NativeWidget::Shape(view) => view,
             NativeWidget::WebView(web) => &web.view,
             NativeWidget::LogView(log) => &log.scroll,
+            NativeWidget::CellGrid(grid) => &grid.scroll,
             NativeWidget::SplitView(split) => split,
         }
     }
@@ -194,7 +197,7 @@ impl WidgetEntry {
             | NativeWidget::RadioGroup { .. }
             | NativeWidget::NumberInput { .. }
             | NativeWidget::Divider(_) => None,
-            NativeWidget::WebView(_) | NativeWidget::LogView(_) => None,
+            NativeWidget::WebView(_) | NativeWidget::LogView(_) | NativeWidget::CellGrid(_) => None,
             NativeWidget::Surface(_)
             | NativeWidget::Placeholder(_)
             | NativeWidget::Shape(_)
@@ -275,6 +278,9 @@ impl Shared {
             WidgetKind::Shape => super::shape::create_shape(mtm, Rc::downgrade(self)),
             WidgetKind::WebView => super::web_view::create_web_view(mtm, Rc::downgrade(self), id),
             WidgetKind::LogView => super::log_view::create_log_view(mtm),
+            WidgetKind::CellGrid => {
+                super::cell_grid::create_cell_grid(mtm, Rc::downgrade(self), id)
+            }
             WidgetKind::SplitView => super::split::create_split(mtm, Rc::downgrade(self), id),
             other => {
                 // An empty view keeps the id valid for the frames, props and
@@ -625,6 +631,11 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
     if super::a11y::apply_prop(entry, &prop) {
         return;
     }
+    // A cell grid's own props, and the font and `Enabled` it handles
+    // itself (`cell_grid.rs`).
+    if super::cell_grid::apply_prop(entry, &prop) {
+        return;
+    }
     match prop {
         Prop::Enabled(enabled) => apply_enabled(entry, enabled),
         // A surface's text is its value to assistive technology.
@@ -753,6 +764,7 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
             NativeWidget::Surface(_) => surface::apply_prop(entry, prop),
             NativeWidget::Shape(_) => super::shape::apply_prop(entry, prop),
             NativeWidget::LogView(_) => super::log_view::apply_prop(entry, prop),
+            NativeWidget::CellGrid(_) => {}
             // No family-specific prop applies to these.
             NativeWidget::Scroll { .. }
             | NativeWidget::Divider(_)

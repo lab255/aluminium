@@ -130,6 +130,8 @@ pub(super) fn element(widget: &NativeWidget) -> &NSView {
         NativeWidget::WebView(web) => &web.view,
         // A log view is its text view, as a text area is.
         NativeWidget::LogView(log) => &log.text,
+        // A cell grid is its view of cells (`cell_grid.rs`).
+        NativeWidget::CellGrid(grid) => &grid.view,
         NativeWidget::SplitView(split) => split,
     }
 }
@@ -154,6 +156,7 @@ fn tooltip_views(widget: &NativeWidget) -> Vec<&NSView> {
             ..
         } => vec![container, field, stepper],
         NativeWidget::LogView(log) => vec![&log.scroll, &log.text],
+        NativeWidget::CellGrid(grid) => vec![&grid.scroll, &grid.view],
         other => vec![element(other)],
     }
 }
