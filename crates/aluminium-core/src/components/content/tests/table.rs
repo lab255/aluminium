@@ -239,6 +239,33 @@ fn a_lists_table_leaves_its_background_and_border_to_the_box() {
     assert_eq!(list.selected, table.selected, "the rows are still drawn");
 }
 
+/// An empty list's empty state falls where the composed list's does: the
+/// rows' inset in the box pads the table alone (W6-F: the Win32
+/// `lists-virtual` empty state sat 2pt below `lists`').
+#[test]
+fn an_empty_lists_empty_state_falls_where_the_composed_ones_does() {
+    let place = |build: BuildRows| {
+        let ui = run(macos(), 480.0, 120.0, move || {
+            List::new(
+                move || Vec::<Vm>::new(),
+                |vm: &Vm| vm.id,
+                |vm| ListRow::new(vm.name.clone()),
+            )
+            // Taller than the box: it starts at the box's top.
+            .empty(|| {
+                crate::components::content::EmptyState::new("Nothing here")
+                    .icon("tray")
+                    .message("Items you add appear here.")
+                    .action("Add Item", || {})
+            })
+            .build_rows(build)
+            .into()
+        });
+        super::frame_of(&ui, "Nothing here")
+    };
+    assert_eq!(place(BuildRows::Visible), place(BuildRows::All));
+}
+
 #[test]
 fn with_tables_off_a_table_is_composed_and_still_selects_and_activates() {
     let items = signal(vms(30));

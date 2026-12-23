@@ -1924,6 +1924,8 @@ fn native_list<T: 'static, K: Eq + Hash + Clone + 'static>(
         test_id: None,
         after_rows: None,
         menu_selects: list_style != ListStyle::Sidebar,
+        // The rows' inset in the list's box, as on the composed list.
+        inset: Some(Space::Xxs),
         look: {
             let theme = theme.clone();
             let platform = table::mounting_platform();
@@ -1932,15 +1934,9 @@ fn native_list<T: 'static, K: Eq + Hash + Clone + 'static>(
             Rc::new(move || table_look(&theme, list_style, platform).map(|l| in_box(&theme, l)))
         },
     });
-    // In the list's box, inset as the composed list's rows are: the rows
-    // fall at the same frames either way.
-    let mut surface = Surface::new().grow().min_height(0.0).child(
-        Column::new()
-            .padding(Space::Xxs)
-            .grow()
-            .min_height(0.0)
-            .child(table),
-    );
+    // In the list's box, the rows inset as the composed list's are
+    // (`inset`): they fall at the same frames either way.
+    let mut surface = Surface::new().grow().min_height(0.0).child(table);
     if let Some(h) = max_height {
         cap_height(&mut surface, h);
     }
