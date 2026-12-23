@@ -496,6 +496,10 @@ impl MacosTestDriver {
     /// [`key_press`](Self::key_press) in its window goes to this simulated
     /// input method, which consumes the key.
     pub fn compose_text(&mut self, id: WidgetId, text: &str) -> Result<(), String> {
+        // A cell grid composes in its own view (`cell_grid.rs`).
+        if self.shared.cell_view(id).is_some() {
+            return self.compose_cells(id, text);
+        }
         let editor = self.text_editor(id)?;
         // A composition starts a new session: whatever ended the last one
         // (a commit, a cancel, focus leaving, a write after it ended), the
@@ -523,6 +527,10 @@ impl MacosTestDriver {
     /// Simulate the input method committing the composition in `id` so
     /// that the input reads `text`, with `insertText:replacementRange:`.
     pub fn commit_composition(&mut self, id: WidgetId, text: &str) -> Result<(), String> {
+        // A cell grid composes in its own view (`cell_grid.rs`).
+        if self.shared.cell_view(id).is_some() {
+            return self.commit_cells(id, text);
+        }
         let editor = self.composing_editor(id)?;
         let (replace, inserted) = plan_composition(&editor_snapshot(&editor), text)?;
         self.compositions.remove(&id);
@@ -544,6 +552,10 @@ impl MacosTestDriver {
     /// if it discarded a write held during the composition; the core's
     /// reply then brings the app's value back).
     pub fn cancel_composition(&mut self, id: WidgetId) -> Result<(), String> {
+        // A cell grid composes in its own view (`cell_grid.rs`).
+        if self.shared.cell_view(id).is_some() {
+            return self.cancel_cells(id);
+        }
         let editor = self.composing_editor(id)?;
         let base = self.compositions.remove(&id);
         let view = editor
@@ -1493,6 +1505,7 @@ fn input_view(entry: &WidgetEntry) -> &NSView {
     match &entry.widget {
         NativeWidget::NumberInput { field, .. } => field,
         NativeWidget::TextArea { text, .. } => text,
+        NativeWidget::CellGrid(grid) => &grid.view,
         _ => entry.view(),
     }
 }
@@ -1645,23 +1658,14 @@ impl BackendTestDriver for MacosTestDriver {
     }
 
     fn ime_compose(&mut self, id: WidgetId, text: &str) -> DriverResult {
-        if self.shared.cell_view(id).is_some() {
-            return self.compose_cells(id, text);
-        }
         self.compose_text(id, text)
     }
 
     fn ime_commit(&mut self, id: WidgetId, text: &str) -> DriverResult {
-        if self.shared.cell_view(id).is_some() {
-            return self.commit_cells(id, text);
-        }
         self.commit_composition(id, text)
     }
 
     fn ime_cancel(&mut self, id: WidgetId) -> DriverResult {
-        if self.shared.cell_view(id).is_some() {
-            return self.cancel_cells(id);
-        }
         self.cancel_composition(id)
     }
 

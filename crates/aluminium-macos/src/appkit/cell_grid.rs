@@ -76,10 +76,7 @@ use aluminium_core::Figures;
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
-use objc2::{
-    define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly,
-    Message,
-};
+use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly, Message};
 use objc2_app_kit::{
     NSAccessibility, NSAccessibilityTextAreaRole, NSAttributedStringNSStringDrawing, NSClipView,
     NSColor, NSEvent, NSEventModifierFlags, NSFont, NSFontAttributeName, NSFontManager,
@@ -119,7 +116,11 @@ pub(super) struct CellGrid {
     pub(super) view: Retained<CellView>,
 }
 
-pub(super) fn create_cell_grid(mtm: MainThreadMarker, shared: Weak<Shared>, id: WidgetId) -> NativeWidget {
+pub(super) fn create_cell_grid(
+    mtm: MainThreadMarker,
+    shared: Weak<Shared>,
+    id: WidgetId,
+) -> NativeWidget {
     let scroll = NSScrollView::new(mtm);
     let clip = CellClip::new(mtm);
     scroll.setContentView(&clip);
@@ -135,7 +136,9 @@ pub(super) fn create_cell_grid(mtm: MainThreadMarker, shared: Weak<Shared>, id: 
     // area scrolled to before the core's answer) is the terminal
     // background, set from paint 0.
     scroll.setBackgroundColor(&NSColor::textBackgroundColor());
-    clip.ivars().view.replace(Some(objc2::rc::Weak::from(&*view)));
+    clip.ivars()
+        .view
+        .replace(Some(objc2::rc::Weak::from(&*view)));
     // The scroll view is not an element: the grid is.
     scroll.setAccessibilityElement(false);
     NativeWidget::CellGrid(Box::new(CellGrid {
@@ -223,8 +226,7 @@ impl CellGrid {
         let current = old_first.map(|f| f as f64 + old_top_y / h);
         let keep = current.filter(|c| c.floor() as u64 == top && c.is_finite());
         let target_line = keep.unwrap_or(top as f64);
-        self.document
-            .setFrameSize(NSSize::new(width, doc_height));
+        self.document.setFrameSize(NSSize::new(width, doc_height));
         let y = (top - first.min(top)) as f64 * h;
         let height = (f64::from(rows) * h + padding).max(f64::from(rows) * h);
         let frame = NSRect::new(NSPoint::new(0.0, y), NSSize::new(width, height));
@@ -232,7 +234,8 @@ impl CellGrid {
             view.setFrame(frame);
         }
         view.st().laid_first = Some(first);
-        let target_y = ((target_line - first as f64) * h).clamp(0.0, (doc_height - clip_size.height).max(0.0));
+        let target_y =
+            ((target_line - first as f64) * h).clamp(0.0, (doc_height - clip_size.height).max(0.0));
         if (clip.bounds().origin.y - target_y).abs() > 0.01 {
             view.st().scrolling_by_code = true;
             clip.scrollToPoint(NSPoint::new(0.0, target_y));
@@ -301,9 +304,12 @@ struct Fonts {
 
 impl Fonts {
     fn new(size: f32, family: FontFamily) -> Self {
-        let regular = crate::measure::system_font(size, FontWeight::REGULAR, family, Figures::Proportional);
-        let bold = crate::measure::system_font(size, FontWeight::BOLD, family, Figures::Proportional);
-        let manager = NSFontManager::sharedFontManager(MainThreadMarker::new().expect("main thread"));
+        let regular =
+            crate::measure::system_font(size, FontWeight::REGULAR, family, Figures::Proportional);
+        let bold =
+            crate::measure::system_font(size, FontWeight::BOLD, family, Figures::Proportional);
+        let manager =
+            NSFontManager::sharedFontManager(MainThreadMarker::new().expect("main thread"));
         let italic_mask = objc2_app_kit::NSFontTraitMask::ItalicFontMask;
         let italic = manager.convertFont_toHaveTrait(&regular, italic_mask);
         let bold_italic = manager.convertFont_toHaveTrait(&bold, italic_mask);
@@ -767,7 +773,9 @@ impl CellView {
         let view: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO] };
         view.setWantsLayer(true);
         // Redraw only what `setNeedsDisplayInRect:` names.
-        view.setLayerContentsRedrawPolicy(objc2_app_kit::NSViewLayerContentsRedrawPolicy::OnSetNeedsDisplay);
+        view.setLayerContentsRedrawPolicy(
+            objc2_app_kit::NSViewLayerContentsRedrawPolicy::OnSetNeedsDisplay,
+        );
         view
     }
 
@@ -806,9 +814,7 @@ impl CellView {
 
     fn fonts_changed(&self) {
         let mut st = self.st();
-        st.fonts = st
-            .metrics
-            .map(|m| Fonts::new(m.font_size, st.family));
+        st.fonts = st.metrics.map(|m| Fonts::new(m.font_size, st.family));
         drop(st);
         self.setNeedsDisplay(true);
     }
@@ -818,7 +824,9 @@ impl CellView {
     fn background_changed(&self) {
         let paint = self.st().grid.viewport.paints.get(&PAINT_DEFAULT).copied();
         let Some(paint) = paint else { return };
-        let Some(background) = paint.background else { return };
+        let Some(background) = paint.background else {
+            return;
+        };
         if let Some(scroll) = self.enclosingScrollView() {
             scroll.setBackgroundColor(&ns_color(background));
         }
@@ -967,7 +975,9 @@ impl CellView {
         if by_code {
             return;
         }
-        let (Some(h), Some(first)) = (h, first) else { return };
+        let (Some(h), Some(first)) = (h, first) else {
+            return;
+        };
         if h <= 0.0 {
             return;
         }
@@ -998,7 +1008,10 @@ impl CellView {
             1 => PointerButton::Secondary,
             _ => PointerButton::Middle,
         };
-        let held = matches!(phase, PointerPhase::Down | PointerPhase::Move | PointerPhase::Up);
+        let held = matches!(
+            phase,
+            PointerPhase::Down | PointerPhase::Move | PointerPhase::Up
+        );
         let click_count = u32::try_from(event.clickCount()).unwrap_or(1).max(1);
         let pointer = PointerEvent::new(self.id(), phase, point.x as f32, point.y as f32)
             .button(held.then_some(button))
@@ -1037,8 +1050,12 @@ impl CellView {
             // A Control combination the layout gives text for (rare) is
             // text; one it gives a control character or nothing for is a
             // key for the program.
-            let text = event.characters().map(|s| s.to_string()).unwrap_or_default();
-            return !text.is_empty() && !text.chars().any(|c| c.is_control() || is_function_char(c));
+            let text = event
+                .characters()
+                .map(|s| s.to_string())
+                .unwrap_or_default();
+            return !text.is_empty()
+                && !text.chars().any(|c| c.is_control() || is_function_char(c));
         }
         true
     }
@@ -1189,9 +1206,8 @@ impl CellView {
         });
         // SAFETY: a repeating timer on the main run loop; the block holds
         // the view weakly, and the timer is invalidated when it stops.
-        let timer = unsafe {
-            NSTimer::scheduledTimerWithTimeInterval_repeats_block(period, true, &block)
-        };
+        let timer =
+            unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(period, true, &block) };
         self.st().blink_timer = Some(timer);
     }
 
@@ -1227,7 +1243,9 @@ impl CellView {
             drop(st);
             return;
         };
-        let Some(fonts) = st.fonts.as_ref() else { return };
+        let Some(fonts) = st.fonts.as_ref() else {
+            return;
+        };
         let v = &st.grid.viewport;
         let (w, h) = (f64::from(m.width), f64::from(m.height));
         let scale = self.window().map_or(1.0, |w| w.backingScaleFactor()) as f32;
@@ -1249,10 +1267,23 @@ impl CellView {
         }
         let first_row = (dirty.origin.y / h).floor().max(0.0) as u16;
         let end_row = (((dirty.origin.y + dirty.size.height) / h).ceil() as u16).min(v.size.1);
-        let selection = if focused { PAINT_SELECTION } else { PAINT_SELECTION_UNFOCUSED };
+        let selection = if focused {
+            PAINT_SELECTION
+        } else {
+            PAINT_SELECTION_UNFOCUSED
+        };
         let blink_on = st.blink_on || STEADY.with(Cell::get);
-        // Flip text upright in the flipped context.
-        CGContext::set_text_matrix(ctx, CGAffineTransform { a: 1.0, b: 0.0, c: 0.0, d: -1.0, tx: 0.0, ty: 0.0 });
+        CGContext::set_text_matrix(
+            ctx,
+            CGAffineTransform {
+                a: 1.0,
+                b: 0.0,
+                c: 0.0,
+                d: 1.0,
+                tx: 0.0,
+                ty: 0.0,
+            },
+        );
         let mut drawn_rows = Vec::new();
         for row in first_row..end_row {
             let y = f64::from(row) * h;
@@ -1292,7 +1323,9 @@ impl CellView {
                     _ => continue,
                 };
                 let (colour_paint, style_paint) = look(col, cell.paint());
-                let Some(paint) = v.paints.get(&style_paint) else { continue };
+                let Some(paint) = v.paints.get(&style_paint) else {
+                    continue;
+                };
                 let fg = &colors[&colour_paint].0;
                 let cell_rect = rect(f64::from(col) * w, y, w * f64::from(span), h);
                 draw_text(ctx, fonts.face(paint), fg, text, cell_rect, &m, scale);
@@ -1320,7 +1353,9 @@ impl CellView {
                                 &cells[c.column as usize]
                             {
                                 let style = v.paints.get(paint).copied().unwrap_or(CellPaint::new(
-                                    aluminium_core::protocol::ColorValue::Rgba(aluminium_core::protocol::Rgba::rgb(0, 0, 0)),
+                                    aluminium_core::protocol::ColorValue::Rgba(
+                                        aluminium_core::protocol::Rgba::rgb(0, 0, 0),
+                                    ),
                                 ));
                                 draw_text(ctx, fonts.face(&style), &fg, text, r, &m, scale);
                             }
@@ -1333,7 +1368,10 @@ impl CellView {
                         _ => {
                             let line = (2.0 * px).max(1.0_f64.min(h / 8.0));
                             CGContext::set_fill_color_with_color(ctx, Some(&bg.CGColor()));
-                            CGContext::fill_rect(ctx, rect(r.origin.x, r.origin.y + h - line, r.size.width, line));
+                            CGContext::fill_rect(
+                                ctx,
+                                rect(r.origin.x, r.origin.y + h - line, r.size.width, line),
+                            );
                         }
                     }
                 }
@@ -1343,7 +1381,12 @@ impl CellView {
         // Marked text, at the cursor, underlined, over the cells.
         if let (Some((text, _)), Some(c)) = (&st.marked, v.cursor) {
             let cells: u16 = text.chars().map(char_cells).sum();
-            let r = rect(f64::from(c.column) * w, f64::from(c.row) * h, w * f64::from(cells.max(1)), h);
+            let r = rect(
+                f64::from(c.column) * w,
+                f64::from(c.row) * h,
+                w * f64::from(cells.max(1)),
+                h,
+            );
             CGContext::set_fill_color_with_color(ctx, Some(&default_bg.CGColor()));
             CGContext::fill_rect(ctx, r);
             let fg = colors
@@ -1404,7 +1447,9 @@ impl CellView {
         let column = text
             .text
             .text_line(point.line)
-            .map_or(point.character as u16, |l| l.column_of(point.character as usize));
+            .map_or(point.character as u16, |l| {
+                l.column_of(point.character as usize)
+            });
         Some(rect(
             f64::from(column) * f64::from(m.width),
             row as f64 * f64::from(m.height),
@@ -1597,7 +1642,13 @@ fn draw_text(
 
 /// Draw `glyph` at the cell's origin and baseline; centred, and scaled down
 /// to fit if it is wider than the cell.
-fn draw_glyph(ctx: Option<&CGContext>, font: &CTFont, mut glyph: CGGlyph, cell: NSRect, m: &CellMetrics) {
+fn draw_glyph(
+    ctx: Option<&CGContext>,
+    font: &CTFont,
+    mut glyph: CGGlyph,
+    cell: NSRect,
+    m: &CellMetrics,
+) {
     let mut advance = objc2_core_foundation::CGSize::new(0.0, 0.0);
     // SAFETY: one glyph, one advance.
     unsafe {
@@ -1615,31 +1666,59 @@ fn draw_glyph(ctx: Option<&CGContext>, font: &CTFont, mut glyph: CGGlyph, cell: 
         // A glyph narrower than its cells (a wide character, or a
         // fallback) is centred in them.
         let x = cell.origin.x + ((width - advance.width) / 2.0).max(0.0);
-        let mut position = CGPoint::new(x, baseline);
+        // Glyph positions are in text space: flip the space upright at
+        // the baseline and draw at its origin.
+        CGContext::save_g_state(ctx);
+        CGContext::translate_ctm(ctx, x, baseline);
+        CGContext::scale_ctm(ctx, 1.0, -1.0);
+        let mut position = CGPoint::new(0.0, 0.0);
         // SAFETY: one glyph, one position.
-        unsafe { font.draw_glyphs(NonNull::from(&mut glyph), NonNull::from(&mut position), 1, ctx.expect("context")) };
+        unsafe {
+            font.draw_glyphs(
+                NonNull::from(&mut glyph),
+                NonNull::from(&mut position),
+                1,
+                ctx.expect("context"),
+            )
+        };
+        CGContext::restore_g_state(ctx);
     } else {
         let factor = width / advance.width;
         CGContext::save_g_state(ctx);
         CGContext::clip_to_rect(ctx, cell);
         CGContext::translate_ctm(ctx, cell.origin.x, baseline);
-        CGContext::scale_ctm(ctx, factor, factor);
+        CGContext::scale_ctm(ctx, factor, -factor);
         let mut position = CGPoint::new(0.0, 0.0);
         // SAFETY: as above.
-        unsafe { font.draw_glyphs(NonNull::from(&mut glyph), NonNull::from(&mut position), 1, ctx.expect("context")) };
+        unsafe {
+            font.draw_glyphs(
+                NonNull::from(&mut glyph),
+                NonNull::from(&mut position),
+                1,
+                ctx.expect("context"),
+            )
+        };
         CGContext::restore_g_state(ctx);
     }
 }
 
 /// Draw `text` as one attributed string in `cell`, clipped to it (a
 /// cluster, or marked text when `underline`).
-fn draw_string(font: &NSFont, color: &NSColor, text: &str, cell: NSRect, m: &CellMetrics, underline: bool) {
+fn draw_string(
+    font: &NSFont,
+    color: &NSColor,
+    text: &str,
+    cell: NSRect,
+    m: &CellMetrics,
+    underline: bool,
+) {
     let font_obj: &AnyObject = font;
     let color_obj: &AnyObject = color;
     let underline_value = NSNumber::new_isize(1);
     let underline_obj: &AnyObject = &underline_value;
     // SAFETY: immutable AppKit attribute names.
-    let mut keys: Vec<&NSAttributedStringKey> = unsafe { vec![NSFontAttributeName, NSForegroundColorAttributeName] };
+    let mut keys: Vec<&NSAttributedStringKey> =
+        unsafe { vec![NSFontAttributeName, NSForegroundColorAttributeName] };
     let mut values: Vec<&AnyObject> = vec![font_obj, color_obj];
     if underline {
         // SAFETY: as above.
@@ -1649,20 +1728,33 @@ fn draw_string(font: &NSFont, color: &NSColor, text: &str, cell: NSRect, m: &Cel
     let attributes = NSDictionary::from_slices(&keys, &values);
     // SAFETY: the attributes are fonts, colours and a number, as their
     // keys require.
-    let string = unsafe { NSAttributedString::new_with_attributes(&NSString::from_str(text), &attributes) };
+    let string =
+        unsafe { NSAttributedString::new_with_attributes(&NSString::from_str(text), &attributes) };
     let ascent = font.ascender();
-    let Some(context) = NSGraphicsContext::currentContext() else { return };
+    let Some(context) = NSGraphicsContext::currentContext() else {
+        return;
+    };
     context.saveGraphicsState();
     objc2_app_kit::NSBezierPath::clipRect(cell);
     // `drawAtPoint:` places the line's top (flipped) at the point; the
     // baseline goes on the cell's.
-    let point = NSPoint::new(cell.origin.x, cell.origin.y + f64::from(m.baseline) - ascent);
+    let point = NSPoint::new(
+        cell.origin.x,
+        cell.origin.y + f64::from(m.baseline) - ascent,
+    );
     string.drawAtPoint(point);
     context.restoreGraphicsState();
 }
 
 /// Underline and strikethrough across `cell`.
-fn draw_lines(ctx: Option<&CGContext>, color: &NSColor, paint: &CellPaint, cell: NSRect, m: &CellMetrics, scale: f32) {
+fn draw_lines(
+    ctx: Option<&CGContext>,
+    color: &NSColor,
+    paint: &CellPaint,
+    cell: NSRect,
+    m: &CellMetrics,
+    scale: f32,
+) {
     if paint.underline == Underline::None && !paint.strikethrough {
         return;
     }
@@ -1676,7 +1768,10 @@ fn draw_lines(ctx: Option<&CGContext>, color: &NSColor, paint: &CellPaint, cell:
         Underline::None => {}
         Underline::Double => {
             CGContext::fill_rect(ctx, rect(cell.origin.x, under, cell.size.width, thick));
-            CGContext::fill_rect(ctx, rect(cell.origin.x, under + 2.0 * thick, cell.size.width, thick));
+            CGContext::fill_rect(
+                ctx,
+                rect(cell.origin.x, under + 2.0 * thick, cell.size.width, thick),
+            );
         }
         Underline::Curly => {
             CGContext::save_g_state(ctx);
@@ -1700,28 +1795,65 @@ fn draw_lines(ctx: Option<&CGContext>, color: &NSColor, paint: &CellPaint, cell:
         _ => CGContext::fill_rect(ctx, rect(cell.origin.x, under, cell.size.width, thick)),
     }
     if paint.strikethrough {
-        let middle = ((cell.origin.y + f64::from(m.baseline) - f64::from(m.font_size) * 0.3) / px).round() * px;
+        let middle = ((cell.origin.y + f64::from(m.baseline) - f64::from(m.font_size) * 0.3) / px)
+            .round()
+            * px;
         CGContext::fill_rect(ctx, rect(cell.origin.x, middle, cell.size.width, thick));
     }
 }
 
 /// A box drawing or block character, from the core's geometry.
-fn draw_box(ctx: Option<&CGContext>, color: &NSColor, c: char, cell: NSRect, m: &CellMetrics, scale: f32) {
+fn draw_box(
+    ctx: Option<&CGContext>,
+    color: &NSColor,
+    c: char,
+    cell: NSRect,
+    m: &CellMetrics,
+    scale: f32,
+) {
     let parts = box_glyph(c, BoxCell::new(m.width, m.height, scale));
     let cg = color.CGColor();
     CGContext::save_g_state(ctx);
-    CGContext::clip_to_rect(ctx, rect(cell.origin.x, cell.origin.y, f64::from(m.width), f64::from(m.height)));
+    CGContext::clip_to_rect(
+        ctx,
+        rect(
+            cell.origin.x,
+            cell.origin.y,
+            f64::from(m.width),
+            f64::from(m.height),
+        ),
+    );
     CGContext::set_fill_color_with_color(ctx, Some(&cg));
     CGContext::set_stroke_color_with_color(ctx, Some(&cg));
     let (ox, oy) = (cell.origin.x, cell.origin.y);
     for part in parts {
         match part {
-            BoxPart::Rect { x, y, width, height, alpha } => {
+            BoxPart::Rect {
+                x,
+                y,
+                width,
+                height,
+                alpha,
+            } => {
                 CGContext::set_alpha(ctx, CGFloat::from(alpha));
-                CGContext::fill_rect(ctx, rect(ox + f64::from(x), oy + f64::from(y), f64::from(width), f64::from(height)));
+                CGContext::fill_rect(
+                    ctx,
+                    rect(
+                        ox + f64::from(x),
+                        oy + f64::from(y),
+                        f64::from(width),
+                        f64::from(height),
+                    ),
+                );
                 CGContext::set_alpha(ctx, 1.0);
             }
-            BoxPart::Arc { cx, cy, radius, quarter, width } => {
+            BoxPart::Arc {
+                cx,
+                cy,
+                radius,
+                quarter,
+                width,
+            } => {
                 CGContext::set_line_width(ctx, f64::from(width));
                 CGContext::set_line_cap(ctx, CGLineCap::Butt);
                 CGContext::begin_path(ctx);
@@ -1733,10 +1865,24 @@ fn draw_box(ctx: Option<&CGContext>, color: &NSColor, c: char, cell: NSRect, m: 
                     Quarter::BottomRight => (0.0, FRAC_PI_2),
                     Quarter::BottomLeft => (FRAC_PI_2, PI),
                 };
-                CGContext::add_arc(ctx, ox + f64::from(cx), oy + f64::from(cy), f64::from(radius), start, end, 0);
+                CGContext::add_arc(
+                    ctx,
+                    ox + f64::from(cx),
+                    oy + f64::from(cy),
+                    f64::from(radius),
+                    start,
+                    end,
+                    0,
+                );
                 CGContext::stroke_path(ctx);
             }
-            BoxPart::Diagonal { x0, y0, x1, y1, width } => {
+            BoxPart::Diagonal {
+                x0,
+                y0,
+                x1,
+                y1,
+                width,
+            } => {
                 CGContext::set_line_width(ctx, f64::from(width));
                 CGContext::set_line_cap(ctx, CGLineCap::Butt);
                 CGContext::begin_path(ctx);
@@ -1845,7 +1991,10 @@ impl A11yText {
 
     /// The index of the line holding UTF-16 offset `offset`.
     fn line_for(&self, offset: usize) -> usize {
-        match self.starts.binary_search_by(|(_, start)| start.cmp(&offset)) {
+        match self
+            .starts
+            .binary_search_by(|(_, start)| start.cmp(&offset))
+        {
             Ok(i) => i,
             Err(i) => i.saturating_sub(1),
         }
@@ -1905,7 +2054,9 @@ impl A11yText {
 
     fn caret_line(&self) -> Option<usize> {
         let caret = self.text.caret?;
-        self.starts.binary_search_by(|(n, _)| n.cmp(&caret.line)).ok()
+        self.starts
+            .binary_search_by(|(n, _)| n.cmp(&caret.line))
+            .ok()
     }
 
     fn selected_range(&self) -> NSRange {
@@ -1947,18 +2098,27 @@ impl Shared {
                 let grid = {
                     let st = self.state.borrow();
                     match st.widgets.get(id).map(|e| &e.widget) {
-                        Some(NativeWidget::CellGrid(grid)) => {
-                            Some((grid.view.clone(), grid.scroll.clone(), grid.document.clone()))
-                        }
+                        Some(NativeWidget::CellGrid(grid)) => Some((
+                            grid.view.clone(),
+                            grid.scroll.clone(),
+                            grid.document.clone(),
+                        )),
                         _ => None,
                     }
                 };
                 let Some((view, scroll, document)) = grid else {
-                    super::violation(format_args!("UpdateCells for {id}, which is not a cell grid"));
+                    super::violation(format_args!(
+                        "UpdateCells for {id}, which is not a cell grid"
+                    ));
                     return true;
                 };
                 if view.receive(patch) {
-                    CellGrid { scroll, document, view: view.clone() }.layout();
+                    CellGrid {
+                        scroll,
+                        document,
+                        view: view.clone(),
+                    }
+                    .layout();
                     view.update_blink();
                 }
                 true
@@ -1966,7 +2126,9 @@ impl Shared {
             Mutation::PasteCells { id } => {
                 match self.cell_view(*id) {
                     Some(view) => view.paste_requested(),
-                    None => super::violation(format_args!("PasteCells for {id}, which is not a cell grid")),
+                    None => super::violation(format_args!(
+                        "PasteCells for {id}, which is not a cell grid"
+                    )),
                 }
                 true
             }
@@ -2055,10 +2217,32 @@ impl super::driver::MacosTestDriver {
             .ok_or_else(|| format!("{id} is not a native cell grid"))
     }
 
+    /// Type `text` into cell grid `id` as a text field is typed into by
+    /// the driver (`NativeAction::SetText`): focus it, and the text system
+    /// inserts the whole text at once (`insertText:replacementRange:`), so
+    /// the program hears it as one `CellInput::Text`, as in the reference.
+    /// [`type_cells_by_keys`](Self::type_cells_by_keys) presses keys.
+    pub fn type_cells(&mut self, id: WidgetId, text: &str) -> Result<(), String> {
+        let view = self.cell_view_of(id)?;
+        if !self.focus_cell_view(&view) {
+            return Err(format!("cell grid {id} cannot take focus"));
+        }
+        if !view.st().input {
+            return Ok(());
+        }
+        let text = NSString::from_str(text);
+        // SAFETY: the view implements NSTextInputClient.
+        unsafe {
+            let _: () =
+                msg_send![&*view, insertText: &*text, replacementRange: NSRange::new(NOT_FOUND, 0)];
+        }
+        Ok(())
+    }
+
     /// Type `text` into cell grid `id` as the user does: one key press per
     /// character, through the window's event dispatch and the text system
     /// (`interpretKeyEvents:`). Focuses the grid first.
-    pub fn type_cells(&mut self, id: WidgetId, text: &str) -> Result<(), String> {
+    pub fn type_cells_by_keys(&mut self, id: WidgetId, text: &str) -> Result<(), String> {
         let view = self.cell_view_of(id)?;
         let window = view.window().ok_or("the grid is in no window")?;
         if !self.focus_cell_view(&view) {
@@ -2094,7 +2278,9 @@ impl super::driver::MacosTestDriver {
             return Err(format!("cell grid {id} cannot take focus"));
         }
         if !view.st().input {
-            return Err(format!("cell grid {id} is read-only: it takes no composition"));
+            return Err(format!(
+                "cell grid {id} is read-only: it takes no composition"
+            ));
         }
         let marked = NSString::from_str(text);
         // SAFETY: the view implements NSTextInputClient; an NSString is a
@@ -2120,7 +2306,8 @@ impl super::driver::MacosTestDriver {
         let text = NSString::from_str(text);
         // SAFETY: as in `compose_cells`.
         unsafe {
-            let _: () = msg_send![&*view, insertText: &*text, replacementRange: NSRange::new(NOT_FOUND, 0)];
+            let _: () =
+                msg_send![&*view, insertText: &*text, replacementRange: NSRange::new(NOT_FOUND, 0)];
         }
         Ok(())
     }
@@ -2153,16 +2340,23 @@ impl super::driver::MacosTestDriver {
         let scroll = view.enclosingScrollView().ok_or("no scroll view")?;
         let window = view.window().ok_or("the grid is in no window")?;
         let centre = scroll.convertPoint_toView(
-            NSPoint::new(scroll.bounds().size.width / 2.0, scroll.bounds().size.height / 2.0),
+            NSPoint::new(
+                scroll.bounds().size.width / 2.0,
+                scroll.bounds().size.height / 2.0,
+            ),
             None,
         );
         let steps = (points.abs() / 40.0).ceil().max(1.0) as usize;
         let per = points / steps as f64;
         for _ in 0..steps {
             wheel_at(&window, centre, -per)?;
-            aluminium_core::inspect::BackendTestDriver::pump(self, std::time::Duration::from_millis(20));
+            aluminium_core::inspect::BackendTestDriver::pump(
+                self,
+                std::time::Duration::from_millis(20),
+            );
         }
-        view.scrolled_line().ok_or_else(|| "the grid has no layout".into())
+        view.scrolled_line()
+            .ok_or_else(|| "the grid has no layout".into())
     }
 
     /// The line at the top edge of cell grid `id`'s view.
@@ -2229,12 +2423,20 @@ fn wheel_at(window: &NSWindow, at: NSPoint, pixels: f64) -> Result<(), String> {
 /// character where it has one, and `c` as the event's characters, which
 /// the text system reads.
 fn char_event(window: &NSWindow, c: char) -> Option<Retained<NSEvent>> {
-    let key = if c == ' ' { Key::Space } else { Key::Character(c.to_lowercase().next().unwrap_or(c)) };
+    let key = if c == ' ' {
+        Key::Space
+    } else {
+        Key::Character(c.to_lowercase().next().unwrap_or(c))
+    };
     let shift = c.is_uppercase() || "~!@#$%^&*()_+{}|:\"<>?".contains(c);
     let base = super::keyboard::key_event(
         window,
         key,
-        if shift { Modifiers::SHIFT } else { Modifiers::NONE },
+        if shift {
+            Modifiers::SHIFT
+        } else {
+            Modifiers::NONE
+        },
     )?;
     let text = NSString::from_str(&c.to_string());
     NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
