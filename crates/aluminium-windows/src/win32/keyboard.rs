@@ -218,6 +218,14 @@ pub(super) fn before_dispatch(shared: &Rc<Shared>, root: HWND, msg: &MSG) -> Key
             }
             KeyRoute::Consumed
         }
+        // A drawn table (`table/input.rs`): its keys, then the rest.
+        Some((id, WidgetKind::Table, _, _)) => {
+            if super::table::input::key(shared, id, key, modifiers) {
+                KeyRoute::Consumed
+            } else {
+                buttons_or_normal(shared, root, key, modifiers)
+            }
+        }
         Some((_, kind, _, _)) => match focused_key(kind, key, modifiers) {
             FocusedKey::Consumed => KeyRoute::Normal,
             FocusedKey::ThenContinue => KeyRoute::ThenButtons(key, modifiers, modal_before),

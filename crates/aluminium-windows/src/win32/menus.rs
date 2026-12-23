@@ -134,7 +134,7 @@ pub(super) struct MenuState {
     /// The context menu waiting for the loop.
     pending: Option<PendingContext>,
     /// The keyboard is asking for a context menu ([`on_context_request`]).
-    by_keyboard: bool,
+    pub(super) by_keyboard: bool,
     /// The native context menu on screen.
     showing: Option<ShowingContext>,
     /// What the platform adds of its own: with `None`, Ctrl-Q and Ctrl-W

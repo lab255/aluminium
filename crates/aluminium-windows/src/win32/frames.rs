@@ -28,6 +28,10 @@ impl NativeGeometry for Win32Geometry {
     /// to logical points (`y` down, as the core's).
     fn scroll_offset(&self, scroll: WidgetId) -> Option<(f32, f32)> {
         let shared = self.0.upgrade()?;
+        // A table's rows (W6-F), less its header.
+        if let Some(offset) = super::table::geometry_offset(&shared, scroll) {
+            return Some(offset);
+        }
         let st = shared.state.try_borrow().ok()?;
         let w = st.widgets.get(&scroll.0)?;
         let offset_px = w.scroll.as_ref()?.offset_px;
@@ -111,6 +115,7 @@ pub(super) fn flush_frames(shared: &Rc<Shared>) {
                 // Frames inside a scroll are relative to the (unscrolled)
                 // content origin; subtract the parent's current offset. A
                 // window's content starts below its command bar.
+                let mut x_px = 0;
                 let (parent, scroll_offset_px) = match w.parent {
                     NativeParent::Window(win) => (
                         st.windows.get(&win.0)?.hwnd,
@@ -120,6 +125,14 @@ pub(super) fn flush_frames(shared: &Rc<Shared>) {
                     NativeParent::ScrollContent(s) => {
                         let p = st.widgets.get(&s.0)?;
                         (p.hwnd, p.scroll.as_ref().map_or(0, |sc| sc.offset_px))
+                    }
+                    // A hosted cell: relative to its cell's place in the
+                    // table's body, outside the body's clip while its row
+                    // is out of view (`table::host_origin`).
+                    NativeParent::TableCell(cell) => {
+                        let (body, x, y) = super::table::host_origin(shared, cell, dpi)?;
+                        x_px = x;
+                        (body, -y)
                     }
                     other => {
                         aluminium_core::unhandled!("win32", "NativeParent", &other);
@@ -144,7 +157,7 @@ pub(super) fn flush_frames(shared: &Rc<Shared>) {
                     was: w.backdrop.then(|| rect_in_parent(w.hwnd, parent)).flatten(),
                     parent,
                     rect: (
-                        to_px(frame.x, dpi),
+                        to_px(frame.x, dpi) + x_px,
                         y - scroll_offset_px,
                         to_px(frame.width, dpi),
                         height,

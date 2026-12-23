@@ -56,9 +56,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_CONTEXTMENU, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC,
     WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENABLE, WM_ENTERIDLE, WM_ENTERMENULOOP, WM_ENTERSIZEMOVE,
     WM_ERASEBKGND, WM_EXITMENULOOP, WM_GETMINMAXINFO, WM_GETOBJECT, WM_HSCROLL, WM_KILLFOCUS,
-    WM_MENUSELECT, WM_MOUSEWHEEL, WM_MOVE, WM_NCCREATE, WM_NCDESTROY, WM_NOTIFY, WM_NULL, WM_PAINT,
-    WM_PRINTCLIENT, WM_SETCURSOR, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOMMAND, WM_TIMER,
-    WM_UPDATEUISTATE, WM_VSCROLL,
+    WM_MENUSELECT, WM_MOUSEHWHEEL, WM_MOUSEWHEEL, WM_MOVE, WM_NCCREATE, WM_NCDESTROY, WM_NOTIFY,
+    WM_NULL, WM_PAINT, WM_PRINTCLIENT, WM_SETCURSOR, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE,
+    WM_SYSCOMMAND, WM_TIMER, WM_UPDATEUISTATE, WM_VSCROLL,
 };
 
 // ---------------------------------------------------------------------------
@@ -985,6 +985,13 @@ pub(super) fn handle_top_level(
         WM_GETMINMAXINFO => on_minmax(shared, hwnd, lparam),
         WM_DPICHANGED => on_dpi_changed(shared, hwnd, wparam, lparam),
         WM_MOUSEWHEEL => on_top_level_wheel(shared, wparam, lparam),
+        // Sideways: only a table scrolls that way.
+        WM_MOUSEHWHEEL => super::table::input::wheel_at(
+            shared,
+            (signed_x(lparam), signed_y(lparam)),
+            wparam,
+            true,
+        ),
         WM_TIMER => {
             let id = wparam.0 as u64;
             if !shared.timers_held.get() && shared.state.borrow().timers.contains_key(&id) {
@@ -1244,6 +1251,9 @@ pub(super) fn control_message(
                 }
                 (id, w.min, w.max, w.value, w.slider_step)
             };
+            // A slider in a table's cell holds its row while dragged: a
+            // native interaction the core cannot see (W6-F, `RowHeld`).
+            super::table::slider_scrolled(shared, id, loword_w(wparam) as u16);
             if !usable(control) {
                 update_trackbar_pos(shared, id);
                 return Some(LRESULT(0));
@@ -1539,6 +1549,11 @@ pub(super) fn on_top_level_wheel(
     // simply fails the id lookup below.
     let root = unsafe { GetAncestor(WindowFromPoint(POINT { x: px, y: py }), GA_ROOT) };
     let window = shared.state.borrow().window_ids.get(&key(root)).copied()?;
+    // A table under the cursor scrolls its own rows (`table/input.rs`): it
+    // is inside any scroll view that holds it.
+    if let Some(done) = super::table::input::wheel_at(shared, (px, py), wparam, false) {
+        return Some(done);
+    }
     let scrolls: Vec<(u64, HWND)> = {
         let st = shared.state.borrow();
         st.widgets
