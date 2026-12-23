@@ -14,6 +14,10 @@ use slotmap::{new_key_type, SlotMap};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+/// Told a widget's frame and its window's scale whenever a layout places it
+/// (`Tree::frame_observers`).
+pub(crate) type FrameObserver = Rc<dyn Fn(Rect, f32)>;
+
 new_key_type! {
     pub(crate) struct LKey;
 }
@@ -218,6 +222,10 @@ pub(crate) struct Tree {
     /// composition, or suppressed as an echo of what the input already has.
     pub wanted_text: HashMap<WidgetId, String>,
     pub frames: HashMap<WidgetId, Rect>,
+    /// Told each widget's frame and its window's scale whenever a layout
+    /// places it (W6-D: a cell grid counts the cells that fit). Called
+    /// with the tree borrowed: an observer only records or posts.
+    pub frame_observers: HashMap<WidgetId, FrameObserver>,
     pub scroll_content: HashMap<WidgetId, Size>,
     /// The `Hidden` value last sent for each widget (absent means visible).
     pub hidden_applied: HashMap<WidgetId, bool>,
@@ -231,6 +239,12 @@ pub(crate) struct Tree {
     pub pending_focus: Vec<WidgetId>,
     /// The widget with keyboard focus, as last reported by the backend.
     pub focused: Option<WidgetId>,
+    /// How many commands that can move the keyboard focus the core has
+    /// sent or made: widget and window focus, toolbar focus, alerts, file
+    /// dialogs, context menus, new windows (counted in `finish`) and
+    /// overlays (popovers, modal overlays: counted as they mount). A cell
+    /// grid handing its focus on checks that none went out meanwhile.
+    pub focus_moves: u64,
     /// Composite nodes attached to a window since the runtime last looked
     /// (it expands them).
     pub attached_composites: Vec<NodeId>,
@@ -262,6 +276,7 @@ pub(crate) fn native_kind(kind: ElementKind) -> Option<WidgetKind> {
         ElementKind::SplitView => Some(WidgetKind::SplitView),
         ElementKind::WebView => Some(WidgetKind::WebView),
         ElementKind::LogView => Some(WidgetKind::LogView),
+        ElementKind::CellGrid => Some(WidgetKind::CellGrid),
         ElementKind::Table => Some(WidgetKind::Table),
         ElementKind::Column | ElementKind::Row | ElementKind::Spacer => None,
     }
@@ -566,12 +581,14 @@ impl Tree {
             composition: HashMap::new(),
             wanted_text: HashMap::new(),
             frames: HashMap::new(),
+            frame_observers: HashMap::new(),
             scroll_content: HashMap::new(),
             hidden_applied: HashMap::new(),
             text_policies: HashMap::new(),
             layout_memo: slotmap::SecondaryMap::new(),
             pending_focus: Vec::new(),
             focused: None,
+            focus_moves: 0,
             attached_composites: Vec::new(),
             fonts_seen: crate::fonts::generation(),
         }
@@ -1922,6 +1939,7 @@ impl Tree {
                 self.mutations.push(Mutation::Focus { id });
             }
         }
+        self.focus_moves += self.mutations.iter().filter(|m| moves_focus(m)).count() as u64;
         self.pending_creates.clear();
         let caps = self.capabilities;
         let never_activated = self.never_activated;
@@ -2210,4 +2228,21 @@ fn settled_frames_only(mutations: &mut Vec<Mutation>) {
         i += 1;
         keep
     });
+}
+
+/// Whether `mutation` can move the keyboard focus: widget and window
+/// focus, toolbar focus, an alert, a file dialog, a context menu or a new
+/// window. See [`Tree::focus_moves`].
+pub(crate) fn moves_focus(mutation: &Mutation) -> bool {
+    matches!(
+        mutation,
+        Mutation::Focus { .. }
+            | Mutation::FocusWindow { .. }
+            | Mutation::FocusToolbarItem { .. }
+            | Mutation::ShowAlert { .. }
+            | Mutation::ShowAppAlert { .. }
+            | Mutation::ShowFileDialog { .. }
+            | Mutation::ShowContextMenu { .. }
+            | Mutation::CreateWindow { .. }
+    )
 }

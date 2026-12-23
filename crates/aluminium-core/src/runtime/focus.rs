@@ -257,6 +257,88 @@ impl FocusHandle {
         }
     }
 
+    /// Make `owner` the owner of the widget this handle is bound to, and
+    /// `frame` the observer of its frame (W6-D: a cell grid, from its
+    /// `MountObserver::mounted`). Returns the widget's frame and its
+    /// window's scale if layout placed it already; `None` while unbound or
+    /// with the core busy.
+    pub(crate) fn own_widget(
+        &self,
+        owner: Rc<dyn super::WidgetOwner>,
+        frame: Rc<dyn Fn(crate::protocol::Rect, f32)>,
+    ) -> Option<Option<(crate::protocol::Rect, f32)>> {
+        let target = self.slot.target.borrow().clone();
+        let (id, core) = target.and_then(|(id, core)| Some((id, core.upgrade()?)))?;
+        let mut inner = core.try_borrow_mut().ok()?;
+        let replaced = inner.owners.own(id, Some(owner));
+        inner.tree.frame_observers.insert(id, frame);
+        let placed = inner.tree.frames.get(&id).copied().and_then(|rect| {
+            let node = inner.tree.node_of(id)?;
+            let window = inner.tree.window_of(node)?;
+            Some((rect, inner.tree.window(window)?.scale))
+        });
+        drop(inner);
+        // An owner's captures are dropped with the core released.
+        drop(replaced);
+        Some(placed)
+    }
+
+    /// The widget Tab (`forward`) or Shift-Tab moves the focus to from the
+    /// bound one: the next (or previous) focusable, enabled and shown widget
+    /// of its window in document order, which is the native Tab order
+    /// (wrapping round). `None` while unbound, with the core busy, or with
+    /// nothing else to focus.
+    pub(crate) fn neighbour(&self, forward: bool) -> Option<WidgetId> {
+        use crate::tree::store::{LKey, Tree};
+        use crate::view::ElementKind as K;
+        fn collect(tree: &Tree, key: LKey, out: &mut Vec<WidgetId>) {
+            let node = &tree.nodes[key];
+            if node.hidden {
+                return;
+            }
+            let kind_focusable = matches!(
+                node.kind,
+                K::Button
+                    | K::TextInput
+                    | K::SecureInput
+                    | K::TextArea
+                    | K::Checkbox
+                    | K::Switch
+                    | K::Slider
+                    | K::Select
+                    | K::RadioGroup
+                    | K::NumberInput
+                    | K::CellGrid
+            );
+            let focusable = node.explicit_focusable.unwrap_or(kind_focusable)
+                || node
+                    .applied_props
+                    .contains(&crate::protocol::Prop::Focusable(true));
+            let disabled = node
+                .applied_props
+                .contains(&crate::protocol::Prop::Enabled(false));
+            if let (true, false, Some(widget)) = (focusable, disabled, node.widget) {
+                out.push(widget);
+            }
+            for child in &node.children {
+                collect(tree, *child, out);
+            }
+        }
+        let target = self.slot.target.borrow().clone();
+        let (id, core) = target.and_then(|(id, core)| Some((id, core.upgrade()?)))?;
+        let inner = core.try_borrow().ok()?;
+        let tree = &inner.tree;
+        let window = tree.window_of(tree.node_of(id)?)?;
+        let mut order = Vec::new();
+        collect(tree, tree.window(window)?.root, &mut order);
+        if !forward {
+            order.reverse();
+        }
+        let at = order.iter().position(|w| *w == id)?;
+        let next = order[(at + 1) % order.len()];
+        (next != id).then_some(next)
+    }
+
     /// The widget this handle is bound to, if it is mounted.
     pub fn widget(&self) -> Option<WidgetId> {
         self.slot.target.borrow().as_ref().map(|(id, _)| *id)
@@ -287,6 +369,66 @@ impl FocusHandle {
         drop(self.take_carried());
     }
 
+    /// Where the focus stands, for a cell grid handing its focus to
+    /// another view of the same grid (W6-D): the bound widget, its window
+    /// and how many commands that can move the focus the core has sent. `None` when unbound,
+    /// or the core is busy.
+    pub(crate) fn focus_mark(&self) -> Option<FocusMark> {
+        let target = self.slot.target.borrow();
+        let (widget, core) = target.as_ref()?;
+        let strong = core.upgrade()?;
+        let inner = strong.try_borrow().ok()?;
+        Some(FocusMark {
+            widget: *widget,
+            window: inner.window_of_widget(*widget)?,
+            moves: inner.tree.focus_moves,
+            core: core.clone(),
+        })
+    }
+
+    /// Focus the bound widget if, since `mark`, nothing else asked for or
+    /// took the focus: the widget is in `mark`'s window of the same core,
+    /// the core sent nothing that can move the focus, the focus is on
+    /// nothing (or still on the widget `mark` was taken from, now gone),
+    /// and the window is not behind an alert, file dialog, context menu
+    /// or modal surface. Never moves the focus to another window. Whether
+    /// it asked.
+    pub(crate) fn focus_after(&self, mark: &FocusMark) -> bool {
+        let Some((widget, core)) = self.slot.target.borrow().clone() else {
+            return false;
+        };
+        let Some(strong) = core.upgrade() else {
+            return false;
+        };
+        let Some(marked) = mark.core.upgrade() else {
+            return false;
+        };
+        if !Rc::ptr_eq(&strong, &marked) {
+            return false;
+        }
+        let free = {
+            let Ok(inner) = strong.try_borrow() else {
+                return false;
+            };
+            let unfocused = match inner.tree.focused {
+                None => true,
+                Some(f) => f == mark.widget || inner.window_of_widget(f).is_none(),
+            };
+            // Sent since the mark, or still queued in this batch (the
+            // check may run before the batch it was marked in is sent).
+            inner.tree.focus_moves == mark.moves
+                && !inner.tree.mutations.iter().any(crate::tree::moves_focus)
+                && inner.tree.pending_focus.is_empty()
+                && unfocused
+                && inner.window_of_widget(widget) == Some(mark.window)
+                && !blocked(&inner, mark.window)
+        };
+        if free {
+            request_focus(&strong, widget);
+        }
+        free
+    }
+
     /// Tell `observer` when the handle's widget mounts and goes.
     pub(crate) fn set_observer(&self, observer: Rc<dyn MountObserver>) {
         *self.slot.observer.borrow_mut() = Some(observer);
@@ -299,6 +441,29 @@ impl FocusHandle {
     fn same(&self, other: &FocusHandle) -> bool {
         Rc::ptr_eq(&self.slot, &other.slot)
     }
+}
+
+/// See [`FocusHandle::focus_mark`].
+pub(crate) struct FocusMark {
+    widget: WidgetId,
+    window: crate::protocol::WindowId,
+    moves: u64,
+    core: Weak<RefCell<CoreInner>>,
+}
+
+/// Whether `window` is behind something modal: an alert of its own or of
+/// the app, a file dialog, a context menu, or a modal surface shown in it
+/// (`Prop::Modal`, a modal overlay or a drawn alert).
+fn blocked(inner: &CoreInner, window: crate::protocol::WindowId) -> bool {
+    inner.presentation.blocks_window(window)
+        || inner.file_dialogs.values().any(|d| d.window == window)
+        || inner.tree.nodes.values().any(|n| {
+            n.window == Some(window)
+                && !n.hidden
+                && n.applied_props
+                    .iter()
+                    .any(|p| matches!(p, crate::protocol::Prop::Modal(true)))
+        })
 }
 
 /// Queue a `Focus` mutation for the end of the current batch.

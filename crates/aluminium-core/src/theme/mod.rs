@@ -34,6 +34,7 @@ mod menu;
 mod presets;
 mod snapshot;
 mod table;
+mod terminal;
 mod tokens;
 mod typography;
 
@@ -65,6 +66,7 @@ pub use layout::{LayoutMetrics, Space, WidthRange};
 pub use menu::{MenuItemLook, MenuLook};
 pub use snapshot::{ThemePlace, ThemeSnapshot};
 pub use table::sends_table_look;
+pub use terminal::{ensure_contrast, indexed_color, TerminalColors, TerminalPair};
 pub use tokens::{
     Contrast, ControlStyle, Easing, Elevation, ElevationLevel, Elevations, FocusRingStyle, Insets,
     Length, MetricToken, Motion, Radii, Radius, Shadow, Spacing, Strokes, ThemeMetrics,

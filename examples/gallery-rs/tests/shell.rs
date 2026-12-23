@@ -175,6 +175,36 @@ fn the_pickers_command_swaps_the_controls_page() {
     assert!(!ui.has_text("October 2024"));
 }
 
+/// Show Terminal opens the Text page on the terminal, which replays the
+/// recorded session; chosen again, it puts the text page back.
+#[test]
+fn the_terminal_command_swaps_the_text_page() {
+    let mut ui = mount();
+    go(&mut ui, Destination::Lists);
+    ui.choose_menu_item(&["View", "Show Terminal"])
+        .expect("the command");
+    assert!(ui.find_by_test_id("nav.terminal").is_some());
+    let grid = ui.find_by_test_id("terminal.grid").expect("the grid");
+    let rows = ui.grid(grid).state.viewport.rows_text();
+    assert_eq!(rows[0].trim_end(), "gallery:~$ palette");
+    assert!(rows
+        .iter()
+        .any(|r| r.contains("│ 日本語.txt │ 2 KB   │ text   │")));
+    let cursor = ui.grid(grid).state.viewport.cursor.expect("the cursor");
+    assert_eq!(rows[cursor.row as usize].trim_end(), "gallery:~$");
+    assert_eq!(cursor.column, 11);
+    // What is typed is echoed.
+    ui.focus(grid);
+    ui.type_cells(grid, "ls");
+    ui.flush();
+    ui.advance_timers(16);
+    let rows = ui.grid(grid).state.viewport.rows_text();
+    assert_eq!(rows[cursor.row as usize].trim_end(), "gallery:~$ ls");
+    ui.choose_menu_item(&["View", "Show Terminal"])
+        .expect("the command");
+    assert!(ui.find_by_test_id("nav.text").is_some());
+}
+
 /// The overlay's bands are clear while it is off and tinted while it is
 /// on (each band's background: a fully transparent band passed when only
 /// the frames and the legend were checked), and keep their space.

@@ -581,6 +581,10 @@ pub enum Step {
     /// The located cell grid's text as assistive technology reads it
     /// ([`ScenarioTarget::cell_text`]).
     ExpectCellText { target: Locator, text: String },
+    /// Some visible line of the located cell grid, without its trailing
+    /// blanks, is `line` ([`ScenarioTarget::cells`]): for a scene, which
+    /// names one line rather than the whole screen.
+    ExpectCellLine { target: Locator, line: String },
     /// Click the row of the located list whose key is `key`, with
     /// `modifiers`: a logical-row operation (`WAVE6.md` §3.9) that runs on
     /// the composed `List` and on a native table alike. A row's key is its
@@ -834,6 +838,9 @@ impl fmt::Display for Step {
             }
             Step::ExpectCellText { target, text } => {
                 write!(f, "expect cell grid {target} to read {text:?}")
+            }
+            Step::ExpectCellLine { target, line } => {
+                write!(f, "expect cell grid {target} to show the line {line:?}")
             }
             Step::ClickRow {
                 list,
@@ -1383,6 +1390,14 @@ impl Scenario {
         self.step(Step::ExpectCellText {
             target: target.into(),
             text: text.to_string(),
+        })
+    }
+
+    /// Expect one of a cell grid's visible lines ([`Step::ExpectCellLine`]).
+    pub fn expect_cell_line(self, target: impl Into<Locator>, line: &str) -> Self {
+        self.step(Step::ExpectCellLine {
+            target: target.into(),
+            line: line.to_string(),
         })
     }
 
@@ -2830,6 +2845,18 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
                     Err(format!("expected the text {text:?}, found {have:?}"))
                 }
             })(),
+            Step::ExpectCellLine {
+                target: locator,
+                line,
+            } => (|| {
+                let id = locator.resolve(&target.tree())?;
+                let have = target.cells(id)?.rows;
+                if have.iter().any(|row| row.trim_end_matches(' ') == line) {
+                    Ok(())
+                } else {
+                    Err(format!("expected a line {line:?}, found {have:?}"))
+                }
+            })(),
             Step::ClickRow {
                 list,
                 key,
@@ -2905,6 +2932,22 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
                         }
                         if let Ok(Some(items)) = target.context_menu_items(*window) {
                             layout.push_str(&format!("  context menu {items:?}\n"));
+                        }
+                        // A cell grid draws its cells in one view: list each
+                        // row's text and paints (WAVE6.md §6.9), where the
+                        // target reads them back.
+                        let tree = target.tree();
+                        for node in tree.in_order() {
+                            let grid = node
+                                .state
+                                .as_ref()
+                                .is_some_and(|w| w.kind == WidgetKind::CellGrid);
+                            if !grid || tree.window_of(node.id) != Some(*window) {
+                                continue;
+                            }
+                            if let Ok(cells) = target.cells(node.id) {
+                                layout.push_str(&crate::visual::cells_layout(node.id, &cells));
+                            }
                         }
                         report.captures.push(crate::visual::Capture {
                             name: name.clone(),

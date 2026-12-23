@@ -11,7 +11,10 @@
 //!    allowed inside `include!`);
 //! 2. `fn main(` becomes `pub fn main(`, so the test kit can call it;
 //! 3. `aluminium::` paths point at `crate::examples::shim`, whose `AppExt::run`
-//!    captures the `App` instead of starting a backend.
+//!    captures the `App` instead of starting a backend;
+//! 4. a relative path in `include_str!("..")` or `include_bytes!("..")` is
+//!    made absolute from the example's `src/`, as the copy is elsewhere
+//!    (the gallery's recorded terminal session).
 //!
 //! An example without a top-level `fn main(` but with `pub fn app() -> App`
 //! (the showcase apps) gets a generated `pub fn main` that runs `app()`.
@@ -93,6 +96,7 @@ fn rewrite(path: &Path) -> String {
         } else {
             line.to_string()
         };
+        let line = absolute_includes(&line, path.parent().expect("src/"));
         out.push_str(&line.replace("aluminium::", "crate::examples::shim::"));
         out.push('\n');
     }
@@ -110,5 +114,30 @@ fn rewrite(path: &Path) -> String {
         "{}: expected a top-level `fn main(` (or `pub fn app()`); the test kit builds each example through its main",
         path.display()
     );
+    out
+}
+
+/// `line` with the relative path of each `include_str!("..")` and
+/// `include_bytes!("..")` made absolute from `dir`.
+fn absolute_includes(line: &str, dir: &Path) -> String {
+    let mut out = String::new();
+    let mut rest = line;
+    while let Some(at) = ["include_str!(\"", "include_bytes!(\""]
+        .iter()
+        .filter_map(|m| rest.find(m).map(|i| i + m.len()))
+        .min()
+    {
+        let (head, tail) = rest.split_at(at);
+        let Some(end) = tail.find('"') else { break };
+        let relative = &tail[..end];
+        out.push_str(&head[..head.len() - 1]);
+        if Path::new(relative).is_absolute() {
+            out.push_str(&format!("{relative:?}"));
+        } else {
+            out.push_str(&format!("{:?}", dir.join(relative)));
+        }
+        rest = &tail[end + 1..];
+    }
+    out.push_str(rest);
     out
 }

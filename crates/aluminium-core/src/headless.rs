@@ -594,6 +594,9 @@ pub fn headless_capabilities() -> Capabilities {
         text_area_scroll_bars_after_creation: true,
         // WS-9 Phase D: recorded on the `FakeWindow`.
         window_background_updates: true,
+        // W6-D: the reference applier of `cells/patch.rs` (W6-A2) shows
+        // the grid the core drives (`HeadlessUi::grid`).
+        cell_grid: true,
         // Wave 6 (W6-C): modelled (`headless/table.rs`), driven by the
         // rows core.
         tables: true,
@@ -2426,6 +2429,11 @@ impl HeadlessUi {
                 expect(&[K::Button, K::Surface])?;
                 self.click_id(id);
             }
+            // A cell grid's text is what is typed into it (it holds no
+            // text to replace).
+            NativeAction::SetText(text) if self.widgets[&id].kind == K::CellGrid => {
+                self.type_cells(id, text);
+            }
             NativeAction::SetText(text) => {
                 expect(&[K::TextInput, K::SecureInput, K::TextArea])?;
                 self.type_text(id, text);
@@ -3558,7 +3566,8 @@ fn apply_prop(w: &mut FakeWidget, prop: Prop) {
             expect_kind(
                 w,
                 "PointerEvents",
-                &[WidgetKind::Surface, WidgetKind::Shape],
+                // A cell grid takes them too (`BACKEND_CONTRACT.md`).
+                &[WidgetKind::Surface, WidgetKind::Shape, WidgetKind::CellGrid],
             );
             w.pointer_events = mask;
         }

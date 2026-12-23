@@ -146,6 +146,17 @@ impl CellViewport {
             .collect()
     }
 
+    /// The paint table's entries some cell on screen uses, by id: what a
+    /// readback lists (`CellsSnapshot::paint_table`).
+    pub fn paints_in_use(&self) -> Vec<(u32, CellPaint)> {
+        let used: std::collections::BTreeSet<u32> = self.cells.iter().map(Cell::paint).collect();
+        self.paints
+            .iter()
+            .filter(|(id, _)| used.contains(id))
+            .map(|(id, paint)| (*id, *paint))
+            .collect()
+    }
+
     /// Apply `patch`, or leave the viewport as it was and say why not.
     pub fn apply(&mut self, patch: &CellPatch) -> Result<(), PatchError> {
         match patch.base {

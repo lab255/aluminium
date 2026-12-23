@@ -1,0 +1,131 @@
+# A recorded terminal session, replayed by the gallery's Terminal page
+# (WAVE6.md §6.9): frames of output, no shell. One command a line:
+#
+#   frame                 the edits until the next `frame` are one update
+#   text <style>|<text>|  write <text> (between the bars, spaces kept) at
+#                         the cursor, which moves past it
+#   nl                    the cursor goes to the start of the next row; on
+#                         the last row the screen scrolls up a line
+#   title <text>          the session's title
+#
+# <style> is a comma-separated list, empty for the default: fg=<colour>,
+# bg=<colour> (one of the 16 ANSI names: black, red, green, yellow, blue,
+# magenta, cyan, white, and bright-<name>), bold, dim, italic, underline,
+# double, curly, strike, inverse.
+
+frame
+title gallery — zsh
+text fg=green,bold|gallery|
+text |:|
+text fg=blue,bold|~|
+text |$ palette|
+nl
+frame
+text fg=black|black|
+text | |
+text fg=red|red|
+text | |
+text fg=green|green|
+text | |
+text fg=yellow|yellow|
+text | |
+text fg=blue|blue|
+text | |
+text fg=magenta|magenta|
+text | |
+text fg=cyan|cyan|
+text | |
+text fg=white|white|
+nl
+text fg=bright-black|black|
+text | |
+text fg=bright-red|red|
+text | |
+text fg=bright-green|green|
+text | |
+text fg=bright-yellow|yellow|
+text | |
+text fg=bright-blue|blue|
+text | |
+text fg=bright-magenta|magenta|
+text | |
+text fg=bright-cyan|cyan|
+text | |
+text fg=bright-white|white|
+nl
+text bg=black|  |
+text bg=red|  |
+text bg=green|  |
+text bg=yellow|  |
+text bg=blue|  |
+text bg=magenta|  |
+text bg=cyan|  |
+text bg=white|  |
+text bg=bright-black|  |
+text bg=bright-red|  |
+text bg=bright-green|  |
+text bg=bright-yellow|  |
+text bg=bright-blue|  |
+text bg=bright-magenta|  |
+text bg=bright-cyan|  |
+text bg=bright-white|  |
+nl
+frame
+text fg=green,bold|gallery|
+text |:|
+text fg=blue,bold|~|
+text |$ styles|
+nl
+text bold|bold|
+text | |
+text dim|dim|
+text | |
+text italic|italic|
+text | |
+text underline|underline|
+text | |
+text double|double|
+text | |
+text curly|curly|
+text | |
+text strike|strike|
+text | |
+text inverse|inverse|
+nl
+frame
+text fg=green,bold|gallery|
+text |:|
+text fg=blue,bold|~|
+text |$ ls -l|
+nl
+text |┌────────────┬────────┬────────┐|
+nl
+text |│ |
+text bold|Name      |
+text | │ |
+text bold|Size  |
+text | │ |
+text bold|Kind  |
+text | │|
+nl
+text |├────────────┼────────┼────────┤|
+nl
+text |│ |
+text fg=blue|notes.md  |
+text | │ 4 KB   │ text   │|
+nl
+text |│ |
+text fg=blue|日本語.txt|
+text | │ 2 KB   │ text   │|
+nl
+text |│ |
+text fg=green,bold|build.sh  |
+text | │ 1 KB   │ script │|
+nl
+text |└────────────┴────────┴────────┘|
+nl
+frame
+text fg=green,bold|gallery|
+text |:|
+text fg=blue,bold|~|
+text |$ |

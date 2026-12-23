@@ -333,6 +333,19 @@ pub(crate) fn apply_op(rc: &Rc<RefCell<CoreInner>>, op: Op) -> Result<(), OpErro
     if crate::runtime::shell_ops::handles(&op) {
         return crate::runtime::shell_ops::apply(rc, op);
     }
+    // A cell grid node is the `CellGrid` composite (W6-D).
+    if let Op::CreateNode {
+        id,
+        kind: NodeKind::CellGrid,
+    } = op
+    {
+        create(rc, id, CompositeKind::named("CellGrid"))?;
+        // Its screen exists from now on, so frames written before it is
+        // attached show when it is.
+        let state = composite_of(&rc.borrow(), id)?;
+        super::kinds::cells::prepare(rc, &state);
+        return Ok(());
+    }
     if !is_host_op(&rc.borrow(), &op) {
         return rc.borrow_mut().tree.apply_client_op(op);
     }

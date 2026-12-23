@@ -73,7 +73,7 @@ pub use spec::{
     DialogSpec, DismissalSpec, MenuEntrySpec, StandardCommandsSpec, ToastActionSpec, ToastSpec,
     ToolbarItemRoleSpec, ToolbarItemSpec,
 };
-pub(crate) use store::{TextOutcome, Tree};
+pub(crate) use store::{moves_focus, TextOutcome, Tree};
 
 /// The version of the op and event vocabulary, and of its wire encoding.
 /// Bumped whenever a change would make an older client misread a batch.
@@ -228,8 +228,8 @@ pub enum NodeKind {
     Composite(composite::CompositeKind),
     /// A terminal's cell grid, written with [`Op::UpdateCells`]; reports
     /// [`NodeEventKind::CellInput`] and [`NodeEventKind::CellsResized`]
-    /// (version 16). Refused with [`OpError::Unsupported`] until the cell
-    /// grid's core lands (W6-D).
+    /// (version 16). The runtime makes it the `CellGrid` composite (W6-D);
+    /// a standalone [`Ui`] refuses it ([`OpError::NeedsRuntime`]).
     CellGrid,
 }
 

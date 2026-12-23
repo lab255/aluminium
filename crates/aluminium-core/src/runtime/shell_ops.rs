@@ -346,6 +346,9 @@ impl ShellOps {
     /// content attached to those, which is removed with it.
     pub(crate) fn forget_node(&mut self, id: NodeId) -> Vec<NodeId> {
         self.context_menus.remove(&id);
+        // A cell grid's writer goes with it (W6-D). Its composite keeps the
+        // screen, and dropping either touches no core.
+        self.cell_grids.remove(&id);
         for cell in self.cells.live.values_mut() {
             if cell.content == Some(id) {
                 cell.content = None;
@@ -463,6 +466,23 @@ pub(crate) fn shutdown(rc: &Rc<RefCell<CoreInner>>) {
         )
     };
     drop(state);
+}
+
+/// Make `grid` what `Op::UpdateCells` for node `id` writes to, in the core
+/// current on this thread (W6-D: a `CellGrid` composite, as it builds).
+pub(crate) fn register_cell_grid(id: NodeId, grid: Rc<dyn CellGridOps>) {
+    let Some(core) = super::context::CURRENT_CORE
+        .with(|slot| slot.borrow().clone())
+        .and_then(|core| core.upgrade())
+    else {
+        return;
+    };
+    let replaced = match core.try_borrow_mut() {
+        Ok(mut inner) => inner.shell_ops.cell_grids.insert(id, grid),
+        Err(_) => return,
+    };
+    // Its captures are dropped with the core released.
+    drop(replaced);
 }
 
 /// A cell grid's side of `Op::UpdateCells`: W6-D implements it for each
