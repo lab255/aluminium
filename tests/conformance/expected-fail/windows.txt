@@ -30,12 +30,3 @@ visual-props: step 3 mismatch #1.opacity — the conformance runner's executable
 split-view: step 0 missing-hook drag_split_divider — Win32 does not declare `split_views`, so the core composes the split view from widgets and there is no native divider to drag (owner WS-5)
 reopen: step 0 missing-hook simulate_reopen — Win32 declares `reopen` off: Windows has no Dock icon to click, and a second launch is a separate process the backend does not hand over (owner WS-5)
 
-# The W6-C2 table scenarios (WAVE6.md §3.9). Win32 keeps `tables` off until
-# W6-F adds its native table; the composed fallback passes the rest.
-table-scroll: step 1 missing-hook scroll_table — Win32 has no native table yet (W6-F), so the core composes the table as a List, which no driver hook scrolls (owner WS-5F)
-table-select: step 3 missing-hook table_selection — Win32 has no native table yet (W6-F), so the core composes the table as a List: there is no native table selection to read back (owner WS-5F)
-table-keys: step 3 missing-hook table_selection — Win32 has no native table yet (W6-F), so the core composes the table as a List: there is no native table selection to read back (owner WS-5F)
-table-sort: step 2 expectation — Win32 has no native table yet (W6-F), so the core composes the table as a List, which builds every row and so does not keep the lead row in place after a sort (AfterReorder needs the rows built natively) (owner WS-5F)
-table-hosted-focus: step 2 missing-hook scroll_table — Win32 has no native table yet (W6-F), so the core composes the table as a List, which no driver hook scrolls (owner WS-5F)
-table-splice-while-scrolled: step 0 missing-hook scroll_table — Win32 has no native table yet (W6-F), so the core composes the table as a List, which no driver hook scrolls (owner WS-5F)
-table-anchor: step 0 missing-hook scroll_table — Win32 has no native table yet (W6-F), so the core composes the table as a List, which no driver hook scrolls (owner WS-5F)

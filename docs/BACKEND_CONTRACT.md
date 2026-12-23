@@ -2910,7 +2910,7 @@ a patch for the new top line) and an assistive client's selection
 
 | Capability | Covers | Headless | Native |
 |------------|--------|----------|--------|
-| `tables` | `WidgetKind::Table`, its props, mutations and events | off (W6-A2) | off (W6-F, W6-G, W6-I) |
+| `tables` | `WidgetKind::Table`, its props, mutations and events | off (W6-A2) | Win32 on (W6-F); AppKit, GTK off (W6-G, W6-I) |
 | `date_picker` | `DateStyle::Field` | off (W6-A2) | off (W6-K3) |
 | `calendar` | `DateStyle::Calendar` | off (W6-A2) | off (W6-K3) |
 | `calendar_limits` | `DateLimits` shown as unavailable days | off (W6-A2) | off (W6-K3) |
