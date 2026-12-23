@@ -14,7 +14,8 @@ use crate::logic::to_px;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetAncestor, GetClientRect, PostMessageW, SetCursorPos, GA_ROOT, WM_MOUSEWHEEL,
+    GetAncestor, GetClientRect, PeekMessageW, PostMessageW, SetCursorPos, GA_ROOT, MSG,
+    PM_NOREMOVE, WM_MOUSEWHEEL,
 };
 
 fn missing(id: WidgetId) -> String {
@@ -133,6 +134,23 @@ pub(in super::super) fn wheel_toward(
         (t.body, target_px - now_px, per_notch)
     })
     .ok_or_else(|| missing(id))?;
+    // Wheel messages still queued from the last call: the distance is not
+    // settled yet, and more now would overshoot.
+    let mut queued = MSG::default();
+    // SAFETY: msg is valid for writes; a filtered peek that removes nothing.
+    if unsafe {
+        PeekMessageW(
+            &mut queued,
+            Some(body),
+            WM_MOUSEWHEEL,
+            WM_MOUSEWHEEL,
+            PM_NOREMOVE,
+        )
+    }
+    .as_bool()
+    {
+        return Ok(true);
+    }
     if remaining.abs() < 0.01 || per_notch <= 0.0 {
         return Ok(false);
     }
