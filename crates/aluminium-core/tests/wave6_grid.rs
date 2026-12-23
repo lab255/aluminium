@@ -1982,3 +1982,24 @@ fn a_cluster_is_as_wide_as_it_was_drawn() {
     assert_eq!(g.handle.selected_text().as_deref(), Some("❤\u{fe0f}"));
     assert_eq!(g.viewport().selection, [CellSpan::new(1, 0, 2)]);
 }
+
+/// A write beside a moved selection keeps it, whatever the row it moved
+/// onto held before: the write is checked against the selection's own
+/// cells, not widened by that row's old wide character (Astra r4 #3).
+#[test]
+fn a_write_beside_a_moved_selection_keeps_it_over_an_old_wide_character() {
+    let mut g = G::new(|grid| grid);
+    g.write(|f| {
+        f.put(1, 0, "界", CellStyle::new());
+        f.put(2, 1, "a", CellStyle::new());
+    });
+    g.drag((2, 1), (2, 1), Modifiers::NONE, 2);
+    assert_eq!(g.handle.selected_text().as_deref(), Some("a"));
+    g.write(|f| {
+        f.scroll(1..5, 1);
+        f.put(1, 0, "!", CellStyle::new());
+    });
+    assert_eq!(g.rows()[1], "!a");
+    assert_eq!(g.handle.selected_text().as_deref(), Some("a"));
+    assert_eq!(g.viewport().selection, [CellSpan::new(1, 1, 1)]);
+}

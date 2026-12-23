@@ -846,9 +846,9 @@ impl GridCore {
         if let Some(selection) = st.selection {
             // An extent a move cut into (a wrapped word or line reaching
             // past its anchor's rows) had its text changed.
-            if extent.is_none_or(|extent| {
-                selection_written(&extent, &changes, &old_text, options, columns, screen_line)
-            }) || selection.anchor.0.max(selection.head.0) < first_line
+            if extent
+                .is_none_or(|extent| selection_written(&extent, &changes, columns, screen_line))
+                || selection.anchor.0.max(selection.head.0) < first_line
             {
                 st.selection = None;
                 st.drag = None;
@@ -1305,12 +1305,10 @@ pub(crate) fn cell_style(options: &GridOptions) -> TextStyle {
     }
 }
 
-/// Whether `changes` wrote over `selection`.
+/// Whether `changes` wrote over `selection`, a resolved one (its cells).
 fn selection_written(
     selection: &Selection,
     changes: &Changes,
-    text: &CellText,
-    options: &GridOptions,
     columns: u16,
     screen_line: u64,
 ) -> bool {
@@ -1321,9 +1319,9 @@ fn selection_written(
         return true;
     }
     match &changes.written {
-        Some(written) => written.iter().any(|&(line, first, end)| {
-            selection.touches(line, first, end, text, &options.word_separators, columns)
-        }),
+        Some(written) => written
+            .iter()
+            .any(|&(line, first, end)| selection.touches(line, first, end, columns)),
         // Too many writes to list: any on the screen.
         None => selection.anchor.0.max(selection.head.0) >= screen_line,
     }

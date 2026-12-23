@@ -194,18 +194,42 @@ impl Selection {
             .collect()
     }
 
-    /// Whether writing `first..end` of `line` touches the selection.
-    pub fn touches(
-        &self,
-        line: u64,
-        first: u16,
-        end: u16,
-        text: &CellText,
-        separators: &str,
-        columns: u16,
-    ) -> bool {
-        self.columns_on(line, text, separators, columns)
+    /// Whether writing `first..end` of `line` touches this selection, a
+    /// [`resolved`](Self::resolved) one: its own cells, read without any
+    /// text (what its lines hold now, or held before a move, would widen
+    /// it).
+    pub fn touches(&self, line: u64, first: u16, end: u16, columns: u16) -> bool {
+        self.cells_on(line, columns)
             .is_some_and(|(a, b)| first < b && a < end)
+    }
+
+    /// The cells of a [`resolved`](Self::resolved) selection on `line`, if
+    /// any: `first..end`, from its ends alone.
+    fn cells_on(&self, line: u64, columns: u16) -> Option<(u16, u16)> {
+        let (a, b) = if self.anchor <= self.head {
+            (self.anchor, self.head)
+        } else {
+            (self.head, self.anchor)
+        };
+        if line < a.0 || line > b.0 {
+            return None;
+        }
+        let (first, end) = match self.mode {
+            SelectMode::Block => (
+                self.anchor.1.min(self.head.1),
+                self.anchor.1.max(self.head.1).saturating_add(1),
+            ),
+            _ => (
+                if line == a.0 { a.1 } else { 0 },
+                if line == b.0 {
+                    b.1.saturating_add(1)
+                } else {
+                    columns
+                },
+            ),
+        };
+        let end = end.min(columns);
+        (first < end).then_some((first, end))
     }
 
     /// The selected text as copying gives it: trailing blanks removed from
