@@ -680,7 +680,7 @@ These catch most regressions for almost no maintenance, and they are the only in
 | Text | Glyph rasterisation shifts between OS point releases. That is handled by pinned images, never by widening the threshold. |
 | Rebaseline | Only in a PR labelled `rebaseline`, with the HTML diff report attached and approved under §9.3. Never automatic. |
 | Flakes | A scene that flakes twice in a week is moved to report-only with an issue. Its threshold is not widened. |
-| Gating | Report-only in wave 3. macOS and Linux gate from wave 5. Windows gates once its runner has been stable for a wave. |
+| Gating | Report-only in wave 3. macOS and Linux gate from wave 5. Windows gates from wave 6 (2026-12-23, owner decision). |
 
 The starting thresholds are a judgement, to be tuned once in wave 3 against a seeded one-pixel padding change (must fail) and ten repeat runs of an unchanged build (must pass).
 
@@ -829,7 +829,7 @@ Grouped rows (System Settings) everywhere, or grouped for settings and panes wit
 ### D6. Where polish is verified
 
 - **Baselines:** in the repository until they pass 50 MB, then Git LFS (about 150 PNGs; today's nine captures are 9 to 76 KB each). This answers question 11 of the review.
-- **Gating:** report-only in wave 3, gating on macOS and Linux in wave 5, Windows when stable.
+- **Gating:** report-only in wave 3, gating on macOS and Linux in wave 5, Windows from wave 6 (2026-12-23).
 - **Reviewers:** as in §9.3. Does the owner want the final sign-off, or to delegate it to the design lead with a summary?
 - **Hardware:** a real GNOME session (a VM is enough) is needed for honest Linux review. Without one, Linux polish is verified under Xvfb only. This extends question 10 of the review.
 
