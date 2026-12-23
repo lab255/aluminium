@@ -2407,10 +2407,26 @@ impl super::driver::MacosTestDriver {
         Ok(())
     }
 
-    fn focus_cell_view(&mut self, view: &CellView) -> bool {
+    /// Focus the grid as a click does: its window becomes key (the app is
+    /// activated if need be, as `key_press` does), then the grid its first
+    /// responder. A first responder of a window that is not key is no
+    /// focus to this backend, so the core would not hear it.
+    pub(super) fn focus_cell_view(&mut self, view: &CellView) -> bool {
         let Some(window) = view.window() else {
             return false;
         };
+        if !window.isKeyWindow() {
+            let app = objc2_app_kit::NSApplication::sharedApplication(self.mtm);
+            // Not the cooperative `activate` (macOS 14): it declines while
+            // another app is frontmost, which a test run usually has.
+            #[allow(deprecated)]
+            app.activateIgnoringOtherApps(true);
+            window.makeKeyAndOrderFront(None);
+            aluminium_core::inspect::BackendTestDriver::pump(
+                self,
+                std::time::Duration::from_millis(300),
+            );
+        }
         if window
             .firstResponder()
             .is_some_and(|r| std::ptr::eq(Retained::as_ptr(&r).cast(), view))

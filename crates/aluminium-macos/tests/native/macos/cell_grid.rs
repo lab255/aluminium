@@ -66,6 +66,10 @@ pub const TESTS: &[(&str, fn())] = &[
         keys_command_shortcuts_go_to_the_window_and_copy_is_the_grids,
     ),
     (
+        "cell_grid::focusing_a_grid_in_a_window_that_is_not_key_reports_the_focus",
+        focusing_a_grid_in_a_window_that_is_not_key_reports_the_focus,
+    ),
+    (
         "cell_grid::a11y_sequence_answers_quickly_while_a_writer_holds_the_lock",
         a11y_sequence_answers_quickly_while_a_writer_holds_the_lock,
     ),
@@ -554,6 +558,34 @@ fn keys_command_shortcuts_go_to_the_window_and_copy_is_the_grids() {
     let cells = driver.cells(id).unwrap();
     assert!(!cells.selection.is_empty(), "⌘A selected all");
     let _ = ime;
+}
+
+/// The driver focuses a grid as a click does: its window becomes key and
+/// the grid first responder, so the core hears the focus (the program gets
+/// `Focus(true)` and the cursor blinks). Another window of the app is key
+/// first: CI's runner showed this, where a first responder in a window
+/// that is not key is no focus to AppKit's backend.
+fn focusing_a_grid_in_a_window_that_is_not_key_reports_the_focus() {
+    let heard = Heard::default();
+    let app = console_app(&heard, |g| g)
+        .window(Window::new("Other", || Text::new("other window").into()));
+    let mut driver = driver(app);
+    let id = only(&driver, WidgetKind::CellGrid);
+    make_key(&mut driver, WindowId(2));
+    assert!(!driver.window(WindowId(1)).unwrap().isKeyWindow());
+    driver.perform(id, NativeAction::Focus);
+    driver.pump(SETTLE);
+    assert!(
+        driver.cells_focused(id).unwrap(),
+        "the grid is first responder"
+    );
+    assert!(
+        driver.window(WindowId(1)).unwrap().isKeyWindow(),
+        "its window became key"
+    );
+    assert_eq!(heard.program(), ["focus:true"], "the core heard the focus");
+    let cursor = driver.cells(id).unwrap().cursor.expect("a cursor");
+    assert!(cursor.blink, "a focused grid's cursor blinks");
 }
 
 // ---------------------------------------------------------------------------

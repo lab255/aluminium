@@ -2079,7 +2079,7 @@ impl BackendTestDriver for MacosTestDriver {
             }
             (Target::Grid, NativeAction::Focus) => {
                 let view = self.cell_view_of(id).expect("a grid");
-                assert!(self.focus(&view), "could not focus {id}");
+                assert!(self.focus_cell_view(&view), "could not focus {id}");
             }
             (_, action) => panic!("{action:?} does not apply to widget {id}"),
         }
