@@ -66,10 +66,10 @@ use aluminium_core::theme::ThemePlace;
 use objc2::rc::Retained;
 use objc2::{msg_send, DefinedClass, MainThreadMarker, MainThreadOnly, Message};
 use objc2_app_kit::{
-    NSAccessibility, NSUserInterfaceItemIdentification, NSAnimationContext, NSEvent, NSEventModifierFlags, NSImage, NSScrollerStyle, NSTableColumn,
-    NSTableColumnResizingOptions, NSTableHeaderView, NSTableView,
+    NSAccessibility, NSAnimationContext, NSEvent, NSEventModifierFlags, NSImage, NSScrollerStyle,
+    NSTableColumn, NSTableColumnResizingOptions, NSTableHeaderView, NSTableView,
     NSTableViewAnimationOptions, NSTableViewColumnAutoresizingStyle, NSTableViewGridLineStyle,
-    NSTableViewStyle, NSView,
+    NSTableViewStyle, NSUserInterfaceItemIdentification, NSView,
 };
 use objc2_foundation::{
     NSIndexSet, NSInteger, NSNotification, NSPoint, NSRange, NSRect, NSSize, NSString,
@@ -160,7 +160,11 @@ impl Tables {
 // ---------------------------------------------------------------------------
 // Creation, props
 
-pub(super) fn create_table(mtm: MainThreadMarker, shared: Weak<Shared>, id: WidgetId) -> NativeWidget {
+pub(super) fn create_table(
+    mtm: MainThreadMarker,
+    shared: Weak<Shared>,
+    id: WidgetId,
+) -> NativeWidget {
     let scroll = TableScroll::new(mtm);
     scroll.setScrollerStyle(NSScrollerStyle::Overlay);
     let clip = TableClip::new(mtm);
@@ -176,7 +180,9 @@ pub(super) fn create_table(mtm: MainThreadMarker, shared: Weak<Shared>, id: Widg
     view.setRowHeight(24.0);
     // The core lays the table out left to right whatever the system
     // language (`WAVE6.md` §1.3 rule 2).
-    view.setUserInterfaceLayoutDirection(objc2_app_kit::NSUserInterfaceLayoutDirection::LeftToRight);
+    view.setUserInterfaceLayoutDirection(
+        objc2_app_kit::NSUserInterfaceLayoutDirection::LeftToRight,
+    );
     let header = view
         .headerView()
         .unwrap_or_else(|| NSTableHeaderView::new(mtm));
@@ -230,8 +236,8 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: &Prop) -> bool {
             let mut inner = view.inner();
             let old = inner.state.model.clone();
             inner.state.set_model(id, (**model).clone());
-            let estimate_changed =
-                old.as_ref().map(|m| (m.row_height, m.row_gap)) != Some((model.row_height, model.row_gap));
+            let estimate_changed = old.as_ref().map(|m| (m.row_height, m.row_gap))
+                != Some((model.row_height, model.row_gap));
             inner.pending.reload |= estimate_changed && old.is_some();
             inner.pending.columns = true;
             inner.pending.style = true;
@@ -244,6 +250,18 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: &Prop) -> bool {
             view.ivars()
                 .selects
                 .set(model.selection != TableSelection::None);
+            // A list is a list to assistive technology, as the composed
+            // list is (`WAVE6.md` §3.6): `TableModel::semantics`. Set, not
+            // overridden: AppKit answers a client's `AXRole` without
+            // asking `accessibilityRole`.
+            // SAFETY: AppKit's immutable constants.
+            let role = unsafe {
+                match model.semantics {
+                    TableSemantics::List => objc2_app_kit::NSAccessibilityListRole,
+                    _ => objc2_app_kit::NSAccessibilityTableRole,
+                }
+            };
+            view.setAccessibilityRole(Some(role));
         }
         Prop::TableLook(look) => {
             view.ivars()
@@ -306,10 +324,12 @@ fn header_height(inner: &Inner) -> f64 {
     if !inner.state.model.as_ref().is_some_and(|m| m.header) {
         return 0.0;
     }
-    inner.paint.as_ref().map_or(
-        f64::from(aluminium_core::theme::TABLE_HEADER_MIN),
-        |p| p.header,
-    )
+    inner
+        .paint
+        .as_ref()
+        .map_or(f64::from(aluminium_core::theme::TABLE_HEADER_MIN), |p| {
+            p.header
+        })
 }
 
 fn native_header_height(view: &NSTableView) -> f64 {
@@ -640,7 +660,9 @@ fn sync_columns(view: &AluTableView, model: &TableModel) {
     }
     let widths: Vec<f32> = {
         let inner = view.inner();
-        (0..model.columns.len()).map(|i| inner.state.width_of(i)).collect()
+        (0..model.columns.len())
+            .map(|i| inner.state.width_of(i))
+            .collect()
     };
     let columns: Vec<Retained<NSTableColumn>> = view.tableColumns().to_vec();
     let fill_last = model.columns.last().is_some_and(|c| c.width <= 0.0);
@@ -689,7 +711,11 @@ fn sync_columns(view: &AluTableView, model: &TableModel) {
 
 /// Configure the row views in view (all of them, or the rows in `only`)
 /// and their cells from the rows held.
-fn refresh_rows(view: &AluTableView, only: Option<&BTreeSet<u32>>, paint: Option<&Rc<cells::Paint>>) {
+fn refresh_rows(
+    view: &AluTableView,
+    only: Option<&BTreeSet<u32>>,
+    paint: Option<&Rc<cells::Paint>>,
+) {
     let Some(paint) = paint else { return };
     let visible = view.rowsInRect(view.visibleRect());
     let first = visible.location as u32;
@@ -780,7 +806,6 @@ fn sync_selection(view: &AluTableView) {
         };
         inner.state.selection.clone()
     };
-    debug(format_args!("sync selection native {:?} model {ranges:?}", view.native_ranges()));
     if view.native_ranges() != ranges {
         view.set_native_selection(&ranges);
     }
@@ -933,7 +958,10 @@ pub(super) fn cell_view_for(
 }
 
 /// A row view for row `row`.
-pub(super) fn row_view_for(view: &AluTableView, row: NSInteger) -> Retained<objc2_app_kit::NSTableRowView> {
+pub(super) fn row_view_for(
+    view: &AluTableView,
+    row: NSInteger,
+) -> Retained<objc2_app_kit::NSTableRowView> {
     let identifier = NSString::from_str("AluminiumRow");
     // SAFETY: as in `cell_view_for`.
     let reused = unsafe { view.makeViewWithIdentifier_owner(&identifier, None) };
@@ -974,10 +1002,7 @@ fn is_client_request(view: &AluTableView, index: u32) -> bool {
     let rect = view.rectOfRow(index as NSInteger);
     let top = rect.origin.y;
     let bottom = top + rect.size.height;
-    let (p_top, p_bottom) = (
-        prepared.origin.y,
-        prepared.origin.y + prepared.size.height,
-    );
+    let (p_top, p_bottom) = (prepared.origin.y, prepared.origin.y + prepared.size.height);
     bottom <= p_top || top >= p_bottom
 }
 
@@ -1010,18 +1035,8 @@ fn modifiers_of(flags: NSEventModifierFlags) -> Modifiers {
     m
 }
 
-pub(super) fn debug(what: std::fmt::Arguments<'_>) {
-    if let Some(path) = std::env::var_os("ALU_TABLE_DEBUG") {
-        use std::io::Write;
-        if let Ok(mut f) = std::fs::OpenOptions::new().append(true).create(true).open(path) {
-            let _ = writeln!(f, "{what}");
-        }
-    }
-}
-
 /// A primary press: remember its row before anything is dispatched.
 pub(super) fn pressed(view: &AluTableView, event: &NSEvent) {
-    debug(format_args!("pressed at {:?} row {}", view.convertPoint_fromView(event.locationInWindow(), None), view.rowAtPoint(view.convertPoint_fromView(event.locationInWindow(), None))));
     let point = view.convertPoint_fromView(event.locationInWindow(), None);
     let row = view.rowAtPoint(point);
     let mut inner = view.inner();
@@ -1045,7 +1060,6 @@ pub(super) fn native_selection_changed(view: &AluTableView) {
     } else {
         u32::try_from(view.selectedRow()).ok()
     };
-    debug(format_args!("native selection {ranges:?} lead {lead:?}"));
     let event = {
         let mut inner = view.inner();
         inner.touched();
@@ -1072,16 +1086,18 @@ pub(super) fn clicked(view: &AluTableView, count: u32) {
             .then(|| inner.state.native_selection(id, Vec::new(), Some(row)));
         // The row of the click, wherever its handlers moved it.
         let at = inner.state.clicked_now().unwrap_or(row);
-        let activate = inner.state.click_activates(modifiers, count).then(|| {
-            Event::RowsActivated {
-                id,
-                revision: inner.state.revision,
-                targets: ActivationTargets::Row(RowRef::new(
-                    at,
-                    inner.state.row(at).map(|r| r.id),
-                )),
-            }
-        });
+        let activate =
+            inner
+                .state
+                .click_activates(modifiers, count)
+                .then(|| Event::RowsActivated {
+                    id,
+                    revision: inner.state.revision,
+                    targets: ActivationTargets::Row(RowRef::new(
+                        at,
+                        inner.state.row(at).map(|r| r.id),
+                    )),
+                });
         (select_event, activate)
     };
     if let Some(e) = select_event {
@@ -1182,14 +1198,17 @@ pub(super) fn hover(view: &AluTableView, row: Option<u32>) {
     }
 }
 
-pub(super) fn is_list(view: &AluTableView) -> bool {
-    view.ivars().inner.try_borrow().is_ok_and(|inner| {
+/// `AXList` for a table with list semantics, else `None` (AppKit's own).
+pub(super) fn list_role(view: &AluTableView) -> Option<Retained<NSString>> {
+    let list = view.ivars().inner.try_borrow().is_ok_and(|inner| {
         inner
             .state
             .model
             .as_ref()
             .is_some_and(|m| m.semantics == TableSemantics::List)
-    })
+    });
+    // SAFETY: AppKit's immutable constant.
+    list.then(|| unsafe { objc2_app_kit::NSAccessibilityListRole }.retain())
 }
 
 impl Shared {
@@ -1335,9 +1354,7 @@ impl Shared {
                         break;
                     };
                     sent_in_round = true;
-                    debug(format_args!("request {request:?}"));
                     let batch = self.core.handle_event(request);
-                    debug(format_args!("reply {:?}", batch.iter().map(|m| format!("{m:?}").chars().take(60).collect::<String>()).collect::<Vec<_>>()));
                     self.apply(batch);
                     let Some(view) = self.table_view(id) else {
                         break;
@@ -1507,13 +1524,10 @@ impl Shared {
             let parent = unsafe { view.superview() }?;
             for table in &views {
                 let hosts = table.ivars().hosts.borrow();
-                if let Some((key, _)) = hosts
-                    .iter()
-                    .find(|(_, h)| {
-                        let host: &NSView = h;
-                        std::ptr::eq(host, &*parent)
-                    })
-                {
+                if let Some((key, _)) = hosts.iter().find(|(_, h)| {
+                    let host: &NSView = h;
+                    std::ptr::eq(host, &*parent)
+                }) {
                     return Some(*key);
                 }
             }

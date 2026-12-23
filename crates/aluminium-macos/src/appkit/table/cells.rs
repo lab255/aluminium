@@ -14,7 +14,9 @@ use aluminium_core::Figures;
 
 use objc2::rc::Retained;
 use objc2::{msg_send, DefinedClass, MainThreadMarker};
-use objc2_app_kit::{NSAccessibility, NSColor, NSFont, NSLineBreakMode, NSTextAlignment, NSTextField};
+use objc2_app_kit::{
+    NSAccessibility, NSColor, NSFont, NSLineBreakMode, NSTextAlignment, NSTextField,
+};
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 
 use super::view::AluCellView;
@@ -227,9 +229,10 @@ impl AluCellView {
         if has_icon {
             let size = paint.icon.round();
             let y = ((h - size) / 2.0).round();
-            ivars
-                .icon
-                .setFrame(NSRect::new(NSPoint::new(left.round(), y), NSSize::new(size, size)));
+            ivars.icon.setFrame(NSRect::new(
+                NSPoint::new(left.round(), y),
+                NSSize::new(size, size),
+            ));
             left += size + paint.gap;
         }
         let width = (right - left).max(0.0);
@@ -241,15 +244,17 @@ impl AluCellView {
         let left = left.round();
         let width = (right.round() - left).max(0.0);
         if title_h > 0.0 {
-            ivars
-                .title
-                .setFrame(NSRect::new(NSPoint::new(left, y), NSSize::new(width, title_h)));
+            ivars.title.setFrame(NSRect::new(
+                NSPoint::new(left, y),
+                NSSize::new(width, title_h),
+            ));
             y += title_h;
         }
         if detail_h > 0.0 {
-            ivars
-                .detail
-                .setFrame(NSRect::new(NSPoint::new(left, y), NSSize::new(width, detail_h)));
+            ivars.detail.setFrame(NSRect::new(
+                NSPoint::new(left, y),
+                NSSize::new(width, detail_h),
+            ));
         }
     }
 }
@@ -259,7 +264,9 @@ pub(super) fn tint_icon(view: &AluCellView) {
     let ivars = view.ivars();
     let mut layout = ivars.layout.borrow_mut();
     let name = match layout.cell.as_ref().and_then(|c| c.icon.as_ref()) {
-        Some(TableIcon::Icon(icon)) => super::super::icons::sf_symbol(icon.clone()).map(str::to_string),
+        Some(TableIcon::Icon(icon)) => {
+            super::super::icons::sf_symbol(icon.clone()).map(str::to_string)
+        }
         Some(TableIcon::Symbol(name)) => Some(name.clone()),
         _ => None,
     };
@@ -268,10 +275,7 @@ pub(super) fn tint_icon(view: &AluCellView) {
         ivars.icon.setImage(None);
         return;
     };
-    let tint = layout
-        .icon_tint
-        .clone()
-        .unwrap_or_else(NSColor::labelColor);
+    let tint = layout.icon_tint.clone().unwrap_or_else(NSColor::labelColor);
     let key = (name.clone(), Retained::as_ptr(&tint) as usize);
     if layout.drawn_icon.as_ref() == Some(&key) {
         return;
@@ -285,7 +289,12 @@ pub(super) fn tint_icon(view: &AluCellView) {
 /// The width of `title` in the header's font, for a column that fits it.
 #[allow(dead_code)]
 pub(super) fn title_width(paint: &Paint, title: &str) -> f64 {
-    f64::from(paint.measurer.measure(title, &paint.title_style, None).width)
+    f64::from(
+        paint
+            .measurer
+            .measure(title, &paint.title_style, None)
+            .width,
+    )
 }
 
 /// Unused: keeps `msg_send` imported for platform calls added later.

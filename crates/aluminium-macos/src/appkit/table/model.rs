@@ -1022,7 +1022,9 @@ impl TableState {
         if let Some(lead) = lead {
             let extended = self.selection.len() == 1
                 && self.selection[0].count > 1
-                && self.selection_anchor.is_some_and(|a| self.selection[0].contains(a));
+                && self
+                    .selection_anchor
+                    .is_some_and(|a| self.selection[0].contains(a));
             if !extended {
                 self.selection_anchor = Some(lead);
             }

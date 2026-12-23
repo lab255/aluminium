@@ -1506,6 +1506,8 @@ fn input_view(entry: &WidgetEntry) -> &NSView {
         NativeWidget::NumberInput { field, .. } => field,
         NativeWidget::TextArea { text, .. } => text,
         NativeWidget::CellGrid(grid) => &grid.view,
+        // The table view in its scroll view (`table/`, W6-G).
+        NativeWidget::Table(table) => &table.view,
         _ => entry.view(),
     }
 }

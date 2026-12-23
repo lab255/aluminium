@@ -32,7 +32,10 @@ fn read<T>(shared: &Shared, id: WidgetId, f: impl FnOnce(&Inner) -> T) -> Result
     Ok(f(&inner))
 }
 
-pub(in super::super) fn rows(shared: &Shared, id: WidgetId) -> Result<Vec<TableRowSnapshot>, String> {
+pub(in super::super) fn rows(
+    shared: &Shared,
+    id: WidgetId,
+) -> Result<Vec<TableRowSnapshot>, String> {
     read(shared, id, |t| t.state.snapshot_rows())
 }
 
@@ -62,8 +65,16 @@ pub(in super::super) fn presented(
     Ok(inner.state.take_frames())
 }
 
-/// The placeholders AppKit asked for since the table was made.
+/// The placeholders shown in the viewport since the table was made, as
+/// read back from AppKit's cell views when each frame was presented.
 pub(in super::super) fn misses(shared: &Shared, id: WidgetId) -> Result<u64, String> {
+    read(shared, id, |t| t.state.misses)
+}
+
+/// The placeholders AppKit built since the table was made, in view or not
+/// (it prepares rows around the viewport, which the row step has not asked
+/// for yet).
+pub(in super::super) fn prepared_misses(shared: &Shared, id: WidgetId) -> Result<u64, String> {
     let view = view_of(shared, id)?;
     Ok(view.ivars().misses.get())
 }
@@ -111,7 +122,10 @@ pub(in super::super) fn row_point(
 
 /// Table `id`'s window and the middle of its rows' viewport, as
 /// [`row_point`] gives a point.
-pub(in super::super) fn middle(shared: &Shared, id: WidgetId) -> Result<(WindowId, f32, f32), String> {
+pub(in super::super) fn middle(
+    shared: &Shared,
+    id: WidgetId,
+) -> Result<(WindowId, f32, f32), String> {
     let view = view_of(shared, id)?;
     let visible = view.visibleRect();
     let header = view.headerView().map_or(0.0, |h| h.frame().size.height);
@@ -139,13 +153,16 @@ pub(in super::super) fn middle(shared: &Shared, id: WidgetId) -> Result<(WindowI
 /// Whether row `top` is at table `id`'s top edge (or the table is as far
 /// as it goes toward it), and how far the model's offset still is from
 /// it: positive is down.
-pub(in super::super) fn distance_to(shared: &Shared, id: WidgetId, top: u32) -> Result<(bool, f64), String> {
+pub(in super::super) fn distance_to(
+    shared: &Shared,
+    id: WidgetId,
+    top: u32,
+) -> Result<(bool, f64), String> {
     read(shared, id, |t| {
         let offset = t.state.offset();
         let target = t.state.top_of(top).min(t.state.max_offset());
-        let there =
-            t.state.rows_in_view().first() == Some(&top) && (offset - target).abs() < 0.5
-                || (offset - target).abs() < 0.01;
+        let there = t.state.rows_in_view().first() == Some(&top) && (offset - target).abs() < 0.5
+            || (offset - target).abs() < 0.01;
         (there, target - offset)
     })
 }
@@ -170,10 +187,24 @@ const SETTLE: std::time::Duration = std::time::Duration::from_millis(250);
 const MOST_PER_EVENT: f64 = 1_000_000.0;
 
 impl super::super::driver::MacosTestDriver {
-    /// How many placeholders table `id` built since it was made: a row
-    /// AppKit asked for that the table did not hold.
+    /// How many placeholders table `id` showed in its viewport since it
+    /// was made, read back from AppKit's views as each frame was presented.
     pub fn table_misses(&self, id: WidgetId) -> Result<u64, String> {
         misses(&self.shared, id)
+    }
+
+    /// Hold or let go of the row of the table cell slider `id` is in, as
+    /// the slider's `mouseDown:` does around AppKit's tracking of a drag
+    /// (`RowHeld`). AppKit tracks no drag of a press the driver makes (its
+    /// slider reads the real button), so a test holds the row this way.
+    pub fn hold_slider_row(&mut self, id: WidgetId, held: bool) {
+        self.shared.table_slider_held(id, held);
+    }
+
+    /// How many placeholders AppKit built for table `id`, in view or in
+    /// the rows it prepares around the viewport.
+    pub fn table_prepared_misses(&self, id: WidgetId) -> Result<u64, String> {
+        prepared_misses(&self.shared, id)
     }
 
     /// Wheel events with pixel deltas (a trackpad's, which AppKit never
@@ -197,19 +228,17 @@ impl super::super::driver::MacosTestDriver {
             // At the top, AppKit's style may put the rows a little below
             // the header (`.inset`: 5 points), which the model counts as
             // offset 0: scrolling down, that slack is scrolled first.
-            let slack = if distance > 0.0 { top_slack(&self.shared, id)? } else { 0.0 };
+            let slack = if distance > 0.0 {
+                top_slack(&self.shared, id)?
+            } else {
+                0.0
+            };
             // A positive delta scrolls toward the start.
             let before = distance;
             let pixels = -(distance + slack).clamp(-MOST_PER_EVENT, MOST_PER_EVENT);
             self.wheel_pixels(window, (x, y), pixels)?;
             self.pump(SETTLE);
             let (_, after) = distance_to(&self.shared, id, top)?;
-            if let Some(path) = std::env::var_os("ALU_TABLE_DEBUG") {
-                use std::io::Write;
-                let view = view_of(&self.shared, id)?;
-                let mut f = std::fs::OpenOptions::new().append(true).create(true).open(path).unwrap();
-                let _ = writeln!(f, "wheel: at ({x},{y}) before {before} after {after} clip {:?} doc {:?}", view.visibleRect(), view.frame());
-            }
             if (after - before).abs() < 0.01 {
                 stuck += 1;
                 if stuck == 3 {
@@ -244,7 +273,8 @@ impl super::super::driver::MacosTestDriver {
             Some(entry) => entry.root.clone().into_super(),
             None => native.contentView().ok_or("no content view")?,
         };
-        let at = root.convertPoint_toView(super::super::context_menu::view_point(&root, x, y), None);
+        let at =
+            root.convertPoint_toView(super::super::context_menu::view_point(&root, x, y), None);
         // CoreGraphics counts from the top of the screen with the menu bar.
         let screen = objc2_app_kit::NSScreen::screens(self.mtm)
             .firstObject()
@@ -252,12 +282,19 @@ impl super::super::driver::MacosTestDriver {
             .frame()
             .size
             .height;
-        let delta = pixels.round().clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32;
-        let event = CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Pixel, 1, delta, 0, 0)
-            .ok_or("no scroll event")?;
+        let delta = pixels
+            .round()
+            .clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32;
+        let event =
+            CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Pixel, 1, delta, 0, 0)
+                .ok_or("no scroll event")?;
         // A trackpad's: continuous, its points as they are (a wheel's
         // pixels are accelerated, so a scroll to a row would overshoot).
-        CGEvent::set_integer_value_field(Some(&event), CGEventField::ScrollWheelEventIsContinuous, 1);
+        CGEvent::set_integer_value_field(
+            Some(&event),
+            CGEventField::ScrollWheelEventIsContinuous,
+            1,
+        );
         CGEvent::set_integer_value_field(
             Some(&event),
             CGEventField::ScrollWheelEventPointDeltaAxis1,

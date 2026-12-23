@@ -18,12 +18,14 @@ use aluminium_core::protocol::{CellKey, RowRange, TableLook, WidgetId};
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
-use objc2::{define_class, msg_send, sel, AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, Message};
+use objc2::{
+    define_class, msg_send, sel, AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly,
+};
 use objc2_app_kit::{
-    NSAccessibilityListRole, NSBackgroundStyle, NSBezierPath, NSClipView,
-    NSColor, NSControlTextEditingDelegate, NSEvent, NSImageView, NSResponder, NSScrollView, NSTableCellView, NSTableColumn,
-    NSTableRowView, NSTableView, NSTableViewDataSource, NSTableViewDelegate, NSTextField,
-    NSTrackingArea, NSTrackingAreaOptions, NSView,
+    NSBackgroundStyle, NSBezierPath, NSClipView, NSColor, NSControlTextEditingDelegate, NSEvent,
+    NSImageView, NSResponder, NSScrollView, NSTableCellView, NSTableColumn, NSTableRowView,
+    NSTableView, NSTableViewDataSource, NSTableViewDelegate, NSTextField, NSTrackingArea,
+    NSTrackingAreaOptions, NSView,
 };
 use objc2_foundation::{
     NSIndexSet, NSInteger, NSNotification, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
@@ -241,7 +243,6 @@ define_class!(
         // then `NSTableView` tracks it natively, selecting as it goes.
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, event: &NSEvent) {
-            super::debug(format_args!("table mouseDown"));
             super::pressed(self, event);
             // SAFETY: the superclass implementation.
             let _: () = unsafe { msg_send![super(self), mouseDown: event] };
@@ -353,15 +354,27 @@ define_class!(
         }
 
         // A list is a list to assistive technology, as the composed list
-        // is (`WAVE6.md` §3.6): `TableModel::semantics`.
+        // is (`WAVE6.md` §3.6, `TableModel::semantics`): `NSTableView`
+        // answers a client's `AXRole` itself, whatever role was set, so
+        // both the property and the attribute say so.
         #[unsafe(method_id(accessibilityRole))]
         fn accessibility_role(&self) -> Option<Retained<NSString>> {
-            if super::is_list(self) {
-                // SAFETY: AppKit's immutable constant.
-                Some(unsafe { NSAccessibilityListRole }.retain())
-            } else {
+            match super::list_role(self) {
+                Some(role) => Some(role),
                 // SAFETY: the superclass implementation.
-                unsafe { msg_send![super(self), accessibilityRole] }
+                None => unsafe { msg_send![super(self), accessibilityRole] },
+            }
+        }
+
+        #[unsafe(method_id(accessibilityAttributeValue:))]
+        fn accessibility_attribute_value(&self, attribute: &NSString) -> Option<Retained<AnyObject>> {
+            let role = (attribute.to_string() == "AXRole")
+                .then(|| super::list_role(self))
+                .flatten();
+            match role {
+                Some(role) => Some(role.into()),
+                // SAFETY: the superclass implementation, same argument.
+                None => unsafe { msg_send![super(self), accessibilityAttributeValue: attribute] },
             }
         }
 
@@ -537,12 +550,6 @@ define_class!(
     unsafe impl NSObjectProtocol for AluRowView {}
 
     impl AluRowView {
-        #[unsafe(method(mouseDown:))]
-        fn mouse_down(&self, event: &NSEvent) {
-            super::debug(format_args!("row mouseDown next {:?}", unsafe { self.nextResponder() }.map(|r| r.class().name().to_owned())));
-            let _: () = unsafe { msg_send![super(self), mouseDown: event] };
-        }
-
         // With a look the row draws its own background: the row's, the
         // alternate row's, the hovered or the disabled one.
         #[unsafe(method(drawBackgroundInRect:))]
