@@ -1201,7 +1201,9 @@ fn draws(text: &str, column: u16, columns: u16) -> bool {
     text.graphemes(true)
         .map(|g| grapheme_width(g) as u16)
         .find(|w| *w > 0)
-        .is_some_and(|w| column + w <= columns)
+        // The room left, not `column + w`: at 65,535 columns that sum
+        // overflows.
+        .is_some_and(|w| w <= columns.saturating_sub(column))
 }
 
 /// Write `text` into a line being built (no change tracking), from
@@ -1212,7 +1214,7 @@ fn write_line(line: &mut Line, columns: u16, mut column: u16, text: &str, style:
         if width == 0 {
             continue;
         }
-        if column + width > columns {
+        if width > columns.saturating_sub(column) {
             break;
         }
         let mut chars = grapheme.chars();
@@ -1574,6 +1576,43 @@ mod tests {
         assert!(s.styles.len() > 1000);
         history(&mut s);
         assert!(s.styles.len() < 1500, "{} styles", s.styles.len());
+    }
+
+    /// At the widest grid there is (65,535 columns), a wide run with one
+    /// cell left draws nothing and nothing overflows (Astra r4 #4): in
+    /// `replace_history`, in a write to the screen, and in the published
+    /// text and a selection at the last columns.
+    #[test]
+    fn the_widest_grid_takes_a_wide_character_in_its_last_cell() {
+        let columns = u16::MAX;
+        let mut s = Screen::new(columns, 1, 10);
+        let line = CellLine::new(
+            vec![
+                ("a".repeat(columns as usize - 1), CellStyle::new()),
+                ("界".to_string(), CellStyle::new().bold()),
+            ],
+            false,
+        );
+        s.replace_history(vec![line]);
+        let kept = s.line(s.first_line()).unwrap().text();
+        assert_eq!(kept.chars().count(), columns as usize - 1);
+        assert!(s.styles.len() <= 1, "{} styles", s.styles.len());
+        // The screen: the same, then a wide character in the last two.
+        s.put(0, 0, &"a".repeat(columns as usize - 1), &CellStyle::new());
+        s.put(0, columns - 1, "界", &CellStyle::new());
+        s.put(0, columns - 3, "界", &CellStyle::new());
+        let text = super::super::text::TextCache::default().publish(&s);
+        let row = text.text_line(text.screen_line()).unwrap();
+        assert_eq!(row.cluster_end(columns - 2), columns - 1);
+        assert_eq!(row.cluster_start(columns - 2), columns - 3);
+        assert_eq!(row.cluster_end(columns - 1), columns);
+        let word = super::super::selection::Selection::new(
+            (text.screen_line(), columns - 2),
+            (text.screen_line(), columns - 1),
+            super::super::selection::SelectMode::Word,
+        );
+        let _ = word.copy_text(&text, super::super::selection::WORD_SEPARATORS, columns);
+        let _ = text.visible_text();
     }
 
     /// A run that draws no cell takes no style, though the line is not

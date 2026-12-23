@@ -332,12 +332,12 @@ fn class(c: char, separators: &str) -> u8 {
 /// the trailing half of a wide character is that character's.
 fn word_bounds(line: Option<&TextLine>, column: u16, separators: &str) -> (u16, u16, Option<u8>) {
     let Some(line) = line else {
-        return (column, column + 1, None);
+        return (column, column.saturating_add(1), None);
     };
     let chars: Vec<char> = line.text.chars().collect();
     let index = line.index_at(column);
     if index >= chars.len() {
-        return (column, column + 1, None);
+        return (column, column.saturating_add(1), None);
     }
     let k = class(chars[index], separators);
     if k == 1 {

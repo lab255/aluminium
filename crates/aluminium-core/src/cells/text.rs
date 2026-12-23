@@ -106,9 +106,10 @@ impl TextLine {
             // After the last cluster, however wide it is.
             let end = match chars {
                 0 => 0,
-                n => self.column_of(n - 1) + self.width_at(n - 1),
+                n => self.column_of(n - 1).saturating_add(self.width_at(n - 1)),
             };
-            return end + (index - chars) as u16;
+            let past = u16::try_from(index - chars).unwrap_or(u16::MAX);
+            return end.saturating_add(past);
         }
         match &self.columns {
             Some(c) => c[index],
@@ -132,7 +133,8 @@ impl TextLine {
         let i = self.index_of(column);
         if i > 0 && (i == self.chars() || self.column_of(i) != column) {
             let lead = self.lead(i - 1);
-            if self.column_of(lead) + self.width_at(lead) > column {
+            if u32::from(self.column_of(lead)) + u32::from(self.width_at(lead)) > u32::from(column)
+            {
                 return lead;
             }
         }
@@ -187,9 +189,9 @@ impl TextLine {
     pub fn cluster_end(&self, column: u16) -> u16 {
         let i = self.index_at(column);
         if i < self.chars() && self.column_of(i) <= column {
-            self.column_of(i) + self.width_at(i)
+            self.column_of(i).saturating_add(self.width_at(i))
         } else {
-            column + 1
+            column.saturating_add(1)
         }
     }
 
@@ -217,7 +219,8 @@ impl TextLine {
             // The last cluster that starts before the edge, by its width
             // (its first character's: a mark after it has none).
             let lead = self.lead(end - 1);
-            if self.column_of(lead) + self.width_at(lead) > columns {
+            if u32::from(self.column_of(lead)) + u32::from(self.width_at(lead)) > u32::from(columns)
+            {
                 end = lead;
             }
         }
