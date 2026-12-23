@@ -243,7 +243,26 @@ GDI's exactly (each backend's native tests; on Windows
 which is the same at these sizes; 0.300's was `round(1.15 × size) +
 round(0.45 × size)`.
 
-VARIABLE_GDI_PLACEHOLDER
+Typable's variable font installed for the current user, with no statics
+beside it (the file in `%LOCALAPPDATA%\Microsoft\Windows\Fonts`, its
+`HKCU` registry value and `AddFontResourceExW`, as Settings installs a
+font), as GDI sees it on the `windows-2025` runner (the Win32 test
+`a_variable_font_installed_for_the_user_as_gdi_sees_it`):
+
+* `EnumFontFamiliesExW` lists every named instance of the weight axis as a
+  face: Regular and Bold are the two styles of the family "Typable Sans"
+  (GDI's four-style family), and each other weight is a family of its own,
+  "Typable Sans Thin", "… ExtraLight", "… Light", "… Medium", "…
+  SemiBold", "… ExtraBold" and "… Black", each with its weight (100 to
+  900). There is no "Typable Sans Bold" family: bold is "Typable Sans" at
+  weight 700. Optical size and grade have no instances of their own.
+* `CreateFontW` with each of those names draws that face (`GetTextFaceW`
+  names it, no substitute), and its line (`tmHeight + tmExternalLeading`)
+  at an 11 px em is 14 px, the same as the statics'.
+
+Aluminium installs an app's fonts privately and draws static faces on
+Windows (see [above](#windows-static-faces-only)); this records what a
+user's own install of the variable font gives GDI.
 
 ## TypeScript
 
