@@ -21,8 +21,8 @@ name: CI
 #                 draft, re-run its CI (or push) to run them.
 #                 Also the polish checks on layouts read back natively
 #                 (blocking) and the visual snapshots on the native backend
-#                 (blocking on macOS and Linux, report-only on Windows;
-#                 uploaded as visual-<image>).
+#                 (blocking on macOS, Linux and Windows; uploaded as
+#                 visual-<image>).
 #   bench         criterion benchmarks (1,000-row list) against the base
 #                 branch, failing above +50%, and a seeded 2x slowdown that
 #                 must fail (.github/scripts/bench-compare.sh)
@@ -614,7 +614,7 @@ jobs:
         shell: bash
         env:
           ALUMINIUM_VISUAL: native
-          ALUMINIUM_VISUAL_GATE: ${{ runner.os == 'Windows' && '0' || '1' }}
+          ALUMINIUM_VISUAL_GATE: '1'
           ALUMINIUM_RUNNER_IMAGE: ${{ matrix.os }}
           ALUMINIUM_VISUAL_REPORT: ${{ github.workspace }}/visual-report
           # Recorded in the report's manifest, for bless-native.sh.
