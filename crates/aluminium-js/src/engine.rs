@@ -628,15 +628,16 @@ impl Engine {
                 let _guard = CtxStackGuard;
                 let out = f(&ctx);
                 // Drain microtasks (promise jobs) queued by this JS entry.
-                // `execute_pending_job` also returns true for a job that
-                // failed at the engine level (a throwing thenable), leaving
-                // its exception pending on the context — surface it instead
-                // of letting it poison a later call.
-                while ctx.execute_pending_job() {
-                    // SAFETY: the context is valid for this `with` scope.
-                    if unsafe { rquickjs::qjs::JS_HasException(ctx.as_raw().as_ptr()) } {
-                        self.report("uncaught error in promise job", &exception_text(&ctx));
-                    }
+                // `drain_jobs` stops at a job that failed at the engine level
+                // (a throwing thenable) and hands back its exception, already
+                // taken off the context so it cannot poison a later call:
+                // surface it, then carry on with the jobs left in the queue.
+                while let Err(failed) = ctx.drain_jobs() {
+                    let text = match failed.into_value(&ctx) {
+                        Ok(value) => thrown_text(&value),
+                        Err(e) => format!("unknown JavaScript exception ({e})"),
+                    };
+                    self.report("uncaught error in promise job", &text);
                 }
                 self.report_unhandled_rejections();
                 out
@@ -1286,6 +1287,46 @@ mod tests {
         pending.push(4, "d");
         assert_eq!(pending.take(), vec!["a", "d"]);
         assert!(pending.take().is_empty());
+    }
+
+    /// A job that throws at the engine level (here a microtask) is reported
+    /// once, in queue order, the jobs queued after it still run, and its
+    /// exception does not leak into the next JS entry. rquickjs 0.15 moved
+    /// this from `execute_pending_job` plus a pending exception to
+    /// `drain_jobs` returning the exception; the behaviour is unchanged.
+    #[test]
+    fn a_throwing_job_is_reported_and_the_rest_of_the_queue_runs() {
+        let engine = Engine::new().expect("engine");
+        engine
+            .with_js(|ctx| {
+                ctx.eval::<(), _>(
+                    "globalThis.ran = [];
+                     queueMicrotask(() => { throw new Error('first'); });
+                     queueMicrotask(() => { ran.push('a'); });
+                     queueMicrotask(() => { throw new Error('second'); });
+                     queueMicrotask(() => { ran.push('b'); });",
+                )
+            })
+            .expect("script runs");
+        let messages = engine.errors.messages();
+        assert_eq!(messages.len(), 2, "{messages:?}");
+        assert!(
+            messages[0].starts_with("uncaught error in promise job: first"),
+            "{messages:?}"
+        );
+        assert!(
+            messages[1].starts_with("uncaught error in promise job: second"),
+            "{messages:?}"
+        );
+        let (ran, next) = engine.with_js(|ctx| {
+            let ran: Vec<String> = ctx.eval("ran").expect("ran");
+            // The next entry must not see a leftover exception.
+            let next: rquickjs::Result<i32> = ctx.eval("1 + 1");
+            (ran, next.map_err(|e| e.to_string()))
+        });
+        assert_eq!(ran, ["a", "b"]);
+        assert_eq!(next, Ok(2));
+        assert_eq!(engine.errors.messages().len(), 2);
     }
 
     /// Slots the rejection tracker visits while a script rejects `n`
