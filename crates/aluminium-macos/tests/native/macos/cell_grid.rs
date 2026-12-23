@@ -13,6 +13,7 @@
 //! and a cancel button, and a button with a ⌘⇧V shortcut).
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -80,6 +81,10 @@ pub const TESTS: &[(&str, fn())] = &[
     (
         "cell_grid::a_wide_emoji_stays_in_its_cells_at_every_size",
         a_wide_emoji_stays_in_its_cells_at_every_size,
+    ),
+    (
+        "cell_grid::a11y_of_a_full_history_answers_quickly_while_a_writer_holds_the_lock",
+        a11y_of_a_full_history_answers_quickly_while_a_writer_holds_the_lock,
     ),
     (
         "cell_grid::a11y_frames_cover_their_range_and_selected_text_is_the_copy",
@@ -752,6 +757,158 @@ fn a11y_sequence_answers_quickly_while_a_writer_holds_the_lock() {
     assert_eq!(handle.selected_text().as_deref(), Some("L18"));
     let selected: NSRange = unsafe { msg_send![&*view, accessibilitySelectedTextRange] };
     assert_eq!(selected.length, 3, "the selection changed");
+}
+
+/// The history at its default maximum (10,000 lines) under a 24-row
+/// screen of 200-column lines: AXValue (the whole text, 2 M characters),
+/// AXNumberOfCharacters and AXStringForRange each answer within §6.8's
+/// 20 ms while a writer holds the lock, each timed as the first query of
+/// a newly published text (which builds the accessibility text). The very
+/// first query, which makes the history's text, is timed apart.
+fn a11y_of_a_full_history_answers_quickly_while_a_writer_holds_the_lock() {
+    let handle = CellGridHandle::new();
+    let grid = handle.clone();
+    let mut driver = driver(
+        App::new().window(
+            Window::new("History", move || {
+                CellGrid::new(&grid)
+                    .label("history")
+                    .size(GridSize::Fixed {
+                        columns: 200,
+                        rows: 24,
+                    })
+                    .history(History::default())
+                    .into()
+            })
+            .size(600.0, 400.0),
+        ),
+    );
+    let id = only(&driver, WidgetKind::CellGrid);
+    let line_text = |n: u64| {
+        let head = format!("L{n} ");
+        let fill: String = (0..200 - head.len())
+            .map(|i| (b'a' + ((n as usize + i) % 26) as u8) as char)
+            .collect();
+        head + &fill
+    };
+    let mut written = 0u64;
+    let mut write = |f: &mut GridFrame<'_>, count: u64| {
+        let rows = f.size().rows;
+        for _ in 0..count {
+            let row = if written < u64::from(rows) {
+                written as u16
+            } else {
+                f.scroll(0..rows, 1);
+                rows - 1
+            };
+            f.put(row, 0, &line_text(written), CellStyle::new());
+            written += 1;
+        }
+    };
+    handle.update(|f| write(f, 10_000 + 24 + 50));
+    driver.run_for(SETTLE);
+    let view = driver.input_view(id).expect("the grid's view");
+    let sender = handle.sender();
+
+    let mut worst: BTreeMap<&str, Duration> = BTreeMap::new();
+    let mut timed = |what: &'static str, f: &mut dyn FnMut()| {
+        let start = Instant::now();
+        f();
+        let took = start.elapsed();
+        println!("a11y, full history, {what}: {took:?}");
+        let w = worst.entry(what).or_default();
+        *w = (*w).max(took);
+    };
+    let mut length = 0usize;
+    // The first query of a history nobody has read makes its lines' text
+    // (the core makes each block of 256 lines once, when first asked):
+    // timed on its own, the lock held too. Within the budget in a release
+    // build; a debug build only reports it (the core's text making is
+    // unoptimised there, ~1 s).
+    let first = {
+        let s1 = sender.clone();
+        let (locked, wait) = mpsc::channel();
+        let writer = std::thread::spawn(move || {
+            s1.update(|f| {
+                locked.send(()).unwrap();
+                std::thread::sleep(Duration::from_millis(300));
+                f.put(0, 0, "late", CellStyle::new());
+            });
+        });
+        wait.recv().unwrap();
+        let start = Instant::now();
+        let _: isize = unsafe { msg_send![&*view, accessibilityNumberOfCharacters] };
+        let took = start.elapsed();
+        writer.join().unwrap();
+        took
+    };
+    println!("a11y, full history, first query ever (makes the history's text): {first:?}");
+    if !cfg!(debug_assertions) {
+        assert!(
+            first < Duration::from_millis(20),
+            "the first query took {first:?} while the writer held the lock"
+        );
+    }
+    // Three rounds, each with a new text published first and the lock
+    // held; a different query goes first (cold) each round.
+    let order: [[&str; 3]; 3] = [
+        ["value", "count", "string"],
+        ["count", "string", "value"],
+        ["string", "value", "count"],
+    ];
+    for (round, queries) in order.iter().enumerate() {
+        handle.update(|f| write(f, 1));
+        driver.run_for(SETTLE);
+        let s2 = sender.clone();
+        let (locked, wait) = mpsc::channel();
+        let writer = std::thread::spawn(move || {
+            s2.update(|f| {
+                locked.send(()).unwrap();
+                std::thread::sleep(Duration::from_millis(300));
+                f.put(0, 0, "late", CellStyle::new());
+            });
+        });
+        wait.recv().unwrap();
+        let held = Instant::now();
+        for query in queries {
+            match *query {
+                "value" => timed("value", &mut || {
+                    let v: Option<Retained<AnyObject>> =
+                        unsafe { msg_send![&*view, accessibilityValue] };
+                    let v = v
+                        .and_then(|v| v.downcast::<NSString>().ok())
+                        .expect("a value");
+                    length = v.length();
+                }),
+                "count" => timed("number of characters", &mut || {
+                    let n: isize = unsafe { msg_send![&*view, accessibilityNumberOfCharacters] };
+                    length = n as usize;
+                }),
+                _ => timed("string for range", &mut || {
+                    // 200 characters from the middle of the history.
+                    let range = NSRange::new(length / 2, 200);
+                    let s: Option<Retained<NSString>> =
+                        unsafe { msg_send![&*view, accessibilityStringForRange: range] };
+                    assert_eq!(s.expect("a string").length(), 200);
+                }),
+            }
+        }
+        assert!(
+            held.elapsed() < Duration::from_millis(300),
+            "round {round} ran while the lock was held"
+        );
+        writer.join().unwrap();
+    }
+    // 10,000 lines of history and 24 on screen, 200 characters and a
+    // `\n` each, but the last.
+    assert_eq!(length, 10_024 * 201 - 1, "the whole text's length");
+    println!("a11y, full history, worst of 3 rounds: {worst:?}");
+    for (what, took) in &worst {
+        assert!(
+            *took < Duration::from_millis(20),
+            "{what} took {took:?} while the writer held the lock"
+        );
+    }
 }
 
 /// `accessibilityFrameForRange:` covers the range's cells (three

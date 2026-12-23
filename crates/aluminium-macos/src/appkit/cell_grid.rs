@@ -2242,12 +2242,21 @@ fn plain_string(string: &AnyObject) -> String {
     String::new()
 }
 
+/// UTF-16 units in `text`. ASCII (most of a terminal's text) is one unit
+/// a byte, counted without walking the characters: a full history is 2 M
+/// of them, and AppKit asks for each new text (§6.8's 20 ms).
 fn utf16_len(text: &str) -> usize {
+    if text.is_ascii() {
+        return text.len();
+    }
     text.encode_utf16().count()
 }
 
 /// The characters in the first `units` UTF-16 units of `text`.
 fn utf16_to_chars(text: &str, units: usize) -> usize {
+    if text.is_ascii() {
+        return units.min(text.len());
+    }
     let mut seen = 0;
     for (i, c) in text.chars().enumerate() {
         if seen >= units {
@@ -2260,6 +2269,9 @@ fn utf16_to_chars(text: &str, units: usize) -> usize {
 
 /// The UTF-16 units in the first `chars` characters of `text`.
 fn chars_to_utf16(text: &str, chars: usize) -> usize {
+    if text.is_ascii() {
+        return chars.min(text.len());
+    }
     text.chars().take(chars).map(char::len_utf16).sum()
 }
 
@@ -2268,7 +2280,8 @@ fn chars_to_utf16(text: &str, chars: usize) -> usize {
 
 /// The published text with its offsets in UTF-16 units, as AppKit counts
 /// them. The text is every line the core keeps, history included, joined
-/// with `\n`; the value is the lines in view.
+/// with `\n`, and it is also the value; the visible character range is
+/// the lines in view.
 pub(super) struct A11yText {
     text: std::sync::Arc<aluminium_core::cells::CellText>,
     /// The line number of each line, and where it starts in UTF-16 units.
