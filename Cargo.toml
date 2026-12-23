@@ -49,7 +49,7 @@ gtk4 = "0.11"
 windows = "0.62"
 
 # JS / TS runtime
-rquickjs = { version = "0.12", features = ["loader", "either", "classes", "properties"] }
+rquickjs = { version = "0.15", features = ["loader", "either", "classes", "properties"] }
 oxc = { version = "0.142", features = ["transformer", "codegen", "semantic"] }
 
 # Line tables keep file:line backtraces while cutting debug info, so the many
