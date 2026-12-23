@@ -954,7 +954,7 @@ impl IRawElementProviderFragment_Impl for Item_Impl {
                     let spec = m.columns.get(c as usize)?;
                     Some((
                         (t.state.column_x(spec.id) - t.state.sideways()) * scale,
-                        f64::from(spec.width) * scale,
+                        f64::from(t.state.width_of(c as usize)) * scale,
                     ))
                 })
                 .flatten()

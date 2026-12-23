@@ -289,11 +289,32 @@ impl TableState {
 
     /// The width of every column.
     pub(crate) fn columns_width(&self) -> f64 {
-        self.model
-            .iter()
-            .flat_map(|m| &m.columns)
-            .map(|c| f64::from(c.width))
+        (0..self.column_count())
+            .map(|i| f64::from(self.width_of(i)))
             .sum()
+    }
+
+    fn column_count(&self) -> usize {
+        self.model.as_ref().map_or(0, |m| m.columns.len())
+    }
+
+    /// Column `i`'s width as drawn: the model's, or for a column 0 points
+    /// wide (a list's one column), an equal share of what the others leave
+    /// of the viewport.
+    pub(crate) fn width_of(&self, i: usize) -> f32 {
+        let Some(columns) = self.model.as_ref().map(|m| &m.columns) else {
+            return 0.0;
+        };
+        let Some(c) = columns.get(i) else {
+            return 0.0;
+        };
+        if c.width > 0.0 {
+            return c.width;
+        }
+        let fixed: f64 = columns.iter().map(|c| f64::from(c.width.max(0.0))).sum();
+        let filling = columns.iter().filter(|c| c.width <= 0.0).count().max(1);
+        let share = (self.viewport_width - fixed).max(0.0) / filling as f64;
+        (share as f32).max(c.min)
     }
 
     pub(crate) fn max_sideways(&self) -> f64 {
@@ -415,11 +436,8 @@ impl TableState {
 
     /// The leading edge of `column`, from the first column's.
     pub(crate) fn column_x(&self, column: ColumnId) -> f64 {
-        let columns = self.model.iter().flat_map(|m| &m.columns);
-        columns
-            .take_while(|c| c.id != column)
-            .map(|c| f64::from(c.width))
-            .sum()
+        let before = self.column_at(column).unwrap_or(self.column_count());
+        (0..before).map(|i| f64::from(self.width_of(i))).sum()
     }
 
     pub(crate) fn located(&self, request: u64) -> Option<(u64, Option<RowRef>)> {

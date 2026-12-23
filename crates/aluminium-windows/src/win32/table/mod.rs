@@ -592,7 +592,7 @@ pub(super) fn host_origin(shared: &Shared, key: CellKey, dpi: u32) -> Option<(HW
         .and_then(|c| c.hosted);
     if let (Some(h), Some(c)) = (hosted, column) {
         if h.placement != HostedPlacement::Fill {
-            let width = t.state.model.as_ref().map_or(0.0, |m| m.columns[c].width);
+            let width = t.state.width_of(c);
             let pad = t.look.as_ref().map_or(0.0, |l| l.pad);
             x += f64::from((width - pad - h.width).max(0.0));
             y += (height - f64::from(h.height)) / 2.0;

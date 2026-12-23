@@ -597,3 +597,30 @@ fn scroll_to_a_row_not_held_aligns_again_once_it_comes() {
     assert!((top - (120.0 - 30.0)).abs() < 1e-9, "centred: {top}");
     assert!(t.offset() != estimated);
 }
+
+/// A column 0 points wide (a list's one column) fills what the others
+/// leave of the viewport, and follows the viewport's width.
+#[test]
+fn a_column_zero_wide_fills_the_rest_of_the_viewport() {
+    let mut t = TableState::new();
+    t.set_model(
+        T,
+        TableModel::new(vec![TableColumnSpec::new(ColumnId(1), "", 0.0)], 24.0),
+    );
+    t.set_viewport(300.0, 200.0);
+    assert_eq!(t.width_of(0), 300.0);
+    assert_eq!(t.columns_width(), 300.0);
+    assert_eq!(t.max_sideways(), 0.0);
+    t.set_viewport(280.0, 200.0);
+    assert_eq!(t.width_of(0), 280.0);
+    let mut m = model(24.0, TableSelection::Single);
+    m.columns
+        .push(TableColumnSpec::new(ColumnId(3), "Notes", 0.0));
+    t.set_model(T, m);
+    assert_eq!(t.width_of(2), 100.0);
+    assert_eq!(t.column_x(ColumnId(3)), 180.0);
+    // Narrower than the fixed columns: the filling one keeps its minimum.
+    t.set_viewport(100.0, 200.0);
+    assert_eq!(t.width_of(2), 0.0);
+    assert_eq!(t.width_of(0), 120.0);
+}

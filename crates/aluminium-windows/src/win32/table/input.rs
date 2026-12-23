@@ -253,7 +253,7 @@ fn header_hit(t: &Table, x: i32, dpi: u32) -> Option<(usize, bool)> {
     let x = to_pt(x, dpi) as f64 + t.state.sideways();
     let mut left = 0.0;
     for (i, c) in model.columns.iter().enumerate() {
-        let right = left + f64::from(c.width);
+        let right = left + f64::from(t.state.width_of(i));
         if (right - x).abs() <= f64::from(EDGE) && c.resizable {
             return Some((i, true));
         }
@@ -337,7 +337,7 @@ fn header_press(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, lparam: LPARAM) {
             t.header.resizing = Some(Resize {
                 column: c.id,
                 start_x: x,
-                start_width: c.width,
+                start_width: t.state.width_of(index),
                 min: c.min,
                 max: c.max,
             });
