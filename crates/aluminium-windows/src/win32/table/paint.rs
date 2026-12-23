@@ -248,7 +248,7 @@ fn client(hwnd: HWND) -> RECT {
 }
 
 /// One piece of GDI text to draw after the shapes.
-struct Text {
+pub(super) struct Text {
     rect: RECT,
     text: String,
     color: Rgba,
@@ -374,7 +374,7 @@ pub(super) fn paint_table(shared: &Shared, hwnd: HWND, hdc: HDC) {
     });
 }
 
-fn table_marks(
+pub(super) fn table_marks(
     t: &Table,
     all: &RECT,
     dpi: u32,
@@ -398,15 +398,12 @@ fn table_marks(
         if let (Some(model), Some(l)) = (t.state.model.as_ref(), t.look.as_ref()) {
             let border = border_px(t, dpi) as f32;
             let header_bg = resolve(look.header.background, palette);
-            marks.push(Mark::Fill {
+            // Rounded at the top only, the rows meeting it flat: one fill,
+            // so a translucent background is laid once.
+            let top = (radius - border).max(0.0);
+            marks.push(Mark::FillCorners {
                 rect: rect_f(border, border, w - border, header_px),
-                radius: (radius - border).max(0.0),
-                color: header_bg,
-            });
-            // Square under the rounded top: the rows meet it flat.
-            marks.push(Mark::Fill {
-                rect: rect_f(border, header_px / 2.0, w - border, header_px),
-                radius: 0.0,
+                radii: [top, top, 0.0, 0.0],
                 color: header_bg,
             });
             // The columns start where the body's do, at the table's edge.

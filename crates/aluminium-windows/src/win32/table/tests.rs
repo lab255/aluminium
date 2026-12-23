@@ -345,6 +345,41 @@ fn a_cells_text_centres_as_the_layout_rounds() {
     assert_eq!(centred(0, 40, 20), 10);
 }
 
+/// The header's background is laid once, rounded at the top only: a
+/// translucent one laid twice showed a lighter band in its lower half
+/// (W6-F: the dark `tables-scrolled` header).
+#[test]
+fn the_headers_background_is_laid_once() {
+    use super::super::appearance::resolve;
+    use super::super::draw::Mark;
+    use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
+    let _serial = serial();
+    let driver = start(machines(20, false));
+    let id = table_of(&driver);
+    let shared = &driver.session().shared;
+    let st = shared.state.borrow();
+    let tables = shared.tables.borrow();
+    let t = tables.tables.get(&id).expect("the table");
+    let palette = super::super::procs::palette_at(&st, t.hwnd);
+    let mut all = windows::Win32::Foundation::RECT::default();
+    // SAFETY: a live window of this thread.
+    unsafe { GetClientRect(t.hwnd, &mut all).unwrap() };
+    let (mut marks, mut texts) = (Vec::new(), Vec::new());
+    let dpi = super::dpi_of(shared, t.hwnd);
+    super::paint::table_marks(t, &all, dpi, palette, &mut marks, &mut texts);
+    let header = resolve(t.state.look.as_ref().unwrap().header.background, palette);
+    let fills: Vec<[f32; 4]> = marks
+        .iter()
+        .filter_map(|m| match m {
+            Mark::Fill { color, .. } if *color == header => Some([0.0; 4]),
+            Mark::FillCorners { color, radii, .. } if *color == header => Some(*radii),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(fills.len(), 1, "the header's fills: {fills:?}");
+    assert_eq!((fills[0][2], fills[0][3]), (0.0, 0.0), "flat at the bottom");
+}
+
 /// A hosted view lies on its row's fill over the table's background, as
 /// the body painted them: a view in the selected row on the selection's
 /// colour, one in another row on the table's (W6-F: the Win32 list's
