@@ -1,8 +1,9 @@
-# Typable Sans 0.300 alpha
+# Typable Sans 0.301 alpha
 
-Typable Sans by Lab255, the public 0.300 alpha release: repository
+Typable Sans by Lab255, the public 0.301 alpha release: repository
 [lab255/typable](https://github.com/lab255/typable), commit
-`6413a6323b351b70aa7c3eb2080f7c1277f9f712` (6413a63). Licensed under the
+`644a7e863e55d5d3018ae414488012319962ac1e` (644a7e8, tag `v0.3.1`; npm
+`@able.online/type` 0.3.1). Licensed under the
 SIL Open Font License 1.1, with no Reserved Font Name: see
 [`OFL.txt`](OFL.txt), copied from the repository's root, which ships beside
 these files wherever they go.
@@ -14,18 +15,18 @@ these files wherever they go.
 | `TypableSans[wght,opsz,GRAD].ttf` | `fonts/variable/` | The variable font (weight 100–900, optical size 8–96, grade) |
 
 Every file is byte for byte the release's. SHA-256 (`shasum -a 256 *.ttf
-OFL.txt` here, or the same paths in Typable at 6413a63):
+OFL.txt` here, or the same paths in Typable at 644a7e8):
 
 ```
-e436904dabc48257f818c74244377318d14eaa12d53b688f7229bbb1357e287a  TypableSans-Regular.ttf
-0c8e5f6e9b1132fffc519e17404466e23a95eaa98aadd23a234213c40ffa3ff8  TypableSans-Medium.ttf
-846600521f31c4109a22097e363cadc1cb8b728d63cb4df261e646a6c7a9b861  TypableSans-SemiBold.ttf
-69fb875da95d4e9b3495f40a45b4f57d78cd3c960d309cc326c5fc5be51e4c0d  TypableSans-Bold.ttf
-5d8bfbfd3987c5d1ea9d7e207e775a4245c152e60a602300ecee37e233b08785  TypableSansTnum-Regular.ttf
-c19ab99b1d6e2caafcdc71e2eb9b5610b4d542fdc678e8180d0a7890e0995f6a  TypableSansTnum-Medium.ttf
-f21f287accfc8226b628ff016ae6a8951621e46f3d2c0624e3f4365b4424ceee  TypableSansTnum-SemiBold.ttf
-91acbd2db24d7bd43a8c56ad8726013be34172d5d1697464b8fe1afb85948aa9  TypableSansTnum-Bold.ttf
-db3f1c95419b4d259992d54003b186b10a92cfa67412bf10b24c97608f944ce9  TypableSans[wght,opsz,GRAD].ttf
+1d0ba53010bd73d846f4ad1b1acdfed874fa471898bba438ab23aa0ec5704b9d  TypableSans-Regular.ttf
+fe03578cb981c85bba8a19a14c11f1ee1a99abdb2b1921e349d8c66c16858437  TypableSans-Medium.ttf
+de80ec0ecc780a469a45a020b4574cf7063bb648d5e4d2cb13c3b7eacfc75616  TypableSans-SemiBold.ttf
+a49f4180bb841d48dc170ca10bda25f8312268b383811390b97927c8baa1746c  TypableSans-Bold.ttf
+26ca2d81d3fc2c4c04c272c7fe1f82371030acd2e3b62223727bd71e63130ae9  TypableSansTnum-Regular.ttf
+6320629910b56fb245991847eab0f972ee923ad3cd084b063b952759934ae3de  TypableSansTnum-Medium.ttf
+86e77f52a872c02d6ddc78c97dd0c15e272932383d6aa5fe44d923520c7372c2  TypableSansTnum-SemiBold.ttf
+c572b6631394996e4d212b5a6a27bb56c48f3861e8bf01452b527c303d7d5b65  TypableSansTnum-Bold.ttf
+c54100034c33acd35edc510b908a7cd76f3dca9242d186acf3d6ad278f452284  TypableSans[wght,opsz,GRAD].ttf
 6971e656b79c5baa44a401f8747164865fafb9d3981255befad1a4421dae8229  OFL.txt
 ```
 
@@ -35,8 +36,10 @@ those, so they are left out.
 
 * Every face has GSUB (`tnum` among its features) and GPOS (`kern`).
 * Line metrics: typographic 975/-275/0 (1.25 em, `USE_TYPO_METRICS` set),
-  Windows 1150/450 (1.6 em). GDI uses the Windows ones, so lines are taller
-  on Windows: pending with Typable (docs/FONTS.md).
+  and Windows 975/275 too, so GDI's lines are 1.25 em like Core Text's and
+  Pango's (docs/FONTS.md). 0.301 changes only these metrics (and the
+  version in `head`, `name` and `STAT`) from 0.300, whose Windows metrics
+  were 1150/450 (1.6 em); outlines, advances and kerning are 0.300's.
 * Alpha: drawings, spacing and line metrics may change in later releases,
   and text set in Typable may reflow when these files are updated.
 

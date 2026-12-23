@@ -8,6 +8,8 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use aluminium_core::font_fixture;
+use aluminium_core::fonts::fixture::{full_name, legacy_family, FAMILY, VARIABLE_FILE};
 use aluminium_core::fonts::{faces, register_font, FamilyId, FontSource};
 use aluminium_core::inspect::BackendTestDriver;
 use aluminium_core::prelude::*;
@@ -26,26 +28,16 @@ use super::fonts::{installations_of, private_font, resolve};
 use super::tests::{nth, serial, start, window, SETTLE};
 use super::text::{create_font, ui_font_face, Win32Measurer};
 
-macro_rules! font {
-    ($file:literal) => {
-        include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/fonts/typable-sans-0.300/",
-            $file
-        ))
-    };
-}
-
-const REGULAR: &[u8] = font!("TypableSans-Regular.ttf");
-const MEDIUM: &[u8] = font!("TypableSans-Medium.ttf");
-const SEMIBOLD: &[u8] = font!("TypableSans-SemiBold.ttf");
-const BOLD: &[u8] = font!("TypableSans-Bold.ttf");
-/// The statics with tabular digits, family "Typable Sans Tnum".
-const TNUM: &[u8] = font!("TypableSansTnum-Regular.ttf");
-const TNUM_MEDIUM: &[u8] = font!("TypableSansTnum-Medium.ttf");
-const TNUM_SEMIBOLD: &[u8] = font!("TypableSansTnum-SemiBold.ttf");
-const TNUM_BOLD: &[u8] = font!("TypableSansTnum-Bold.ttf");
-const VARIABLE: &[u8] = font!("TypableSans[wght,opsz,GRAD].ttf");
+const REGULAR: &[u8] = font_fixture!(face "Regular");
+const MEDIUM: &[u8] = font_fixture!(face "Medium");
+const SEMIBOLD: &[u8] = font_fixture!(face "SemiBold");
+const BOLD: &[u8] = font_fixture!(face "Bold");
+/// The statics with tabular digits, family `fixture::TNUM_FAMILY`.
+const TNUM: &[u8] = font_fixture!(tnum "Regular");
+const TNUM_MEDIUM: &[u8] = font_fixture!(tnum "Medium");
+const TNUM_SEMIBOLD: &[u8] = font_fixture!(tnum "SemiBold");
+const TNUM_BOLD: &[u8] = font_fixture!(tnum "Bold");
+const VARIABLE: &[u8] = font_fixture!(variable);
 
 /// Typable's capitals and figures run wider than Segoe UI's.
 const TEXT: &str = "WAVE 6 BUNDLES TYPABLE 2048";
@@ -561,7 +553,7 @@ fn a_kerned_pair_measures_narrower_than_its_glyphs() {
         gdi.measure(text, &TextStyle::new(72.0).family(family), None)
             .width
     };
-    // Typable 0.300 kerns these by 50 to 77 units per em, so by 3.6 to
+    // Typable 0.301 kerns these by 50 to 77 units per em, so by 3.6 to
     // 5.5 px at 72 (a 72 px em at 96 dpi), whole pixels in GDI.
     for pair in ["AV", "To", "LT", "P."] {
         let (left, right) = pair.split_at(1);
@@ -659,37 +651,290 @@ fn bold_draws_and_measures_wider_than_regular() {
     assert_eq!(width(regular_only, true), width(regular_only, false));
 }
 
-/// GDI's line height for Typable is its Windows metrics (usWinAscent 1150,
-/// usWinDescent 450: 1.6 em, each part rounded), where Core Text and Pango
-/// use the typographic ones (975 + 275: 1.25 em). Recorded for Typable
-/// (docs/FONTS.md); Aluminium does not work around it.
+/// GDI's line height for Typable is its Windows metrics. Typable 0.301's
+/// (usWinAscent 975, usWinDescent 275) are its typographic ones, so GDI's
+/// lines are 1.25 em, each part rounded, as tall as Core Text's, Pango's
+/// and headless's (docs/FONTS.md). 0.300's were 1150/450: 1.6 em.
 #[test]
-fn gdi_lines_are_the_windows_metrics() {
+fn gdi_lines_are_as_tall_as_on_the_other_platforms() {
     let _serial = serial();
     let typable = family("Typable Win Lines");
     let gdi = measurer();
     let mut table = Vec::new();
-    for size in [11.0f32, 13.0, 14.0, 17.0, 28.0] {
+    for (size, line) in [
+        (11.0f32, 14.0),
+        (13.0, 17.0),
+        (14.0, 18.0),
+        (17.0, 22.0),
+        (28.0, 35.0),
+    ] {
         let style = TextStyle::new(size).family(typable);
         // A `size` px em at 96 dpi (see `create_font`).
         let gdi_line = gdi.measure("Typable", &style, None).height;
+        let typographic = aluminium_core::HeuristicMeasurer
+            .measure("Typable", &style, None)
+            .height;
+        table.push(format!("{size}: GDI {gdi_line}, typographic {typographic}"));
+        assert_eq!(gdi_line, line, "at {size}");
         assert_eq!(
             gdi_line,
-            (1.15 * size).round() + (0.45 * size).round(),
+            (0.975 * size).round() + (0.275 * size).round(),
             "at {size}"
         );
+        assert_eq!(gdi_line, typographic, "at {size}");
         assert_eq!(
             gdi_line,
             GdiHeuristicMeasurer.measure("Typable", &style, None).height
         );
-        let typographic = aluminium_core::HeuristicMeasurer
-            .measure("Typable", &style, None)
-            .height;
-        table.push(format!(
-            "{size} pt: GDI {gdi_line}, typographic {typographic}"
-        ));
     }
     println!("{}", table.join("\n"));
+}
+
+/// What GDI makes of Typable's variable font installed for the user, with
+/// no statics beside it (W6-F3, for Typable): the families and faces
+/// `EnumFontFamiliesExW` lists, so whether its named instances are fonts
+/// of their own, and the line height (`tmHeight + tmExternalLeading`) at
+/// 11 px. The font is installed as Settings installs one for the current
+/// user (the file under `%LOCALAPPDATA%\Microsoft\Windows\Fonts`, a value
+/// under `HKCU\...\Fonts`, `AddFontResourceExW`) and uninstalled when the
+/// test ends, failed or not.
+#[test]
+fn a_variable_font_installed_for_the_user_as_gdi_sees_it() {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{ERROR_SUCCESS, LPARAM};
+    use windows::Win32::Graphics::Gdi::{
+        AddFontResourceExW, CreateFontW, EnumFontFamiliesExW, GetTextMetricsW,
+        RemoveFontResourceExW, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET,
+        DEFAULT_PITCH, ENUMLOGFONTEXW, FF_DONTCARE, FONT_RESOURCE_CHARACTERISTICS,
+        OUT_DEFAULT_PRECIS, TEXTMETRICW,
+    };
+    use windows::Win32::System::Registry::{
+        RegDeleteKeyValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ,
+    };
+
+    let _serial = serial();
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    const KEY: &str = r"Software\Microsoft\Windows NT\CurrentVersion\Fonts";
+    let value = format!("{FAMILY} Variable W6-F3 (TrueType)");
+    let dir = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").expect("LOCALAPPDATA"))
+        .join(r"Microsoft\Windows\Fonts");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(VARIABLE_FILE);
+    assert!(!path.exists(), "{} is installed already", path.display());
+
+    /// Uninstalls, in reverse order, whatever was installed.
+    struct Installed {
+        path: Vec<u16>,
+        file: std::path::PathBuf,
+        /// The registry value's name.
+        value: Vec<u16>,
+        added: bool,
+        registered: bool,
+    }
+    impl Drop for Installed {
+        fn drop(&mut self) {
+            let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+            // SAFETY: NUL-terminated strings that outlive the calls.
+            unsafe {
+                if self.added {
+                    let _ = RemoveFontResourceExW(PCWSTR(self.path.as_ptr()), 0, None);
+                }
+                if self.registered {
+                    let key = wide(KEY);
+                    let _ = RegDeleteKeyValueW(
+                        HKEY_CURRENT_USER,
+                        PCWSTR(key.as_ptr()),
+                        PCWSTR(self.value.as_ptr()),
+                    );
+                }
+            }
+            let _ = std::fs::remove_file(&self.file);
+        }
+    }
+    std::fs::write(&path, VARIABLE).unwrap();
+    let mut installed = Installed {
+        path: wide(path.to_str().unwrap()),
+        file: path.clone(),
+        value: wide(&value),
+        added: false,
+        registered: false,
+    };
+    let key = wide(KEY);
+    // SAFETY: NUL-terminated strings; the data is the path's UTF-16 with
+    // its NUL, its length in bytes.
+    let set = unsafe {
+        RegSetKeyValueW(
+            HKEY_CURRENT_USER,
+            PCWSTR(key.as_ptr()),
+            PCWSTR(installed.value.as_ptr()),
+            REG_SZ.0,
+            Some(installed.path.as_ptr().cast()),
+            (installed.path.len() * 2) as u32,
+        )
+    };
+    assert_eq!(set, ERROR_SUCCESS);
+    installed.registered = true;
+    // SAFETY: a NUL-terminated path. Public (not FR_PRIVATE), as a user's
+    // install is.
+    let added = unsafe {
+        AddFontResourceExW(
+            PCWSTR(installed.path.as_ptr()),
+            FONT_RESOURCE_CHARACTERISTICS(0),
+            None,
+        )
+    };
+    assert!(added > 0, "AddFontResourceExW added no font");
+    installed.added = true;
+
+    /// Each face listed: (family, full name, style, weight).
+    type Listed = Vec<(String, String, String, i32)>;
+    unsafe extern "system" fn each(
+        font: *const LOGFONTW,
+        _: *const TEXTMETRICW,
+        _: u32,
+        listed: LPARAM,
+    ) -> i32 {
+        // SAFETY: EnumFontFamiliesExW passes an ENUMLOGFONTEXW, and the
+        // `Listed` below as `listed`.
+        let (font, listed) = unsafe {
+            (
+                &*(font as *const ENUMLOGFONTEXW),
+                &mut *(listed.0 as *mut Listed),
+            )
+        };
+        let face = (
+            face_name(&font.elfLogFont.lfFaceName),
+            face_name(&font.elfFullName),
+            face_name(&font.elfStyle),
+            font.elfLogFont.lfWeight,
+        );
+        if face.0.starts_with(FAMILY) && !listed.contains(&face) {
+            listed.push(face);
+        }
+        1
+    }
+    // SAFETY: a memory DC, deleted below.
+    let hdc = unsafe { CreateCompatibleDC(None) };
+    let enumerate = |face: &str| {
+        let mut lf = LOGFONTW {
+            lfCharSet: DEFAULT_CHARSET,
+            ..Default::default()
+        };
+        for (to, from) in lf.lfFaceName.iter_mut().zip(face.encode_utf16()) {
+            *to = from;
+        }
+        let mut listed = Listed::new();
+        // SAFETY: a live DC; `listed` outlives the call.
+        unsafe {
+            EnumFontFamiliesExW(
+                hdc,
+                &lf,
+                Some(each),
+                LPARAM(&mut listed as *mut Listed as isize),
+                0,
+            );
+        }
+        listed
+    };
+    // Every family (an empty face name lists one face per family), then
+    // every face of each Typable one.
+    let families = enumerate("");
+    let mut faces = Listed::new();
+    for (family, ..) in &families {
+        faces.extend(enumerate(family));
+    }
+    // GDI's line for a face name at an 11 px em (as `create_font` asks).
+    let line = |face: &str, weight: i32| {
+        let face = wide(face);
+        // SAFETY: a NUL-terminated face name; the font is selected into
+        // the memory DC, then deselected and deleted.
+        unsafe {
+            let font = CreateFontW(
+                -11,
+                0,
+                0,
+                0,
+                weight,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET,
+                OUT_DEFAULT_PRECIS,
+                CLIP_DEFAULT_PRECIS,
+                CLEARTYPE_QUALITY,
+                (DEFAULT_PITCH.0 | FF_DONTCARE.0) as u32,
+                PCWSTR(face.as_ptr()),
+            );
+            let prev = SelectObject(hdc, HGDIOBJ(font.0));
+            let mut actual = [0u16; 32];
+            GetTextFaceW(hdc, Some(&mut actual));
+            let mut tm = TEXTMETRICW::default();
+            assert!(GetTextMetricsW(hdc, &mut tm).as_bool());
+            SelectObject(hdc, prev);
+            let _ = DeleteObject(HGDIOBJ(font.0));
+            (face_name(&actual), tm.tmHeight + tm.tmExternalLeading)
+        }
+    };
+    let mut lines = vec![(FAMILY.to_string(), 400, line(FAMILY, 400))];
+    lines.push((FAMILY.to_string(), 700, line(FAMILY, 700)));
+    for (family, _, _, weight) in &families {
+        lines.push((family.clone(), *weight, line(family, *weight)));
+    }
+    // SAFETY: the memory DC made above, with its first font selected.
+    unsafe {
+        let _ = DeleteDC(hdc);
+    }
+    drop(installed);
+    assert!(!path.exists());
+
+    let report = format!(
+        "families: {families:?}\nfaces: {faces:?}\nlines at 11 px (asked, weight, (drawn, line)): {lines:?}"
+    );
+    println!("{report}");
+    // What GDI does on windows-2025 (W6-F3, docs/FONTS.md): each named
+    // instance of `fvar` is a face. Regular and Bold are the styles of
+    // `FAMILY` (GDI's four-style family); every other instance is a
+    // family of its own, named for it ("<family> SemiBold"), with its
+    // instance's weight. No instance for the optical size or grade axes.
+    let weights = [
+        ("Thin", 100),
+        ("ExtraLight", 200),
+        ("Light", 300),
+        ("Regular", 400),
+        ("Medium", 500),
+        ("SemiBold", 600),
+        ("ExtraBold", 800),
+        ("Black", 900),
+    ];
+    let expected: Listed = weights
+        .iter()
+        .map(|&(style, weight)| {
+            (
+                legacy_family(style),
+                full_name(style),
+                style.to_string(),
+                weight,
+            )
+        })
+        .collect();
+    assert_eq!(families, expected, "{report}");
+    let mut expected_faces = expected.clone();
+    expected_faces.insert(
+        4,
+        (
+            FAMILY.to_string(),
+            full_name("Bold"),
+            "Bold".to_string(),
+            700,
+        ),
+    );
+    assert_eq!(faces, expected_faces, "{report}");
+    // GDI's line is 1.25 em, 14 px at 11, as with the statics, at every
+    // instance: GDI selects each by its name, not a substitute.
+    for (asked, _, (drawn, height)) in &lines {
+        assert_eq!(asked, drawn, "{report}");
+        assert_eq!(*height, 14, "{report}");
+    }
 }
 
 /// The registry refuses a face whose tables overlap; the rebuild does not

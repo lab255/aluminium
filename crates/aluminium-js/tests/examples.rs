@@ -271,7 +271,7 @@ fn fonts_registers_typable_sans_and_draws_with_it() {
         .map(|(_, w)| (w.font_family, w.frame.width))
         .collect();
     assert_eq!(samples.len(), 2, "{samples:?}");
-    let typable = FontFamily::named("Typable Sans");
+    let typable = FontFamily::named(aluminium_core::fonts::fixture::FAMILY);
     assert_eq!(samples[0].0, FontFamily::System);
     assert_eq!(samples[1].0, typable);
     assert!(

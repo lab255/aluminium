@@ -2043,7 +2043,7 @@ fn every_variant_encodes_as_its_declaration_index() {
         FontFamily::System,
         FontFamily::Mono,
         FontFamily::MonoDigits,
-        FontFamily::named("Typable Sans"),
+        FontFamily::named(crate::fonts::fixture::FAMILY),
     ];
     assert_eq!(samples.len(), 4, "one sample per variant of FontFamily");
     for (i, value) in samples.iter().enumerate() {

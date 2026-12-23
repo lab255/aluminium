@@ -58,10 +58,7 @@ fn every_example_on_disk_is_compiled_in() {
 #[test]
 fn no_example_brings_a_font_into_the_test_kit() {
     let binary = std::fs::read(std::env::current_exe().unwrap()).unwrap();
-    let fonts = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/fonts/typable-sans-0.300"
-    );
+    let fonts = aluminium_core::fonts::fixture::path("");
     let pieces: Vec<(String, [u8; 16])> = std::fs::read_dir(fonts)
         .unwrap()
         .map(|e| e.unwrap().path())
