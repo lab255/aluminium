@@ -2,6 +2,13 @@ name: CI
 
 # Layout (docs/TESTING.md has the full picture):
 #
+#   plan          what this run builds (.github/scripts/ci-plan.sh): a
+#                 draft without the `full-ci` label runs check on Linux
+#                 only; a docs-only pull request builds nothing; a ready
+#                 pull request, a labelled draft and main run everything.
+#                 Benchmarks only when code changes, their 2x self-test only
+#                 when the benchmarks change and on main. A dispatch may
+#                 name one platform. After labelling a draft, re-run its CI.
 #   check (3 OS)  fmt, clippy, rustdoc, build, tests (golden snapshots, the
 #                 headless visual layouts and the reconciler oracle included;
 #                 all blocking), headless example smoke (Rust;
@@ -13,12 +20,7 @@ name: CI
 #                 then the conformance scenarios on the native backend
 #                 through its test driver, compared with headless after every
 #                 step, against the platform's expected-failure list; all on
-#                 the binaries `check` built (no second compile). Skipped on
-#                 a draft pull request unless it has the `native` label or
-#                 touches a backend, the test kit, CI, the core's components,
-#                 controls or theme, or an example
-#                 (.github/scripts/native-decision.sh). After labelling a
-#                 draft, re-run its CI (or push) to run them.
+#                 the binaries `check` built (no second compile).
 #                 Also the polish checks on layouts read back natively
 #                 (blocking) and the visual snapshots on the native backend
 #                 (blocking on macOS, Linux and Windows; uploaded as
@@ -50,12 +52,18 @@ on:
   push:
     branches: [main]
   pull_request:
-    # `ready_for_review` so a draft turning ready runs the native jobs. No
+    # `ready_for_review` so a draft turning ready runs everything. No
     # label events: they would start a whole run (or, filtered, leave
-    # ci-ok skipped). The decision reads the labels from the API, so after
-    # adding `native` to a draft, re-run its CI.
+    # ci-ok skipped). The plan reads the labels from the API, so after
+    # adding `full-ci` to a draft, re-run its CI.
     types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
+    inputs:
+      platforms:
+        description: "Runner images to build and test natively (a Windows probe: windows)"
+        type: choice
+        default: all
+        options: [all, windows, macos, linux]
 
 permissions:
   contents: read
@@ -80,35 +88,32 @@ env:
   RUST_BACKTRACE: 1
 
 jobs:
-  check:
-    name: check (${{ matrix.os }})
+  # Decides what the run builds. The draft state and labels are read now,
+  # not from the event, so a re-run after labelling sees the label; if they
+  # cannot be read, everything runs.
+  plan:
+    name: plan
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
     outputs:
-      native: ${{ steps.native.outputs.run }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-26, ubuntu-26.04, windows-2025]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+      oses: ${{ steps.plan.outputs.oses }}
+      native: ${{ steps.plan.outputs.native }}
+      bench: ${{ steps.plan.outputs.bench }}
+      selftest: ${{ steps.plan.outputs.selftest }}
     steps:
       - uses: actions/checkout@v4
         with:
           # The pull request's merge commit and its base, for the change
           # list below.
           fetch-depth: 2
-
-      # The native jobs cost the most (each OS bills at least a minute, and
-      # macOS ten times Linux), so a draft pull request skips them unless
-      # it asks for them with the `native` label or changes what they test.
-      # The draft state and labels are read now, not from the event, so a
-      # re-run after labelling sees the label; if they cannot be read, the
-      # jobs run. Every matrix leg computes the same answer.
-      - name: Decide whether the native jobs run
-        id: native
-        shell: bash
+      - name: ci-ok and ci-plan self-test
+        run: .github/scripts/test-ci-ok.sh
+      - name: Plan the run
+        id: plan
         env:
           EVENT: ${{ github.event_name }}
           PR: ${{ github.event.pull_request.number }}
+          PLATFORMS: ${{ inputs.platforms }}
           GH_TOKEN: ${{ github.token }}
         run: |
           DRAFT=false LABELS=
@@ -117,12 +122,27 @@ jobs:
               DRAFT=$(jq -r .isDraft <<<"$state")
               LABELS=$(jq -r '.labels[].name' <<<"$state")
             else
-              echo "::warning::cannot read the pull request's state; the native jobs run"
+              echo "::warning::cannot read the pull request's state; everything runs"
             fi
           fi
           CHANGED=$(git diff --name-only HEAD^1 HEAD)
-          export EVENT DRAFT LABELS CHANGED
-          .github/scripts/native-decision.sh >> "$GITHUB_OUTPUT"
+          export EVENT DRAFT LABELS CHANGED PLATFORMS
+          .github/scripts/ci-plan.sh >> "$GITHUB_OUTPUT"
+
+  check:
+    name: check (${{ matrix.os }})
+    needs: plan
+    if: needs.plan.outputs.oses != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(needs.plan.outputs.oses) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
 
       # at-spi2-core and dbus: the GTK suites check the AT-SPI tree, on a
       # session bus from dbus-run-session. libadwaita: aluminium-gtk's
@@ -288,11 +308,6 @@ jobs:
         shell: bash
         run: .github/scripts/test-rustdoc-known.sh
 
-      - name: ci-ok and native decision self-test
-        if: ${{ !cancelled() && runner.os == 'Linux' }}
-        shell: bash
-        run: .github/scripts/test-ci-ok.sh
-
       - name: Rebaseline rule self-test
         if: ${{ !cancelled() && runner.os == 'Linux' }}
         shell: bash
@@ -406,12 +421,12 @@ jobs:
   # instead of two saves a billed minute on each (ten on macOS).
   native:
     name: native (${{ matrix.os }})
-    needs: check
-    if: needs.check.outputs.native == 'true'
+    needs: [plan, check]
+    if: needs.plan.outputs.native == 'true'
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-26, windows-2025, ubuntu-26.04]
+        os: ${{ fromJSON(needs.plan.outputs.oses) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -672,6 +687,8 @@ jobs:
   # before WS-7 Phase C, which the comparison reports and passes.
   bench:
     name: bench
+    needs: plan
+    if: needs.plan.outputs.bench == 'true'
     runs-on: ubuntu-26.04
     # The rows bench runs about six times (base, head, the self-test's
     # head and its three slowed attempts), 1.5-3 minutes each.
@@ -752,7 +769,10 @@ jobs:
 
       # The same check, with the same retries, on a seeded 2x slowdown, over
       # every bench head has.
+      # Only when the benchmarks or their scripts change, and on main
+      # (ci-plan.sh): about 16 minutes that test the check, not the code.
       - name: Self-test, a seeded 2x slowdown must fail
+        if: needs.plan.outputs.selftest == 'true'
         shell: bash
         env:
           BENCH: ${{ env.BENCH_HEAD }}
@@ -914,7 +934,7 @@ jobs:
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [check, native, bench, msrv, deny, typescript, rebaseline]
+    needs: [plan, check, native, bench, msrv, deny, typescript, rebaseline]
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
