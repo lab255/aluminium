@@ -1030,16 +1030,20 @@ impl PreviewTab {
 fn preview(state: State) -> View {
     let tab = state.tab;
     let kit = state.kit;
-    // One build per change, shared by every scope that shows the kit.
-    let theme = memo(move || kit.with(|k| k.build()));
+    // One build per change, shared by every scope that shows the kit, and
+    // for the platform the status bar and the Contrast tab check, so the
+    // three share one kept build (`BuildCache`).
+    let os = platform();
+    let theme = memo(move || kit.with(|k| k.build_for(os)));
     // Everything but the leading column of Preview is drawn with the kit.
     // Each part is built inside the scope, so the Tokens and Type tabs read
-    // the kit's values, not the window's, while building.
+    // the kit's values, not the window's, while building. The scopes read
+    // the memo by reference: a computed source, or a modifying scope inside
+    // (`ThemeScope::control_style`), would copy the whole theme on every
+    // read of every themed prop. A built kit's control tier is already
+    // `ControlStyle::Themed`.
     let with_kit = move |build: Box<dyn FnOnce() -> View>| -> View {
-        ThemeScope::new_with(ThemeSource::computed(move || theme.get()), move || {
-            ThemeScope::control_style(ControlStyle::Themed, build())
-        })
-        .into()
+        ThemeScope::new_with(ThemeSource::from(theme), build).into()
     };
     // A plain padded column rather than a `Page`: layout cost grows with
     // depth (see the cross-workstream note in the PR), so the preview keeps
