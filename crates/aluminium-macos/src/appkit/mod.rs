@@ -44,6 +44,7 @@ mod app_alert;
 mod availability;
 mod ax_dump;
 mod button;
+mod cell_grid;
 mod choice;
 mod color;
 mod container;

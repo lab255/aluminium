@@ -37,6 +37,9 @@ objc2-core-graphics = { version = "0.3", default-features = false, features = [
     # the button, its `CGEvent` can.
     "CGEvent",
     "CGEventTypes",
+    # The cell grid draws with Core Graphics (`src/appkit/cell_grid.rs`).
+    "CGContext",
+    "CGFont",
 ] }
 # App-bundled fonts (`src/fonts.rs`): a face's descriptor from its data,
 # registered with Core Text for the process, and the CTFont drawn from it.
@@ -47,6 +50,7 @@ objc2-core-text = { version = "0.3", default-features = false, features = [
     "CTFont",
     "CTFontDescriptor",
     "CTFontManager",
+    "CTFontTraits",
     "objc2-core-graphics",
 ] }
 # `CFRunLoopPerformBlock`, for the waker (`src/appkit/wake.rs`).

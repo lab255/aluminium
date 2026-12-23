@@ -200,6 +200,8 @@ pub(super) fn capabilities() -> Capabilities {
     // `status_item.rs`, `services.rs`) and quitting through the core.
     capabilities.web_view = true;
     capabilities.log_view = true;
+    // W6-E: the terminal cell grid (`cell_grid.rs`).
+    capabilities.cell_grid = true;
     capabilities.status_items = true;
     capabilities.status_item_popover = true;
     capabilities.activation_policy = true;
@@ -635,6 +637,9 @@ impl Shared {
         // The row step (WAVE6.md §2.1): after the batch's layout, before
         // new windows show.
         self.core.run_row_step();
+        // A cell grid's snapshot request and pastes, from the outer
+        // dispatcher (WAVE6.md §2.4).
+        self.cell_grid_requests();
         self.check_pointer();
         self.present_context_menus();
         // A removed or blurred composing child releases its parent's
@@ -1090,6 +1095,9 @@ impl Shared {
             | Mutation::DecideNavigation { .. }
             | Mutation::PostWebMessage { .. }
             | Mutation::ReloadWebView { .. }) => self.apply_service_mutation(mutation),
+            cells @ (Mutation::UpdateCells { .. } | Mutation::PasteCells { .. }) => {
+                self.apply_cells_mutation(&cells);
+            }
             Mutation::SetStandardMenuBar { bar } => {
                 self.state.borrow_mut().standard_menu_bar = bar;
                 self.set_menu_bar(None);

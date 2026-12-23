@@ -75,6 +75,7 @@ pub(super) fn key_views(entry: &WidgetEntry) -> Vec<Retained<NSView>> {
             stepper.retain().into_super().into_super(),
         ],
         NativeWidget::Surface(surface) => vec![surface.retain().into_super()],
+        NativeWidget::CellGrid(grid) => vec![grid.view.retain().into_super()],
         // Not tab stops in the core's focus order (a page's own controls
         // are the engine's).
         NativeWidget::WebView(_) | NativeWidget::LogView(_) => Vec::new(),
@@ -182,6 +183,7 @@ impl Shared {
                 enabled, buttons, ..
             } => *enabled && !buttons.is_empty(),
             NativeWidget::NumberInput { field, .. } => field.isEnabled(),
+            NativeWidget::CellGrid(grid) => grid.view.acceptsFirstResponder(),
             NativeWidget::Label(_)
             | NativeWidget::Scroll { .. }
             | NativeWidget::Image(_)
@@ -438,6 +440,7 @@ fn focus_view(entry: &WidgetEntry) -> Retained<NSView> {
             .unwrap_or_else(|| entry.view().retain()),
         NativeWidget::NumberInput { field, .. } => field.retain().into_super().into_super(),
         NativeWidget::TextArea { text, .. } => text.retain().into_super().into_super(),
+        NativeWidget::CellGrid(grid) => grid.view.retain().into_super(),
         _ => entry.view().retain(),
     }
 }
