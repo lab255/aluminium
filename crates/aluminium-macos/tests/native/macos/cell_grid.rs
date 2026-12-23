@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
-use aluminium_core::{Event, WidgetId, WidgetKind, WindowId};
+use aluminium_core::{Environment, Event, WidgetId, WidgetKind, WindowId};
 use aluminium_macos::MacosTestDriver;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool};
@@ -563,13 +563,18 @@ fn keys_command_shortcuts_go_to_the_window_and_copy_is_the_grids() {
 /// The driver focuses a grid as a click does: its window becomes key and
 /// the grid first responder, so the core hears the focus (the program gets
 /// `Focus(true)` and the cursor blinks). Another window of the app is key
-/// first: CI's runner showed this, where a first responder in a window
-/// that is not key is no focus to AppKit's backend.
+/// first, so the driver has to make the grid's window key.
 fn focusing_a_grid_in_a_window_that_is_not_key_reports_the_focus() {
     let heard = Heard::default();
     let app = console_app(&heard, |g| g)
         .window(Window::new("Other", || Text::new("other window").into()));
     let mut driver = driver(app);
+    // The platform's blink is steady under reduced motion, which a desktop
+    // may have on (CI's runner): hold the default environment.
+    let platform = driver.platform_environment();
+    eprintln!("platform reduce_motion: {}", platform.reduce_motion);
+    driver.simulate_environment(Some(Environment::default()));
+    driver.pump(SETTLE);
     let id = only(&driver, WidgetKind::CellGrid);
     make_key(&mut driver, WindowId(2));
     assert!(!driver.window(WindowId(1)).unwrap().isKeyWindow());
