@@ -23,15 +23,15 @@ use super::super::util::colorref;
 use super::Table;
 use crate::scroll_indicator::{Bar, Extent, Track};
 
-use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
-use windows::Win32::Graphics::Gdi::SetWindowRgn;
 use windows::Win32::Graphics::Gdi::{
     CreateRoundRectRgn, DrawTextW, GetTextMetricsW, SelectObject, SetBkMode, SetTextColor,
     DRAW_TEXT_FORMAT, DT_CALCRECT, DT_CENTER, DT_EDITCONTROL, DT_END_ELLIPSIS, DT_LEFT,
     DT_NOPREFIX, DT_PATH_ELLIPSIS, DT_RIGHT, DT_SINGLELINE, DT_WORDBREAK, HDC, HFONT, TEXTMETRICW,
     TRANSPARENT,
 };
+use windows::Win32::Graphics::Gdi::{MapWindowPoints, SetWindowRgn};
 use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 
 /// The header's least height, points: Fluent's data grid header.
@@ -411,7 +411,7 @@ fn table_marks(
             let sep = look.separator_width.max(1.0 / s) * s;
             let sep = sep.round().max(1.0);
             for (i, c) in model.columns.iter().enumerate() {
-                let cw = c.width * s;
+                let cw = t.state.width_of(i) * s;
                 let (left, right) = (x, x + cw);
                 x = right;
                 if right <= 0.0 || left >= w {
@@ -512,10 +512,21 @@ pub(super) fn paint_body(shared: &Shared, hwnd: HWND, hdc: HDC) {
     let all = client(hwnd);
     let table_hwnd = super::read(shared, id, |t| t.hwnd).unwrap_or(hwnd);
     let dpi = super::dpi_of(shared, table_hwnd);
-    let palette = match shared.state.try_borrow() {
-        Ok(st) => super::super::procs::palette_at(&st, hwnd),
+    let (mut behind, palette) = match shared.state.try_borrow() {
+        Ok(st) => (
+            super::super::behind::behind(&st, id),
+            super::super::procs::palette_at(&st, hwnd),
+        ),
         Err(_) => return,
     };
+    // What is behind the table, from the body's origin in it: the table's
+    // background may be translucent (a Fluent card's is).
+    let mut at = [POINT::default()];
+    // SAFETY: live windows of this thread; the point is valid for writes.
+    unsafe {
+        MapWindowPoints(Some(hwnd), Some(table_hwnd), &mut at);
+    }
+    shift_behind(&mut behind, at[0].x, at[0].y);
     let _ = super::with(shared, id, |t| ensure_look(shared, t, dpi));
     let Ok(tables) = shared.tables.try_borrow() else {
         return;
@@ -524,6 +535,7 @@ pub(super) fn paint_body(shared: &Shared, hwnd: HWND, hdc: HDC) {
         return;
     };
     super::super::behind::buffered(hdc, &all, |dc| {
+        super::super::draw::paint_layers(shared, dc, &all, &behind);
         let mut marks = Vec::new();
         let mut texts = Vec::new();
         body_marks(t, &all, dpi, palette, &mut marks, &mut texts);
@@ -535,6 +547,26 @@ pub(super) fn paint_body(shared: &Shared, hwnd: HWND, hdc: HDC) {
         paint_marks(shared, dc, &all, &bars);
         true
     });
+}
+
+/// Move `behind`, gathered for the table window, to a child of it at
+/// `(x, y)` in the table's client pixels.
+fn shift_behind(behind: &mut super::super::behind::Behind, x: i32, y: i32) {
+    use super::super::behind::Base;
+    let (dx, dy) = (-x as f32, -y as f32);
+    for layer in &mut behind.layers {
+        layer.rect.left += dx;
+        layer.rect.right += dx;
+        layer.rect.top += dy;
+        layer.rect.bottom += dy;
+        for shadow in &mut layer.shadows {
+            shadow.offset_by(dx, dy);
+        }
+    }
+    if let Base::Snapshot(_, (bx, by)) = &mut behind.base {
+        *bx += x;
+        *by += y;
+    }
 }
 
 fn row_colors(t: &Table, index: u32, enabled: bool, palette: Palette) -> RowColors {
@@ -652,8 +684,8 @@ fn body_marks(
             continue;
         };
         let mut x = -sideways;
-        for (c, spec) in row.cells.iter().zip(&model.columns) {
-            let cw = spec.width * s;
+        for (i, (c, spec)) in row.cells.iter().zip(&model.columns).enumerate() {
+            let cw = t.state.width_of(i) * s;
             let (left, right) = (x, x + cw);
             x = right;
             if right <= 0.0 || left >= width {
