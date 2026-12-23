@@ -443,6 +443,43 @@ impl BackendTestDriver for NativeDriver {
     fn clipboard_text(&self) -> Result<Option<String>, String> {
         BackendTestDriver::clipboard_text(&self.driver)
     }
+
+    // The drawn table (W6-F).
+    fn table_rows(
+        &self,
+        id: WidgetId,
+    ) -> Result<Vec<aluminium_core::inspect::TableRowSnapshot>, String> {
+        BackendTestDriver::table_rows(&self.driver, id)
+    }
+    fn table_selection(
+        &self,
+        id: WidgetId,
+    ) -> Result<aluminium_core::inspect::TableSelectionSnapshot, String> {
+        BackendTestDriver::table_selection(&self.driver, id)
+    }
+    fn scroll_table(&mut self, id: WidgetId, top: u32) -> Result<(), String> {
+        BackendTestDriver::scroll_table(&mut self.driver, id, top)
+    }
+    fn table_rows_in_view(&self, id: WidgetId) -> Result<Vec<u32>, String> {
+        BackendTestDriver::table_rows_in_view(&self.driver, id)
+    }
+    fn click_table_row(
+        &mut self,
+        id: WidgetId,
+        index: u32,
+        modifiers: aluminium_core::Modifiers,
+    ) -> Result<(), String> {
+        BackendTestDriver::click_table_row(&mut self.driver, id, index, modifiers)
+    }
+    fn presented(
+        &mut self,
+        id: WidgetId,
+    ) -> Result<Vec<aluminium_core::inspect::PresentedFrame>, String> {
+        BackendTestDriver::presented(&mut self.driver, id)
+    }
+    fn frame_times(&mut self) -> Result<Vec<aluminium_core::inspect::FrameTime>, String> {
+        BackendTestDriver::frame_times(&mut self.driver)
+    }
 }
 
 impl TestDriverExt for NativeDriver {
