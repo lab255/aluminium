@@ -45,8 +45,13 @@ pub struct HeadlessTable {
     /// The anchor: a row and the distance from the viewport's top edge to
     /// that row's top. Never sent.
     anchor: Option<(u32, f64)>,
-    /// The viewport's height: the widget's frame.
+    /// The viewport's height: the widget's frame, less the header's
+    /// height when the model shows one ([`crate::theme::table_header_height`]).
     viewport: f64,
+    /// The widget's frame height.
+    frame_height: f64,
+    /// The header's height in the theme at the table, once known.
+    header_height: f64,
     /// The last `RowsVisible` sent: its revision and range.
     last_sent: Option<(u64, RowRange)>,
     /// The anchor is the row an [`AnchorRule::KeepRow`] named: it holds for
@@ -162,6 +167,11 @@ impl HeadlessTable {
     }
 
     /// The scroll offset of the viewport's top edge.
+    /// The rows' viewport height: the frame, less a shown header.
+    pub fn viewport(&self) -> f64 {
+        self.viewport
+    }
+
     pub fn offset(&self) -> f64 {
         self.offset
     }
@@ -709,6 +719,15 @@ impl HeadlessTable {
         self.dirty = true;
     }
 
+    /// The viewport from the frame, less the header if one is shown.
+    fn fit_viewport(&mut self) {
+        let header = match self.model.as_ref() {
+            Some(m) if m.header => self.header_height,
+            _ => 0.0,
+        };
+        self.set_viewport((self.frame_height - header).max(0.0));
+    }
+
     fn set_viewport(&mut self, height: f64) {
         if (height - self.viewport).abs() > f64::EPSILON {
             self.ensure_anchor();
@@ -973,7 +992,11 @@ impl HeadlessUi {
             return false;
         };
         match prop {
-            Prop::TableModel(model) => table.set_model(id, (**model).clone()),
+            Prop::TableModel(model) => {
+                table.set_model(id, (**model).clone());
+                // A header shown or hidden changes the viewport.
+                table.fit_viewport();
+            }
             Prop::TableLook(look) => {
                 table.look = look.as_deref().cloned();
                 table.dirty = true;
@@ -1006,9 +1029,26 @@ impl HeadlessUi {
 
     /// A widget's frame changed: a table's viewport follows it.
     pub(super) fn table_frame(&mut self, id: WidgetId, frame: Rect) {
+        let header = self.header_height(id);
         if let Some(table) = self.tables.get_mut(&id) {
-            table.set_viewport(f64::from(frame.height));
+            table.frame_height = f64::from(frame.height);
+            if let Some(header) = header {
+                table.header_height = header;
+            }
+            table.fit_viewport();
         }
+    }
+
+    /// The height of table `id`'s header in the theme there (the contract
+    /// every backend sizes its header to); `None` while the core cannot
+    /// say.
+    fn header_height(&self, id: WidgetId) -> Option<f64> {
+        let snapshot = self.core.theme_at(crate::theme::ThemePlace::Widget(id))?;
+        let body = snapshot.type_style(crate::theme::TextRole::Body);
+        Some(f64::from(crate::theme::table_header_height(
+            snapshot.theme(),
+            &body,
+        )))
     }
 
     /// A widget was destroyed. A focused host gives the focus to its

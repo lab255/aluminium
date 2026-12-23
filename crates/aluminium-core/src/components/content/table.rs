@@ -926,10 +926,12 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
             // A taller view grows its row where the height is automatic.
             let grows = self.metrics.get().mode == RowHeight::Automatic;
             let (size, needs) = match placement {
-                // Its own size, no wider than the column.
+                // Its own size, no wider than the column (a column 0 wide,
+                // a list's, fills the table: no bound).
                 crate::protocol::HostedPlacement::Trailing => {
                     let (w, h) = root.measure(None);
-                    ((w.min(width), h), h)
+                    let w = if width > 0.0 { w.min(width) } else { w };
+                    ((w, h), h)
                 }
                 // The column's width and the row's height.
                 _ => {
