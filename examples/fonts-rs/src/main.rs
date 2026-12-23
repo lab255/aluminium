@@ -1,4 +1,4 @@
-//! Fonts bundled with the app (docs/FONTS.md): Typable Sans 0.300,
+//! Fonts bundled with the app (docs/FONTS.md): Typable Sans 0.301,
 //! registered once and named wherever text should use it.
 //!
 //! * `App::font` registers each file under the family's name: its four
@@ -15,8 +15,8 @@
 //! * A family nobody registered draws in the system font, with no error
 //!   (a debug build says so once on standard error).
 //!
-//! The faces are Typable Sans 0.300 alpha, unmodified from lab255/typable:
-//! see tests/fonts/typable-sans-0.300/README.md, and its OFL.txt for the
+//! The faces are Typable Sans 0.301 alpha, unmodified from lab255/typable:
+//! see tests/fonts/typable-sans-0.301/README.md, and its OFL.txt for the
 //! licence the files are bundled under.
 //!
 //! Run natively:            cargo run -p fonts-rs
@@ -37,7 +37,7 @@ macro_rules! typable {
     ($file:literal) => {
         FontSource::path(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/fonts/typable-sans-0.300/",
+            "/../../tests/fonts/typable-sans-0.301/",
             $file
         ))
     };
@@ -67,8 +67,8 @@ pub fn app() -> App {
             Window::new("Fonts", ui)
                 // Window sizes are the app's choice; no token describes
                 // them. Wide enough for the sample in both fonts, and tall
-                // enough for every section on Windows, where GDI gives the
-                // Typable 0.300 1.6 em lines (docs/FONTS.md).
+                // enough for every section on every platform (Typable's
+                // lines are 1.25 em everywhere, docs/FONTS.md).
                 .size(560.0, 520.0)
                 // As above.
                 .min_size(480.0, 400.0),

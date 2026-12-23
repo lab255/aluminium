@@ -1,5 +1,5 @@
 //! The registry, the sfnt reader and the headless measurer, against the
-//! public Typable Sans 0.300 vendored under `tests/fonts/typable-sans-0.300/`.
+//! public Typable Sans 0.301 vendored under `tests/fonts/typable-sans-0.301/`.
 
 use super::*;
 use crate::protocol::{FontFamily, Mutation, Prop, TextMeasurer, WidgetKind, WindowId};
@@ -10,7 +10,7 @@ macro_rules! font {
     ($file:literal) => {
         include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/fonts/typable-sans-0.300/",
+            "/../../tests/fonts/typable-sans-0.301/",
             $file
         ))
     };
@@ -54,8 +54,10 @@ fn the_reader_finds_names_weight_and_metrics() {
             ascender: 975,
             descender: 275,
             line_gap: 0,
-            win_ascent: 1150,
-            win_descent: 450,
+            // 0.301's Windows metrics are the typographic ones (0.300's
+            // were 1150/450).
+            win_ascent: 975,
+            win_descent: 275,
         }
     );
     // A static "Medium" is its own legacy family, grouped under the
@@ -147,7 +149,7 @@ fn woff_and_garbage_are_refused_and_paths_are_read() {
     assert!(!is_registered(FamilyId::new("Refused")));
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/fonts/typable-sans-0.300/TypableSans-Bold.ttf"
+        "/../../tests/fonts/typable-sans-0.301/TypableSans-Bold.ttf"
     );
     let id = register_font("Read From Disk", FontSource::path(path)).unwrap();
     let faces = faces(id);
@@ -529,6 +531,16 @@ fn put16(font: &mut [u8], at: usize, value: u16) {
     font[at..at + 2].copy_from_slice(&value.to_be_bytes());
 }
 
+/// `font` with the Windows metrics `ascent` and `descent` (`usWinAscent`,
+/// `usWinDescent`).
+fn with_win_metrics(font: &[u8], ascent: u16, descent: u16) -> Vec<u8> {
+    let mut font = font.to_vec();
+    let (os2, _) = table_of(&font, b"OS/2");
+    put16(&mut font, os2 + 74, ascent);
+    put16(&mut font, os2 + 76, descent);
+    font
+}
+
 /// `font` with its style bits saying italic.
 fn italic(font: &[u8]) -> Vec<u8> {
     let mut font = font.to_vec();
@@ -663,7 +675,7 @@ fn with_cmap(font: &[u8], subtables: &[(u16, u16, Vec<u8>)]) -> Vec<u8> {
     with_shared_cmap(font, &subs, &records)
 }
 
-/// Glyphs of Typable Sans 0.300 Regular with far-apart advances.
+/// Glyphs of Typable Sans 0.301 Regular with far-apart advances.
 const GLYPH_W: u16 = 35;
 const GLYPH_I: u16 = 170;
 const GLYPH_M: u16 = 180;
@@ -1294,7 +1306,7 @@ const SPECIMEN: &str = "WAVE 6 BUNDLES TYPABLE 2048";
 
 /// `SPECIMEN`'s advances without kerning, in units, at (weight, size):
 /// from fontTools' instancer, a second implementation (fontTools 4.60,
-/// Typable 0.300; the same as the interim build's).
+/// Typable 0.300, whose glyphs 0.301 keeps; the same as the interim build's).
 const ADVANCES: [(f32, [(u16, f32); 4]); 3] = [
     (
         8.0,
@@ -1455,8 +1467,9 @@ fn windows_measures_registered_families_as_gdi_draws_them() {
     let style = |size: f32| TextStyle::new(size).family(FontFamily::Named(id));
     let gdi = GdiHeuristicMeasurer;
     // Measured on Windows: advances and kerning in whole pixels each; no
-    // kerning in a font without `GSUB`; lines of round(1.15 em) +
-    // round(0.45 em).
+    // kerning in a font without `GSUB`; lines of round(0.975 em) +
+    // round(0.275 em), Typable 0.301's Windows metrics, which are its
+    // typographic ones.
     let unshaped = without(REGULAR, b"GSUB");
     let unshaped = FontFamily::Named(family_with("Gdi Unshaped Sans", &[&unshaped]));
     let width = |measurer: &dyn TextMeasurer, family| {
@@ -1467,11 +1480,24 @@ fn windows_measures_registered_families_as_gdi_draws_them() {
     assert_eq!(width(&gdi, unshaped), 113.0);
     let static_only = FontFamily::Named(family_with("Gdi Static Sans", &[REGULAR]));
     assert_eq!(width(&HeuristicMeasurer, static_only), 109.0);
-    for (size, line) in [(11.0, 18.0), (13.0, 21.0), (14.0, 22.0)] {
+    for (size, line) in [(11.0, 14.0), (13.0, 17.0), (14.0, 18.0)] {
         assert_eq!(gdi.measure("Typable", &style(size), None).height, line);
         let metrics = gdi.font_metrics(&style(size));
         assert_eq!(metrics.ascent + metrics.descent, line);
-        assert_eq!(metrics.ascent, (1.15 * size).round());
+        assert_eq!(metrics.ascent, (0.975 * size).round());
+    }
+    // A face whose Windows metrics differ from its typographic ones (0.300's
+    // 1150/450) has GDI's lines, each part rounded.
+    let tall = with_win_metrics(REGULAR, 1150, 450);
+    let tall = FontFamily::Named(family_with("Gdi Tall Sans", &[&tall]));
+    for (size, line) in [(11.0, 18.0), (13.0, 21.0), (14.0, 22.0)] {
+        let style = TextStyle::new(size).family(tall);
+        assert_eq!(gdi.measure("Typable", &style, None).height, line);
+        assert_eq!(gdi.font_metrics(&style).ascent, (1.15 * size).round());
+        assert_eq!(
+            HeuristicMeasurer.measure("Typable", &style, None).height,
+            (1.25f32 * size).ceil()
+        );
     }
     // Tabular figures are the tabular static's.
     let tabular = style(13.0).figures(Figures::Tabular);
@@ -1506,7 +1532,10 @@ fn a_headless_ui_with_windows_metrics_lays_out_as_gdi_does() {
             self.0
         }
     }
-    let id = family_with("Preset Sans", &[REGULAR]);
+    // Windows metrics taller than the typographic ones (Typable 0.300's
+    // 1150/450; 0.301's are the same as its typographic ones).
+    let tall = with_win_metrics(REGULAR, 1150, 450);
+    let id = family_with("Preset Sans", &[&tall]);
     let height = |platform| {
         let app = crate::App::new().window(crate::Window::new("Fonts", move || {
             crate::Text::new("Typable")

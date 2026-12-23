@@ -65,7 +65,7 @@ macro_rules! font {
     ($file:literal) => {
         include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/fonts/typable-sans-0.300/",
+            "/../../tests/fonts/typable-sans-0.301/",
             $file
         ))
     };
@@ -387,7 +387,7 @@ fn tabular_figures_keep_the_face_and_give_digits_one_advance() {
     assert!((headless - width(&tabular, "1")).abs() <= 1.0);
 }
 
-/// Pairs Typable 0.300 kerns by 1.4 to 2.2 pt at 28 pt (Core Text), so by
+/// Pairs Typable 0.301 kerns by 1.4 to 2.2 pt at 28 pt (Core Text), so by
 /// 3.6 to 5.6 pt at 72.
 const KERNED: [&str; 4] = ["AV", "To", "LT", "P."];
 
@@ -570,7 +570,7 @@ fn with_cmap(font: &[u8], subtables: &[Vec<u8>], records: &[(u16, u16, usize)]) 
     font
 }
 
-/// Glyphs of Typable Sans 0.300 Regular with far-apart advances (920, 233
+/// Glyphs of Typable Sans 0.301 Regular with far-apart advances (920, 233
 /// and 874 units: W, i and m; the core's font tests check them).
 const GLYPH_W: u16 = 35;
 const GLYPH_I: u16 = 170;

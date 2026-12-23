@@ -60,7 +60,7 @@ fn no_example_brings_a_font_into_the_test_kit() {
     let binary = std::fs::read(std::env::current_exe().unwrap()).unwrap();
     let fonts = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/fonts/typable-sans-0.300"
+        "/../../tests/fonts/typable-sans-0.301"
     );
     let pieces: Vec<(String, [u8; 16])> = std::fs::read_dir(fonts)
         .unwrap()
