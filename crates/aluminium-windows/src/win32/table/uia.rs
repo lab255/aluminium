@@ -133,9 +133,18 @@ impl TableRef {
 
 /// Where row `key` of table `id` is now.
 fn index_of(shared: &Shared, id: WidgetId, key: RowKey) -> Result<u32> {
-    read(shared, id, |t| match key.id {
-        Some(row) => t.state.index_of(row),
-        None => (key.index < t.state.count).then_some(key.index),
+    read(shared, id, |t| {
+        let at_index = (key.index < t.state.count).then_some(key.index);
+        match key.id {
+            // A row the table holds is where it is now; one it does not
+            // (a located row, not yet realized) is where it was found,
+            // unless another row is held there.
+            Some(row) => t
+                .state
+                .index_of(row)
+                .or(at_index.filter(|&i| t.state.row(i).is_none())),
+            None => at_index,
+        }
     })
     .ok_or_else(gone)?
     .ok_or_else(gone)
