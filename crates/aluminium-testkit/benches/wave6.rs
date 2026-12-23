@@ -9,6 +9,12 @@
 //! - `cells`: the patch applier on a full screen and on a scroll.
 //! - `controls`: the date and gradient helpers the pickers use, and
 //!   opening the drawn calendar (W6-K1, §4.6: 5 ms in the core).
+//! - `kit` (W6-P): building each built-in design kit cold (no kept
+//!   builds) and kept, `DesignKit::validate`, and the kit playground
+//!   (`examples/theme-rs`) through the headless reference: a slider step
+//!   that needs a new build (the neutral hue, the control height), the
+//!   density choice and a preset switch. Budget: one change within a
+//!   frame, 16 ms, in release on CI's Linux runner.
 //!
 //! `ALUMINIUM_BENCH_SLOWDOWN=<n>` does every iteration's work n times, as
 //! in the `list` bench, so CI's seeded 2× self-test covers these too.
@@ -19,7 +25,10 @@ use aluminium_core::protocol::*;
 use aluminium_core::rows::selection::SelectionModel;
 use aluminium_core::rows::EditLog;
 use aluminium_core::runtime::{OwnerReply, WidgetOwner};
+use aluminium_core::theme::kit::{BuildCache, DesignKit};
+use aluminium_core::theme::Platform;
 use aluminium_core::{signal, App, Column, DatePicker, Window};
+use aluminium_testkit::examples::Example;
 use criterion::{criterion_group, criterion_main, Criterion};
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -353,5 +362,112 @@ fn controls(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, rows, cells, controls);
+// ---------------------------------------------------------------------------
+// kit (W6-P)
+
+fn kit(c: &mut Criterion) {
+    let reps = slowdown();
+    let mut group = c.benchmark_group("kit");
+    // Eleven cases, each run several times per CI job (base, head, the
+    // self-test): a shorter warm-up and measurement than the default keep
+    // the group under a minute.
+    group
+        .warm_up_time(Duration::from_secs(1))
+        .measurement_time(Duration::from_secs(3));
+    let platform = Platform::current();
+    let kits = [
+        ("aluminium", DesignKit::aluminium()),
+        ("fluent", DesignKit::fluent()),
+        ("graphite", DesignKit::graphite()),
+        ("sorbet", DesignKit::sorbet()),
+        ("paper", DesignKit::paper()),
+    ];
+    for (name, kit) in &kits {
+        // A build from scratch: what the first use of a kit, or a live
+        // edit, costs.
+        group.bench_function(format!("build_cold_{name}"), |b| {
+            DesignKit::set_build_cache(BuildCache::Off);
+            b.iter(|| {
+                for _ in 0..reps {
+                    black_box(black_box(kit).build_for(platform));
+                }
+            });
+            DesignKit::set_build_cache(BuildCache::default());
+        });
+    }
+    // Every later build of a built-in kit: a lookup and a copy.
+    group.bench_function("build_kept_aluminium", |b| {
+        let kit = DesignKit::aluminium();
+        b.iter(|| {
+            for _ in 0..reps {
+                black_box(black_box(&kit).build_for(platform));
+            }
+        });
+    });
+    // The status bar's check of a kit already built: the contrast report.
+    group.bench_function("validate_aluminium", |b| {
+        let kit = DesignKit::aluminium();
+        b.iter(|| {
+            for _ in 0..reps {
+                black_box(black_box(&kit).validate_for(platform));
+            }
+        });
+    });
+    // The playground, mounted once, with the Contrast tab open so its
+    // table is live too (the costlier tab: preview, status bar and table
+    // all follow the kit).
+    let mut ui = HeadlessUi::new(Example::named("theme-rs").app());
+    ui.choose_menu_item(&["View", "Contrast"])
+        .expect("View > Contrast");
+    let control = |ui: &HeadlessUi, key: &str| {
+        ui.find_by_test_id(&format!("kit.{key}"))
+            .unwrap_or_else(|| panic!("no control kit.{key}"))
+    };
+    // Each step a value not among the last few, so every step is a new
+    // build (the kept list holds 8 other kits).
+    for (key, lo, span) in [("neutral.hue", 0.0, 360.0), ("control_height", 16.0, 48.0)] {
+        let id = control(&ui, key);
+        let mut step = 0u32;
+        group.bench_function(format!("playground_{}", key.replace('.', "_")), |b| {
+            b.iter(|| {
+                for _ in 0..reps {
+                    step += 1;
+                    let value = lo + f64::from(step * 7 % span as u32);
+                    let batch = ui.core().handle_event(Event::ValueChanged { id, value });
+                    ui.apply_mutations(batch);
+                }
+            });
+        });
+    }
+    // The density choice (the coordinator's worst case before W6-P): three
+    // values, so after the first round each build is a kept one, and the
+    // cost is the relayout.
+    let density = control(&ui, "density");
+    let mut index = 0;
+    group.bench_function("playground_density", |b| {
+        b.iter(|| {
+            for _ in 0..reps {
+                index = (index + 1) % 3;
+                let batch = ui
+                    .core()
+                    .handle_event(Event::SelectionChanged { id: density, index });
+                ui.apply_mutations(batch);
+            }
+        });
+    });
+    // A preset switch: every control set to the preset's values.
+    let preset = control(&ui, "preset");
+    let mut index = 0;
+    group.bench_function("playground_preset", |b| {
+        b.iter(|| {
+            for _ in 0..reps {
+                index = (index + 1) % 5;
+                ui.select(preset, index);
+            }
+        });
+    });
+    group.finish();
+}
+
+criterion_group!(benches, rows, cells, controls, kit);
 criterion_main!(benches);

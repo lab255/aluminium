@@ -696,9 +696,10 @@ jobs:
     env:
       CRITERION_HOME: ${{ github.workspace }}/target/criterion
       BENCH: cargo bench -p aluminium-testkit --bench list --locked --
-      # Head's benches: list, wave 6's groups rows, cells and controls
-      # (benches/wave6.rs) and the rows core with the real Table
-      # (benches/rows.rs, W6-C). The base runs each only once it has it.
+      # Head's benches: list, wave 6's groups rows, cells, controls and kit
+      # (benches/wave6.rs; kit is W6-P's design-kit builds and playground
+      # changes) and the rows core with the real Table (benches/rows.rs,
+      # W6-C). The base runs each only once it has it.
       BENCH_WAVE6: cargo bench -p aluminium-testkit --bench list --bench wave6 --locked --
       BENCH_HEAD: cargo bench -p aluminium-testkit --bench list --bench wave6 --bench rows --locked --
     steps:
