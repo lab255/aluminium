@@ -18,6 +18,7 @@ mod macos {
     mod animation;
     mod app_menu;
     mod appearance;
+    mod cell_grid;
     mod chrome;
     mod colors;
     mod common;
@@ -66,6 +67,7 @@ mod macos {
         tests.extend_from_slice(animation::TESTS);
         tests.extend_from_slice(app_menu::TESTS);
         tests.extend_from_slice(appearance::TESTS);
+        tests.extend_from_slice(cell_grid::TESTS);
         tests.extend_from_slice(chrome::TESTS);
         tests.extend_from_slice(colors::TESTS);
         tests.extend_from_slice(conformance::TESTS);

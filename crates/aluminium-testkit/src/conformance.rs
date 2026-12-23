@@ -3367,6 +3367,11 @@ fn cells_window(console: impl Fn(CellGrid) -> CellGrid + Clone + 'static) -> App
                     .test_id(id)
                     .size(GridSize::Fixed { columns: 40, rows })
                     .history(History::Lines(100))
+                    // The platform's blink is steady under reduced motion,
+                    // which a native target reads from its desktop (CI's
+                    // macOS runner has it on) and the headless reference
+                    // does not: blink whatever the environment says.
+                    .cursor_blink(aluminium_core::cells::CursorBlink::Always)
             };
             let handle = CellGridHandle::new();
             let shell = StandInShell::new(&handle);

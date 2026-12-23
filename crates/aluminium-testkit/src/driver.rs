@@ -1221,11 +1221,16 @@ impl<D: TestDriverExt> ScenarioTarget for DriverTarget<D> {
         BackendTestDriver::frame_times(&mut self.driver).map_err(refused)
     }
 
-    /// The native grid, which must equal the reference's.
+    /// The native grid, which must equal the reference's, but for its
+    /// revision: how many patches it took to get there depends on how many
+    /// frames the platform drew between the steps (`WAVE6.md` §6.2: the
+    /// core merges frames nobody saw), which the reference cannot know.
     fn cells(&self, id: WidgetId) -> Result<aluminium_core::inspect::CellsSnapshot, String> {
         let have = BackendTestDriver::cells(&self.driver, id).map_err(refused)?;
         let want = self.shadow.cells(id)?;
-        if have == want {
+        let mut same = have.clone();
+        same.revision = want.revision;
+        if same == want {
             Ok(have)
         } else {
             Err(format!(
