@@ -59,10 +59,10 @@
 //! a read-only grid.
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ptr::NonNull;
 use std::rc::{Rc, Weak};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use aluminium_core::cells::patch::{Cell as GridCell, CellGridState, PatchError, Received};
 use aluminium_core::cells::{box_glyph, BoxCell, BoxPart, Quarter};
@@ -84,7 +84,7 @@ use objc2_app_kit::{
     NSTextInputClient, NSUnderlineStyleAttributeName, NSView, NSWindow,
 };
 use objc2_core_foundation::{CFRange, CFRetained, CFString, CGAffineTransform, CGFloat, CGPoint};
-use objc2_core_graphics::{CGContext, CGGlyph, CGLineCap};
+use objc2_core_graphics::{CGColor, CGContext, CGGlyph, CGLineCap};
 use objc2_core_text::CTFont;
 use objc2_foundation::{
     NSArray, NSAttributedString, NSAttributedStringKey, NSDictionary, NSNumber, NSObjectProtocol,
@@ -319,8 +319,11 @@ impl Fonts {
     }
 
     fn face(&self, paint: &CellPaint) -> &NSFont {
-        let i = usize::from(paint.bold) + 2 * usize::from(paint.italic);
-        &self.faces[i]
+        &self.faces[Self::index(paint)]
+    }
+
+    fn index(paint: &CellPaint) -> usize {
+        usize::from(paint.bold) + 2 * usize::from(paint.italic)
     }
 }
 
@@ -365,8 +368,11 @@ pub(super) struct GridState {
     /// Frames drawn, kept while the test driver reads them.
     presented: Vec<PresentedFrame>,
     frame_times: Vec<FrameTime>,
-    /// When the first patch not yet drawn arrived.
-    pending_since: Option<Instant>,
+    /// The UI-thread time spent taking the patches not yet drawn.
+    pending_work: Option<Duration>,
+    /// Events the grid sent, kept while the test driver records them
+    /// (`MacosTestDriver::record_cells_events`).
+    recorded: Option<Vec<Event>>,
     /// The cached accessibility text.
     a11y: Option<A11yText>,
     /// A scripted input method the native tests install
@@ -397,7 +403,8 @@ impl Default for GridState {
             blink_timer: None,
             presented: Vec::new(),
             frame_times: Vec::new(),
-            pending_since: None,
+            pending_work: None,
+            recorded: None,
             a11y: None,
             input_context: None,
         }
@@ -792,8 +799,16 @@ impl CellView {
     }
 
     fn send(&self, event: Event) {
+        self.record(&event);
         if let Some(shared) = self.shared() {
             shared.dispatch(event);
+        }
+    }
+
+    /// Keep `event` for the test driver, if it records.
+    pub(super) fn record(&self, event: &Event) {
+        if let Some(recorded) = self.st().recorded.as_mut() {
+            recorded.push(event.clone());
         }
     }
 
@@ -836,6 +851,7 @@ impl CellView {
 
     /// Take a patch from the core. Returns whether it was applied.
     pub(super) fn receive(&self, patch: &CellPatch) -> bool {
+        let started = Instant::now();
         let before = {
             let st = self.st();
             Before::of(&st.grid.viewport)
@@ -846,7 +862,7 @@ impl CellView {
                 {
                     let mut st = self.st();
                     st.snapshot_owed = None;
-                    st.pending_since.get_or_insert_with(Instant::now);
+                    *st.pending_work.get_or_insert(Duration::ZERO) += started.elapsed();
                     st.a11y = None;
                 }
                 self.invalidate_patch(patch, &before);
@@ -1232,6 +1248,7 @@ impl CellView {
     // ---- drawing ----
 
     fn draw(&self, dirty: NSRect) {
+        let started = Instant::now();
         let Some(context) = NSGraphicsContext::currentContext() else {
             return;
         };
@@ -1256,6 +1273,11 @@ impl CellView {
             .iter()
             .map(|(id, p)| (*id, (ns_color(p.foreground), p.background.map(ns_color))))
             .collect();
+        let cg_colors: BTreeMap<u32, (Retained<CGColor>, Option<Retained<CGColor>>)> = colors
+            .iter()
+            .map(|(id, (fg, bg))| (*id, (fg.CGColor(), bg.as_ref().map(|bg| bg.CGColor()))))
+            .collect();
+        let mut glyphs: HashMap<(usize, char), Option<(CGGlyph, f64)>> = HashMap::new();
         let default_bg = colors
             .get(&PAINT_DEFAULT)
             .and_then(|(_, bg)| bg.clone())
@@ -1304,17 +1326,31 @@ impl CellView {
                     (paint, paint)
                 }
             };
-            // Backgrounds.
-            for (col, cell) in cells.iter().enumerate() {
-                let col = col as u16;
-                let (colour_paint, _) = look(col, cell.paint());
-                let bg = colors.get(&colour_paint).and_then(|(_, bg)| bg.clone());
-                if let Some(bg) = bg {
-                    CGContext::set_fill_color_with_color(ctx, Some(&bg.CGColor()));
-                    CGContext::fill_rect(ctx, rect(f64::from(col) * w, y, w, h));
+            // Backgrounds: one fill for each run of cells with the same
+            // background other than the default (already filled).
+            let mut col = 0usize;
+            while col < cells.len() {
+                let (paint, _) = look(col as u16, cells[col].paint());
+                let mut end = col + 1;
+                while end < cells.len() && look(end as u16, cells[end].paint()).0 == paint {
+                    end += 1;
                 }
+                if let Some(bg) = cg_colors.get(&paint).and_then(|(_, bg)| bg.as_ref()) {
+                    if paint != PAINT_DEFAULT {
+                        CGContext::set_fill_color_with_color(ctx, Some(bg));
+                        CGContext::fill_rect(
+                            ctx,
+                            rect(col as f64 * w, y, (end - col) as f64 * w, h),
+                        );
+                    }
+                }
+                col = end;
             }
-            // Text.
+            // Text: runs of plain glyphs in one colour and face go to Core
+            // Text at once, each glyph placed on its cell; anything else
+            // (box drawing, fallback, clusters, a glyph wider than its
+            // cells) is drawn on its own.
+            let mut batch = GlyphBatch::default();
             for (col, cell) in cells.iter().enumerate() {
                 let col = col as u16;
                 let (text, span) = match cell {
@@ -1326,11 +1362,34 @@ impl CellView {
                 let Some(paint) = v.paints.get(&style_paint) else {
                     continue;
                 };
-                let fg = &colors[&colour_paint].0;
+                let face = Fonts::index(paint);
                 let cell_rect = rect(f64::from(col) * w, y, w * f64::from(span), h);
-                draw_text(ctx, fonts.face(paint), fg, text, cell_rect, &m, scale);
-                draw_lines(ctx, fg, paint, cell_rect, &m, scale);
+                let plain = single_char(text)
+                    .filter(|c| !(0x2500..=0x259F).contains(&(*c as u32)))
+                    .and_then(|c| {
+                        *glyphs
+                            .entry((face, c))
+                            .or_insert_with(|| plain_glyph(ct(&fonts.faces[face]), c))
+                    })
+                    .filter(|(_, advance)| *advance <= cell_rect.size.width + 0.01);
+                if let Some((glyph, advance)) = plain {
+                    if batch.key != Some((colour_paint, face)) {
+                        batch.flush(ctx, &fonts.faces, &cg_colors, y + f64::from(m.baseline));
+                        batch.key = Some((colour_paint, face));
+                    }
+                    batch.glyphs.push(glyph);
+                    let x = cell_rect.origin.x + ((cell_rect.size.width - advance) / 2.0).max(0.0);
+                    batch.positions.push(CGPoint::new(x, 0.0));
+                } else {
+                    let fg = &colors[&colour_paint].0;
+                    draw_text(ctx, fonts.face(paint), fg, text, cell_rect, &m, scale);
+                }
+                if paint.underline != Underline::None || paint.strikethrough {
+                    let fg = &colors[&colour_paint].0;
+                    draw_lines(ctx, fg, paint, cell_rect, &m, scale);
+                }
             }
+            batch.flush(ctx, &fonts.faces, &cg_colors, y + f64::from(m.baseline));
             // The cursor.
             if let Some(c) = v.cursor.filter(|c| c.row == row) {
                 let span = if c.wide { 2.0 } else { 1.0 };
@@ -1400,17 +1459,21 @@ impl CellView {
             .enclosingScrollView()
             .map(|s| s.contentView().bounds().origin.y - self.frame().origin.y)
             .unwrap_or(0.0);
+        let visible = self.visibleRect();
         let rows: Vec<PresentedRow> = (0..v.size.1)
             .filter_map(|row| {
                 let y = f64::from(row) * h - top_edge;
-                let visible = self.visibleRect();
                 let on = f64::from(row) * h + h > visible.origin.y
                     && f64::from(row) * h < visible.origin.y + visible.size.height;
-                on.then(|| PresentedRow::new(u32::from(row), None, y, h as f32, v.row_text(row)))
+                on.then(|| {
+                    // A grid's row stands for a line: its index is the
+                    // line number (saturating), its title the line's text.
+                    let line = u32::try_from(v.top_line + u64::from(row)).unwrap_or(u32::MAX);
+                    PresentedRow::new(line, None, y, h as f32, v.row_text(row))
+                })
             })
             .collect();
         let revision = v.revision;
-        let since = st.pending_since;
         drop(st);
         let mut st = self.st();
         let mut frame = PresentedFrame::default();
@@ -1421,13 +1484,15 @@ impl CellView {
         }
         st.presented.push(frame);
         let now = Instant::now();
-        if let Some(since) = st.pending_since.take().or(since) {
+        if let Some(work) = st.pending_work.take() {
             if st.frame_times.len() == FRAME_TIMES_KEPT {
                 st.frame_times.remove(0);
             }
             let epoch = EPOCH.with(|e| *e);
-            st.frame_times
-                .push(FrameTime::new(now - since, now.duration_since(epoch)));
+            st.frame_times.push(FrameTime::new(
+                work + (now - started),
+                now.duration_since(epoch),
+            ));
         }
         drop(st);
         let _ = drawn_rows;
@@ -1577,6 +1642,90 @@ fn char_cells(c: char) -> u16 {
     } else {
         1
     }
+}
+
+/// Plain glyphs of one colour and face in a row, drawn with one
+/// `CTFontDrawGlyphs`.
+#[derive(Default)]
+struct GlyphBatch {
+    /// Colour paint, face index.
+    key: Option<(u32, usize)>,
+    glyphs: Vec<CGGlyph>,
+    /// From the row's baseline, in text space.
+    positions: Vec<CGPoint>,
+}
+
+impl GlyphBatch {
+    fn flush(
+        &mut self,
+        ctx: Option<&CGContext>,
+        faces: &[Retained<NSFont>; 4],
+        colors: &BTreeMap<u32, (Retained<CGColor>, Option<Retained<CGColor>>)>,
+        baseline: f64,
+    ) {
+        let Some((paint, face)) = self.key.take() else {
+            return;
+        };
+        if self.glyphs.is_empty() {
+            return;
+        }
+        if let Some((fg, _)) = colors.get(&paint) {
+            CGContext::set_fill_color_with_color(ctx, Some(fg));
+            // Glyph positions are in text space: flip it upright at the
+            // baseline.
+            CGContext::save_g_state(ctx);
+            CGContext::translate_ctm(ctx, 0.0, baseline);
+            CGContext::scale_ctm(ctx, 1.0, -1.0);
+            // SAFETY: as many positions as glyphs.
+            unsafe {
+                ct(&faces[face]).draw_glyphs(
+                    NonNull::new(self.glyphs.as_mut_ptr()).expect("glyphs"),
+                    NonNull::new(self.positions.as_mut_ptr()).expect("positions"),
+                    self.glyphs.len(),
+                    ctx.expect("context"),
+                )
+            };
+            CGContext::restore_g_state(ctx);
+        }
+        self.glyphs.clear();
+        self.positions.clear();
+    }
+}
+
+/// The one character of `text`, if it has one.
+fn single_char(text: &str) -> Option<char> {
+    let mut chars = text.chars();
+    let c = chars.next()?;
+    chars.next().is_none().then_some(c)
+}
+
+/// `c`'s glyph in `font` and its advance, if the font has it.
+fn plain_glyph(font: &CTFont, c: char) -> Option<(CGGlyph, f64)> {
+    let mut units = [0u16; 2];
+    let count = c.encode_utf16(&mut units).len();
+    let mut glyphs = [0 as CGGlyph; 2];
+    // SAFETY: both buffers hold `count` entries.
+    let found = unsafe {
+        font.glyphs_for_characters(
+            NonNull::new(units.as_mut_ptr()).expect("a buffer"),
+            NonNull::new(glyphs.as_mut_ptr()).expect("a buffer"),
+            count as isize,
+        )
+    };
+    if !found || glyphs[0] == 0 || count != 1 {
+        return None;
+    }
+    let mut advance = objc2_core_foundation::CGSize::new(0.0, 0.0);
+    // SAFETY: one glyph, one advance.
+    unsafe {
+        font.advances_for_glyphs(
+            objc2_core_text::CTFontOrientation::Horizontal,
+            NonNull::from(&mut glyphs[0]),
+            &mut advance,
+            1,
+        );
+    }
+    Some((glyphs[0], advance.width))
 }
 
 /// Draw one cell's `text` in `cell` (one or two cells wide): a box glyph
@@ -2034,7 +2183,7 @@ impl A11yText {
     fn offset_of(&self, point: TextPoint) -> usize {
         let index = match self.starts.binary_search_by(|(n, _)| n.cmp(&point.line)) {
             Ok(i) => i,
-            Err(i) if i == 0 => return 0,
+            Err(0) => return 0,
             Err(_) => return self.length_utf16,
         };
         let (n, start) = self.starts[index];
@@ -2193,7 +2342,9 @@ impl Shared {
         let Some((key, modifiers)) = super::keyboard::key_of(event) else {
             return Some(pass_on());
         };
-        self.dispatch(Event::KeyDown { id, key, modifiers });
+        let press = Event::KeyDown { id, key, modifiers };
+        view.record(&press);
+        self.dispatch(press);
         if self.core.key_consumed() {
             return Some(true);
         }
@@ -2366,6 +2517,15 @@ impl super::driver::MacosTestDriver {
             .ok_or_else(|| "the grid has no layout".into())
     }
 
+    /// The size of cell grid `id`'s cells in points (width, height), as
+    /// the core's `CellMetrics` gave them.
+    pub fn cells_cell_size(&self, id: WidgetId) -> Result<(f64, f64), String> {
+        let view = self.cell_view_of(id)?;
+        let st = view.st();
+        let m = st.metrics.ok_or("the grid has no metrics yet")?;
+        Ok((f64::from(m.width), f64::from(m.height)))
+    }
+
     /// The text marked in cell grid `id`, while an input method composes.
     pub fn cells_marked_text(&self, id: WidgetId) -> Result<Option<String>, String> {
         Ok(self.cell_view_of(id)?.marked_text())
@@ -2378,6 +2538,22 @@ impl super::driver::MacosTestDriver {
             w.firstResponder()
                 .is_some_and(|r| std::ptr::eq(Retained::as_ptr(&r).cast(), &*view))
         }))
+    }
+
+    /// Start keeping the events cell grid `id` sends to the core (text,
+    /// compositions, key presses, scrolls, pointer), dropping any kept.
+    pub fn record_cells_events(&mut self, id: WidgetId) -> Result<(), String> {
+        self.cell_view_of(id)?.st().recorded = Some(Vec::new());
+        Ok(())
+    }
+
+    /// The events cell grid `id` sent since the last call (or since
+    /// [`record_cells_events`](Self::record_cells_events)).
+    pub fn take_cells_events(&mut self, id: WidgetId) -> Result<Vec<Event>, String> {
+        let view = self.cell_view_of(id)?;
+        let mut st = view.st();
+        let recorded = st.recorded.as_mut().ok_or("not recording")?;
+        Ok(std::mem::take(recorded))
     }
 
     /// Install `context` as cell grid `id`'s input context: a scripted
@@ -2397,8 +2573,6 @@ impl super::driver::MacosTestDriver {
 /// `window`'s coordinates, through the window's event dispatch.
 fn wheel_at(window: &NSWindow, at: NSPoint, pixels: f64) -> Result<(), String> {
     use objc2_core_graphics::{CGEvent, CGScrollEventUnit};
-    let mtm = MainThreadMarker::new().ok_or("not the main thread")?;
-    let _ = mtm;
     let event = CGEvent::new_scroll_wheel_event2(
         None,
         CGScrollEventUnit::Pixel,
@@ -2411,8 +2585,6 @@ fn wheel_at(window: &NSWindow, at: NSPoint, pixels: f64) -> Result<(), String> {
     // An `NSEvent` made from a `CGEvent` has no window, so its location is
     // the one on the screen, and the window's hit test takes that for its
     // own (as `MacosTestDriver::wheel` does).
-    let top = window.frame().size.height;
-    let _ = top;
     CGEvent::set_location(Some(&event), NSPoint::new(at.x, at.y));
     let event = NSEvent::eventWithCGEvent(&event).ok_or("no NSEvent for the scroll")?;
     window.sendEvent(&event);

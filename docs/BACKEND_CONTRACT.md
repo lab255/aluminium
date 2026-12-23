@@ -2937,6 +2937,51 @@ composition to `CellText` and `CellComposition`, reads the clipboard for
 screen) and `cell_text`. The recorder mirrors the same model, so the
 `cells-*` scenarios run on both.
 
+**AppKit** (W6-E, `appkit/cell_grid.rs`). One layer-backed, flipped
+`NSView` per grid inside an `NSScrollView`, whose document is as tall as
+the history; the view sits at the viewport's top line and is one row
+taller than the screen, so scrolling is native and to the pixel, and a
+clip-view move reports `CellScrolled` with the fractional line at the top
+edge. Only changed rows are invalidated. Runs of plain glyphs in one colour
+and face are drawn with one `CTFontDrawGlyphs`, each glyph placed on its
+cell (never by the run's advances; centred, and scaled down when wider
+than its cells); box drawing and blocks come from `box_glyph` as geometry;
+a character the font lacks uses Core Text's fallback; a cluster is drawn as
+one attributed string clipped to its cells. The cursor blinks at
+`NSTextInsertionPointBlinkPeriodOn` (0.5 s by default) while the grid has
+the focus, is an outline without it, and is steady in captures.
+
+Keys: the window's `sendEvent:` and `performKeyEquivalent:` hand a press
+to the grid when it is the first responder. ⌘ combinations, Option
+combinations under `OptionAsMeta`, and Ctrl combinations that give no text
+skip the text system; every other press goes to `interpretKeyEvents:`. A
+press that comes back as `doCommandBySelector:` was not consumed and is
+sent as `KeyDown` with the original event; any other press was, and only
+`insertText:` commits (a control or function character inserted during a
+press counts as a command). `setMarkedText:` reports `CellComposition`,
+its caret converted from UTF-16 units to characters; a commit is one
+`CellText` and then an empty `CellComposition`. Losing the first
+responder, turning read-only or being destroyed discards the input
+method's marked text (`discardMarkedText`) and reports the empty
+composition. A press the core does not consume goes on to AppKit
+(`keyDown:` forwards it up the responder chain), so key equivalents,
+menus and default and cancel buttons see it. The Edit menu's `copy:`,
+`paste:` and `selectAll:` arrive as ⌘C, ⌘V and ⌘A presses, once.
+The candidate window is placed below the caret's cell
+(`firstRectForCharacterRange:`).
+
+Accessibility: role `AXTextArea`, role description "terminal", value the
+published `CellText::visible_text`; lines, ranges and the selection are
+over the whole text (history and screen) in UTF-16 units, converted from
+the core's character offsets. Setting the selected text range sends
+`CellSelectRequested`. Every answer reads the published snapshot
+(`UiCore::cell_text`), never the screen's lock.
+
+Test driver: `cells`, `cell_text`, `presented` (a grid's `PresentedRow`
+has the line number as its `index` and the row's text as its `title`, `y`
+from the clip view's top edge) and `frame_times` (render = the UI-thread
+time taking the patches since the last frame plus drawing it).
+
 ## Wave 6 capabilities
 
 | Capability | Covers | Headless | Native |
@@ -2949,7 +2994,7 @@ screen) and `cell_text`. The recorder mirrors the same model, so the
 | `color_live` | `ColorChanged` while the user drags | off (W6-A2) | off (W6-K3) |
 | `shape_gradients` | `Prop::Gradient` | off (W6-A2) | off (W6-K2) |
 | `accessibility_range` | `Prop::AccessibilityRange` and its event | off (W6-A2) | off (W6-K2) |
-| `cell_grid` | `WidgetKind::CellGrid`, its props, mutations and events | **on** (W6-D) | off (W6-E, W6-H, W6-J) |
+| `cell_grid` | `WidgetKind::CellGrid`, its props, mutations and events | **on** (W6-D) | **AppKit on** (W6-E); GTK, Win32 off (W6-H, W6-J) |
 
 Each flag turns on when its phase lands; WAVE6.md §2.7 gives the target
 per backend. The iOS scaffold keeps every flag off.
