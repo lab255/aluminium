@@ -194,6 +194,51 @@ fn a_lists_trailing_views_keep_their_width() {
     }
 }
 
+/// A list's table sits in the list's box, which draws the background,
+/// border and corners as round the composed list's rows: the table's look
+/// draws none of them, or a translucent card fill is laid twice (W6-F:
+/// the Win32 `lists-virtual` rows were brighter than `lists`). A table
+/// alone keeps them.
+#[test]
+fn a_lists_table_leaves_its_background_and_border_to_the_box() {
+    use crate::theme::Platform;
+    let theme = Theme::for_platform(Platform::Windows);
+    let card = |theme: Theme, list: bool| {
+        let items = signal(vms(5));
+        let ui = run(theme, 480.0, 400.0, move || {
+            if list {
+                List::new(
+                    move || items.get(),
+                    |vm: &Vm| vm.id,
+                    |vm| ListRow::new(vm.name.clone()),
+                )
+                .build_rows(BuildRows::Visible)
+                .into()
+            } else {
+                vm_table(items).into()
+            }
+        });
+        let table = the_table(&ui);
+        ui.table(table).look.expect("a look on a macOS host")
+    };
+    let table = card(theme.clone(), false);
+    assert!(
+        table.background.placeholder_rgba().a > 0,
+        "a table draws its own background"
+    );
+    assert!(table.border_width > 0.0, "and its border");
+    let list = card(theme, true);
+    assert_eq!(
+        list.background.placeholder_rgba().a,
+        0,
+        "{:?}",
+        list.background
+    );
+    assert_eq!(list.border_width, 0.0);
+    assert_eq!(list.corner_radius, 0.0);
+    assert_eq!(list.selected, table.selected, "the rows are still drawn");
+}
+
 #[test]
 fn with_tables_off_a_table_is_composed_and_still_selects_and_activates() {
     let items = signal(vms(30));

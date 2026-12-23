@@ -1927,7 +1927,9 @@ fn native_list<T: 'static, K: Eq + Hash + Clone + 'static>(
         look: {
             let theme = theme.clone();
             let platform = table::mounting_platform();
-            Rc::new(move || table_look(&theme, list_style, platform))
+            // In the list's box, which draws the background and border
+            // round the table, as round the composed list's rows.
+            Rc::new(move || table_look(&theme, list_style, platform).map(|l| in_box(&theme, l)))
         },
     });
     // In the list's box, inset as the composed list's rows are: the rows
@@ -2242,6 +2244,16 @@ pub(crate) fn table_look(
     }
     look.row_radius = rows.selected.radius;
     Some(look)
+}
+
+/// `look` for a table inside its list's box (`paint_list`): the box
+/// draws the background, border and corners, so the table draws none, or
+/// a translucent background would be laid twice.
+fn in_box(theme: &ThemeHandle, mut look: crate::protocol::TableLook) -> crate::protocol::TableLook {
+    look.background = theme.resolve(Color::Rgba(style::CLEAR));
+    look.border_width = 0.0;
+    look.corner_radius = 0.0;
+    look
 }
 
 /// The state a row is drawn in, for a view in it (a sidebar's badge) whose
