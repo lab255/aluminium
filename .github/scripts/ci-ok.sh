@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # CI's aggregate result, the one check branch protection needs. Reads
 # `toJSON(needs)` from NEEDS_JSON and passes only if every required job
-# succeeded. The one exception: `native` may be skipped when `check`
-# succeeded and decided it should not run (`check`'s `native` output is
-# `false`, a quiet draft; see native-decision.sh). Anything else (a failure,
-# a cancellation, a job skipped for any other reason, a job missing from
-# `needs`) fails.
+# succeeded. `plan` (ci-plan.sh) decides what a run builds, so a job may be
+# skipped only where the plan said so: `check` when its list of runner
+# images is empty (a docs-only pull request), `native` when the plan's
+# `native` is false, and `bench` when its `bench` is false. Anything else
+# (a failure, a cancellation, a job skipped for any other reason, a job
+# missing from `needs`, no plan) fails.
 set -uo pipefail
 
-REQUIRED=(check native bench msrv deny typescript rebaseline)
+REQUIRED=(plan check native bench msrv deny typescript rebaseline)
 
 if [[ -z ${NEEDS_JSON:-} ]] || ! jq -e 'type == "object"' >/dev/null 2>&1 <<<"$NEEDS_JSON"; then
   echo "::error::NEEDS_JSON is not the needs object"
@@ -16,17 +17,29 @@ if [[ -z ${NEEDS_JSON:-} ]] || ! jq -e 'type == "object"' >/dev/null 2>&1 <<<"$N
 fi
 
 result() { jq -r --arg job "$1" '.[$job].result // "missing"' <<<"$NEEDS_JSON"; }
-decision=$(jq -r '.check.outputs.native // "none"' <<<"$NEEDS_JSON")
+plan() { jq -r --arg key "$1" '.plan.outputs[$key] // "none"' <<<"$NEEDS_JSON"; }
+
+planned=false
+[[ $(result plan) == success ]] && planned=true
+may_skip() {
+  $planned || return 1
+  case $1 in
+    check)  [[ $(plan oses) == "[]" ]] ;;
+    native) [[ $(plan native) == false ]] ;;
+    bench)  [[ $(plan bench) == false ]] ;;
+    *)      return 1 ;;
+  esac
+}
 
 failed=0
 for job in "${REQUIRED[@]}"; do
   have=$(result "$job")
   if [[ $have == success ]]; then
     echo "$job: success"
-  elif [[ $job == native && $have == skipped && $decision == false && $(result check) == success ]]; then
-    echo "$job: skipped, as check decided (a quiet draft)"
+  elif [[ $have == skipped ]] && may_skip "$job"; then
+    echo "$job: skipped, as planned"
   else
-    echo "::error::$job: $have (check's native decision: $decision)"
+    echo "::error::$job: $have (plan: oses=$(plan oses) native=$(plan native) bench=$(plan bench))"
     failed=1
   fi
 done
