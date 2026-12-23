@@ -1607,10 +1607,11 @@ and removing a waiting view does not touch it. When the live view is
 removed, the oldest waiting view still mounted takes over in the same
 update, with its own size, the screen as it was and its own callbacks;
 one removed first never does. If the live view had the keyboard focus,
-the view taking over takes it once the update has settled, only in the
-same window and only if nothing else (another control, a modal, a focus
-call) took or asked for it meanwhile; it never moves the focus to another
-window. So switching between two `show` branches with the same handle
+the view taking over takes it once the update has settled: only in the
+same window, only if nothing that can move the focus happened meanwhile
+(a control or window focused, an alert, file dialog, context menu,
+popover or modal opened), and only if the window is not behind an alert
+or modal then. It never moves the focus to another window. So switching between two `show` branches with the same handle
 works whichever branch is mounted first, and a view rebuilt by a `Dyn`
 replaces the old one. A view still waiting once the update has settled
 (two views really shown at once) prints a warning once per handle, in any

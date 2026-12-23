@@ -73,7 +73,7 @@ pub use spec::{
     DialogSpec, DismissalSpec, MenuEntrySpec, StandardCommandsSpec, ToastActionSpec, ToastSpec,
     ToolbarItemRoleSpec, ToolbarItemSpec,
 };
-pub(crate) use store::{TextOutcome, Tree};
+pub(crate) use store::{moves_focus, TextOutcome, Tree};
 
 /// The version of the op and event vocabulary, and of its wire encoding.
 /// Bumped whenever a change would make an older client misread a batch.

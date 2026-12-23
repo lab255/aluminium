@@ -7,6 +7,7 @@ use aluminium_core::cells::{CellGridHandle, GridDimensions};
 use aluminium_core::headless::HeadlessUi;
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::*;
+use aluminium_core::{show_alert, AlertBehavior, AlertOptions, AlertPresentation};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -2667,4 +2668,169 @@ fn a_waiting_view_takes_no_row_in_a_stacked_grid() {
         10.0,
         "{first:?} {second:?}"
     );
+}
+
+/// One window: grid `a` (live, shown while `show_a`) and a waiting view
+/// `b` of the same handle. `a`'s Return runs `on_enter` with `show_a`, in
+/// the update that handles the key. Window 2 ("two") is opened while
+/// window 1 is built; its handle is kept for the test.
+struct Handoff {
+    ui: HeadlessUi,
+    b: Inputs,
+    show_a: Signal<bool>,
+    two: Rc<RefCell<Option<WindowHandle>>>,
+}
+
+impl Handoff {
+    fn new(on_enter: impl Fn(Signal<bool>, Option<WindowHandle>) + 'static) -> Self {
+        let handle = CellGridHandle::new();
+        let b: Inputs = Rc::default();
+        let show_a = signal(true);
+        let two: Rc<RefCell<Option<WindowHandle>>> = Rc::default();
+        let on_enter = Rc::new(on_enter);
+        let ui = {
+            let (b, two) = (b.clone(), two.clone());
+            HeadlessUi::new(
+                App::new().window(
+                    Window::new("one", move || {
+                        if two.borrow().is_none() {
+                            *two.borrow_mut() = Some(open_window(Window::new("two", || {
+                                Button::new("Elsewhere").into()
+                            })));
+                        }
+                        let (h1, h2, b) = (handle.clone(), handle.clone(), b.clone());
+                        let (on_enter, two) = (on_enter.clone(), two.clone());
+                        Column::new()
+                            .child(show(
+                                move || show_a.get(),
+                                move || {
+                                    let (on_enter, two) = (on_enter.clone(), two.clone());
+                                    CellGrid::new(&h1)
+                                        .test_id("a")
+                                        .on_input(move |i| {
+                                            if let CellInput::Key {
+                                                key: Key::Enter, ..
+                                            } = i
+                                            {
+                                                on_enter(show_a, two.borrow().clone());
+                                            }
+                                        })
+                                        .size(GridSize::Fixed {
+                                            columns: 20,
+                                            rows: 3,
+                                        })
+                                        .into()
+                                },
+                            ))
+                            .child(
+                                CellGrid::new(&h2)
+                                    .test_id("b")
+                                    .on_input(move |i| b.borrow_mut().push(i))
+                                    .size(GridSize::Fixed {
+                                        columns: 20,
+                                        rows: 3,
+                                    }),
+                            )
+                            .into()
+                    })
+                    .size(640.0, 480.0),
+                ),
+            )
+        };
+        let mut h = Handoff { ui, b, show_a, two };
+        h.settle();
+        let a = h.ui.find_by_test_id("a").expect("a is live");
+        h.ui.focus(a);
+        h.settle();
+        h
+    }
+
+    fn settle(&mut self) {
+        self.ui.flush();
+        for _ in 0..4 {
+            self.ui.advance_timers(16);
+        }
+        self.ui.flush();
+    }
+
+    fn enter(&mut self) {
+        self.ui.press_key(W, Key::Enter, Modifiers::NONE);
+        self.settle();
+    }
+
+    /// `b` took over, and the focus did not come with it.
+    fn b_took_over_without_the_focus(&self) {
+        let b = self.ui.only(WidgetKind::CellGrid);
+        assert_eq!(self.ui.find_by_test_id("b"), Some(b), "b took over");
+        assert_ne!(self.ui.focused(), Some(b), "b took the focus");
+        assert!(
+            !self.b.borrow().contains(&CellInput::Focus(true)),
+            "b heard Focus(true): {:?}",
+            self.b.borrow()
+        );
+    }
+}
+
+/// Return focuses another window and removes the grid: the view taking
+/// over in window 1 does not take the focus back (Astra r9).
+#[test]
+fn a_takeover_leaves_the_focus_to_a_window_focused_in_the_same_update() {
+    let mut h = Handoff::new(|show_a, two| {
+        two.expect("window two").focus();
+        show_a.set(false);
+    });
+    h.enter();
+    h.b_took_over_without_the_focus();
+    assert!(h.two.borrow().as_ref().is_some_and(|w| w.is_open()));
+}
+
+/// A blocking native alert opened in the same update as the removal:
+/// the view taking over leaves the focus to it (Astra r9).
+#[test]
+fn a_takeover_leaves_the_focus_to_an_alert_opened_in_the_same_update() {
+    let mut h = Handoff::new(|show_a, _| {
+        show_alert(
+            AlertOptions::new("Sure?")
+                .behavior(AlertBehavior::Block)
+                .presentation(AlertPresentation::Native),
+            |_| {},
+        );
+        show_a.set(false);
+    });
+    h.enter();
+    assert_eq!(h.ui.alerts.len(), 1, "the alert is up");
+    h.b_took_over_without_the_focus();
+}
+
+/// A blocking native alert opened in an earlier update, still up when the
+/// grid is removed: the window is blocked, so the view taking over does
+/// not take the focus (Astra r9).
+#[test]
+fn a_takeover_leaves_the_focus_alone_behind_an_alert_opened_earlier() {
+    let mut h = Handoff::new(|_, _| {
+        show_alert(
+            AlertOptions::new("Sure?")
+                .behavior(AlertBehavior::Block)
+                .presentation(AlertPresentation::Native),
+            |_| {},
+        );
+    });
+    h.enter();
+    assert_eq!(h.ui.alerts.len(), 1, "the alert is up");
+    h.show_a.set(false);
+    h.settle();
+    h.b_took_over_without_the_focus();
+}
+
+/// A popover opened in the same update as the removal: the view taking
+/// over leaves the focus to it (Astra r9).
+#[test]
+fn a_takeover_leaves_the_focus_to_a_popover_opened_in_the_same_update() {
+    let mut h = Handoff::new(|show_a, _| {
+        Popover::new(|| Text::new("More").into()).show();
+        show_a.set(false);
+    });
+    h.enter();
+    assert!(h.ui.find_by_text("More").is_some(), "the popover is up");
+    h.b_took_over_without_the_focus();
 }

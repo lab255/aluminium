@@ -159,6 +159,17 @@ pub(crate) struct PresentationState {
 }
 
 impl PresentationState {
+    /// Whether an alert (of `window`, or of the app) or a context menu is
+    /// open: what a cell grid handing its focus on must not take it from
+    /// (W6-D).
+    pub(crate) fn blocks_window(&self, window: WindowId) -> bool {
+        self.context_menu.is_some()
+            || self
+                .alerts
+                .values()
+                .any(|a| a.window.is_none_or(|w| w == window))
+    }
+
     pub(super) fn item_ids(&self) -> Rc<Cell<u64>> {
         self.next_menu_item.clone()
     }

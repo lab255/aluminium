@@ -371,7 +371,7 @@ impl FocusHandle {
 
     /// Where the focus stands, for a cell grid handing its focus to
     /// another view of the same grid (W6-D): the bound widget, its window
-    /// and how many focus requests the core has sent. `None` when unbound,
+    /// and how many commands that can move the focus the core has sent. `None` when unbound,
     /// or the core is busy.
     pub(crate) fn focus_mark(&self) -> Option<FocusMark> {
         let target = self.slot.target.borrow();
@@ -381,16 +381,18 @@ impl FocusHandle {
         Some(FocusMark {
             widget: *widget,
             window: inner.window_of_widget(*widget)?,
-            sent: inner.tree.focus_sent,
+            moves: inner.tree.focus_moves,
             core: core.clone(),
         })
     }
 
     /// Focus the bound widget if, since `mark`, nothing else asked for or
     /// took the focus: the widget is in `mark`'s window of the same core,
-    /// the core sent no focus request, and the focus is on nothing (or
-    /// still on the widget `mark` was taken from, now gone). Never moves
-    /// the focus to another window. Whether it asked.
+    /// the core sent nothing that can move the focus, the focus is on
+    /// nothing (or still on the widget `mark` was taken from, now gone),
+    /// and the window is not behind an alert, file dialog, context menu
+    /// or modal surface. Never moves the focus to another window. Whether
+    /// it asked.
     pub(crate) fn focus_after(&self, mark: &FocusMark) -> bool {
         let Some((widget, core)) = self.slot.target.borrow().clone() else {
             return false;
@@ -412,10 +414,14 @@ impl FocusHandle {
                 None => true,
                 Some(f) => f == mark.widget || inner.window_of_widget(f).is_none(),
             };
-            inner.tree.focus_sent == mark.sent
+            // Sent since the mark, or still queued in this batch (the
+            // check may run before the batch it was marked in is sent).
+            inner.tree.focus_moves == mark.moves
+                && !inner.tree.mutations.iter().any(crate::tree::moves_focus)
                 && inner.tree.pending_focus.is_empty()
                 && unfocused
                 && inner.window_of_widget(widget) == Some(mark.window)
+                && !blocked(&inner, mark.window)
         };
         if free {
             request_focus(&strong, widget);
@@ -441,8 +447,23 @@ impl FocusHandle {
 pub(crate) struct FocusMark {
     widget: WidgetId,
     window: crate::protocol::WindowId,
-    sent: u64,
+    moves: u64,
     core: Weak<RefCell<CoreInner>>,
+}
+
+/// Whether `window` is behind something modal: an alert of its own or of
+/// the app, a file dialog, a context menu, or a modal surface shown in it
+/// (`Prop::Modal`, a modal overlay or a drawn alert).
+fn blocked(inner: &CoreInner, window: crate::protocol::WindowId) -> bool {
+    inner.presentation.blocks_window(window)
+        || inner.file_dialogs.values().any(|d| d.window == window)
+        || inner.tree.nodes.values().any(|n| {
+            n.window == Some(window)
+                && !n.hidden
+                && n.applied_props
+                    .iter()
+                    .any(|p| matches!(p, crate::protocol::Prop::Modal(true)))
+        })
 }
 
 /// Queue a `Focus` mutation for the end of the current batch.
