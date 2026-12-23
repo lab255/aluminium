@@ -51,6 +51,9 @@ objc2-core-text = { version = "0.3", default-features = false, features = [
     "CTFontDescriptor",
     "CTFontManager",
     "CTFontTraits",
+    # A cell grid's clusters (`appkit/cell_grid.rs`).
+    "CTLine",
+    "CTStringAttributes",
     "objc2-core-graphics",
 ] }
 # `CFRunLoopPerformBlock`, for the waker (`src/appkit/wake.rs`).

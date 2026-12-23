@@ -2941,13 +2941,20 @@ screen) and `cell_text`. The recorder mirrors the same model, so the
 `NSView` per grid inside an `NSScrollView`, whose document is as tall as
 the history; the view sits at the viewport's top line and is one row
 taller than the screen, so scrolling is native and to the pixel, and a
-clip-view move reports `CellScrolled` with the fractional line at the top
-edge. Only changed rows are invalidated. Runs of plain glyphs in one colour
+clip-view move (`NSViewBoundsDidChangeNotification`: the wheel's scrolling
+does not call `setBoundsOrigin:`) reports `CellScrolled` with the
+fractional line at the top edge. Only changed rows are invalidated. Runs of plain glyphs in one colour
 and face are drawn with one `CTFontDrawGlyphs`, each glyph placed on its
 cell (never by the run's advances; centred, and scaled down when wider
 than its cells); box drawing and blocks come from `box_glyph` as geometry;
-a character the font lacks uses Core Text's fallback; a cluster is drawn as
-one attributed string clipped to its cells. The cursor blinks at
+a character the font lacks uses Core Text's fallback, and an emoji's image
+is clipped to its cells; a cluster is one `CTLine` on the cell's baseline,
+centred, scaled down to fit and clipped to its cells, in the width the
+program gave it (`GridFrame::put_cluster`) or `put`'s. The text matrix is
+set back after each line (it is not part of the graphics state, and a
+line's text position would move every glyph drawn after it). The
+accessible value is the whole text, as the number of characters and the
+ranges count it; the visible character range is the part on screen. The cursor blinks at
 `NSTextInsertionPointBlinkPeriodOn` (0.5 s by default) while the grid has
 the focus, is an outline without it, and is steady in captures.
 

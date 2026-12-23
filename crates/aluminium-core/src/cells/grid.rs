@@ -25,7 +25,7 @@ use super::options::{
     Announce, CellMouse, CursorBlink, Follow, GridDimensions, GridMode, GridOptions, GridSize,
 };
 use super::paint::Painter;
-use super::screen::{Changes, Screen};
+use super::screen::{CellWidth, Changes, Screen};
 use super::selection::{CellPoint, SelectMode, Selection};
 use super::text::{CellText, TextCache};
 use crate::protocol::{
@@ -264,6 +264,28 @@ impl GridFrame<'_> {
     /// with what they follow.
     pub fn put(&mut self, row: u16, column: u16, text: &str, style: CellStyle) -> Put<'_> {
         let end = self.screen.put(row, column, text, &style);
+        Put {
+            screen: self.screen,
+            row,
+            end,
+        }
+    }
+
+    /// Write `text` from (`row`, `column`) in `style` as one cluster of
+    /// `width` cells, the width the program gave it, where [`Self::put`]
+    /// decides by its own table (an emulator that counts `wcwidth` per
+    /// code point, say a ZWJ sequence as one cell). The backends draw the
+    /// cluster in those cells. An empty `text`, or one with a control
+    /// character, writes nothing.
+    pub fn put_cluster(
+        &mut self,
+        row: u16,
+        column: u16,
+        text: &str,
+        width: CellWidth,
+        style: CellStyle,
+    ) -> Put<'_> {
+        let end = self.screen.put_cluster(row, column, text, width, &style);
         Put {
             screen: self.screen,
             row,

@@ -28,7 +28,7 @@ use objc2_app_kit::{
     NSBitmapImageRep, NSDeviceRGBColorSpace, NSEvent, NSEventModifierFlags, NSTextInputContext,
     NSView,
 };
-use objc2_foundation::{NSRange, NSSize, NSString};
+use objc2_foundation::{NSRange, NSRect, NSSize, NSString};
 
 use super::common::{driver, make_key, only, SETTLE};
 
@@ -74,8 +74,24 @@ pub const TESTS: &[(&str, fn())] = &[
         a11y_sequence_answers_quickly_while_a_writer_holds_the_lock,
     ),
     (
+        "cell_grid::clusters_stay_in_their_cells_and_move_nothing_after_them",
+        clusters_stay_in_their_cells_and_move_nothing_after_them,
+    ),
+    (
+        "cell_grid::a_wide_emoji_stays_in_its_cells_at_every_size",
+        a_wide_emoji_stays_in_its_cells_at_every_size,
+    ),
+    (
+        "cell_grid::a11y_frames_cover_their_range_and_selected_text_is_the_copy",
+        a11y_frames_cover_their_range_and_selected_text_is_the_copy,
+    ),
+    (
         "cell_grid::box_drawn_lines_join_without_gaps_at_1x_and_2x",
         box_drawn_lines_join_without_gaps_at_1x_and_2x,
+    ),
+    (
+        "cell_grid::scrolling_up_with_the_wheel_shows_the_history",
+        scrolling_up_with_the_wheel_shows_the_history,
     ),
     (
         "cell_grid::every_presented_row_shows_its_line_while_the_window_moves_and_scrolls",
@@ -687,8 +703,28 @@ fn a11y_sequence_answers_quickly_while_a_writer_holds_the_lock() {
             .map(|s| s.to_string())
             .unwrap_or_default();
     });
+    // The value is the whole text, history too, as the number of
+    // characters and the ranges count it; the visible range of it is the
+    // visible text.
+    let whole: Vec<String> = (0..20).map(|n| format!("L{n}")).collect();
+    assert_eq!(value, whole.join("\n"), "the value is the whole text");
+    let count: isize = unsafe { msg_send![&*view, accessibilityNumberOfCharacters] };
+    assert_eq!(
+        count as usize,
+        value.encode_utf16().count(),
+        "the value's length"
+    );
+    let visible_range: NSRange = unsafe { msg_send![&*view, accessibilityVisibleCharacterRange] };
+    let units: Vec<u16> = value.encode_utf16().collect();
+    let shown = String::from_utf16_lossy(
+        &units[visible_range.location..visible_range.location + visible_range.length],
+    );
     let visible: Vec<String> = (14..20).map(|n| format!("L{n}")).collect();
-    assert_eq!(value, visible.join("\n"), "the value is the visible text");
+    assert_eq!(
+        shown,
+        visible.join("\n"),
+        "the visible part is the visible text"
+    );
     let mut caret_line = 0isize;
     timed("insertion point line", &mut || {
         caret_line = unsafe { msg_send![&*view, accessibilityInsertionPointLineNumber] };
@@ -716,6 +752,67 @@ fn a11y_sequence_answers_quickly_while_a_writer_holds_the_lock() {
     assert_eq!(handle.selected_text().as_deref(), Some("L18"));
     let selected: NSRange = unsafe { msg_send![&*view, accessibilitySelectedTextRange] };
     assert_eq!(selected.length, 3, "the selection changed");
+}
+
+/// `accessibilityFrameForRange:` covers the range's cells (three
+/// characters are three cells, a wide one two, two lines two rows), and the
+/// selected text of a selection across a wrapped line is what Copy gives:
+/// the wrapped line joined to the next.
+fn a11y_frames_cover_their_range_and_selected_text_is_the_copy() {
+    let sender = Rc::new(RefCell::new(None));
+    let handle = Rc::new(RefCell::new(None));
+    let mut driver = driver(writer_app(6, sender, handle.clone()));
+    let id = only(&driver, WidgetKind::CellGrid);
+    let handle = handle.borrow().clone().expect("the grid's handle");
+    handle.update(|f| {
+        f.put(0, 0, "abcdef", CellStyle::new());
+        f.put(1, 0, "x\u{4E16}y", CellStyle::new());
+        // A line the program wrapped: "hello wo" goes on as "rld".
+        f.put(2, 0, "hello wo", CellStyle::new()).wrapped(true);
+        f.put(3, 0, "rld", CellStyle::new());
+        f.cursor(None);
+    });
+    driver.run_for(SETTLE);
+    let view = driver.input_view(id).expect("the grid's view");
+    let (w, h) = driver.cells_cell_size(id).unwrap();
+    let frame = |location: usize, length: usize| -> NSRect {
+        unsafe { msg_send![&*view, accessibilityFrameForRange: NSRange::new(location, length)] }
+    };
+    let near = |a: f64, b: f64| (a - b).abs() < 0.01;
+    // "abcdef\n" is 7 units: "bcd" is 1..4.
+    let a = frame(0, 1);
+    let bcd = frame(1, 3);
+    assert!(near(a.size.width, w), "one character: {a:?}");
+    assert!(near(bcd.size.width, 3.0 * w), "three characters: {bcd:?}");
+    assert!(
+        near(bcd.origin.x - a.origin.x, w),
+        "from the second cell: {bcd:?}"
+    );
+    // Line 1 starts at 7: "x", the wide 世 (two cells), "y".
+    let wide = frame(8, 1);
+    assert!(near(wide.size.width, 2.0 * w), "a wide character: {wide:?}");
+    assert!(near(wide.origin.x - a.origin.x, w));
+    let xy = frame(7, 3);
+    assert!(near(xy.size.width, 4.0 * w), "x, 世 and y: {xy:?}");
+    // From "cdef" to "x": two rows (screen coordinates count up).
+    let two = frame(2, 7);
+    assert!(near(two.size.height, 2.0 * h), "two lines: {two:?}");
+
+    // Select "hello wo" + "rld" through accessibility, as a client does.
+    let line: NSRange = unsafe { msg_send![&*view, accessibilityRangeForLine: 2isize] };
+    let next: NSRange = unsafe { msg_send![&*view, accessibilityRangeForLine: 3isize] };
+    let range = NSRange::new(line.location, next.location + next.length - line.location);
+    let _: () = unsafe { msg_send![&*view, setAccessibilitySelectedTextRange: range] };
+    driver.run_for(SETTLE);
+    let copied = handle.selected_text().expect("a selection");
+    assert_eq!(copied, "hello world", "what Copy gives");
+    let selected: Option<Retained<NSString>> =
+        unsafe { msg_send![&*view, accessibilitySelectedText] };
+    assert_eq!(
+        selected.map(|s| s.to_string()).as_deref(),
+        Some(copied.as_str()),
+        "the selected text is the copy"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -818,6 +915,192 @@ fn box_drawn_lines_join_without_gaps_at_1x_and_2x() {
     }
 }
 
+/// Appliance's rows (#141): a cluster of each kind between `a` and `b`,
+/// with a ruler of ASCII under each. Each cluster's ink stays in its cells
+/// and `a` and `b` are drawn as in the first reference row (`a`, `b` with
+/// no cluster), which is drawn before any cluster; every reference row
+/// and every ruler is drawn as the first one is, so nothing drawn before
+/// it in the same pass moved it.
+fn clusters_stay_in_their_cells_and_move_nothing_after_them() {
+    let sender = Rc::new(RefCell::new(None));
+    let handle = Rc::new(RefCell::new(None));
+    let mut driver = driver(writer_app(26, sender, handle.clone()));
+    let id = only(&driver, WidgetKind::CellGrid);
+    let handle = handle.borrow().clone().expect("the grid's handle");
+    let ruler = "|1234567890|";
+    // With the width `put` gives, or one the program gives.
+    let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}";
+    let clusters = [
+        ("single emoji", "\u{1F389}", None),
+        ("skin tone", "\u{1F44D}\u{1F3FD}", None),
+        ("combining acute", "e\u{301}", None),
+        ("flag", "\u{1F1F8}\u{1F1EC}", None),
+        ("VS16", "\u{2764}\u{FE0F}", None),
+        ("ZWJ family", family, None),
+        ("ZWJ family in one cell", family, Some(CellWidth::One)),
+        ("plain heart in two cells", "\u{2764}", Some(CellWidth::Two)),
+    ];
+    // Where each cluster ends: the column of its `b`.
+    let mut ends = Vec::new();
+    handle.update(|f| {
+        f.put(0, 0, ruler, CellStyle::new());
+        for (i, (_, cluster, width)) in clusters.iter().enumerate() {
+            let row = 1 + 3 * i as u16;
+            f.put(row, 0, "a", CellStyle::new());
+            let end = match width {
+                None => f.put(row, 1, cluster, CellStyle::new()).end(),
+                Some(width) => f
+                    .put_cluster(row, 1, cluster, *width, CellStyle::new())
+                    .end(),
+            };
+            if let Some(width) = width {
+                assert_eq!(usize::from(end - 1), width.cells(), "the width given");
+            }
+            f.put(row, end, "b", CellStyle::new());
+            f.put(row + 1, 0, "a", CellStyle::new());
+            f.put(row + 1, end, "b", CellStyle::new());
+            f.put(row + 2, 0, ruler, CellStyle::new());
+            ends.push(end);
+        }
+        f.cursor(None);
+    });
+    let view = driver.input_view(id).expect("the grid's view");
+    let mut failures = Vec::new();
+    for scale in [1.0, 2.0] {
+        driver.simulate_scale(WindowId(1), scale as f32).unwrap();
+        driver.run_for(SETTLE);
+        // The core rounds the cells to whole device pixels at each scale.
+        let (cell_w, cell_h) = driver.cells_cell_size(id).unwrap();
+        println!("cells at {scale}×: {cell_w} × {cell_h}");
+        let rep = render_at(&view, scale);
+        let shot = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/cells-native")
+            .join(format!("clusters-{scale}x.png"));
+        save_png(&rep, &shot);
+        let (w, h) = (rep.pixelsWide(), rep.pixelsHigh());
+        let background = pixel(&rep, w - 2, h - 2);
+        let px = |c: f64| (c * scale).round() as isize;
+        // The ink of columns `from..to` of `row`, pixel by pixel.
+        let ink = |row: u16, from: u16, to: u16| -> Vec<bool> {
+            let (y0, y1) = (px(f64::from(row) * cell_h), px(f64::from(row + 1) * cell_h));
+            let (x0, x1) = (px(f64::from(from) * cell_w), px(f64::from(to) * cell_w));
+            (y0..y1)
+                .flat_map(|y| (x0..x1).map(move |x| (x, y)))
+                .map(|(x, y)| distance(pixel(&rep, x, y), background) > 0.2)
+                .collect()
+        };
+        let differ = |a: &[bool], b: &[bool]| a.iter().zip(b).filter(|(a, b)| a != b).count();
+        let count = |a: &[bool]| a.iter().filter(|i| **i).count();
+        let columns = ruler.len() as u16;
+        let ruler_ink = ink(0, 0, columns);
+        assert!(count(&ruler_ink) > 0, "the ruler is drawn");
+        // Cells are whole device pixels, so a glyph's ink is the same in
+        // any cell.
+        let a_ink = ink(2, 0, 1);
+        let b_ink = ink(2, ends[0], ends[0] + 1);
+        assert!(count(&a_ink) > 0 && count(&b_ink) > 0);
+        for (i, (name, _, _)) in clusters.iter().enumerate() {
+            let row = 1 + 3 * i as u16;
+            let end = ends[i];
+            for (what, row) in [("", row), (" (reference row)", row + 1)] {
+                let a = differ(&ink(row, 0, 1), &a_ink);
+                if a > 0 {
+                    failures.push(format!("{scale}×, {name}{what}: `a` differs in {a} pixels"));
+                }
+                let b = differ(&ink(row, end, end + 1), &b_ink);
+                if b > 0 {
+                    failures.push(format!("{scale}×, {name}{what}: `b` differs in {b} pixels"));
+                }
+            }
+            if count(&ink(row, 1, end)) == 0 {
+                failures.push(format!("{scale}×, {name}: nothing drawn in its cells"));
+            }
+            let after = count(&ink(row, end + 1, 40));
+            if after > 0 {
+                failures.push(format!("{scale}×, {name}: {after} pixels of ink after `b`"));
+            }
+            let r = differ(&ink(row + 2, 0, columns), &ruler_ink);
+            if r > 0 {
+                failures.push(format!(
+                    "{scale}×: the ruler under {name} differs in {r} pixels"
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    println!("clusters: each in its cells, nothing after them moved");
+}
+
+/// A single-scalar emoji (Appliance saw 🎉 overlap the `b` after it) at
+/// font sizes from 9 to 24 points, 1× and 2×: its image, which can be wider
+/// than its advance, stays in its two cells, so `a` and `b` beside it are
+/// drawn as they are with nothing between them.
+fn a_wide_emoji_stays_in_its_cells_at_every_size() {
+    let mut failures = Vec::new();
+    for size in [
+        9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 18.0, 20.0, 24.0,
+    ] {
+        let handle = CellGridHandle::new();
+        let grid = handle.clone();
+        let mut driver = driver(
+            App::new().window(
+                Window::new("Emoji", move || {
+                    CellGrid::new(&grid)
+                        .label("emoji")
+                        .font_size(size)
+                        .size(GridSize::Fixed {
+                            columns: 8,
+                            rows: 2,
+                        })
+                        .into()
+                })
+                .size(300.0, 160.0),
+            ),
+        );
+        let id = only(&driver, WidgetKind::CellGrid);
+        handle.update(|f| {
+            f.put(0, 0, "a\u{1F389}b", CellStyle::new());
+            f.put(1, 0, "a", CellStyle::new());
+            f.put(1, 3, "b", CellStyle::new());
+            f.cursor(None);
+        });
+        let view = driver.input_view(id).expect("the grid's view");
+        for scale in [1.0, 2.0] {
+            driver.simulate_scale(WindowId(1), scale as f32).unwrap();
+            driver.run_for(SETTLE);
+            let (cell_w, cell_h) = driver.cells_cell_size(id).unwrap();
+            let rep = render_at(&view, scale);
+            let (w, h) = (rep.pixelsWide(), rep.pixelsHigh());
+            let background = pixel(&rep, w - 2, h - 2);
+            let px = |c: f64| (c * scale).round() as isize;
+            let ink = |row: u16, from: u16, to: u16| -> Vec<bool> {
+                let (y0, y1) = (px(f64::from(row) * cell_h), px(f64::from(row + 1) * cell_h));
+                let (x0, x1) = (px(f64::from(from) * cell_w), px(f64::from(to) * cell_w));
+                (y0..y1)
+                    .flat_map(|y| (x0..x1).map(move |x| (x, y)))
+                    .map(|(x, y)| distance(pixel(&rep, x, y), background) > 0.2)
+                    .collect()
+            };
+            for (what, column) in [("a", 0), ("b", 3)] {
+                let wrong = ink(0, column, column + 1)
+                    .iter()
+                    .zip(ink(1, column, column + 1))
+                    .filter(|(a, b)| **a != *b)
+                    .count();
+                if wrong > 0 {
+                    failures.push(format!(
+                        "{size} pt at {scale}×: `{what}` differs in {wrong} pixels"
+                    ));
+                }
+            }
+            if !ink(0, 1, 3).iter().any(|i| *i) {
+                failures.push(format!("{size} pt at {scale}×: no emoji drawn"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 /// `view` drawn into a bitmap of `scale` pixels a point.
 fn render_at(view: &NSView, scale: f64) -> Retained<NSBitmapImageRep> {
     let bounds = view.bounds();
@@ -878,6 +1161,61 @@ fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
 // ---------------------------------------------------------------------------
 // Presented rows (§9.7)
 
+/// 300 lines written, then the wheel scrolls up: the core hears where the
+/// view went (`top_line`), and the rows drawn are the history's lines.
+fn scrolling_up_with_the_wheel_shows_the_history() {
+    let sender = Rc::new(RefCell::new(None));
+    let handle = Rc::new(RefCell::new(None));
+    let mut driver = driver(writer_app(10, sender, handle.clone()));
+    let id = only(&driver, WidgetKind::CellGrid);
+    let handle = handle.borrow().clone().expect("the grid's handle");
+    let mut line = 0;
+    handle.update(|f| write_lines(f, &mut line, 300));
+    driver.run_for(SETTLE);
+    let _ = driver.presented(id).unwrap();
+    let scrolled = driver.scroll_cells_by(id, -600.0).unwrap();
+    driver.run_for(SETTLE);
+    eprintln!("scrolled to {scrolled}, core top {:?}", handle.top_line());
+    let top = handle.top_line().expect("the core heard the scroll");
+    assert_eq!(top, scrolled.floor() as u64);
+    let frames = driver.presented(id).unwrap();
+    let last = frames.last().expect("a frame drawn after the scroll");
+    for row in &last.rows {
+        assert_eq!(
+            row.title.trim_end(),
+            format!("L{}", row.index),
+            "{:?}",
+            last.rows
+        );
+    }
+    assert!(last.rows.iter().any(|r| u64::from(r.index) == top));
+
+    // An assistive app sets the scroll bar's value: half way.
+    let scroller = driver.cells_scroller(id).unwrap();
+    let half = objc2_foundation::NSNumber::new_f64(0.5);
+    // SAFETY: NSAccessibility's setter, with an NSNumber as a scroll
+    // bar's value.
+    let _: () = unsafe { msg_send![&*scroller, setAccessibilityValue: &*half] };
+    driver.run_for(SETTLE);
+    let scrolled = driver.cells_scrolled_line(id).unwrap();
+    let top = handle.top_line().expect("the core heard the scroll bar");
+    eprintln!("scroll bar at 0.5: line {scrolled}, core top {top}");
+    assert!((100..200).contains(&top), "{top}");
+    assert_eq!(top, scrolled.floor() as u64);
+    let frames = driver.presented(id).unwrap();
+    let last = frames
+        .last()
+        .expect("a frame drawn after the scroll bar moved");
+    for row in &last.rows {
+        assert_eq!(
+            row.title.trim_end(),
+            format!("L{}", row.index),
+            "{:?}",
+            last.rows
+        );
+    }
+}
+
 /// A writer thread puts out `Ln` on line `n` without pause while the
 /// window moves and the user scrolls the history: every row of every
 /// frame drawn shows the line it stands for, the rows of a frame are one
@@ -886,14 +1224,18 @@ fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
 fn every_presented_row_shows_its_line_while_the_window_moves_and_scrolls() {
     let sender = Rc::new(RefCell::new(None));
     let handle = Rc::new(RefCell::new(None));
-    let mut driver = driver(writer_app(10, sender.clone(), handle));
+    let mut driver = driver(writer_app(10, sender.clone(), handle.clone()));
     let id = only(&driver, WidgetKind::CellGrid);
     let sender = sender.borrow().clone().expect("the grid's sender");
+    let handle = handle.borrow().clone().expect("the grid's handle");
+    // A full screen first, so that only lines not written yet are empty.
+    let mut line = 0;
+    handle.update(|f| write_lines(f, &mut line, 20));
+    driver.run_for(SETTLE);
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let writer = {
         let stop = stop.clone();
         std::thread::spawn(move || {
-            let mut line = 0;
             while !stop.load(std::sync::atomic::Ordering::Relaxed) {
                 sender.update(|f| write_lines(f, &mut line, 3));
                 std::thread::sleep(Duration::from_millis(2));
@@ -923,20 +1265,37 @@ fn every_presented_row_shows_its_line_while_the_window_moves_and_scrolls() {
     frames.extend(driver.presented(id).unwrap());
     assert!(frames.len() > 20, "only {} frames drawn", frames.len());
     let mut rows = 0;
+    // Every line up to this one has been drawn with its text, so it has
+    // been written: it is never empty again.
+    let mut written_up_to = 0;
     for (n, frame) in frames.iter().enumerate() {
         for pair in frame.rows.windows(2) {
             assert_eq!(pair[1].index, pair[0].index + 1, "frame {n}: rows in order");
             assert!((pair[1].y - pair[0].y - f64::from(pair[0].height)).abs() < 0.01);
         }
-        for row in &frame.rows {
+        // Only a line not written yet is empty: the viewport's extra row
+        // under the screen, the last row, and only one.
+        let empty = frame
+            .rows
+            .iter()
+            .filter(|r| r.title.trim_end().is_empty())
+            .count();
+        for (k, row) in frame.rows.iter().enumerate() {
             rows += 1;
             let shown = row.title.trim_end();
             let want = format!("L{}", row.index);
-            assert!(
-                shown.is_empty() || shown == want,
-                "frame {n}: the row for line {} shows {shown:?}",
-                row.index
-            );
+            if shown.is_empty() {
+                assert!(
+                    empty == 1 && k + 1 == frame.rows.len() && row.index > written_up_to,
+                    "frame {n}: the row for line {} is empty (lines up to {written_up_to} \
+                     were written): {:?}",
+                    row.index,
+                    frame.rows
+                );
+            } else {
+                assert_eq!(shown, want, "frame {n}: the row for line {}", row.index);
+                written_up_to = written_up_to.max(row.index);
+            }
         }
     }
     // Settled: the top row drawn is the line at the clip's top edge.
@@ -951,6 +1310,23 @@ fn every_presented_row_shows_its_line_while_the_window_moves_and_scrolls() {
         u64::from(first.index),
         top.floor() as u64,
         "the top row is the scrolled line"
+    );
+    // Settled, the rows drawn cover the screen's ten rows (eleven when
+    // scrolled to part of a row): none of it is
+    // the background left where the view is not.
+    let shown = last
+        .rows
+        .iter()
+        .filter(|r| r.y > -f64::from(r.height) && r.y < 10.0 * f64::from(r.height) - 0.5)
+        .filter(|r| r.title.trim_end() == format!("L{}", r.index))
+        .count();
+    assert!(shown >= 10, "the settled frame's rows: {:?}", last.rows);
+    // Scrolled up at the end (60 points up every four steps): the core
+    // heard it and stopped following.
+    assert_eq!(
+        handle.top_line(),
+        Some(top.floor() as u64),
+        "the core's top line"
     );
     println!(
         "presented: {} frames, {rows} rows checked, {written} lines written, {step} moves and scrolls",

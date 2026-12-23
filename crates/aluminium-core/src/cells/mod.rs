@@ -23,6 +23,7 @@ pub use options::{
     Announce, CellMouse, CursorBlink, Follow, GridDimensions, GridMenu, GridMode, GridSize,
     History, MinimumContrast, OptionKey, TerminalPalette,
 };
+pub use screen::CellWidth;
 pub use text::{CellText, TextLine};
 
 #[cfg(test)]

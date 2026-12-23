@@ -725,7 +725,45 @@ impl Screen {
         self.put_id(row, column, text, style)
     }
 
+    /// Write `text` at (`row`, `column`) in `style` as one cluster of
+    /// `width` cells, whatever its characters' widths: the width a
+    /// program gave it (an emulator's `wcwidth`) over [`Screen::put`]'s.
+    /// Clipped and blanked at the right edge as `put` is. An empty `text`,
+    /// or one with a control character, writes nothing. Returns the column
+    /// after it.
+    pub fn put_cluster(
+        &mut self,
+        row: u16,
+        column: u16,
+        text: &str,
+        width: CellWidth,
+        style: &CellStyle,
+    ) -> u16 {
+        if text.is_empty() || text.chars().any(char::is_control) {
+            return column;
+        }
+        self.compact_if_grown();
+        let style = self.styles.id(style);
+        self.put_graphemes(row, column, std::iter::once((text, width.cells())), style)
+    }
+
     pub(crate) fn put_id(&mut self, row: u16, column: u16, text: &str, style: u32) -> u16 {
+        self.put_graphemes(
+            row,
+            column,
+            text.graphemes(true).map(|g| (g, grapheme_width(g))),
+            style,
+        )
+    }
+
+    /// Write each grapheme with its width in cells (0 skips it).
+    fn put_graphemes<'t>(
+        &mut self,
+        row: u16,
+        column: u16,
+        graphemes: impl Iterator<Item = (&'t str, usize)>,
+        style: u32,
+    ) -> u16 {
         let columns = self.columns as usize;
         let Some(line) = self.rows.get_mut(row as usize) else {
             return column;
@@ -739,11 +777,10 @@ impl Screen {
         // wide characters it split. Nothing is touched until a grapheme
         // is written: an empty or zero-width write changes nothing.
         let (mut lo, mut hi) = (at, at);
-        for grapheme in text.graphemes(true) {
+        for (grapheme, width) in graphemes {
             if at >= columns {
                 break;
             }
-            let width = grapheme_width(grapheme);
             if width == 0 {
                 continue;
             }
@@ -1243,6 +1280,26 @@ fn write_line(line: &mut Line, columns: u16, mut column: u16, text: &str, style:
 
 /// How many cells a grapheme takes: 0 (skipped), 1 or 2, by
 /// `unicode-width`, as emulators count.
+/// How many cells a cluster takes, given by the program
+/// ([`Screen::put_cluster`], `GridFrame::put_cluster`).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum CellWidth {
+    /// One cell.
+    One,
+    /// Two cells: a wide character.
+    Two,
+}
+
+impl CellWidth {
+    /// The cells it takes.
+    pub fn cells(self) -> usize {
+        match self {
+            CellWidth::One => 1,
+            CellWidth::Two => 2,
+        }
+    }
+}
+
 pub fn grapheme_width(grapheme: &str) -> usize {
     if grapheme.chars().any(|c| c.is_control()) {
         return 0;
@@ -1358,6 +1415,44 @@ mod tests {
         assert_eq!(line.content(line.cell(2)), Content::Trail);
         assert_eq!(line.content(line.cell(3)), Content::Cluster("e\u{301}"));
         assert_eq!(line.text(), "a世e\u{301}");
+    }
+
+    #[test]
+    fn put_cluster_takes_the_width_it_is_given() {
+        let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}";
+        let style = CellStyle::new();
+        // `put` decides: one wide cluster.
+        let mut s = Screen::new(8, 1, 10);
+        assert_eq!(s.put(0, 0, family, &style), 2);
+        // A program that counts the family as one cell, then a heart
+        // (U+2764, narrow by `put`'s table) with VS16 as two.
+        let mut s = Screen::new(8, 1, 10);
+        assert_eq!(s.put_cluster(0, 0, family, CellWidth::One, &style), 1);
+        assert_eq!(s.put(0, 1, "a", &style), 2);
+        assert_eq!(
+            s.put_cluster(0, 2, "\u{2764}\u{FE0F}", CellWidth::Two, &style),
+            4
+        );
+        assert_eq!(s.put(0, 4, "b", &style), 5);
+        let line = s.row(0).unwrap();
+        assert_eq!(line.content(line.cell(0)), Content::Cluster(family));
+        assert_eq!(line.content(line.cell(1)), Content::Char('a'));
+        assert!(line.cell(2).is_wide());
+        assert_eq!(line.content(line.cell(3)), Content::Trail);
+        assert_eq!(line.content(line.cell(4)), Content::Char('b'));
+        assert_eq!(line.text(), format!("{family}a\u{2764}\u{FE0F}b"));
+        // A single character too, and the right edge blanks a wide one.
+        assert_eq!(s.put_cluster(0, 5, "x", CellWidth::Two, &style), 7);
+        assert!(s.row(0).unwrap().cell(5).is_wide());
+        assert_eq!(s.put_cluster(0, 7, "y", CellWidth::Two, &style), 8);
+        assert!(s.row(0).unwrap().cell(7).is_blank());
+        // Nothing, or a control, writes nothing.
+        assert_eq!(s.put_cluster(0, 0, "", CellWidth::One, &style), 0);
+        assert_eq!(s.put_cluster(0, 0, "\u{7}", CellWidth::One, &style), 0);
+        assert_eq!(
+            s.row(0).unwrap().content(s.row(0).unwrap().cell(0)),
+            Content::Cluster(family)
+        );
     }
 
     #[test]

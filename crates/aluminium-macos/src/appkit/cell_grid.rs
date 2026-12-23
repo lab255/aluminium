@@ -36,7 +36,10 @@
 //! Box drawing and block characters (U+2500 to U+259F) are geometry from
 //! the core's `box_glyph`, so lines join at every scale. A cluster of more
 //! than one scalar (an emoji sequence, a letter with marks) is drawn as one
-//! attributed string, clipped to its cells.
+//! Core Text line, scaled down to fit and clipped to its cells, which may
+//! be the width the program gave it (`GridFrame::put_cluster`). An emoji's
+//! image can be wider than its advance: every glyph not in a batch is
+//! clipped to its cells.
 //!
 //! The cursor is paint 1: a block, bar or underline while the grid has
 //! focus in the key window, an outline otherwise. It blinks when the core
@@ -139,6 +142,18 @@ pub(super) fn create_cell_grid(
     clip.ivars()
         .view
         .replace(Some(objc2::rc::Weak::from(&*view)));
+    clip.setPostsBoundsChangedNotifications(true);
+    // SAFETY: the selector is defined on `CellClip` and takes the
+    // notification; the centre drops the observer when it deallocates, and
+    // the name is AppKit's immutable constant.
+    unsafe {
+        objc2_foundation::NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
+            &clip,
+            objc2::sel!(aluCellClipMoved:),
+            Some(objc2_app_kit::NSViewBoundsDidChangeNotification),
+            Some(&clip),
+        );
+    }
     // The scroll view is not an element: the grid is.
     scroll.setAccessibilityElement(false);
     NativeWidget::CellGrid(Box::new(CellGrid {
@@ -250,6 +265,9 @@ impl CellGrid {
 
 pub(super) struct CellClipIvars {
     view: RefCell<Option<objc2::rc::Weak<CellView>>>,
+    /// Where the bounds were last reported, so a frame change alone is
+    /// not a scroll.
+    last_y: std::cell::Cell<Option<f64>>,
 }
 
 define_class!(
@@ -266,18 +284,19 @@ define_class!(
 
     impl CellClip {
         // Every way the clip view moves (the wheel, the scroller, an
-        // accessibility scroll, `scrollToPoint:`) ends here.
-        // SAFETY: overrides NSView's method with the same signature.
-        #[unsafe(method(setBoundsOrigin:))]
-        fn set_bounds_origin(&self, origin: NSPoint) {
-            let before = self.bounds().origin;
-            // SAFETY: the superclass implementation, same argument.
-            let _: () = unsafe { msg_send![super(self), setBoundsOrigin: origin] };
-            if self.bounds().origin != before {
-                let view = self.ivars().view.borrow().as_ref().and_then(|w| w.load());
-                if let Some(view) = view {
-                    view.clip_moved(self.bounds().origin.y);
-                }
+        // accessibility scroll, `scrollToPoint:`) posts
+        // `NSViewBoundsDidChangeNotification`. Not `setBoundsOrigin:`:
+        // the wheel's scrolling moves the bounds without calling it.
+        // SAFETY: a notification observer's selector, one object argument.
+        #[unsafe(method(aluCellClipMoved:))]
+        fn bounds_changed(&self, _notification: &AnyObject) {
+            let y = self.bounds().origin.y;
+            if self.ivars().last_y.replace(Some(y)) == Some(y) {
+                return;
+            }
+            let view = self.ivars().view.borrow().as_ref().and_then(|w| w.load());
+            if let Some(view) = view {
+                view.clip_moved(y);
             }
         }
     }
@@ -287,6 +306,7 @@ impl CellClip {
     fn new(mtm: MainThreadMarker) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(CellClipIvars {
             view: RefCell::new(None),
+            last_y: std::cell::Cell::new(None),
         });
         // SAFETY: NSView's designated initializer on an allocated instance
         // with initialized ivars.
@@ -598,7 +618,11 @@ define_class!(
 
         #[unsafe(method_id(accessibilityValue))]
         fn accessibility_value(&self) -> Option<Retained<AnyObject>> {
-            self.a11y(|t| t.visible.clone())
+            // The whole text, history too, so the value agrees with the
+            // number of characters and the ranges (§6.8: the text range
+            // covers the history); the visible character range says which
+            // part is on screen.
+            self.a11y(|t| t.whole().clone())
                 .map(|text| NSString::from_str(&text).into())
         }
 
@@ -640,7 +664,8 @@ define_class!(
 
         #[unsafe(method_id(accessibilitySelectedText))]
         fn accessibility_selected_text(&self) -> Option<Retained<NSString>> {
-            self.a11y(|t| t.string_for(t.selected_range()))
+            // As copying gives it: a wrapped line joins the next.
+            self.a11y(|t| t.selected_string())
                 .map(|text| NSString::from_str(&text))
         }
 
@@ -662,8 +687,13 @@ define_class!(
 
         #[unsafe(method(accessibilityFrameForRange:))]
         fn accessibility_frame_for_range(&self, range: NSRange) -> NSRect {
-            let point = self.a11y(|t| t.point_at(range.location));
-            match point.and_then(|p| self.cell_rect_for(p)) {
+            let points = self.a11y(|t| {
+                let start = t.point_at(range.location);
+                // The last character's, for a range that has one.
+                let last = t.point_at(range.location + range.length.saturating_sub(1));
+                (start, last, range.length == 0)
+            });
+            match points.and_then(|(start, last, empty)| self.range_rect(start, last, empty)) {
                 Some(rect) => self.screen_rect(rect),
                 None => NSRect::ZERO,
             }
@@ -1295,17 +1325,7 @@ impl CellView {
             PAINT_SELECTION_UNFOCUSED
         };
         let blink_on = st.blink_on || STEADY.with(Cell::get);
-        CGContext::set_text_matrix(
-            ctx,
-            CGAffineTransform {
-                a: 1.0,
-                b: 0.0,
-                c: 0.0,
-                d: 1.0,
-                tx: 0.0,
-                ty: 0.0,
-            },
-        );
+        reset_text_matrix(ctx);
         let mut drawn_rows = Vec::new();
         for row in first_row..end_row {
             let y = f64::from(row) * h;
@@ -1500,6 +1520,56 @@ impl CellView {
     }
 
     /// The rect of the cell `point` falls in, if it is in the viewport.
+    /// The cells of the characters from `start` to `last` (inclusive; only
+    /// the caret's place when `empty`) on the rows in view: one line's run
+    /// of cells, or the rows of several lines, full width but for the first
+    /// and the last.
+    fn range_rect(&self, start: TextPoint, last: TextPoint, empty: bool) -> Option<NSRect> {
+        if empty || last < start {
+            return self.cell_rect_for(start);
+        }
+        let (w, h, top, rows, columns) = {
+            let st = self.st();
+            let m = st.metrics?;
+            let v = &st.grid.viewport;
+            (
+                f64::from(m.width),
+                f64::from(m.height),
+                v.top_line,
+                u64::from(v.size.1),
+                f64::from(v.size.0),
+            )
+        };
+        // Only what is in view.
+        let first_line = start.line.max(top);
+        let last_line = last.line.min(top + rows.saturating_sub(1));
+        if first_line > last_line {
+            return None;
+        }
+        let start_x = if first_line == start.line {
+            self.cell_rect_for(start)?.origin.x
+        } else {
+            0.0
+        };
+        let end_x = if last_line == last.line {
+            let r = self.cell_rect_for(last)?;
+            r.origin.x + r.size.width
+        } else {
+            columns * w
+        };
+        let (x0, x1) = if first_line == last_line {
+            (start_x, end_x)
+        } else {
+            (0.0, columns * w)
+        };
+        Some(rect(
+            x0,
+            (first_line - top) as f64 * h,
+            (x1 - x0).max(w),
+            (last_line - first_line + 1) as f64 * h,
+        ))
+    }
+
     fn cell_rect_for(&self, point: TextPoint) -> Option<NSRect> {
         let st = self.st();
         let m = st.metrics?;
@@ -1509,16 +1579,18 @@ impl CellView {
             return None;
         }
         let text = st.a11y.as_ref()?;
-        let column = text
-            .text
-            .text_line(point.line)
-            .map_or(point.character as u16, |l| {
-                l.column_of(point.character as usize)
-            });
+        // The character's cluster: two cells for a wide one.
+        let (column, end) = text.text.text_line(point.line).map_or(
+            (point.character as u16, point.character as u16 + 1),
+            |l| {
+                let column = l.column_of(point.character as usize);
+                (column, l.cluster_end(column).max(column + 1))
+            },
+        );
         Some(rect(
             f64::from(column) * f64::from(m.width),
             row as f64 * f64::from(m.height),
-            f64::from(m.width),
+            f64::from(end - column) * f64::from(m.width),
             f64::from(m.height),
         ))
     }
@@ -1561,7 +1633,7 @@ impl CellView {
     /// The accessible value, as the driver reads it: without the blank
     /// lines at the end.
     pub(super) fn accessible_text(&self) -> Option<String> {
-        let text = self.a11y(|t| t.visible.clone())?;
+        let text = self.a11y(|t| t.text.visible_text())?;
         Some(text.trim_end_matches('\n').to_string())
     }
 
@@ -1730,7 +1802,7 @@ fn plain_glyph(font: &CTFont, c: char) -> Option<(CGGlyph, f64)> {
 
 /// Draw one cell's `text` in `cell` (one or two cells wide): a box glyph
 /// as geometry, a single character from `font` or its fallback, a cluster
-/// as an attributed string.
+/// as one Core Text line.
 fn draw_text(
     ctx: Option<&CGContext>,
     font: &NSFont,
@@ -1748,7 +1820,7 @@ fn draw_text(
         return;
     }
     if !single {
-        draw_string(font, color, text, cell, m, false);
+        draw_cluster(ctx, font, color, text, cell, m);
         return;
     }
     let mut units = [0u16; 2];
@@ -1785,8 +1857,90 @@ fn draw_text(
     if found && glyphs[0] != 0 {
         draw_glyph(ctx, &fallback, glyphs[0], cell, m);
     } else {
-        draw_string(font, color, text, cell, m, false);
+        draw_cluster(ctx, font, color, text, cell, m);
     }
+}
+
+/// The text matrix glyphs are drawn in. Not part of the graphics state:
+/// whatever sets the text position (a `CTLine`, `drawAtPoint:`) moves it
+/// for every glyph drawn after, so it is set back after each.
+fn reset_text_matrix(ctx: Option<&CGContext>) {
+    CGContext::set_text_matrix(
+        ctx,
+        CGAffineTransform {
+            a: 1.0,
+            b: 0.0,
+            c: 0.0,
+            d: 1.0,
+            tx: 0.0,
+            ty: 0.0,
+        },
+    );
+}
+
+/// Draw `text`, a cluster (an emoji sequence, a letter with marks), as one
+/// Core Text line with the font's fallback: on the cell's baseline,
+/// centred in its cells, scaled down to fit them, and clipped to them.
+fn draw_cluster(
+    ctx: Option<&CGContext>,
+    font: &NSFont,
+    color: &NSColor,
+    text: &str,
+    cell: NSRect,
+    m: &CellMetrics,
+) {
+    let Some(context) = ctx else { return };
+    let font_obj: &AnyObject = font;
+    let from_context = NSNumber::new_bool(true);
+    let from_context_obj: &AnyObject = &from_context;
+    // SAFETY: immutable Core Text and AppKit attribute names; an `NSString`
+    // is a `CFString` (toll-free bridged), and `NSFontAttributeName` is
+    // Core Text's font attribute.
+    let keys: [&NSAttributedStringKey; 2] = unsafe {
+        [
+            NSFontAttributeName,
+            &*(objc2_core_text::kCTForegroundColorFromContextAttributeName as *const CFString)
+                .cast::<NSString>(),
+        ]
+    };
+    let attributes = NSDictionary::from_slices(&keys, &[font_obj, from_context_obj]);
+    // SAFETY: a font and a boolean, as their keys require.
+    let string =
+        unsafe { NSAttributedString::new_with_attributes(&NSString::from_str(text), &attributes) };
+    // SAFETY: an `NSAttributedString` is a `CFAttributedString` (toll-free
+    // bridged); `string` outlives the reference.
+    let cf: &objc2_core_foundation::CFAttributedString =
+        unsafe { &*Retained::as_ptr(&string).cast() };
+    // SAFETY: a valid attributed string.
+    let line = unsafe { objc2_core_text::CTLine::with_attributed_string(cf) };
+    // SAFETY: null pointers: only the width is wanted.
+    let advance = unsafe {
+        line.typographic_bounds(
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    let width = cell.size.width;
+    let factor = if advance > width && advance > 0.0 {
+        width / advance
+    } else {
+        1.0
+    };
+    let x = cell.origin.x + ((width - advance * factor) / 2.0).max(0.0);
+    let baseline = cell.origin.y + f64::from(m.baseline);
+    CGContext::save_g_state(ctx);
+    CGContext::clip_to_rect(ctx, cell);
+    CGContext::set_fill_color_with_color(ctx, Some(&color.CGColor()));
+    // Text space is upright: flip it at the baseline.
+    CGContext::translate_ctm(ctx, x, baseline);
+    CGContext::scale_ctm(ctx, factor, -factor);
+    reset_text_matrix(ctx);
+    CGContext::set_text_position(ctx, 0.0, 0.0);
+    // SAFETY: a valid line and context.
+    unsafe { line.draw(context) };
+    CGContext::restore_g_state(ctx);
+    reset_text_matrix(ctx);
 }
 
 /// Draw `glyph` at the cell's origin and baseline; centred, and scaled down
@@ -1816,8 +1970,10 @@ fn draw_glyph(
         // fallback) is centred in them.
         let x = cell.origin.x + ((width - advance.width) / 2.0).max(0.0);
         // Glyph positions are in text space: flip the space upright at
-        // the baseline and draw at its origin.
+        // the baseline and draw at its origin. An emoji's image can be
+        // wider than its advance: never past its cells.
         CGContext::save_g_state(ctx);
+        CGContext::clip_to_rect(ctx, cell);
         CGContext::translate_ctm(ctx, x, baseline);
         CGContext::scale_ctm(ctx, 1.0, -1.0);
         let mut position = CGPoint::new(0.0, 0.0);
@@ -1851,8 +2007,8 @@ fn draw_glyph(
     }
 }
 
-/// Draw `text` as one attributed string in `cell`, clipped to it (a
-/// cluster, or marked text when `underline`).
+/// Draw `text` as one attributed string in `cell`, clipped to it: marked
+/// text, underlined when `underline`.
 fn draw_string(
     font: &NSFont,
     color: &NSColor,
@@ -1893,6 +2049,7 @@ fn draw_string(
     );
     string.drawAtPoint(point);
     context.restoreGraphicsState();
+    reset_text_matrix(Some(&context.CGContext()));
 }
 
 /// Underline and strikethrough across `cell`.
@@ -2117,7 +2274,8 @@ pub(super) struct A11yText {
     /// The line number of each line, and where it starts in UTF-16 units.
     starts: Vec<(u64, usize)>,
     length_utf16: usize,
-    visible: String,
+    /// The whole text, made when first asked for.
+    whole: std::cell::OnceCell<String>,
 }
 
 impl A11yText {
@@ -2129,13 +2287,17 @@ impl A11yText {
             at += utf16_len(&line.text) + 1;
         }
         let length_utf16 = at.saturating_sub(1);
-        let visible = text.visible_text();
         Self {
             text,
             starts,
             length_utf16,
-            visible,
+            whole: std::cell::OnceCell::new(),
         }
+    }
+
+    /// The lines joined with `\n`.
+    fn whole(&self) -> &String {
+        self.whole.get_or_init(|| self.text.text())
     }
 
     /// The index of the line holding UTF-16 offset `offset`.
@@ -2158,6 +2320,16 @@ impl A11yText {
     }
 
     fn string_for(&self, range: NSRange) -> String {
+        self.string_joined(range, false)
+    }
+
+    /// The selected text as copying gives it (`Selection::copy_text`): a
+    /// wrapped line joins the next, with no `\n` between them.
+    fn selected_string(&self) -> String {
+        self.string_joined(self.selected_range(), true)
+    }
+
+    fn string_joined(&self, range: NSRange, join_wrapped: bool) -> String {
         let end = (range.location.saturating_add(range.length)).min(self.length_utf16);
         let start = range.location.min(end);
         let mut out: Vec<u16> = Vec::new();
@@ -2167,10 +2339,11 @@ impl A11yText {
                 break;
             }
             let units: Vec<u16> = self.text.line(n).unwrap_or("").encode_utf16().collect();
+            let wrapped = join_wrapped && self.text.text_line(n).is_some_and(|l| l.wrapped);
             // The line and its `\n`.
             for (j, unit) in units.iter().chain(std::iter::once(&10u16)).enumerate() {
                 let at = line_start + j;
-                if at >= start && at < end {
+                if at >= start && at < end && !(wrapped && j == units.len()) {
                     out.push(*unit);
                 }
             }
@@ -2224,7 +2397,7 @@ impl A11yText {
     fn visible_range(&self) -> NSRange {
         let top = self.text.view_line();
         let start = self.offset_of(TextPoint::new(top, 0));
-        NSRange::new(start, utf16_len(&self.visible))
+        NSRange::new(start, utf16_len(&self.text.visible_text()))
     }
 }
 
@@ -2499,9 +2672,9 @@ impl super::driver::MacosTestDriver {
         Ok(())
     }
 
-    /// Scroll cell grid `id` as the user does with a wheel or trackpad, by
-    /// `points` (positive: down, towards newer lines), in steps through
-    /// the window's event dispatch. Returns the line at the top edge after.
+    /// Scroll cell grid `id` as the user does with a trackpad, by `points`
+    /// (positive: down, towards newer lines), in steps of precise pixel
+    /// deltas through the window's event dispatch. Returns the line at the top edge after.
     pub fn scroll_cells_by(&mut self, id: WidgetId, points: f64) -> Result<f64, String> {
         let view = self.cell_view_of(id)?;
         let scroll = view.enclosingScrollView().ok_or("no scroll view")?;
@@ -2524,6 +2697,17 @@ impl super::driver::MacosTestDriver {
         }
         view.scrolled_line()
             .ok_or_else(|| "the grid has no layout".into())
+    }
+
+    /// The vertical scroller of cell grid `id`, as assistive apps reach it.
+    pub fn cells_scroller(
+        &self,
+        id: WidgetId,
+    ) -> Result<Retained<objc2_app_kit::NSScroller>, String> {
+        self.cell_view_of(id)?
+            .enclosingScrollView()
+            .and_then(|s| s.verticalScroller())
+            .ok_or_else(|| "the grid has no vertical scroller".into())
     }
 
     /// The line at the top edge of cell grid `id`'s view.
@@ -2600,9 +2784,20 @@ fn wheel_at(window: &NSWindow, at: NSPoint, pixels: f64) -> Result<(), String> {
     .ok_or("no scroll event")?;
     // An `NSEvent` made from a `CGEvent` has no window, so its location is
     // the one on the screen, and the window's hit test takes that for its
-    // own (as `MacosTestDriver::wheel` does).
-    CGEvent::set_location(Some(&event), NSPoint::new(at.x, at.y));
+    // own (as `MacosTestDriver::wheel` does). CoreGraphics counts from the
+    // top of the screen with the menu bar.
+    let top = objc2_app_kit::NSScreen::screens(window.mtm())
+        .firstObject()
+        .ok_or("no screen")?
+        .frame()
+        .size
+        .height;
+    CGEvent::set_location(Some(&event), NSPoint::new(at.x, top - at.y));
     let event = NSEvent::eventWithCGEvent(&event).ok_or("no NSEvent for the scroll")?;
+    // A trackpad's scroll: pixel deltas AppKit takes as precise.
+    if !event.hasPreciseScrollingDeltas() {
+        return Err("the scroll event has no precise deltas".into());
+    }
     window.sendEvent(&event);
     Ok(())
 }
