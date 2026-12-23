@@ -1,28 +1,20 @@
 //! The registry, the sfnt reader and the headless measurer, against the
-//! public Typable Sans 0.301 vendored under `tests/fonts/typable-sans-0.301/`.
+//! public Typable Sans vendored under `tests/fonts/` (named in
+//! [`super::fixture`]).
 
 use super::*;
 use crate::protocol::{FontFamily, Mutation, Prop, TextMeasurer, WidgetKind, WindowId};
 use crate::tree::{NodeId, NodeKind, Op, OpError, Ui, WindowOptions};
-use crate::{GdiHeuristicMeasurer, HeuristicMeasurer};
+use crate::{font_fixture, GdiHeuristicMeasurer, HeuristicMeasurer};
+use fixture::{legacy_family, postscript, FAMILY, TNUM_FAMILY};
 
-macro_rules! font {
-    ($file:literal) => {
-        include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/fonts/typable-sans-0.301/",
-            $file
-        ))
-    };
-}
-
-const REGULAR: &[u8] = font!("TypableSans-Regular.ttf");
-const MEDIUM: &[u8] = font!("TypableSans-Medium.ttf");
-const SEMIBOLD: &[u8] = font!("TypableSans-SemiBold.ttf");
-const BOLD: &[u8] = font!("TypableSans-Bold.ttf");
-const VARIABLE: &[u8] = font!("TypableSans[wght,opsz,GRAD].ttf");
-const TNUM: &[u8] = font!("TypableSansTnum-Regular.ttf");
-const TNUM_BOLD: &[u8] = font!("TypableSansTnum-Bold.ttf");
+const REGULAR: &[u8] = font_fixture!(face "Regular");
+const MEDIUM: &[u8] = font_fixture!(face "Medium");
+const SEMIBOLD: &[u8] = font_fixture!(face "SemiBold");
+const BOLD: &[u8] = font_fixture!(face "Bold");
+const VARIABLE: &[u8] = font_fixture!(variable);
+const TNUM: &[u8] = font_fixture!(tnum "Regular");
+const TNUM_BOLD: &[u8] = font_fixture!(tnum "Bold");
 
 /// The registry is process-wide and tests run in parallel: each test
 /// registers under a family name of its own.
@@ -41,9 +33,9 @@ fn parse(bytes: &[u8]) -> sfnt::Face {
 #[test]
 fn the_reader_finds_names_weight_and_metrics() {
     let regular = parse(REGULAR);
-    assert_eq!(regular.names.family, "Typable Sans");
-    assert_eq!(regular.names.typographic_family, "Typable Sans");
-    assert_eq!(regular.names.postscript, "TypableSans-Regular");
+    assert_eq!(regular.names.family, FAMILY);
+    assert_eq!(regular.names.typographic_family, FAMILY);
+    assert_eq!(regular.names.postscript, postscript("Regular"));
     assert_eq!(regular.weight, 400);
     assert!(!regular.italic);
     assert!(regular.axes.is_empty());
@@ -63,8 +55,8 @@ fn the_reader_finds_names_weight_and_metrics() {
     // A static "Medium" is its own legacy family, grouped under the
     // typographic one, as GDI and fontconfig see it.
     let medium = parse(MEDIUM);
-    assert_eq!(medium.names.family, "Typable Sans Medium");
-    assert_eq!(medium.names.typographic_family, "Typable Sans");
+    assert_eq!(medium.names.family, legacy_family("Medium"));
+    assert_eq!(medium.names.typographic_family, FAMILY);
     assert_eq!(medium.names.typographic_subfamily, "Medium");
     assert_eq!(medium.weight, 500);
     assert_eq!(parse(BOLD).weight, 700);
@@ -147,14 +139,11 @@ fn woff_and_garbage_are_refused_and_paths_are_read() {
         Err(FontError::Io { .. })
     ));
     assert!(!is_registered(FamilyId::new("Refused")));
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/fonts/typable-sans-0.301/TypableSans-Bold.ttf"
-    );
-    let id = register_font("Read From Disk", FontSource::path(path)).unwrap();
+    let path = fixture::path(&fixture::file("Bold"));
+    let id = register_font("Read From Disk", FontSource::path(&path)).unwrap();
     let faces = faces(id);
     assert_eq!(faces.len(), 1);
-    assert_eq!(faces[0].path(), Some(Path::new(path)));
+    assert_eq!(faces[0].path(), Some(path.as_path()));
     assert_eq!(faces[0].weight(), FontWeight::BOLD);
 }
 
@@ -196,7 +185,7 @@ fn a_face_named_tnum_is_tabular_unless_told_otherwise() {
     )
     .unwrap();
     assert!(!self::faces(plain)[0].is_tabular());
-    assert!(says_tnum("Typable Sans Tnum"));
+    assert!(says_tnum(TNUM_FAMILY));
     assert!(!says_tnum("Tnumeric Sans"));
 }
 

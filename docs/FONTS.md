@@ -214,7 +214,18 @@ DirectWrite (variable instances, features, colour fonts) is not used yet.
 * `OFL.txt`, the repository's licence.
 
 The release's other weights, its WOFF2 and print builds, and Typable Luxe
-Sans and Typable Technical Sans are not copied: nothing uses them. An app
+Sans and Typable Technical Sans are not copied: nothing uses them.
+
+The family name, the file names and this directory are written once per
+language, so a release that renames them (or a new directory) is a
+one-line change in each: `font_fixture!` in
+`crates/aluminium-core/src/fonts/fixture.rs` for every Rust test (hidden
+from the API docs, not for apps; `aluminium_core::fonts::fixture` has the
+names as constants), the constants at the top of `examples/fonts-rs`,
+`examples/fonts.ts` and `packages/aluminium-ts/test/host-lifecycle.mjs`.
+This document, the README beside the files, the rustdoc examples (which
+use "Typable Sans" only as a sample family name) and sample strings in the
+tests keep the literal name. An app
 that wants Typable takes the files from Typable's own repository, not from
 here. Typable is an alpha: its drawings, spacing and line metrics may change
 between releases, and text set in it may reflow when the files are updated.

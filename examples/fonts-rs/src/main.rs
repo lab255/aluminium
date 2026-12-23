@@ -26,21 +26,27 @@ use aluminium::fonts::FontSource;
 use aluminium::prelude::*;
 use aluminium::Figures;
 
-/// The family the example bundles.
+/// The family the example bundles, the directory its files are in, and
+/// their names' stems (`TypableSans-Bold.ttf`): a release that renames the
+/// family or its files changes these four lines.
 const TYPABLE: &str = "Typable Sans";
+const DIR: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../tests/fonts/typable-sans-0.301/"
+);
+const STEM: &str = "TypableSans";
+/// The same weights with tabular digits, which Windows (GDI) draws for
+/// `Figures::Tabular`.
+const TNUM_STEM: &str = "TypableSansTnum";
 
-/// Typable's files, read when the app starts: the test kit
-/// compiles every example into itself, and should not carry their fonts.
-/// The path is from the crate's manifest, so the test kit, a crate as
-/// deep, finds them too.
-macro_rules! typable {
-    ($file:literal) => {
-        FontSource::path(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/fonts/typable-sans-0.301/",
-            $file
-        ))
-    };
+/// The weights the example registers, each a static file.
+const WEIGHTS: [&str; 4] = ["Regular", "Medium", "SemiBold", "Bold"];
+
+/// A Typable file, read when the app starts: the test kit compiles every
+/// example into itself, and should not carry their fonts. The path is from
+/// the crate's manifest, so the test kit, a crate as deep, finds them too.
+fn typable(stem: &str, weight: &str) -> FontSource {
+    FontSource::path(format!("{DIR}{stem}-{weight}.ttf"))
 }
 
 /// One sentence with capitals, lowercase and figures, in every specimen.
@@ -52,17 +58,10 @@ fn main() -> Result<(), aluminium::AluError> {
 
 /// The app: its fonts, then its window.
 pub fn app() -> App {
-    App::new()
-        .font(TYPABLE, typable!("TypableSans-Regular.ttf"))
-        .font(TYPABLE, typable!("TypableSans-Medium.ttf"))
-        .font(TYPABLE, typable!("TypableSans-SemiBold.ttf"))
-        .font(TYPABLE, typable!("TypableSans-Bold.ttf"))
-        // The same weights with tabular digits, which Windows (GDI) draws
-        // for `Figures::Tabular`.
-        .font(TYPABLE, typable!("TypableSansTnum-Regular.ttf"))
-        .font(TYPABLE, typable!("TypableSansTnum-Medium.ttf"))
-        .font(TYPABLE, typable!("TypableSansTnum-SemiBold.ttf"))
-        .font(TYPABLE, typable!("TypableSansTnum-Bold.ttf"))
+    [STEM, TNUM_STEM]
+        .into_iter()
+        .flat_map(|stem| WEIGHTS.map(|weight| typable(stem, weight)))
+        .fold(App::new(), |app, file| app.font(TYPABLE, file))
         .window(
             Window::new("Fonts", ui)
                 // Window sizes are the app's choice; no token describes
@@ -87,7 +86,7 @@ fn ui() -> View {
                     Text::new(SAMPLE).text_style(TextRole::Body),
                 ))
                 .child(specimen(
-                    "Typable Sans, bundled with the app",
+                    &format!("{TYPABLE}, bundled with the app"),
                     Text::new(SAMPLE)
                         .text_style(TextRole::Body)
                         .font_family(typable),

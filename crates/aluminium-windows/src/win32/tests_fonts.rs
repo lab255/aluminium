@@ -8,6 +8,8 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use aluminium_core::font_fixture;
+use aluminium_core::fonts::fixture::{full_name, legacy_family, FAMILY, VARIABLE_FILE};
 use aluminium_core::fonts::{faces, register_font, FamilyId, FontSource};
 use aluminium_core::inspect::BackendTestDriver;
 use aluminium_core::prelude::*;
@@ -26,26 +28,16 @@ use super::fonts::{installations_of, private_font, resolve};
 use super::tests::{nth, serial, start, window, SETTLE};
 use super::text::{create_font, ui_font_face, Win32Measurer};
 
-macro_rules! font {
-    ($file:literal) => {
-        include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/fonts/typable-sans-0.301/",
-            $file
-        ))
-    };
-}
-
-const REGULAR: &[u8] = font!("TypableSans-Regular.ttf");
-const MEDIUM: &[u8] = font!("TypableSans-Medium.ttf");
-const SEMIBOLD: &[u8] = font!("TypableSans-SemiBold.ttf");
-const BOLD: &[u8] = font!("TypableSans-Bold.ttf");
-/// The statics with tabular digits, family "Typable Sans Tnum".
-const TNUM: &[u8] = font!("TypableSansTnum-Regular.ttf");
-const TNUM_MEDIUM: &[u8] = font!("TypableSansTnum-Medium.ttf");
-const TNUM_SEMIBOLD: &[u8] = font!("TypableSansTnum-SemiBold.ttf");
-const TNUM_BOLD: &[u8] = font!("TypableSansTnum-Bold.ttf");
-const VARIABLE: &[u8] = font!("TypableSans[wght,opsz,GRAD].ttf");
+const REGULAR: &[u8] = font_fixture!(face "Regular");
+const MEDIUM: &[u8] = font_fixture!(face "Medium");
+const SEMIBOLD: &[u8] = font_fixture!(face "SemiBold");
+const BOLD: &[u8] = font_fixture!(face "Bold");
+/// The statics with tabular digits, family `fixture::TNUM_FAMILY`.
+const TNUM: &[u8] = font_fixture!(tnum "Regular");
+const TNUM_MEDIUM: &[u8] = font_fixture!(tnum "Medium");
+const TNUM_SEMIBOLD: &[u8] = font_fixture!(tnum "SemiBold");
+const TNUM_BOLD: &[u8] = font_fixture!(tnum "Bold");
+const VARIABLE: &[u8] = font_fixture!(variable);
 
 /// Typable's capitals and figures run wider than Segoe UI's.
 const TEXT: &str = "WAVE 6 BUNDLES TYPABLE 2048";
@@ -723,17 +715,19 @@ fn a_variable_font_installed_for_the_user_as_gdi_sees_it() {
     let _serial = serial();
     let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
     const KEY: &str = r"Software\Microsoft\Windows NT\CurrentVersion\Fonts";
-    const VALUE: &str = "Typable Sans Variable W6-F3 (TrueType)";
+    let value = format!("{FAMILY} Variable W6-F3 (TrueType)");
     let dir = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").expect("LOCALAPPDATA"))
         .join(r"Microsoft\Windows\Fonts");
     std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("TypableSans[wght,opsz,GRAD].ttf");
+    let path = dir.join(VARIABLE_FILE);
     assert!(!path.exists(), "{} is installed already", path.display());
 
     /// Uninstalls, in reverse order, whatever was installed.
     struct Installed {
         path: Vec<u16>,
         file: std::path::PathBuf,
+        /// The registry value's name.
+        value: Vec<u16>,
         added: bool,
         registered: bool,
     }
@@ -746,11 +740,11 @@ fn a_variable_font_installed_for_the_user_as_gdi_sees_it() {
                     let _ = RemoveFontResourceExW(PCWSTR(self.path.as_ptr()), 0, None);
                 }
                 if self.registered {
-                    let (key, value) = (wide(KEY), wide(VALUE));
+                    let key = wide(KEY);
                     let _ = RegDeleteKeyValueW(
                         HKEY_CURRENT_USER,
                         PCWSTR(key.as_ptr()),
-                        PCWSTR(value.as_ptr()),
+                        PCWSTR(self.value.as_ptr()),
                     );
                 }
             }
@@ -761,17 +755,18 @@ fn a_variable_font_installed_for_the_user_as_gdi_sees_it() {
     let mut installed = Installed {
         path: wide(path.to_str().unwrap()),
         file: path.clone(),
+        value: wide(&value),
         added: false,
         registered: false,
     };
-    let (key, value) = (wide(KEY), wide(VALUE));
+    let key = wide(KEY);
     // SAFETY: NUL-terminated strings; the data is the path's UTF-16 with
     // its NUL, its length in bytes.
     let set = unsafe {
         RegSetKeyValueW(
             HKEY_CURRENT_USER,
             PCWSTR(key.as_ptr()),
-            PCWSTR(value.as_ptr()),
+            PCWSTR(installed.value.as_ptr()),
             REG_SZ.0,
             Some(installed.path.as_ptr().cast()),
             (installed.path.len() * 2) as u32,
@@ -813,7 +808,7 @@ fn a_variable_font_installed_for_the_user_as_gdi_sees_it() {
             face_name(&font.elfStyle),
             font.elfLogFont.lfWeight,
         );
-        if face.0.starts_with("Typable") && !listed.contains(&face) {
+        if face.0.starts_with(FAMILY) && !listed.contains(&face) {
             listed.push(face);
         }
         1
@@ -880,8 +875,8 @@ fn a_variable_font_installed_for_the_user_as_gdi_sees_it() {
             (face_name(&actual), tm.tmHeight + tm.tmExternalLeading)
         }
     };
-    let mut lines = vec![("Typable Sans".to_string(), 400, line("Typable Sans", 400))];
-    lines.push(("Typable Sans".to_string(), 700, line("Typable Sans", 700)));
+    let mut lines = vec![(FAMILY.to_string(), 400, line(FAMILY, 400))];
+    lines.push((FAMILY.to_string(), 700, line(FAMILY, 700)));
     for (family, _, _, weight) in &families {
         lines.push((family.clone(), *weight, line(family, *weight)));
     }
@@ -898,8 +893,8 @@ fn a_variable_font_installed_for_the_user_as_gdi_sees_it() {
     println!("{report}");
     // What GDI does on windows-2025 (W6-F3, docs/FONTS.md): each named
     // instance of `fvar` is a face. Regular and Bold are the styles of
-    // "Typable Sans" (GDI's four-style family); every other instance is a
-    // family of its own, named for it ("Typable Sans SemiBold"), with its
+    // `FAMILY` (GDI's four-style family); every other instance is a
+    // family of its own, named for it ("<family> SemiBold"), with its
     // instance's weight. No instance for the optical size or grade axes.
     let weights = [
         ("Thin", 100),
@@ -911,16 +906,12 @@ fn a_variable_font_installed_for_the_user_as_gdi_sees_it() {
         ("ExtraBold", 800),
         ("Black", 900),
     ];
-    let family_of = |style: &str| match style {
-        "Regular" | "Bold" => "Typable Sans".to_string(),
-        style => format!("Typable Sans {style}"),
-    };
     let expected: Listed = weights
         .iter()
         .map(|&(style, weight)| {
             (
-                family_of(style),
-                format!("Typable Sans {style}"),
+                legacy_family(style),
+                full_name(style),
                 style.to_string(),
                 weight,
             )
@@ -931,8 +922,8 @@ fn a_variable_font_installed_for_the_user_as_gdi_sees_it() {
     expected_faces.insert(
         4,
         (
-            "Typable Sans".to_string(),
-            "Typable Sans Bold".to_string(),
+            FAMILY.to_string(),
+            full_name("Bold"),
             "Bold".to_string(),
             700,
         ),

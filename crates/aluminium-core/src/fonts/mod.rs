@@ -36,6 +36,8 @@
 //! platform (CoreText's process scope, fontconfig's application fonts,
 //! GDI's private fonts). See `docs/FONTS.md`.
 
+#[doc(hidden)]
+pub mod fixture;
 mod sfnt;
 mod var;
 

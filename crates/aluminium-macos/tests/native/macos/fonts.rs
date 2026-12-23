@@ -2,6 +2,8 @@
 //! measured in its own face, an unknown one in the system font, and a
 //! registration made after mount switches what is on screen.
 
+use aluminium_core::font_fixture;
+use aluminium_core::fonts::fixture::{postscript, FAMILY};
 use aluminium_core::fonts::{register_font, FamilyId, FontSource};
 use aluminium_core::inspect::BackendTestDriver;
 use aluminium_core::prelude::*;
@@ -61,20 +63,10 @@ pub const TESTS: &[(&str, fn())] = &[
     ),
 ];
 
-macro_rules! font {
-    ($file:literal) => {
-        include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/fonts/typable-sans-0.301/",
-            $file
-        ))
-    };
-}
-
-const REGULAR: &[u8] = font!("TypableSans-Regular.ttf");
-const BOLD: &[u8] = font!("TypableSans-Bold.ttf");
-const TNUM: &[u8] = font!("TypableSansTnum-Regular.ttf");
-const VARIABLE: &[u8] = font!("TypableSans[wght,opsz,GRAD].ttf");
+const REGULAR: &[u8] = font_fixture!(face "Regular");
+const BOLD: &[u8] = font_fixture!(face "Bold");
+const TNUM: &[u8] = font_fixture!(tnum "Regular");
+const VARIABLE: &[u8] = font_fixture!(variable);
 
 /// The same file with one table renamed out of reach, as if it had none.
 fn without(font: &[u8], tag: &[u8; 4]) -> Vec<u8> {
@@ -128,11 +120,11 @@ fn a_registered_family_draws_and_measures_in_its_face() {
             .into()
     })));
     let font = label_font(&driver, TEXT);
-    assert_eq!(font.familyName().unwrap().to_string(), "Typable Sans");
-    assert_eq!(font.fontName().to_string(), "TypableSans-Regular");
+    assert_eq!(font.familyName().unwrap().to_string(), FAMILY);
+    assert_eq!(font.fontName().to_string(), postscript("Regular"));
     assert_eq!(font.pointSize(), 13.0);
     let bold = label_font(&driver, "Bold Typable");
-    assert_eq!(bold.fontName().to_string(), "TypableSans-Bold");
+    assert_eq!(bold.fontName().to_string(), postscript("Bold"));
 
     let system = width(FontFamily::System, TEXT);
     let registered = width(typable, TEXT);
@@ -217,7 +209,7 @@ fn registering_after_mount_switches_the_font_and_re_lays_out() {
     driver.pump(SETTLE);
 
     let font = label_font(&driver, TEXT);
-    assert_eq!(font.fontName().to_string(), "TypableSans-Regular");
+    assert_eq!(font.fontName().to_string(), postscript("Regular"));
     let after = driver.snapshot(id).unwrap().frame.width;
     assert!(
         (after - before).abs() > 2.0,
@@ -327,7 +319,7 @@ fn a_replaced_face_is_drawn_no_more() {
     driver.apply(batch);
     driver.pump(SETTLE);
     let font = label_font(&driver, TEXT);
-    assert_eq!(font.fontName().to_string(), "TypableSans-Bold");
+    assert_eq!(font.fontName().to_string(), postscript("Bold"));
     let after = driver.snapshot(id).unwrap().frame.width;
     assert!(after > before + 2.0, "{before} wide, then {after}");
 }
@@ -350,7 +342,7 @@ fn tabular_figures_keep_the_face_and_give_digits_one_advance() {
     driver.pump(SETTLE);
     // The ordinary face draws, with its own `tnum` digits, not the Tnum
     // static.
-    assert_eq!(font.fontName().to_string(), "TypableSans-Regular");
+    assert_eq!(font.fontName().to_string(), postscript("Regular"));
     let native = MacTextMeasurer::new();
     // Ten digits, so a difference in advance outgrows rounding.
     let width =
@@ -472,8 +464,8 @@ fn bold_draws_and_measures_wider_than_regular() {
     })));
     let regular_font = label_font(&driver, TEXT);
     let bold_font = label_font(&driver, "WAVE 6 BUNDLES TYPABLE 2049");
-    assert_eq!(regular_font.fontName().to_string(), "TypableSans-Regular");
-    assert_eq!(bold_font.fontName().to_string(), "TypableSans-Bold");
+    assert_eq!(regular_font.fontName().to_string(), postscript("Regular"));
+    assert_eq!(bold_font.fontName().to_string(), postscript("Bold"));
     let regular_frame = driver
         .snapshot(find_text(&driver, TEXT))
         .unwrap()

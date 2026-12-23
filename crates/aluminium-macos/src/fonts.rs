@@ -199,14 +199,8 @@ mod tests {
     use aluminium_core::fonts::register_font;
     use aluminium_core::fonts::FontSource;
 
-    const REGULAR: &[u8] = include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/fonts/typable-sans-0.301/TypableSans-Regular.ttf"
-    ));
-    const VARIABLE: &[u8] = include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/fonts/typable-sans-0.301/TypableSans[wght,opsz,GRAD].ttf"
-    ));
+    const REGULAR: &[u8] = aluminium_core::font_fixture!(face "Regular");
+    const VARIABLE: &[u8] = aluminium_core::font_fixture!(variable);
 
     fn has(descriptor: &NSFontDescriptor, key: &NSString) -> bool {
         descriptor.fontAttributes().objectForKey(key).is_some()

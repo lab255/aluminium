@@ -591,17 +591,15 @@ fn the_reference_runs_on_the_drivers_platform() {
 /// taller ones (1150/450), 22 pt with its baseline 16 down.
 #[test]
 fn a_registered_font_is_measured_as_on_the_platform_laid_out_for() {
+    use aluminium_core::fonts::fixture;
     use aluminium_core::fonts::{register_font, FontSource};
     use aluminium_core::headless::headless_capabilities;
     use aluminium_core::Platform;
     use aluminium_testkit::polish::{mount, no_clipped_text, Preset};
-    let file = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/fonts/typable-sans-0.301/TypableSans-Regular.ttf"
-    );
-    let typable = register_font("Platform Sans", FontSource::path(file)).unwrap();
+    let file = fixture::path(&fixture::file("Regular"));
+    let typable = register_font("Platform Sans", FontSource::path(&file)).unwrap();
     // The same face with usWinAscent/usWinDescent (OS/2 bytes 74..78) 1150/450.
-    let mut tall = std::fs::read(file).unwrap();
+    let mut tall = std::fs::read(&file).unwrap();
     let os2 = (0..usize::from(u16::from_be_bytes([tall[4], tall[5]])))
         .map(|i| 12 + i * 16)
         .find(|&at| &tall[at..at + 4] == b"OS/2")

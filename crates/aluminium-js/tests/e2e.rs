@@ -2201,8 +2201,8 @@ run({ title: 'Baseline', width: 320, height: 200 }, () =>
 #[test]
 fn register_font_finds_files_beside_the_module_and_reports_bad_ones() {
     let dir = scratch("fonts");
-    let fonts = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/fonts/typable-sans-0.301/TypableSans-Regular.ttf");
+    use aluminium_core::fonts::fixture;
+    let fonts = fixture::path(&fixture::file("Regular"));
     fs::create_dir_all(dir.join("assets")).expect("assets dir");
     fs::copy(&fonts, dir.join("assets/Typable.ttf")).expect("copy the font");
     fs::write(

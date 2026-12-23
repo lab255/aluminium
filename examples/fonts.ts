@@ -11,12 +11,19 @@
 
 import { signal, Column, Row, Text, Button, registerFont, run } from 'aluminium';
 
+// The family, its files' directory and their names' stems
+// (`TypableSans-Bold.ttf`): a release that renames the family or its files
+// changes these four lines.
+const FAMILY = 'Typable Sans';
 const DIR = '../tests/fonts/typable-sans-0.301/';
+const STEM = 'TypableSans';
+const TNUM_STEM = 'TypableSansTnum';
+
 for (const face of ['Regular', 'Medium', 'SemiBold', 'Bold']) {
-  registerFont('Typable Sans', `${DIR}TypableSans-${face}.ttf`);
+  registerFont(FAMILY, `${DIR}${STEM}-${face}.ttf`);
   // The same weight with tabular digits. GDI (Windows) draws it for tabular
   // figures; Core Text and Pango ask the ordinary face for `tnum`.
-  registerFont('Typable Sans', `${DIR}TypableSansTnum-${face}.ttf`);
+  registerFont(FAMILY, `${DIR}${TNUM_STEM}-${face}.ttf`);
 }
 
 const SAMPLE = 'Sphinx of black quartz, judge my vow 0123456789';
@@ -26,14 +33,14 @@ run({ title: 'Fonts', width: 560, height: 360 }, () => {
   return Column(
     Text('The system font').fontSize(13).fontFamily('system'),
     Row(Text(SAMPLE).fontSize(15)),
-    Text('Typable Sans, bundled with the app').fontSize(13),
-    Row(Text(SAMPLE).fontSize(15).fontFamily('Typable Sans')),
-    Text('Medium, semibold and bold').fontFamily('Typable Sans').fontWeight(500),
-    Text('Semibold 600').fontFamily('Typable Sans').fontWeight(600),
-    Text('Bold 700').fontFamily('Typable Sans').bold(),
+    Text(`${FAMILY}, bundled with the app`).fontSize(13),
+    Row(Text(SAMPLE).fontSize(15).fontFamily(FAMILY)),
+    Text('Medium, semibold and bold').fontFamily(FAMILY).fontWeight(500),
+    Text('Semibold 600').fontFamily(FAMILY).fontWeight(600),
+    Text('Bold 700').fontFamily(FAMILY).bold(),
     // Tabular figures keep a changing number's width.
     Row(
-      Text(() => `${count.get()} items`).fontFamily('Typable Sans').figures('tabular'),
+      Text(() => `${count.get()} items`).fontFamily(FAMILY).figures('tabular'),
       Button('+1111').onClick(() => count.set(count.get() + 1111)),
     ).gap(12).align('center'),
     // A family nobody registered draws in the system font.

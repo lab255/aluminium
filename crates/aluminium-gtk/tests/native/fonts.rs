@@ -4,6 +4,8 @@
 //! switches what is on screen.
 
 use crate::harness::Case;
+use aluminium_core::font_fixture;
+use aluminium_core::fonts::fixture::{self, FAMILY};
 use aluminium_core::fonts::{register_font, FamilyId, FontSource};
 use aluminium_core::inspect::BackendTestDriver;
 use aluminium_core::prelude::*;
@@ -83,20 +85,10 @@ pub const CASES: &[Case] = &[
 
 const SETTLE: Duration = Duration::from_millis(300);
 
-macro_rules! font {
-    ($file:literal) => {
-        include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/fonts/typable-sans-0.301/",
-            $file
-        ))
-    };
-}
-
-const REGULAR: &[u8] = font!("TypableSans-Regular.ttf");
-const BOLD: &[u8] = font!("TypableSans-Bold.ttf");
-const TNUM: &[u8] = font!("TypableSansTnum-Regular.ttf");
-const VARIABLE: &[u8] = font!("TypableSans[wght,opsz,GRAD].ttf");
+const REGULAR: &[u8] = font_fixture!(face "Regular");
+const BOLD: &[u8] = font_fixture!(face "Bold");
+const TNUM: &[u8] = font_fixture!(tnum "Regular");
+const VARIABLE: &[u8] = font_fixture!(variable);
 
 /// The same file with one table renamed out of reach, as if it had none.
 fn without(font: &[u8], tag: &[u8; 4]) -> Vec<u8> {
@@ -158,7 +150,7 @@ fn drawn_face(label: &gtk4::Label) -> gtk4::pango::FontDescription {
 fn is_typable(label: &gtk4::Label) -> bool {
     drawn_face(label)
         .family()
-        .is_some_and(|f| f.starts_with("Typable Sans (app font "))
+        .is_some_and(|f| f.starts_with(&format!("{FAMILY} (app font ")))
 }
 
 /// The width GTK needs for the label, which the core's frame should hold.
@@ -824,11 +816,8 @@ fn refresh_the_apps_fonts() {
     extern "C" {
         fn pango_cairo_font_map_get_default() -> *mut c_void;
     }
-    let file = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/fonts/typable-sans-0.301/TypableSans-Medium.ttf"
-    );
-    let file = CString::new(file).unwrap();
+    let file = fixture::path(&fixture::file("Medium"));
+    let file = CString::new(file.to_str().unwrap()).unwrap();
     // SAFETY: this thread's live font map and its configuration, and a
     // NUL-terminated path.
     unsafe {
@@ -905,7 +894,7 @@ fn survives_a_refresh(slot: &'static str, steady: &str) {
     let still = find_text(&driver, "Steady");
     let first = drawn_face(&label(&driver, id)).family().unwrap();
     let face = drawn_face(&label(&driver, still)).family().unwrap();
-    assert!(face.starts_with("Typable Sans (app font "), "{face}");
+    assert!(face.starts_with(&format!("{FAMILY} (app font ")), "{face}");
     let swap = |driver: &mut GtkTestDriver, file: &[u8]| {
         register_font(slot, FontSource::bytes(file)).unwrap();
         driver.flush();
