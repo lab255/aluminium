@@ -114,6 +114,10 @@ pub(super) struct Table {
     pub(super) look: Option<paint::Look>,
     /// When the frame's work began: the first change since the last paint.
     pub(super) work_began: Option<Instant>,
+    /// The header or the border changed: the table window is invalidated
+    /// with the body (once: painting it runs the row step, which must not
+    /// invalidate it again, or its paint starves the body's).
+    pub(super) header_dirty: bool,
 }
 
 impl Table {
@@ -236,6 +240,7 @@ pub(super) fn created(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, window: Win
             cues: false,
             look: None,
             work_began: None,
+            header_dirty: true,
         },
     );
 }
@@ -378,7 +383,7 @@ pub(super) fn layout(shared: &Rc<Shared>, id: WidgetId) {
         place_hosts(shared, id);
     }
     let _ = moved;
-    invalidate(shared, id);
+    invalidate_header(shared, id);
 }
 
 /// The DPI table `id` draws at: its window's.
@@ -410,21 +415,30 @@ pub(super) fn dpi_of(shared: &Shared, hwnd: HWND) -> u32 {
         .unwrap_or_else(|| unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd) }.max(96))
 }
 
-/// Repaint table `id` (header and rows) if anything it shows changed.
+/// Repaint table `id`'s rows if anything they show changed, and its
+/// header and border if they did ([`invalidate_header`]).
 pub(super) fn invalidate(shared: &Shared, id: WidgetId) {
-    let Some((hwnd, body, dirty)) = read(shared, id, |t| (t.hwnd, t.body, t.state.dirty)) else {
+    let Some((hwnd, body, dirty, header)) = with(shared, id, |t| {
+        let header = std::mem::take(&mut t.header_dirty);
+        (t.hwnd, t.body, t.state.dirty, header)
+    }) else {
         return;
     };
-    if !dirty {
-        return;
-    }
     // SAFETY: live windows of this thread.
     unsafe {
-        let _ = InvalidateRect(Some(hwnd), None, false);
-        if !body.0.is_null() {
+        if header {
+            let _ = InvalidateRect(Some(hwnd), None, false);
+        }
+        if dirty && !body.0.is_null() {
             let _ = InvalidateRect(Some(body), None, false);
         }
     }
+}
+
+/// Repaint table `id`'s header and border, and its rows if they changed.
+pub(super) fn invalidate_header(shared: &Shared, id: WidgetId) {
+    let _ = with(shared, id, |t| t.header_dirty = true);
+    invalidate(shared, id);
 }
 
 // ---------------------------------------------------------------------------

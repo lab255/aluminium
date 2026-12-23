@@ -19,7 +19,9 @@ use aluminium_core::theme::ControlState;
 use super::super::dispatch::dispatch_event;
 use super::super::state::Shared;
 use super::super::util::{signed_x, signed_y, wheel_delta};
-use super::{invalidate, layout, place_hosts, read, step_now, table_of, with, Table};
+use super::{
+    invalidate, invalidate_header, layout, place_hosts, read, step_now, table_of, with, Table,
+};
 use crate::logic::{to_pt, to_px};
 use crate::scroll_indicator::Press;
 use crate::table_model::KeyOutcome;
@@ -190,7 +192,7 @@ pub(super) fn table_message(
                 }
                 t.state.dirty = true;
             });
-            invalidate(shared, id);
+            invalidate_header(shared, id);
             Some(LRESULT(0))
         }
         WM_GETOBJECT => super::uia::get_object(shared, hwnd, wparam, lparam),
@@ -203,7 +205,7 @@ pub(super) fn table_message(
                 t.header.hovered = None;
                 t.state.dirty = true;
             });
-            invalidate(shared, id);
+            invalidate_header(shared, id);
             Some(LRESULT(0))
         }
         WM_SETCURSOR if (lparam.0 & 0xFFFF) as u32 == HTCLIENT => {
@@ -232,7 +234,7 @@ pub(super) fn table_message(
                 t.header.resizing = None;
                 t.state.dirty = true;
             });
-            invalidate(shared, id);
+            invalidate_header(shared, id);
             Some(LRESULT(0))
         }
         WM_RBUTTONDOWN => {
@@ -314,7 +316,7 @@ fn header_move(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, lparam: LPARAM) {
         // Live: the core lays the columns out again and sends the model.
         dispatch_event(shared, Event::ColumnResized { id, column, width });
     }
-    invalidate(shared, id);
+    invalidate_header(shared, id);
 }
 
 fn header_press(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, lparam: LPARAM) {
@@ -352,7 +354,7 @@ fn header_press(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, lparam: LPARAM) {
             SetCapture(hwnd);
         }
     }
-    invalidate(shared, id);
+    invalidate_header(shared, id);
 }
 
 fn header_release(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, lparam: LPARAM) {
@@ -383,7 +385,7 @@ fn header_release(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND, lparam: LPARAM)
             dispatch_event(shared, Event::SortRequested { id, column });
         }
     }
-    invalidate(shared, id);
+    invalidate_header(shared, id);
 }
 
 // ---------------------------------------------------------------------------
@@ -701,6 +703,8 @@ pub(super) fn scroll(shared: &Rc<Shared>, id: WidgetId, how: Scroll) -> bool {
         if moved {
             t.touched();
             t.state.dirty = true;
+            // Sideways, the column titles move with the rows.
+            t.header_dirty |= matches!(how, Scroll::Sideways(_));
         }
         moved
     })
