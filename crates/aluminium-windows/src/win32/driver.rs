@@ -477,6 +477,9 @@ impl Win32TestDriver {
         let w = st.widgets.get(&id.0)?;
         let dpi = st.windows.get(&w.window.0).map_or(96, |d| d.dpi);
         let window = st.windows.get(&w.window.0)?;
+        // The parent's origin in its own client pixels: its content's
+        // origin is that far up (a scroll offset) or in (a table cell).
+        let mut cell_x_px = 0;
         let (parent, scroll_offset_px) = match w.parent {
             // The window's content starts below its command bar.
             NativeParent::Window(win) => (
@@ -487,6 +490,13 @@ impl Win32TestDriver {
             NativeParent::ScrollContent(s) => {
                 let p = st.widgets.get(&s.0)?;
                 (p.hwnd, p.scroll.as_ref().map_or(0, |sc| sc.offset_px))
+            }
+            // A hosted cell's root is placed from its cell's content box
+            // in the table's body.
+            NativeParent::TableCell(cell) if !in_window => {
+                let (body, x, y) = super::table::host_origin(&self.session.shared, cell, dpi)?;
+                cell_x_px = x;
+                (body, -y)
             }
             // In the window's space the protocol parent is not needed.
             _ if in_window => (window.hwnd, 0),
@@ -531,7 +541,10 @@ impl Win32TestDriver {
         let (origin_x, origin_y) = if in_window {
             (0.0, edge(super::command_bar::content_top_px(&st, w.window)))
         } else {
-            (edge(corners[2].x), edge(corners[2].y - scroll_offset_px))
+            (
+                edge(corners[2].x + cell_x_px),
+                edge(corners[2].y - scroll_offset_px),
+            )
         };
         Some(Rect::new(
             left - origin_x,

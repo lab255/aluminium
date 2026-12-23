@@ -101,10 +101,12 @@ pub(in super::super) fn at_top(shared: &Shared, id: WidgetId, top: u32) -> Resul
     .ok_or_else(|| missing(id))
 }
 
-/// Post the wheel message that moves table `id` toward row `top` at its
-/// top edge, as a wheel or touchpad does: one message, its delta the
-/// share of a notch the distance needs (the table keeps what does not
-/// make a whole pixel). `Ok(false)` when the table cannot move closer.
+/// Post the wheel messages that move table `id` toward row `top` at its
+/// top edge, as a wheel or touchpad does: as many as the distance needs
+/// (a message carries at most `i16::MAX` units; at most [`MAX_POSTED`] at
+/// a time), their deltas the share of a notch the distance needs (the
+/// table keeps what does not make a whole pixel). `Ok(false)` when the
+/// table cannot move closer.
 pub(in super::super) fn wheel_toward(
     shared: &Rc<Shared>,
     id: WidgetId,
@@ -139,7 +141,12 @@ pub(in super::super) fn wheel_toward(
     if delta == 0 {
         delta = if remaining > 0.0 { -1 } else { 1 };
     }
-    let delta = delta.clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as i16;
+    let mut messages = Vec::new();
+    while delta != 0 && messages.len() < MAX_POSTED {
+        let one = delta.clamp(i64::from(i16::MIN), i64::from(i16::MAX));
+        messages.push(one as i16);
+        delta -= one;
+    }
     let mut r = RECT::default();
     // SAFETY: plain queries and a post to a live window of this thread.
     unsafe {
@@ -151,13 +158,19 @@ pub(in super::super) fn wheel_toward(
         let _ = ClientToScreen(body, &mut p);
         let _ = SetCursorPos(p.x, p.y);
         let lparam = (p.x as i16 as u16 as isize) | ((p.y as i16 as u16 as isize) << 16);
-        PostMessageW(
-            Some(body),
-            WM_MOUSEWHEEL,
-            WPARAM((delta as u16 as usize) << 16),
-            LPARAM(lparam),
-        )
-        .map_err(|e| e.to_string())?;
+        for delta in messages {
+            PostMessageW(
+                Some(body),
+                WM_MOUSEWHEEL,
+                WPARAM((delta as u16 as usize) << 16),
+                LPARAM(lparam),
+            )
+            .map_err(|e| e.to_string())?;
+        }
     }
     Ok(true)
 }
+
+/// The most wheel messages [`wheel_toward`] posts at a time: a fling
+/// across a million rows, well inside the message queue's limit.
+const MAX_POSTED: usize = 1024;
