@@ -143,13 +143,15 @@ scene tables-scrolled
   click "Go to Row 5,000"
   expect-shown "Nothing opened yet"
 
-# The tables with the processes table focused: its selection in the
-# accent colours (the others above are unfocused). Headless only, as
-# `tables`.
+# The tables with the processes table focused from the keyboard: Home
+# selects its first row, in the accent colours, with the focus ring (the
+# others above are unfocused, their selection out of view). Headless
+# only, as `tables`.
 scene tables-focused
   headless-only "no native table yet: the platform composes all 10,000 rows" macos linux
   menu "View" "Show Tables"
   focus label "Processes"
+  key Home
   expect-shown "Nothing opened yet"
 
 # The tables in the second design (the first kit). Headless only, as

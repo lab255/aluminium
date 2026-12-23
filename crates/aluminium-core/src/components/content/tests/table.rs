@@ -247,7 +247,7 @@ fn an_empty_lists_empty_state_falls_where_the_composed_ones_does() {
     let place = |build: BuildRows| {
         let ui = run(macos(), 480.0, 120.0, move || {
             List::new(
-                move || Vec::<Vm>::new(),
+                Vec::<Vm>::new,
                 |vm: &Vm| vm.id,
                 |vm| ListRow::new(vm.name.clone()),
             )

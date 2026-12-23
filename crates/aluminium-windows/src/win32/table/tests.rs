@@ -368,11 +368,17 @@ fn the_headers_background_is_laid_once() {
     let dpi = super::dpi_of(shared, t.hwnd);
     super::paint::table_marks(t, &all, dpi, palette, &mut marks, &mut texts);
     let header = resolve(t.state.look.as_ref().unwrap().header.background, palette);
+    let bottom = all.bottom as f32;
+    let in_band = |r: &windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F| r.bottom < bottom;
     let fills: Vec<[f32; 4]> = marks
         .iter()
         .filter_map(|m| match m {
-            Mark::Fill { color, .. } if *color == header => Some([0.0; 4]),
-            Mark::FillCorners { color, radii, .. } if *color == header => Some(*radii),
+            // In the header's band: not the table's own background, which
+            // may be the same colour and fills the whole table.
+            Mark::Fill { color, rect, .. } if *color == header && in_band(rect) => Some([0.0; 4]),
+            Mark::FillCorners { color, radii, rect } if *color == header && in_band(rect) => {
+                Some(*radii)
+            }
             _ => None,
         })
         .collect();
