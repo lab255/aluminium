@@ -6,6 +6,7 @@
 //! are clamped into range, so the kit can never panic on a bad parameter.
 
 use crate::protocol::Rgba;
+use std::sync::OnceLock;
 
 /// A colour in OKLCH: lightness 0–1, chroma ≥ 0 (in-gamut sRGB reaches
 /// about 0.37), hue in degrees.
@@ -60,9 +61,12 @@ fn from_linear(c: f64) -> f64 {
     }
 }
 
-/// Linear-light sRGB of an 8-bit channel.
+/// Linear-light sRGB of an 8-bit channel: a table of
+/// `to_linear(v / 255)`, computed once by that same expression, so a
+/// lookup is bit-identical to computing it.
 fn channel(v: u8) -> f64 {
-    to_linear(f64::from(v) / 255.0)
+    static TABLE: OnceLock<[f64; 256]> = OnceLock::new();
+    TABLE.get_or_init(|| std::array::from_fn(|i| to_linear(i as f64 / 255.0)))[usize::from(v)]
 }
 
 /// The OKLCH value of an sRGB colour (alpha ignored).
@@ -78,17 +82,35 @@ pub(crate) fn to_oklch(c: Rgba) -> Oklch {
     Oklch::new(ok_l, ok_a.hypot(ok_b), ok_b.atan2(ok_a).to_degrees())
 }
 
-/// Linear sRGB of an OKLCH colour, unclamped (out of gamut when any
-/// channel leaves 0–1).
-fn linear_rgb(c: Oklch) -> [f64; 3] {
-    let (a, b) = (c.c * c.h.to_radians().cos(), c.c * c.h.to_radians().sin());
-    let l = (c.l + 0.396_337_777_4 * a + 0.215_803_757_3 * b).powi(3);
-    let m = (c.l - 0.105_561_345_8 * a - 0.063_854_172_8 * b).powi(3);
-    let s = (c.l - 0.089_484_177_5 * a - 1.291_485_548_0 * b).powi(3);
+/// The cosine and sine of a hue, taken once for a search that varies only
+/// lightness or chroma.
+#[derive(Clone, Copy)]
+struct Hue {
+    cos: f64,
+    sin: f64,
+}
+
+impl Hue {
+    fn of(c: Oklch) -> Self {
+        Self {
+            cos: c.h.to_radians().cos(),
+            sin: c.h.to_radians().sin(),
+        }
+    }
+}
+
+/// Linear sRGB of lightness `l` and chroma `c` (both as [`Oklch::new`]
+/// leaves them) at `hue`, unclamped (out of gamut when any channel leaves
+/// 0–1).
+fn linear_rgb_at(l: f64, c: f64, hue: Hue) -> [f64; 3] {
+    let (a, b) = (c * hue.cos, c * hue.sin);
+    let l_ = (l + 0.396_337_777_4 * a + 0.215_803_757_3 * b).powi(3);
+    let m = (l - 0.105_561_345_8 * a - 0.063_854_172_8 * b).powi(3);
+    let s = (l - 0.089_484_177_5 * a - 1.291_485_548_0 * b).powi(3);
     [
-        4.076_741_662_1 * l - 3.307_711_591_3 * m + 0.230_969_929_2 * s,
-        -1.268_438_004_6 * l + 2.609_757_401_1 * m - 0.341_319_396_5 * s,
-        -0.004_196_086_3 * l - 0.703_418_614_7 * m + 1.707_614_701_0 * s,
+        4.076_741_662_1 * l_ - 3.307_711_591_3 * m + 0.230_969_929_2 * s,
+        -1.268_438_004_6 * l_ + 2.609_757_401_1 * m - 0.341_319_396_5 * s,
+        -0.004_196_086_3 * l_ - 0.703_418_614_7 * m + 1.707_614_701_0 * s,
     ]
 }
 
@@ -101,21 +123,34 @@ fn in_gamut(rgb: [f64; 3]) -> bool {
 /// lightness and hue and lose chroma until they fit (a binary search), so
 /// a ramp step never changes lightness to fit.
 pub(crate) fn to_rgba(c: Oklch) -> Rgba {
+    #[cfg(test)]
+    record::call(record::Call::ToRgba(c));
     let c = Oklch::new(c.l, c.c, c.h);
-    let rgb = if in_gamut(linear_rgb(c)) {
-        linear_rgb(c)
-    } else {
-        let (mut lo, mut hi) = (0.0, c.c);
+    rgba_at(c.l, c.c, Hue::of(c))
+}
+
+/// [`to_rgba`] of a normalised colour (as [`Oklch::new`] leaves it) whose
+/// hue's cosine and sine are already taken.
+///
+/// The hue is fixed through the gamut search, so its trigonometry is done
+/// once rather than per step. `c.with_c(mid)` would leave `l` and `h` as
+/// they are (both already normalised) and `mid` too (finite, at least 0),
+/// so `linear_rgb_at(l, mid, hue)` is the value the search computed from
+/// `c.with_c(mid)` before W6-P, bit for bit; and an in-gamut colour is converted once, not twice.
+fn rgba_at(l: f64, c: f64, hue: Hue) -> Rgba {
+    let mut rgb = linear_rgb_at(l, c, hue);
+    if !in_gamut(rgb) {
+        let (mut lo, mut hi) = (0.0, c);
         for _ in 0..24 {
             let mid = (lo + hi) / 2.0;
-            if in_gamut(linear_rgb(c.with_c(mid))) {
+            if in_gamut(linear_rgb_at(l, mid, hue)) {
                 lo = mid;
             } else {
                 hi = mid;
             }
         }
-        linear_rgb(c.with_c(lo))
-    };
+        rgb = linear_rgb_at(l, lo, hue);
+    }
     let byte = |v: f64| (from_linear(v.clamp(0.0, 1.0)) * 255.0).round() as u8;
     Rgba::rgb(byte(rgb[0]), byte(rgb[1]), byte(rgb[2]))
 }
@@ -136,7 +171,11 @@ pub(crate) fn luminance(c: Rgba) -> f64 {
 
 /// WCAG 2 contrast ratio between two opaque colours, 1–21.
 pub(crate) fn contrast_ratio(a: Rgba, b: Rgba) -> f64 {
-    let (la, lb) = (luminance(a), luminance(b));
+    ratio_of(luminance(a), luminance(b))
+}
+
+/// The contrast ratio of two luminances.
+fn ratio_of(la: f64, lb: f64) -> f64 {
     let (hi, lo) = if la > lb { (la, lb) } else { (lb, la) };
     (hi + 0.05) / (lo + 0.05)
 }
@@ -156,28 +195,84 @@ pub(crate) fn with_alpha(c: Rgba, alpha: f64) -> Rgba {
 /// `min`, moving away from `against`. If even black or white cannot reach
 /// `min`, the most contrasting end is returned.
 pub(crate) fn ensure_contrast(seed: Oklch, against: Rgba, min: f64) -> Rgba {
+    #[cfg(test)]
+    record::call(record::Call::EnsureContrast(seed, against, min));
+    // `against`'s luminance is taken once (every step compares with it);
+    // `ratio_of` is `contrast_ratio`'s own arithmetic.
+    let lum = luminance(against);
+    let passes = |c: Rgba| ratio_of(luminance(c), lum) >= min;
     let rgba = to_rgba(seed);
-    if contrast_ratio(rgba, against) >= min {
+    if passes(rgba) {
         return rgba;
     }
+    // Every colour tried below is `to_rgba(seed.with_l(l))`. Only the
+    // lightness varies: the chroma and hue `to_rgba` ends up with (after
+    // `with_l` and its own `Oklch::new`, each normalising) are the same
+    // for every `l`, and so are the hue's cosine and sine, so they are
+    // taken once. Normalising a lightness twice is normalising it once.
+    let ray = {
+        let once = seed.with_l(0.0);
+        Oklch::new(once.l, once.c, once.h)
+    };
+    let hue = Hue::of(ray);
+    let at = |l: f64| rgba_at(Oklch::new(l, ray.c, ray.h).l, ray.c, hue);
     // Move towards black or white, whichever is further from `against`.
-    let darker = contrast_ratio(Rgba::rgb(0, 0, 0), against)
-        >= contrast_ratio(Rgba::rgb(255, 255, 255), against);
+    let darker = ratio_of(luminance(Rgba::rgb(0, 0, 0)), lum)
+        >= ratio_of(luminance(Rgba::rgb(255, 255, 255)), lum);
     let end = if darker { 0.0 } else { 1.0 };
-    if contrast_ratio(to_rgba(seed.with_l(end)), against) < min {
-        return to_rgba(seed.with_l(end));
+    let at_end = at(end);
+    if !passes(at_end) {
+        return at_end;
     }
-    // Binary search for the lightness nearest the seed's that passes.
-    let (mut pass, mut fail) = (end, seed.l);
+    // Binary search for the lightness nearest the seed's that passes. The
+    // colour at `pass` is kept as the search goes rather than converted
+    // again at the end.
+    let (mut pass, mut fail, mut found) = (end, seed.l, at_end);
     for _ in 0..24 {
         let mid = (pass + fail) / 2.0;
-        if contrast_ratio(to_rgba(seed.with_l(mid)), against) >= min {
-            pass = mid;
+        let color = at(mid);
+        if passes(color) {
+            (pass, found) = (mid, color);
         } else {
             fail = mid;
         }
     }
-    to_rgba(seed.with_l(pass))
+    found
+}
+
+/// The arguments of every [`to_rgba`] and [`ensure_contrast`] call on
+/// this thread while recording, for the byte-identity tests
+/// (`identity_tests.rs`): they compare these functions with their
+/// pre-W6-P versions on exactly what the kits ask for.
+#[cfg(test)]
+pub(crate) mod record {
+    use super::{Oklch, Rgba};
+    use std::cell::RefCell;
+
+    #[derive(Clone, Copy, Debug)]
+    pub(crate) enum Call {
+        ToRgba(Oklch),
+        EnsureContrast(Oklch, Rgba, f64),
+    }
+
+    thread_local! {
+        static CALLS: RefCell<Option<Vec<Call>>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn call(call: Call) {
+        CALLS.with(|c| {
+            if let Some(calls) = c.borrow_mut().as_mut() {
+                calls.push(call);
+            }
+        });
+    }
+
+    /// The calls `f` makes on this thread.
+    pub(crate) fn calls_in(f: impl FnOnce()) -> Vec<Call> {
+        CALLS.with(|c| *c.borrow_mut() = Some(Vec::new()));
+        f();
+        CALLS.with(|c| c.borrow_mut().take()).unwrap_or_default()
+    }
 }
 
 #[cfg(test)]

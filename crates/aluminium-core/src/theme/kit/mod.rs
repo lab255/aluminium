@@ -75,6 +75,8 @@ pub(crate) fn built_in_kits() -> [DesignKit; 6] {
     ]
 }
 #[cfg(test)]
+mod identity_tests;
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]
