@@ -896,6 +896,7 @@ fn a_variable_font_installed_for_the_user_as_gdi_sees_it() {
         "families: {families:?}\nfaces: {faces:?}\nlines at 11 px (asked, weight, (drawn, line)): {lines:?}"
     );
     println!("{report}");
+    assert!(report.is_empty(), "W6-F3 temporary: report the measurement\n{report}");
     // What CI measured on windows-2025 (W6-F3): see docs/FONTS.md.
     assert!(families.iter().any(|f| f.0 == "Typable Sans"), "{report}");
     for (asked, _, (drawn, height)) in &lines {
