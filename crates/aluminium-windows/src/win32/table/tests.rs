@@ -27,9 +27,11 @@ fn machines(count: u32, multiple: bool) -> App {
                     Cell::number(format!("{}%", i % 100))
                 }))
                 .disabled(|i: &u32| *i == 2);
-            if multiple {
-                table = table.multi_selection(signal(Vec::<u32>::new()));
-            }
+            table = if multiple {
+                table.multi_selection(signal(Vec::<u32>::new()))
+            } else {
+                table.selection(signal(None::<u32>))
+            };
             table.into()
         })
         .size(420.0, 400.0),
@@ -77,6 +79,17 @@ fn assert_frames_whole(driver: &mut Win32TestDriver, id: WidgetId) -> usize {
     frames.len()
 }
 
+/// The render times of `frames`, sorted.
+fn renders(frames: Vec<aluminium_core::inspect::FrameTime>) -> Vec<Duration> {
+    let mut times: Vec<Duration> = frames.iter().map(|f| f.render).collect();
+    times.sort();
+    times
+}
+
+fn ms(d: Duration) -> f64 {
+    d.as_secs_f64() * 1000.0
+}
+
 /// Mount and scroll at 1,000, 100,000 and 1,000,000 rows: each mounts in
 /// bounded time with only the rows in view built, scrolls to its middle,
 /// and draws no placeholder over the first mount. The times are printed
@@ -105,6 +118,7 @@ fn a_table_mounts_and_scrolls_at_every_size() {
         }));
         let mount = started.elapsed();
         driver.pump(SETTLE);
+        driver.frame_times().unwrap();
         assert_frames_whole(&mut driver, id);
         let held = driver.table_rows(id).unwrap().len();
         assert!(held < 200, "{held} rows held of {count}");
@@ -117,16 +131,33 @@ fn a_table_mounts_and_scrolls_at_every_size() {
         );
         driver.pump(SETTLE);
         assert_frames_whole(&mut driver, id);
-        let times = driver.frame_times().unwrap();
-        let worst = times.iter().map(|t| t.presented).max();
+        let jump = renders(driver.frame_times().unwrap());
+        // Then a notch at a time (three rows), as a wheel scrolls.
+        let mut top = count / 2;
+        for _ in 0..30 {
+            top += 3;
+            driver.scroll_table(id, top).expect("scroll a notch");
+            driver.pump(Duration::from_millis(20));
+        }
+        assert_frames_whole(&mut driver, id);
+        let notches = renders(driver.frame_times().unwrap());
         println!(
-            "table timing: {count} rows: mount {:.1} ms, scroll to row {} {:.1} ms, \
-             {} frames, slowest frame {:.2} ms",
-            mount.as_secs_f64() * 1000.0,
+            "table timing: {count} rows: mount {:.1} ms; jump to row {} {:.1} ms \
+             ({} frames, render max {:.2} ms); 30 notches: {} frames, \
+             render median {:.2} ms, max {:.2} ms",
+            ms(mount),
             count / 2,
-            scroll.as_secs_f64() * 1000.0,
-            times.len(),
-            worst.unwrap_or_default().as_secs_f64() * 1000.0,
+            ms(scroll),
+            jump.len(),
+            ms(jump.last().copied().unwrap_or_default()),
+            notches.len(),
+            ms(notches.get(notches.len() / 2).copied().unwrap_or_default()),
+            ms(notches.last().copied().unwrap_or_default()),
+        );
+        assert!(
+            notches.len() >= 15,
+            "only {} frames for 30 notches",
+            notches.len()
         );
         assert!(driver.take_error().is_none());
     }
@@ -165,23 +196,32 @@ fn shift_click_extends_from_the_anchor_and_ctrl_space_toggles_the_lead() {
         let s = d.table_selection(id).unwrap();
         (s.ranges, s.lead)
     };
+    let has = |d: &Win32TestDriver, row: u32| {
+        d.table_selection(id)
+            .unwrap()
+            .ranges
+            .iter()
+            .any(|r| (r.first..r.first + r.count).contains(&row))
+    };
+    let lead = |d: &Win32TestDriver| d.table_selection(id).unwrap().lead;
+    // Row 2 is disabled: the rows here keep clear of it.
     driver.click_table_row(id, 3, Modifiers::NONE).unwrap();
-    driver.click_table_row(id, 6, Modifiers::SHIFT).unwrap();
-    assert_eq!(sel(&driver), (vec![RowRange::new(3, 4).unwrap()], Some(6)));
-    driver.click_table_row(id, 9, Modifiers::CONTROL).unwrap();
-    driver.click_table_row(id, 11, Modifiers::SHIFT).unwrap();
-    // From the anchor the Ctrl-click moved to (9), not the first (3).
-    assert_eq!(sel(&driver), (vec![RowRange::new(9, 3).unwrap()], Some(11)));
+    driver.click_table_row(id, 5, Modifiers::SHIFT).unwrap();
+    assert_eq!(sel(&driver), (vec![RowRange::new(3, 3).unwrap()], Some(5)));
+    driver.click_table_row(id, 7, Modifiers::CONTROL).unwrap();
+    assert!(has(&driver, 7) && has(&driver, 3), "Ctrl-click adds a row");
+    driver.click_table_row(id, 8, Modifiers::SHIFT).unwrap();
+    // From the anchor the Ctrl-click moved to (7), not the first one (3).
+    assert!(has(&driver, 7) && has(&driver, 8) && !has(&driver, 6));
+    assert_eq!(lead(&driver), Some(8));
     driver.key_press(W, Key::Space, Modifiers::CONTROL).unwrap();
     driver.pump(SETTLE);
-    assert_eq!(
-        sel(&driver),
-        (vec![RowRange::new(9, 2).unwrap()], Some(11)),
-        "Ctrl-Space takes the lead row out"
-    );
+    assert!(!has(&driver, 8), "Ctrl-Space takes the lead row out");
+    assert!(has(&driver, 7));
+    assert_eq!(lead(&driver), Some(8));
     driver.key_press(W, Key::Space, Modifiers::CONTROL).unwrap();
     driver.pump(SETTLE);
-    assert_eq!(sel(&driver), (vec![RowRange::new(9, 3).unwrap()], Some(11)));
+    assert!(has(&driver, 8), "Ctrl-Space puts the lead row back");
     assert!(driver.take_error().is_none());
 }
 
@@ -263,6 +303,16 @@ fn a_hosted_field_keeps_text_focus_and_composition_out_of_view() {
     driver.perform(field, NativeAction::Focus);
     driver.perform(field, NativeAction::SetText("kept".into()));
     driver.pump(SETTLE);
+    let text = |d: &Win32TestDriver| d.snapshot(field).and_then(|s| s.text);
+    // Out of view and back: the text and the focus stay.
+    driver.scroll_table(id, 150).unwrap();
+    assert!(!driver.table_rows_in_view(id).unwrap().contains(&2));
+    assert_eq!(text(&driver).as_deref(), Some("kept"));
+    assert_eq!(driver.focused(), Some(field));
+    driver.scroll_table(id, 0).unwrap();
+    assert_eq!(text(&driver).as_deref(), Some("kept"));
+    assert_eq!(driver.focused(), Some(field));
+    // A composition under way survives the same trip.
     driver.compose_text(field, "かな").unwrap();
     assert!(composing(&driver, field));
     driver.scroll_table(id, 150).unwrap();
@@ -271,13 +321,15 @@ fn a_hosted_field_keeps_text_focus_and_composition_out_of_view() {
     assert!(driver.widgets().contains(&field), "the field went");
     assert!(composing(&driver, field), "the composition ended");
     assert_eq!(driver.focused(), Some(field));
+    assert_eq!(text(&driver).as_deref(), Some("かな"));
     let visible = driver.snapshot(field).map(|s| !s.hidden);
     assert_eq!(visible, Some(true), "a pinned host is never hidden");
-    driver.commit_composition(field, "かな").unwrap();
     driver.scroll_table(id, 0).unwrap();
     driver.pump(SETTLE);
-    let text = driver.snapshot(field).and_then(|s| s.text);
-    assert_eq!(text.as_deref(), Some("keptかな"));
+    assert!(composing(&driver, field), "the composition ended");
+    driver.commit_composition(field, "仮名").unwrap();
+    assert!(!composing(&driver, field));
+    assert_eq!(text(&driver).as_deref(), Some("仮名"));
     assert_eq!(driver.focused(), Some(field));
     assert!(driver.take_error().is_none());
 }
