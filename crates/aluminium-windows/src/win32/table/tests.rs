@@ -334,6 +334,17 @@ fn a_hosted_field_keeps_text_focus_and_composition_out_of_view() {
     assert!(driver.take_error().is_none());
 }
 
+/// A cell's text is centred in its row as the core lays out a composed
+/// row's label: a half pixel rounds down the page (`lists-pair`: a
+/// one-line title, 19 px in a 40 px row, starts 11 px down, not 10).
+#[test]
+fn a_cells_text_centres_as_the_layout_rounds() {
+    use super::paint::centred;
+    assert_eq!(centred(0, 40, 19), 11);
+    assert_eq!(centred(100, 59, 35), 112);
+    assert_eq!(centred(0, 40, 20), 10);
+}
+
 /// A hosted view lies on its row's fill over the table's background, as
 /// the body painted them: a view in the selected row on the selection's
 /// colour, one in another row on the table's (W6-F: the Win32 list's

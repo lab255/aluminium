@@ -460,7 +460,7 @@ fn table_marks(
                     });
                     text_right = mx - l.gap * s;
                 }
-                let top = border as i32 + ((header_px as i32 - l.header_step) / 2);
+                let top = centred(border as i32, header_px as i32, l.header_step);
                 texts.push(Text {
                     rect: RECT {
                         left: (left + pad).round() as i32,
@@ -650,6 +650,14 @@ fn shift_behind(behind: &mut super::super::behind::Behind, x: i32, y: i32) {
         *bx += x;
         *by += y;
     }
+}
+
+/// Where a block `block` tall starts, centred in a span `span` tall from
+/// `top`: a half pixel rounds down the page, as the core's layout rounds
+/// a composed row's label (`lists-pair`: the titles of one-line rows sat
+/// a pixel above the composed list's).
+pub(super) fn centred(top: i32, span: i32, block: i32) -> i32 {
+    top + ((span - block) as f32 / 2.0).round() as i32
 }
 
 fn row_colors(t: &Table, index: u32, enabled: bool, palette: Palette) -> RowColors {
@@ -858,7 +866,7 @@ fn cell_marks(
         )
     };
     let block = title_h + detail_h;
-    let mut y = ((top + bottom) as i32 - block) / 2;
+    let mut y = centred(top as i32, (bottom - top) as i32, block);
     let title_color = match cell.tone {
         CellTone::Secondary => colors.detail,
         _ => colors.title,
