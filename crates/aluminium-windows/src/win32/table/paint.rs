@@ -31,7 +31,9 @@ use windows::Win32::Graphics::Gdi::{
     DT_NOPREFIX, DT_PATH_ELLIPSIS, DT_RIGHT, DT_SINGLELINE, DT_WORDBREAK, HDC, HFONT, TEXTMETRICW,
     TRANSPARENT,
 };
-use windows::Win32::Graphics::Gdi::{MapWindowPoints, SetWindowRgn};
+use windows::Win32::Graphics::Gdi::{
+    MapWindowPoints, RedrawWindow, SetWindowRgn, RDW_ALLCHILDREN, RDW_ERASE, RDW_INVALIDATE,
+};
 use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 
 /// The header's least height, points: Fluent's data grid header.
@@ -550,6 +552,62 @@ pub(super) fn paint_body(shared: &Shared, hwnd: HWND, hdc: HDC) {
         paint_marks(shared, dc, &all, &bars);
         true
     });
+    record_fills(shared, t, palette);
+}
+
+/// Keep what the body painted under its hosted cells for their own
+/// backgrounds (`behind.rs`), and repaint the hosts on a row whose fill
+/// changed (a hover, a selection).
+fn record_fills(shared: &Shared, t: &Table, palette: Palette) {
+    use super::super::state::CellFills;
+    let Some(look) = t.state.look.as_ref() else {
+        return;
+    };
+    let mut fills = CellFills {
+        background: Some(resolve(look.background, palette)),
+        rows: Default::default(),
+    };
+    if let Some(range) = t.state.visible() {
+        for index in range.first..range.first + range.count {
+            let Some(row) = t.state.row(index) else {
+                continue;
+            };
+            let colors = row_colors(t, index, row.enabled, palette);
+            fills.rows.insert(row.id.0, colors.background);
+        }
+    }
+    let Ok(mut st) = shared.state.try_borrow_mut() else {
+        return;
+    };
+    let old = st.cell_fills.get(&t.id.0).cloned().unwrap_or_default();
+    if old == fills {
+        return;
+    }
+    let all = old.background != fills.background;
+    let stale: Vec<HWND> = st
+        .widgets
+        .values()
+        .filter(|w| match w.parent {
+            aluminium_core::protocol::NativeParent::TableCell(k) if k.table == t.id => {
+                all || old.rows.get(&k.row.0) != fills.rows.get(&k.row.0)
+            }
+            _ => false,
+        })
+        .map(|w| w.hwnd)
+        .collect();
+    st.cell_fills.insert(t.id.0, fills);
+    drop(st);
+    for hwnd in stale {
+        // SAFETY: live child windows of this thread.
+        unsafe {
+            let _ = RedrawWindow(
+                Some(hwnd),
+                None,
+                None,
+                RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN,
+            );
+        }
+    }
 }
 
 fn border_marks(t: &Table, all: &RECT, dpi: u32, palette: Palette, marks: &mut Vec<Mark>) {

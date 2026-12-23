@@ -377,6 +377,18 @@ pub(super) struct State {
     pub(super) shadowed: HashMap<NativeParent, BTreeSet<u64>>,
     /// What the surfaces shown over other content cover (`behind.rs`).
     pub(super) snapshots: super::behind::Snapshots,
+    /// What each drawn table paints behind its hosted cells, by table
+    /// (`behind.rs`): written as its body paints.
+    pub(super) cell_fills: HashMap<u64, CellFills>,
+}
+
+/// A table's fills under its hosted cells: its background, and over it
+/// each drawn row's own background, by row id (a row not yet drawn has
+/// only the table's).
+#[derive(Clone, Default, PartialEq, Debug)]
+pub(super) struct CellFills {
+    pub(super) background: Option<Rgba>,
+    pub(super) rows: HashMap<u64, Rgba>,
 }
 
 impl Drop for State {

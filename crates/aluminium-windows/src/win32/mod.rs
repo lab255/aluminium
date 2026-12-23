@@ -355,6 +355,7 @@ impl Session {
                 brushes: Default::default(),
                 shadowed: HashMap::new(),
                 snapshots: Default::default(),
+                cell_fills: HashMap::new(),
             }),
             suppress: Cell::new(0),
             printing: Cell::new(false),

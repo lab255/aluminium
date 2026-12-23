@@ -334,6 +334,62 @@ fn a_hosted_field_keeps_text_focus_and_composition_out_of_view() {
     assert!(driver.take_error().is_none());
 }
 
+/// A hosted view lies on its row's fill over the table's background, as
+/// the body painted them: a view in the selected row on the selection's
+/// colour, one in another row on the table's (W6-F: the Win32 list's
+/// chevrons sat in boxes of the window's face).
+#[test]
+fn a_hosted_view_lies_on_its_rows_fill() {
+    use super::super::appearance::resolve;
+    use super::super::widgets::composite;
+    let _serial = serial();
+    let app = App::new().window(
+        Window::new("Notes", move || {
+            Table::new(move || (0..20).collect(), |i: &u32| *i)
+                .label("Notes")
+                .column(TableColumn::new("name", "Name", |i: &u32| {
+                    Cell::text(format!("Machine {i}"))
+                }))
+                .column(TableColumn::new("note", "Note", |_: &u32| {
+                    Cell::view(TextInput::new)
+                }))
+                .selection(signal(Some(0u32)))
+                .into()
+        })
+        .size(420.0, 400.0),
+    );
+    let mut driver = start(app);
+    let id = table_of(&driver);
+    let (selected, other) = (
+        hosted(&driver, WidgetKind::TextInput, 0),
+        hosted(&driver, WidgetKind::TextInput, 1),
+    );
+    assert!(
+        pump_until(&mut driver, Duration::from_secs(5), |d| {
+            d.session()
+                .shared
+                .state
+                .borrow()
+                .cell_fills
+                .contains_key(&id.0)
+        }),
+        "the body never painted"
+    );
+    let shared = &driver.session().shared;
+    let st = shared.state.borrow();
+    let tables = shared.tables.borrow();
+    let t = tables.tables.get(&id).expect("the table");
+    let look = t.state.look.as_ref().expect("a look");
+    let palette = super::super::procs::palette_at(&st, t.hwnd);
+    let table = composite(resolve(look.background, palette), palette.face());
+    let on = |row| composite(resolve(row, palette), table);
+    let behind = |w: WidgetId| super::super::behind::behind(&st, w).color(palette.face());
+    let row = look.selected_unfocused.background;
+    assert_ne!(on(row), table, "the selection has a fill of its own");
+    assert_eq!(behind(selected), on(row), "the selected row's view");
+    assert_eq!(behind(other), on(look.row.background), "another row's view");
+}
+
 /// A hosted slider held mid-drag holds its row (`RowHeld`) while it is
 /// scrolled out of view, and lets go when the drag ends.
 #[test]

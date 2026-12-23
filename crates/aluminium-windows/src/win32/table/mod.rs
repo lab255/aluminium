@@ -256,6 +256,9 @@ pub(super) fn destroyed(shared: &Shared, id: WidgetId) {
         tables.by_hwnd.retain(|_, t| *t != id);
         removed
     };
+    if let Ok(mut st) = shared.state.try_borrow_mut() {
+        st.cell_fills.remove(&id.0);
+    }
     if let Some(table) = removed {
         uia::disconnect(table.hwnd);
         if !table.body.0.is_null() {
