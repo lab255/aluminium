@@ -1600,13 +1600,14 @@ grid's label, test id and tooltip; input is not reported, and `on_input`
 warns once in a debug build.
 
 A handle has one live view. A second `CellGrid` of the same handle,
-mounted while the first is shown, waits: an empty, inert space with the
-frame the app styled it with (no focus, no input, nothing for assistive
-clients). The live view keeps its callbacks, output and focus, and
-removing a waiting view does not touch it. When the live view is removed,
-the oldest waiting view still mounted takes over in the same update, with
-the screen as it was, its own callbacks and its focus; one removed first
-never does. So switching between two `show` branches with the same handle
+mounted while the first is shown, waits: it takes no room whatever its
+style (only its test id is kept), has no focus or input, and says nothing
+to assistive clients. The live view keeps its callbacks, output and focus,
+and removing a waiting view does not touch it. When the live view is
+removed, the oldest waiting view still mounted takes over in the same
+update, with its own size, the screen as it was and its own callbacks,
+and with the keyboard focus if the live view had it (a focus that moved
+to another control stays there); one removed first never does. So switching between two `show` branches with the same handle
 works whichever branch is mounted first, and a view rebuilt by a `Dyn`
 replaces the old one. A view still waiting once the update has settled
 (two views really shown at once) prints a warning once per handle, in any

@@ -526,6 +526,9 @@ pub(crate) struct GridCore {
     waiters: RefCell<VecDeque<(u64, crate::reactive::Signal<bool>)>>,
     /// Whether a view left waiting was warned about.
     refused: StdCell<bool>,
+    /// The live view had the focus when it went: the waiter taking over
+    /// takes it.
+    hand_focus: StdCell<bool>,
 }
 
 /// What a pump found.
@@ -566,6 +569,7 @@ impl GridCore {
             views: StdCell::new(0),
             waiters: RefCell::default(),
             refused: StdCell::new(false),
+            hand_focus: StdCell::new(false),
         });
         // Weakly: the handle is the core's own, so a strong observer would
         // keep the core, its history and its callbacks alive for ever. A
@@ -612,6 +616,10 @@ impl GridCore {
             return;
         }
         self.live.set(0);
+        // As the grid last heard from the backend: a focus that went to
+        // another control since is not handed on. Its node is disposed
+        // before its widget, so the widget has not lost it yet.
+        let focused = self.st.try_borrow().is_ok_and(|st| st.focused);
         loop {
             let next = self.waiters.borrow_mut().pop_front();
             let Some((next, take_over)) = next else {
@@ -619,11 +627,18 @@ impl GridCore {
             };
             // A waiter whose scope is gone is not mounted any more.
             self.live.set(next);
+            self.hand_focus.set(focused);
             if take_over.try_set(true).is_ok() {
                 return;
             }
             self.live.set(0);
+            self.hand_focus.set(false);
         }
+    }
+
+    /// Whether the view taking over takes the focus (once).
+    pub(crate) fn take_hand_focus(&self) -> bool {
+        self.hand_focus.replace(false)
     }
 
     /// A view still waits once its update settled: warn, once per handle,
@@ -1666,14 +1681,18 @@ impl WidgetOwner for GridCore {
 ///
 /// A handle is shown by one view at a time. A second
 /// [`CellGrid`](crate::view::CellGrid) of the same handle, mounted while
-/// the first is shown, waits: until it takes over it is an empty, inert
-/// space with the frame the app styled it with, no focus, no input and
-/// nothing for assistive clients. The live view keeps its callbacks, its
-/// output and its focus, and removing a waiting view does not touch it.
+/// the first is shown, waits: until it takes over it takes no room
+/// (whatever size, padding or margin the app gave it; only its test id is
+/// kept), has no focus and no input, and says nothing to assistive
+/// clients. The live view keeps its callbacks, its output and its focus,
+/// and removing a waiting view does not touch it.
 ///
 /// When the live view is removed, the oldest waiting view still mounted
-/// takes over in the same update: it shows the screen as it was, gets its
-/// own callbacks and focus, and is seen by assistive clients. A waiting
+/// takes over in the same update: it takes its own size, shows the screen
+/// as it was, gets its own callbacks and is seen by assistive clients. If
+/// the live view had the keyboard focus when it was removed (and nothing
+/// took it since), the view taking over takes it; a focus that moved to
+/// another control stays there. A waiting
 /// view removed first never takes over. So switching between two
 /// [`show`](crate::view::show) branches with the same handle hands the
 /// grid over whichever branch is mounted first, and a view rebuilt in

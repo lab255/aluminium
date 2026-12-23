@@ -347,10 +347,12 @@ impl From<CellGrid> for View {
 
 /// A view of a handle another view already shows. It waits, empty and
 /// inert: no grid widget, no focus, no input, nothing for assistive
-/// clients, keeping the style the app gave the grid and its test id. The
+/// clients, and no room whatever style the app gave it (only its test id
+/// is kept). The
 /// live view's callbacks, binding and state are not touched. When the live
 /// view goes, the oldest waiter still mounted takes over in the same
-/// update and builds the grid. One still waiting once its update settled
+/// update and builds the grid, with its own style, and with the focus if
+/// the live view had it. One still waiting once its update settled
 /// is warned about.
 fn waiting(grid: CellGrid, core: Rc<GridCore>, view: u64) -> View {
     let take_over = signal(false);
@@ -369,8 +371,8 @@ fn waiting(grid: CellGrid, core: Rc<GridCore>, view: u64) -> View {
     if crate::runtime::spawn_local(async move { later() }).is_err() {
         check();
     }
+    let weak = Rc::downgrade(&core);
     drop(core);
-    let style = grid.el.style.clone();
     let id = grid
         .el
         .props
@@ -383,13 +385,18 @@ fn waiting(grid: CellGrid, core: Rc<GridCore>, view: u64) -> View {
         node: ViewNode::Dyn(DynView {
             builder: Rc::new(move || {
                 if take_over.get() {
-                    if let Some(grid) = grid.borrow_mut().take() {
+                    if let Some(mut grid) = grid.borrow_mut().take() {
+                        // The focus the live view had, if nothing took it
+                        // since, comes with the grid.
+                        if weak.upgrade().is_some_and(|core| core.take_hand_focus()) {
+                            grid.el.interaction.autofocus = true;
+                        }
                         return crate::reactive::untrack(|| build(grid));
                     }
                 }
-                let mut column = Column::new();
+                // No room, whatever the app's style: only the test id.
+                let mut column = Column::new().hidden(true);
                 let target = column.el_mut();
-                target.style = style.clone();
                 target.props.extend(id.iter().cloned());
                 target.push_static_prop(Prop::AccessibilityHidden(true));
                 column.into()

@@ -2013,24 +2013,39 @@ struct Two {
     b: Inputs,
     show_a: Signal<bool>,
     show_b: Signal<bool>,
+    /// How often the default button below the grids fired.
+    pressed: Signal<u32>,
 }
 
 impl Two {
     fn new(show_a: bool, show_b: bool) -> Self {
+        Self::with(show_a, show_b, |grid| {
+            grid.size(GridSize::Fixed {
+                columns: 40,
+                rows: 4,
+            })
+        })
+    }
+
+    /// `make` finishes each grid.
+    fn with(
+        show_a: bool,
+        show_b: bool,
+        make: impl Fn(CellGrid) -> CellGrid + Clone + 'static,
+    ) -> Self {
+        let pressed = signal(0u32);
         let handle = CellGridHandle::new();
         let (a, b): (Inputs, Inputs) = (Rc::default(), Rc::default());
         let (show_a, show_b) = (signal(show_a), signal(show_b));
         let grid = {
             let handle = handle.clone();
             move |name: &'static str, inputs: Inputs| {
-                CellGrid::new(&handle)
-                    .label(name)
-                    .test_id(name)
-                    .size(GridSize::Fixed {
-                        columns: 40,
-                        rows: 4,
-                    })
-                    .on_input(move |i| inputs.borrow_mut().push(i))
+                make(
+                    CellGrid::new(&handle)
+                        .label(name)
+                        .test_id(name)
+                        .on_input(move |i| inputs.borrow_mut().push(i)),
+                )
             }
         };
         let ui = {
@@ -2049,6 +2064,11 @@ impl Two {
                                 move || show_b.get(),
                                 move || grid_b("b", b.clone()).into(),
                             ))
+                            .child(
+                                Button::new("OK")
+                                    .role(ButtonRole::Default)
+                                    .on_click(move || pressed.update(|p| *p += 1)),
+                            )
                             .into()
                     })
                     .size(640.0, 480.0),
@@ -2062,6 +2082,7 @@ impl Two {
             b,
             show_a,
             show_b,
+            pressed,
         };
         two.settle();
         two
@@ -2399,4 +2420,72 @@ fn a_waiter_removed_first_is_never_promoted() {
     two.show_b.set(true);
     two.settle();
     assert!(two.shows("b", "later"));
+}
+
+/// The live grid had the focus when it was removed and nothing else took
+/// it since: the view that takes over takes the focus in the same update,
+/// so Return reaches its program and not the default button (Astra r7).
+#[test]
+fn a_view_that_takes_over_takes_the_focus_the_live_one_had() {
+    let mut two = Two::new(true, true);
+    let a = two.live("a");
+    two.ui.focus(a);
+    two.settle();
+    two.show_a.set(false);
+    two.settle();
+    let b = two.live("b");
+    assert_eq!(two.ui.focused(), Some(b), "the focus moved with the grid");
+    two.ui.press_key(W, Key::Enter, Modifiers::NONE);
+    two.settle();
+    assert!(
+        two.b.borrow().contains(&CellInput::Key {
+            key: Key::Enter,
+            modifiers: Modifiers::NONE
+        }),
+        "Return went to b's program: {:?}",
+        two.b.borrow()
+    );
+    assert_eq!(two.pressed.get(), 0, "the default button did not fire");
+}
+
+/// When the focus went elsewhere before the live grid was removed, the
+/// view that takes over leaves it there (Astra r7).
+#[test]
+fn a_view_that_takes_over_leaves_focus_that_moved_elsewhere() {
+    let mut two = Two::new(true, true);
+    let a = two.live("a");
+    two.ui.focus(a);
+    two.settle();
+    let ok = two.ui.find_by_text("OK").expect("the button");
+    two.ui.focus(ok);
+    two.settle();
+    two.show_a.set(false);
+    two.settle();
+    let b = two.live("b");
+    assert_eq!(two.ui.focused(), Some(ok), "the focus stayed on the button");
+    assert_ne!(two.ui.focused(), Some(b));
+}
+
+/// A waiting view takes no room, whatever size the app gave it; when it
+/// takes over it gets that size (Astra r7).
+#[test]
+fn a_waiting_view_takes_no_room_until_it_takes_over() {
+    let button_y = |two: &Two| {
+        let ok = two.ui.find_by_text("OK").expect("the button");
+        two.ui.widget(ok).frame.y
+    };
+    let mut two = Two::with(true, false, |grid| grid.height(120.0));
+    let alone = button_y(&two);
+    two.show_b.set(true);
+    two.settle();
+    two.live("a");
+    assert_eq!(button_y(&two), alone, "the waiter moved the button");
+    two.show_a.set(false);
+    two.settle();
+    let b = two.live("b");
+    assert_eq!(
+        two.ui.widget(b).frame.height,
+        120.0,
+        "b takes its own height"
+    );
 }
