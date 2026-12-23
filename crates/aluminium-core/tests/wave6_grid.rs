@@ -2620,3 +2620,51 @@ fn a_takeover_leaves_the_focus_to_a_modal_opened_in_the_same_update() {
     assert_eq!(ui.focused(), Some(done), "the modal keeps the focus");
     assert!(!b.borrow().contains(&CellInput::Focus(true)));
 }
+
+/// A waiting view in a stacked grid takes no row, as a hidden cell takes
+/// none: the labels around it are one row spacing apart (Astra r8).
+#[test]
+fn a_waiting_view_takes_no_row_in_a_stacked_grid() {
+    use aluminium_core::components::layout::{Grid, GridCollapse, GridItem};
+    let handle = CellGridHandle::new();
+    let ui = {
+        let handle = handle.clone();
+        let mut ui = HeadlessUi::new(
+            App::new().window(
+                Window::new("t", move || {
+                    Column::new()
+                        .child(CellGrid::new(&handle).height(40.0).width(120.0))
+                        .child(
+                            Grid::new()
+                                .collapse(GridCollapse::Stack)
+                                .row_spacing(10.0)
+                                .row([
+                                    GridItem::new(Text::new("first label")),
+                                    GridItem::new(CellGrid::new(&handle).test_id("waiter")),
+                                ])
+                                .row([
+                                    GridItem::new(Text::new("second label")),
+                                    GridItem::new(Text::new("third label")),
+                                ]),
+                        )
+                        .into()
+                })
+                .size(120.0, 300.0),
+            ),
+        );
+        ui.flush();
+        ui
+    };
+    let frame = |text: &str| ui.widget(ui.find_by_text(text).expect(text)).frame;
+    let (first, second, third) = (
+        frame("first label"),
+        frame("second label"),
+        frame("third label"),
+    );
+    assert!(third.y > second.y, "stacked: {second:?} {third:?}");
+    assert_eq!(
+        second.y - (first.y + first.height),
+        10.0,
+        "{first:?} {second:?}"
+    );
+}

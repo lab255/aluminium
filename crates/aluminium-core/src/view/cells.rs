@@ -1,7 +1,7 @@
 //! [`CellGrid`]: a terminal's grid of character cells (`WAVE6.md` §6).
 
 use super::{Column, Element, ElementBuilder, ElementKind, IntoReactive, Menu, MenuItem, Reactive};
-use super::{DynView, ScopedView, Scroll, Text, View, ViewNode};
+use super::{DynView, ScopedControl, ScopedView, Scroll, Text, View, ViewNode};
 use crate::cells::grid::{cell_style, Config, GridCore};
 use crate::cells::options::*;
 use crate::cells::{CellGridHandle, CopyKey, TabKey};
@@ -326,6 +326,7 @@ impl From<CellGrid> for View {
     /// A handle has one live view: one mounted while another is shown
     /// [waits](CellGridHandle#one-live-view) for it to go.
     fn from(grid: CellGrid) -> View {
+        let width = grid.el.style.width;
         View {
             node: ViewNode::Scoped(ScopedView {
                 build: Box::new(move || {
@@ -339,7 +340,11 @@ impl From<CellGrid> for View {
                     waiting(grid, core, view)
                 }),
                 scope: None,
-                control: None,
+                // Declared as a control, so a container's style edit (a
+                // grid cell, a stacked row) reaches what it builds: the
+                // grid, or a waiting view's hidden placeholder, which
+                // then takes no slot at all.
+                control: Some((ScopedControl::Kind(ElementKind::CellGrid), width)),
             }),
         }
     }
