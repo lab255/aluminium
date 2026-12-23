@@ -13,20 +13,7 @@ all-features = true
 [advisories]
 version = 2
 yanked = "warn"
-ignore = [
-    # serde_json 1.0.151, reached only through oxc (aluminium-js and alu,
-    # WS-8). Fixed in 1.0.157; WS-8 updates its lockfile scope. These were
-    # the findings when this check became blocking (December 2026).
-    { id = "RUSTSEC-2026-0649", reason = "serde_json via oxc; WS-8 to update to >=1.0.157" },
-    { id = "RUSTSEC-2026-0650", reason = "serde_json via oxc; WS-8 to update to >=1.0.157" },
-    { id = "RUSTSEC-2026-0659", reason = "serde_json via oxc; WS-8 to update to >=1.0.156" },
-    # rquickjs-sys 0.12.2 (aluminium-js, WS-8) vendors a quickjs-ng snapshot
-    # that predates upstream memory-safety fixes of 2026-11-15. The engine
-    # runs only the app developer's own bundled code, not untrusted input.
-    # Way out: bump rquickjs to >=0.15 (queued as its own wave-6 phase), then
-    # remove this entry. Triaged by the wave-6 coordinator, 2026-12-22.
-    { id = "RUSTSEC-2026-0709", reason = "rquickjs-sys vendored quickjs-ng; WS-8 to bump rquickjs to >=0.15" },
-]
+ignore = []
 
 [licenses]
 version = 2
