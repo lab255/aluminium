@@ -369,6 +369,60 @@ impl FocusHandle {
         drop(self.take_carried());
     }
 
+    /// Where the focus stands, for a cell grid handing its focus to
+    /// another view of the same grid (W6-D): the bound widget, its window
+    /// and how many focus requests the core has sent. `None` when unbound,
+    /// or the core is busy.
+    pub(crate) fn focus_mark(&self) -> Option<FocusMark> {
+        let target = self.slot.target.borrow();
+        let (widget, core) = target.as_ref()?;
+        let strong = core.upgrade()?;
+        let inner = strong.try_borrow().ok()?;
+        Some(FocusMark {
+            widget: *widget,
+            window: inner.window_of_widget(*widget)?,
+            sent: inner.tree.focus_sent,
+            core: core.clone(),
+        })
+    }
+
+    /// Focus the bound widget if, since `mark`, nothing else asked for or
+    /// took the focus: the widget is in `mark`'s window of the same core,
+    /// the core sent no focus request, and the focus is on nothing (or
+    /// still on the widget `mark` was taken from, now gone). Never moves
+    /// the focus to another window. Whether it asked.
+    pub(crate) fn focus_after(&self, mark: &FocusMark) -> bool {
+        let Some((widget, core)) = self.slot.target.borrow().clone() else {
+            return false;
+        };
+        let Some(strong) = core.upgrade() else {
+            return false;
+        };
+        let Some(marked) = mark.core.upgrade() else {
+            return false;
+        };
+        if !Rc::ptr_eq(&strong, &marked) {
+            return false;
+        }
+        let free = {
+            let Ok(inner) = strong.try_borrow() else {
+                return false;
+            };
+            let unfocused = match inner.tree.focused {
+                None => true,
+                Some(f) => f == mark.widget || inner.window_of_widget(f).is_none(),
+            };
+            inner.tree.focus_sent == mark.sent
+                && inner.tree.pending_focus.is_empty()
+                && unfocused
+                && inner.window_of_widget(widget) == Some(mark.window)
+        };
+        if free {
+            request_focus(&strong, widget);
+        }
+        free
+    }
+
     /// Tell `observer` when the handle's widget mounts and goes.
     pub(crate) fn set_observer(&self, observer: Rc<dyn MountObserver>) {
         *self.slot.observer.borrow_mut() = Some(observer);
@@ -381,6 +435,14 @@ impl FocusHandle {
     fn same(&self, other: &FocusHandle) -> bool {
         Rc::ptr_eq(&self.slot, &other.slot)
     }
+}
+
+/// See [`FocusHandle::focus_mark`].
+pub(crate) struct FocusMark {
+    widget: WidgetId,
+    window: crate::protocol::WindowId,
+    sent: u64,
+    core: Weak<RefCell<CoreInner>>,
 }
 
 /// Queue a `Focus` mutation for the end of the current batch.

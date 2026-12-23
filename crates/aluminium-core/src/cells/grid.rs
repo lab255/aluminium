@@ -526,9 +526,10 @@ pub(crate) struct GridCore {
     waiters: RefCell<VecDeque<(u64, crate::reactive::Signal<bool>)>>,
     /// Whether a view left waiting was warned about.
     refused: StdCell<bool>,
-    /// The live view had the focus when it went: the waiter taking over
-    /// takes it.
-    hand_focus: StdCell<bool>,
+    /// The live view had the focus when it went, and where: the waiter
+    /// taking over takes it once its update has settled, if it is in that
+    /// window and nothing else took the focus meanwhile.
+    hand_focus: RefCell<Option<crate::runtime::FocusMark>>,
 }
 
 /// What a pump found.
@@ -569,7 +570,7 @@ impl GridCore {
             views: StdCell::new(0),
             waiters: RefCell::default(),
             refused: StdCell::new(false),
-            hand_focus: StdCell::new(false),
+            hand_focus: RefCell::default(),
         });
         // Weakly: the handle is the core's own, so a strong observer would
         // keep the core, its history and its callbacks alive for ever. A
@@ -620,6 +621,7 @@ impl GridCore {
         // another control since is not handed on. Its node is disposed
         // before its widget, so the widget has not lost it yet.
         let focused = self.st.try_borrow().is_ok_and(|st| st.focused);
+        let mut mark = focused.then(|| self.focus.focus_mark()).flatten();
         loop {
             let next = self.waiters.borrow_mut().pop_front();
             let Some((next, take_over)) = next else {
@@ -627,18 +629,20 @@ impl GridCore {
             };
             // A waiter whose scope is gone is not mounted any more.
             self.live.set(next);
-            self.hand_focus.set(focused);
+            // Set first: the write may build the waiter's view at once.
+            *self.hand_focus.borrow_mut() = mark.take();
             if take_over.try_set(true).is_ok() {
                 return;
             }
+            mark = self.hand_focus.borrow_mut().take();
             self.live.set(0);
-            self.hand_focus.set(false);
         }
     }
 
-    /// Whether the view taking over takes the focus (once).
-    pub(crate) fn take_hand_focus(&self) -> bool {
-        self.hand_focus.replace(false)
+    /// Where the focus was when the live view went, for the view taking
+    /// over (once).
+    pub(crate) fn take_hand_focus(&self) -> Option<crate::runtime::FocusMark> {
+        self.hand_focus.borrow_mut().take()
     }
 
     /// A view still waits once its update settled: warn, once per handle,

@@ -2489,3 +2489,134 @@ fn a_waiting_view_takes_no_room_until_it_takes_over() {
         "b takes its own height"
     );
 }
+
+/// The live grid has the focus in window 1 and a view of it waits in
+/// window 2: when the live one goes, the focus does not follow it into the
+/// other window. Window 1 stays the key window and the waiter hears no
+/// `Focus(true)` (Astra r8).
+#[test]
+fn a_takeover_never_moves_the_focus_to_another_window() {
+    let handle = CellGridHandle::new();
+    let (a, b): (Inputs, Inputs) = (Rc::default(), Rc::default());
+    let show_a = signal(true);
+    let grid = {
+        let handle = handle.clone();
+        move |name: &'static str, inputs: Inputs| -> View {
+            CellGrid::new(&handle)
+                .label(name)
+                .test_id(name)
+                .on_input(move |i| inputs.borrow_mut().push(i))
+                .into()
+        }
+    };
+    let (grid_a, grid_b, a2, b2) = (grid.clone(), grid, a.clone(), b.clone());
+    let mut ui = HeadlessUi::new(
+        App::new()
+            .window(Window::new("one", move || {
+                let (grid_a, a2) = (grid_a.clone(), a2.clone());
+                show(move || show_a.get(), move || grid_a("a", a2.clone()))
+            }))
+            .window(Window::new("two", move || grid_b("b", b2.clone()))),
+    );
+    let settle = |ui: &mut HeadlessUi| {
+        ui.flush();
+        for _ in 0..4 {
+            ui.advance_timers(16);
+        }
+        ui.flush();
+    };
+    settle(&mut ui);
+    let live = ui.only(WidgetKind::CellGrid);
+    assert_eq!(ui.find_by_test_id("a"), Some(live));
+    ui.focus(live);
+    settle(&mut ui);
+    let one = ui.key_window().expect("a key window");
+    show_a.set(false);
+    settle(&mut ui);
+    let b_id = ui.only(WidgetKind::CellGrid);
+    assert_eq!(ui.find_by_test_id("b"), Some(b_id), "b took over");
+    assert_ne!(ui.focused(), Some(b_id), "the focus stayed out of window 2");
+    assert_eq!(
+        ui.key_window(),
+        Some(one),
+        "the key window is still window 1"
+    );
+    assert!(
+        !b.borrow().contains(&CellInput::Focus(true)),
+        "b heard no Focus(true): {:?}",
+        b.borrow()
+    );
+}
+
+/// The live grid's Return opens a modal overlay whose button asks for the
+/// focus, and removes the grid in the same update: the view taking over
+/// leaves the focus to the modal (Astra r8).
+#[test]
+fn a_takeover_leaves_the_focus_to_a_modal_opened_in_the_same_update() {
+    let handle = CellGridHandle::new();
+    let b: Inputs = Rc::default();
+    let show_a = signal(true);
+    let mut ui = {
+        let (handle, b) = (handle.clone(), b.clone());
+        HeadlessUi::new(
+            App::new().window(
+                Window::new("t", move || {
+                    let (h1, h2, b) = (handle.clone(), handle.clone(), b.clone());
+                    Column::new()
+                        .child(show(
+                            move || show_a.get(),
+                            move || {
+                                CellGrid::new(&h1)
+                                    .test_id("a")
+                                    .on_input(move |i| {
+                                        if let CellInput::Key {
+                                            key: Key::Enter, ..
+                                        } = i
+                                        {
+                                            show_modal_overlay(OverlayPlacement::Center, || {
+                                                Button::new("Done").autofocus().into()
+                                            });
+                                            show_a.set(false);
+                                        }
+                                    })
+                                    .size(GridSize::Fixed {
+                                        columns: 20,
+                                        rows: 3,
+                                    })
+                                    .into()
+                            },
+                        ))
+                        .child(
+                            CellGrid::new(&h2)
+                                .test_id("b")
+                                .on_input(move |i| b.borrow_mut().push(i))
+                                .size(GridSize::Fixed {
+                                    columns: 20,
+                                    rows: 3,
+                                }),
+                        )
+                        .into()
+                })
+                .size(640.0, 480.0),
+            ),
+        )
+    };
+    let settle = |ui: &mut HeadlessUi| {
+        ui.flush();
+        for _ in 0..4 {
+            ui.advance_timers(16);
+        }
+        ui.flush();
+    };
+    settle(&mut ui);
+    let a = ui.only(WidgetKind::CellGrid);
+    ui.focus(a);
+    settle(&mut ui);
+    ui.press_key(W, Key::Enter, Modifiers::NONE);
+    settle(&mut ui);
+    let done = ui.find_by_text("Done").expect("the modal's button");
+    let b_id = ui.only(WidgetKind::CellGrid);
+    assert_eq!(ui.find_by_test_id("b"), Some(b_id), "b took over");
+    assert_eq!(ui.focused(), Some(done), "the modal keeps the focus");
+    assert!(!b.borrow().contains(&CellInput::Focus(true)));
+}

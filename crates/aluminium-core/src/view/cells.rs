@@ -385,11 +385,18 @@ fn waiting(grid: CellGrid, core: Rc<GridCore>, view: u64) -> View {
         node: ViewNode::Dyn(DynView {
             builder: Rc::new(move || {
                 if take_over.get() {
-                    if let Some(mut grid) = grid.borrow_mut().take() {
-                        // The focus the live view had, if nothing took it
-                        // since, comes with the grid.
-                        if weak.upgrade().is_some_and(|core| core.take_hand_focus()) {
-                            grid.el.interaction.autofocus = true;
+                    if let Some(grid) = grid.borrow_mut().take() {
+                        // The focus the live view had comes with the grid
+                        // once the update has settled, if it is in the
+                        // same window and nothing (a modal, a focus call)
+                        // took the focus meanwhile.
+                        if let Some(mark) = weak.upgrade().and_then(|c| c.take_hand_focus()) {
+                            let weak = weak.clone();
+                            let _ = crate::runtime::spawn_local(async move {
+                                if let Some(core) = weak.upgrade() {
+                                    core.focus.focus_after(&mark);
+                                }
+                            });
                         }
                         return crate::reactive::untrack(|| build(grid));
                     }

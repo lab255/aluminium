@@ -239,6 +239,9 @@ pub(crate) struct Tree {
     pub pending_focus: Vec<WidgetId>,
     /// The widget with keyboard focus, as last reported by the backend.
     pub focused: Option<WidgetId>,
+    /// How many `Focus` mutations the tree has sent: a cell grid handing
+    /// its focus on checks that no other request went out meanwhile.
+    pub focus_sent: u64,
     /// Composite nodes attached to a window since the runtime last looked
     /// (it expands them).
     pub attached_composites: Vec<NodeId>,
@@ -582,6 +585,7 @@ impl Tree {
             layout_memo: slotmap::SecondaryMap::new(),
             pending_focus: Vec::new(),
             focused: None,
+            focus_sent: 0,
             attached_composites: Vec::new(),
             fonts_seen: crate::fonts::generation(),
         }
@@ -1932,6 +1936,11 @@ impl Tree {
                 self.mutations.push(Mutation::Focus { id });
             }
         }
+        self.focus_sent += self
+            .mutations
+            .iter()
+            .filter(|m| matches!(m, Mutation::Focus { .. }))
+            .count() as u64;
         self.pending_creates.clear();
         let caps = self.capabilities;
         let never_activated = self.never_activated;

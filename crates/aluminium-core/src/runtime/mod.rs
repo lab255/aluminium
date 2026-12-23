@@ -351,7 +351,7 @@ mod windows;
 
 pub use events::{OwnerReply, WidgetOwner};
 pub use focus::FocusHandle;
-pub(crate) use focus::{MountObserver, WeakFocusHandle};
+pub(crate) use focus::{FocusMark, MountObserver, WeakFocusHandle};
 pub use panic::PanicPolicy;
 pub use windows::{
     on_close_requested, open_window, quit, quit_on_last_window_closed, request_quit,
