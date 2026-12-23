@@ -79,12 +79,20 @@ pub const TESTS: &[(&str, fn())] = &[
         clusters_stay_in_their_cells_and_move_nothing_after_them,
     ),
     (
+        "cell_grid::a_grid_keeps_every_column_with_legacy_scroll_bars",
+        a_grid_keeps_every_column_with_legacy_scroll_bars,
+    ),
+    (
         "cell_grid::a_wide_emoji_stays_in_its_cells_at_every_size",
         a_wide_emoji_stays_in_its_cells_at_every_size,
     ),
     (
         "cell_grid::a11y_of_a_full_history_answers_quickly_while_a_writer_holds_the_lock",
         a11y_of_a_full_history_answers_quickly_while_a_writer_holds_the_lock,
+    ),
+    (
+        "cell_grid::a11y_a_soft_wrap_has_no_line_break_anywhere_in_the_text",
+        a11y_a_soft_wrap_has_no_line_break_anywhere_in_the_text,
     ),
     (
         "cell_grid::a11y_frames_cover_their_range_and_selected_text_is_the_copy",
@@ -911,6 +919,134 @@ fn a11y_of_a_full_history_answers_quickly_while_a_writer_holds_the_lock() {
     }
 }
 
+/// Appliance's repro (#141): an 84-column grid, `printf '%0100d\n' 7`
+/// wrapped by the program after 84 characters, both rows selected by a
+/// drag. The accessibility text has no `\n` at the soft wrap anywhere: the
+/// selected text is the 100 characters, as Copy gives them, and is the
+/// string for the selected range, whose length is 100; the value and the
+/// number of characters agree; every offset's line contains it; the bounds
+/// of the selection cover both rows.
+fn a11y_a_soft_wrap_has_no_line_break_anywhere_in_the_text() {
+    let handle = CellGridHandle::new();
+    let grid = handle.clone();
+    let mut driver = driver(
+        App::new().window(
+            Window::new("Wrap", move || {
+                Column::new()
+                    .padding(8.0)
+                    .child(
+                        CellGrid::new(&grid)
+                            .label("wrap")
+                            .test_id("wrap")
+                            .size(GridSize::Fixed {
+                                columns: 84,
+                                rows: 4,
+                            })
+                            .on_input(|_| {}),
+                    )
+                    .into()
+            })
+            .size(800.0, 160.0),
+        ),
+    );
+    let id = only(&driver, WidgetKind::CellGrid);
+    let number = format!("{:0100}", 7);
+    handle.update(|f| {
+        f.put(0, 0, &number[..84], CellStyle::new()).wrapped(true);
+        f.put(1, 0, &number[84..], CellStyle::new());
+        f.put(2, 0, "$", CellStyle::new());
+        f.cursor(Some(CellCursor::new(2, 2)));
+    });
+    driver.run_for(SETTLE);
+    make_key(&mut driver, WindowId(1));
+    // Drag from the first cell to past the end of the second row.
+    let frame = driver.snapshot(id).unwrap().frame;
+    let (w, h) = driver.cells_cell_size(id).unwrap();
+    let (w, h) = (w as f32, h as f32);
+    let window = WindowId(1);
+    driver
+        .pointer_down(
+            window,
+            frame.x + w / 4.0,
+            frame.y + h / 2.0,
+            PointerButton::Primary,
+        )
+        .unwrap();
+    driver
+        .pointer_move(window, frame.x + 30.0 * w, frame.y + 1.5 * h)
+        .unwrap();
+    driver
+        .pointer_up(
+            window,
+            frame.x + 30.0 * w,
+            frame.y + 1.5 * h,
+            PointerButton::Primary,
+        )
+        .unwrap();
+    driver.run_for(SETTLE);
+    let copied = handle.selected_text().expect("a selection");
+    assert_eq!(copied, number, "what Copy gives");
+
+    let view = driver.input_view(id).expect("the grid's view");
+    let selected: Option<Retained<NSString>> =
+        unsafe { msg_send![&*view, accessibilitySelectedText] };
+    let selected = selected.map(|s| s.to_string()).unwrap_or_default();
+    assert_eq!(selected, number, "the selected text is the copy");
+    let range: NSRange = unsafe { msg_send![&*view, accessibilitySelectedTextRange] };
+    assert_eq!(range.length, 100, "the selected range");
+    let string: Option<Retained<NSString>> =
+        unsafe { msg_send![&*view, accessibilityStringForRange: range] };
+    assert_eq!(
+        string.map(|s| s.to_string()).as_deref(),
+        Some(selected.as_str()),
+        "the string for the selected range is the selected text"
+    );
+    // The value: the two rows joined, the prompt's line, and the empty
+    // fourth row.
+    let value: Option<Retained<AnyObject>> = unsafe { msg_send![&*view, accessibilityValue] };
+    let value = value
+        .and_then(|v| v.downcast::<NSString>().ok())
+        .map(|s| s.to_string())
+        .unwrap_or_default();
+    assert_eq!(value, format!("{number}\n$\n"), "the value");
+    let count: isize = unsafe { msg_send![&*view, accessibilityNumberOfCharacters] };
+    assert_eq!(
+        count as usize,
+        value.encode_utf16().count(),
+        "the number of characters"
+    );
+    let visible: NSRange = unsafe { msg_send![&*view, accessibilityVisibleCharacterRange] };
+    assert_eq!(
+        (visible.location, visible.length),
+        (0, 103),
+        "the visible range"
+    );
+    // Rows are lines: the wrapped row is 0..84, the rest of the number
+    // 84..100, and every offset's line holds it.
+    let line_range =
+        |line: isize| -> NSRange { unsafe { msg_send![&*view, accessibilityRangeForLine: line] } };
+    assert_eq!((line_range(0).location, line_range(0).length), (0, 84));
+    assert_eq!((line_range(1).location, line_range(1).length), (84, 16));
+    assert_eq!((line_range(2).location, line_range(2).length), (101, 1));
+    assert_eq!((line_range(3).location, line_range(3).length), (103, 0));
+    for offset in 0..value.encode_utf16().count() {
+        let line: isize = unsafe { msg_send![&*view, accessibilityLineForIndex: offset as isize] };
+        let r = line_range(line);
+        assert!(
+            r.location <= offset && offset <= r.location + r.length,
+            "offset {offset} is on line {line}, {r:?}"
+        );
+    }
+    // The selection's bounds: both rows, the whole first and part of the
+    // second, so full width and two rows high.
+    let bounds: NSRect = unsafe { msg_send![&*view, accessibilityFrameForRange: range] };
+    assert!(
+        (bounds.size.height - 2.0 * f64::from(h)).abs() < 0.01
+            && (bounds.size.width - 84.0 * f64::from(w)).abs() < 0.01,
+        "the selection's bounds: {bounds:?}"
+    );
+}
+
 /// `accessibilityFrameForRange:` covers the range's cells (three
 /// characters are three cells, a wide one two, two lines two rows), and the
 /// selected text of a selection across a wrapped line is what Copy gives:
@@ -969,6 +1105,14 @@ fn a11y_frames_cover_their_range_and_selected_text_is_the_copy() {
         selected.map(|s| s.to_string()).as_deref(),
         Some(copied.as_str()),
         "the selected text is the copy"
+    );
+    let selected_range: NSRange = unsafe { msg_send![&*view, accessibilitySelectedTextRange] };
+    let string: Option<Retained<NSString>> =
+        unsafe { msg_send![&*view, accessibilityStringForRange: selected_range] };
+    assert_eq!(
+        string.map(|s| s.to_string()).as_deref(),
+        Some(copied.as_str()),
+        "the string for the selected range is the selected text"
     );
 }
 
@@ -1122,6 +1266,12 @@ fn clusters_stay_in_their_cells_and_move_nothing_after_them() {
         f.cursor(None);
     });
     let view = driver.input_view(id).expect("the grid's view");
+    // As CI's runner has them (no trackpad): legacy scroll bars, which
+    // must not take columns away (see
+    // `a_grid_keeps_every_column_with_legacy_scroll_bars`).
+    view.enclosingScrollView()
+        .unwrap()
+        .setScrollerStyle(objc2_app_kit::NSScrollerStyle::Legacy);
     let mut failures = Vec::new();
     for scale in [1.0, 2.0] {
         driver.simulate_scale(WindowId(1), scale as f32).unwrap();
@@ -1141,6 +1291,10 @@ fn clusters_stay_in_their_cells_and_move_nothing_after_them() {
         let ink = |row: u16, from: u16, to: u16| -> Vec<bool> {
             let (y0, y1) = (px(f64::from(row) * cell_h), px(f64::from(row + 1) * cell_h));
             let (x0, x1) = (px(f64::from(from) * cell_w), px(f64::from(to) * cell_w));
+            assert!(
+                x1 <= w && y1 <= h,
+                "{scale}×: cells {from}..{to} of row {row} are outside the drawn grid ({w} × {h} px)"
+            );
             (y0..y1)
                 .flat_map(|y| (x0..x1).map(move |x| (x, y)))
                 .map(|(x, y)| distance(pixel(&rep, x, y), background) > 0.2)
@@ -1186,6 +1340,41 @@ fn clusters_stay_in_their_cells_and_move_nothing_after_them() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     println!("clusters: each in its cells, nothing after them moved");
+}
+
+/// With "Show scroll bars: Always" (or no trackpad, as on CI's runner)
+/// AppKit gives a scroll view legacy scroll bars, which take their width
+/// from the content. The core sizes a fixed grid, and counts a fitting
+/// grid's columns, from the widget's frame, so that would hide the last
+/// columns: the grid keeps an overlay scroll bar, and all 40 columns of a
+/// 40-column grid stay in view. AppKit sets the style again when the
+/// setting changes, as this does.
+fn a_grid_keeps_every_column_with_legacy_scroll_bars() {
+    let sender = Rc::new(RefCell::new(None));
+    let handle = Rc::new(RefCell::new(None));
+    let mut driver = driver(writer_app(10, sender, handle.clone()));
+    let id = only(&driver, WidgetKind::CellGrid);
+    let handle = handle.borrow().clone().expect("the grid's handle");
+    let mut line = 0;
+    handle.update(|f| write_lines(f, &mut line, 50));
+    let view = driver.input_view(id).expect("the grid's view");
+    let scroll = view.enclosingScrollView().expect("the grid's scroll view");
+    scroll.setScrollerStyle(objc2_app_kit::NSScrollerStyle::Legacy);
+    scroll.tile();
+    driver.run_for(SETTLE);
+    let (w, _) = driver.cells_cell_size(id).unwrap();
+    let columns = 40.0 * w;
+    assert_eq!(
+        scroll.scrollerStyle(),
+        objc2_app_kit::NSScrollerStyle::Overlay,
+        "the grid's scroll bar overlays"
+    );
+    let clip = scroll.contentView().bounds().size.width;
+    let shown = view.visibleRect().size.width;
+    assert!(
+        clip >= columns - 0.01 && shown >= columns - 0.01,
+        "40 columns are {columns} pt; the clip view is {clip} pt and {shown} pt of the grid shows"
+    );
 }
 
 /// A single-scalar emoji (Appliance saw 🎉 overlap the `b` after it) at

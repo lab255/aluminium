@@ -124,7 +124,9 @@ pub(super) fn create_cell_grid(
     shared: Weak<Shared>,
     id: WidgetId,
 ) -> NativeWidget {
-    let scroll = NSScrollView::new(mtm);
+    let scroll: Retained<NSScrollView> = CellScroll::new(mtm).into_super();
+    // Overlay scroll bars take no room from the cells (see `CellScroll`).
+    scroll.setScrollerStyle(objc2_app_kit::NSScrollerStyle::Overlay);
     let clip = CellClip::new(mtm);
     scroll.setContentView(&clip);
     let document = FlippedView::new(mtm);
@@ -257,6 +259,46 @@ impl CellGrid {
             self.scroll.reflectScrolledClipView(&clip);
             view.st().scrolling_by_code = false;
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The scroll view
+
+define_class!(
+    // SAFETY: NSScrollView has no subclassing requirements; no ivars and
+    // no `Drop` impl.
+    #[unsafe(super(NSScrollView, NSView, NSResponder, objc2_foundation::NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "AluminiumCellScroll"]
+    pub(super) struct CellScroll;
+
+    // SAFETY: `NSObjectProtocol` has no safety requirements.
+    unsafe impl NSObjectProtocol for CellScroll {}
+
+    impl CellScroll {
+        // The scroll bar overlays the cells whatever the system's "Show
+        // scroll bars" setting: a legacy scroll bar would take its width
+        // from the clip view, and the core sizes the grid (and counts a
+        // fitting grid's columns) from the widget's frame, so the last
+        // columns would be hidden under it. AppKit sets the style again
+        // when the setting changes; this keeps it overlay.
+        // SAFETY: overrides NSScrollView's setter with the same signature.
+        #[unsafe(method(setScrollerStyle:))]
+        fn set_scroller_style(&self, _style: objc2_app_kit::NSScrollerStyle) {
+            // SAFETY: the superclass's setter, with a valid style.
+            let _: () = unsafe {
+                msg_send![super(self), setScrollerStyle: objc2_app_kit::NSScrollerStyle::Overlay]
+            };
+        }
+    }
+);
+
+impl CellScroll {
+    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(());
+        // SAFETY: NSView's designated initializer on an allocated instance.
+        unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO] }
     }
 }
 
@@ -2279,13 +2321,18 @@ fn chars_to_utf16(text: &str, chars: usize) -> usize {
 // The accessibility text (§6.8)
 
 /// The published text with its offsets in UTF-16 units, as AppKit counts
-/// them. The text is every line the core keeps, history included, joined
-/// with `\n`, and it is also the value; the visible character range is
-/// the lines in view.
+/// them. The text is every line the core keeps, history included, each
+/// followed by `\n` unless the program wrapped it onto the next (a soft
+/// wrap joins, as Copy does); it is also the value, and the visible
+/// character range is the lines in view. Offsets, ranges, lines and
+/// bounds all count in this one text. An accessibility "line" is a row.
 pub(super) struct A11yText {
     text: std::sync::Arc<aluminium_core::cells::CellText>,
     /// The line number of each line, and where it starts in UTF-16 units.
     starts: Vec<(u64, usize)>,
+    /// Whether a `\n` follows each line: not after a wrapped one, nor
+    /// after the last.
+    breaks: Vec<bool>,
     length_utf16: usize,
     /// The whole text, made when first asked for.
     whole: std::cell::OnceCell<String>,
@@ -2294,23 +2341,39 @@ pub(super) struct A11yText {
 impl A11yText {
     fn new(text: std::sync::Arc<aluminium_core::cells::CellText>) -> Self {
         let mut starts = Vec::new();
+        let mut breaks = Vec::new();
         let mut at = 0;
-        for (n, line) in text.lines() {
-            starts.push((n, at));
-            at += utf16_len(&line.text) + 1;
+        {
+            let mut lines = text.lines().peekable();
+            while let Some((n, line)) = lines.next() {
+                starts.push((n, at));
+                at += utf16_len(&line.text);
+                let newline = !line.wrapped && lines.peek().is_some();
+                at += usize::from(newline);
+                breaks.push(newline);
+            }
         }
-        let length_utf16 = at.saturating_sub(1);
         Self {
             text,
             starts,
-            length_utf16,
+            breaks,
+            length_utf16: at,
             whole: std::cell::OnceCell::new(),
         }
     }
 
-    /// The lines joined with `\n`.
+    /// The whole text: the lines, each followed by its `\n` if it has one.
     fn whole(&self) -> &String {
-        self.whole.get_or_init(|| self.text.text())
+        self.whole.get_or_init(|| {
+            let mut out = String::with_capacity(self.length_utf16);
+            for (&(n, _), &newline) in self.starts.iter().zip(&self.breaks) {
+                out.push_str(self.text.line(n).unwrap_or(""));
+                if newline {
+                    out.push('\n');
+                }
+            }
+            out
+        })
     }
 
     /// The index of the line holding UTF-16 offset `offset`.
@@ -2332,17 +2395,13 @@ impl A11yText {
         NSRange::new(start, len)
     }
 
-    fn string_for(&self, range: NSRange) -> String {
-        self.string_joined(range, false)
-    }
-
-    /// The selected text as copying gives it (`Selection::copy_text`): a
-    /// wrapped line joins the next, with no `\n` between them.
+    /// The selected text: the string for the selected range, which is
+    /// what copying gives (a wrapped line joins the next).
     fn selected_string(&self) -> String {
-        self.string_joined(self.selected_range(), true)
+        self.string_for(self.selected_range())
     }
 
-    fn string_joined(&self, range: NSRange, join_wrapped: bool) -> String {
+    fn string_for(&self, range: NSRange) -> String {
         let end = (range.location.saturating_add(range.length)).min(self.length_utf16);
         let start = range.location.min(end);
         let mut out: Vec<u16> = Vec::new();
@@ -2352,15 +2411,14 @@ impl A11yText {
                 break;
             }
             let units: Vec<u16> = self.text.line(n).unwrap_or("").encode_utf16().collect();
-            let wrapped = join_wrapped && self.text.text_line(n).is_some_and(|l| l.wrapped);
-            // The line and its `\n`.
-            for (j, unit) in units.iter().chain(std::iter::once(&10u16)).enumerate() {
+            let newline = self.breaks[i].then_some(&10u16);
+            // The line and its `\n`, if it has one.
+            for (j, unit) in units.iter().chain(newline).enumerate() {
                 let at = line_start + j;
-                if at >= start && at < end && !(wrapped && j == units.len()) {
+                if at >= start && at < end {
                     out.push(*unit);
                 }
             }
-            let _ = i;
         }
         String::from_utf16_lossy(&out)
     }
@@ -2407,10 +2465,15 @@ impl A11yText {
         }
     }
 
+    /// From the top line in view to the end of the last: as many lines as
+    /// the screen has.
     fn visible_range(&self) -> NSRange {
         let top = self.text.view_line();
+        let rows = self.text.end_line() - self.text.screen_line();
+        let bottom = (top + rows).min(self.text.end_line()).saturating_sub(1);
         let start = self.offset_of(TextPoint::new(top, 0));
-        NSRange::new(start, utf16_len(&self.text.visible_text()))
+        let end = self.offset_of(TextPoint::new(bottom, u32::MAX));
+        NSRange::new(start, end.saturating_sub(start))
     }
 }
 

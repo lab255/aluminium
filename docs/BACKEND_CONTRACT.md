@@ -2954,7 +2954,9 @@ program gave it (`GridFrame::put_cluster`) or `put`'s. The text matrix is
 set back after each line (it is not part of the graphics state, and a
 line's text position would move every glyph drawn after it). The
 accessible value is the whole text, as the number of characters and the
-ranges count it; the visible character range is the part on screen. The cursor blinks at
+ranges count it, with no `\n` after a line the program wrapped (as Copy
+joins it); the visible character range is the part on screen, and an
+accessibility line is a row. The cursor blinks at
 `NSTextInsertionPointBlinkPeriodOn` (0.5 s by default) while the grid has
 the focus, is an outline without it, and is steady in captures.
 
