@@ -154,8 +154,11 @@ pub enum ListSizing {
     /// As tall as its rows, without scrolling: a short list in a page or a
     /// sidebar section, which an enclosing scroll view scrolls.
     FitContent,
-    /// As tall as its rows up to this many rows (at the row height), then
-    /// scroll.
+    /// As tall as its first this-many rows, then scroll. Each row counts
+    /// at its own height: a row with a subtitle or more title lines is
+    /// taller than the platform's row height. A list with fewer rows is as
+    /// tall as they are (an empty one keeps room for one row), and a change
+    /// to one of the first rows resizes the list.
     MaxVisibleRows(u16),
 }
 
@@ -1650,6 +1653,68 @@ fn mount<T: 'static, K: Eq + Hash + Clone + 'static>(
     mount_composed(parts, options, items, key, row)
 }
 
+/// The height a `ListSizing::MaxVisibleRows(rows)` list is at most: its
+/// first `rows` rows as tall as each is (a row with a subtitle or more
+/// lines is taller than the platform's row height), the gaps between them
+/// and the inset at each end. A list with fewer rows is as tall as they
+/// are; an empty one keeps room for one row, where its empty state shows.
+/// Tracked: an item, the theme or the store changing it recomputes.
+///
+/// A row's height is the one a native list gives the backend for it
+/// ([`table::RowMetrics::height_of`]), which a composed row is laid out
+/// at too; only the first `rows` items are read into rows, each in a
+/// scope that is thrown away (an accessory in it is never mounted).
+fn max_visible_height<T: 'static>(
+    rows: u16,
+    items: Rc<dyn Fn() -> Vec<T>>,
+    store: Option<RowStore<T>>,
+    row: RowFn<T>,
+    metrics: Rc<dyn Fn() -> table::RowMetrics>,
+    spacing: impl Fn() -> (f32, f32) + 'static,
+) -> Memo<f32> {
+    memo(move || {
+        let m = metrics();
+        let (between, inset) = spacing();
+        let n = usize::from(rows.max(1));
+        let height = |item: &T| -> f32 {
+            let (scope, h) = crate::reactive::create_scope(|| {
+                let props = row(item).props;
+                let detail_lines = if props.subtitle.is_some() {
+                    props.subtitle_lines.max(1)
+                } else {
+                    0
+                };
+                m.height_of(props.title_lines.max(1), detail_lines)
+            });
+            crate::reactive::dispose_scope(scope);
+            h
+        };
+        let heights: Vec<f32> = match &store {
+            Some(store) => {
+                store.track();
+                store.with(|all| all.iter().take(n).map(height).collect())
+            }
+            None => items().iter().take(n).map(height).collect(),
+        };
+        let shown = heights.len().max(1) as f32;
+        let rows: f32 = match heights.is_empty() {
+            true => m.height,
+            false => heights.iter().sum(),
+        };
+        rows + (shown - 1.0) * between + 2.0 * inset // an inset at each end
+    })
+}
+
+/// The list's frame at most `height` tall, following it.
+fn cap_height(surface: &mut Surface, height: Memo<f32>) {
+    let el = surface.el_mut();
+    el.style.max_height = crate::style::Dim::Px(height.get_untracked());
+    el.style.flex_shrink = 1.0;
+    el.interaction.restyle = Some(Rc::new(move |style: &mut crate::style::Style| {
+        style.max_height = crate::style::Dim::Px(height.get());
+    }));
+}
+
 /// The native list: one `Table` of one column, without a header, that
 /// builds only the rows in view.
 fn native_list<T: 'static, K: Eq + Hash + Clone + 'static>(
@@ -1813,13 +1878,18 @@ fn native_list<T: 'static, K: Eq + Hash + Clone + 'static>(
             model
         })
     };
-    // The rows' inset in the list's box, as on the composed list.
-    let inset = theme.with(|t| t.space(Space::Xxs));
     let max_height = match sizing {
         ListSizing::MaxVisibleRows(rows) => {
-            let rows = f32::from(rows.max(1));
-            let height = untrack(|| metrics().height);
-            Some(rows * height + (rows - 1.0) * row_gap + 2.0 * inset) // an inset at each end
+            let theme = theme.clone();
+            Some(max_visible_height(
+                rows,
+                items.clone(),
+                store.clone(),
+                row.clone(),
+                metrics.clone(),
+                // The rows' inset in the list's box, as on the composed list.
+                move || (row_gap, theme.with(|t| t.space(Space::Xxs))),
+            ))
         }
         _ => None,
     };
@@ -1870,8 +1940,7 @@ fn native_list<T: 'static, K: Eq + Hash + Clone + 'static>(
             .child(table),
     );
     if let Some(h) = max_height {
-        surface = surface.max_height(h);
-        surface.el_mut().style.flex_shrink = 1.0;
+        cap_height(&mut surface, h);
     }
     paint_list(surface, list_style).into()
 }
@@ -1897,6 +1966,9 @@ fn mount_composed<T: 'static, K: Eq + Hash + Clone + 'static>(
         invoke,
         ..
     } = parts;
+    // What `MaxVisibleRows` sizes from: the first rows, as they are.
+    let (items_for_size, row_for_size, row_height) =
+        (items.clone(), row.clone(), options.row_height);
     let theme = use_theme();
     let look = {
         let theme = theme.clone();
@@ -2035,19 +2107,24 @@ fn mount_composed<T: 'static, K: Eq + Hash + Clone + 'static>(
         ListSizing::Fill => surface.grow().min_height(0.0),
         ListSizing::FitContent => surface,
         ListSizing::MaxVisibleRows(rows) => {
-            let (height, inset, between) = theme.with(|t| {
-                (
-                    t.layout.row_height(ControlSize::Regular),
-                    t.space(Space::Xxs),
-                    gap.map_or(0.0, |g| g.resolve(t)),
-                )
-            });
-            let rows = f32::from(rows.max(1));
-            // The rows' height, the gaps between them and the column's
-            // inset at each end.
-            let most = rows * height + (rows - 1.0) * between + 2.0 * inset;
-            let mut surface = surface.max_height(most).min_height(0.0);
-            surface.el_mut().style.flex_shrink = 1.0;
+            let metrics = table::row_metrics(
+                move |t| match list_style {
+                    ListStyle::Sidebar => sidebar_row_height(t),
+                    _ => t.layout.row_height(ControlSize::Regular),
+                },
+                row_height,
+            );
+            let theme = theme.clone();
+            let most = max_visible_height(
+                rows,
+                items_for_size,
+                None,
+                row_for_size,
+                metrics,
+                move || theme.with(|t| (gap.map_or(0.0, |g| g.resolve(t)), t.space(Space::Xxs))),
+            );
+            let mut surface = surface.min_height(0.0);
+            cap_height(&mut surface, most);
             surface
         }
     };

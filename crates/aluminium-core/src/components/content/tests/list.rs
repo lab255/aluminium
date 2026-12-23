@@ -2342,3 +2342,113 @@ fn a_fluent_app_asking_for_high_contrast_follows_the_os_contrast_theme() {
         "the contrast theme off again: standard"
     );
 }
+
+/// The space between the labels "before" and "after", placed right above
+/// and below a list in a column: the list's height, on either path.
+fn height_between_labels(ui: &HeadlessUi) -> f32 {
+    let frame = |text: &str| {
+        let (id, _) = ui
+            .widgets
+            .iter()
+            .find(|(_, w)| w.text == text)
+            .unwrap_or_else(|| panic!("the label {text:?}"));
+        ui.absolute_frame(*id)
+    };
+    let (before, after) = (frame("before"), frame("after"));
+    after.y - (before.y + before.height)
+}
+
+/// A row with a subtitle where the item has a state.
+fn row_with_state(vm: &Vm) -> ListRow {
+    let row = ListRow::new(vm.name.clone());
+    match vm.state {
+        "" => row,
+        state => row.subtitle(state),
+    }
+}
+
+/// `MaxVisibleRows(n)` is as tall as the first n rows as they are, on the
+/// composed path and the native one: rows with a subtitle show exactly n
+/// (not n rows of the platform's height), fewer rows shrink to fit, and a
+/// first row growing grows the list. Each height is that of a list fitted
+/// to the same rows (`FitContent`, every row built).
+#[test]
+fn max_visible_rows_follows_the_first_rows_heights() {
+    use crate::components::content::{BuildRows, ListSizing};
+    use crate::view::{Column, Text};
+    let list_of = |items: Signal<Vec<Vm>>, sizing: ListSizing, visible: bool| {
+        move || -> View {
+            let list = List::new(move || items.get(), |vm| vm.id, row_with_state).sizing(sizing);
+            let list = match visible {
+                true => list.build_rows(BuildRows::Visible),
+                false => list,
+            };
+            Column::new()
+                .child(Text::new("before"))
+                .child(list)
+                .child(Text::new("after"))
+                .into()
+        }
+    };
+    // Where the platform's row is shorter than a row with a subtitle: the
+    // case the old cap (n rows of the platform's height) clipped.
+    let mut taller = 0;
+    for (name, theme) in IDIOMS {
+        let fitted = |items: Vec<Vm>| {
+            height_between_labels(&ui_for(
+                theme(),
+                list_of(signal(items), ListSizing::FitContent, false),
+            ))
+        };
+        let (three, two) = (fitted(vms(3)), fitted(vms(2)));
+        let plain = theme()
+            .layout
+            .row_height(crate::protocol::ControlSize::Regular);
+        let inset = theme().space(crate::theme::Space::Xxs);
+        if three > 3.0 * plain + 2.0 * inset {
+            taller += 1;
+        }
+        let mut plain_first = vms(2);
+        plain_first[0].state = "";
+        let grown = two;
+        let two_plain_first = fitted(plain_first.clone());
+        if two_plain_first < grown {
+            taller += 1;
+        }
+        for visible in [false, true] {
+            let path = if visible { "native" } else { "composed" };
+            let ui = ui_for(
+                theme(),
+                list_of(signal(vms(10)), ListSizing::MaxVisibleRows(3), visible),
+            );
+            assert_eq!(
+                height_between_labels(&ui),
+                three,
+                "{name} {path}: exactly three rows"
+            );
+            let items = signal(plain_first.clone());
+            let mut ui = ui_for(
+                theme(),
+                list_of(items, ListSizing::MaxVisibleRows(3), visible),
+            );
+            assert_eq!(
+                height_between_labels(&ui),
+                two_plain_first,
+                "{name} {path}: two rows fit"
+            );
+            // The first row takes a subtitle: the list grows as it did.
+            items.update(|v| v[0].state = "Running");
+            ui.flush();
+            assert_eq!(
+                height_between_labels(&ui),
+                grown,
+                "{name} {path}: grown with its row"
+            );
+        }
+    }
+    // Both cases (three tall rows; the first row growing) on some idioms.
+    assert!(
+        taller >= 2,
+        "some idiom's rows with a subtitle are taller than its row height"
+    );
+}
