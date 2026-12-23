@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# Decides what a CI run builds, and prints, for $GITHUB_OUTPUT:
+#
+#   oses=<JSON list>     the runner images `check` (and `native`) run on
+#   native=true|false    whether the native jobs run
+#   bench=true|false     whether the benchmarks run
+#   selftest=true|false  whether the benchmark check's 2x self-test runs
+#
+# after a line on stderr saying why. Runner minutes are the scarce
+# resource: macOS bills ten times Linux and a full run costs about 45 macOS
+# minutes, so the full matrix runs only when its result is wanted.
+#
+#   push (main)            everything
+#   workflow_dispatch      PLATFORMS (all, macos, windows or linux; default
+#                          all) with its native job; no benchmarks
+#   pull request, docs     nothing but the cheap jobs, when every change is
+#                          under docs/ or a top-level *.md file
+#   pull request, ready    everything (benchmarks only when code changes)
+#   draft with `full-ci`   the same as ready
+#   other drafts           check on Linux only: no macOS, no Windows, no
+#                          native jobs, no benchmarks
+#
+# The inputs are the pull request's current state (the workflow reads it
+# from the API, so a re-run after labelling sees the label):
+#
+#   EVENT      the event name (pull_request, push, workflow_dispatch, ...)
+#   DRAFT      true when the pull request is a draft
+#   LABELS     its label names, one per line
+#   CHANGED    the paths it changes, one per line
+#   PLATFORMS  workflow_dispatch's platforms input
+set -uo pipefail
+
+ALL='["macos-26","ubuntu-26.04","windows-2025"]'
+LINUX='["ubuntu-26.04"]'
+
+changes() { grep -qE "$1" <<<"${CHANGED:-}"; }
+# Code a benchmark measures, or the benchmark machinery.
+code_changed() { changes '^(crates/|examples/|Cargo\.(toml|lock)$|\.github/)'; }
+bench_changed() { changes '^(\.github/(scripts/(bench|test-bench)|workflows/)|crates/aluminium-testkit/benches/)'; }
+docs_only() {
+  [[ -n ${CHANGED:-} ]] && ! grep -vqE '^(docs/.*|[^/]+\.md)$' <<<"$CHANGED"
+}
+
+emit() { # oses native bench selftest reason
+  echo "plan: oses=$1 native=$2 bench=$3 selftest=$4 ($5)" >&2
+  printf 'oses=%s\nnative=%s\nbench=%s\nselftest=%s\n' "$1" "$2" "$3" "$4"
+}
+
+case ${EVENT:-} in
+  push)
+    emit "$ALL" true true true "a push to main"; exit 0 ;;
+  workflow_dispatch)
+    case ${PLATFORMS:-all} in
+      ""|all)  emit "$ALL" true false false "dispatched, all platforms" ;;
+      macos)   emit '["macos-26"]' true false false "dispatched, macOS only" ;;
+      windows) emit '["windows-2025"]' true false false "dispatched, Windows only" ;;
+      linux)   emit "$LINUX" true false false "dispatched, Linux only" ;;
+      *) echo "::error::unknown platforms input: ${PLATFORMS}" >&2; exit 1 ;;
+    esac
+    exit 0 ;;
+  pull_request) ;;
+  *)
+    emit "$ALL" true true true "${EVENT:-unknown event}: everything"; exit 0 ;;
+esac
+
+if docs_only; then
+  emit '[]' false false false "a pull request that changes only docs"; exit 0
+fi
+full=
+if [[ ${DRAFT:-} != true ]]; then
+  full="ready for review"
+elif grep -qxF full-ci <<<"${LABELS:-}"; then
+  full="a draft with the full-ci label"
+fi
+if [[ -z $full ]]; then
+  emit "$LINUX" false false false \
+    "a draft without the full-ci label: Linux only (add full-ci for the evidence run)"
+  exit 0
+fi
+bench=false selftest=false
+if code_changed; then bench=true; fi
+if bench_changed; then selftest=true; fi
+emit "$ALL" true "$bench" "$selftest" "$full"
