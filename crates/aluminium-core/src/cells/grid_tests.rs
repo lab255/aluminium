@@ -162,3 +162,28 @@ fn announcing_history_lines_makes_no_block_of_text() {
     assert!(spoken.contains("line 0"), "announced: {spoken:?}");
     assert_eq!(handle.text().made_blocks(), 0);
 }
+
+/// A handle has one live view: a second claim is refused until the live
+/// one is released, a stale release does nothing, and the refusal warns
+/// once per handle (Astra r5).
+#[test]
+fn a_handle_has_one_live_view_and_warns_once_per_handle() {
+    let core = CellGridHandle::new().0;
+    let first = core.claim_view().expect("the first view binds");
+    assert_eq!(core.claim_view(), None, "a second is refused");
+    assert!(core.warn_refused(), "the first refusal warns");
+    assert!(!core.warn_refused(), "only once per handle");
+    core.release_view(first + 1);
+    assert_eq!(
+        core.claim_view(),
+        None,
+        "another view's release is not this one's"
+    );
+    core.release_view(first);
+    let next = core.claim_view().expect("binds once the live one is gone");
+    assert_ne!(next, first);
+    let other = CellGridHandle::new().0;
+    other.claim_view();
+    assert_eq!(other.claim_view(), None);
+    assert!(other.warn_refused(), "another handle warns for itself");
+}

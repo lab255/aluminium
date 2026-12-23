@@ -322,12 +322,19 @@ impl From<CellGrid> for View {
     /// above has it, would otherwise be gone), and once mounted the node's
     /// own scope does, so the grid is freed when that node is disposed,
     /// natively and in the fallback.
+    ///
+    /// A handle has one live view: one mounted while another is shown is
+    /// [refused](CellGridHandle#one-live-view).
     fn from(grid: CellGrid) -> View {
         View {
             node: ViewNode::Scoped(ScopedView {
                 build: Box::new(move || {
                     let keep = grid.handle.0.clone();
-                    crate::reactive::on_cleanup(move || drop(keep));
+                    let Some(view) = keep.claim_view() else {
+                        keep.warn_refused();
+                        return refused(grid);
+                    };
+                    crate::reactive::on_cleanup(move || keep.release_view(view));
                     build(grid)
                 }),
                 scope: None,
@@ -335,6 +342,24 @@ impl From<CellGrid> for View {
             }),
         }
     }
+}
+
+/// A view of a handle another view already shows: empty and inert. No
+/// grid widget, no focus, no input, nothing for assistive clients; it
+/// keeps the style the app gave the grid and its test id. The live view's
+/// callbacks, binding and state are not touched.
+fn refused(grid: CellGrid) -> View {
+    let CellGrid { el, .. } = grid;
+    let mut column = Column::new();
+    let target = column.el_mut();
+    target.style = el.style;
+    target.props.extend(
+        el.props
+            .into_iter()
+            .filter(|p| matches!(p, Prop::AccessibilityIdentifier(_))),
+    );
+    target.push_static_prop(Prop::AccessibilityHidden(true));
+    column.into()
 }
 
 /// The grid's view, built in the scope of the node it is mounted in.

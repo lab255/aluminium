@@ -2003,3 +2003,249 @@ fn a_write_beside_a_moved_selection_keeps_it_over_an_old_wide_character() {
     assert_eq!(g.handle.selected_text().as_deref(), Some("a"));
     assert_eq!(g.viewport().selection, [CellSpan::new(1, 1, 1)]);
 }
+
+/// Two grids built from one handle, each with its own recorded input, and
+/// whether each is shown.
+struct Two {
+    ui: HeadlessUi,
+    handle: CellGridHandle,
+    a: Inputs,
+    b: Inputs,
+    show_a: Signal<bool>,
+    show_b: Signal<bool>,
+}
+
+impl Two {
+    fn new(show_a: bool, show_b: bool) -> Self {
+        let handle = CellGridHandle::new();
+        let (a, b): (Inputs, Inputs) = (Rc::default(), Rc::default());
+        let (show_a, show_b) = (signal(show_a), signal(show_b));
+        let grid = {
+            let handle = handle.clone();
+            move |name: &'static str, inputs: Inputs| {
+                CellGrid::new(&handle)
+                    .label(name)
+                    .test_id(name)
+                    .size(GridSize::Fixed {
+                        columns: 40,
+                        rows: 4,
+                    })
+                    .on_input(move |i| inputs.borrow_mut().push(i))
+            }
+        };
+        let ui = {
+            let (a, b) = (a.clone(), b.clone());
+            HeadlessUi::new(
+                App::new().window(
+                    Window::new("t", move || {
+                        let (grid_a, grid_b) = (grid.clone(), grid.clone());
+                        let (a, b) = (a.clone(), b.clone());
+                        Column::new()
+                            .child(show(
+                                move || show_a.get(),
+                                move || grid_a("a", a.clone()).into(),
+                            ))
+                            .child(show(
+                                move || show_b.get(),
+                                move || grid_b("b", b.clone()).into(),
+                            ))
+                            .into()
+                    })
+                    .size(640.0, 480.0),
+                ),
+            )
+        };
+        let mut two = Two {
+            ui,
+            handle,
+            a,
+            b,
+            show_a,
+            show_b,
+        };
+        two.settle();
+        two
+    }
+
+    fn settle(&mut self) {
+        self.ui.flush();
+        for _ in 0..4 {
+            self.ui.advance_timers(16);
+        }
+        self.ui.flush();
+    }
+
+    fn write(&mut self, row: u16, text: &str) {
+        self.handle.sender().update(|f| {
+            f.put(row, 0, text, CellStyle::new());
+        });
+        self.settle();
+    }
+
+    /// The one live grid widget, which must be `name`'s.
+    fn live(&self, name: &str) -> WidgetId {
+        let id = self.ui.only(WidgetKind::CellGrid);
+        assert_eq!(
+            self.ui.find_by_test_id(name),
+            Some(id),
+            "{name} is the live grid"
+        );
+        id
+    }
+
+    fn shows(&self, name: &str, text: &str) -> bool {
+        let id = self.live(name);
+        self.ui
+            .grid(id)
+            .state
+            .viewport
+            .rows_text()
+            .iter()
+            .any(|r| r.contains(text))
+    }
+
+    fn type_into(&mut self, name: &str, text: &str) {
+        let id = self.live(name);
+        self.ui.focus(id);
+        self.ui.type_cells(id, text);
+        self.settle();
+    }
+
+    fn typed(inputs: &Inputs) -> Vec<String> {
+        inputs
+            .borrow()
+            .iter()
+            .filter_map(|i| match i {
+                CellInput::Text(t) => Some(t.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+/// A handle has one live view: a second view mounted while the first is
+/// shown is refused. It is an empty, inert grid with nothing to say to
+/// assistive clients, and the first keeps its output, its binding and its
+/// own input callback (Astra r5).
+#[test]
+fn a_second_view_of_a_live_handle_is_refused_and_the_first_keeps_its_input() {
+    let mut two = Two::new(true, true);
+    two.write(0, "both");
+    assert!(two.shows("a", "both"), "the first view shows the output");
+    // The refused view is no grid (`live` checks a is the only one), so
+    // takes no focus or input, and says nothing.
+    assert!(
+        !two.ui.a11y_tree().contains("\"b\""),
+        "the refused view is hidden from assistive clients:\n{}",
+        two.ui.a11y_tree()
+    );
+    two.type_into("a", "x");
+    assert_eq!(Two::typed(&two.a), ["x"], "a's own callback gets a's input");
+    assert!(two.b.borrow().is_empty(), "b's callback gets nothing");
+}
+
+/// Mounting and removing a refused view leaves the live one bound: it
+/// shows what is written after (Astra r5).
+#[test]
+fn removing_a_refused_view_leaves_the_live_one_bound() {
+    let mut two = Two::new(true, false);
+    two.write(0, "one");
+    assert!(two.shows("a", "one"));
+    two.show_b.set(true);
+    two.settle();
+    two.show_b.set(false);
+    two.settle();
+    two.write(1, "two");
+    assert!(two.shows("a", "two"), "the live view shows a write after");
+    two.type_into("a", "y");
+    assert_eq!(Two::typed(&two.a), ["y"]);
+    assert!(two.b.borrow().is_empty());
+}
+
+/// When the live view goes away the next one mounted binds as usual: it
+/// shows the screen and gets its own input (Astra r5).
+#[test]
+fn after_the_live_view_goes_the_next_one_binds() {
+    let mut two = Two::new(true, false);
+    two.write(0, "kept");
+    two.show_a.set(false);
+    two.settle();
+    two.show_b.set(true);
+    two.settle();
+    assert!(two.shows("b", "kept"), "the screen carries over");
+    two.write(1, "after");
+    assert!(two.shows("b", "after"));
+    two.type_into("b", "z");
+    assert_eq!(Two::typed(&two.b), ["z"]);
+    assert!(Two::typed(&two.a).is_empty());
+    // And a view refused while b is live binds once b goes and it is
+    // mounted again.
+    two.show_a.set(true);
+    two.settle();
+    two.live("b");
+    two.show_b.set(false);
+    two.show_a.set(false);
+    two.settle();
+    two.show_a.set(true);
+    two.settle();
+    assert!(two.shows("a", "after"));
+}
+
+/// A view rebuilt in place replaces the old one, which is disposed first:
+/// that is not a second live view, so the new one binds and gets its own
+/// callback (the round-4 rebuild ordering).
+#[test]
+fn a_view_rebuilt_in_place_takes_over_the_handle() {
+    let handle = CellGridHandle::new();
+    let typed: Rc<RefCell<Vec<(u32, String)>>> = Rc::default();
+    let generation = signal(0u32);
+    let mut ui = {
+        let (handle, typed) = (handle.clone(), typed.clone());
+        HeadlessUi::new(App::new().window(Window::new("t", move || {
+            let (handle, typed) = (handle.clone(), typed.clone());
+            Dyn::new(move || {
+                let n = generation.get();
+                let typed = typed.clone();
+                CellGrid::new(&handle)
+                    .on_input(move |i| {
+                        if let CellInput::Text(t) = i {
+                            typed.borrow_mut().push((n, t));
+                        }
+                    })
+                    .into()
+            })
+            .into()
+        })))
+    };
+    let settle = |ui: &mut HeadlessUi| {
+        ui.flush();
+        for _ in 0..4 {
+            ui.advance_timers(16);
+        }
+        ui.flush();
+    };
+    settle(&mut ui);
+    for n in 1..3 {
+        generation.set(n);
+        settle(&mut ui);
+        let text = format!("gen{n}");
+        handle.sender().update(|f| {
+            f.put(0, 0, &text, CellStyle::new());
+        });
+        settle(&mut ui);
+        let id = ui.only(WidgetKind::CellGrid);
+        assert!(
+            ui.grid(id)
+                .state
+                .viewport
+                .rows_text()
+                .iter()
+                .any(|r| r.contains(&text)),
+            "generation {n} shows the output"
+        );
+        ui.focus(id);
+        ui.type_cells(id, "k");
+        settle(&mut ui);
+        assert_eq!(typed.borrow_mut().pop(), Some((n, "k".to_string())));
+    }
+}

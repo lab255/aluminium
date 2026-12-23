@@ -516,6 +516,13 @@ pub(crate) struct GridCore {
     timer: RefCell<Option<TimerRegistration>>,
     epoch: StdCell<u64>,
     timers: StdCell<bool>,
+    /// The live view's number, 0 while none is mounted: a handle has one
+    /// live view, and a second built while it is shown is refused.
+    live: StdCell<u64>,
+    /// The last view number given.
+    views: StdCell<u64>,
+    /// Whether a refused view was warned about.
+    refused: StdCell<bool>,
 }
 
 /// What a pump found.
@@ -552,12 +559,52 @@ impl GridCore {
             timer: RefCell::default(),
             epoch: StdCell::new(0),
             timers: StdCell::new(true),
+            live: StdCell::new(0),
+            views: StdCell::new(0),
+            refused: StdCell::new(false),
         });
         // Weakly: the handle is the core's own, so a strong observer would
         // keep the core, its history and its callbacks alive for ever. A
         // mounted grid is kept by its widget's owner entry instead.
         core.focus.set_observer(Rc::new(WeakGrid(core.me.clone())));
         core
+    }
+
+    /// A view is being built: its number if it is now the live one, `None`
+    /// while another is live. A view rebuilt in place is not a second one,
+    /// since its old node is disposed (and [`release_view`] run) first.
+    ///
+    /// [`release_view`]: Self::release_view
+    pub(crate) fn claim_view(&self) -> Option<u64> {
+        if self.live.get() != 0 {
+            return None;
+        }
+        let view = self.views.get() + 1;
+        self.views.set(view);
+        self.live.set(view);
+        Some(view)
+    }
+
+    /// View `view` was disposed: the next one built binds, unless `view`
+    /// was not the live one.
+    pub(crate) fn release_view(&self, view: u64) {
+        if self.live.get() == view {
+            self.live.set(0);
+        }
+    }
+
+    /// A view was refused: warn, once per handle, in any build. Whether
+    /// this call warned.
+    pub(crate) fn warn_refused(&self) -> bool {
+        if self.refused.replace(true) {
+            return false;
+        }
+        eprintln!(
+            "aluminium: a CellGridHandle (grid {}) is already shown by a live view; \
+             a second view of it stays empty until that one is removed",
+            self.shared.id
+        );
+        true
     }
 
     /// The view was built with `config`.
@@ -1581,6 +1628,20 @@ impl WidgetOwner for GridCore {
 /// show it with [`CellGrid::new`](crate::view::CellGrid::new), and write
 /// to it from any thread through a [`sender`](Self::sender). Cheap to
 /// clone; clones are the same grid.
+///
+/// # One live view
+///
+/// A handle is shown by one view at a time. A second
+/// [`CellGrid`](crate::view::CellGrid) of the same handle, mounted while
+/// the first is still shown, is refused: it is an empty, inert space with
+/// the frame the app styled it with, no focus, no input and nothing for
+/// assistive clients, and a warning is printed once per handle (in any build; it
+/// never panics). The live view keeps its callbacks, its output and its
+/// focus, and removing the refused view does not touch it. Once the live
+/// view is removed, the next one mounted shows the grid as usual, with
+/// the screen as it was. A view rebuilt in place (by a
+/// [`Dyn`](crate::view::Dyn) or [`show`](crate::view::show)) replaces the
+/// old one, which is disposed first, so it takes over.
 #[derive(Clone)]
 pub struct CellGridHandle(pub(crate) Rc<GridCore>);
 

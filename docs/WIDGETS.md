@@ -1599,6 +1599,16 @@ shows a read-only scroll view of monospaced labels in one colour, with the
 grid's label, test id and tooltip; input is not reported, and `on_input`
 warns once in a debug build.
 
+A handle has one live view. A second `CellGrid` of the same handle,
+mounted while the first is shown, is refused: an empty, inert space with
+the frame the app styled it with (no focus, no input, nothing for
+assistive clients), and a warning is printed once per handle, in any build. The live
+view keeps its callbacks, output and focus, and removing the refused view
+does not touch it. Once the live view is removed, the next one mounted
+shows the grid as usual, with the screen as it was. A view rebuilt in
+place by a `Dyn` or `show` replaces the old one, which is disposed first,
+so it takes over.
+
 ## App-level operations
 
 * `App::status_item(|| StatusItem::new(..))` puts an item in the menu bar
