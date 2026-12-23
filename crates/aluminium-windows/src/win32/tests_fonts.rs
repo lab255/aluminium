@@ -896,9 +896,50 @@ fn a_variable_font_installed_for_the_user_as_gdi_sees_it() {
         "families: {families:?}\nfaces: {faces:?}\nlines at 11 px (asked, weight, (drawn, line)): {lines:?}"
     );
     println!("{report}");
-    assert!(report.is_empty(), "W6-F3 temporary: report the measurement\n{report}");
-    // What CI measured on windows-2025 (W6-F3): see docs/FONTS.md.
-    assert!(families.iter().any(|f| f.0 == "Typable Sans"), "{report}");
+    // What GDI does on windows-2025 (W6-F3, docs/FONTS.md): each named
+    // instance of `fvar` is a face. Regular and Bold are the styles of
+    // "Typable Sans" (GDI's four-style family); every other instance is a
+    // family of its own, named for it ("Typable Sans SemiBold"), with its
+    // instance's weight. No instance for the optical size or grade axes.
+    let weights = [
+        ("Thin", 100),
+        ("ExtraLight", 200),
+        ("Light", 300),
+        ("Regular", 400),
+        ("Medium", 500),
+        ("SemiBold", 600),
+        ("ExtraBold", 800),
+        ("Black", 900),
+    ];
+    let family_of = |style: &str| match style {
+        "Regular" | "Bold" => "Typable Sans".to_string(),
+        style => format!("Typable Sans {style}"),
+    };
+    let expected: Listed = weights
+        .iter()
+        .map(|&(style, weight)| {
+            (
+                family_of(style),
+                format!("Typable Sans {style}"),
+                style.to_string(),
+                weight,
+            )
+        })
+        .collect();
+    assert_eq!(families, expected, "{report}");
+    let mut expected_faces = expected.clone();
+    expected_faces.insert(
+        4,
+        (
+            "Typable Sans".to_string(),
+            "Typable Sans Bold".to_string(),
+            "Bold".to_string(),
+            700,
+        ),
+    );
+    assert_eq!(faces, expected_faces, "{report}");
+    // GDI's line is 1.25 em, 14 px at 11, as with the statics, at every
+    // instance: GDI selects each by its name, not a substitute.
     for (asked, _, (drawn, height)) in &lines {
         assert_eq!(asked, drawn, "{report}");
         assert_eq!(*height, 14, "{report}");
