@@ -52,6 +52,7 @@
 //! [`ControlStyle::Themed`]: crate::theme::ControlStyle::Themed
 
 mod build;
+mod cache;
 pub(crate) mod color_space;
 pub(crate) use build::readable;
 mod contrast;
@@ -79,6 +80,7 @@ mod identity_tests;
 #[cfg(test)]
 mod tests;
 
+pub use cache::BuildCache;
 #[cfg(test)]
 pub(crate) use contrast::contrast_models;
 pub use contrast::{
@@ -683,8 +685,28 @@ impl DesignKit {
     /// Derive the complete theme for `platform`, whose conventions it keeps:
     /// its idiom, its minimum hit target and, with
     /// [`DesignKit::fit_hit_target`], controls at least that tall.
+    ///
+    /// Builds are kept ([`BuildCache`]): building a kit equal to one built
+    /// before for the same platform returns a copy of that build. A
+    /// built-in kit is built once per platform for the life of the
+    /// process; other kits share a short most-recently-used list, so the
+    /// same kit built for a preview, [`DesignKit::validate`] and
+    /// [`Theme::contrast_report`] is built once.
     pub fn build_for(&self, platform: Platform) -> Theme {
-        build::build(self, platform)
+        Theme::clone(&cache::build(self, platform))
+    }
+
+    /// How builds are kept from now on, process-wide; the default is
+    /// [`BuildCache::Recent`] of [`BuildCache::DEFAULT_RECENT`]. A build
+    /// always equals a fresh one, so this changes memory and time only:
+    /// [`BuildCache::Off`] frees every kept build and builds every time.
+    pub fn set_build_cache(policy: BuildCache) {
+        cache::set_policy(policy);
+    }
+
+    /// The current [`BuildCache`] policy.
+    pub fn build_cache() -> BuildCache {
+        cache::policy()
     }
 
     /// Check the kit for the platform the app runs on: parameters out of
