@@ -120,6 +120,8 @@ pub(super) fn focusable_kind(kind: WidgetKind, focusable_surface: bool) -> bool 
         // A web view's page and a log's text take focus too (`web_view.rs`,
         // `log_view.rs`): focus inside the page must never be taken back.
         WidgetKind::WebView | WidgetKind::LogView => true,
+        // A drawn table takes focus as one control (`table/`).
+        WidgetKind::Table => true,
         _ => false,
     }
 }

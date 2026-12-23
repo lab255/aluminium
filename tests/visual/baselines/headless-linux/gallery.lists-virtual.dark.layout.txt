@@ -46,7 +46,7 @@ window 1 "Lists" 960x640
         Table #212 [2,2 336x117]
       Label #213 "Empty" [378,232 343x19]
       Surface #214 [380,257 339x220]
-        Table #215 [2,2 0x0] hidden
+        Table #215 [0,0 0x0] hidden
         Image #216 [143,40 52x52]
         Label #217 "No Items" [128,98 83x24]
         Label #218 "Items you add appear here." [69,128 201x19]

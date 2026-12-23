@@ -75,6 +75,12 @@ pub(super) fn create_widget(
             NativeParent::Window(w) => st.windows.get(&w.0).map(|d| (d.hwnd, w)),
             NativeParent::ScrollContent(s) => st.widgets.get(&s.0).map(|d| (d.hwnd, d.window)),
             NativeParent::SurfaceContent(s) => st.widgets.get(&s.0).map(|d| (d.hwnd, d.window)),
+            // A hosted cell is a child of the table's body, which clips it
+            // to the rows (`table/mod.rs`).
+            NativeParent::TableCell(cell) => st.widgets.get(&cell.table.0).and_then(|d| {
+                let body = super::table::read(shared, cell.table, |t| t.body)?;
+                (!body.0.is_null()).then_some((body, d.window))
+            }),
             other => {
                 // No parent HWND to attach to: the widget is not created,
                 // and every later mutation for it (or for children of its
@@ -191,6 +197,11 @@ pub(super) fn create_widget(
             WC_EDIT,
             super::log_view::style(super::log_view::wraps(&props)),
         ),
+        // W6-F: drawn by the backend (`table/`).
+        WidgetKind::Table => (
+            super::table::TABLE_CLASS,
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_CLIPCHILDREN,
+        ),
         // An empty STATIC keeps the id valid for the frames, props and
         // destroy the core will still send for it.
         other => {
@@ -231,7 +242,11 @@ pub(super) fn create_widget(
     // top-level windows).
     let container = matches!(
         kind,
-        WidgetKind::Scroll | WidgetKind::RadioGroup | WidgetKind::Surface | WidgetKind::Shape
+        WidgetKind::Scroll
+            | WidgetKind::RadioGroup
+            | WidgetKind::Surface
+            | WidgetKind::Shape
+            | WidgetKind::Table
     );
     let create_params = container.then(|| Rc::into_raw(shared.clone()) as *const c_void);
     // The web view host keeps the shared state as the containers do.
@@ -382,6 +397,8 @@ pub(super) fn create_widget(
     }
 
     match kind {
+        // Its body and its state, before its props arrive.
+        WidgetKind::Table => super::table::created(shared, id, hwnd, window),
         WidgetKind::Slider => {
             // Fixed 0..=SLIDER_TICKS tick range; f64 values map onto it.
             // SAFETY: hwnd is a live trackbar; these messages do not raise
@@ -625,6 +642,9 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
         }
         return;
     }
+    if kind == K::Table && super::table::prop(shared, id, &prop) {
+        return;
+    }
     match prop {
         Prop::Text(text) => match kind {
             K::Label => {
@@ -742,6 +762,7 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                     | K::Switch
                     | K::RadioGroup
                     | K::NumberInput
+                    | K::Table
             ) {
                 // Composites also toggle their satellite HWNDs: the radio
                 // rows must gray out (a disabled container alone blocks
@@ -2125,6 +2146,7 @@ pub(super) fn destroy_widget(shared: &Rc<Shared>, id: WidgetId) {
     // A web view's controller closes before its host goes (`web_view.rs`).
     super::web_view::destroyed(shared, id);
     super::log_view::destroyed(shared, id);
+    super::table::destroyed(shared, id);
     super::draw::shadow_changed(&shared.state.borrow(), id.0);
     super::menus::widget_destroyed(shared, id);
     let (hwnd, image_bitmap, updown, brush, indicator) = {

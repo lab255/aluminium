@@ -96,6 +96,7 @@ mod state;
 mod subclass;
 mod surface_acc;
 mod switch;
+mod table;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -354,6 +355,7 @@ impl Session {
                 brushes: Default::default(),
                 shadowed: HashMap::new(),
                 snapshots: Default::default(),
+                cell_fills: HashMap::new(),
             }),
             suppress: Cell::new(0),
             printing: Cell::new(false),
@@ -390,6 +392,7 @@ impl Session {
             environment: Cell::new(Default::default()),
             environment_override: Cell::new(None),
             appliance: Default::default(),
+            tables: Default::default(),
         });
         // Where a scroll view shows its content, for the core's popover
         // and scroll-to-visible placement (`frames::Win32Geometry`).
@@ -778,5 +781,9 @@ fn register_classes(hinstance: HINSTANCE) -> Result<(), AluError> {
         drawn_menu_bar::strip_proc,
         HBRUSH::default(),
     )?;
+    // The table and its body paint everything from a back buffer.
+    for (name, proc) in table::classes() {
+        register(name, proc, HBRUSH::default())?;
+    }
     Ok(())
 }

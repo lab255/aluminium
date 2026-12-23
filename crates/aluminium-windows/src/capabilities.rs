@@ -122,6 +122,8 @@ pub(crate) fn declared(alerts: bool, surface_opacity: bool, web_view: bool) -> C
     c.overlay_scroll_bars = true;
     c.classic_scroll_bars = true;
     c.text_area_scroll_bars_after_creation = false;
+    // W6-F: the drawn table (`win32/table/`).
+    c.tables = true;
     c
 }
 
@@ -141,5 +143,12 @@ mod tests {
         for bars in [ScrollBars::Auto, ScrollBars::Overlay, ScrollBars::Classic] {
             assert!(c.honours_scroll_bars(bars), "{bars:?}");
         }
+    }
+
+    /// W6-F: Win32 shows `WidgetKind::Table` itself, so the core sends it
+    /// tables and lists to draw rather than composing them from widgets.
+    #[test]
+    fn win32_declares_native_tables() {
+        assert!(declared(true, true, true).tables);
     }
 }

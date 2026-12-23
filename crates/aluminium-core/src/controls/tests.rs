@@ -365,6 +365,8 @@ pub(super) fn win32() -> Capabilities {
         toolbars: true,
         toolbar_search_control: true,
         in_window_alerts: true,
+        // W6-F: the drawn table.
+        tables: true,
         ..Capabilities::default()
     }
 }

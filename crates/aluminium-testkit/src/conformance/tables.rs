@@ -141,11 +141,12 @@ fn table_sort() -> Scenario {
     })
     .expect_row_state(table(), "m3", RowState::SELECTED)
     .click("Sort down")
-    // The lead (m3, fourth on screen) keeps its place: m3 is row 16 now,
-    // so row 13 (m13) is at the top.
+    // The lead (m3, fourth on screen) would keep its place: m3 is row 16
+    // now, past where the view can scroll to, so the view stops at the
+    // end of the rows, with row 7 (m12) at the top under the header.
     .expect_top_rows_in_view(
         table(),
-        &(6..14)
+        &(5..13)
             .rev()
             .map(key)
             .collect::<Vec<_>>()

@@ -1168,6 +1168,13 @@ pub(super) enum Mark {
         radius: f32,
         color: Rgba,
     },
+    /// A fill with each corner's own radius: top left, top right, bottom
+    /// right, bottom left (a table's header, rounded only at the top).
+    FillCorners {
+        rect: D2D_RECT_F,
+        radii: [f32; 4],
+        color: Rgba,
+    },
     /// A rounded outline `width` pixels wide, inside `rect`.
     Outline {
         rect: D2D_RECT_F,
@@ -1217,6 +1224,16 @@ pub(super) fn paint_marks(shared: &Shared, hdc: HDC, rect: &RECT, marks: &[Mark]
                     } => {
                         let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
                         let r = fit_radii([*radius; 4], w, h);
+                        let brush = target.CreateSolidColorBrush(&color(*c, 1.0), None)?;
+                        target.FillGeometry(&rounded_path(factory, *rect, r)?, &brush, None);
+                    }
+                    Mark::FillCorners {
+                        rect,
+                        radii,
+                        color: c,
+                    } => {
+                        let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
+                        let r = fit_radii(*radii, w, h);
                         let brush = target.CreateSolidColorBrush(&color(*c, 1.0), None)?;
                         target.FillGeometry(&rounded_path(factory, *rect, r)?, &brush, None);
                     }

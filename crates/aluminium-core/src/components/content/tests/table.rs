@@ -168,6 +168,104 @@ fn a_list_without_build_rows_is_composed_and_with_visible_is_a_table() {
     assert_eq!(t.row(0).unwrap().cells[0].text, "vm 0");
 }
 
+/// A list's one column is sent 0 wide (it fills the table): its rows'
+/// trailing views (a detail, an accessory) keep their own width rather
+/// than being bounded to 0 (W6-F: the Win32 list showed no counts).
+#[test]
+fn a_lists_trailing_views_keep_their_width() {
+    let items = signal(vms(5));
+    let ui = run(macos(), 480.0, 400.0, move || {
+        List::new(
+            move || items.get(),
+            |vm: &Vm| vm.id,
+            |vm| ListRow::new(vm.name.clone()).detail("12"),
+        )
+        .build_rows(BuildRows::Visible)
+        .into()
+    });
+    let hosts: Vec<_> = ui
+        .widgets
+        .values()
+        .filter(|w| matches!(w.parent, crate::protocol::NativeParent::TableCell(_)))
+        .collect();
+    assert!(!hosts.is_empty(), "no hosted trailing views");
+    for w in hosts {
+        assert!(w.frame.width > 0.0, "{:?} is {:?}", w.kind, w.frame);
+    }
+}
+
+/// A list's table sits in the list's box, which draws the background,
+/// border and corners as round the composed list's rows: the table's look
+/// draws none of them, or a translucent card fill is laid twice (W6-F:
+/// the Win32 `lists-virtual` rows were brighter than `lists`). A table
+/// alone keeps them.
+#[test]
+fn a_lists_table_leaves_its_background_and_border_to_the_box() {
+    use crate::theme::Platform;
+    let theme = Theme::for_platform(Platform::Windows);
+    let card = |theme: Theme, list: bool| {
+        let items = signal(vms(5));
+        let ui = run(theme, 480.0, 400.0, move || {
+            if list {
+                List::new(
+                    move || items.get(),
+                    |vm: &Vm| vm.id,
+                    |vm| ListRow::new(vm.name.clone()),
+                )
+                .build_rows(BuildRows::Visible)
+                .into()
+            } else {
+                vm_table(items).into()
+            }
+        });
+        let table = the_table(&ui);
+        ui.table(table).look.expect("a look on a macOS host")
+    };
+    let table = card(theme.clone(), false);
+    assert!(
+        table.background.placeholder_rgba().a > 0,
+        "a table draws its own background"
+    );
+    assert!(table.border_width > 0.0, "and its border");
+    let list = card(theme, true);
+    assert_eq!(
+        list.background.placeholder_rgba().a,
+        0,
+        "{:?}",
+        list.background
+    );
+    assert_eq!(list.border_width, 0.0);
+    assert_eq!(list.corner_radius, 0.0);
+    assert_eq!(list.selected, table.selected, "the rows are still drawn");
+}
+
+/// An empty list's empty state falls where the composed list's does: the
+/// rows' inset in the box pads the table alone (W6-F: the Win32
+/// `lists-virtual` empty state sat 2pt below `lists`').
+#[test]
+fn an_empty_lists_empty_state_falls_where_the_composed_ones_does() {
+    let place = |build: BuildRows| {
+        let ui = run(macos(), 480.0, 120.0, move || {
+            List::new(
+                Vec::<Vm>::new,
+                |vm: &Vm| vm.id,
+                |vm| ListRow::new(vm.name.clone()),
+            )
+            // Taller than the box: it starts at the box's top.
+            .empty(|| {
+                crate::components::content::EmptyState::new("Nothing here")
+                    .icon("tray")
+                    .message("Items you add appear here.")
+                    .action("Add Item", || {})
+            })
+            .build_rows(build)
+            .into()
+        });
+        super::frame_of(&ui, "Nothing here")
+    };
+    assert_eq!(place(BuildRows::Visible), place(BuildRows::All));
+}
+
 #[test]
 fn with_tables_off_a_table_is_composed_and_still_selects_and_activates() {
     let items = signal(vms(30));
@@ -572,6 +670,34 @@ fn a_table_shows_its_header_unless_told_not_to() {
     assert!(!model.header);
     // Still a table, not a list.
     assert_eq!(model.semantics, crate::protocol::TableSemantics::Table);
+}
+
+/// The rows' viewport is the frame less the header's height (the theme's
+/// `table_header_height`, the height every backend draws its header at),
+/// so a table with a header shows fewer rows than one without (W6-F: the
+/// reference agrees with a native table about the rows in view).
+#[test]
+fn a_shown_header_takes_its_height_from_the_rows_viewport() {
+    let (ui, with, _) = mount(300, |t| t);
+    let (bare, without, _) = mount(300, |t| t.header(false));
+    let snapshot = ui
+        .core()
+        .theme_at(crate::theme::ThemePlace::Widget(with))
+        .unwrap();
+    let header = crate::theme::table_header_height(
+        snapshot.theme(),
+        &snapshot.type_style(crate::theme::TextRole::Body),
+    );
+    assert!(header >= crate::theme::TABLE_HEADER_MIN);
+    let (a, b) = (ui.table(with), bare.table(without));
+    assert_eq!(b.viewport() - a.viewport(), f64::from(header));
+    let shown = |t: &crate::headless::HeadlessTable| t.visible().unwrap().count;
+    assert!(
+        shown(a) < shown(b),
+        "{} rows with a header, {} without",
+        shown(a),
+        shown(b)
+    );
 }
 
 #[test]

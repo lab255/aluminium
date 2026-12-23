@@ -31,13 +31,13 @@ use super::util::colorref;
 use super::widgets::composite;
 use crate::logic::{fit_radii, to_px};
 
-use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleDC, CreateDIBSection, CreateSolidBrush, DeleteDC, DeleteObject,
-    FillRect, IntersectClipRect, OffsetViewportOrgEx, RedrawWindow, RestoreDC, SaveDC,
-    SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HBRUSH, HDC,
-    NULLREGION, RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, SRCCOPY,
+    FillRect, IntersectClipRect, MapWindowPoints, OffsetViewportOrgEx, RedrawWindow, RestoreDC,
+    SaveDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HBRUSH,
+    HDC, NULLREGION, RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, SRCCOPY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClassNameW, GetWindow, GetWindowLongPtrW, GetWindowRect, SendMessageW, GWL_STYLE, GW_CHILD,
@@ -280,6 +280,8 @@ fn gather(st: &State, id: WidgetId, own: bool) -> Behind {
                 break;
             }
         }
+        // Where the target is in `current`'s own client pixels.
+        let inside = (dx, dy);
         let (x, y, ..) = rect_px(st, w);
         dx += x;
         dy += y;
@@ -302,6 +304,49 @@ fn gather(st: &State, id: WidgetId, own: bool) -> Behind {
                     layers.push(l);
                 }
                 current = p;
+            }
+            // A hosted cell lies on its row's fill over the table's
+            // background, as its body painted them (`table/paint.rs`);
+            // then on what is behind the table.
+            NativeParent::TableCell(cell) => {
+                let Some(table) = st.widgets.get(&cell.table.0) else {
+                    break;
+                };
+                let whole = D2D_RECT_F {
+                    left: 0.0,
+                    top: 0.0,
+                    right: size.0 as f32,
+                    bottom: size.1 as f32,
+                };
+                let fill = |color: Rgba| Layer {
+                    rect: whole,
+                    radii: [0.0; 4],
+                    fill: Some(color),
+                    border: None,
+                    shadows: Vec::new(),
+                };
+                if let Some(fills) = st.cell_fills.get(&cell.table.0) {
+                    if let Some(row) = fills.rows.get(&cell.row.0) {
+                        layers.push(fill(*row));
+                    }
+                    if let Some(background) = fills.background {
+                        layers.push(fill(background));
+                    }
+                }
+                // Where the target is in the table's client area: a host's
+                // frame is in its cell, and the rows scroll under it.
+                let mut at = [POINT {
+                    x: inside.0,
+                    y: inside.1,
+                }];
+                // SAFETY: windows of this thread; the point is valid for
+                // writes.
+                unsafe {
+                    MapWindowPoints(Some(w.hwnd), Some(table.hwnd), &mut at);
+                }
+                dx = at[0].x;
+                dy = at[0].y;
+                current = cell.table;
             }
             // The window's face, with the shadows of what is on it.
             parent => {

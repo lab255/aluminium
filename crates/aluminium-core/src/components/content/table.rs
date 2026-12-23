@@ -656,6 +656,10 @@ pub(crate) struct NativeParts<T: 'static, K: 'static> {
     /// A context click on a row outside the selection selects it (not in
     /// a sidebar's source list).
     pub menu_selects: bool,
+    /// Padding round the table alone, not its empty state: a list's rows
+    /// are inset in its box as the composed list's are, while its empty
+    /// state takes the whole box as the composed one's does (`lists-pair`).
+    pub inset: Option<crate::theme::Space>,
 }
 
 /// A row's hosted views, by column.
@@ -926,10 +930,12 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
             // A taller view grows its row where the height is automatic.
             let grows = self.metrics.get().mode == RowHeight::Automatic;
             let (size, needs) = match placement {
-                // Its own size, no wider than the column.
+                // Its own size, no wider than the column (a column 0 wide,
+                // a list's, fills the table: no bound).
                 crate::protocol::HostedPlacement::Trailing => {
                     let (w, h) = root.measure(None);
-                    ((w.min(width), h), h)
+                    let w = if width > 0.0 { w.min(width) } else { w };
+                    ((w, h), h)
                 }
                 // The column's width and the row's height.
                 _ => {
@@ -1607,6 +1613,7 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
         look,
         menu_selects,
         after_rows,
+        inset,
     } = parts;
     let mode = match selection.mode() {
         SelectionMode::None => crate::protocol::TableSelection::None,
@@ -1856,6 +1863,16 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
     }
     let table = View {
         node: ViewNode::Element(el),
+    };
+    let table = match inset {
+        None => table,
+        Some(inset) => crate::view::Column::new()
+            .padding(inset)
+            .grow()
+            .min_height(0.0)
+            .hidden(move || has_empty && count.get() == 0)
+            .child(table)
+            .into(),
     };
     match empty {
         None => table,
@@ -2878,6 +2895,7 @@ fn native_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>) 
         test_id: None,
         after_rows: Some(after_rows),
         menu_selects: style != super::list::ListStyle::Sidebar,
+        inset: None,
         look: {
             let theme = use_theme();
             let platform = mounting_platform();

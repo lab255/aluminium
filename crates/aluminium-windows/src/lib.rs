@@ -92,6 +92,14 @@ mod menu_bar_logic;
 mod menu_logic;
 #[cfg(any(target_os = "windows", test))]
 mod skipped;
+// The table's model and the drawn scroll indicator (W6-F), in the Win32
+// module's own directory, compiled on every host so they are tested there.
+#[cfg(any(target_os = "windows", test))]
+#[path = "win32/table/indicator.rs"]
+mod scroll_indicator;
+#[cfg(any(target_os = "windows", test))]
+#[path = "win32/table/model.rs"]
+mod table_model;
 #[cfg(target_os = "windows")]
 mod win32;
 

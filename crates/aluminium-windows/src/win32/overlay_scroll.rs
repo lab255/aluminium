@@ -201,7 +201,7 @@ fn set_prop(hwnd: HWND, name: PCWSTR, value: isize) {
 }
 
 /// The indicator's colour: `ControlStrongFillColorDefault` over the page.
-fn color(palette: Palette) -> Rgba {
+pub(super) fn color(palette: Palette) -> Rgba {
     use windows::Win32::Graphics::Gdi::COLOR_WINDOWTEXT;
     let over = |c: Rgba| super::widgets::composite(c, palette.face());
     match palette {
