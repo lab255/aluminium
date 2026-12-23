@@ -164,26 +164,28 @@ fn announcing_history_lines_makes_no_block_of_text() {
 }
 
 /// A handle has one live view: a second claim is refused until the live
-/// one is released, a stale release does nothing, and the refusal warns
-/// once per handle (Astra r5).
+/// one is released, a waiter's release only leaves the queue, and the
+/// warning is once per handle (Astra r5, r6).
 #[test]
 fn a_handle_has_one_live_view_and_warns_once_per_handle() {
     let core = CellGridHandle::new().0;
-    let first = core.claim_view().expect("the first view binds");
-    assert_eq!(core.claim_view(), None, "a second is refused");
-    assert!(core.warn_refused(), "the first refusal warns");
-    assert!(!core.warn_refused(), "only once per handle");
-    core.release_view(first + 1);
-    assert_eq!(
-        core.claim_view(),
-        None,
-        "another view's release is not this one's"
+    let first = core.new_view();
+    assert!(core.claim_view(first), "the first view binds");
+    let second = core.new_view();
+    assert!(!core.claim_view(second), "a second is refused");
+    assert!(core.warn_waiting(), "the first warning is printed");
+    assert!(!core.warn_waiting(), "only once per handle");
+    core.release_view(second);
+    let third = core.new_view();
+    assert!(
+        !core.claim_view(third),
+        "a waiter's release is not the live one's"
     );
     core.release_view(first);
-    let next = core.claim_view().expect("binds once the live one is gone");
-    assert_ne!(next, first);
+    assert!(core.claim_view(third), "binds once the live one is gone");
     let other = CellGridHandle::new().0;
-    other.claim_view();
-    assert_eq!(other.claim_view(), None);
-    assert!(other.warn_refused(), "another handle warns for itself");
+    let view = other.new_view();
+    other.claim_view(view);
+    assert!(!other.claim_view(other.new_view()));
+    assert!(other.warn_waiting(), "another handle warns for itself");
 }

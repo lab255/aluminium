@@ -1,7 +1,7 @@
 //! [`CellGrid`]: a terminal's grid of character cells (`WAVE6.md` §6).
 
 use super::{Column, Element, ElementBuilder, ElementKind, IntoReactive, Menu, MenuItem, Reactive};
-use super::{ScopedView, Scroll, Text, View, ViewNode};
+use super::{DynView, ScopedView, Scroll, Text, View, ViewNode};
 use crate::cells::grid::{cell_style, Config, GridCore};
 use crate::cells::options::*;
 use crate::cells::{CellGridHandle, CopyKey, TabKey};
@@ -323,19 +323,20 @@ impl From<CellGrid> for View {
     /// own scope does, so the grid is freed when that node is disposed,
     /// natively and in the fallback.
     ///
-    /// A handle has one live view: one mounted while another is shown is
-    /// [refused](CellGridHandle#one-live-view).
+    /// A handle has one live view: one mounted while another is shown
+    /// [waits](CellGridHandle#one-live-view) for it to go.
     fn from(grid: CellGrid) -> View {
         View {
             node: ViewNode::Scoped(ScopedView {
                 build: Box::new(move || {
-                    let keep = grid.handle.0.clone();
-                    let Some(view) = keep.claim_view() else {
-                        keep.warn_refused();
-                        return refused(grid);
-                    };
+                    let core = grid.handle.0.clone();
+                    let view = core.new_view();
+                    let keep = core.clone();
                     crate::reactive::on_cleanup(move || keep.release_view(view));
-                    build(grid)
+                    if core.claim_view(view) {
+                        return build(grid);
+                    }
+                    waiting(grid, core, view)
                 }),
                 scope: None,
                 control: None,
@@ -344,22 +345,59 @@ impl From<CellGrid> for View {
     }
 }
 
-/// A view of a handle another view already shows: empty and inert. No
-/// grid widget, no focus, no input, nothing for assistive clients; it
-/// keeps the style the app gave the grid and its test id. The live view's
-/// callbacks, binding and state are not touched.
-fn refused(grid: CellGrid) -> View {
-    let CellGrid { el, .. } = grid;
-    let mut column = Column::new();
-    let target = column.el_mut();
-    target.style = el.style;
-    target.props.extend(
-        el.props
-            .into_iter()
-            .filter(|p| matches!(p, Prop::AccessibilityIdentifier(_))),
-    );
-    target.push_static_prop(Prop::AccessibilityHidden(true));
-    column.into()
+/// A view of a handle another view already shows. It waits, empty and
+/// inert: no grid widget, no focus, no input, nothing for assistive
+/// clients, keeping the style the app gave the grid and its test id. The
+/// live view's callbacks, binding and state are not touched. When the live
+/// view goes, the oldest waiter still mounted takes over in the same
+/// update and builds the grid. One still waiting once its update settled
+/// is warned about.
+fn waiting(grid: CellGrid, core: Rc<GridCore>, view: u64) -> View {
+    let take_over = signal(false);
+    core.wait_for_view(view, take_over);
+    let weak = Rc::downgrade(&core);
+    let check = move || {
+        if let Some(core) = weak.upgrade() {
+            if core.is_waiting(view) {
+                core.warn_waiting();
+            }
+        }
+    };
+    // Once the update settles: a handoff in the same update is no reason
+    // to warn. Checked now when no core can run it later.
+    let later = check.clone();
+    if crate::runtime::spawn_local(async move { later() }).is_err() {
+        check();
+    }
+    drop(core);
+    let style = grid.el.style.clone();
+    let id = grid
+        .el
+        .props
+        .iter()
+        .filter(|p| matches!(p, Prop::AccessibilityIdentifier(_)))
+        .cloned()
+        .collect::<Vec<_>>();
+    let grid = std::cell::RefCell::new(Some(grid));
+    View {
+        node: ViewNode::Dyn(DynView {
+            builder: Rc::new(move || {
+                if take_over.get() {
+                    if let Some(grid) = grid.borrow_mut().take() {
+                        return crate::reactive::untrack(|| build(grid));
+                    }
+                }
+                let mut column = Column::new();
+                let target = column.el_mut();
+                target.style = style.clone();
+                target.props.extend(id.iter().cloned());
+                target.push_static_prop(Prop::AccessibilityHidden(true));
+                column.into()
+            }),
+            style: Style::default(),
+            transparent: true,
+        }),
+    }
 }
 
 /// The grid's view, built in the scope of the node it is mounted in.

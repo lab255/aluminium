@@ -517,11 +517,14 @@ pub(crate) struct GridCore {
     epoch: StdCell<u64>,
     timers: StdCell<bool>,
     /// The live view's number, 0 while none is mounted: a handle has one
-    /// live view, and a second built while it is shown is refused.
+    /// live view at a time.
     live: StdCell<u64>,
     /// The last view number given.
     views: StdCell<u64>,
-    /// Whether a refused view was warned about.
+    /// Views built while another was live, oldest first, each with the
+    /// signal that makes it build the grid when it takes over.
+    waiters: RefCell<VecDeque<(u64, crate::reactive::Signal<bool>)>>,
+    /// Whether a view left waiting was warned about.
     refused: StdCell<bool>,
 }
 
@@ -561,6 +564,7 @@ impl GridCore {
             timers: StdCell::new(true),
             live: StdCell::new(0),
             views: StdCell::new(0),
+            waiters: RefCell::default(),
             refused: StdCell::new(false),
         });
         // Weakly: the handle is the core's own, so a strong observer would
@@ -570,32 +574,61 @@ impl GridCore {
         core
     }
 
-    /// A view is being built: its number if it is now the live one, `None`
-    /// while another is live. A view rebuilt in place is not a second one,
-    /// since its old node is disposed (and [`release_view`] run) first.
-    ///
-    /// [`release_view`]: Self::release_view
-    pub(crate) fn claim_view(&self) -> Option<u64> {
-        if self.live.get() != 0 {
-            return None;
-        }
+    /// A number for a view being built.
+    pub(crate) fn new_view(&self) -> u64 {
         let view = self.views.get() + 1;
         self.views.set(view);
-        self.live.set(view);
-        Some(view)
+        view
     }
 
-    /// View `view` was disposed: the next one built binds, unless `view`
-    /// was not the live one.
+    /// Make `view` the live one if none is. Whether it is now.
+    pub(crate) fn claim_view(&self, view: u64) -> bool {
+        if self.live.get() != 0 {
+            return false;
+        }
+        self.live.set(view);
+        true
+    }
+
+    /// `view` waits for the live one to go: then the oldest waiter still
+    /// mounted takes over, by `take_over` being set.
+    pub(crate) fn wait_for_view(&self, view: u64, take_over: crate::reactive::Signal<bool>) {
+        self.waiters.borrow_mut().push_back((view, take_over));
+    }
+
+    /// Whether `view` is still waiting.
+    pub(crate) fn is_waiting(&self, view: u64) -> bool {
+        self.waiters.borrow().iter().any(|(v, _)| *v == view)
+    }
+
+    /// View `view` was disposed. A waiter leaves the queue; the live one
+    /// hands the grid to the oldest waiter still mounted, in the same
+    /// update (its signal is written now, so its view is rebuilt in this
+    /// flush). A view rebuilt in place is not a waiter: its old node is
+    /// disposed (and released) before the new one is built.
     pub(crate) fn release_view(&self, view: u64) {
-        if self.live.get() == view {
+        if self.live.get() != view {
+            self.waiters.borrow_mut().retain(|(v, _)| *v != view);
+            return;
+        }
+        self.live.set(0);
+        loop {
+            let next = self.waiters.borrow_mut().pop_front();
+            let Some((next, take_over)) = next else {
+                return;
+            };
+            // A waiter whose scope is gone is not mounted any more.
+            self.live.set(next);
+            if take_over.try_set(true).is_ok() {
+                return;
+            }
             self.live.set(0);
         }
     }
 
-    /// A view was refused: warn, once per handle, in any build. Whether
-    /// this call warned.
-    pub(crate) fn warn_refused(&self) -> bool {
+    /// A view still waits once its update settled: warn, once per handle,
+    /// in any build. Whether this call warned.
+    pub(crate) fn warn_waiting(&self) -> bool {
         if self.refused.replace(true) {
             return false;
         }
@@ -1633,15 +1666,22 @@ impl WidgetOwner for GridCore {
 ///
 /// A handle is shown by one view at a time. A second
 /// [`CellGrid`](crate::view::CellGrid) of the same handle, mounted while
-/// the first is still shown, is refused: it is an empty, inert space with
-/// the frame the app styled it with, no focus, no input and nothing for
-/// assistive clients, and a warning is printed once per handle (in any build; it
-/// never panics). The live view keeps its callbacks, its output and its
-/// focus, and removing the refused view does not touch it. Once the live
-/// view is removed, the next one mounted shows the grid as usual, with
-/// the screen as it was. A view rebuilt in place (by a
-/// [`Dyn`](crate::view::Dyn) or [`show`](crate::view::show)) replaces the
-/// old one, which is disposed first, so it takes over.
+/// the first is shown, waits: until it takes over it is an empty, inert
+/// space with the frame the app styled it with, no focus, no input and
+/// nothing for assistive clients. The live view keeps its callbacks, its
+/// output and its focus, and removing a waiting view does not touch it.
+///
+/// When the live view is removed, the oldest waiting view still mounted
+/// takes over in the same update: it shows the screen as it was, gets its
+/// own callbacks and focus, and is seen by assistive clients. A waiting
+/// view removed first never takes over. So switching between two
+/// [`show`](crate::view::show) branches with the same handle hands the
+/// grid over whichever branch is mounted first, and a view rebuilt in
+/// place by a [`Dyn`](crate::view::Dyn) replaces the old one.
+///
+/// A view still waiting once its update has settled (two views genuinely
+/// shown at once) prints a warning, once per handle, in any build; it
+/// never panics. A handoff within one update prints nothing.
 #[derive(Clone)]
 pub struct CellGridHandle(pub(crate) Rc<GridCore>);
 
@@ -1663,6 +1703,13 @@ impl fmt::Debug for CellGridHandle {
 impl CellGridHandle {
     pub fn new() -> Self {
         CellGridHandle(GridCore::new())
+    }
+
+    /// Whether a view of this handle was left waiting for another to go
+    /// and was warned about. For tests.
+    #[doc(hidden)]
+    pub fn warned_of_a_waiting_view(&self) -> bool {
+        self.0.refused.get()
     }
 
     /// A sender, to write to the screen from any thread.

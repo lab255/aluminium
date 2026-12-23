@@ -2142,6 +2142,10 @@ fn a_second_view_of_a_live_handle_is_refused_and_the_first_keeps_its_input() {
     two.type_into("a", "x");
     assert_eq!(Two::typed(&two.a), ["x"], "a's own callback gets a's input");
     assert!(two.b.borrow().is_empty(), "b's callback gets nothing");
+    assert!(
+        two.handle.warned_of_a_waiting_view(),
+        "a view still waiting once the update settled is warned about"
+    );
 }
 
 /// Mounting and removing a refused view leaves the live one bound: it
@@ -2248,4 +2252,151 @@ fn a_view_rebuilt_in_place_takes_over_the_handle() {
         settle(&mut ui);
         assert_eq!(typed.borrow_mut().pop(), Some((n, "k".to_string())));
     }
+}
+
+/// Two `show` branches on one signal, the same handle in each: switching
+/// either way hands the grid over in the same update, so the destination
+/// binds (shows the output, takes input, is in the a11y tree) and nothing
+/// is warned about. Right to left mounts the destination before the source
+/// goes (Astra r6).
+#[test]
+fn a_switch_between_two_show_branches_hands_the_grid_over_either_way() {
+    let handle = CellGridHandle::new();
+    let (left, right): (Inputs, Inputs) = (Rc::default(), Rc::default());
+    let on_left = signal(true);
+    let mut ui = {
+        let (handle, left, right) = (handle.clone(), left.clone(), right.clone());
+        HeadlessUi::new(
+            App::new().window(
+                Window::new("t", move || {
+                    let grid = {
+                        let handle = handle.clone();
+                        move |name: &'static str, inputs: Inputs| -> View {
+                            CellGrid::new(&handle)
+                                .label(name)
+                                .test_id(name)
+                                .size(GridSize::Fixed {
+                                    columns: 40,
+                                    rows: 4,
+                                })
+                                .on_input(move |i| inputs.borrow_mut().push(i))
+                                .into()
+                        }
+                    };
+                    let (grid_l, grid_r) = (grid.clone(), grid);
+                    let (left, right) = (left.clone(), right.clone());
+                    Column::new()
+                        .child(show(
+                            move || on_left.get(),
+                            move || grid_l("left", left.clone()),
+                        ))
+                        .child(show(
+                            move || !on_left.get(),
+                            move || grid_r("right", right.clone()),
+                        ))
+                        .into()
+                })
+                .size(640.0, 480.0),
+            ),
+        )
+    };
+    let settle = |ui: &mut HeadlessUi| {
+        ui.flush();
+        for _ in 0..4 {
+            ui.advance_timers(16);
+        }
+        ui.flush();
+    };
+    settle(&mut ui);
+    for (step, (go_left, name, inputs)) in [
+        (false, "right", &right),
+        (true, "left", &left),
+        (false, "right", &right),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        on_left.set(go_left);
+        settle(&mut ui);
+        let text = format!("step{step}");
+        handle.sender().update(|f| {
+            f.put(0, 0, &text, CellStyle::new());
+        });
+        settle(&mut ui);
+        let id = ui.only(WidgetKind::CellGrid);
+        assert_eq!(
+            ui.find_by_test_id(name),
+            Some(id),
+            "step {step}: {name} is live"
+        );
+        assert!(
+            ui.grid(id)
+                .state
+                .viewport
+                .rows_text()
+                .iter()
+                .any(|r| r.contains(&text)),
+            "step {step}: {name} shows the output"
+        );
+        assert!(
+            ui.a11y_tree().contains(&format!("terminal \"{name}\"")),
+            "step {step}: {name} is in the a11y tree:\n{}",
+            ui.a11y_tree()
+        );
+        ui.focus(id);
+        ui.type_cells(id, "k");
+        settle(&mut ui);
+        assert_eq!(Two::typed(inputs).last().map(String::as_str), Some("k"));
+    }
+    assert!(Two::typed(&left).len() == 1 && Two::typed(&right).len() == 2);
+    assert!(
+        !handle.warned_of_a_waiting_view(),
+        "a handoff within one update is not warned about"
+    );
+}
+
+/// A view left waiting takes over when the live one is removed in a later
+/// update: it binds, shows the screen and later output, and gets its own
+/// input (Astra r6).
+#[test]
+fn a_waiting_view_takes_over_when_the_live_one_goes_later() {
+    let mut two = Two::new(true, true);
+    two.write(0, "before");
+    two.live("a");
+    two.show_a.set(false);
+    two.settle();
+    assert!(two.shows("b", "before"), "the waiter shows the screen");
+    two.write(1, "after");
+    assert!(two.shows("b", "after"), "and later output");
+    assert!(
+        two.ui.a11y_tree().contains("terminal \"b\""),
+        "b is the terminal assistive clients see:\n{}",
+        two.ui.a11y_tree()
+    );
+    two.type_into("b", "w");
+    assert_eq!(Two::typed(&two.b), ["w"]);
+    assert!(Two::typed(&two.a).is_empty());
+}
+
+/// A waiter removed before the live view goes is never promoted: when the
+/// live one goes no grid is left, and the next view mounted binds as
+/// usual (Astra r6).
+#[test]
+fn a_waiter_removed_first_is_never_promoted() {
+    let mut two = Two::new(true, true);
+    two.write(0, "kept");
+    two.show_b.set(false);
+    two.settle();
+    two.live("a");
+    two.show_a.set(false);
+    two.settle();
+    assert!(
+        two.ui.find_by_test_id("a").is_none() && two.ui.find_by_test_id("b").is_none(),
+        "no view is left"
+    );
+    two.write(1, "later");
+    assert!(two.b.borrow().is_empty());
+    two.show_b.set(true);
+    two.settle();
+    assert!(two.shows("b", "later"));
 }
