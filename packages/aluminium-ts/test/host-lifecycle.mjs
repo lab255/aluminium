@@ -32,6 +32,10 @@ const examples = join(here, '..', '..', '..', 'examples');
 const COUNTER = join(examples, 'counter.ts');
 const EXIT_ON_CLICK = join(here, 'fixtures', 'exit-on-click.mjs');
 const THROWS = join(here, 'fixtures', 'throws-on-import.mjs');
+// The vendored Typable Sans fixtures (docs/FONTS.md), from the repository's
+// root: a release that renames the family's files changes these two lines.
+const FIXTURE_DIR = join('tests', 'fonts', 'typable-sans-0.301');
+const FIXTURE_REGULAR = 'TypableSans-Regular.ttf';
 
 /** The host's adapter, counting handles and catching use of freed drivers. */
 function watched(native) {
@@ -128,7 +132,7 @@ export async function runLifecycleSuite(native, host, { liveHandles }) {
   }));
 
   test('font paths beside the entry are file names, not URLs', balanced(async () => {
-    const font = join(here, '..', '..', '..', 'tests', 'fonts', 'typable-sans-0.300', 'TypableSans-Regular.ttf');
+    const font = join(here, '..', '..', '..', FIXTURE_DIR, FIXTURE_REGULAR);
     const dir = mkdtempSync(join(here, 'fixtures', 'fonts '));
     try {
       const files = ['Acme#2.ttf', 'Acme 50%25.ttf', './Acme%.ttf'];

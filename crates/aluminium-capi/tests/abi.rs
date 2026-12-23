@@ -665,9 +665,9 @@ fn a_driver_refuses_impossible_window_sizes_and_keeps_the_window() {
 /// file that cannot be read is an op error naming the family.
 #[test]
 fn a_c_client_registers_fonts_by_path_and_by_bytes() {
+    use aluminium_core::fonts::fixture;
     use aluminium_core::fonts::{is_registered, FamilyId, FontSource};
-    let font = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/fonts/typable-sans-0.300/TypableSans-Regular.ttf")
+    let font = fixture::path(&fixture::file("Regular"))
         .canonicalize()
         .expect("the Typable font");
     let app = new_app(ALU_FORMAT_JSON);

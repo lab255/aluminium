@@ -5,8 +5,8 @@ fonts are registered with the core by family name, and text names the
 family. The system font stays the default everywhere: no preset, theme or
 widget changes font unless the app asks for one.
 
-The repository bundles **Typable Sans 0.300** for tests and examples
-(`tests/fonts/typable-sans-0.300/`, see [below](#typable-sans-in-this-repository)).
+The repository bundles **Typable Sans 0.301** for tests and examples
+(`tests/fonts/typable-sans-0.301/`, see [below](#typable-sans-in-this-repository)).
 No preset uses it: it is there to test the font path and to show it.
 
 ## Registering a family
@@ -187,21 +187,24 @@ only. So on Windows:
 * Advances and kerning are whole pixels, as in all text GDI draws, and a
   font needs a `GSUB` table to be kerned at all.
 * GDI's line height comes from the face's Windows metrics
-  (`usWinAscent + usWinDescent`), not its typographic ones. Typable
-  0.300's Windows metrics (1150/450) are taller than its typographic line
-  (975/275: 1.6 em against 1.25 em), so its lines are taller on Windows than on
-  macOS and GTK (see [the table](#typable-sans-in-this-repository)). Layout
-  uses the Windows measurer, so nothing is clipped, and headless layout
-  with Windows metrics is as tall. This is Typable's to change, not worked
-  around here.
+  (`usWinAscent + usWinDescent`, each scaled and rounded), not its
+  typographic ones. A font whose Windows metrics are taller than its
+  typographic line has taller lines on Windows than on macOS and GTK;
+  layout uses the Windows measurer, so nothing is clipped, and headless
+  layout with Windows metrics is as tall. Aluminium does not work around
+  it: it is the font's to fix. Typable 0.301's Windows metrics are its
+  typographic ones (975/275), so its lines are 1.25 em on every backend
+  (see [the table](#typable-sans-in-this-repository)); 0.300's were
+  1150/450, 1.6 em on Windows.
 
 DirectWrite (variable instances, features, colour fonts) is not used yet.
 
 ## Typable Sans in this repository
 
-`tests/fonts/typable-sans-0.300/` holds files of the public **Typable Sans
-0.300 alpha**, byte for byte as released in
-[lab255/typable](https://github.com/lab255/typable) at commit `6413a63`:
+`tests/fonts/typable-sans-0.301/` holds files of the public **Typable Sans
+0.301 alpha**, byte for byte as released in
+[lab255/typable](https://github.com/lab255/typable) at commit `644a7e8`
+(tag `v0.3.1`):
 
 * `TypableSans-{Regular,Medium,SemiBold,Bold}.ttf` from `fonts/static/`;
 * `TypableSansTnum-{Regular,Medium,SemiBold,Bold}.ttf` from `fonts/static/`,
@@ -211,7 +214,18 @@ DirectWrite (variable instances, features, colour fonts) is not used yet.
 * `OFL.txt`, the repository's licence.
 
 The release's other weights, its WOFF2 and print builds, and Typable Luxe
-Sans and Typable Technical Sans are not copied: nothing uses them. An app
+Sans and Typable Technical Sans are not copied: nothing uses them.
+
+The family name, the file names and this directory are written once per
+language, so a release that renames them (or a new directory) is a
+one-line change in each: `font_fixture!` in
+`crates/aluminium-core/src/fonts/fixture.rs` for every Rust test (hidden
+from the API docs, not for apps; `aluminium_core::fonts::fixture` has the
+names as constants), the constants at the top of `examples/fonts-rs`,
+`examples/fonts.ts` and `packages/aluminium-ts/test/host-lifecycle.mjs`.
+This document, the README beside the files, the rustdoc examples (which
+use "Typable Sans" only as a sample family name) and sample strings in the
+tests keep the literal name. An app
 that wants Typable takes the files from Typable's own repository, not from
 here. Typable is an alpha: its drawings, spacing and line metrics may change
 between releases, and text set in it may reflow when the files are updated.
@@ -221,20 +235,45 @@ tabular digits share one advance, a kerned pair measures narrower than its
 two glyphs, and Bold measures wider than Regular; each backend's native font
 tests check all three.
 
-Line heights for one line of Typable Sans, in points (pixels on Windows at
-96 dpi), from the measurers and Core Text on macOS 27:
+Line heights for one line of Typable Sans 0.301, in points (pixels on
+Windows at 96 dpi), from the measurers, Core Text on macOS 27 and GDI on
+the `windows-2025` CI runner:
 
-| Size | Core Text, Pango, headless | GDI, headless for Windows |
-|---|---|---|
-| 11 | 14 | 18 |
-| 13 | 17 | 21 |
-| 14 | 18 | 22 |
-| 17 | 22 | 28 |
-| 28 | 35 | 45 |
+| Size | Core Text, Pango, headless | GDI, headless for Windows | 0.300 on GDI |
+|---|---|---|---|
+| 11 | 14 | 14 | 18 |
+| 13 | 17 | 17 | 21 |
+| 14 | 18 | 18 | 22 |
+| 17 | 22 | 22 | 28 |
+| 28 | 35 | 35 | 45 |
 
-Core Text's are measured; Pango's agree with headless within a point and
-GDI's exactly (each backend's native tests). The first column is
-`ceil(1.25 × size)`, the second `round(1.15 × size) + round(0.45 × size)`.
+Core Text's are measured; Pango's agree with headless within a point, and
+GDI's exactly (each backend's native tests; on Windows
+`gdi_lines_are_as_tall_as_on_the_other_platforms`). The first column is
+`ceil(1.25 × size)`, the second `round(0.975 × size) + round(0.275 × size)`,
+which is the same at these sizes; 0.300's was `round(1.15 × size) +
+round(0.45 × size)`.
+
+Typable's variable font installed for the current user, with no statics
+beside it (the file in `%LOCALAPPDATA%\Microsoft\Windows\Fonts`, its
+`HKCU` registry value and `AddFontResourceExW`, as Settings installs a
+font), as GDI sees it on the `windows-2025` runner (the Win32 test
+`a_variable_font_installed_for_the_user_as_gdi_sees_it`):
+
+* `EnumFontFamiliesExW` lists every named instance of the weight axis as a
+  face: Regular and Bold are the two styles of the family "Typable Sans"
+  (GDI's four-style family), and each other weight is a family of its own,
+  "Typable Sans Thin", "… ExtraLight", "… Light", "… Medium", "…
+  SemiBold", "… ExtraBold" and "… Black", each with its weight (100 to
+  900). There is no "Typable Sans Bold" family: bold is "Typable Sans" at
+  weight 700. Optical size and grade have no instances of their own.
+* `CreateFontW` with each of those names draws that face (`GetTextFaceW`
+  names it, no substitute), and its line (`tmHeight + tmExternalLeading`)
+  at an 11 px em is 14 px, the same as the statics'.
+
+Aluminium installs an app's fonts privately and draws static faces on
+Windows (see [above](#windows-static-faces-only)); this records what a
+user's own install of the variable font gives GDI.
 
 ## TypeScript
 
@@ -257,7 +296,7 @@ run({ title: 'App' }, () => Text('Hello').fontFamily('Typable Sans').figures('ta
 * A file that cannot be registered is reported as the app's error (`alu`
   exits with status 1); the rest of the app runs.
 
-`examples/fonts.ts` and `examples/fonts-rs` show Typable Sans 0.300.
+`examples/fonts.ts` and `examples/fonts-rs` show Typable Sans 0.301.
 
 ## Wire protocol
 
@@ -276,7 +315,7 @@ licence. Typable Sans is under the SIL Open Font License 1.1, which allows
 bundling with any app (commercial included) provided that:
 
 * the licence text goes with the font (in the app's notices, or beside the
-  files: `tests/fonts/typable-sans-0.300/OFL.txt` here);
+  files: `tests/fonts/typable-sans-0.301/OFL.txt` here);
 * the font is not sold on its own;
 * a modified version is not given a Reserved Font Name.
 

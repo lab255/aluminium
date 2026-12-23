@@ -459,10 +459,8 @@ mod tests {
         }
     }
 
-    const DIR: &str = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/fonts/typable-sans-0.300/"
-    );
+    use aluminium_core::fonts::fixture;
+    const DIR: &str = aluminium_core::font_fixture!(path "");
 
     fn names(config: *mut c_void) -> Vec<String> {
         app_fonts(config)
@@ -498,12 +496,12 @@ mod tests {
             faces(id)[0].clone()
         };
         let file = |name: &str| std::fs::read(format!("{DIR}{name}")).unwrap();
-        let regular = register(FontSource::bytes(file("TypableSans-Regular.ttf")));
+        let regular = register(FontSource::bytes(file(&fixture::file("Regular"))));
         // SAFETY: a configuration used and destroyed on this thread.
         let config = unsafe { FcConfigCreate() };
         // The app's own font, as its own rule names it, before any of ours.
         rename_scanned(config, "Editor Private");
-        let own = CString::new(format!("{DIR}TypableSans-Medium.ttf")).unwrap();
+        let own = CString::new(format!("{DIR}{}", fixture::file("Medium"))).unwrap();
         // SAFETY: as above, with a NUL-terminated path.
         unsafe { FcConfigAppFontAddFile(config, own.as_ptr()) };
         assert_eq!(names(config), ["Editor Private"]);
@@ -517,7 +515,7 @@ mod tests {
 
         // The app's rules change, then a face of ours is replaced.
         rename_scanned(config, "Future scans");
-        let mut other = file("TypableSans-Regular.ttf");
+        let mut other = file(&fixture::file("Regular"));
         other.push(0);
         let replacement = register(FontSource::bytes(other));
         assert!(update(config, &mut loaded, &replacement, &storage));
@@ -526,7 +524,7 @@ mod tests {
         assert_eq!(loaded.faces[&replacement.id()], name_of(&replacement));
 
         // Back to the first file: a new face, which fontconfig has already.
-        let again = register(FontSource::bytes(file("TypableSans-Regular.ttf")));
+        let again = register(FontSource::bytes(file(&fixture::file("Regular"))));
         assert_ne!(again.id(), regular.id());
         assert!(!update(config, &mut loaded, &again, &storage));
         assert_eq!(loaded.faces[&again.id()], name_of(&regular));
