@@ -1694,9 +1694,11 @@ impl WidgetOwner for GridCore {
 /// When the live view is removed, the oldest waiting view still mounted
 /// takes over in the same update: it takes its own size, shows the screen
 /// as it was, gets its own callbacks and is seen by assistive clients. If
-/// the live view had the keyboard focus when it was removed (and nothing
-/// took it since), the view taking over takes it; a focus that moved to
-/// another control stays there. A waiting
+/// the live view had the keyboard focus when it was removed, the view
+/// taking over takes it once the update has settled, but only in the same
+/// window and only if nothing else took or asked for the focus meanwhile
+/// (another control, a modal, a focus call). It never moves the focus to
+/// another window, and never activates one. A waiting
 /// view removed first never takes over. So switching between two
 /// [`show`](crate::view::show) branches with the same handle hands the
 /// grid over whichever branch is mounted first, and a view rebuilt in
