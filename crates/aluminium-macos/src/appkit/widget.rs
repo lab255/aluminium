@@ -98,6 +98,8 @@ pub(super) enum NativeWidget {
     LogView(Box<super::log_view::LogView>),
     /// A terminal's cells in a scroll view (`cell_grid.rs`, W6-E).
     CellGrid(Box<super::cell_grid::CellGrid>),
+    /// A view-based `NSTableView` in a scroll view (`table/`, W6-G).
+    Table(Box<super::table::Table>),
     /// `SplitView`: an `NSSplitView` holding one container per pane
     /// (`split.rs`).
     SplitView(Retained<super::split::AluSplitView>),
@@ -175,6 +177,7 @@ impl WidgetEntry {
             NativeWidget::WebView(web) => &web.view,
             NativeWidget::LogView(log) => &log.scroll,
             NativeWidget::CellGrid(grid) => &grid.scroll,
+            NativeWidget::Table(table) => &table.scroll,
             NativeWidget::SplitView(split) => split,
         }
     }
@@ -198,6 +201,7 @@ impl WidgetEntry {
             | NativeWidget::NumberInput { .. }
             | NativeWidget::Divider(_) => None,
             NativeWidget::WebView(_) | NativeWidget::LogView(_) | NativeWidget::CellGrid(_) => None,
+            NativeWidget::Table(_) => None,
             NativeWidget::Surface(_)
             | NativeWidget::Placeholder(_)
             | NativeWidget::Shape(_)
@@ -282,6 +286,7 @@ impl Shared {
                 super::cell_grid::create_cell_grid(mtm, Rc::downgrade(self), id)
             }
             WidgetKind::SplitView => super::split::create_split(mtm, Rc::downgrade(self), id),
+            WidgetKind::Table => super::table::create_table(mtm, Rc::downgrade(self), id),
             other => {
                 // An empty view keeps the id valid for the frames, props and
                 // destroy the core will still send for it.
@@ -410,6 +415,18 @@ impl Shared {
                     }
                     None => {
                         violation(format_args!("Create {id} in unknown split view {split}"));
+                        return;
+                    }
+                },
+                // A hosted cell's host, in the table's host layer
+                // (`table::Shared::table_host`, W6-G).
+                NativeParent::TableCell(key) => match self.table_host(key) {
+                    Some(host) => ParentView::Flipped(host),
+                    None => {
+                        violation(format_args!(
+                            "Create {id} in a cell of {}, which is no table",
+                            key.table
+                        ));
                         return;
                     }
                 },
@@ -590,6 +607,11 @@ impl Shared {
                 Retained<NSStepper>,
             ),
         }
+        // A table's viewport and columns follow its frame (`table/`).
+        if let Some(view) = self.table_view(id) {
+            super::table::layout(&view);
+            return;
+        }
         // Handles are cloned out under a short borrow; the AppKit frame
         // work happens after it is released (see `apply_mutation`).
         let composite = {
@@ -634,6 +656,10 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
     // A cell grid's own props, and the font and `Enabled` it handles
     // itself (`cell_grid.rs`).
     if super::cell_grid::apply_prop(entry, &prop) {
+        return;
+    }
+    // A table's own props (`table/`, W6-G).
+    if super::table::apply_prop(entry, &prop) {
         return;
     }
     match prop {
@@ -764,7 +790,7 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
             NativeWidget::Surface(_) => surface::apply_prop(entry, prop),
             NativeWidget::Shape(_) => super::shape::apply_prop(entry, prop),
             NativeWidget::LogView(_) => super::log_view::apply_prop(entry, prop),
-            NativeWidget::CellGrid(_) => {}
+            NativeWidget::CellGrid(_) | NativeWidget::Table(_) => {}
             // No family-specific prop applies to these.
             NativeWidget::Scroll { .. }
             | NativeWidget::Divider(_)

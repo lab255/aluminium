@@ -76,6 +76,11 @@ pub(super) fn key_views(entry: &WidgetEntry) -> Vec<Retained<NSView>> {
         ],
         NativeWidget::Surface(surface) => vec![surface.retain().into_super()],
         NativeWidget::CellGrid(grid) => vec![grid.view.retain().into_super()],
+        // A table is one tab stop; its hosted cells are their own
+        // (`table/`, W6-G).
+        NativeWidget::Table(table) => {
+            vec![table.view.retain().into_super().into_super().into_super()]
+        }
         // Not tab stops in the core's focus order (a page's own controls
         // are the engine's).
         NativeWidget::WebView(_) | NativeWidget::LogView(_) => Vec::new(),
@@ -184,6 +189,7 @@ impl Shared {
             } => *enabled && !buttons.is_empty(),
             NativeWidget::NumberInput { field, .. } => field.isEnabled(),
             NativeWidget::CellGrid(grid) => grid.view.acceptsFirstResponder(),
+            NativeWidget::Table(table) => table.view.isEnabled(),
             NativeWidget::Label(_)
             | NativeWidget::Scroll { .. }
             | NativeWidget::Image(_)
@@ -441,6 +447,7 @@ fn focus_view(entry: &WidgetEntry) -> Retained<NSView> {
         NativeWidget::NumberInput { field, .. } => field.retain().into_super().into_super(),
         NativeWidget::TextArea { text, .. } => text.retain().into_super().into_super(),
         NativeWidget::CellGrid(grid) => grid.view.retain().into_super(),
+        NativeWidget::Table(table) => table.view.retain().into_super().into_super().into_super(),
         _ => entry.view().retain(),
     }
 }

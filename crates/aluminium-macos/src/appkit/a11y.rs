@@ -132,6 +132,8 @@ pub(super) fn element(widget: &NativeWidget) -> &NSView {
         NativeWidget::LogView(log) => &log.text,
         // A cell grid is its view of cells (`cell_grid.rs`).
         NativeWidget::CellGrid(grid) => &grid.view,
+        // A table is its `NSTableView` (`table/`, W6-G).
+        NativeWidget::Table(table) => &table.view,
         NativeWidget::SplitView(split) => split,
     }
 }
@@ -157,6 +159,7 @@ fn tooltip_views(widget: &NativeWidget) -> Vec<&NSView> {
         } => vec![container, field, stepper],
         NativeWidget::LogView(log) => vec![&log.scroll, &log.text],
         NativeWidget::CellGrid(grid) => vec![&grid.scroll, &grid.view],
+        NativeWidget::Table(table) => vec![&table.scroll, &table.view],
         other => vec![element(other)],
     }
 }

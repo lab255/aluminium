@@ -320,6 +320,34 @@ impl BackendTestDriver for NativeDriver {
     ) -> aluminium_core::inspect::DriverResult<Vec<aluminium_core::inspect::FrameTime>> {
         BackendTestDriver::frame_times(&mut self.driver)
     }
+    // The native table (W6-G).
+    fn table_rows(
+        &self,
+        id: WidgetId,
+    ) -> aluminium_core::inspect::DriverResult<Vec<aluminium_core::inspect::TableRowSnapshot>> {
+        BackendTestDriver::table_rows(&self.driver, id)
+    }
+    fn table_selection(
+        &self,
+        id: WidgetId,
+    ) -> aluminium_core::inspect::DriverResult<aluminium_core::inspect::TableSelectionSnapshot>
+    {
+        BackendTestDriver::table_selection(&self.driver, id)
+    }
+    fn scroll_table(&mut self, id: WidgetId, top: u32) -> aluminium_core::inspect::DriverResult {
+        BackendTestDriver::scroll_table(&mut self.driver, id, top)
+    }
+    fn table_rows_in_view(&self, id: WidgetId) -> aluminium_core::inspect::DriverResult<Vec<u32>> {
+        BackendTestDriver::table_rows_in_view(&self.driver, id)
+    }
+    fn click_table_row(
+        &mut self,
+        id: WidgetId,
+        index: u32,
+        modifiers: aluminium_core::Modifiers,
+    ) -> aluminium_core::inspect::DriverResult {
+        BackendTestDriver::click_table_row(&mut self.driver, id, index, modifiers)
+    }
 }
 
 impl TestDriverExt for NativeDriver {
