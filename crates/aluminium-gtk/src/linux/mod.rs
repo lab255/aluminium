@@ -101,7 +101,6 @@ mod xtest;
 
 pub use a11y::atspi::NodeInfo as AtspiNode;
 pub use cell_grid::{CellsAtspiClient, ScriptedIm};
-pub use table::driver::TextColumn as TableTextColumn;
 pub use check::{AllocationMismatch, CHECK_FRAMES_ENV};
 pub use driver::GtkTestDriver;
 pub use driver_c::{Capture, ShapeColors, SurfacePaint};
@@ -110,6 +109,7 @@ pub use driver_e::LogCounters;
 #[cfg(feature = "libadwaita")]
 pub use layout::adw::Sources as LayoutSources;
 pub use status_popover::StatusPopoverPlacement;
+pub use table::driver::TextColumn as TableTextColumn;
 pub use xtest::WmRequest;
 
 use aluminium_core::protocol::{
@@ -875,6 +875,7 @@ pub(crate) fn apply(shared: &Rc<Shared>, batch: Vec<Mutation>) {
     // A window that closed may have taken a block with it.
     alerts::pump_all(shared);
     menu::after_batch(shared);
+    table::after_menus(shared);
     status_item::after_batch(shared);
 }
 

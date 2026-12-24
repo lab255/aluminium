@@ -78,7 +78,10 @@ pub(super) fn look_rules(class: &str, look: &TableLook) -> String {
             css(l.background),
             css(l.title)
         );
-        let titles: Vec<String> = rows.iter().map(|r| format!("{r} .alu-cell-title")).collect();
+        let titles: Vec<String> = rows
+            .iter()
+            .map(|r| format!("{r} .alu-cell-title"))
+            .collect();
         let _ = writeln!(s, "{} {{ color: {}; }}", titles.join(", "), css(l.title));
         let details: Vec<String> = rows
             .iter()

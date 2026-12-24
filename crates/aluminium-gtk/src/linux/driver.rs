@@ -438,6 +438,14 @@ impl GtkTestDriver {
         Ok(())
     }
 
+    /// W6-I: the input method's marked (preedit) text in text input `id`,
+    /// while a composition is open.
+    pub fn marked_text(&self, id: WidgetId) -> Option<String> {
+        let (_, im) = self.input_method(id).ok()?;
+        let preedit = im.preedit();
+        (!preedit.is_empty()).then_some(preedit)
+    }
+
     /// Commit the open composition in `id` so that the input reads `text`,
     /// as `GtkIMContextSimple` does: the preedit is cleared, then the
     /// commit is inserted at the caret.
@@ -1043,7 +1051,7 @@ impl BackendTestDriver for GtkTestDriver {
     ) -> aluminium_core::inspect::DriverResult<Vec<aluminium_core::inspect::PresentedFrame>> {
         // W6-I: a table's frames (`table`).
         if super::table::get(&self.shared, id).is_some() {
-            return Ok(self.table_presented_of(id)?);
+            return self.table_presented_of(id);
         }
         Ok(self.cell_view_of(id)?.take_presented())
     }
@@ -1052,9 +1060,8 @@ impl BackendTestDriver for GtkTestDriver {
     fn table_rows(
         &self,
         id: WidgetId,
-    ) -> aluminium_core::inspect::DriverResult<Vec<aluminium_core::inspect::TableRowSnapshot>>
-    {
-        Ok(self.table_rows_of(id)?)
+    ) -> aluminium_core::inspect::DriverResult<Vec<aluminium_core::inspect::TableRowSnapshot>> {
+        self.table_rows_of(id)
     }
 
     fn table_selection(
@@ -1062,15 +1069,15 @@ impl BackendTestDriver for GtkTestDriver {
         id: WidgetId,
     ) -> aluminium_core::inspect::DriverResult<aluminium_core::inspect::TableSelectionSnapshot>
     {
-        Ok(self.table_selection_of(id)?)
+        self.table_selection_of(id)
     }
 
     fn scroll_table(&mut self, id: WidgetId, top: u32) -> aluminium_core::inspect::DriverResult {
-        Ok(self.scroll_table_to(id, top)?)
+        self.scroll_table_to(id, top)
     }
 
     fn table_rows_in_view(&self, id: WidgetId) -> aluminium_core::inspect::DriverResult<Vec<u32>> {
-        Ok(self.table_rows_in_view_of(id)?)
+        self.table_rows_in_view_of(id)
     }
 
     fn click_table_row(
@@ -1079,7 +1086,7 @@ impl BackendTestDriver for GtkTestDriver {
         index: u32,
         modifiers: aluminium_core::protocol::Modifiers,
     ) -> aluminium_core::inspect::DriverResult {
-        Ok(self.click_table_row_with(id, index, modifiers, 1, 1)?)
+        self.click_table_row_with(id, index, modifiers, 1, 1)
     }
 
     fn frame_times(

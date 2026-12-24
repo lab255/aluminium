@@ -148,7 +148,11 @@ impl GtkTestDriver {
     /// Scroll table `id` until row `top` is at its top edge (or as far as
     /// it goes): the wheel, through XTEST, for a short way; the scroll
     /// bar's adjustment (what dragging its slider moves) for a long one.
-    pub(in super::super) fn scroll_table_to(&mut self, id: WidgetId, top: u32) -> Result<(), String> {
+    pub(in super::super) fn scroll_table_to(
+        &mut self,
+        id: WidgetId,
+        top: u32,
+    ) -> Result<(), String> {
         let table = table_of(self, id)?;
         for _ in 0..64 {
             let (there, distance) = table.distance_to(top)?;
@@ -167,9 +171,8 @@ impl GtkTestDriver {
                 None => {
                     // GTK's estimate of the rows it has not bound: the
                     // model's offset, scaled to GTK's range.
-                    let (target, content) = read(&table, |t| {
-                        (t.state.top_of(top), t.state.content_height())
-                    })?;
+                    let (target, content) =
+                        read(&table, |t| (t.state.top_of(top), t.state.content_height()))?;
                     let range = adj.upper() - adj.page_size();
                     let model_range = (content - adj.page_size()).max(1.0);
                     let value = if distance.abs() < adj.page_size() * 4.0 {
@@ -225,7 +228,7 @@ impl GtkTestDriver {
 
     /// Click row `index` of table `id` with `modifiers`, held as real keys,
     /// through XTEST at a point a little in from the row's leading edge.
-    pub(in super::super) fn click_table_row_with(
+    pub fn click_table_row_with(
         &mut self,
         id: WidgetId,
         index: u32,
@@ -331,7 +334,12 @@ impl Table {
             })
             .collect();
         // Header titles, in the view's order.
-        if let Some(cv) = self.view.borrow().as_ref().and_then(super::View::column_view) {
+        if let Some(cv) = self
+            .view
+            .borrow()
+            .as_ref()
+            .and_then(super::View::column_view)
+        {
             if let Some(header) = cv.first_child().filter(|h| h.is_visible()) {
                 let mut button = header.first_child();
                 let mut at = 0;
@@ -357,9 +365,10 @@ impl Table {
                     let s = cell.shown();
                     (s.index, s.column)
                 };
-                if let (Some(extent), Some(col)) =
-                    (label_extent(cell.title_label(), &target), out.get_mut(column))
-                {
+                if let (Some(extent), Some(col)) = (
+                    label_extent(cell.title_label(), &target),
+                    out.get_mut(column),
+                ) {
                     col.cells.push((index, extent.0, extent.1));
                 }
             }

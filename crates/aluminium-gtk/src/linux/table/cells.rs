@@ -241,10 +241,6 @@ impl CellView {
         }
     }
 
-    pub(crate) fn height(&self) -> f32 {
-        self.imp().height.get()
-    }
-
     /// The lead inset under a header (the header title's), or `None` for
     /// the theme's (a list, whose composed twin it must match).
     pub(crate) fn set_lead(&self, lead: Option<f64>) {
@@ -357,19 +353,6 @@ impl CellView {
         self.queue_allocate();
     }
 
-    /// Recolour the icon in the title's colour now (a row state or the
-    /// appearance changed).
-    pub(crate) fn tint(&self, tint: Option<aluminium_core::protocol::Rgba>) {
-        let imp = self.imp();
-        let icon = match imp.shown.borrow().cell.as_ref().and_then(|c| c.icon.clone()) {
-            Some(TableIcon::Icon(icon)) => Some(icon),
-            _ => None,
-        };
-        if icon.is_some() {
-            super::super::icons::show(&imp.icon, icon, tint);
-        }
-    }
-
     /// Lay the icon and text out in `width` × `height`.
     fn place(&self, w: f64, h: f64) {
         let imp = self.imp();
@@ -412,9 +395,10 @@ impl CellView {
                 width.max(0.0).round() as i32,
                 height.max(0.0).round() as i32,
                 -1,
-                Some(gtk4::gsk::Transform::new().translate(&gtk4::graphene::Point::new(
-                    x as f32, y as f32,
-                ))),
+                Some(
+                    gtk4::gsk::Transform::new()
+                        .translate(&gtk4::graphene::Point::new(x as f32, y as f32)),
+                ),
             );
         };
         if cell.icon.is_some() {

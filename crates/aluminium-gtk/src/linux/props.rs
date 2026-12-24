@@ -924,6 +924,13 @@ fn set_context_menu(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
         // A shape is not a target by default (see `shape`).
         root.set_can_target(on || entry.state.pointer_mask != PointerMask::NONE);
     }
+    // A table asks for its rows' menu itself (`RowMenuRequested`, from its
+    // own press handler): the core selects the row first and shows the
+    // menu for it. The key above still marks it, so a container's menu
+    // leaves its clicks to it.
+    if entry.kind == WidgetKind::Table {
+        return;
+    }
     match (on, entry.context_gesture.take()) {
         (true, Some(existing)) => entry.context_gesture = Some(existing),
         (true, None) => {

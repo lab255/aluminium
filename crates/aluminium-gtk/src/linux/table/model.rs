@@ -278,6 +278,8 @@ impl TableState {
         self.offset
     }
 
+    // Kept with the Win32 model this mirrors.
+    #[allow(dead_code)]
     pub(crate) fn sideways(&self) -> f64 {
         self.sideways
     }
@@ -950,7 +952,9 @@ impl TableState {
         }
     }
 
-    /// An accessibility client or a scroll needs row `index`.
+    /// An accessibility client or a scroll needs row `index`. (Kept with
+    /// the Win32 model this mirrors: GTK's rows in view are the request.)
+    #[allow(dead_code)]
     pub(crate) fn want(&mut self, index: u32) {
         if !self.wanted.contains(&index) {
             self.wanted.push_back(index);

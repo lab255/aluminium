@@ -59,11 +59,10 @@ use std::time::{Duration, Instant};
 use aluminium_core::inspect::{FrameTime, PresentedFrame, PresentedRow};
 use aluminium_core::protocol::{
     ActivationTargets, CellKey, ColumnId, Event, Key, Modifiers, Mutation, Prop, Rect, RowEdit,
-    RowRange, RowRef, RowSeparators, SortDirection, TableLook, TableModel, TableSelection,
-    TableSemantics, TableStyle, TextAlign, WidgetId,
+    RowRange, RowRef, RowSeparators, SortDirection, TableModel, TableSelection, TableSemantics,
+    TableStyle, TextAlign, WidgetId,
 };
 use aluminium_core::theme::ThemePlace;
-use gtk4::gio;
 use gtk4::glib;
 use gtk4::prelude::*;
 
@@ -317,11 +316,7 @@ pub(crate) fn create(shared: &Rc<Shared>, id: WidgetId, props: &[Prop]) -> Rc<Ta
     table.build_view(&model);
     table.watch_scroll();
     table.watch_host_drags();
-    shared
-        .tables
-        .borrow_mut()
-        .by_id
-        .insert(id, table.clone());
+    shared.tables.borrow_mut().by_id.insert(id, table.clone());
     table
 }
 
@@ -581,7 +576,6 @@ impl Table {
                 table.native_selection_changed(selection);
             }
         });
-        trace(&format!("build_view column_view={} semantics={:?} columns={} header={}", wants_column_view(model), model.semantics, model.columns.len(), model.header));
         let (widget, columns): (gtk4::Widget, _) = if wants_column_view(model) {
             let view = gtk4::ColumnView::new(Some(selection.clone()));
             view.set_tab_behavior(gtk4::ListTabBehavior::Item);
@@ -761,11 +755,6 @@ impl Table {
             })
             .unwrap_or_default();
         let help = row.map(|r| r.help.clone()).unwrap_or_default();
-        let alternate = state
-            .model
-            .as_ref()
-            .is_some_and(|m| m.separators == RowSeparators::Alternating)
-            && index % 2 == 1;
         drop(inner);
         if let Some(li) = list_item.downcast_ref::<gtk4::ListItem>() {
             li.set_selectable(enabled);
@@ -778,7 +767,6 @@ impl Table {
             r.set_accessible_label(&label);
             r.set_accessible_description(&help);
         }
-        let _ = alternate;
     }
 
     /// The state classes of the rows GTK shows (disabled, alternate), set
@@ -870,7 +858,6 @@ impl Table {
             let all = p.all || self.binding.replace(false);
             (p.view, p.columns, p.look, all, p.content, p.selection)
         };
-        trace(&format!("flush rebuild={rebuild} columns={columns} look={look} all={all} content={} selection={selection}", content.len()));
         if rebuild {
             let model = self.inner.borrow().state.model.clone();
             if let Some(model) = model {
@@ -948,10 +935,9 @@ impl Table {
             let Some(v) = view.as_ref() else { return };
             let Some(cv) = v.column_view() else {
                 drop(view);
-                self.view
-                    .borrow_mut()
-                    .as_mut()
-                    .map(|v| v.header = model.header);
+                if let Some(v) = self.view.borrow_mut().as_mut() {
+                    v.header = model.header;
+                }
                 return;
             };
             (cv, v.columns.clone().unwrap_or_default())
@@ -1128,7 +1114,10 @@ impl Table {
         let mut css = String::new();
         if let Some(paint) = &paint {
             css.push_str(&look::geometry_rules(
-                &class, paint.header, paint.lead, paint.pad,
+                &class,
+                paint.header,
+                paint.lead,
+                paint.pad,
             ));
         }
         if let Some(look) = &look {
@@ -1194,7 +1183,10 @@ impl Table {
         }
         let view = self.view.borrow();
         let cv = view.as_ref()?.column_view()?;
-        let shown = cv.columns().item(at as u32).and_downcast::<gtk4::ColumnViewColumn>();
+        let shown = cv
+            .columns()
+            .item(at as u32)
+            .and_downcast::<gtk4::ColumnViewColumn>();
         match shown {
             Some(shown) => columns.iter().find(|(_, c)| *c == shown).cloned(),
             None => columns.get(fallback).cloned(),
@@ -1359,7 +1351,6 @@ impl Table {
     /// Move GTK's scroll position to the model's, through its anchor: the
     /// model's topmost row at its distance from the top edge.
     fn push_scroll(&self) {
-        trace(&format!("push_scroll tries {}", self.inner.borrow().push_tries));
         let target = {
             let mut inner = self.inner.borrow_mut();
             if inner.push_tries == 0 {
@@ -1381,7 +1372,6 @@ impl Table {
             .find(|(i, ..)| *i == row)
             .map(|(_, y, _, _)| y);
         let adj = self.scrolled.vadjustment();
-        trace(&format!("push row {row} distance {distance} native {native:?} adj {}", adj.value()));
         let waiting = self
             .inner
             .borrow()
@@ -1442,13 +1432,15 @@ impl Table {
             }
         });
         let weak = Rc::downgrade(self);
-        self.scrolled.hadjustment().connect_value_changed(move |adj| {
-            if let Some(table) = weak.upgrade() {
-                let mut inner = table.inner.borrow_mut();
-                inner.state.scroll_sideways_to(adj.value());
-                inner.touched();
-            }
-        });
+        self.scrolled
+            .hadjustment()
+            .connect_value_changed(move |adj| {
+                if let Some(table) = weak.upgrade() {
+                    let mut inner = table.inner.borrow_mut();
+                    inner.state.scroll_sideways_to(adj.value());
+                    inner.touched();
+                }
+            });
     }
 
     // -----------------------------------------------------------------------
@@ -1545,7 +1537,9 @@ impl Table {
     /// A press at `(x, y)` in the window's surface coordinates.
     fn host_pressed(&self, widget: &gtk4::Widget, x: f64, y: f64) {
         let Some(shared) = self.shared() else { return };
-        let Some(native) = widget.native() else { return };
+        let Some(native) = widget.native() else {
+            return;
+        };
         let (dx, dy) = native.surface_transform();
         let at = gtk4::graphene::Point::new((x - dx) as f32, (y - dy) as f32);
         let Some(local) = native.compute_point(&self.root, &at) else {
@@ -1718,11 +1712,11 @@ impl Table {
         // disabled, and so not selectable): reported as a plain click is,
         // and the core answers.
         if selects == TableSelection::None || (disabled && modifiers.is_empty()) {
-            let event = self
-                .inner
-                .borrow_mut()
-                .state
-                .native_selection(self.id, vec![], Some(index));
+            let event =
+                self.inner
+                    .borrow_mut()
+                    .state
+                    .native_selection(self.id, vec![], Some(index));
             let event = match (event, disabled && selects != TableSelection::None) {
                 (
                     Event::RowSelectionChanged {
@@ -1915,17 +1909,24 @@ impl Table {
         if !back {
             return;
         }
+        // GTK moves the focus out of the hiding popover first and only
+        // then emits `closed`: here the table takes it back (as the cell
+        // grid does). The chosen item's action runs later, from the menu's
+        // idle, so an item that moves the focus still does.
         let weak = Rc::downgrade(self);
-        context.popover().connect_closed(move |_| {
+        let handler: Rc<Cell<Option<glib::SignalHandlerId>>> = Rc::default();
+        let slot = handler.clone();
+        let id = context.popover().connect_closed(move |popover| {
+            if let Some(id) = slot.take() {
+                popover.disconnect(id);
+            }
             let Some(table) = weak.upgrade() else { return };
-            // After GTK has moved the focus.
-            glib::idle_add_local_once(move || {
-                let view = view_widget(&table);
-                if view.is_mapped() && view.is_sensitive() {
-                    view.grab_focus();
-                }
-            });
+            let view = view_widget(&table);
+            if view.is_mapped() && view.is_sensitive() {
+                view.grab_focus();
+            }
         });
+        handler.set(Some(id));
     }
 }
 
@@ -1991,7 +1992,6 @@ pub(crate) fn key(shared: &Rc<Shared>, id: WidgetId, key: Key, modifiers: Modifi
 /// to `ROW_STEP_ROUNDS` rounds a frame of requests, each reply applied at
 /// once and GTK brought up to date after it.
 pub(crate) fn step(shared: &Rc<Shared>, frame: i64) {
-    trace(&format!("step {frame}"));
     if shared.suppress.get() {
         return;
     }
@@ -2048,7 +2048,6 @@ pub(crate) fn step(shared: &Rc<Shared>, frame: i64) {
                     r
                 };
                 let Some(request) = request else { break };
-                trace(&format!("step frame {frame} request {request:?}"));
                 sent_in_round = true;
                 if let Some(log) = shared.event_log.borrow_mut().as_mut() {
                     log.push(request.clone());
@@ -2147,6 +2146,13 @@ pub(crate) fn take_frame_times(shared: &Shared) -> Vec<FrameTime> {
 pub(crate) fn after_batch(shared: &Rc<Shared>) {
     for table in all(shared) {
         table.flush();
+    }
+}
+
+/// After a batch's menus are on screen: a context menu a table asked for
+/// gives the focus back to it as it closes.
+pub(crate) fn after_menus(shared: &Rc<Shared>) {
+    for table in all(shared) {
         table.watch_menu(shared);
     }
 }
@@ -2209,12 +2215,12 @@ fn set_class(widget: &impl IsA<gtk4::Widget>, class: &str, on: bool) {
 /// A bitset's ranges.
 fn bitset_ranges(set: &gtk4::Bitset) -> Vec<RowRange> {
     let mut ranges: Vec<RowRange> = Vec::new();
-    let Some((mut iter, first)) = gtk4::BitsetIter::init_first(set) else {
+    let Some((iter, first)) = gtk4::BitsetIter::init_first(set) else {
         return ranges;
     };
     let mut start = first;
     let mut last = first;
-    while let Some(next) = iter.next() {
+    for next in iter {
         if next == last + 1 {
             last = next;
             continue;
@@ -2226,16 +2232,3 @@ fn bitset_ranges(set: &gtk4::Bitset) -> Vec<RowRange> {
     ranges.extend(RowRange::new(start, last - start + 1));
     ranges
 }
-
-/// Debugging aid (removed before review).
-pub(crate) fn trace(line: &str) {
-    if let Some(path) = std::env::var_os("ALU_TABLE_TRACE") {
-        use std::io::Write;
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
-            let _ = writeln!(f, "{line}");
-        }
-    }
-}
-
-#[allow(unused)]
-fn unused(_: gio::ListModel, _: Option<TableLook>) {}
