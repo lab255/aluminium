@@ -26,7 +26,7 @@ use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::CursorShape;
 use aluminium_core::{Event, WidgetId, WidgetKind, WindowId};
-use aluminium_gtk::GtkTestDriver;
+use aluminium_gtk::{CellsAtspiClient, GtkTestDriver};
 use gtk4::gdk;
 use gtk4::glib;
 use gtk4::prelude::*;
@@ -880,6 +880,38 @@ fn atspi_int(driver: &GtkTestDriver, id: WidgetId, name: &str) -> i32 {
         .unwrap()
 }
 
+fn client_text(client: &CellsAtspiClient) -> String {
+    client
+        .text("GetText", Some(&(0i32, -1i32).to_variant()))
+        .unwrap()
+        .child_value(0)
+        .get::<String>()
+        .unwrap()
+}
+
+fn client_int(client: &CellsAtspiClient, name: &str) -> i32 {
+    client.text_property(name).unwrap().get::<i32>().unwrap()
+}
+
+fn client_selection(client: &CellsAtspiClient) -> Option<(i32, i32)> {
+    let n = client
+        .text("GetNSelections", None)
+        .unwrap()
+        .child_value(0)
+        .get::<i32>()
+        .unwrap();
+    if n == 0 {
+        return None;
+    }
+    let reply = client
+        .text("GetSelection", Some(&(0i32,).to_variant()))
+        .unwrap();
+    Some((
+        reply.child_value(0).get::<i32>().unwrap(),
+        reply.child_value(1).get::<i32>().unwrap(),
+    ))
+}
+
 /// `Text.GetSelection(0)`: the first selection's start and end.
 fn atspi_selection(driver: &GtkTestDriver, id: WidgetId) -> Option<(i32, i32)> {
     let n = driver
@@ -965,8 +997,9 @@ fn a11y_sequence_answers_quickly_while_a_writer_holds_the_lock() {
     let mut line = 0;
     w.handle.update(|f| write_lines(f, &mut line, 20));
     w.driver.pump(SETTLE);
-    // Connect to the bus and find the node once, outside the timing.
-    let _ = atspi_text(&w.driver, w.id);
+    // A screen reader's client: connected to the bus, the terminal's
+    // object found, once and outside the timing.
+    let client = w.driver.cells_atspi_client(w.id).unwrap();
     let (locked, wait) = mpsc::channel();
     let sender = w.sender.clone();
     let writer = std::thread::spawn(move || {
@@ -989,13 +1022,11 @@ fn a11y_sequence_answers_quickly_while_a_writer_holds_the_lock() {
     let mut caret = 0;
     let mut selection = None;
     let took = [
-        timed("text", &mut || text = atspi_text(&w.driver, w.id)),
+        timed("text", &mut || text = client_text(&client)),
         timed("caret offset", &mut || {
-            caret = atspi_int(&w.driver, w.id, "CaretOffset")
+            caret = client_int(&client, "CaretOffset")
         }),
-        timed("selection", &mut || {
-            selection = atspi_selection(&w.driver, w.id)
-        }),
+        timed("selection", &mut || selection = client_selection(&client)),
     ];
     assert!(
         held.elapsed() < Duration::from_millis(200),
@@ -1003,8 +1034,8 @@ fn a11y_sequence_answers_quickly_while_a_writer_holds_the_lock() {
         held.elapsed()
     );
     writer.join().unwrap();
-    // AT-SPI's round trip (finding the node, two D-Bus hops) is in each
-    // number: the backend's own answer is timed in the full-history test.
+    // Each number is the client's whole query: two D-Bus hops (through the
+    // accessibility bus) and GTK's answer, while the writer holds the lock.
     for (what, took) in ["text", "caret offset", "selection"].iter().zip(took) {
         assert!(
             took < Duration::from_millis(20),
@@ -1078,6 +1109,7 @@ fn a11y_of_a_full_history_answers_quickly_while_a_writer_holds_the_lock() {
     assert_eq!(count, 10_024 * 201 - 1, "the whole text's length");
     assert_eq!(whole.chars().count(), count);
     drop(whole);
+    let client = driver.cells_atspi_client(id).unwrap();
     let mut worst: std::collections::BTreeMap<&str, Duration> = Default::default();
     for round in 0..3 {
         handle.update(|f| write(f, 1));
@@ -1119,20 +1151,20 @@ fn a11y_of_a_full_history_answers_quickly_while_a_writer_holds_the_lock() {
             },
         );
         time("AT-SPI: number of characters", 3, &mut || {
-            assert_eq!(atspi_int(&driver, id, "CharacterCount"), 10_024 * 201 - 1);
+            assert_eq!(client_int(&client, "CharacterCount"), 10_024 * 201 - 1);
         });
         time("AT-SPI: string for a range", 3, &mut || {
             let middle: i32 = 10_024 * 201 / 2;
-            let reply = driver
-                .cells_atspi_text(id, "GetText", Some(&(middle, middle + 200).to_variant()))
+            let reply = client
+                .text("GetText", Some(&(middle, middle + 200).to_variant()))
                 .unwrap();
             assert_eq!(reply.child_value(0).get::<String>().unwrap().len(), 200);
         });
         time("AT-SPI: caret offset", 3, &mut || {
-            let _ = atspi_int(&driver, id, "CaretOffset");
+            let _ = client_int(&client, "CaretOffset");
         });
         let start = Instant::now();
-        let text = atspi_text(&driver, id);
+        let text = client_text(&client);
         println!(
             "a11y, full history, round {round}: AT-SPI whole text ({} MB over D-Bus) {:?}",
             text.len() / 1_000_000,

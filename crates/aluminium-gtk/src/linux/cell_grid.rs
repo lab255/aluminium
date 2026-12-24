@@ -584,9 +584,7 @@ mod imp {
 
         fn contents(&self, start: u32, end: u32) -> Option<glib::Bytes> {
             let text = self.obj().a11y()?;
-            Some(glib::Bytes::from_owned(
-                text.string(start as usize, end as usize).into_bytes(),
-            ))
+            Some(text.bytes(start as usize, end as usize))
         }
 
         fn contents_at(
@@ -2223,6 +2221,10 @@ pub(crate) struct A11yText {
     /// after the last.
     breaks: Vec<bool>,
     len: usize,
+    /// The whole text, made at the first request for it. GTK counts the
+    /// characters (AT-SPI `CharacterCount`) by asking for the whole text,
+    /// so with a full history every count would otherwise copy megabytes.
+    whole: std::cell::OnceCell<glib::Bytes>,
 }
 
 impl A11yText {
@@ -2245,7 +2247,20 @@ impl A11yText {
             starts,
             breaks,
             len: at,
+            whole: std::cell::OnceCell::new(),
         }
+    }
+
+    /// The text from offset `start` up to `end` (clamped), as GTK takes
+    /// it; the whole text is made once.
+    pub(crate) fn bytes(&self, start: usize, end: usize) -> glib::Bytes {
+        if start == 0 && end >= self.len {
+            return self
+                .whole
+                .get_or_init(|| glib::Bytes::from_owned(self.string(0, self.len).into_bytes()))
+                .clone();
+        }
+        glib::Bytes::from_owned(self.string(start, end).into_bytes())
     }
 
     /// The number of characters.
@@ -2279,6 +2294,7 @@ impl A11yText {
         if start == end {
             return out;
         }
+        out.reserve(end - start);
         let first = self.line_for(start);
         for i in first..self.starts.len() {
             let line_start = self.starts[i].1;
@@ -2286,10 +2302,14 @@ impl A11yText {
                 break;
             }
             let text = self.line_text(i);
-            let len = char_len(text);
+            // The line's length in characters, from where the next starts.
+            let next = self.starts.get(i + 1).map_or(self.len, |(_, at)| *at);
+            let len = next - line_start - usize::from(self.breaks[i]);
             let from = start.saturating_sub(line_start).min(len);
             let to = (end - line_start).min(len);
-            if from < to {
+            if from == 0 && to == len {
+                out.push_str(text);
+            } else if from < to {
                 out.push_str(char_slice(text, from, to));
             }
             // Its `\n`, if it has one and it is in range.
@@ -2598,6 +2618,26 @@ pub type CellsImScript = Box<dyn Fn(&ScriptedIm, gdk::Key, gdk::ModifierType) ->
 /// the caret offset and the selection (start, length).
 pub type AccessibleTextReadback = (String, usize, usize, Option<(usize, usize)>);
 
+/// An assistive client of a cell grid's terminal
+/// ([`GtkTestDriver::cells_atspi_client`](super::GtkTestDriver::cells_atspi_client)).
+pub struct CellsAtspiClient(super::a11y::atspi::Client);
+
+impl CellsAtspiClient {
+    /// Method `method` of `org.a11y.atspi.Text`.
+    pub fn text(
+        &self,
+        method: &str,
+        args: Option<&glib::Variant>,
+    ) -> Result<glib::Variant, String> {
+        self.0.call("org.a11y.atspi.Text", method, args)
+    }
+
+    /// Property `name` of `org.a11y.atspi.Text`.
+    pub fn text_property(&self, name: &str) -> Result<glib::Variant, String> {
+        self.0.property("org.a11y.atspi.Text", name)
+    }
+}
+
 /// The driver's input method as a key test's script drives it (see
 /// [`GtkTestDriver::script_cells_input_method`](super::GtkTestDriver::script_cells_input_method)).
 pub struct ScriptedIm(super::test_im::TestIm);
@@ -2852,8 +2892,11 @@ impl super::GtkTestDriver {
     pub fn cells_accessible_text(&self, id: WidgetId) -> Result<AccessibleTextReadback, String> {
         let view = self.cell_view_of(id)?;
         let text = view.a11y().ok_or("no published text")?;
+        // Through `contents`' path, as an assistive client's query goes.
+        let whole = String::from_utf8(text.bytes(0, usize::MAX).to_vec())
+            .map_err(|e| format!("the accessible text is not UTF-8: {e}"))?;
         Ok((
-            text.string(0, usize::MAX),
+            whole,
             text.len(),
             text.caret_offset(),
             text.selected_range(),
@@ -2898,6 +2941,13 @@ impl super::GtkTestDriver {
         name: &str,
     ) -> Result<glib::Variant, String> {
         super::a11y::atspi::property(&self.shared, id, iface, name)
+    }
+
+    /// An assistive client of cell grid `id`'s terminal, connected once,
+    /// as a screen reader keeps its connection and the object: each query
+    /// through it is one AT-SPI round trip.
+    pub fn cells_atspi_client(&self, id: WidgetId) -> Result<CellsAtspiClient, String> {
+        super::a11y::atspi::client(&self.shared, id).map(CellsAtspiClient)
     }
 
     /// The role name AT-SPI gives cell grid `id`'s terminal.

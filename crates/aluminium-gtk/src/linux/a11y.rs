@@ -907,9 +907,41 @@ pub(crate) mod atspi {
         method: &str,
         args: Option<&glib::Variant>,
     ) -> Result<glib::Variant, String> {
+        client(shared, id)?.call(iface, method, args)
+    }
+
+    /// W6-H: an assistive client of widget `id`'s control, as a screen
+    /// reader holds one: its own connection to the accessibility bus and
+    /// the control's object, found once. Its queries are one round trip.
+    pub(crate) struct Client {
+        bus: Bus,
+        node: Node,
+    }
+
+    /// W6-H: connect a [`Client`] to widget `id`'s control.
+    pub(crate) fn client(shared: &Shared, id: WidgetId) -> Result<Client, String> {
         let bus = Bus::connect()?;
         let node = locate(&bus, shared, id)?;
-        bus.call(&node, iface, method, args)
+        Ok(Client { bus, node })
+    }
+
+    impl Client {
+        /// Method `method` of interface `iface`.
+        pub(crate) fn call(
+            &self,
+            iface: &str,
+            method: &str,
+            args: Option<&glib::Variant>,
+        ) -> Result<glib::Variant, String> {
+            self.bus.call(&self.node, iface, method, args)
+        }
+
+        /// Property `name` of interface `iface`.
+        pub(crate) fn property(&self, iface: &str, name: &str) -> Result<glib::Variant, String> {
+            self.bus
+                .property(&self.node, iface, name)
+                .ok_or_else(|| format!("no {iface}.{name} on {}", self.node.path))
+        }
     }
 
     /// W6-H: property `name` of AT-SPI interface `iface` on widget `id`'s
@@ -920,10 +952,7 @@ pub(crate) mod atspi {
         iface: &str,
         name: &str,
     ) -> Result<glib::Variant, String> {
-        let bus = Bus::connect()?;
-        let node = locate(&bus, shared, id)?;
-        bus.property(&node, iface, name)
-            .ok_or_else(|| format!("no {iface}.{name} on {}", node.path))
+        client(shared, id)?.property(iface, name)
     }
 
     /// W6-H: set the value of the scroll bar inside widget `id` (a cell

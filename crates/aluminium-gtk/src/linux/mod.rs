@@ -98,7 +98,7 @@ mod waker;
 mod web_view;
 mod xtest;
 
-pub use cell_grid::ScriptedIm;
+pub use cell_grid::{CellsAtspiClient, ScriptedIm};
 pub use check::{AllocationMismatch, CHECK_FRAMES_ENV};
 pub use driver::GtkTestDriver;
 pub use driver_c::{Capture, ShapeColors, SurfacePaint};

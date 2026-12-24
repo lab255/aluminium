@@ -113,8 +113,8 @@ mod linux;
 pub use linux::LayoutSources;
 #[cfg(target_os = "linux")]
 pub use linux::{
-    AllocationMismatch, Capture, GtkTestDriver, LogCounters, ScriptedIm, ShapeColors, SplitFrames,
-    StatusPopoverPlacement, SurfacePaint, WmRequest, CHECK_FRAMES_ENV,
+    AllocationMismatch, Capture, CellsAtspiClient, GtkTestDriver, LogCounters, ScriptedIm,
+    ShapeColors, SplitFrames, StatusPopoverPlacement, SurfacePaint, WmRequest, CHECK_FRAMES_ENV,
 };
 
 /// The Linux (GTK 4) backend.
