@@ -136,8 +136,12 @@ mod imp {
                 l.add_css_class(class);
                 l
             };
+            let icon = gtk4::Picture::new();
+            // Coloured by the look's rules for the row's state, as the
+            // title is (see `snapshot`).
+            icon.add_css_class("alu-cell-icon");
             Self {
-                icon: gtk4::Picture::new(),
+                icon,
                 title: label("alu-cell-title"),
                 detail: label("alu-cell-detail"),
                 height: Cell::new(0.0),
@@ -197,6 +201,15 @@ mod imp {
 
         fn size_allocate(&self, width: i32, height: i32, _baseline: i32) {
             self.obj().place(f64::from(width), f64::from(height));
+        }
+
+        /// The icon in its CSS colour (the row's state's title colour, as
+        /// the composed row tints its icon), set before it is drawn.
+        fn snapshot(&self, snapshot: &gtk4::Snapshot) {
+            if self.icon.is_visible() {
+                super::super::super::icons::retint(&self.icon, self.icon.color());
+            }
+            self.parent_snapshot(snapshot);
         }
     }
 }
@@ -408,6 +421,14 @@ impl CellView {
             left += size + paint.gap;
         } else {
             hide(imp.icon.upcast_ref());
+        }
+        // Without a header (a list) the text sits as the composed row's
+        // labels draw theirs: inset in their frame by the labels' padding
+        // (`lists-pair`). Under a header it lines up with the titles.
+        if imp.lead.get().is_none() {
+            let inset = f64::from(super::super::css::LABEL_PADDING_X);
+            left += inset;
+            right -= inset;
         }
         let width = (right - left).max(0.0);
         let title_h = paint.text_height(&cell.text, false, width, cell.text_lines);

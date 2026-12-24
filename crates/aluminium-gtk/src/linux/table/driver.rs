@@ -138,6 +138,13 @@ impl GtkTestDriver {
         Ok(table_of(self, id)?.scrolled.clone())
     }
 
+    /// The colour a picture showing a symbolic icon draws it in (a table
+    /// cell's icon, or a composed `Image`), as RGBA; `None` for another
+    /// picture.
+    pub fn icon_tint(picture: &gtk4::Widget) -> Option<[f32; 4]> {
+        super::super::icons::tint_of(picture.downcast_ref::<gtk4::Picture>()?)
+    }
+
     /// Where each column's header title and each bound cell's title text
     /// start and end, in the table's coordinates: `(column, header title x
     /// range, cell text x ranges)`. For the alignment test.

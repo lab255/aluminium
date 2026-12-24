@@ -58,9 +58,9 @@ use std::time::{Duration, Instant};
 
 use aluminium_core::inspect::{FrameTime, PresentedFrame, PresentedRow};
 use aluminium_core::protocol::{
-    ActivationTargets, CellKey, ColumnId, Event, Key, Modifiers, Mutation, Prop, Rect, RowEdit,
-    RowRange, RowRef, RowSeparators, SortDirection, TableModel, TableSelection, TableSemantics,
-    TableStyle, TextAlign, WidgetId,
+    ActivationTargets, CellKey, ColumnId, Event, HostedPlacement, Key, Modifiers, Mutation, Prop,
+    Rect, RowEdit, RowRange, RowRef, RowSeparators, SortDirection, TableModel, TableSelection,
+    TableSemantics, TableStyle, TextAlign, WidgetId,
 };
 use aluminium_core::theme::ThemePlace;
 use gtk4::glib;
@@ -1515,9 +1515,24 @@ impl Table {
                     })
                 })
                 .filter(|cell| cell.is_mapped())
-                .and_then(|cell| cell.compute_bounds(&target));
+                .and_then(|cell| {
+                    let hosted = cell
+                        .downcast_ref::<CellView>()
+                        .and_then(|c| c.shown().cell.as_ref().and_then(|c| c.hosted));
+                    Some((cell.compute_bounds(&target)?, hosted))
+                });
+            let pad = self.inner.borrow().paint.as_ref().map_or(0.0, |p| p.pad) as f32;
             let frame = match bounds {
-                Some(b) => Rect::new(b.x(), b.y(), b.width(), b.height()),
+                // After the cell's text: the host's own size at the cell's
+                // trailing edge, centred on the row (as the composed row
+                // places its accessory).
+                Some((b, Some(h))) if h.placement != HostedPlacement::Fill => Rect::new(
+                    b.x() + b.width() - pad - h.width,
+                    b.y() + ((b.height() - h.height) / 2.0).round(),
+                    h.width,
+                    h.height,
+                ),
+                Some((b, _)) => Rect::new(b.x(), b.y(), b.width(), b.height()),
                 None => {
                     let old = self.clip.canvas().frame_of(&host).unwrap_or_default();
                     Rect::new(old.x, AWAY, old.width, old.height)

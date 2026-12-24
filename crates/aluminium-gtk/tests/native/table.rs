@@ -122,6 +122,10 @@ pub const CASES: &[Case] = &[
         flexible_columns_share_the_width_left_and_rows_span_the_table,
     ),
     (
+        "table_a_native_lists_rows_sit_as_the_composed_lists",
+        a_native_lists_rows_sit_as_the_composed_lists,
+    ),
+    (
         "table_tables_switched_into_a_kit_settle_and_paint",
         tables_switched_into_a_kit_settle_and_paint,
     ),
@@ -1353,4 +1357,120 @@ fn flexible_columns_share_the_width_left_and_rows_span_the_table() {
     );
     let frames = d.table_text_columns(id).unwrap();
     assert!(!frames[0].cells.is_empty());
+}
+
+/// What the `lists-pair` comparison found, as positions: a native list's
+/// rows draw as the composed list's do. Each list is mounted alone in the
+/// same window; then, in the window's coordinates, the title's text starts
+/// at the same x (the composed label pads its text inside its frame), the
+/// accessory (a hosted "12") sits at the row's trailing edge, centred on
+/// the row, at the same place, and a disabled row's icon has the composed
+/// row's disabled tint.
+fn a_native_lists_rows_sit_as_the_composed_lists() {
+    #[derive(Debug)]
+    struct Seen {
+        title: f32,
+        accessory: (f32, f32, f32, f32),
+        disabled_tint: [f32; 4],
+    }
+    fn widgets(w: &gtk4::Widget, out: &mut Vec<gtk4::Widget>) {
+        out.push(w.clone());
+        let mut c = w.first_child();
+        while let Some(ch) = c {
+            widgets(&ch, out);
+            c = ch.next_sibling();
+        }
+    }
+    let seen = |build: BuildRows| -> Seen {
+        let d = boot(
+            App::new().window(
+                Window::new("Mail", move || {
+                    List::new(
+                        || vec![0u32, 1, 2],
+                        |i: &u32| *i,
+                        |i: &u32| match i {
+                            0 => ListRow::new("Inbox").icon("mail").detail("12"),
+                            1 => ListRow::new("Sent").icon("mail"),
+                            _ => ListRow::new("Archive").icon("folder").disabled(true),
+                        },
+                    )
+                    .label("Mailboxes")
+                    .build_rows(build)
+                    .into()
+                })
+                .size(420.0, 300.0),
+            ),
+        );
+        let window = d.window(W).unwrap();
+        let root: gtk4::Widget = window.upcast();
+        let mut all = Vec::new();
+        widgets(&root, &mut all);
+        let label = |text: &str| {
+            all.iter()
+                .filter(|w| w.is_mapped())
+                .find(|w| {
+                    w.downcast_ref::<gtk4::Label>()
+                        .is_some_and(|l| l.text() == text)
+                })
+                .cloned()
+                .unwrap_or_else(|| panic!("no label {text:?}"))
+        };
+        let bounds = |w: &gtk4::Widget| w.compute_bounds(&root).expect("bounds");
+        // The text's start: the frame, plus the padding a composed label
+        // keeps inside it (`alu-label`).
+        let title = label("Inbox");
+        let pad = if title.has_css_class("alu-label") {
+            2.0
+        } else {
+            0.0
+        };
+        let accessory = bounds(&label("12"));
+        // The disabled row's icon: the picture beside "Archive".
+        let archive = bounds(&label("Archive"));
+        let icon = all
+            .iter()
+            .filter(|w| w.is_mapped() && w.downcast_ref::<gtk4::Picture>().is_some())
+            .find(|w| {
+                let b = bounds(w);
+                b.x() < archive.x()
+                    && (b.y() + b.height() / 2.0 - (archive.y() + archive.height() / 2.0)).abs()
+                        < 8.0
+            })
+            .cloned()
+            .expect("the disabled row's icon");
+        Seen {
+            title: bounds(&title).x() + pad,
+            accessory: (
+                accessory.x(),
+                accessory.y(),
+                accessory.width(),
+                accessory.height(),
+            ),
+            disabled_tint: GtkTestDriver::icon_tint(&icon).expect("a tinted icon"),
+        }
+    };
+    let composed = seen(BuildRows::All);
+    let native = seen(BuildRows::Visible);
+    println!("table lists-pair: composed {composed:?}, native {native:?}");
+    assert!(
+        (composed.title - native.title).abs() <= 0.5,
+        "the title's text starts at {} natively, {} composed",
+        native.title,
+        composed.title
+    );
+    let (c, n) = (composed.accessory, native.accessory);
+    assert!(
+        (c.0 + c.2 - (n.0 + n.2)).abs() <= 0.5 && (c.1 - n.1).abs() <= 0.5,
+        "the accessory at {n:?} natively, {c:?} composed"
+    );
+    let close = composed
+        .disabled_tint
+        .iter()
+        .zip(native.disabled_tint)
+        .all(|(a, b)| (a - b).abs() < 0.01);
+    assert!(
+        close,
+        "the disabled row's icon tinted {:?} natively, {:?} composed",
+        native.disabled_tint, composed.disabled_tint
+    );
 }
