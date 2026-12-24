@@ -281,6 +281,27 @@ impl BackendTestDriver for NativeDriver {
     fn clipboard_text(&self) -> Result<Option<String>, String> {
         BackendTestDriver::clipboard_text(&self.driver)
     }
+    // The cell grid's readbacks (W6-H).
+    fn cells(
+        &self,
+        id: WidgetId,
+    ) -> aluminium_core::inspect::DriverResult<aluminium_core::inspect::CellsSnapshot> {
+        BackendTestDriver::cells(&self.driver, id)
+    }
+    fn cell_text(&self, id: WidgetId) -> aluminium_core::inspect::DriverResult<String> {
+        BackendTestDriver::cell_text(&self.driver, id)
+    }
+    fn presented(
+        &mut self,
+        id: WidgetId,
+    ) -> aluminium_core::inspect::DriverResult<Vec<aluminium_core::inspect::PresentedFrame>> {
+        BackendTestDriver::presented(&mut self.driver, id)
+    }
+    fn frame_times(
+        &mut self,
+    ) -> aluminium_core::inspect::DriverResult<Vec<aluminium_core::inspect::FrameTime>> {
+        BackendTestDriver::frame_times(&mut self.driver)
+    }
 }
 
 impl NativeDriver {

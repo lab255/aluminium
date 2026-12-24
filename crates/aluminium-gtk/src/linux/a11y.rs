@@ -89,6 +89,7 @@ pub(crate) fn node(native: &Native) -> gtk4::Widget {
         Native::Scale { scale, .. } => scale.clone().upcast(),
         Native::TextArea { view, .. } => view.clone().upcast(),
         Native::Log(log) => log.view.clone().upcast(),
+        Native::CellGrid(grid) => grid.view.clone().upcast(),
         other => other.root(),
     }
 }
@@ -638,6 +639,8 @@ pub(crate) mod atspi {
         TextBox,
         /// The log inside (a log view's text view in its scrolled window).
         Log,
+        /// W6-H: the terminal inside (a cell grid's view in its overlay).
+        Terminal,
     }
 
     /// One presented widget, copied out of the backend's state.
@@ -699,6 +702,7 @@ pub(crate) mod atspi {
                     Native::Switch { .. } | Native::Scale { .. } => Control::FirstChild,
                     Native::TextArea { .. } => Control::TextBox,
                     Native::Log(_) => Control::Log,
+                    Native::CellGrid(_) => Control::Terminal,
                     _ => Control::Own,
                 };
                 let widget_name = super::node(&entry.native).widget_name().to_string();
@@ -835,6 +839,12 @@ pub(crate) mod atspi {
     /// The AT-SPI node of widget `id` (the node assistive technology sees
     /// as the control), found the way [`dump`] pairs widgets and nodes.
     fn locate(bus: &Bus, shared: &Shared, id: WidgetId) -> Result<Node, String> {
+        locate_node(bus, shared, id, false)
+    }
+
+    /// [`locate`], or with `raw` the node of the widget's root (a wrapper
+    /// around its control, where it has one that the walk looks into).
+    fn locate_node(bus: &Bus, shared: &Shared, id: WidgetId, raw: bool) -> Result<Node, String> {
         let app = find_application(bus)?;
         let top_levels = bus.children(&app)?;
         let windows: Vec<(Canvas, Vec<Item>)> = {
@@ -852,6 +862,7 @@ pub(crate) mod atspi {
             canvas_node: &Node,
             items: &[Item],
             id: WidgetId,
+            raw: bool,
         ) -> Result<Option<Node>, String> {
             let nodes = bus.children(canvas_node)?;
             for (item, node) in items.iter().zip(nodes) {
@@ -861,13 +872,15 @@ pub(crate) mod atspi {
                             Control::FirstChild => bus.children(&node)?.into_iter().next(),
                             Control::TextBox => bus.find(&node, "text box")?,
                             Control::Log => bus.find(&node, "log")?,
+                            Control::Terminal if raw => Some(node),
+                            Control::Terminal => bus.find(&node, "terminal")?,
                             Control::Own => Some(node),
                         }
                         .ok_or_else(|| format!("{id}: control not in AT-SPI"))?,
                     ));
                 }
                 for (parent, content) in contents(bus, &node, item)? {
-                    if let Some(found) = search(bus, &parent, content, id)? {
+                    if let Some(found) = search(bus, &parent, content, id, raw)? {
                         return Ok(Some(found));
                     }
                 }
@@ -878,11 +891,85 @@ pub(crate) mod atspi {
             let Some((_, canvas_node)) = node else {
                 continue;
             };
-            if let Some(node) = search(bus, &canvas_node, &items, id)? {
+            if let Some(node) = search(bus, &canvas_node, &items, id, raw)? {
                 return Ok(node);
             }
         }
         Err(format!("{id} is not in the AT-SPI tree"))
+    }
+
+    /// W6-H: call `method` of AT-SPI interface `iface` on widget `id`'s
+    /// control, as assistive technology does; the reply's arguments.
+    pub(crate) fn call(
+        shared: &Shared,
+        id: WidgetId,
+        iface: &str,
+        method: &str,
+        args: Option<&glib::Variant>,
+    ) -> Result<glib::Variant, String> {
+        client(shared, id)?.call(iface, method, args)
+    }
+
+    /// W6-H: an assistive client of widget `id`'s control, as a screen
+    /// reader holds one: its own connection to the accessibility bus and
+    /// the control's object, found once. Its queries are one round trip.
+    pub(crate) struct Client {
+        bus: Bus,
+        node: Node,
+    }
+
+    /// W6-H: connect a [`Client`] to widget `id`'s control.
+    pub(crate) fn client(shared: &Shared, id: WidgetId) -> Result<Client, String> {
+        let bus = Bus::connect()?;
+        let node = locate(&bus, shared, id)?;
+        Ok(Client { bus, node })
+    }
+
+    impl Client {
+        /// Method `method` of interface `iface`.
+        pub(crate) fn call(
+            &self,
+            iface: &str,
+            method: &str,
+            args: Option<&glib::Variant>,
+        ) -> Result<glib::Variant, String> {
+            self.bus.call(&self.node, iface, method, args)
+        }
+
+        /// Property `name` of interface `iface`.
+        pub(crate) fn property(&self, iface: &str, name: &str) -> Result<glib::Variant, String> {
+            self.bus
+                .property(&self.node, iface, name)
+                .ok_or_else(|| format!("no {iface}.{name} on {}", self.node.path))
+        }
+    }
+
+    /// W6-H: property `name` of AT-SPI interface `iface` on widget `id`'s
+    /// control.
+    pub(crate) fn property(
+        shared: &Shared,
+        id: WidgetId,
+        iface: &str,
+        name: &str,
+    ) -> Result<glib::Variant, String> {
+        client(shared, id)?.property(iface, name)
+    }
+
+    /// W6-H: set the value of the scroll bar inside widget `id` (a cell
+    /// grid's overlay bar), as assistive technology does.
+    pub(crate) fn set_scroll_bar_value(
+        shared: &Shared,
+        id: WidgetId,
+        value: f64,
+    ) -> Result<(), String> {
+        let bus = Bus::connect()?;
+        let root = locate_node(&bus, shared, id, true)?;
+        let bar = bus
+            .find(&root, "scroll bar")?
+            .ok_or_else(|| format!("{id}: no scroll bar in AT-SPI"))?;
+        let args = ("org.a11y.atspi.Value", "CurrentValue", value.to_variant()).to_variant();
+        bus.call(&bar, "org.freedesktop.DBus.Properties", "Set", Some(&args))?;
+        Ok(())
     }
 
     /// The object path of widget `id`'s node on the accessibility bus.
@@ -1145,6 +1232,9 @@ pub(crate) mod atspi {
                 Control::Log => bus
                     .find(&node, "log")?
                     .ok_or_else(|| format!("{id}: log view without a log in AT-SPI"))?,
+                Control::Terminal => bus
+                    .find(&node, "terminal")?
+                    .ok_or_else(|| format!("{id}: cell grid without a terminal in AT-SPI"))?,
                 Control::Own => node.clone(),
             };
             let states = bus.states(&control);

@@ -1,0 +1,113 @@
+platform accent not reported
+platform font Adwaita Sans 11
+window 1 "Text" 960x640
+  SplitView #1 [0,0 960x640]
+    Surface #2 [0,0 240x640]
+      Scroll #3 [0,0 240x640]
+        Label #4 "Components" [4,4 232x13]
+        Surface #5 [4,29 232x256]
+          Surface #6 [2,2 228x36]
+            Image #7 [6,10 16x16]
+            Label #8 "Controls" [28,10 194x16]
+          Surface #9 [2,38 228x36]
+            Image #10 [6,10 16x16]
+            Label #11 "Text" [28,10 194x16]
+          Surface #12 [2,74 228x36]
+            Image #13 [6,10 16x16]
+            Label #14 "Forms" [28,10 194x16]
+          Surface #15 [2,110 228x36]
+            Image #16 [6,10 16x16]
+            Label #17 "Lists" [28,10 194x16]
+          Surface #18 [2,146 228x36]
+            Image #19 [6,10 16x16]
+            Label #20 "Dialogs" [28,10 194x16]
+          Surface #21 [2,182 228x36]
+            Image #22 [6,10 16x16]
+            Label #23 "Navigation" [28,10 194x16]
+          Surface #24 [2,218 228x36]
+            Image #25 [6,10 16x16]
+            Label #26 "Feedback" [28,10 194x16]
+        Label #27 "System" [4,297 232x13]
+        Surface #28 [4,322 232x76]
+          Surface #29 [2,2 228x36]
+            Image #30 [6,10 16x16]
+            Label #31 "Layout" [28,10 194x16]
+          Surface #32 [2,38 228x36]
+            Image #33 [6,10 16x16]
+            Label #34 "Design kit" [28,10 194x16]
+    Scroll #35 [0,0 719x640]
+      Label #36 "Terminal" [58,24 604x29]
+      Surface #204 [60,77 600x50]
+      Surface #205 [60,77 0x0] hidden
+      Label #206 "Design" [60,77 0x0] hidden
+      Label #207 "Design" [74,77 0x0] hidden
+      Label #208 "Design" [72,94 47x16]
+      Select #209 [539,85 107x34] selected=0
+      CellGrid #210 [60,151 576x320] focused
+  cells #210 72x21 top 0
+    cursor 14,11 Block
+    selection 0,0+72 1,0+72 2,0+72 3,0+72 4,0+72 5,0+72 6,0+72 7,0+72 8,0+72 9,0+72 10,0+72 11,0+72 12,0+72 13,0+72 14,0+72 15,0+72 16,0+72 17,0+72 18,0+72 19,0+72
+    row 0 "gallery:~$ palette" 4×7 0×1 5×1 0×63
+    row 1 "black red green yellow blue magenta cyan white" 6×5 0×1 7×3 0×1 8×5 0×1 9×6 0×1 10×4 0×1 11×7 0×1 12×4 0×1 13×5 0×26
+    row 2 "black red green yellow blue magenta cyan white" 14×5 0×1 15×3 0×1 16×5 0×1 17×6 0×1 18×4 0×1 19×7 0×1 20×4 0×1 21×5 0×26
+    row 3 "" 22×2 23×2 24×2 25×2 26×2 27×2 28×2 29×2 30×2 31×2 32×2 33×2 34×2 35×2 36×2 37×2 0×40
+    row 4 "gallery:~$ styles" 4×7 0×1 5×1 0×63
+    row 5 "bold dim italic underline double curly strike inverse" 38×4 0×1 39×3 0×1 40×6 0×1 41×9 0×1 42×6 0×1 43×5 0×1 44×6 0×1 45×7 0×19
+    row 6 "gallery:~$ ls -l" 4×7 0×1 5×1 0×63
+    row 7 "┌────────────┬────────┬────────┐" 0×72
+    row 8 "│ Name       │ Size   │ Kind   │" 0×2 38×10 0×3 38×6 0×3 38×6 0×42
+    row 9 "├────────────┼────────┼────────┤" 0×72
+    row 10 "│ notes.md   │ 4 KB   │ text   │" 0×2 10×10 0×60
+    row 11 "│ 日本語.txt │ 2 KB   │ text   │" 0×2 10×10 0×60
+    row 12 "│ build.sh   │ 1 KB   │ script │" 0×2 4×10 0×60
+    row 13 "└────────────┴────────┴────────┘" 0×72
+    row 14 "gallery:~$" 4×7 0×1 5×1 0×63
+    row 15 "" 0×72
+    row 16 "" 0×72
+    row 17 "" 0×72
+    row 18 "" 0×72
+    row 19 "" 0×72
+    row 20 "" 0×72
+    paint 0 #000000cc on #ffffffff
+    paint 4 #098926ff bold
+    paint 5 #1f76d9ff bold
+    paint 6 #161616ff
+    paint 7 #ce4941ff
+    paint 8 #098926ff
+    paint 9 #8c7500ff
+    paint 10 #1f76d9ff
+    paint 11 #b350acff
+    paint 12 #00838eff
+    paint 13 #767676ff
+    paint 14 #4d4d4dff
+    paint 15 #ae342eff
+    paint 16 #006e1aff
+    paint 17 #725e00ff
+    paint 18 #035eb8ff
+    paint 19 #963c91ff
+    paint 20 #006972ff
+    paint 21 #f5f5f5ff
+    paint 22 #000000cc on #161616ff
+    paint 23 #000000cc on #ce4941ff
+    paint 24 #000000cc on #098926ff
+    paint 25 #000000cc on #8c7500ff
+    paint 26 #000000cc on #1f76d9ff
+    paint 27 #000000cc on #b350acff
+    paint 28 #000000cc on #00838eff
+    paint 29 #000000cc on #767676ff
+    paint 30 #000000cc on #4d4d4dff
+    paint 31 #000000cc on #ae342eff
+    paint 32 #000000cc on #006e1aff
+    paint 33 #000000cc on #725e00ff
+    paint 34 #000000cc on #035eb8ff
+    paint 35 #000000cc on #963c91ff
+    paint 36 #000000cc on #006972ff
+    paint 37 #000000cc on #f5f5f5ff
+    paint 38 #000000cc bold
+    paint 39 #808080cc
+    paint 40 #000000cc italic
+    paint 41 #000000cc underline Single
+    paint 42 #000000cc underline Double
+    paint 43 #000000cc underline Curly
+    paint 44 #000000cc strike
+    paint 45 #ffffffff on #000000cc

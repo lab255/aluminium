@@ -1594,8 +1594,8 @@ cells (the width table of `unicode-width`, as emulators use). The handle
 also has `select_all`, `copy`, `selected_text`, `scroll_to_end`, `focus`
 and `text()` (the screen and history as plain text).
 
-Natively the grid needs `Capabilities::cell_grid`, which AppKit has
-(W6-E); GTK and Win32 follow (W6-H, W6-J). Without it the core
+Natively the grid needs `Capabilities::cell_grid`, which AppKit (W6-E)
+and GTK (W6-H) have; Win32 follows (W6-J). Without it the core
 shows a read-only scroll view of monospaced labels in one colour, with the
 grid's label, test id and tooltip; input is not reported, and `on_input`
 warns once in a debug build.
