@@ -13,6 +13,12 @@ mod harness;
 #[path = "native/visible_edges.rs"]
 mod visible_edges;
 
+// W6-H: the cell grid's drawing at a real 2× surface.
+#[cfg(target_os = "linux")]
+#[allow(dead_code)]
+#[path = "native/cell_grid.rs"]
+mod cell_grid;
+
 #[cfg(target_os = "linux")]
 mod hidpi {
     use aluminium_core::inspect::BackendTestDriver;
@@ -163,6 +169,10 @@ fn main() {
                 hidpi::a_capture_is_in_device_pixels,
             ),
             visible_edges::CASES[0],
+            cell_grid::HIDPI_CASES[0],
+            cell_grid::HIDPI_CASES[1],
+            cell_grid::HIDPI_CASES[2],
+            cell_grid::HIDPI_CASES[3],
         ]));
     }
     #[cfg(not(target_os = "linux"))]

@@ -1,5 +1,6 @@
 //! [`GtkTestDriver`]: the GTK backend under a test's control.
 
+use super::cell_grid;
 use super::check::{self, AllocationMismatch, FrameCheck};
 use super::native::{self, Native};
 use super::{
@@ -421,6 +422,10 @@ impl GtkTestDriver {
     /// widget as any input method's preedit. The input must have had
     /// focus, which is when GTK attaches its input method.
     pub fn compose_text(&mut self, id: WidgetId, text: &str) -> Result<(), String> {
+        // W6-H: a cell grid composes in its own view (`cell_grid`).
+        if cell_grid::view(&self.shared, id).is_some() {
+            return self.compose_cells(id, text);
+        }
         let (widget, im) = self.input_method(id)?;
         let composing = !im.preedit().is_empty();
         let preedit = preedit_for(&widget, text, !composing)
@@ -451,6 +456,9 @@ impl GtkTestDriver {
     }
 
     fn commit(&mut self, id: WidgetId, text: &str, commit_first: bool) -> Result<(), String> {
+        if cell_grid::view(&self.shared, id).is_some() {
+            return self.commit_cells(id, text, commit_first);
+        }
         let (widget, im) = self.input_method(id)?;
         if im.preedit().is_empty() {
             return Err(format!("no composition is open in {id}"));
@@ -465,6 +473,9 @@ impl GtkTestDriver {
     /// Cancel the open composition in `id`, as Escape does in most input
     /// methods: the marked text goes and nothing is committed.
     pub fn cancel_composition(&mut self, id: WidgetId) -> Result<(), String> {
+        if cell_grid::view(&self.shared, id).is_some() {
+            return self.cancel_cells(id);
+        }
         let (_, im) = self.input_method(id)?;
         if im.preedit().is_empty() {
             return Err(format!("no composition is open in {id}"));
@@ -613,6 +624,14 @@ impl GtkTestDriver {
         else {
             return Err(format!("perform {action:?} on unknown widget {id}"));
         };
+        // W6-H: a grid types through its input method (`cell_grid`).
+        if cell_grid::view(&self.shared, id).is_some() {
+            return match action {
+                NativeAction::SetText(text) => self.type_cells(id, &text),
+                NativeAction::Focus => self.focus_cells(id).map(|_| ()),
+                action => Err(format!("{action:?} is not supported on cell grid {id}")),
+            };
+        }
         match (action, native) {
             (NativeAction::Click, NativeHandles::Button(button)) => button.emit_clicked(),
             (
@@ -1002,6 +1021,40 @@ impl BackendTestDriver for GtkTestDriver {
 
     fn clipboard_text(&self) -> aluminium_core::inspect::DriverResult<Option<String>> {
         self.clipboard_text_e()
+    }
+
+    // W6-H: the cell grid's readbacks (`cell_grid`).
+    fn cells(
+        &self,
+        id: WidgetId,
+    ) -> aluminium_core::inspect::DriverResult<aluminium_core::inspect::CellsSnapshot> {
+        Ok(self.cell_view_of(id)?.snapshot_cells())
+    }
+
+    fn cell_text(&self, id: WidgetId) -> aluminium_core::inspect::DriverResult<String> {
+        self.cell_view_of(id)?
+            .visible_text()
+            .ok_or_else(|| format!("cell grid {id} has published no text"))
+    }
+
+    fn presented(
+        &mut self,
+        id: WidgetId,
+    ) -> aluminium_core::inspect::DriverResult<Vec<aluminium_core::inspect::PresentedFrame>> {
+        Ok(self.cell_view_of(id)?.take_presented())
+    }
+
+    fn frame_times(
+        &mut self,
+    ) -> aluminium_core::inspect::DriverResult<Vec<aluminium_core::inspect::FrameTime>> {
+        let ids: Vec<WidgetId> = self.shared.state.borrow().widgets.keys().copied().collect();
+        let mut times: Vec<_> = ids
+            .into_iter()
+            .filter_map(|id| cell_grid::view(&self.shared, id))
+            .flat_map(|view| view.take_frame_times())
+            .collect();
+        times.sort_by_key(|t| t.presented);
+        Ok(times)
     }
 
     fn click_toolbar_item(

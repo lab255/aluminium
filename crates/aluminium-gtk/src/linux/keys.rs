@@ -62,6 +62,18 @@ pub(super) fn attach(shared: &Rc<Shared>, window: WindowId, gtk_window: &gtk4::A
         if shared.suppress.get() || native_owns(&shared, window, keyval, state) {
             return glib::Propagation::Proceed;
         }
+        // W6-H: a focused cell grid has the press first: its input method,
+        // then the core's key table, then the window's steps.
+        if let Some(view) = super::cell_grid::focused_view(&shared, window) {
+            let handled = super::cell_grid::key_pressed(
+                &shared, window, &view, controller, keyval, keycode, state,
+            );
+            return if handled {
+                glib::Propagation::Stop
+            } else {
+                glib::Propagation::Proceed
+            };
+        }
         // The Menu key asks for the focused widget's context menu (not
         // one behind a modal surface).
         if keyval == gdk::Key::Menu && !composing(&shared, window) {
@@ -77,6 +89,13 @@ pub(super) fn attach(shared: &Rc<Shared>, window: WindowId, gtk_window: &gtk4::A
             glib::Propagation::Stop
         } else {
             glib::Propagation::Proceed
+        }
+    });
+    let weak = Rc::downgrade(shared);
+    controller.connect_key_released(move |controller, _, _, _| {
+        let Some(shared) = weak.upgrade() else { return };
+        if let Some(view) = super::cell_grid::focused_view(&shared, window) {
+            super::cell_grid::key_released(&view, controller);
         }
     });
     gtk_window.add_controller(controller);
@@ -124,7 +143,7 @@ fn native_owns(
 /// The protocol key and modifiers for a GDK key event. Letters are lower
 /// case whatever Shift and Caps Lock say, and a shifted character key is
 /// reported as its unshifted character with Shift in the modifiers.
-fn translate(
+pub(super) fn translate(
     controller: &gtk4::EventControllerKey,
     keyval: gdk::Key,
     keycode: u32,

@@ -57,6 +57,7 @@ mod alerts;
 mod animate;
 mod appearance;
 mod canvas;
+mod cell_grid;
 mod check;
 mod chrome;
 mod css;
@@ -97,6 +98,7 @@ mod waker;
 mod web_view;
 mod xtest;
 
+pub use cell_grid::ScriptedIm;
 pub use check::{AllocationMismatch, CHECK_FRAMES_ENV};
 pub use driver::GtkTestDriver;
 pub use driver_c::{Capture, ShapeColors, SurfacePaint};
@@ -405,6 +407,8 @@ fn capabilities() -> Capabilities {
     // A sheet is a modal dialog transient for its window, the contract's
     // GTK mapping (and what `Modal` is too: GTK 4 has no app-modal).
     caps.sheets = true;
+    // W6-H: `WidgetKind::CellGrid` is drawn natively (see `cell_grid`).
+    caps.cell_grid = true;
     caps.file_dialog_multiple = true;
     caps.file_dialog_directories = true;
     caps.pointer_events = true;
@@ -1154,6 +1158,9 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
         Mutation::SetStatusItem { id, item } => status_item::set(shared, id, item),
         Mutation::SetClipboardText { text } => services::set_clipboard_text(shared, text),
         Mutation::OpenUrl { url } => services::open_url(shared, url),
+        Mutation::UpdateCells { .. } | Mutation::PasteCells { .. } => {
+            cell_grid::apply_mutation(shared, &mutation);
+        }
         other => aluminium_core::unhandled!("gtk", "Mutation", &other),
     }
 }

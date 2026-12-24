@@ -65,6 +65,9 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
         return;
     }
     track_system_color(entry, &prop);
+    if super::cell_grid::apply_prop(entry, &prop) {
+        return;
+    }
     match prop {
         // Contract: a programmatic `Text` is held while the input method
         // has marked text in the input.
