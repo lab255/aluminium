@@ -1191,8 +1191,34 @@ impl windows::Win32::UI::Accessibility::IUIAutomationNotificationEventHandler_Im
 /// event (`UiaRaiseNotificationEvent`), which Narrator speaks. The listener
 /// is another thread, as a screen reader is another process, subscribed
 /// before the output.
+///
+/// It runs in a child copy of the test program: a UI Automation client
+/// subscribed to events leaves UIA's own state in the process (a USER
+/// object), which the leak tests of other suites would count.
 #[test]
 fn announcements_of_output_reach_ui_automation() {
+    const CHILD: &str = "ALU_CELLS_ANNOUNCE_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        announcements_of_output_reach_ui_automation_here();
+        return;
+    }
+    let _serial = serial();
+    let name = "win32::cell_grid::tests::announcements_of_output_reach_ui_automation";
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([name, "--exact", "--nocapture", "--test-threads=1"])
+        .env(CHILD, "1")
+        .output()
+        .expect("the child test runs");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    println!("{stdout}");
+    assert!(
+        out.status.success() && stdout.contains("1 passed"),
+        "the child test failed: {stdout}\n{stderr}"
+    );
+}
+
+fn announcements_of_output_reach_ui_automation_here() {
     use windows::core::Interface;
     use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
     use windows::Win32::UI::Accessibility::{
@@ -1254,6 +1280,7 @@ fn announcements_of_output_reach_ui_automation() {
     }
     listener.join().unwrap();
     let heard = heard.lock().unwrap().clone();
+    println!("UI Automation notifications heard: {heard:?}");
     assert!(
         heard
             .iter()
@@ -1440,7 +1467,17 @@ fn keeps_every_column_with_a_scroll_indicator() {
     let (cw, ch, width, height, pixels) = w.driver.cells_rows_at(w.id, 96).unwrap();
     assert_eq!(width, 40 * cw);
     let background = [pixels[0], pixels[1], pixels[2]];
-    let row = height / ch - 1;
+    // The viewport's row holding the program's last row (the viewport
+    // can be a row taller than the program's grid).
+    let row = w
+        .driver
+        .cells(w.id)
+        .unwrap()
+        .rows
+        .iter()
+        .position(|r| r.trim_end().ends_with('X'))
+        .expect("the X is in the viewport") as i32;
+    assert!(row < height / ch);
     let ink_in = |from: i32, to: i32| {
         (row * ch..(row + 1) * ch)
             .flat_map(|y| (from * cw..to * cw).map(move |x| (x, y)))
