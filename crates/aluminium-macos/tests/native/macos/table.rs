@@ -12,6 +12,7 @@ use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::{Key, Modifiers, RowRange, WidgetId, WidgetKind, WindowId};
 use aluminium_core::theme::{Length, TextRole, ThemePlace};
+use aluminium_core::WindowAppearance;
 use aluminium_macos::MacosTestDriver;
 use objc2::msg_send;
 use objc2::rc::Retained;
@@ -94,6 +95,11 @@ const W: WindowId = WindowId(1);
 
 /// `count` rows titled "Machine <i>", with a CPU column; row 2 disabled.
 fn machines(count: u32, multiple: bool) -> App {
+    machines_in(count, multiple, WindowAppearance::System)
+}
+
+/// [`machines`], in a window of this appearance.
+fn machines_in(count: u32, multiple: bool, appearance: WindowAppearance) -> App {
     App::new().window(
         Window::new("Machines", move || {
             let mut table = Table::new(move || (0..count).collect(), |i: &u32| *i)
@@ -112,6 +118,7 @@ fn machines(count: u32, multiple: bool) -> App {
             };
             table.into()
         })
+        .appearance(appearance)
         .size(420.0, 400.0),
     )
 }
@@ -696,7 +703,12 @@ fn cell_text_lines_up_under_the_header_titles() {
     // number columns 88 points wide, sorted by one. In AppKit's style and
     // a design kit's drawn look (`gallery.tables-kit`). Text lines up at
     // its title's leading edge, a number at its title's trailing edge.
-    for kit in [false, true] {
+    for (kit, appearance) in [
+        (false, WindowAppearance::Light),
+        (false, WindowAppearance::Dark),
+        (true, WindowAppearance::Light),
+        (true, WindowAppearance::Dark),
+    ] {
         // Shown in a window already up, at a fixed height, as the gallery
         // shows its tables page: AppKit makes the first cells before the
         // columns have their widths.
@@ -748,6 +760,7 @@ fn cell_text_lines_up_under_the_header_titles() {
                     },
                 )
             })
+            .appearance(appearance)
             .size(640.0, 400.0),
         );
         let mut d = driver(app);
@@ -760,14 +773,15 @@ fn cell_text_lines_up_under_the_header_titles() {
         d.apply(batch);
         d.pump(SETTLE);
         let id = table_of(&d);
-        assert_text_under_titles(&d, id, &format!("kit {kit}"));
+        assert_text_under_titles(&d, id, &format!("kit {kit}, {appearance:?}"));
         // Narrower and wider: the name column takes what is left, and the
         // rows' cells move with the titles (`gallery.tables` had them 12
         // points per column right of the titles).
         for width in [560.0, 720.0] {
             d.resize_window(W, width, 400.0).expect("resize");
             d.pump(SETTLE);
-            assert_text_under_titles(&d, id, &format!("kit {kit}, {width} wide"));
+            let case = format!("kit {kit}, {appearance:?}, {width} wide");
+            assert_text_under_titles(&d, id, &case);
         }
     }
 }
@@ -805,7 +819,9 @@ fn assert_text_under_titles(d: &MacosTestDriver, id: WidgetId, case: &str) {
         } else {
             (ink.first(xs, (2.0, header_h - 2.0)), ink.first(xs, rows))
         };
-        let (title, text) = (title.expect("a header title"), text.expect("cell text"));
+        let (Some(title), Some(text)) = (title, text) else {
+            panic!("{case}, column {column}: title at {title:?}, cell text at {text:?}");
+        };
         assert!(
             (text - title).abs() <= 1.0,
             "{case}, column {column} ({}): text at {text}, title at {title}",
@@ -814,11 +830,28 @@ fn assert_text_under_titles(d: &MacosTestDriver, id: WidgetId, case: &str) {
     }
 }
 
+/// Whether `view` draws in a dark appearance.
+fn is_dark(view: &NSView) -> bool {
+    use objc2_app_kit::{
+        NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
+    };
+    // SAFETY: AppKit's constant appearance names.
+    let (light, dark) = unsafe { (NSAppearanceNameAqua, NSAppearanceNameDarkAqua) };
+    view.effectiveAppearance()
+        .bestMatchFromAppearancesWithNames(&NSArray::from_slice(&[light, dark]))
+        .is_some_and(|name| &*name == dark)
+}
+
 /// A view as drawn (`cacheDisplay`, as the visual snapshots capture it),
-/// read for ink: dark pixels, in points from its top-left corner.
+/// read for ink: pixels that contrast with its background, whether that is
+/// light or dark, in points from its top-left corner.
 struct Ink {
     rep: Retained<objc2_app_kit::NSBitmapImageRep>,
     scale: f64,
+    /// Whether the view's appearance is dark.
+    dark: bool,
+    /// The brightness most of the view has.
+    background: f64,
 }
 
 impl Ink {
@@ -829,20 +862,44 @@ impl Ink {
             .expect("a bitmap");
         view.cacheDisplayInRect_toBitmapImageRep(bounds, &rep);
         let scale = rep.pixelsWide() as f64 / bounds.size.width;
-        Self { rep, scale }
+        let mut ink = Self {
+            rep,
+            scale,
+            dark: is_dark(view),
+            background: 1.0,
+        };
+        let mut counts = [0u32; 256];
+        for x in (0..ink.rep.pixelsWide()).step_by(3) {
+            for y in (0..ink.rep.pixelsHigh()).step_by(3) {
+                if let Some(b) = ink.brightness(x, y) {
+                    counts[(b * 255.0).round() as usize] += 1;
+                }
+            }
+        }
+        let most = (0..256).max_by_key(|&b| counts[b]).expect("256 levels");
+        ink.background = most as f64 / 255.0;
+        ink
     }
 
-    /// The first column of `xs` with a dark pixel in the band `ys`.
+    /// The first column of `xs` with ink in the band `ys`.
     fn first(&self, xs: (f64, f64), ys: (f64, f64)) -> Option<f64> {
-        self.first_below(xs, ys, 0.5)
+        let px = |v: f64| (v * self.scale).round() as isize;
+        for x in px(xs.0)..px(xs.1) {
+            for y in px(ys.0)..px(ys.1) {
+                if self.contrast(x, y)? > 0.5 {
+                    return Some(x as f64 / self.scale);
+                }
+            }
+        }
+        None
     }
 
-    /// The last column of `xs` with a dark pixel in the band `ys`.
+    /// The last column of `xs` with ink in the band `ys`.
     fn last(&self, xs: (f64, f64), ys: (f64, f64)) -> Option<f64> {
         let px = |v: f64| (v * self.scale).round() as isize;
         for x in (px(xs.0)..px(xs.1)).rev() {
             for y in px(ys.0)..px(ys.1) {
-                if self.brightness(x, y)? < 0.5 {
+                if self.contrast(x, y)? > 0.5 {
                     return Some((x + 1) as f64 / self.scale);
                 }
             }
@@ -850,21 +907,34 @@ impl Ink {
         None
     }
 
-    /// A pixel's brightness over white (a transparent pixel is no ink).
+    /// How far a pixel's brightness is from the background's, 0 to 1.
+    fn contrast(&self, x: isize, y: isize) -> Option<f64> {
+        Some((self.brightness(x, y)? - self.background).abs())
+    }
+
+    /// A pixel's brightness over white, or over black in a dark view (a
+    /// transparent pixel is no ink).
     fn brightness(&self, x: isize, y: isize) -> Option<f64> {
         let colour = self.rep.colorAtX_y(x, y)?;
         let colour = colour.colorUsingColorSpace(&objc2_app_kit::NSColorSpace::sRGBColorSpace())?;
         let alpha = colour.alphaComponent();
-        Some(colour.brightnessComponent() * alpha + (1.0 - alpha))
+        let behind = if self.dark { 0.0 } else { 1.0 };
+        Some(colour.brightnessComponent() * alpha + behind * (1.0 - alpha))
     }
 
-    /// The first column of `xs` with a pixel darker than `brightness` in
-    /// the band `ys`.
-    fn first_below(&self, xs: (f64, f64), ys: (f64, f64), brightness: f64) -> Option<f64> {
+    /// The contrast of the pixel at a point of the view.
+    fn contrast_at(&self, x: f64, y: f64) -> f64 {
+        self.contrast((x * self.scale) as isize, (y * self.scale) as isize)
+            .expect("a pixel of the view")
+    }
+
+    /// The first column of `xs` with a pixel in the band `ys` whose
+    /// brightness is more than `by` from the one at its height at `like`.
+    fn first_unlike(&self, xs: (f64, f64), ys: (f64, f64), like: f64, by: f64) -> Option<f64> {
         let px = |v: f64| (v * self.scale).round() as isize;
         for x in px(xs.0)..px(xs.1) {
             for y in px(ys.0)..px(ys.1) {
-                if self.brightness(x, y)? < brightness {
+                if (self.brightness(x, y)? - self.brightness(px(like), y)?).abs() > by {
                     return Some(x as f64 / self.scale);
                 }
             }
@@ -877,8 +947,14 @@ impl Ink {
 /// under the header do not show through it (`gallery.tables-scrolled`
 /// had the rows' text drawn over the titles).
 fn rows_scrolled_under_the_header_do_not_show_through() {
+    for appearance in [WindowAppearance::Light, WindowAppearance::Dark] {
+        rows_do_not_show_through(appearance);
+    }
+}
+
+fn rows_do_not_show_through(appearance: WindowAppearance) {
     std::env::set_var("ALUMINIUM_TEST_OPAQUE_MATERIALS", "1");
-    let mut d = driver(machines(200, false));
+    let mut d = driver(machines_in(200, false, appearance));
     let id = table_of(&d);
     d.scroll_table(id, 100).unwrap();
     d.pump(SETTLE);
@@ -893,12 +969,25 @@ fn rows_scrolled_under_the_header_do_not_show_through() {
         .first((name.origin.x + 2.0, name.origin.x + name.size.width), ys)
         .expect("the title");
     // Past "Name", where a row's "Machine 1xx" runs on: the header only.
-    // A row's text through the header is faint: any grey counts.
+    // A row's text through the header is faint, so any trace counts: a pixel
+    // unlike the header's at the same height past the last column, where no
+    // row has text. (The header's own lines cross both.)
+    let last = scroll.convertRect_fromView(
+        table.rectOfColumn(table.numberOfColumns() - 1),
+        Some(&table),
+    );
+    let blank = last.origin.x + last.size.width + 40.0;
+    assert!(blank < scroll.bounds().size.width - 40.0, "no blank header");
+    let off = ink.contrast_at(blank, header_h / 2.0);
+    assert!(
+        off < 0.05,
+        "{appearance:?}: the header is {off} off the table's background"
+    );
     let past = (title + 40.0, title + 70.0);
-    let through = ink.first_below(past, ys, 0.9);
+    let through = ink.first_unlike(past, ys, blank, 0.05);
     assert!(
         through.is_none(),
-        "ink at {through:?} in the header, past its title at {title}"
+        "{appearance:?}: ink at {through:?} in the header, past its title at {title}"
     );
     // And the rows below the header still show (the header's background
     // stays behind the header).
@@ -909,7 +998,7 @@ fn rows_scrolled_under_the_header_do_not_show_through() {
             below
         )
         .is_some(),
-        "no row text below the header"
+        "{appearance:?}: no row text below the header"
     );
 }
 
