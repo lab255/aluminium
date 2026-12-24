@@ -23,9 +23,9 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSBackgroundStyle, NSBezierPath, NSClipView, NSColor, NSControlTextEditingDelegate, NSEvent,
-    NSResponder, NSScrollView, NSTableCellView, NSTableColumn, NSTableRowView, NSTableView,
-    NSTableViewDataSource, NSTableViewDelegate, NSTextField, NSTrackingArea, NSTrackingAreaOptions,
-    NSView,
+    NSResponder, NSScrollView, NSTableCellView, NSTableColumn, NSTableHeaderView, NSTableRowView,
+    NSTableView, NSTableViewDataSource, NSTableViewDelegate, NSTextField, NSTrackingArea,
+    NSTrackingAreaOptions, NSView,
 };
 use objc2_foundation::{
     NSIndexSet, NSInteger, NSNotification, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
@@ -256,6 +256,14 @@ define_class!(
             None
         }
 
+        // The header's opaque fallback follows the appearance.
+        #[unsafe(method(viewDidChangeEffectiveAppearance))]
+        fn view_did_change_effective_appearance(&self) {
+            // SAFETY: the superclass implementation.
+            let _: () = unsafe { msg_send![super(self), viewDidChangeEffectiveAppearance] };
+            super::paint_header(self);
+        }
+
         // Select All (Command-A, Edit ▸ Select All) is the core's: it knows
         // which rows nobody has built are disabled (`WAVE6.md` §2.1).
         #[unsafe(method(selectAll:))]
@@ -469,6 +477,53 @@ pub(super) fn index_set_ranges(set: &NSIndexSet) -> Vec<RowRange> {
         i = set.indexGreaterThanIndex(i);
     }
     out
+}
+
+// ---------------------------------------------------------------------------
+// The header
+
+pub(in super::super) struct HeaderIvars {
+    /// The background drawn under the header's own drawing: its material's
+    /// opaque fallback, in tests (`paint_header`).
+    pub(super) opaque: RefCell<Option<Retained<NSColor>>>,
+}
+
+define_class!(
+    // SAFETY: NSTableHeaderView has no subclassing requirements; the ivar
+    // is a retained colour, and there is no `Drop` impl.
+    #[unsafe(super(NSTableHeaderView, NSView, NSResponder, objc2_foundation::NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "AluminiumTableHeaderView"]
+    #[ivars = HeaderIvars]
+    /// AppKit's header, over an opaque background when materials are drawn
+    /// opaque.
+    pub(in super::super) struct TableHeader;
+
+    // SAFETY: `NSObjectProtocol` has no safety requirements.
+    unsafe impl NSObjectProtocol for TableHeader {}
+
+    impl TableHeader {
+        #[unsafe(method(drawRect:))]
+        fn draw_rect(&self, dirty: NSRect) {
+            if let Some(color) = self.ivars().opaque.borrow().as_ref() {
+                color.setFill();
+                NSBezierPath::fillRect(dirty);
+            }
+            // SAFETY: the superclass implementation.
+            let _: () = unsafe { msg_send![super(self), drawRect: dirty] };
+        }
+    }
+);
+
+impl TableHeader {
+    pub(super) fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(HeaderIvars {
+            opaque: RefCell::new(None),
+        });
+        // SAFETY: NSView's designated initializer on an allocated instance
+        // with initialized ivars.
+        unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO] }
+    }
 }
 
 // ---------------------------------------------------------------------------

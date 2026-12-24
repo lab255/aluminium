@@ -67,6 +67,10 @@ pub const TESTS: &[(&str, fn())] = &[
         cell_text_lines_up_under_the_header_titles,
     ),
     (
+        "table::rows_scrolled_under_the_header_do_not_show_through",
+        rows_scrolled_under_the_header_do_not_show_through,
+    ),
+    (
         "table::legacy_scroll_bars_take_no_column",
         legacy_scroll_bars_take_no_column,
     ),
@@ -670,52 +674,98 @@ fn cell_text_lines_up_under_the_header_titles() {
     d.pump(SETTLE);
     let table = table_view(&d, id);
     let scroll = table.enclosingScrollView().unwrap();
-    let header = table.headerView().expect("a header");
-    let bounds = scroll.bounds();
-    let rep = scroll
-        .bitmapImageRepForCachingDisplayInRect(bounds)
-        .expect("a bitmap");
-    scroll.cacheDisplayInRect_toBitmapImageRep(bounds, &rep);
-    let scale = rep.pixelsWide() as f64 / bounds.size.width;
-    // The first dark pixel in `xs` (points), in the band `ys` (points, from
-    // the scroll view's top).
-    let ink = |xs: (f64, f64), ys: (f64, f64)| -> Option<f64> {
-        let px = |v: f64| (v * scale).round() as isize;
-        for x in px(xs.0)..px(xs.1) {
-            for y in px(ys.0)..px(ys.1) {
-                let colour = rep.colorAtX_y(x, y)?;
-                let colour =
-                    colour.colorUsingColorSpace(&objc2_app_kit::NSColorSpace::sRGBColorSpace())?;
-                if colour.brightnessComponent() < 0.5 {
-                    return Some(x as f64 / scale);
-                }
-            }
-        }
-        None
-    };
-    let header_h = header.frame().size.height;
-    let row = table.rectOfRow(0);
     assert!(scroll.isFlipped(), "bands are measured from the top");
-    let to_scroll = |x: f64| {
-        scroll
-            .convertPoint_fromView(NSPoint::new(x, 0.0), Some(&table))
-            .x
-    };
+    let header_h = table.headerView().expect("a header").frame().size.height;
+    let ink = Ink::of(&scroll);
+    let row = scroll.convertRect_fromView(table.rectOfRow(0), Some(&table));
     for column in 0..table.numberOfColumns() {
-        let rect = table.rectOfColumn(column);
+        let rect = scroll.convertRect_fromView(table.rectOfColumn(column), Some(&table));
         // Inside the column, clear of the separators at its edges.
-        let xs = (
-            to_scroll(rect.origin.x) + 2.0,
-            to_scroll(rect.origin.x + rect.size.width) - 2.0,
-        );
-        let title = ink(xs, (2.0, header_h - 2.0)).expect("a header title");
-        let top = scroll.convertRect_fromView(row, Some(&table)).origin.y;
-        let text = ink(xs, (top + 2.0, top + row.size.height - 2.0)).expect("cell text");
+        let xs = (rect.origin.x + 2.0, rect.origin.x + rect.size.width - 2.0);
+        let title = ink
+            .first(xs, (2.0, header_h - 2.0))
+            .expect("a header title");
+        let text = ink
+            .first(
+                xs,
+                (row.origin.y + 2.0, row.origin.y + row.size.height - 2.0),
+            )
+            .expect("cell text");
         assert!(
             (text - title).abs() <= 1.0,
             "column {column}: text at {text}, title at {title}"
         );
     }
+}
+
+/// A view as drawn (`cacheDisplay`, as the visual snapshots capture it),
+/// read for ink: dark pixels, in points from its top-left corner.
+struct Ink {
+    rep: Retained<objc2_app_kit::NSBitmapImageRep>,
+    scale: f64,
+}
+
+impl Ink {
+    fn of(view: &NSView) -> Self {
+        let bounds = view.bounds();
+        let rep = view
+            .bitmapImageRepForCachingDisplayInRect(bounds)
+            .expect("a bitmap");
+        view.cacheDisplayInRect_toBitmapImageRep(bounds, &rep);
+        let scale = rep.pixelsWide() as f64 / bounds.size.width;
+        Self { rep, scale }
+    }
+
+    /// The first column of `xs` with a dark pixel in the band `ys`.
+    fn first(&self, xs: (f64, f64), ys: (f64, f64)) -> Option<f64> {
+        self.first_below(xs, ys, 0.5)
+    }
+
+    /// The first column of `xs` with a pixel darker than `brightness` in
+    /// the band `ys`.
+    fn first_below(&self, xs: (f64, f64), ys: (f64, f64), brightness: f64) -> Option<f64> {
+        let px = |v: f64| (v * self.scale).round() as isize;
+        for x in px(xs.0)..px(xs.1) {
+            for y in px(ys.0)..px(ys.1) {
+                let colour = self.rep.colorAtX_y(x, y)?;
+                let colour =
+                    colour.colorUsingColorSpace(&objc2_app_kit::NSColorSpace::sRGBColorSpace())?;
+                if colour.brightnessComponent() < brightness {
+                    return Some(x as f64 / self.scale);
+                }
+            }
+        }
+        None
+    }
+}
+
+/// With opaque materials (the visual snapshots' setting), rows scrolled
+/// under the header do not show through it (`gallery.tables-scrolled`
+/// had the rows' text drawn over the titles).
+fn rows_scrolled_under_the_header_do_not_show_through() {
+    std::env::set_var("ALUMINIUM_TEST_OPAQUE_MATERIALS", "1");
+    let mut d = driver(machines(200, false));
+    let id = table_of(&d);
+    d.scroll_table(id, 100).unwrap();
+    d.pump(SETTLE);
+    let table = table_view(&d, id);
+    let scroll = table.enclosingScrollView().unwrap();
+    let header_h = table.headerView().expect("a header").frame().size.height;
+    let ink = Ink::of(&scroll);
+    std::env::remove_var("ALUMINIUM_TEST_OPAQUE_MATERIALS");
+    let name = scroll.convertRect_fromView(table.rectOfColumn(0), Some(&table));
+    let ys = (1.0, header_h - 1.0);
+    let title = ink
+        .first((name.origin.x + 2.0, name.origin.x + name.size.width), ys)
+        .expect("the title");
+    // Past "Name", where a row's "Machine 1xx" runs on: the header only.
+    // A row's text through the header is faint: any grey counts.
+    let past = (title + 40.0, title + 70.0);
+    let through = ink.first_below(past, ys, 0.9);
+    assert!(
+        through.is_none(),
+        "ink at {through:?} in the header, past its title at {title}"
+    );
 }
 
 /// With the system's legacy scroll bars (CI's runner shows them), the
