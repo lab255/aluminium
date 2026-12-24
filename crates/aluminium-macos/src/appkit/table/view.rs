@@ -116,8 +116,13 @@ impl TableScroll {
             .documentView()
             .and_then(|v| v.downcast::<NSTableView>().ok())
             .and_then(|t| t.headerView());
+        // The header's clip view: a subview of this scroll view, once it
+        // has tiled.
+        let this: &NSView = self;
         // SAFETY: `superview` is a plain property read on the main thread.
-        let clip = header.and_then(|h| unsafe { h.superview() });
+        let clip = header.and_then(|h| unsafe { h.superview() }).filter(|c| {
+            unsafe { c.superview() }.is_some_and(|s| std::ptr::eq::<NSView>(&*s, this))
+        });
         let Some(clip) = clip else {
             band.removeFromSuperview();
             return;
@@ -157,11 +162,13 @@ define_class!(
     unsafe impl NSObjectProtocol for HeaderBand {}
 
     impl HeaderBand {
+        // The band's own bounds: a dirty rect can reach past them (views
+        // do not clip to their bounds), over the page around the table.
         #[unsafe(method(drawRect:))]
-        fn draw_rect(&self, dirty: NSRect) {
+        fn draw_rect(&self, _dirty: NSRect) {
             if let Some(color) = self.ivars().color.borrow().as_ref() {
                 color.setFill();
-                NSBezierPath::fillRect(dirty);
+                NSBezierPath::fillRect(self.bounds());
             }
         }
 
@@ -184,7 +191,9 @@ impl HeaderBand {
         });
         // SAFETY: NSView's designated initializer on an allocated instance
         // with initialized ivars.
-        unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO] }
+        let band: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO] };
+        band.setClipsToBounds(true);
+        band
     }
 }
 

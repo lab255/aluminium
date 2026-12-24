@@ -766,6 +766,17 @@ fn rows_scrolled_under_the_header_do_not_show_through() {
         through.is_none(),
         "ink at {through:?} in the header, past its title at {title}"
     );
+    // And the rows below the header still show (the header's background
+    // stays behind the header).
+    let below = (header_h + 4.0, header_h + 60.0);
+    assert!(
+        ink.first(
+            (name.origin.x + 2.0, name.origin.x + name.size.width),
+            below
+        )
+        .is_some(),
+        "no row text below the header"
+    );
 }
 
 /// With the system's legacy scroll bars (CI's runner shows them), the
