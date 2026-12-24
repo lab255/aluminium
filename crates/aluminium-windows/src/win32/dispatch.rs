@@ -100,6 +100,12 @@ pub(super) fn pump(shared: &Rc<Shared>) {
             // The tables' rounds (`table::row_step`), before the windows a
             // batch created are shown.
             super::table::row_step(shared);
+            // What the cell grids owe the core after the batches that
+            // asked (`cell_grid/`): snapshot requests and pastes.
+            shared
+                .pending
+                .borrow_mut()
+                .extend(super::cell_grid::take_requests(shared));
             // Each reports its size, which is queued.
             show_created_windows(shared);
             if !shared.pending.borrow().is_empty() {
@@ -469,6 +475,12 @@ fn apply_one(shared: &Rc<Shared>, mutation: Mutation) -> Result<(), AluError> {
             | Mutation::ScrollToRow { .. }
             | Mutation::RowLocated { .. }) => {
                 super::table::mutation(shared, &m);
+            }
+            m @ (Mutation::UpdateCells { .. } | Mutation::PasteCells { .. }) => {
+                super::cell_grid::mutation(shared, &m);
+            }
+            Mutation::Announce { window, message } => {
+                super::cell_grid::uia::announce(shared, window, &message);
             }
             other => aluminium_core::unhandled!("win32", "Mutation", &other),
         }

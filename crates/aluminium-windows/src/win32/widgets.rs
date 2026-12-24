@@ -202,6 +202,12 @@ pub(super) fn create_widget(
             super::table::TABLE_CLASS,
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_CLIPCHILDREN,
         ),
+        // W6-J: drawn by the backend (`cell_grid/`), no scroll bar of its
+        // own (a drawn indicator over the cells takes no column).
+        WidgetKind::CellGrid => (
+            super::cell_grid::GRID_CLASS,
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+        ),
         // An empty STATIC keeps the id valid for the frames, props and
         // destroy the core will still send for it.
         other => {
@@ -247,6 +253,7 @@ pub(super) fn create_widget(
             | WidgetKind::Surface
             | WidgetKind::Shape
             | WidgetKind::Table
+            | WidgetKind::CellGrid
     );
     let create_params = container.then(|| Rc::into_raw(shared.clone()) as *const c_void);
     // The web view host keeps the shared state as the containers do.
@@ -254,8 +261,9 @@ pub(super) fn create_widget(
     let create_params =
         create_params.or_else(|| web_host.then(|| super::web_view::create_params(shared)));
     // Containers are control parents, so the dialog manager's Tab and
-    // arrow-key navigation descends into them.
-    let ex_style = if container {
+    // arrow-key navigation descends into them. A cell grid keeps the
+    // shared state as they do but has no children: it is a tab stop.
+    let ex_style = if container && kind != WidgetKind::CellGrid {
         WS_EX_CONTROLPARENT
     } else {
         WINDOW_EX_STYLE(0)
@@ -399,6 +407,7 @@ pub(super) fn create_widget(
     match kind {
         // Its body and its state, before its props arrive.
         WidgetKind::Table => super::table::created(shared, id, hwnd, window),
+        WidgetKind::CellGrid => super::cell_grid::created(shared, id, hwnd, window),
         WidgetKind::Slider => {
             // Fixed 0..=SLIDER_TICKS tick range; f64 values map onto it.
             // SAFETY: hwnd is a live trackbar; these messages do not raise
@@ -645,6 +654,9 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
     if kind == K::Table && super::table::prop(shared, id, &prop) {
         return;
     }
+    if kind == K::CellGrid && super::cell_grid::prop(shared, id, &prop) {
+        return;
+    }
     match prop {
         Prop::Text(text) => match kind {
             K::Label => {
@@ -763,6 +775,7 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                     | K::RadioGroup
                     | K::NumberInput
                     | K::Table
+                    | K::CellGrid
             ) {
                 // Composites also toggle their satellite HWNDs: the radio
                 // rows must gray out (a disabled container alone blocks
@@ -2147,6 +2160,7 @@ pub(super) fn destroy_widget(shared: &Rc<Shared>, id: WidgetId) {
     super::web_view::destroyed(shared, id);
     super::log_view::destroyed(shared, id);
     super::table::destroyed(shared, id);
+    super::cell_grid::destroyed(shared, id);
     super::draw::shadow_changed(&shared.state.borrow(), id.0);
     super::menus::widget_destroyed(shared, id);
     let (hwnd, image_bitmap, updown, brush, indicator) = {

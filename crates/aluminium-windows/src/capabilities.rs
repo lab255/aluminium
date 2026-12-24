@@ -124,6 +124,10 @@ pub(crate) fn declared(alerts: bool, surface_opacity: bool, web_view: bool) -> C
     c.text_area_scroll_bars_after_creation = false;
     // W6-F: the drawn table (`win32/table/`).
     c.tables = true;
+    // W6-J: the drawn cell grid (`win32/cell_grid/`), and the core's
+    // announcements as UI Automation notifications (`cell_grid/uia.rs`).
+    c.cell_grid = true;
+    c.announcements = true;
     c
 }
 
@@ -150,5 +154,15 @@ mod tests {
     #[test]
     fn win32_declares_native_tables() {
         assert!(declared(true, true, true).tables);
+    }
+
+    /// W6-J: Win32 shows `WidgetKind::CellGrid` itself (not the core's
+    /// read-only fallback) and reads announcements out through UI
+    /// Automation.
+    #[test]
+    fn win32_declares_cell_grids_and_announcements() {
+        let c = declared(true, true, true);
+        assert!(c.cell_grid);
+        assert!(c.announcements);
     }
 }

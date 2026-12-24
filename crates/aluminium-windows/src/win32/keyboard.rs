@@ -218,6 +218,18 @@ pub(super) fn before_dispatch(shared: &Rc<Shared>, root: HWND, msg: &MSG) -> Key
             }
             KeyRoute::Consumed
         }
+        // A cell grid (`cell_grid/keys.rs`): step 1, the layout's text and
+        // the IME; else the core, then the window's steps.
+        Some((id, WidgetKind::CellGrid, _, _)) => {
+            if let Some(route) = super::cell_grid::keys::step_one(shared, id, msg, modifiers) {
+                return route;
+            }
+            super::cell_grid::keys::to_core(shared, id, key, modifiers);
+            if shared.core.key_consumed() || root_modal(shared, root) != modal_before {
+                return KeyRoute::Consumed;
+            }
+            buttons_or_normal(shared, root, key, modifiers)
+        }
         // A drawn table (`table/input.rs`): its keys, then the rest.
         Some((id, WidgetKind::Table, _, _)) => {
             if super::table::input::key(shared, id, key, modifiers) {

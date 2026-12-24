@@ -50,6 +50,7 @@ mod appearance;
 mod appliance;
 mod behind;
 mod capture;
+mod cell_grid;
 mod chrome;
 mod comctl;
 mod command_bar;
@@ -393,6 +394,7 @@ impl Session {
             environment_override: Cell::new(None),
             appliance: Default::default(),
             tables: Default::default(),
+            cell_grids: Default::default(),
         });
         // Where a scroll view shows its content, for the core's popover
         // and scroll-to-visible placement (`frames::Win32Geometry`).
@@ -785,5 +787,8 @@ fn register_classes(hinstance: HINSTANCE) -> Result<(), AluError> {
     for (name, proc) in table::classes() {
         register(name, proc, HBRUSH::default())?;
     }
+    // The cell grid paints everything from its buffers (`cell_grid/`).
+    let (name, proc) = cell_grid::class();
+    register(name, proc, HBRUSH::default())?;
     Ok(())
 }

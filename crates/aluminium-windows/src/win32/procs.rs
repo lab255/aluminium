@@ -1554,6 +1554,10 @@ pub(super) fn on_top_level_wheel(
     if let Some(done) = super::table::input::wheel_at(shared, (px, py), wparam, false) {
         return Some(done);
     }
+    // So does a cell grid, through its history (`cell_grid/`).
+    if let Some(done) = super::cell_grid::wheel_at(shared, (px, py), wparam) {
+        return Some(done);
+    }
     let scrolls: Vec<(u64, HWND)> = {
         let st = shared.state.borrow();
         st.widgets
