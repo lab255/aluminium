@@ -722,11 +722,6 @@ impl AluDelegate {
         unsafe { msg_send![super(this), init] }
     }
 
-    /// The backend, while it lives.
-    pub(super) fn shared(&self) -> Option<Rc<Shared>> {
-        self.ivars().shared.upgrade()
-    }
-
     /// The menu a tracking notification is about, and the backend.
     fn tracked_menu(
         &self,

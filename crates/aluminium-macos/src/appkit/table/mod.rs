@@ -58,18 +58,18 @@ use std::time::{Duration, Instant};
 use aluminium_core::inspect::{FrameTime, PresentedFrame, PresentedRow};
 use aluminium_core::protocol::{
     ActivationTargets, CellKey, ColumnId, Event, HostedPlacement, Key, Modifiers, Mutation, Prop,
-    RowEdit, RowRef, SelectIntent, SortDirection, TableLook, TableModel, TableSelection,
-    TableSemantics, TableStyle, WidgetId, WidgetKind,
+    RowEdit, RowId, RowRef, SelectIntent, SortDirection, TableModel, TableSelection,
+    TableSemantics, TableStyle, WidgetId,
 };
 use aluminium_core::theme::ThemePlace;
 
 use objc2::rc::Retained;
 use objc2::{msg_send, DefinedClass, MainThreadMarker, MainThreadOnly, Message};
 use objc2_app_kit::{
-    NSAccessibility, NSAnimationContext, NSEvent, NSEventModifierFlags, NSImage, NSScrollerStyle,
-    NSTableColumn, NSTableColumnResizingOptions, NSTableHeaderView, NSTableView,
+    NSAccessibility, NSAnimationContext, NSEvent, NSEventModifierFlags, NSEventType, NSImage,
+    NSScrollerStyle, NSTableColumn, NSTableColumnResizingOptions, NSTableHeaderView, NSTableView,
     NSTableViewAnimationOptions, NSTableViewColumnAutoresizingStyle, NSTableViewGridLineStyle,
-    NSTableViewStyle, NSUserInterfaceItemIdentification, NSView,
+    NSTableViewStyle, NSUserInterfaceItemIdentification, NSView, NSWindow,
 };
 use objc2_foundation::{
     NSIndexSet, NSInteger, NSNotification, NSPoint, NSRange, NSRect, NSSize, NSString,
@@ -149,6 +149,9 @@ pub(super) struct Tables {
     stepping: bool,
     frame_times: Vec<FrameTime>,
     started: Option<Instant>,
+    /// The rows of the hosted sliders the pointer is dragging: let go
+    /// when the button comes up.
+    dragged: Vec<(WidgetId, RowId)>,
 }
 
 impl Tables {
@@ -275,6 +278,15 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: &Prop) -> bool {
             inner.touched();
         }
         Prop::TableActivates(on) => view.inner().state.activates = *on,
+        // A disabled table takes no click, key or driver action, and says
+        // so to assistive technology.
+        Prop::Enabled(on) => {
+            view.setEnabled(*on);
+            if let Ok(mut inner) = view.ivars().inner.try_borrow_mut() {
+                inner.pending.rows = true;
+                inner.touched();
+            }
+        }
         _ => return false,
     }
     true
@@ -1218,6 +1230,9 @@ impl Shared {
         let Some(view) = self.table_view(id) else {
             return false;
         };
+        if !view.isEnabled() {
+            return false;
+        }
         let now = {
             let Ok(mut t) = self.tables.try_borrow_mut() else {
                 return false;
@@ -1495,21 +1510,74 @@ impl Shared {
 
     /// A slider in a table's cell is being dragged (`held`) or let go: its
     /// row stays while the pointer has it (`RowHeld`).
-    pub(super) fn table_slider_held(self: &Rc<Self>, slider: WidgetId, held: bool) {
-        let Some(cell) = self.cell_around(slider) else {
-            return;
+    /// A press or release reaching a window, before AppKit has it. A drag
+    /// of a slider in a table's cell holds its row while the pointer has
+    /// it (`RowHeld`, `WAVE6.md` §2.1, "Hosted cells"): the press holds
+    /// it, and the release lets go, wherever the slider is by then.
+    /// (`NSSlider`'s own `mouseDown:` must stay unwrapped: an override
+    /// makes AppKit track the drag differently; and its actions arrive
+    /// outside the pointer's events.)
+    pub(super) fn table_pointer(self: &Rc<Self>, window: &NSWindow, event: &NSEvent) {
+        match event.r#type() {
+            NSEventType::LeftMouseDown => {
+                let Some(slider) = self.slider_at(window, event) else {
+                    return;
+                };
+                if let Some(cell) = self.cell_around(slider) {
+                    if self.hold_row(cell.table, cell.row, true) {
+                        self.tables
+                            .borrow_mut()
+                            .dragged
+                            .push((cell.table, cell.row));
+                    }
+                }
+            }
+            NSEventType::LeftMouseUp => {
+                let dragged = std::mem::take(&mut self.tables.borrow_mut().dragged);
+                for (table, row) in dragged {
+                    self.hold_row(table, row, false);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The slider widget under `event`, if any.
+    fn slider_at(&self, window: &NSWindow, event: &NSEvent) -> Option<WidgetId> {
+        let content = window.contentView()?;
+        // SAFETY: `superview` is a plain property read on the main thread.
+        let superview = unsafe { content.superview() }.unwrap_or_else(|| content.clone());
+        let point = superview.convertPoint_fromView(event.locationInWindow(), None);
+        let mut view = superview.hitTest(point)?;
+        let st = self.state.try_borrow().ok()?;
+        loop {
+            let ptr = Retained::as_ptr(&view) as usize;
+            if let Some(&id) = st.widget_by_ptr.get(&ptr) {
+                return match st.widgets.get(&id).map(|entry| &entry.widget) {
+                    Some(NativeWidget::Slider(_)) => Some(id),
+                    _ => None,
+                };
+            }
+            // SAFETY: `superview` is a plain property read on the main
+            // thread.
+            view = unsafe { view.superview() }?;
+        }
+    }
+
+    /// Holds or lets go of `row` of `table`; whether that changed it.
+    fn hold_row(self: &Rc<Self>, table: WidgetId, row: RowId, held: bool) -> bool {
+        let Some(view) = self.table_view(table) else {
+            return false;
         };
-        let Some(view) = self.table_view(cell.table) else {
-            return;
-        };
-        let changed = view.inner().state.hold(cell.row, held);
+        let changed = view.inner().state.hold(row, held);
         if changed {
             self.dispatch(Event::RowHeld {
-                id: cell.table,
-                row: cell.row,
+                id: table,
+                row,
                 held,
             });
         }
+        changed
     }
 
     /// The cell around widget `id`, at any depth.
@@ -1612,6 +1680,3 @@ fn place_host(view: &AluTableView, key: CellKey, host: &FlippedView) {
         host.setFrame(frame);
     }
 }
-
-#[allow(dead_code)]
-fn unused(_: Duration, _: WidgetKind, _: &TableLook) {}

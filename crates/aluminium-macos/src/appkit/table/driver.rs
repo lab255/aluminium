@@ -193,14 +193,6 @@ impl super::super::driver::MacosTestDriver {
         misses(&self.shared, id)
     }
 
-    /// Hold or let go of the row of the table cell slider `id` is in, as
-    /// the slider's `mouseDown:` does around AppKit's tracking of a drag
-    /// (`RowHeld`). AppKit tracks no drag of a press the driver makes (its
-    /// slider reads the real button), so a test holds the row this way.
-    pub fn hold_slider_row(&mut self, id: WidgetId, held: bool) {
-        self.shared.table_slider_held(id, held);
-    }
-
     /// How many placeholders AppKit built for table `id`, in view or in
     /// the rows it prepares around the viewport.
     pub fn table_prepared_misses(&self, id: WidgetId) -> Result<u64, String> {

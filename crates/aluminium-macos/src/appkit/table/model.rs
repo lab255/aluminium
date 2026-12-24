@@ -283,7 +283,7 @@ impl TableState {
     }
 
     // Kept with the Win32 model this mirrors (its UIA and paint use it).
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[allow(dead_code)]
     pub(crate) fn viewport(&self) -> (f64, f64) {
         (self.viewport_width, self.viewport)
     }
@@ -422,7 +422,7 @@ impl TableState {
     }
 
     // Kept with the Win32 model this mirrors (its UIA and paint use it).
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[allow(dead_code)]
     pub(crate) fn is_selected(&self, index: u32) -> bool {
         self.selection.iter().any(|r| r.contains(index))
     }
@@ -455,7 +455,7 @@ impl TableState {
     }
 
     // Kept with the Win32 model this mirrors (its UIA and paint use it).
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[allow(dead_code)]
     pub(crate) fn located(&self, request: u64) -> Option<(u64, Option<RowRef>)> {
         self.located.get(&request).cloned()
     }
@@ -958,7 +958,7 @@ impl TableState {
     }
 
     // Kept with the Win32 model this mirrors (its UIA and paint use it).
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[allow(dead_code)]
     pub(crate) fn locate(&mut self, request: u64, query: RowQuery) {
         self.locates.push_back((request, query));
     }

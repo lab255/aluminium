@@ -13,7 +13,7 @@ use aluminium_core::theme::{Space, TextRole, ThemeSnapshot};
 use aluminium_core::Figures;
 
 use objc2::rc::Retained;
-use objc2::{msg_send, DefinedClass, MainThreadMarker};
+use objc2::{DefinedClass, MainThreadMarker};
 use objc2_app_kit::{
     NSAccessibility, NSColor, NSFont, NSLineBreakMode, NSTextAlignment, NSTextField,
 };
@@ -264,9 +264,7 @@ pub(super) fn tint_icon(view: &AluCellView) {
     let ivars = view.ivars();
     let mut layout = ivars.layout.borrow_mut();
     let name = match layout.cell.as_ref().and_then(|c| c.icon.as_ref()) {
-        Some(TableIcon::Icon(icon)) => {
-            super::super::icons::sf_symbol(icon.clone()).map(str::to_string)
-        }
+        Some(TableIcon::Icon(icon)) => super::super::icons::sf_symbol(*icon).map(str::to_string),
         Some(TableIcon::Symbol(name)) => Some(name.clone()),
         _ => None,
     };
@@ -284,21 +282,4 @@ pub(super) fn tint_icon(view: &AluCellView) {
     let image = super::super::image::fitted_symbol(&name, NSSize::new(size, size), &tint);
     ivars.icon.setImage(image.as_deref());
     layout.drawn_icon = Some(key);
-}
-
-/// The width of `title` in the header's font, for a column that fits it.
-#[allow(dead_code)]
-pub(super) fn title_width(paint: &Paint, title: &str) -> f64 {
-    f64::from(
-        paint
-            .measurer
-            .measure(title, &paint.title_style, None)
-            .width,
-    )
-}
-
-/// Unused: keeps `msg_send` imported for platform calls added later.
-#[allow(dead_code)]
-fn _unused(field: &NSTextField) {
-    let _: () = unsafe { msg_send![field, sizeToFit] };
 }

@@ -70,6 +70,10 @@ pub const TESTS: &[(&str, fn())] = &[
         "table::a_context_click_asks_for_the_rows_menu",
         a_context_click_asks_for_the_rows_menu,
     ),
+    (
+        "table::a_disabled_table_takes_no_click_and_no_key",
+        a_disabled_table_takes_no_click_and_no_key,
+    ),
 ];
 
 const W: WindowId = WindowId(1);
@@ -443,13 +447,8 @@ fn a_hosted_field_keeps_text_focus_and_marked_text_out_of_view() {
 /// A hosted slider held mid-drag holds its row (`RowHeld`) while the table
 /// scrolls it out of view, and lets go when the drag ends; a press that
 /// ends holds nothing.
-///
-/// `NSSlider` tracks a drag inside `mouseDown:` and reads the real mouse
-/// button: a press the driver makes (through `sendEvent:`, or posted to
-/// the process through CoreGraphics) ends at once. So the drag's hold is
-/// what `AluSlider`'s `mouseDown:` sends around that tracking
-/// (`hold_slider_row`), and the press is checked to leave the row free.
 fn a_hosted_slider_mid_drag_holds_its_row() {
+    use aluminium_core::protocol::PointerButton::Primary;
     let mut d = driver(
         App::new().window(
             Window::new("Levels", || {
@@ -468,35 +467,28 @@ fn a_hosted_slider_mid_drag_holds_its_row() {
     );
     let id = table_of(&d);
     make_key(&mut d, W);
-    let slider = nth(&d, WidgetKind::Slider, 1);
-    // A press on the slider, through the window: it ends with the row free.
-    let view = d.view(slider).unwrap();
-    let window = d.window(W).unwrap();
-    let root = window.contentView().unwrap();
-    let bounds = view.bounds();
-    let centre = root.convertPoint_fromView(
-        NSPoint::new(bounds.size.width / 2.0, bounds.size.height / 2.0),
-        Some(&view),
-    );
-    let y = if root.isFlipped() {
-        centre.y
-    } else {
-        root.bounds().size.height - centre.y
+    // Where the slider of row 1 is, a fraction of its width along, in the
+    // root's top-left coordinates.
+    let at = |d: &MacosTestDriver, slider: WidgetId, part: f64| {
+        let view = d.view(slider).unwrap();
+        let root = d.window(W).unwrap().contentView().unwrap();
+        let bounds = view.bounds();
+        let point = root.convertPoint_fromView(
+            NSPoint::new(bounds.size.width * part, bounds.size.height / 2.0),
+            Some(&view),
+        );
+        let y = if root.isFlipped() {
+            point.y
+        } else {
+            root.bounds().size.height - point.y
+        };
+        (point.x as f32, y as f32)
     };
-    d.pointer_down(
-        W,
-        centre.x as f32,
-        y as f32,
-        aluminium_core::protocol::PointerButton::Primary,
-    )
-    .unwrap();
-    d.pointer_up(
-        W,
-        centre.x as f32,
-        y as f32,
-        aluminium_core::protocol::PointerButton::Primary,
-    )
-    .unwrap();
+    let slider = nth(&d, WidgetKind::Slider, 1);
+    // A press that ends: the row is free.
+    let (x, y) = at(&d, slider, 0.5);
+    d.pointer_down(W, x, y, Primary).unwrap();
+    d.pointer_up(W, x, y, Primary).unwrap();
     d.pump(SETTLE);
     d.scroll_table(id, 150).unwrap();
     assert!(
@@ -507,16 +499,19 @@ fn a_hosted_slider_mid_drag_holds_its_row() {
     );
     d.scroll_table(id, 0).unwrap();
     d.pump(SETTLE);
+    // A drag under way: out of view, the slider stays.
     let slider = nth(&d, WidgetKind::Slider, 1);
-    // Held: out of view, it stays.
-    d.hold_slider_row(slider, true);
+    let (x0, y0) = at(&d, slider, 0.2);
+    let (x1, _) = at(&d, slider, 0.6);
+    d.pointer_down(W, x0, y0, Primary).unwrap();
+    d.pointer_move(W, x1, y0).unwrap();
     d.pump(SETTLE);
     d.scroll_table(id, 150).unwrap();
     d.pump(SETTLE);
     assert!(!d.table_rows_in_view(id).unwrap().contains(&1));
-    assert!(d.widget_ids().contains(&slider), "the held slider went");
-    // Let go: the row goes with the others out of view.
-    d.hold_slider_row(slider, false);
+    assert!(d.widget_ids().contains(&slider), "the dragged slider went");
+    // The release lets go: the row goes with the others out of view.
+    d.pointer_up(W, x1, y0, Primary).unwrap();
     assert!(
         d.pump_until(Duration::from_secs(5), |d| !d
             .widget_ids()
@@ -701,4 +696,29 @@ fn a_context_click_asks_for_the_rows_menu() {
     window.sendEvent(&event);
     assert!(d.pump_until(Duration::from_secs(5), |_| opened.get().is_some()));
     assert_eq!(opened.get(), Some(4));
+}
+
+/// `Prop::Enabled(false)` disables the table: a click selects nothing, a
+/// key moves nothing, and its snapshot reads disabled (the contract's
+/// rule for any control; no component sends it to a table today).
+fn a_disabled_table_takes_no_click_and_no_key() {
+    use aluminium_core::protocol::{Mutation, Prop};
+    let mut d = driver(machines(20, false));
+    let id = table_of(&d);
+    d.click_table_row(id, 4, Modifiers::NONE).unwrap();
+    assert_eq!(d.table_selection(id).unwrap().lead, Some(4));
+    d.apply(vec![Mutation::SetProp {
+        id,
+        prop: Prop::Enabled(false),
+    }]);
+    d.pump(SETTLE);
+    assert!(!d.snapshot(id).unwrap().enabled, "the table reads enabled");
+    d.click_table_row(id, 7, Modifiers::NONE).unwrap();
+    d.key_press(W, Key::ArrowDown, Modifiers::NONE).unwrap();
+    d.pump(SETTLE);
+    let s = d.table_selection(id).unwrap();
+    assert_eq!(
+        (s.ranges, s.lead),
+        (vec![RowRange::new(4, 1).unwrap()], Some(4))
+    );
 }

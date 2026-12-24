@@ -44,23 +44,6 @@ define_class!(
     pub(super) struct AluSlider;
 
     impl AluSlider {
-        // A drag of a slider in a table's cell holds its row while the
-        // pointer has it (`RowHeld`, `WAVE6.md` §2.1, "Hosted cells"):
-        // `NSSlider` tracks the drag inside `mouseDown:`.
-        // SAFETY: the signature matches `NSResponder`'s `mouseDown:`.
-        #[unsafe(method(mouseDown:))]
-        fn mouse_down(&self, event: &NSEvent) {
-            let held = self.table_cell_holder();
-            if let Some((shared, id)) = &held {
-                shared.table_slider_held(*id, true);
-            }
-            // SAFETY: AppKit's own handling of the same event.
-            let _: () = unsafe { msg_send![super(self), mouseDown: event] };
-            if let Some((shared, id)) = held {
-                shared.table_slider_held(id, false);
-            }
-        }
-
         // SAFETY: the signature matches `NSResponder`'s `keyDown:`.
         #[unsafe(method(keyDown:))]
         fn key_down(&self, event: &NSEvent) {
@@ -90,19 +73,6 @@ impl AluSlider {
         // SAFETY: the designated initializer, on an allocated instance
         // with ivars.
         unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO] }
-    }
-
-    /// The backend and this slider's widget, when its target is the
-    /// backend's delegate.
-    fn table_cell_holder(&self) -> Option<(Rc<Shared>, WidgetId)> {
-        let target = self.target()?;
-        let shared = target.downcast_ref::<AluDelegate>()?.shared()?;
-        let id = {
-            let st = shared.state.try_borrow().ok()?;
-            let ptr = self as *const Self as *const AnyObject as usize;
-            *st.widget_by_ptr.get(&ptr)?
-        };
-        Some((shared, id))
     }
 
     fn snap(&self, value: f64) -> f64 {
