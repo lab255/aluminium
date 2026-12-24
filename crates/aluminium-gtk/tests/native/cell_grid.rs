@@ -1877,9 +1877,10 @@ fn blank_cells_keep_the_glyphs_after_them_in_their_columns() {
 
 /// Check rows of clusters drawn as `put_clusters` wrote them: each
 /// cluster's ink stays in its cells, `a` and `b` beside it are drawn as in
-/// the first reference row, nothing is drawn after `b`, and every ruler is
-/// drawn as the first one, so nothing drawn before it moved it or left
-/// state behind.
+/// the first reference row, nothing is drawn after `b` up to the band's
+/// end, and every ruler is drawn as the first one, so nothing drawn before
+/// it (above it, or to its left in the same row) moved it or left state
+/// behind.
 fn check_clusters(
     driver: &mut GtkTestDriver,
     id: WidgetId,
@@ -1914,10 +1915,18 @@ fn check_clusters(
     assert!(count(&a_ink) > 0 && count(&b_ink) > 0);
     let mut failures = Vec::new();
     for (i, (what, end)) in clusters.iter().enumerate() {
-        let row = 1 + 3 * i as u16;
+        let (row, left) = cluster_place(i);
         let end = *end;
+        if left > 0 {
+            let r = differ(&ink(0, left, left + ruler_len), &ruler_ink);
+            if r > 0 && i % CLUSTERS_A_BAND == 0 {
+                failures.push(format!(
+                    "{scale}×: the second band's first ruler differs in {r} pixels"
+                ));
+            }
+        }
         for (which, row) in [("", row), (" (reference row)", row + 1)] {
-            let a = differ(&ink(row, 0, 1), &a_ink);
+            let a = differ(&ink(row, left, left + 1), &a_ink);
             if a > 0 {
                 failures.push(format!(
                     "{scale}×, {what}{which}: `a` differs in {a} pixels"
@@ -1930,14 +1939,14 @@ fn check_clusters(
                 ));
             }
         }
-        if count(&ink(row, 1, end)) == 0 {
+        if count(&ink(row, left + 1, end)) == 0 {
             failures.push(format!("{scale}×, {what}: nothing drawn in its cells"));
         }
-        let after = count(&ink(row, end + 1, 40));
+        let after = count(&ink(row, end + 1, left + BAND));
         if after > 0 {
             failures.push(format!("{scale}×, {what}: {after} pixels of ink after `b`"));
         }
-        let r = differ(&ink(row + 2, 0, ruler_len), &ruler_ink);
+        let r = differ(&ink(row + 2, left, left + ruler_len), &ruler_ink);
         if r > 0 {
             failures.push(format!(
                 "{scale}×: the ruler under {what} differs in {r} pixels"
@@ -1951,6 +1960,18 @@ fn check_clusters(
 /// Write `clusters` (each a name, the cluster and the width the program
 /// gives, if any) between `a` and `b`, each followed by a reference row
 /// and a ruler; returns each cluster's `b` column.
+/// Clusters in a band of `put_clusters`, and a band's width in columns.
+const CLUSTERS_A_BAND: usize = 4;
+const BAND: u16 = 20;
+
+/// Where `put_clusters` puts cluster `i`: its row and its band's first
+/// column. Two bands side by side, so 8 clusters take 13 rows (the private
+/// Xvfb is 400 points tall at 2×).
+fn cluster_place(i: usize) -> (u16, u16) {
+    let band = (i / CLUSTERS_A_BAND) as u16;
+    (1 + 3 * (i % CLUSTERS_A_BAND) as u16, band * BAND)
+}
+
 fn put_clusters(
     handle: &CellGridHandle,
     ruler: &str,
@@ -1959,19 +1980,22 @@ fn put_clusters(
     let mut ends = Vec::new();
     handle.update(|f| {
         f.put(0, 0, ruler, CellStyle::new());
+        if clusters.len() > CLUSTERS_A_BAND {
+            f.put(0, BAND, ruler, CellStyle::new());
+        }
         for (i, (name, cluster, width)) in clusters.iter().enumerate() {
-            let row = 1 + 3 * i as u16;
-            f.put(row, 0, "a", CellStyle::new());
+            let (row, left) = cluster_place(i);
+            f.put(row, left, "a", CellStyle::new());
             let end = match width {
-                None => f.put(row, 1, cluster, CellStyle::new()).end(),
+                None => f.put(row, left + 1, cluster, CellStyle::new()).end(),
                 Some(width) => f
-                    .put_cluster(row, 1, cluster, *width, CellStyle::new())
+                    .put_cluster(row, left + 1, cluster, *width, CellStyle::new())
                     .end(),
             };
             f.put(row, end, "b", CellStyle::new());
-            f.put(row + 1, 0, "a", CellStyle::new());
+            f.put(row + 1, left, "a", CellStyle::new());
             f.put(row + 1, end, "b", CellStyle::new());
-            f.put(row + 2, 0, ruler, CellStyle::new());
+            f.put(row + 2, left, ruler, CellStyle::new());
             ends.push((name.to_string(), end));
         }
         f.cursor(None);
@@ -1982,7 +2006,7 @@ fn put_clusters(
 /// Multi-scalar clusters of each kind (bug 2 of W6-E), at the surface's
 /// scale: each in its own cells, clipped, and nothing after them moved.
 fn clusters_stay_in_their_cells_and_move_nothing_after_them() {
-    let mut w = writer(26);
+    let mut w = writer(13);
     let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}";
     let clusters: [(&str, &str, Option<CellWidth>); 8] = [
         ("single emoji", "\u{1F389}", None),
