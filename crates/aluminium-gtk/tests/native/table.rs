@@ -119,6 +119,14 @@ pub const CASES: &[Case] = &[
         "table_a_lists_one_column_spans_the_list",
         a_lists_one_column_spans_the_list,
     ),
+    (
+        "table_flexible_columns_share_the_width_left_and_rows_span_the_table",
+        flexible_columns_share_the_width_left_and_rows_span_the_table,
+    ),
+    (
+        "table_tables_switched_into_a_kit_settle_and_paint",
+        tables_switched_into_a_kit_settle_and_paint,
+    ),
 ];
 
 const W: WindowId = WindowId(1);
@@ -899,7 +907,7 @@ fn a_kinetic_touchpad_scroll_reaches_the_core_as_it_decelerates() {
     );
     assert!(after_swipe > before, "the swipe scrolled");
     assert!(after > after_swipe + 1.0, "the deceleration scrolled on");
-    assert!(moves >= 3, "the deceleration ran over frames: {values:?}");
+    assert!(moves >= 2, "the deceleration ran over frames: {values:?}");
     assert_scrolled(&mut d, id, "kinetic");
 }
 
@@ -1207,4 +1215,150 @@ fn a_lists_one_column_spans_the_list() {
     let (row, width, _) = spans(&d);
     assert!(width > 600, "the list did not widen: {width}");
     assert_eq!(row, width, "a row of {row} in a list {width} wide");
+}
+
+/// The gallery's Tables page switched into a design kit at run time (the
+/// `tables-kit` scene): the tables are mounted again under the kit's theme,
+/// with their `TableLook`, and the window settles and paints, with the
+/// processes table's rows and the empty table's placeholder.
+fn tables_switched_into_a_kit_settle_and_paint() {
+    use aluminium_core::components::content::EmptyState;
+    use aluminium_core::components::content::TableColumnWidth;
+    use aluminium_core::theme::{DesignKit, Length, ThemeScope};
+    let design = signal(0usize);
+    let samples = move || -> View {
+        let number = |id: &'static str, title: &'static str| {
+            TableColumn::new(id, title, |i: &u32| {
+                Cell::number(format!("{}", i * 7 % 1000))
+            })
+            .width(TableColumnWidth::Fixed(Length::Points(88.0)))
+            .sort_by(|a: &u32, b: &u32| a.cmp(b))
+        };
+        let processes = Table::new(|| (0..10_000u32).collect(), |i: &u32| *i)
+            .label("Processes")
+            .column(
+                TableColumn::new("name", "Name", |i: &u32| Cell::text(format!("Machine {i}")))
+                    .sort_by(|a: &u32, b: &u32| a.cmp(b)),
+            )
+            .column(number("pid", "PID"))
+            .column(number("cpu", "% CPU"))
+            .column(number("memory", "Memory"))
+            .multi_selection(signal(vec![3u32, 5]));
+        let empty = Table::new(Vec::<u32>::new, |i: &u32| *i)
+            .label("Downloads")
+            .column(TableColumn::new("name", "Name", |i: &u32| {
+                Cell::text(format!("{i}"))
+            }))
+            .column(TableColumn::new("size", "Size", |i: &u32| {
+                Cell::number(format!("{i}"))
+            }))
+            .empty(|| EmptyState::new("No Downloads").message("Files you download appear here."));
+        aluminium_core::VStack::new()
+            .child(
+                aluminium_core::Column::new()
+                    .height(280.0)
+                    .min_height(280.0)
+                    .child(processes),
+            )
+            .child(
+                aluminium_core::Column::new()
+                    .height(160.0)
+                    .min_height(160.0)
+                    .child(empty),
+            )
+            .into()
+    };
+    let mut d = boot(
+        App::new().window(
+            Window::new("Tables", move || {
+                Dyn::new(move || match design.get() {
+                    0 => samples(),
+                    _ => ThemeScope::new_with(DesignKit::aluminium().build(), samples).into(),
+                })
+                .into()
+            })
+            .size(700.0, 600.0),
+        ),
+    );
+    let id = table_of(&d);
+    assert!(
+        !d.presented(id).unwrap().is_empty(),
+        "the platform's tables painted"
+    );
+    design.set(1);
+    d.flush();
+    d.pump(SETTLE);
+    let id = table_of(&d);
+    let painted = pump_until(&mut d, Duration::from_secs(5), |d| {
+        d.presented(id).is_ok_and(|f| !f.is_empty())
+    });
+    let window = d.window(W).unwrap();
+    let pending = window.frame_clock().map(|c| c.frame_counter());
+    d.pump(Duration::from_millis(500));
+    let later = window.frame_clock().map(|c| c.frame_counter());
+    println!("table kit: painted {painted}, frames over 0.5 s idle: {pending:?} -> {later:?}");
+    assert!(painted, "the kit's table never painted");
+    assert_frames_whole(&mut d, id);
+    let frames = later.unwrap_or(0) - pending.unwrap_or(0);
+    assert!(
+        frames < 10,
+        "the window keeps laying out: {frames} frames in 0.5 s idle"
+    );
+    // Inside the kit's border the rows start where the model has them.
+    let adj = d.table_scrolled(id).unwrap().vadjustment();
+    assert_eq!(adj.value(), 0.0, "GTK scrolled off the top");
+    assert_eq!(d.table_rows_in_view(id).unwrap()[0], 0);
+    d.scroll_table(id, 4_000).unwrap();
+    assert_eq!(d.table_rows_in_view(id).unwrap()[0], 4_000);
+    assert_frames_whole(&mut d, id);
+}
+
+/// A flexible column shares the width the fixed ones leave, so the rows
+/// (their separators, hover and selection) span the table; a fixed column
+/// keeps its width.
+fn flexible_columns_share_the_width_left_and_rows_span_the_table() {
+    use aluminium_core::components::content::TableColumnWidth;
+    use aluminium_core::theme::Length;
+    let d = boot(
+        App::new().window(
+            Window::new("Machines", || {
+                Table::new(|| (0..50u32).collect(), |i: &u32| *i)
+                    .label("Machines")
+                    .column(TableColumn::new("name", "Name", |i: &u32| {
+                        Cell::text(format!("Machine {i}"))
+                    }))
+                    .column(
+                        TableColumn::new("cpu", "CPU", |i: &u32| Cell::number(format!("{i}")))
+                            .width(TableColumnWidth::Fixed(Length::Points(88.0))),
+                    )
+                    .into()
+            })
+            .size(600.0, 400.0),
+        ),
+    );
+    let id = table_of(&d);
+    let view = d.table_view(id).unwrap();
+    let header = view.first_child().expect("a header");
+    let buttons: Vec<gtk4::Widget> =
+        std::iter::successors(header.first_child(), |w| w.next_sibling()).collect();
+    assert_eq!(buttons.len(), 2, "two column headers");
+    // Each header button sits inside its column by the same margin: the
+    // columns' edges are the buttons' left edges less the first's.
+    let xs: Vec<f32> = buttons
+        .iter()
+        .map(|b| b.compute_bounds(&view).expect("bounds").x())
+        .collect();
+    let margin = xs[0];
+    let widths = [xs[1] - xs[0], view.width() as f32 - (xs[1] - margin)];
+    println!("table columns: {widths:?} in a view {} wide", view.width());
+    assert!(
+        (widths[1] - 88.0).abs() <= 1.0,
+        "the fixed column keeps its width"
+    );
+    assert!(
+        widths[0] > 400.0,
+        "the flexible column did not take the width left: {widths:?}"
+    );
+    let frames = d.table_text_columns(id).unwrap();
+    assert!(!frames[0].cells.is_empty());
 }

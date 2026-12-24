@@ -978,7 +978,12 @@ impl Table {
             column.set_title(Some(&spec.title));
             column.set_resizable(spec.resizable);
             if spec.width > 0.0 {
-                column.set_expand(false);
+                // A flexible column (one that may grow past its width)
+                // shares the width the others leave, as GNOME's tables'
+                // name columns do, so the rows span the table; a fixed
+                // one keeps its width.
+                let grows = spec.max.is_none_or(|max| max > spec.width + 0.5);
+                column.set_expand(grows);
                 column.set_fixed_width(spec.width.round() as i32);
             } else {
                 column.set_fixed_width(-1);
@@ -1259,7 +1264,7 @@ impl Table {
     /// The rows GTK has bound and laid out, with their tops from the rows'
     /// viewport's top edge and their heights, by index.
     fn native_rows(&self) -> Vec<(u32, f64, f64, Option<CellView>)> {
-        let header = self.native_header_height();
+        let (header, _) = self.native_rows_area();
         let target: gtk4::Widget = self.scrolled.clone().upcast();
         let mut rows = Vec::new();
         for item in self.rows.live_items() {
@@ -1294,12 +1299,29 @@ impl Table {
         rows
     }
 
-    /// The rows' viewport as GTK has it: the scrolled window's size less
-    /// the header.
+    /// The rows' viewport as GTK has it: its width, and its height, GTK's
+    /// page.
     fn native_viewport(&self) -> (f64, f64) {
+        let (_, height) = self.native_rows_area();
+        (f64::from(self.scrolled.width()), height)
+    }
+
+    /// Where the rows' viewport is in the scrolled window: its top edge
+    /// and its height. Below the header, inside the view's border (a
+    /// look's `border_width` is the view's CSS border, on every side
+    /// alike), as tall as GTK's page.
+    pub(super) fn native_rows_area(&self) -> (f64, f64) {
+        let target: gtk4::Widget = self.scrolled.clone().upcast();
         let header = self.native_header_height();
-        let (w, h) = (self.scrolled.width(), self.scrolled.height());
-        (f64::from(w), (f64::from(h) - header).max(0.0))
+        let page = self.scrolled.vadjustment().page_size();
+        let view = self.view.borrow();
+        let bounds = view.as_ref().and_then(|v| v.widget.compute_bounds(&target));
+        let Some(bounds) = bounds.filter(|_| page > 0.0) else {
+            let h = f64::from(self.scrolled.height());
+            return (header, (h - header).max(0.0));
+        };
+        let border = ((f64::from(bounds.height()) - header - page) / 2.0).max(0.0);
+        (f64::from(bounds.y()) + border + header, page)
     }
 
     /// The topmost row in GTK's viewport and its distance from the top

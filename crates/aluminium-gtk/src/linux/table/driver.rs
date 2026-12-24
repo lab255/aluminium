@@ -211,11 +211,8 @@ impl GtkTestDriver {
         let Some(pointer) = real_pointer(&widget) else {
             return Ok(false);
         };
-        let header = table.native_header_height() as f32;
-        let middle = (
-            widget.width() as f32 / 2.0,
-            header + (widget.height() as f32 - header) / 2.0,
-        );
+        let (top, height) = table.native_rows_area();
+        let middle = (widget.width() as f32 / 2.0, (top + height / 2.0) as f32);
         move_pointer_to_point(&pointer, &widget, middle);
         let button = if notches > 0 { 5 } else { 4 };
         for _ in 0..notches.unsigned_abs() {
@@ -305,8 +302,7 @@ impl Table {
     /// points in from its leading edge, in the scrolled window's
     /// coordinates; `Err` when the row is not in view.
     fn row_point(&self, index: u32) -> Result<(gtk4::Widget, (f32, f32)), String> {
-        let (_, viewport) = self.native_viewport();
-        let header = self.native_header_height();
+        let (header, viewport) = self.native_rows_area();
         let (_, y, h, _) = self
             .native_rows()
             .into_iter()
