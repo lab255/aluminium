@@ -116,6 +116,18 @@ impl GtkTestDriver {
         read(&*table_of(self, id)?, |t| t.bound_misses)
     }
 
+    /// The objects below table `id`'s control on the accessibility bus, to
+    /// `depth` levels, whose role names `keep` keeps, as a screen reader
+    /// reads them.
+    pub fn table_atspi(
+        &self,
+        id: WidgetId,
+        depth: usize,
+        keep: &dyn Fn(&str) -> bool,
+    ) -> Result<Vec<super::super::a11y::atspi::NodeInfo>, String> {
+        super::super::a11y::atspi::subtree(&self.shared, id, depth, keep)
+    }
+
     /// Table `id`'s view (a `GtkListView` or `GtkColumnView`), for tests.
     pub fn table_view(&self, id: WidgetId) -> Result<gtk4::Widget, String> {
         Ok(view_widget(&*table_of(self, id)?))

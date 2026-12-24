@@ -184,6 +184,11 @@ struct Inner {
     push_tries: u8,
     /// The model's position moved since the last paint ([`Inner::move_native`]).
     model_moved: bool,
+    /// The last push: the row, where GTK had it, and the adjustment's value
+    /// set. GTK places its rows at its next allocation, so until the row
+    /// moves the push waits (a second push in the same layout pass would
+    /// read the old places and overshoot).
+    pushed: Option<(u32, Option<f64>, f64)>,
     /// When the frame's work began: the first change since the last frame.
     work_began: Option<Instant>,
     press: Option<Press>,
@@ -282,6 +287,7 @@ pub(crate) fn create(shared: &Rc<Shared>, id: WidgetId, props: &[Prop]) -> Rc<Ta
             pending: Pending::default(),
             push_tries: 0,
             model_moved: false,
+            pushed: None,
             work_began: None,
             press: None,
             clicked_lead: None,
@@ -547,6 +553,17 @@ impl Table {
     /// Build the view for `model`: a list view or a column view, its
     /// factories and its selection.
     fn build_view(self: &Rc<Self>, model: &TableModel) {
+        // A view built before lets go of the rows: a list view left
+        // holding them would keep handling their changes after it is
+        // gone (GTK's criticals on every edit, then a crash).
+        if let Some(old) = self.view.borrow_mut().take() {
+            if let Some(list) = old.list() {
+                list.set_model(None::<&gtk4::SelectionModel>);
+                list.set_factory(None::<&gtk4::ListItemFactory>);
+            } else if let Some(columns) = old.column_view() {
+                columns.set_model(None::<&gtk4::SelectionModel>);
+            }
+        }
         let selection: gtk4::SelectionModel = match model.selection {
             TableSelection::Single => {
                 let s = gtk4::SingleSelection::new(Some(self.rows.clone()));
@@ -564,6 +581,7 @@ impl Table {
                 table.native_selection_changed(selection);
             }
         });
+        trace(&format!("build_view column_view={} semantics={:?} columns={} header={}", wants_column_view(model), model.semantics, model.columns.len(), model.header));
         let (widget, columns): (gtk4::Widget, _) = if wants_column_view(model) {
             let view = gtk4::ColumnView::new(Some(selection.clone()));
             view.set_tab_behavior(gtk4::ListTabBehavior::Item);
@@ -760,9 +778,39 @@ impl Table {
             r.set_accessible_label(&label);
             r.set_accessible_description(&help);
         }
-        if let Some(widget) = row_widget_of(item) {
-            set_class(&widget, "alu-row-disabled", !enabled);
-            set_class(&widget, "alu-alt", alternate);
+        let _ = alternate;
+    }
+
+    /// The state classes of the rows GTK shows (disabled, alternate), set
+    /// once a row's widget is in the view. Never while GTK binds it: the
+    /// row widget is new then and not yet owned by the view, and a
+    /// reference taken and dropped from Rust would finalize it.
+    fn sync_row_classes(&self) {
+        let Ok(inner) = self.inner.try_borrow() else {
+            return;
+        };
+        let state = &inner.state;
+        let alternating = state
+            .model
+            .as_ref()
+            .is_some_and(|m| m.separators == RowSeparators::Alternating);
+        let rows: Vec<(RowItem, bool, bool)> = self
+            .rows
+            .live_items()
+            .into_iter()
+            .filter(|item| item.index() != GONE)
+            .map(|item| {
+                let index = item.index();
+                let enabled = state.row(index).is_none_or(|r| r.enabled);
+                (item, enabled, alternating && index % 2 == 1)
+            })
+            .collect();
+        drop(inner);
+        for (item, enabled, alternate) in rows {
+            if let Some(widget) = row_widget_of(&item) {
+                set_class(&widget, "alu-row-disabled", !enabled);
+                set_class(&widget, "alu-alt", alternate);
+            }
         }
     }
 
@@ -814,7 +862,6 @@ impl Table {
     /// the cells of rows that changed, the selection and the hosts. Never
     /// holds the state's borrow across a call into GTK that may bind.
     pub(crate) fn flush(self: &Rc<Self>) {
-        trace("flush");
         let Some(shared) = self.shared() else { return };
         self.ensure_paint(&shared);
         let (rebuild, columns, look, all, content, selection) = {
@@ -823,6 +870,7 @@ impl Table {
             let all = p.all || self.binding.replace(false);
             (p.view, p.columns, p.look, all, p.content, p.selection)
         };
+        trace(&format!("flush rebuild={rebuild} columns={columns} look={look} all={all} content={} selection={selection}", content.len()));
         if rebuild {
             let model = self.inner.borrow().state.model.clone();
             if let Some(model) = model {
@@ -1332,6 +1380,21 @@ impl Table {
             .into_iter()
             .find(|(i, ..)| *i == row)
             .map(|(_, y, _, _)| y);
+        let adj = self.scrolled.vadjustment();
+        trace(&format!("push row {row} distance {distance} native {native:?} adj {}", adj.value()));
+        let waiting = self
+            .inner
+            .borrow()
+            .pushed
+            .is_some_and(|(r, y, value)| r == row && y == native && value == adj.value());
+        if waiting {
+            // Not allocated since: this pass waits (once), and the try is
+            // not spent.
+            let mut inner = self.inner.borrow_mut();
+            inner.push_tries += 1;
+            inner.pushed = None;
+            return;
+        }
         let view = self.view.borrow();
         let Some(v) = view.as_ref() else { return };
         self.pushing.set(true);
@@ -1339,18 +1402,26 @@ impl Table {
             Some(y) => {
                 let delta = y - distance;
                 if delta.abs() <= 0.5 {
-                    self.inner.borrow_mut().push_tries = 0;
+                    let mut inner = self.inner.borrow_mut();
+                    inner.push_tries = 0;
+                    inner.pushed = None;
                 } else {
-                    let adj = self.scrolled.vadjustment();
                     let before = adj.value();
                     adj.set_value(before + delta);
+                    let mut inner = self.inner.borrow_mut();
                     if (adj.value() - before).abs() < 0.25 {
                         // GTK can go no further: its position stands.
-                        self.inner.borrow_mut().push_tries = 0;
+                        inner.push_tries = 0;
+                        inner.pushed = None;
+                    } else {
+                        inner.pushed = Some((row, native, adj.value()));
                     }
                 }
             }
-            None => v.scroll_to(row, gtk4::ListScrollFlags::NONE, None),
+            None => {
+                v.scroll_to(row, gtk4::ListScrollFlags::NONE, None);
+                self.inner.borrow_mut().pushed = Some((row, None, adj.value()));
+            }
         }
         self.pushing.set(false);
     }
@@ -1940,6 +2011,7 @@ pub(crate) fn step(shared: &Rc<Shared>, frame: i64) {
     };
     let list = all(shared);
     for table in &list {
+        table.sync_row_classes();
         table.sync_from_native();
         table.flush();
     }
@@ -2003,6 +2075,7 @@ pub(crate) fn step(shared: &Rc<Shared>, frame: i64) {
             inner.state.end_step();
         }
         table.flush();
+        table.sync_row_classes();
         table.sync_from_native_after_step();
     }
     let mut tables = shared.tables.borrow_mut();
@@ -2085,6 +2158,11 @@ pub(crate) fn after_batch(shared: &Rc<Shared>) {
 /// list view's cell is in, or a column view's row.
 fn row_widget_of(item: &RowItem) -> Option<gtk4::Widget> {
     let cell = item.cells().into_iter().next()?;
+    // Only a row in the view (see `sync_row_classes`): its widget has a
+    // parent, which owns it.
+    if !cell.is_mapped() {
+        return None;
+    }
     std::iter::successors(cell.parent(), |w| w.parent()).find(|w| w.css_name() == "row")
 }
 

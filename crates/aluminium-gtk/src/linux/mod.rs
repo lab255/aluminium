@@ -99,7 +99,9 @@ mod waker;
 mod web_view;
 mod xtest;
 
+pub use a11y::atspi::NodeInfo as AtspiNode;
 pub use cell_grid::{CellsAtspiClient, ScriptedIm};
+pub use table::driver::TextColumn as TableTextColumn;
 pub use check::{AllocationMismatch, CHECK_FRAMES_ENV};
 pub use driver::GtkTestDriver;
 pub use driver_c::{Capture, ShapeColors, SurfacePaint};

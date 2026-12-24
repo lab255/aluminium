@@ -973,6 +973,110 @@ pub(crate) mod atspi {
         Ok(())
     }
 
+    /// W6-I: one object below a widget's control on the accessibility bus,
+    /// as a screen reader reads it.
+    #[derive(Clone, Debug, Default)]
+    pub struct NodeInfo {
+        /// How deep below the control (the control is 0).
+        pub depth: usize,
+        pub role: String,
+        pub name: String,
+        pub description: String,
+        /// `AtspiStateType` bits.
+        pub states: u64,
+        pub attributes: Vec<(String, String)>,
+        pub interfaces: Vec<String>,
+        /// The index in its parent (`GetIndexInParent`).
+        pub index_in_parent: i32,
+    }
+
+    impl NodeInfo {
+        /// Whether state bit `bit` (`AtspiStateType`) is set.
+        pub fn has_state(&self, bit: u32) -> bool {
+            has(self.states, bit)
+        }
+
+        /// Attribute `name`, if set.
+        pub fn attribute(&self, name: &str) -> Option<&str> {
+            self.attributes
+                .iter()
+                .find(|(k, _)| k == name)
+                .map(|(_, v)| v.as_str())
+        }
+    }
+
+    /// W6-I: the objects below widget `id`'s control, depth first, to
+    /// `depth` levels, that `keep` keeps (by role name); a branch `keep`
+    /// drops is still walked. Read over a connection of its own, as a
+    /// screen reader would.
+    pub(crate) fn subtree(
+        shared: &Shared,
+        id: WidgetId,
+        depth: usize,
+        keep: &dyn Fn(&str) -> bool,
+    ) -> Result<Vec<NodeInfo>, String> {
+        fn info(bus: &Bus, node: &Node, depth: usize) -> NodeInfo {
+            let attributes = bus
+                .call(node, ACCESSIBLE, "GetAttributes", None)
+                .ok()
+                .map(|reply| {
+                    let map = reply.child_value(0);
+                    (0..map.n_children())
+                        .filter_map(|i| {
+                            let entry = map.child_value(i);
+                            Some((entry.child_value(0).get()?, entry.child_value(1).get()?))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let interfaces = bus
+                .call(node, ACCESSIBLE, "GetInterfaces", None)
+                .ok()
+                .and_then(|v| v.child_value(0).get::<Vec<String>>())
+                .unwrap_or_default();
+            let index_in_parent = bus
+                .call(node, ACCESSIBLE, "GetIndexInParent", None)
+                .ok()
+                .and_then(|v| v.child_value(0).get())
+                .unwrap_or(-1);
+            NodeInfo {
+                depth,
+                role: bus.role_name(node),
+                name: bus.string_property(node, "Name"),
+                description: bus.string_property(node, "Description"),
+                states: bus.states(node),
+                attributes,
+                interfaces,
+                index_in_parent,
+            }
+        }
+        fn walk(
+            bus: &Bus,
+            node: &Node,
+            depth: usize,
+            max: usize,
+            keep: &dyn Fn(&str) -> bool,
+            out: &mut Vec<NodeInfo>,
+        ) -> Result<(), String> {
+            if depth > max {
+                return Ok(());
+            }
+            let me = info(bus, node, depth);
+            if keep(&me.role) {
+                out.push(me);
+            }
+            for child in bus.children(node)? {
+                walk(bus, &child, depth + 1, max, keep, out)?;
+            }
+            Ok(())
+        }
+        let bus = Bus::connect()?;
+        let root = locate(&bus, shared, id)?;
+        let mut out = Vec::new();
+        walk(&bus, &root, 0, depth, keep, &mut out)?;
+        Ok(out)
+    }
+
     /// The object path of widget `id`'s node on the accessibility bus.
     pub(crate) fn node_path(shared: &Shared, id: WidgetId) -> Result<String, String> {
         let bus = Bus::connect()?;
