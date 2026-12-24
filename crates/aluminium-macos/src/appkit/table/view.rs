@@ -23,9 +23,9 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSBackgroundStyle, NSBezierPath, NSClipView, NSColor, NSControlTextEditingDelegate, NSEvent,
-    NSResponder, NSScrollView, NSTableCellView, NSTableColumn, NSTableHeaderView, NSTableRowView,
-    NSTableView, NSTableViewDataSource, NSTableViewDelegate, NSTextField, NSTrackingArea,
-    NSTrackingAreaOptions, NSView,
+    NSResponder, NSScrollView, NSTableCellView, NSTableColumn, NSTableRowView, NSTableView,
+    NSTableViewDataSource, NSTableViewDelegate, NSTextField, NSTrackingArea, NSTrackingAreaOptions,
+    NSView,
 };
 use objc2_foundation::{
     NSIndexSet, NSInteger, NSNotification, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
@@ -38,12 +38,19 @@ use super::Inner;
 // ---------------------------------------------------------------------------
 // The scroll view
 
+pub(in super::super) struct ScrollIvars {
+    /// Under opaque materials (tests): the band drawn behind the header,
+    /// and its colour (`paint_header`).
+    band: RefCell<Option<Retained<HeaderBand>>>,
+}
+
 define_class!(
-    // SAFETY: NSScrollView has no subclassing requirements; no ivars and
-    // no `Drop` impl.
+    // SAFETY: NSScrollView has no subclassing requirements; the ivar is a
+    // retained view and there is no `Drop` impl.
     #[unsafe(super(NSScrollView, NSView, NSResponder, objc2_foundation::NSObject))]
     #[thread_kind = MainThreadOnly]
     #[name = "AluminiumTableScroll"]
+    #[ivars = ScrollIvars]
     pub(in super::super) struct TableScroll;
 
     // SAFETY: `NSObjectProtocol` has no safety requirements.
@@ -65,13 +72,118 @@ define_class!(
                 msg_send![super(self), setScrollerStyle: objc2_app_kit::NSScrollerStyle::Overlay]
             };
         }
+
+        #[unsafe(method(tile))]
+        fn tile(&self) {
+            // SAFETY: the superclass implementation.
+            let _: () = unsafe { msg_send![super(self), tile] };
+            self.place_band();
+        }
     }
 );
 
 impl TableScroll {
     pub(super) fn new(mtm: MainThreadMarker) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(());
-        // SAFETY: NSView's designated initializer on an allocated instance.
+        let this = Self::alloc(mtm).set_ivars(ScrollIvars {
+            band: RefCell::new(None),
+        });
+        // SAFETY: NSView's designated initializer on an allocated instance
+        // with initialized ivars.
+        unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO] }
+    }
+
+    /// Draw `color` behind the header, over the rows scrolled under it
+    /// (tests, opaque materials: AppKit's header and the scroll edge
+    /// effect behind it are materials a capture does not draw).
+    pub(super) fn set_header_band(&self, color: Retained<NSColor>) {
+        let band = self
+            .ivars()
+            .band
+            .borrow_mut()
+            .get_or_insert_with(|| HeaderBand::new(self.mtm()))
+            .clone();
+        band.ivars().color.replace(Some(color));
+        band.setNeedsDisplay(true);
+        self.place_band();
+    }
+
+    /// The band over the header's clip view's frame, just below it.
+    fn place_band(&self) {
+        let Some(band) = self.ivars().band.borrow().clone() else {
+            return;
+        };
+        let header = self
+            .documentView()
+            .and_then(|v| v.downcast::<NSTableView>().ok())
+            .and_then(|t| t.headerView());
+        // SAFETY: `superview` is a plain property read on the main thread.
+        let clip = header.and_then(|h| unsafe { h.superview() });
+        let Some(clip) = clip else {
+            band.removeFromSuperview();
+            return;
+        };
+        let subviews = self.subviews();
+        let at = |v: &NSView| subviews.iter().position(|s| std::ptr::eq::<NSView>(&*s, v));
+        let below = matches!((at(&band), at(&clip)), (Some(b), Some(c)) if b + 1 == c);
+        if !below {
+            band.removeFromSuperview();
+            self.addSubview_positioned_relativeTo(
+                &band,
+                objc2_app_kit::NSWindowOrderingMode::Below,
+                Some(&clip),
+            );
+        }
+        if band.frame() != clip.frame() {
+            band.setFrame(clip.frame());
+        }
+    }
+}
+
+pub(in super::super) struct BandIvars {
+    color: RefCell<Option<Retained<NSColor>>>,
+}
+
+define_class!(
+    // SAFETY: NSView has no subclassing requirements; the ivar is a
+    // retained colour and there is no `Drop` impl.
+    #[unsafe(super(NSView, NSResponder, objc2_foundation::NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "AluminiumTableHeaderBand"]
+    #[ivars = BandIvars]
+    /// An opaque fill behind a table's header, for captures.
+    pub(in super::super) struct HeaderBand;
+
+    // SAFETY: `NSObjectProtocol` has no safety requirements.
+    unsafe impl NSObjectProtocol for HeaderBand {}
+
+    impl HeaderBand {
+        #[unsafe(method(drawRect:))]
+        fn draw_rect(&self, dirty: NSRect) {
+            if let Some(color) = self.ivars().color.borrow().as_ref() {
+                color.setFill();
+                NSBezierPath::fillRect(dirty);
+            }
+        }
+
+        #[unsafe(method_id(hitTest:))]
+        fn hit_test(&self, _point: NSPoint) -> Option<Retained<NSView>> {
+            None
+        }
+
+        #[unsafe(method(isAccessibilityElement))]
+        fn is_accessibility_element(&self) -> bool {
+            false
+        }
+    }
+);
+
+impl HeaderBand {
+    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(BandIvars {
+            color: RefCell::new(None),
+        });
+        // SAFETY: NSView's designated initializer on an allocated instance
+        // with initialized ivars.
         unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO] }
     }
 }
@@ -254,14 +366,6 @@ define_class!(
         #[unsafe(method_id(menuForEvent:))]
         fn menu_for_event(&self, _event: &NSEvent) -> Option<Retained<objc2_app_kit::NSMenu>> {
             None
-        }
-
-        // The header's opaque fallback follows the appearance.
-        #[unsafe(method(viewDidChangeEffectiveAppearance))]
-        fn view_did_change_effective_appearance(&self) {
-            // SAFETY: the superclass implementation.
-            let _: () = unsafe { msg_send![super(self), viewDidChangeEffectiveAppearance] };
-            super::paint_header(self);
         }
 
         // Select All (Command-A, Edit ▸ Select All) is the core's: it knows
@@ -477,53 +581,6 @@ pub(super) fn index_set_ranges(set: &NSIndexSet) -> Vec<RowRange> {
         i = set.indexGreaterThanIndex(i);
     }
     out
-}
-
-// ---------------------------------------------------------------------------
-// The header
-
-pub(in super::super) struct HeaderIvars {
-    /// The background drawn under the header's own drawing: its material's
-    /// opaque fallback, in tests (`paint_header`).
-    pub(super) opaque: RefCell<Option<Retained<NSColor>>>,
-}
-
-define_class!(
-    // SAFETY: NSTableHeaderView has no subclassing requirements; the ivar
-    // is a retained colour, and there is no `Drop` impl.
-    #[unsafe(super(NSTableHeaderView, NSView, NSResponder, objc2_foundation::NSObject))]
-    #[thread_kind = MainThreadOnly]
-    #[name = "AluminiumTableHeaderView"]
-    #[ivars = HeaderIvars]
-    /// AppKit's header, over an opaque background when materials are drawn
-    /// opaque.
-    pub(in super::super) struct TableHeader;
-
-    // SAFETY: `NSObjectProtocol` has no safety requirements.
-    unsafe impl NSObjectProtocol for TableHeader {}
-
-    impl TableHeader {
-        #[unsafe(method(drawRect:))]
-        fn draw_rect(&self, dirty: NSRect) {
-            if let Some(color) = self.ivars().opaque.borrow().as_ref() {
-                color.setFill();
-                NSBezierPath::fillRect(dirty);
-            }
-            // SAFETY: the superclass implementation.
-            let _: () = unsafe { msg_send![super(self), drawRect: dirty] };
-        }
-    }
-);
-
-impl TableHeader {
-    pub(super) fn new(mtm: MainThreadMarker) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(HeaderIvars {
-            opaque: RefCell::new(None),
-        });
-        // SAFETY: NSView's designated initializer on an allocated instance
-        // with initialized ivars.
-        unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO] }
-    }
 }
 
 // ---------------------------------------------------------------------------

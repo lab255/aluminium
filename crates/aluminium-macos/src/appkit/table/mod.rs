@@ -79,9 +79,7 @@ use super::app::Shared;
 use super::widget::{NativeWidget, WidgetEntry};
 use super::window::FlippedView;
 use model::{KeyOutcome, TableState, ROW_STEP_ROUNDS};
-use view::{
-    AluCellView, AluRowView, AluTableView, HostLayer, RowPaint, TableClip, TableHeader, TableScroll,
-};
+use view::{AluCellView, AluRowView, AluTableView, HostLayer, RowPaint, TableClip, TableScroll};
 
 /// An edit of more rows than this reloads the table instead of inserting,
 /// removing or moving them one range at a time.
@@ -188,16 +186,9 @@ pub(super) fn create_table(
     view.setUserInterfaceLayoutDirection(
         objc2_app_kit::NSUserInterfaceLayoutDirection::LeftToRight,
     );
-    // AppKit's own header, with its material; under opaque materials
-    // (tests) one over an opaque background (`paint_header`).
-    let header = match view.headerView() {
-        Some(header) if !super::surface::opaque_materials() => header,
-        _ => {
-            let header: Retained<NSTableHeaderView> = TableHeader::new(mtm).into_super();
-            view.setHeaderView(Some(&header));
-            header
-        }
-    };
+    let header = view
+        .headerView()
+        .unwrap_or_else(|| NSTableHeaderView::new(mtm));
     let layer = HostLayer::new(mtm);
     view.addSubview(&layer);
     if let Some(l) = super::image::backing_layer(&layer) {
@@ -322,12 +313,12 @@ pub(super) fn layout(view: &AluTableView) {
 
 /// Test-only (`ALUMINIUM_TEST_OPAQUE_MATERIALS`, as `surface.rs` draws
 /// materials): the header's material is drawn as its opaque fallback, the
-/// table's background, as with Reduce Transparency: the table has a header
-/// of ours (`TableHeader`), not AppKit's, whose material is its own. A capture of the view
+/// table's background, as with Reduce Transparency. A capture of the view
 /// (`cacheDisplay`) draws no material: the rows scrolled under the header
-/// showed through it. Drawn in `drawRect:`, which the capture runs (a
-/// layer's background it does not draw).
-pub(super) fn paint_header(view: &AluTableView) {
+/// showed through it. A band of our own behind AppKit's header draws the
+/// background (`TableScroll::set_header_band`); AppKit resets its header
+/// clip view's own background as it tiles.
+fn paint_header(view: &AluTableView) {
     if !super::surface::opaque_materials() {
         return;
     }
@@ -338,10 +329,7 @@ pub(super) fn paint_header(view: &AluTableView) {
     } else {
         view.backgroundColor()
     };
-    if let Some(header) = t.header.downcast_ref::<TableHeader>() {
-        header.ivars().opaque.replace(Some(color));
-        header.setNeedsDisplay(true);
-    }
+    t.scroll.set_header_band(color);
 }
 
 /// Read the theme's fonts and metrics, once per theme.
@@ -637,13 +625,14 @@ fn apply_style(view: &AluTableView, model: &TableModel, drawn: bool, header: f64
             if view.headerView().is_none() {
                 view.setHeaderView(Some(&t.header));
             }
-            paint_header(view);
             let mut frame = t.header.frame();
             if (frame.size.height - header).abs() > 0.01 {
                 frame.size.height = header;
                 t.header.setFrame(frame);
                 t.scroll.tile();
             }
+            // After tiling, which redoes the header's clip view.
+            paint_header(view);
         }
     } else if view.headerView().is_some() {
         view.setHeaderView(None);
