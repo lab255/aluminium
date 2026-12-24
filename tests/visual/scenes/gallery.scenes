@@ -124,40 +124,27 @@ scene lists-virtual
 # The Lists page's tables (View ▸ Show Tables): 10,000 processes sorted by
 # CPU, two of them selected, and an empty table; only the rows in view are
 # built.
-#
-# Headless only on Linux until GTK has its native table: without one the
-# platform composes every row, and 10,000 take minutes to mount natively
-# (docs/COMPONENTS.md, Table). Each native table phase removed its
-# platform from the line: WS-5F (W6-F) `windows`, WS-4G (W6-G) `macos`;
-# WS-6G (W6-I) removes the line.
 scene tables
-  headless-only "no native table yet: the platform composes all 10,000 rows" linux
   menu "View" "Show Tables"
   expect-shown "Nothing opened yet"
 
-# Scrolled to the 5,000th row by the table's handle. Headless only on
-# Linux, as `tables`.
+# Scrolled to the 5,000th row by the table's handle.
 scene tables-scrolled
-  headless-only "no native table yet: the platform composes all 10,000 rows" linux
   menu "View" "Show Tables"
   click "Go to Row 5,000"
   expect-shown "Nothing opened yet"
 
 # The tables with the processes table focused from the keyboard: Home
 # selects its first row, in the accent colours, with the focus ring (the
-# others above are unfocused, their selection out of view). Headless
-# only on Linux, as `tables`.
+# others above are unfocused, their selection out of view).
 scene tables-focused
-  headless-only "no native table yet: the platform composes all 10,000 rows" linux
   menu "View" "Show Tables"
   focus label "Processes"
   key Home
   expect-shown "Nothing opened yet"
 
-# The tables in the second design (the first kit). Headless only on
-# Linux, as `tables`.
+# The tables in the second design (the first kit).
 scene tables-kit
-  headless-only "no native table yet: the platform composes all 10,000 rows" linux
   menu "View" "Show Tables"
   select id tables.design 1
   expect-shown "Nothing opened yet"

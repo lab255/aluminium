@@ -3103,7 +3103,7 @@ indicator and paints.
 
 | Capability | Covers | Headless | Native |
 |------------|--------|----------|--------|
-| `tables` | `WidgetKind::Table`, its props, mutations and events | off (W6-A2) | Win32 on (W6-F), AppKit on (W6-G); GTK off (W6-I) |
+| `tables` | `WidgetKind::Table`, its props, mutations and events | off (W6-A2) | Win32 on (W6-F), AppKit on (W6-G), GTK on (W6-I) |
 | `date_picker` | `DateStyle::Field` | off (W6-A2) | off (W6-K3) |
 | `calendar` | `DateStyle::Calendar` | off (W6-A2) | off (W6-K3) |
 | `calendar_limits` | `DateLimits` shown as unavailable days | off (W6-A2) | off (W6-K3) |

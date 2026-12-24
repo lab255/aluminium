@@ -345,6 +345,14 @@ pub(super) fn on_key(
             return false;
         }
         match kind {
+            // W6-I: a focused table's keys (`WAVE6.md` §3.5): moving the
+            // selection, typing, Ctrl-A, and Return while it activates.
+            // A key it leaves goes on (Return to the default button).
+            WidgetKind::Table => {
+                if super::table::key(shared, id, key, modifiers) {
+                    return true;
+                }
+            }
             WidgetKind::TextArea if key == Key::Enter => return false,
             WidgetKind::TextInput | WidgetKind::SecureInput if key == Key::Enter && plain => {
                 // `activate` reports `Submitted`; then dispatch continues.
