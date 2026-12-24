@@ -162,6 +162,20 @@ impl Shared {
         let Some((id, view)) = self.context_target(&hit) else {
             return false;
         };
+        // A table asks for its row's menu (`table/`, W6-G): the core picks
+        // what the menu acts on.
+        let is_table = self
+            .state
+            .borrow()
+            .widgets
+            .get(&id)
+            .is_some_and(|e| e.kind == aluminium_core::WidgetKind::Table);
+        if is_table {
+            if let Some(event) = self.table_menu_event(id, location) {
+                self.dispatch(event);
+            }
+            return true;
+        }
         let (x, y) = top_left_point(&view, view.convertPoint_fromView(location, None));
         self.dispatch(Event::ContextMenuRequested { id, x, y });
         true

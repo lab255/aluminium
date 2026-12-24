@@ -74,6 +74,7 @@ mod status_item;
 mod status_popover;
 mod surface;
 mod surface_role;
+mod table;
 mod text;
 mod toolbar;
 mod wake;

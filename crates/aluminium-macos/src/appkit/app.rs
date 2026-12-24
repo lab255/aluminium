@@ -202,6 +202,8 @@ pub(super) fn capabilities() -> Capabilities {
     capabilities.log_view = true;
     // W6-E: the terminal cell grid (`cell_grid.rs`).
     capabilities.cell_grid = true;
+    // W6-G: `NSTableView` (`table/`).
+    capabilities.tables = true;
     capabilities.status_items = true;
     capabilities.status_item_popover = true;
     capabilities.activation_policy = true;
@@ -442,6 +444,8 @@ pub(super) struct Shared {
     pub(super) row_step_observer: super::row_step::RowStepObserver,
     /// Status items, the clipboard and URL boundaries (`services.rs`).
     pub(super) services: RefCell<super::services::Services>,
+    /// The native tables' row step and frame times (`table/`, W6-G).
+    pub(super) tables: RefCell<super::table::Tables>,
 }
 
 impl Drop for Shared {
@@ -557,6 +561,7 @@ impl Shared {
             wake_key: Cell::new(0),
             row_step_observer: Default::default(),
             services: RefCell::new(super::services::Services::new(options.test_driver)),
+            tables: RefCell::default(),
         });
         shared
             .core
@@ -637,6 +642,11 @@ impl Shared {
         // The row step (WAVE6.md §2.1): after the batch's layout, before
         // new windows show.
         self.core.run_row_step();
+        // The native tables' rounds (`table/`, W6-G): before new windows
+        // show, so a first mount shows rows, not placeholders.
+        if !quit {
+            self.tables_step();
+        }
         // A cell grid's snapshot request and pastes, from the outer
         // dispatcher (WAVE6.md §2.4).
         self.cell_grid_requests();
@@ -1098,6 +1108,13 @@ impl Shared {
             cells @ (Mutation::UpdateCells { .. } | Mutation::PasteCells { .. }) => {
                 self.apply_cells_mutation(&cells);
             }
+            rows @ (Mutation::EditRows { .. }
+            | Mutation::PutRows { .. }
+            | Mutation::ReleaseRows { .. }
+            | Mutation::ForgetRowHeights { .. }
+            | Mutation::SelectRows { .. }
+            | Mutation::ScrollToRow { .. }
+            | Mutation::RowLocated { .. }) => self.apply_table_mutation(&rows),
             Mutation::SetStandardMenuBar { bar } => {
                 self.state.borrow_mut().standard_menu_bar = bar;
                 self.set_menu_bar(None);

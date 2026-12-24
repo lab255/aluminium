@@ -46,6 +46,7 @@ mod macos {
     mod status_item;
     mod status_popover;
     mod surface;
+    mod table;
     mod text;
     mod themed;
     mod threading;
@@ -92,6 +93,7 @@ mod macos {
         tests.extend_from_slice(status_item::TESTS);
         tests.extend_from_slice(status_popover::TESTS);
         tests.extend_from_slice(surface::TESTS);
+        tests.extend_from_slice(table::TESTS);
         tests.extend_from_slice(text::TESTS);
         tests.extend_from_slice(themed::TESTS);
         tests.extend_from_slice(threading::TESTS);

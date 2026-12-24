@@ -1931,7 +1931,18 @@ fn native_list<T: 'static, K: Eq + Hash + Clone + 'static>(
             let platform = table::mounting_platform();
             // In the list's box, which draws the background and border
             // round the table, as round the composed list's rows.
-            Rc::new(move || table_look(&theme, list_style, platform).map(|l| in_box(&theme, l)))
+            Rc::new(move || {
+                // On macOS the composed list is the core's own drawing, not
+                // NSTableView's, so a native list draws the same look to
+                // look the same (`lists-pair`, W6-G), even in the
+                // platform's preset.
+                let look = if platform == crate::theme::Platform::MacOS {
+                    drawn_table_look(&theme, list_style)
+                } else {
+                    table_look(&theme, list_style, platform)
+                };
+                look.map(|l| in_box(&theme, l))
+            })
         },
     });
     // In the list's box, the rows inset as the composed list's are
@@ -2188,10 +2199,18 @@ pub(crate) fn table_look(
     list_style: ListStyle,
     platform: crate::theme::Platform,
 ) -> Option<crate::protocol::TableLook> {
-    use crate::protocol::{RowLook as Look, TableLook};
     if !theme.with(|t| crate::theme::sends_table_look(t, platform)) {
         return None;
     }
+    drawn_table_look(theme, list_style)
+}
+
+/// [`table_look`] whatever the platform draws: the composed list's paints.
+fn drawn_table_look(
+    theme: &ThemeHandle,
+    list_style: ListStyle,
+) -> Option<crate::protocol::TableLook> {
+    use crate::protocol::{RowLook as Look, TableLook};
     let rows = RowLook::resolve(theme, list_style);
     let row = |p: RowPaint| Look::new(p.background, p.title, p.subtitle);
     let (list, header, divider) = theme.with(|t| {

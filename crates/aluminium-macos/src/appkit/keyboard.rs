@@ -530,6 +530,16 @@ impl Shared {
             {
                 Focused::Native
             }
+            // The table's keys (`WAVE6.md` §3.5): moving the selection,
+            // typing, Command-A and, while `TableActivates`, Return. The
+            // rest go on (Escape, Tab, a default button's Return).
+            WidgetKind::Table => {
+                if self.table_key(id, key, modifiers) {
+                    Focused::Consumed
+                } else {
+                    Focused::Continue
+                }
+            }
             WidgetKind::Surface => {
                 let Some(surface) = self.surface(id) else {
                     return Focused::Continue;

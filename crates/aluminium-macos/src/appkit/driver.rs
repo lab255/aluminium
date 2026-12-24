@@ -1506,6 +1506,8 @@ fn input_view(entry: &WidgetEntry) -> &NSView {
         NativeWidget::NumberInput { field, .. } => field,
         NativeWidget::TextArea { text, .. } => text,
         NativeWidget::CellGrid(grid) => &grid.view,
+        // The table view in its scroll view (`table/`, W6-G).
+        NativeWidget::Table(table) => &table.view,
         _ => entry.view(),
     }
 }
@@ -1683,7 +1685,42 @@ impl BackendTestDriver for MacosTestDriver {
         &mut self,
         id: WidgetId,
     ) -> DriverResult<Vec<aluminium_core::inspect::PresentedFrame>> {
+        // A table's frames (`table/driver.rs`, W6-G), else a cell grid's.
+        if self.shared.table_view(id).is_some() {
+            return super::table::driver::presented(&self.shared, id);
+        }
         Ok(self.cell_view_of(id)?.take_presented())
+    }
+
+    // ---- tables (W6-G, `table/driver.rs`) --------------------------------
+
+    fn table_rows(
+        &self,
+        id: WidgetId,
+    ) -> DriverResult<Vec<aluminium_core::inspect::TableRowSnapshot>> {
+        super::table::driver::rows(&self.shared, id)
+    }
+
+    fn table_selection(
+        &self,
+        id: WidgetId,
+    ) -> DriverResult<aluminium_core::inspect::TableSelectionSnapshot> {
+        super::table::driver::selection(&self.shared, id)
+    }
+
+    fn table_rows_in_view(&self, id: WidgetId) -> DriverResult<Vec<u32>> {
+        super::table::driver::rows_in_view(&self.shared, id)
+    }
+
+    /// Wheel events with pixel deltas at the table's middle, through the
+    /// window's `sendEvent:`, until row `top` is at the top edge.
+    fn scroll_table(&mut self, id: WidgetId, top: u32) -> DriverResult {
+        self.scroll_table_by_wheel(id, top)
+    }
+
+    /// A press and a release on the row, with `modifiers` in the events.
+    fn click_table_row(&mut self, id: WidgetId, index: u32, modifiers: Modifiers) -> DriverResult {
+        self.click_row(id, index, modifiers)
     }
 
     fn frame_times(&mut self) -> DriverResult<Vec<aluminium_core::inspect::FrameTime>> {
@@ -1696,6 +1733,8 @@ impl BackendTestDriver for MacosTestDriver {
             .filter_map(|id| self.shared.cell_view(id))
             .flat_map(|view| view.take_frame_times())
             .collect();
+        // The tables' (`table/`, W6-G).
+        times.extend(self.shared.take_table_frame_times());
         times.sort_by_key(|t| t.presented);
         Ok(times)
     }
@@ -1938,6 +1977,8 @@ impl BackendTestDriver for MacosTestDriver {
             NativeWidget::LogView(log) => snapshot.text = Some(log.string()),
             // What a grid shows is read with `cells` and `cell_text`.
             NativeWidget::CellGrid(grid) => snapshot.enabled = grid.view.acceptsFirstResponder(),
+            // What a table holds is read with `table_rows` (W6-G).
+            NativeWidget::Table(table) => snapshot.enabled = table.view.isEnabled(),
             NativeWidget::WebView(_) => {}
         }
         let (baseline, alignment) = super::metrics::readbacks(entry);
