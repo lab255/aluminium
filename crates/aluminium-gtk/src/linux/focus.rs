@@ -219,6 +219,7 @@ fn focus_target(entry: &WidgetEntry) -> Option<gtk4::Widget> {
         Native::TextArea { view, .. } => view.clone().upcast(),
         Native::Log(log) => log.view.clone().upcast(),
         Native::CellGrid(grid) => grid.view.clone().upcast(),
+        Native::Table(table) => super::table::view_widget(table),
         Native::Spin(field) => field.widget().clone().upcast(),
         Native::Radio { rows, .. } => {
             let row = rows
@@ -246,7 +247,8 @@ pub(super) fn can_take_focus(entry: &WidgetEntry) -> bool {
         | WidgetKind::Select
         | WidgetKind::RadioGroup
         | WidgetKind::NumberInput
-        | WidgetKind::CellGrid => true,
+        | WidgetKind::CellGrid
+        | WidgetKind::Table => true,
         _ => false,
     };
     if !kind_can {

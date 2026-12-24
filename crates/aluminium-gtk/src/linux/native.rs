@@ -6,7 +6,7 @@ use super::font::FontState;
 use super::number::NumberField;
 use super::{dispatch, props, refuse, Shared, WidgetEntry, WidgetState};
 use aluminium_core::layout::RADIO_ROW_GAP;
-use aluminium_core::protocol::{Event, NativeParent, Prop, Rect, WidgetId, WidgetKind};
+use aluminium_core::protocol::{CellKey, Event, NativeParent, Prop, Rect, WidgetId, WidgetKind};
 use gtk4::glib;
 use gtk4::pango;
 use gtk4::prelude::*;
@@ -111,6 +111,8 @@ pub(crate) enum Native {
     Log(super::log_view::LogView),
     /// A cell grid (see `cell_grid`).
     CellGrid(super::cell_grid::CellGrid),
+    /// A list or table of data rows (see `table`).
+    Table(Rc<super::table::Table>),
     /// Stand-in for a widget kind this backend does not implement.
     Placeholder(Canvas),
 }
@@ -141,6 +143,7 @@ impl Native {
             Native::Web(web) => web.view.clone().upcast(),
             Native::Log(log) => log.scrolled.clone().upcast(),
             Native::CellGrid(grid) => grid.root.clone().upcast(),
+            Native::Table(table) => table.root.clone().upcast(),
             Native::Placeholder(canvas) => canvas.clone().upcast(),
         }
     }
@@ -158,6 +161,7 @@ impl Native {
             (Native::Split(split), NativeParent::SplitPane { pane, .. }) => {
                 split.pane(pane as usize)
             }
+            (Native::Table(table), NativeParent::TableCell(key)) => Some(table.host(key)),
             _ => None,
         }
     }
@@ -184,7 +188,8 @@ pub(super) fn create(
             NativeParent::Window(window) => state.windows.get(&window).map(|w| w.root.clone()),
             NativeParent::ScrollContent(owner)
             | NativeParent::SurfaceContent(owner)
-            | NativeParent::SplitPane { split: owner, .. } => state
+            | NativeParent::SplitPane { split: owner, .. }
+            | NativeParent::TableCell(CellKey { table: owner, .. }) => state
                 .widgets
                 .get(&owner)
                 .and_then(|entry| entry.native.child_canvas(parent)),
@@ -206,7 +211,12 @@ pub(super) fn create(
     // GTK fixes a widget's accessible role when it is constructed, so the
     // role a surface or image is created with comes from its props.
     let role = super::a11y::initial_role(kind, &props);
-    let native = build(shared, id, kind, role);
+    // A table's view (a list or a column view) follows its model.
+    let native = if kind == WidgetKind::Table {
+        Native::Table(super::table::create(shared, id, &props))
+    } else {
+        build(shared, id, kind, role)
+    };
     super::ime::track(shared, id, &native);
     let before_widget = before.and_then(|b| {
         let state = shared.state.borrow();
@@ -585,6 +595,7 @@ fn connect_editable(shared: &Rc<Shared>, id: WidgetId, editable: &impl IsA<gtk4:
 /// already been moved by its canvas.
 pub(super) fn frame_changed(shared: &Shared, entry: &WidgetEntry, frame: Rect) {
     match &entry.native {
+        Native::Table(table) => super::table::frame_changed(table, frame),
         Native::Split(split) => split.resized(frame.width, frame.height),
         // Contract: a divider's orientation is inferred from its frame.
         Native::Separator(separator) => {
@@ -684,6 +695,9 @@ pub(super) fn destroy(entry: &mut WidgetEntry) {
     }
     if let Native::CellGrid(grid) = &entry.native {
         super::cell_grid::destroyed(grid);
+    }
+    if let Native::Table(table) = &entry.native {
+        super::table::destroyed(table);
     }
     entry.container.remove(&entry.native.root());
 }

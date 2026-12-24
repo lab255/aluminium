@@ -105,6 +105,28 @@ impl TintedIcon {
     }
 }
 
+/// Draw `picture`'s icon (one [`show`] gave it) in `color` from now on,
+/// without a new paintable: for a tint that follows CSS (a table cell's
+/// icon in its row's state). True when the colour changed.
+pub(crate) fn retint(picture: &gtk4::Picture, color: gdk::RGBA) -> bool {
+    use gtk4::subclass::prelude::ObjectSubclassIsExt;
+    let Some(icon) = picture
+        .paintable()
+        .and_then(|p| p.downcast::<TintedIcon>().ok())
+    else {
+        return false;
+    };
+    let new = [color.red(), color.green(), color.blue(), color.alpha()];
+    icon.imp().color.replace(new) != new
+}
+
+/// The colour `picture`'s icon is drawn in, if [`show`] gave it one.
+pub(crate) fn tint_of(picture: &gtk4::Picture) -> Option<[f32; 4]> {
+    use gtk4::subclass::prelude::ObjectSubclassIsExt;
+    let icon = picture.paintable()?.downcast::<TintedIcon>().ok()?;
+    Some(icon.imp().color.get())
+}
+
 /// The symbolic icon name for `icon`; `None` for one this table does not
 /// know (a newer core).
 pub(crate) fn name(icon: Icon) -> Option<&'static str> {

@@ -72,6 +72,9 @@ mod review_d;
 #[path = "native/status_popover.rs"]
 mod status_popover;
 #[cfg(target_os = "linux")]
+#[path = "native/table.rs"]
+mod table;
+#[cfg(target_os = "linux")]
 #[path = "native/themed_d.rs"]
 mod themed_d;
 #[cfg(target_os = "linux")]
@@ -108,6 +111,7 @@ fn main() {
             list_rows::CASES,
             fonts::CASES,
             cell_grid::CASES,
+            table::CASES,
         ]
         .concat(),
     ));

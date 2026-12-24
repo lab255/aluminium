@@ -159,7 +159,7 @@ fn protocol_button(button: u32) -> Option<PointerButton> {
     }
 }
 
-fn modifiers(state: gdk::ModifierType) -> Modifiers {
+pub(super) fn modifiers(state: gdk::ModifierType) -> Modifiers {
     let mut out = Modifiers::NONE;
     if state.contains(gdk::ModifierType::SHIFT_MASK) {
         out |= Modifiers::SHIFT;

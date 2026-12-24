@@ -1932,11 +1932,14 @@ fn native_list<T: 'static, K: Eq + Hash + Clone + 'static>(
             // In the list's box, which draws the background and border
             // round the table, as round the composed list's rows.
             Rc::new(move || {
-                // On macOS the composed list is the core's own drawing, not
-                // NSTableView's, so a native list draws the same look to
-                // look the same (`lists-pair`, W6-G), even in the
-                // platform's preset.
-                let look = if platform == crate::theme::Platform::MacOS {
+                // On macOS and Linux the composed list is the core's own
+                // drawing, not NSTableView's or GtkListView's, so a native
+                // list draws the same look to look the same (`lists-pair`,
+                // W6-G, W6-I), even in the platform's preset.
+                let look = if matches!(
+                    platform,
+                    crate::theme::Platform::MacOS | crate::theme::Platform::Linux
+                ) {
                     drawn_table_look(&theme, list_style)
                 } else {
                     table_look(&theme, list_style, platform)
