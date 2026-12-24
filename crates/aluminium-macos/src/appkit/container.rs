@@ -35,6 +35,8 @@ impl NativeGeometry for MacGeometry {
                 let origin = scroll.contentView().bounds().origin;
                 Some((origin.x as f32, origin.y as f32))
             }
+            // A table's rows' offset, less its header (`table/`, W6-G).
+            NativeWidget::Table(_) => shared.table_geometry_offset(scroll),
             _ => None,
         }
     }

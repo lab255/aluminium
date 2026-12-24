@@ -118,6 +118,8 @@ impl Shared {
         if self.state.borrow().applying {
             return;
         }
+        // A slider dragged in a table's cell holds its row.
+        self.table_pointer(window, event);
         match event.r#type() {
             T::LeftMouseDown | T::RightMouseDown | T::OtherMouseDown => {
                 self.pointer_down(window, event)

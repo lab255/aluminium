@@ -249,7 +249,7 @@ widget's own signals.
 | Divider | `NSBox` (separator type) | `GtkSeparator` | `STATIC` (`SS_ETCHEDHORZ`/`SS_ETCHEDVERT`) | hairline `UIView` (separator color) |
 | Scroll | `NSScrollView` | `GtkScrolledWindow` | custom class `"AluminiumScroll"` (`WS_VSCROLL`) | `UIScrollView` |
 | Shape | `NSView` + `CAShapeLayer` | custom widget drawing a `GskPath` | Direct2D path geometry | empty placeholder (frozen) |
-| Table (with `tables`) | composed until W6-G | `GtkColumnView` (`GtkListView` for a list) in `GtkScrolledWindow`, libadwaita `.data-table` / `.rich-list` / `.navigation-sidebar` (W6-I) | drawn in one window (W6-F) | composed |
+| Table (with `tables`) | view-based `NSTableView` in `NSScrollView`, `NSTableHeaderView` (W6-G) | `GtkColumnView` (`GtkListView` for a list) in `GtkScrolledWindow`, libadwaita `.data-table` / `.rich-list` / `.navigation-sidebar` (W6-I) | drawn in one window (W6-F) | composed |
 | Column / Row / Spacer / Dyn host | — | — | — | — |
 
 The last row is the point: virtual containers exist nowhere natively. The

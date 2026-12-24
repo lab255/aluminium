@@ -19,9 +19,7 @@ use std::time::{Duration, Instant};
 use aluminium_core::components::content::{BuildRows, Cell, List, ListRow, Table, TableColumn};
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
-use aluminium_core::protocol::{
-    Event, Key, Modifiers, RowRange, TextAlign, WidgetId, WidgetKind, WindowId,
-};
+use aluminium_core::protocol::{Event, Key, Modifiers, RowRange, WidgetId, WidgetKind, WindowId};
 use aluminium_core::theme::{TextRole, ThemePlace};
 use aluminium_core::TextInput;
 use aluminium_gtk::GtkTestDriver;
@@ -145,12 +143,9 @@ fn machines(count: u32, multiple: bool) -> App {
                 .column(TableColumn::new("name", "Name", |i: &u32| {
                     Cell::text(format!("Machine {i}"))
                 }))
-                .column(
-                    TableColumn::new("cpu", "CPU", |i: &u32| {
-                        Cell::number(format!("{}%", i % 100))
-                    })
-                    .align(TextAlign::End),
-                )
+                .column(TableColumn::new("cpu", "CPU", |i: &u32| {
+                    Cell::number(format!("{}%", i % 100))
+                }))
                 .disabled(|i: &u32| *i == 2);
             table = if multiple {
                 table.multi_selection(signal(Vec::<u32>::new()))
@@ -1003,12 +998,9 @@ fn cell_text_lines_up_under_the_header_titles() {
                         .column(TableColumn::new("name", "Name", |i: &u32| {
                             Cell::text(format!("Machine {i}"))
                         }))
-                        .column(
-                            TableColumn::new("cpu", "CPU", |i: &u32| {
-                                Cell::number(format!("{}%", i % 100))
-                            })
-                            .align(TextAlign::End),
-                        )
+                        .column(TableColumn::new("cpu", "CPU", |i: &u32| {
+                            Cell::number(format!("{}%", i % 100))
+                        }))
                         .into()
                 };
                 if kit {

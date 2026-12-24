@@ -101,13 +101,15 @@ pub(super) fn observe_clip(delegate: &AluDelegate, scroll: &NSScrollView) {
 impl Shared {
     /// Run the row step, unless a batch is being applied: the outermost
     /// `apply` runs it once that is done.
-    pub(super) fn run_row_step_outside_batch(&self) {
+    pub(super) fn run_row_step_outside_batch(self: &Rc<Self>) {
         let idle = self
             .state
             .try_borrow()
             .is_ok_and(|st| !st.applying && !st.quit);
         if idle {
             self.core.run_row_step();
+            // The native tables' rounds (`table/`, W6-G).
+            self.tables_step();
         }
     }
 }
