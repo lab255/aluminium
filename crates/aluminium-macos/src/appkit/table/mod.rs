@@ -347,8 +347,10 @@ fn ensure_paint(view: &AluTableView) {
     if inner.paint.as_ref().is_some_and(|p| p.theme == theme) {
         return;
     }
-    let native = view.ivars().look.borrow().is_none();
-    inner.paint = Some(Rc::new(cells::Paint::new(theme, native)));
+    // Text under a header lines up under its titles; a list (no header)
+    // is inset as the composed rows it matches.
+    let under_header = inner.state.model.as_ref().is_some_and(|m| m.header);
+    inner.paint = Some(Rc::new(cells::Paint::new(theme, under_header)));
     inner.pending.rows = true;
     inner.pending.columns = true;
 }

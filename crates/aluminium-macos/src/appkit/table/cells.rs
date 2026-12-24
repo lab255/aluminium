@@ -46,16 +46,17 @@ pub(in super::super) struct Paint {
     measurer: crate::measure::MacTextMeasurer,
 }
 
-/// The inset before a cell's text in AppKit's own table styles: none, so the text
-/// lines up under the header's title, as in a native table (measured in
-/// the pixels drawn: the label's own inset is the header cell's).
+/// The inset before a cell's text under a header: none, so the text lines
+/// up under the header's title, as in a native table (measured in the
+/// pixels drawn: the label's own inset is the header cell's).
 const NATIVE_LEAD: f64 = 0.0;
 
 impl Paint {
-    /// `native`: the table has AppKit's style, not a drawn look; its
-    /// cells are inset as AppKit's are, under the header's titles. A drawn
-    /// look keeps the theme's inset, as the composed rows it matches.
-    pub(super) fn new(theme: ThemeSnapshot, native: bool) -> Self {
+    /// `under_header`: the table shows a header; its cells' text starts
+    /// where AppKit draws the header's titles, as in a native table. A
+    /// list (no header) keeps the theme's inset, as the composed rows it
+    /// matches (`lists-pair`).
+    pub(super) fn new(theme: ThemeSnapshot, under_header: bool) -> Self {
         let th = theme.theme();
         let body = theme.type_style(TextRole::Body);
         let footnote = theme.type_style(TextRole::Footnote);
@@ -74,7 +75,7 @@ impl Paint {
             detail_line: line(&detail_style),
             title_style,
             detail_style,
-            lead: if native {
+            lead: if under_header {
                 NATIVE_LEAD
             } else {
                 f64::from(th.space(Space::Sm))

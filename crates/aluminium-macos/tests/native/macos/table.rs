@@ -669,32 +669,61 @@ fn a_lists_one_column_spans_the_list() {
 /// Read from the pixels drawn: the first ink in each column, in the header
 /// and in the first row.
 fn cell_text_lines_up_under_the_header_titles() {
-    let mut d = driver(machines(50, false));
-    let id = table_of(&d);
-    d.pump(SETTLE);
-    let table = table_view(&d, id);
-    let scroll = table.enclosingScrollView().unwrap();
-    assert!(scroll.isFlipped(), "bands are measured from the top");
-    let header_h = table.headerView().expect("a header").frame().size.height;
-    let ink = Ink::of(&scroll);
-    let row = scroll.convertRect_fromView(table.rectOfRow(0), Some(&table));
-    for column in 0..table.numberOfColumns() {
-        let rect = scroll.convertRect_fromView(table.rectOfColumn(column), Some(&table));
-        // Inside the column, clear of the separators at its edges.
-        let xs = (rect.origin.x + 2.0, rect.origin.x + rect.size.width - 2.0);
-        let title = ink
-            .first(xs, (2.0, header_h - 2.0))
-            .expect("a header title");
-        let text = ink
-            .first(
-                xs,
-                (row.origin.y + 2.0, row.origin.y + row.size.height - 2.0),
-            )
-            .expect("cell text");
-        assert!(
-            (text - title).abs() <= 1.0,
-            "column {column}: text at {text}, title at {title}"
+    // AppKit's style, and a design kit's drawn look (`gallery.tables-kit`
+    // had its text 8 points right of the titles too).
+    for kit in [false, true] {
+        let app = App::new().window(
+            Window::new("Machines", move || {
+                let table = || {
+                    Table::new(|| (0..50u32).collect(), |i: &u32| *i)
+                        .label("Machines")
+                        .column(TableColumn::new("name", "Name", |i: &u32| {
+                            Cell::text(format!("Machine {i}"))
+                        }))
+                        .column(TableColumn::new("cpu", "CPU", |i: &u32| {
+                            Cell::number(format!("{}%", i % 100))
+                        }))
+                        .into()
+                };
+                if kit {
+                    aluminium_core::theme::ThemeScope::new_with(
+                        aluminium_core::theme::DesignKit::aluminium().build(),
+                        table,
+                    )
+                    .into()
+                } else {
+                    table()
+                }
+            })
+            .size(420.0, 400.0),
         );
+        let mut d = driver(app);
+        let id = table_of(&d);
+        d.pump(SETTLE);
+        let table = table_view(&d, id);
+        let scroll = table.enclosingScrollView().unwrap();
+        assert!(scroll.isFlipped(), "bands are measured from the top");
+        let header_h = table.headerView().expect("a header").frame().size.height;
+        let ink = Ink::of(&scroll);
+        let row = scroll.convertRect_fromView(table.rectOfRow(0), Some(&table));
+        for column in 0..table.numberOfColumns() {
+            let rect = scroll.convertRect_fromView(table.rectOfColumn(column), Some(&table));
+            // Inside the column, clear of the separators at its edges.
+            let xs = (rect.origin.x + 2.0, rect.origin.x + rect.size.width - 2.0);
+            let title = ink
+                .first(xs, (2.0, header_h - 2.0))
+                .expect("a header title");
+            let text = ink
+                .first(
+                    xs,
+                    (row.origin.y + 2.0, row.origin.y + row.size.height - 2.0),
+                )
+                .expect("cell text");
+            assert!(
+                (text - title).abs() <= 1.0,
+                "kit {kit}, column {column}: text at {text}, title at {title}"
+            );
+        }
     }
 }
 
