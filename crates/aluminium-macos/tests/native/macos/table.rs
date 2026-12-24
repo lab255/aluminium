@@ -59,6 +59,14 @@ pub const TESTS: &[(&str, fn())] = &[
         accessibility_reaches_row_5000_of_a_list,
     ),
     (
+        "table::a_lists_one_column_spans_the_list",
+        a_lists_one_column_spans_the_list,
+    ),
+    (
+        "table::cell_text_lines_up_under_the_header_titles",
+        cell_text_lines_up_under_the_header_titles,
+    ),
+    (
         "table::legacy_scroll_bars_take_no_column",
         legacy_scroll_bars_take_no_column,
     ),
@@ -605,6 +613,109 @@ fn accessibility_reaches_row_5000_of_a_list() {
     );
     let id = table_of(&d);
     reaches_row_5000(&mut d, id, "AXList");
+}
+
+/// A list's one column spans the list, however wide its window is: its
+/// rows' text and accessories are not cut short (`gallery.lists-virtual`
+/// had its labels truncated after a few letters).
+fn a_lists_one_column_spans_the_list() {
+    let mut d = driver(
+        App::new().window(
+            Window::new("Machines", || {
+                List::new(
+                    || (0..50u32).collect(),
+                    |i: &u32| *i,
+                    |i: &u32| ListRow::new(format!("Machine {i}")),
+                )
+                .label("Machines")
+                .build_rows(BuildRows::Visible)
+                .into()
+            })
+            .size(420.0, 400.0),
+        ),
+    );
+    let id = table_of(&d);
+    let spans = |d: &MacosTestDriver| {
+        let table = table_view(d, id);
+        let clip = table.enclosingScrollView().unwrap().contentView().bounds();
+        let column = table.rectOfColumn(0);
+        // The style's padding at both sides, and the rest the column's.
+        (column.origin.x * 2.0 + column.size.width, clip.size.width)
+    };
+    let (column, clip) = spans(&d);
+    assert!(
+        (column - clip).abs() < 0.5,
+        "a column of {column} in {clip}"
+    );
+    // Wider: the column follows.
+    d.window(W)
+        .unwrap()
+        .setContentSize(objc2_foundation::NSSize::new(640.0, 400.0));
+    d.pump(SETTLE);
+    let (column, clip) = spans(&d);
+    assert!(clip > 600.0, "the list did not widen: {clip}");
+    assert!(
+        (column - clip).abs() < 0.5,
+        "a column of {column} in {clip}"
+    );
+}
+
+/// In AppKit's own style each cell's text starts where its header's title
+/// does, as in a native table (the text sat 8 points right of the titles).
+/// Read from the pixels drawn: the first ink in each column, in the header
+/// and in the first row.
+fn cell_text_lines_up_under_the_header_titles() {
+    let mut d = driver(machines(50, false));
+    let id = table_of(&d);
+    d.pump(SETTLE);
+    let table = table_view(&d, id);
+    let scroll = table.enclosingScrollView().unwrap();
+    let header = table.headerView().expect("a header");
+    let bounds = scroll.bounds();
+    let rep = scroll
+        .bitmapImageRepForCachingDisplayInRect(bounds)
+        .expect("a bitmap");
+    scroll.cacheDisplayInRect_toBitmapImageRep(bounds, &rep);
+    let scale = rep.pixelsWide() as f64 / bounds.size.width;
+    // The first dark pixel in `xs` (points), in the band `ys` (points, from
+    // the scroll view's top).
+    let ink = |xs: (f64, f64), ys: (f64, f64)| -> Option<f64> {
+        let px = |v: f64| (v * scale).round() as isize;
+        for x in px(xs.0)..px(xs.1) {
+            for y in px(ys.0)..px(ys.1) {
+                let colour = rep.colorAtX_y(x, y)?;
+                let colour =
+                    colour.colorUsingColorSpace(&objc2_app_kit::NSColorSpace::sRGBColorSpace())?;
+                if colour.brightnessComponent() < 0.5 {
+                    return Some(x as f64 / scale);
+                }
+            }
+        }
+        None
+    };
+    let header_h = header.frame().size.height;
+    let row = table.rectOfRow(0);
+    assert!(scroll.isFlipped(), "bands are measured from the top");
+    let to_scroll = |x: f64| {
+        scroll
+            .convertPoint_fromView(NSPoint::new(x, 0.0), Some(&table))
+            .x
+    };
+    for column in 0..table.numberOfColumns() {
+        let rect = table.rectOfColumn(column);
+        // Inside the column, clear of the separators at its edges.
+        let xs = (
+            to_scroll(rect.origin.x) + 2.0,
+            to_scroll(rect.origin.x + rect.size.width) - 2.0,
+        );
+        let title = ink(xs, (2.0, header_h - 2.0)).expect("a header title");
+        let top = scroll.convertRect_fromView(row, Some(&table)).origin.y;
+        let text = ink(xs, (top + 2.0, top + row.size.height - 2.0)).expect("cell text");
+        assert!(
+            (text - title).abs() <= 1.0,
+            "column {column}: text at {text}, title at {title}"
+        );
+    }
 }
 
 /// With the system's legacy scroll bars (CI's runner shows them), the

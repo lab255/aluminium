@@ -33,6 +33,9 @@ pub(in super::super) struct Paint {
     detail_style: TextStyle,
     pub(super) title_line: f64,
     pub(super) detail_line: f64,
+    /// The inset before a cell's icon or text.
+    pub(super) lead: f64,
+    /// The inset after a cell's text or hosted view.
     pub(super) pad: f64,
     pub(super) gap: f64,
     pub(super) icon: f64,
@@ -41,8 +44,16 @@ pub(in super::super) struct Paint {
     measurer: crate::measure::MacTextMeasurer,
 }
 
+/// The inset before a cell's text in AppKit's own table styles: none, so the text
+/// lines up under the header's title, as in a native table (measured in
+/// the pixels drawn: the label's own inset is the header cell's).
+const NATIVE_LEAD: f64 = 0.0;
+
 impl Paint {
-    pub(super) fn new(theme: ThemeSnapshot) -> Self {
+    /// `native`: the table has AppKit's style, not a drawn look; its
+    /// cells are inset as AppKit's are, under the header's titles. A drawn
+    /// look keeps the theme's inset, as the composed rows it matches.
+    pub(super) fn new(theme: ThemeSnapshot, native: bool) -> Self {
         let th = theme.theme();
         let body = theme.type_style(TextRole::Body);
         let footnote = theme.type_style(TextRole::Footnote);
@@ -61,6 +72,11 @@ impl Paint {
             detail_line: line(&detail_style),
             title_style,
             detail_style,
+            lead: if native {
+                NATIVE_LEAD
+            } else {
+                f64::from(th.space(Space::Sm))
+            },
             pad: f64::from(th.space(Space::Sm)),
             gap: f64::from(th.space(Space::Control)),
             icon: f64::from(th.layout.row_icon_size),
@@ -217,7 +233,7 @@ impl AluCellView {
             ivars.detail.setHidden(true);
             return;
         }
-        let mut left = paint.pad;
+        let mut left = paint.lead;
         let mut right = w - paint.pad;
         if let Some(hosted) = cell.hosted {
             if hosted.width > 0.0 {

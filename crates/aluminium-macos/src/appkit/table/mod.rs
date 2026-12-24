@@ -326,7 +326,8 @@ fn ensure_paint(view: &AluTableView) {
     if inner.paint.as_ref().is_some_and(|p| p.theme == theme) {
         return;
     }
-    inner.paint = Some(Rc::new(cells::Paint::new(theme)));
+    let native = view.ivars().look.borrow().is_none();
+    inner.paint = Some(Rc::new(cells::Paint::new(theme, native)));
     inner.pending.rows = true;
     inner.pending.columns = true;
 }
@@ -687,11 +688,16 @@ fn sync_columns(view: &AluTableView, model: &TableModel) {
         } else {
             NSTableColumnResizingOptions::empty()
         });
-        if !(fill_last && i + 1 == columns.len()) {
-            let w = f64::from(widths[i]);
-            if (column.width() - w).abs() > 0.01 {
-                column.setWidth(w);
-            }
+        let mut w = f64::from(widths[i]);
+        if fill_last && i + 1 == columns.len() {
+            // The model's share of the viewport, less the style's padding
+            // at both sides (`.inset` pads the rows; the column starts
+            // after it).
+            let inset = view.rectOfColumn(0).origin.x.max(0.0);
+            w = (w - 2.0 * inset).max(column.minWidth());
+        }
+        if (column.width() - w).abs() > 0.01 {
+            column.setWidth(w);
         }
         let header_cell = column.headerCell();
         header_cell.setAlignment(match spec.align {
@@ -714,9 +720,6 @@ fn sync_columns(view: &AluTableView, model: &TableModel) {
     }
     if model.sort.is_none() {
         view.setHighlightedTableColumn(None);
-    }
-    if fill_last {
-        view.sizeLastColumnToFit();
     }
     view.ivars().syncing.set(was);
 }
