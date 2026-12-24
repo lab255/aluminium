@@ -1327,7 +1327,7 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
                 .with(|k| k.iter().take(2).cloned().collect::<Vec<K>>()) // the first two rows
         })
         .iter()
-        .filter_map(|k| self.rows.borrow().get(k).and_then(&frame))
+        .filter_map(|k| self.rows.borrow().get(k).and_then(frame))
         .collect::<Vec<_>>();
         let pitch = match pitch.as_slice() {
             [a, b, ..] => b.y - a.y,
