@@ -68,6 +68,12 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
     if super::cell_grid::apply_prop(entry, &prop) {
         return;
     }
+    if let Native::Table(table) = &entry.native {
+        let table = table.clone();
+        if super::table::apply_prop(&table, &prop) {
+            return;
+        }
+    }
     match prop {
         // Contract: a programmatic `Text` is held while the input method
         // has marked text in the input.

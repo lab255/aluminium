@@ -90,6 +90,7 @@ pub(crate) fn node(native: &Native) -> gtk4::Widget {
         Native::TextArea { view, .. } => view.clone().upcast(),
         Native::Log(log) => log.view.clone().upcast(),
         Native::CellGrid(grid) => grid.view.clone().upcast(),
+        Native::Table(table) => super::table::view_widget(table),
         other => other.root(),
     }
 }

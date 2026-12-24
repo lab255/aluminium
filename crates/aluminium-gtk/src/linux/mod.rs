@@ -93,6 +93,7 @@ mod sheets;
 mod split;
 mod status_item;
 mod status_popover;
+mod table;
 mod test_im;
 mod waker;
 mod web_view;
@@ -213,6 +214,8 @@ pub(crate) struct Shared {
     /// Work a batch left for after it is applied (a pointer capture its
     /// hiding cancelled): run, in order, once `suppress` is off.
     after_batch: RefCell<Vec<AfterBatchFn>>,
+    /// Every `Table` (see `table`).
+    tables: RefCell<table::Tables>,
     /// This instance's entry in the waker registry ([`waker`]); 0 before
     /// `boot`.
     waker_id: Cell<u64>,
@@ -409,6 +412,9 @@ fn capabilities() -> Capabilities {
     caps.sheets = true;
     // W6-H: `WidgetKind::CellGrid` is drawn natively (see `cell_grid`).
     caps.cell_grid = true;
+    // W6-I: `WidgetKind::Table` is a GtkListView or GtkColumnView (see
+    // `table`).
+    caps.tables = true;
     caps.file_dialog_multiple = true;
     caps.file_dialog_directories = true;
     caps.pointer_events = true;
@@ -602,6 +608,7 @@ impl Shared {
             any_disabled: Cell::default(),
             environment: Cell::new(aluminium_core::protocol::Environment::default()),
             after_batch: RefCell::new(Vec::new()),
+            tables: RefCell::new(table::Tables::default()),
             transaction: Cell::new(None),
             animations: RefCell::new(HashMap::new()),
         })
@@ -805,6 +812,7 @@ pub(crate) fn apply(shared: &Rc<Shared>, batch: Vec<Mutation>) {
     }
 
     run_after_batch(shared);
+    table::after_batch(shared);
     // Exactly one completion per request, even when its window closed.
     for id in after.cancelled_dialogs {
         dispatch(
@@ -1161,6 +1169,13 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
         Mutation::UpdateCells { .. } | Mutation::PasteCells { .. } => {
             cell_grid::apply_mutation(shared, &mutation);
         }
+        Mutation::EditRows { .. }
+        | Mutation::PutRows { .. }
+        | Mutation::ReleaseRows { .. }
+        | Mutation::ForgetRowHeights { .. }
+        | Mutation::SelectRows { .. }
+        | Mutation::ScrollToRow { .. }
+        | Mutation::RowLocated { .. } => table::apply_mutation(shared, &mutation),
         other => aluminium_core::unhandled!("gtk", "Mutation", &other),
     }
 }
@@ -1412,9 +1427,21 @@ fn connect_row_step(shared: &Rc<Shared>, window: &gtk4::ApplicationWindow) {
             return;
         };
         let weak = weak.clone();
+        let after_paint = weak.clone();
+        let frames = clock.downgrade();
         clock.connect_local("layout", true, move |_| {
             if let Some(shared) = weak.upgrade() {
                 shared.core.run_row_step();
+                // W6-I: the tables' row step, once GTK has bound the rows
+                // in view.
+                let frame = frames.upgrade().map_or(0, |c| c.frame_counter());
+                table::step(&shared, frame);
+            }
+            None
+        });
+        clock.connect_local("after-paint", true, move |_| {
+            if let Some(shared) = after_paint.upgrade() {
+                table::painted(&shared);
             }
             None
         });

@@ -1041,7 +1041,45 @@ impl BackendTestDriver for GtkTestDriver {
         &mut self,
         id: WidgetId,
     ) -> aluminium_core::inspect::DriverResult<Vec<aluminium_core::inspect::PresentedFrame>> {
+        // W6-I: a table's frames (`table`).
+        if super::table::get(&self.shared, id).is_some() {
+            return Ok(self.table_presented_of(id)?);
+        }
         Ok(self.cell_view_of(id)?.take_presented())
+    }
+
+    // W6-I: the table's readbacks and input (`table`).
+    fn table_rows(
+        &self,
+        id: WidgetId,
+    ) -> aluminium_core::inspect::DriverResult<Vec<aluminium_core::inspect::TableRowSnapshot>>
+    {
+        Ok(self.table_rows_of(id)?)
+    }
+
+    fn table_selection(
+        &self,
+        id: WidgetId,
+    ) -> aluminium_core::inspect::DriverResult<aluminium_core::inspect::TableSelectionSnapshot>
+    {
+        Ok(self.table_selection_of(id)?)
+    }
+
+    fn scroll_table(&mut self, id: WidgetId, top: u32) -> aluminium_core::inspect::DriverResult {
+        Ok(self.scroll_table_to(id, top)?)
+    }
+
+    fn table_rows_in_view(&self, id: WidgetId) -> aluminium_core::inspect::DriverResult<Vec<u32>> {
+        Ok(self.table_rows_in_view_of(id)?)
+    }
+
+    fn click_table_row(
+        &mut self,
+        id: WidgetId,
+        index: u32,
+        modifiers: aluminium_core::protocol::Modifiers,
+    ) -> aluminium_core::inspect::DriverResult {
+        Ok(self.click_table_row_with(id, index, modifiers, 1, 1)?)
     }
 
     fn frame_times(
@@ -1053,6 +1091,7 @@ impl BackendTestDriver for GtkTestDriver {
             .filter_map(|id| cell_grid::view(&self.shared, id))
             .flat_map(|view| view.take_frame_times())
             .collect();
+        times.extend(super::table::take_frame_times(&self.shared));
         times.sort_by_key(|t| t.presented);
         Ok(times)
     }
