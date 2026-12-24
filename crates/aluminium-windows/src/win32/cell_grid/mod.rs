@@ -86,9 +86,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DLGC_WANTARROWS, DLGC_WANTCHARS, HTCLIENT, IDC_ARROW, IDC_IBEAM, SM_CXDOUBLECLK,
     SM_CYDOUBLECLK, WM_CAPTURECHANGED, WM_CHAR, WM_DEADCHAR, WM_ERASEBKGND, WM_GETDLGCODE,
     WM_GETOBJECT, WM_IME_CHAR, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_SETCONTEXT,
-    WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_PRINTCLIENT,
-    WM_RBUTTONDOWN, WM_SETCURSOR, WM_SETFOCUS, WM_SIZE, WM_SYSKEYDOWN, WM_TIMER,
+    WM_IME_STARTCOMPOSITION, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
+    WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_PRINTCLIENT, WM_RBUTTONDOWN,
+    WM_SETCURSOR, WM_SETFOCUS, WM_SIZE, WM_TIMER,
 };
 
 /// The grid window's class.
@@ -175,8 +175,10 @@ pub(super) struct Grid {
     /// How many `WM_MOUSEWHEEL` messages reached the grid, for the
     /// driver's proof that a synthetic wheel arrived.
     pub(super) wheels_seen: u64,
-    /// How many key presses (`WM_KEYDOWN`, `WM_SYSKEYDOWN`) the grid's
-    /// window was sent, for the same proof for keys.
+    /// How many key presses (`WM_KEYDOWN`, `WM_SYSKEYDOWN`) addressed to
+    /// the grid's window reached the message loop's key routing
+    /// ([`key_seen`]), for the same proof for keys: whoever then takes
+    /// the press (the IME, the core, a button), it arrived.
     pub(super) keys_seen: u64,
 }
 
@@ -291,6 +293,14 @@ pub(super) fn grid_of(shared: &Shared, hwnd: HWND) -> Option<WidgetId> {
         .by_hwnd
         .get(&key(hwnd))
         .copied()
+}
+
+/// A key press addressed to `hwnd` reached the message loop's key
+/// routing: counted when `hwnd` is a grid.
+pub(super) fn key_seen(shared: &Shared, hwnd: HWND) {
+    if let Some(id) = grid_of(shared, hwnd) {
+        let _ = with(shared, id, |g| g.keys_seen += 1);
+    }
 }
 
 /// Run `f` on grid `id`, if it exists and is not borrowed.
@@ -910,10 +920,6 @@ fn message(
             unsafe {
                 let _ = SetFocus(Some(hwnd));
             }
-            None
-        }
-        WM_KEYDOWN | WM_SYSKEYDOWN => {
-            let _ = with(shared, id, |g| g.keys_seen += 1);
             None
         }
         WM_CHAR | WM_DEADCHAR => {

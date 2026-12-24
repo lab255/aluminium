@@ -113,6 +113,9 @@ fn composing_focus(shared: &Shared) -> bool {
 
 /// Route a key message of window `root` before the dialog manager.
 pub(super) fn before_dispatch(shared: &Rc<Shared>, root: HWND, msg: &MSG) -> KeyRoute {
+    if msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN {
+        super::cell_grid::key_seen(shared, msg.hwnd);
+    }
     if (WM_KEYFIRST..=WM_KEYLAST).contains(&msg.message) && composing_focus(shared) {
         return KeyRoute::ToInputMethod;
     }

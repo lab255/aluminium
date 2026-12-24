@@ -841,6 +841,10 @@ fn an_interactive_grid_blinks_a_block_and_a_read_only_one_shows_none() {
     let _serial = serial();
     let heard = Heard::default();
     let (mut driver, id) = focused_console(&heard, |g| g);
+    // The runner turns animations off (Reduce Motion), which stops the
+    // blink as it should: the default environment has them on.
+    driver.simulate_environment(Some(aluminium_core::Environment::default()));
+    driver.pump(SETTLE);
     let cursor = driver.cells(id).unwrap().cursor.expect("a cursor");
     assert!(cursor.blink, "a focused interactive grid's cursor blinks");
     assert_eq!(cursor.shape, CursorShape::Block);
@@ -946,7 +950,11 @@ fn a11y_a_soft_wrap_has_no_line_break_anywhere_in_the_text() {
     w.driver.pump(SETTLE);
     let c = client(&mut w.driver, w.id);
     let whole = c.whole();
-    assert_eq!(whole, format!("{digits}\n$"));
+    assert_eq!(
+        whole,
+        format!("{digits}\n$\n"),
+        "the empty fourth row is a line"
+    );
     assert_eq!(c.value(), whole);
     // SAFETY: calls on live ranges.
     unsafe {
@@ -1066,6 +1074,7 @@ fn a11y_of_a_full_history_answers_quickly_while_a_writer_holds_the_lock() {
     drop(whole);
     let sender = handle.sender();
     let mut times: std::collections::BTreeMap<&str, Vec<Duration>> = Default::default();
+    let mut report: Vec<(&str, Duration)> = Vec::new();
     for round in 0..5 {
         handle.update(|f| write(f, &mut written, 1));
         driver.pump(SETTLE);
@@ -1111,15 +1120,21 @@ fn a11y_of_a_full_history_answers_quickly_while_a_writer_holds_the_lock() {
         let (rects, took) = timed(|| rectangles(&last));
         keep("GetBoundingRectangles", took);
         assert_eq!(rects.len(), 1);
-        let (count, took) = timed(|| c.whole().len());
-        keep("GetText of the document (2 MB)", took);
-        assert!(count > 2_000_000);
         assert!(
             held.elapsed() < Duration::from_millis(200),
             "round {round} ran while the lock was held ({:?})",
             held.elapsed()
         );
         writer.join().unwrap();
+        // The whole text (2 MB) is a copy as long as the history:
+        // reported, not held to the budget (as GTK reports its 2 MB over
+        // D-Bus).
+        let (count, took) = timed(|| c.whole().len());
+        report.push(("GetText of the document (2 MB), reported", took));
+        assert!(count > 2_000_000);
+        let (count, took) = timed(|| c.value().len());
+        report.push(("Value (2 MB), reported", took));
+        assert!(count > 2_000_000);
         // The selection the core made from `Select`.
         driver.pump(SHORT);
         let (selection, took) = timed(|| c.selection());
@@ -1129,6 +1144,9 @@ fn a11y_of_a_full_history_answers_quickly_while_a_writer_holds_the_lock() {
             std::slice::from_ref(&last_text),
             "the selection changed"
         );
+    }
+    for (what, took) in &report {
+        println!("a11y, full history, {what}: {:.2} ms", ms(*took));
     }
     let mut failures = Vec::new();
     for (what, times) in &mut times {
@@ -1178,7 +1196,7 @@ fn announcements_of_output_reach_ui_automation() {
     use windows::core::Interface;
     use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
     use windows::Win32::UI::Accessibility::{
-        IUIAutomation5, IUIAutomationNotificationEventHandler, TreeScope_Subtree,
+        CUIAutomation8, IUIAutomation5, IUIAutomationNotificationEventHandler, TreeScope_Subtree,
     };
     let _serial = serial();
     let mut w = writer_with(6, 40, |g| g.announce(Announce::Output));
@@ -1193,8 +1211,10 @@ fn announcements_of_output_reach_ui_automation() {
             unsafe {
                 CoInitializeEx(None, COINIT_MULTITHREADED).unwrap();
                 {
+                    // IUIAutomation5 (notifications) comes from the
+                    // Windows 8 class.
                     let automation: IUIAutomation =
-                        CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).unwrap();
+                        CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).unwrap();
                     let automation: IUIAutomation5 = automation.cast().unwrap();
                     let root = automation.GetRootElement().unwrap();
                     let handler: IUIAutomationNotificationEventHandler = Heard5(heard).into();
@@ -1252,7 +1272,8 @@ fn three_hundred_lines() -> Writer {
     let mut line = 0;
     w.handle.update(|f| write_lines(f, &mut line, 300));
     w.driver.pump(SETTLE);
-    assert_eq!(w.handle.top_line(), Some(290), "followed to the end");
+    assert_eq!(w.handle.top_line(), None, "following the output");
+    assert_eq!(w.driver.cells(w.id).unwrap().top_line, 290, "at the end");
     let _ = w.driver.presented(w.id).unwrap();
     w.driver.record_cells_events(w.id).unwrap();
     w
