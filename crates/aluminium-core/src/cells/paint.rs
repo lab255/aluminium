@@ -71,14 +71,14 @@ impl Painter {
             bg = Some(fg);
             fg = back;
         }
-        let behind = self.solid(bg).placeholder_rgba();
+        let behind = self.shown(self.solid(bg));
         if style.dim {
-            fg = ColorValue::Rgba(mix(fg.placeholder_rgba(), behind, 0.5));
+            fg = ColorValue::Rgba(mix(self.shown(fg), behind, 0.5));
         }
         if style.hidden {
             fg = self.solid(bg);
         } else if let MinimumContrast::AtLeast(minimum) = self.minimum_contrast {
-            fg = ColorValue::Rgba(ensure_contrast(fg.placeholder_rgba(), behind, minimum));
+            fg = ColorValue::Rgba(ensure_contrast(self.shown(fg), behind, minimum));
         }
         let mut paint = CellPaint::new(fg);
         paint.background = bg;
@@ -94,6 +94,29 @@ impl Painter {
     /// What a cell with background `bg` (the grid's when `None`) shows
     /// behind its text, opaque: the grid's opaque background, or `bg`
     /// composited over the grid's measured background when translucent.
+    /// `v` as dim and minimum contrast compute with it. On a grid whose
+    /// background is a concrete colour, the grid's default text and
+    /// background, when system colours, are their measured values
+    /// ([`TerminalColors::measured_foreground`],
+    /// [`TerminalColors::measured_background`]); anything else, and every
+    /// colour on a grid whose background is a system colour, is its
+    /// placeholder, as before.
+    fn shown(&self, v: ColorValue) -> Rgba {
+        let c = &self.colors;
+        match v {
+            ColorValue::System(_) if matches!(c.background, ColorValue::Rgba(_)) => {
+                if v == c.foreground {
+                    c.measured_foreground
+                } else if v == c.opaque_background {
+                    c.measured_background
+                } else {
+                    v.placeholder_rgba()
+                }
+            }
+            other => other.placeholder_rgba(),
+        }
+    }
+
     fn solid(&self, bg: Option<ColorValue>) -> ColorValue {
         let grid = self.colors.opaque_background;
         match bg {

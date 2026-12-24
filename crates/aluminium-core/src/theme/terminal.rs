@@ -164,6 +164,13 @@ pub struct TerminalColors {
     /// background, system colours at their [`reference_system_color`]
     /// values. A translucent cell background is composited over it.
     pub measured_background: Rgba,
+    /// The default text colour, concrete and opaque, composited over
+    /// [`TerminalColors::measured_background`]. What dim and minimum
+    /// contrast compute with when the default text is a system colour on
+    /// a grid whose background is not one (Fluent's label on its
+    /// translucent control background): a system colour's placeholder is
+    /// light appearance's, black for the label.
+    pub measured_foreground: Rgba,
     pub foreground: ColorValue,
     pub cursor: ColorValue,
     pub cursor_text: ColorValue,
@@ -254,6 +261,7 @@ impl Theme {
             background,
             opaque_background,
             measured_background: measured.background,
+            measured_foreground: measured.foreground,
             foreground: value(style.foreground, standard.foreground),
             cursor: value(style.cursor, standard.cursor),
             cursor_text: value(style.cursor_text, standard.cursor_text),
@@ -816,7 +824,7 @@ mod tests {
         use crate::cells::options::MinimumContrast;
         use crate::cells::paint::Painter;
         use crate::protocol::CellStyle;
-        each_grid(|at, colors, grid, _| {
+        each_grid(|at, colors, grid, concrete| {
             if matches!(colors.background, ColorValue::System(_)) {
                 return;
             }
@@ -834,6 +842,18 @@ mod tests {
                     red.a
                 )),
                 "{at}"
+            );
+            // Dim default text sits between the text and the background,
+            // and still reads (W6-J: Fluent's system label colour mixed
+            // as its black placeholder left dim text near black on the
+            // dark grid).
+            let text = composite(concrete(colors.foreground), grid);
+            let dim = painter.paint(&CellStyle::new().dim());
+            let dim = composite(concrete(dim.foreground), grid);
+            let (full, dimmed) = (contrast_ratio(text, grid), contrast_ratio(dim, grid));
+            assert!(
+                dimmed >= 2.5 && dimmed < full,
+                "dim text is {dimmed:.2}:1, the text {full:.2}:1: {at}"
             );
             painter.minimum_contrast = MinimumContrast::AtLeast(4.5);
             for given in [grid, Rgba::rgb(128, 128, 128)] {
