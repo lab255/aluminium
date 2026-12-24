@@ -15,6 +15,10 @@ aluminium-core = { workspace = true }
 # UI Automation comparison, imports the facade.
 aluminium = { workspace = true }
 
+# The cell grid's memory soak reads the process's private bytes.
+[target.'cfg(target_os = "windows")'.dev-dependencies]
+windows = { workspace = true, features = ["Win32_System_ProcessStatus"] }
+
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { workspace = true, features = [
     "Win32_Foundation",

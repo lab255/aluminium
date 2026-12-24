@@ -143,6 +143,7 @@ fn double_array(values: &[f64]) -> Result<*mut SAFEARRAY> {
     IRawElementProviderSimple,
     ITextProvider,
     IScrollProvider,
+    IValueProvider,
     Agile = false
 )]
 struct Terminal {
@@ -158,12 +159,15 @@ impl IRawElementProviderSimple_Impl for Terminal_Impl {
         match pattern {
             p if p == UIA_TextPatternId => self.to_interface::<ITextProvider>().cast(),
             p if p == UIA_ScrollPatternId => self.to_interface::<IScrollProvider>().cast(),
+            p if p == UIA_ValuePatternId => self.to_interface::<IValueProvider>().cast(),
             _ => none(),
         }
     }
 
     fn GetPropertyValue(&self, property: UIA_PROPERTY_ID) -> Result<VARIANT> {
         Ok(match property {
+            p if p == UIA_IsValuePatternAvailablePropertyId => VARIANT::from(true),
+            p if p == UIA_ValueIsReadOnlyPropertyId => VARIANT::from(true),
             p if p == UIA_ControlTypePropertyId => VARIANT::from(UIA_DocumentControlTypeId.0),
             p if p == UIA_LocalizedControlTypePropertyId => text_variant("terminal"),
             p if p == UIA_IsControlElementPropertyId || p == UIA_IsContentElementPropertyId => {
@@ -227,6 +231,24 @@ impl ITextProvider_Impl for Terminal_Impl {
 
     fn SupportedTextSelection(&self) -> Result<SupportedTextSelection> {
         Ok(SupportedTextSelection_Single)
+    }
+}
+
+/// The value is the whole text, as the text pattern's document range
+/// gives it (and as AppKit's `AXValue` and GTK's text are): read-only, the
+/// program owns what the grid shows.
+impl IValueProvider_Impl for Terminal_Impl {
+    fn SetValue(&self, _value: &windows::core::PCWSTR) -> Result<()> {
+        Err(invalid())
+    }
+
+    fn Value(&self) -> Result<BSTR> {
+        let text = self.grid.text(|_, _, t| Ok(t.string(0, t.len())))?;
+        Ok(BSTR::from(text))
+    }
+
+    fn IsReadOnly(&self) -> Result<BOOL> {
+        Ok(true.into())
     }
 }
 

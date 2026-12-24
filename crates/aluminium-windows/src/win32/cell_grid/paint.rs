@@ -339,6 +339,9 @@ struct RowsBuffer {
     dc: HDC,
     bitmap: HBITMAP,
     old: HGDIOBJ,
+    /// The section's pixels (BGRA, top row first), for the tests.
+    #[cfg_attr(not(test), allow(dead_code))]
+    bits: *mut std::ffi::c_void,
     width: i32,
     height: i32,
     row_h: i32,
@@ -373,6 +376,7 @@ impl RowsBuffer {
                 dc,
                 bitmap,
                 old,
+                bits,
                 width,
                 height,
                 row_h,
@@ -507,6 +511,51 @@ struct Frame {
     dpi: u32,
     focused: bool,
     blink_on: bool,
+}
+
+/// Draw every row of grid `id` as at `dpi` (the tests' scales) and read
+/// them back: the cell's width and height in pixels, then the rows'
+/// buffer's width, height and BGRA pixels. The next paint redraws at the
+/// window's own DPI.
+#[cfg(test)]
+pub(super) fn rows_at(
+    shared: &Shared,
+    id: WidgetId,
+    dpi: u32,
+) -> Option<(i32, i32, i32, i32, Vec<u8>)> {
+    let hwnd = super::read(shared, id, |g| g.hwnd)?;
+    let (palette, behind) = {
+        let st = shared.state.try_borrow().ok()?;
+        (
+            super::super::procs::palette_at(&st, hwnd),
+            super::super::behind::color_behind(&st, id),
+        )
+    };
+    let mut grids = shared.cell_grids.try_borrow_mut().ok()?;
+    let g = grids.grids.get_mut(&id)?;
+    let colors = Colors::new(&g.grid.viewport, palette, behind);
+    let (cw, ch, base) = g.cell_px(dpi)?;
+    let frame = Frame {
+        cw,
+        ch,
+        base,
+        dpi,
+        focused: g.focused,
+        blink_on: true,
+    };
+    g.paint.all_dirty = true;
+    draw_rows(shared, g, &frame, &colors);
+    let rows = g.paint.rows.as_ref()?;
+    let len = (rows.width * rows.height * 4) as usize;
+    // SAFETY: the section's pixels, `width × height` BGRA, alive while
+    // the buffer is; GDI has finished drawing (GdiFlush).
+    let pixels = unsafe {
+        let _ = windows::Win32::Graphics::Gdi::GdiFlush();
+        std::slice::from_raw_parts(rows.bits as *const u8, len).to_vec()
+    };
+    let out = (cw, ch, rows.width, rows.height, pixels);
+    g.paint.all_dirty = true;
+    Some(out)
 }
 
 /// Paint grid `id` into `hdc` (its window's client area). `window` is a

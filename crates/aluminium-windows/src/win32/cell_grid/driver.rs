@@ -311,6 +311,68 @@ impl Win32TestDriver {
             .ok_or_else(|| format!("{id} is not a native cell grid"))
     }
 
+    /// How many key presses reached cell grid `id`'s window.
+    pub fn cells_keys_seen(&self, id: WidgetId) -> Result<u64, String> {
+        read(&self.session().shared, id, |g| g.keys_seen)
+            .ok_or_else(|| format!("{id} is not a native cell grid"))
+    }
+
+    /// Press the primary button on cell (`column`, `row`) of cell grid `id`
+    /// (its middle), move to cell `to` (the same cell if `None`) and let go,
+    /// with the mouse's messages through the window under the pointer.
+    pub fn drag_cells(
+        &mut self,
+        id: WidgetId,
+        from: (u16, u16),
+        to: Option<(u16, u16)>,
+        modifiers: Modifiers,
+    ) -> Result<(), String> {
+        let (cw, ch, _) = self.cells_cell_px(id)?;
+        let shared = self.session().shared.clone();
+        let top = read(&shared, id, |g| g.row_y(0, ch)).ok_or("no grid")?;
+        let at = |(column, row): (u16, u16)| {
+            (
+                i32::from(column) * cw + cw / 2,
+                (top + f64::from(row) * f64::from(ch)) as i32 + ch / 2,
+            )
+        };
+        let hwnd = self.cells_hwnd(id)?;
+        let (_, a) = self.cells_screen_point(id, Some(at(from)))?;
+        let (_, b) = self.cells_screen_point(id, Some(at(to.unwrap_or(from))))?;
+        // SAFETY: plain query.
+        let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
+        self.mouse_at(root, a, WM_MOUSEMOVE, modifiers)?;
+        self.held_buttons |= 0x0001;
+        self.mouse_at(root, a, WM_LBUTTONDOWN, modifiers)?;
+        if to.is_some() {
+            let steps = 4;
+            for i in 1..=steps {
+                let p = POINT {
+                    x: a.x + (b.x - a.x) * i / steps,
+                    y: a.y + (b.y - a.y) * i / steps,
+                };
+                self.mouse_at(root, p, WM_MOUSEMOVE, modifiers)?;
+            }
+        }
+        self.held_buttons &= !0x0001;
+        self.mouse_at(root, b, WM_LBUTTONUP, modifiers)?;
+        self.pump(HOOK_SETTLE);
+        Ok(())
+    }
+
+    /// Cell grid `id`'s rows drawn as at `dpi` (`rows_at`): the cell's
+    /// width and height in pixels, the image's width and height, and its
+    /// BGRA pixels, top row first.
+    #[cfg(test)]
+    pub(in super::super) fn cells_rows_at(
+        &mut self,
+        id: WidgetId,
+        dpi: u32,
+    ) -> Result<(i32, i32, i32, i32, Vec<u8>), String> {
+        super::paint::rows_at(&self.session().shared, id, dpi)
+            .ok_or_else(|| format!("cell grid {id} drew nothing at {dpi} dpi"))
+    }
+
     /// The grid's centre (or `at`, client pixels) on the screen.
     fn cells_screen_point(
         &self,
@@ -514,6 +576,14 @@ fn post_vk(hwnd: HWND, press: VkPress) -> Result<(), String> {
     } else {
         (WM_KEYDOWN, WM_KEYUP, 0)
     };
+    // SAFETY: a pure layout query.
+    let scan = unsafe {
+        windows::Win32::UI::Input::KeyboardAndMouse::MapVirtualKeyW(
+            u32::from(press.vk),
+            windows::Win32::UI::Input::KeyboardAndMouse::MAPVK_VK_TO_VSC,
+        )
+    } as isize;
+    let scan = (scan & 0xFF) << 16;
     // SAFETY: the key state buffer is 256 bytes; posting to a live window
     // of this thread.
     unsafe {
@@ -522,13 +592,13 @@ fn post_vk(hwnd: HWND, press: VkPress) -> Result<(), String> {
             Some(hwnd),
             down,
             WPARAM(usize::from(press.vk)),
-            LPARAM(1 | context),
+            LPARAM(1 | scan | context),
         );
         let _ = PostMessageW(
             Some(hwnd),
             up,
             WPARAM(usize::from(press.vk)),
-            LPARAM((0xC000_0001u32 as isize) | context),
+            LPARAM((0xC000_0001u32 as isize) | scan | context),
         );
     }
     Ok(())
