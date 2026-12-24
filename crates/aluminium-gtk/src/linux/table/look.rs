@@ -26,11 +26,22 @@ columnview.alu-table > listview.separators > row:not(:last-child) {
   box-shadow: inset 0 -1px var(--border-color, alpha(currentColor, 0.15)); }
 columnview.alu-table > listview > row > cell { padding: 0; margin: 0; min-height: 0; }
 columnview.alu-table > header > button { min-height: 0; padding-top: 0; padding-bottom: 0; }
+/* The header is exactly as tall as the core counts it: no border adds to
+   it (GTK's own theme draws its line as a bottom border). */
+columnview.alu-table > header, columnview.alu-table > header > button {
+  border-top-width: 0; border-bottom-width: 0; margin-top: 0; margin-bottom: 0; }
 /* A placeholder and a disabled row: no hover, and the platform look dims
    a disabled row's text as GTK dims an insensitive label. */
 listview.alu-table:not(.alu-look) > row.alu-row-disabled alu-cell,
 columnview.alu-table:not(.alu-look) > listview > row.alu-row-disabled alu-cell { opacity: 0.5; }
 columnview.alu-table.alu-no-header > header { min-height: 0; }
+";
+
+/// Without libadwaita, GTK's own theme: the header's line, which it draws
+/// as a bottom border (taken away above), drawn inside the header instead.
+const PLAIN_GTK: &str = "\
+columnview.alu-table:not(.alu-look) > header {
+  box-shadow: inset 0 -1px alpha(currentColor, 0.15); }
 ";
 
 /// A colour as CSS.
@@ -229,6 +240,9 @@ impl TableCss {
             return;
         }
         let mut sheet = String::from(BASE);
+        if !super::super::adw::enabled() {
+            sheet.push_str(PLAIN_GTK);
+        }
         for css in self.rules.values() {
             sheet.push_str(css);
         }
