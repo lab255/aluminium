@@ -437,6 +437,26 @@ reached through `DesignKit::graphite().build()` and so on.
   Fluent look. `Theme::fluent()` is the hand-tuned preset that uses system
   colours.
 
+### Kept builds
+
+A build is a pure function of the kit and the platform, so builds are kept
+(`BuildCache`). By default every built-in kit is built once per platform
+for the life of the process, so `Theme::aluminium()` and a preset switch
+cost a lookup and a copy after the first time; any other kit goes into a
+most-recently-used list of 8, so a preview, `validate()` and
+`Theme::contrast_report` of one kit share a single build. Kits are compared
+with `==` (a kit with a NaN parameter is built every time, never kept). The
+override, process-wide:
+
+```rust
+DesignKit::set_build_cache(BuildCache::Recent(32)); // keep more custom kits
+DesignKit::set_build_cache(BuildCache::Recent(0));  // only the built-in kits
+DesignKit::set_build_cache(BuildCache::Off);        // build every time, free all
+```
+
+A kept build always equals a fresh one; the policy changes only time and
+memory (about 35 KB per kept theme).
+
 ### Kits as files
 
 With the `wire` feature, a kit loads from and saves to TOML. Every field is

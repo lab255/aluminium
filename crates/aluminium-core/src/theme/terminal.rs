@@ -343,7 +343,46 @@ fn minimum(background: Rgba, high: bool) -> f64 {
 
 /// The 16 ANSI colours solved against the opaque `background` at
 /// `minimum` (see the module's docs).
+///
+/// Kept for the last few `(background, minimum)` pairs on this thread
+/// (W6-P): every contrast report solves the palette for each appearance
+/// and model, over the same handful of backgrounds, and a solve is 15
+/// contrast searches. The list holds at most [`SOLVED_KEPT`] entries.
 fn solve_palette(background: Rgba, minimum: f64) -> [Rgba; 16] {
+    let key = (background, minimum.to_bits());
+    let kept = SOLVED.with(|s| {
+        let mut s = s.borrow_mut();
+        let i = s.iter().position(|e| (e.0, e.1) == key)?;
+        let entry = s.remove(i);
+        s.insert(0, entry);
+        Some(entry.2)
+    });
+    if let Some(palette) = kept {
+        return palette;
+    }
+    let palette = solve_palette_now(background, minimum);
+    SOLVED.with(|s| {
+        let mut s = s.borrow_mut();
+        s.insert(0, (key.0, key.1, palette));
+        s.truncate(SOLVED_KEPT);
+    });
+    palette
+}
+
+thread_local! {
+    /// [`solve_palette`]'s kept palettes, most recently used first: the
+    /// background, the minimum's bits and the palette.
+    static SOLVED: std::cell::RefCell<Vec<(Rgba, u64, [Rgba; 16])>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// How many solved palettes [`solve_palette`] keeps per thread: a report
+/// needs at most six (two appearances, three models), and a playground
+/// shows two kits at once.
+const SOLVED_KEPT: usize = 16;
+
+/// [`solve_palette`], always solving.
+fn solve_palette_now(background: Rgba, minimum: f64) -> [Rgba; 16] {
     let dark = is_dark(background);
     let solve = |seed: Oklch| color_space::ensure_contrast(seed, background, minimum);
     let mut palette = [Rgba::rgb(0, 0, 0); 16];
@@ -697,5 +736,43 @@ mod tests {
         assert_eq!(ensure_contrast(navy, black, 30.0), Rgba::rgb(255, 255, 255));
         // Nonsense never panics.
         let _ = ensure_contrast(navy, black, f64::NAN);
+    }
+
+    /// A kept palette is the one a fresh solve gives, for every background
+    /// and minimum, however the list turns over; and the list stays bounded.
+    #[test]
+    fn kept_palettes_equal_fresh_solves() {
+        let backgrounds: Vec<Rgba> = (0..=255u8)
+            .step_by(15)
+            .flat_map(|v| [Rgba::rgb(v, v, v), Rgba::rgb(v, 40, 255 - v)])
+            .collect();
+        for round in 0..2 {
+            for &background in &backgrounds {
+                for minimum in [3.0, 4.5, 7.0] {
+                    let fresh = solve_palette_now(background, minimum);
+                    // A miss, then a hit.
+                    for _ in 0..2 {
+                        assert_eq!(
+                            solve_palette(background, minimum),
+                            fresh,
+                            "{background:?} at {minimum}, round {round}"
+                        );
+                    }
+                }
+            }
+        }
+        // The most recent pair is kept, the oldest are gone, and the
+        // list is bounded.
+        solve_palette(Rgba::rgb(1, 2, 3), 4.5);
+        let kept = |bg: Rgba, min: f64| {
+            SOLVED.with(|s| {
+                s.borrow()
+                    .iter()
+                    .any(|e| (e.0, e.1) == (bg, f64::to_bits(min)))
+            })
+        };
+        assert!(kept(Rgba::rgb(1, 2, 3), 4.5));
+        assert!(!kept(backgrounds[0], 3.0));
+        assert_eq!(SOLVED.with(|s| s.borrow().len()), SOLVED_KEPT);
     }
 }
