@@ -1314,7 +1314,7 @@ fn the_wheel_scrolls_the_history_and_the_core_hears_it() {
     let mut w = three_hundred_lines();
     for to_grid in [false, true] {
         let seen = w.driver.cells_wheels_seen(w.id).unwrap();
-        let before = w.handle.top_line().unwrap();
+        let before = w.driver.cells(w.id).unwrap().top_line;
         w.driver.wheel_cells(w.id, 120, to_grid).unwrap();
         assert_eq!(
             w.driver.cells_wheels_seen(w.id).unwrap(),
@@ -1354,7 +1354,7 @@ fn a_touchpad_scroll_of_small_deltas_reaches_the_core() {
 fn dragging_the_scroll_indicator_reaches_the_core() {
     let _serial = serial();
     let mut w = three_hundred_lines();
-    let before = w.handle.top_line().unwrap();
+    let before = w.driver.cells(w.id).unwrap().top_line;
     w.driver.drag_cells_indicator(w.id, -60).unwrap();
     let top = assert_scrolled(&mut w, "the indicator");
     assert!(top + 10 < before, "dragged up: {top} from {before}");
@@ -1441,13 +1441,23 @@ fn keeps_every_column_with_a_scroll_indicator() {
     assert_eq!(width, 40 * cw);
     let background = [pixels[0], pixels[1], pixels[2]];
     let row = height / ch - 1;
-    let ink = (row * ch..(row + 1) * ch).any(|y| {
-        (39 * cw..40 * cw).any(|x| {
-            let i = ((y * width + x) * 4) as usize;
-            pixels[i..i + 3] != background
-        })
-    });
-    assert!(ink, "column 39 is drawn");
+    let ink_in = |from: i32, to: i32| {
+        (row * ch..(row + 1) * ch)
+            .flat_map(|y| (from * cw..to * cw).map(move |x| (x, y)))
+            .filter(|&(x, y)| {
+                let i = ((y * width + x) * 4) as usize;
+                pixels[i..i + 3] != background
+            })
+            .count()
+    };
+    let cells = w.driver.cells(w.id).unwrap();
+    assert!(
+        ink_in(39, 40) > 0,
+        "column 39 is drawn: row {row} of {height} px is {:?} (ink in columns 0..4: {}), \
+         cells {cw} x {ch}, background {background:?}",
+        cells.rows.last(),
+        ink_in(0, 4)
+    );
 }
 
 /// A writer thread puts out `Ln` on line `n` without pause while the
