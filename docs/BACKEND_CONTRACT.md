@@ -3043,6 +3043,62 @@ Test driver: `cells`, `cell_text`, `presented` (as on AppKit, `y` from the
 view's top edge) and `frame_times`, plus `GtkTestDriver::cells_*` helpers
 for scripted input methods, AT-SPI queries and paints.
 
+**Win32** (W6-J, `win32/cell_grid/`). One child window
+(`AluminiumCellGrid`) drawn with GDI, the theme's terminal font (Cascadia
+Mono, else Consolas, unless the grid names one); Direct2D only for box
+drawing's arcs and diagonals. Every viewport row is kept in a retained
+row buffer, redrawn only when a patch changes it, the cursor blinks on it
+or the focus changes its look; a patch's shift moves the buffer's rows
+with one `BitBlt`. Each frame is composed off screen (paint 0, the rows at
+their line's position, the marked text, the scroll indicator) and copied
+at once, so neither scrolling nor resizing flickers. Plain characters of
+one face and colour go out in one `ExtTextOutW`, each centred in its
+cells; a character the face lacks or a cluster of several scalars is
+drawn with `DrawTextW` (Uniscribe's font fallback), centred, scaled down
+to fit and clipped to the cells the core gives it. GDI has no colour
+emoji: an emoji draws as its monochrome glyph, in its cells. Box drawing
+and blocks come from `box_glyph` as geometry, so they join at every
+scale. The scroll indicator is `crate::scroll_indicator`, drawn over the
+last column (no column is lost). The window is as tall as its viewport;
+its scroll position is the grid's own (a value over the history's lines),
+and every move of it (the wheel and a precision touchpad's small deltas,
+routed to the grid under the pointer; a drag of the indicator; UI
+Automation's Scroll pattern and `ScrollIntoView`) reports `CellScrolled`
+with the line at the top edge. The cursor blinks at the system's caret
+blink time while the grid has the focus, is an outline without it, and is
+steady in captures.
+
+Keys: the message loop hands a focused grid's `WM_KEYDOWN` to the grid
+first. Step 1 is the keyboard layout and the IME: a press the layout turns
+into text (`ToUnicodeEx` without changing the keyboard's state, so dead
+keys are kept: plain, Shift or AltGr) or a dead key goes on to
+`TranslateMessage`, and the grid's `WM_CHAR` is the only source of
+`CellText`; `WM_DEADCHAR` marks the accent (`CellComposition`) until the
+next character commits it. The IME (IMM32) takes `VK_PROCESSKEY` and,
+while it composes, every key; its composition string is drawn by the grid
+at the cursor (`CellComposition`), its result is one `CellText` and the
+end one empty `CellComposition`; the candidate window goes at the cursor's
+cell. Anything else goes to the core as `KeyDown`, and on to the window's
+key equivalents, menus and default and cancel buttons when the core did
+not consume it. Losing the focus, turning read-only or disabled, or being
+destroyed cancels the composition (`CPS_CANCEL`) and reports the empty
+composition. A read-only grid has no input context.
+
+Accessibility: a UI Automation provider of control type `Document`
+(localized "terminal") with the Text, Value and Scroll patterns. Its text
+is the whole text, history and screen, as on AppKit and GTK: the published
+lines (never the screen's lock), each followed by `\n` unless the program
+wrapped it; the value, the document range, ranges' text, lines, bounding
+rectangles and the selection all count in that one text. `Select` asks the
+core (`CellSelectRequested`). Announcements (`Mutation::Announce`, for
+any window) are raised as `UiaRaiseNotificationEvent` on the focused
+grid, else on the window.
+
+Test driver: `cells`, `cell_text`, `presented` (`y` from the window's top
+edge) and `frame_times`, plus `Win32TestDriver::cells_*` helpers for key
+presses through real layouts, the IME's messages, the wheel, the
+indicator and paints.
+
 ## Wave 6 capabilities
 
 | Capability | Covers | Headless | Native |
@@ -3055,7 +3111,7 @@ for scripted input methods, AT-SPI queries and paints.
 | `color_live` | `ColorChanged` while the user drags | off (W6-A2) | off (W6-K3) |
 | `shape_gradients` | `Prop::Gradient` | off (W6-A2) | off (W6-K2) |
 | `accessibility_range` | `Prop::AccessibilityRange` and its event | off (W6-A2) | off (W6-K2) |
-| `cell_grid` | `WidgetKind::CellGrid`, its props, mutations and events | **on** (W6-D) | **AppKit on** (W6-E), **GTK on** (W6-H); Win32 off (W6-J) |
+| `cell_grid` | `WidgetKind::CellGrid`, its props, mutations and events | **on** (W6-D) | **AppKit on** (W6-E), **GTK on** (W6-H), **Win32 on** (W6-J) |
 
 Each flag turns on when its phase lands; WAVE6.md §2.7 gives the target
 per backend. The iOS scaffold keeps every flag off.

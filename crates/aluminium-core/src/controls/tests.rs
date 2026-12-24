@@ -367,6 +367,10 @@ pub(super) fn win32() -> Capabilities {
         in_window_alerts: true,
         // W6-F: the drawn table.
         tables: true,
+        // W6-J: the drawn cell grid, and announcements as UI Automation
+        // notifications.
+        cell_grid: true,
+        announcements: true,
         ..Capabilities::default()
     }
 }
