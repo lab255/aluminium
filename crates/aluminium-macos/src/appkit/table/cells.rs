@@ -118,6 +118,8 @@ impl Paint {
 pub(in super::super) struct CellLayout {
     pub(super) cell: Option<TableCell>,
     pub(super) align: TextAlign,
+    /// The inset after the text (`None`: the paint's).
+    pub(super) trailing: Option<f64>,
     pub(super) paint: Option<Rc<Paint>>,
     /// The title is drawn in the detail's colour (`CellTone::Secondary`).
     pub(super) secondary: bool,
@@ -161,7 +163,7 @@ impl AluCellView {
         cell: Option<&TableCell>,
         row: Option<aluminium_core::protocol::RowId>,
         index: u32,
-        align: TextAlign,
+        (align, trailing): (TextAlign, Option<f64>),
         paint: &Rc<Paint>,
     ) {
         let ivars = self.ivars();
@@ -204,6 +206,7 @@ impl AluCellView {
                 cell.is_some_and(|c| c.tone == aluminium_core::protocol::CellTone::Secondary);
             layout.cell = cell.cloned();
             layout.align = align;
+            layout.trailing = trailing;
             layout.paint = Some(paint.clone());
         }
         tint_icon(self);
@@ -237,7 +240,7 @@ impl AluCellView {
             return;
         }
         let mut left = paint.lead;
-        let mut right = w - paint.pad;
+        let mut right = w - layout.trailing.unwrap_or(paint.pad);
         if let Some(hosted) = cell.hosted {
             if hosted.width > 0.0 {
                 right -= f64::from(hosted.width) + paint.gap;

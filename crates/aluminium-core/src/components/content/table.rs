@@ -479,7 +479,8 @@ pub struct TableColumn<T: 'static> {
     sort_by: Option<Compare<T>>,
     sortable: bool,
     resizable: bool,
-    align: TextAlign,
+    /// `None`: leading, or trailing once the column's cells are numbers.
+    align: Option<TextAlign>,
 }
 
 impl<T: 'static> TableColumn<T> {
@@ -498,7 +499,7 @@ impl<T: 'static> TableColumn<T> {
             sort_by: None,
             sortable: true,
             resizable: true,
-            align: TextAlign::Start,
+            align: None,
         }
     }
 
@@ -526,10 +527,11 @@ impl<T: 'static> TableColumn<T> {
         self
     }
 
-    /// Align the column's text (leading by default; a number column's
-    /// cells are trailing).
+    /// Align the column's text and its header title. By default a column
+    /// is leading, and trailing when its cells are numbers
+    /// ([`Cell::number`]), as Activity Monitor's are.
     pub fn align(mut self, align: TextAlign) -> Self {
-        self.align = align;
+        self.align = Some(align);
         self
     }
 }
@@ -2101,7 +2103,8 @@ pub struct TableColumnProps {
     pub width: TableColumnWidth,
     pub resizable: bool,
     pub sortable: bool,
-    pub align: TextAlign,
+    /// `None`: leading, or trailing when the column's cells are numbers.
+    pub align: Option<TextAlign>,
 }
 
 impl TableColumnProps {
@@ -2112,7 +2115,7 @@ impl TableColumnProps {
             width: TableColumnWidth::default(),
             resizable: true,
             sortable: false,
-            align: TextAlign::Start,
+            align: None,
         }
     }
 }
@@ -2450,8 +2453,10 @@ impl<K: Eq + Hash + Clone + 'static> Table<TableItem<K>, K> {
                     }
                 })
                 .width(c.width)
-                .resizable(c.resizable)
-                .align(c.align);
+                .resizable(c.resizable);
+            if let Some(align) = c.align {
+                column = column.align(align);
+            }
             if !c.sortable {
                 column = column.unsortable();
             }
@@ -2600,6 +2605,16 @@ fn native_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>) 
         .collect();
     let fit = signal(vec![0.0f32; columns.len()]);
     let grown: Rc<RefCell<Vec<f32>>> = Rc::new(RefCell::new(vec![0.0; columns.len()]));
+    // A column with no alignment of its own is trailing once a built row
+    // has a number in it (`seen`, then `numbers` for the model).
+    let unaligned: Vec<usize> = columns
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.align.is_none())
+        .map(|(i, _)| i)
+        .collect();
+    let numbers = signal(vec![false; columns.len()]);
+    let seen: Rc<RefCell<Vec<bool>>> = Rc::new(RefCell::new(vec![false; columns.len()]));
     // A cell's width: the wider of its text and its detail.
     let measure_cell: Rc<dyn Fn(&Cell) -> f32> = {
         let measurer = crate::runtime::current_measurer();
@@ -2622,7 +2637,12 @@ fn native_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>) 
     };
     let after_rows: Rc<dyn Fn()> = {
         let grown = grown.clone();
+        let seen = seen.clone();
         Rc::new(move || {
+            let s = seen.borrow().clone();
+            if untrack(|| numbers.with(|n| *n != s)) {
+                numbers.set(s);
+            }
             let g = grown.borrow().clone();
             let wider = untrack(|| fit.with(|f| g.iter().zip(f).any(|(a, b)| a > b)));
             if wider {
@@ -2652,7 +2672,7 @@ fn native_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>) 
             let mut spec = column_spec(column_id(i), &c.title, width);
             spec.min = min;
             spec.max = max;
-            spec.align = c.align;
+            spec.align = c.align.unwrap_or(TextAlign::Start);
             spec.resizable = c.resizable;
             spec.sortable = sortable[i];
             spec
@@ -2666,6 +2686,13 @@ fn native_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>) 
             let order = sort.get();
             let m = metrics();
             let mut specs = specs.clone();
+            numbers.with(|n| {
+                for (spec, number) in specs.iter_mut().zip(n) {
+                    if *number {
+                        spec.align = TextAlign::End;
+                    }
+                }
+            });
             fit.with(|f| {
                 for (spec, w) in specs.iter_mut().zip(f) {
                     spec.width = spec.width.max(*w);
@@ -2714,8 +2741,16 @@ fn native_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>) 
         let fits = fits.clone();
         let grown = grown.clone();
         let measure_cell = measure_cell.clone();
+        let unaligned = unaligned.clone();
+        let seen = seen.clone();
         Rc::new(move |item: &T, m: &RowMetrics| {
             let cells: Vec<Cell> = cell_fns.iter().map(|f| f(item)).collect();
+            if unaligned.iter().any(|&i| cells[i].props.digits) {
+                let mut seen = seen.borrow_mut();
+                for &i in &unaligned {
+                    seen[i] |= cells[i].props.digits;
+                }
+            }
             if !fits.is_empty() {
                 let mut grown = grown.borrow_mut();
                 for &i in &fits {
@@ -3056,6 +3091,28 @@ fn fallback_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>
             s.with(|rows| in_order(rows, sort_mode, sort, &compares, &to_row))
         }),
     };
+    // A column with no alignment of its own is trailing when its cells are
+    // numbers: its cells (each by its own) and its header title (once a
+    // row has one). The first column is the rows' title, always leading.
+    let aligns: Vec<Option<TextAlign>> = columns.iter().map(|c| c.align).collect();
+    let numbers = signal(vec![false; columns.len()]);
+    let read: Rc<dyn Fn() -> Vec<FallbackRow<K>>> = {
+        let aligns = aligns.clone();
+        Rc::new(move || {
+            let rows = read();
+            let mut seen = vec![false; aligns.len()];
+            for r in &rows {
+                for (i, props, _) in &r.cells {
+                    seen[*i] |= *i > 0 && aligns[*i].is_none() && props.digits;
+                }
+            }
+            if untrack(|| numbers.with(|n| *n != seen)) {
+                numbers.set(seen);
+            }
+            rows
+        })
+    };
+    let cell_aligns = aligns.clone();
     let all_widths: Vec<f32> = widths.iter().map(|w| w.1).collect();
     let row = move |r: &FallbackRow<K>| {
         let mut row = super::list::ListRow {
@@ -3070,7 +3127,16 @@ fn fallback_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>
                     None => crate::view::Text::new(props.text.clone()).into(),
                 };
                 let width = all_widths.get(*i).copied().unwrap_or_default();
-                accessory = accessory.child(crate::view::Column::new().width(width).child(view));
+                let align = match cell_aligns.get(*i).copied().flatten() {
+                    Some(align) => align,
+                    None if props.digits && *i > 0 => TextAlign::End,
+                    None => TextAlign::Start,
+                };
+                let mut cell = crate::view::Column::new().width(width);
+                if let Some(align) = cross_align(align) {
+                    cell = cell.align(align);
+                }
+                accessory = accessory.child(cell.child(view));
             }
             row = row.accessory(accessory);
         }
@@ -3105,47 +3171,96 @@ fn fallback_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>
     }
     let mut column = crate::view::Column::new().grow().min_height(0.0);
     if header {
-        let mut bar = crate::view::Row::new();
-        for (i, c) in columns.iter().enumerate() {
-            let title = c.title.clone();
-            let width = widths[i].1;
-            if sortable[i] {
-                let id = c.id.clone();
-                let said = (strings.clone(), title.clone());
-                let button = crate::view::Button::new(title).on_click(move || {
-                    let next = match untrack(|| sort.get()) {
-                        Some(o) if o.column == id && o.direction == SortDirection::Ascending => {
-                            SortOrder::descending(id.clone())
-                        }
-                        _ => SortOrder::ascending(id.clone()),
-                    };
-                    let message = said.0.sorted(&said.1, next.direction);
-                    sort.set(Some(next));
-                    crate::view::chrome::announce(message);
+        let titles: Vec<(String, String)> = columns
+            .iter()
+            .map(|c| (c.id.clone(), c.title.clone()))
+            .collect();
+        let bar = move || {
+            let mut bar = crate::view::Row::new();
+            for (i, (id, title)) in titles.iter().enumerate() {
+                let align = aligns[i].unwrap_or(if numbers.with(|n| n[i]) {
+                    TextAlign::End
+                } else {
+                    TextAlign::Start
                 });
-                let id = c.id.clone();
-                let mark = crate::view::Text::dynamic(move || match sort.get() {
-                    Some(o) if o.column == id => match o.direction {
-                        SortDirection::Descending => "▼".to_string(),
-                        _ => "▲".to_string(),
-                    },
-                    _ => String::new(),
-                });
-                bar = bar.child(
-                    crate::view::Row::new()
-                        .width(width)
-                        .child(button)
-                        .child(mark),
-                );
-            } else {
-                bar = bar.child(crate::view::Column::new().width(width).child(
-                    crate::view::Text::new(title).color(crate::theme::ColorToken::SecondaryLabel),
+                bar = bar.child(header_title(
+                    id.clone(),
+                    title.clone(),
+                    widths[i].1,
+                    sortable[i].then(|| (sort, strings.clone())),
+                    align,
                 ));
             }
-        }
-        column = column.child(bar);
+            View::from(bar)
+        };
+        column = column.child(crate::view::Dyn::new(bar));
     }
     column.child(list).into()
+}
+
+/// A composed table's header title: a sort button and its mark when the
+/// column sorts, plain text otherwise; `align` places it in its `width`.
+fn header_title(
+    id: String,
+    title: String,
+    width: f32,
+    sorts: Option<(Signal<Option<SortOrder>>, TableStrings)>,
+    align: TextAlign,
+) -> View {
+    let Some((sort, strings)) = sorts else {
+        let mut cell = crate::view::Column::new().width(width);
+        if let Some(align) = cross_align(align) {
+            cell = cell.align(align);
+        }
+        return cell
+            .child(crate::view::Text::new(title).color(crate::theme::ColorToken::SecondaryLabel))
+            .into();
+    };
+    let said = (strings, title.clone());
+    let clicked = id.clone();
+    let button = crate::view::Button::new(title).on_click(move || {
+        let id = &clicked;
+        let next = match untrack(|| sort.get()) {
+            Some(o) if o.column == *id && o.direction == SortDirection::Ascending => {
+                SortOrder::descending(id.clone())
+            }
+            _ => SortOrder::ascending(id.clone()),
+        };
+        let message = said.0.sorted(&said.1, next.direction);
+        sort.set(Some(next));
+        crate::view::chrome::announce(message);
+    });
+    let mark = crate::view::Text::dynamic(move || match sort.get() {
+        Some(o) if o.column == id => match o.direction {
+            SortDirection::Descending => "▼".to_string(),
+            _ => "▲".to_string(),
+        },
+        _ => String::new(),
+    });
+    let mut row = crate::view::Row::new().width(width);
+    if let Some(justify) = main_justify(align) {
+        row = row.justify(justify);
+    }
+    row.child(button).child(mark).into()
+}
+
+/// A column's text alignment as its cross-axis alignment (`None`: the
+/// default, leading).
+fn cross_align(align: TextAlign) -> Option<crate::style::Align> {
+    match align {
+        TextAlign::Start => None,
+        TextAlign::Center => Some(crate::style::Align::Center),
+        TextAlign::End => Some(crate::style::Align::End),
+    }
+}
+
+/// A row's text alignment as its main-axis distribution.
+fn main_justify(align: TextAlign) -> Option<crate::style::Justify> {
+    match align {
+        TextAlign::Start => None,
+        TextAlign::Center => Some(crate::style::Justify::Center),
+        TextAlign::End => Some(crate::style::Justify::End),
+    }
 }
 
 /// The indexes of `items` in `order` by its column's comparator, stable;
@@ -3390,11 +3505,12 @@ pub(crate) static TABLE: CompositeSpec =
             if let Some(width) = column.number("width").filter(|w| *w > 0.0) {
                 col = col.width(TableColumnWidth::Fixed(Length::Points(width as f32)));
             }
-            col = col.align(match column.text("align").as_deref() {
-                Some("Center") => TextAlign::Center,
-                Some("End") => TextAlign::End,
-                _ => TextAlign::Start,
-            });
+            match column.text("align").as_deref() {
+                Some("Center") => col = col.align(TextAlign::Center),
+                Some("End") => col = col.align(TextAlign::End),
+                Some("Start") => col = col.align(TextAlign::Start),
+                _ => {}
+            }
             if column.flag("sortable") == Some(false) {
                 col = col.unsortable();
             } else {

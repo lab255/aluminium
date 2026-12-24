@@ -130,6 +130,9 @@ pub(super) struct Inner {
     pub(super) work_began: Option<Instant>,
     /// The table's frame size.
     pub(super) size: (f64, f64),
+    /// Each column's inset after its cells' text (`None`: the paint's):
+    /// a trailing column's text ends where its header title does.
+    pub(super) trailing: Vec<Option<f64>>,
 }
 
 impl Inner {
@@ -746,7 +749,72 @@ fn sync_columns(view: &AluTableView, model: &TableModel) {
     if model.sort.is_none() {
         view.setHighlightedTableColumn(None);
     }
+    let trailing = trailing_insets(view, model);
+    if let Ok(mut inner) = view.ivars().inner.try_borrow_mut() {
+        inner.trailing = trailing;
+    }
+    place_cells(view);
     view.ivars().syncing.set(was);
+}
+
+/// Put the cell views in view at their columns. AppKit leaves the cells it
+/// made before a column's width changed where they were (on mount, the
+/// cells made at a new column's default width stayed 100 points wide
+/// under 88-point titles).
+fn place_cells(view: &AluTableView) {
+    let visible = view.rowsInRect(view.visibleRect());
+    let columns = view.numberOfColumns();
+    for row in visible.location..visible.location + visible.length {
+        let row = row as NSInteger;
+        let Some(row_view) = view.rowViewAtRow_makeIfNecessary(row, false) else {
+            continue;
+        };
+        for c in 0..columns {
+            let Some(cell) = view.viewAtColumn_row_makeIfNecessary(c, row, false) else {
+                continue;
+            };
+            let frame =
+                row_view.convertRect_fromView(view.frameOfCellAtColumn_row(c, row), Some(view));
+            if cell.frame() != frame {
+                cell.setFrame(frame);
+            }
+        }
+    }
+}
+
+/// The gap AppKit leaves between a trailing header title and the sort
+/// mark after it, less the label's own inset (measured in the pixels
+/// drawn, macOS 26).
+const SORT_MARK_GAP: f64 = 6.0;
+
+/// Each column's inset after its cells' text under a header: a trailing
+/// (number) column's text ends where AppKit draws its title, as in
+/// Activity Monitor. The label and the header cell inset their text
+/// alike, so that is the cell's edge, or before the sort mark in the
+/// sorted column. Other columns keep the paint's inset.
+fn trailing_insets(view: &AluTableView, model: &TableModel) -> Vec<Option<f64>> {
+    let header = view.headerView().filter(|_| model.header);
+    let columns: Vec<Retained<NSTableColumn>> = view.tableColumns().to_vec();
+    model
+        .columns
+        .iter()
+        .enumerate()
+        .map(|(i, spec)| {
+            let header = header.as_ref()?;
+            if spec.align != aluminium_core::protocol::TextAlign::End {
+                return None;
+            }
+            let column = columns.get(i)?;
+            if view.indicatorImageInTableColumn(column).is_none() {
+                return Some(0.0);
+            }
+            let bounds = header.headerRectOfColumn(i as NSInteger);
+            let mark = column.headerCell().sortIndicatorRectForBounds(bounds);
+            let cell = view.frameOfCellAtColumn_row(i as NSInteger, 0);
+            let edge = cell.origin.x + cell.size.width;
+            Some((edge - mark.origin.x + SORT_MARK_GAP).max(0.0))
+        })
+        .collect()
 }
 
 /// Configure the row views in view (all of them, or the rows in `only`)
@@ -817,10 +885,11 @@ fn configure_cell(
     index: u32,
     paint: &Rc<cells::Paint>,
 ) {
-    let (content, id, align) = {
+    let (content, id, align, trailing) = {
         let Ok(inner) = view.ivars().inner.try_borrow() else {
             return;
         };
+        let trailing = inner.trailing.get(column).copied().flatten();
         let row = inner.state.row(index);
         let align = inner
             .state
@@ -833,9 +902,10 @@ fn configure_cell(
             row.and_then(|r| r.cells.get(column).cloned()),
             row.map(|r| r.id),
             align,
+            trailing,
         )
     };
-    cell.configure(content.as_ref(), id, index, align, paint);
+    cell.configure(content.as_ref(), id, index, (align, trailing), paint);
 }
 
 /// Make the native selection the model's.

@@ -5,11 +5,13 @@
 
 use std::time::{Duration, Instant};
 
-use aluminium_core::components::content::{BuildRows, Cell, List, ListRow, Table, TableColumn};
+use aluminium_core::components::content::{
+    BuildRows, Cell, List, ListRow, SortOrder, Table, TableColumn, TableColumnWidth,
+};
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::{Key, Modifiers, RowRange, WidgetId, WidgetKind, WindowId};
-use aluminium_core::theme::{TextRole, ThemePlace};
+use aluminium_core::theme::{Length, TextRole, ThemePlace};
 use aluminium_macos::MacosTestDriver;
 use objc2::msg_send;
 use objc2::rc::Retained;
@@ -233,10 +235,29 @@ fn a_table_mounts_and_scrolls_at_every_size() {
         let notches_cpu = thread_cpu() - cpu;
         assert_frames_whole(&mut driver, id);
         let notches = renders(driver.frame_times().unwrap());
+        // The app's jump (`RowsHandle::scroll_to`, the gallery's "Go to
+        // Row"): the core's `ScrollToRow`, to a quarter of the way.
+        let quarter = count / 4;
+        let (wall, cpu) = (Instant::now(), thread_cpu());
+        driver.apply(vec![aluminium_core::protocol::Mutation::ScrollToRow {
+            id,
+            index: quarter,
+            align: aluminium_core::protocol::RowAlign::Start,
+        }]);
+        assert!(driver.pump_until(Duration::from_secs(10), |d| {
+            d.table_rows_in_view(id)
+                .is_ok_and(|r| r.first() == Some(&quarter))
+                && d.table_rows(id)
+                    .is_ok_and(|r| r.iter().any(|row| row.index == quarter))
+        }));
+        let (to_row_wall, to_row_cpu) = (wall.elapsed(), thread_cpu() - cpu);
+        driver.pump(SETTLE);
+        assert_frames_whole(&mut driver, id);
         println!(
             "table timing: {count} rows: mount {:.1} ms wall, {:.1} ms CPU; \
              jump to row {} {:.1} ms wall, {:.1} ms CPU ({} frames, render max {:.2} ms); \
-             30 notches: {:.1} ms CPU, {} frames, render median {:.2} ms, max {:.2} ms",
+             30 notches: {:.1} ms CPU, {} frames, render median {:.2} ms, max {:.2} ms; \
+             scroll_to row {quarter}: {:.1} ms wall, {:.1} ms CPU",
             ms(mount_wall),
             ms(mount_cpu),
             count / 2,
@@ -248,6 +269,8 @@ fn a_table_mounts_and_scrolls_at_every_size() {
             notches.len(),
             ms(notches.get(notches.len() / 2).copied().unwrap_or_default()),
             ms(notches.last().copied().unwrap_or_default()),
+            ms(to_row_wall),
+            ms(to_row_cpu),
         );
         assert!(
             notches.len() >= 15,
@@ -669,61 +692,125 @@ fn a_lists_one_column_spans_the_list() {
 /// Read from the pixels drawn: the first ink in each column, in the header
 /// and in the first row.
 fn cell_text_lines_up_under_the_header_titles() {
-    // AppKit's style, and a design kit's drawn look (`gallery.tables-kit`
-    // had its text 8 points right of the titles too).
+    // The gallery's processes (`gallery.tables`): a text column, then
+    // number columns 88 points wide, sorted by one. In AppKit's style and
+    // a design kit's drawn look (`gallery.tables-kit`). Text lines up at
+    // its title's leading edge, a number at its title's trailing edge.
     for kit in [false, true] {
+        // Shown in a window already up, at a fixed height, as the gallery
+        // shows its tables page: AppKit makes the first cells before the
+        // columns have their widths.
         let app = App::new().window(
-            Window::new("Machines", move || {
-                let table = || {
+            Window::new("Processes", move || {
+                let shown = signal(false);
+                SHOWN.with(|slot| slot.set(Some(shown)));
+                let number = |id: &str, title: &str, f: fn(u32) -> String| {
+                    TableColumn::new(id, title, move |i: &u32| Cell::number(f(*i)))
+                        .width(TableColumnWidth::Fixed(Length::Points(88.0)))
+                        .sort_by(|a: &u32, b: &u32| a.cmp(b))
+                };
+                let table = move || {
                     Table::new(|| (0..50u32).collect(), |i: &u32| *i)
-                        .label("Machines")
-                        .column(TableColumn::new("name", "Name", |i: &u32| {
-                            Cell::text(format!("Machine {i}"))
+                        .label("Processes")
+                        .column(
+                            TableColumn::new("name", "Name", |i: &u32| {
+                                Cell::text(format!("Notes Helper {i}"))
+                            })
+                            .sort_by(|a: &u32, b: &u32| a.cmp(b)),
+                        )
+                        .column(number("pid", "PID", |i| (i * 1000 + 127).to_string()))
+                        .column(number("cpu", "% CPU", |i| format!("{}.9", 99 - i % 90)))
+                        .column(number("memory", "Memory", |i| {
+                            format!("{} MB", 837 + i * 1432)
                         }))
-                        .column(TableColumn::new("cpu", "CPU", |i: &u32| {
-                            Cell::number(format!("{}%", i % 100))
-                        }))
+                        .sort(signal(Some(SortOrder::descending("cpu"))))
                         .into()
                 };
-                if kit {
-                    aluminium_core::theme::ThemeScope::new_with(
-                        aluminium_core::theme::DesignKit::aluminium().build(),
-                        table,
-                    )
-                    .into()
-                } else {
-                    table()
-                }
+                let table = move || -> View {
+                    if kit {
+                        aluminium_core::theme::ThemeScope::new_with(
+                            aluminium_core::theme::DesignKit::aluminium().build(),
+                            table,
+                        )
+                        .into()
+                    } else {
+                        table()
+                    }
+                };
+                aluminium_core::view::show(
+                    move || shown.get(),
+                    move || {
+                        Column::new()
+                            .height(320.0)
+                            .min_height(320.0)
+                            .child(table())
+                            .into()
+                    },
+                )
             })
-            .size(420.0, 400.0),
+            .size(640.0, 400.0),
         );
         let mut d = driver(app);
-        let id = table_of(&d);
         d.pump(SETTLE);
-        let table = table_view(&d, id);
-        let scroll = table.enclosingScrollView().unwrap();
-        assert!(scroll.isFlipped(), "bands are measured from the top");
-        let header_h = table.headerView().expect("a header").frame().size.height;
-        let ink = Ink::of(&scroll);
-        let row = scroll.convertRect_fromView(table.rectOfRow(0), Some(&table));
-        for column in 0..table.numberOfColumns() {
-            let rect = scroll.convertRect_fromView(table.rectOfColumn(column), Some(&table));
-            // Inside the column, clear of the separators at its edges.
-            let xs = (rect.origin.x + 2.0, rect.origin.x + rect.size.width - 2.0);
-            let title = ink
-                .first(xs, (2.0, header_h - 2.0))
-                .expect("a header title");
-            let text = ink
-                .first(
-                    xs,
-                    (row.origin.y + 2.0, row.origin.y + row.size.height - 2.0),
-                )
-                .expect("cell text");
-            assert!(
-                (text - title).abs() <= 1.0,
-                "kit {kit}, column {column}: text at {text}, title at {title}"
-            );
+        SHOWN
+            .with(std::cell::Cell::get)
+            .expect("the window was built")
+            .set(true);
+        let batch = d.core().flush();
+        d.apply(batch);
+        d.pump(SETTLE);
+        let id = table_of(&d);
+        assert_text_under_titles(&d, id, &format!("kit {kit}"));
+        // Narrower and wider: the name column takes what is left, and the
+        // rows' cells move with the titles (`gallery.tables` had them 12
+        // points per column right of the titles).
+        for width in [560.0, 720.0] {
+            d.resize_window(W, width, 400.0).expect("resize");
+            d.pump(SETTLE);
+            assert_text_under_titles(&d, id, &format!("kit {kit}, {width} wide"));
         }
+    }
+}
+
+thread_local! {
+    static SHOWN: std::cell::Cell<Option<Signal<bool>>> = const { std::cell::Cell::new(None) };
+}
+
+/// Every column's cell text in row 0 lines up with its header title: at
+/// the title's leading edge in the first (text) column, at its trailing
+/// edge in the others (numbers).
+fn assert_text_under_titles(d: &MacosTestDriver, id: WidgetId, case: &str) {
+    let table = table_view(d, id);
+    let scroll = table.enclosingScrollView().unwrap();
+    assert!(scroll.isFlipped(), "bands are measured from the top");
+    let header = table.headerView().expect("a header");
+    let header_h = header.frame().size.height;
+    let ink = Ink::of(&scroll);
+    let row = scroll.convertRect_fromView(table.rectOfRow(0), Some(&table));
+    let rows = (row.origin.y + 2.0, row.origin.y + row.size.height - 2.0);
+    for (column, native) in table.tableColumns().iter().enumerate() {
+        let rect = scroll.convertRect_fromView(table.rectOfColumn(column as isize), Some(&table));
+        // Inside the column, clear of the separators at its edges and of a
+        // sort mark.
+        let mut xs = (rect.origin.x + 2.0, rect.origin.x + rect.size.width - 2.0);
+        if table.indicatorImageInTableColumn(&native).is_some() {
+            let bounds = header.headerRectOfColumn(column as isize);
+            let mark = native.headerCell().sortIndicatorRectForBounds(bounds);
+            let mark = scroll.convertRect_fromView(mark, Some(&header));
+            xs.1 = xs.1.min(mark.origin.x - 1.0);
+        }
+        let trailing = column > 0;
+        let (title, text) = if trailing {
+            (ink.last(xs, (2.0, header_h - 2.0)), ink.last(xs, rows))
+        } else {
+            (ink.first(xs, (2.0, header_h - 2.0)), ink.first(xs, rows))
+        };
+        let (title, text) = (title.expect("a header title"), text.expect("cell text"));
+        assert!(
+            (text - title).abs() <= 1.0,
+            "{case}, column {column} ({}): text at {text}, title at {title}",
+            if trailing { "trailing" } else { "leading" }
+        );
     }
 }
 
@@ -750,16 +837,34 @@ impl Ink {
         self.first_below(xs, ys, 0.5)
     }
 
+    /// The last column of `xs` with a dark pixel in the band `ys`.
+    fn last(&self, xs: (f64, f64), ys: (f64, f64)) -> Option<f64> {
+        let px = |v: f64| (v * self.scale).round() as isize;
+        for x in (px(xs.0)..px(xs.1)).rev() {
+            for y in px(ys.0)..px(ys.1) {
+                if self.brightness(x, y)? < 0.5 {
+                    return Some((x + 1) as f64 / self.scale);
+                }
+            }
+        }
+        None
+    }
+
+    /// A pixel's brightness over white (a transparent pixel is no ink).
+    fn brightness(&self, x: isize, y: isize) -> Option<f64> {
+        let colour = self.rep.colorAtX_y(x, y)?;
+        let colour = colour.colorUsingColorSpace(&objc2_app_kit::NSColorSpace::sRGBColorSpace())?;
+        let alpha = colour.alphaComponent();
+        Some(colour.brightnessComponent() * alpha + (1.0 - alpha))
+    }
+
     /// The first column of `xs` with a pixel darker than `brightness` in
     /// the band `ys`.
     fn first_below(&self, xs: (f64, f64), ys: (f64, f64), brightness: f64) -> Option<f64> {
         let px = |v: f64| (v * self.scale).round() as isize;
         for x in px(xs.0)..px(xs.1) {
             for y in px(ys.0)..px(ys.1) {
-                let colour = self.rep.colorAtX_y(x, y)?;
-                let colour =
-                    colour.colorUsingColorSpace(&objc2_app_kit::NSColorSpace::sRGBColorSpace())?;
-                if colour.brightnessComponent() < brightness {
+                if self.brightness(x, y)? < brightness {
                     return Some(x as f64 / self.scale);
                 }
             }

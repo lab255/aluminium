@@ -182,9 +182,11 @@ fn top_slack(shared: &Shared, id: WidgetId) -> Result<f64, String> {
 /// How long the driver lets a click or a scroll settle.
 const SETTLE: std::time::Duration = std::time::Duration::from_millis(250);
 
-/// The most a single wheel event scrolls, points: a fling across a million
-/// rows takes a few dozen events.
-const MOST_PER_EVENT: f64 = 1_000_000.0;
+/// The most a single wheel event scrolls, points: within the event's
+/// 32-bit delta, so a jump across a million rows (28 million points) is one
+/// event, as Win32's driver sends one (a cap of a million points made it 14
+/// events and 14 frames, which the timing counted as the table's).
+const MOST_PER_EVENT: f64 = 1_000_000_000.0;
 
 impl super::super::driver::MacosTestDriver {
     /// How many placeholders table `id` showed in its viewport since it
