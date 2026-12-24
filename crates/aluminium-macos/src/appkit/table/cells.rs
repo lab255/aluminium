@@ -13,11 +13,13 @@ use aluminium_core::theme::{Space, TextRole, ThemeSnapshot};
 use aluminium_core::Figures;
 
 use objc2::rc::Retained;
-use objc2::{DefinedClass, MainThreadMarker};
+use objc2::runtime::AnyObject;
+use objc2::{msg_send, DefinedClass, MainThreadMarker};
 use objc2_app_kit::{
-    NSAccessibility, NSColor, NSFont, NSLineBreakMode, NSTextAlignment, NSTextField,
+    NSAccessibility, NSAppearanceCustomization, NSColor, NSColorSpace, NSFont, NSLineBreakMode,
+    NSTextAlignment, NSTextField,
 };
-use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{ns_string, NSPoint, NSRect, NSSize, NSString};
 
 use super::view::AluCellView;
 
@@ -122,7 +124,7 @@ pub(in super::super) struct CellLayout {
     pub(super) icon_tint: Option<Retained<NSColor>>,
     /// The symbol shown and the colour it was drawn in, so a recolour that
     /// changes nothing draws nothing.
-    drawn_icon: Option<(String, usize)>,
+    drawn_icon: Option<IconKey>,
 }
 
 /// A label for a cell: AppKit's, as the composed list's `Label`s are.
@@ -275,10 +277,22 @@ impl AluCellView {
     }
 }
 
-/// Draw the cell's icon in its tint, if either changed.
+/// What an icon was drawn for: the symbol, the tint, the appearance and
+/// the backing scale.
+type IconKey = (String, usize, usize, u64);
+
+/// Draw the cell's icon in its tint, if either changed: as a composed
+/// row's `Image` draws it (`image.rs`), so the two lists look the same
+/// (`lists-pair`). The symbol is rendered at the point size that fills the
+/// row's icon box, in the tint resolved under the cell's appearance, at
+/// the window's backing scale, and the layer shows it centred and
+/// unscaled.
 pub(super) fn tint_icon(view: &AluCellView) {
     let ivars = view.ivars();
     let mut layout = ivars.layout.borrow_mut();
+    let Some(layer) = super::super::image::backing_layer(&ivars.icon) else {
+        return;
+    };
     let name = match layout.cell.as_ref().and_then(|c| c.icon.as_ref()) {
         Some(TableIcon::Icon(icon)) => super::super::icons::sf_symbol(*icon).map(str::to_string),
         Some(TableIcon::Symbol(name)) => Some(name.clone()),
@@ -286,16 +300,52 @@ pub(super) fn tint_icon(view: &AluCellView) {
     };
     let Some(name) = name else {
         layout.drawn_icon = None;
-        ivars.icon.setImage(None);
+        // SAFETY: `contents` accepts nil.
+        let _: () = unsafe { msg_send![&*layer, setContents: Option::<&AnyObject>::None] };
         return;
     };
     let tint = layout.icon_tint.clone().unwrap_or_else(NSColor::labelColor);
-    let key = (name.clone(), Retained::as_ptr(&tint) as usize);
+    let scale = view.window().map_or(2.0, |w| w.backingScaleFactor());
+    // The tint is resolved under the cell's appearance: a system colour is
+    // the same object in light and dark.
+    let appearance = Retained::as_ptr(&view.effectiveAppearance()) as usize;
+    let key = (
+        name.clone(),
+        Retained::as_ptr(&tint) as usize,
+        appearance,
+        scale.to_bits(),
+    );
     if layout.drawn_icon.as_ref() == Some(&key) {
         return;
     }
-    let size = layout.paint.as_ref().map_or(16.0, |p| p.icon.round());
-    let image = super::super::image::fitted_symbol(&name, NSSize::new(size, size), &tint);
-    ivars.icon.setImage(image.as_deref());
+    let size = layout
+        .paint
+        .as_ref()
+        .map_or(16.0, |p| p.icon.round())
+        .min(super::super::icons::ROW_ICON_BOX);
+    let image = super::super::color::with_appearance_of(view, || {
+        let color = tint
+            .colorUsingColorSpace(&NSColorSpace::sRGBColorSpace())
+            .unwrap_or_else(|| tint.clone());
+        super::super::image::fitted_symbol(&name, NSSize::new(size, size), &color)
+    });
+    match image {
+        Some(image) => {
+            let contents_scale = image.recommendedLayerContentsScale(scale);
+            let contents = image.layerContentsForContentsScale(contents_scale);
+            // SAFETY: `contentsGravity` is a copied NSString property,
+            // `contentsScale` a CGFloat, and `contents` takes the object
+            // `layerContentsForContentsScale:` returns.
+            unsafe {
+                let _: () = msg_send![&*layer, setContentsGravity: ns_string!("center")];
+                let _: () = msg_send![&*layer, setContentsScale: contents_scale];
+                let _: () = msg_send![&*layer, setContents: &*contents];
+            }
+        }
+        None => {
+            // SAFETY: `contents` accepts nil.
+            let _: () = unsafe { msg_send![&*layer, setContents: Option::<&AnyObject>::None] };
+        }
+    }
     layout.drawn_icon = Some(key);
 }

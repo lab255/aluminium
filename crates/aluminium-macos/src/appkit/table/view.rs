@@ -23,9 +23,9 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSBackgroundStyle, NSBezierPath, NSClipView, NSColor, NSControlTextEditingDelegate, NSEvent,
-    NSImageView, NSResponder, NSScrollView, NSTableCellView, NSTableColumn, NSTableRowView,
-    NSTableView, NSTableViewDataSource, NSTableViewDelegate, NSTextField, NSTrackingArea,
-    NSTrackingAreaOptions, NSView,
+    NSResponder, NSScrollView, NSTableCellView, NSTableColumn, NSTableRowView, NSTableView,
+    NSTableViewDataSource, NSTableViewDelegate, NSTextField, NSTrackingArea, NSTrackingAreaOptions,
+    NSView,
 };
 use objc2_foundation::{
     NSIndexSet, NSInteger, NSNotification, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
@@ -724,7 +724,9 @@ impl AluRowView {
 // The cell view
 
 pub(in super::super) struct CellViewIvars {
-    pub(super) icon: Retained<NSImageView>,
+    /// The icon: a layer-backed view showing the symbol as its layer's
+    /// contents, as a composed row's `Image` does (`lists-pair`).
+    pub(super) icon: Retained<NSView>,
     pub(super) title: Retained<NSTextField>,
     pub(super) detail: Retained<NSTextField>,
     /// What it shows: the row's id (none for a placeholder) and index.
@@ -757,6 +759,22 @@ define_class!(
             self.place();
         }
 
+        // The icon is rendered at the window's backing scale: again in a
+        // window of another scale.
+        #[unsafe(method(viewDidMoveToWindow))]
+        fn view_did_move_to_window(&self) {
+            // SAFETY: the superclass implementation.
+            let _: () = unsafe { msg_send![super(self), viewDidMoveToWindow] };
+            super::cells::tint_icon(self);
+        }
+
+        #[unsafe(method(viewDidChangeBackingProperties))]
+        fn view_did_change_backing_properties(&self) {
+            // SAFETY: the superclass implementation.
+            let _: () = unsafe { msg_send![super(self), viewDidChangeBackingProperties] };
+            super::cells::tint_icon(self);
+        }
+
         // Without a look, the native selection's inverted text: the title
         // and detail follow the row's background style, as an
         // `NSTableCellView`'s own text field does.
@@ -773,7 +791,8 @@ define_class!(
 
 impl AluCellView {
     pub(super) fn new(mtm: MainThreadMarker) -> Retained<Self> {
-        let icon = NSImageView::new(mtm);
+        let icon = NSView::new(mtm);
+        icon.setWantsLayer(true);
         let title = super::cells::label(mtm);
         let detail = super::cells::label(mtm);
         let this = Self::alloc(mtm).set_ivars(CellViewIvars {
@@ -789,11 +808,8 @@ impl AluCellView {
         view.addSubview(&icon);
         view.addSubview(&title);
         view.addSubview(&detail);
-        // SAFETY: both are subviews of this view, retained by its ivars.
-        unsafe {
-            view.setTextField(Some(&title));
-            view.setImageView(Some(&icon));
-        }
+        // SAFETY: a subview of this view, retained by its ivars.
+        unsafe { view.setTextField(Some(&title)) };
         view
     }
 
