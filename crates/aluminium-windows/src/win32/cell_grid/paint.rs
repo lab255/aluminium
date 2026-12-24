@@ -234,6 +234,8 @@ struct Fonts {
     faces: [HFONT; 4],
     face: [u16; 32],
     weight: u16,
+    /// The em in pixels (positive; GDI is given its negative, a
+    /// character height).
     height: i32,
     advances: HashMap<(usize, char), Option<i32>>,
     /// Smaller sizes for text wider than its cells, by face and height.
@@ -244,15 +246,17 @@ struct Fonts {
 impl Fonts {
     fn new(size: f32, family: FontFamily, dpi: u32) -> Self {
         let (face, weight, installed) = terminal_face(family);
-        let height = crate::logic::font_height_px(size, dpi);
+        // `font_height_px` is GDI's negative character height.
+        let gdi = crate::logic::font_height_px(size, dpi);
+        let height = gdi.abs();
         let bold = weight.max(700);
         Self {
             key: (size.to_bits(), family, dpi),
             faces: [
-                create_font(&face, height, weight, false),
-                create_font(&face, height, bold, false),
-                create_font(&face, height, weight, true),
-                create_font(&face, height, bold, true),
+                create_font(&face, gdi, weight, false),
+                create_font(&face, gdi, bold, false),
+                create_font(&face, gdi, weight, true),
+                create_font(&face, gdi, bold, true),
             ],
             face,
             weight,
@@ -299,7 +303,7 @@ impl Fonts {
         found
     }
 
-    /// Face `face` at `height` pixels.
+    /// Face `face` at an em of `height` pixels.
     fn sized(&mut self, face: usize, height: i32) -> HFONT {
         if height == self.height {
             return self.faces[face];
@@ -311,7 +315,7 @@ impl Fonts {
             } else {
                 weight
             };
-            create_font(&name, height, weight, face >= 2)
+            create_font(&name, -height, weight, face >= 2)
         })
     }
 }

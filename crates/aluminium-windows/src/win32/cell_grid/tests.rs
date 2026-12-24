@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 use aluminium_core::cells::CellWidth;
 use aluminium_core::inspect::{BackendTestDriver, NativeAction, PresentedFrame};
 use aluminium_core::prelude::*;
-use aluminium_core::protocol::{CursorShape, Event, WidgetId, WidgetKind, WindowId};
+use aluminium_core::protocol::{CursorShape, Event, Underline, WidgetId, WidgetKind, WindowId};
 
 use super::super::driver::Win32TestDriver;
 use super::super::tests::{nth, serial, start, SETTLE};
@@ -1798,6 +1798,85 @@ fn blank_cells_keep_the_glyphs_after_them_in_their_columns() {
                 wrong,
                 0,
                 "at {}×, `b` {what} differs in {wrong} pixels from a `b` in column 0",
+                shot.scale()
+            );
+        }
+    }
+}
+
+/// A strike line and an underline are drawn across their cells, inside
+/// their own row, at every scale (the strike line was put a third of the
+/// em *below* the baseline, from GDI's negative font height, where the
+/// next row painted over it).
+#[test]
+fn lines_through_and_under_text_are_drawn_in_their_row_at_every_scale() {
+    let _serial = serial();
+    let mut w = writer(6);
+    w.handle.update(|f| {
+        f.put(1, 0, "strike", CellStyle::new().strikethrough());
+        f.put(3, 0, "under", CellStyle::new().underline(Underline::Single));
+        f.cursor(None);
+    });
+    w.driver.pump(SETTLE);
+    for dpi in DPIS {
+        let shot = Shot::take(&mut w, dpi, "lines");
+        let background = shot.background();
+        // A pixel row of the cell row inked across (nearly) every column
+        // of the text: a line, not the glyphs.
+        let line_in = |row: i64, cells: i64| {
+            (row * shot.ch..(row + 1) * shot.ch).find(|&y| {
+                let inked = (0..cells * shot.cw)
+                    .filter(|&x| distance(shot.pixel(x, y), background) > 0.2)
+                    .count() as i64;
+                inked * 10 >= cells * shot.cw * 9
+            })
+        };
+        let scale = shot.scale();
+        let strike = line_in(1, 6).unwrap_or_else(|| panic!("no strike line at {scale}×"));
+        // Through the text: in the row's upper three quarters, above
+        // where an underline goes.
+        assert!(
+            strike > shot.ch && strike < shot.ch + shot.ch * 3 / 4,
+            "the strike line at y {strike} is through row 1 at {scale}×"
+        );
+        assert!(line_in(3, 5).is_some(), "no underline at {scale}×");
+        // Nothing in the rows around them.
+        for row in [0, 2, 4] {
+            assert!(line_in(row, 6).is_none(), "a line in row {row} at {scale}×");
+        }
+    }
+}
+
+/// A cluster wider than the cells the program gives it is drawn smaller
+/// to fit, at a size that still shows it (it was drawn one pixel tall,
+/// from GDI's negative font height).
+#[test]
+fn a_cluster_too_wide_for_its_cell_is_drawn_smaller_but_seen() {
+    let _serial = serial();
+    let mut w = writer(4);
+    let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}";
+    w.handle.update(|f| {
+        f.put_cluster(1, 1, family, CellWidth::One, CellStyle::new());
+        f.put_cluster(1, 4, "WW", CellWidth::One, CellStyle::new());
+        f.cursor(None);
+    });
+    w.driver.pump(SETTLE);
+    for dpi in DPIS {
+        let shot = Shot::take(&mut w, dpi, "narrow-cluster");
+        for (what, column) in [("the family", 1), ("WW", 4)] {
+            let ink = shot.ink(1, column, column + 1);
+            let inked = ink.iter().filter(|i| **i).count() as i64;
+            assert!(
+                inked * 12 >= shot.cw * shot.ch,
+                "{what} at {}× inks {inked} of {} pixels",
+                shot.scale(),
+                shot.cw * shot.ch
+            );
+            // In its cell: nothing beside it.
+            let beside = shot.ink(1, column + 1, column + 2);
+            assert!(
+                beside.iter().all(|i| !*i),
+                "{what} spills at {}×",
                 shot.scale()
             );
         }
