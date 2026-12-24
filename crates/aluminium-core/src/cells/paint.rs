@@ -4,6 +4,7 @@
 
 use super::options::MinimumContrast;
 use crate::protocol::{CellColor, CellPaint, CellStyle, ColorValue, Rgba};
+use crate::theme::kit::color_space::composite;
 use crate::theme::{ensure_contrast, indexed_color, TerminalColors};
 
 /// What a grid resolves its styles with.
@@ -54,21 +55,28 @@ impl Painter {
     }
 
     /// `style`'s paint.
+    ///
+    /// Wherever a background becomes a foreground (inverse, hidden) or a
+    /// contrast reference (dim, minimum contrast) it is the opaque one
+    /// ([`TerminalColors::opaque_background`], and a translucent cell
+    /// background composited over it), never a translucent token: text in
+    /// a translucent colour would be composited over whatever the backend
+    /// draws it on, not over the cell.
     pub fn paint(&self, style: &CellStyle) -> CellPaint {
         let c = &self.colors;
         let mut fg = self.color(style.foreground).unwrap_or(c.foreground);
         let mut bg = self.color(style.background);
         if style.inverse {
-            let back = bg.unwrap_or(c.background);
+            let back = self.solid(bg);
             bg = Some(fg);
             fg = back;
         }
-        let behind = bg.unwrap_or(c.background).placeholder_rgba();
+        let behind = self.solid(bg).placeholder_rgba();
         if style.dim {
             fg = ColorValue::Rgba(mix(fg.placeholder_rgba(), behind, 0.5));
         }
         if style.hidden {
-            fg = bg.unwrap_or(c.background);
+            fg = self.solid(bg);
         } else if let MinimumContrast::AtLeast(minimum) = self.minimum_contrast {
             fg = ColorValue::Rgba(ensure_contrast(fg.placeholder_rgba(), behind, minimum));
         }
@@ -79,6 +87,22 @@ impl Painter {
         paint.underline = style.underline;
         paint.strikethrough = style.strikethrough;
         paint
+    }
+}
+
+impl Painter {
+    /// What a cell with background `bg` (the grid's when `None`) shows
+    /// behind its text, opaque: the grid's opaque background, or `bg`
+    /// composited over the grid's measured background when translucent.
+    fn solid(&self, bg: Option<ColorValue>) -> ColorValue {
+        let grid = self.colors.opaque_background;
+        match bg {
+            None => grid,
+            Some(ColorValue::Rgba(c)) if c.a < 255 => {
+                ColorValue::Rgba(composite(c, self.colors.measured_background))
+            }
+            Some(other) => other,
+        }
     }
 }
 
