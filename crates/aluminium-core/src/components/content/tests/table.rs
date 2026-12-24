@@ -730,6 +730,83 @@ fn columns_are_flexible_and_resizable_by_default_and_as_set() {
     assert!(model.reorderable_columns);
 }
 
+/// The machines table with its CPU (number) column aligned as `align`
+/// says (`None`: the default).
+fn cpu_aligned(
+    items: Signal<Vec<Vm>>,
+    align: Option<crate::protocol::TextAlign>,
+) -> crate::view::View {
+    let mut cpu = TableColumn::new("cpu", "CPU", |vm: &Vm| Cell::number(vm.cpu.to_string()));
+    if let Some(align) = align {
+        cpu = cpu.align(align);
+    }
+    Table::new(move || items.get(), |vm: &Vm| vm.id)
+        .label("Machines")
+        .column(TableColumn::new("name", "Name", |vm: &Vm| {
+            Cell::text(vm.name.clone())
+        }))
+        .column(cpu)
+        .into()
+}
+
+#[test]
+fn a_number_column_is_trailing_by_default_and_aligned_as_set() {
+    use crate::protocol::TextAlign;
+    // `Cell::number` cells make their column trailing, its header title
+    // too (`WAVE6.md` §9.8 review: as Activity Monitor's are).
+    let (ui, table, _) = mount(3, |t| t);
+    let model = ui.table(table).model.clone().unwrap();
+    assert_eq!(model.columns[0].align, TextAlign::Start, "text leads");
+    assert_eq!(model.columns[1].align, TextAlign::End, "numbers trail");
+    // An alignment of the column's own wins.
+    for align in [TextAlign::Start, TextAlign::Center] {
+        let items = signal(vms(3));
+        let ui = run(macos(), 480.0, 400.0, move || {
+            cpu_aligned(items, Some(align))
+        });
+        let model = ui.table(the_table(&ui)).model.clone().unwrap();
+        assert_eq!(model.columns[1].align, align);
+    }
+}
+
+#[test]
+fn a_composed_number_column_is_trailing_by_default_and_aligned_as_set() {
+    use crate::protocol::TextAlign;
+    let frames = |align: Option<TextAlign>| {
+        let items = signal(vms(3));
+        let ui = without_tables(
+            App::new()
+                .window(Window::new("t", move || cpu_aligned(items, align)))
+                .theme(macos()),
+        );
+        let frame = |text: &str| {
+            let id = ui
+                .widgets
+                .iter()
+                .find(|(_, w)| w.text == text)
+                .map(|(id, _)| *id)
+                .unwrap_or_else(|| panic!("no text {text:?}"));
+            ui.absolute_frame(id)
+        };
+        // The header's title; vm 1's CPU (7) and vm 2's (14).
+        (frame("CPU"), frame("7"), frame("14"))
+    };
+    let right = |f: crate::protocol::Rect| f.x + f.width;
+    let (title, seven, fourteen) = frames(None);
+    assert!(
+        (right(seven) - right(fourteen)).abs() < 0.5,
+        "numbers end alike: {seven:?}, {fourteen:?}"
+    );
+    let (end_title, _, _) = frames(Some(TextAlign::End));
+    assert_eq!(title, end_title, "the title trails as the cells do");
+    let (start_title, seven, fourteen) = frames(Some(TextAlign::Start));
+    assert!(
+        (seven.x - fourteen.x).abs() < 0.5,
+        "set leading, numbers start alike"
+    );
+    assert!(start_title.x < title.x, "a leading title starts first");
+}
+
 #[test]
 fn column_changes_are_forgotten_by_default_and_kept_in_a_layout() {
     let layout = signal(TableLayout::default());
