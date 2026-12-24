@@ -2991,6 +2991,58 @@ has the line number as its `index` and the row's text as its `title`, `y`
 from the clip view's top edge) and `frame_times` (render = the UI-thread
 time taking the patches since the last frame plus drawing it).
 
+**GTK** (W6-H, `linux/cell_grid.rs`). A `GtkOverlay` holding a
+`GtkScrolledWindow` (vertical policy `External`, so it scrolls with the
+wheel, the touchpad and kinetic deceleration but never lays a scroll bar
+beside the content) around one custom `GtkScrollable` view, and an overlay
+`GtkScrollbar` on the same adjustment over the last column. The
+adjustment is as tall as the history; whatever moves it (wheel, kinetic
+touchpad, a drag of the bar, an AT-SPI client setting the bar's value)
+reports `CellScrolled` with the line at the top edge, unless the move was
+the view's own. Rows are drawn at their line's position, so before the
+core answers a scroll the uncovered area shows paint 0, never a wrong
+line. With overlay scrolling off (`gtk-overlay-scrolling`,
+`GTK_OVERLAY_SCROLLING=0`) no column is lost: the bar still overlays.
+Each row is one cached render node, rebuilt when a patch changes it or the
+focus changes its look. Plain glyphs of one font and colour go into one
+`GskTextNode`, each placed on its cell (centred, never the font's
+advances); a run of blank cells widens the glyph before it (GSK drops a
+text node's empty glyphs together with their advance). Box drawing and
+blocks come from `box_glyph` as geometry; a cluster is shaped as one run,
+centred, scaled down to fit and clipped to its cells, and a node's
+transform and clip end with it, so nothing a cluster does moves the glyphs
+after it. The cursor blinks at `gtk-cursor-blink-time` while the grid has
+the focus, is an outline without it, and is steady in captures.
+
+Keys: the window's capture-phase key controller hands a press in a focused
+grid to the grid first. Step 1 is the grid's `GtkIMMulticontext`
+(`filter_keypress`), skipped for Alt under `OptionAsMeta` and in a
+read-only grid: a press it consumed ends there, and its `commit` is the
+only source of `CellText` (a control character committed during a press
+is not text, and the press goes on). Preedit changes report
+`CellComposition` (an empty one after a commit, from a high-priority
+idle). A press it did not take goes to the core as `KeyDown`, and on to the
+window's key equivalents, menus and default and cancel buttons when the
+core did not consume it. Losing the focus, turning read-only or being
+destroyed resets the input method and reports the empty composition. The
+candidate window follows the cursor's cell (`set_cursor_location`). When
+the grid's context menu closes, the focus comes back to the grid (GTK
+would give it to the window's first focusable widget).
+
+Accessibility: role `Terminal`, a `GtkAccessibleText` (GTK 4.14). Its text
+is the whole text, history and screen, as on AppKit: the published lines
+(`UiCore::cell_text`, never the screen's lock), each followed by `\n`
+unless the program wrapped it, as Copy joins it; contents, character
+count, caret, selection and line lookups all count characters in that one
+text. GTK 4.14 cannot set a selection from a client. The core's output
+announcements go through the backend's `announce`
+(`gtk_accessible_announce` on the window), which reaches AT-SPI clients
+as `object:announcement`.
+
+Test driver: `cells`, `cell_text`, `presented` (as on AppKit, `y` from the
+view's top edge) and `frame_times`, plus `GtkTestDriver::cells_*` helpers
+for scripted input methods, AT-SPI queries and paints.
+
 ## Wave 6 capabilities
 
 | Capability | Covers | Headless | Native |
@@ -3003,7 +3055,7 @@ time taking the patches since the last frame plus drawing it).
 | `color_live` | `ColorChanged` while the user drags | off (W6-A2) | off (W6-K3) |
 | `shape_gradients` | `Prop::Gradient` | off (W6-A2) | off (W6-K2) |
 | `accessibility_range` | `Prop::AccessibilityRange` and its event | off (W6-A2) | off (W6-K2) |
-| `cell_grid` | `WidgetKind::CellGrid`, its props, mutations and events | **on** (W6-D) | **AppKit on** (W6-E); GTK, Win32 off (W6-H, W6-J) |
+| `cell_grid` | `WidgetKind::CellGrid`, its props, mutations and events | **on** (W6-D) | **AppKit on** (W6-E), **GTK on** (W6-H); Win32 off (W6-J) |
 
 Each flag turns on when its phase lands; WAVE6.md §2.7 gives the target
 per backend. The iOS scaffold keeps every flag off.

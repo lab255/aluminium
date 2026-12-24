@@ -45,6 +45,11 @@ mod imp {
         pub(super) client: glib::WeakRef<gtk4::Widget>,
         /// Inside `cancel`, so the `reset` it may cause is not a second one.
         pub(super) ending: Cell<bool>,
+        /// W6-H: a test's script, which sees each key press first and says
+        /// whether the input method took it (see [`super::Script`]).
+        pub(super) script: RefCell<Option<super::Script>>,
+        /// W6-H: how many times the input method was reset.
+        pub(super) resets: Cell<u32>,
     }
 
     #[glib::object_subclass]
@@ -125,6 +130,18 @@ mod imp {
         /// method, as with IBus: Return commits the marked text, Escape
         /// cancels it, and other keys are taken without effect.
         fn filter_keypress(&self, event: &gdk::Event) -> bool {
+            let script = self.script.borrow().clone();
+            if let Some(script) = script {
+                // A scripted input method takes only the presses its
+                // script takes.
+                let Some(key) = event.downcast_ref::<gdk::KeyEvent>() else {
+                    return false;
+                };
+                if event.event_type() != gdk::EventType::KeyPress {
+                    return false;
+                }
+                return script(&self.obj(), key.keyval(), key.modifier_state());
+            }
             let preedit = self.preedit.borrow().clone();
             if preedit.is_empty() {
                 return self.parent_filter_keypress(event);
@@ -146,6 +163,7 @@ mod imp {
         /// Like `GtkIMContextSimple` (and most IBus engines), a reset
         /// abandons the composition.
         fn reset(&self) {
+            self.resets.set(self.resets.get() + 1);
             if !self.ending.get() && !self.preedit.borrow().is_empty() {
                 self.obj().cancel();
             }
@@ -163,10 +181,27 @@ thread_local! {
     static INSTANCES: RefCell<Vec<glib::WeakRef<TestIm>>> = const { RefCell::new(Vec::new()) };
 }
 
+/// W6-H: a script for the driver's input method: given the input method,
+/// a key press's key and its modifiers, it acts as an input method would
+/// ([`TestIm::set_preedit`], [`TestIm::commit`], nothing) and returns
+/// whether the input method took the press.
+pub(crate) type Script = std::rc::Rc<dyn Fn(&TestIm, gdk::Key, gdk::ModifierType) -> bool>;
+
 impl TestIm {
+    /// W6-H: run `script` on every key press instead of
+    /// `GtkIMContextSimple`'s handling; `None` goes back to it.
+    pub(crate) fn set_script(&self, script: Option<Script>) {
+        self.imp().script.replace(script);
+    }
+
+    /// W6-H: how many times the input method was reset.
+    pub(crate) fn resets(&self) -> u32 {
+        self.imp().resets.get()
+    }
+
     /// The context whose client is `widget` (a `GtkText` or `GtkTextView`).
     /// GTK creates it when the widget first takes focus.
-    pub(super) fn for_widget(widget: &gtk4::Widget) -> Option<TestIm> {
+    pub(crate) fn for_widget(widget: &gtk4::Widget) -> Option<TestIm> {
         INSTANCES.with(|all| {
             all.borrow()
                 .iter()
@@ -175,13 +210,13 @@ impl TestIm {
         })
     }
 
-    pub(super) fn preedit(&self) -> String {
+    pub(crate) fn preedit(&self) -> String {
         self.imp().preedit.borrow().clone()
     }
 
     /// Show `preedit` as the marked text, starting a composition if there
     /// is none.
-    pub(super) fn set_preedit(&self, preedit: &str) {
+    pub(crate) fn set_preedit(&self, preedit: &str) {
         let starting = self.imp().preedit.replace(preedit.to_string()).is_empty();
         if starting {
             self.emit_by_name::<()>("preedit-start", &[]);
@@ -192,7 +227,7 @@ impl TestIm {
     /// Commit `text`, ending the composition. `GtkIMContextSimple` clears
     /// the preedit before it commits; IBus usually commits first
     /// (`commit_first`).
-    pub(super) fn commit(&self, text: &str, commit_first: bool) {
+    pub(crate) fn commit(&self, text: &str, commit_first: bool) {
         if commit_first {
             self.emit_by_name::<()>("commit", &[&text]);
             self.end();
@@ -203,7 +238,7 @@ impl TestIm {
     }
 
     /// Cancel the composition: the preedit goes and nothing is committed.
-    pub(super) fn cancel(&self) {
+    pub(crate) fn cancel(&self) {
         self.end();
     }
 

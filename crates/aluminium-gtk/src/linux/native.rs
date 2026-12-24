@@ -109,6 +109,8 @@ pub(crate) enum Native {
     Web(super::web_view::WebView),
     /// A read-only, append-only log (see `log_view`).
     Log(super::log_view::LogView),
+    /// A cell grid (see `cell_grid`).
+    CellGrid(super::cell_grid::CellGrid),
     /// Stand-in for a widget kind this backend does not implement.
     Placeholder(Canvas),
 }
@@ -138,6 +140,7 @@ impl Native {
             #[cfg(feature = "webkit")]
             Native::Web(web) => web.view.clone().upcast(),
             Native::Log(log) => log.scrolled.clone().upcast(),
+            Native::CellGrid(grid) => grid.root.clone().upcast(),
             Native::Placeholder(canvas) => canvas.clone().upcast(),
         }
     }
@@ -544,6 +547,7 @@ fn build(
         #[cfg(feature = "webkit")]
         WidgetKind::WebView => Native::Web(super::web_view::WebView::new(shared, id)),
         WidgetKind::LogView => Native::Log(super::log_view::LogView::new()),
+        WidgetKind::CellGrid => Native::CellGrid(super::cell_grid::create(shared, id)),
         WidgetKind::Shape => Native::Shape {
             shape: super::shape::Shape::new(),
             paint: super::shape::ShapePaint::default(),
@@ -677,6 +681,9 @@ pub(super) fn destroy(entry: &mut WidgetEntry) {
     #[cfg(feature = "webkit")]
     if let Native::Web(web) = &entry.native {
         web.destroy();
+    }
+    if let Native::CellGrid(grid) = &entry.native {
+        super::cell_grid::destroyed(grid);
     }
     entry.container.remove(&entry.native.root());
 }

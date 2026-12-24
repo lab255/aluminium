@@ -27,6 +27,9 @@ mod apps;
 #[path = "native/cases.rs"]
 mod cases;
 #[cfg(target_os = "linux")]
+#[path = "native/cell_grid.rs"]
+mod cell_grid;
+#[cfg(target_os = "linux")]
 #[path = "native/chrome_d.rs"]
 mod chrome_d;
 #[cfg(target_os = "linux")]
@@ -104,6 +107,7 @@ fn main() {
             status_popover::CASES,
             list_rows::CASES,
             fonts::CASES,
+            cell_grid::CASES,
         ]
         .concat(),
     ));
