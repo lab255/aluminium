@@ -1030,6 +1030,17 @@ mod tests {
         assert!(gradients("wait 1"));
         assert!(!gradients("without-gradients"));
         assert!(parse("scene x\n  without-gradients now\n").is_err());
+
+        // A runner that makes the scene's driver from its app alone is
+        // told that the change is not there.
+        use crate::{HeadlessDriver, TestDriverExt};
+        for (line, right, wrong) in [("without-gradients", true, false), ("wait 1", true, true)] {
+            let steps = parse(&format!("scene s\n  {line}\n  wait 1\n")).unwrap();
+            let s = apply(Scenario::new("s", App::new), &steps[0].1);
+            let of = |driver: HeadlessDriver| s.check_capabilities(driver.capabilities()).is_ok();
+            assert_eq!(of(HeadlessDriver::for_scenario(&s)), right, "{line}");
+            assert_eq!(of(HeadlessDriver::new(s.app())), wrong, "{line}");
+        }
     }
 
     /// `context-menu L hold` leaves L's menu open, so the capture lists

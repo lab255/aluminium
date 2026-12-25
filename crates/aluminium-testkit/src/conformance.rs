@@ -628,6 +628,7 @@ pub fn scenarios() -> Vec<Scenario> {
         adjustable_surface(),
         color_picker_flyout(),
         color_picker_drag(),
+        color_picker_low_window(),
         // W6-D: the cell grid (WAVE6.md §6.9).
         cells_type(),
         cells_keys(),
@@ -3357,7 +3358,11 @@ fn date_calendar_choose() -> Scenario {
 /// click on the middle of a part lands is the same to a pixel, not to a
 /// 255th.
 fn color_window(picker: impl Fn(ColorPicker) -> ColorPicker + Clone + 'static) -> App {
-    window("Colours", move || {
+    window("Colours", color_page(picker))
+}
+
+fn color_page(picker: impl Fn(ColorPicker) -> ColorPicker + Clone + 'static) -> impl Fn() -> View {
+    move || {
         let value = signal(Rgba::rgb(255, 0, 0));
         let picker = picker.clone();
         let quarters = |c: u8| (f32::from(c) / 64.0).round();
@@ -3373,7 +3378,7 @@ fn color_window(picker: impl Fn(ColorPicker) -> ColorPicker + Clone + 'static) -
                 format!("tint {}{}{}", quarters(r), quarters(g), quarters(b))
             }))
             .into()
-    })
+    }
 }
 
 /// The drawn colour picker's flyout: opened with a click, changed with
@@ -3433,6 +3438,37 @@ fn color_picker_drag() -> Scenario {
     .pointer_cancel()
     .pointer_move(4.0, 220.0)
     .expect_shown("tint 400")
+}
+
+/// A window too low for the colour picker's flyout, which scrolls: to what
+/// the focus goes to, and not under a pointer that presses and drags. At
+/// the end of it the square shows only its lower part.
+fn color_picker_low_window() -> Scenario {
+    let primary = PointerPress::new(PointerButton::Primary);
+    let hex = || Locator::test_id("tint.hex");
+    let app = || App::new().window(Window::new("Colours", color_page(|p| p)).size(420.0, 240.0));
+    Scenario::new("color-picker-low-window", app)
+        .focus(Locator::test_id("tint"))
+        .pointer_click(Locator::test_id("tint"))
+        .expect_focused(Locator::test_id("tint.saturation"), true)
+        .expect_scrolled_into_view(hex(), false)
+        .focus(hex())
+        .expect_scrolled_into_view(hex(), true)
+        .pointer_down(100.0, 84.0, primary)
+        .expect_focused(Locator::test_id("tint.saturation"), true)
+        .expect_scrolled_into_view(hex(), true)
+        .pointer_move(200.0, 230.0)
+        .expect_scrolled_into_view(hex(), true)
+        .expect_shown("tint 000")
+        .pointer_move(150.0, 84.0)
+        .expect_scrolled_into_view(hex(), true)
+        .pointer_up(150.0, 84.0, primary)
+        .expect_scrolled_into_view(hex(), true)
+        .focus(Locator::test_id("tint.hue"))
+        .expect_scrolled_into_view(Locator::test_id("tint.hue"), true)
+        .key(Key::Escape)
+        .expect_absent(Locator::test_id("tint.hue"))
+        .expect_shown("tint 400")
 }
 
 /// An optional date: a button while it is empty, a field once it has a
