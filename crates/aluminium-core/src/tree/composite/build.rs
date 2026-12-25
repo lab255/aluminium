@@ -158,6 +158,12 @@ impl Composite {
         self.state.value(name)
     }
 
+    /// Whether the client ever wrote the prop `name` (one that is not bound),
+    /// be it with `Null`: one it may write again.
+    pub(crate) fn written(&self, name: &str) -> bool {
+        self.state.props.borrow().contains_key(name)
+    }
+
     /// A text prop (empty when unset or not text).
     pub fn text(&self, name: &str) -> String {
         match self.value(name) {

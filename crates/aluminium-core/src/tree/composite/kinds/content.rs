@@ -175,8 +175,9 @@ macro_rules! row_details {
         if let Some(color) = c.color("iconColor") {
             row = row.icon_color(color);
         }
-        if let Some(subtitle) = c.opt_text("subtitle") {
-            row = row.subtitle(subtitle);
+        // As for a field's error: one that comes and goes keeps its place.
+        if c.written("subtitle") {
+            row = row.subtitle(c.opt_text("subtitle").unwrap_or_default());
         }
         // Not a count: the default.
         if let Value::Int(n) = c.value("subtitleLines") {
@@ -226,8 +227,11 @@ fn field(c: &Composite) -> Field {
     if let Some(help) = c.opt_text("help") {
         field = field.help(help);
     }
-    if let Some(error) = c.opt_text("error") {
-        field = field.error(error);
+    // An error that comes and goes keeps its place in the row, so the
+    // control is not mounted again (and the focus in it lost) meanwhile.
+    if c.written("error") {
+        let error = c.opt_text("error");
+        field = field.error_with(move || error.clone());
     }
     row_details!(field, c)
 }

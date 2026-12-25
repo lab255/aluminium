@@ -3531,3 +3531,52 @@ fn slider_steps_and_row_test_ids_reach_the_widgets() {
         assert!(ui.find_by_test_id("my-row").is_some(), "{kind}");
     }
 }
+
+/// An error or a subtitle that comes and goes while the user types must not
+/// take the focus: the field's control stays the widget it was, in every
+/// form style. The same tree as `Field::error_with`'s in Rust.
+#[test]
+fn a_field_keeps_its_control_while_a_note_comes_and_goes() {
+    const NOTE: &str = "Not a number.";
+    for name in ["error", "subtitle"] {
+        for style in ["Automatic", "Grouped", "Columns", "Stacked"] {
+            for theme in [ThemeSpec::System, kit_spec()] {
+                let mut ui = client(&[
+                    app_theme(theme.clone()),
+                    create(1, "Form"),
+                    prop(1, "style", text(style)),
+                    create(2, "Field"),
+                    prop(2, "label", text("Amount")),
+                    prop(2, name, Value::Null),
+                    create(3, "TextInput"),
+                    slot(2, "control", 3),
+                    slot(1, "sections", 2),
+                    open(1),
+                ]);
+                let shown = |ui: &HeadlessUi| {
+                    ui.widgets
+                        .values()
+                        .any(|w| w.kind == WidgetKind::Label && w.text == NOTE && !w.hidden)
+                };
+                let input = ui.only(WidgetKind::TextInput);
+                ui.focus(input);
+                assert!(!shown(&ui), "{name}, {style}");
+                for value in [text(NOTE), Value::Null, text(NOTE)] {
+                    let on = value != Value::Null;
+                    let sent = apply_and_take(&mut ui, &[prop(2, name, value)]);
+                    assert!(
+                        !sent.iter().any(|m| matches!(m, Mutation::Create { .. })),
+                        "{name}, {style}: {sent:?}"
+                    );
+                    assert_eq!(ui.only(WidgetKind::TextInput), input, "{name}, {style}");
+                    assert_eq!(
+                        ui.focused(),
+                        Some(input),
+                        "{name}, {style}: the focus stays"
+                    );
+                    assert_eq!(shown(&ui), on, "{name}, {style}");
+                }
+            }
+        }
+    }
+}
