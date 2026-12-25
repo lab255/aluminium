@@ -3385,6 +3385,7 @@ fn color_page(picker: impl Fn(ColorPicker) -> ColorPicker + Clone + 'static) -> 
 /// clicks on its parts, taken back with Escape; a hex code typed, and
 /// Return, which closes it and keeps the colour.
 fn color_picker_flyout() -> Scenario {
+    let primary = PointerPress::new(PointerButton::Primary);
     Scenario::new("color-picker-flyout", || color_window(|p| p))
         .expect_shown("tint 400")
         // The first click in a window that is not key only makes it so on
@@ -3393,9 +3394,14 @@ fn color_picker_flyout() -> Scenario {
         .pointer_click(Locator::test_id("tint"))
         .expect_focused(Locator::test_id("tint.saturation"), true)
         .a11y("an open panel")
-        .pointer_click(Locator::test_id("tint.hue"))
+        // The middle of the hue and of the square, at whole points: a
+        // display's pointer goes to no others, and the colour is exact.
+        .pointer_down(147.0, 232.0, primary)
+        .pointer_up(147.0, 232.0, primary)
+        .expect_focused(Locator::test_id("tint.hue"), true)
         .expect_shown("tint 044")
-        .pointer_click(Locator::test_id("tint.square"))
+        .pointer_down(147.0, 138.0, primary)
+        .pointer_up(147.0, 138.0, primary)
         .expect_shown("tint 122")
         .key(Key::Escape)
         .expect_shown("tint 400")
