@@ -988,3 +988,106 @@ fn an_app_modal_file_dialog_disables_the_other_windows_while_it_shows() {
     );
     assert!(unsafe { IsWindowEnabled(main) }.as_bool());
 }
+
+/// A text area over drawn buttons on Return with Control, Control+Shift and
+/// the Windows key. `taken` is whether they are enabled.
+fn return_shortcuts(taken: bool) -> App {
+    window(move || {
+        let log = signal(String::new());
+        let button = move |title: &str, modifiers, c| {
+            Button::new(title)
+                .control_style(ControlStyle::Themed)
+                .shortcut(Shortcut::new(Key::Enter, modifiers))
+                .enabled(taken)
+                .on_click(move || log.update(|l| l.push(c)))
+        };
+        Column::new()
+            .child(TextArea::new().height(80.0))
+            .child(button("Send", Modifiers::CONTROL, 'c'))
+            .child(button(
+                "Send all",
+                Modifiers::CONTROL | Modifiers::SHIFT,
+                's',
+            ))
+            .child(button("Send now", Modifiers::META, 'w'))
+            .child(Text::dynamic(move || format!("pressed {}", log.get())))
+            .into()
+    })
+}
+
+fn returns() -> [Modifiers; 3] {
+    [
+        Modifiers::CONTROL,
+        Modifiers::CONTROL | Modifiers::SHIFT,
+        Modifiers::META,
+    ]
+}
+
+fn pressed(driver: &super::driver::Win32TestDriver) -> String {
+    driver
+        .widgets()
+        .into_iter()
+        .filter_map(|id| driver.snapshot(id)?.text)
+        .find(|t| t.starts_with("pressed "))
+        .expect("the log")
+}
+
+#[test]
+fn return_with_control_or_the_windows_key_in_a_text_area_is_a_shortcuts() {
+    let _serial = serial();
+    let mut driver = start(return_shortcuts(true));
+    let area = nth(&driver, WidgetKind::TextArea, 0);
+    driver.perform(area, NativeAction::Focus);
+    driver.pump(SETTLE);
+    for modifiers in returns() {
+        driver
+            .key_press(WindowId(1), Key::Enter, modifiers)
+            .unwrap();
+        driver.pump(SETTLE);
+    }
+    assert_eq!(pressed(&driver), "pressed csw");
+    assert_eq!(driver.snapshot(area).unwrap().text.as_deref(), Some(""));
+    // Return alone, and with Shift, stays the text area's.
+    for modifiers in [Modifiers::NONE, Modifiers::SHIFT] {
+        driver
+            .key_press(WindowId(1), Key::Enter, modifiers)
+            .unwrap();
+        driver.pump(SETTLE);
+    }
+    assert_eq!(pressed(&driver), "pressed csw");
+    assert_eq!(driver.snapshot(area).unwrap().text.as_deref(), Some("\n\n"));
+    // While the input method composes, none of them is a shortcut's.
+    driver.compose_text(area, "か").unwrap();
+    for modifiers in returns() {
+        driver
+            .key_press(WindowId(1), Key::Enter, modifiers)
+            .unwrap();
+        driver.pump(SETTLE);
+    }
+    assert_eq!(pressed(&driver), "pressed csw");
+    assert_eq!(driver.focused(), Some(area));
+}
+
+#[test]
+fn return_no_shortcut_takes_is_a_newline_in_a_text_area() {
+    let _serial = serial();
+    let mut driver = start(return_shortcuts(false));
+    let area = nth(&driver, WidgetKind::TextArea, 0);
+    driver.perform(area, NativeAction::Focus);
+    driver.pump(SETTLE);
+    let mut lines = Vec::new();
+    for modifiers in returns() {
+        driver
+            .key_press(WindowId(1), Key::Enter, modifiers)
+            .unwrap();
+        driver.pump(SETTLE);
+        let text = driver.snapshot(area).unwrap().text.unwrap_or_default();
+        lines.push(text.matches('\n').count());
+    }
+    assert_eq!(pressed(&driver), "pressed ");
+    assert_eq!(
+        lines,
+        [1, 2, 3],
+        "newlines after Control, Control+Shift, Windows key"
+    );
+}
