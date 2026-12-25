@@ -23,14 +23,19 @@ use super::driver::Win32TestDriver;
 use super::driver_toolbar::ToolbarFocus;
 use super::tests::{nth, serial, start, SETTLE};
 use super::tests_command_bar::{actions, bar_app, item, items, search_id, Log, W};
+use super::tests_drawn_menus::{key_event, mouse_event, until};
 use crate::command_bar_logic::Slot;
 
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::UI::Input::Ime::GCS_RESULTSTR;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetActiveWindow, SetFocus};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetActiveWindow, GetFocus, SetActiveWindow, SetFocus, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
+    VK_Q,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowLongW, IsWindowVisible, SendMessageW, ShowWindow, WindowFromPoint, GWL_STYLE, SW_HIDE,
-    WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    GetWindowLongW, GetWindowRect, IsWindowVisible, SendMessageW, SetCursorPos, SetWindowPos,
+    ShowWindow, WindowFromPoint, GWL_STYLE, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SW_HIDE, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP,
     WM_MOUSEMOVE, WM_SETTEXT, WS_TABSTOP,
 };
 
@@ -967,6 +972,81 @@ fn the_keyboard_stays_where_the_app_put_it_while_a_search_opens() {
         assert_eq!(unsafe { GetFocus() }, input, "by_app: {by_app}");
         assert!(driver.take_error().is_none(), "by_app: {by_app}");
     }
+}
+
+/// The window is inactive, with the keyboard last in an editor of its content.
+/// The user clicks a collapsed search and types at once: the first character
+/// is in the search already. Real input, sent before any of it is handled.
+#[test]
+fn a_search_clicked_in_an_inactive_window_gets_the_first_character() {
+    let _serial = serial();
+    let mut driver = start(
+        App::new()
+            .window(
+                Window::new("One", || TextArea::new().height(80.0).into())
+                    .size(260.0, 200.0)
+                    .toolbar(|| {
+                        Toolbar::new()
+                            .item(ToolbarItem::search("A"))
+                            .item(ToolbarItem::search("B"))
+                    }),
+            )
+            .window(Window::new("Other", || Text::new("x").into()).size(300.0, 200.0)),
+    );
+    let ids: Vec<_> = items(&driver).iter().map(|i| i.id).collect();
+    let area = nth(&driver, WidgetKind::TextArea, 0);
+    driver.perform(area, NativeAction::Focus);
+    driver.pump(SETTLE);
+    let (one, other) = (
+        driver.window_hwnd(W).unwrap(),
+        driver.window_hwnd(WindowId(2)).unwrap(),
+    );
+    let mut rect = RECT::default();
+    // SAFETY: live windows of this thread. Side by side, above what else is
+    // on the screen.
+    unsafe {
+        GetWindowRect(one, &mut rect).unwrap();
+        let keep = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE;
+        SetWindowPos(one, Some(HWND_TOPMOST), 0, 0, 0, 0, keep).unwrap();
+        let beside = SWP_NOACTIVATE | SWP_NOSIZE;
+        let x = rect.right + 20;
+        SetWindowPos(other, Some(HWND_TOPMOST), x, rect.top, 0, 0, beside).unwrap();
+    }
+    super::driver_front::bring_to_front(other);
+    driver.pump(SETTLE);
+    // SAFETY: a plain query.
+    assert_eq!(unsafe { GetActiveWindow() }, other);
+    let b = slot_of(&driver, ids[1]);
+    let collapsed = matches!(
+        b,
+        Slot::Search {
+            collapsed: true,
+            ..
+        }
+    );
+    assert!(collapsed, "B is a button: {b:?}");
+    let at = super::command_bar::slot_screen_centre(&driver.session().shared, W, b).unwrap();
+    // SAFETY: a plain cursor call.
+    unsafe { SetCursorPos(at.x, at.y) }.unwrap();
+    mouse_event(MOUSEEVENTF_LEFTDOWN, 0);
+    mouse_event(MOUSEEVENTF_LEFTUP, 0);
+    for up in [false, true] {
+        key_event(VK_Q, up);
+    }
+    until(&mut driver, "a character in a field", |driver| {
+        let text = |item| driver.toolbar_search_text(W, item).unwrap_or_default();
+        let content = driver
+            .snapshot(area)
+            .expect("the editor")
+            .text
+            .unwrap_or_default();
+        !(text(ids[0]) + &text(ids[1]) + &content).is_empty()
+    });
+    let text = driver.toolbar_search_text(W, ids[1]).unwrap_or_default();
+    assert_eq!(text.to_lowercase(), "q");
+    let has = driver.toolbar_focus(W);
+    assert_eq!(has, Some(ToolbarFocus::SearchField(ids[1])));
+    assert!(driver.take_error().is_none());
 }
 
 /// What the input method committed is reported once, though the app disabled
