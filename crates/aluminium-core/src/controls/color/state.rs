@@ -8,7 +8,7 @@ use super::super::state::Machine;
 use super::model::{default_palette, hex, parse_hex, Hsva};
 use super::names::ColorStrings;
 use super::{panel, swatches, well, ColorPickerProps, ColorPickerStyle, FlyoutEscape};
-use crate::protocol::{ColorUpdate, ControlSize, Rgba};
+use crate::protocol::{ColorUpdate, ControlSize, Rgba, WidgetId};
 use crate::reactive::{batch, effect, memo, on_cleanup, signal, untrack, Memo, Signal};
 use crate::theme::{use_theme, ColorToken, TextRole, ThemeHandle};
 use crate::view::{FocusHandle, OverlayHandle, View};
@@ -91,9 +91,10 @@ pub(super) struct Picker {
     /// The colour this picker last wrote, to tell its own write from the
     /// app's.
     written: Cell<Option<Rgba>>,
-    /// The swatch the pointer went down on: a click is of the colour the
-    /// user pressed, not of the one the app has put there since.
-    pub pressed: Cell<Option<(usize, Rgba)>>,
+    /// The swatch the pointer is held on, and its colour as it went down: a
+    /// click is of the colour the user pressed, not of the one the app has
+    /// put there since.
+    pub pressed: Cell<Option<(WidgetId, Rgba)>>,
     /// Unmounted: its signals can no longer be read.
     gone: Cell<bool>,
 }
@@ -194,6 +195,14 @@ impl Picker {
         effect(move || {
             if !usable.get() {
                 untrack(|| p.cancel());
+            }
+        });
+
+        // Its slider goes, whatever is held on it.
+        let p = self.clone();
+        effect(move || {
+            if !p.alpha.get() {
+                untrack(|| p.part_gone(Part::Alpha));
             }
         });
 
@@ -432,12 +441,22 @@ impl Picker {
         }
     }
 
+    /// Whether the pointer is held on a part of the picker. A swatch taken
+    /// away under it hears of no end of its press.
+    fn holds_pointer(&self) -> bool {
+        let there = |at| crate::runtime::with_current_host(|host, _, _| host.widget_rect(at));
+        let gone = |(at, _)| there(at).flatten().is_none();
+        if self.pressed.get().is_some_and(gone) {
+            self.pressed.set(None);
+        }
+        self.dragging.get_untracked().is_some() || self.pressed.get().is_some()
+    }
+
     /// Bring `part`, which has the keyboard focus, into view in a flyout too
     /// high for the window. Not under a pointer that is held: it would then
     /// lie on another part.
     pub fn reveal(&self, part: &FocusHandle) {
-        let held = self.dragging.get_untracked().is_some() || self.pressed.get().is_some();
-        if self.is_open() && !held {
+        if self.is_open() && !self.holds_pointer() {
             part.scroll_to_visible();
         }
     }

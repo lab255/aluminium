@@ -198,6 +198,7 @@ impl Group {
         when_focus_kept(&handle, move || {
             let _ = at.try_set(Some(index));
         });
+        let (pressed, clicked) = (handle.clone(), handle.clone());
         let mut carrier = carrier(p.id(&format!("swatch.{index}")), handle.clone());
         let q = p.clone();
         carrier.handlers.on_focus = Some(Rc::new(move |focused| {
@@ -212,7 +213,8 @@ impl Group {
             name: Some(Rc::new(move || spoken.clone())),
             activate: Some(Rc::new(move || {
                 let pressed = act.pressed.take();
-                if pressed.is_some_and(|(at, then)| at == index && then != color) {
+                let here = |at| clicked.widget() == Some(at);
+                if pressed.is_some_and(|(at, then)| here(at) && then != color) {
                     return;
                 }
                 at.set(Some(index));
@@ -260,7 +262,9 @@ impl Group {
                 let side = untrack(|| sized.unit());
                 let inside = (0.0..=side).contains(&event.x) && (0.0..=side).contains(&event.y);
                 match event.phase {
-                    PointerPhase::Down => sized.pressed.set(Some((index, color))),
+                    PointerPhase::Down => {
+                        sized.pressed.set(pressed.widget().map(|at| (at, color)));
+                    }
                     PointerPhase::Move => {}
                     PointerPhase::Up if inside => {}
                     _ => sized.pressed.set(None),

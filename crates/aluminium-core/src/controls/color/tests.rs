@@ -1218,6 +1218,60 @@ fn a_swatch_replaced_under_the_pointer_is_not_chosen() {
     assert_eq!(color.get(), GREEN);
 }
 
+/// A part taken away under the pointer ends its press, which no event says:
+/// the keyboard chooses again, and the flyout scrolls to the focus.
+#[test]
+fn a_press_ends_when_its_part_is_taken_away() {
+    for part in ["c.swatch.0", "c.opacity"] {
+        let slot = Rc::new(Cell::new(None));
+        let s = slot.clone();
+        let mut t = T::new(move || {
+            let (color, palette) = (signal(BLUE), signal(vec![RED]));
+            let alpha = signal(true);
+            s.set(Some((color, palette, alpha)));
+            ColorPicker::new(color)
+                .palette(palette)
+                .alpha(alpha)
+                .update(ColorUpdate::OnCommit)
+                .test_id("c")
+                .into()
+        });
+        let (color, palette, alpha) = slot.get().unwrap();
+        t.ui.resize(t.window, 500.0, 700.0);
+        t.settle();
+        t.click("c");
+        t.down(part, 0.5, 0.5);
+        match part {
+            "c.opacity" => alpha.set(false),
+            _ => palette.set(Vec::new()),
+        }
+        t.settle();
+        assert!(!t.has(part));
+        t.ui.pointer_up(t.window, 250.0, 300.0, PointerButton::Primary);
+        t.settle();
+        assert!(t.is_open(), "{part}");
+        palette.set(vec![GREEN]);
+        t.ui.resize(t.window, 500.0, 200.0);
+        t.settle();
+        let scroll = flyout_scroll(&t);
+        t.ui.scroll_to(scroll, 0.0, 0.0);
+        t.ui.focus(t.id("c.hex"));
+        t.settle();
+        let (view, hex) = (
+            t.ui.absolute_frame(scroll),
+            t.ui.absolute_frame(t.id("c.hex")),
+        );
+        assert!(
+            hex.y >= view.y && hex.y + hex.height <= view.y + view.height,
+            "{part}: {hex:?} in {view:?}"
+        );
+        t.ui.focus(t.id("c.swatch.0"));
+        t.settle();
+        t.press(Key::Space);
+        assert_eq!(color.get(), GREEN, "{part}");
+    }
+}
+
 // ---- assistive technology --------------------------------------------------------------
 
 #[test]
