@@ -33,9 +33,12 @@ use std::time::Duration;
 
 mod cells;
 mod chrome;
+mod detached;
 mod table;
 pub use cells::{HeadlessGrid, Wave6Props};
 pub use chrome::{never_resolves, AppChrome, WidgetChrome, HEADLESS_TITLEBAR_INSETS};
+#[doc(hidden)]
+pub use detached::rust_views_ignore_an_ops_client;
 pub use table::{HeadlessTable, RowStepReport, ROW_STEP_ROUNDS};
 
 /// In-memory stand-in for a native widget.
@@ -693,7 +696,7 @@ impl HeadlessUi {
         core.set_panic_policy(PanicPolicy::Unwind);
         let scroll_offsets = ScrollOffsets::default();
         core.set_native_geometry(HeadlessGeometry(scroll_offsets.clone()));
-        HeadlessUi {
+        let ui = HeadlessUi {
             core,
             widgets: HashMap::new(),
             windows: HashMap::new(),
@@ -730,7 +733,9 @@ impl HeadlessUi {
             frame_clock: 0,
             frame_times: Vec::new(),
             table_focus: Vec::new(),
-        }
+        };
+        detached::attach(&ui);
+        ui
     }
 
     /// Insert `id` into `parent`'s native children before `before`.
@@ -807,6 +812,7 @@ impl HeadlessUi {
     /// Apply a mutation batch, validating protocol invariants; when the
     /// outermost batch ends, run the row step (`headless/table.rs`).
     fn apply(&mut self, batch: Vec<Mutation>) {
+        detached::record(&batch);
         self.apply_depth += 1;
         self.apply_batch(batch);
         for call in std::mem::take(&mut self.batch_calls) {
