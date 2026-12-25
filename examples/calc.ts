@@ -1,18 +1,17 @@
-// Calculator — a four-function calculator on native widgets. A direct port
-// of examples/calc-rs: the whole calculator is a classic immediate-execution
-// state machine (entry, accumulator, pending operator, just-evaluated flag)
-// held as plain data in ONE signal; plain functions implement every key, and
-// the button grid only dispatches labels to them.
+// Calculator: a four-function calculator behind a keypad that fills the
+// window. The twin of examples/calc-rs.
+//
+// The whole calculator is a classic immediate-execution state machine
+// (entry, accumulator, pending operator, just-evaluated flag) held as plain
+// data in ONE signal; plain functions implement every key, and the keypad
+// only dispatches labels to them. The keys are drawn in the themed tier
+// (`controlStyle: 'themed'`), whose buttons stretch: five rows share the
+// height the display leaves and four keys share each row's width.
 //
 // Run natively:            cargo run -p alu -- run examples/calc.ts
 // Validate without a GUI:  cargo run -p alu -- run examples/calc.ts --headless
 
-// Layout values are the default macOS theme's, as the Rust twin gets them
-// from tokens (window margin 20, control spacing 8, button spacing 12; text
-// roles as point sizes) until the design kit reaches TypeScript (WS-8
-// Phase D).
-
-import { signal, Column, Row, Text, Button, run } from 'aluminium';
+import { run, signal, ui } from 'aluminium';
 
 // ---- State machine ------------------------------------------------------
 
@@ -202,6 +201,12 @@ function display(c: Calc): string {
   return c.entry === '' ? formatNum(c.acc) : c.entry;
 }
 
+/** The operation waiting for its right-hand side ("12 ×"), shown above the
+ * display; empty when there is none. */
+function pending(c: Calc): string {
+  return c.error || c.pending === null ? '' : `${formatNum(c.acc)} ${c.pending}`;
+}
+
 /** Format a result: round to 12 significant digits so binary float noise
  * (0.1 + 0.2) never reaches the display, print in plain decimal without
  * trailing ".0" noise (exactly like Rust's `f64` `Display`), and fall
@@ -248,29 +253,46 @@ const KEYS = [
   ['0', '.', '⌫', '='],
 ];
 
-run({ title: 'Calculator', width: 280, height: 400, minWidth: 240, minHeight: 360 }, () => {
+/** The operators, drawn prominent. */
+const OPERATORS = '÷×−+=';
+
+run({ title: 'Calculator', width: 300, height: 420, minWidth: 260, minHeight: 380 }, () => {
   // All state in one signal: every key press is a pure state transition,
-  // and the display label re-renders from whatever the state says.
+  // and the display follows whatever the state says.
   const calc = signal(initial());
 
-  return Column(
-    // The display sits at the bottom of the space above the keypad, in the
-    // large title role (26 pt).
-    Column(Text(() => display(calc.get())).fontSize(26).textAlign('end')).grow().justify('end'),
-    // Large native push buttons, each growing to share its row's width.
-    Column(
-      ...KEYS.map((row) =>
-        Row(
-          ...row.map((key) =>
-            Button(key)
-              .controlSize('large')
-              .onClick(() => calc.update((c: Calc) => press(c, key)))
-              .grow(),
-          ),
-        ).gap(8),
-      ),
-    ).gap(8),
-  )
-    .padding(20)
-    .gap(8);
+  const key = (label: string) =>
+    ui.Button({
+      label,
+      controlStyle: 'themed',
+      buttonStyle: OPERATORS.includes(label) ? 'prominent' : 'bordered',
+      onInvoke: () => calc.update((c) => press(c, label)),
+      testId: `key-${label}`,
+      // No width of its own, so the keys share the row equally whatever
+      // their labels' widths.
+      width: 0,
+      grow: true,
+    });
+
+  return ui.Page({},
+    ui.VStack({ gap: 'related' },
+      ui.Text({
+        text: () => pending(calc.get()),
+        color: 'secondaryLabel',
+        align: 'end',
+        a11yHidden: true,
+        testId: 'pending',
+      }),
+      ui.Text({
+        text: () => display(calc.get()),
+        role: 'largeTitle',
+        align: 'end',
+        a11yLabel: 'Display',
+        testId: 'display',
+      }),
+    ),
+    ui.VStack({ grow: true, controlSize: 'large' },
+      ...KEYS.map((row) => ui.HStack({ grow: true, align: 'stretch' }, ...row.map(key))),
+    ),
+  );
 });

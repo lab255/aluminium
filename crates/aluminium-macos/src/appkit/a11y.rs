@@ -28,9 +28,9 @@ use objc2::runtime::AnyObject;
 use objc2::{msg_send, Message};
 use objc2_app_kit::{
     NSAccessibility, NSAccessibilityButtonRole, NSAccessibilityCheckBoxRole,
-    NSAccessibilityGroupRole, NSAccessibilityHeadingRole, NSAccessibilityImageRole,
-    NSAccessibilityIncrementorRole, NSAccessibilityLinkRole, NSAccessibilityListRole,
-    NSAccessibilityPopUpButtonRole, NSAccessibilityProgressIndicatorRole,
+    NSAccessibilityColorWellRole, NSAccessibilityGroupRole, NSAccessibilityHeadingRole,
+    NSAccessibilityImageRole, NSAccessibilityIncrementorRole, NSAccessibilityLinkRole,
+    NSAccessibilityListRole, NSAccessibilityPopUpButtonRole, NSAccessibilityProgressIndicatorRole,
     NSAccessibilityRadioButtonRole, NSAccessibilityRadioGroupRole, NSAccessibilityRole,
     NSAccessibilityScrollAreaRole, NSAccessibilitySecureTextFieldSubrole,
     NSAccessibilitySliderRole, NSAccessibilitySplitGroupRole, NSAccessibilitySplitterRole,
@@ -93,6 +93,7 @@ pub(super) fn ns_role(
             // button is.
             AccessibilityRole::Calendar => (NSAccessibilityGroupRole, None),
             AccessibilityRole::Cell => (NSAccessibilityButtonRole, None),
+            AccessibilityRole::ColorWell => (NSAccessibilityColorWellRole, None),
             AccessibilityRole::ListItem => {
                 return Some((
                     NSAccessibilityGroupRole.retain(),

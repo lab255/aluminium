@@ -2,8 +2,8 @@
 
 use super::interaction;
 use super::mount::{
-    host_role, in_view_scope, mount_view, mount_view_at, remove_node, spawn_dyn_effect,
-    spawn_keyed_effect, surface_props, unmount_tail,
+    host_role, in_view_scope, mount_view, mount_view_at, note_inline, remove_node,
+    spawn_dyn_effect, spawn_keyed_effect, surface_props, unmount_tail,
 };
 use super::props::set_prop;
 use super::tree::store::is_editable;
@@ -12,8 +12,9 @@ use super::{CoreInner, HostRole};
 use crate::protocol::Prop;
 use crate::reactive::effect;
 use crate::style::Style;
-use crate::view::{Element, ElementKind, ScopedView, View, ViewNode};
+use crate::view::{Element, ElementKind, ScopedView, StandsFor, View, ViewNode};
 use std::cell::RefCell;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
 thread_local! {
@@ -57,16 +58,30 @@ impl Drop for ReusedText {
 /// in place — same taffy node, same native widget, style/props/handlers
 /// updated, children reconciled recursively. At the first mismatch the
 /// remaining old children are unmounted and the remaining views mounted
-/// fresh (positional prefix semantics).
+/// fresh (positional prefix semantics). The nodes of an ops client are
+/// matched by identity instead: see [`move_adopted_into_place`]. So is the
+/// rest of a list from a view that tells only here that it is one.
 pub(super) fn reconcile_children(rc: &Rc<RefCell<CoreInner>>, host: NodeId, views: Vec<View>) {
-    move_adopted_into_place(rc, host, &views);
+    let Some(views) = move_adopted_into_place(rc, host, views) else {
+        return;
+    };
     let old: Vec<NodeId> = rc.borrow().tree.children(host);
     let new_len = views.len();
+    // A split view's panes are fixed for its widget: position is all there is.
+    let panes = rc.borrow().tree.kind(host) == Some(ElementKind::SplitView);
     let mut fell_back = false;
-    for (idx, view) in views.into_iter().enumerate() {
+    let mut views = views.into_iter().enumerate();
+    while let Some((idx, view)) = views.next() {
         if !fell_back && idx < old.len() {
+            let known = view.stands_for().is_some();
             match try_patch(rc, old[idx], view) {
                 Ok(()) => continue,
+                Err(view) if !panes && !known && view.stands_for().is_some() => {
+                    let rest = views.map(|(_, view)| view);
+                    let rest = std::iter::once(*view).chain(rest).collect();
+                    reconcile_by_identity(rc, host, rest, idx);
+                    return;
+                }
                 Err(view) => {
                     unmount_tail(rc, host, idx);
                     fell_back = true;
@@ -84,7 +99,39 @@ pub(super) fn reconcile_children(rc: &Rc<RefCell<CoreInner>>, host: NodeId, view
 
 /// Attempt to reuse the existing node `key` for `view`. Returns the view
 /// back on a structural mismatch so the caller can mount it fresh.
+///
+/// A view that stands for one of an ops client's nodes takes over only what
+/// stood for the same one. The lists match those by identity; a scope may
+/// tell only here, once it has built its content.
 fn try_patch(rc: &Rc<RefCell<CoreInner>>, key: NodeId, view: View) -> Result<(), Box<View>> {
+    let stands_for = view.stands_for();
+    if let Some(found) = stands_for {
+        // Of composites one in the other, each with this view as its root,
+        // a scope between them may show an inner one here.
+        let same = match found {
+            StandsFor::Adopted(id) => id == key,
+            StandsFor::Inline(id) => {
+                let inner = rc.borrow();
+                inner.shown_identity(key) == Some(id) || inner.composite.is_root_of(key, id)
+            }
+        };
+        if !same {
+            return Err(Box::new(view));
+        }
+    }
+    let scope = matches!(view.node, ViewNode::Scoped(_));
+    let roots = view.roots();
+    patch(rc, key, view)?;
+    // As a mount does (`mount_view_at`).
+    note_inline(rc, key, stands_for);
+    if !scope {
+        super::tree::composite::host::lay_client_style(rc, roots.ids());
+        rc.borrow_mut().note_roots(key, roots.ids());
+    }
+    Ok(())
+}
+
+fn patch(rc: &Rc<RefCell<CoreInner>>, key: NodeId, view: View) -> Result<(), Box<View>> {
     let (kind, role) = {
         let inner = rc.borrow();
         (inner.tree.kind(key), host_role(&inner, key))
@@ -111,16 +158,23 @@ fn try_patch(rc: &Rc<RefCell<CoreInner>>, key: NodeId, view: View) -> Result<(),
             Ok(())
         }
         ViewNode::Scoped(sv) => {
+            let inline = sv.inline;
             // Patch the child in place, inside the view's scope. If it
             // cannot be reused, hand it back still bound to that scope so
             // the fresh mount happens inside it too.
             let (scope, result) = in_view_scope(sv, |child| try_patch(rc, key, child));
             result.map_err(|child| {
+                // Whose it is, now that it is built (as in `built`).
+                let inline = match child.stands_for() {
+                    found @ Some(StandsFor::Adopted(_)) => found,
+                    found => inline.or(found),
+                };
                 Box::new(View {
                     node: ViewNode::Scoped(ScopedView {
                         build: Box::new(move || *child),
                         scope: Some(scope),
                         control: None,
+                        inline,
                     }),
                 })
             })
@@ -141,16 +195,62 @@ fn try_patch(rc: &Rc<RefCell<CoreInner>>, key: NodeId, view: View) -> Result<(),
     }
 }
 
-/// Move each client node a composite adopted, already a child of `host`,
-/// to the index its view now has, before the positional pass: a slot
-/// reorder then moves its widgets natively (keeping their state and
-/// focus) instead of remounting them. Earlier indices are settled first,
-/// so each move leaves them alone.
-fn move_adopted_into_place(rc: &Rc<RefCell<CoreInner>>, host: NodeId, views: &[View]) {
-    let mut inner = rc.borrow_mut();
-    let Ok(host_key) = inner.tree.key(host) else {
-        return;
+/// A scoped view built, inside its scope, with the client's node it turned
+/// out to stand for. The others already say (`View::stands_for`).
+fn built(view: View) -> (View, Option<StandsFor>) {
+    let ViewNode::Scoped(sv) = view.node else {
+        let stands_for = view.stands_for();
+        return (view, stands_for);
     };
+    let (control, known) = (sv.control, sv.inline);
+    let (scope, (child, found)) = in_view_scope(sv, built);
+    let inline = match found {
+        Some(StandsFor::Adopted(_)) => found,
+        _ => known.or(found),
+    };
+    let node = ViewNode::Scoped(ScopedView {
+        build: Box::new(move || child),
+        scope: Some(scope),
+        control,
+        inline,
+    });
+    (View { node }, inline)
+}
+
+/// Keep the client's nodes that `host` already shows, wherever their views
+/// are now: a slot change then moves widgets natively (keeping their state
+/// and focus) instead of remounting them. Returns the views the positional
+/// pass still has to reconcile: all of them when neither side has such a
+/// node, `None` when the list is done. An app's own list has none, whether
+/// or not there is an ops client too, so it goes the positional way.
+///
+/// The panes of a split view are fixed for its widget, so there adopted
+/// nodes only trade places and the positional pass does the rest.
+fn move_adopted_into_place(
+    rc: &Rc<RefCell<CoreInner>>,
+    host: NodeId,
+    views: Vec<View>,
+) -> Option<Vec<View>> {
+    let mut inner = rc.borrow_mut();
+    let clients = views.iter().any(|view| view.stands_for().is_some());
+    let Ok(host_key) = inner.tree.key(host) else {
+        return Some(views);
+    };
+    let node = &inner.tree.nodes[host_key];
+    if node.kind != ElementKind::SplitView {
+        let shows_clients = || {
+            node.children.iter().any(|key| {
+                let id = inner.tree.nodes[*key].id;
+                inner.shown_identity(id).is_some()
+            })
+        };
+        if !clients && !shows_clients() {
+            return Some(views);
+        }
+        drop(inner);
+        reconcile_by_identity(rc, host, views, 0);
+        return None;
+    }
     for (to, view) in views.iter().enumerate() {
         let ViewNode::Adopt(adopt) = &view.node else {
             continue;
@@ -166,6 +266,256 @@ fn move_adopted_into_place(rc: &Rc<RefCell<CoreInner>>, host: NodeId, views: &[V
             inner.tree.move_child(host_key, from, to);
         }
     }
+    Some(views)
+}
+
+/// The old children of a list being reconciled by identity: each can be
+/// claimed once, by its identity if it has one and only in order if not.
+struct OldChildren {
+    /// The unclaimed children of each identity, last first (a composite may
+    /// show a child twice).
+    by_identity: HashMap<NodeId, Vec<NodeId>>,
+    /// The ones without, in order.
+    others: VecDeque<NodeId>,
+}
+
+impl OldChildren {
+    fn new(inner: &CoreInner, children: &[NodeId]) -> Self {
+        let mut by_identity: HashMap<NodeId, Vec<NodeId>> = HashMap::new();
+        let mut others = VecDeque::new();
+        for child in children.iter().rev() {
+            match inner.shown_identity(*child) {
+                Some(identity) => by_identity.entry(identity).or_default().push(*child),
+                None => others.push_front(*child),
+            }
+        }
+        Self {
+            by_identity,
+            others,
+        }
+    }
+
+    fn claim(&mut self, identity: NodeId) -> Option<NodeId> {
+        self.by_identity.get_mut(&identity)?.pop()
+    }
+
+    /// Everything not claimed.
+    fn rest(&self) -> HashSet<NodeId> {
+        let named = self.by_identity.values().flatten();
+        named.chain(&self.others).copied().collect()
+    }
+}
+
+impl CoreInner {
+    /// The client's node a mounted child stands for (see `View::stands_for`).
+    fn shown_identity(&self, node: NodeId) -> Option<NodeId> {
+        match node.0 < NodeId::RESERVED {
+            true => Some(node),
+            false => self.composite.inlined.get(&node).copied(),
+        }
+    }
+}
+
+/// Reconcile a list in which some views or children are the client's (see
+/// `View::stands_for`). Those are reused for the same identity only, and
+/// one that cannot be patched is mounted again by itself. The others (a
+/// composite's own header or divider) are matched among themselves in
+/// order, up to the first mismatch, as the positional pass would; from
+/// there on they are mounted fresh.
+///
+/// As in the positional pass each view is patched or mounted, and what it
+/// holds is built, after all the views before it. So the matching goes by
+/// what a view says it stands for; one whose scope has yet to build its
+/// content is built when its turn comes, and claims its child then.
+///
+/// The first `done` children have had their views already.
+fn reconcile_by_identity(rc: &Rc<RefCell<CoreInner>>, host: NodeId, views: Vec<View>, done: usize) {
+    let mut children = rc.borrow().tree.children(host);
+    let mut before = Vec::new();
+    if done > 0 {
+        let rest = children.split_off(done.min(children.len()));
+        before = std::mem::replace(&mut children, rest);
+    }
+    let mut old = OldChildren::new(&rc.borrow(), &children);
+    let claims: Vec<Option<NodeId>> = views
+        .iter()
+        .map(|view| old.claim(view.stands_for()?.id()))
+        .collect();
+
+    // The children that stay, in their new order: moved once, together,
+    // before anything is mounted among them.
+    arrange(rc, host, &before, &children, &views, &claims, &old);
+
+    // Everything before a view is in its place when its turn comes. A child
+    // no view claims is there until the end: an element patched meanwhile
+    // may take it. A client node removed meanwhile mounts nothing, and
+    // leaves no gap.
+    let mut placed = Placed {
+        last: before.last().map(|node| (*node, before.len() - 1)),
+    };
+    for (view, claim) in views.into_iter().zip(claims) {
+        let known = view.stands_for().is_some();
+        let (view, late) = match !known && may_stand_for_another(&view) {
+            true => built(view),
+            false => (view, None),
+        };
+        let claim = match (known, late) {
+            (true, _) => claim,
+            (false, Some(found)) => old.claim(found.id()),
+            (false, None) => old.others.pop_front(),
+        };
+        let view = match claim {
+            None => view,
+            Some(node) => match try_patch(rc, node, view) {
+                Ok(()) => {
+                    placed.keep(rc, host, node, late.is_some());
+                    continue;
+                }
+                Err(view) => {
+                    drop_child(rc, host, node);
+                    if !known && late.is_none() {
+                        for id in std::mem::take(&mut old.others) {
+                            drop_child(rc, host, id);
+                        }
+                    }
+                    super::context::release_parked(rc);
+                    *view
+                }
+            },
+        };
+        let at = placed.end(&rc.borrow(), host);
+        if let Some(node) = mount_view_at(rc, view, host, Some(at)) {
+            placed.last = Some((node, at));
+        }
+    }
+    let rest = old.rest();
+    for id in children.into_iter().filter(|id| rest.contains(id)) {
+        drop_child(rc, host, id);
+    }
+    super::context::release_parked(rc);
+}
+
+/// Whether only building `view` tells which of the client's nodes it stands
+/// for, if any.
+fn may_stand_for_another(view: &View) -> bool {
+    matches!(&view.node, ViewNode::Scoped(sv) if sv.inline.is_none() && sv.control.is_none())
+}
+
+/// Put the old `children` of `host` that are still there, after those
+/// `done`, in the order of `views`: the claimed ones, and those without identity as the views
+/// without one come. A child no view has claimed yet stays behind the one it
+/// followed.
+fn arrange(
+    rc: &Rc<RefCell<CoreInner>>,
+    host: NodeId,
+    done: &[NodeId],
+    children: &[NodeId],
+    views: &[View],
+    claims: &[Option<NodeId>],
+    old: &OldChildren,
+) {
+    let mut others = old.others.iter().copied();
+    let placed: Vec<NodeId> = views
+        .iter()
+        .zip(claims)
+        .filter_map(|(view, claim)| match view.stands_for() {
+            Some(_) => *claim,
+            None => others.next(),
+        })
+        .collect();
+    // What no view has claimed, by the child it follows.
+    let staying: HashSet<NodeId> = placed.iter().copied().collect();
+    let mut behind: HashMap<Option<NodeId>, Vec<NodeId>> = HashMap::new();
+    let mut before = None;
+    for &id in children {
+        match staying.contains(&id) {
+            true => before = Some(id),
+            false => behind.entry(before).or_default().push(id),
+        }
+    }
+    let mut order = done.to_vec();
+    order.extend(behind.remove(&None).unwrap_or_default());
+    for id in placed {
+        order.push(id);
+        order.extend(behind.remove(&Some(id)).unwrap_or_default());
+    }
+    let all = done.iter().chain(children).copied();
+    let index: HashMap<NodeId, usize> = all.zip(0..).collect();
+    let mut inner = rc.borrow_mut();
+    let tree = &mut inner.tree;
+    let Ok(host_key) = tree.key(host) else {
+        return;
+    };
+    let (keys, from): (Vec<_>, Vec<_>) = order
+        .into_iter()
+        .filter_map(|id| Some((tree.key(id).ok()?, *index.get(&id)?)))
+        .filter(|(key, _)| tree.nodes[*key].parent == Some(host_key))
+        .unzip();
+    tree.reorder_children(host_key, keys, &from);
+}
+
+/// The children of a list that are in their place already, in order.
+struct Placed {
+    /// The last of them, and its index when it was placed: children before
+    /// it may have gone since.
+    last: Option<(NodeId, usize)>,
+}
+
+impl Placed {
+    /// The index after the last of them.
+    fn end(&self, inner: &CoreInner, host: NodeId) -> usize {
+        let tree = &inner.tree;
+        let (Some((last, at)), Ok(host)) = (self.last, tree.key(host)) else {
+            return 0;
+        };
+        let children = &tree.nodes[host].children;
+        let before = &children[..children.len().min(at + 1)];
+        let last = before.iter().rposition(|c| tree.nodes[*c].id == last);
+        last.map_or(at.min(before.len()), |at| at + 1)
+    }
+
+    /// Add `node`, a reused child. It is next, or behind children no view
+    /// claims; one that was not expected there (`late`, or another view was
+    /// to have it) is moved.
+    fn keep(&mut self, rc: &Rc<RefCell<CoreInner>>, host: NodeId, node: NodeId, late: bool) {
+        let mut inner = rc.borrow_mut();
+        let end = self.end(&inner, host);
+        let tree = &mut inner.tree;
+        let (Ok(host), Ok(key)) = (tree.key(host), tree.key(node)) else {
+            return; // removed while it was patched
+        };
+        let children = &tree.nodes[host].children;
+        let ahead = children.iter().skip(end).position(|c| *c == key);
+        if let Some(ahead) = ahead.filter(|ahead| *ahead == 0 || !late) {
+            self.last = Some((node, end + ahead));
+        } else if let Some(from) = children.iter().position(|c| *c == key) {
+            // `end` counts a child that leaves its place before it.
+            let to = end - usize::from(from < end);
+            tree.move_child(host, from, to);
+            self.last = Some((node, to));
+        }
+    }
+}
+
+/// Drop a child of `host` that no view reuses. As in `unmount_tail`, a
+/// slotted node outlives its place, for as long as its owner does.
+fn drop_child(rc: &Rc<RefCell<CoreInner>>, host: NodeId, id: NodeId) {
+    let mut inner = rc.borrow_mut();
+    let (Ok(host), Ok(key)) = (inner.tree.key(host), inner.tree.key(id)) else {
+        return;
+    };
+    let node = &inner.tree.nodes[key];
+    if node.parent != Some(host) {
+        return; // a patched element took it meanwhile
+    }
+    let removed = if node.slot_owner.is_some() {
+        let mut detached = inner.tree.detach(key);
+        detached.orphans.push(id);
+        detached
+    } else {
+        inner.tree.remove(key)
+    };
+    inner.forget(removed);
 }
 
 /// Patch an existing same-kind node from a freshly built element: style,
@@ -188,18 +538,29 @@ fn patch_element(
         // supplies, static and reactive (each reactive prop declares its
         // kind), must cover everything the node already has applied.
         // Nothing is bound or sent to a widget that is about to be replaced.
-        let seen: Vec<std::mem::Discriminant<Prop>> = el
+        let mut seen: Vec<std::mem::Discriminant<Prop>> = el
             .props
             .iter()
             .map(std::mem::discriminant)
             .chain(el.dyn_props.iter().map(|d| d.kind()))
             .collect();
+        // A prop the kind of an ops client's composite can set, and this
+        // build of its control leaves unset, is set to its default.
+        let defaults: Vec<Prop> = {
+            let inner = rc.borrow();
+            let missing = inner
+                .tree
+                .own_props(key)
+                .filter(|p| !seen.contains(&std::mem::discriminant(*p)));
+            let client = el.interaction.client;
+            client.map_or_else(Vec::new, |id| inner.kind_defaults(id, missing))
+        };
+        seen.extend(defaults.iter().map(std::mem::discriminant));
         let stale = {
             let inner = rc.borrow();
             let missing = inner
                 .tree
-                .applied_props(key)
-                .iter()
+                .own_props(key)
                 .any(|p| !seen.contains(&std::mem::discriminant(p)));
             // A split view's pane count is fixed for its widget (each child
             // is a native pane), so a different count mounts a new one.
@@ -246,6 +607,9 @@ fn patch_element(
             inner.presentation.park(replaced);
         }
         super::context::release_parked(rc);
+        for prop in defaults {
+            set_prop(rc, key, prop);
+        }
         for prop in &props {
             match prop {
                 // A log's text is what its handle held before the view was
@@ -279,6 +643,7 @@ fn patch_element(
                 effect(move || set_prop(&rc, key, dyn_prop.eval()));
             }
         }
+        rc.borrow_mut().note_client(key, interaction.client);
         interaction::attach_style_tokens(rc, key, kind, &style, interaction.restyle.take());
         interaction::attach(rc, key, widget, interaction, false);
         reconcile_children(rc, key, children);

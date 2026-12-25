@@ -49,6 +49,7 @@ pub const COMPOSITES: &[&CompositeSpec] = &[
     &k::controls::DATE_PICKER,
     &k::controls::TIME_PICKER,
     &k::controls::DATE_TIME_PICKER,
+    &k::controls::COLOR_PICKER,
     // Layout primitives.
     &k::layout::VSTACK,
     &k::layout::HSTACK,
@@ -77,6 +78,7 @@ pub const COMPOSITES: &[&CompositeSpec] = &[
     &k::cells::CELL_GRID,
     &k::views::ICON,
     &k::views::SURFACE,
+    &k::views::TEXT,
     // App shell views.
     &k::shell::NAVIGATION_SPLIT,
     &k::shell::SIDEBAR,

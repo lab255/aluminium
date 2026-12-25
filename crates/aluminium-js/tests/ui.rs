@@ -1,0 +1,1031 @@
+//! The components (`ui`): that every composite kind of the core, with each
+//! of its props, slots, events and widget props, has one that sends it;
+//! that every op, app event and option has its JavaScript; and how the
+//! components behave in a running app: two-way binding, handles, keyed
+//! slots, what is released, and changing the theme.
+
+use aluminium_capi::ui::ADAPTERS;
+use aluminium_core::tree::EventMask;
+use aluminium_core::{Modifiers, PointerButton, WidgetId, WidgetKind, WindowId};
+use aluminium_js::{load_app, ErrorLog, ScriptApp, ScriptRuntime, ScriptUi};
+use serde_json::{json, Value};
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// Write `source` to a directory of this call's own.
+fn script(source: &str) -> PathBuf {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let call = NEXT.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("aluminium-js-ui-{}-{call}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("scratch dir");
+    let path = dir.join("app.ts");
+    std::fs::write(&path, source).expect("write app.ts");
+    path
+}
+
+/// Run `body` as an app module, with everything imported.
+fn start(body: &str) -> (ScriptUi, ErrorLog, ScriptRuntime) {
+    let source = format!(
+        "import * as alu from 'aluminium';\n\
+         import {{ ui, run, signal, computed, designKit, createHandle, useWindow, ThemeScope }} from 'aluminium';\n\
+         {body}\n"
+    );
+    let app = load_app(&script(&source)).unwrap_or_else(|e| panic!("{e}\n{source}"));
+    let ScriptApp {
+        app,
+        errors,
+        runtime,
+        ..
+    } = app;
+    (app.headless(), errors, runtime)
+}
+
+fn no_errors(errors: &ErrorLog) {
+    assert!(errors.is_empty(), "{:?}", errors.messages());
+}
+
+/// Evaluate `body` (an expression) in the runtime and return its JSON.
+fn eval(expression: &str) -> Value {
+    let (ui, errors, _) = start(&format!(
+        "const report = JSON.stringify({expression});\n\
+         run({{ title: 'report' }}, () => alu.Text(report));"
+    ));
+    no_errors(&errors);
+    let text = ui.texts().into_iter().next().expect("the report");
+    serde_json::from_str(&text).expect("report JSON")
+}
+
+fn package_file(name: &str) -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../packages/aluminium-ts")
+        .join(name);
+    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+fn name(v: &Value) -> &str {
+    v["name"].as_str().expect("a name")
+}
+
+fn list(v: &Value) -> &[Value] {
+    v.as_array().map(Vec::as_slice).expect("a list")
+}
+
+/// The composite kinds the package has a component for: all but those a
+/// closure adapter takes (W6-L2), each named in [`ADAPTERS`].
+fn kinds(schema: &Value) -> Vec<&Value> {
+    list(&schema["composites"])
+        .iter()
+        .filter(|kind| !ADAPTERS.iter().any(|(adapter, _)| *adapter == name(kind)))
+        .collect()
+}
+
+fn camel(name: &str) -> String {
+    name[..1].to_lowercase() + &name[1..]
+}
+
+/// A value for a prop or field that is not its default, as JS takes it.
+fn sample(p: &Value) -> Value {
+    if name(p) == "icon" {
+        return json!("star");
+    }
+    match p["type"].as_str().expect("a type") {
+        "Bool" => json!(p["default"]["Bool"] != true),
+        "Int" => json!(7),
+        "Number" => json!(0.5),
+        "Text" | "OptText" => json!("sample"),
+        "Enum" => {
+            let other = list(&p["names"])
+                .iter()
+                .find(|n| p["default"]["Text"] != **n)
+                .expect("a second name");
+            json!(camel(other.as_str().expect("a name")))
+        }
+        "Color" => json!("accent"),
+        "Length" => json!(["group", 2]),
+        "TextList" => json!(["a", "b"]),
+        "IntList" => json!([1, 2]),
+        "Record" => record(p),
+        "Records" => json!([record(p)]),
+        other => panic!("no sample for a {other} prop; add one"),
+    }
+}
+
+fn record(p: &Value) -> Value {
+    list(&p["fields"])
+        .iter()
+        .map(|f| (name(f).to_string(), sample(f)))
+        .collect::<serde_json::Map<_, _>>()
+        .into()
+}
+
+#[test]
+fn every_composite_kind_has_a_component_or_a_named_owner() {
+    let schema = aluminium_capi::schema::schema();
+    let exported = eval("Object.keys(ui)");
+    let exported: BTreeSet<&str> = list(&exported).iter().filter_map(Value::as_str).collect();
+    let wanted: BTreeSet<&str> = kinds(&schema).into_iter().map(name).collect();
+    let known: BTreeSet<&str> = list(&schema["composites"]).iter().map(name).collect();
+    for (adapter, why) in ADAPTERS {
+        assert!(known.contains(adapter), "stale entry {adapter} in ADAPTERS");
+        assert!(why.contains("W6-L2"), "{adapter} needs an owner");
+        assert!(
+            !exported.contains(adapter),
+            "ui has {adapter}: drop it from ADAPTERS"
+        );
+    }
+    let components: BTreeSet<&str> = exported
+        .iter()
+        .copied()
+        .filter(|n| *n != "ThemeScope")
+        .collect();
+    assert_eq!(components, wanted);
+    let dts = package_file("ui.d.ts");
+    for kind in wanted {
+        assert!(
+            dts.contains(&format!("export function {kind}(")),
+            "ui.d.ts does not declare {kind}"
+        );
+        assert!(
+            dts.contains(&format!("export interface {kind}Props ")),
+            "ui.d.ts does not declare {kind}Props"
+        );
+    }
+}
+
+/// Each prop, slot, event and widget prop of each kind, given to its
+/// component one at a time: what the package sends is that one, the core
+/// decodes it, and a window shows it without refusing the batch.
+#[test]
+fn every_component_sends_each_of_its_props_slots_and_events() {
+    let schema = aluminium_capi::schema::schema();
+    let dts = package_file("ui.d.ts");
+    let mut cases = Vec::new();
+    for kind in kinds(&schema) {
+        let component = name(kind);
+        let from = dts
+            .find(&format!("export interface {component}Props "))
+            .expect("declared");
+        let members = &dts[from..from + dts[from..].find("\n}").expect("an end")];
+        let member = |prop: &str| {
+            assert!(
+                members.contains(&format!("\n  {prop}: "))
+                    || members.contains(&format!("\n  {prop}?: ")),
+                "ui.d.ts: {component}Props has no {prop}"
+            );
+        };
+        let required: serde_json::Map<String, Value> = list(&kind["props"])
+            .iter()
+            .filter(|p| p["required"] == true)
+            .map(|p| (name(p).to_string(), sample(p)))
+            .collect();
+        let mut case = |what: &str, with: &str, value: Value, sends: Value| {
+            cases.push(json!({
+                "component": component, "required": required, "what": what,
+                "with": with, "value": value, "sends": sends,
+            }));
+        };
+        for p in list(&kind["props"]) {
+            if p["stream"] == true {
+                let handle = format!("export interface {component}Handle ");
+                let at = dts.find(&handle).expect("a handle");
+                assert!(dts[at..].contains(&format!("\n  {}(", name(p))));
+                let sample = if p["type"] == "Bool" {
+                    json!(true)
+                } else {
+                    sample(p)
+                };
+                case("stream", name(p), sample, json!({ "prop": name(p) }));
+            } else {
+                member(name(p));
+                case("prop", name(p), sample(p), json!({ "prop": name(p) }));
+            }
+        }
+        for slot in list(&kind["slots"]) {
+            if list(&kind["slots"]).len() > 1 {
+                member(name(slot));
+            }
+            case(
+                "slot",
+                name(slot),
+                Value::Null,
+                json!({ "slot": name(slot) }),
+            );
+        }
+        for event in list(&kind["events"]) {
+            let event = event.as_str().expect("an event");
+            let handler = &schema["handlers"][event];
+            let mask = &schema["eventMask"][handler["mask"].as_str().expect("a mask")];
+            let handler = handler["handler"].as_str().expect("a handler");
+            member(handler);
+            case("event", handler, Value::Null, json!({ "mask": mask }));
+        }
+        for wire in list(&kind["clientProps"]) {
+            let wire = wire.as_str().expect("a prop");
+            let api = schema["clientProps"][wire].as_str().expect("a name");
+            // A kind's own prop of the name says the same.
+            if list(&kind["props"]).iter().any(|p| name(p) == api) {
+                continue;
+            }
+            member(api);
+            let value = match wire {
+                "Tooltip"
+                | "AccessibilityLabel"
+                | "AccessibilityHelp"
+                | "AccessibilityIdentifier" => {
+                    json!("sample")
+                }
+                _ => json!(true),
+            };
+            case("client", api, value, json!({ "client": wire }));
+        }
+    }
+    assert!(cases.len() > 350, "only {} cases", cases.len());
+
+    let body = format!(
+        r#"
+const cases: any[] = {cases};
+const coverage = (alu as any).__coverage;
+const all: any = ui;
+const build = (c: any) => {{
+  const props = {{ ...c.required }};
+  const make = all[c.component];
+  const slots = coverage.slotsOf(c.component);
+  if (c.what === 'stream') {{
+    props.handle = make.handle();
+    props.handle[c.with](c.value);
+  }} else if (c.what === 'event') props[c.with] = () => {{}};
+  else if (c.what !== 'slot') props[c.with] = c.value;
+  else if (slots.length > 1) props[c.with] = 'child';
+  else return make(props, 'child');
+  return make(props);
+}};
+const report = cases.map((c) => {{
+  try {{ return {{ ops: coverage.render(build(c)) }}; }}
+  catch (e: any) {{ return {{ error: String(e.message) }}; }}
+}});
+run({{ title: 'report' }}, () => alu.Text(JSON.stringify(report)));
+run({{ title: 'mounted' }}, () => ui.Page({{}}, ...cases.map(build)));
+"#,
+        cases = Value::from(cases.clone())
+    );
+    let (ui, errors, _) = start(&body);
+    // What the core refuses arrives as a Rejected event, which is reported.
+    no_errors(&errors);
+    let text = ui
+        .texts()
+        .into_iter()
+        .find(|t| t.starts_with("[{"))
+        .expect("the report");
+    let report: Value = serde_json::from_str(&text).expect("report JSON");
+    let mut failures = Vec::new();
+    for (case, result) in cases.iter().zip(list(&report)) {
+        let what = format!("{} {}", case["component"], case["with"]);
+        if let Some(error) = result["error"].as_str() {
+            failures.push(format!("{what}: {error}"));
+            continue;
+        }
+        let ops = list(&result["ops"]);
+        let json = result["ops"].to_string();
+        if let Err(e) = aluminium_capi::decode_ops(aluminium_capi::ALU_FORMAT_JSON, json.as_bytes())
+        {
+            failures.push(format!("{what}: the core cannot decode its ops: {e}"));
+        }
+        let sends = &case["sends"];
+        let root = &ops[0]["CreateNode"]["id"];
+        let sent = ops.iter().any(|op| {
+            if let Some(prop) = sends.get("prop") {
+                let set = &op["SetCompositeProp"];
+                return set["id"] == *root && set["name"] == *prop && set["value"] != "Null";
+            }
+            if let Some(slot) = sends.get("slot") {
+                let insert = &op["InsertSlotChild"];
+                return insert["parent"] == *root && insert["slot"] == *slot;
+            }
+            if let Some(mask) = sends.get("mask") {
+                let bits = op["Listen"]["events"].as_u64().unwrap_or(0);
+                return bits & mask.as_u64().expect("bits") != 0;
+            }
+            let wire = sends["client"].as_str().expect("a widget prop");
+            let set = &op["SetProp"];
+            set["id"] == *root && set["prop"].get(wire).is_some()
+        });
+        if !sent {
+            failures.push(format!("{what}: not sent"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Ops and app events the package has no JavaScript for yet. All W6-L2's.
+const PENDING_OPS: [&str; 10] = [
+    "ShowFileDialog",
+    "ShowDialog",
+    "CloseDialog",
+    "ShowToast",
+    "SetCommands",
+    "SetCommandState",
+    "SetToolbar",
+    "SetContextMenu",
+    "UpdateCells",
+    "AttachCell",
+];
+/// `CallbacksRetired` names callbacks of what L2 shows; an alert has none.
+const PENDING_APP_EVENTS: [&str; 7] = [
+    "ToolbarChoice",
+    "ToastAction",
+    "FileDialog",
+    "Dialog",
+    "Command",
+    "CallbacksRetired",
+    "ToolbarSearch",
+];
+/// Window events an app has no use for: the core draws at every scale.
+const UNUSED_WINDOW_EVENTS: [&str; 1] = ["ScaleChanged"];
+
+fn variants(schema: &Value, container: &str) -> Vec<String> {
+    schema["registry"][container]["ENUM"]
+        .as_object()
+        .unwrap_or_else(|| panic!("{container} is not an enum"))
+        .values()
+        .map(|v| v.as_object().and_then(|v| v.keys().next()).expect("a name"))
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn every_op_and_event_is_the_runtimes_or_has_a_named_owner() {
+    let schema = aluminium_capi::schema::schema();
+    let source = package_file("index.js") + &package_file("reactive.js");
+    let source = source + include_str!("../src/prelude.js");
+    let mut wrong = Vec::new();
+    let mut check =
+        |what: &str, all: Vec<String>, pending: &[&str], used: &dyn Fn(&str) -> bool| {
+            for name in &all {
+                let pending = pending.contains(&name.as_str());
+                if used(name) == pending {
+                    wrong.push(match pending {
+                        true => format!("{what} {name} is used: drop it from the list"),
+                        false => format!("{what} {name}: the package has nothing for it"),
+                    });
+                }
+            }
+            for name in pending {
+                assert!(all.iter().any(|n| n == name), "stale {what} {name}");
+            }
+        };
+    check("op", variants(&schema, "Op"), &PENDING_OPS, &|op| {
+        // The timers are the host's ops on QuickJS.
+        source.contains(&format!("{{ {op}: "))
+            || include_str!("../src/engine.rs").contains(&format!("Op::{op} "))
+            || include_str!("../../../packages/aluminium-ts/host/worker.js").contains(op)
+    });
+    check(
+        "app event",
+        variants(&schema, "AppEvent"),
+        &PENDING_APP_EVENTS,
+        &|event| source.contains(&format!("event.{event}")),
+    );
+    check(
+        "window event",
+        variants(&schema, "WindowEventKind"),
+        &UNUSED_WINDOW_EVENTS,
+        &|event| source.contains(&format!("'{event}'")),
+    );
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Every option of a window, an alert and a design kit can be set: with
+/// each given a value of its own, no field has its default.
+#[test]
+fn every_window_alert_and_kit_option_can_be_set() {
+    let report = eval(
+        r##"(() => {
+  const c = (alu as any).__coverage;
+  return {
+    window: c.windowOptions({
+      title: 't', width: 1, height: 2, minWidth: 3, minHeight: 4, titlebarTransparent: true,
+      background: 'glass', movableByBackground: true, appearance: 'dark', style: 'unified',
+      subtitle: 's', autosave: 'a', activation: 'never', controls: { zoomable: false },
+      placement: { x: 1, y: 2 },
+    }),
+    alert: c.alertOptions({
+      style: 'critical', title: 't', message: 'm', buttons: [{ title: 'b', role: 'cancel' }],
+      behavior: 'blockApp', presentation: 'native', suppression: { title: 's', checked: true },
+    }),
+    kit: c.wireTheme(designKit({
+      name: 'n', accent: '#336699', neutral: { hue: 20, chroma: 0.01, contrast: 1.1 },
+      status: { danger: '#aa0000', warning: '#aa5500', success: '#00aa00', info: '#0000aa' },
+      radius: { base: 3, style: 'pill' }, density: { factor: 1.2 },
+      typeScale: { family: 'mono', base: 15, ratio: 1.3, regular: 450, emphasis: 650, relativeToPlatformBody: true },
+      controlHeight: 40, fitHitTarget: true, elevation: 'flat', stroke: { width: 2, contrast: 0.3 },
+      motion: { speed: 2, easing: { cubicBezier: [0.1, 0.2, 0.3, 0.4] } },
+      focusRing: { width: 4, offset: 3, color: '#ff00ff', style: 'twoTone' }, contrast: 'high',
+    })).Kit,
+  };
+})()"##,
+    );
+    let schema = aluminium_capi::schema::schema();
+    for (what, defaults) in [
+        ("window", "windowOptions"),
+        ("alert", "alertOptions"),
+        ("kit", "designKit"),
+    ] {
+        let defaults = schema["defaults"][defaults].as_object().expect("defaults");
+        for (field, default) in defaults {
+            // The kit's nested options one by one.
+            match default.as_object().filter(|_| what == "kit") {
+                Some(inner) => {
+                    for (name, default) in inner {
+                        let set = &report[what][field][name];
+                        assert!(
+                            !set.is_null() && set != default,
+                            "{what} {field}.{name}: {set}"
+                        );
+                    }
+                }
+                None => {
+                    let set = &report[what][field];
+                    assert!(!set.is_null() && set != default, "{what} {field}: {set}");
+                }
+            }
+        }
+    }
+    // And the core takes the kit as it is.
+    let kit = serde_json::from_value::<aluminium_core::theme::DesignKit>(report["kit"].clone());
+    assert_eq!(kit.expect("a kit").name, "n");
+}
+
+// ---------------------------------------------------------------------------
+// Behaviour.
+
+fn labelled(ui: &ScriptUi, label: &str) -> WidgetId {
+    let mut hits: Vec<_> = ui
+        .widgets
+        .iter()
+        .filter(|(_, w)| w.a11y_label.as_deref() == Some(label))
+        .collect();
+    hits.sort_by_key(|(_, w)| w.order);
+    *hits
+        .first()
+        .unwrap_or_else(|| panic!("nothing is named {label:?}"))
+        .0
+}
+
+fn press(ui: &mut ScriptUi, label: &str) {
+    let command = json!({ "cmd": "click", "label": label });
+    aluminium_capi::driver::command(ui.driver(), &command).unwrap_or_else(|e| panic!("{e}"));
+    ui.settle();
+}
+
+fn ids(ui: &ScriptUi) -> BTreeSet<WidgetId> {
+    ui.widgets.keys().copied().collect()
+}
+
+/// Every two-way prop: a signal's write shows in the control, the user's
+/// change is written to the signal first and then reported to the handler,
+/// and the next write from the app still arrives.
+#[test]
+fn every_two_way_prop_follows_its_signal_and_writes_the_users_change_back() {
+    struct Case {
+        kind: &'static str,
+        prop: &'static str,
+        props: &'static str,
+        handler: &'static str,
+        /// First value, the app's write, the user's change, the app's last.
+        values: [&'static str; 4],
+        /// What the user does, and what the control shows.
+        act: fn(&mut ScriptUi, WidgetId),
+        shows: fn(&ScriptUi, WidgetId) -> String,
+    }
+    let text = |ui: &ScriptUi, id: WidgetId| format!("'{}'", ui.widget(id).text);
+    let checked = |ui: &ScriptUi, id: WidgetId| ui.widget(id).checked.to_string();
+    let selected = |ui: &ScriptUi, id: WidgetId| ui.widget(id).selected.to_string();
+    let value = |ui: &ScriptUi, id: WidgetId| ui.widget(id).value.to_string();
+    let cases = [
+        ("TextInput", "text", "a11yLabel: 'C'", "onInput", ["'a'", "'b'", "'typed'", "'c'"],
+            (|ui, id| ui.type_text(id, "typed")) as fn(&mut ScriptUi, WidgetId),
+            text as fn(&ScriptUi, WidgetId) -> String),
+        ("SecureInput", "text", "a11yLabel: 'C'", "onInput", ["'a'", "'b'", "'typed'", "'c'"],
+            |ui, id| ui.type_text(id, "typed"), text),
+        ("SearchField", "text", "a11yLabel: 'C'", "onInput", ["'a'", "'b'", "'typed'", "'c'"],
+            |ui, id| ui.type_text(id, "typed"), text),
+        ("Checkbox", "checked", "label: 'C', a11yLabel: 'C'", "onToggle", ["true", "false", "true", "false"],
+            |ui, _| ui.toggle("C"), checked),
+        ("Switch", "on", "a11yLabel: 'C'", "onToggle", ["true", "false", "true", "false"],
+            |ui, id| ui.flip(id), checked),
+        ("Select", "selected", "items: ['a', 'b', 'c'], a11yLabel: 'C'", "onSelect", ["0", "1", "2", "0"],
+            |ui, id| ui.select(id, 2), selected),
+        ("RadioGroup", "selected", "items: ['a', 'b', 'c'], a11yLabel: 'C'", "onSelect", ["0", "1", "2", "0"],
+            |ui, id| ui.select(id, 2), selected),
+        ("Segmented", "selected", "items: ['a', 'b', 'c'], a11yLabel: 'C'", "onSelect", ["0", "1", "2", "0"],
+            |ui, _| press(ui, "c"), selected),
+        ("Slider", "value", "max: 10, a11yLabel: 'C'", "onChange", ["1", "2", "7", "3"],
+            |ui, id| ui.set_slider(id, 7.0), value),
+        ("NumberInput", "value", "max: 10, a11yLabel: 'C'", "onChange", ["1", "2", "7", "3"],
+            |ui, id| ui.commit_number(id, 7.0), value),
+        ("Tabs", "selected",
+            "tabs: [{ key: 'k0', title: 'a' }, { key: 'k1', title: 'b' }, { key: 'k2', title: 'c' }], label: 'C'",
+            "onSelect", ["'k0'", "'k1'", "'k2'", "'k0'"],
+            |ui, _| press(ui, "c"), |ui, id| format!("'k{}'", ui.widget(id).selected)),
+    ]
+    .map(|(kind, prop, props, handler, values, act, shows)| Case {
+        kind, prop, props, handler, values, act, shows,
+    });
+    // Two that are no one control: they have tests of their own below.
+    let own = [("Sidebar", "selected"), ("NavigationSplit", "detailShown")];
+
+    let schema = aluminium_capi::schema::schema();
+    let two_way: BTreeSet<(&str, &str)> = kinds(&schema)
+        .into_iter()
+        .flat_map(|kind| {
+            list(&kind["props"])
+                .iter()
+                .filter(|p| !p["reportedBy"].is_null())
+                .map(move |p| (name(kind), name(p)))
+        })
+        .collect();
+    let tested: BTreeSet<_> = cases.iter().map(|c| (c.kind, c.prop)).chain(own).collect();
+    assert_eq!(tested, two_way);
+
+    for case in cases {
+        let Case {
+            kind,
+            prop,
+            props,
+            handler,
+            values: [first, app, user, last],
+            act,
+            shows,
+        } = case;
+        let (mut ui, errors, _) = start(&format!(
+            "const v: any = signal({first});\n\
+             const heard = signal('nothing');\n\
+             run({{ title: 'T', theme: 'system' }}, () => ui.Page({{}},\n\
+               ui.{kind}({{ {props}, {prop}: v, {handler}: (x: any) => heard.set(`${{x}} with ${{v.peek()}}`) }}),\n\
+               ui.Button({{ label: 'app', onInvoke: () => v.set({app}) }}),\n\
+               ui.Button({{ label: 'last', onInvoke: () => v.set({last}) }}),\n\
+               ui.Text({{ text: () => `heard ${{heard.get()}}` }})));"
+        ));
+        let control = labelled(&ui, "C");
+        assert_eq!(shows(&ui, control), first, "{kind}");
+        press(&mut ui, "app");
+        assert_eq!(shows(&ui, control), app, "{kind}: the app's write");
+        assert!(ui.has_text("heard nothing"), "{kind}: it is not reported");
+        act(&mut ui, control);
+        assert_eq!(shows(&ui, control), user, "{kind}: the user's change");
+        let plain = user.trim_matches('\'');
+        assert!(
+            ui.has_text(&format!("heard {plain} with {plain}")),
+            "{kind}: {:?}",
+            ui.texts()
+        );
+        press(&mut ui, "last");
+        assert_eq!(
+            shows(&ui, control),
+            last,
+            "{kind}: a write after the user's"
+        );
+        no_errors(&errors);
+    }
+}
+
+#[test]
+fn a_sidebar_gives_one_key_and_a_split_its_back_button() {
+    let (mut ui, errors, _) = start(
+        "const at = signal<string | null>('in');\n\
+         const detail = signal(true);\n\
+         run({ title: 'T', width: 400, height: 400 }, () => ui.Sidebar({\n\
+           items: [{ key: 'in', title: 'Inbox' }, { key: 'out', title: 'Sent' }],\n\
+           selected: at, label: 'Places', onSelect: (key) => detail.set(key === 'out') }));\n\
+         run({ title: 'S', width: 400, height: 400 }, () => ui.NavigationSplit({\n\
+           sidebar: 'side', content: ui.Text({ text: () => `at ${at.get()}` }),\n\
+           detail: ui.Text({ text: () => 'the detail' }), detailShown: detail }));\n\
+         run({ title: 'R' }, () => ui.Text({ text: () => `${at.get()} ${detail.get()}` }));",
+    );
+    assert!(ui.has_text("in true"), "{:?}", ui.texts());
+    let back = labelled(&ui, "Back");
+    ui.driver().click_id(back);
+    ui.settle();
+    assert!(ui.has_text("in false"), "{:?}", ui.texts());
+    // A row takes the mouse, not a button's click.
+    let sent = labelled(&ui, "Sent");
+    let frame = ui.absolute_frame(sent);
+    let (window, x, y) = (ui.window_of(sent), frame.x + 5.0, frame.y + 5.0);
+    let (button, none) = (PointerButton::Primary, Modifiers::default());
+    ui.driver().pointer_down_with(window, x, y, button, none, 1);
+    ui.driver().pointer_up(window, x, y, button);
+    ui.settle();
+    assert!(ui.has_text("out true"), "{:?}", ui.texts());
+    no_errors(&errors);
+}
+
+/// What a handle writes waits for its component, keeps its order, and goes
+/// to the one shown.
+#[test]
+fn a_handle_writes_to_its_component_and_focuses_it() {
+    let (mut ui, errors, _) = start(
+        "const log = ui.LogView.handle();\n\
+         log.append('dropped\\n'); log.clear(); log.append('early\\n');\n\
+         const field = createHandle();\n\
+         const shown = signal(true);\n\
+         run({ title: 'T' }, () => ui.Page({}, () => [\n\
+           shown.get() && ui.LogView({ handle: log }),\n\
+           ui.TextInput({ handle: field, a11yLabel: 'F' }),\n\
+           ui.Button({ label: 'focus', onInvoke: () => field.focus() }),\n\
+           ui.Button({ label: 'write', onInvoke: () => log.append('late\\n') }),\n\
+           ui.Button({ label: 'hide', onInvoke: () => shown.set(false) }),\n\
+           ui.Button({ label: 'show', onInvoke: () => shown.set(true) }),\n\
+         ]));",
+    );
+    let text = |ui: &ScriptUi| ui.widget(ui.only(WidgetKind::LogView)).text.clone();
+    assert_eq!(text(&ui).trim_end(), "early");
+    press(&mut ui, "write");
+    assert_eq!(text(&ui).trim_end(), "early\nlate");
+    press(&mut ui, "focus");
+    assert_eq!(ui.focused(), Some(labelled(&ui, "F")));
+    press(&mut ui, "hide");
+    press(&mut ui, "write");
+    press(&mut ui, "show");
+    assert_eq!(
+        text(&ui).trim_end(),
+        "late",
+        "what was written while hidden"
+    );
+    no_errors(&errors);
+}
+
+/// A request for the keyboard made before its component is mounted waits
+/// for it: in a window's root, and for a component a closure shows later.
+/// One made for a component that went away is not the next one's.
+#[test]
+fn a_focus_request_waits_for_its_component() {
+    let (mut ui, errors, _) = start(
+        "const early = createHandle(); const never = createHandle(); const later = createHandle();\n\
+         const shown = signal(false);\n\
+         const press = (label, onInvoke) => ui.Button({ label, onInvoke });\n\
+         early.focus(); never.focus();\n\
+         run({ title: 'T' }, () => {\n\
+           early.focus();\n\
+           return ui.Page({},\n\
+             ui.TextInput({ a11yLabel: 'first' }),\n\
+             ui.TextInput({ handle: early, a11yLabel: 'early' }),\n\
+             ui.VStack({}, () => shown.get() ? [ui.TextInput({ handle: later, a11yLabel: 'later' })] : []),\n\
+             press('show and focus', () => { shown.set(true); later.focus(); }),\n\
+             press('focus, then show', () => { later.focus(); shown.set(true); }),\n\
+             press('ask', () => later.focus()),\n\
+             press('focus and hide', () => { later.focus(); shown.set(false); }),\n\
+             press('show', () => shown.set(true)),\n\
+             press('hide', () => shown.set(false)),\n\
+             press('early', () => early.focus()));\n\
+         });",
+    );
+    let on = |ui: &ScriptUi, label: &str| ui.focused() == Some(labelled(ui, label));
+    assert!(on(&ui, "early"), "asked for in the root");
+    for both in ["show and focus", "focus, then show"] {
+        press(&mut ui, both);
+        assert!(on(&ui, "later"), "{both}");
+        press(&mut ui, "hide");
+        press(&mut ui, "early");
+        assert!(on(&ui, "early"));
+    }
+    press(&mut ui, "ask");
+    assert!(on(&ui, "early"), "nothing to focus yet");
+    press(&mut ui, "show");
+    assert!(on(&ui, "later"), "it waited");
+    press(&mut ui, "focus and hide");
+    press(&mut ui, "early");
+    press(&mut ui, "show");
+    assert!(on(&ui, "early"), "the old request went with its component");
+    no_errors(&errors);
+}
+
+/// A window's theme is there from its first frame: the first batch creates
+/// each widget once, in the theme's look, and nothing follows it.
+#[test]
+fn a_window_opens_in_its_theme() {
+    use aluminium_core::{Backend, Mutation, UiCore};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    /// Keeps the first batch, and what the core still had to say after it.
+    #[derive(Clone, Default)]
+    struct First(Rc<RefCell<Vec<Vec<Mutation>>>>);
+    impl Backend for First {
+        fn run(self, core: UiCore) -> Result<(), aluminium_core::AluError> {
+            core.set_capabilities(aluminium_core::headless::headless_capabilities());
+            let mut batches = vec![core.init()];
+            while core.has_posted_work() {
+                batches.push(core.flush());
+            }
+            *self.0.borrow_mut() = batches;
+            Ok(())
+        }
+    }
+    let open = |options: &str, content: &str| {
+        let source = format!(
+            "import {{ ui, run, designKit, ThemeScope, signal }} from 'aluminium';\n\
+             const kit = designKit({{ name: 'K', accent: '#aa3355', radius: 9, density: 'comfortable' }});\n\
+             run({{ title: 'T'{options} }}, () => {content});"
+        );
+        let app = load_app(&script(&source)).unwrap_or_else(|e| panic!("{e}"));
+        let first = First::default();
+        app.app.run_with(first.clone()).expect("runs");
+        no_errors(&app.errors);
+        let batches = first.0.take();
+        assert!(
+            batches[1..].iter().all(Vec::is_empty),
+            "{:?}",
+            &batches[1..]
+        );
+        batches.into_iter().next().expect("a batch")
+    };
+    let content = "ui.Page({}, ui.Form({}, ui.Section({ title: 'S' },\n\
+           ui.Field({ label: 'Name' }, ui.TextInput({})), ui.Field({ label: 'On' }, ui.Switch({ on: true })))),\n\
+         ui.Button({ label: 'go', buttonStyle: 'prominent' }), ui.Slider({ value: 0.5 }), ui.Select({ items: ['a'] }),\n\
+         ui.Surface({ role: 'card' }, ui.Text({ text: 't', role: 'title1', color: 'accent' })))";
+    let plain = format!("{:?}", open("", content));
+    for theme in ["kit", "'fluent'"] {
+        let batch = open(&format!(", theme: {theme}"), content);
+        assert_ne!(format!("{batch:?}"), plain, "{theme} has a look of its own");
+        let mut made = BTreeSet::new();
+        for mutation in &batch {
+            match mutation {
+                Mutation::Create { id, .. } => assert!(made.insert(*id), "{id:?} twice"),
+                Mutation::Destroy { id } => panic!("{theme}: {id:?} was made for nothing"),
+                // Its look is in its `Create`, not put right afterwards.
+                Mutation::SetProp { id, prop } => panic!("{theme}: {id:?} got {prop:?} later"),
+                _ => {}
+            }
+        }
+        let last = made.iter().next_back().map(|id| id.0);
+        assert_eq!(last, Some(made.len() as u64), "{theme}: no id is missing");
+    }
+}
+
+/// A slot given as a closure follows it: children with keys keep their
+/// widgets through moves, and those that go are removed.
+#[test]
+fn a_slot_keeps_the_widgets_of_keyed_children() {
+    let (mut ui, errors, _) = start(
+        "const names = signal(['a', 'b', 'c']);\n\
+         run({ title: 'T' }, () => ui.Page({},\n\
+           ui.VStack({}, () => names.get().map((key) => ui.TextInput({ key, a11yLabel: key }))),\n\
+           ui.Button({ label: 'turn', onInvoke: () => names.set(['c', 'new', 'a']) })));",
+    );
+    let [a, b, c] = ["a", "b", "c"].map(|name| labelled(&ui, name));
+    ui.type_text(a, "mine");
+    press(&mut ui, "turn");
+    assert_eq!(labelled(&ui, "a"), a);
+    assert_eq!(labelled(&ui, "c"), c);
+    assert_eq!(ui.widget(a).text, "mine");
+    assert!(!ui.widgets.contains_key(&b));
+    let y = |name: &str| ui.widget(labelled(&ui, name)).frame.y;
+    assert!(y("c") < y("new") && y("new") < y("a"), "in the new order");
+    no_errors(&errors);
+}
+
+/// A prop a rebuilt component no longer gives goes back to its default.
+#[test]
+fn a_rebuilt_component_drops_the_props_it_no_longer_has() {
+    let (mut ui, errors, _) = start(
+        "const plain = signal(false);\n\
+         run({ title: 'T' }, () => ui.Page({}, () => [plain.get()\n\
+           ? ui.Button({ label: 'B', onInvoke: () => {} })\n\
+           : ui.Button({ label: 'B', enabled: false, tooltip: 'tip', testId: 'id', a11yLabel: 'name', onInvoke: () => {} }),\n\
+           ui.Button({ label: 'turn', onInvoke: () => plain.set(true) })]));",
+    );
+    let button = ui.find_by_text("B").expect("B");
+    let before = ui.widget(button);
+    assert!(!before.enabled);
+    assert_eq!(before.a11y_label.as_deref(), Some("name"));
+    press(&mut ui, "turn");
+    // The core may mount it again: a widget cannot forget a prop.
+    let after = ui.widget(ui.find_by_text("B").expect("B"));
+    assert!(after.enabled);
+    assert_ne!(after.a11y_label.as_deref(), Some("name"));
+    assert_ne!(after.a11y_identifier.as_deref(), Some("id"));
+    no_errors(&errors);
+}
+
+/// Once a component is gone, nothing keeps what its handlers and closures
+/// captured, its nodes, or its scope.
+#[test]
+fn a_component_that_goes_away_is_released() {
+    let (mut ui, errors, runtime) = start(
+        "const g: any = globalThis;\n\
+         g.__held = (alu as any).__coverage.held;\n\
+         const shown = signal(true);\n\
+         const ticks = signal(0);\n\
+         g.__runs = 0;\n\
+         const part = () => {\n\
+           const captured = { big: new Array(1000).fill(0) };\n\
+           g.__probe = new WeakRef(captured);\n\
+           const text = signal('');\n\
+           return ThemeScope({ theme: 'fluent' }, ui.Form({}, ui.Field({ label: 'F', error: () => (g.__runs++, ticks.get(), void captured, null) },\n\
+             ui.TextInput({ text, handle: createHandle(), onInput: () => void captured }))));\n\
+         };\n\
+         run({ title: 'T' }, () => ui.Page({}, ui.VStack({}, () => (shown.get() ? [part()] : [])),\n\
+           ui.Button({ label: 'hide', onInvoke: () => shown.set(false) }),\n\
+           ui.Button({ label: 'show', onInvoke: () => shown.set(true) }),\n\
+           ui.Button({ label: 'tick', onInvoke: () => ticks.update((n) => n + 1) })));",
+    );
+    let eval = |source: &str| runtime.collect_and_eval(source).expect("eval");
+    let alive = "String(globalThis.__probe.deref() !== undefined)";
+    assert_eq!(eval(alive), "true");
+    let field = labelled(&ui, "F");
+    ui.type_text(field, "x");
+    let nodes = eval("String(__held().nodes)");
+    press(&mut ui, "tick");
+    assert_eq!(eval("String(__runs)"), "2");
+    let (shown, widgets) = (ids(&ui).len(), eval("String(__held().nodes)"));
+    for _ in 0..3 {
+        press(&mut ui, "hide");
+        assert_eq!(eval(alive), "false", "its handlers' captures are free");
+        let runs = eval("String(__runs)");
+        press(&mut ui, "tick");
+        assert_eq!(eval("String(__runs)"), runs, "its closures are not run");
+        press(&mut ui, "show");
+        assert_eq!(ids(&ui).len(), shown);
+        assert_eq!(eval("String(__held().nodes)"), widgets);
+    }
+    assert_eq!(nodes, widgets);
+    ui.request_close(WindowId(1));
+    assert_eq!(
+        eval("JSON.stringify(__held())"),
+        r#"{"nodes":0,"alerts":0,"windows":0}"#
+    );
+    no_errors(&errors);
+}
+
+/// Changing a window's kit, or a `ThemeScope`'s, changes the look of the
+/// widgets there are: none is created, none removed. Neither does starting
+/// with a theme build anything twice.
+#[test]
+fn changing_the_theme_creates_no_widget() {
+    let content = "ui.Page({}, ui.Form({}, ui.Section({ title: 'S' },\n\
+           ui.Field({ label: 'Name', help: 'h', error: 'e' }, ui.TextInput({})),\n\
+           ui.Field({ label: 'On' }, ui.Switch({ on: true })))),\n\
+         ui.HStack({}, ui.Button({ label: 'go', buttonStyle: 'prominent' }), ui.Checkbox({ label: 'c' }), ui.Slider({ value: 0.5 })),\n\
+         ui.Segmented({ items: ['a', 'b'] }), ui.Select({ items: ['a', 'b'] }), ui.RadioGroup({ items: ['a', 'b'] }),\n\
+         ui.Surface({ role: 'card' }, ui.Text({ text: 't', role: 'title1', color: 'accent' })), ui.Banner({ title: 'b' }),\n\
+         ui.ProgressView({ value: 0.5, label: 'p' }), ui.Tabs({ tabs: [{ title: 'one' }] }, 'content'))";
+    let kits = "const kits = [\n\
+           designKit({ name: 'a', accent: '#336699', radius: 2, density: 'compact' }),\n\
+           designKit({ name: 'b', accent: '#aa3355', radius: { base: 12, style: 'pill' }, density: 'comfortable' })];\n\
+         const which = signal(0);\n\
+         const theme = () => kits[which.get()];";
+    let turn = "run({ title: 'turn' }, () => ui.Button({ label: 'turn', onInvoke: () => which.update((n) => 1 - n) }));";
+    for app in [
+        format!("run({{ title: 'T', theme }}, () => {content});"),
+        format!("run({{ title: 'T' }}, () => ThemeScope({{ theme }}, {content}));"),
+    ] {
+        let (mut ui, errors, _) = start(&format!("{kits}\n{app}\n{turn}"));
+        let before = ids(&ui);
+        assert!(before.len() > 40, "{}", before.len());
+        // Ids are given in order, so a widget built and dropped leaves a gap.
+        assert_eq!(
+            before.iter().next_back().map(|id| id.0),
+            Some(before.len() as u64),
+            "every widget made at the start is still there"
+        );
+        let accent = |ui: &ScriptUi| ui.widget(ui.find_by_text("t").expect("t")).text_color;
+        let look = accent(&ui);
+        for _ in 0..3 {
+            press(&mut ui, "turn");
+            assert_eq!(ids(&ui), before);
+        }
+        assert_ne!(accent(&ui), look, "it did change");
+        no_errors(&errors);
+    }
+}
+
+/// `run()`'s window options and a window's handle, as the platform gets
+/// them.
+#[test]
+fn window_options_and_handles_reach_the_window() {
+    use aluminium_core::{WindowActivation, WindowAppearance};
+    let (mut ui, errors, runtime) = start(
+        "let win: any;\n\
+         (globalThis as any).__open = () => String(win.isOpen);\n\
+         run({ title: 'One', autosave: 'main', activation: 'never', controls: { zoomable: false } }, () => {\n\
+           win = useWindow();\n\
+           return ui.Page({},\n\
+             ui.Button({ label: 'title', onInvoke: () => win.setTitle('Renamed') }),\n\
+             ui.Button({ label: 'dark', onInvoke: () => win.setAppearance('dark') }),\n\
+             ui.Text({ text: 'first' }));\n\
+         });\n\
+         run({ title: 'Two' }, () => ui.Button({ label: 'after', onInvoke: () => { win.setTitle('x'); win.focus(); } }));",
+    );
+    let one = &ui.windows[&WindowId(1)];
+    assert_eq!(one.autosave, "main");
+    assert_eq!(one.activation, WindowActivation::Never);
+    assert!(!one.controls.zoomable && one.controls.resizable);
+    press(&mut ui, "title");
+    press(&mut ui, "dark");
+    let one = &ui.windows[&WindowId(1)];
+    assert_eq!(one.title, "Renamed");
+    assert_eq!(one.appearance, WindowAppearance::Dark);
+    let open = || runtime.collect_and_eval("__open()").expect("eval");
+    assert_eq!(open(), "true");
+    ui.request_close(WindowId(1));
+    assert_eq!(open(), "false");
+    // On a closed window they do nothing, and nothing is refused.
+    press(&mut ui, "after");
+    no_errors(&errors);
+}
+
+/// What the types refuse is refused at run time too, in the app's words.
+#[test]
+fn misuse_says_what_is_wrong() {
+    for (call, message) in [
+        ("ui.Field({}, 'x')", "ui.Field() needs a 'label'"),
+        (
+            "ui.Field({ label: 'x' }, 'a', 'b')",
+            "ui.Field() shows one view as its control, got 2: put them in a ui.VStack",
+        ),
+        (
+            "ui.VStack(ui.Divider())",
+            "ui.VStack() takes its props first: ui.VStack({}, ...)",
+        ),
+        (
+            "ui.Button({ label: 'x' }, 'y')",
+            "ui.Button() takes no children",
+        ),
+        (
+            "ui.Button({ label: 'x', colour: 'red' })",
+            "ui.Button() has no prop 'colour'",
+        ),
+        (
+            "ui.ControlSizeScope({ margin: 4 }, 'x')",
+            "ui.ControlSizeScope() has no prop 'margin'",
+        ),
+        (
+            "ui.Text({ text: 'x', align: 'left' })",
+            "invalid ui.Text align \"left\": expected one of 'start', 'center', 'end'",
+        ),
+        (
+            "ui.Icon({ icon: 'unicorn' })",
+            "ui.Icon icon: unknown icon \"unicorn\" (the names are ui.IconName)",
+        ),
+        (
+            "ui.Text({ text: 'x', color: 'red' })",
+            "unknown colour token 'red'",
+        ),
+        ("ui.VStack({ gap: 'huge' })", "invalid length \"huge\""),
+        (
+            "ui.NavigationSplit({}, 'x')",
+            "ui.NavigationSplit() takes its views as props: sidebar, content, detail, inspector",
+        ),
+        (
+            "ui.LogView({ append: 'x' })",
+            "ui.LogView() has no prop 'append'",
+        ),
+        (
+            "ui.LogView({ handle: ui.WebView.handle() })",
+            "ui.LogView handle: make it with ui.LogView.handle()",
+        ),
+        (
+            "ui.Tabs({ tabs: [{ name: 'x' }] })",
+            "ui.Tabs tabs has no field 'name'",
+        ),
+        (
+            "designKit({ roundness: 4 })",
+            "designKit() has no option 'roundness'",
+        ),
+        ("designKit({ accent: 'blue' })", "invalid accent \"blue\""),
+        (
+            "ThemeScope({ theme: 'win95' as any }, 'x')",
+            "invalid theme \"win95\"",
+        ),
+        (
+            "alu.showAlert({ title: 'x', behavior: 'never' as any })",
+            "",
+        ),
+    ] {
+        let report = eval(&format!(
+            "(() => {{ try {{ const r: any = ({call}); return r && r.then ? (r.catch(() => {{}}), '') : 'accepted'; }} catch (e: any) {{ return e.message; }} }})()"
+        ));
+        let got = report.as_str().expect("a message");
+        assert!(
+            got.starts_with(message) && got != "accepted",
+            "{call}: {got}"
+        );
+    }
+}
+
+/// The mask bits the components listen with are the core's.
+#[test]
+fn the_handler_masks_are_the_cores() {
+    let schema = aluminium_capi::schema::schema();
+    for (event, bit) in [
+        ("Invoked", EventMask::INVOKED),
+        ("Selected", EventMask::SELECTION),
+        ("TextChanged", EventMask::TEXT),
+        ("Dismissed", EventMask::DISMISSED),
+        ("Navigated", EventMask::CONTENT),
+    ] {
+        let mask = schema["handlers"][event]["mask"].as_str().expect("a mask");
+        assert_eq!(schema["eventMask"][mask], json!(bit.0), "{event}");
+    }
+}

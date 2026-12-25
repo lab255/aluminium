@@ -24,6 +24,7 @@ pub(crate) use locale::Patterns;
 pub use locale::{CalendarNames, CalendarWords};
 
 use super::dispatch::Common;
+use super::state::Model;
 use crate::metrics::{CalendarLocale, Weekday};
 use crate::protocol::{ControlSize, Date, DateParts, DateTime, Prop, Time};
 use crate::reactive::Signal;
@@ -194,6 +195,7 @@ impl DatePickerProps {
 /// common parts (layout, focus, accessibility) as any control's does.
 struct Builder {
     props: DatePickerProps,
+    model: Model,
     el: Box<Element>,
     /// Write the user's value to the signal.
     write: Rc<dyn Fn(Option<DateTime>)>,
@@ -202,9 +204,14 @@ struct Builder {
 }
 
 impl Builder {
-    fn new(props: DatePickerProps, write: impl Fn(Option<DateTime>) + 'static) -> Self {
+    fn new(
+        props: DatePickerProps,
+        model: Model,
+        write: impl Fn(Option<DateTime>) + 'static,
+    ) -> Self {
         Builder {
             props,
+            model,
             el: Box::new(Element::new(ElementKind::Surface)),
             write: Rc::new(write),
             on_change: None,
@@ -215,12 +222,16 @@ impl Builder {
         let is_field = !self.props.has_date() || self.props.style != DatePickerStyle::Calendar;
         // Laid out in a form as the text entry it reads as, but never
         // narrower than its parts: a surface, not a text input.
-        let control = is_field.then_some((ScopedControl::DateField, self.el.style.width));
+        let control = is_field.then_some((
+            ScopedControl::DateField,
+            crate::view::GivenWidth::App(self.el.style.width),
+        ));
         View {
             node: ViewNode::Scoped(ScopedView {
                 build: Box::new(move || {
                     let Builder {
                         props,
+                        model,
                         mut el,
                         write,
                         on_change,
@@ -229,10 +240,18 @@ impl Builder {
                         Prop::AccessibilityIdentifier(id) => Some(id.clone()),
                         _ => None,
                     });
-                    state::build(props, Common::take(&mut el), test_id, write, on_change)
+                    state::build(
+                        props,
+                        model,
+                        Common::take(&mut el),
+                        test_id,
+                        write,
+                        on_change,
+                    )
                 }),
                 scope: None,
                 control,
+                inline: None,
             }),
         }
     }
@@ -305,15 +324,17 @@ fn itself(at: DateTime) -> DateTime {
 /// and reporting the user's value to `write`.
 pub(crate) fn from_props(
     props: DatePickerProps,
+    client: crate::runtime::tree::NodeId,
     label: Option<String>,
     focus: &crate::view::FocusHandle,
     write: impl Fn(Option<DateTime>) + 'static,
 ) -> View {
-    let mut builder = Builder::new(props, write);
+    let mut builder = Builder::new(props, Model::Client(client), write);
     if let Some(label) = label {
         builder.el.push_static_prop(Prop::AccessibilityLabel(label));
     }
     builder.el.interaction.focus_handle = Some(focus.clone());
+    builder.el.interaction.client = Some(client);
     builder.view()
 }
 
@@ -489,6 +510,21 @@ macro_rules! time_methods {
 /// # Ok(picker.into())
 /// # }
 /// ```
+///
+/// Keep it outside the [`Dyn`](crate::Dyn) that reads its value: a rebuild
+/// around the picker closes its calendar, as it drops any state built inside.
+/// The same goes for [`DateTimePicker`].
+///
+/// ```
+/// # use aluminium_core::prelude::*;
+/// # fn view() -> Result<View, DateError> {
+/// # let due = signal(Date::new(2026, 12, 15)?);
+/// let form = Column::new()
+///     .child(DatePicker::new(due))
+///     .child(Dyn::new(move || Text::new(due.get().to_string()).into()));
+/// # Ok(form.into())
+/// # }
+/// ```
 pub struct DatePicker {
     inner: Builder,
 }
@@ -498,7 +534,7 @@ impl DatePicker {
     pub fn new(value: Signal<Date>) -> Self {
         let props = DatePickerProps::new(DateParts::Date, move || Some(day_start(value.get())));
         DatePicker {
-            inner: Builder::new(props, move |at| {
+            inner: Builder::new(props, Model::Signal(value.key()), move |at| {
                 if let Some(at) = at {
                     value.set(at.date);
                 }
@@ -513,7 +549,9 @@ impl DatePicker {
         let mut props = DatePickerProps::new(DateParts::Date, move || value.get().map(day_start));
         props.optional = true;
         DatePicker {
-            inner: Builder::new(props, move |at| value.set(at.map(|at| at.date))),
+            inner: Builder::new(props, Model::Signal(value.key()), move |at| {
+                value.set(at.map(|at| at.date))
+            }),
         }
     }
 
@@ -554,7 +592,7 @@ impl TimePicker {
     pub fn new(value: Signal<Time>) -> Self {
         let props = DatePickerProps::new(DateParts::Time, move || Some(time_alone(value.get())));
         TimePicker {
-            inner: Builder::new(props, move |at| {
+            inner: Builder::new(props, Model::Signal(value.key()), move |at| {
                 if let Some(at) = at {
                     value.set(at.time);
                 }
@@ -595,7 +633,7 @@ impl DateTimePicker {
     pub fn new(value: Signal<DateTime>) -> Self {
         let props = DatePickerProps::new(DateParts::DateAndTime, move || Some(value.get()));
         DateTimePicker {
-            inner: Builder::new(props, move |at| {
+            inner: Builder::new(props, Model::Signal(value.key()), move |at| {
                 if let Some(at) = at {
                     value.set(at);
                 }

@@ -196,7 +196,8 @@ debug; ignore in release).
   focus and make its window key. Ignore a request for a widget that is
   hidden, disabled, or cannot take focus. The core puts focus requests at
   the end of a batch, after the frames. Report the resulting change with
-  `FocusChanged`.
+  `FocusChanged`. A backend that scrolls to what gets the focus does not
+  where the pointer is held on it: a drag stays on what it was started on.
 * `Quit` — exit the loop after this batch.
 * `SetMenuBar`, `SetStandardMenuBar`, `SetMenuItemState`, `ShowContextMenu`,
   `CloseContextMenu` — see [Menus](#menus).
@@ -210,7 +211,7 @@ debug; ignore in release).
 
 | Prop            | Applies to                          | Notes |
 |-----------------|-------------------------------------|-------|
-| `Text`          | Label, Button, Checkbox, TextInput, TextArea, Surface | For `TextInput`/`TextArea` see the controlled-input rule below. On a `Surface` with the `Group` role it is the accessible **value** (the drawn date field's whole date in words), not drawn; an empty text removes it. |
+| `Text`          | Label, Button, Checkbox, TextInput, TextArea, Surface | For `TextInput`/`TextArea` see the controlled-input rule below. On a `Surface` with the `Group` role it is the accessible **value** (the drawn date field's whole date in words), and so on one with the `ColorWell` role (its colour in words); not drawn; an empty text removes it. |
 | `Placeholder`   | TextInput                           | |
 | `Checked`       | Checkbox, Switch                    | Must not fire `Toggled`. |
 | `Value`         | Slider, ProgressBar, NumberInput    | Must not fire `ValueChanged`. ProgressBar: see the indeterminate rule below. NumberInput: see the number-input rules below. |
@@ -399,8 +400,9 @@ always hold the effective concrete `Rgba`.
 * `TextChanged { text }` — after every user edit of a text input or text
   area, with the full new value.
 * `Submitted` — Enter pressed in a text input (in addition to any
-  `TextChanged`). Text inputs only: in a text area Enter inserts a newline
-  and emits no `Submitted`.
+  `TextChanged`). Text inputs only: a text area emits no `Submitted`. There
+  Enter inserts a newline, unless Control or Command is held and a shortcut
+  takes it (step 2 of [Keyboard dispatch](#keyboard-dispatch)).
 * `Toggled { value }` — user toggled a checkbox or flipped a switch;
   `value` is the new state.
 * `ValueChanged { value }` — user moved a slider (send continuously during
@@ -541,7 +543,9 @@ so the two can be compared.
   (`UiCore::set_keyboard_platform`), so their goldens are the same on every
   host and their test input (`press_key`, `pointer_down_with`) reads
   `PRIMARY` as macOS'. A backend's dispatch comparison against headless
-  sets its own platform there. Backends draw the default button
+  sets its own platform there, and the TypeScript hosts' headless drivers
+  (`aluminium_capi::driver`, `ScriptCore::headless`) the host's. Backends
+  draw the default button
   with the platform's emphasis (AppKit key equivalent `\r`, Win32
   `BS_DEFPUSHBUTTON`, GTK `suggested-action` plus `set_default_widget`).
   `Destructive` uses the platform's destructive style where one exists
@@ -569,9 +573,18 @@ consumes it ends dispatch. "Plain" means no modifiers.
        extend the selection);
      * the primary-modifier editing shortcuts A, C, V, X and Z (with or
        without Shift), plus Y off Apple platforms;
+     * on Linux, Control+Shift+U, which starts GTK's Unicode entry (the
+       input method has no marked text yet, so step 1 does not claim it);
      * on Apple platforms, the Control text bindings A, B, D, E, F, H, K, N,
        O, P, T, V and Y.
-   * A text area consumes Return (any modifiers): it inserts a newline.
+   * A text area consumes Return, plain or with Shift or Alt: it inserts a
+     newline. Return with Control or Command (Super, the Windows key), with
+     or without Shift and Alt, goes on to the key equivalents and menu
+     shortcuts of step 3 (Ctrl+Enter sends a comment), and is the text
+     area's when none of them takes it. A native text area then does what
+     its platform does with the combination: Control-Shift-Return types
+     nothing on Windows. (Return used to be the text area's always; see
+     [MIGRATING.md](MIGRATING.md#return-with-control-or-command-in-a-text-area).)
    * A text input or secure input reports plain Return as `Submitted`. The
      key then **continues** to step 3, so Return in a form field submits it
      and activates the default button, in that order.
@@ -1699,7 +1712,10 @@ pointer that takes pointer input. Native controls take it. A `Surface` or
 `Shape` takes it when it has a non-empty mask or `Clickable(true)`.
 Labels, images, dividers, progress bars, scroll views (their content
 excepted), and surfaces and shapes without either let the press through to
-what is beneath. `HeadlessUi::hit_test` is the reference.
+what is beneath. `HeadlessUi::hit_test` is the reference. A disabled widget
+takes its press like any other, and nothing comes of it. (Known exception:
+on Windows a press that a surface lets through reaches the surfaces and
+shapes beneath, but not a native control or a table there: it does nothing.)
 
 **Capture.** A `Down` on a widget with `PRESS` captures the pointer for
 that widget until the `Up` of the same button:
@@ -2136,11 +2152,13 @@ the popover when clicked; with `surface_button_roles` it carries
 `ButtonRole::Cancel`, so Escape dismisses the popover wherever focus is in
 it (without the capability, Escape dismisses it only while the panel has
 focus). The second is a focused `SurfaceRole::Popover` surface placed on
-the anchor's preferred edge. It flips to the opposite edge when that side
-has less than a third of the window and the opposite side has more, and it
-is kept inside the window (less an 8-point margin) along the other axis.
-While it is open it follows its anchor when the window resizes, on the
-edge it opened on, without rebuilding its content.
+the anchor's preferred edge. It opens on the opposite edge when that side
+has less than a third of the window and the opposite side has more, or when
+its content fits only there. With room on neither side it takes the larger
+one. It is always inside the window (less an 8-point margin), over its
+anchor if it must. While it is open it follows its anchor when the window
+resizes, without rebuilding its content: it stays on the edge it opened on
+while it fits there, and goes by the same rule while it does not.
 
 ## Surface roles
 
@@ -2862,6 +2880,26 @@ capabilities above. From a backend it takes:
 `WidgetKind::ColorWell` takes `Prop::WellColor(Rgba)`, `Prop::WellAlpha`
 and `Prop::WellUpdate` (`Live`, `OnCommit`), and reports
 `Event::ColorChanged { id, color, committed }`. Its role is `ColorWell`.
+
+**The drawn colour picker** (W6-K2) is surfaces, shapes and labels, and
+sends no `ColorWell` widget. From a backend it takes:
+
+* The `ColorWell` role on a clickable `Surface`, with `Text` as its value:
+  the colour in words and its hex code ("dark blue, #1A2B3C"), exposed as a
+  group's `Text` is. AppKit has the role; UI Automation and GTK have no
+  such element, their own colour buttons are buttons, and so are these (the
+  conformance comparison reads it so, `PLATFORM_ROLES`).
+* `Gradient` for the square and the sliders. While `shape_gradients` is
+  off, the square is 12 by 8 flat shapes and the sliders have the theme's
+  own rail.
+* `AccessibilityRange` on the surfaces with the `Slider` role: saturation,
+  brightness, hue and opacity, each with its unit in the words. The two of
+  the square lie over each other; both are elements. While
+  `accessibility_range` is off they are read only, and the hex field sets
+  the colour.
+* `Event::Pointer` with capture: a drag that leaves the square goes on. When
+  the backend takes the capture away it sends `Cancel`, and the colour stays
+  where the drag got to.
 
 `Prop::Gradient(Option<LinearGradient>)` on a `Shape` replaces its fill
 while set, and the shape's stroke is drawn over it. The rules, which

@@ -552,6 +552,8 @@ pub fn scenarios() -> Vec<Scenario> {
         tab_order_after_reorder(),
         insert_before(),
         key_equivalents_and_roles(),
+        surface_shortcuts(),
+        shortcut_in_text_area(),
         modal_dialog(),
         alert_held(),
         context_menu_held(),
@@ -564,6 +566,7 @@ pub fn scenarios() -> Vec<Scenario> {
         selectable(),
         ime_commit(),
         ime_tab(),
+        ime_primary_return(),
         ime_cancel(),
         scale(),
         system_appearance(),
@@ -626,6 +629,9 @@ pub fn scenarios() -> Vec<Scenario> {
         // W6-K2: gradients and adjustable surfaces (WAVE6.md §2.3).
         shape_gradient(),
         adjustable_surface(),
+        color_picker_flyout(),
+        color_picker_drag(),
+        color_picker_low_window(),
         // W6-D: the cell grid (WAVE6.md §6.9).
         cells_type(),
         cells_keys(),
@@ -1274,6 +1280,81 @@ fn key_equivalents_and_roles() -> Scenario {
     .expect_shown("pressed SCD")
 }
 
+/// A text area, two drawn buttons (clickable surfaces) that share the
+/// primary modifier with Return, the first of which "Next" disables, then
+/// hides, and a drawn button on a key a text area edits with.
+fn surface_shortcut_app() -> App {
+    window("Surface shortcuts", || {
+        let log = signal(String::new());
+        let stage = signal(0);
+        let send = Shortcut::new(Key::Enter, Modifiers::PRIMARY);
+        let drawn = move |title: &str, shortcut, c| {
+            Button::new(title)
+                .control_style(ControlStyle::Themed)
+                .shortcut(shortcut)
+                .on_click(move || log.update(|l| l.push(c)))
+        };
+        Column::new()
+            .padding(16.0)
+            .gap(8.0)
+            .child(TextArea::new().test_id("note").height(60.0))
+            .child(
+                drawn("First", send, '1')
+                    .enabled(move || stage.get() != 1)
+                    .hidden(move || stage.get() == 2),
+            )
+            .child(drawn("Second", send, '2'))
+            .child(drawn("All", Shortcut::primary('a'), 'A'))
+            .child(Button::new("Next").on_click(move || stage.update(|s| *s += 1)))
+            .child(Text::dynamic(move || format!("pressed {}", log.get())).test_id("log"))
+            .into()
+    })
+}
+
+/// `KeyEquivalent` on a clickable `Surface` (`surface_key_equivalents`):
+/// one press clicks the first enabled, visible one, once. The three buttons
+/// must be surfaces: without the capability they fall back to native ones,
+/// which answer too.
+fn surface_shortcuts() -> Scenario {
+    let log = || Locator::test_id("log");
+    Scenario::new("surface-shortcuts", surface_shortcut_app)
+        .expect_hidden(Locator::nth(WidgetKind::Surface, 2), false)
+        .key_with(Key::Enter, Modifiers::PRIMARY)
+        .expect_text(log(), "pressed 1")
+        .key_with(Key::Character('a'), Modifiers::PRIMARY)
+        .expect_text(log(), "pressed 1A")
+        .click("Next")
+        .key_with(Key::Enter, Modifiers::PRIMARY)
+        .expect_text(log(), "pressed 1A2")
+        .click("Next")
+        .key_with(Key::Enter, Modifiers::PRIMARY)
+        .expect_text(log(), "pressed 1A22")
+}
+
+/// The same from a focused text area: Return with the primary modifier is
+/// the shortcut's and is not typed, and select-all stays the text area's.
+fn shortcut_in_text_area() -> Scenario {
+    let note = || Locator::test_id("note");
+    let log = || Locator::test_id("log");
+    Scenario::new("shortcut-in-text-area", surface_shortcut_app)
+        .type_text(note(), "Looks good")
+        .focus(note())
+        .key_with(Key::Character('a'), Modifiers::PRIMARY)
+        .key_with(Key::Enter, Modifiers::PRIMARY)
+        .expect_text(log(), "pressed 1")
+        .expect_text(note(), "Looks good")
+        .expect_focused(note(), true)
+        .click("Next")
+        .focus(note())
+        .key_with(Key::Enter, Modifiers::PRIMARY)
+        .expect_text(log(), "pressed 12")
+        .click("Next")
+        .focus(note())
+        .key_with(Key::Enter, Modifiers::PRIMARY)
+        .expect_text(log(), "pressed 122")
+        .expect_text(note(), "Looks good")
+}
+
 /// `Modal`: while an app-drawn dialog (`show_modal_overlay`) is shown,
 /// Return presses the dialog's default button, not the window's, Escape its
 /// cancel button, and a key equivalent behind it does nothing. Once it
@@ -1592,6 +1673,23 @@ fn ime_tab() -> Scenario {
         .expect_focused("Reset", false)
         .commit_composition(Locator::placeholder("Compose here"), "draft漢")
         .expect_text(Locator::placeholder("Compose here"), "draft漢")
+}
+
+/// Return with the primary modifier is a shortcut's even in a text area,
+/// but not while there is marked text: the input method has it, so nothing
+/// is pressed and nothing typed. The scenario ends there: whether Return
+/// then accepts the marked text is the input method's choice (GTK's in the
+/// test driver does; the other drivers leave the composition open).
+fn ime_primary_return() -> Scenario {
+    let note = || Locator::test_id("note");
+    let log = || Locator::test_id("log");
+    Scenario::new("ime-primary-return", surface_shortcut_app)
+        .focus(note())
+        .compose(note(), "か")
+        .key_with(Key::Enter, Modifiers::PRIMARY)
+        .expect_text(log(), "pressed ")
+        .expect_text(note(), "か")
+        .expect_focused(note(), true)
 }
 
 /// Cancelling a composition reverts the input; a programmatic write held
@@ -3348,6 +3446,134 @@ fn date_calendar_choose() -> Scenario {
         .key(Key::ArrowRight)
         .key(Key::Escape)
         .expect_shown("due 2024-11-05")
+}
+
+/// The colour scenarios' window: a picker labelled "Tint" (test id
+/// `tint`), and its colour in quarters of a channel ("400" is red): where a
+/// click on the middle of a part lands is the same to a pixel, not to a
+/// 255th.
+fn color_window(picker: impl Fn(ColorPicker) -> ColorPicker + Clone + 'static) -> App {
+    window("Colours", color_page(picker))
+}
+
+fn color_page(picker: impl Fn(ColorPicker) -> ColorPicker + Clone + 'static) -> impl Fn() -> View {
+    move || {
+        let value = signal(Rgba::rgb(255, 0, 0));
+        let picker = picker.clone();
+        let quarters = |c: u8| (f32::from(c) / 64.0).round();
+        Column::new()
+            .padding(16.0)
+            .gap(8.0)
+            .align(Align::Start)
+            .child(picker(
+                ColorPicker::new(value).a11y_label("Tint").test_id("tint"),
+            ))
+            .child(Text::dynamic(move || {
+                let Rgba { r, g, b, .. } = value.get();
+                format!("tint {}{}{}", quarters(r), quarters(g), quarters(b))
+            }))
+            .into()
+    }
+}
+
+/// The drawn colour picker's flyout: opened with a click, changed with
+/// clicks on its parts, taken back with Escape; a hex code typed, and
+/// Return, which closes it and keeps the colour.
+fn color_picker_flyout() -> Scenario {
+    let primary = PointerPress::new(PointerButton::Primary);
+    Scenario::new("color-picker-flyout", || color_window(|p| p))
+        .expect_shown("tint 400")
+        // The first click in a window that is not key only makes it so on
+        // macOS.
+        .focus(Locator::test_id("tint"))
+        .pointer_click(Locator::test_id("tint"))
+        .expect_focused(Locator::test_id("tint.saturation"), true)
+        .a11y("an open panel")
+        // The middle of the hue and of the square, at whole points: a
+        // display's pointer goes to no others, and the colour is exact.
+        .pointer_down(147.0, 232.0, primary)
+        .pointer_up(147.0, 232.0, primary)
+        .expect_focused(Locator::test_id("tint.hue"), true)
+        .expect_shown("tint 044")
+        .pointer_down(147.0, 138.0, primary)
+        .pointer_up(147.0, 138.0, primary)
+        .expect_shown("tint 122")
+        .key(Key::Escape)
+        .expect_shown("tint 400")
+        .expect_absent(Locator::test_id("tint.hue"))
+        .expect_focused(Locator::test_id("tint"), true)
+        .key(Key::Space)
+        .focus(Locator::test_id("tint.hex"))
+        .type_text(Locator::test_id("tint.hex"), "#0F0")
+        .expect_shown("tint 400")
+        .focus(Locator::test_id("tint.hue"))
+        .expect_shown("tint 040")
+        .key(Key::Home)
+        .expect_shown("tint 400")
+        .key(Key::Enter)
+        .expect_absent(Locator::test_id("tint.hue"))
+        .expect_shown("tint 400")
+}
+
+/// A drag on the square of a panel in the page goes on outside it and
+/// stops at its edges, and a capture taken away keeps the colour.
+fn color_picker_drag() -> Scenario {
+    let primary = PointerPress::new(PointerButton::Primary);
+    Scenario::new("color-picker-drag", || {
+        color_window(|p| p.style(ColorPickerStyle::Inline))
+    })
+    .focus(Locator::test_id("tint.hue"))
+    .key(Key::End)
+    .pointer_down(60.0, 60.0, primary)
+    .pointer_move(300.0, 220.0)
+    .expect_shown("tint 000")
+    .pointer_move(300.0, 4.0)
+    .expect_shown("tint 400")
+    .pointer_move(4.0, 4.0)
+    .expect_shown("tint 444")
+    .pointer_up(4.0, 4.0, primary)
+    .pointer_move(300.0, 4.0)
+    .expect_shown("tint 444")
+    .pointer_down(60.0, 60.0, primary)
+    .pointer_move(300.0, 4.0)
+    .pointer_cancel()
+    .pointer_move(4.0, 220.0)
+    .expect_shown("tint 400")
+    // The user lets go in the end. (Left down, an X server keeps the button
+    // pressed for the scenario after this one.)
+    .pointer_up(4.0, 220.0, primary)
+    .expect_shown("tint 400")
+}
+
+/// A window too low for the colour picker's flyout, which scrolls: to what
+/// the focus goes to, and not under a pointer that presses and drags. At
+/// the end of it the square shows only its lower part.
+fn color_picker_low_window() -> Scenario {
+    let primary = PointerPress::new(PointerButton::Primary);
+    let hex = || Locator::test_id("tint.hex");
+    let app = || App::new().window(Window::new("Colours", color_page(|p| p)).size(420.0, 240.0));
+    Scenario::new("color-picker-low-window", app)
+        .focus(Locator::test_id("tint"))
+        .pointer_click(Locator::test_id("tint"))
+        .expect_focused(Locator::test_id("tint.saturation"), true)
+        .expect_scrolled_into_view(hex(), false)
+        .focus(hex())
+        .expect_scrolled_into_view(hex(), true)
+        .pointer_down(100.0, 84.0, primary)
+        .expect_focused(Locator::test_id("tint.saturation"), true)
+        .expect_scrolled_into_view(hex(), true)
+        .pointer_move(200.0, 230.0)
+        .expect_scrolled_into_view(hex(), true)
+        .expect_shown("tint 000")
+        .pointer_move(150.0, 84.0)
+        .expect_scrolled_into_view(hex(), true)
+        .pointer_up(150.0, 84.0, primary)
+        .expect_scrolled_into_view(hex(), true)
+        .focus(Locator::test_id("tint.hue"))
+        .expect_scrolled_into_view(Locator::test_id("tint.hue"), true)
+        .key(Key::Escape)
+        .expect_absent(Locator::test_id("tint.hue"))
+        .expect_shown("tint 400")
 }
 
 /// An optional date: a button while it is empty, a field once it has a

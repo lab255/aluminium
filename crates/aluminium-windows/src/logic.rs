@@ -222,7 +222,7 @@ pub(crate) fn focused_key(kind: WidgetKind, key: Key, modifiers: Modifiers) -> F
         return Consumed;
     }
     match kind {
-        WidgetKind::TextArea if key == Key::Enter => Consumed,
+        WidgetKind::TextArea if key == Key::Enter && !modifiers.has_control_or_meta() => Consumed,
         WidgetKind::TextInput | WidgetKind::SecureInput if key == Key::Enter && plain => {
             ThenContinue
         }
@@ -1194,9 +1194,34 @@ pub(crate) fn reveal_offset(offset: i32, viewport: i32, top: i32, bottom: i32) -
     }
 }
 
+/// Whether the pointer is held on what `around` lists, a window and those
+/// it is in from the inside out: `capture`, the window that has it, is one.
+/// What gets the focus then stays where it is, under the pointer.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn held_on<W: PartialEq>(
+    capture: Option<W>,
+    around: impl IntoIterator<Item = W>,
+) -> bool {
+    capture.is_some_and(|capture| around.into_iter().any(|window| window == capture))
+}
+
 #[cfg(test)]
 mod reveal_tests {
-    use super::{contrast_ratio, reveal_offset, text_on};
+    use super::{contrast_ratio, held_on, reveal_offset, text_on};
+
+    #[test]
+    fn a_held_pointer_keeps_what_it_is_on_in_place() {
+        // A slider in a draggable square in a scroll view in a window.
+        let around = ["slider", "square", "scroll", "window"];
+        // Held on it, or on what it is in, at every message of a drag.
+        assert!(held_on(Some("slider"), around));
+        assert!(held_on(Some("square"), around));
+        // Not held, or let go of: a release, a cancellation and a lost
+        // capture all leave no window with it.
+        assert!(!held_on(None, around));
+        // Held on something else.
+        assert!(!held_on(Some("button"), around));
+    }
 
     #[test]
     fn reveal_moves_the_least_distance() {

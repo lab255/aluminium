@@ -375,6 +375,68 @@ fn pressing_a_field_half_under_the_fold_does_not_scroll_it() {
     assert_eq!(offset(), before, "the press scrolled the field into view");
 }
 
+/// What a drag focuses stays under the pointer for as long as it is held,
+/// not only while the press is delivered, and is revealed again after a
+/// release, a cancellation and a lost capture.
+#[test]
+fn focus_during_a_drag_does_not_scroll_until_the_pointer_is_let_go() {
+    use aluminium_core::protocol::{Modifiers, PointerButton, PointerMask, PointerPhase};
+    let _serial = serial();
+    for end in ["release", "cancel", "lost capture"] {
+        let inner = FocusHandle::new();
+        let target = inner.clone();
+        let app = window(move || {
+            let (handle, focus) = (target.clone(), target.clone());
+            // The scroll view fills the window, whatever its own height: the
+            // inner surface starts below the window's 360 points.
+            let tall = Surface::new()
+                .height(700.0)
+                .on_pointer_events(PointerMask::PRESS | PointerMask::DRAG, move |event| {
+                    if event.phase == PointerPhase::Move {
+                        focus.focus();
+                    }
+                })
+                .child(Surface::new().height(600.0))
+                .child(
+                    Surface::new()
+                        .height(40.0)
+                        .a11y_label("Inner")
+                        .focusable(true)
+                        .focus_handle(&handle),
+                );
+            Scroll::new(tall).into()
+        });
+        let mut driver = Win32TestDriver::new(app).expect("start the Win32 backend");
+        driver.pump(SETTLE);
+        let shared = driver.session().shared.clone();
+        let scroll = nth(&driver, WidgetKind::Scroll, 0);
+        let offset = || super::frames::snapshot_scroll(&shared, scroll).unwrap().0;
+        let page = aluminium_core::protocol::WindowId(1);
+        let (from, to, left) = ((50.0, 50.0), (60.0, 60.0), PointerButton::Primary);
+        let none = Modifiers::NONE;
+        driver.pointer_down(page, from, left, none).unwrap();
+        driver.pointer_move(page, to, none).unwrap();
+        driver.pump(SETTLE);
+        assert!(inner.is_focused(), "{end}: the drag focused nothing");
+        assert_eq!(offset(), 0, "{end}: scrolled under a held pointer");
+        match end {
+            "release" => driver.pointer_up(page, to, left, none).unwrap(),
+            "cancel" => driver.cancel_pointer(),
+            // SAFETY: a plain call on this thread.
+            _ => unsafe {
+                let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
+            },
+        }
+        driver.pump(SETTLE);
+        assert_eq!(offset(), 0, "{end}: scrolled as it ended");
+        let id = inner.widget().expect("the inner surface");
+        super::focus::request_focus(&shared, id);
+        super::focus::apply_focus_request(&shared);
+        driver.pump(SETTLE);
+        assert!(offset() > 0, "{end}: not revealed afterwards");
+    }
+}
+
 /// An overlay scroll view (the Fluent default, no `WS_VSCROLL`) keeps UI
 /// Automation's Scroll pattern: percentages and view size from its state,
 /// and `SetScrollPercent` and `Scroll` move it.

@@ -927,6 +927,13 @@ impl Modifiers {
         self.0 == 0
     }
 
+    /// Whether Control or Command ([`Modifiers::META`]) is held, whatever
+    /// else is: a text area then leaves Return to the window's shortcuts
+    /// ("Keyboard dispatch" in `docs/BACKEND_CONTRACT.md`, step 2).
+    pub const fn has_control_or_meta(self) -> bool {
+        self.contains(Modifiers::CONTROL) || self.contains(Modifiers::META)
+    }
+
     /// The raw bits (shift 1, control 2, alt 4, meta 8).
     pub const fn bits(self) -> u8 {
         self.0

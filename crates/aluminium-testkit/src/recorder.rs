@@ -2181,7 +2181,9 @@ impl RecordingTarget {
                 return;
             }
             match kind {
-                WidgetKind::TextArea if key == Key::Enter => return,
+                WidgetKind::TextArea if key == Key::Enter && !modifiers.has_control_or_meta() => {
+                    return
+                }
                 WidgetKind::TextInput | WidgetKind::SecureInput if key == Key::Enter && plain => {
                     self.event(Event::Submitted { id });
                     // One key, one owner: a submit handler that showed or
@@ -2791,7 +2793,10 @@ fn is_editing_key(key: Key, modifiers: Modifiers, platform: aluminium_core::Plat
                     c,
                     'a' | 'b' | 'd' | 'e' | 'f' | 'h' | 'k' | 'n' | 'o' | 'p' | 't' | 'v' | 'y'
                 );
-            editing || emacs
+            let unicode_entry = platform == aluminium_core::Platform::Linux
+                && modifiers == (primary | Modifiers::SHIFT)
+                && c == 'u';
+            editing || emacs || unicode_entry
         }
         Key::Space => shift_only,
         Key::ArrowLeft

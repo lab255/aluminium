@@ -34,6 +34,7 @@ fn role_name(role: &str, subrole: Option<&str>) -> Option<&'static str> {
         ("AXStaticText", _) => "text",
         ("AXHeading", _) => "heading",
         ("AXButton", _) => "button",
+        ("AXColorWell", _) => "color-well",
         ("AXLink", _) => "link",
         ("AXCheckBox", Some("AXSwitch")) => "switch",
         ("AXCheckBox", _) => "checkbox",
@@ -320,8 +321,9 @@ impl Shared {
             "pop-up-button" => {
                 let _ = write!(out, " selected={:?}", string(value).unwrap_or_default());
             }
-            // A group's value: a date picker's date in words.
-            "group" => {
+            // A group's value, a date picker's date in words, and a colour
+            // well's, its colour.
+            "group" | "color-well" => {
                 if let Some(value) = string(value).filter(|v| !v.is_empty()) {
                     let _ = write!(out, " value={value:?}");
                 }

@@ -208,7 +208,9 @@ App::new()
   in them.
 * A shortcut works while the window has focus, unless a focused text field
   uses the key itself (Cmd/Ctrl-A, C, V, X, Z) or a button has the same key
-  equivalent.
+  equivalent. Return in a text area is a newline, but with Control or
+  Command held (Shift or Alt too, or not) a shortcut on that combination
+  takes it; without one it stays a newline.
 
 Any widget can have a context menu, built when the user asks for it
 (secondary click, Control-click, the Menu key):
@@ -595,7 +597,8 @@ TextArea::new()   // no arguments; multi-line
 | `font_size(f32)` | no | |
 
 Events: `TextChanged { text }` → `on_input`. There is **no `Submitted`
-event and no `on_submit`** — Enter inserts a newline. No `placeholder`
+event and no `on_submit`** — Enter inserts a newline (with Control or
+Command held, only if no shortcut takes it). No `placeholder`
 either; that is TextInput-only.
 
 ```rust
@@ -857,6 +860,23 @@ runs no `on_change`. `.enabled(..)`, `.control_size(..)`, `.focus_handle(..)`,
 `.autofocus()`, `.a11y_label(..)`, `.width(..)` and `.grow()` are as for
 other controls. A disabled picker takes no input and closes its calendar.
 
+A `Dyn` that rebuilds around a picker and keeps the part with the keyboard
+focus keeps what the user is doing there: the digits typed so far, a value
+not written yet, and the day the calendar's keyboard focus is on, with its
+month. It goes on only in a picker of the same signal. Where the value, the
+limits, or the parts shown or their order changed in that rebuild, the app's
+value stands. A day that new limits rule out gives way to the chosen one.
+
+An open calendar does not survive such a rebuild: like any state built inside
+a `Dyn`, it goes with it. So keep the picker outside the `Dyn` that reads its
+value:
+
+```rust
+Column::new()
+    .child(DatePicker::new(due))
+    .child(Dyn::new(move || summary(due.get())))   // not around the picker
+```
+
 **Keys.**
 
 | Where | Key | Effect |
@@ -897,6 +917,127 @@ change of month is announced.
 so does Windows. Linux has no signal for one: the locale is `LC_TIME`'s,
 read when the app starts and again whenever the desktop reports another
 setting (dark mode, text size, motion).
+
+## ColorPicker
+
+```rust
+ColorPicker::new(accent)                                   // Signal<Rgba>
+ColorPicker::new(accent).alpha(true).palette(BRAND.to_vec())
+ColorPicker::new(accent).style(ColorPickerStyle::Inline)
+ColorPicker::new(tag).style(ColorPickerStyle::Swatches)
+    .palette_named([(RED, "Urgent"), (GREEN, "Done")])
+
+Field::new("Accent", move || ColorPicker::new(accent))
+```
+
+A colour, chosen from a panel: a square for the saturation and the
+brightness, a slider for the hue and, when asked for, one for the opacity,
+then the colour itself, its hex code and a palette. Aluminium draws it on
+every platform, in the theme's colours.
+
+| Behaviour | Default | Override |
+|---|---|---|
+| Style | `Automatic`: a well that opens the panel | `.style(ColorPickerStyle::Well)`; `Inline`: the panel in the page; `Swatches`: the palette alone |
+| Alpha | Not offered: a colour the user chooses is opaque. One the app sets is shown as it is | `.alpha(true)`, a value, closure or signal |
+| When the signal changes | `ColorUpdate::Live`: while the user drags | `.update(ColorUpdate::OnCommit)`: on release, when the focus leaves what the arrow keys changed, or when the panel closes |
+| Escape in the panel | `FlyoutEscape::Revert`: closes it and restores the colour from before it opened | `.escape(FlyoutEscape::Keep)`: closes it and keeps the new one |
+| A click outside the panel, or Return in it | Closes it and keeps the colour | None: Escape is the cancel |
+| Swatches | None under the panel; `Swatches` alone has twelve hues, black, white and two greys | `.palette(..)`, `.palette_named(..)`; `.palette` takes a closure or signal too |
+| Hex field | Shown | `.hex_field(false)` |
+| Names | English | `.strings(ColorStrings { .. })`: the parts' names and the 24 colour names |
+| Colour space | sRGB, 8 bits a channel, as `Rgba` is | None |
+
+`.on_change(f)` runs after the user changed the colour. A colour the app
+sets shows at once, also in an open panel, where it becomes what Escape
+restores; it runs no `on_change`. An app may correct a colour in
+`on_change`: the corrected one is shown. `.enabled(..)`, `.hidden(..)`,
+`.control_size(..)`, `.focus_handle(..)`, `.autofocus()`, `.a11y_label(..)`,
+`.width(..)` and `.grow()` are as for other controls. The app's focus
+handle goes to the well, to the part of the square the arrow keys left it
+on, or to the swatch that is the Tab stop.
+
+A drag cut short (the window loses the keyboard, the system takes the
+pointer) keeps the colour it got to, and counts as let go. Disabling or
+hiding the picker closes its panel; with `OnCommit`, a colour not let go of
+yet is dropped.
+
+A `Dyn` that rebuilds around the picker and keeps the part with the
+keyboard focus, or the one dragged, keeps what the user is changing: a
+colour not committed yet and a hex code half typed. It goes on only in a
+picker of the same signal. Where the app's colour or `.alpha(..)` changed in
+that rebuild, the app's colour stands.
+
+An open panel does not survive such a rebuild: like any state built inside a
+`Dyn`, it goes with it. With `ColorUpdate::Live` that would be at the first
+change, so keep the picker outside the `Dyn` that reads its colour:
+
+```rust
+Column::new()
+    .child(ColorPicker::new(accent))
+    .child(Dyn::new(move || preview(accent.get())))   // not around the picker
+```
+
+Dragging to black or grey and back returns to the same hue: the picker
+remembers what `Rgba` cannot say.
+
+**Keys.**
+
+| Where | Key | Effect |
+|---|---|---|
+| Well | Space; Return on Windows and Linux | open the panel |
+| Square | arrows; with Shift | 1% of saturation or brightness; 10% |
+| Slider | arrows | 1 degree, or 1% |
+| | Page Up, Page Down | 10 |
+| | Home, End | the ends |
+| Hex field | Return, or leaving it | apply `RGB`, `RRGGBB` or, with alpha, `RRGGBBAA`, with or without `#`; anything else puts the old text back. A code without an alpha is of an opaque colour, also where the colour it replaces was not |
+| Palette | arrows, Home, End | move between the swatches |
+| | Return, Space | choose; Return on the swatch chosen already closes the panel of a well |
+| Panel of a well | Escape | close, taking the change back |
+| | Return, where nothing above takes it | close, keeping the colour |
+
+**Accessibility.** The well has the colour well role (a button on Windows
+and Linux, which have none), named by its label, with the colour in words
+as its value: "dark blue, #1A2B6C". The square is two sliders, Saturation
+and Brightness, one Tab stop; each slider can be read and set by assistive
+technology. Swatches are radio buttons named by the app or by their colour.
+
+**Size.** 240 points wide at a 13-point body font, wider with larger text,
+and no wider than its place. A well's panel opens below it, above it or
+beside it, where there is room, and never runs past the window: one that is
+higher than the room there is scrolls, to each part the keyboard focus goes
+to, and not under a pointer that is dragging. (A date picker's calendar
+does the same.)
+
+**Without `shape_gradients`** the square is 12 by 8 flat colours, and the
+sliders have the theme's own rail. It works the same. A step of a drag
+costs more there: moving the hue repaints every sample that has one, up to
+96 `SetProp`s (12 by 8) and no layout but the knob's, where the budget is 6
+with gradients. A step on the square or the opacity keeps to 6.
+
+**Test ids.** The parts get theirs from `.test_id("accent")`:
+`accent.panel`, `accent.square`, `accent.saturation`, `accent.brightness`,
+`accent.hue`, `accent.opacity`, `accent.preview`, `accent.hex`,
+`accent.swatches`, and a swatch by its place, `accent.swatch.0`.
+
+**Theming.** The well is a `text_field`, the knobs are the `slider_thumb`
+and the swatches have a style of their own, `swatch`: its `rest` border is
+the edge of the colour, its `selected` and `focused` borders are the rings
+around it. The edge is the theme's hairline, `Separator`, which is not held
+to 3:1: a colour like the window's is told from it by its place and its
+ring. The rings are held to 3:1. Where the user or the theme asks for more
+contrast the edge is `StrongBorder` instead, at 3:1 or more; so are those of
+the square, the sliders and the preview.
+
+The focused square has a ring around it, on the panel: AppKit's own on
+macOS, and that of a focused swatch elsewhere. A knob's outline is always in
+the text's colour, and thicker while its part has the focus: an outline in
+the accent would be lost on a colour like it.
+
+**From TypeScript.** The composite kind `ColorPicker` takes and gives back
+hex codes and reports `ColorChanged`; the typed builder comes with W6-L2.
+Its props but `pickerStyle` and `controlStyle` change the picker there is:
+an open panel, a drag and the focus stay. Its accessible name is the widget
+prop `AccessibilityLabel`, which can come and go in the same way.
 
 ## ProgressBar
 
@@ -1469,7 +1610,8 @@ Button::new("Info").focus_handle(&anchor).on_click(move || {
   content's layout. They sit above the content and get pointer events
   first.
 * A `Popover` shows its content in a popover surface next to its anchor,
-  flipping to the other side when there is no room. A click outside it,
+  flipping to the other side when there is no room, also where the window
+  gets smaller while it is open. A click outside it,
   Escape or `close()` dismisses it, and `on_dismiss` runs once. Its anchor
   is placed where it is on screen, inside any scroll view. An anchor
   scrolled out of view gets no popover: `show()` returns a closed handle,

@@ -210,12 +210,14 @@ fn list_fills_the_rest(child: View) -> View {
             build,
             scope,
             control,
+            inline,
         }) => {
             return View {
                 node: ViewNode::Scoped(ScopedView {
                     build: Box::new(move || list_fills_the_rest(build())),
                     scope,
                     control,
+                    inline,
                 }),
             };
         }
@@ -323,6 +325,7 @@ fn title_view(title: std::rc::Rc<dyn Fn() -> String>, test_id: Option<&str>) -> 
             }),
             scope: None,
             control: None,
+            inline: None,
         }),
     }
 }

@@ -44,10 +44,22 @@ pub(crate) struct Node {
     /// Last value applied per prop discriminant, so a reactive re-fire that
     /// recomputes an identical value is a no-op (see [`Tree::set_prop`]).
     pub applied_props: Vec<Prop>,
-    /// The node is hidden (`Prop::Hidden` or `.hidden(..)`).
+    /// The node is hidden (`Prop::Hidden` or `.hidden(..)`, or by its
+    /// veil).
     pub hidden: bool,
-    /// The style the node was given, kept for re-deriving its taffy style
-    /// when it is attached (a `Divider` depends on its parent's axis).
+    /// Hidden whatever its own `hidden` says, which is kept here (see
+    /// [`Tree::veil`]).
+    pub veiled: Option<bool>,
+    /// What an ops client set over the node's own props (see
+    /// [`Tree::set_client_props`]).
+    pub client_layer: Option<Box<ClientLayer>>,
+    /// The outer layout an ops client gave the composite this node is the
+    /// root of, and the node's own style under one (see
+    /// [`Tree::set_client_outer`]).
+    pub client_outer: Option<Box<ClientOuter>>,
+    /// The style the node is laid out with, kept for re-deriving its taffy
+    /// style when it is attached (a `Divider` depends on its parent's axis):
+    /// the one it was given, under the client's outer layout if it has any.
     pub style: Style,
     /// Props of a native node that is not created yet: sent in its
     /// `Create` when it is attached.
@@ -78,6 +90,130 @@ pub(crate) struct Node {
     /// expansion detaches it (keeping the node, its props and children)
     /// rather than destroying it.
     pub slot_owner: Option<NodeId>,
+}
+
+impl Node {
+    /// The style the node was given, without a client's outer layout.
+    fn given_style(&self) -> &Style {
+        let own = self.client_outer.as_ref().and_then(|o| o.own.as_ref());
+        own.unwrap_or(&self.style)
+    }
+}
+
+/// Props an ops client set over those a build gives a node, at most one of a
+/// kind, with the build's own of the same kinds underneath.
+pub(crate) struct ClientLayer {
+    props: Vec<Prop>,
+    own: Vec<Prop>,
+}
+
+/// See [`Node::client_outer`].
+#[derive(Default)]
+pub(crate) struct ClientOuter {
+    /// What the client gave this node: it goes to what the node lays out as,
+    /// itself or, for a transparent host, its child.
+    client: Option<Style>,
+    /// This node's own style, if a client's lies over it.
+    own: Option<Style>,
+}
+
+/// The first field of the outer layout `style` sets, if any.
+pub(crate) fn outer_field(style: &Style) -> Option<&'static str> {
+    let default = Style::default();
+    macro_rules! set {
+        ($($field:ident),*) => {
+            $( if style.$field != default.$field { return Some(stringify!($field)); } )*
+        };
+    }
+    set!(
+        width,
+        height,
+        min_width,
+        min_height,
+        max_width,
+        max_height,
+        flex_grow,
+        flex_shrink,
+        flex_basis,
+        margin,
+        align_self
+    );
+    let token = style.tokens.as_ref().is_some_and(|t| t.margin.is_some());
+    token.then_some("margin")
+}
+
+/// Copy the outer layout (size, flex, margins, self-alignment) of `client`
+/// onto `own`: the fields that differ from the default.
+pub(crate) fn outer_layout(own: &mut Style, client: &Style) {
+    let default = Style::default();
+    // A drawn control's minimum is its theme's, and only for a control the
+    // app gave no size of its own on that axis: `controls::shell::control_box`
+    // for the height, a switch's track for the width.
+    if own.control_kind.is_some() {
+        if client.width != default.width {
+            own.min_width = default.min_width;
+        }
+        if client.height != default.height {
+            own.min_height = default.min_height;
+        }
+    }
+    macro_rules! take {
+        ($($field:ident),*) => {
+            $( if client.$field != default.$field { own.$field = client.$field; } )*
+        };
+    }
+    take!(
+        width,
+        height,
+        min_width,
+        min_height,
+        max_width,
+        max_height,
+        flex_grow,
+        flex_shrink,
+        flex_basis,
+        margin,
+        align_self
+    );
+}
+
+/// The prop of `kind`'s variant in `props`.
+fn find_prop<'a>(props: &'a [Prop], kind: &Prop) -> Option<&'a Prop> {
+    let kind = std::mem::discriminant(kind);
+    props.iter().find(|p| std::mem::discriminant(*p) == kind)
+}
+
+/// Replace the prop of `prop`'s variant in `props`, or add it.
+fn put(props: &mut Vec<Prop>, prop: Prop) {
+    let kind = std::mem::discriminant(&prop);
+    match props
+        .iter_mut()
+        .find(|p| std::mem::discriminant(&**p) == kind)
+    {
+        Some(p) => *p = prop,
+        None => props.push(prop),
+    }
+}
+
+/// What a prop is on a new widget of any kind, on every backend: an empty
+/// text, `false`, the regular size. `None` for a prop with no such value (or
+/// not the same everywhere): a widget that had it and no longer should has
+/// to be replaced.
+///
+/// GTK alone tells a widget that was never `AccessibilitySelected` from one
+/// that is not; `false` is what an ops client sends to unset it.
+pub(crate) fn prop_default(prop: &Prop) -> Option<Prop> {
+    Some(match prop {
+        Prop::Tooltip(_) => Prop::Tooltip(String::new()),
+        Prop::AccessibilityLabel(_) => Prop::AccessibilityLabel(String::new()),
+        Prop::AccessibilityHelp(_) => Prop::AccessibilityHelp(String::new()),
+        Prop::AccessibilityIdentifier(_) => Prop::AccessibilityIdentifier(String::new()),
+        Prop::AccessibilityHidden(_) => Prop::AccessibilityHidden(false),
+        Prop::AccessibilitySelected(_) => Prop::AccessibilitySelected(false),
+        Prop::AccessibilityRequired(_) => Prop::AccessibilityRequired(false),
+        Prop::ControlSize(_) => Prop::ControlSize(Default::default()),
+        _ => return None,
+    })
 }
 
 /// What a window's layout needs.
@@ -758,11 +894,18 @@ impl Tree {
             .unwrap_or_default()
     }
 
-    pub(crate) fn applied_props(&self, id: NodeId) -> &[Prop] {
-        self.ids
-            .get(&id)
-            .map(|k| self.nodes[*k].applied_props.as_slice())
-            .unwrap_or(&[])
+    /// The props the builds gave a node: what it has applied, without those
+    /// only an ops client's layer set.
+    pub(crate) fn own_props(&self, id: NodeId) -> impl Iterator<Item = &Prop> {
+        let node = self.ids.get(&id).map(|k| &self.nodes[*k]);
+        node.into_iter().flat_map(|node| {
+            let layer = node.client_layer.as_deref();
+            node.applied_props.iter().filter(move |p| {
+                layer.is_none_or(|l| {
+                    find_prop(&l.props, p).is_none() || find_prop(&l.own, p).is_some()
+                })
+            })
+        })
     }
 
     pub(crate) fn window(&self, window: WindowId) -> Option<&TreeWindow> {
@@ -840,6 +983,9 @@ impl Tree {
             relax_min_height: style.min_height == crate::style::Dim::Auto,
             applied_props: if wkind.is_some() { seeded } else { Vec::new() },
             hidden: false,
+            veiled: None,
+            client_layer: None,
+            client_outer: None,
             style: style.clone(),
             create_props: Vec::new(),
             listen: EventMask::NONE,
@@ -956,8 +1102,7 @@ impl Tree {
         self.layout_dirty = true;
         if self.nodes[parent].layout_transparent {
             self.refresh_layout_style(child);
-            self.refresh_layout_style(parent);
-            self.refresh_transparent_parent(parent);
+            self.refresh_transparent_host(parent);
         }
         let p = &self.nodes[parent];
         if let (Some(native_parent), Some(window)) = (p.native_parent, p.window) {
@@ -1024,8 +1169,7 @@ impl Tree {
         // layout space).
         self.layout_dirty = true;
         if self.nodes[key].layout_transparent {
-            self.refresh_layout_style(key);
-            self.refresh_transparent_parent(key);
+            self.refresh_transparent_host(key);
         }
         removed
     }
@@ -1040,8 +1184,7 @@ impl Tree {
         self.remove_subtree(key, &mut removed);
         self.layout_dirty = true;
         if let Some(parent) = parent.filter(|p| self.nodes[*p].layout_transparent) {
-            self.refresh_layout_style(parent);
-            self.refresh_transparent_parent(parent);
+            self.refresh_transparent_host(parent);
         }
         removed
     }
@@ -1143,8 +1286,7 @@ impl Tree {
         self.nodes[key].parent = None;
         self.detach_subtree(key, &mut removed);
         if self.nodes[parent].layout_transparent {
-            self.refresh_layout_style(parent);
-            self.refresh_transparent_parent(parent);
+            self.refresh_transparent_host(parent);
         }
         removed
     }
@@ -1193,8 +1335,65 @@ impl Tree {
 
     /// Apply a prop change to a node: the unchanged-value cutoff, echo
     /// suppression and IME holding for editable text, measurement upkeep,
-    /// and the `SetProp` (or a merge into the node's pending `Create`).
+    /// and the `SetProp` (or a merge into the node's pending `Create`). One
+    /// under an ops client's layer waits there.
     pub(crate) fn set_prop(&mut self, key: LKey, prop: Prop) {
+        if let Some(layer) = &mut self.nodes[key].client_layer {
+            if find_prop(&layer.props, &prop).is_some() {
+                put(&mut layer.own, prop);
+                return;
+            }
+        }
+        self.apply_prop(key, prop);
+    }
+
+    /// Lay `props` over `key`'s own, in place of those laid over it before.
+    /// A prop that had one and has none now goes back to the node's own
+    /// value, else to its default ([`prop_default`]; every prop laid over a
+    /// node has one).
+    pub(crate) fn set_client_props(&mut self, key: LKey, props: Vec<Prop>) {
+        let old = self.nodes[key].client_layer.take();
+        if old.is_none() && props.is_empty() {
+            return;
+        }
+        let ClientLayer {
+            props: before,
+            mut own,
+        } = old.map_or(
+            ClientLayer {
+                props: Vec::new(),
+                own: Vec::new(),
+            },
+            |old| *old,
+        );
+        for prop in &before {
+            if find_prop(&props, prop).is_some() {
+                continue;
+            }
+            let kind = std::mem::discriminant(prop);
+            let at = own.iter().position(|p| std::mem::discriminant(p) == kind);
+            if let Some(at) = at {
+                let value = own.remove(at);
+                self.apply_prop(key, value);
+            } else if let Some(default) = prop_default(prop) {
+                self.apply_prop(key, default);
+                let applied = &mut self.nodes[key].applied_props;
+                applied.retain(|p| std::mem::discriminant(p) != kind);
+            }
+        }
+        for prop in &props {
+            if find_prop(&before, prop).is_none() {
+                own.extend(find_prop(&self.nodes[key].applied_props, prop).cloned());
+            }
+            self.apply_prop(key, prop.clone());
+        }
+        if !props.is_empty() {
+            self.nodes[key].client_layer = Some(Box::new(ClientLayer { props, own }));
+        }
+    }
+
+    /// Set a prop on the node's widget.
+    fn apply_prop(&mut self, key: LKey, prop: Prop) {
         let kind = self.nodes[key].kind;
         if native_kind(kind).is_none() {
             return; // virtual nodes have no props
@@ -1388,7 +1587,32 @@ impl Tree {
     /// its subtree take no layout space; the layout pass emits
     /// `Prop::Hidden` for the native widgets this hides and stops sending
     /// them frames.
+    ///
+    /// Under a veil the node stays hidden, and this is what it goes back to.
     pub(crate) fn set_hidden(&mut self, key: LKey, hidden: bool) {
+        match &mut self.nodes[key].veiled {
+            Some(own) => *own = hidden,
+            None => self.show_hidden(key, hidden),
+        }
+    }
+
+    /// Hide a node whatever its own `hidden` says, or stop.
+    pub(crate) fn veil(&mut self, key: LKey, veiled: bool) {
+        let own = self.nodes[key].veiled;
+        match (veiled, own) {
+            (true, None) => {
+                self.nodes[key].veiled = Some(self.nodes[key].hidden);
+                self.show_hidden(key, true);
+            }
+            (false, Some(own)) => {
+                self.nodes[key].veiled = None;
+                self.show_hidden(key, own);
+            }
+            _ => {}
+        }
+    }
+
+    fn show_hidden(&mut self, key: LKey, hidden: bool) {
         let node = &mut self.nodes[key];
         if node.hidden == hidden {
             return;
@@ -1408,7 +1632,23 @@ impl Tree {
     /// (which invalidates its caches for the subtree) only on an actual
     /// change. `kind` is the kind the style is derived for (a `Dyn` host is
     /// a virtual column).
+    ///
+    /// The outer layout a client gave the composite this node lays out for
+    /// goes over `style` (see [`Tree::set_client_outer`]).
     pub(crate) fn set_style(&mut self, key: LKey, kind: ElementKind, style: &Style) {
+        let laid = self.under_client_outer(key, style);
+        let node = &mut self.nodes[key];
+        match (&laid, &mut node.client_outer) {
+            (None, None) => {}
+            (None, Some(outer)) => {
+                outer.own = None;
+                if outer.client.is_none() {
+                    node.client_outer = None;
+                }
+            }
+            (Some(_), outer) => outer.get_or_insert_default().own = Some(style.clone()),
+        }
+        let style = laid.as_ref().unwrap_or(style);
         let new_relax = style.min_height == crate::style::Dim::Auto;
         let node = &mut self.nodes[key];
         // The pre-layout scroll pass may have relaxed this node's auto
@@ -1435,6 +1675,88 @@ impl Tree {
         self.refresh_transparent_parent(key);
     }
 
+    /// Lay out the composite `key` is the root of with the client's outer
+    /// layout (size, flex, margins, self-alignment), or no longer. Its
+    /// fields that are not the default win over the node's own, which come
+    /// back when they go. A transparent host has no layout of its own, so
+    /// they go to the child it shows: a control that changes its tier is
+    /// laid out in both as if its builder had set them.
+    pub(crate) fn set_client_outer(&mut self, key: LKey, client: Option<Style>) {
+        match (&client, &mut self.nodes[key].client_outer) {
+            (None, None) => return,
+            (_, outer) => outer.get_or_insert_default().client = client,
+        }
+        // It may have another width: as when a window has one, what a grid
+        // in it settled on at the old width is decided again. First, while
+        // the grid's columns still say that its cells are stacked.
+        layout::unstack_grids(&self.nodes, &mut self.taffy, key);
+        self.lay_client_outer(key);
+    }
+
+    /// Undo what the grids around `key` settled on, before the node gets
+    /// another width: they stack, or not, by what is in them.
+    pub(crate) fn unstack_around(&mut self, key: LKey) {
+        let mut outermost = None;
+        let mut cursor = Some(key);
+        while let Some(at) = cursor {
+            let node = &self.nodes[at];
+            if node.style.semantics().is_some_and(|s| s.grid.is_some()) {
+                outermost = Some(at);
+            }
+            cursor = node.parent;
+        }
+        if let Some(grid) = outermost {
+            layout::unstack_grids(&self.nodes, &mut self.taffy, grid);
+        }
+    }
+
+    /// `own` with the client's outer layout over it, if `key` has any, from
+    /// itself and from the transparent hosts it stands in for.
+    fn under_client_outer(&self, key: LKey, own: &Style) -> Option<Style> {
+        // A host has its child's: over its own style too, the child's
+        // minimum would be the host's own, and one the app could not give.
+        if self.hosts_transparently(key) {
+            return None;
+        }
+        let mut laid = None;
+        let mut cursor = key;
+        loop {
+            let node = &self.nodes[cursor];
+            if let Some(client) = node.client_outer.as_ref().and_then(|o| o.client.as_ref()) {
+                outer_layout(laid.get_or_insert_with(|| own.clone()), client);
+            }
+            match node.parent {
+                Some(parent) if self.hosts_transparently(parent) => cursor = parent,
+                _ => return laid,
+            }
+        }
+    }
+
+    /// Style `key`, and what lays out for it, again if a client's outer
+    /// layout came to it or left.
+    fn lay_client_outer(&mut self, key: LKey) {
+        let node = &self.nodes[key];
+        let (kind, given) = (node.kind, node.given_style());
+        if node.client_outer.is_some() || self.under_client_outer(key, given).is_some() {
+            let given = given.clone();
+            self.set_style(key, kind, &given);
+        }
+        if self.nodes[key].layout_transparent {
+            // By index: an app without a client pays no copy of the list.
+            for i in 0..self.nodes[key].children.len() {
+                self.lay_client_outer(self.nodes[key].children[i]);
+            }
+        }
+    }
+
+    /// The transparent host `key` has other children, or became one or
+    /// stopped being one.
+    fn refresh_transparent_host(&mut self, key: LKey) {
+        self.lay_client_outer(key);
+        self.refresh_layout_style(key);
+        self.refresh_transparent_parent(key);
+    }
+
     /// Make `key` lay out as if it were not there (or stop). A transparent
     /// node with one child takes that child's outer layout (size, minimum
     /// and maximum, margins, insets, flex-item fields, aspect ratio and
@@ -1451,8 +1773,7 @@ impl Tree {
         for child in children {
             self.refresh_layout_style(child);
         }
-        self.refresh_layout_style(key);
-        self.refresh_transparent_parent(key);
+        self.refresh_transparent_host(key);
     }
 
     /// The taffy style `key` derives from its own [`Style`], `kind` and
@@ -1607,7 +1928,7 @@ impl Tree {
         for key in keys {
             let (kind, style) = {
                 let node = &self.nodes[key];
-                (node.kind, node.style.clone())
+                (node.kind, node.given_style().clone())
             };
             self.set_style(key, kind, &style);
             // The weight and line height measured follow the backend's

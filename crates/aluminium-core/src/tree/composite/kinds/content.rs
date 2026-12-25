@@ -75,6 +75,9 @@ pub(crate) static SECTION: CompositeSpec =
          takes `Field`s, `LabeledContent`s and `NavigableRow`s (any other node is a \
          row without a label). Outside a `Form` it renders as a form of one section.",
     )
+    // Read as data by its form, so it has no view of its own.
+    .client_props(&[])
+    .no_outer_layout()
     .props(&[
         PropSpec::opt_text("title", "The section's title."),
         PropSpec::opt_text("footer", "Text under the section."),
@@ -173,8 +176,9 @@ macro_rules! row_details {
         if let Some(color) = c.color("iconColor") {
             row = row.icon_color(color);
         }
-        if let Some(subtitle) = c.opt_text("subtitle") {
-            row = row.subtitle(subtitle);
+        // As for a field's error: one that comes and goes keeps its place.
+        if c.written("subtitle") {
+            row = row.subtitle(c.opt_text("subtitle").unwrap_or_default());
         }
         // Not a count: the default.
         if let Value::Int(n) = c.value("subtitleLines") {
@@ -193,8 +197,11 @@ pub(crate) static FIELD: CompositeSpec =
              first control in its `control` slot is labelled by the field for \
              assistive technology.",
         )
+        // Read as data by its form, so it has no view of its own.
+        .client_props(&[])
+        .no_outer_layout()
         .props(&[
-            PropSpec::text("label", "The label, and the control's accessible name."),
+            PropSpec::text("label", "The label, and the control's accessible name.").required(),
             PropSpec::opt_text(
                 "help",
                 "Help text, and the control's accessible description.",
@@ -206,7 +213,7 @@ pub(crate) static FIELD: CompositeSpec =
             ROW_SUBTITLE,
             ROW_SUBTITLE_LINES,
         ])
-        .slots(&[SlotSpec::new("control", "The field's control.")]);
+        .slots(&[SlotSpec::one("control", "The field's control.")]);
 
 fn field(c: &Composite) -> Field {
     let control = c.first("control").map(Rc::new);
@@ -222,8 +229,11 @@ fn field(c: &Composite) -> Field {
     if let Some(help) = c.opt_text("help") {
         field = field.help(help);
     }
-    if let Some(error) = c.opt_text("error") {
-        field = field.error(error);
+    // An error that comes and goes keeps its place in the row, so the
+    // control is not mounted again (and the focus in it lost) meanwhile.
+    if c.written("error") {
+        let error = c.opt_text("error");
+        field = field.error_with(move || error.clone());
     }
     row_details!(field, c)
 }
@@ -234,14 +244,17 @@ pub(crate) static LABELED_CONTENT: CompositeSpec = CompositeSpec::new(
     |c| labeled_content(c).into(),
 )
 .doc("A label beside or above read-only content: a form row that is not a field.")
+// Read as data by its form, so it has no view of its own.
+.client_props(&[])
+.no_outer_layout()
 .props(&[
-    PropSpec::text("label", "The label."),
+    PropSpec::text("label", "The label.").required(),
     ROW_ICON,
     ROW_ICON_COLOR,
     ROW_SUBTITLE,
     ROW_SUBTITLE_LINES,
 ])
-.slots(&[SlotSpec::new("content", "The labelled content.")]);
+.slots(&[SlotSpec::one("content", "The labelled content.")]);
 
 fn labeled_content(c: &Composite) -> LabeledContent {
     let content = c.first("content").map(Rc::new);
@@ -265,8 +278,11 @@ pub(crate) static NAVIGABLE_ROW: CompositeSpec =
          disclosure chevron. The whole row is one button; reports `Invoked` when it \
          is pressed.",
     )
+    // Read as data by its form, so it has no view of its own.
+    .client_props(&[])
+    .no_outer_layout()
     .props(&[
-        PropSpec::text("label", "The label, and the row's accessible name."),
+        PropSpec::text("label", "The label, and the row's accessible name.").required(),
         PropSpec::opt_text("value", "A value shown before the chevron."),
         ROW_ICON,
         ROW_ICON_COLOR,
@@ -315,12 +331,13 @@ pub(crate) static GROUP: CompositeSpec =
 
 const ROW_FIELDS: &[FieldSpec] = &[
     FieldSpec::text("key"),
-    FieldSpec::text("title"),
+    FieldSpec::text("title").required(),
     FieldSpec::text("subtitle"),
     FieldSpec::text("icon"),
     FieldSpec::count("titleLines"),
     FieldSpec::count("subtitleLines"),
     FieldSpec::flag("disabled"),
+    FieldSpec::text("testId"),
 ];
 
 const LIST_EDIT_FIELDS: &[FieldSpec] = &row_edit_fields(ROW_FIELDS);
@@ -346,6 +363,9 @@ fn list_item(i: usize, record: &Record, title_lines: u32, subtitle_lines: u32) -
     }
     if let Some(icon) = record.text("icon") {
         row = row.icon(icon);
+    }
+    if let Some(id) = record.text("testId") {
+        row = row.test_id(id);
     }
     ListItem::new(key, row)
 }
@@ -423,7 +443,7 @@ pub(crate) static LIST: CompositeSpec = CompositeSpec::new(
         "items",
         PropType::Records(ROW_FIELDS),
         PropDefault::Null,
-        "The rows: records with a `key` (its index when unset), `title`, `subtitle` and `icon`, `disabled`, and `titleLines` and `subtitleLines` (numbers) where a row differs from the list's.",
+        "The rows: records with a `key` (its index when unset), `title`, `subtitle` and `icon`, `disabled`, a `testId` for UI tests, and `titleLines` and `subtitleLines` (numbers) where a row differs from the list's.",
     ),
     PropSpec::new(
         "rows",
@@ -474,7 +494,7 @@ pub(crate) static LIST: CompositeSpec = CompositeSpec::new(
     ),
 ])
 .slots(&[
-    SlotSpec::new("empty", "Shown instead of the rows while there are none."),
+    SlotSpec::one("empty", "Shown instead of the rows while there are none."),
     SlotSpec::new(
         "accessory",
         "Trailing views for data rows, matched to rows by `accessoryKeys`.",
@@ -500,7 +520,7 @@ pub(crate) static EMPTY_STATE: CompositeSpec =
     })
     .doc("A placeholder for empty content. Reports `Invoked` when its action is pressed.")
     .props(&[
-        PropSpec::text("title", "The headline."),
+        PropSpec::text("title", "The headline.").required(),
         PropSpec::opt_text("message", "Explanatory text."),
         PropSpec::opt_text("icon", "A symbol name."),
         PropSpec::opt_text(
@@ -551,7 +571,7 @@ pub(crate) static BANNER: CompositeSpec =
             "Info",
             "How serious the message is.",
         ),
-        PropSpec::text("title", "The headline."),
+        PropSpec::text("title", "The headline.").required(),
         PropSpec::opt_text("message", "Explanatory text."),
         PropSpec::opt_text("icon", "A symbol name (the severity's when unset)."),
         PropSpec::opt_text(

@@ -436,7 +436,11 @@ fn apply_grid(style: &mut taffy::Style, s: &Style) {
         return;
     };
     if let Some(grid) = &semantics.grid {
-        style.display = Display::Grid;
+        // A hidden grid stays hidden: `collapse_grid` applies this to the
+        // style a node has now, visibility included.
+        if style.display != Display::None {
+            style.display = Display::Grid;
+        }
         // A collapsing grid's tracks are `collapse_grid`'s once it has set
         // them (stacked, or fill columns at their cells' minimum): a
         // restyle keeps them, so it does not cost another layout round.
@@ -991,6 +995,13 @@ impl SemanticPass<'_, '_> {
         if node.children.is_empty() {
             return;
         }
+        // Hidden, it and everything in it is 0 wide: a grid would stack for
+        // want of room, and one sized by its content would then stay
+        // stacked once shown. Showing it marks it dirty, and its subtree
+        // is visited at its real size.
+        if self.is_hidden(node) {
+            return;
+        }
         // Whether this subtree's content changed in this pass: a scroll
         // view decides its gutter only once its content has settled at the
         // width it has (a grid inside may change its shape first).
@@ -1007,6 +1018,13 @@ impl SemanticPass<'_, '_> {
             self.scroll_gutter(key, settled);
         }
         self.changed |= outer;
+    }
+
+    /// Whether `node` is left out of the layout.
+    fn is_hidden(&self, node: &Node) -> bool {
+        self.taffy
+            .style(node.taffy)
+            .is_ok_and(|s| s.display == Display::None)
     }
 
     /// Whether the layout just computed may have changed `key`'s

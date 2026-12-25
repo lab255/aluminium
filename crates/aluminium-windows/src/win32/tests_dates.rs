@@ -364,6 +364,11 @@ fn an_unavailable_day_is_disabled_and_reachable() {
 
 #[path = "../../../../tests/native/adjustable.rs"]
 mod adjustable;
+#[path = "../../../../tests/native/own_name.rs"]
+mod own_name;
+
+#[path = "../../../../tests/native/color_picker.rs"]
+mod color_picker;
 
 /// A UI Automation client.
 struct Client {
@@ -468,6 +473,250 @@ impl adjustable::Assistive for Client {
     }
 }
 
+impl own_name::Named for Client {
+    fn find(&self, test_id: &str) -> Option<WidgetId> {
+        adjustable::Assistive::find(self, test_id)
+    }
+
+    fn name(&self, id: WidgetId, _: &str) -> String {
+        let hwnd = self.driver.hwnd(id).expect("a window");
+        // SAFETY: COM calls on live objects of this thread.
+        unsafe {
+            let element = self.automation.ElementFromHandle(hwnd).expect("an element");
+            element.CurrentName().expect("Name").to_string()
+        }
+    }
+
+    fn apply(&mut self, mutations: Vec<aluminium_core::protocol::Mutation>) {
+        let applied = self.driver.apply_mutations(mutations);
+        applied.expect("the backend takes them");
+        self.driver.pump(SETTLE);
+    }
+}
+
+/// An `AccessibilityLabel` cleared in place leaves the name UI Automation
+/// has for the control.
+#[test]
+fn a_control_has_its_own_name_back_when_the_app_stops_naming_it() {
+    let _serial = serial();
+    let _com = super::util::ComGuard::init();
+    own_name::run(&mut Client::start(own_name::app()));
+}
+
+/// A clickable surface the app has not named is called by the text it
+/// shows now, without what is hidden; one with no text has no name, not
+/// that of the label beside it, and neither has a group that takes clicks
+/// for its parts. The dump leaves the made-up name out, as
+/// the reference has none.
+#[test]
+fn an_unnamed_clickable_surface_is_called_by_the_text_inside_it() {
+    use own_name::Named;
+    let _serial = serial();
+    let _com = super::util::ComGuard::init();
+    let (what, secret) = (signal("Report"), signal(true));
+    let mut client = Client::start(window(move || {
+        let card = Column::new()
+            .child(Text::dynamic(move || what.get().to_string()))
+            .child(Text::new("secret").a11y_hidden(true))
+            .child(Text::new("gone").hidden(move || !secret.get()))
+            .child(Row::new().child(Text::new("Ready & waiting")));
+        Column::new()
+            .child(Surface::new().on_click(|| {}).test_id("card").child(card))
+            .child(Text::new("Beside"))
+            .child(
+                Surface::new()
+                    .on_click(|| {})
+                    .width(20.0)
+                    .height(20.0)
+                    .test_id("bare"),
+            )
+            .child(
+                Surface::new()
+                    .a11y_role(AccessibilityRole::Group)
+                    .on_click(|| {})
+                    .test_id("group")
+                    .child(Text::new("Not a button")),
+            )
+            .into()
+    }));
+    let id = |client: &Client, at: &str| Named::find(client, at).expect(at);
+    let (card, bare, group) = (
+        id(&client, "card"),
+        id(&client, "bare"),
+        id(&client, "group"),
+    );
+    assert_eq!(client.name(card, ""), "Report gone Ready & waiting");
+    assert_eq!(client.name(bare, ""), "");
+    assert_eq!(client.name(group, ""), "");
+    let ui = client.driver.core().handle();
+    ui.setter(&what).set("Plan");
+    ui.setter(&secret).set(false);
+    client.driver.pump(SETTLE);
+    assert_eq!(client.name(card, ""), "Plan Ready & waiting");
+    let tree = client.driver.a11y_tree().expect("the dump");
+    assert!(tree.contains("button id=\"card\""), "{tree}");
+}
+
+/// A client that listens to an unnamed clickable surface hears its name
+/// change when the text inside changes, or a label is hidden, shown, added
+/// or taken away; not when the name stays what it was. Through UI Automation
+/// and through MSAA (a WinEvent of the surface's own window).
+#[test]
+fn a_listening_client_hears_a_surfaces_name_change_with_its_text() {
+    use own_name::Named;
+    use std::cell::RefCell;
+    use std::sync::{Arc, Mutex};
+    use windows::core::{implement, Ref};
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::System::Variant::VARIANT;
+    use windows::Win32::UI::Accessibility::{
+        IUIAutomationElement, IUIAutomationPropertyChangedEventHandler,
+        IUIAutomationPropertyChangedEventHandler_Impl, SetWinEventHook, TreeScope_Element,
+        UIA_NamePropertyId, UnhookWinEvent, HWINEVENTHOOK, UIA_PROPERTY_ID,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EVENT_OBJECT_NAMECHANGE, OBJID_CLIENT, WINEVENT_OUTOFCONTEXT,
+    };
+
+    #[implement(IUIAutomationPropertyChangedEventHandler)]
+    struct Names(Arc<Mutex<Vec<String>>>);
+    impl IUIAutomationPropertyChangedEventHandler_Impl for Names_Impl {
+        fn HandlePropertyChangedEvent(
+            &self,
+            _sender: Ref<IUIAutomationElement>,
+            property: UIA_PROPERTY_ID,
+            new: &VARIANT,
+        ) -> windows::core::Result<()> {
+            assert_eq!(property, UIA_NamePropertyId);
+            // SAFETY: a name is a string.
+            let name = unsafe { new.Anonymous.Anonymous.Anonymous.bstrVal.to_string() };
+            self.0.lock().unwrap().push(name);
+            Ok(())
+        }
+    }
+    thread_local! {
+        /// The windows whose client object got another name.
+        static RENAMED: RefCell<Vec<isize>> = const { RefCell::new(Vec::new()) };
+    }
+    unsafe extern "system" fn renamed(
+        _: HWINEVENTHOOK,
+        _: u32,
+        hwnd: HWND,
+        object: i32,
+        _: i32,
+        _: u32,
+        _: u32,
+    ) {
+        if object == OBJID_CLIENT.0 {
+            RENAMED.with(|r| r.borrow_mut().push(hwnd.0 as isize));
+        }
+    }
+
+    let _serial = serial();
+    let _com = super::util::ComGuard::init();
+    let (what, more, extra, quiet) = (signal("Report"), signal(true), signal(false), signal("a"));
+    let mut client = Client::start(window(move || {
+        let card = Column::new()
+            .child(Text::dynamic(move || what.get().to_string()))
+            .child(Column::new().child(Text::new("more").hidden(move || !more.get())))
+            .child(aluminium_core::view::show(
+                move || extra.get(),
+                || Text::new("extra").into(),
+            ))
+            .child(Text::dynamic(move || quiet.get().to_string()).a11y_hidden(true));
+        Surface::new()
+            .on_click(|| {})
+            .test_id("card")
+            .child(card)
+            .into()
+    }));
+    let card = Named::find(&client, "card").expect("the card");
+    let hwnd = client.driver.hwnd(card).expect("a window");
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let handler: IUIAutomationPropertyChangedEventHandler = Names(heard.clone()).into();
+    // SAFETY: COM calls on live objects of this thread; a hook on this
+    // thread, called while it pumps, and removed below.
+    let hook = unsafe {
+        let element = client.automation.ElementFromHandle(hwnd).expect("element");
+        client
+            .automation
+            .AddPropertyChangedEventHandlerNativeArray(
+                &element,
+                TreeScope_Element,
+                None,
+                &handler,
+                &[UIA_NamePropertyId],
+            )
+            .expect("listen");
+        SetWinEventHook(
+            EVENT_OBJECT_NAMECHANGE,
+            EVENT_OBJECT_NAMECHANGE,
+            None,
+            Some(renamed),
+            std::process::id(),
+            0,
+            WINEVENT_OUTOFCONTEXT,
+        )
+    };
+    assert!(!hook.is_invalid());
+    let ui = client.driver.core().handle();
+    /// What it is, the change, and the name heard.
+    type Step<'a> = (&'a str, Box<dyn Fn() + 'a>, Option<&'a str>);
+    let steps: [Step; 7] = [
+        (
+            "text",
+            Box::new(|| ui.setter(&what).set("Plan")),
+            Some("Plan more"),
+        ),
+        (
+            "hide",
+            Box::new(|| ui.setter(&more).set(false)),
+            Some("Plan"),
+        ),
+        ("silent text", Box::new(|| ui.setter(&quiet).set("b")), None),
+        (
+            "add",
+            Box::new(|| ui.setter(&extra).set(true)),
+            Some("Plan extra"),
+        ),
+        (
+            "take away",
+            Box::new(|| ui.setter(&extra).set(false)),
+            Some("Plan"),
+        ),
+        (
+            "show",
+            Box::new(|| ui.setter(&more).set(true)),
+            Some("Plan more"),
+        ),
+        (
+            "another silent text",
+            Box::new(|| ui.setter(&quiet).set("c")),
+            None,
+        ),
+    ];
+    for (step, change, name) in steps {
+        heard.lock().unwrap().clear();
+        RENAMED.with(|r| r.borrow_mut().clear());
+        change();
+        client.driver.run_for(Duration::from_millis(300));
+        let names = std::mem::take(&mut *heard.lock().unwrap());
+        let windows = RENAMED.with(|r| r.take());
+        let own = windows.iter().filter(|w| **w == hwnd.0 as isize).count();
+        assert_eq!(own, usize::from(name.is_some()), "{step}: MSAA");
+        let expected: Vec<String> = name.iter().map(|n| n.to_string()).collect();
+        assert_eq!(names, expected, "{step}: UI Automation");
+        if let Some(name) = name {
+            assert_eq!(client.name(card, ""), name, "{step}");
+        }
+    }
+    // SAFETY: as above.
+    unsafe {
+        let _ = UnhookWinEvent(hook);
+        let _ = client.automation.RemoveAllEventHandlers();
+    }
+}
+
 /// `AccessibilityRange` through UI Automation: `RangeValue` reads, limits,
 /// steps and sets the value, and `Value` reads its words.
 #[test]
@@ -475,6 +724,17 @@ fn an_assistive_client_adjusts_a_surface_and_a_dates_segments() {
     let _serial = serial();
     let _com = super::util::ComGuard::init();
     adjustable::run(&mut Client::start(adjustable::app()));
+}
+
+/// The drawn colour picker's numbers through `RangeValue`, and its well's
+/// value.
+#[test]
+fn an_assistive_client_sets_a_colour() {
+    let _serial = serial();
+    let _com = super::util::ComGuard::init();
+    color_picker::run(&mut Client::start(color_picker::app()), |client| {
+        client.driver.a11y_tree().expect("the tree")
+    });
 }
 
 /// Behind a blocking alert a surface and a date's segments refuse, say so

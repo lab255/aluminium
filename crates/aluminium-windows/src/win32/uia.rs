@@ -219,7 +219,16 @@ impl Dumper<'_> {
             }
         }
         let name = unsafe { element.CurrentName() }?.to_string();
-        if !name.is_empty() {
+        // The name an unnamed clickable surface has from its text is one
+        // the reference tree does not have (as in AppKit's dump).
+        let from_content = self
+            .shared
+            .state
+            .borrow()
+            .widgets
+            .get(&id.0)
+            .is_some_and(|w| super::a11y::content_names(w.kind, &w.a11y, w.clickable));
+        if !name.is_empty() && !from_content {
             let _ = write!(out, " {name:?}");
         }
         let automation_id = unsafe { element.CurrentAutomationId() }?.to_string();
@@ -279,8 +288,11 @@ impl Dumper<'_> {
                     .unwrap_or_default();
                 let _ = write!(out, " selected={value:?}");
             }
-            // A group's value: a date picker's date in words.
-            Some(AccessibilityRole::Group) => {
+            // The value in words of a date picker's group or a colour well,
+            // which UIA has as a button. Another button's is not the app's.
+            Some(AccessibilityRole::Group | AccessibilityRole::Button)
+                if role == Some(AccessibilityRole::Group) || self.is_color_well(id) =>
+            {
                 if let Some(value) = legacy_value(element).filter(|v| !v.is_empty()) {
                     let _ = write!(out, " value={value:?}");
                 }
@@ -406,6 +418,12 @@ impl Dumper<'_> {
             child = unsafe { self.walker.GetNextSiblingElement(&element) }.ok();
         }
         rows
+    }
+
+    fn is_color_well(&self, id: WidgetId) -> bool {
+        let st = self.shared.state.borrow();
+        let w = st.widgets.get(&id.0);
+        w.is_some_and(|w| w.a11y.role == Some(AccessibilityRole::ColorWell))
     }
 
     /// Whether widget `id` was given its options (`Prop::Items`).

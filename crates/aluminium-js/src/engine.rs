@@ -48,7 +48,7 @@ use crate::sourcemap;
 use crate::transpile::{is_typescript, transpile_mapped};
 use aluminium_core::headless::{headless_capabilities, HeadlessUi};
 use aluminium_core::tree::{AppEvent, Op};
-use aluminium_core::{AluError, App, Backend, UiCore, UiHandle};
+use aluminium_core::{AluError, App, Backend, Platform, UiCore, UiHandle};
 use rquickjs::loader::{ImportAttributes, Loader, Resolver};
 use rquickjs::module::Declared;
 use rquickjs::prelude::Func;
@@ -63,8 +63,8 @@ use std::ptr::NonNull;
 use std::rc::{Rc, Weak};
 
 /// The built-in modules: the `aluminium` package, served from the embedded
-/// sources. `index.js` imports the others relatively.
-const BUILTINS: [(&str, &str); 3] = [
+/// sources. They import each other relatively.
+const BUILTINS: [(&str, &str); 4] = [
     (
         "aluminium",
         include_str!("../../../packages/aluminium-ts/index.js"),
@@ -76,6 +76,10 @@ const BUILTINS: [(&str, &str); 3] = [
     (
         "aluminium/schema.js",
         include_str!("../../../packages/aluminium-ts/schema.js"),
+    ),
+    (
+        "aluminium/ui.js",
+        include_str!("../../../packages/aluminium-ts/ui.js"),
     ),
 ];
 
@@ -250,7 +254,11 @@ impl ScriptCore {
     /// [`ScriptCore::headless`] for a backend that declares only
     /// `capabilities` (to check what the core lowers for one that lacks a
     /// feature).
+    ///
+    /// The keyboard is this host's, not the reference backend's macOS one:
+    /// the script and its tests write shortcuts for the host they run on.
     pub fn headless_with(self, capabilities: aluminium_core::Capabilities) -> ScriptUi {
+        self.core.set_keyboard_platform(Platform::current());
         self.open_windows();
         let ScriptCore { core, teardown, .. } = self;
         let mut ui = HeadlessUi::from_core(core, capabilities);
@@ -1156,6 +1164,9 @@ impl Resolver for AluResolver {
         }
         // A built-in module's relative imports name other built-ins.
         if builtin(base).is_some() {
+            if name == "./index.js" {
+                return Ok("aluminium".to_string());
+            }
             if let Some(file) = name.strip_prefix("./") {
                 let resolved = format!("aluminium/{file}");
                 if builtin(&resolved).is_some() {

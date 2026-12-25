@@ -69,8 +69,9 @@ pub(crate) mod values;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use build::kind_sets;
 pub use build::{Bindable, Composite, Record, SlotChild};
-pub use values::{color_token_named, metric_token_named, space_named};
+pub use values::{color_token_named, metric_token_named, metric_tokens, space_named};
 
 use super::{NodeId, NodeKind};
 use crate::protocol::{Rgba, SystemColor, WindowId};
@@ -245,12 +246,24 @@ const PROP_ALIASES: &[(&str, &str)] = &[
 pub struct FieldSpec {
     pub name: &'static str,
     pub ty: PropType,
+    /// A binding should ask for it (see [`PropSpec::required`]).
+    pub required: bool,
 }
 
 impl FieldSpec {
     /// A field of type `ty`.
     pub const fn new(name: &'static str, ty: PropType) -> Self {
-        Self { name, ty }
+        Self {
+            name,
+            ty,
+            required: false,
+        }
+    }
+
+    /// This field, one a binding should ask for.
+    pub const fn required(mut self) -> Self {
+        self.required = true;
+        self
     }
 
     /// A text field.
@@ -297,6 +310,8 @@ pub enum PropType {
     /// A list of [`Value::Record`]s with these fields, each of its own
     /// type or `Null`.
     Records(&'static [FieldSpec]),
+    /// One [`Value::Record`] with these fields, or `Null`.
+    Record(&'static [FieldSpec]),
 }
 
 impl PropType {
@@ -314,6 +329,7 @@ impl PropType {
             PropType::TextList => "TextList",
             PropType::IntList => "IntList",
             PropType::Records(_) => "Records",
+            PropType::Record(_) => "Record",
         }
     }
 
@@ -321,7 +337,9 @@ impl PropType {
     pub fn names(self) -> Vec<&'static str> {
         match self {
             PropType::Enum(names) => names.to_vec(),
-            PropType::Records(fields) => fields.iter().map(|f| f.name).collect(),
+            PropType::Records(fields) | PropType::Record(fields) => {
+                fields.iter().map(|f| f.name).collect()
+            }
             _ => Vec::new(),
         }
     }
@@ -329,7 +347,7 @@ impl PropType {
     /// A records type's fields (none for any other type).
     pub fn fields(self) -> &'static [FieldSpec] {
         match self {
-            PropType::Records(fields) => fields,
+            PropType::Records(fields) | PropType::Record(fields) => fields,
             _ => &[],
         }
     }
@@ -352,16 +370,31 @@ impl PropType {
             (PropType::TextList, Value::List(items)) => {
                 items.iter().all(|v| matches!(v, Value::Text(_)))
             }
-            (PropType::Records(fields), Value::List(items)) => items.iter().all(|item| {
-                matches!(item, Value::Record(entries)
-                if entries.iter().all(|(name, v)| {
-                    fields.iter().any(|f| f.name == name && f.ty.accepts(v))
-                }))
-            }),
+            (PropType::Records(fields), Value::List(items)) => items
+                .iter()
+                .all(|item| PropType::Record(fields).accepts(item) && *item != Value::Null),
+            (PropType::Record(fields), Value::Record(entries)) => entries
+                .iter()
+                .all(|(name, v)| fields.iter().any(|f| f.name == name && f.ty.accepts(v))),
             _ => false,
         }
     }
 }
+
+/// The client props of a kind that builds any view: it can be hidden.
+pub const CONTAINER_PROPS: &[&str] = &["Hidden"];
+
+/// The client props of a kind that builds one widget.
+pub const WIDGET_PROPS: &[&str] = &[
+    "Hidden",
+    "Tooltip",
+    "AccessibilityLabel",
+    "AccessibilityHelp",
+    "AccessibilityHidden",
+    "AccessibilityIdentifier",
+    "AccessibilitySelected",
+    "AccessibilityRequired",
+];
 
 /// A prop's default, as a `const`-friendly value.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -402,6 +435,14 @@ pub struct PropSpec {
     /// state: writes queue in order, none replaces another, and the kind
     /// takes them with [`Composite::stream`].
     pub stream: bool,
+    /// Setting it updates the control in place (no re-render), as a bound
+    /// prop does; the control never writes it. The kind reads it with
+    /// [`Composite::live`].
+    pub live: bool,
+    /// The Rust builder takes it as an argument, so a binding should ask
+    /// for it (a field's `label`). The core still builds the kind without
+    /// it, with `default`.
+    pub required: bool,
     pub doc: &'static str,
 }
 
@@ -419,6 +460,8 @@ impl PropSpec {
             default,
             bound: false,
             stream: false,
+            live: false,
+            required: false,
             doc,
         }
     }
@@ -469,9 +512,23 @@ impl PropSpec {
         self
     }
 
+    /// This prop, followed by the control as it is (see
+    /// [`PropSpec::live`]).
+    pub const fn live(mut self) -> Self {
+        self.live = true;
+        self
+    }
+
     /// This prop, a stream of writes (see [`PropSpec::stream`]).
     pub const fn stream(mut self) -> Self {
         self.stream = true;
+        self
+    }
+
+    /// This prop, one a binding should ask for (see
+    /// [`PropSpec::required`]).
+    pub const fn required(mut self) -> Self {
+        self.required = true;
         self
     }
 }
@@ -480,12 +537,27 @@ impl PropSpec {
 #[derive(Clone, Copy, Debug)]
 pub struct SlotSpec {
     pub name: &'static str,
+    /// It shows one child: the first.
+    pub single: bool,
     pub doc: &'static str,
 }
 
 impl SlotSpec {
     pub const fn new(name: &'static str, doc: &'static str) -> Self {
-        Self { name, doc }
+        Self {
+            name,
+            single: false,
+            doc,
+        }
+    }
+
+    /// A slot that shows one child.
+    pub const fn one(name: &'static str, doc: &'static str) -> Self {
+        Self {
+            name,
+            single: true,
+            doc,
+        }
     }
 }
 
@@ -507,6 +579,13 @@ pub struct CompositeSpec {
     /// The [`NodeEventKind`](super::NodeEventKind) variants it reports, by
     /// name.
     pub events: &'static [&'static str],
+    /// The props of the native widget a client may set on the composite's
+    /// node with [`Op::SetProp`](super::Op::SetProp), by name (see
+    /// [`CompositeSpec::client_props`]).
+    pub client_props: &'static [&'static str],
+    /// Whether [`Op::SetStyle`](super::Op::SetStyle) may give its node an
+    /// outer layout (see [`CompositeSpec::no_outer_layout`]).
+    pub outer_layout: bool,
     /// Builds the composite's view from its props and slots. Runs inside
     /// the composite's theme, like a Rust component function.
     pub build: fn(&Composite) -> View,
@@ -528,6 +607,8 @@ impl CompositeSpec {
             props: &[],
             slots: &[],
             events: &[],
+            client_props: CONTAINER_PROPS,
+            outer_layout: true,
             build,
         }
     }
@@ -550,6 +631,25 @@ impl CompositeSpec {
 
     pub const fn events(mut self, events: &'static [&'static str]) -> Self {
         self.events = events;
+        self
+    }
+
+    /// Which props [`Op::SetProp`](super::Op::SetProp) may set on the
+    /// composite's node: they apply to the widget the kind builds, over
+    /// its own. [`CONTAINER_PROPS`] unless the kind says more
+    /// (its build then marks the widget with `Composite::control`) or
+    /// less (a kind its owner reads as data has no view of its own).
+    /// Setting any other prop is an error, never ignored.
+    pub const fn client_props(mut self, names: &'static [&'static str]) -> Self {
+        self.client_props = names;
+        self
+    }
+
+    /// The kind has no layout of its own to change: its owner lays out what
+    /// it reads of it, or it stands for its content. A style that sets an
+    /// outer layout on it is an error, never ignored.
+    pub const fn no_outer_layout(mut self) -> Self {
+        self.outer_layout = false;
         self
     }
 

@@ -28,7 +28,12 @@ pub(crate) const CONTROL_SIZE: PropSpec = PropSpec::choice(
 
 /// The `controlSize` prop, `None` for `Inherit`.
 pub(crate) fn control_size(c: &Composite) -> Option<ControlSize> {
-    match c.choice("controlSize").as_str() {
+    size_named(&c.choice("controlSize"))
+}
+
+/// The size class called `name`, `None` for `Inherit`.
+pub(crate) fn size_named(name: &str) -> Option<ControlSize> {
+    match name {
         "Small" => Some(ControlSize::Small),
         "Regular" => Some(ControlSize::Regular),
         "Large" => Some(ControlSize::Large),

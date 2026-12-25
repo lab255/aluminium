@@ -324,3 +324,89 @@ fn a_dyn_in_a_row_rebuilds() {
         assert_eq!(ui.has_text(&format!("b{}", count.max(1) - 1)), count > 0);
     }
 }
+
+/// A client's node no composite of which is in any window.
+fn detached_client(ui: &HeadlessUi) {
+    use aluminium_core::tree::{composite, NodeId, Op};
+    let kind = composite::lookup("VStack").unwrap().kind.node_kind();
+    let id = NodeId(1);
+    ui.core().apply_ops(&[Op::CreateNode { id, kind }]).unwrap();
+}
+
+/// What a scope builds is built after the views before it are mounted, with
+/// an ops client around or without: here it reloads the web view it follows.
+#[test]
+fn a_scope_is_built_after_the_views_before_it() {
+    scope_after_views(false);
+}
+
+#[test]
+fn a_scope_is_built_after_the_views_before_it_with_a_client() {
+    scope_after_views(true);
+}
+
+fn scope_after_views(client: bool) {
+    use aluminium_core::view::{WebView, WebViewHandle};
+    let shown = signal(false);
+    let mut ui = HeadlessUi::new(App::new().window(Window::new("t", move || {
+        Dyn::new(move || {
+            let mut column = Column::new().child(Text::new("first"));
+            if shown.get() {
+                let handle = WebViewHandle::new();
+                let page = WebView::new("https://example.com/").handle(&handle);
+                column =
+                    column
+                        .child(page)
+                        .child(ThemeScope::new_with(Theme::system(), move || {
+                            handle.reload();
+                            Text::new("second")
+                        }));
+            }
+            column.into()
+        })
+        .into()
+    })));
+    if client {
+        detached_client(&ui);
+    }
+    shown.set(true);
+    let batch = ui.core().flush();
+    let reload = |m: &&Mutation| matches!(m, Mutation::ReloadWebView { .. });
+    assert_eq!(batch.iter().filter(reload).count(), 1, "client: {client}");
+    ui.apply_mutations(batch);
+}
+
+/// An input that no longer sets a prop is another input: what the user
+/// typed into the one before is not in it.
+#[test]
+fn an_input_without_the_label_of_the_last_is_a_new_one() {
+    input_without_the_label(false);
+}
+
+#[test]
+fn an_input_without_the_label_of_the_last_is_a_new_one_with_a_client() {
+    input_without_the_label(true);
+}
+
+fn input_without_the_label(client: bool) {
+    let second = signal(false);
+    let mut ui = HeadlessUi::new(App::new().window(Window::new("t", move || {
+        Dyn::new(move || match second.get() {
+            false => TextInput::new().a11y_label("First account").into(),
+            true => TextInput::new().into(),
+        })
+        .into()
+    })));
+    if client {
+        detached_client(&ui);
+    }
+    let first = ui.only(WidgetKind::TextInput);
+    ui.type_text(first, "first account");
+    ui.focus(first);
+    second.set(true);
+    ui.flush();
+    let input = ui.only(WidgetKind::TextInput);
+    assert_ne!(input, first, "client: {client}");
+    assert_eq!(ui.widget(input).text, "", "client: {client}");
+    assert_eq!(ui.focused(), None, "client: {client}");
+}

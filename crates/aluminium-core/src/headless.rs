@@ -33,9 +33,12 @@ use std::time::Duration;
 
 mod cells;
 mod chrome;
+pub(crate) mod detached;
 mod table;
 pub use cells::{HeadlessGrid, Wave6Props};
 pub use chrome::{never_resolves, AppChrome, WidgetChrome, HEADLESS_TITLEBAR_INSETS};
+#[doc(hidden)]
+pub use detached::rust_views_ignore_an_ops_client;
 pub use table::{HeadlessTable, RowStepReport, ROW_STEP_ROUNDS};
 
 /// In-memory stand-in for a native widget.
@@ -2105,11 +2108,14 @@ impl HeadlessUi {
     ///    candidate, Escape cancels): nothing else happens.
     /// 2. **The focused widget** of `window` (focus in another window does
     ///    not count) handles its own keys:
-    ///    * a text area consumes Return; text inputs, secure inputs, text
-    ///      areas and number inputs consume typing and editing keys (plain
-    ///      or shifted characters, Space, Backspace, Delete, arrows, Home,
-    ///      End, Page Up/Down, and the primary-modifier editing shortcuts
-    ///      A, C, V, X and Z);
+    ///    * a text area consumes Return, plain or with Shift or Alt; with
+    ///      Control or Command, Return goes on to step 3 and is the text
+    ///      area's only if nothing there takes it. Text inputs, secure
+    ///      inputs, text areas and number inputs consume typing and editing
+    ///      keys (plain or shifted characters, Space, Backspace, Delete,
+    ///      arrows, Home, End, Page Up/Down, the primary-modifier editing
+    ///      shortcuts A, C, V, X and Z, and the platform's own: see
+    ///      "Keyboard dispatch");
     ///    * a text input or secure input reports plain Return as
     ///      `Submitted` and lets it continue;
     ///    * plain Space clicks a focused button and toggles a focused
@@ -2197,7 +2203,9 @@ impl HeadlessUi {
                 return None;
             }
             match kind {
-                WidgetKind::TextArea if key == Key::Enter => return None,
+                WidgetKind::TextArea if key == Key::Enter && !modifiers.has_control_or_meta() => {
+                    return None
+                }
                 WidgetKind::TextInput | WidgetKind::SecureInput if key == Key::Enter && plain => {
                     self.event(Event::Submitted { id });
                     // One key, one owner: a submit handler that showed or
@@ -3441,6 +3449,7 @@ impl HeadlessUi {
 /// * the primary-modifier editing shortcuts select all, copy, paste, cut,
 ///   undo and redo (A, C, V, X, Z with or without Shift, and Y off Apple
 ///   platforms);
+/// * on Linux, Control-Shift-U, which starts GTK's Unicode entry;
 /// * on Apple platforms, the Control (Emacs-style) text bindings: A, B, D,
 ///   E, F, H, K, N, O, P, T, V and Y.
 fn is_editing_key(key: Key, modifiers: Modifiers, platform: crate::theme::Platform) -> bool {
@@ -3458,7 +3467,10 @@ fn is_editing_key(key: Key, modifiers: Modifiers, platform: crate::theme::Platfo
                     c,
                     'a' | 'b' | 'd' | 'e' | 'f' | 'h' | 'k' | 'n' | 'o' | 'p' | 't' | 'v' | 'y'
                 );
-            editing || emacs
+            let unicode_entry = platform == crate::theme::Platform::Linux
+                && modifiers == (primary | Modifiers::SHIFT)
+                && c == 'u';
+            editing || emacs || unicode_entry
         }
         Key::Space => shift_only,
         Key::Backspace

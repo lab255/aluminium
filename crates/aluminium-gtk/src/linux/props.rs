@@ -83,7 +83,13 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
                 Native::Entry(_) | Native::Password(_) | Native::TextArea { .. }
             ) && super::ime::hold_text(shared, id) => {}
         Prop::Text(text) => match &entry.native {
-            Native::Label(label) => label.set_text(&text),
+            Native::Label(label) => {
+                label.set_text(&text);
+                // GTK keeps a label's text where the app's name is.
+                if let Some(name) = &entry.state.a11y_label {
+                    label.update_property(&[gtk4::accessible::Property::Label(name)]);
+                }
+            }
             Native::Button { label, .. } | Native::Check { label, .. } => label.set_text(&text),
             // Controlled-input rule: writing the value the widget already
             // holds would reset the caret, so do nothing.
@@ -224,7 +230,8 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
             }
         }
         Prop::KeyEquivalent(shortcut) => {
-            if matches!(entry.native, Native::Button { .. }) {
+            // On a surface: `Capabilities::surface_key_equivalents`.
+            if matches!(entry.native, Native::Button { .. } | Native::Surface { .. }) {
                 entry.state.key_equivalent = Some(shortcut);
             }
         }

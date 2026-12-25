@@ -327,6 +327,7 @@ fn segment(p: &Rc<Picker>, part: Part) -> View {
 
     let (focus, keys, press) = (p.clone(), p.clone(), p.clone());
     let press_handle = handle.clone();
+    p.follow_kept_focus(&handle, Spot::Segment(part));
     let mut surface = Surface::new()
         .a11y_role(AccessibilityRole::SpinButton)
         .align(Align::Stretch)
@@ -610,9 +611,15 @@ pub(super) fn icon_button(p: &Rc<Picker>, button: IconButton) -> Surface {
     if let Some(id) = p.id(id) {
         carrier.push_static_prop(Prop::AccessibilityIdentifier(id));
     }
-    carrier.interaction.focus_handle = Some(handle);
-    let q = p.clone();
-    carrier.handlers.on_focus = Some(Rc::new(move |focused| q.focus_moved(Spot::Button, focused)));
+    carrier.interaction.focus_handle = Some(handle.clone());
+    p.follow_kept_focus(&handle, Spot::Button);
+    let (q, held) = (p.clone(), machine.clone());
+    carrier.handlers.on_focus = Some(Rc::new(move |focused| {
+        if focused && !held.pressed.get_untracked() {
+            q.reveal(&handle);
+        }
+        q.focus_moved(Spot::Button, focused);
+    }));
     let q = p.clone();
     let shell = Shell {
         role: AccessibilityRole::Button,

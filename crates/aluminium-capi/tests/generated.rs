@@ -87,6 +87,14 @@ fn the_wire_types_are_up_to_date() {
     check(&path, &aluminium_capi::schema::typescript());
 }
 
+#[test]
+fn the_ui_components_are_up_to_date() {
+    let package = root().join("../../packages/aluminium-ts");
+    check(&package.join("ui.js"), &aluminium_capi::ui::ui_module());
+    check(&package.join("ui.d.ts"), &aluminium_capi::ui::ui_types());
+    check(&package.join("kit.d.ts"), &aluminium_capi::ui::kit_types());
+}
+
 /// The header is valid C (and C++): compile it with the system compiler
 /// where there is one.
 #[test]

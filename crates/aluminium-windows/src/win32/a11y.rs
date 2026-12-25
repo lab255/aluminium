@@ -70,24 +70,25 @@ fn msaa_role(role: AccessibilityRole) -> i32 {
         // A drawn calendar and its days: a day outside a table is pressed
         // as a button is.
         AccessibilityRole::Calendar => 20, // ROLE_SYSTEM_GROUPING
-        AccessibilityRole::Button | AccessibilityRole::Cell => 43, // ROLE_SYSTEM_PUSHBUTTON
-        AccessibilityRole::Link => 30,     // ROLE_SYSTEM_LINK
+        // No role is a colour well's: Windows' own colour buttons are buttons.
+        AccessibilityRole::Button | AccessibilityRole::Cell | AccessibilityRole::ColorWell => 43, // ROLE_SYSTEM_PUSHBUTTON
+        AccessibilityRole::Link => 30, // ROLE_SYSTEM_LINK
         AccessibilityRole::Checkbox | AccessibilityRole::Switch => 44, // ROLE_SYSTEM_CHECKBUTTON
         AccessibilityRole::RadioButton => 45, // ROLE_SYSTEM_RADIOBUTTON
-        AccessibilityRole::Slider => 51,   // ROLE_SYSTEM_SLIDER
+        AccessibilityRole::Slider => 51, // ROLE_SYSTEM_SLIDER
         AccessibilityRole::ProgressIndicator => 48, // ROLE_SYSTEM_PROGRESSBAR
         AccessibilityRole::PopUpButton => 46, // ROLE_SYSTEM_COMBOBOX
         AccessibilityRole::TextField
         | AccessibilityRole::SecureTextField
         | AccessibilityRole::TextArea => 42, // ROLE_SYSTEM_TEXT
         AccessibilityRole::SpinButton => 52, // ROLE_SYSTEM_SPINBUTTON
-        AccessibilityRole::Image => 40,    // ROLE_SYSTEM_GRAPHIC
+        AccessibilityRole::Image => 40, // ROLE_SYSTEM_GRAPHIC
         AccessibilityRole::ScrollArea => 16, // ROLE_SYSTEM_PANE
         AccessibilityRole::Separator => 21, // ROLE_SYSTEM_SEPARATOR
-        AccessibilityRole::List => 33,     // ROLE_SYSTEM_LIST
+        AccessibilityRole::List => 33, // ROLE_SYSTEM_LIST
         AccessibilityRole::ListItem => 34, // ROLE_SYSTEM_LISTITEM
-        AccessibilityRole::WebArea => 15,  // ROLE_SYSTEM_DOCUMENT
-        AccessibilityRole::Log => 42,      // ROLE_SYSTEM_TEXT
+        AccessibilityRole::WebArea => 15, // ROLE_SYSTEM_DOCUMENT
+        AccessibilityRole::Log => 42,  // ROLE_SYSTEM_TEXT
         other => {
             aluminium_core::unhandled!("win32", "AccessibilityRole", &other);
             20
@@ -233,7 +234,9 @@ fn annotated_value(a: &A11yData, role: Option<AccessibilityRole>) -> Option<Stri
                 .cloned()
                 .unwrap_or_default(),
         ),
-        AccessibilityRole::Group => Some(a.themed.text.clone()).filter(|t| !t.is_empty()),
+        AccessibilityRole::Group | AccessibilityRole::ColorWell => {
+            Some(a.themed.text.clone()).filter(|t| !t.is_empty())
+        }
         _ => None,
     }
 }
@@ -402,7 +405,7 @@ pub(super) fn refresh(shared: &Rc<Shared>, id: WidgetId) {
         Some(a.label.as_str())
     } else if let Some(text) = label_text.as_deref() {
         Some(text)
-    } else if names_itself(kind) {
+    } else if names_itself(kind) || content_names(kind, &a, clickable) {
         None
     } else {
         Some("")
@@ -545,6 +548,30 @@ fn names_itself(kind: WidgetKind) -> bool {
         kind,
         WidgetKind::Label | WidgetKind::Button | WidgetKind::Checkbox
     )
+}
+
+/// Whether a widget is called by the text inside it: a clickable surface
+/// the app has not named (`surface_acc.rs` answers with that text), as a
+/// button or another control that is one thing to press. Not a group or a
+/// composite control that takes a click for its parts (a date picker): its
+/// text is theirs.
+pub(super) fn content_names(kind: WidgetKind, a: &A11yData, clickable: bool) -> bool {
+    use AccessibilityRole as R;
+    kind == WidgetKind::Surface
+        && clickable
+        && a.label.is_empty()
+        && matches!(
+            a.role,
+            None | Some(
+                R::Button
+                    | R::Link
+                    | R::Checkbox
+                    | R::Switch
+                    | R::RadioButton
+                    | R::Cell
+                    | R::ListItem
+            )
+        )
 }
 
 /// Give a window that is not a widget (the command bar's search field) an

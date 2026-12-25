@@ -32,7 +32,11 @@ pub(crate) fn gtk_role(role: AccessibilityRole) -> gtk4::AccessibleRole {
         // A drawn calendar and its days: GTK's grid cells need rows around
         // them, and a day is pressed as a button is.
         AccessibilityRole::Calendar => G::Group,
-        AccessibilityRole::Button | AccessibilityRole::Cell => G::Button,
+        // GTK has no role for a colour well: its own is a button too, with
+        // the colour as its value.
+        AccessibilityRole::Button | AccessibilityRole::Cell | AccessibilityRole::ColorWell => {
+            G::Button
+        }
         AccessibilityRole::Link => G::Link,
         AccessibilityRole::Checkbox => G::Checkbox,
         AccessibilityRole::Switch => G::Switch,
@@ -95,13 +99,41 @@ pub(crate) fn node(native: &Native) -> gtk4::Widget {
     }
 }
 
+/// Label a drop-down by its displayed item, as GTK's own template does
+/// (`labelled-by`, to the item shown in its button).
+fn label_by_item(drop_down: &gtk4::DropDown) {
+    fn find(widget: &gtk4::Widget) -> Option<gtk4::Widget> {
+        if widget.type_().name() == "GtkListItemWidget" {
+            return Some(widget.clone());
+        }
+        let mut children = std::iter::successors(widget.first_child(), gtk4::Widget::next_sibling);
+        children.find_map(|child| find(&child))
+    }
+    // The first child is the button; the popup has items of its own.
+    let item = drop_down.first_child().and_then(|button| find(&button));
+    if let Some(item) = item {
+        let by = gtk4::accessible::Relation::LabelledBy(&[item.upcast_ref()]);
+        drop_down.update_relation(&[by]);
+    }
+}
+
 /// Apply the accessibility props. Returns `false` for any other prop.
 pub(super) fn apply(entry: &mut WidgetEntry, prop: &Prop) -> bool {
     let node = node(&entry.native);
     match prop {
         Prop::AccessibilityLabel(label) => {
             if label.is_empty() {
-                node.reset_property(gtk4::AccessibleProperty::Label);
+                match &entry.native {
+                    // A label keeps its text in the same property.
+                    Native::Label(text) => {
+                        let text = text.text();
+                        node.update_property(&[gtk4::accessible::Property::Label(&text)]);
+                    }
+                    _ => node.reset_property(gtk4::AccessibleProperty::Label),
+                }
+                if let Native::Select { drop_down, .. } = &entry.native {
+                    label_by_item(drop_down);
+                }
                 entry.state.a11y_label = None;
             } else {
                 node.update_property(&[gtk4::accessible::Property::Label(label)]);
@@ -133,7 +165,12 @@ pub(super) fn apply(entry: &mut WidgetEntry, prop: &Prop) -> bool {
             sync_hidden(entry);
         }
         Prop::AccessibilityIdentifier(identifier) => {
-            node.set_widget_name(identifier);
+            match identifier.is_empty() {
+                // No name, as on a new widget: its type's name given to it
+                // would be a CSS id.
+                true => node.set_property("name", None::<&str>),
+                false => node.set_widget_name(identifier),
+            }
             entry.state.a11y_identifier = (!identifier.is_empty()).then(|| identifier.clone());
         }
         Prop::AccessibilityRole(role) => {
@@ -320,8 +357,8 @@ fn resync_selected(entry: &mut WidgetEntry) {
 }
 
 /// The selected item's title as the value text (a themed select or radio
-/// group is one element whose value is its choice), or a group's text (a
-/// date picker's date).
+/// group is one element whose value is its choice), or the text of a
+/// group (a date picker's date) or a colour well (its colour in words).
 ///
 /// GTK (4.22) exports no value for these roles, so the choice is also said
 /// with what it does export: the accessible name while the app gives the
@@ -1466,7 +1503,7 @@ pub(crate) mod atspi {
                     let item = choice(&mut help);
                     let _ = write!(out, " selected={item:?}");
                 }
-                // A group's value: a date picker's date in words.
+                // The value in words of a date picker or a colour well.
                 _ if item.group_value => {
                     let value = choice(&mut help);
                     if !value.is_empty() {

@@ -494,6 +494,75 @@ fn return_and_escape_activate_default_and_cancel_buttons() {
     assert_eq!(*log.borrow(), vec!["ok", "cancel", "save"]);
 }
 
+/// Return with Control or Command in a focused text area is a shortcut
+/// first, on a drawn button (a surface) too; with nothing to press it stays
+/// the text area's, as Return, Shift-Return and Option-Return always do.
+#[test]
+fn a_text_area_leaves_control_return_to_an_enabled_visible_shortcut() {
+    let (enabled, hidden, sent) = (signal(true), signal(false), signal(0));
+    let mut ui = app(move || {
+        Column::new()
+            .child(TextArea::new())
+            .child(
+                Button::new("Send")
+                    .control_style(ControlStyle::Themed)
+                    .shortcut(Shortcut::new(Key::Enter, Modifiers::PRIMARY))
+                    .enabled(enabled)
+                    .hidden(hidden)
+                    .test_id("send")
+                    .on_click(move || sent.update(|n| *n += 1)),
+            )
+            .into()
+    });
+    let w = WindowId(1);
+    let send = ui.find_by_test_id("send").unwrap();
+    assert_eq!(ui.widget(send).kind, WidgetKind::Surface);
+    ui.focus(ui.only(WidgetKind::TextArea));
+    for own in [Modifiers::NONE, Modifiers::SHIFT, Modifiers::ALT] {
+        assert_eq!(ui.press_key(w, Key::Enter, own), None, "{own:?}");
+    }
+    let press = |ui: &mut HeadlessUi| ui.press_key(w, Key::Enter, Modifiers::PRIMARY);
+    assert_eq!(press(&mut ui), Some(send));
+    enabled.set(false);
+    ui.flush();
+    assert_eq!(press(&mut ui), None, "disabled");
+    enabled.set(true);
+    hidden.set(true);
+    ui.flush();
+    assert_eq!(press(&mut ui), None, "hidden");
+    assert_eq!(sent.get(), 1);
+}
+
+/// Control-Shift-U starts GTK's Unicode entry: on Linux a focused text
+/// control has it before a shortcut, elsewhere it is the shortcut's.
+#[test]
+fn control_shift_u_is_a_text_controls_on_linux() {
+    for (platform, in_text) in [
+        (Platform::Linux, false),
+        (Platform::Windows, true),
+        (Platform::MacOS, true),
+    ] {
+        let keys = Modifiers::PRIMARY | Modifiers::SHIFT;
+        let core = UiCore::new(App::new().window(Window::new("t", move || {
+            Column::new()
+                .child(TextInput::new())
+                .child(Button::new("Go").shortcut(Shortcut::new(Key::Character('u'), keys)))
+                .into()
+        })));
+        core.set_keyboard_platform(platform);
+        let mut ui = HeadlessUi::from_core(core, aluminium_core::headless::headless_capabilities());
+        let batch = ui.core().init();
+        ui.apply_mutations(batch);
+        let go = ui.find_by_text("Go").unwrap();
+        ui.focus(ui.only(WidgetKind::TextInput));
+        let pressed = ui.press_key(WindowId(1), Key::Character('u'), keys);
+        assert_eq!(pressed, in_text.then_some(go), "{platform:?}");
+        ui.focus(go);
+        let pressed = ui.press_key(WindowId(1), Key::Character('u'), keys);
+        assert_eq!(pressed, Some(go), "{platform:?}, no text control");
+    }
+}
+
 fn send_form(log: &Rc<RefCell<Vec<&'static str>>>) -> impl Fn() -> View + 'static {
     let log = log.clone();
     move || {

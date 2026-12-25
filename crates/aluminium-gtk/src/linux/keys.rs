@@ -8,15 +8,17 @@
 //!    method gets the key: the controller lets it through untouched.
 //! 2. Keys the focused widget owns go on to GTK: typing and editing keys in
 //!    text inputs, secure inputs, text areas and number inputs; Return in a
-//!    text area; plain Space on a button, checkbox or switch; arrows, Home,
-//!    End, Page Up/Down and Space on sliders, selects and radio groups. A
-//!    focused `Focusable` surface reports the key as `KeyDown`, and plain
-//!    Space then clicks it if it is clickable and still focused. Plain
-//!    Return in a text input or secure input activates it (`Submitted`)
-//!    and continues; plain Return in a number input commits what is
-//!    typed there (`ValueChanged`) and continues.
-//! 3. The first visible, enabled button in document order whose
-//!    `KeyEquivalent` matches is clicked.
+//!    text area, unless Control or Super is held (it is then the text
+//!    area's only if nothing below takes it); plain Space on a button,
+//!    checkbox or switch; arrows, Home, End, Page Up/Down and Space on
+//!    sliders, selects and radio groups. A focused `Focusable` surface
+//!    reports the key as `KeyDown`, and plain Space then clicks it if it is
+//!    clickable and still focused. Plain Return in a text input or secure
+//!    input activates it (`Submitted`) and continues; plain Return in a
+//!    number input commits what is typed there (`ValueChanged`) and
+//!    continues.
+//! 3. The first visible, enabled button or clickable surface in document
+//!    order whose `KeyEquivalent` matches is clicked.
 //! 4. The first enabled item of the app's menu bar whose shortcut matches
 //!    is chosen; without an app bar, Ctrl-Q quits and Ctrl-W closes the
 //!    window (see `menu`).
@@ -209,15 +211,19 @@ pub(super) fn translate(
 }
 
 /// Whether the focused text widget owns this key (step 2 of dispatch); the
-/// same rule as the reference backend's, for a platform off Apple's.
+/// same rule as the reference backend's on Linux. Ctrl-Shift-U starts GTK's
+/// Unicode entry: there is no preedit yet, so step 1 does not see it.
 fn is_editing_key(key: Key, modifiers: Modifiers) -> bool {
     let shift_only = (modifiers | Modifiers::SHIFT) == Modifiers::SHIFT;
     let primary = Modifiers::PRIMARY;
     match key {
         Key::Character(_) if shift_only => true,
         Key::Character(c) => {
-            (modifiers == primary || modifiers == (primary | Modifiers::SHIFT))
-                && matches!(c, 'a' | 'c' | 'v' | 'x' | 'z' | 'y')
+            let shifted = modifiers == (primary | Modifiers::SHIFT);
+            let editing =
+                (modifiers == primary || shifted) && matches!(c, 'a' | 'c' | 'v' | 'x' | 'z' | 'y');
+            let unicode_entry = shifted && c == 'u';
+            editing || unicode_entry
         }
         Key::Space => shift_only,
         Key::Backspace
@@ -353,7 +359,9 @@ pub(super) fn on_key(
                     return true;
                 }
             }
-            WidgetKind::TextArea if key == Key::Enter => return false,
+            WidgetKind::TextArea if key == Key::Enter && !modifiers.has_control_or_meta() => {
+                return false
+            }
             WidgetKind::TextInput | WidgetKind::SecureInput if key == Key::Enter && plain => {
                 // `activate` reports `Submitted`; then dispatch continues.
                 if let Some(activate) = entry_widget {
@@ -435,24 +443,17 @@ pub(super) fn on_key(
     // `clicked` at once, which reports `Clicked`. (`activate` would
     // animate a press and emit it from a timeout, after the key event has
     // been handled.)
-    if let Some(button) = equivalent_target(shared, window, modal.as_ref(), key, modifiers) {
-        button.emit_clicked();
+    if let Some(target) = equivalent_target(shared, window, modal.as_ref(), key, modifiers) {
+        target.click(shared);
         return true;
     }
     // Between key equivalents and button roles: menu shortcuts.
     if super::menu::shortcut(shared, window, key, modifiers) {
         return true;
     }
-    match role_target(shared, window, modal.as_ref(), key, modifiers) {
-        Some(RoleTarget::Button(button)) => {
-            button.emit_clicked();
-            return true;
-        }
-        Some(RoleTarget::Surface(id)) => {
-            dispatch(shared, Event::Clicked { id });
-            return true;
-        }
-        None => {}
+    if let Some(target) = role_target(shared, window, modal.as_ref(), key, modifiers) {
+        target.click(shared);
+        return true;
     }
     // A control behind a modal surface gets no key from GTK either (it
     // would click a focused button with Space or type into an entry);
@@ -629,26 +630,56 @@ fn focused_button(shared: &Shared, id: WidgetId) -> Option<gtk4::Button> {
     }
 }
 
-/// Step 3: the first button whose key equivalent matches.
+/// What a key equivalent or a button role clicks.
+enum Target {
+    Button(gtk4::Button),
+    /// A clickable surface (`Capabilities::surface_key_equivalents`,
+    /// `Capabilities::surface_button_roles`).
+    Surface(WidgetId),
+}
+
+impl Target {
+    fn click(self, shared: &Rc<Shared>) {
+        match self {
+            Target::Button(button) => button.emit_clicked(),
+            Target::Surface(id) => dispatch(shared, Event::Clicked { id }),
+        }
+    }
+}
+
+/// Whether `entry` is a clickable surface that is not disabled.
+fn pressable_surface(entry: &super::WidgetEntry) -> bool {
+    matches!(entry.native, Native::Surface { .. })
+        && entry.state.clickable
+        && !entry.state.disabled
+        && entry.native.root().is_sensitive()
+}
+
+/// Step 3: the first button or clickable surface, in document order, whose
+/// key equivalent matches.
 fn equivalent_target(
     shared: &Shared,
     window: WindowId,
     modal: Option<&gtk4::Widget>,
     key: Key,
     modifiers: Modifiers,
-) -> Option<gtk4::Button> {
+) -> Option<Target> {
     let shortcut = Shortcut::new(key, modifiers);
-    buttons(shared, window, modal)
-        .into_iter()
-        .find(|(state, _)| state.key_equivalent == Some(shortcut))
-        .map(|(_, button)| button)
-}
-
-/// What a button role clicks.
-enum RoleTarget {
-    Button(gtk4::Button),
-    /// A clickable surface (`Capabilities::surface_button_roles`).
-    Surface(WidgetId),
+    let order = in_order(shared, window, modal);
+    let state = shared.state.borrow();
+    order.into_iter().find_map(|id| {
+        let entry = state.widgets.get(&id)?;
+        if entry.state.key_equivalent != Some(shortcut) {
+            return None;
+        }
+        match &entry.native {
+            Native::Button { button, .. } if button.is_sensitive() => {
+                Some(Target::Button(button.clone()))
+            }
+            _ if pressable_surface(entry) => Some(Target::Surface(id)),
+            _ => None,
+        }
+    })
 }
 
 /// Step 4: plain Return's `Default` button, plain Escape's `Cancel` one.
@@ -661,7 +692,7 @@ fn role_target(
     modal: Option<&gtk4::Widget>,
     key: Key,
     modifiers: Modifiers,
-) -> Option<RoleTarget> {
+) -> Option<Target> {
     let role = match (key, modifiers.is_empty()) {
         (Key::Enter, true) => ButtonRole::Default,
         (Key::Escape, true) => ButtonRole::Cancel,
@@ -671,22 +702,19 @@ fn role_target(
         let order = in_order(shared, window, modal);
         let state = shared.state.borrow();
         order.into_iter().rev().find(|id| {
-            state.widgets.get(id).is_some_and(|entry| {
-                matches!(entry.native, Native::Surface { .. })
-                    && entry.state.clickable
-                    && entry.state.button_role == role
-                    && !entry.state.disabled
-                    && entry.native.root().is_sensitive()
-            })
+            state
+                .widgets
+                .get(id)
+                .is_some_and(|entry| pressable_surface(entry) && entry.state.button_role == role)
         })
     };
     if let Some(id) = surface {
-        return Some(RoleTarget::Surface(id));
+        return Some(Target::Surface(id));
     }
     buttons(shared, window, modal)
         .into_iter()
         .find(|(state, _)| state.button_role == role)
-        .map(|(_, button)| RoleTarget::Button(button))
+        .map(|(_, button)| Target::Button(button))
 }
 
 /// Mark the window holding `widget` for a default-button refresh at the end

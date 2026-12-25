@@ -2315,3 +2315,199 @@ fn nested_rows_are_asked_for_their_edges_once_each() {
     );
     assert!(twenty <= 21 * 4, "{twenty} visits for 20 rows");
 }
+
+// ---------------------------------------------------------------------------
+// Hidden grids
+
+/// `view` (a plain element), hidden while `hidden` says so.
+fn hidden_while(view: impl Into<View>, hidden: crate::Signal<bool>) -> View {
+    let mut view = view.into();
+    let crate::view::ViewNode::Element(el) = &mut view.node else {
+        panic!("not a plain element");
+    };
+    let get = std::rc::Rc::new(move || hidden.get());
+    el.interaction.hidden = Some(crate::view::Reactive::Dynamic(get));
+    view
+}
+
+/// Where [`hidden_grid`]'s grid is.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Place {
+    /// Stretched across a column.
+    Column,
+    /// In a row, where its width comes from its own content.
+    Row,
+    /// In a cell of another collapsing grid.
+    Cell,
+}
+
+const PLACES: [Place; 3] = [Place::Column, Place::Row, Place::Cell];
+
+/// What [`hidden_grid`] shows, changed through its signals.
+#[derive(Clone, Copy)]
+struct HiddenGrid {
+    hidden: crate::Signal<bool>,
+    label: crate::Signal<&'static str>,
+    gap: crate::Signal<f32>,
+    rows: crate::Signal<usize>,
+    place: Place,
+}
+
+/// "above", a form-like collapsing grid, then "below".
+fn hidden_grid(s: HiddenGrid) -> View {
+    let grid = move || {
+        let mut grid = Grid::new()
+            .collapse(GridCollapse::Stack)
+            .row_spacing(s.gap.get());
+        for i in 0..s.rows.get() {
+            grid = grid.row([
+                GridItem::new(Text::dynamic(move || format!("{} {i}", s.label.get()))),
+                GridItem::new(TextInput::new().width(220.0).test_id(format!("field {i}"))),
+            ]);
+        }
+        let grid = hidden_while(grid, s.hidden);
+        match s.place {
+            Place::Column => grid,
+            Place::Row => Row::new().child(grid).into(),
+            Place::Cell => Grid::new()
+                .collapse(GridCollapse::Stack)
+                .row([GridItem::new(Text::new("outer")), GridItem::new(grid)])
+                .into(),
+        }
+    };
+    Column::new()
+        .child(Text::new("above"))
+        .child(crate::view::Dyn::new(grid))
+        .child(Text::new("below"))
+        .into()
+}
+
+/// Every visible widget's text, test id and frame, in window order.
+fn visible_frames(ui: &HeadlessUi) -> Vec<String> {
+    let mut all: Vec<_> = ui.widgets.iter().collect();
+    all.sort_by_key(|(_, w)| w.order);
+    let mut lines: Vec<String> = all
+        .into_iter()
+        .filter(|(id, _)| !ui.is_hidden(**id))
+        .map(|(id, w)| {
+            let id = ui.absolute_frame(*id);
+            format!("{:?} {:?} {id:?}", w.text, w.a11y_identifier)
+        })
+        .collect();
+    lines.sort();
+    lines
+}
+
+/// Run `steps` on a grid mounted at `width`, and compare what is shown
+/// with the same grid mounted fresh in the state it ends in.
+fn assert_as_fresh(
+    what: &str,
+    place: Place,
+    width: f32,
+    ends_at: f32,
+    steps: impl Fn(&mut HeadlessUi, HiddenGrid),
+) {
+    let mount = |width: f32, init: Option<(bool, &'static str, f32, usize)>| {
+        let made = std::rc::Rc::new(std::cell::Cell::new(None));
+        let out = made.clone();
+        let ui = run(LayoutMetrics::macos(), width, 400.0, move || {
+            let (hidden, label, gap, rows) = init.unwrap_or((false, "Name", 8.0, 2));
+            let s = HiddenGrid {
+                hidden: crate::signal(hidden),
+                label: crate::signal(label),
+                gap: crate::signal(gap),
+                rows: crate::signal(rows),
+                place,
+            };
+            out.set(Some(s));
+            hidden_grid(s)
+        });
+        (ui, made.get().expect("built"))
+    };
+    let (mut ui, s) = mount(width, None);
+    steps(&mut ui, s);
+    ui.flush();
+    let end = (s.hidden.get(), s.label.get(), s.gap.get(), s.rows.get());
+    let (fresh, _) = mount(ends_at, Some(end));
+    assert_eq!(
+        visible_frames(&ui),
+        visible_frames(&fresh),
+        "{what}, in a {place:?}, {width} to {ends_at}"
+    );
+}
+
+const WIDE: f32 = 600.0;
+const NARROW: f32 = 240.0;
+
+/// A hidden collapsing grid takes no space and shows nothing, at a width
+/// that keeps its columns and at one that stacks it.
+#[test]
+fn a_hidden_collapsing_grid_takes_no_space() {
+    for place in PLACES {
+        for width in [WIDE, NARROW] {
+            assert_as_fresh("hidden", place, width, width, |ui, s| {
+                s.hidden.set(true);
+                ui.flush();
+                assert!(ui
+                    .widgets
+                    .iter()
+                    .filter(|(_, w)| w.a11y_identifier.is_some())
+                    .all(|(id, _)| ui.is_hidden(*id)));
+                if place != Place::Cell {
+                    let (above, below) = (frame(ui, "above"), frame(ui, "below"));
+                    assert_eq!(below.y, above.y + above.height, "{width}: no space");
+                }
+            });
+        }
+    }
+}
+
+/// Shown again, a hidden grid lays out as one never hidden: its columns
+/// are not decided from the width 0 it has while hidden, and what changed
+/// meanwhile counts.
+#[test]
+fn a_grid_shown_again_lays_out_as_if_never_hidden() {
+    let hide = |ui: &mut HeadlessUi, s: HiddenGrid| {
+        s.hidden.set(true);
+        ui.flush();
+    };
+    for place in PLACES {
+        for (from, to) in [
+            (WIDE, WIDE),
+            (NARROW, NARROW),
+            (WIDE, NARROW),
+            (NARROW, WIDE),
+        ] {
+            let resize = |ui: &mut HeadlessUi| {
+                ui.resize(crate::WindowId(1), to, 400.0);
+                ui.flush();
+            };
+            assert_as_fresh("shown again", place, from, to, |ui, s| {
+                hide(ui, s);
+                resize(ui);
+                s.hidden.set(false);
+            });
+            assert_as_fresh("a new gap", place, from, to, |ui, s| {
+                hide(ui, s);
+                resize(ui);
+                s.gap.set(20.0);
+                ui.flush();
+                s.hidden.set(false);
+            });
+            assert_as_fresh("a new row", place, from, to, |ui, s| {
+                hide(ui, s);
+                s.rows.set(3);
+                ui.flush();
+                resize(ui);
+                s.hidden.set(false);
+            });
+            assert_as_fresh("a longer label", place, from, to, |ui, s| {
+                hide(ui, s);
+                resize(ui);
+                s.label.set("A much longer label than before it was hidden");
+                ui.flush();
+                s.hidden.set(false);
+            });
+        }
+    }
+}

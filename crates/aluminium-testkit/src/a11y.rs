@@ -132,20 +132,27 @@ pub const ROLES: &[RoleRow] = &[
     RoleRow::new("split-group", "AXSplitGroup", "Pane", "GROUP"),
     RoleRow::new("web-area", "AXWebArea", "Document", "DOCUMENT"),
     RoleRow::new("log", "AXTextArea (read-only)", "Document", "LOG"),
-    // Compared as a group and a button: see `PLATFORM_ROLES`.
+    // Compared as a group and buttons: see `PLATFORM_ROLES`.
     RoleRow::new("calendar", "AXGroup", "Group", "GROUP"),
     RoleRow::new("cell", "AXButton", "Button", "BUTTON"),
+    RoleRow::new("color-well", "AXColorWell", "Button", "BUTTON"),
 ];
 
-/// Core roles no platform has an element for, with the role every backend
-/// gives them. The headless reference names the first; a comparison reads
+/// Core roles that not every platform has an element for, with the role the
+/// others give them. The headless reference names the first; a comparison reads
 /// it as the second, which is what a screen reader hears.
 ///
 /// * `calendar`: a drawn calendar is a named group. Only GTK has a calendar
 ///   widget, and AT-SPI's calendar role is that widget's.
 /// * `cell` in a calendar: a day. The platforms' cells belong to a table's
 ///   rows; a day is pressed, as a button is. A table's cell is a cell.
-pub const PLATFORM_ROLES: &[(&str, &str)] = &[("calendar", "group"), ("cell", "button")];
+/// * `color-well`: AppKit has the role; UI Automation and GTK call their own
+///   colour buttons buttons.
+pub const PLATFORM_ROLES: &[(&str, &str)] = &[
+    ("calendar", "group"),
+    ("cell", "button"),
+    ("color-well", "button"),
+];
 
 /// One row of [`ROLES`].
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

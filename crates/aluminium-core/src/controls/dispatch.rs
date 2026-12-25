@@ -28,7 +28,10 @@ pub(crate) fn dispatch(
     if explicit == Some(ControlStyle::Native) && kind.has_native() {
         return element_view(el);
     }
-    let control = Some((ScopedControl::Kind(el.kind), el.style.width));
+    let control = Some((
+        ScopedControl::Kind(el.kind),
+        crate::view::GivenWidth::App(el.style.width),
+    ));
     View {
         node: ViewNode::Scoped(ScopedView {
             control,
@@ -49,6 +52,7 @@ pub(crate) fn dispatch(
                 swapping(kind, *el)
             }),
             scope: None,
+            inline: None,
         }),
     }
 }
@@ -125,8 +129,10 @@ fn swapping(kind: ControlKind, mut el: Element) -> View {
                     }
                 })
             }),
-            style: Style::default(),
+            style: Box::new(Style::default()),
             transparent: true,
+            inline: None,
+            roots: Default::default(),
         }),
     }
 }
@@ -389,7 +395,8 @@ fn clone_control(el: &Element) -> Element {
         autofocus: i.autofocus,
         focus_handle: i.focus_handle.clone(),
         restyle: i.restyle.clone(),
-        shown_width: el.interaction.shown_width,
+        shown_width: i.shown_width,
+        client: i.client,
     };
     copy
 }
@@ -410,9 +417,10 @@ fn themed(kind: ControlKind, el: Element) -> View {
         ControlKind::Divider => super::progress::divider_from_element(el),
         // No builder of these kinds goes through dispatch: they are
         // themed-only builders of their own.
-        ControlKind::Segmented | ControlKind::SearchField | ControlKind::DatePicker => {
-            element_view(el)
-        }
+        ControlKind::Segmented
+        | ControlKind::SearchField
+        | ControlKind::DatePicker
+        | ControlKind::ColorPicker => element_view(el),
     }
 }
 

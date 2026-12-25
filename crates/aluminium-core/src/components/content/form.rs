@@ -33,8 +33,8 @@ use crate::theme::{
     LabelAlignment, Length, Space, TextRole, Theme,
 };
 use crate::view::{
-    Column, Divider, Dyn, ElementBuilder, ElementKind, Image, Row, ScopedControl, ScopedView,
-    Surface, Switch, Text, View, ViewNode,
+    Column, Divider, Dyn, ElementBuilder, ElementKind, GivenWidth, Image, Row, ScopedControl,
+    ScopedView, Surface, Switch, Text, View, ViewNode,
 };
 use std::rc::Rc;
 
@@ -741,6 +741,7 @@ pub(crate) fn scoped(build: impl FnOnce() -> View + 'static) -> View {
             build: Box::new(build),
             scope: None,
             control: None,
+            inline: None,
         }),
     }
 }
@@ -1744,23 +1745,39 @@ fn has_first_baseline(view: &View) -> bool {
 
 /// Whether `view` is a text field, secure field or text area the app gave
 /// no width: under a stacked label it spans the form, as data-entry forms
-/// do on every platform. Other controls keep their own size.
+/// do on every platform. Other controls keep their own size. An ops
+/// client's may get a width later, and is one of these with it or without:
+/// its line then follows [`client_width`].
 fn is_stretchy_entry(view: &View) -> bool {
-    let entry = |kind: ElementKind, width: Dim| {
+    let text = |kind: ElementKind| {
         matches!(
             kind,
             ElementKind::TextInput | ElementKind::SecureInput | ElementKind::TextArea
-        ) && width == Dim::Auto
+        )
     };
     match &view.node {
-        ViewNode::Element(el) => entry(el.kind, el.style.width),
+        ViewNode::Element(el) => text(el.kind) && el.style.width == Dim::Auto,
         // A control whose tier is resolved at mount says what it is.
-        ViewNode::Scoped(sv) => match sv.control {
-            Some((ScopedControl::Kind(kind), width)) => entry(kind, width),
-            Some((ScopedControl::DateField, width)) => width == Dim::Auto,
-            None => false,
-        },
+        ViewNode::Scoped(sv) => sv.control.is_some_and(|(control, given)| {
+            let entry = match control {
+                ScopedControl::Kind(kind) => text(kind),
+                ScopedControl::DateField => true,
+            };
+            entry && (matches!(given, GivenWidth::Client(_)) || !given.is_set())
+        }),
         _ => false,
+    }
+}
+
+/// Whether an ops client's entry has a width of its own now; `None` for an
+/// app's, which does not change.
+fn client_width(view: &View) -> Option<Gate> {
+    match &view.node {
+        ViewNode::Scoped(sv) => match sv.control {
+            Some((_, given @ GivenWidth::Client(_))) => Some(Rc::new(move || given.is_set())),
+            _ => None,
+        },
+        _ => None,
     }
 }
 
@@ -1796,6 +1813,13 @@ fn stretch(mut view: View) -> View {
 
 fn unreachable_entry() -> View {
     unreachable!("a scoped view is built once")
+}
+
+/// A column that [grows from nothing](from_zero), laid out by what is in it
+/// instead: around an entry its client gave a width.
+fn its_own_width(style: &mut crate::style::Style) {
+    style.flex_basis = Dim::Auto;
+    style.flex_grow = 0.0;
 }
 
 /// `column` growing from nothing rather than from its content, so columns
@@ -1962,6 +1986,7 @@ fn present_line(line: Line<'_>, control: View, p: Presentation, last: Last) -> R
     let stretchy = is_stretchy_entry(&control);
     // An entry's line has a gap between columns instead (see `entry_line`).
     let stacks = stretchy && !unlabelled;
+    let sized = client_width(&control).filter(|_| stretchy);
     let mut lead = from_zero(Column::new())
         .align(Align::Start)
         .children((!unlabelled).then(|| label_text(&label, enabled.as_ref())));
@@ -2055,19 +2080,24 @@ fn present_line(line: Line<'_>, control: View, p: Presentation, last: Last) -> R
     // By its visible edges, so a value's text (or a unit's, ending a row)
     // ends at the row inset as a field's bezel does.
     let line: View = if stacks {
-        entry_line(lead, control, line_align, p)
+        entry_line(lead, control, line_align, sized, p)
     } else {
         let control = aligning_visible_edges(if stretchy {
-            from_zero(Column::new())
-                .grow()
-                .child(stretch(control))
-                .into()
+            let mut column = from_zero(Column::new()).grow().child(stretch(control));
+            if let Some(sized) = sized.clone() {
+                column.el_mut().interaction.restyle = Some(Rc::new(move |style| {
+                    if sized() {
+                        its_own_width(style);
+                    }
+                }));
+            }
+            column.into()
         } else {
             Column::new().child(control).into()
         });
-        let filler = Column::new()
-            .grow()
-            .hidden(move || (grouped.get() && !unlabelled) || stretchy);
+        let filler = Column::new().grow().hidden(move || {
+            (grouped.get() && !unlabelled) || stretchy && !sized.as_ref().is_some_and(|s| s())
+        });
         Row::new()
             .align(line_align)
             .child(lead)
@@ -2184,7 +2214,32 @@ fn present_line(line: Line<'_>, control: View, p: Presentation, last: Last) -> R
 /// ([`GridCollapse::Stack`], decided from the line's own width, so row by
 /// row and whatever took the room: an icon column, large text or a narrow
 /// pane). In the other presenters the entry has the line.
-fn entry_line(lead: Column, control: View, align: Align, p: Presentation) -> View {
+///
+/// An ops client's entry says with `sized` whether it has a width of its
+/// own now. While it has, the line is the one any other control gets: a
+/// row of the label and the control, which nothing stretches.
+fn entry_line(
+    mut lead: Column,
+    control: View,
+    align: Align,
+    sized: Option<Gate>,
+    p: Presentation,
+) -> View {
+    let is_sized: Gate = match sized {
+        None => Rc::new(|| false),
+        Some(sized) => {
+            // The gap a row of other controls has after its label.
+            let zero = Length::Points(0.0);
+            lead = lead.margin(edge(zero, zero, Space::Control.into(), zero));
+            let on = sized.clone();
+            lead.el_mut().interaction.restyle = Some(Rc::new(move |style| {
+                if !on() {
+                    style.margin = crate::style::Edges::default();
+                }
+            }));
+            sized
+        }
+    };
     let grouped = p.grouped;
     let picker = is_picker_field(&control);
     // In grouped rows the floor is the entry's width to grow from, and to
@@ -2195,7 +2250,11 @@ fn entry_line(lead: Column, control: View, align: Align, p: Presentation) -> Vie
     // Elsewhere the entry has the line to itself and grows from nothing,
     // but its own width is still what the form asks its container for.
     let mut control = from_zero(Column::new()).child(stretch(control)).grow();
+    let on = is_sized.clone();
     control.el_mut().interaction.restyle = Some(Rc::new(move |style| {
+        if on() {
+            return its_own_width(style);
+        }
         if grouped.get() {
             style.width = match picker {
                 true => Dim::Auto,
@@ -2236,6 +2295,10 @@ fn entry_line(lead: Column, control: View, align: Align, p: Presentation) -> Vie
     el.style.grid_mut().collapse = GridCollapse::Stack;
     el.style.set_row_gap(Space::Related.into());
     el.interaction.restyle = Some(Rc::new(move |style| {
+        if is_sized() {
+            style.semantics_mut().grid = None;
+            return;
+        }
         let grouped = grouped.get();
         style.grid_mut().columns = if grouped {
             vec![GridColumn::fill(), GridColumn::fill()]
