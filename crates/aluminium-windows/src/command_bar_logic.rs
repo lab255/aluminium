@@ -514,28 +514,74 @@ pub(crate) fn layout(
     BarLayout { placed, overflow }
 }
 
-/// The search that covers the bar once search item `index` is given the
-/// focus, so that its field shows. `shown` is the bar now, with the search
-/// `covering` over it, and `uncovered` the bar without one. A field that is
-/// open stays as it is; any other search stops covering the bar, and `index`
-/// covers it only if it is a button there, as when the user opens it.
+/// What giving search item `index` the focus does to the bar.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Reveal {
+    /// Nothing, and it gets no focus: it is disabled, or no search item.
+    Refused,
+    /// Nothing: its field is open.
+    Open,
+    /// The bar is laid out again, with this search over it.
+    Covered(Option<usize>),
+}
+
+/// What the bar has to become for search item `index` to have the focus, so
+/// that its field shows. `shown` is the bar now, and `uncovered` the bar
+/// without a search over it. A field that is open stays as it is; any other
+/// search stops covering the bar, and `index` covers it only if it is a
+/// button there, as when the user opens it.
 pub(crate) fn covering_to_focus(
+    items: &[NativeToolbarItem],
     index: usize,
     shown: &BarLayout,
-    covering: Option<usize>,
     uncovered: &BarLayout,
-) -> Option<usize> {
+) -> Reveal {
     let field = Slot::Search {
         index,
         collapsed: false,
     };
-    if shown.find(field).is_some() {
-        covering
+    if !open_field_usable(field, items) {
+        Reveal::Refused
+    } else if shown.find(field).is_some() {
+        Reveal::Open
     } else if uncovered.find(field).is_some() {
-        None
+        Reveal::Covered(None)
     } else {
-        Some(index)
+        Reveal::Covered(Some(index))
     }
+}
+
+/// Whether `slot` is an open search field that the user can type into.
+pub(crate) fn open_field_usable(slot: Slot, items: &[NativeToolbarItem]) -> bool {
+    let Slot::Search {
+        index,
+        collapsed: false,
+    } = slot
+    else {
+        return false;
+    };
+    let item = items.get(index);
+    item.is_some_and(|it| it.enabled && matches!(it.kind, ToolbarItemKind::Search { .. }))
+}
+
+/// Where the keyboard goes from a search field that cannot have it any more
+/// (collapsed, disabled or, with no `index`, gone): to its own button, else
+/// to the next button or open field along, else to the one before. `None`:
+/// the bar has nothing for it.
+pub(crate) fn focus_after(
+    layout: &BarLayout,
+    items: &[NativeToolbarItem],
+    index: Option<usize>,
+) -> Option<Slot> {
+    let slots: Vec<Slot> = layout.placed.iter().map(|p| p.slot).collect();
+    let at = slots
+        .iter()
+        .position(|s| index.is_some() && s.item() == index)
+        .unwrap_or(slots.len());
+    let along = slots[at..].iter().chain(slots[..at].iter().rev());
+    along
+        .copied()
+        .find(|s| focusable(*s, items) || open_field_usable(*s, items))
 }
 
 /// `shown` with the separators that would lead, trail or follow another
@@ -1094,7 +1140,11 @@ mod tests {
                 for index in [1, 2] {
                     let what = format!("{index} at {width}, covered by {covering:?}");
                     let shown = bar(covering);
-                    let next = covering_to_focus(index, &shown, covering, &uncovered);
+                    let next = match covering_to_focus(&items, index, &shown, &uncovered) {
+                        Reveal::Refused => panic!("{what}"),
+                        Reveal::Open => covering,
+                        Reveal::Covered(next) => next,
+                    };
                     let open = bar(next);
                     let fields: Vec<_> = open.search_fields().map(|p| p.slot.item()).collect();
                     assert!(fields.contains(&Some(index)), "{what}");
@@ -1106,6 +1156,64 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A disabled search item, and any other kind of item, changes nothing,
+    /// whether it shows, is a button, or is behind an opened search.
+    #[test]
+    fn a_disabled_item_to_focus_changes_nothing() {
+        let mut items = vec![
+            button(1, "Add", Primary, true),
+            search(2),
+            search(3),
+            button(4, "Print", Secondary, false),
+        ];
+        items[2].enabled = false;
+        for width in [200.0, 700.0] {
+            let bar = |covering| layout(&items, width, &ten, covering, None);
+            for covering in [None, Some(1), Some(2)] {
+                for index in [0, 2, 3, 9] {
+                    let next = covering_to_focus(&items, index, &bar(covering), &bar(None));
+                    assert_eq!(next, Reveal::Refused, "{index} at {width}, {covering:?}");
+                }
+            }
+        }
+    }
+
+    /// A field that cannot have the keyboard any more gives it to what is
+    /// next to it and can.
+    #[test]
+    fn the_keyboard_leaves_a_field_for_the_nearest_usable_place() {
+        let mut items = vec![button(1, "Add", Primary, true), search(2), search(3)];
+        let field = |index, collapsed| Some(Slot::Search { index, collapsed });
+        let wide = |items: &[_]| layout(items, 700.0, &ten, None, None);
+        let narrow = |items: &[_]| layout(items, 200.0, &ten, None, None);
+        // Collapsed: its own button.
+        assert_eq!(
+            focus_after(&narrow(&items), &items, Some(1)),
+            field(1, true)
+        );
+        // Another one was opened over the bar: that one.
+        let covered = layout(&items, 200.0, &ten, Some(2), None);
+        assert_eq!(focus_after(&covered, &items, Some(1)), field(2, false));
+        // Gone, with everything else in place.
+        assert_eq!(focus_after(&wide(&items), &items, None), field(2, false));
+        // Disabled: the next one, else the one before.
+        items[1].enabled = false;
+        assert_eq!(focus_after(&wide(&items), &items, Some(1)), field(2, false));
+        assert_eq!(
+            focus_after(&narrow(&items), &items, Some(1)),
+            field(2, true)
+        );
+        items[2].enabled = false;
+        for l in [wide(&items), narrow(&items)] {
+            assert_eq!(focus_after(&l, &items, Some(2)), Some(Slot::Item(0)));
+        }
+        items[0].enabled = false;
+        for l in [wide(&items), narrow(&items)] {
+            assert_eq!(focus_after(&l, &items, Some(2)), None);
+        }
+        assert_eq!(focus_after(&BarLayout::default(), &[], None), None);
     }
 
     /// Only a search field counts as one with the focus.
