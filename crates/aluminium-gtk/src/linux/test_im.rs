@@ -48,6 +48,8 @@ mod imp {
         /// W6-H: a test's script, which sees each key press first and says
         /// whether the input method took it (see [`super::Script`]).
         pub(super) script: RefCell<Option<super::Script>>,
+        /// A reset commits the marked text, as Hangul engines do.
+        pub(super) commits_on_reset: Cell<bool>,
         /// W6-H: how many times the input method was reset.
         pub(super) resets: Cell<u32>,
     }
@@ -164,8 +166,12 @@ mod imp {
         /// abandons the composition.
         fn reset(&self) {
             self.resets.set(self.resets.get() + 1);
-            if !self.ending.get() && !self.preedit.borrow().is_empty() {
-                self.obj().cancel();
+            let preedit = self.preedit.borrow().clone();
+            if !self.ending.get() && !preedit.is_empty() {
+                match self.commits_on_reset.get() {
+                    true => self.obj().commit(&preedit, false),
+                    false => self.obj().cancel(),
+                }
             }
             self.parent_reset();
         }
@@ -197,6 +203,11 @@ impl TestIm {
     /// W6-H: how many times the input method was reset.
     pub(crate) fn resets(&self) -> u32 {
         self.imp().resets.get()
+    }
+
+    /// Whether a reset commits the marked text instead of dropping it.
+    pub(crate) fn commit_on_reset(&self, commit: bool) {
+        self.imp().commits_on_reset.set(commit);
     }
 
     /// The context whose client is `widget` (a `GtkText` or `GtkTextView`).

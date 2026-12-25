@@ -1999,13 +1999,17 @@ kind. The backend then keeps the native item it has:
 
 * It takes the new title, icon, placement, state and tooltip, and its new
   place among the others.
-* A search field keeps its text, selection and focus. The core does not send
-  its text again (`SetToolbarSearchText`), and text that the user typed and
-  the core has not heard of yet stays.
-* An unfinished input method composition in it goes on while its placement is
-  the same, whatever comes and goes before or after it. A backend may end the
-  composition when the placement changes, as the field may need another
-  parent for that.
+* A search field keeps its text, caret and focus. The core does not send its
+  text again (`SetToolbarSearchText`), and text that the user typed and the
+  core has not heard of yet stays.
+* Its selection stays, and an unfinished input method composition in it goes
+  on, while its placement is the same, whatever comes and goes before or after
+  it. When the placement changes, the field may need another parent: a backend
+  may then drop the selection to the caret and end the composition, before it
+  moves the field.
+* All of this is done when the mutation has been applied. A backend puts
+  nothing back later, when the user may have gone on: what they type would
+  replace a selection they no longer have.
 * An id that is left out is gone, as before; `None` removes every item.
 * A toolbar whose items are all repeated makes no new native item.
 

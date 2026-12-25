@@ -27,6 +27,10 @@ pub const CASES: &[Case] = &[
         "a_toolbar_item_that_stays_takes_its_new_place_and_properties",
         a_toolbar_item_that_stays_takes_its_new_place_and_properties,
     ),
+    (
+        "a_moved_toolbar_field_never_loses_its_text",
+        a_moved_toolbar_field_never_loses_its_text,
+    ),
 ];
 
 fn boot(app: App) -> GtkTestDriver {
@@ -252,7 +256,8 @@ fn a_toolbar_item_that_stays_takes_its_new_place_and_properties() {
         set(&mut driver, vec![search("Search", part)]);
         assert_eq!(entry(&items(&driver), "Search"), (find, field.clone()));
         assert_eq!(field.text(), "unsent draft");
-        assert_eq!(field.selection_bounds(), Some((2, 6)), "{part:?}");
+        // The selection may go with a new placement; the caret stays.
+        assert_eq!(field.position(), 6, "{part:?}");
         assert!(has_focus(&driver, &field), "{part:?}");
     }
 
@@ -295,4 +300,120 @@ fn a_toolbar_item_that_stays_takes_its_new_place_and_properties() {
     }]);
     driver.pump(SETTLE);
     assert!(items(&driver).is_empty() && field.parent().is_none());
+}
+
+/// What the user does right after a change of the toolbar works on what they
+/// see: nothing is put back later. And a composition ends before its field
+/// goes to another part of the header bar: GTK has nothing to complain of
+/// (the harness fails on a critical).
+fn a_moved_toolbar_field_never_loses_its_text() {
+    use ToolbarPlacement::{Navigation, Primary, Search};
+    const TEXT: &str = "0123456789";
+    let window = Window::new("Moves", || Text::new("x").into()).size(900.0, 240.0);
+    let mut driver = boot(App::new().window(window));
+    let find = ToolbarItemId(902);
+    let set = |driver: &mut GtkTestDriver, placement, more: bool| {
+        let mut item = NativeToolbarItem::new(find, "");
+        item.placement = placement;
+        item.kind = ToolbarItemKind::Search {
+            placeholder: "Find".into(),
+        };
+        let mut shown = vec![item];
+        if more {
+            let mut back = NativeToolbarItem::new(ToolbarItemId(901), "Back");
+            back.placement = placement;
+            shown.insert(0, back);
+        }
+        driver.apply_mutations(vec![Mutation::SetToolbar {
+            window: MAIN,
+            toolbar: Some(NativeToolbar::new(shown)),
+        }]);
+    };
+    set(&mut driver, Search, false);
+    driver.pump(SETTLE);
+    let (_, field) = entry(&items(&driver), "Find");
+    field.grab_focus();
+    driver.pump(SETTLE);
+
+    // Left, some time, then a character.
+    let mut at = Search;
+    for (to, more, expected) in [
+        // It stays in its part: Left goes to the start of the selection.
+        (Search, true, "01x23456789"),
+        // It moves: the selection is a caret at its end by now.
+        (Navigation, false, "01234x56789"),
+        (Primary, true, "01234x56789"),
+        (Search, false, "01234x56789"),
+    ] {
+        field.set_text(TEXT);
+        field.select_region(2, 6);
+        driver.pump(SETTLE);
+        set(&mut driver, to, more);
+        let kept = (to == at).then_some((2, 6));
+        assert_eq!(field.selection_bounds(), kept, "{to:?}");
+        assert_eq!(field.position(), 6, "{to:?}");
+        driver.key_press(MAIN, Key::ArrowLeft, Modifiers::NONE);
+        driver.pump(Duration::from_millis(700));
+        driver.key_press(MAIN, Key::Character('x'), Modifiers::NONE);
+        driver.pump(SETTLE);
+        assert_eq!(field.text(), expected, "{to:?}");
+        assert!(has_focus(&driver, &field), "{to:?}");
+        at = to;
+    }
+
+    // GTK's own Unicode entry, at the end and inside the text, and one that
+    // an input method shows without a key GTK sees, as IBus does.
+    let control_shift = Modifiers::CONTROL | Modifiers::SHIFT;
+    let moves = [(Navigation, 10), (Primary, 4), (Search, 10)];
+    for (own, (to, caret)) in [true, false]
+        .into_iter()
+        .flat_map(|own| moves.map(|m| (own, m)))
+    {
+        field.set_text(TEXT);
+        field.set_position(caret);
+        driver.pump(SETTLE);
+        if own {
+            driver.key_press(MAIN, Key::Character('u'), control_shift);
+            for c in "0061".chars() {
+                driver.key_press(MAIN, Key::Character(c), Modifiers::NONE);
+            }
+        } else {
+            let composed = driver.compose_in_toolbar_search(MAIN, find, "かな");
+            composed.expect("a composition");
+        }
+        driver.pump(SETTLE);
+        assert_eq!(field.text(), TEXT, "marked text is not the field's");
+        set(&mut driver, to, false);
+        assert_eq!(driver.toolbar_marked_text(MAIN, find), None);
+        driver.pump(SETTLE);
+        assert_eq!(field.text(), TEXT, "{to:?}");
+        assert_eq!(field.position(), caret, "{to:?}");
+        assert!(has_focus(&driver, &field), "{to:?}");
+        driver.key_press(MAIN, Key::Character('x'), Modifiers::NONE);
+        driver.pump(SETTLE);
+        let (before, after) = TEXT.split_at(caret as usize);
+        assert_eq!(field.text(), format!("{before}x{after}"), "{to:?}");
+    }
+
+    // An input method that commits when it is reset: the app hears of it.
+    field.set_text(TEXT);
+    field.set_position(4);
+    let hook = driver.commit_toolbar_search_on_reset(MAIN, find, true);
+    hook.expect("an input method");
+    let composed = driver.compose_in_toolbar_search(MAIN, find, "か");
+    composed.expect("a composition");
+    driver.clear_events();
+    set(&mut driver, Navigation, false);
+    driver.pump(SETTLE);
+    assert_eq!(field.text(), "0123か456789");
+    assert_eq!(field.position(), 5);
+    let heard: Vec<_> = driver
+        .events()
+        .into_iter()
+        .filter_map(|e| match e {
+            Event::ToolbarSearchChanged { item, text, .. } => Some((item, text)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(heard, [(find, "0123か456789".to_string())]);
 }

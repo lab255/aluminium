@@ -454,9 +454,9 @@ fn action_name(id: ToolbarItemId) -> String {
 
 /// Install `toolbar` in `window` in the place of the current one, or remove
 /// it. An item the window has already (the same id) keeps its widget, so a
-/// search field keeps its text, selection and focus; a widget that stays in
-/// its part of the header bar is never taken out of it, which would end a
-/// composition.
+/// search field keeps its text, caret and focus; a widget that stays in its
+/// part of the header bar is never taken out of it, which would end a
+/// composition and drop the selection.
 pub(crate) fn set_toolbar(shared: &Rc<Shared>, window: WindowId, toolbar: Option<NativeToolbar>) {
     let state = shared.state.borrow();
     let Some(entry) = state.windows.get(&window) else {
@@ -488,7 +488,7 @@ pub(crate) fn set_toolbar(shared: &Rc<Shared>, window: WindowId, toolbar: Option
     // before the primary menu: a box per part keeps the order.
     let mut last: [Option<gtk4::Widget>; 3] = Default::default();
     let mut built = Vec::new();
-    let mut moved: Option<(gtk4::Widget, Option<(i32, i32)>)> = None;
+    let mut moved: Option<(gtk4::Widget, Option<i32>)> = None;
     for (item, kept) in items.into_iter().zip(kept) {
         let widget = match kept {
             Some((old, widget)) => {
@@ -512,12 +512,17 @@ pub(crate) fn set_toolbar(shared: &Rc<Shared>, window: WindowId, toolbar: Option
                         .as_ref()
                         .is_some_and(|f| *f == w || f.is_ancestor(&w))
                     {
-                        // Read now: out of the window it has neither.
-                        let selection = w.downcast_ref::<gtk4::SearchEntry>().map(|entry| {
-                            let caret = entry.position();
-                            entry.selection_bounds().unwrap_or((caret, caret))
+                        let caret = w.downcast_ref::<gtk4::SearchEntry>().map(|entry| {
+                            let before = entry.text();
+                            let caret = leave_only_the_caret(entry);
+                            if entry.text() != before {
+                                // The input method committed it, unheard
+                                // while a batch is applied.
+                                report_text_after_batch(shared, window, item.id, entry);
+                            }
+                            caret
                         });
-                        moved = Some((w.clone(), selection));
+                        moved = Some((w.clone(), caret));
                         // GTK moves the focus on from a widget that is taken
                         // out, some time later, if it has it then.
                         gtk4::prelude::GtkWindowExt::set_focus(&entry.window, gtk4::Widget::NONE);
@@ -537,14 +542,12 @@ pub(crate) fn set_toolbar(shared: &Rc<Shared>, window: WindowId, toolbar: Option
         chrome.sync_primary_menu();
     }
     drop(state);
-    if let Some((widget, selection)) = moved {
+    if let Some((widget, caret)) = moved {
         // Now and not later, when something else may have the focus.
         widget.grab_focus();
         // Focus alone selects all the text.
-        if let (Some(entry), Some((from, to))) =
-            (widget.downcast_ref::<gtk4::SearchEntry>(), selection)
-        {
-            select_after_move(entry, from, to);
+        if let (Some(entry), Some(caret)) = (widget.downcast_ref::<gtk4::SearchEntry>(), caret) {
+            entry.select_region(caret, caret);
         }
     }
     if menu_changed {
@@ -612,34 +615,42 @@ impl Chrome {
     }
 }
 
-/// Select `from..to` in `entry`, and once more if X11 clears it: the primary
-/// selection that the field had before it was taken out of the window is
-/// released late, and GTK takes that for another program's claim. A user who
-/// deselects leaves the primary selection with this program.
-fn select_after_move(entry: &gtk4::SearchEntry, from: i32, to: i32) {
-    entry.select_region(from, to);
-    if from == to {
-        return;
-    }
-    let (weak, text) = (entry.downgrade(), entry.text());
-    let clipboard = entry.primary_clipboard();
-    let watch = clipboard.connect_local_notify(move |clipboard| {
-        let Some(entry) = weak.upgrade().filter(|_| !clipboard.is_local()) else {
-            return;
-        };
-        let window = entry.root().and_downcast::<gtk4::Window>();
-        let focus = window.and_then(|w| gtk4::prelude::GtkWindowExt::focus(&w));
-        if focus.is_some_and(|f| f.is_ancestor(&entry))
-            && entry.selection_bounds().is_none()
-            && [from, to].contains(&entry.position())
-            && entry.text() == text
-        {
-            entry.select_region(from, to);
+/// Tell the app of the text of the search field `item`, which changed while
+/// a batch is applied.
+fn report_text_after_batch(
+    shared: &Shared,
+    window: WindowId,
+    item: ToolbarItemId,
+    entry: &gtk4::SearchEntry,
+) {
+    let entry = entry.clone();
+    let report = move |shared: &Rc<Shared>| {
+        let text = entry.text().to_string();
+        dispatch(shared, Event::ToolbarSearchChanged { window, item, text });
+    };
+    shared.after_batch.borrow_mut().push(Box::new(report));
+}
+
+/// Drop the selection of `entry` to its caret and end a composition in it,
+/// before it leaves the window: X11 would clear the selection some time
+/// later, when the user may have made another, and GTK would look for its
+/// caret in marked text that is gone. Returns the caret.
+fn leave_only_the_caret(entry: &gtk4::SearchEntry) -> i32 {
+    // GTK itself resets only an input method that took a key: an on-screen
+    // keyboard composes without one.
+    let controllers = entry.delegate().map(|text| text.observe_controllers());
+    for controller in controllers
+        .iter()
+        .flat_map(|all| all.iter::<gtk4::glib::Object>())
+    {
+        let keys = controller.ok().and_downcast::<gtk4::EventControllerKey>();
+        if let Some(input_method) = keys.and_then(|keys| keys.im_context()) {
+            input_method.reset();
         }
-    });
-    gtk4::glib::timeout_add_local_once(std::time::Duration::from_millis(500), move || {
-        clipboard.disconnect(watch);
-    });
+    }
+    let caret = entry.position();
+    entry.select_region(caret, caret);
+    caret
 }
 
 fn take_out(widget: &gtk4::Widget) {

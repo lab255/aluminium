@@ -2124,9 +2124,10 @@ pub enum Mutation {
     },
     /// Replace the window's toolbar, or remove it with `None`. An item whose
     /// id is on the window's current toolbar stays: keep its native item,
-    /// with a search field's text, selection, focus and composition, and
-    /// give it its new place and properties. It is of the same kind. Every
-    /// other id is new. Destructure with `..`: fields may be added.
+    /// with a search field's text, caret and focus (and, in the same
+    /// placement, its selection and composition), and give it its new place
+    /// and properties. It is of the same kind. Every other id is new.
+    /// Destructure with `..`: fields may be added.
     SetToolbar {
         window: WindowId,
         toolbar: Option<NativeToolbar>,
