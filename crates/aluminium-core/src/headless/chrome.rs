@@ -276,12 +276,19 @@ impl HeadlessUi {
                         assert!(ids.insert(item.id), "toolbar item id {:?} twice", item.id);
                         // An item that stays is on the window's toolbar now.
                         match old.iter().find(|o| o.id == item.id) {
-                            Some(old) => assert!(
-                                std::mem::discriminant(&old.kind)
-                                    == std::mem::discriminant(&item.kind),
-                                "toolbar item id {:?} reused for another kind",
-                                item.id
-                            ),
+                            Some(old) => {
+                                assert!(
+                                    std::mem::discriminant(&old.kind)
+                                        == std::mem::discriminant(&item.kind),
+                                    "toolbar item id {:?} reused for another kind",
+                                    item.id
+                                );
+                                assert!(
+                                    old.placement == item.placement,
+                                    "toolbar item id {:?} reused in another placement",
+                                    item.id
+                                );
+                            }
                             None => assert!(
                                 self.chrome.toolbar_ids_seen.insert(item.id),
                                 "toolbar item id {:?} reused",

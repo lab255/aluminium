@@ -1995,30 +1995,25 @@ place.
 
 **An item may stay (since version 20).** A `SetToolbar` may repeat the id of
 an item that is on that window's current toolbar, for an item of the same
-kind. The backend then keeps the native item it has:
+kind in the same placement. The backend then keeps the native item it has:
 
-* It takes the new title, icon, placement, state and tooltip, and its new
-  place among the others.
-* A search field keeps its text, caret and focus. The core does not send its
-  text again (`SetToolbarSearchText`), and text that the user typed and the
-  core has not heard of yet stays.
-* Its selection stays, and an unfinished input method composition in it goes
-  on, while its placement is the same, whatever comes and goes before or after
-  it. When the placement changes, the field may need another parent: a backend
-  may then drop the selection to the caret and end the composition, before it
-  moves the field.
-* All of this is done when the mutation has been applied. A backend puts
-  nothing back later, when the user may have gone on: what they type would
-  replace a selection they no longer have.
+* It takes the new title, icon, state and tooltip, and its new order among the
+  items of its placement.
+* A search field keeps its text, selection and focus, and an unfinished input
+  method composition in it goes on, whatever comes and goes before or after
+  it. The core does not send its text again (`SetToolbarSearchText`), and text
+  that the user typed and the core has not heard of yet stays.
 * An id that is left out is gone, as before; `None` removes every item.
 * A toolbar whose items are all repeated makes no new native item.
 
-Every other id is new. The core never sends an id twice in one `SetToolbar`,
-one of another window or of an earlier toolbar, or one for an item of another
-kind, and the headless reference refuses each. Today only the Show Sidebar
-button, which comes and goes with a collapsed sidebar, makes the core repeat
-ids, and it changes no other item's placement; a toolbar that the app builds again has new ones throughout. A backend
-that makes every item again on each `SetToolbar` loses what the user typed.
+Every other id is new. An item that changes its kind or its placement is a new
+item with a new id. The core never sends an id twice in one `SetToolbar`, one
+of another window or of an earlier toolbar, or one for an item of another kind
+or in another placement, and the headless reference refuses each. Today only
+the Show Sidebar button, which comes and goes with a collapsed sidebar, makes
+the core repeat ids; a toolbar that the app builds again has new ones
+throughout. A backend that makes every item again on each `SetToolbar` loses
+what the user typed.
 
 * Clicking an enabled button item reports `ToolbarAction { window, item }`.
   A disabled item reports nothing, and a test driver's action on it does

@@ -453,10 +453,10 @@ fn action_name(id: ToolbarItemId) -> String {
 }
 
 /// Install `toolbar` in `window` in the place of the current one, or remove
-/// it. An item the window has already (the same id) keeps its widget, so a
-/// search field keeps its text, caret and focus; a widget that stays in its
-/// part of the header bar is never taken out of it, which would end a
-/// composition and drop the selection.
+/// it. An item the window has already (the same id, in the same placement)
+/// keeps its widget, which never leaves its parent, also when its order
+/// changes (GTK moves a child among its siblings): so a search field keeps
+/// its text, selection, focus and an unfinished composition.
 pub(crate) fn set_toolbar(shared: &Rc<Shared>, window: WindowId, toolbar: Option<NativeToolbar>) {
     let state = shared.state.borrow();
     let Some(entry) = state.windows.get(&window) else {
@@ -466,11 +466,10 @@ pub(crate) fn set_toolbar(shared: &Rc<Shared>, window: WindowId, toolbar: Option
     let chrome = &entry.chrome;
     let items = toolbar.map(|t| t.items).unwrap_or_default();
     let menu_before = chrome.menu_entries();
-    let focused = gtk4::prelude::GtkWindowExt::focus(&entry.window);
     let mut old = chrome.items.take();
     let mut kept = Vec::new();
     for item in &items {
-        let at = old.iter().position(|(o, w)| stays(o, w, item));
+        let at = old.iter().position(|(o, _)| stays(o, item));
         kept.push(at.map(|at| old.remove(at)));
     }
     // Take down what goes.
@@ -488,7 +487,6 @@ pub(crate) fn set_toolbar(shared: &Rc<Shared>, window: WindowId, toolbar: Option
     // before the primary menu: a box per part keeps the order.
     let mut last: [Option<gtk4::Widget>; 3] = Default::default();
     let mut built = Vec::new();
-    let mut moved: Option<(gtk4::Widget, Option<i32>)> = None;
     for (item, kept) in items.into_iter().zip(kept) {
         let widget = match kept {
             Some((old, widget)) => {
@@ -506,29 +504,6 @@ pub(crate) fn set_toolbar(shared: &Rc<Shared>, window: WindowId, toolbar: Option
             if w.parent().as_ref() == Some(area.upcast_ref()) {
                 area.reorder_child_after(&w, last.as_ref());
             } else {
-                if w.parent().is_some() {
-                    // Another part of the header bar: out and in again.
-                    if focused
-                        .as_ref()
-                        .is_some_and(|f| *f == w || f.is_ancestor(&w))
-                    {
-                        let caret = w.downcast_ref::<gtk4::SearchEntry>().map(|entry| {
-                            let before = entry.text();
-                            let caret = leave_only_the_caret(entry);
-                            if entry.text() != before {
-                                // The input method committed it, unheard
-                                // while a batch is applied.
-                                report_text_after_batch(shared, window, item.id, entry);
-                            }
-                            caret
-                        });
-                        moved = Some((w.clone(), caret));
-                        // GTK moves the focus on from a widget that is taken
-                        // out, some time later, if it has it then.
-                        gtk4::prelude::GtkWindowExt::set_focus(&entry.window, gtk4::Widget::NONE);
-                    }
-                    take_out(&w);
-                }
                 area.insert_child_after(&w, last.as_ref());
             }
             *last = Some(w);
@@ -542,14 +517,6 @@ pub(crate) fn set_toolbar(shared: &Rc<Shared>, window: WindowId, toolbar: Option
         chrome.sync_primary_menu();
     }
     drop(state);
-    if let Some((widget, caret)) = moved {
-        // Now and not later, when something else may have the focus.
-        widget.grab_focus();
-        // Focus alone selects all the text.
-        if let (Some(entry), Some(caret)) = (widget.downcast_ref::<gtk4::SearchEntry>(), caret) {
-            entry.select_region(caret, caret);
-        }
-    }
     if menu_changed {
         super::menu::watch_bar(shared, window);
     }
@@ -615,44 +582,6 @@ impl Chrome {
     }
 }
 
-/// Tell the app of the text of the search field `item`, which changed while
-/// a batch is applied.
-fn report_text_after_batch(
-    shared: &Shared,
-    window: WindowId,
-    item: ToolbarItemId,
-    entry: &gtk4::SearchEntry,
-) {
-    let entry = entry.clone();
-    let report = move |shared: &Rc<Shared>| {
-        let text = entry.text().to_string();
-        dispatch(shared, Event::ToolbarSearchChanged { window, item, text });
-    };
-    shared.after_batch.borrow_mut().push(Box::new(report));
-}
-
-/// Drop the selection of `entry` to its caret and end a composition in it,
-/// before it leaves the window: X11 would clear the selection some time
-/// later, when the user may have made another, and GTK would look for its
-/// caret in marked text that is gone. Returns the caret.
-fn leave_only_the_caret(entry: &gtk4::SearchEntry) -> i32 {
-    // GTK itself resets only an input method that took a key: an on-screen
-    // keyboard composes without one.
-    let controllers = entry.delegate().map(|text| text.observe_controllers());
-    for controller in controllers
-        .iter()
-        .flat_map(|all| all.iter::<gtk4::glib::Object>())
-    {
-        let keys = controller.ok().and_downcast::<gtk4::EventControllerKey>();
-        if let Some(input_method) = keys.and_then(|keys| keys.im_context()) {
-            input_method.reset();
-        }
-    }
-    let caret = entry.position();
-    entry.select_region(caret, caret);
-    caret
-}
-
 fn take_out(widget: &gtk4::Widget) {
     let parent = widget.parent().and_downcast::<gtk4::Box>();
     if let Some(parent) = parent {
@@ -660,13 +589,11 @@ fn take_out(widget: &gtk4::Widget) {
     }
 }
 
-/// Whether `item` shows as `widget`, which `old` has: the same item, still
-/// a button, a toggle or a menu entry as it was.
-fn stays(old: &NativeToolbarItem, widget: &ItemWidget, item: &NativeToolbarItem) -> bool {
-    let in_menu = item.placement == ToolbarPlacement::Secondary
-        && matches!(item.kind, ToolbarItemKind::Button);
+/// Whether `item` keeps the widget of `old`: the same item, in its
+/// placement, still a button or a toggle as it was.
+fn stays(old: &NativeToolbarItem, item: &NativeToolbarItem) -> bool {
     old.id == item.id
-        && matches!(widget, ItemWidget::MenuEntry(_)) == in_menu
+        && old.placement == item.placement
         && old.checked.is_some() == item.checked.is_some()
 }
 

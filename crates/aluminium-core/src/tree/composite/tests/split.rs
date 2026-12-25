@@ -3,7 +3,9 @@
 
 use super::*;
 use crate::protocol::{Event, ToolbarItemKind};
-use crate::tree::{ToolbarItemRoleSpec, ToolbarItemSpec};
+use crate::tree::{
+    CallbackId, CommandSpec, StandardCommandsSpec, ToolbarItemRoleSpec, ToolbarItemSpec,
+};
 
 const SHOW: &str = "Show Sidebar";
 const NARROW: f32 = 400.0;
@@ -234,6 +236,73 @@ fn the_clients_items_stay_while_the_sidebar_collapses() {
         assert_eq!([id(&ui, "Filter"), id(&ui, "Find")], ids, "at {width}");
         let typed = ui.toolbar_search_text(WindowId(1), "Find");
         assert_eq!(typed, Some("unsent draft"));
+    }
+}
+
+/// So is an item of every kind in every placement, and without one: the item
+/// that comes and goes changes no placement. A client that gives its item
+/// another one gets a new item.
+#[test]
+fn no_crossing_changes_an_items_placement() {
+    use crate::protocol::ToolbarPlacement::{Navigation, Primary, Principal, Search, Secondary};
+    let all = [Navigation, Primary, Secondary, Principal, Search];
+    let roles = [
+        ToolbarItemRoleSpec::Command("send".into()),
+        ToolbarItemRoleSpec::Search {
+            id: "find".into(),
+            placeholder: "Find".into(),
+            text: String::new(),
+        },
+        ToolbarItemRoleSpec::Choice {
+            id: "view".into(),
+            options: vec![("Grid".into(), None), ("List".into(), None)],
+            selected: 0,
+        },
+        ToolbarItemRoleSpec::Separator,
+        ToolbarItemRoleSpec::FlexibleSpace,
+    ];
+    let mut ui = client(&window(1));
+    let command = CommandSpec::new("send", "Send", CallbackId(1));
+    let commands = Op::SetCommands {
+        commands: vec![command],
+        groups: vec![],
+        standard: StandardCommandsSpec::default(),
+    };
+    apply(&mut ui, &[commands]);
+    let shown = |ui: &HeadlessUi| {
+        let toolbar = ui.windows[&WindowId(1)].toolbar.as_ref();
+        toolbar.expect("a toolbar").items.clone()
+    };
+    let mut seen = Vec::new();
+    for placement in all.map(Some).into_iter().chain([None]) {
+        let spec = |role: &ToolbarItemRoleSpec| {
+            let mut item = ToolbarItemSpec::new(role.clone());
+            item.placement = placement;
+            item
+        };
+        ui.resize(WindowId(1), WIDE, 400.0);
+        let set = Op::SetToolbar {
+            window: WindowId(1),
+            items: roles.iter().map(spec).collect(),
+        };
+        apply(&mut ui, &[set]);
+        let wide = shown(&ui);
+        assert_eq!(wide.len(), 6, "{placement:?}");
+        if let Some(placement) = placement {
+            assert!(wide.iter().all(|i| i.placement == placement));
+        }
+        for item in &wide {
+            assert!(!seen.contains(&item.id), "{placement:?}: a new item");
+            seen.push(item.id);
+        }
+        for width in [NARROW, WIDE, NARROW] {
+            ui.resize(WindowId(1), width, 400.0);
+            let mut now = shown(&ui);
+            if width == NARROW {
+                assert_eq!(now.remove(0).title, SHOW);
+            }
+            assert_eq!(now, wide, "{placement:?} at {width}");
+        }
     }
 }
 

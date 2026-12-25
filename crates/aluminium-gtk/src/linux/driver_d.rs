@@ -372,19 +372,6 @@ impl GtkTestDriver {
         (!preedit.is_empty()).then_some(preedit)
     }
 
-    /// Whether the input method of search item `item` commits its marked
-    /// text when it is reset, as some do, instead of dropping it.
-    pub fn commit_toolbar_search_on_reset(
-        &mut self,
-        window: WindowId,
-        item: ToolbarItemId,
-        commit: bool,
-    ) -> DriverResult {
-        self.toolbar_input_method(window, item)?
-            .commit_on_reset(commit);
-        Ok(())
-    }
-
     fn toolbar_input_method(
         &self,
         window: WindowId,

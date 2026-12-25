@@ -805,7 +805,10 @@ fn lower_item(
 /// Put a toolbar's leading item into `native` and `entries`, the toolbar
 /// about to be sent, and send that again whenever the item alone changes:
 /// with the ids of its other items, which stay the ones they are
-/// (`Mutation::SetToolbar`). `is_latest`: the toolbar is still the window's.
+/// (`Mutation::SetToolbar`). An id is so repeated only for a copy of its own
+/// item, whose kind and placement are the same; every item that is lowered,
+/// the leading one each time too, has a new one. `is_latest`: the toolbar is
+/// still the window's.
 fn follow_leading(
     leading: Leading,
     native: &mut NativeToolbar,

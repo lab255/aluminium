@@ -206,7 +206,7 @@ fn the_toolbar_of_the_native_tests_keeps_its_items() {
 /// An item that stays has its text and focus.
 #[test]
 fn a_toolbar_may_keep_items_of_the_windows_current_toolbar_only() {
-    use aluminium_core::protocol::{NativeToolbarItem, ToolbarItemKind};
+    use aluminium_core::protocol::{NativeToolbarItem, ToolbarItemKind, ToolbarPlacement};
     let window = |title| Window::new(title, || Text::new("x").into());
     let two = || HeadlessUi::new(App::new().window(window("One")).window(window("Two")));
     let button = |id| NativeToolbarItem::new(ToolbarItemId(id), format!("Button {id}"));
@@ -235,7 +235,7 @@ fn a_toolbar_may_keep_items_of_the_windows_current_toolbar_only() {
         item: ToolbarItemId(102),
     };
     ui.apply_mutations(vec![focus]);
-    // Another place, other properties, a new item before it.
+    // Another order, other properties, a new item before it.
     set(&mut ui, 1, Some(vec![button(103), search(102, "Search")]));
     assert_eq!(ui.toolbar_search_text(WindowId(1), "Search"), Some("typed"));
     let focused = |ui: &HeadlessUi| ui.windows[&WindowId(1)].focused_toolbar_item;
@@ -245,11 +245,14 @@ fn a_toolbar_may_keep_items_of_the_windows_current_toolbar_only() {
     assert_eq!(focused(&ui), None);
 
     type Case = (&'static str, u32, Vec<NativeToolbarItem>);
-    let refused: [Case; 5] = [
+    let mut moved = button(103);
+    moved.placement = ToolbarPlacement::Navigation;
+    let refused: [Case; 6] = [
         ("twice in one toolbar", 1, vec![button(110), button(110)]),
         ("from another window", 2, vec![button(103)]),
         ("from an older toolbar", 1, vec![button(103), button(101)]),
         ("of another kind", 1, vec![search(103, "Find")]),
+        ("in another placement", 1, vec![moved]),
         ("since the toolbar went", 1, vec![button(103)]),
     ];
     for (what, window, items) in refused {

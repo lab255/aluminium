@@ -8,7 +8,7 @@ use crate::headless::HeadlessUi;
 use crate::protocol::{Icon, ToolbarPlacement, WidgetKind, WindowId};
 use crate::reactive::{signal, Signal};
 use crate::theme::Platform;
-use crate::view::{Column, Dyn, Text, TextInput};
+use crate::view::{self, Column, Dyn, Text, TextInput};
 use crate::{App, Window};
 
 const W: WindowId = WindowId(1);
@@ -2077,6 +2077,135 @@ fn a_composed_toolbars_search_stays_while_the_sidebar_collapses() {
             ui.flush();
             assert_eq!(ui.only(WidgetKind::TextInput), id, "{name} at {width}");
             assert_eq!(ui.widgets[&id].text, "unsent draft", "{name}");
+        }
+    }
+}
+
+const PLACEMENTS: [ToolbarPlacement; 5] = [
+    ToolbarPlacement::Navigation,
+    ToolbarPlacement::Primary,
+    ToolbarPlacement::Secondary,
+    ToolbarPlacement::Principal,
+    ToolbarPlacement::Search,
+];
+
+/// What a `SetToolbar` may repeat, whatever the app has in its toolbar: an
+/// item of every kind in every placement, and without one, is as it was
+/// through every crossing, with each way to draw the overflow menu.
+#[test]
+fn show_sidebar_changes_no_other_items_placement() {
+    use crate::components::shell::{Command, CommandGroup, Commands, Toolbar, ToolbarItem};
+    use crate::protocol::{MenuPresentation, NativeToolbarItem};
+    let placements = PLACEMENTS.map(Some).into_iter().chain([None]);
+    for presentation in [
+        MenuPresentation::Auto,
+        MenuPresentation::Drawn,
+        MenuPresentation::Native,
+    ] {
+        for (name, platform) in PLATFORMS {
+            let placements = placements.clone();
+            let picked = signal(0);
+            let app = App::new()
+                .commands(|| {
+                    Commands::new()
+                        .command(CommandGroup::File, Command::new("send", "Send"))
+                        // In no toolbar: the primary menu has it.
+                        .command(CommandGroup::File, Command::new("export", "Export"))
+                })
+                .window(
+                    Window::new("Mail", || {
+                        NavigationSplit::new(|| Text::new("The sidebar"), || Text::new("Content"))
+                            .into()
+                    })
+                    .size(1200.0, 500.0)
+                    .toolbar(move || {
+                        let mut toolbar = Toolbar::new();
+                        for placement in placements.clone() {
+                            for item in [
+                                ToolbarItem::command("send"),
+                                ToolbarItem::search("Find"),
+                                ToolbarItem::choice("view", ["Grid", "List"], picked),
+                                ToolbarItem::separator(),
+                                ToolbarItem::flexible_space(),
+                            ] {
+                                toolbar = toolbar.item(match placement {
+                                    Some(placement) => item.placement(placement),
+                                    None => item,
+                                });
+                            }
+                        }
+                        view::Toolbar::from(toolbar).overflow_presentation(presentation)
+                    }),
+                );
+            let mut ui = mount(app, platform, Caps::Full);
+            let what = format!("{name}, {presentation:?}");
+            let shown = |ui: &HeadlessUi| -> Vec<NativeToolbarItem> {
+                let toolbar = ui.windows[&W].toolbar.as_ref().expect("a toolbar");
+                toolbar.items.clone()
+            };
+            let wide = shown(&ui);
+            for placement in PLACEMENTS {
+                let there = wide.iter().any(|i| i.placement == placement);
+                assert!(there, "{what}: {placement:?}");
+            }
+            assert!(wide.len() >= 36, "{what}: {}", wide.len());
+            for width in [500.0, 1200.0, 300.0, 1200.0] {
+                ui.resize(W, width, 500.0);
+                ui.flush();
+                let mut now = shown(&ui);
+                if width < 1200.0 {
+                    assert_eq!(now.remove(0).title, "Show Sidebar", "{what}");
+                }
+                assert_eq!(now, wide, "{what} at {width}");
+            }
+        }
+    }
+}
+
+/// An item that changes its placement is a new one: in a toolbar the app
+/// builds again, and as the leading item, which changes alone.
+#[test]
+fn an_item_in_another_placement_has_a_new_id() {
+    let (find, lead) = (
+        signal(ToolbarPlacement::Search),
+        signal(ToolbarPlacement::Navigation),
+    );
+    let app = App::new().window(
+        Window::new("Mail", || Text::new("Content").into())
+            .size(900.0, 400.0)
+            .toolbar(move || {
+                view::Toolbar::new()
+                    .leading(move || Some(view::ToolbarItem::button("Lead").placement(lead.get())))
+                    .item(view::ToolbarItem::search("Find").placement(find.get()))
+            }),
+    );
+    let mut ui = mount(app, Platform::MacOS, Caps::Full);
+    let shown = |ui: &HeadlessUi| {
+        let toolbar = ui.windows[&W].toolbar.as_ref().expect("a toolbar");
+        let items = toolbar.items.iter().map(|i| (i.id, i.placement));
+        items.collect::<Vec<_>>()
+    };
+    let mut seen: Vec<_> = shown(&ui).iter().map(|i| i.0).collect();
+    for placement in PLACEMENTS {
+        if placement != lead.get_untracked() {
+            let before = shown(&ui);
+            lead.set(placement);
+            ui.flush();
+            let now = shown(&ui);
+            assert_eq!(now[1], before[1], "the search stays");
+            assert_eq!(now[0].1, placement);
+            assert!(!seen.contains(&now[0].0), "Lead in {placement:?}");
+            seen.push(now[0].0);
+        }
+        if placement != find.get_untracked() {
+            find.set(placement);
+            ui.flush();
+            let now = shown(&ui);
+            assert_eq!(now[1].1, placement);
+            for (id, _) in now {
+                assert!(!seen.contains(&id), "Find in {placement:?}");
+                seen.push(id);
+            }
         }
     }
 }
