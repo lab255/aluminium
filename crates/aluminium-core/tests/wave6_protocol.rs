@@ -33,8 +33,14 @@ fn every_wave6_capability_is_off_by_default_and_headless_until_its_phase() {
         assert!(!on, "Capabilities::default().{name}");
     }
     // Each flag comes on headless when its phase lands: `tables` with
-    // the rows core (W6-C), `cell_grid` with the cell grid core (W6-D).
-    let landed = ["tables", "cell_grid"];
+    // the rows core (W6-C), `cell_grid` with the cell grid core (W6-D), and
+    // the two primitives of the drawn colour picker with W6-K2.
+    let landed = [
+        "tables",
+        "cell_grid",
+        "shape_gradients",
+        "accessibility_range",
+    ];
     for (name, on) in wave6_flags(&headless_capabilities()) {
         assert_eq!(
             on,
