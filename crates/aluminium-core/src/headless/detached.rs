@@ -13,7 +13,8 @@ use crate::protocol::{Mutation, RowId, WidgetId};
 use crate::runtime::tree::composite::lookup;
 use crate::runtime::tree::{NodeId, Op};
 use crate::UiCore;
-use std::collections::{BTreeMap, HashMap};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -65,15 +66,29 @@ pub(crate) fn trace_batch(batch: &[Mutation]) {
     };
     for mutation in settled(batch) {
         match mutation {
-            // A calendar's, until midnight: another number each time.
-            Mutation::StartTimer { id, ms } if *ms > 60_000 => {
-                writeln!(file, "StartTimer {{ id: {id:?}, ms: long }}")
+            Mutation::StartTimer { id, ms } if until_midnight(*ms) => {
+                writeln!(file, "StartTimer {{ id: {id:?}, ms: until midnight }}")
             }
             _ => writeln!(file, "{mutation:?}"),
         }
         .expect("a trace line");
     }
     writeln!(file, "--").expect("a trace line");
+}
+
+thread_local! {
+    /// The lengths of the timers that run until midnight on this thread.
+    static UNTIL_MIDNIGHT: RefCell<HashSet<u64>> = RefCell::default();
+}
+
+/// A calendar starts a timer of `ms` that ends at midnight: the one timer
+/// whose length depends on when it starts, so another each run.
+pub(crate) fn note_until_midnight(ms: u64) {
+    UNTIL_MIDNIGHT.with_borrow_mut(|all| all.insert(ms));
+}
+
+fn until_midnight(ms: u64) -> bool {
+    UNTIL_MIDNIGHT.with_borrow(|all| all.contains(&ms))
 }
 
 /// `batch` in an order that is the same each time: a table sends the

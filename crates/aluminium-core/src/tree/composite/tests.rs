@@ -101,7 +101,7 @@ fn dump(ui: &HeadlessUi) -> String {
             out.push_str(&format!(
                 "{:indent$}{:?} {:?} text={:?} placeholder={:?} checked={} value={} \
                  enabled={} items={:?} selected={} bg={:?} border={:?}/{} radius={} \
-                 color={:?} font={:?}/{} hidden={} a11y={:?}/{:?}\n",
+                 color={:?} font={:?}/{} hidden={} a11y={:?}/{:?} id={:?}\n",
                 "",
                 w.kind,
                 w.frame,
@@ -122,6 +122,7 @@ fn dump(ui: &HeadlessUi) -> String {
                 w.hidden,
                 w.a11y_label,
                 w.a11y_help,
+                w.a11y_identifier,
                 indent = depth * 2,
             ));
             for nested in [
@@ -5103,6 +5104,101 @@ fn a_scope_that_reveals_a_clients_node_mounts_it_fresh() {
     ui.flush();
     assert_eq!(ui.only(WidgetKind::TextInput), new);
     assert_eq!(ui.focused(), Some(new));
+}
+
+/// The same in a list: the app's inputs around such a scope keep their
+/// widget, text and focus wherever it comes, as around one that tells at
+/// once (`ThemeScope::new`).
+#[test]
+fn a_scope_that_reveals_a_clients_node_leaves_its_neighbours() {
+    use crate::runtime::CoreInner;
+    type Core = Rc<RefCell<Option<std::rc::Weak<RefCell<CoreInner>>>>>;
+    /// The app's inputs "a", "b" and "c", and the client's nodes 2 and 3.
+    fn item(of: char, late: bool, deep: bool, core: &Core) -> View {
+        let Some(id) = of.to_digit(10) else {
+            return TextInput::new().placeholder(of.to_string()).into();
+        };
+        let core = core.borrow().clone().expect("the core");
+        let node = move || super::build::SlotChild::new(NodeId(id.into()), &core).view();
+        let theme = || ThemeSource::from(signal(Theme::default()));
+        match (late, deep) {
+            (false, _) => ThemeScope::new(Theme::default(), node()).into(),
+            (true, false) => ThemeScope::new_with(theme(), node).into(),
+            (true, true) => {
+                ThemeScope::new_with(theme(), move || ThemeScope::new_with(theme(), node)).into()
+            }
+        }
+    }
+    let lists = [
+        "2abc", "abc", "a2bc", "abc", "ab2c", "abc", "abc2", "abc", // one
+        "23abc", "abc", "a23bc", "abc", "abc23", "abc", // two in a row
+        "2a3bc", "a3bc", "a32bc", "2abc3", "3abc2", "abc",
+    ];
+    for (late, deep, inside) in [
+        (false, false, false),
+        (true, false, false),
+        (true, true, false),
+        (true, false, true),
+        (true, true, true),
+    ] {
+        for focused in ["a", "b", "c"] {
+            let shown = signal("abc");
+            let core = Core::default();
+            let app = {
+                let core = core.clone();
+                App::new().window(Window::new("One", move || {
+                    let core = core.clone();
+                    Dyn::new(move || {
+                        let core = core.clone();
+                        let column = move || {
+                            let items = shown.get().chars();
+                            let items = items.map(|of| item(of, late, deep, &core));
+                            Column::new().children(items.collect::<Vec<_>>())
+                        };
+                        match inside {
+                            true => ThemeScope::new_with(Theme::system(), column).into(),
+                            false => column().into(),
+                        }
+                    })
+                    .into()
+                }))
+            };
+            let mut ui = HeadlessUi::new(app);
+            *core.borrow_mut() = Some(Rc::downgrade(&ui.core().inner));
+            for id in [2, 3] {
+                let mut ops = composite_input(id);
+                ops.push(prop(id, "placeholder", text(&id.to_string())));
+                ui.core().apply_ops(&ops).unwrap();
+            }
+            let inputs = |ui: &HeadlessUi| -> Vec<(String, _, String)> {
+                let ids = ui.native_children(NativeParent::Window(WindowId(1)));
+                let input = |id| {
+                    let w = ui.widget(id);
+                    (w.placeholder.clone(), id, w.text.clone())
+                };
+                ids.into_iter().map(input).collect()
+            };
+            for (name, id, _) in inputs(&ui) {
+                ui.type_text(id, &format!("unsaved {name}"));
+            }
+            let before = inputs(&ui);
+            assert_eq!(before.len(), 3);
+            let editor = before.iter().find(|(name, ..)| name == focused).unwrap().1;
+            ui.focus(editor);
+            for list in lists {
+                let at = format!("late {late}, deep {deep}, inside {inside}: {list}, {focused}");
+                shown.set(list);
+                ui.flush();
+                let after = inputs(&ui);
+                let names: String = after.iter().map(|(name, ..)| name.as_str()).collect();
+                assert_eq!(names, list, "{at}");
+                let own = |(name, ..): &&(String, _, String)| name.parse::<u32>().is_err();
+                let after: Vec<_> = after.iter().filter(own).cloned().collect();
+                assert_eq!(after, before, "{at}");
+                assert_eq!(ui.focused(), Some(editor), "{at}");
+            }
+        }
+    }
 }
 
 /// A native table's and a list's name comes and goes on the same widget.

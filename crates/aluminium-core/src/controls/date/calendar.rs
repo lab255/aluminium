@@ -118,6 +118,9 @@ fn at_midnight(f: impl Fn() + 'static) {
         let seconds =
             u64::from(time.hour) * 3600 + u64::from(time.minute) * 60 + u64::from(time.second);
         let ms = (24 * 3600 - seconds.min(24 * 3600 - 1)) * 1000;
+        if cfg!(debug_assertions) {
+            crate::headless::detached::note_until_midnight(ms);
+        }
         let (again, g) = (Rc::downgrade(next), f.clone());
         let timer = crate::timer::try_interval(ms, move || {
             let Some(next) = again.upgrade() else {

@@ -32,6 +32,10 @@ pub const CASES: &[Case] = &[
         "a_control_has_its_own_name_back_when_the_app_stops_naming_it",
         a_control_has_its_own_name_back_when_the_app_stops_naming_it,
     ),
+    (
+        "a_cleared_identifier_leaves_the_widget_name_of_a_new_widget",
+        a_cleared_identifier_leaves_the_widget_name_of_a_new_widget,
+    ),
     ("a_locale_is_what_glibc_says", a_locale_is_what_glibc_says),
     ("the_time_is_the_users", the_time_is_the_users),
     (
@@ -461,6 +465,61 @@ fn a_control_has_its_own_name_back_when_the_app_stops_naming_it() {
     let mut driver = GtkTestDriver::new(own_name::app()).expect("a driver");
     driver.pump(SETTLE);
     own_name::run(&mut Client(driver));
+}
+
+/// GTK names a widget after its type until it has a name of its own, and
+/// again when an `AccessibilityIdentifier` is cleared.
+fn a_cleared_identifier_leaves_the_widget_name_of_a_new_widget() {
+    use aluminium_core::protocol::{Mutation, Prop};
+    use gtk4::prelude::WidgetExt as _;
+    let app = App::new().window(Window::new("Names", || {
+        Column::new()
+            .child(Text::new("Text"))
+            .child(Button::new("Button"))
+            .child(TextInput::new())
+            .child(Checkbox::new("Checkbox"))
+            .child(Switch::new())
+            .child(Select::new(["A", "B"]))
+            .child(Slider::new(0.0, 1.0))
+            .child(Surface::new().child(Text::new("Inside")))
+            .into()
+    }));
+    let mut driver = GtkTestDriver::new(app).expect("a driver");
+    driver.pump(SETTLE);
+    // With what is in it: a switch's name is on the control in its box.
+    fn read(widget: &gtk4::Widget) -> Vec<String> {
+        let inside = std::iter::successors(widget.first_child(), gtk4::Widget::next_sibling);
+        let inside = inside.flat_map(|child| read(&child));
+        [widget.widget_name().to_string()]
+            .into_iter()
+            .chain(inside)
+            .collect()
+    }
+    let names = |driver: &GtkTestDriver| -> Vec<(WidgetId, Vec<String>)> {
+        let widgets = driver.widgets().into_iter();
+        widgets
+            .filter_map(|(id, _)| Some((id, read(&driver.native_widget(id)?))))
+            .collect()
+    };
+    let fresh = names(&driver);
+    assert!(fresh.len() >= 8, "{fresh:?}");
+    for identifier in ["mine", ""] {
+        let set = |(id, _): &(WidgetId, Vec<String>)| Mutation::SetProp {
+            id: *id,
+            prop: Prop::AccessibilityIdentifier(identifier.into()),
+        };
+        driver.apply_mutations(fresh.iter().map(set).collect());
+        driver.pump(SETTLE);
+        if !identifier.is_empty() {
+            for (id, names) in names(&driver) {
+                assert!(
+                    names.iter().any(|name| name == identifier),
+                    "{id:?}: {names:?}"
+                );
+            }
+        }
+    }
+    assert_eq!(names(&driver), fresh);
 }
 
 impl adjustable::Assistive for Client {

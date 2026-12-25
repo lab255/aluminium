@@ -161,7 +161,11 @@ pub(super) fn apply(entry: &mut WidgetEntry, prop: &Prop) -> bool {
             sync_hidden(entry);
         }
         Prop::AccessibilityIdentifier(identifier) => {
-            node.set_widget_name(identifier);
+            match identifier.is_empty() {
+                // As on a new widget: GTK names it after its type.
+                true => node.set_widget_name(node.type_().name()),
+                false => node.set_widget_name(identifier),
+            }
             entry.state.a11y_identifier = (!identifier.is_empty()).then(|| identifier.clone());
         }
         Prop::AccessibilityRole(role) => {

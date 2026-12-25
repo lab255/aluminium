@@ -21,6 +21,7 @@ mod windows;
 /// Every unit test of the core once more with an ops client's composite in
 /// it: an app's own views do not notice. (The composites' own tests have
 /// clients of their own.)
+#[cfg(debug_assertions)] // the core writes no batches down without
 #[test]
 fn detached_client_changes_no_batch() {
     let skip = [

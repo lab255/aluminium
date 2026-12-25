@@ -30,6 +30,7 @@ runtime_tests!(
     windows: "windows.rs",
 );
 
+#[cfg(debug_assertions)] // the core writes no batches down without
 #[test]
 fn detached_client_changes_no_batch() {
     let sent = aluminium_core::headless::rust_views_ignore_an_ops_client(&["detached_client"], &[]);
