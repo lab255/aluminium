@@ -219,3 +219,60 @@ fn a_window_that_is_a_composite_shows_dialogs_and_toasts() {
     ui.flush();
     assert!(!ui.has_text("asked") && ui.has_text("content"));
 }
+
+/// The app menu, About and Quit carry the app's name: `App::name`, or the
+/// first window's title, as in a Rust app, whichever op comes first.
+#[test]
+fn the_first_window_names_a_clients_app() {
+    let commands = || Op::SetCommands {
+        commands: vec![CommandSpec::new("file.save", "Save", CallbackId(1))],
+        groups: vec![(
+            CommandGroupSpec::File,
+            vec![MenuEntrySpec::Command("file.save".into())],
+        )],
+        standard: StandardCommandsSpec::ALL,
+    };
+    let open = |n: u32, title: &str| {
+        [
+            Op::CreateNode {
+                id: NodeId(n.into()),
+                kind: NodeKind::Column,
+            },
+            Op::OpenWindow {
+                window: crate::protocol::WindowId(n),
+                options: WindowOptions::new(title),
+                root: NodeId(n.into()),
+            },
+        ]
+    };
+    let named = |ui: &HeadlessUi, name: &str| {
+        let quit = ui.menu_item(&[name, &format!("Quit {name}")]);
+        quit.is_some() && ui.menu_item(&[name, &format!("About {name}")]).is_some()
+    };
+    let start = |app: App, ops: &[Op]| {
+        let core = UiCore::new(app);
+        core.apply_ops(ops).unwrap();
+        let mut ui = HeadlessUi::from_core(core, headless_capabilities());
+        let batch = ui.core().init();
+        ui.apply_mutations(batch);
+        ui
+    };
+    let windows = [open(1, "First"), open(2, "Second")].concat();
+
+    let before = start(App::new(), &[vec![commands()], windows.clone()].concat());
+    assert!(named(&before, "First"));
+    let mut after = start(App::new(), &windows);
+    after.core().apply_ops(&[commands()]).unwrap();
+    after.flush();
+    assert!(named(&after, "First"));
+    // The menu bar is up before the first window opens.
+    let mut late = start(App::new(), &[commands()]);
+    late.core().apply_ops(&windows).unwrap();
+    late.flush();
+    assert!(named(&late, "First"));
+    let own = start(
+        App::new().name("Own"),
+        &[vec![commands()], windows].concat(),
+    );
+    assert!(named(&own, "Own"));
+}

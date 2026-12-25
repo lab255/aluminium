@@ -334,6 +334,14 @@ impl OpsShell {
         Self(shell)
     }
 
+    /// Name the app, if it has no name; whether it had none.
+    pub(crate) fn name_if_none(&self, name: &str) -> bool {
+        let mut own = self.0.name.borrow_mut();
+        let none = own.is_none();
+        own.get_or_insert_with(|| name.into());
+        none
+    }
+
     /// Replace the commands; what was built from the old ones keeps them.
     pub(crate) fn replace_commands(&self, commands: Commands) {
         *self.0.build_commands.borrow_mut() = Some(Rc::new(move || commands.clone()));

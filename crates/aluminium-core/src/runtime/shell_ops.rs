@@ -345,6 +345,9 @@ pub(crate) struct ShellOps {
     requests: HashSet<u64>,
     ledger: Rc<Ledger>,
     commands: Option<OpsCommands>,
+    /// The title of the first window the client opened: the app's name, as
+    /// [`App::name`](crate::App::name) defaults to, when the app has none.
+    name: Option<String>,
     /// Bumped by each `SetCommands`: the menu bar and toolbars rebuild.
     /// Made by whichever is installed first, so a toolbar set before any
     /// command follows them too.
@@ -1106,8 +1109,13 @@ fn set_commands(
             .borrow()
             .app
             .upgrade()
-            .and_then(|app| app.shell.0.as_ref().map(|s| s.name()))
-            .filter(|n| !n.is_empty());
+            .and_then(|app| {
+                let named = app.shell.0.as_ref().map(|s| s.name());
+                named
+                    .filter(|n| !n.is_empty())
+                    .or_else(|| app.windows.first().map(|w| w.title.clone()))
+            })
+            .or_else(|| rc.borrow().shell_ops.name.clone());
         let shell = Rc::new(crate::components::shell::OpsShell::new(name));
         shell.replace_commands(commands);
         rc.borrow_mut().shell_ops.commands = Some(OpsCommands {
@@ -1173,6 +1181,26 @@ fn set_commands(
     }
     super::context::release_parked(rc);
     Ok(())
+}
+
+/// The client opened a window called `title`: its first names the app (its
+/// menu, About and Quit), unless the app has a name.
+pub(crate) fn name_app(rc: &Rc<RefCell<CoreInner>>, title: &str) {
+    let named = {
+        let mut inner = rc.borrow_mut();
+        if inner.shell_ops.name.is_some() {
+            return;
+        }
+        inner.shell_ops.name = Some(title.into());
+        let commands = inner.shell_ops.commands.as_ref();
+        commands.is_some_and(|c| c.shell.name_if_none(title))
+    };
+    // A menu bar that is up shows the name.
+    if named {
+        let revision = commands_revision(rc);
+        let _core = super::context::CurrentCoreGuard::enter(rc);
+        revision.update(|r| *r += 1);
+    }
 }
 
 /// The signal each `SetCommands` bumps.
