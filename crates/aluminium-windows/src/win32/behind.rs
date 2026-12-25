@@ -834,7 +834,7 @@ fn bitmap(w: i32, h: i32) -> Option<HBITMAP> {
 
 /// Draw with `paint` into a bitmap of `rect`'s size, then copy it to `hdc`.
 /// Direct2D ignores a DC's origin and clipping, which a DC handed over with
-/// `WM_PRINTCLIENT` has.
+/// `WM_PRINTCLIENT` has. False when `paint` fails or `hdc` got nothing.
 pub(super) fn buffered(hdc: HDC, rect: &RECT, paint: impl FnOnce(HDC) -> bool) -> bool {
     let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
     if w <= 0 || h <= 0 {
@@ -867,24 +867,34 @@ pub(super) fn buffered(hdc: HDC, rect: &RECT, paint: impl FnOnce(HDC) -> bool) -
         let old = SelectObject(dc, bitmap.into());
         Buffer { dc, old, bitmap }
     };
-    let ok = paint(buffer.dc);
-    if ok {
-        // SAFETY: both DCs are live for the copy.
-        let _ = unsafe {
-            BitBlt(
-                hdc,
-                rect.left,
-                rect.top,
-                w,
-                h,
-                Some(buffer.dc),
-                0,
-                0,
-                SRCCOPY,
-            )
-        };
+    if !paint(buffer.dc) {
+        return false;
     }
-    ok
+    #[cfg(test)]
+    if FAIL_COPY.with(std::cell::Cell::get) {
+        return false;
+    }
+    // SAFETY: both DCs are live for the copy.
+    unsafe {
+        BitBlt(
+            hdc,
+            rect.left,
+            rect.top,
+            w,
+            h,
+            Some(buffer.dc),
+            0,
+            0,
+            SRCCOPY,
+        )
+    }
+    .is_ok()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: the copy out of [`buffered`] fails.
+    pub(super) static FAIL_COPY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Everything surface `id` covers, printed.

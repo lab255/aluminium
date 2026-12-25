@@ -1359,35 +1359,25 @@ fn controls_get_the_size_windows_measures_for_them() {
     let _serial = serial();
     let driver = start(window(|| {
         Column::new()
-            .child(Row::new().child(Button::new("Save changes")))
             .child(Row::new().child(Checkbox::new("Remember this choice")))
             .child(Row::new().child(Select::new(["Small", "Medium", "Largest option"])))
             .into()
     }));
-    let dpi = {
-        let hwnd = driver.hwnd(nth(&driver, WidgetKind::Button, 0)).unwrap();
-        // SAFETY: plain query on a live window.
-        unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd) }
-    };
+    let checkbox = nth(&driver, WidgetKind::Checkbox, 0);
+    let hwnd = driver.hwnd(checkbox).unwrap();
+    // SAFETY: plain query on a live window.
+    let dpi = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd) };
     let px = |pt: f32| (pt * dpi as f32 / 96.0).round() as i32;
 
-    for kind in [WidgetKind::Button, WidgetKind::Checkbox] {
-        let id = nth(&driver, kind, 0);
-        let (w, h) = ideal_size(driver.hwnd(id).unwrap());
-        // A button is at least Fluent's 32 points tall (wave 5 R5-W3,
-        // phase 5d-1); its width, and a checkbox, are as Windows measures.
-        let h = match kind {
-            WidgetKind::Button => h.max(px(super::metrics::FLUENT_CONTROL_HEIGHT)),
-            _ => h,
-        };
-        let frame = driver.snapshot(id).unwrap().frame;
-        // The frame is the control's own ideal size (a pixel of rounding
-        // each way), not the core's AppKit-derived default chrome.
-        assert!(
-            (px(frame.width) - w).abs() <= 1 && (px(frame.height) - h).abs() <= 1,
-            "{kind:?} frame {frame:?} at {dpi} DPI, ideal {w}x{h}px"
-        );
-    }
+    // The frame is the control's own ideal size (a pixel of rounding each
+    // way), not the core's AppKit-derived default chrome. (A push button
+    // is drawn, so its size is WinUI's: `tests_buttons.rs`.)
+    let (w, h) = ideal_size(hwnd);
+    let frame = driver.snapshot(checkbox).unwrap().frame;
+    assert!(
+        (px(frame.width) - w).abs() <= 1 && (px(frame.height) - h).abs() <= 1,
+        "checkbox frame {frame:?} at {dpi} DPI, ideal {w}x{h}px"
+    );
 
     // A drop-down list fixes its own closed height from its font; the
     // core's frame matches what a fresh one in the same font measures, so

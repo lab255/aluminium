@@ -49,12 +49,14 @@ mod alerts;
 mod appearance;
 mod appliance;
 mod behind;
+mod button;
 mod capture;
 mod cell_grid;
 mod chrome;
 mod comctl;
 mod command_bar;
 mod command_bar_uia;
+mod cues;
 mod dialogs;
 mod dispatch;
 mod divider;
@@ -80,6 +82,7 @@ mod images;
 mod keyboard;
 mod label_paint;
 mod lifecycle;
+mod list_focus;
 mod locale;
 pub(crate) mod log_view;
 mod menus;
@@ -109,6 +112,8 @@ mod tests_alerts;
 #[cfg(test)]
 mod tests_appearance;
 #[cfg(test)]
+mod tests_buttons;
+#[cfg(test)]
 mod tests_chrome;
 #[cfg(test)]
 mod tests_colours;
@@ -136,6 +141,8 @@ mod tests_hooks;
 mod tests_interaction;
 #[cfg(test)]
 mod tests_lifecycle;
+#[cfg(test)]
+mod tests_list_focus;
 #[cfg(test)]
 mod tests_log_view;
 #[cfg(test)]
@@ -376,6 +383,7 @@ impl Session {
             focus_request: Cell::new(None),
             window_focus_requests: RefCell::new(Vec::new()),
             reported_focus: Cell::new(None),
+            list_focus: Cell::new(None),
             pointer_press: Cell::new(false),
             body_size,
             acc_props: RefCell::new(None),
@@ -631,6 +639,10 @@ fn process_message(shared: &Rc<Shared>, msg: &MSG) {
         absorb_panic(shared);
         return;
     }
+    // The focus visual follows what was used last. Input a menu took above
+    // was the menu's, and leaves the content's as it was.
+    cues::follow(msg);
+    let _key = cues::KeyPress::enter(msg);
     // An alert drawn inside its window is a dialog of its own, with no
     // modal loop: its keys go through the dialog manager here.
     if let Some(popup) = drawn_alert::popup_of(shared, msg) {

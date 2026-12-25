@@ -118,8 +118,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNA, TPM_RETURNCMD, TPM_RIGHTALIGN,
     TPM_TOPALIGN, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CAPTURECHANGED, WM_COMMAND, WM_ERASEBKGND,
     WM_GETDLGCODE, WM_GETOBJECT, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_NULL, WM_PAINT, WM_PRINTCLIENT, WM_SETFOCUS, WM_SETFONT, WS_CHILD,
-    WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_TABSTOP, WS_VISIBLE,
+    WM_MOUSEMOVE, WM_NULL, WM_PAINT, WM_PRINTCLIENT, WM_SETFOCUS, WM_SETFONT, WM_UPDATEUISTATE,
+    WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_TABSTOP, WS_VISIBLE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CW_USEDEFAULT, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION,
@@ -1576,6 +1576,7 @@ struct BarPaint {
 }
 
 fn read_paint(shared: &Shared, bar_hwnd: HWND) -> Option<BarPaint> {
+    let cues = super::procs::focus_cues_shown(bar_hwnd);
     let st = shared.state.borrow();
     let (window, _) = window_of_bar(&st, bar_hwnd)?;
     let w = st.windows.get(&window.0)?;
@@ -1585,7 +1586,8 @@ fn read_paint(shared: &Shared, bar_hwnd: HWND) -> Option<BarPaint> {
     let c = colors(palette);
     // SAFETY: plain queries.
     let focus_now = unsafe { GetFocus() };
-    let has_focus = focus_now == bar_hwnd;
+    // The focus visual is the keyboard's, as on the content's controls.
+    let ringed = focus_now == bar_hwnd && cues;
     let mut slots = Vec::new();
     let mut separators = Vec::new();
     let mut fields = Vec::new();
@@ -1662,7 +1664,7 @@ fn read_paint(shared: &Shared, bar_hwnd: HWND) -> Option<BarPaint> {
     }
     let focus = bar
         .focus
-        .filter(|_| has_focus)
+        .filter(|_| ringed)
         .and_then(|s| bar.slot_rect(s, dpi));
     Some(BarPaint {
         size: bar.size_px,
@@ -1743,7 +1745,7 @@ fn rect_f(r: RECT) -> D2D_RECT_F {
 }
 
 /// Paint the bar into `hdc`.
-fn paint(shared: &Shared, bar_hwnd: HWND, hdc: HDC) {
+fn paint(shared: &Shared, bar_hwnd: HWND, hdc: HDC, print: bool) {
     let Some(p) = read_paint(shared, bar_hwnd) else {
         return;
     };
@@ -1753,10 +1755,15 @@ fn paint(shared: &Shared, bar_hwnd: HWND, hdc: HDC) {
         right: p.size.0,
         bottom: p.size.1,
     };
-    super::behind::buffered(hdc, &all, |dc| {
+    let painted = super::behind::buffered(hdc, &all, |dc| {
         paint_into(shared, dc, &all, &p);
         true
     });
+    // Straight onto the window, then. A print's DC may start elsewhere,
+    // which Direct2D ignores (`behind::buffered`).
+    if !painted && !print {
+        paint_into(shared, hdc, &all, &p);
+    }
 }
 
 fn paint_into(shared: &Shared, dc: HDC, all: &RECT, p: &BarPaint) {
@@ -1965,14 +1972,14 @@ fn bar_message(
             // SAFETY: this window's WM_PAINT; the DC is released by EndPaint.
             unsafe {
                 let hdc = BeginPaint(hwnd, &mut ps);
-                paint(shared, hwnd, hdc);
+                paint(shared, hwnd, hdc, false);
                 let _ = EndPaint(hwnd, &ps);
             }
             Some(LRESULT(0))
         }
         // A print (PrintWindow, a capture) draws what WM_PAINT draws.
         WM_PRINTCLIENT => {
-            paint(shared, hwnd, HDC(wparam.0 as *mut c_void));
+            paint(shared, hwnd, HDC(wparam.0 as *mut c_void), true);
             Some(LRESULT(0))
         }
         WM_GETDLGCODE => Some(LRESULT(DLGC_WANTARROWS)),
@@ -2070,6 +2077,14 @@ fn bar_message(
                 let _ = InvalidateRect(Some(hwnd), None, false);
             }
             Some(LRESULT(0))
+        }
+        // The default procedure records the state.
+        WM_UPDATEUISTATE => {
+            // SAFETY: plain invalidation of a live window.
+            unsafe {
+                let _ = InvalidateRect(Some(hwnd), None, false);
+            }
+            None
         }
         WM_COMMAND if loword_w(wparam) as usize == SEARCH_ID => {
             let edit = HWND(lparam.0 as *mut c_void);

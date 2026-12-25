@@ -471,7 +471,18 @@ pub(super) fn handle_surface_message(
             unsafe {
                 let _ = InvalidateRect(Some(hwnd), None, false);
             }
-            None
+            // A list's goes where it can be seen. The default procedure
+            // first: it records whether the focus shows.
+            // SAFETY: standard forwarding.
+            let result = unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+            match msg {
+                WM_KILLFOCUS => super::list_focus::set(shared, HWND::default()),
+                WM_SETFOCUS => super::list_focus::set(shared, hwnd),
+                // SAFETY: a plain query.
+                _ if unsafe { GetFocus() } == hwnd => super::list_focus::set(shared, hwnd),
+                _ => {}
+            }
+            Some(result)
         }
         // WM_PAINT fills the whole client area, so erasing first would only
         // paint it twice (flicker).
@@ -619,7 +630,7 @@ fn paint_surface(shared: &Rc<Shared>, hwnd: HWND, hdc: HDC, rect: &RECT) {
         stroke: Option<(Rgba, f32, LineCap, LineJoin)>,
         opacity: f32,
     }
-    let (job, shape, corners, dpi, palette) = {
+    let (job, shape, corners, dpi, palette, focus_visual) = {
         let st = shared.state.borrow();
         let Some(id) = st.widget_ids.get(&key(hwnd)).copied() else {
             return;
@@ -655,7 +666,18 @@ fn paint_surface(shared: &Rc<Shared>, hwnd: HWND, hdc: HDC, rect: &RECT) {
             stroke: super::draw::stroke_px(shape.stroke, palette, dpi),
             opacity: w.opacity,
         });
-        (job, shape, w.radii, dpi, palette)
+        // Windows gives a container the focus of a focused control removed
+        // from it. Only a surface the app made focusable shows it.
+        // SAFETY: a plain query.
+        let focused = w.focusable && unsafe { GetFocus() } == hwnd;
+        // How much of its trailing edge the focus visual keeps clear, if it
+        // has one.
+        let focus_visual = match super::list_focus::row(shared) {
+            Some((_, row, clear)) if row == id => Some(clear),
+            Some((list, ..)) if list == id => None,
+            _ => focused.then_some(0),
+        };
+        (job, shape, w.radii, dpi, palette, focus_visual)
     };
     let flat = job.behind.flat();
     let plain = shape.is_none()
@@ -705,9 +727,12 @@ fn paint_surface(shared: &Rc<Shared>, hwnd: HWND, hdc: HDC, rect: &RECT) {
             }
         }
     }
-    // SAFETY: a plain query.
-    if shape.is_none() && unsafe { GetFocus() } == hwnd && focus_cues_shown(hwnd) {
-        super::draw::paint_focus_visual(shared, hdc, rect, palette, corners, dpi);
+    if let Some(clear) = focus_visual.filter(|_| shape.is_none() && focus_cues_shown(hwnd)) {
+        let rect = RECT {
+            right: rect.right - clear,
+            ..*rect
+        };
+        super::draw::paint_focus_visual(shared, hdc, &rect, palette, corners, dpi);
     }
 }
 

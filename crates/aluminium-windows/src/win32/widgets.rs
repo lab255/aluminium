@@ -5,8 +5,9 @@ use std::rc::Rc;
 
 use aluminium_core::layout::RADIO_ROW_GAP;
 use aluminium_core::protocol::{
-    ButtonRole, CornerRadii, Event, Figures, FontFamily, ImageFit, LinearGradient, NativeParent,
-    PointerMask, Prop, Rect, Rgba, ScrollBars, Size, TextAlign, Truncation, WidgetId, WidgetKind,
+    ButtonRole, ButtonStyle, CornerRadii, Event, Figures, FontFamily, ImageFit, LinearGradient,
+    NativeParent, PointerMask, Prop, Rect, Rgba, ScrollBars, Size, TextAlign, Truncation, WidgetId,
+    WidgetKind,
 };
 use aluminium_core::AluError;
 
@@ -370,6 +371,7 @@ pub(super) fn create_widget(
                 backdrop: false,
                 tooltip: String::new(),
                 button_role: ButtonRole::Normal,
+                button_style: ButtonStyle::Bordered,
                 modal: false,
                 key_equivalent: None,
                 truncation: Truncation::None,
@@ -447,23 +449,13 @@ pub(super) fn create_widget(
         }
         WidgetKind::Switch => {
             // Drawn as a Fluent toggle switch (`switch.rs`).
-            let raw = Rc::into_raw(shared.clone());
-            // SAFETY: the procedure is 'static; `raw` stays valid until the
-            // subclass releases it in WM_NCDESTROY.
-            let installed = unsafe {
-                comctl32().set_window_subclass(
-                    hwnd,
-                    Some(super::switch::switch_proc),
-                    id.0 as usize,
-                    raw as usize,
-                )
-            };
-            if !installed {
-                // The switch keeps the check box look.
-                // SAFETY: `raw` came from Rc::into_raw above and was not
-                // handed to the subclass.
-                unsafe { drop(Rc::from_raw(raw)) };
-            }
+            let procedure = Some(super::switch::switch_proc as _);
+            super::button::install(shared, hwnd, id.0 as usize, procedure);
+        }
+        WidgetKind::Button => {
+            // Drawn as a WinUI button (`button.rs`).
+            let procedure = Some(super::button::button_proc as _);
+            super::button::install(shared, hwnd, id.0 as usize, procedure);
         }
         WidgetKind::TextInput | WidgetKind::SecureInput | WidgetKind::TextArea => {
             // Subclass for IME composition, and on single-line inputs to
@@ -1207,9 +1199,10 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                 if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
                     w.button_role = role;
                 }
-                // The default button is drawn with the platform's emphasis,
-                // unless a focused push button holds it.
+                // The default button has the platform's emphasis, unless a
+                // focused push button holds it, and the accent fill.
                 super::keyboard::sync_default_emphasis(shared);
+                super::button::redraw(shared, id);
             }
         }
         Prop::Modal(on) => {
@@ -1299,11 +1292,18 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                 enable_surface(shared, id);
             }
         }
+        Prop::ButtonStyle(style) => {
+            if kind == K::Button {
+                if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                    w.button_style = style;
+                }
+                super::button::redraw(shared, id);
+            }
+        }
         // Not rendered on Win32 (`Capabilities` says so): the native tier
-        // has no button styles or control sizes here (the themed tier will
-        // provide them), and a selectable label would have to be a
-        // read-only EDIT, which this backend does not switch to.
-        Prop::ButtonStyle(_) | Prop::ControlSize(_) | Prop::Selectable(_) => {}
+        // has no control sizes here, and a selectable label would have to
+        // be a read-only EDIT, which this backend does not switch to.
+        Prop::ControlSize(_) | Prop::Selectable(_) => {}
         // WS-5E's kinds (`web_view.rs`, `log_view.rs`).
         Prop::Url(url) if kind == K::WebView => super::web_view::set_url(shared, id, url),
         Prop::MaxRestarts(max) if kind == K::WebView => {

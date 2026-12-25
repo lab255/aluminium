@@ -180,6 +180,9 @@ pub(super) fn before_dispatch(shared: &Rc<Shared>, root: HWND, msg: &MSG) -> Key
     match focused {
         Some((id, WidgetKind::Surface, true, clickable)) => {
             dispatch_event(shared, Event::KeyDown { id, key, modifiers });
+            if shared.core.key_consumed() {
+                super::cues::show(root);
+            }
             // A key the surface's handler consumed goes no further: not a
             // click, key equivalent or button role.
             if shared.core.key_consumed() || root_modal(shared, root) != modal_before {
@@ -240,6 +243,17 @@ pub(super) fn before_dispatch(shared: &Rc<Shared>, root: HWND, msg: &MSG) -> Key
             } else {
                 buttons_or_normal(shared, root, key, modifiers)
             }
+        }
+        // A character selects in a drop-down, unless something takes it.
+        Some((_, WidgetKind::Select, _, _))
+            if matches!(key, Key::Character(_))
+                && (modifiers | Modifiers::SHIFT) == Modifiers::SHIFT =>
+        {
+            let route = buttons_or_normal(shared, root, key, modifiers);
+            if route == KeyRoute::Normal {
+                super::cues::show(root);
+            }
+            route
         }
         Some((_, kind, _, _)) => match focused_key(kind, key, modifiers) {
             FocusedKey::Consumed => KeyRoute::Normal,

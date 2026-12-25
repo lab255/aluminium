@@ -18,6 +18,10 @@ pub(crate) fn declared(alerts: bool, surface_opacity: bool, web_view: bool) -> C
     c.key_events = true;
     c.key_equivalents = true;
     c.button_roles = true;
+    // A real `BUTTON` drawn in each `ButtonStyle` (`win32/button.rs`).
+    // `control_sizes` stays off, so `ControlStyle::Auto` keeps its themed
+    // controls.
+    c.button_styles = true;
     c.tooltips = true;
     c.text_truncation = true;
     c.ime_composition = true;
@@ -149,6 +153,14 @@ mod tests {
         for bars in [ScrollBars::Auto, ScrollBars::Overlay, ScrollBars::Classic] {
             assert!(c.honours_scroll_bars(bars), "{bars:?}");
         }
+    }
+
+    /// The drawn button has every `ButtonStyle`. Declaring them must not
+    /// turn `ControlStyle::Auto` to native controls, which takes sizes too.
+    #[test]
+    fn win32_declares_button_styles_but_not_sizes() {
+        let c = declared(true, true, true);
+        assert!(c.button_styles && !c.control_sizes);
     }
 
     /// W6-F: Win32 shows `WidgetKind::Table` itself, so the core sends it

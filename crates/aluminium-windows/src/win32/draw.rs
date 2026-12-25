@@ -120,6 +120,14 @@ fn dc_target(factory: &ID2D1Factory) -> Result<ID2D1DCRenderTarget> {
     unsafe { factory.CreateDCRenderTarget(&props) }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Tests: how many more drawings succeed before Direct2D fails, as it
+    /// does when the device is lost.
+    pub(super) static DRAWS_LEFT: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(usize::MAX) };
+}
+
 /// Paint into `hdc` (whose client area is `rect`, pixels) with `draw`,
 /// on the session's render target. Returns false when Direct2D is not
 /// available, so the caller can paint with GDI instead.
@@ -129,6 +137,14 @@ pub(super) fn with_target(
     rect: &RECT,
     draw: impl FnOnce(&ID2D1Factory, &ID2D1RenderTarget) -> Result<()>,
 ) -> bool {
+    #[cfg(test)]
+    {
+        let left = DRAWS_LEFT.with(std::cell::Cell::get);
+        if left == 0 {
+            return false;
+        }
+        DRAWS_LEFT.with(|d| d.set(left - 1));
+    }
     let mut slot = shared.d2d.borrow_mut();
     if slot.is_none() {
         // SAFETY: creates a single-threaded factory used on this thread.
@@ -385,6 +401,81 @@ fn draw_underline(
         target.FillGeometry(&out, &brush, None);
     }
     Ok(())
+}
+
+/// A push button (`button.rs`): what is behind it, its fill, its border.
+pub(super) struct ButtonPaint {
+    pub(super) behind: Behind,
+    /// Alpha included; `None` draws nothing.
+    pub(super) fill: Option<Rgba>,
+    /// The fill reaches the outer edge, under the border
+    /// (`BackgroundSizing`'s `OuterBorderEdge`), not its inner one.
+    pub(super) fill_under_border: bool,
+    pub(super) border: Option<super::button::Border>,
+    /// The border's width and the corner radius, in pixels.
+    pub(super) width: f32,
+    pub(super) radius: f32,
+    /// Pixels per logical point.
+    pub(super) scale: f32,
+}
+
+/// Paint a push button over all of `rect`.
+pub(super) fn paint_button(shared: &Shared, hdc: HDC, rect: &RECT, paint: &ButtonPaint) -> bool {
+    use super::button::Edge;
+    paint.behind.paint_base(hdc, rect);
+    with_target(shared, hdc, rect, |factory, target| {
+        draw_layers(factory, target, &paint.behind.layers)?;
+        let (w, h) = (
+            (rect.right - rect.left) as f32,
+            (rect.bottom - rect.top) as f32,
+        );
+        // The button's shape, `by` pixels inside its edge.
+        let inside = |by: f32| {
+            let shape = D2D_RECT_F {
+                left: by,
+                top: by,
+                right: w - by,
+                bottom: h - by,
+            };
+            let radii = [(paint.radius - by).max(0.0); 4];
+            rounded_path(factory, shape, fit_radii(radii, w - 2.0 * by, h - 2.0 * by))
+        };
+        // SAFETY: drawing between BeginDraw and EndDraw on this thread; the
+        // gradient's stops outlive the call that copies them.
+        unsafe {
+            if let Some(fill) = paint.fill {
+                let to_edge = paint.border.is_none() || paint.fill_under_border;
+                let shape = inside(if to_edge { 0.0 } else { paint.width })?;
+                let brush = target.CreateSolidColorBrush(&color(fill, 1.0), None)?;
+                target.FillGeometry(&shape, &brush, None);
+            }
+            if let Some(border) = paint.border {
+                // `ControlElevationBorderBrush`: absolute, 3 points long.
+                let stop = |position: f32, c: Rgba| D2D1_GRADIENT_STOP {
+                    position,
+                    color: color(c, 1.0),
+                };
+                let stops = target.CreateGradientStopCollection(
+                    &[stop(0.33, border.edge), stop(1.0, border.rest)],
+                    D2D1_GAMMA_2_2,
+                    D2D1_EXTEND_MODE_CLAMP,
+                )?;
+                let reach = 3.0 * paint.scale;
+                let (from, to) = match border.shaded {
+                    Edge::Top => (0.0, reach),
+                    Edge::Bottom => (h, h - reach),
+                };
+                let line = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                    startPoint: point(0.0, from),
+                    endPoint: point(0.0, to),
+                };
+                let brush = target.CreateLinearGradientBrush(&line, None, &stops)?;
+                let shape = inside(paint.width / 2.0)?;
+                target.DrawGeometry(&shape, &brush, paint.width, None);
+            }
+        }
+        Ok(())
+    })
 }
 
 /// A drawn text box frame over all of `rect` (`field_frame.rs`): `border`
@@ -950,6 +1041,12 @@ fn focus_colors(palette: Palette) -> (D2D1_COLOR_F, D2D1_COLOR_F) {
     }
 }
 
+/// The widths of the focus visual's strokes, in pixels: outer, inner.
+pub(super) fn focus_strokes(dpi: u32) -> (f32, f32) {
+    let s = dpi as f32 / 96.0;
+    ((2.0 * s).round().max(2.0), s.round().max(1.0))
+}
+
 /// Fluent's focus visual over what `hdc` shows in `rect`: a 2-point outer
 /// stroke and a 1-point inner stroke of the opposite tone, inside the
 /// edge and following `radii`. Replaces GDI's dotted focus rectangle.
@@ -963,13 +1060,11 @@ pub(super) fn paint_focus_visual(
 ) -> bool {
     let (outer_color, inner_color) = focus_colors(palette);
     with_target(shared, hdc, rect, |factory, target| {
-        let s = dpi as f32 / 96.0;
         let (w, h) = (
             (rect.right - rect.left) as f32,
             (rect.bottom - rect.top) as f32,
         );
-        let outer = (2.0 * s).round().max(2.0);
-        let inner = s.round().max(1.0);
+        let (outer, inner) = focus_strokes(dpi);
         let r = fit_radii(radii_px(radii, dpi), w, h);
         let ring = |inset: f32| {
             let rect = D2D_RECT_F {

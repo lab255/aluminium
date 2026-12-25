@@ -6,10 +6,10 @@ use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::rc::Rc;
 
 use aluminium_core::protocol::{
-    AccessibilityRange, AccessibilityRole, Appearance, ButtonRole, ColorValue, CursorKind, Event,
-    Figures, FontFamily, ImageFit, NativeParent, PointerButton, PointerMask, Rect, Rgba, Shortcut,
-    Size, TextAlign, Truncation, WidgetId, WidgetKind, WindowActivation, WindowAppearance,
-    WindowId, WindowInsets, WindowStyle,
+    AccessibilityRange, AccessibilityRole, Appearance, ButtonRole, ButtonStyle, ColorValue,
+    CursorKind, Event, Figures, FontFamily, ImageFit, NativeParent, PointerButton, PointerMask,
+    Rect, Rgba, Shortcut, Size, TextAlign, Truncation, WidgetId, WidgetKind, WindowActivation,
+    WindowAppearance, WindowId, WindowInsets, WindowStyle,
 };
 use aluminium_core::{AluError, UiCore};
 
@@ -205,6 +205,8 @@ pub(super) struct WidgetData {
     pub(super) tooltip: String,
     /// A Button's `ButtonRole` and `KeyEquivalent`.
     pub(super) button_role: ButtonRole,
+    /// A Button's `ButtonStyle`, which `button.rs` draws.
+    pub(super) button_style: ButtonStyle,
     /// A surface's `Prop::Modal`: while it is shown, keyboard dispatch
     /// considers only its subtree (`keyboard.rs`).
     pub(super) modal: bool,
@@ -497,6 +499,8 @@ pub(super) struct Shared {
     pub(super) window_focus_requests: RefCell<Vec<WindowId>>,
     /// The widget last reported focused with `FocusChanged` (`focus.rs`).
     pub(super) reported_focus: Cell<Option<WidgetId>>,
+    /// Where the focused list shows its focus visual (`list_focus.rs`).
+    pub(super) list_focus: Cell<Option<super::list_focus::ListFocus>>,
     /// A pointer press is being delivered (`focus::PointerPress`): the
     /// focus it moves is not revealed (R5-W1).
     pub(super) pointer_press: Cell<bool>,

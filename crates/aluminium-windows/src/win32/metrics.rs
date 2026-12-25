@@ -2,13 +2,14 @@
 //!
 //! When a session starts, the body font is read from the system message
 //! font (`lfMessageFont`). Hidden sample controls in that font are then
-//! asked for their natural size: `BCM_GETIDEALSIZE` for push buttons, check
-//! boxes and radio buttons, and the closed height and `COMBOBOXINFO` item
-//! rectangle for a drop-down list. The control's chrome is that size minus
+//! asked for their natural size: `BCM_GETIDEALSIZE` for check boxes and
+//! radio buttons, and the closed height and `COMBOBOXINFO` item rectangle
+//! for a drop-down list. The control's chrome is that size minus
 //! the sample text's extent, measured the way [`super::text::Win32Measurer`]
 //! measures it. The results are converted to logical points at the DPI they
-//! were measured at, so they hold on every monitor. Kinds this file does not
-//! measure keep the core's [`DefaultMetrics`].
+//! were measured at, so they hold on every monitor. A push button is drawn
+//! by the backend, so its chrome is WinUI's (`button::CHROME`). Kinds this
+//! file does not measure keep the core's [`DefaultMetrics`].
 
 use std::ffi::c_void;
 
@@ -33,8 +34,8 @@ use windows::Win32::UI::Controls::{
 };
 use windows::Win32::UI::HiDpi::{GetSystemMetricsForDpi, SystemParametersInfoForDpi};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, GetWindowRect, SendMessageW, BS_AUTOCHECKBOX, BS_PUSHBUTTON,
-    BS_RADIOBUTTON, CBS_DROPDOWNLIST, NONCLIENTMETRICSW, SM_CYEDGE, SPI_GETNONCLIENTMETRICS,
+    CreateWindowExW, DestroyWindow, GetWindowRect, SendMessageW, BS_AUTOCHECKBOX, BS_RADIOBUTTON,
+    CBS_DROPDOWNLIST, NONCLIENTMETRICSW, SM_CYEDGE, SPI_GETNONCLIENTMETRICS,
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WINDOW_EX_STYLE, WINDOW_STYLE, WM_SETFONT, WS_CHILD,
     WS_POPUP, WS_VSCROLL,
 };
@@ -61,8 +62,6 @@ pub(crate) struct Win32Metrics {
     /// The body font size in logical points: Fluent's 14 at the stock
     /// message font (`body_font_size`).
     pub(crate) body: f32,
-    /// Push button: `BCM_GETIDEALSIZE` minus the text.
-    pub(crate) button: Size,
     /// Check box or radio row: glyph, gap and focus margin.
     pub(crate) check: Size,
     /// A Switch: the Fluent toggle's track with room for its focus visual
@@ -100,7 +99,6 @@ impl Win32Metrics {
         let edit = d(WidgetKind::TextInput);
         Self {
             body,
-            button: d(WidgetKind::Button).chrome,
             check: d(WidgetKind::Checkbox).chrome,
             switch: fluent_switch(),
             select: d(WidgetKind::Select).chrome,
@@ -132,8 +130,8 @@ impl PlatformMetrics for Win32Metrics {
             // fits.
             WidgetKind::Label => ControlMetrics::chrome(2.0, 0.0),
             WidgetKind::Button => fluent(chrome(Size::new(
-                self.button.width,
-                (FLUENT_CONTROL_HEIGHT - line).max(self.button.height),
+                super::button::CHROME.width,
+                (FLUENT_CONTROL_HEIGHT - line).max(super::button::CHROME.height),
             ))),
             WidgetKind::Checkbox | WidgetKind::RadioGroup => chrome(self.check),
             // WinUI's drop-down reserves 32 for its chevron area (R5-W2);
@@ -354,9 +352,6 @@ impl Sampler {
             return defaults;
         };
         let sample = w!("Sample");
-        let button = self
-            .ideal(BS_PUSHBUTTON as u32, sample)
-            .map_or(defaults.button, |s| self.chrome(s, text));
         let checkbox = self.ideal(BS_AUTOCHECKBOX as u32, sample);
         let radio = self.ideal(BS_RADIOBUTTON as u32, sample);
         // A check box and a radio button share one chrome (RadioGroup rows
@@ -374,7 +369,6 @@ impl Sampler {
         let line = to_pt(text.cy, self.dpi);
         Win32Metrics {
             body,
-            button,
             check,
             switch,
             select,

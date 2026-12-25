@@ -1491,7 +1491,9 @@ fn paint_control(shared: &Shared, popup: HWND, draw: &NMCUSTOMDRAW) {
     draw_label(draw.hdc, font, &label, text_rect, text_color, format);
 }
 
-fn draw_label(
+/// `text` in `rect`, in `font` and an opaque `color` (a button's label,
+/// `button.rs`'s too).
+pub(super) fn draw_label(
     hdc: HDC,
     font: HFONT,
     text: &str,
