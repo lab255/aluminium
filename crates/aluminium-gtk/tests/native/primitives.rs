@@ -116,6 +116,10 @@ pub const CASES: &[Case] = &[
         a_pointer_drag_is_captured_outside_the_frame,
     ),
     (
+        "a_press_goes_through_a_focusable_surface_that_takes_none",
+        a_press_goes_through_a_focusable_surface_that_takes_none,
+    ),
+    (
         "a_second_quick_press_counts_two",
         a_second_quick_press_counts_two,
     ),
@@ -1319,6 +1323,50 @@ fn a_pointer_drag_is_captured_outside_the_frame() {
         !has_event(&driver, |e| matches!(e, Event::Clicked { .. })),
         "released outside: no click"
     );
+}
+
+/// A press on a surface inside a draggable one goes through it, focusable
+/// or not, unless it is clickable (BACKEND_CONTRACT.md, "Hit testing").
+fn a_press_goes_through_a_focusable_surface_that_takes_none() {
+    fn app() -> App {
+        let part = |id: &'static str| Surface::new().width(60.0).height(60.0).test_id(id);
+        App::new().window(
+            Window::new("Pointer", move || {
+                Surface::new()
+                    .test_id("pad")
+                    .on_pointer_events(PointerMask::PRESS, |_| {})
+                    .child(
+                        Row::new()
+                            .child(part("plain"))
+                            .child(part("focusable").focusable(true))
+                            .child(part("clickable").focusable(true).on_click(|| {})),
+                    )
+                    .into()
+            })
+            .size(400.0, 240.0),
+        )
+    }
+    let mut driver = boot(app());
+    let pad = by_test_id(app(), "pad");
+    for (part, through) in [("plain", true), ("focusable", true), ("clickable", false)] {
+        let id = by_test_id(app(), part);
+        driver.pointer_move(id, 30.0, 30.0).unwrap();
+        driver.pump(SETTLE);
+        driver.clear_events();
+        driver.pointer_button(1, true).unwrap();
+        driver.pump(SETTLE);
+        assert_eq!(driver.captured(pad), through, "{part}");
+        driver.pointer_button(1, false).unwrap();
+        driver.pump(SETTLE);
+        let phases: Vec<_> = pointer_events(&driver).iter().map(|e| e.phase).collect();
+        let clicked = has_event(&driver, |e| *e == Event::Clicked { id });
+        if through {
+            assert_eq!(phases, [PointerPhase::Down, PointerPhase::Up], "{part}");
+        } else {
+            assert_eq!(phases, [], "{part}");
+        }
+        assert_eq!(clicked, !through, "{part}");
+    }
 }
 
 fn a_second_quick_press_counts_two() {

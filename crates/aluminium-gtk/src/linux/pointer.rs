@@ -195,8 +195,10 @@ fn button_held(state: gdk::ModifierType, button: u32) -> bool {
 
 /// Whether the widget under `(x, y)` (in the controller widget's
 /// coordinates) is inside a focusable native control below the controller
-/// widget: that control owns the press. Labels and canvases are not
-/// focusable, so a press on a surface's text stays the surface's.
+/// widget, or a clickable surface: that owns the press. Labels are not
+/// focusable, so a press on a surface's text stays the surface's; so does
+/// one on a surface inside it that takes the focus and no press (one with
+/// a pointer mask has stopped the event before it comes here).
 fn owned_by_native_child(controller: &gtk4::EventControllerLegacy, x: f64, y: f64) -> bool {
     let Some(widget) = controller.widget() else {
         return false;
@@ -206,7 +208,10 @@ fn owned_by_native_child(controller: &gtk4::EventControllerLegacy, x: f64, y: f6
         if w == widget {
             return false;
         }
-        if w.is_focusable() && w.is_sensitive() {
+        let takes_press = w
+            .downcast_ref::<super::canvas::Canvas>()
+            .is_none_or(|canvas| canvas.press_handler().is_some());
+        if w.is_focusable() && w.is_sensitive() && takes_press {
             return true;
         }
         current = w.parent();
