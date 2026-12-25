@@ -830,41 +830,48 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
         }
     }
 
-    /// Hosted cell `cell`'s content measured `size`: the row is put again
-    /// with it, `grow` (if given) the least height the row then needs.
-    pub fn cell_sized(
+    /// The height row `row` has now that its hosted views need `needs`
+    /// (none where the height does not follow them). [`Self::cells_sized`]
+    /// then puts the row again with it.
+    pub fn height_with(&mut self, row: RowId, needs: Option<&[(ColumnId, f32)]>) -> Option<f32> {
+        let sent = self.sent.get(&row)?;
+        let Some(needs) = needs else {
+            return Some(sent.height);
+        };
+        let grown = self.grown.entry(row).or_insert_with(|| Grown {
+            own: sent.height,
+            cells: Vec::new(),
+        });
+        for (column, need) in needs {
+            match grown.cells.iter_mut().find(|(c, _)| c == column) {
+                Some((_, h)) => *h = *need,
+                None => grown.cells.push((*column, *need)),
+            }
+        }
+        Some(grown.height())
+    }
+
+    /// The hosted cells of row `row` are laid out at `sizes`, in a row
+    /// `height` tall: it is put again, once, unless it was sent so.
+    pub fn cells_sized(
         &mut self,
-        cell: CellKey,
-        size: (f32, f32),
-        grow: Option<f32>,
+        row: RowId,
+        height: f32,
+        sizes: &[(CellKey, (f32, f32))],
         out: &mut Vec<Out>,
     ) {
-        let (Some(&index), Some(sent)) = (self.held.get(&cell.row), self.sent.get(&cell.row))
-        else {
-            return;
-        };
-        let Some(i) = self.columns.iter().position(|c| *c == cell.column) else {
+        let (Some(&index), Some(sent)) = (self.held.get(&row), self.sent.get(&row)) else {
             return;
         };
         let mut row = sent.clone();
         row.index = index;
-        match row.cells.get_mut(i).and_then(|c| c.hosted.as_mut()) {
-            Some(h) if h.mount == cell.mount => {
-                h.width = size.0;
-                h.height = size.1;
+        row.height = height;
+        for (cell, size) in sizes {
+            let i = self.columns.iter().position(|c| *c == cell.column);
+            let hosted = i.and_then(|i| row.cells.get_mut(i)?.hosted.as_mut());
+            if let Some(h) = hosted.filter(|h| h.mount == cell.mount) {
+                (h.width, h.height) = *size;
             }
-            _ => return,
-        }
-        if let Some(needs) = grow {
-            let grown = self.grown.entry(row.id).or_insert_with(|| Grown {
-                own: row.height,
-                cells: Vec::new(),
-            });
-            match grown.cells.iter_mut().find(|(c, _)| *c == cell.column) {
-                Some((_, h)) => *h = needs,
-                None => grown.cells.push((cell.column, needs)),
-            }
-            row.height = grown.height();
         }
         if self.sent.get(&row.id) == Some(&row) {
             return;
@@ -873,7 +880,7 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
         self.sent.insert(row.id, row.clone());
         self.stats.put_rows += 1;
         out.push(Out::Mutation(Mutation::PutRows {
-            id: cell.table,
+            id: self.id(),
             rows: vec![row],
         }));
     }
@@ -1242,12 +1249,12 @@ impl<K: Eq + Hash + Clone> RowsCore<K> {
         }
     }
 
-    /// Where hosted cell `cell` is: its placement and its row's height.
-    pub fn hosted_slot(&self, cell: CellKey) -> Option<(crate::protocol::HostedPlacement, f32)> {
+    /// Where in its cell the content of `cell` goes, if it is still there.
+    pub fn hosted_slot(&self, cell: CellKey) -> Option<crate::protocol::HostedPlacement> {
         let row = self.sent.get(&cell.row)?;
         let i = self.columns.iter().position(|c| *c == cell.column)?;
         let hosted = row.cells.get(i)?.hosted?;
-        (hosted.mount == cell.mount).then_some((hosted.placement, row.height))
+        (hosted.mount == cell.mount).then_some(hosted.placement)
     }
 
     pub fn row_of_widget(&self, widget: WidgetId) -> Option<RowId> {

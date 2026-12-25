@@ -811,13 +811,21 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
     /// Apply the rows core's output, in order.
     fn apply(self: &Rc<Self>, outs: Vec<Out>) {
         let mut batch = Vec::new();
-        for out in outs {
+        let mut outs = outs.into_iter().peekable();
+        while let Some(out) = outs.next() {
             match out {
                 Out::Mutation(m) => batch.push(m),
                 Out::Mount { cell, index } => {
                     self.flush(&mut batch);
+                    self.mount_cell(cell, index);
+                    // The row is sized when it has all its views.
+                    let row =
+                        |o: &Out| matches!(o, Out::Mount { cell: c, .. } if c.row == cell.row);
+                    if outs.peek().is_some_and(row) {
+                        continue;
+                    }
                     let mut sized = Vec::new();
-                    self.mount_cell(cell, index, &mut sized);
+                    self.size_rows(Some(&HashSet::from([cell.row])), &mut sized);
                     batch.extend(sized.into_iter().filter_map(|o| match o {
                         Out::Mutation(m) => Some(m),
                         _ => None,
@@ -867,9 +875,8 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
         debug_assert!(sent, "a mounted table's mutations could not be sent");
     }
 
-    /// Mount `cell`'s content as a cell root, size it, and put its row
-    /// again with that size (`out`).
-    fn mount_cell(self: &Rc<Self>, cell: crate::protocol::CellKey, index: u32, out: &mut Vec<Out>) {
+    /// Mount `cell`'s content as a cell root, to be sized with its row.
+    fn mount_cell(self: &Rc<Self>, cell: crate::protocol::CellKey, index: u32) {
         let Some(hosted) = &self.hosted else {
             return;
         };
@@ -901,81 +908,103 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> Native<T, K> {
         let Some(root) = self.handle.mount_cell(cell, self.scope, build) else {
             return;
         };
-        self.size_cell(cell, &root, out);
         self.cells.borrow_mut().insert(cell, root);
     }
 
-    /// Size every mounted cell again: the columns' widths changed.
-    fn resize_cells(&self, out: &mut Vec<Out>) {
-        let cells = self.cells.borrow();
-        for (cell, root) in cells.iter() {
-            self.size_cell(*cell, root, out);
-        }
-    }
-
-    /// The content of `changed` is not what was measured: size those cells
-    /// again, and their neighbours where the row's height changes.
+    /// The content of `changed` is not what was measured: size their rows
+    /// again.
     fn hosted_changed(self: &Rc<Self>, changed: &[crate::protocol::CellKey]) {
         let mut out = Vec::new();
-        // Still being mounted, a cell is sized at the end of that.
-        if let Ok(cells) = self.cells.try_borrow() {
-            for cell in changed {
-                let Some(root) = cells.get(cell) else {
-                    continue;
-                };
-                let height = || Some(self.core.borrow().hosted_slot(*cell)?.1);
-                let was = height();
-                self.size_cell(*cell, root, &mut out);
-                if height() == was {
-                    continue;
-                }
-                for (other, root) in cells.iter().filter(|(c, _)| c.row == cell.row) {
-                    self.size_cell(*other, root, &mut out);
-                }
-            }
-        }
+        self.size_rows(Some(&changed.iter().map(|c| c.row).collect()), &mut out);
         if !out.is_empty() {
             self.apply(out);
         }
     }
 
-    /// Lay `cell`'s content out at its cell's box, and put its row again
-    /// with that size (`out`).
-    fn size_cell(
+    /// Size the mounted cells of `rows` (of every row, without it), from
+    /// the top row down, and put each row that changed again (`out`).
+    fn size_rows(&self, rows: Option<&HashSet<crate::protocol::RowId>>, out: &mut Vec<Out>) {
+        let Ok(cells) = self.cells.try_borrow() else {
+            return;
+        };
+        let mut found: Vec<_> = {
+            let (core, widths) = (self.core.borrow(), self.widths.borrow());
+            let wanted = cells
+                .iter()
+                .filter(|(c, _)| rows.is_none_or(|rows| rows.contains(&c.row)));
+            let place = |c: &crate::protocol::CellKey| {
+                let column = widths.iter().position(|(id, _)| *id == c.column);
+                (core.index_of_id(c.row), c.row, column, c.mount)
+            };
+            wanted
+                .map(|(cell, root)| (place(cell), *cell, root))
+                .collect()
+        };
+        // The map has no order of its own, and what is sent needs one.
+        found.sort_unstable_by_key(|(place, ..)| *place);
+        for row in found.chunk_by(|(_, a, _), (_, b, _)| a.row == b.row) {
+            self.size_row(
+                row[0].1.row,
+                row.iter().map(|(_, c, root)| (*c, *root)),
+                out,
+            );
+        }
+    }
+
+    /// Lay the hosted cells of one row out. A cell that fills is as tall as
+    /// its row, and the row as the tallest of them: all are measured before
+    /// the first gets its size.
+    fn size_row<'a>(
         &self,
-        cell: crate::protocol::CellKey,
-        root: &crate::rows::hosted::CellMount,
+        row: crate::protocol::RowId,
+        cells: impl Iterator<Item = (crate::protocol::CellKey, &'a crate::rows::hosted::CellMount)>
+            + Clone,
         out: &mut Vec<Out>,
     ) {
-        let slot = self.core.borrow().hosted_slot(cell);
-        if let Some((placement, row_height)) = slot {
-            let width = self
-                .widths
-                .borrow()
-                .iter()
-                .find(|(c, _)| *c == cell.column)
-                .map_or(0.0, |(_, w)| *w);
-            // A row is as tall as its views where the height is automatic.
-            let grows = self.metrics.get().mode == RowHeight::Automatic;
-            let (size, needs) = match placement {
+        use crate::protocol::HostedPlacement;
+        let mut measured = Vec::new();
+        for (cell, root) in cells.clone() {
+            let Some(placement) = self.core.borrow().hosted_slot(cell) else {
+                continue;
+            };
+            let widths = self.widths.borrow();
+            let width = widths.iter().find(|(c, _)| *c == cell.column);
+            let width = width.map_or(0.0, |(_, w)| *w);
+            drop(widths);
+            let (fills, w, h) = match placement {
                 // Its own size, no wider than the column (a column 0 wide,
                 // a list's, fills the table: no bound).
-                crate::protocol::HostedPlacement::Trailing => {
+                HostedPlacement::Trailing => {
                     let (w, h) = root.measure(None);
-                    let w = if width > 0.0 { w.min(width) } else { w };
-                    ((w, h), h)
+                    (false, if width > 0.0 { w.min(width) } else { w }, h)
                 }
                 // The column's width and the row's height.
-                _ => {
-                    let (_, h) = root.measure(Some(width));
-                    ((width, h.max(row_height)), h)
-                }
+                _ => (true, width, root.measure(Some(width)).1),
             };
-            let grow = grows.then_some(needs);
-            root.resize(size);
-            self.core.borrow_mut().cell_sized(cell, size, grow, out);
+            measured.push((cell, root, fills, w, h));
         }
-        self.place_cell(cell, root);
+        // A row is as tall as its views where the height is automatic.
+        let needs: Option<Vec<_>> = (self.metrics.get().mode == RowHeight::Automatic)
+            .then(|| measured.iter().map(|m| (m.0.column, m.4)).collect());
+        let height = match measured.is_empty() {
+            true => None,
+            false => self.core.borrow_mut().height_with(row, needs.as_deref()),
+        };
+        if let Some(height) = height {
+            let sizes: Vec<_> = measured
+                .into_iter()
+                .map(|(cell, root, fills, w, h)| {
+                    let size = (w, if fills { h.max(height) } else { h });
+                    root.resize(size);
+                    (cell, size)
+                })
+                .collect();
+            let mut core = self.core.borrow_mut();
+            core.cells_sized(row, height, &sizes, out);
+        }
+        for (cell, root) in cells {
+            self.place_cell(cell, root);
+        }
     }
 
     /// Tell `cell`'s root where the cell is in the table, by the rows
@@ -1817,7 +1846,7 @@ pub(crate) fn mount_native<T: 'static, K: Eq + Hash + Clone + 'static>(
                         .borrow_mut()
                         .set_columns(columns, &*native, &mut out);
                     // Hosted cells take their columns' new widths.
-                    native.resize_cells(&mut out);
+                    native.size_rows(None, &mut out);
                     native.apply(out);
                 }
                 let remeasured = last_uniform.replace(u) != u;

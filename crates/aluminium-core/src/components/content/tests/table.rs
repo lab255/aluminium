@@ -6,9 +6,9 @@ use crate::components::content::{
     take_rows_warnings, BuildRows, Cell, List, ListRow, RowStore, Table, TableColumn,
 };
 use crate::headless::{headless_capabilities, HeadlessUi};
-use crate::protocol::{Capabilities, Key, Modifiers, RowRange, WidgetId, WidgetKind};
+use crate::protocol::{Capabilities, Key, Modifiers, Mutation, RowRange, WidgetId, WidgetKind};
 use crate::reactive::{signal, Signal};
-use crate::{App, Window};
+use crate::{App, Text, View, Window};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -1665,6 +1665,146 @@ fn a_row_is_as_tall_as_the_taller_of_its_views_is_now() {
         assert_eq!(sizes(&ui), [row; 3], "{a}, {b}");
         assert_eq!(ui.table(table).top_of(1), f64::from(row), "{a}, {b}");
         assert_eq!(ui.core().flush(), [], "{a}, {b}: settled");
+    }
+}
+
+/// Views that fill their cell, with a marker at the bottom, in `columns`
+/// columns: the first wraps while `long`, so its row's height goes with the
+/// width.
+fn filled(columns: usize, long: Signal<bool>) -> impl Fn() -> View + 'static {
+    move || {
+        let mut table = Table::new(|| vms(3), |vm: &Vm| vm.id);
+        for n in 0..columns {
+            table = table.column(TableColumn::new(format!("c{n}"), "C", move |vm: &Vm| {
+                let id = vm.id;
+                let words = move || match n == 0 && long.get() {
+                    true => "words in a label that wraps, and more of them".to_string(),
+                    false => "few".to_string(),
+                };
+                Cell::view(move || {
+                    crate::view::Column::new()
+                        .grow()
+                        .justify(crate::Justify::End)
+                        .child(Text::dynamic(words).wrap())
+                        .child(Text::new(format!("marker {id} {n}")))
+                })
+            }));
+        }
+        table.into()
+    }
+}
+
+/// A row is measured whole before its views are laid out: they fill the
+/// row as it is now, whether it grew or shrank, and it is put once.
+#[test]
+fn a_row_settles_before_its_views_fill_it() {
+    for columns in [1, 2] {
+        let mut ui = run(macos(), 480.0, 400.0, filled(columns, signal(true)));
+        let table = the_table(&ui);
+        let ends = |ui: &HeadlessUi, i: u32, n: usize| {
+            let marker = ui.find_by_text(&format!("marker {i} {n}")).unwrap();
+            let frame = ui.absolute_frame(marker);
+            f64::from(frame.y + frame.height)
+        };
+        // Where the first row is in the window.
+        let base = ends(&ui, 0, 0) - f64::from(ui.table(table).height_of(0));
+        let mut heights = Vec::new();
+        for width in [60.0, 220.0, 80.0, 260.0] {
+            let batch = ui.core().handle_event(Event::ColumnResized {
+                id: table,
+                column: ColumnId(1),
+                width,
+            });
+            let put: Vec<u32> = batch
+                .iter()
+                .filter_map(|m| match m {
+                    Mutation::PutRows { rows, .. } => Some(rows.iter().map(|r| r.index)),
+                    _ => None,
+                })
+                .flatten()
+                .collect();
+            assert_eq!(put, [0, 1, 2], "{columns} at {width}: each once, in order");
+            ui.apply_mutations(batch);
+            for i in 0..3 {
+                let (top, height) = (ui.table(table).top_of(i), ui.table(table).height_of(i));
+                let row = ui.table(table).row(i).unwrap().clone();
+                for (n, cell) in row.cells.iter().enumerate() {
+                    let at = format!("{columns} at {width}: row {i}, cell {n}");
+                    assert_eq!(cell.hosted.unwrap().height, height, "{at}");
+                    let bottom = ends(&ui, i, n) - base;
+                    assert!(
+                        (bottom - top - f64::from(height)).abs() < 1.0,
+                        "{at}: ends at {bottom}, the row at {top} + {height}"
+                    );
+                }
+            }
+            heights.push(ui.table(table).height_of(0));
+            assert_eq!(ui.core().flush(), [], "{columns} at {width}: settled");
+        }
+        let [narrow, wide, narrower, wider] = heights[..] else {
+            unreachable!()
+        };
+        assert!(
+            narrow > wide + 20.0 && narrower > wider + 20.0,
+            "{heights:?}"
+        );
+    }
+}
+
+/// Composed of views, whose columns keep their width, a row goes with what
+/// is in it: no view leaves its row, and the row gives the height back.
+#[test]
+fn a_row_holds_its_views_as_they_grow_and_shrink() {
+    for (tables, columns) in [(true, 1), (true, 2), (false, 1), (false, 2)] {
+        let long = signal(true);
+        let window = Window::new("T", filled(columns, long)).size(480.0, 400.0);
+        let app = App::new().window(window);
+        let mut ui = match tables {
+            true => HeadlessUi::new(app),
+            false => without_tables(app),
+        };
+        let mut seen = Vec::new();
+        for grown in [true, false, true, false] {
+            long.set(grown);
+            ui.flush();
+            let of = |i: u32| -> Vec<(f32, f32)> {
+                let marker = |n| ui.find_by_text(&format!("marker {i} {n}")).unwrap();
+                let frames = (0..columns).map(|n| ui.absolute_frame(marker(n)));
+                frames.map(|f| (f.y, f.y + f.height)).collect()
+            };
+            let rows = [of(0), of(1), of(2)];
+            for pair in rows.windows(2) {
+                let ends = pair[0].iter().map(|f| f.1).fold(0.0, f32::max);
+                assert!(pair[1].iter().all(|f| f.0 >= ends), "{tables}: {rows:?}");
+            }
+            assert_eq!(ui.core().flush(), [], "{tables}, {columns}: settled");
+            seen.push(rows);
+        }
+        assert_eq!((&seen[0], &seen[1]), (&seen[2], &seen[3]));
+        let step = |rows: &[Vec<(f32, f32)>; 3]| rows[1][0].1 - rows[0][0].1;
+        assert!(step(&seen[0]) > step(&seen[1]) + 20.0, "{seen:?}");
+    }
+}
+
+/// What a table sends does not depend on the order a map gives its cells.
+#[test]
+fn a_rows_views_are_sent_in_one_order() {
+    let trace = || {
+        let ui = run(macos(), 480.0, 400.0, filled(2, signal(true)));
+        let id = the_table(&ui);
+        let mut sent = Vec::new();
+        for width in [60.0, 220.0] {
+            sent.extend(ui.core().handle_event(Event::ColumnResized {
+                id,
+                column: ColumnId(1),
+                width,
+            }));
+        }
+        sent
+    };
+    let first = trace();
+    for _ in 0..20 {
+        assert_eq!(trace(), first);
     }
 }
 
