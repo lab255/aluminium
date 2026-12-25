@@ -16,8 +16,9 @@
 //!    happens.
 //! 2. **The focused widget** of the window. Text entry consumes typing and
 //!    editing keys ([`is_editing_key`], the headless reference's rule), a
-//!    text area Return; a text input's plain Return goes to AppKit, whose
-//!    action reports `Submitted`, and then continues. Plain Space goes to a
+//!    text area Return without Command or Control; a text input's plain
+//!    Return goes to AppKit, whose action reports `Submitted`, and then
+//!    continues. Plain Space goes to a
 //!    focused button, checkbox or switch, which AppKit clicks or toggles;
 //!    sliders, selects and radio groups get their adjustment keys. A
 //!    focusable surface reports every key as `KeyDown`; plain Space then
@@ -505,7 +506,9 @@ impl Shared {
             };
         }
         match kind {
-            WidgetKind::TextArea if key == Key::Enter => Focused::Native,
+            WidgetKind::TextArea if key == Key::Enter && !modifiers.has_control_or_meta() => {
+                Focused::Native
+            }
             WidgetKind::TextInput | WidgetKind::SecureInput if key == Key::Enter && plain => {
                 Focused::NativeThen
             }

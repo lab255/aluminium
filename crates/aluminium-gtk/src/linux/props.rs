@@ -230,7 +230,8 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
             }
         }
         Prop::KeyEquivalent(shortcut) => {
-            if matches!(entry.native, Native::Button { .. }) {
+            // On a surface: `Capabilities::surface_key_equivalents`.
+            if matches!(entry.native, Native::Button { .. } | Native::Surface { .. }) {
                 entry.state.key_equivalent = Some(shortcut);
             }
         }

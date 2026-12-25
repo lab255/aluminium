@@ -75,3 +75,20 @@ View builders that take a colour, such as `Text::color` and
 Code outside the crate that matches on a non-exhaustive enum, such as
 `Appearance`, `WindowAppearance` or `ImageFit`, needs a wildcard arm:
 `_ => …`.
+
+## Return with Control or Command in a text area
+
+A focused text area used to take Return whatever modifiers were held, and
+insert a newline. It still takes Return, Shift-Return and Alt-Return. With
+Control or Command (Super, the Windows key) held, whatever else is held too,
+Return now goes to the window's shortcuts first: a button's or a menu item's
+shortcut on exactly that combination fires, and nothing is typed. When no
+enabled, visible one matches, the text area inserts its newline as before.
+
+This holds on every platform. An app is affected if it has a shortcut on
+such a combination (Ctrl-Return, Cmd-Return, Ctrl-Shift-Return, …) that must
+not fire while the user writes in a text area: disable it while the text
+area has focus, or give it another key.
+
+On Linux, a shortcut on Ctrl-Shift-U no longer fires while a text control
+has focus: the combination starts GTK's Unicode entry there.

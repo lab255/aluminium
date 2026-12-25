@@ -222,7 +222,7 @@ pub(crate) fn focused_key(kind: WidgetKind, key: Key, modifiers: Modifiers) -> F
         return Consumed;
     }
     match kind {
-        WidgetKind::TextArea if key == Key::Enter => Consumed,
+        WidgetKind::TextArea if key == Key::Enter && !modifiers.has_control_or_meta() => Consumed,
         WidgetKind::TextInput | WidgetKind::SecureInput if key == Key::Enter && plain => {
             ThenContinue
         }
