@@ -180,6 +180,47 @@ fn a_press_goes_through_a_focusable_surface_that_takes_none() {
     }
 }
 
+/// A focus-only surface over a clickable sibling, in a surface that takes
+/// presses: the press is the sibling's, which lies between them, and where
+/// the sibling does not reach, the outer surface's. Checked against the
+/// reference.
+#[test]
+fn a_press_goes_through_to_the_sibling_beneath_before_what_they_are_in() {
+    fn app() -> App {
+        window(|| {
+            let part = |width: f32| Surface::new().width(width).height(60.0);
+            let up = Edges {
+                top: -60.0,
+                ..Edges::default()
+            };
+            Surface::new()
+                .on_pointer_events(PointerMask::PRESS, |_| {})
+                .child(part(60.0).on_click(|| {}))
+                .child(part(120.0).margin(up).focusable(true).a11y_label("Over"))
+                .into()
+        })
+    }
+    let _serial = serial();
+    let mut driver = start(app());
+    let [pad, sibling, over] = [0, 1, 2].map(|n| nth(&driver, WidgetKind::Surface, n));
+    let reference = aluminium_core::headless::HeadlessUi::new(app());
+    for (x, target) in [(30.0, sibling), (90.0, pad)] {
+        assert_eq!(reference.hit_test(W, x, 30.0), Some(target), "at {x}");
+        driver.take_events();
+        let (left, none) = (PointerButton::Primary, Modifiers::NONE);
+        driver.pointer_down(W, (x, 30.0), left, none).unwrap();
+        driver.pointer_up(W, (x, 30.0), left, none).unwrap();
+        let events = driver.take_events();
+        let clicked = events
+            .iter()
+            .any(|e| matches!(e, Event::Clicked { id } if *id == sibling));
+        assert_eq!(clicked, target == sibling, "at {x}: {events:?}");
+        let pressed = !pointer_events(&events).is_empty();
+        assert_eq!(pressed, target == pad, "at {x}: {events:?}");
+        assert_eq!(driver.focused(), Some(over), "at {x}");
+    }
+}
+
 /// A right click inside a surface that takes presses opens the nearest
 /// context menu under the pointer: the pressed surface's own, or that of one
 /// between it and the surface the press goes to, which hears it as well.

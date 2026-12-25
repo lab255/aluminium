@@ -34,8 +34,7 @@
 //!   `WM_NCHITTEST` with `HTTRANSPARENT`, or, when it shows a cursor or a
 //!   tooltip (which need it under the pointer), hands its button and move
 //!   messages to its parent. One that is only focusable takes the focus
-//!   and lets the press go on to the nearest surface around it that takes
-//!   presses.
+//!   and lets the press go on to what lies beneath it.
 //! * **Cursors** (`Prop::Cursor`). The top-level window answers
 //!   `WM_SETCURSOR` (which `DefWindowProc` passes up from the window under
 //!   the pointer) with the cursor of the nearest widget, from that window
@@ -46,16 +45,18 @@
 use std::rc::Rc;
 
 use aluminium_core::protocol::{
-    CursorKind, Event, Modifiers, PointerButton, PointerEvent, PointerMask, PointerPhase, WidgetId,
-    WidgetKind,
+    CursorKind, Event, Modifiers, NativeParent, PointerButton, PointerEvent, PointerMask,
+    PointerPhase, WidgetId, WidgetKind,
 };
 
 use super::dispatch::dispatch_event;
 use super::focus::can_take_focus;
-use super::state::{Shared, WidgetData};
+use super::order::document_children;
+use super::state::{Shared, State, WidgetData};
 use super::util::{key, signed_x, signed_y};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::MapWindowPoints;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -389,8 +390,7 @@ fn press(
 }
 
 /// A press `hwnd` has no use for: if it takes no pointer input at all (only
-/// the focus, say), the press is that of the nearest widget around it that
-/// does, as `HeadlessUi::hit_test` says. The focus stays where it is. A
+/// the focus, say), the press is that of the widget beneath it that does, as `HeadlessUi::hit_test` says. The focus stays where it is. A
 /// context menu takes no press: the release's default handling asks for the
 /// menu nearest to the point, whichever widget captured the pointer.
 fn press_through(
@@ -401,28 +401,85 @@ fn press_through(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> Option<LRESULT> {
-    let (around, to) = {
+    let mut at = [POINT {
+        x: signed_x(lparam),
+        y: signed_y(lparam),
+    }];
+    // SAFETY: a plain query on a live window.
+    unsafe { MapWindowPoints(Some(hwnd), None, &mut at) };
+    let (to, target) = {
         let st = shared.state.borrow();
-        let takes = |w: &WidgetData| w.clickable || w.pointer_mask != PointerMask::NONE;
-        if takes(st.widgets.get(&id.0)?) {
+        if takes_pointer(st.widgets.get(&id.0)?) {
             return None;
         }
-        // SAFETY: plain queries; a top-level window ends the walk.
-        let up = |hwnd: &HWND| unsafe { GetParent(*hwnd) }.ok();
-        let (around, to, w) = std::iter::successors(up(&hwnd), up).find_map(|around| {
-            let id = *st.widget_ids.get(&key(around))?;
-            let w = st.widgets.get(&id.0)?;
-            let lets_through = matches!(w.kind, WidgetKind::Surface | WidgetKind::Scroll);
-            (takes(w) || !lets_through).then_some((around, id, w))
-        })?;
-        if !takes(w) {
-            // A native control's, a table's.
+        let to = beneath(&st, id, at[0])?;
+        let w = st.widgets.get(&to.0)?;
+        if !w.clickable && w.pointer_mask == PointerMask::NONE {
+            // A native control's, a table's: it does not get the press (no
+            // message was sent to it), and nothing further down does.
             return None;
         }
-        (around, to)
+        (to, w.hwnd)
     };
-    let lparam = from_child(hwnd, around, lparam);
-    take_press(shared, around, to, button, wparam, lparam)
+    let lparam = from_child(hwnd, target, lparam);
+    take_press(shared, target, to, button, wparam, lparam)
+}
+
+/// Whether widget `w` takes the pointer, as `HeadlessUi::hit_test` has it.
+fn takes_pointer(w: &WidgetData) -> bool {
+    match w.kind {
+        WidgetKind::Surface | WidgetKind::Shape => {
+            w.clickable || w.pointer_mask != PointerMask::NONE
+        }
+        WidgetKind::Label
+        | WidgetKind::Image
+        | WidgetKind::Divider
+        | WidgetKind::ProgressBar
+        | WidgetKind::Scroll => false,
+        _ => true,
+    }
+}
+
+/// The widget that takes the pointer at screen point `at` beneath widget
+/// `id`, which lets it through: in what lies under it among its siblings,
+/// then what they are in, and so on up. In document order, which says what
+/// lies over what (`order.rs`: the z-order does not).
+fn beneath(st: &State, mut id: WidgetId, at: POINT) -> Option<WidgetId> {
+    loop {
+        let parent = st.widgets.get(&id.0)?.parent;
+        let siblings = document_children(st, parent);
+        let under = siblings.iter().position(|s| *s == id).unwrap_or(0);
+        if let Some(hit) = topmost(st, &siblings[..under], at) {
+            return Some(hit);
+        }
+        id = parent.container()?;
+        if takes_pointer(st.widgets.get(&id.0)?) {
+            return Some(id);
+        }
+    }
+}
+
+/// The topmost widget that takes the pointer at `at`, in or among
+/// `siblings` (in document order: a later one lies over an earlier one).
+fn topmost(st: &State, siblings: &[WidgetId], at: POINT) -> Option<WidgetId> {
+    siblings.iter().rev().find_map(|id| {
+        let w = st.widgets.get(&id.0)?;
+        let mut rect = RECT::default();
+        // SAFETY: plain queries with a valid out-pointer.
+        let shown = unsafe {
+            IsWindowVisible(w.hwnd).as_bool() && GetWindowRect(w.hwnd, &mut rect).is_ok()
+        };
+        let inside =
+            at.x >= rect.left && at.x < rect.right && at.y >= rect.top && at.y < rect.bottom;
+        if !shown || !inside {
+            return None;
+        }
+        let content = match w.kind {
+            WidgetKind::Scroll => NativeParent::ScrollContent(*id),
+            _ => NativeParent::SurfaceContent(*id),
+        };
+        topmost(st, &document_children(st, content), at).or(takes_pointer(w).then_some(*id))
+    })
 }
 
 /// `Down` and the capture with `PRESS`, and the press of a clickable
@@ -798,7 +855,6 @@ fn to_parent(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
 
 /// A mouse message's position in `hwnd`, in client coordinates of `around`.
 fn from_child(hwnd: HWND, around: HWND, lparam: LPARAM) -> LPARAM {
-    use windows::Win32::Graphics::Gdi::MapWindowPoints;
     let mut point = [POINT {
         x: signed_x(lparam),
         y: signed_y(lparam),
