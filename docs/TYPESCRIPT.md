@@ -796,6 +796,11 @@ Within `ui`:
   put typing into the wrong field. A
   `Field`'s `error`, `help` and `subtitle` can come and go freely if they
   are given from the start (as a closure that returns `''`).
+* The layout props a component takes from outside (`width`, `margin`,
+  `grow` and the others) have no effect yet on `ui.Button`,
+  `ui.TextInput`, `ui.SecureInput`, `ui.Checkbox`, `ui.Switch`, `ui.Select`,
+  `ui.RadioGroup`, `ui.Slider`, `ui.NumberInput` and `ui.ProgressBar`. Put
+  the control in a stack that has them.
 * A prop that changes what a component is made of mounts its content again:
   `title` of `ui.Group` and `ui.Section` and `label` of `ui.Field`, when it
   becomes empty or stops being; `scroll` of `ui.Page`; `role` of
