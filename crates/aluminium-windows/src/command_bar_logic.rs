@@ -514,6 +514,30 @@ pub(crate) fn layout(
     BarLayout { placed, overflow }
 }
 
+/// The search that covers the bar once search item `index` is given the
+/// focus, so that its field shows. `shown` is the bar now, with the search
+/// `covering` over it, and `uncovered` the bar without one. A field that is
+/// open stays as it is; any other search stops covering the bar, and `index`
+/// covers it only if it is a button there, as when the user opens it.
+pub(crate) fn covering_to_focus(
+    index: usize,
+    shown: &BarLayout,
+    covering: Option<usize>,
+    uncovered: &BarLayout,
+) -> Option<usize> {
+    let field = Slot::Search {
+        index,
+        collapsed: false,
+    };
+    if shown.find(field).is_some() {
+        covering
+    } else if uncovered.find(field).is_some() {
+        None
+    } else {
+        Some(index)
+    }
+}
+
 /// `shown` with the separators that would lead, trail or follow another
 /// separator within their zone hidden.
 fn tidy_separators(items: &[NativeToolbarItem], zones: &[Zone], shown: &[bool]) -> Vec<bool> {
@@ -1054,6 +1078,34 @@ mod tests {
         let at = |width| searches(&layout(&items[..1], width, &ten, None, Some(0)));
         assert_eq!(at(112.0), [(0, Some(96.0))]);
         assert_eq!(at(111.0), [(0, None)]);
+    }
+
+    /// The app focuses a search item: its field shows then, whatever
+    /// covered the bar, and the bar is covered only by a field that is a
+    /// button in it.
+    #[test]
+    fn a_search_to_focus_ends_what_covers_the_bar() {
+        let items = vec![button(1, "Add", Primary, true), search(2), search(3)];
+        for width in [150.0, 200.0, 300.0, 420.0, 700.0] {
+            let bar = |covering| layout(&items, width, &ten, covering, None);
+            let uncovered = bar(None);
+            let collapsed = uncovered.search_fields().next().is_none();
+            for covering in [None, Some(1), Some(2)] {
+                for index in [1, 2] {
+                    let what = format!("{index} at {width}, covered by {covering:?}");
+                    let shown = bar(covering);
+                    let next = covering_to_focus(index, &shown, covering, &uncovered);
+                    let open = bar(next);
+                    let fields: Vec<_> = open.search_fields().map(|p| p.slot.item()).collect();
+                    assert!(fields.contains(&Some(index)), "{what}");
+                    if covering == Some(index) {
+                        assert_eq!(next, covering, "{what}: it stays open");
+                    } else {
+                        assert_eq!(next, collapsed.then_some(index), "{what}");
+                    }
+                }
+            }
+        }
     }
 
     /// Only a search field counts as one with the focus.

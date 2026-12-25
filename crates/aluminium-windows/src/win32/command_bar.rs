@@ -819,10 +819,11 @@ fn write_field(shared: &Rc<Shared>, edit: HWND, text: &str) {
 }
 
 /// `FocusToolbarItem`: search item `item`'s field takes the keyboard
-/// focus, opened first if it is collapsed. The window is not activated: an
+/// focus, opened first if it is collapsed. Another search the user had
+/// opened over the bar closes, with its text. The window is not activated: an
 /// inactive window gets the focus when it is next activated.
 pub(super) fn focus_item(shared: &Rc<Shared>, window: WindowId, item: ToolbarItemId) {
-    let (root, edit, collapsed) = {
+    let (root, dpi, edit, index) = {
         let st = shared.state.borrow();
         let Some(w) = st.windows.get(&window.0) else {
             return;
@@ -833,18 +834,26 @@ pub(super) fn focus_item(shared: &Rc<Shared>, window: WindowId, item: ToolbarIte
         let (Some(index), Some(field)) = (bar.index_of(item), bar.field(item)) else {
             return;
         };
-        let collapsed = bar.layout.slot_of(index)
-            == Some(Slot::Search {
-                index,
-                collapsed: true,
-            });
-        (w.hwnd, field.edit, collapsed)
+        (w.hwnd, w.dpi, field.edit, index)
     };
-    if collapsed {
-        if let Some(bar) = bar_mut(&mut shared.state.borrow_mut(), window) {
-            bar.expanded = Some(item);
-        }
-        relayout(shared, window);
+    let uncovered = planned(shared, window, dpi, None, None);
+    let opened = {
+        let mut st = shared.state.borrow_mut();
+        let Some(bar) = bar_mut(&mut st, window) else {
+            return;
+        };
+        let covering = bar.expanded_index();
+        let next = logic::covering_to_focus(index, &bar.layout, covering, &uncovered);
+        bar.expanded = next.map(|i| bar.items[i].id);
+        let shown = bar.layout.find(Slot::Search {
+            index,
+            collapsed: false,
+        });
+        shown.is_none()
+    };
+    if opened {
+        // The field that has the focus now is about to lose it.
+        lay_out(shared, window, false);
     }
     // SAFETY: plain queries and a focus change on live windows of this
     // thread.
@@ -881,6 +890,35 @@ fn focus_in(shared: &Shared, window: WindowId, root: HWND) -> HWND {
         .map_or(HWND::default(), |w| w.last_focus)
 }
 
+/// Window `window`'s bar laid out at its current width, with search
+/// `expanded` over it and search `focused` the last to collapse.
+fn planned(
+    shared: &Rc<Shared>,
+    window: WindowId,
+    dpi: u32,
+    expanded: Option<usize>,
+    focused: Option<usize>,
+) -> BarLayout {
+    ensure_font(shared, window, dpi);
+    let (root, items, font) = {
+        let st = shared.state.borrow();
+        let Some((w, bar)) = st
+            .windows
+            .get(&window.0)
+            .and_then(|w| Some((w, w.bar.as_ref()?)))
+        else {
+            return BarLayout::default();
+        };
+        (w.hwnd, bar.items.clone(), bar.font)
+    };
+    let mut client = RECT::default();
+    // SAFETY: plain query on a live window.
+    let _ = unsafe { GetClientRect(root, &mut client) };
+    let width = to_pt(client.right - client.left, dpi);
+    let measure = label_measurer(font, dpi);
+    logic::layout(&items, width, &measure, expanded, focused)
+}
+
 /// [`relayout`]; without `keep_focused` the field with the focus collapses
 /// as any other (a search the user closes).
 fn lay_out(shared: &Rc<Shared>, window: WindowId, keep_focused: bool) {
@@ -898,9 +936,8 @@ fn lay_out(shared: &Rc<Shared>, window: WindowId, keep_focused: bool) {
     let _ = unsafe { GetClientRect(root, &mut client) };
     let width_px = client.right - client.left;
     let height_px = bar_px(dpi);
-    ensure_font(shared, window, dpi);
     let focus = focus_in(shared, window, root);
-    let (bar_hwnd, items, expanded, focused, font) = {
+    let (bar_hwnd, expanded, focused) = {
         let st = shared.state.borrow();
         let Some(bar) = bar_of(&st, window) else {
             return;
@@ -909,18 +946,10 @@ fn lay_out(shared: &Rc<Shared>, window: WindowId, keep_focused: bool) {
             .field_of_edit(focus)
             .filter(|_| keep_focused)
             .and_then(|f| bar.index_of(f.item));
-        let expanded = bar.expanded_index();
-        (bar.hwnd, bar.items.clone(), expanded, focused, bar.font)
+        (bar.hwnd, bar.expanded_index(), focused)
     };
-    let measure = label_measurer(font, dpi);
-    let layout = logic::layout(
-        &items,
-        to_pt(width_px, dpi),
-        &|label: &str| measure(label),
-        expanded,
-        focused,
-    );
-    let changed = {
+    let layout = planned(shared, window, dpi, expanded, focused);
+    let (changed, font) = {
         let mut st = shared.state.borrow_mut();
         let Some(bar) = bar_mut(&mut st, window) else {
             return;
@@ -943,7 +972,7 @@ fn lay_out(shared: &Rc<Shared>, window: WindowId, keep_focused: bool) {
                 _ => logic::step(&order, None, Move::Last),
             };
         }
-        changed
+        (changed, bar.font)
     };
     // SAFETY: live windows of this thread.
     unsafe {
