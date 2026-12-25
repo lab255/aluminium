@@ -96,7 +96,7 @@ pub fn app() -> App {
 }
 
 /// Read the controls' own names, name them all, change what is chosen
-/// meanwhile, and take the name away again.
+/// meanwhile, and take the name away again. Then the same with new text.
 pub fn run(client: &mut impl Named) {
     let ids: Vec<(&str, WidgetId)> = TITLED
         .into_iter()
@@ -144,4 +144,27 @@ pub fn run(client: &mut impl Named) {
     }
     assert_eq!(all(&blue_again), all(&blue), "the names are not back");
     assert_eq!(all(&red_again), all(&red), "the names do not follow");
+
+    // New words under the app's name leave it, and are the name after it.
+    let titled: Vec<(&str, WidgetId)> = ["button", "checkbox", "text"]
+        .map(|at| (at, client.find(at).expect(at)))
+        .into();
+    let mut say = |prop: Prop| {
+        let set = |&(_, id): &(&str, WidgetId)| Mutation::SetProp {
+            id,
+            prop: prop.clone(),
+        };
+        client.apply(titled.iter().map(set).collect());
+        let names = titled.iter().map(|(at, id)| client.name(*id, at));
+        names.collect::<Vec<String>>()
+    };
+    say(Prop::AccessibilityLabel("Override".into()));
+    for name in say(Prop::Text("Changed".into())) {
+        assert!(
+            name.contains("Override"),
+            "the app's name is lost: {name:?}"
+        );
+    }
+    let changed = say(Prop::AccessibilityLabel(String::new()));
+    assert_eq!(changed, ["Changed"; 3], "the names are not the new text");
 }
