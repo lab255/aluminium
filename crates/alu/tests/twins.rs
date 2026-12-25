@@ -525,7 +525,7 @@ fn notes_is_its_twin() {
 /// The gallery, page by page.
 #[test]
 fn gallery_is_its_twin() {
-    use Step::{Choose, Click, Do, First, Point, Press};
+    use Step::{Choose, Click, Do, Point, Press};
     fn differs(rust: String) -> String {
         // The app is named after its first window.
         let mut rust = rust.replace("Aluminium Gallery", "Controls");
