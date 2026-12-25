@@ -13,7 +13,9 @@ use super::{calendar, field, DateCommit, DatePickerProps, DatePickerStyle};
 use crate::protocol::{Capabilities, DateParts, DateStyle, DateTime, Prop};
 use crate::style::{Align, Dim, Style};
 use crate::theme::{ControlStyle, Space};
-use crate::view::{Column, Dyn, Element, ElementKind, Reactive, Row, View, ViewNode};
+use crate::view::{
+    Column, Dyn, Element, ElementKind, PickerChanged, PickerHandlers, Reactive, Row, View, ViewNode,
+};
 use std::rc::Rc;
 
 /// The native control that does all `props` ask for on a backend with
@@ -33,13 +35,13 @@ pub(super) fn style_for(props: &DatePickerProps, caps: &Capabilities) -> Option<
     if limited && !caps.calendar_limits {
         return None;
     }
-    // Where fields are native their calendar closes as the platform has it.
-    // `GtkCalendar`, in the page only, closes nothing.
-    if props.closes_on_choice.is_some() && caps.date_picker {
-        return None;
-    }
     if in_page {
         return caps.calendar.then_some(DateStyle::Calendar);
+    }
+    // A native field's calendar closes as the platform has it. One in the
+    // page closes never.
+    if props.closes_on_choice.is_some() {
+        return None;
     }
     // A native field does not say that its overlay closed or that Return
     // ended the edit.
@@ -75,9 +77,7 @@ pub(super) fn build(p: &Rc<Picker>, style: DateStyle, mut common: Common) -> Vie
         if let Some(label) = common.a11y_label.take() {
             el.push_reactive(label, Prop::AccessibilityLabel);
         }
-        let model = el.interaction.model;
         common.apply_props(&mut el);
-        el.interaction.model = model;
         el.interaction.focus_handle = Some(p.handle.clone());
         el.interaction.shown_width = Some(p.width);
         return finish(p, el, style);
@@ -165,7 +165,6 @@ fn name_part(p: &Rc<Picker>, el: &mut Element, style: DateStyle) {
 /// A native picker of `parts`, following the state.
 fn widget(p: &Rc<Picker>, parts: DateParts, style: DateStyle) -> Element {
     let mut el = Element::new(ElementKind::DatePicker);
-    el.interaction.model = Some(p.model());
     el.push_static_prop(Prop::DateParts(parts));
     el.push_static_prop(Prop::DateStyle(style));
     el.push_static_prop(Prop::ControlSize(p.size));
@@ -193,8 +192,11 @@ fn widget(p: &Rc<Picker>, parts: DateParts, style: DateStyle) -> Element {
     let (date, time) = (has_date(parts), has_time(parts));
     el.push_dynamic(Prop::Text, move || q.spoken_parts(date, time));
     let q = p.clone();
-    el.handlers.on_date = Some(Rc::new(move |value| {
-        q.native_changed(date, time, value);
+    el.handlers.picker = Some(Rc::new(PickerHandlers {
+        model: p.model(),
+        changed: PickerChanged::Date(Rc::new(move |value| {
+            q.native_changed(date, time, value);
+        })),
     }));
     let (q, spot) = (p.clone(), Spot::Native(parts));
     el.handlers.on_focus = Some(Rc::new(move |focused| q.focus_moved(spot, focused)));

@@ -93,14 +93,6 @@ define_class!(
             let _: () = unsafe { msg_send![super(self), keyDown: event] };
             self.send_change();
         }
-
-        // SAFETY: the signature matches `NSResponder`'s `mouseDown:`.
-        #[unsafe(method(mouseDown:))]
-        fn mouse_down(&self, event: &NSEvent) {
-            // SAFETY: as above.
-            let _: () = unsafe { msg_send![super(self), mouseDown: event] };
-            self.send_change();
-        }
     }
 );
 

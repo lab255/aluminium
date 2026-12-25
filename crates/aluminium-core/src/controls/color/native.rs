@@ -13,7 +13,8 @@ use crate::reactive::untrack;
 use crate::style::{Align, Dim, Style};
 use crate::theme::{ControlStyle, Space};
 use crate::view::{
-    Column, Dyn, Element, ElementBuilder, ElementKind, Reactive, Row, View, ViewNode,
+    Column, Dyn, Element, ElementBuilder, ElementKind, PickerChanged, PickerHandlers, Reactive,
+    Row, View, ViewNode,
 };
 use std::rc::Rc;
 
@@ -57,7 +58,6 @@ pub(super) fn build(p: &Rc<Picker>, palette: bool, mut common: Common) -> View {
     let style = std::mem::take(&mut common.style);
     common.apply_props(&mut el);
     el.interaction.shown_width = Some(p.width);
-    el.interaction.model = Some(p.model());
     let q = p.clone();
     el.push_dyn_prop(
         Prop::WellColor(Rgba::rgb(0, 0, 0)),
@@ -74,8 +74,11 @@ pub(super) fn build(p: &Rc<Picker>, palette: bool, mut common: Common) -> View {
     let spoken = p.spoken();
     el.push_dynamic(Prop::Text, move || spoken.get());
     let q = p.clone();
-    el.handlers.on_color = Some(Rc::new(move |color, committed| {
-        q.native_changed(color, committed);
+    el.handlers.picker = Some(Rc::new(PickerHandlers {
+        model: p.model(),
+        changed: PickerChanged::Color(Rc::new(move |color, committed| {
+            q.native_changed(color, committed);
+        })),
     }));
     el.interaction.restyle = Some(Rc::new(move |style: &mut Style| {
         style.control_size = size.get();

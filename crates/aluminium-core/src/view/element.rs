@@ -114,11 +114,8 @@ pub(crate) struct Handlers {
     /// `AccessibilityRange`.
     pub on_adjust: Option<Rc<dyn Fn(f64)>>,
     pub on_message: Option<Rc<dyn Fn(String)>>,
-    /// The user changed a native date picker's value.
-    pub on_date: Option<Rc<dyn Fn(DateTime)>>,
-    /// The user chose a colour in a native well's panel; `true` once it is
-    /// final.
-    pub on_color: Option<Rc<dyn Fn(Rgba, bool)>>,
+    /// A native picker's. Behind one pointer: few elements are one.
+    pub picker: Option<Rc<PickerHandlers>>,
     /// Core-only polish metadata (`.polish_tag`), kept with the handlers so
     /// it lives exactly as long as the widget. Never sent to a backend.
     pub polish_tag: Option<&'static str>,
@@ -190,11 +187,30 @@ pub(crate) struct Interaction {
     /// where the control goes: a themed composition hands it to the part
     /// assistive technology reads as the control.
     pub client: Option<crate::runtime::tree::NodeId>,
-    /// What a native picker edits. Its calendar or panel can be open, and a
-    /// drag going on in it, when a rebuild puts a picker of something else in
-    /// its place: that one gets a widget of its own, and what the user goes
-    /// on with in the old one's panel is not written to it.
-    pub model: Option<crate::controls::Model>,
+}
+
+/// What a native picker edits, and what hears of the user's changes.
+pub(crate) struct PickerHandlers {
+    /// Its calendar or panel can be open, and a drag going on in it, when a
+    /// rebuild puts a picker of something else in its place: that one gets a
+    /// widget of its own, and what the user goes on with in the old one's
+    /// panel is not written to it.
+    pub model: crate::controls::Model,
+    pub changed: PickerChanged,
+}
+
+pub(crate) enum PickerChanged {
+    /// The user changed a date picker's value.
+    Date(Rc<dyn Fn(DateTime)>),
+    /// The user chose a colour in a well's panel; `true` once it is final.
+    Color(Rc<dyn Fn(Rgba, bool)>),
+}
+
+impl Handlers {
+    /// What the native picker with these handlers edits.
+    pub(crate) fn picker_model(&self) -> Option<crate::controls::Model> {
+        self.picker.as_ref().map(|picker| picker.model)
+    }
 }
 
 /// A web view's navigation policy: `true` allows.

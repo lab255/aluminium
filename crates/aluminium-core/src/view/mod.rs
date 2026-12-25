@@ -428,6 +428,7 @@ pub(crate) use element::{
     DynProp, DynView, Element, ElementBuilder, ElementKind, GivenWidth, Handlers, Interaction,
     KeyedDriver, KeyedView, Restyle, ScopedControl, ScopedView, StandsFor,
 };
+pub(crate) use element::{PickerChanged, PickerHandlers};
 pub use icons::{fallback_path, icon, IconView};
 pub use inputs::{Button, NumberInput, SecureInput, Slider, TextArea, TextInput};
 pub use media::{Divider, Image, ProgressBar};

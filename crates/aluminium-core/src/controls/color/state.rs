@@ -59,6 +59,7 @@ struct Draft {
     alpha: bool,
     color: Hsva,
     going: bool,
+    owed: bool,
     typed: Option<String>,
     dragging: Option<Part>,
 }
@@ -106,6 +107,10 @@ pub(super) struct Picker {
     before: Cell<Hsva>,
     /// A change that is not settled yet.
     going: Cell<bool>,
+    /// The app heard of a colour that was not final, and of no final one
+    /// since. It hears of one when the change is over, also where it
+    /// answered with a colour of its own: then that is the final one.
+    owed: Cell<bool>,
     /// The hex field took the press of Return that is being handled.
     took_return: Cell<bool>,
     /// The colour this picker last wrote, to tell its own write from the
@@ -191,6 +196,7 @@ pub(super) fn build(
         popup: RefCell::default(),
         before: Cell::new(color.get_untracked()),
         going: Cell::new(false),
+        owed: Cell::new(false),
         took_return: Cell::new(false),
         written: Cell::new(None),
         known: Cell::new(known),
@@ -395,7 +401,8 @@ impl Picker {
 
     /// A change is over: the pointer let go, or the focus went on.
     pub fn settle(&self) {
-        if self.going.take() {
+        let owed = self.owed.get();
+        if self.going.take() || owed {
             self.write(true);
         }
     }
@@ -406,6 +413,7 @@ impl Picker {
     fn write(&self, committed: bool) {
         let had = untrack(|| (self.source)());
         if !self.is_enabled() {
+            self.owed.set(false);
             return self.adopt(had);
         }
         let color = self.color.get_untracked().rgba();
@@ -414,6 +422,7 @@ impl Picker {
             (self.store)(color);
         }
         if had != color || committed {
+            self.owed.set(!committed);
             (self.report)(color, committed);
         }
         // The app may have answered with a colour of its own.
@@ -513,6 +522,7 @@ impl Picker {
             alpha: self.alpha.try_get()?,
             color: self.color.try_get()?,
             going: self.going.get(),
+            owed: self.owed.get(),
             typed: self.typed.try_get()?,
             dragging: self.dragging.try_get()?,
         })
@@ -531,6 +541,7 @@ impl Picker {
         batch(|| {
             self.show(draft.color);
             self.going.set(draft.going);
+            self.owed.set(draft.owed);
             if draft.typed.is_some() && self.hex_field.get_untracked() {
                 self.typed.set(draft.typed.clone());
             }
@@ -711,7 +722,7 @@ impl Picker {
                 self.going.set(false);
                 self.show(self.before.get());
                 self.close_popup();
-                if untrack(|| (self.source)()) != self.before.get().rgba() {
+                if self.owed.get() || untrack(|| (self.source)()) != self.before.get().rgba() {
                     self.write(true);
                 }
             }),
@@ -741,6 +752,7 @@ impl Picker {
         self.end_drag();
         self.close_popup();
         self.forget_typed();
+        self.owed.set(false);
         if self.going.take() {
             self.adopt(untrack(|| (self.source)()));
         }

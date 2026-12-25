@@ -5,7 +5,7 @@
 use std::cell::RefCell;
 use std::time::Duration;
 
-use aluminium_core::inspect::{BackendTestDriver, NativeAction};
+use aluminium_core::inspect::{BackendTestDriver, NativeAction, WindowCapture};
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::{ColorUpdate, Date};
 use aluminium_core::{
@@ -95,6 +95,14 @@ pub const TESTS: &[(&str, fn())] = &[
     (
         "pickers::an_alert_blocks_the_pickers_and_the_panel",
         an_alert_blocks_the_pickers_and_the_panel,
+    ),
+    (
+        "pickers::fields_line_up_with_text_fields",
+        fields_line_up_with_text_fields,
+    ),
+    (
+        "pickers::clicks_that_change_the_value_are_reported",
+        clicks_that_change_the_value_are_reported,
     ),
     (
         "pickers::the_pickers_follow_the_appearance",
@@ -1103,4 +1111,121 @@ fn the_pickers_follow_the_appearance() {
     }
     names.dedup();
     assert_eq!(names.len(), 4, "{names:?}");
+}
+
+/// The first and last column of row `y` that `shot` draws anything in, in
+/// points from the window's left.
+fn drawn_from_to(shot: &WindowCapture, scale: f64, y: f64) -> (f64, f64) {
+    let row = (y * scale) as usize * shot.width as usize;
+    let pixel = |x: usize| &shot.rgba[(row + x) * 4..][..3];
+    let drawn = |x: &usize| {
+        pixel(*x)
+            .iter()
+            .zip(pixel(0))
+            .any(|(a, b)| a.abs_diff(*b) > 3)
+    };
+    let columns = 0..shot.width as usize;
+    let first = columns.clone().find(drawn).expect("something drawn");
+    let last = columns.rev().find(drawn).expect("something drawn");
+    (first as f64 / scale, (last + 1) as f64 / scale)
+}
+
+/// Both edges of a native date field are drawn where a native text field's
+/// are. AppKit draws the stepper 4pt outside the frame of a subclass that
+/// overrides a mouse method.
+fn fields_line_up_with_text_fields() {
+    let mut driver = app(|| {
+        let at = signal("2024-10-17T09:30".parse::<DateTime>().unwrap());
+        let time = signal(at.get_untracked().time);
+        Column::new()
+            .padding(20.0)
+            .gap(8.0)
+            .child(TextInput::new())
+            .child(DatePicker::new(signal(day("2024-10-16"))))
+            .child(TimePicker::new(time))
+            .child(DateTimePicker::new(at))
+            .into()
+    });
+    for name in ["NSAppearanceNameAqua", "NSAppearanceNameDarkAqua"] {
+        let window = driver.window(WINDOW).unwrap();
+        force_appearance(&window, name);
+        driver.run_for(SETTLE);
+        let shot = driver.capture_window(WINDOW).unwrap();
+        let scale = f64::from(shot.width) / window.contentView().unwrap().bounds().size.width;
+        let edges = |id: WidgetId| {
+            let frame = driver.snapshot(id).unwrap().frame;
+            // Clear of the text and of the stepper's arrows.
+            let y = f64::from(frame.y + frame.height) - 5.0;
+            (frame, drawn_from_to(&shot, scale, y))
+        };
+        // How far outside its frame a widget is drawn, left and right.
+        let outside = |id: WidgetId| {
+            let (frame, (left, right)) = edges(id);
+            let (x, width) = (f64::from(frame.x), f64::from(frame.width));
+            (x - left, right - x - width)
+        };
+        let text = outside(only(&driver, WidgetKind::TextInput));
+        let pickers = of_kind(&driver, WidgetKind::DatePicker);
+        assert_eq!(pickers.len(), 3);
+        for id in pickers {
+            let drawn = outside(id);
+            assert_eq!(drawn.0, text.0, "{name}: the left edge of {id}");
+            // A text field's border is just outside its frame, a stepper's
+            // just inside.
+            assert!(
+                (text.1 - 1.0..=text.1).contains(&drawn.1),
+                "{name}: {id} is drawn {}pt outside on the right, a text field {}pt",
+                drawn.1,
+                text.1
+            );
+        }
+    }
+}
+
+/// Whatever a click changes is reported, also where it only ends the typing
+/// of a part.
+fn clicks_that_change_the_value_are_reported() {
+    for style in [DatePickerStyle::Field, DatePickerStyle::Calendar] {
+        let mut driver = app(move || {
+            Column::new()
+                .padding(20.0)
+                .align(Align::Start)
+                .child(
+                    DatePicker::new(signal(day("2024-10-16")))
+                        .style(style)
+                        .on_change(|d| log(d.to_string())),
+                )
+                .into()
+        });
+        let picker = date_picker(&driver);
+        let size = picker.bounds().size;
+        let mut told = "2024-10-16".to_string();
+        let mut check = |what: &str| {
+            told = take_log().pop().unwrap_or(told.clone());
+            println!("{style:?} {what}: told {told}, shows {}", text_of(&picker));
+            assert!(
+                text_of(&picker).contains(&told),
+                "{what}: {} but told {told}",
+                text_of(&picker)
+            );
+        };
+        let (mut x, step) = (4.0, 9.0);
+        while x < size.width {
+            for y in [6.0, size.height / 2.0, size.height - 6.0] {
+                click(&mut driver, &picker, x, y);
+                check(&format!("click {x},{y}"));
+                if style == DatePickerStyle::Field {
+                    let id = only(&driver, WidgetKind::DatePicker);
+                    let _ = driver.perform(
+                        id,
+                        NativeAction::Key {
+                            key: Key::Char('2'),
+                            modifiers: Modifiers::default(),
+                        },
+                    );
+                }
+            }
+            x += step;
+        }
+    }
 }

@@ -22,8 +22,8 @@ use crate::protocol::{
     WindowId, WindowInsets,
 };
 use crate::reactive::batch;
-use crate::view::Handlers;
 use crate::view::{chrome, presentation};
+use crate::view::{Handlers, PickerChanged};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -370,15 +370,23 @@ impl UiCore {
             }
             // A picker the core built has a handler, as a drawn control has;
             // any other is its owner's.
-            Event::DateChanged { id, value } if self.handles(id, |h| h.on_date.is_some()) => {
-                self.call(id, |h| h.on_date.clone(), |f| f(value))
+            Event::DateChanged { id, value } if self.handles(id, |h| h.picker.is_some()) => {
+                let date = |h: &Handlers| match &h.picker.as_ref()?.changed {
+                    PickerChanged::Date(f) => Some(f.clone()),
+                    PickerChanged::Color(_) => None,
+                };
+                self.call(id, date, |f| f(value))
             }
             Event::ColorChanged {
                 id,
                 color,
                 committed,
-            } if self.handles(id, |h| h.on_color.is_some()) => {
-                self.call(id, |h| h.on_color.clone(), |f| f(color, committed))
+            } if self.handles(id, |h| h.picker.is_some()) => {
+                let changed = |h: &Handlers| match &h.picker.as_ref()?.changed {
+                    PickerChanged::Color(f) => Some(f.clone()),
+                    PickerChanged::Date(_) => None,
+                };
+                self.call(id, changed, |f| f(color, committed))
             }
             // Wave 6's widget events (protocol version 16) go to the
             // component that owns the widget ([`WidgetOwner`]); with none,

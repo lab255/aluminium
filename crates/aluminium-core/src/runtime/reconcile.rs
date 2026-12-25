@@ -574,10 +574,11 @@ fn patch_element(
                 .tree
                 .key(key)
                 .is_ok_and(|k| inner.tree.nodes[k].text_from_build);
-            let model_changed = inner
+            let edited = inner
                 .tree
-                .key(key)
-                .is_ok_and(|k| inner.tree.nodes[k].model != el.interaction.model);
+                .widget(key)
+                .and_then(|id| inner.handlers.get(&id));
+            let model_changed = edited.and_then(|h| h.picker_model()) != el.handlers.picker_model();
             missing
                 || panes_changed
                 || model_changed

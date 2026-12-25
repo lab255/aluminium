@@ -433,8 +433,7 @@ fn clone_control(el: &Element) -> Element {
         on_adjust: h.on_adjust.clone(),
         on_message: h.on_message.clone(),
         on_load_failed: h.on_load_failed.clone(),
-        on_date: h.on_date.clone(),
-        on_color: h.on_color.clone(),
+        picker: h.picker.clone(),
         polish_tag: h.polish_tag,
     };
     let i = &el.interaction;
@@ -448,7 +447,6 @@ fn clone_control(el: &Element) -> Element {
         restyle: i.restyle.clone(),
         shown_width: i.shown_width,
         client: i.client,
-        model: i.model,
     };
     copy
 }
