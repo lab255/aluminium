@@ -1707,6 +1707,47 @@ fn an_open_flyout_follows_the_windows_height() {
     assert_eq!(t.ui.absolute_frame(flyout_scroll(&t)), whole);
 }
 
+/// A window made smaller until there is no room where the flyout opened:
+/// it goes to the other side of its well, or over it, and stays inside.
+#[test]
+fn an_open_flyout_stays_in_a_window_that_shrinks() {
+    // (where the well is, the window it opens in, the window made smaller)
+    for (at, opened, shrunk) in [
+        ((20.0, 270.0), (500.0, 640.0), (500.0, 320.0)),
+        ((20.0, 200.0), (640.0, 420.0), (300.0, 420.0)),
+        ((400.0, 200.0), (640.0, 420.0), (460.0, 420.0)),
+        ((20.0, 270.0), (500.0, 640.0), (280.0, 320.0)),
+    ] {
+        let mut t = T::new(move || {
+            let place = crate::Row::new().child(Column::new().width(at.0));
+            Column::new()
+                .align(crate::style::Align::Start)
+                .child(Column::new().height(at.1))
+                .child(place.child(ColorPicker::new(signal(BLUE)).test_id("c")))
+                .into()
+        });
+        t.ui.resize(t.window, opened.0, opened.1);
+        t.settle();
+        t.click("c");
+        let whole = t.ui.absolute_frame(flyout_scroll(&t));
+        t.ui.resize(t.window, shrunk.0, shrunk.1);
+        t.settle();
+        assert!(t.is_open());
+        let f = t.ui.absolute_frame(flyout_scroll(&t));
+        assert!(
+            f.x >= 8.0
+                && f.y >= 8.0
+                && f.x + f.width <= shrunk.0 - 8.0
+                && f.y + f.height <= shrunk.1 - 8.0,
+            "{at:?} {shrunk:?}: {f:?}"
+        );
+        assert!(f.height > 100.0 && f.width > 200.0, "{at:?}: {f:?}");
+        t.ui.resize(t.window, opened.0, opened.1);
+        t.settle();
+        assert_eq!(t.ui.absolute_frame(flyout_scroll(&t)), whole, "{at:?}");
+    }
+}
+
 /// In a narrow place the panel and the swatches are as wide as there is
 /// room for, with everything in them.
 #[test]

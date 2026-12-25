@@ -40,6 +40,7 @@ pub(super) fn popover(
     })
     .anchor(anchor)
     .edge(edge)
+    .content_width(size.0)
 }
 
 fn scrolling(

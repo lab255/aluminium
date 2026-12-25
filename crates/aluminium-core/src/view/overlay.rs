@@ -289,7 +289,7 @@ impl PopoverFit {
             if !mounted.replace(true) {
                 return self.height;
             }
-            let at = anchor_geometry_on(&self.anchor, self.window?, self.edge)?;
+            let at = anchor_geometry(&self.anchor, self.window?, self.edge)?;
             Some(content_height(&at, size?))
         }
     }
@@ -351,9 +351,9 @@ fn anchored_on(anchor: Rect, size: Size, edge: Edge) -> Anchored {
     }
 }
 
-/// Recomputes an anchored overlay's region, on the edge it opened on, from
-/// the layout as of now; paired with the window's size signal, whose
-/// changes re-run it.
+/// Recomputes an anchored overlay's region from the layout as of now, on
+/// the edge it opened on, or the opposite one while that has no room;
+/// paired with the window's size signal, whose changes re-run it.
 type Regeometry = (crate::Signal<Size>, Rc<dyn Fn() -> Option<Anchored>>);
 
 /// `panel` placed in its region: after a spacer of `lead` along the free
@@ -404,13 +404,14 @@ fn place_anchored(panel: View, at: &Anchored, regeometry: Option<Regeometry>) ->
     } else {
         Column::new().child(spacer).child(panel_box)
     };
-    let mut style = absolute(at.insets);
-    match at.edge {
+    let against_anchor = |style: &mut Style, edge: Edge| match edge {
         Edge::Top => style.justify_content = Some(Justify::End),
         Edge::Bottom => style.justify_content = Some(Justify::Start),
         Edge::Leading => style.align_items = Some(Align::End),
         Edge::Trailing => style.align_items = Some(Align::Start),
-    }
+    };
+    let mut style = absolute(at.insets);
+    against_anchor(&mut style, at.edge);
     region.el_mut().style = style;
     if let Some((size, regeometry)) = regeometry {
         let mounted = Cell::new(false);
@@ -421,6 +422,7 @@ fn place_anchored(panel: View, at: &Anchored, regeometry: Option<Regeometry>) ->
             }
             if let Some(at) = regeometry() {
                 s.absolute = Some(at.insets);
+                against_anchor(s, at.edge);
             }
         }));
     }
@@ -428,12 +430,15 @@ fn place_anchored(panel: View, at: &Anchored, regeometry: Option<Regeometry>) ->
 }
 
 /// `content` placed in the window for `placement`. An anchored overlay
-/// follows its anchor when `size` (the window's size signal) changes.
+/// follows its anchor when `size` (the window's size signal) changes. One
+/// known to be `wide` covers its anchor sooner than run past the window's
+/// side.
 fn place(
     content: View,
     placement: &OverlayPlacement,
     window: WindowId,
     size: Option<crate::Signal<Size>>,
+    wide: f32,
 ) -> View {
     let mut style = fill();
     match placement {
@@ -456,10 +461,20 @@ fn place(
             if let Some(at) = anchor_geometry(anchor, window, *edge) {
                 let regeometry = size.map(|size| -> Regeometry {
                     let (anchor, edge) = (anchor.clone(), at.edge);
-                    (
-                        size,
-                        Rc::new(move || anchor_geometry_on(&anchor, window, edge)),
-                    )
+                    let now = move || {
+                        let (rect, size) = anchor_rect(&anchor, window)?;
+                        let mut at = anchored(rect, size, edge);
+                        // The region's side at the anchor: left or right.
+                        let side = match at.edge {
+                            Edge::Trailing => 0,
+                            Edge::Leading => 2,
+                            _ => return Some(at),
+                        };
+                        let most = (size.width - EDGE_MARGIN - wide).max(EDGE_MARGIN);
+                        at.insets[side] = at.insets[side].map(|inset| inset.min(most));
+                        Some(at)
+                    };
+                    (size, Rc::new(now))
                 });
                 return place_anchored(content, &at, regeometry);
             }
@@ -476,11 +491,6 @@ fn place(
 
 fn anchor_geometry(anchor: &FocusHandle, window: WindowId, edge: Edge) -> Option<Anchored> {
     anchor_rect(anchor, window).map(|(rect, size)| anchored(rect, size, edge))
-}
-
-/// [`anchor_geometry`] on `edge`, without flipping.
-fn anchor_geometry_on(anchor: &FocusHandle, window: WindowId, edge: Edge) -> Option<Anchored> {
-    anchor_rect(anchor, window).map(|(rect, size)| anchored_on(rect, size, edge))
 }
 
 /// The anchor's box and the window's size, laid out as of now.
@@ -521,7 +531,8 @@ pub fn show_overlay(
     let window = current_window()
         .expect("show_overlay() must be called while building a window or handling its events");
     let size = window_size_signal(window);
-    let body: Rc<dyn Fn() -> View> = Rc::new(move || place(content(), &placement, window, size));
+    let body: Rc<dyn Fn() -> View> =
+        Rc::new(move || place(content(), &placement, window, size, 0.0));
     let mount = mount_overlay(fill(), body).expect("the window has an overlay layer");
     OverlayHandle {
         mount,
@@ -575,7 +586,7 @@ pub fn show_modal_overlay(
         Column::new()
             .grow()
             .child(scrim)
-            .child(place(dialog.into(), &placement, window, size))
+            .child(place(dialog.into(), &placement, window, size, 0.0))
             .into()
     });
     let mount = mount_overlay(fill(), body).expect("the window has an overlay layer");
@@ -613,6 +624,7 @@ pub struct Popover {
     on_escape: Option<Rc<dyn Fn()>>,
     focus_on_close: FocusOnClose,
     size: (f32, f32),
+    wide: f32,
 }
 
 /// The size of a status item's popover unless [`Popover::size`] says.
@@ -629,6 +641,7 @@ impl Popover {
             on_escape: None,
             focus_on_close: FocusOnClose::default(),
             size: STATUS_POPOVER_SIZE,
+            wide: 0.0,
         }
     }
 
@@ -665,6 +678,13 @@ impl Popover {
     /// in a window sizes itself to its content and ignores this.
     pub fn size(mut self, width: f32, height: f32) -> Self {
         self.size = (width, height);
+        self
+    }
+
+    /// Its content is `width` wide: beside its anchor, it stays inside a
+    /// window that gets narrower while it is open.
+    pub(crate) fn content_width(mut self, width: f32) -> Self {
+        self.wide = width + 2.0 * POPOVER_PADDING;
         self
     }
 
@@ -716,6 +736,7 @@ impl Popover {
             on_escape,
             focus_on_close,
             size: window_size,
+            wide,
         } = self;
         let anchor_focus = anchor.clone();
         let Some(window) = current_window() else {
@@ -827,7 +848,7 @@ impl Popover {
                 layer = layer.child(surface);
             }
             layer
-                .child(place(panel.into(), &placement, window, size))
+                .child(place(panel.into(), &placement, window, size, wide))
                 .into()
         });
         let mount = mount_overlay(fill(), body).expect("the window has an overlay layer");
