@@ -494,6 +494,45 @@ fn return_and_escape_activate_default_and_cancel_buttons() {
     assert_eq!(*log.borrow(), vec!["ok", "cancel", "save"]);
 }
 
+/// Return with Control or Command in a focused text area is a shortcut
+/// first, on a drawn button (a surface) too; with nothing to press it stays
+/// the text area's, as Return, Shift-Return and Option-Return always do.
+#[test]
+fn a_text_area_leaves_control_return_to_an_enabled_visible_shortcut() {
+    let (enabled, hidden, sent) = (signal(true), signal(false), signal(0));
+    let mut ui = app(move || {
+        Column::new()
+            .child(TextArea::new())
+            .child(
+                Button::new("Send")
+                    .control_style(ControlStyle::Themed)
+                    .shortcut(Shortcut::new(Key::Enter, Modifiers::PRIMARY))
+                    .enabled(enabled)
+                    .hidden(hidden)
+                    .test_id("send")
+                    .on_click(move || sent.update(|n| *n += 1)),
+            )
+            .into()
+    });
+    let w = WindowId(1);
+    let send = ui.find_by_test_id("send").unwrap();
+    assert_eq!(ui.widget(send).kind, WidgetKind::Surface);
+    ui.focus(ui.only(WidgetKind::TextArea));
+    for own in [Modifiers::NONE, Modifiers::SHIFT, Modifiers::ALT] {
+        assert_eq!(ui.press_key(w, Key::Enter, own), None, "{own:?}");
+    }
+    let press = |ui: &mut HeadlessUi| ui.press_key(w, Key::Enter, Modifiers::PRIMARY);
+    assert_eq!(press(&mut ui), Some(send));
+    enabled.set(false);
+    ui.flush();
+    assert_eq!(press(&mut ui), None, "disabled");
+    enabled.set(true);
+    hidden.set(true);
+    ui.flush();
+    assert_eq!(press(&mut ui), None, "hidden");
+    assert_eq!(sent.get(), 1);
+}
+
 fn send_form(log: &Rc<RefCell<Vec<&'static str>>>) -> impl Fn() -> View + 'static {
     let log = log.clone();
     move || {

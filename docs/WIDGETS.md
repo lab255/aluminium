@@ -208,7 +208,8 @@ App::new()
   in them.
 * A shortcut works while the window has focus, unless a focused text field
   uses the key itself (Cmd/Ctrl-A, C, V, X, Z) or a button has the same key
-  equivalent.
+  equivalent. Return in a text area is a newline, but Cmd/Ctrl-Return is
+  free for a shortcut.
 
 Any widget can have a context menu, built when the user asks for it
 (secondary click, Control-click, the Menu key):

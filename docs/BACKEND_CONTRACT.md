@@ -563,7 +563,10 @@ consumes it ends dispatch. "Plain" means no modifiers.
        without Shift), plus Y off Apple platforms;
      * on Apple platforms, the Control text bindings A, B, D, E, F, H, K, N,
        O, P, T, V and Y.
-   * A text area consumes Return (any modifiers): it inserts a newline.
+   * A text area consumes Return, plain or with Shift or Alt: it inserts a
+     newline. Return with Control or Command goes on to the key equivalents
+     and menu shortcuts of step 3 (Ctrl+Enter sends a comment), and is the
+     text area's as before when none of them takes it.
    * A text input or secure input reports plain Return as `Submitted`. The
      key then **continues** to step 3, so Return in a form field submits it
      and activates the default button, in that order.

@@ -101,6 +101,14 @@ pub const CASES: &[Case] = &[
         key_equivalents_click_their_buttons,
     ),
     (
+        "a_surface_shortcut_is_pressed_from_a_focused_text_area",
+        a_surface_shortcut_is_pressed_from_a_focused_text_area,
+    ),
+    (
+        "a_surface_shortcut_is_its_own_windows",
+        a_surface_shortcut_is_its_own_windows,
+    ),
+    (
         "a_text_input_keeps_its_editing_keys",
         a_text_input_keeps_its_editing_keys,
     ),
@@ -867,6 +875,94 @@ fn key_equivalents_click_their_buttons() {
         Modifiers::CONTROL | Modifiers::SHIFT,
     );
     assert_eq!(clicks(&driver), [save]);
+}
+
+/// A drawn button (a surface) with Ctrl-Return.
+fn send_button(hits: &Hits, hit: &'static str) -> Button {
+    let hits = hits.clone();
+    Button::new("Send")
+        .control_style(ControlStyle::Themed)
+        .shortcut(Shortcut::new(Key::Enter, Modifiers::CONTROL))
+        .on_click(move || hits.borrow_mut().push(hit))
+}
+
+/// `Capabilities::surface_key_equivalents`, with real keys: Ctrl-Return in
+/// a focused text area clicks the drawn button once and types nothing.
+/// Return and Shift-Return stay the text area's newline, and so does
+/// Ctrl-Return while the button is disabled or hidden.
+fn a_surface_shortcut_is_pressed_from_a_focused_text_area() {
+    let hits = Hits::default();
+    let h = hits.clone();
+    let mut driver = boot(
+        App::new().window(
+            Window::new("Note", move || {
+                let stage = signal(0);
+                Column::new()
+                    .padding(12.0)
+                    .gap(6.0)
+                    .child(TextArea::new().height(120.0))
+                    .child(
+                        send_button(&h, "send")
+                            .enabled(move || stage.get() != 1)
+                            .hidden(move || stage.get() == 2),
+                    )
+                    .child(Button::new("Next").on_click(move || stage.update(|s| *s += 1)))
+                    .into()
+            })
+            .size(360.0, 300.0),
+        ),
+    );
+    let area = all_of(&driver, WidgetKind::TextArea)[0];
+    assert_eq!(all_of(&driver, WidgetKind::Surface).len(), 1, "drawn");
+    let focus = |driver: &mut GtkTestDriver| {
+        driver.perform(area, NativeAction::Focus);
+        driver.pump(SETTLE);
+        assert_eq!(driver.focused(), Some(area));
+    };
+    focus(&mut driver);
+    press(&mut driver, Key::Character('h'), Modifiers::NONE);
+    press(&mut driver, Key::Character('i'), Modifiers::NONE);
+    press(&mut driver, Key::Enter, Modifiers::CONTROL);
+    assert_eq!(*hits.borrow(), ["send"]);
+    assert_eq!(text_of(&driver, area), "hi", "the shortcut is not typed");
+    press(&mut driver, Key::Enter, Modifiers::NONE);
+    press(&mut driver, Key::Enter, Modifiers::SHIFT);
+    assert_eq!(text_of(&driver, area), "hi\n\n");
+    let next = find_text(&driver, "Next");
+    for (state, text) in [("disabled", "hi\n\n\n"), ("hidden", "hi\n\n\n\n")] {
+        driver.perform(next, NativeAction::Click);
+        focus(&mut driver);
+        press(&mut driver, Key::Enter, Modifiers::CONTROL);
+        assert_eq!(text_of(&driver, area), text, "{state}: the text area's");
+    }
+    assert_eq!(*hits.borrow(), ["send"], "clicked once in all");
+}
+
+/// Two windows with the same shortcut: a press clicks only the button of
+/// the window it is pressed in.
+fn a_surface_shortcut_is_its_own_windows() {
+    let hits = Hits::default();
+    let (one, two) = (hits.clone(), hits.clone());
+    let window = |title, hits: Hits, hit| {
+        Window::new(title, move || {
+            Column::new()
+                .padding(12.0)
+                .child(send_button(&hits, hit))
+                .into()
+        })
+    };
+    // Without a window manager both sit at the origin: the centre of the
+    // large one is clear of the small one over it.
+    let mut driver = boot(
+        App::new()
+            .window(window("One", one, "one").size(640.0, 480.0))
+            .window(window("Two", two, "two").size(200.0, 120.0)),
+    );
+    for (id, all) in [(WindowId(2), &["two"][..]), (MAIN, &["two", "one"][..])] {
+        driver.key_press(id, Key::Enter, Modifiers::CONTROL);
+        driver.pump(SETTLE);
+        assert_eq!(*hits.borrow(), all);
+    }
 }
 
 /// A focused text input consumes typing and editing shortcuts, so a key

@@ -443,10 +443,11 @@ fn capabilities() -> Capabilities {
     // uses the same attributes (see `font`).
     caps.font_weights = true;
     caps.line_height = true;
-    // WS-1D2: see `keys` (modal surfaces, surface button roles) and
-    // `announce`.
+    // WS-1D2: see `keys` (modal surfaces, surface button roles and key
+    // equivalents) and `announce`.
     caps.modal_surfaces = true;
     caps.surface_button_roles = true;
+    caps.surface_key_equivalents = true;
     caps.announcements = true;
     // `Prop::Borderless`: flat entries, frameless text areas (`props`).
     caps.borderless_text = true;

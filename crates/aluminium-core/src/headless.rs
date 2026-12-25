@@ -2193,7 +2193,9 @@ impl HeadlessUi {
                 return None;
             }
             match kind {
-                WidgetKind::TextArea if key == Key::Enter => return None,
+                WidgetKind::TextArea if key == Key::Enter && !modifiers.has_control_or_meta() => {
+                    return None
+                }
                 WidgetKind::TextInput | WidgetKind::SecureInput if key == Key::Enter && plain => {
                     self.event(Event::Submitted { id });
                     // One key, one owner: a submit handler that showed or
