@@ -816,8 +816,13 @@ fn set_prop(
                 state,
                 core: Rc::downgrade(rc),
             };
-            rows(&composite, write);
-            return Ok(());
+            return match rows(&composite, write) {
+                true => Ok(()),
+                false => Err(OpError::BadPropValue {
+                    id,
+                    name: name.to_string(),
+                }),
+            };
         }
     }
     if spec.stream {

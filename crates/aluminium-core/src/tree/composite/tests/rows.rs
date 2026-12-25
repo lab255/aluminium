@@ -700,8 +700,10 @@ fn a_factory_of_a_list_never_shown_is_retired() {
         assert_eq!(retired(&mut ui), [73], "{kind}: spliced out");
         apply(&mut ui, &[edit(&[at(0), ("set", rows(&[76]))])]);
         assert_eq!(retired(&mut ui), [74], "{kind}: replaced");
-        // An edit that is skipped names it for nothing.
-        apply(&mut ui, &[edit(&[at(9), ("insert", rows(&[77]))])]);
+        // One that is refused names it for nothing: it stays the client's.
+        let refused = edit(&[at(9), ("insert", rows(&[77]))]);
+        assert!(ui.core().apply_ops(&[refused]).is_err(), "{kind}");
+        assert_eq!(retired(&mut ui), [], "{kind}: refused");
         // Written and overwritten in one batch.
         let twice = [
             edit(&[at(2), ("insert", rows(&[78]))]),
@@ -1250,4 +1252,59 @@ fn a_long_list_warns_unless_the_client_says_how_to_build_it() {
     assert_eq!(take_rows_warnings(), Vec::<String>::new());
     let _silent = client(&[create(1, "List"), items("List", &titles), open(1)]);
     assert_eq!(take_rows_warnings().len(), 1);
+}
+
+/// A write with an edit that names rows that are not there is refused
+/// whole, the edits before it too.
+#[test]
+fn an_edit_out_of_range_refuses_its_write() {
+    each(|kind, build_rows| {
+        let int = |name: &'static str, n: i64| (name, Value::Int(n));
+        let one = |title: &str| Value::List(vec![row(kind, title)]);
+        let order = |o: &[i64]| {
+            (
+                "order",
+                Value::List(o.iter().map(|i| Value::Int(*i)).collect()),
+            )
+        };
+        let bad = [
+            vec![int("at", 5), ("insert", one("new"))],
+            vec![int("at", 3), int("remove", 2)],
+            vec![int("at", 4), ("set", one("new"))],
+            vec![int("from", 3), int("count", 2), int("to", 0)],
+            vec![int("from", 0), int("count", 2), int("to", 3)],
+            vec![order(&[0, 1])],
+            vec![order(&[0, 1, 2, 2])],
+            vec![order(&[0, 1, 2, 4])],
+        ];
+        for fields in bad {
+            let mut ui = rows_of(kind, build_rows, &ROWS);
+            let first = record(&[int("at", 0), int("remove", 1)]);
+            // `first` leaves three rows: what is out of range among four is
+            // among three as well.
+            for write in [vec![record(&fields)], vec![first, record(&fields)]] {
+                let refused = ui.core().apply_ops(&[prop(1, "rows", Value::List(write))]);
+                assert_eq!(
+                    refused,
+                    Err(Error::BadPropValue {
+                        id: NodeId(1),
+                        name: "rows".into()
+                    }),
+                    "{kind}, {fields:?}"
+                );
+                ui.flush();
+                assert_eq!(on_screen(&ui, &ROWS), "ada bea cyd dan", "{kind}");
+                assert!(!ui.has_text("new"), "{kind}");
+            }
+        }
+        // Each edit is for the rows as the one before it left them.
+        let mut ui = rows_of(kind, build_rows, &ROWS);
+        let grown = [
+            record(&[int("at", 4), ("insert", one("eve"))]),
+            record(&[int("at", 4), int("remove", 1)]),
+            record(&[int("at", 0), int("remove", 1)]),
+        ];
+        apply(&mut ui, &[prop(1, "rows", Value::List(grown.to_vec()))]);
+        assert_eq!(on_screen(&ui, &ROWS), "bea cyd dan", "{kind}");
+    });
 }

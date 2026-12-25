@@ -392,12 +392,13 @@ impl Composite {
     }
 
     /// Carry a write to `items` or `rows` out on the kind's row store,
-    /// making each new row with `make(composite, index, record)`.
+    /// making each new row with `make(composite, index, record)`. `false`
+    /// refuses the write: an edit in it names rows that are not there.
     pub(crate) fn write_rows<T: Clone + 'static>(
         &self,
         write: RowsWrite,
         make: fn(&Composite, usize, &Record) -> T,
-    ) {
+    ) -> bool {
         let store = self.row_store::<T>();
         let make = |i: usize, record: &Record| make(self, i, record);
         match write {
@@ -405,6 +406,7 @@ impl Composite {
                 let records = Record::list(items).unwrap_or_default();
                 let rows = records.iter().enumerate().map(|(i, r)| make(i, r));
                 store.set_all(rows.collect());
+                true
             }
             RowsWrite::Edits(edits) => {
                 crate::components::content::table::apply_row_edits(&store, edits, &make)

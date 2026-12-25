@@ -3411,72 +3411,107 @@ fn records_in(edit: &Record, name: &str) -> Vec<Record> {
     }
 }
 
+/// One edit of a `rows` write, checked against the rows it is for.
+enum Edit {
+    Order(Vec<usize>),
+    Move {
+        from: usize,
+        count: usize,
+        to: usize,
+    },
+    Set {
+        at: usize,
+        rows: Vec<Record>,
+    },
+    Splice {
+        at: usize,
+        remove: usize,
+        insert: Vec<Record>,
+    },
+}
+
+impl Edit {
+    /// `edit` for `len` rows, or `None` where it names rows that are not
+    /// there. `len` is then the number of rows after it.
+    fn read(edit: &Record, len: &mut usize) -> Option<Edit> {
+        let n = |name: &str| edit.count(name).map(|v| v as usize);
+        let fits = |at: usize, count: usize| at.checked_add(count).is_some_and(|end| end <= *len);
+        if let Some(Value::List(order)) = edit.get("order") {
+            // Every row, once.
+            let mut seen = vec![false; *len];
+            let mut old = Vec::with_capacity(*len);
+            for i in order {
+                let Value::Int(i) = i else { return None };
+                let i = usize::try_from(*i).ok()?;
+                if std::mem::replace(seen.get_mut(i)?, true) {
+                    return None;
+                }
+                old.push(i);
+            }
+            return (old.len() == *len).then_some(Edit::Order(old));
+        }
+        if let (Some(from), Some(count), Some(to)) = (n("from"), n("count"), n("to")) {
+            let there = fits(from, count) && fits(to, count);
+            return there.then_some(Edit::Move { from, count, to });
+        }
+        if edit.get("set").is_some() {
+            let at = n("at").unwrap_or(0);
+            let rows = records_in(edit, "set");
+            return fits(at, rows.len()).then_some(Edit::Set { at, rows });
+        }
+        let at = n("at").unwrap_or(*len);
+        let remove = n("remove").unwrap_or(0);
+        if !fits(at, remove) {
+            return None;
+        }
+        let insert = records_in(edit, "insert");
+        *len = *len - remove + insert.len();
+        Some(Edit::Splice { at, remove, insert })
+    }
+}
+
 /// Apply one write to `rows` to `store`, making each new row with
-/// `make(index, record)`. An edit out of range is skipped whole; the
-/// writes before and after it still apply.
+/// `make(index, record)`. A write with an edit out of range is refused
+/// whole (`false`): no row of it is made, so what its rows name stays the
+/// client's.
 pub(crate) fn apply_row_edits<T: Clone + 'static>(
     store: &RowStore<T>,
     write: Value,
     make: &dyn Fn(usize, &Record) -> T,
-) {
+) -> bool {
     let Value::List(edits) = write else {
-        return;
+        return false;
+    };
+    let mut len = store.len();
+    let read = |edit| match edit {
+        Value::Record(fields) => Edit::read(&Record(fields), &mut len),
+        _ => None,
+    };
+    let Some(edits) = edits.into_iter().map(read).collect::<Option<Vec<_>>>() else {
+        return false;
+    };
+    let made = |at: usize, rows: &[Record]| -> Vec<T> {
+        let rows = rows.iter().enumerate();
+        rows.map(|(i, r)| make(at + i, r)).collect()
     };
     for edit in edits {
-        let Value::Record(fields) = edit else {
-            continue;
-        };
-        let edit = Record(fields);
-        let len = store.len();
-        let n = |name: &str| edit.count(name).map(|v| v as usize);
-        if let Some(Value::List(order)) = edit.get("order") {
-            let order: Option<Vec<usize>> = order
-                .iter()
-                .map(|v| match v {
-                    Value::Int(i) => usize::try_from(*i).ok().filter(|i| *i < len),
-                    _ => None,
-                })
-                .collect();
-            // A permutation of every row, or nothing.
-            let Some(order) = order.filter(|o| {
-                let mut seen = vec![false; len];
-                o.len() == len && o.iter().all(|&i| !std::mem::replace(&mut seen[i], true))
-            }) else {
-                continue;
-            };
-            let rows = store.with(|rows| order.iter().map(|&i| rows[i].clone()).collect());
-            store.set_all(rows);
-        } else if let (Some(from), Some(count), Some(to)) = (n("from"), n("count"), n("to")) {
-            if from + count <= len && to + count <= len {
-                store.move_row(from, count, to);
+        match edit {
+            Edit::Order(order) => {
+                let rows = store.with(|rows| order.iter().map(|&i| rows[i].clone()).collect());
+                store.set_all(rows);
             }
-        } else if edit.get("set").is_some() {
-            let at = n("at").unwrap_or(0);
-            let rows = records_in(&edit, "set");
-            if at + rows.len() <= len {
-                let made: Vec<T> = rows
-                    .iter()
-                    .enumerate()
-                    .map(|(i, r)| make(at + i, r))
-                    .collect();
-                for (i, row) in made.into_iter().enumerate() {
+            Edit::Move { from, count, to } => store.move_row(from, count, to),
+            Edit::Set { at, rows } => {
+                for (i, row) in made(at, &rows).into_iter().enumerate() {
                     store.update(at + i, |t| *t = row);
                 }
             }
-        } else {
-            let at = n("at").unwrap_or(len);
-            let remove = n("remove").unwrap_or(0);
-            if at + remove <= len {
-                let rows = records_in(&edit, "insert");
-                let made: Vec<T> = rows
-                    .iter()
-                    .enumerate()
-                    .map(|(i, r)| make(at + i, r))
-                    .collect();
-                store.splice(at..at + remove, made);
+            Edit::Splice { at, remove, insert } => {
+                store.splice(at..at + remove, made(at, &insert));
             }
         }
     }
+    true
 }
 
 /// A single selection kept in step with a list of selected keys (the

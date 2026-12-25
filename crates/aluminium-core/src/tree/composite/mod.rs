@@ -617,7 +617,7 @@ pub struct CompositeSpec {
     pub context_menu: bool,
     /// Carries out the client's writes to its rows, for a kind that has
     /// them (see [`CompositeSpec::rows`]).
-    pub rows: Option<fn(&Composite, build::RowsWrite)>,
+    pub rows: Option<fn(&Composite, build::RowsWrite) -> bool>,
     /// Builds the composite's view from its props and slots. Runs inside
     /// the composite's theme, like a Rust component function.
     pub build: fn(&Composite) -> View,
@@ -699,7 +699,7 @@ impl CompositeSpec {
     /// A kind with rows, which the client writes with one prop and edits
     /// with another ([`PropSpec::stream_editing`]): `write` carries both
     /// out, also before the node is shown.
-    pub const fn rows(mut self, write: fn(&Composite, build::RowsWrite)) -> Self {
+    pub const fn rows(mut self, write: fn(&Composite, build::RowsWrite) -> bool) -> Self {
         self.rows = Some(write);
         self
     }
