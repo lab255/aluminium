@@ -116,7 +116,7 @@ impl std::fmt::Display for ContextError {
 impl std::error::Error for ContextError {}
 
 /// The current window and the core it belongs to.
-fn current_window_in_core() -> Result<(WindowId, Rc<RefCell<CoreInner>>), ContextError> {
+pub(super) fn current_window_in_core() -> Result<(WindowId, Rc<RefCell<CoreInner>>), ContextError> {
     let window = CURRENT_WINDOW_ID
         .with(|slot| *slot.borrow())
         .ok_or(ContextError::NoWindow)?;

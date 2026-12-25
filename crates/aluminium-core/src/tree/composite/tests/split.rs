@@ -1,0 +1,235 @@
+//! The `NavigationSplit` kind's Show Sidebar item in a window's toolbar, as
+//! an ops client sets that.
+
+use super::*;
+use crate::protocol::ToolbarItemKind;
+use crate::tree::{ToolbarItemRoleSpec, ToolbarItemSpec};
+
+const SHOW: &str = "Show Sidebar";
+const NARROW: f32 = 400.0;
+const WIDE: f32 = 900.0;
+
+/// A started client: a toolbar waits for that.
+fn client(ops: &[Op]) -> HeadlessUi {
+    let mut ui = HeadlessUi::from_core(UiCore::new(App::new()), headless_capabilities());
+    let batch = ui.core().init();
+    ui.apply_mutations(batch);
+    apply(&mut ui, ops);
+    ui
+}
+
+/// The ops of window `n`: a split, and a stack around it. Its nodes are
+/// `10 * n` and up.
+fn window(n: u64) -> Vec<Op> {
+    let id = 10 * n;
+    vec![
+        create(id + 1, "Text"),
+        prop(id + 1, "text", text(&format!("sidebar {n}"))),
+        create(id + 2, "Text"),
+        prop(id + 2, "text", text(&format!("content {n}"))),
+        create(id, "NavigationSplit"),
+        slot(id, "sidebar", id + 1),
+        slot(id, "content", id + 2),
+        create(id + 3, "VStack"),
+        slot(id + 3, "children", id),
+        Op::OpenWindow {
+            window: WindowId(n as u32),
+            options: WindowOptions::new(format!("Window {n}")),
+            root: NodeId(id + 3),
+        },
+    ]
+}
+
+/// Window `n`'s toolbar: search fields with these prompts.
+fn toolbar(n: u64, prompts: &[&str]) -> Op {
+    let item = |prompt: &&str| {
+        ToolbarItemSpec::new(ToolbarItemRoleSpec::Search {
+            id: prompt.to_lowercase(),
+            placeholder: prompt.to_string(),
+            text: String::new(),
+        })
+    };
+    Op::SetToolbar {
+        window: WindowId(n as u32),
+        items: prompts.iter().map(item).collect(),
+    }
+}
+
+fn apply(ui: &mut HeadlessUi, ops: &[Op]) {
+    ui.core().apply_ops(ops).unwrap();
+    ui.flush();
+}
+
+/// What window `n`'s toolbar shows, by title or prompt.
+fn items(ui: &HeadlessUi, n: u32) -> Vec<String> {
+    let toolbar = &ui.windows[&WindowId(n)].toolbar;
+    let items = toolbar.iter().flat_map(|t| &t.items);
+    items
+        .map(|i| match &i.kind {
+            ToolbarItemKind::Search { placeholder } => placeholder.clone(),
+            _ => i.title.clone(),
+        })
+        .collect()
+}
+
+fn click(ui: &mut HeadlessUi, n: u32) {
+    let id = ui.toolbar_item(WindowId(n), SHOW).expect(SHOW).id;
+    ui.click_toolbar(WindowId(n), id).unwrap();
+    ui.flush();
+}
+
+/// The button above the content that stands in for the item.
+fn has_button(ui: &HeadlessUi) -> bool {
+    ui.widgets
+        .values()
+        .any(|w| w.a11y_label.as_deref() == Some(SHOW))
+}
+
+/// Whether window `n` shows its sidebar, in its pane or over the content.
+fn sidebar_shown(ui: &HeadlessUi, n: u32) -> bool {
+    let tree = ui.a11y_tree();
+    let of_window = tree.split("window \"").find(|w| {
+        let title = format!("Window {n}\"");
+        w.starts_with(&title)
+    });
+    of_window
+        .expect("the window")
+        .contains(&format!("\"sidebar {n}\""))
+}
+
+#[test]
+fn a_collapsed_sidebars_item_leads_the_clients_toolbar() {
+    for toolbar_first in [true, false] {
+        let set = vec![toolbar(1, &["Find"])];
+        let mut ui = client(&[]);
+        let batches = match toolbar_first {
+            true => vec![[window(1), set].concat()],
+            false => vec![window(1), set],
+        };
+        for ops in &batches {
+            apply(&mut ui, ops);
+        }
+        ui.resize(WindowId(1), WIDE, 400.0);
+        assert_eq!(items(&ui, 1), ["Find"], "toolbar first: {toolbar_first}");
+        assert!(sidebar_shown(&ui, 1));
+        for _ in 0..2 {
+            ui.resize(WindowId(1), NARROW, 400.0);
+            assert_eq!(items(&ui, 1), [SHOW, "Find"]);
+            assert!(!has_button(&ui) && !sidebar_shown(&ui, 1));
+            click(&mut ui, 1);
+            assert!(sidebar_shown(&ui, 1), "the item shows it");
+            ui.resize(WindowId(1), WIDE, 400.0);
+            assert_eq!(items(&ui, 1), ["Find"]);
+        }
+    }
+}
+
+/// Without a toolbar the button above the content shows the sidebar; a
+/// toolbar that replaces another has the item first again.
+#[test]
+fn the_item_follows_the_toolbar_that_there_is() {
+    let mut ui = client(&window(1));
+    ui.resize(WindowId(1), NARROW, 400.0);
+    assert!(has_button(&ui) && items(&ui, 1).is_empty());
+    for _ in 0..2 {
+        apply(&mut ui, &[toolbar(1, &["Find"])]);
+        assert_eq!(items(&ui, 1), [SHOW, "Find"]);
+        assert!(!has_button(&ui));
+        apply(&mut ui, &[toolbar(1, &["Filter", "Find"])]);
+        assert_eq!(items(&ui, 1), [SHOW, "Filter", "Find"]);
+        assert!(!has_button(&ui));
+        apply(&mut ui, &[toolbar(1, &[])]);
+        assert!(items(&ui, 1).is_empty(), "{:?}", items(&ui, 1));
+        assert!(has_button(&ui));
+    }
+}
+
+#[test]
+fn each_windows_item_shows_its_own_sidebar() {
+    for n in [1u32, 2] {
+        let mut ui = client(&[window(1), window(2)].concat());
+        apply(&mut ui, &[toolbar(1, &["One"]), toolbar(2, &["Two"])]);
+        for w in [1, 2] {
+            ui.resize(WindowId(w), NARROW, 400.0);
+        }
+        assert_eq!(items(&ui, 1), [SHOW, "One"]);
+        assert_eq!(items(&ui, 2), [SHOW, "Two"]);
+        click(&mut ui, n);
+        assert!(sidebar_shown(&ui, n));
+        assert!(!sidebar_shown(&ui, 3 - n), "window {n}'s item");
+        // One of them wide, or without a toolbar: the other is as it was.
+        ui.resize(WindowId(n), WIDE, 400.0);
+        assert_eq!(items(&ui, 3 - n).len(), 2);
+        apply(&mut ui, &[toolbar(n.into(), &[])]);
+        assert_eq!(items(&ui, 3 - n).len(), 2);
+    }
+}
+
+#[test]
+fn a_split_that_goes_takes_its_item_along() {
+    let mut ui = client(&window(1));
+    apply(&mut ui, &[toolbar(1, &["Find"])]);
+    ui.resize(WindowId(1), NARROW, 400.0);
+    assert_eq!(items(&ui, 1), [SHOW, "Find"]);
+    apply(&mut ui, &[Op::RemoveNode { id: NodeId(10) }]);
+    assert_eq!(items(&ui, 1), ["Find"]);
+}
+
+/// The item is none of the client's: it hears of its own ones as before.
+#[test]
+fn the_clients_own_items_report_as_before() {
+    let mut ui = client(&window(1));
+    apply(&mut ui, &[toolbar(1, &["Filter", "Find"])]);
+    ui.resize(WindowId(1), NARROW, 400.0);
+    let heard = |ui: &mut HeadlessUi, at: usize, typed: &str| {
+        let id = ui.windows[&WindowId(1)].toolbar.as_ref().unwrap().items[at].id;
+        ui.search_toolbar(WindowId(1), id, typed);
+        ui.flush();
+        ui.core()
+            .take_app_events()
+            .into_iter()
+            .filter(|e| !matches!(e, AppEvent::Window { .. }))
+            .map(|e| format!("{e:?}"))
+            .collect::<Vec<_>>()
+    };
+    let _ = ui.core().take_app_events();
+    let narrow = [heard(&mut ui, 1, "a"), heard(&mut ui, 2, "b")];
+    click(&mut ui, 1);
+    assert!(
+        ui.core().take_app_events().is_empty(),
+        "nothing for the client"
+    );
+
+    let mut ui = client(&window(1));
+    apply(&mut ui, &[toolbar(1, &["Filter", "Find"])]);
+    ui.resize(WindowId(1), WIDE, 400.0);
+    let _ = ui.core().take_app_events();
+    let wide = [heard(&mut ui, 0, "a"), heard(&mut ui, 1, "b")];
+    assert_eq!(narrow, wide);
+    assert!(wide.iter().all(|events| events.len() == 1), "{wide:?}");
+}
+
+/// A window that closed, collapsed or not, leaves nothing behind.
+#[test]
+fn a_closed_window_leaves_no_reactive_state() {
+    let mut ui = client(&window(9));
+    let mut before = None;
+    for round in 0..4 {
+        // Ids are used once.
+        let n = round + 1;
+        apply(&mut ui, &window(n.into()));
+        apply(&mut ui, &[toolbar(n.into(), &["Find"])]);
+        ui.resize(WindowId(n), NARROW, 400.0);
+        if round % 2 == 0 {
+            click(&mut ui, n);
+        }
+        apply(
+            &mut ui,
+            &[Op::CloseWindow {
+                window: WindowId(n),
+            }],
+        );
+        let now = crate::reactive::live_counts();
+        assert_eq!(*before.get_or_insert(now), now, "round {round}");
+    }
+}

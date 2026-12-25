@@ -165,12 +165,19 @@ pub(crate) fn provide_window_shell(app: &App) {
     }
     provide_context(ShellContext {
         app: app.shell.0.clone(),
-        window: Rc::new(WindowShell {
+        window: Rc::new(WindowShell::new()),
+    });
+}
+
+impl WindowShell {
+    /// A new window's, whose signals live in the current scope.
+    pub(crate) fn new() -> Self {
+        WindowShell {
             toasts: ToastQueue::default(),
             shell_toolbar: crate::reactive::signal(false),
             sidebar_toggle: crate::reactive::signal(None),
-        }),
-    });
+        }
+    }
 }
 
 /// The shell context of the window being built, if any.

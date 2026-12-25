@@ -207,6 +207,22 @@ impl Toolbar {
     }
 }
 
+/// The toggle of a collapsed sidebar in `window`, while there is one. It
+/// leads, as AppKit, libadwaita and the Windows command bar place it.
+/// Tracked.
+// TODO(WS-4D2): `toggleSidebar:` on AppKit once #55 maps a Navigation item
+// with the sidebar icon to it.
+pub(crate) fn sidebar_toggle_item(window: &super::app::WindowShell) -> Option<view::ToolbarItem> {
+    let toggle = window.sidebar_toggle.get()?;
+    let show = toggle.show.clone();
+    Some(
+        view::ToolbarItem::button(toggle.title)
+            .icon(Icon::Sidebar)
+            .placement(ToolbarPlacement::Navigation)
+            .on_action(move || show()),
+    )
+}
+
 /// The title of the primary menu's button.
 pub(crate) const PRIMARY_MENU_TITLE: &str = "Main Menu";
 
@@ -223,18 +239,8 @@ impl From<Toolbar> for view::Toolbar {
             if !window.shell_toolbar.get_untracked() {
                 window.shell_toolbar.set(true);
             }
-            // A collapsed sidebar's toggle leads, as AppKit, libadwaita
-            // and the Windows command bar place it.
-            // TODO(WS-4D2): `toggleSidebar:` on AppKit once #55 maps a
-            // Navigation item with the sidebar icon to it.
-            if let Some(toggle) = window.sidebar_toggle.get() {
-                let show = toggle.show.clone();
-                out = out.item(
-                    view::ToolbarItem::button(toggle.title.clone())
-                        .icon(Icon::Sidebar)
-                        .placement(ToolbarPlacement::Navigation)
-                        .on_action(move || show()),
-                );
+            if let Some(item) = sidebar_toggle_item(window) {
+                out = out.item(item);
             }
         }
         let mut shown: Vec<String> = Vec::new();

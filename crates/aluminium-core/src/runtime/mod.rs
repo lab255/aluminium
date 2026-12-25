@@ -346,6 +346,7 @@ mod panic;
 mod props;
 mod reconcile;
 pub(crate) mod shell_ops;
+pub(crate) use shell_ops::client_window_shell;
 mod theme_at;
 mod windows;
 

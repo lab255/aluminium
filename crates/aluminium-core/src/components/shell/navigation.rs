@@ -900,7 +900,8 @@ fn build_split(split: NavigationSplit) -> View {
     // The window has one toggle: the split shown takes it while collapsed
     // (another tab's split, mounted but hidden, does not), and a split
     // takes back only its own.
-    let window_shell = shell_context().map(|c| c.window);
+    let window_shell =
+        crate::runtime::client_window_shell().or_else(|| shell_context().map(|c| c.window));
     let show_sidebar: Rc<dyn Fn()> = Rc::new(show_sidebar);
     if let Some(window) = window_shell.clone() {
         let owner = next_split_id();

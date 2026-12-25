@@ -33,7 +33,8 @@ use super::tree::{
 };
 use super::CoreInner;
 use crate::components::shell::{
-    Alert, AlertAction, Command, CommandGroup, Commands, StandardCommands,
+    sidebar_toggle_item, Alert, AlertAction, Command, CommandGroup, Commands, StandardCommands,
+    WindowShell,
 };
 use crate::protocol::{
     AlertAnswer, AlertOptions, ButtonRole, CellFrame, CellKey, Mutation, Prop, WindowId,
@@ -191,6 +192,7 @@ pub(crate) fn forget_window(rc: &Rc<RefCell<CoreInner>>, window: WindowId) {
             ops.toast_holds.remove(&window),
             ops.toasts.remove(&window),
             ops.toolbars.remove(&window),
+            ops.window_shells.remove(&window),
         )
     };
     for dialog in &dropped.0 {
@@ -357,6 +359,9 @@ pub(crate) struct ShellOps {
     before_init: Vec<BeforeInit>,
     /// Each client window's toolbar items, read by its toolbar's builder.
     toolbars: HashMap<WindowId, Signal<Vec<ToolbarItemSpec>>>,
+    /// What each client window keeps for the shell components, made when it
+    /// is first asked for: a Rust window provides its own as a context.
+    window_shells: HashMap<WindowId, Rc<WindowShell>>,
     /// Each node's context menu.
     context_menus: HashMap<NodeId, Vec<MenuEntrySpec>>,
     /// Each client window's toast queue.
@@ -518,6 +523,7 @@ pub(crate) fn shutdown(rc: &Rc<RefCell<CoreInner>>) {
             ops.commands.take(),
             ops.revision.take(),
             std::mem::take(&mut ops.toolbars),
+            std::mem::take(&mut ops.window_shells),
             std::mem::take(&mut ops.context_menus),
             std::mem::take(&mut ops.toasts),
             std::mem::take(&mut ops.toast_holds),
@@ -1281,15 +1287,45 @@ fn set_toolbar(
     Ok(())
 }
 
+/// What the shell components of the client window being built share.
+/// `None` in a Rust window, and outside any.
+pub(crate) fn client_window_shell() -> Option<Rc<WindowShell>> {
+    let (window, rc) = super::context::current_window_in_core().ok()?;
+    window_shell(&rc, window)
+}
+
+/// `window`'s, if the client opened it and it is still open.
+fn window_shell(rc: &Rc<RefCell<CoreInner>>, window: WindowId) -> Option<Rc<WindowShell>> {
+    let scope = {
+        let inner = rc.try_borrow().ok()?;
+        if let Some(shell) = inner.shell_ops.window_shells.get(&window) {
+            return Some(shell.clone());
+        }
+        inner.tree.client_window(window).ok()?;
+        inner.composite.window_scope(window)?
+    };
+    let shell = Rc::new(crate::reactive::run_in_scope(scope, WindowShell::new));
+    let shells = &mut rc.borrow_mut().shell_ops.window_shells;
+    Some(shells.entry(window).or_insert(shell).clone())
+}
+
 /// Show `items` in `window`'s toolbar, unless the window has closed.
 fn install_toolbar(rc: &Rc<RefCell<CoreInner>>, window: WindowId, items: Vec<ToolbarItemSpec>) {
     if rc.borrow().tree.client_window(window).is_err() {
         return;
     }
+    let Some(shell) = window_shell(rc, window) else {
+        return;
+    };
+    // Without items there is no toolbar for the sidebar's toggle to be in.
+    let shown = !items.is_empty();
     let existing = rc.borrow().shell_ops.toolbars.get(&window).copied();
     if let Some(signal) = existing {
         let _core = super::context::CurrentCoreGuard::enter(rc);
-        signal.set(items);
+        crate::reactive::batch(|| {
+            signal.set(items);
+            shell.shell_toolbar.set(shown);
+        });
         super::context::release_parked(rc);
         return;
     }
@@ -1299,13 +1335,20 @@ fn install_toolbar(rc: &Rc<RefCell<CoreInner>>, window: WindowId, items: Vec<Too
     let handle = super::context::host_handle(rc);
     in_window(rc, window, || {
         let items = signal(items);
+        shell.shell_toolbar.set(shown);
         let builder = Rc::new(move || {
             revision.get();
             let mut toolbar = crate::view::Toolbar::new();
             let Some(rc) = weak.upgrade() else {
                 return toolbar;
             };
-            for spec in items.get() {
+            let items = items.get();
+            if !items.is_empty() {
+                if let Some(toggle) = sidebar_toggle_item(&shell) {
+                    toolbar = toolbar.item(toggle);
+                }
+            }
+            for spec in items {
                 for item in toolbar_items(&rc, window, spec, &outbox) {
                     toolbar = toolbar.item(item);
                 }
