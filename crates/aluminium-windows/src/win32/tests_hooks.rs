@@ -1077,8 +1077,11 @@ fn return_with_control_or_the_windows_key_in_a_text_area_is_a_shortcuts() {
     assert_eq!(driver.focused(), Some(area));
 }
 
+/// With no enabled shortcut on it, the `EDIT` gets the key: a newline, but
+/// for Control+Shift+Return, for which Windows makes no character (it never
+/// typed anything in a text field).
 #[test]
-fn return_no_shortcut_takes_is_a_newline_in_a_text_area() {
+fn return_no_shortcut_takes_is_the_text_areas() {
     let _serial = serial();
     let mut driver = start(return_shortcuts(false));
     let area = nth(&driver, WidgetKind::TextArea, 0);
@@ -1096,7 +1099,7 @@ fn return_no_shortcut_takes_is_a_newline_in_a_text_area() {
     assert_eq!(pressed(&driver), "pressed ");
     assert_eq!(
         lines,
-        [1, 2, 3],
+        [1, 1, 2],
         "newlines after Control, Control+Shift, Windows key"
     );
 }

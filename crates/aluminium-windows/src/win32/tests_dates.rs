@@ -548,9 +548,10 @@ fn an_unnamed_clickable_surface_is_called_by_the_text_inside_it() {
     assert_eq!(client.name(card, ""), "Report gone Ready & waiting");
     assert_eq!(client.name(bare, ""), "");
     assert_eq!(client.name(group, ""), "");
-    what.set("Plan");
-    secret.set(false);
-    client.apply(Vec::new());
+    let ui = client.driver.core().handle();
+    ui.setter(&what).set("Plan");
+    ui.setter(&secret).set(false);
+    client.driver.pump(SETTLE);
     assert_eq!(client.name(card, ""), "Plan Ready & waiting");
     let tree = client.driver.a11y_tree().expect("the dump");
     assert!(tree.contains("button id=\"card\""), "{tree}");
