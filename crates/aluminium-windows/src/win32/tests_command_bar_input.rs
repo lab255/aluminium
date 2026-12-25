@@ -313,8 +313,8 @@ fn enabling_the_only_command_makes_the_bar_a_tab_stop() {
 }
 
 /// Review round 1, major 6: a focused search field is the last to collapse
-/// as the window narrows, the commands go first; in a window with no room for
-/// the field alone it does, and the focus goes to its search button.
+/// as the window narrows, the commands go first; where 96 points beside "…"
+/// are too many it does, and the focus goes to its search button.
 #[test]
 fn a_focused_search_field_that_collapses_hands_the_focus_to_its_button() {
     let _serial = serial();
@@ -334,7 +334,7 @@ fn a_focused_search_field_that_collapses_hands_the_focus_to_its_button() {
     assert!(open, "{slot:?}");
     let focus = driver.toolbar_focus(W);
     assert_eq!(focus, Some(ToolbarFocus::SearchField(search)));
-    driver.resize_window(W, 160.0, 260.0).unwrap();
+    driver.resize_window(W, 150.0, 260.0).unwrap();
     driver.pump(SETTLE);
     assert!(
         matches!(

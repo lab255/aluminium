@@ -2007,8 +2007,9 @@ keeps the native item it has:
   that the user typed and the core has not heard of yet stays.
 * A backend that lays the bar out itself (Win32's command bar) collapses the
   search field with the focus last, on every layout: the other fields collapse
-  and the buttons go to the overflow first. It may collapse only when it does
-  not fit even alone.
+  and the buttons go to the overflow first, and then the field shrinks. It
+  collapses only where the buttons that are left do not fit beside it at its
+  least width (96 points), and its button then has the focus.
 * An id that is left out is gone, as before; `None` removes every item.
 * A toolbar whose items are all repeated makes no new native item.
 

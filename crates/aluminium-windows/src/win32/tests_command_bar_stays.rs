@@ -34,7 +34,7 @@ fn field(driver: &Win32TestDriver, item: ToolbarItemId) -> (HWND, bool) {
     (field.edit, field.composing)
 }
 
-/// Narrower than one search field alone.
+/// Too narrow for one search field beside the other's button and "…".
 const TINIEST: f32 = 160.0;
 
 /// Whether search item `item`'s field shows, not its button.
@@ -160,7 +160,7 @@ fn a_toolbar_search_keeps_its_field_while_the_sidebar_collapses() {
         let focus = driver.toolbar_focus(W);
         assert_eq!(focus, Some(ToolbarFocus::SearchField(find)), "{what}");
         assert!(is_open(&driver, find) && !is_open(&driver, ids[0]));
-        // Nor for that one alone: the keyboard goes to the button of the
+        // Nor for that one beside the buttons: the keyboard goes to the button of the
         // same item, though Show Sidebar comes in front of it.
         resize(&mut driver, WIDE);
         resize(&mut driver, TINIEST);
