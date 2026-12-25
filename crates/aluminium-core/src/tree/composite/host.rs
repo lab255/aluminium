@@ -1193,9 +1193,11 @@ pub(crate) fn op_theme_of_node(inner: &CoreInner, id: NodeId) -> Option<Signal<T
         if let Some(signal) = themes.nodes.get(&node.id) {
             return Some(*signal);
         }
-        cursor = node
-            .parent
-            .or_else(|| node.slot_owner.and_then(|o| tree.ids.get(&o).copied()));
+        // The composite whose slot holds it comes before the node it is
+        // mounted in: a composite drawn inside another has no node of its
+        // own there, so the way up through parents would miss its theme.
+        let owner = node.slot_owner.and_then(|o| tree.ids.get(&o).copied());
+        cursor = owner.or(node.parent);
     }
     op_theme_of_window(inner, tree.window_of(id))
 }

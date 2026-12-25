@@ -1373,6 +1373,45 @@ fn set_theme_reaches_a_field_read_as_data_by_its_form() {
     assert_eq!(dump(&ui), before);
 }
 
+/// A composite drawn inside another has no node of its own there. The theme
+/// set on it still reaches what is below a plain container in its slots, set
+/// before the window opens or after, and until it is cleared.
+#[test]
+fn set_theme_on_an_inner_composite_reaches_what_a_container_in_it_holds() {
+    let theme = |theme| Op::SetTheme {
+        target: ThemeTarget::Node(NodeId(2)),
+        theme,
+    };
+    let kind = |ui: &HeadlessUi, title| ui.widget(ui.find_by_text(title).unwrap()).kind;
+    let mut ui = client(&[
+        create(1, "VStack"),
+        create(2, "VStack"),
+        create(3, "Group"),
+        column(4),
+        create(5, "Button"),
+        prop(5, "label", text("Inside")),
+        create(6, "Button"),
+        prop(6, "label", text("Outside")),
+        theme(ThemeSpec::Kit(Box::new(kit()))),
+        insert(4, 5),
+        slot(3, "children", 4),
+        slot(2, "children", 3),
+        slot(1, "children", 2),
+        slot(1, "children", 6),
+        open(1),
+    ]);
+    assert_eq!(kind(&ui, "Inside"), WidgetKind::Label, "drawn by the kit");
+    assert_eq!(kind(&ui, "Outside"), WidgetKind::Button);
+    let mut set = |spec| {
+        ui.core().apply_ops(&[theme(spec)]).unwrap();
+        ui.flush();
+        assert_eq!(kind(&ui, "Outside"), WidgetKind::Button);
+        kind(&ui, "Inside")
+    };
+    assert_eq!(set(ThemeSpec::Inherit), WidgetKind::Button);
+    assert_eq!(set(ThemeSpec::Kit(Box::new(kit()))), WidgetKind::Label);
+}
+
 // ---------------------------------------------------------------------------
 // Token styles
 
