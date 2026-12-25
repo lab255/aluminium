@@ -2830,6 +2830,28 @@ and `Time::new` return a `Result` with a `DateError`. Its
 accessibility role is `Calendar`. Every other date option is the core's or
 selects the drawn picker, which needs no message.
 
+**A native date picker** (W6-K3: `NSDatePicker`, `GtkCalendar`). The core
+decides once, as the picker mounts, whether it is one (WAVE6.md §4.3), and
+sends one only with the capability for its style. From the backend:
+
+* `DateChanged` once for each value the user chooses, with the time of day
+  as it was where the control has none. Nothing for a value the app set,
+  for a click on the day that is chosen already, or for looking at another
+  month. A control that moves its own value as the user browses (GTK's)
+  does not show a day as chosen meanwhile.
+* The app's `DateValue` is shown as it is, also outside `DateLimits`; a
+  choice of the user's is kept within them.
+* `Submitted` for Return in a calendar in the page, which ends the choice
+  (`DateCommit::OnEnd`). The key then goes on to the default button.
+* `Text` is the value in words, as on the drawn field, and is exposed the
+  same way.
+* A calendar the control opens closes without a choice as the picker is
+  disabled, hidden (itself or around it) or destroyed. While it is open the
+  picker has the focus.
+* The size, `PlatformMetrics::date_picker_size(parts, style, size)`: enough
+  for any date in the user's language. It is asked for again after
+  `Event::EnvironmentChanged`.
+
 **The drawn picker** (W6-K1) is surfaces and labels, and needs none of the
 capabilities above. From a backend it takes:
 
@@ -2866,6 +2888,22 @@ capabilities above. From a backend it takes:
 `WidgetKind::ColorWell` takes `Prop::WellColor(Rgba)`, `Prop::WellAlpha`
 and `Prop::WellUpdate` (`Live`, `OnCommit`), and reports
 `Event::ColorChanged { id, color, committed }`. Its role is `ColorWell`.
+
+**A native colour well** (W6-K3: `NSColorWell`, `GtkColorDialogButton`)
+opens the platform's own panel. From the backend:
+
+* `ColorChanged` with `committed: true` once for each choice that is over.
+  With `color_live` and `WellUpdate(Live)`, each colour on the way as well,
+  with `committed: false`, and the last one again as the pointer is let go
+  of. With `OnCommit`, or without `color_live`, the last one only.
+* While `WellAlpha` is off, an alpha of 255, whatever the panel says.
+* A panel that several wells share writes to one at a time. As another takes
+  it, or it closes, the first commits a colour still on its way, before the
+  second reports any.
+* Disabling, hiding or destroying the well, or closing its window, takes the
+  panel down; nothing is reported for it afterwards.
+* An alert that blocks the window blocks the panel as well: a colour chosen
+  in it is put back.
 
 **The drawn colour picker** (W6-K2) is surfaces, shapes and labels, and
 sends no `ColorWell` widget. From a backend it takes:
@@ -3170,11 +3208,11 @@ indicator and paints.
 | Capability | Covers | Headless | Native |
 |------------|--------|----------|--------|
 | `tables` | `WidgetKind::Table`, its props, mutations and events | off (W6-A2) | Win32 on (W6-F), AppKit on (W6-G), GTK on (W6-I) |
-| `date_picker` | `DateStyle::Field` | off (W6-A2) | off (W6-K3) |
-| `calendar` | `DateStyle::Calendar` | off (W6-A2) | off (W6-K3) |
-| `calendar_limits` | `DateLimits` shown as unavailable days | off (W6-A2) | off (W6-K3) |
-| `color_well` | `WidgetKind::ColorWell` | off (W6-A2) | off (W6-K3) |
-| `color_live` | `ColorChanged` while the user drags | off (W6-A2) | off (W6-K3) |
+| `date_picker` | `DateStyle::Field` | off (W6-A2) | AppKit on (W6-K3) |
+| `calendar` | `DateStyle::Calendar` | off (W6-A2) | AppKit on, GTK on (W6-K3) |
+| `calendar_limits` | `DateLimits` shown as unavailable days | off (W6-A2) | AppKit on (W6-K3) |
+| `color_well` | `WidgetKind::ColorWell` | off (W6-A2) | AppKit on, GTK on (W6-K3) |
+| `color_live` | `ColorChanged` while the user drags | off (W6-A2) | AppKit on (W6-K3) |
 | `shape_gradients` | `Prop::Gradient` | **on** (W6-K2) | **on** on all three (W6-K2) |
 | `accessibility_range` | `Prop::AccessibilityRange` and its event | **on** (W6-K2) | **on** on all three (W6-K2) |
 | `cell_grid` | `WidgetKind::CellGrid`, its props, mutations and events | **on** (W6-D) | **AppKit on** (W6-E), **GTK on** (W6-H), **Win32 on** (W6-J) |

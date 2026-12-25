@@ -148,7 +148,12 @@ fn chevron(calendar: &gtk4::Calendar, index: usize) -> gtk4::Widget {
 
 /// Click `widget` with the real pointer.
 fn click(driver: &mut GtkTestDriver, widget: &gtk4::Widget) {
-    let root = driver.window(WINDOW).unwrap().child().unwrap();
+    // Points are counted from the window's content, below a header bar.
+    let ancestors = std::iter::successors(Some(widget.clone()), |w| w.parent());
+    let root = ancestors
+        .filter(|w| w.css_name() == "alu-canvas")
+        .last()
+        .expect("the window's canvas");
     let centre =
         gtk4::graphene::Point::new(widget.width() as f32 / 2.0, widget.height() as f32 / 2.0);
     let at = widget.compute_point(&root, &centre).unwrap();

@@ -48,7 +48,10 @@ impl Calendar {
     pub(super) fn new(shared: &Rc<Shared>, id: WidgetId) -> Self {
         let calendar = Calendar(Rc::new(CalendarState {
             id,
-            view: gtk4::Calendar::new(),
+            // GTK's own role is "generic", which has no name.
+            view: glib::Object::builder()
+                .property("accessible-role", gtk4::AccessibleRole::Group)
+                .build(),
             shown: Cell::new(DateTime::UNIX_EPOCH),
         }));
         calendar.connect(shared);
@@ -240,8 +243,9 @@ impl Well {
         &self.0.root
     }
 
-    /// The button inside, which takes the focus and opens the dialog: the
-    /// control, to the keyboard and to assistive technology.
+    /// The button inside, which takes the focus and opens the dialog. Its
+    /// accessible name and description are the outer widget's: GTK drops
+    /// those set on it.
     pub(crate) fn button(&self) -> gtk4::Widget {
         let root = &self.0.root;
         root.first_child().unwrap_or_else(|| root.clone().upcast())
@@ -310,16 +314,16 @@ impl Well {
                 && top.transient_for().as_ref() == Some(&window);
             ours.then_some(top)
         });
-        if let Some(dialog) = dialog {
-            // Not from inside a batch, or GTK's own unmapping.
-            let dialog = dialog.downgrade();
-            glib::idle_add_local_full(glib::Priority::HIGH, move || {
-                if let Some(dialog) = dialog.upgrade() {
-                    dialog.close();
-                }
-                glib::ControlFlow::Break
-            });
-        }
+        let Some(dialog) = dialog else { return };
+        // Not from inside a batch, or GTK's own unmapping. A well that has
+        // gone by then took its dialog along: GTK must not answer it twice.
+        let (dialog, state) = (dialog.downgrade(), Rc::downgrade(&self.0));
+        glib::idle_add_local_full(glib::Priority::HIGH, move || {
+            if let (Some(dialog), Some(_)) = (dialog.upgrade(), state.upgrade()) {
+                dialog.close();
+            }
+            glib::ControlFlow::Break
+        });
     }
 }
 
@@ -350,8 +354,12 @@ pub(super) fn set_enabled(native: &Native, enabled: bool) -> bool {
         _ => return false,
     }
     native.root().set_sensitive(enabled);
-    // GTK marks only the widget it is set on, and a calendar has no role
-    // that `a11y::sync_disabled` looks for.
-    super::a11y::node(native).update_state(&[gtk4::accessible::State::Disabled(!enabled)]);
+    // GTK marks only the widget it is set on: not the button in a well, and
+    // a calendar has no role that `a11y::sync_disabled` looks for.
+    let disabled = gtk4::accessible::State::Disabled(!enabled);
+    native.root().update_state(&[disabled]);
+    if let Native::ColorWell(well) = native {
+        well.button().update_state(&[disabled]);
+    }
     true
 }

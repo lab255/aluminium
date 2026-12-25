@@ -829,9 +829,10 @@ Field::new("Due", move || DatePicker::new(due))
 ```
 
 Three pickers for plain dates (`Date`, `Time`, `DateTime`: a wall clock's,
-with no time zone). Aluminium draws them on every platform, in the theme's
-colours: a field of parts to type or step, and a month to choose a day
-from. They need no native date widget and no capability.
+with no time zone): a field of parts to type or step, and a month to choose
+a day from. macOS and Linux have controls of their own, used where they can
+do what is asked ("The platform's own control" below); the rest is drawn, in
+the theme's colours.
 
 `Date::new(2026, 12, 15)` and `Time::new(9, 30, 0)` return a `Result`: a
 day that does not exist is an error. All three types compare, print and
@@ -909,6 +910,28 @@ change of month is announced.
 `due.period`, `due.open`, `due.clear`, `due.empty`, `due.calendar`,
 `due.previous`, `due.next`, and a day by its date, `due.2026-12-15`.
 
+**The platform's own control.** Aluminium uses `NSDatePicker` on macOS, for
+the field and for the calendar in the page, and `GtkCalendar` on Linux for
+the calendar in the page. Everything else is drawn in the platform's
+manner: every picker on Windows, fields on Linux, and any picker in a kit
+theme. It is drawn as well where the control cannot do what is asked:
+
+| Option | macOS | Linux, calendar in the page |
+|---|---|---|
+| `.range`, `.from`, `.until` | native | drawn |
+| `.disabled_days`, `.first_weekday`, `.locale`, `.week_numbers(true)` | drawn | drawn |
+| `.closes_on_choice(..)` | drawn | |
+| `.commit(DateCommit::OnEnd)` | a field is drawn, a calendar in the page native | native |
+| A date and a time with seconds | drawn | |
+| `.control_style(ControlStyle::Themed)` | drawn | drawn |
+
+That is decided once, as the picker mounts, and events are the same either
+way. A native field looks like the system's: it does not show a form
+field's error on itself (the message below it shows), and its calendar
+opens as the field is clicked and closes on Escape, Return or a click
+elsewhere. Its parts are AppKit's, so the test ids below, but the picker's
+own, are the drawn one's.
+
 **From TypeScript.** The composite kinds `DatePicker`, `TimePicker` and
 `DateTimePicker` take ISO 8601 text; the typed builders come with W6-L2.
 
@@ -931,8 +954,22 @@ Field::new("Accent", move || ColorPicker::new(accent))
 
 A colour, chosen from a panel: a square for the saturation and the
 brightness, a slider for the hue and, when asked for, one for the opacity,
-then the colour itself, its hex code and a palette. Aluminium draws it on
-every platform, in the theme's colours.
+then the colour itself, its hex code and a palette.
+
+A well is the platform's own on macOS (`NSColorWell`, with the system's
+colour panel) and on Linux (`GtkColorDialogButton`, with GTK's dialog). It
+is drawn, with the panel above, on Windows, in a kit theme, with
+`.control_style(ControlStyle::Themed)`, and where `.hex_field(..)` or
+`.escape(..)` is set, which the platforms' panels have nothing for.
+`Inline` and `Swatches` are always drawn, and so is a well's palette, beside
+a native one. That is decided once, as the picker mounts. What follows about
+the panel is about the drawn one; the platforms' differ in this:
+
+* macOS has one colour panel for the app, which stays open and belongs to
+  the well clicked last. Clicking another commits the first one's colour.
+  Disabling, hiding or removing the well closes it.
+* Linux reports a colour on Select, so `ColorUpdate::Live` is as
+  `OnCommit`, and Cancel or Escape keeps the old one.
 
 | Behaviour | Default | Override |
 |---|---|---|

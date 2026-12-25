@@ -95,7 +95,6 @@ pub(crate) fn node(native: &Native) -> gtk4::Widget {
         Native::Log(log) => log.view.clone().upcast(),
         Native::CellGrid(grid) => grid.view.clone().upcast(),
         Native::Table(table) => super::table::view_widget(table),
-        Native::ColorWell(well) => well.button(),
         other => other.root(),
     }
 }
