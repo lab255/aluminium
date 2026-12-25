@@ -113,6 +113,9 @@ fn composing_focus(shared: &Shared) -> bool {
 
 /// Route a key message of window `root` before the dialog manager.
 pub(super) fn before_dispatch(shared: &Rc<Shared>, root: HWND, msg: &MSG) -> KeyRoute {
+    if msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN {
+        super::cell_grid::key_seen(shared, msg.hwnd);
+    }
     if (WM_KEYFIRST..=WM_KEYLAST).contains(&msg.message) && composing_focus(shared) {
         return KeyRoute::ToInputMethod;
     }
@@ -217,6 +220,18 @@ pub(super) fn before_dispatch(shared: &Rc<Shared>, root: HWND, msg: &MSG) -> Key
                 dispatch_event(shared, Event::Clicked { id });
             }
             KeyRoute::Consumed
+        }
+        // A cell grid (`cell_grid/keys.rs`): step 1, the layout's text and
+        // the IME; else the core, then the window's steps.
+        Some((id, WidgetKind::CellGrid, _, _)) => {
+            if let Some(route) = super::cell_grid::keys::step_one(shared, id, msg, modifiers) {
+                return route;
+            }
+            super::cell_grid::keys::to_core(shared, id, key, modifiers);
+            if shared.core.key_consumed() || root_modal(shared, root) != modal_before {
+                return KeyRoute::Consumed;
+            }
+            buttons_or_normal(shared, root, key, modifiers)
         }
         // A drawn table (`table/input.rs`): its keys, then the rest.
         Some((id, WidgetKind::Table, _, _)) => {

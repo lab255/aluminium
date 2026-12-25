@@ -480,6 +480,13 @@ impl BackendTestDriver for NativeDriver {
     fn frame_times(&mut self) -> Result<Vec<aluminium_core::inspect::FrameTime>, String> {
         BackendTestDriver::frame_times(&mut self.driver)
     }
+    // The cell grid's readbacks (W6-J).
+    fn cells(&self, id: WidgetId) -> Result<aluminium_core::inspect::CellsSnapshot, String> {
+        BackendTestDriver::cells(&self.driver, id)
+    }
+    fn cell_text(&self, id: WidgetId) -> Result<String, String> {
+        BackendTestDriver::cell_text(&self.driver, id)
+    }
 }
 
 impl TestDriverExt for NativeDriver {

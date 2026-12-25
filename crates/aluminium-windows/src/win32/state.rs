@@ -526,6 +526,8 @@ pub(super) struct Shared {
     pub(super) appliance: super::appliance::Appliance,
     /// The tables (`table/`).
     pub(super) tables: RefCell<super::table::Tables>,
+    /// The cell grids (`cell_grid/`).
+    pub(super) cell_grids: RefCell<super::cell_grid::Grids>,
 }
 
 impl WidgetData {

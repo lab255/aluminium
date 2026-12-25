@@ -84,7 +84,7 @@ pub struct Win32TestDriver {
     /// [`Win32TestDriver::cancel_composition`].
     composition_base: HashMap<WidgetId, String>,
     /// The `MK_*` button flags the pointer hooks hold down.
-    held_buttons: usize,
+    pub(super) held_buttons: usize,
     /// Set once a pointer hook or a hover action has moved the pointer:
     /// from then on [`BackendTestDriver::pump`] delivers only the
     /// `WM_MOUSEMOVE`s the driver posted (tagged with [`INJECTED_MOVE`])
@@ -780,11 +780,28 @@ impl BackendTestDriver for Win32TestDriver {
         &mut self,
         id: WidgetId,
     ) -> DriverResult<Vec<aluminium_core::inspect::PresentedFrame>> {
+        // A cell grid's frames (`cell_grid/`), else a table's.
+        if let Some(frames) = super::cell_grid::driver::presented(self, id) {
+            return Ok(frames);
+        }
         super::table::driver::presented(&self.session.shared, id)
     }
 
     fn frame_times(&mut self) -> DriverResult<Vec<aluminium_core::inspect::FrameTime>> {
-        Ok(super::table::take_frame_times(&self.session.shared))
+        let mut times = super::table::take_frame_times(&self.session.shared);
+        times.extend(super::cell_grid::take_frame_times(&self.session.shared));
+        times.sort_by_key(|t| t.presented);
+        Ok(times)
+    }
+
+    // ---- cell grids (W6-J, `cell_grid/driver.rs`) ------------------------
+
+    fn cells(&self, id: WidgetId) -> DriverResult<aluminium_core::inspect::CellsSnapshot> {
+        super::cell_grid::driver::cells(self, id)
+    }
+
+    fn cell_text(&self, id: WidgetId) -> DriverResult<String> {
+        super::cell_grid::driver::cell_text(self, id)
     }
 
     // ---- WS-1D's unified methods, over the inherent ones -----------------
@@ -1145,6 +1162,11 @@ impl BackendTestDriver for Win32TestDriver {
             (NativeAction::SetText(text), K::TextInput | K::SecureInput | K::NumberInput) => {
                 self.type_into(hwnd, &text);
             }
+            // A cell grid takes the text as an input method commits it:
+            // one `CellText` (`cell_grid/driver.rs`).
+            (NativeAction::SetText(text), K::CellGrid) => {
+                let _ = self.type_cells(id, &text);
+            }
             (NativeAction::SetText(text), K::TextArea) => {
                 self.type_into(hwnd, &text.replace("\r\n", "\n").replace('\n', "\r\n"));
             }
@@ -1488,6 +1510,9 @@ impl Win32TestDriver {
     /// starts (`WM_IME_STARTCOMPOSITION`) if it has not, then the edit's
     /// text becomes `text` while composing.
     pub fn compose_text(&mut self, id: WidgetId, text: &str) -> Result<(), String> {
+        if self.kind(id) == Some(WidgetKind::CellGrid) {
+            return self.compose_cells(id, text);
+        }
         let hwnd = self.text_hwnd(id)?;
         if !self.composing(id) {
             self.composition_base.insert(id, get_window_text(hwnd));
@@ -1506,6 +1531,9 @@ impl Win32TestDriver {
     /// provisional text, then the composition ends
     /// (`WM_IME_ENDCOMPOSITION`).
     pub fn commit_composition(&mut self, id: WidgetId, text: &str) -> Result<(), String> {
+        if self.kind(id) == Some(WidgetKind::CellGrid) {
+            return self.commit_cells(id, text);
+        }
         self.end_composition(id, Some(text))
     }
 
@@ -1513,6 +1541,9 @@ impl Win32TestDriver {
     /// text from before the composition is back, then the composition
     /// ends.
     pub fn cancel_composition(&mut self, id: WidgetId) -> Result<(), String> {
+        if self.kind(id) == Some(WidgetKind::CellGrid) {
+            return self.cancel_cells(id);
+        }
         self.end_composition(id, None)
     }
 

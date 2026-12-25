@@ -457,6 +457,7 @@ impl Components {
         c.radio.rest.foreground = Some(ColorToken::OnAccent.into());
         c.toast_action = crate::protocol::ButtonStyle::Bordered;
         super::menu::fluent(&mut c);
+        super::terminal::fluent(&mut c);
         for field in [&mut c.text_field, &mut c.search_field] {
             if let Some(padding) = field.rest.padding.as_mut() {
                 padding.top = Length::Points(0.0);

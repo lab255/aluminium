@@ -77,6 +77,27 @@ pub(super) fn terminal() -> TerminalStyle {
     }
 }
 
+/// Windows' cell grid selection (W6-J, coordinator ruling): a run of
+/// selected text has no accent pill to mark it, as a selected list row
+/// does, so Fluent's subtle list fill alone could barely be told from the
+/// grid in light. The focused selection is the accent under text on the
+/// accent, as Windows' own text selection is; under a contrast theme the
+/// backend resolves those to Highlight and HighlightText, the theme's
+/// selection pair. The unfocused selection is a neutral wash, WinUI's
+/// `ControlStrongFillColorDisabled` (black at 32% in light, white at 25%
+/// in dark), about 2.2:1 against the grid's background in both
+/// appearances, under the label colour. Theme defaults: an app's theme
+/// can set any of them.
+pub(super) fn fluent(c: &mut super::Components) {
+    let t = &mut c.terminal;
+    t.selection = Some(T::Accent.into());
+    t.selected_text = Some(T::OnAccent.into());
+    t.unfocused_selection = Some(Color::adaptive(
+        Rgba::new(0, 0, 0, 81),
+        Rgba::new(255, 255, 255, 63),
+    ));
+}
+
 /// How far a bright colour (9–14) starts beyond its normal one, in OKLCH
 /// lightness, away from the background.
 pub(crate) const BRIGHT_STEP: f64 = 0.08;
@@ -123,7 +144,33 @@ const SEEDS: [Oklch; 16] = {
 #[derive(Clone, Copy, PartialEq, Debug)]
 #[non_exhaustive]
 pub struct TerminalColors {
+    /// The grid's fill: the backend fills the grid with it, translucent
+    /// or not.
     pub background: ColorValue,
+    /// The grid's background as the text on it sees it: `background`
+    /// itself when it is opaque or a system colour, else `background`
+    /// composited over the window background (system colours at their
+    /// [`reference_system_color`] values, as [`Theme::contrast_report`]
+    /// measures it). The painter uses it wherever the background becomes
+    /// a foreground (inverse, hidden) or a contrast reference (dim,
+    /// minimum contrast): a translucent background as text would be
+    /// composited over whatever the backend draws it on, not over the
+    /// grid (Fluent's control background is 70% white in light and 6% in
+    /// dark, so inverse text on the label-coloured block was grey or
+    /// invisible).
+    pub opaque_background: ColorValue,
+    /// The grid's background, concrete and opaque, as
+    /// [`Theme::contrast_report`] measures it: composited over the window
+    /// background, system colours at their [`reference_system_color`]
+    /// values. A translucent cell background is composited over it.
+    pub measured_background: Rgba,
+    /// The default text colour, concrete and opaque, composited over
+    /// [`TerminalColors::measured_background`]. What dim and minimum
+    /// contrast compute with when the default text is a system colour on
+    /// a grid whose background is not one (Fluent's label on its
+    /// translucent control background): a system colour's placeholder is
+    /// light appearance's, black for the label.
+    pub measured_foreground: Rgba,
     pub foreground: ColorValue,
     pub cursor: ColorValue,
     pub cursor_text: ColorValue,
@@ -205,8 +252,16 @@ impl Theme {
                 .resolve_at(self, appearance, high)
         };
         let measured = measure(self, platform, appearance, high, increase_contrast);
+        let background = value(style.background, standard.background);
+        let opaque_background = match background {
+            ColorValue::Rgba(c) if c.a < 255 => ColorValue::Rgba(measured.background),
+            other => other,
+        };
         TerminalColors {
-            background: value(style.background, standard.background),
+            background,
+            opaque_background,
+            measured_background: measured.background,
+            measured_foreground: measured.foreground,
             foreground: value(style.foreground, standard.foreground),
             cursor: value(style.cursor, standard.cursor),
             cursor_text: value(style.cursor_text, standard.cursor_text),
@@ -693,6 +748,174 @@ mod tests {
             .native_exceptions
             .iter()
             .all(|i| i.terminal.is_none()));
+    }
+
+    /// Every built-in theme in light and dark, at standard contrast and
+    /// asking for more (a contrast theme's colours for system colours):
+    /// the theme, its platform, the appearance, whether more contrast was
+    /// asked for, its resolved colours, the grid's background as measured
+    /// (opaque, over the window) and a concrete value for any colour.
+    fn each_grid(mut check: impl FnMut(&str, &TerminalColors, Rgba, &dyn Fn(ColorValue) -> Rgba)) {
+        each_built_in_theme(|theme, platform| {
+            for appearance in APPEARANCES {
+                for increase in [false, true] {
+                    let colors = theme.terminal_colors(platform, appearance, increase);
+                    let high = theme.resolves_high(increase);
+                    let grid = measure(theme, platform, appearance, high, increase).background;
+                    let concrete = |v: ColorValue| match v {
+                        ColorValue::System(s) => {
+                            reference_system_color(platform, s, appearance, increase)
+                        }
+                        ColorValue::Rgba(c) => c,
+                    };
+                    let at = format!(
+                        "{} on {platform:?}, {appearance:?}, more contrast {increase}",
+                        theme.name
+                    );
+                    check(&at, &colors, grid, &concrete);
+                }
+            }
+        });
+    }
+
+    /// Inverse text with the default colours is the grid's background on
+    /// the text colour, and reads at 4.5:1 or better once each is
+    /// composited over what it sits on; hidden text, composited, is
+    /// exactly what is behind it (W6-J: Fluent's control background is
+    /// translucent, so as a foreground it left inverse text grey in light
+    /// and invisible in dark, and hidden text faintly visible).
+    #[test]
+    fn inverse_text_reads_and_hidden_text_is_what_is_behind_it() {
+        use crate::cells::paint::Painter;
+        use crate::protocol::CellStyle;
+        each_grid(|at, colors, grid, concrete| {
+            let painter = Painter::new(*colors);
+            let inverse = painter.paint(&CellStyle::new().inverse());
+            let block = composite(concrete(inverse.background.expect("a block")), grid);
+            let text = composite(concrete(inverse.foreground), block);
+            let ratio = contrast_ratio(text, block);
+            assert!(ratio >= 4.5, "inverse text is {ratio:.2}:1: {at}");
+            for style in [
+                CellStyle::new(),
+                CellStyle::new().background(Ansi::Red),
+                CellStyle::new().background(Rgba::new(200, 40, 40, 100)),
+                CellStyle::new().foreground(Ansi::Green).inverse(),
+            ] {
+                let paint = painter.paint(&style.hidden());
+                let behind = match paint.background {
+                    Some(bg) => composite(concrete(bg), grid),
+                    None => grid,
+                };
+                assert_eq!(
+                    composite(concrete(paint.foreground), behind),
+                    behind,
+                    "hidden text shows in {style:?}: {at}"
+                );
+            }
+        });
+    }
+
+    /// Dim text mixes with, and a minimum contrast is measured against,
+    /// the grid's opaque background, not a translucent token's colour
+    /// channels (W6-J). Grids whose background is a system colour use its
+    /// placeholder there, as before (only the backend knows its value).
+    #[test]
+    fn dim_and_minimum_contrast_use_the_opaque_background() {
+        use crate::cells::options::MinimumContrast;
+        use crate::cells::paint::Painter;
+        use crate::protocol::CellStyle;
+        each_grid(|at, colors, grid, concrete| {
+            if matches!(colors.background, ColorValue::System(_)) {
+                return;
+            }
+            let mut painter = Painter::new(*colors);
+            let red = colors.palette[1];
+            let dim = painter.paint(&CellStyle::new().foreground(Ansi::Red).dim());
+            let half =
+                |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * 0.5).round() as u8;
+            assert_eq!(
+                dim.foreground,
+                ColorValue::Rgba(Rgba::new(
+                    half(red.r, grid.r),
+                    half(red.g, grid.g),
+                    half(red.b, grid.b),
+                    red.a
+                )),
+                "{at}"
+            );
+            // Dim default text sits between the text and the background,
+            // and still reads (W6-J: Fluent's system label colour mixed
+            // as its black placeholder left dim text near black on the
+            // dark grid).
+            let text = composite(concrete(colors.foreground), grid);
+            let dim = painter.paint(&CellStyle::new().dim());
+            let dim = composite(concrete(dim.foreground), grid);
+            let (full, dimmed) = (contrast_ratio(text, grid), contrast_ratio(dim, grid));
+            assert!(
+                dimmed >= 2.5 && dimmed < full,
+                "dim text is {dimmed:.2}:1, the text {full:.2}:1: {at}"
+            );
+            painter.minimum_contrast = MinimumContrast::AtLeast(4.5);
+            for given in [grid, Rgba::rgb(128, 128, 128)] {
+                let paint = painter.paint(&CellStyle::new().foreground(given));
+                let shown = composite(paint.foreground.placeholder_rgba(), grid);
+                let ratio = contrast_ratio(shown, grid);
+                assert!(ratio >= 4.5 - 1e-3, "{given:?} moved to {ratio:.2}:1: {at}");
+            }
+        });
+    }
+
+    /// Windows' grid selection (W6-J ruling): the accent under text on the
+    /// accent while focused, a neutral wash clearly visible against the
+    /// grid while not, and under a contrast theme the theme's own
+    /// selection pair. The other presets and the kits keep the standard
+    /// style.
+    #[test]
+    fn the_windows_selection_is_the_accent_and_others_keep_the_standard() {
+        for theme in [Theme::fluent(), Theme::for_platform(Platform::Windows)] {
+            let t = theme.components.terminal;
+            assert_eq!(t.selection, Some(ColorToken::Accent.into()));
+            assert_eq!(t.selected_text, Some(ColorToken::OnAccent.into()));
+            for appearance in APPEARANCES {
+                let m = measure(&theme, Platform::Windows, appearance, false, false);
+                let ratio = contrast_ratio(m.unfocused_selection, m.background);
+                assert!(ratio >= 2.0, "{appearance:?}: {ratio:.2}:1");
+                println!(
+                    "{} {appearance:?}: unfocused selection {:?} on the grid {:?} is {ratio:.2}:1, \
+                     its text {:.2}:1; focused selection {:?}, its text {:.2}:1",
+                    theme.name,
+                    m.unfocused_selection,
+                    m.background,
+                    contrast_ratio(m.unfocused_selected_text, m.unfocused_selection),
+                    m.selection,
+                    contrast_ratio(m.selected_text, m.selection),
+                );
+                // A contrast theme: Highlight under HighlightText.
+                let hc = |s| reference_system_color(Platform::Windows, s, appearance, true);
+                let m = measure(&theme, Platform::Windows, appearance, true, true);
+                use crate::protocol::SystemColor as S;
+                assert_eq!(
+                    m.selection,
+                    hc(S::SelectedContentBackground),
+                    "{appearance:?}"
+                );
+                assert_eq!(
+                    m.selected_text,
+                    hc(S::SelectedContentText),
+                    "{appearance:?}"
+                );
+            }
+        }
+        let standard = terminal();
+        for theme in [Theme::macos(), Theme::adwaita(), Theme::aluminium()] {
+            assert_eq!(theme.components.terminal, standard, "{}", theme.name);
+        }
+        for platform in PLATFORMS {
+            for kit in built_in_kits() {
+                let theme = kit.build_for(platform);
+                assert_eq!(theme.components.terminal, standard, "{}", theme.name);
+            }
+        }
     }
 
     #[test]

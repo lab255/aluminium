@@ -563,7 +563,8 @@ pub(crate) fn lerp_u8(a: u8, b: u8, p: f32) -> u8 {
 /// the display's DPI and nothing older is reported after it. Otherwise a
 /// scale other than 1 is reported once, as the contract asks.
 pub(crate) fn creation_scale(created_dpi: u32, placed_dpi: u32) -> (u32, Option<f32>) {
-    let report = (placed_dpi == created_dpi && placed_dpi != 96).then(|| placed_dpi as f32 / 96.0);
+    let report =
+        (placed_dpi == created_dpi && placed_dpi != 96).then_some(placed_dpi as f32 / 96.0);
     (placed_dpi, report)
 }
 
