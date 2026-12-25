@@ -2785,13 +2785,15 @@ fn native_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>) 
             }
             if !fits.is_empty() {
                 let mut grown = grown.borrow_mut();
-                for &i in &fits {
+                // A view's text is not drawn, and takes no width or lines.
+                for &i in fits.iter().filter(|i| cells[**i].view.is_none()) {
                     let w = measure_cell(&cells[i]);
                     grown[i] = grown[i].max(w);
                 }
             }
             let lines = cells
                 .iter()
+                .filter(|c| c.view.is_none())
                 .map(|c| c.props.lines as u32)
                 .max()
                 .unwrap_or(1);
@@ -3081,9 +3083,19 @@ fn fallback_table<T: 'static, K: Eq + Hash + Clone + 'static>(table: Table<T, K>
     let to_row = move |item: &T| -> FallbackRow<K> {
         let cells: Vec<Cell> = cell_fns.iter().map(|f| f(item)).collect();
         let first = cells.first().cloned().unwrap_or_else(|| Cell::text(""));
-        let mut row = super::list::ListRowProps::new(first.props.text.clone());
-        if !first.props.detail.is_empty() {
-            row = row.subtitle(first.props.detail.clone());
+        // The row's name, and what typing finds it by: its first text, as
+        // of a native table.
+        let name = cells.iter().map(|c| &c.props.text).find(|t| !t.is_empty());
+        let mut row = super::list::ListRowProps::new(name.cloned().unwrap_or_default());
+        // Drawn only where it is the first column's: a view there draws
+        // itself.
+        row.title_hidden = first.view.is_some() || first.props.text.is_empty();
+        if first.view.is_none() {
+            if !first.props.detail.is_empty() {
+                row = row.subtitle(first.props.detail.clone());
+            }
+            row.icon = first.props.icon.clone();
+            row.title_lines = first.props.lines as u32;
         }
         let enabled = match &row_info {
             Some(info) => info(item).enabled,
@@ -3530,12 +3542,16 @@ impl RecordRow {
     fn cell(&self, column: usize) -> Cell {
         let options = self.options.iter().flat_map(|o| o.iter());
         let options = options.into_iter().find(|o| o.column == column);
-        if let Some(factory) = options.and_then(|o| o.view.clone()) {
-            return Cell::view(move || factory.view(column_id(column)));
-        }
-        let mut props = options.map(|o| o.props.clone()).unwrap_or_default();
-        props.text = self.cells.get(column).cloned().unwrap_or_default();
-        Cell { props, view: None }
+        let factory = options.and_then(|o| o.view.clone());
+        let mut cell = match factory {
+            Some(factory) => Cell::view(move || factory.view(column_id(column))),
+            None => Cell::text(""),
+        };
+        cell.props = options.map(|o| o.props.clone()).unwrap_or_default();
+        // The text is the cell's whatever draws it: for typing to a row,
+        // and for assistive technology.
+        cell.props.text = self.cells.get(column).cloned().unwrap_or_default();
+        cell
     }
 }
 

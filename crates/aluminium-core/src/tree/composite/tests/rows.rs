@@ -618,6 +618,67 @@ fn a_row_follows_the_height_of_its_view() {
     }
 }
 
+/// The text of a cell that a view draws is still the cell's: typing finds
+/// its row, and assistive technology is told it.
+#[test]
+fn a_cell_with_a_view_keeps_its_text() {
+    for tables in [true, false] {
+        let mut row_z = view_row("Table", "zebra", 71);
+        if let Value::Record(fields) = &mut row_z {
+            fields.push(("cells".into(), Value::List(vec![text("zebra")])));
+        }
+        let ops = [
+            create(1, "Table"),
+            name_column(),
+            prop(1, "selection", text("Single")),
+            listed(vec![row("Table", "alpha"), row_z]),
+            Op::Listen {
+                id: NodeId(1),
+                events: EventMask::ALL,
+            },
+            open(1),
+        ];
+        let mut ui = client_on(tables, &ops);
+        let (wanted, ..) = cells(&heard(&mut ui));
+        attach(&mut ui, wanted[0].0, 10, "editor");
+        if tables {
+            let id = table(&ui);
+            let row = ui.table(id).row(1).unwrap().clone();
+            assert_eq!(row.cells[0].text, "zebra");
+            assert_eq!(row.label, "zebra");
+            assert!(row.cells[0].hosted.is_some());
+            ui.focus(id);
+            ui.deliver(Event::TableTypeSelect {
+                id,
+                text: "z".into(),
+            });
+        } else {
+            // The view draws the cell: its text is not drawn beside it.
+            assert!(!ui.has_text("zebra"));
+            let named = ui
+                .widgets
+                .values()
+                .filter(|w| w.a11y_label.as_deref() == Some("zebra"));
+            assert_eq!(named.count(), 1);
+            let is_list = |w: &(&WidgetId, &crate::headless::FakeWidget)| {
+                w.1.a11y_role == Some(crate::protocol::AccessibilityRole::List)
+            };
+            let list = *ui.widgets.iter().find(is_list).unwrap().0;
+            ui.focus(list);
+            ui.press_key(WindowId(1), Key::Character('z'), Modifiers::NONE);
+        }
+        ui.flush();
+        let selected = heard(&mut ui).into_iter().find_map(|e| match e {
+            AppEvent::Node {
+                kind: NodeEventKind::Selected(keys),
+                ..
+            } => Some(keys),
+            _ => None,
+        });
+        assert_eq!(selected, Some(vec!["zebra".to_string()]), "tables {tables}");
+    }
+}
+
 /// A factory is the core's to retire from the write that names it, whether
 /// the list was ever shown or not: once, when its row is overwritten,
 /// spliced out or destroyed with the list.
