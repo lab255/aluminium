@@ -19,15 +19,16 @@ use aluminium_core::{AluError, App, UiCore};
 
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2::{msg_send, MainThreadMarker, Message};
+use objc2::{msg_send, sel, MainThreadMarker, Message};
 use objc2_app_kit::{
-    NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSControl,
-    NSControlSize, NSControlStateValueOn, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType,
-    NSLineBreakMode, NSMenu, NSResponder, NSSearchToolbarItem, NSTextView, NSView, NSWindow,
+    NSAccessibility, NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication,
+    NSControl, NSControlSize, NSControlStateValueOn, NSEvent, NSEventMask, NSEventModifierFlags,
+    NSEventType, NSLineBreakMode, NSMenu, NSResponder, NSSearchToolbarItem, NSTextView, NSView,
+    NSWindow,
 };
 use objc2_foundation::{
-    NSDate, NSDefaultRunLoopMode, NSObjectProtocol, NSRange, NSRunLoop, NSRunLoopCommonModes,
-    NSString, NSTimer,
+    NSDate, NSDefaultRunLoopMode, NSNumber, NSObjectProtocol, NSRange, NSRunLoop,
+    NSRunLoopCommonModes, NSString, NSTimer,
 };
 
 use super::app::{LaunchOptions, Shared};
@@ -1706,6 +1707,24 @@ impl BackendTestDriver for MacosTestDriver {
         id: WidgetId,
     ) -> DriverResult<aluminium_core::inspect::TableSelectionSnapshot> {
         super::table::driver::selection(&self.shared, id)
+    }
+
+    /// `setAccessibilityValue:`, where the surface allows it.
+    fn adjust_accessibility(&mut self, id: WidgetId, value: f64) -> DriverResult {
+        let view = self
+            .with_entry(id, |entry| match &entry.widget {
+                NativeWidget::Surface(view) => Some(view.clone()),
+                _ => None,
+            })
+            .ok_or_else(|| format!("{id} is not a surface"))?;
+        // SAFETY: any selector may be asked about.
+        if !unsafe { view.isAccessibilitySelectorAllowed(sel!(setAccessibilityValue:)) } {
+            return Err(format!("{id} does not let its accessible value be set"));
+        }
+        let number = NSNumber::new_f64(value);
+        // SAFETY: the value is a number, as this attribute's is.
+        unsafe { view.setAccessibilityValue(Some(&number)) };
+        Ok(())
     }
 
     fn table_rows_in_view(&self, id: WidgetId) -> DriverResult<Vec<u32>> {

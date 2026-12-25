@@ -27,6 +27,7 @@ use crate::scenario::{
     AlertResponse, Expect, FailureKind, Field, Locator, PointerPress, Scenario, ScenarioError,
 };
 use aluminium_core::prelude::*;
+use aluminium_core::protocol::{AccessibilityRange, GradientStop, LinearGradient};
 use aluminium_core::{
     interval, open_file_dialog, set_window_appearance, use_appearance, Appearance,
     FileDialogOptions, FontFamily, ImageFit, Material, Rgba, WidgetKind, WindowAppearance,
@@ -622,6 +623,9 @@ pub fn scenarios() -> Vec<Scenario> {
         date_limits(),
         date_calendar_choose(),
         date_optional(),
+        // W6-K2: gradients and adjustable surfaces (WAVE6.md §2.3).
+        shape_gradient(),
+        adjustable_surface(),
         // W6-D: the cell grid (WAVE6.md §6.9).
         cells_type(),
         cells_keys(),
@@ -2074,6 +2078,112 @@ fn shapes() -> Scenario {
     })
     .expect_shown("Shapes")
     .a11y("shapes")
+}
+
+/// `Gradient` on a shape: there from the start with a stroke over it,
+/// changed, taken away (the fill shows again) and put back, and on a shape
+/// stacked over another as a colour square is. What each backend paints is
+/// read from pixels in its own native tests.
+fn shape_gradient() -> Scenario {
+    const HALVES: [[(f32, Rgba); 2]; 2] = [
+        [(0.0, Rgba::rgb(255, 0, 0)), (1.0, Rgba::rgb(0, 0, 255))],
+        [(0.25, Rgba::rgb(0, 255, 0)), (0.75, Rgba::new(0, 0, 0, 0))],
+    ];
+    let gradient = |stops: [(f32, Rgba); 2]| {
+        LinearGradient::new(
+            (0.0, 0.0),
+            (1.0, 0.5),
+            stops
+                .into_iter()
+                .map(|(offset, color)| GradientStop::new(offset, color))
+                .collect(),
+        )
+    };
+    Scenario::new("shape-gradient", move || {
+        window("Gradient", move || {
+            let shown = signal(0usize);
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(
+                    Shape::new(PathBuilder::ellipse(120.0, 40.0))
+                        .fill(Rgba::rgb(90, 90, 90))
+                        .stroke(Stroke::new(Rgba::rgb(0, 0, 0), 2.0))
+                        .dynamic_gradient(move || {
+                            HALVES.get(shown.get() % 3).copied().map(gradient)
+                        })
+                        .a11y_label("Preview"),
+                )
+                .child(
+                    Column::new()
+                        .child(
+                            Shape::new(PathBuilder::rect(120.0, 40.0)).fill(Rgba::rgb(0, 0, 255)),
+                        )
+                        .child(
+                            Shape::new(PathBuilder::rect(120.0, 40.0))
+                                .gradient(gradient(HALVES[1]))
+                                .margin(Edges {
+                                    top: -40.0,
+                                    ..Edges::default()
+                                }),
+                        ),
+                )
+                .child(Button::new("Next").on_click(move || shown.update(|n| *n += 1)))
+                .child(Text::dynamic(move || format!("gradient {}", shown.get())))
+                .into()
+        })
+    })
+    .expect_shown("gradient 0")
+    .a11y("a gradient")
+    .click("Next")
+    .expect_shown("gradient 1")
+    .click("Next")
+    .expect_shown("gradient 2")
+    .a11y("the plain fill")
+    .click("Next")
+    .expect_shown("gradient 3")
+}
+
+/// `AccessibilityRange` on a surface: an assistive client reads the value
+/// and its words, and sets it.
+fn adjustable_surface() -> Scenario {
+    Scenario::new("adjustable-surface", || {
+        window("Adjustable", || {
+            let (level, heard) = (signal(0.5f64), signal(0u32));
+            let slider = Surface::new()
+                .width(120.0)
+                .height(20.0)
+                .background(Rgba::rgb(230, 230, 230))
+                .a11y_role(AccessibilityRole::Slider)
+                .a11y_label("Level")
+                .test_id("level")
+                .a11y_range(
+                    move || {
+                        AccessibilityRange::new(level.get(), 0.0, 1.0, 0.25)
+                            .text(format!("{} percent", (level.get() * 100.0).round()))
+                    },
+                    move |value| {
+                        level.set(value);
+                        heard.update(|n| *n += 1);
+                    },
+                );
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(slider)
+                .child(Text::dynamic(move || {
+                    format!("level {} heard {}", level.get(), heard.get())
+                }))
+                .into()
+        })
+    })
+    .expect_shown("level 0.5 heard 0")
+    .a11y("adjustable")
+    .adjust_accessibility(Locator::test_id("level"), 0.75)
+    .expect_shown("level 0.75 heard 1")
+    .a11y("adjusted")
+    .adjust_accessibility(Locator::test_id("level"), 0.0)
+    .expect_shown("level 0 heard 2")
 }
 
 /// `Shadow`, `CornerRadii` and `Opacity` on a surface, and a change made

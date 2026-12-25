@@ -1,0 +1,137 @@
+//! Surfaces assistive technology can adjust (`Prop::AccessibilityRange`):
+//! one app and one script for the native tests of every backend (WAVE6.md
+//! §2.3, §9.9). Each backend reads and sets the values through its
+//! platform's accessibility interface, by [`Assistive`].
+
+use aluminium_core::prelude::*;
+use aluminium_core::protocol::{AccessibilityRange, AccessibilityRole, Date};
+use aluminium_core::{DatePicker, WidgetId};
+
+/// What an assistive client is told of a value.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Reading {
+    pub value: f64,
+    pub min: f64,
+    pub max: f64,
+    /// In words, where the platform gives any.
+    pub words: Option<String>,
+}
+
+/// An assistive client of one platform.
+pub trait Assistive {
+    /// The widget with this test identifier.
+    fn find(&self, test_id: &str) -> Option<WidgetId>;
+    fn read(&self, id: WidgetId) -> Reading;
+    /// Ask for a value; whether the platform took it.
+    fn set(&mut self, id: WidgetId, value: f64) -> bool;
+    /// Ask for one step up or down, `by`, as the platform's clients do;
+    /// whether it was taken.
+    fn step(&mut self, id: WidgetId, up: bool, by: f64) -> bool;
+    /// Whether the platform says the value can be set, where it says.
+    fn settable(&self, id: WidgetId) -> Option<bool>;
+    /// Whether a label in the window reads `text`, once things settle.
+    fn shows(&mut self, text: &str) -> bool;
+}
+
+pub fn app() -> App {
+    let window = Window::new("Adjustable", || {
+        let (level, heard) = (signal(0.5f64), signal(0u32));
+        let (due, locked) = (
+            signal(Date::new(2024, 10, 16).unwrap()),
+            signal(Date::new(2024, 10, 16).unwrap()),
+        );
+        let slider = Surface::new()
+            .width(120.0)
+            .height(20.0)
+            .a11y_role(AccessibilityRole::Slider)
+            .a11y_label("Level")
+            .test_id("level")
+            .a11y_range(
+                move || {
+                    AccessibilityRange::new(level.get(), 0.0, 1.0, 0.25)
+                        .text(format!("{} percent", (level.get() * 100.0).round()))
+                },
+                move |value| {
+                    level.set(value);
+                    heard.update(|n| *n += 1);
+                },
+            );
+        // Without a range: its value is only read.
+        let reading = Surface::new()
+            .width(120.0)
+            .height(20.0)
+            .a11y_role(AccessibilityRole::Slider)
+            .a11y_label("Reading")
+            .test_id("reading");
+        Column::new()
+            .padding(16.0)
+            .gap(8.0)
+            .child(slider)
+            .child(reading)
+            .child(DatePicker::new(due).test_id("due"))
+            .child(DatePicker::new(locked).enabled(false).test_id("locked"))
+            .child(Text::dynamic(move || {
+                format!("level {} heard {}", level.get(), heard.get())
+            }))
+            .child(Text::dynamic(move || format!("due {}", due.get())))
+            .child(Text::dynamic(move || format!("locked {}", locked.get())))
+            .into()
+    });
+    App::new().window(window.size(420.0, 360.0))
+}
+
+/// Read, set, step and clamp the slider and a date's segments, and be
+/// refused by what cannot be adjusted.
+pub fn run(client: &mut impl Assistive) {
+    let find = |client: &_, id: &str| {
+        Assistive::find(client, id).unwrap_or_else(|| panic!("nothing has the id {id}"))
+    };
+    let level = find(client, "level");
+    let reading = |value: f64, min: f64, max: f64, words: &str| Reading {
+        value,
+        min,
+        max,
+        words: Some(words.to_owned()),
+    };
+    assert_eq!(client.read(level), reading(0.5, 0.0, 1.0, "50 percent"));
+    assert_ne!(client.settable(level), Some(false));
+    assert!(client.set(level, 0.375));
+    assert!(client.shows("level 0.375 heard 1"), "set");
+    assert_eq!(client.read(level), reading(0.375, 0.0, 1.0, "38 percent"));
+    assert!(client.step(level, true, 0.25));
+    assert!(client.shows("level 0.625 heard 2"), "one step up");
+    assert!(client.step(level, false, 0.25));
+    assert!(client.shows("level 0.375 heard 3"), "one step down");
+    assert!(client.step(level, false, 0.25));
+    assert!(client.step(level, false, 0.25));
+    assert!(client.shows("level 0 heard 5"), "no lower than the least");
+    assert_eq!(client.read(level), reading(0.0, 0.0, 1.0, "0 percent"));
+
+    // A slider without a range is as it was: read, not set.
+    let plain = find(client, "reading");
+    assert_ne!(client.settable(plain), Some(true));
+    assert!(!client.set(plain, 0.7));
+    assert!(!client.step(plain, true, 0.25));
+
+    // A date's segments. A month reads out by its name.
+    let month = find(client, "due.month");
+    assert_eq!(client.read(month), reading(10.0, 1.0, 12.0, "October"));
+    assert!(client.set(month, 3.0));
+    assert!(client.shows("due 2024-03-16"), "the month set");
+    assert_eq!(client.read(month), reading(3.0, 1.0, 12.0, "March"));
+    let day = find(client, "due.day");
+    assert!(client.step(day, true, 1.0));
+    assert!(client.shows("due 2024-03-17"), "the day stepped");
+    // Its words only repeat the number.
+    assert_eq!(client.read(day).words, None);
+    assert_eq!(client.read(day).value, 17.0);
+
+    // A disabled picker's segments say their value and refuse another.
+    let locked = find(client, "locked.month");
+    assert_eq!(client.read(locked), reading(10.0, 1.0, 12.0, "October"));
+    assert_ne!(client.settable(locked), Some(true));
+    assert!(!client.set(locked, 3.0));
+    assert!(!client.step(locked, true, 1.0));
+    assert!(client.shows("locked 2024-10-16"));
+    assert!(client.shows("level 0 heard 5"), "nothing else was heard");
+}

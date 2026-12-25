@@ -109,6 +109,14 @@ impl UiCore {
             Event::FileDialogCompleted { id, path } => {
                 Event::FileDialogFinished(FileDialogResult::new(id, path.into_iter().collect()))
             }
+            // Any assistive client may ask for any value.
+            Event::AccessibilityAdjusted { id, value } => {
+                let value = self.inner.borrow().tree.adjusted(id, value);
+                let Some(value) = value else {
+                    return Vec::new();
+                };
+                Event::AccessibilityAdjusted { id, value }
+            }
             other => other,
         };
         // Events of an ops client's nodes, windows and timers go to it, as

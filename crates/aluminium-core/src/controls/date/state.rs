@@ -1,6 +1,6 @@
 //! A picker's state and behaviour, shared by its field and its calendar.
 
-use super::super::dispatch::{current_capabilities, reader, Common};
+use super::super::dispatch::{reader, Common};
 use super::super::state::Machine;
 use super::model::{Entry, Limits, Part};
 use super::{calendar, field, DateCommit, DatePickerProps, DatePickerStyle};
@@ -643,9 +643,4 @@ impl Picker {
             // the next build corrects.
             .unwrap_or(text.chars().count() as f32 * font.size * 0.65)
     }
-}
-
-/// Whether the backend lets assistive technology adjust a drawn control.
-pub(super) fn adjustable() -> bool {
-    current_capabilities().accessibility_range
 }

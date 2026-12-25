@@ -19,7 +19,7 @@
 
 use super::native::Native;
 use super::WidgetEntry;
-use aluminium_core::protocol::{AccessibilityRole, Prop, WidgetKind};
+use aluminium_core::protocol::{AccessibilityRole, Event, Prop, WidgetId, WidgetKind};
 use gtk4::prelude::*;
 
 /// The GTK role closest to a protocol role.
@@ -194,13 +194,16 @@ fn apply_control_state(entry: &mut WidgetEntry, prop: &Prop) -> bool {
             sync_checked(&node, control);
         }
         Prop::Value(value) => {
-            node.update_property(&[gtk4::accessible::Property::ValueNow(*value)]);
+            control.value = *value;
+            sync_range(&node, control);
         }
         Prop::Range { min, max } => {
-            node.update_property(&[
-                gtk4::accessible::Property::ValueMin(*min),
-                gtk4::accessible::Property::ValueMax(*max),
-            ]);
+            control.range = Some((*min, *max));
+            sync_range(&node, control);
+        }
+        Prop::AccessibilityRange(range) => {
+            control.adjustable.clone_from(range);
+            sync_range(&node, control);
         }
         Prop::Items(items) => {
             control.items = items.clone();
@@ -261,6 +264,38 @@ pub(super) fn sync_disabled(widget: &gtk4::Widget) {
             sync_disabled(&widget);
             child = widget.next_sibling();
         }
+    }
+}
+
+/// The value and its limits, and its words: an `AccessibilityRange`'s, or
+/// those `Value` and `Range` gave.
+fn sync_range(node: &gtk4::Widget, control: &super::ControlState) {
+    use gtk4::accessible::Property as P;
+    let (value, limits, words) = match &control.adjustable {
+        Some(range) => (range.value, Some((range.min, range.max)), range.words()),
+        None => (control.value, control.range, None),
+    };
+    node.update_property(&[P::ValueNow(value)]);
+    if let Some((min, max)) = limits {
+        node.update_property(&[P::ValueMin(min), P::ValueMax(max)]);
+    }
+    match words {
+        Some(words) => node.update_property(&[P::ValueText(words)]),
+        None => node.reset_property(gtk4::AccessibleProperty::ValueText),
+    }
+}
+
+/// Assistive technology asks for `value` on surface `id`: the core hears of
+/// it, unless the surface has no `AccessibilityRange`, is disabled, or is
+/// under an alert (`refuse`).
+pub(super) fn adjust(shared: &std::rc::Rc<super::Shared>, id: WidgetId, value: f64) {
+    let adjustable = {
+        let state = shared.state.borrow();
+        let entry = state.widgets.get(&id);
+        entry.is_some_and(|entry| entry.state.control.adjustable.is_some())
+    };
+    if adjustable {
+        super::dispatch(shared, Event::AccessibilityAdjusted { id, value });
     }
 }
 
@@ -1446,7 +1481,12 @@ pub(crate) mod atspi {
                     let _ = write!(out, " value=\"{}\"", "•".repeat(shown.chars().count()));
                 }
                 WidgetKind::Slider | WidgetKind::NumberInput => {
-                    let _ = write!(out, " value={}", bus.value(&control).unwrap_or(f64::NAN));
+                    let value = bus.value(&control).unwrap_or(f64::NAN).to_string();
+                    let _ = write!(out, " value={value}");
+                    let words = bus.value_text(&control).filter(|_| themed);
+                    if let Some(words) = words.filter(|w| !w.is_empty() && *w != value) {
+                        let _ = write!(out, " value-text={words:?}");
+                    }
                 }
                 WidgetKind::ProgressBar if has(states, BUSY) => {
                     let _ = write!(out, " value=indeterminate");

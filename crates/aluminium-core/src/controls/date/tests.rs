@@ -1917,9 +1917,9 @@ fn a_field_names_the_picker_and_says_its_value() {
     let tree = t.ui.a11y_tree();
     for line in [
         r#"group "Due" id="due" value="15 December 2026" help="When it is needed""#,
-        r#"spin-button "Year" id="due.year" value=2026 help="2026""#,
-        r#"spin-button "Month" id="due.month" value=12 help="December""#,
-        r#"spin-button "Day" id="due.day" value=15 help="15""#,
+        r#"spin-button "Year" id="due.year" value=2026"#,
+        r#"spin-button "Month" id="due.month" value=12 value-text="December""#,
+        r#"spin-button "Day" id="due.day" value=15"#,
         r#"button "Open calendar" id="due.open""#,
     ] {
         assert!(tree.contains(line), "no {line} in\n{tree}");

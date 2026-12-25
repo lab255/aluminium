@@ -624,6 +624,15 @@ pub trait BackendTestDriver {
         Err(missing_hook("table_rows"))
     }
 
+    /// Set the accessible range of surface `id` to `value` as an assistive
+    /// client does, through the platform's accessibility interface
+    /// (`accessibilityValue`, UIA `RangeValue`, the AT-SPI Value). `Err`
+    /// where that interface refuses it, as for a disabled surface.
+    fn adjust_accessibility(&mut self, id: WidgetId, value: f64) -> DriverResult {
+        let _ = (id, value);
+        Err(missing_hook("adjust_accessibility"))
+    }
+
     /// Table `id`'s native selection: its ranges at the backend's revision
     /// and its lead row.
     fn table_selection(&self, id: WidgetId) -> DriverResult<TableSelectionSnapshot> {

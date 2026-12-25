@@ -195,6 +195,9 @@ pub(crate) struct Tree {
     /// Without `slider_step`: each live slider's range and step, which the
     /// backend is not sent and [`Tree::stepped`] applies instead.
     core_stepped: HashMap<WidgetId, (f64, f64, f64)>,
+    /// Without `shape_gradients`: each live shape's `Fill` as the app set
+    /// it, and whether a gradient's middle colour stands in for it.
+    core_filled: HashMap<WidgetId, (Option<crate::protocol::ColorValue>, bool)>,
     /// Client node ids that were removed; ids are never reused.
     pub retired: HashSet<NodeId>,
     pub mutations: Vec<Mutation>,
@@ -408,14 +411,16 @@ fn shown_line_height(
 
 /// `prop` as a backend with `caps` receives it: a numeric weight becomes
 /// `Bold` without `font_weights`, and a line height is dropped without
-/// `line_height`. An ops client sends them whatever the backend, and its
-/// ops may run before the backend declares its capabilities, so this is
-/// applied as each batch's mutations leave the tree.
+/// `line_height`, as an accessible range is without `accessibility_range`.
+/// An ops client sends them whatever the backend, and its ops may run
+/// before the backend declares its capabilities, so this is applied as each
+/// batch's mutations leave the tree.
 fn lower_prop(caps: &crate::protocol::Capabilities, prop: Prop) -> Option<Prop> {
     match prop {
         Prop::FontWeight(weight) if !caps.font_weights => Some(Prop::Bold(weight.is_bold())),
         Prop::LineHeight(_) if !caps.line_height => None,
         Prop::MaxRestarts(_) if !caps.web_view_failures => None,
+        Prop::AccessibilityRange(_) if !caps.accessibility_range => None,
         prop => Some(prop),
     }
 }
@@ -566,6 +571,7 @@ impl Tree {
             warned_drawn_menus: false,
             warned_placement: false,
             core_stepped: HashMap::new(),
+            core_filled: HashMap::new(),
             retired: HashSet::new(),
             mutations: Vec::new(),
             pending_creates: HashMap::new(),
@@ -1948,6 +1954,9 @@ impl Tree {
         if !caps.slider_step {
             mutations.retain_mut(|m| self.keep_step(m));
         }
+        if !caps.shape_gradients {
+            mutations.retain_mut(|m| self.flatten_gradient(m));
+        }
         for m in &mut mutations {
             self.resolve_menus(m);
         }
@@ -2078,6 +2087,77 @@ impl Tree {
             _ => {}
         }
         true
+    }
+
+    /// Without `shape_gradients`: a shape's `Gradient` in `mutation`
+    /// becomes the `Fill` of its middle colour, and the app's own `Fill`
+    /// comes back when the gradient goes. Whether anything of the mutation
+    /// is left to send.
+    fn flatten_gradient(&mut self, mutation: &mut Mutation) -> bool {
+        let middle = |g: &Option<crate::protocol::LinearGradient>| {
+            g.as_ref().and_then(|g| g.middle()).map(Into::into)
+        };
+        match mutation {
+            Mutation::Create {
+                id,
+                kind: WidgetKind::Shape,
+                props,
+                ..
+            } => {
+                let (mut fill, mut gradient) = (None, None);
+                for p in props.iter() {
+                    match p {
+                        Prop::Fill(f) => fill = *f,
+                        Prop::Gradient(g) => gradient = middle(g),
+                        _ => {}
+                    }
+                }
+                props.retain(|p| !matches!(p, Prop::Gradient(_)));
+                if gradient.is_some() {
+                    props.retain(|p| !matches!(p, Prop::Fill(_)));
+                    props.push(Prop::Fill(gradient));
+                }
+                self.core_filled.insert(*id, (fill, gradient.is_some()));
+            }
+            Mutation::SetProp { id, prop } => {
+                if let Some((fill, covered)) = self.core_filled.get_mut(id) {
+                    match prop {
+                        Prop::Fill(f) => {
+                            *fill = *f;
+                            return !*covered;
+                        }
+                        Prop::Gradient(g) => {
+                            let color = middle(g);
+                            *covered = color.is_some();
+                            *prop = Prop::Fill(color.or(*fill));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Mutation::Destroy { id } => {
+                self.core_filled.remove(id);
+            }
+            _ => {}
+        }
+        true
+    }
+
+    /// The value the app gets for `value` that an assistive client asked
+    /// widget `id` for: within the widget's `AccessibilityRange`. `None`
+    /// for no number, which the app never hears of.
+    pub(crate) fn adjusted(&self, id: WidgetId, value: f64) -> Option<f64> {
+        let node = self.widget_lookup.get(&id).map(|key| &self.nodes[*key]);
+        let range = node.and_then(|n| {
+            n.applied_props.iter().find_map(|p| match p {
+                Prop::AccessibilityRange(range) => range.as_deref(),
+                _ => None,
+            })
+        });
+        match range {
+            Some(range) => range.clamp(value),
+            None => (!value.is_nan()).then_some(value),
+        }
     }
 
     /// The value the app gets for `value` from widget `id`: on a step,

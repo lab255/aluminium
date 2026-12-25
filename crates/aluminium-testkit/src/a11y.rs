@@ -33,8 +33,10 @@
 //!   `AccessibilityRole::name` vocabulary); then the accessible **name** as
 //!   a quoted string, if there is one; then attributes, each either
 //!   `key=value` or a bare flag, in this order:
-//!   `id=` (test identifier), `value=`, `checked`, `selected=` (the
-//!   selected item's text), `placeholder=`, `help=`, `disabled`,
+//!   `id=` (test identifier), `value=`, `value-text=` (an accessible range's
+//!   value in words, where they say more than the number), `checked`,
+//!   `selected=` (the selected item's text), `placeholder=`, `help=`,
+//!   `disabled`,
 //!   `focusable` (a focusable surface without an explicit interactive
 //!   role: a surface given a control's role, a themed control, is
 //!   focusable as that control is), `focused`. A surface with an explicit
@@ -387,6 +389,7 @@ fn parse_node(tokens: &mut Tokens<'_>) -> Result<A11yNode, String> {
 const ORDER: &[&str] = &[
     "id",
     "value",
+    "value-text",
     "checked",
     "selected",
     "placeholder",

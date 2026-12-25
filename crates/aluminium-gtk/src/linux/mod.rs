@@ -363,6 +363,12 @@ pub(crate) struct ControlState {
     /// A group's value in words (`Prop::Text` on a surface: a date
     /// picker's date), said as a choice is.
     pub(crate) text: String,
+    /// `Value` and `Range`, for when `AccessibilityRange` goes.
+    pub(crate) value: f64,
+    pub(crate) range: Option<(f64, f64)>,
+    /// `AccessibilityRange`: in the place of `Value` and `Range` while set,
+    /// and what lets assistive technology set the value.
+    pub(crate) adjustable: Option<Box<aluminium_core::protocol::AccessibilityRange>>,
     /// Whether the choice is in the accessible description (see
     /// `a11y::sync_selected`), so nothing else's is reset.
     described: bool,
@@ -382,6 +388,7 @@ fn capabilities() -> Capabilities {
     caps.sibling_order = true;
     caps.hidden = true;
     caps.accessibility = true;
+    caps.accessibility_range = true;
     caps.focus = true;
     caps.key_events = true;
     caps.key_equivalents = true;
@@ -425,6 +432,7 @@ fn capabilities() -> Capabilities {
     caps.surface_opacity = true;
     caps.surface_corner_radii = true;
     caps.shapes = true;
+    caps.shape_gradients = true;
     caps.transactions = true;
     caps.system_colors = true;
     caps.environment = true;
