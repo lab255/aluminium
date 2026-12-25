@@ -61,7 +61,7 @@
 //! [`NodeKind::Composite`]: super::NodeKind::Composite
 //! [`DesignKit`]: crate::theme::DesignKit
 
-mod build;
+pub(crate) mod build;
 pub(crate) mod host;
 pub(crate) mod kinds;
 pub(crate) mod values;
@@ -598,6 +598,9 @@ pub struct CompositeSpec {
     /// Whether [`Op::SetStyle`](super::Op::SetStyle) may give its node an
     /// outer layout (see [`CompositeSpec::no_outer_layout`]).
     pub outer_layout: bool,
+    /// Whether [`Op::SetContextMenu`](super::Op::SetContextMenu) may give
+    /// its node a menu (see [`CompositeSpec::takes_context_menu`]).
+    pub context_menu: bool,
     /// Builds the composite's view from its props and slots. Runs inside
     /// the composite's theme, like a Rust component function.
     pub build: fn(&Composite) -> View,
@@ -621,6 +624,7 @@ impl CompositeSpec {
             events: &[],
             client_props: CONTAINER_PROPS,
             outer_layout: true,
+            context_menu: false,
             build,
         }
     }
@@ -662,6 +666,15 @@ impl CompositeSpec {
     /// outer layout on it is an error, never ignored.
     pub const fn no_outer_layout(mut self) -> Self {
         self.outer_layout = false;
+        self
+    }
+
+    /// The kind shows a menu of the client's
+    /// ([`Op::SetContextMenu`](super::Op::SetContextMenu)): for its rows,
+    /// telling which with `RowMenuShown`, or for itself. On any other kind
+    /// a menu is an error, never ignored.
+    pub const fn takes_context_menu(mut self) -> Self {
+        self.context_menu = true;
         self
     }
 

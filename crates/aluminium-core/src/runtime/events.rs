@@ -124,11 +124,25 @@ impl UiCore {
         // window.
         // The component that owns the widget, if one does ([`WidgetOwner`]).
         let owned = target_widget(&event).filter(|id| self.has_widget_owner(*id));
+        // A widget a table cell hosts, the app's or the client's: the
+        // table's rows core hears its focus, marked text and pointer too,
+        // to keep its row built (W6-C).
+        let hosted = match &event {
+            Event::FocusChanged { id, .. }
+            | Event::TextEdited(TextEdit { id, .. })
+            | Event::Pointer(PointerEvent { id, .. }) => self
+                .inner
+                .borrow()
+                .tree
+                .cell_of_widget(*id)
+                .map(|cell| (cell.table, event.clone())),
+            _ => None,
+        };
         if self.is_client_event(&event) {
             let window = self.event_window(&event);
             let for_owner = owned.map(|id| (id, event.clone()));
             self.client_event(event);
-            if let Some((id, event)) = for_owner {
+            for (id, event) in hosted.into_iter().chain(for_owner) {
                 let _current_core = CurrentCoreGuard::enter(&self.inner);
                 let _current_window = CurrentWindowGuard::enter(window);
                 let _ = self.route_to_owner(id, event);
@@ -145,19 +159,6 @@ impl UiCore {
         self.inner.borrow_mut().tree.record_user_value(&event);
         let _current_core = CurrentCoreGuard::enter(&self.inner);
         let _current_window = CurrentWindowGuard::enter(self.event_window(&event));
-        // A widget a table cell hosts: the table's rows core hears its
-        // focus, marked text and pointer too, to keep its row built (W6-C).
-        let hosted = match &event {
-            Event::FocusChanged { id, .. }
-            | Event::TextEdited(TextEdit { id, .. })
-            | Event::Pointer(PointerEvent { id, .. }) => self
-                .inner
-                .borrow()
-                .tree
-                .cell_of_widget(*id)
-                .map(|cell| (cell.table, event.clone())),
-            _ => None,
-        };
         if let Some((table, event)) = hosted {
             let _ = self.route_to_owner(table, event);
         }

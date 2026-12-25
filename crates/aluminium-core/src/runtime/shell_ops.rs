@@ -23,9 +23,9 @@
 //! **Hosted cells.** [`HostedCells`] is the ledger of `CellsWanted`
 //! requests: each requested cell gets exactly one `CellsReleased`, whether
 //! its content was attached, came too late or never came, and a factory
-//! retires once after its last cell is released and no row names it. The
-//! rows core (W6-C) feeds it; until then `Op::AttachCell` for a live cell
-//! ends in a stub that keeps the content detached.
+//! retires once after its last cell is released and no row names it. A
+//! `List`'s or `Table`'s row asks for its cells as they are mounted
+//! ([`want_cell`]) and shows what `Op::AttachCell` brings.
 
 use super::tree::{
     AppEvent, CallbackId, CellRequest, CommandSpec, MenuEntrySpec, NodeEventKind, NodeId, Op,
@@ -381,6 +381,17 @@ impl ShellOps {
         }
         let outbox = self.outbox();
         for (table, keys) in by_table {
+            if let Some(Outgoing::Event(AppEvent::Node {
+                id,
+                kind: NodeEventKind::CellsReleased(released),
+                ..
+            })) = outbox.0.borrow_mut().last_mut()
+            {
+                if *id == table {
+                    released.extend(keys);
+                    continue;
+                }
+            }
             outbox.event(AppEvent::Node {
                 id: table,
                 seq: 0,
@@ -1264,15 +1275,31 @@ fn set_context_menu(
     {
         let inner = rc.borrow();
         inner.tree.owned(id)?;
+        let composite = inner.composite.composites.get(&id);
+        if composite.is_some_and(|c| !c.spec.context_menu) {
+            return Err(OpError::UnknownProp {
+                id,
+                name: "ContextMenu".into(),
+            });
+        }
         check_entries(&entries, &|c| is_known(&inner, c), true)?;
     }
     let has = !entries.is_empty();
     {
         let mut inner = rc.borrow_mut();
-        if has {
-            inner.shell_ops.context_menus.insert(id, entries);
+        let had = if has {
+            inner.shell_ops.context_menus.insert(id, entries).is_some()
         } else {
-            inner.shell_ops.context_menus.remove(&id);
+            inner.shell_ops.context_menus.remove(&id).is_some()
+        };
+        if inner.composite.composites.contains_key(&id) {
+            drop(inner);
+            // The entries are read when the menu opens; whether there is
+            // one is part of what the kind builds.
+            if had != has {
+                super::tree::composite::host::bump(rc, id);
+            }
+            return Ok(());
         }
         inner.tree.apply_client_op(Op::SetProp {
             id,
@@ -1280,6 +1307,35 @@ fn set_context_menu(
         })?;
     }
     Ok(())
+}
+
+/// The context menu the ops client gave the composite `id`, if any: built
+/// anew from its entries each time it opens.
+pub(crate) fn client_menu(
+    rc: &Rc<RefCell<CoreInner>>,
+    id: NodeId,
+) -> Option<Rc<dyn Fn() -> crate::view::Menu>> {
+    rc.borrow().shell_ops.context_menus.get(&id)?;
+    let weak = Rc::downgrade(rc);
+    Some(Rc::new(move || {
+        let menu = crate::view::Menu::new("");
+        let Some(rc) = weak.upgrade() else {
+            return menu;
+        };
+        let entries = rc.borrow().shell_ops.context_menus.get(&id).cloned();
+        context_entries(&rc, menu, &entries.unwrap_or_default())
+    }))
+}
+
+/// The row menu of composite `id` opens for the rows `keys`. In the order
+/// of the commands it may invoke.
+pub(crate) fn row_menu_shown(rc: &Rc<RefCell<CoreInner>>, id: NodeId, keys: Vec<String>) {
+    let outbox = rc.borrow().shell_ops.outbox();
+    outbox.event(AppEvent::Node {
+        id,
+        seq: 0,
+        kind: NodeEventKind::RowMenuShown(keys),
+    });
 }
 
 /// The context menu the ops client gave the node of `widget`, as the
@@ -1339,13 +1395,15 @@ fn context_entries(
 // Hosted cells
 
 /// One requested cell, until its `CellsReleased`.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 struct LiveCell {
     table: NodeId,
     factory: CallbackId,
-    /// The content the client attached, kept detached by the stub until
-    /// the rows core mounts it (W6-C).
+    /// The content the client attached. A cell with a `shown` mounts it
+    /// from there; without one it stays detached (`UiCore::want_cells`).
     content: Option<NodeId>,
+    /// Told of the content when it is attached.
+    shown: Option<Signal<Option<NodeId>>>,
 }
 
 /// The ledger of hosted cells (`WAVE6.md` §2.5, "Hosted cells").
@@ -1356,6 +1414,8 @@ pub(crate) struct HostedCells {
     named: HashMap<CallbackId, usize>,
     /// Factories with a live registration in the ledger.
     registrations: HashMap<CallbackId, Rc<Registration>>,
+    /// How many cells were mounted, which tells two of them apart.
+    mounts: u32,
 }
 
 impl HostedCells {
@@ -1417,6 +1477,46 @@ fn settle_factory(ops: &mut ShellOps, factory: CallbackId) -> Option<Rc<Registra
 /// `CellsWanted` names each cell and the factory to run. A request for a
 /// cell already live is a bug in the rows core and is skipped.
 pub(crate) fn want_cells(rc: &Rc<RefCell<CoreInner>>, table: NodeId, requests: Vec<CellRequest>) {
+    want(rc, table, requests, None);
+}
+
+/// A registration of `factory`, held by a row that names it.
+pub(crate) fn keep_factory(rc: &Rc<RefCell<CoreInner>>, factory: CallbackId) -> Rc<Registration> {
+    rc.borrow().shell_ops.ledger.register(factory)
+}
+
+/// Ask the client for one cell of composite `table`, whose content `shown`
+/// is told of. The key is new; it means nothing to the client but which
+/// cell it answers for.
+pub(crate) fn want_cell(
+    rc: &Rc<RefCell<CoreInner>>,
+    table: NodeId,
+    factory: CallbackId,
+    column: crate::protocol::ColumnId,
+    shown: Signal<Option<NodeId>>,
+) -> CellKey {
+    let mount = {
+        let mounts = &mut rc.borrow_mut().shell_ops.cells.mounts;
+        *mounts = mounts.wrapping_add(1);
+        *mounts
+    };
+    let (widget, row) = (crate::protocol::WidgetId(0), crate::protocol::RowId(0));
+    let cell = CellKey::new(widget, row, column, mount);
+    want(
+        rc,
+        table,
+        vec![CellRequest::new(cell, factory)],
+        Some(shown),
+    );
+    cell
+}
+
+fn want(
+    rc: &Rc<RefCell<CoreInner>>,
+    table: NodeId,
+    requests: Vec<CellRequest>,
+    shown: Option<Signal<Option<NodeId>>>,
+) {
     let mut inner = rc.borrow_mut();
     let mut sent = Vec::new();
     for request in requests {
@@ -1430,6 +1530,7 @@ pub(crate) fn want_cells(rc: &Rc<RefCell<CoreInner>>, table: NodeId, requests: V
                 table,
                 factory: request.factory,
                 content: None,
+                shown,
             },
         );
         if !inner
@@ -1450,7 +1551,19 @@ pub(crate) fn want_cells(rc: &Rc<RefCell<CoreInner>>, table: NodeId, requests: V
     if sent.is_empty() {
         return;
     }
+    // Rows built together ask together.
     let outbox = inner.shell_ops.outbox();
+    if let Some(Outgoing::Event(AppEvent::Node {
+        id,
+        kind: NodeEventKind::CellsWanted(wanted),
+        ..
+    })) = outbox.0.borrow_mut().last_mut()
+    {
+        if *id == table {
+            wanted.extend(sent);
+            return;
+        }
+    }
     outbox.event(AppEvent::Node {
         id: table,
         seq: 0,
@@ -1505,15 +1618,27 @@ fn attach_cell(rc: &Rc<RefCell<CoreInner>>, cell: CellKey, content: NodeId) -> R
         match inner.shell_ops.cells.live.get_mut(&cell) {
             Some(live) if live.content.is_none() => {
                 live.content = Some(content);
-                true
+                let (shown, table) = (live.shown, live.table);
+                if shown.is_some() {
+                    // Kept, as a slot's child is, when the row that shows
+                    // it is built anew.
+                    let key = inner.tree.key(content)?;
+                    inner.tree.nodes[key].slot_owner = Some(table);
+                }
+                Some(shown)
             }
             // A second attach for the same request replaces nothing: the
             // late content is disposed like one for a dead key.
-            _ => false,
+            _ => None,
         }
     };
-    if !live {
-        dispose(rc, content);
+    match live {
+        Some(Some(shown)) => {
+            let _core = super::context::CurrentCoreGuard::enter(rc);
+            let _ = shown.try_set(Some(content));
+        }
+        Some(None) => {}
+        None => dispose(rc, content),
     }
     Ok(())
 }

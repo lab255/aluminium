@@ -3304,10 +3304,11 @@ fn in_order<T, R>(
 // ---------------------------------------------------------------------------
 // The composite kind (tree ops)
 
+use crate::tree::composite::build::{Bindable, CellFactory};
 use crate::tree::composite::{
     Composite, CompositeSpec, FieldSpec, PropDefault, PropSpec, PropType, Record, SlotSpec, Value,
 };
-use crate::tree::NodeEventKind;
+use crate::tree::{ColumnLayout, NodeEventKind};
 
 /// A `rows` stream write: a list of edits, applied in order. Each edit is
 /// one of `{ at, remove, insert }`, `{ from, count, to }`, `{ at, set }`
@@ -3434,10 +3435,25 @@ pub(crate) fn build_rows_of(c: &Composite) -> BuildRows {
     }
 }
 
+/// What a table's row says of some of its cells beside their text.
+const TABLE_CELL_FIELDS: &[FieldSpec] = &[
+    FieldSpec::count("column"),
+    FieldSpec::text("detail"),
+    FieldSpec::text("icon"),
+    FieldSpec::count("lines"),
+    FieldSpec::count("detailLines"),
+    FieldSpec::text("truncation"),
+    FieldSpec::flag("number"),
+    FieldSpec::flag("secondary"),
+    FieldSpec::count("view"),
+];
+
 const TABLE_ROW_FIELDS: &[FieldSpec] = &[
     FieldSpec::text("key"),
     FieldSpec::new("cells", PropType::TextList),
     FieldSpec::flag("disabled"),
+    FieldSpec::text("testId"),
+    FieldSpec::new("cellOptions", PropType::Records(TABLE_CELL_FIELDS)),
 ];
 
 const TABLE_EDIT_FIELDS: &[FieldSpec] = &row_edit_fields(TABLE_ROW_FIELDS);
@@ -3446,19 +3462,85 @@ const TABLE_COLUMN_FIELDS: &[FieldSpec] = &[
     FieldSpec::text("key"),
     FieldSpec::text("title"),
     FieldSpec::number("width"),
+    FieldSpec::flag("fit"),
+    FieldSpec::number("minWidth"),
+    FieldSpec::number("idealWidth"),
+    FieldSpec::number("maxWidth"),
     FieldSpec::text("align"),
     FieldSpec::flag("sortable"),
+    FieldSpec::flag("resizable"),
 ];
 
-/// A row of a `Table` composite.
+const SORT_FIELDS: &[FieldSpec] = &[FieldSpec::text("column"), FieldSpec::text("direction")];
+
+const LAYOUT_FIELDS: &[FieldSpec] = &[FieldSpec::text("key"), FieldSpec::number("width")];
+
+const SCROLL_TO_FIELDS: &[FieldSpec] = &[FieldSpec::text("key"), FieldSpec::text("align")];
+
+/// A row of a `Table` composite: its texts, and the cells that are more
+/// than text (most tables have none, and most rows are never built).
 #[derive(Clone)]
 struct RecordRow {
     key: String,
     cells: Rc<[String]>,
+    options: Option<Rc<[RecordCell]>>,
     disabled: bool,
+    test_id: Option<String>,
 }
 
-fn record_row(i: usize, record: &Record) -> RecordRow {
+#[derive(Clone)]
+struct RecordCell {
+    column: usize,
+    /// All but the text.
+    props: CellProps,
+    view: Option<CellFactory>,
+}
+
+impl RecordRow {
+    fn cell(&self, column: usize) -> Cell {
+        let options = self.options.iter().flat_map(|o| o.iter());
+        let options = options.into_iter().find(|o| o.column == column);
+        if let Some(factory) = options.and_then(|o| o.view.clone()) {
+            return Cell::view(move || factory.view(column_id(column)));
+        }
+        let mut props = options.map(|o| o.props.clone()).unwrap_or_default();
+        props.text = self.cells.get(column).cloned().unwrap_or_default();
+        Cell { props, view: None }
+    }
+}
+
+/// The callback the field `name` of `record` names, for a row to keep.
+pub(crate) fn factory_in(c: &Composite, record: &Record, name: &str) -> Option<CellFactory> {
+    match record.get(name) {
+        Some(Value::Int(id)) => c.cell_factory(u64::try_from(*id).ok()?),
+        _ => None,
+    }
+}
+
+fn record_cell(c: &Composite, record: &Record) -> RecordCell {
+    // As many as a cell can say: `lines` is a `u8`, and at least one.
+    let lines = |name: &str| record.count(name).map_or(1, |n| n.clamp(1, 255) as u8);
+    RecordCell {
+        column: record.count("column").unwrap_or(0) as usize,
+        props: CellProps {
+            text: String::new(),
+            detail: record.text("detail").unwrap_or_default(),
+            icon: record.text("icon").map(RowIcon::from),
+            lines: lines("lines"),
+            detail_lines: lines("detailLines"),
+            truncation: match record.text("truncation").as_deref() {
+                Some("None") => Truncation::None,
+                Some("Middle") => Truncation::Middle,
+                _ => Truncation::End,
+            },
+            digits: record.flag("number").unwrap_or(false),
+            secondary: record.flag("secondary").unwrap_or(false),
+        },
+        view: factory_in(c, record, "view"),
+    }
+}
+
+fn record_row(c: &Composite, i: usize, record: &Record) -> RecordRow {
     let cells: Vec<String> = match record.get("cells") {
         Some(Value::List(items)) => items
             .iter()
@@ -3469,78 +3551,399 @@ fn record_row(i: usize, record: &Record) -> RecordRow {
             .collect(),
         _ => Vec::new(),
     };
+    let options = records_in(record, "cellOptions");
     RecordRow {
         key: record.text("key").unwrap_or_else(|| i.to_string()),
         cells: cells.into(),
+        options: (!options.is_empty())
+            .then(|| options.iter().map(|cell| record_cell(c, cell)).collect()),
         disabled: record.flag("disabled").unwrap_or(false),
+        test_id: record.text("testId"),
+    }
+}
+
+/// The options a `List` and a `Table` composite share, as the Rust builders
+/// have them.
+pub(crate) struct RowsProps {
+    pub overscan: Option<Overscan>,
+    pub row_height: RowHeight,
+    pub activation: Activation,
+    pub separators: Separators,
+    pub after_reorder: Option<AfterReorder>,
+    pub insertion: Option<Insertion>,
+    pub type_select: bool,
+    pub handle: RowsHandle<String>,
+}
+
+/// See [`RowsProps`]. Call it after `Composite::row_store`: a `scrollTo`
+/// goes by the rows as the writes before it left them.
+pub(crate) fn rows_props(c: &Composite) -> RowsProps {
+    let handle: RowsHandle<String> = c.keep(RowsHandle::new);
+    let scrolled = handle.clone();
+    c.stream("scrollTo", move |write| {
+        let Value::Record(fields) = write else { return };
+        let to = Record(fields);
+        let align = match to.text("align").as_deref() {
+            Some("Start") => RowAlign::Start,
+            Some("Center") => RowAlign::Center,
+            Some("End") => RowAlign::End,
+            _ => RowAlign::Nearest,
+        };
+        let (Some(key), handle) = (to.text("key"), scrolled.clone()) else {
+            return;
+        };
+        // Once this update has settled: the row may have come with it.
+        let _ = crate::runtime::spawn_local(async move {
+            handle.scroll_to(&key, align);
+        });
+    });
+    RowsProps {
+        overscan: match c.value("overscan") {
+            Value::Int(n) => u32::try_from(n).ok().map(Overscan::Rows),
+            _ => None,
+        },
+        row_height: match (c.length("rowHeight"), c.flag("uniformRowHeight")) {
+            (Some(height), _) => RowHeight::Fixed(height),
+            (None, true) => RowHeight::Uniform,
+            (None, false) => RowHeight::Automatic,
+        },
+        activation: match c.choice("activation").as_str() {
+            "SingleClick" => Activation::SingleClick,
+            "DoubleClick" => Activation::DoubleClick,
+            _ => Activation::Automatic,
+        },
+        separators: match c.choice("separators").as_str() {
+            "None" => Separators::None,
+            "Lines" => Separators::Lines,
+            "Alternating" => Separators::Alternating,
+            _ => Separators::Automatic,
+        },
+        after_reorder: c
+            .written("afterReorder")
+            .then(|| match c.choice("afterReorder").as_str() {
+                "KeepOffset" => AfterReorder::KeepOffset,
+                "ScrollToTop" => AfterReorder::ScrollToTop,
+                _ => AfterReorder::KeepLead,
+            }),
+        insertion: c
+            .written("insertion")
+            .then(|| match c.choice("insertion").as_str() {
+                "StayAtStart" => Insertion::StayAtStart,
+                _ => Insertion::KeepVisible,
+            }),
+        type_select: c.flag("typeSelect"),
+        handle,
+    }
+}
+
+/// The specs of [`rows_props`]' props.
+pub(crate) const OVERSCAN: PropSpec = PropSpec::new(
+    "overscan",
+    PropType::Int,
+    PropDefault::Null,
+    "How many rows are built beyond the ones on screen, on each side: half a screenful and at least 4 when unset.",
+);
+pub(crate) const ROW_HEIGHT: PropSpec = PropSpec::length(
+    "rowHeight",
+    "Every row's height; when unset, the platform's, or the row's text if that is taller.",
+);
+pub(crate) const UNIFORM_ROW_HEIGHT: PropSpec = PropSpec::flag(
+    "uniformRowHeight",
+    false,
+    "Every row is as tall as the first.",
+);
+pub(crate) const ACTIVATION: PropSpec = PropSpec::choice(
+    "activation",
+    &["Automatic", "SingleClick", "DoubleClick"],
+    "Automatic",
+    "What activates a row with the pointer: a double click by default. Return always does.",
+);
+pub(crate) const SEPARATORS: PropSpec = PropSpec::choice(
+    "separators",
+    &["Automatic", "None", "Lines", "Alternating"],
+    "Automatic",
+    "How rows are told apart: the platform's way by default.",
+);
+pub(crate) const AFTER_REORDER: PropSpec = PropSpec::choice(
+    "afterReorder",
+    &["KeepLead", "KeepOffset", "ScrollToTop"],
+    "KeepLead",
+    "What stays in place after a sort or a filter: the lead row, the scroll offset, or nothing (back to the first row).",
+);
+pub(crate) const INSERTION: PropSpec = PropSpec::choice(
+    "insertion",
+    &["KeepVisible", "StayAtStart"],
+    "KeepVisible",
+    "What rows added above do: the rows on screen stay, or a list scrolled to its top stays there and shows them.",
+);
+pub(crate) const TYPE_SELECT: PropSpec = PropSpec::flag(
+    "typeSelect",
+    true,
+    "Typing goes to the row whose text starts so.",
+);
+pub(crate) const SCROLL_TO: PropSpec = PropSpec::new(
+    "scrollTo",
+    PropType::Record(SCROLL_TO_FIELDS),
+    PropDefault::Null,
+    "Each write scrolls to the row with this `key`, to `align` (`Nearest`, `Start`, `Center` or `End`).",
+)
+.stream();
+
+impl Bindable for Option<SortOrder> {
+    fn from_value(value: &Value) -> Option<Self> {
+        let Value::Record(fields) = value else {
+            return Some(None);
+        };
+        let sort = Record(fields.clone());
+        let direction = match sort.text("direction").as_deref() {
+            Some("Descending") => SortDirection::Descending,
+            _ => SortDirection::Ascending,
+        };
+        Some(sort.text("column").map(|c| SortOrder::new(c, direction)))
+    }
+    fn to_value(&self) -> Value {
+        let Some(sort) = self else { return Value::Null };
+        let direction = match sort.direction {
+            SortDirection::Descending => "Descending",
+            _ => "Ascending",
+        };
+        Value::Record(vec![
+            ("column".into(), Value::Text(sort.column.clone())),
+            ("direction".into(), Value::Text(direction.into())),
+        ])
+    }
+    fn fallback() -> Self {
+        None
+    }
+}
+
+/// A table's columns in display order, each with its width: the `layout`
+/// prop, and what `ColumnsChanged` reports. A width of 0 is the column's
+/// own.
+#[derive(Clone, PartialEq)]
+struct ColumnsShown(Vec<(String, f32)>);
+
+impl ColumnsShown {
+    /// What `layout` shows of the declared `columns`.
+    fn of(layout: &TableLayout, columns: &[(String, ColumnId)]) -> Self {
+        let order = layout_positions(columns, &layout.order).into_iter();
+        ColumnsShown(
+            order
+                .map(|i| {
+                    let id = &columns[i].0;
+                    let width = layout.widths.iter().find(|(c, _)| c == id);
+                    (id.clone(), width.map_or(0.0, |(_, w)| *w))
+                })
+                .collect(),
+        )
+    }
+
+    fn layout(&self) -> TableLayout {
+        TableLayout {
+            widths: self.0.iter().filter(|(_, w)| *w > 0.0).cloned().collect(),
+            order: self.0.iter().map(|(id, _)| id.clone()).collect(),
+        }
+    }
+}
+
+impl Bindable for ColumnsShown {
+    fn from_value(value: &Value) -> Option<Self> {
+        let columns = Record::list(value.clone()).unwrap_or_default();
+        let columns = columns.iter().filter_map(|c| {
+            let width = c.number("width").unwrap_or(0.0) as f32;
+            Some((c.text("key")?, width))
+        });
+        Some(ColumnsShown(columns.collect()))
+    }
+    fn to_value(&self) -> Value {
+        let column = |(id, width): &(String, f32)| {
+            Value::Record(vec![
+                ("key".into(), Value::Text(id.clone())),
+                ("width".into(), Value::Number(*width as f64)),
+            ])
+        };
+        Value::List(self.0.iter().map(column).collect())
+    }
+    fn fallback() -> Self {
+        ColumnsShown(Vec::new())
+    }
+}
+
+/// The layout signal of a `Table` composite with these `columns`, kept in
+/// step with its `layout` prop.
+fn record_layout(c: &Composite, columns: Vec<(String, ColumnId)>) -> Signal<TableLayout> {
+    let emit = c.emitter_with(|shown: ColumnsShown| {
+        let columns = shown.0.into_iter();
+        NodeEventKind::ColumnsChanged(columns.map(|(id, w)| ColumnLayout::new(id, w)).collect())
+    });
+    let shown = c.bound_reporting::<ColumnsShown>("layout", emit);
+    let layout = signal(untrack(|| shown.with(ColumnsShown::layout)));
+    effect(move || {
+        let wanted = shown.with(ColumnsShown::layout);
+        if untrack(|| layout.with(|l| *l != wanted)) {
+            layout.set(wanted);
+        }
+    });
+    let first = StdCell::new(true);
+    effect(move || {
+        let now = layout.with(|l| ColumnsShown::of(l, &columns));
+        // As declared, or as the client set it: the user changed nothing.
+        if first.replace(false) || untrack(|| shown.with(|s| s.layout() == layout.get())) {
+            return;
+        }
+        shown.set(now);
+    });
+    layout
+}
+
+fn record_column(i: usize, column: &Record, mode: SortMode) -> TableColumn<RecordRow> {
+    let key = column.text("key").unwrap_or_else(|| i.to_string());
+    let title = column.text("title").unwrap_or_default();
+    let mut col = TableColumn::new(key, title, move |r: &RecordRow| r.cell(i))
+        .resizable(column.flag("resizable").unwrap_or(true));
+    let points = |name: &str| {
+        let width = column.number(name).filter(|w| *w > 0.0);
+        width.map(|w| Length::Points(w as f32))
+    };
+    col = col.width(match points("width") {
+        Some(width) => TableColumnWidth::Fixed(width),
+        None if column.flag("fit") == Some(true) => TableColumnWidth::Fit,
+        None => TableColumnWidth::Flexible {
+            min: points("minWidth"),
+            ideal: points("idealWidth"),
+            max: points("maxWidth"),
+        },
+    });
+    match column.text("align").as_deref() {
+        Some("Center") => col = col.align(TextAlign::Center),
+        Some("End") => col = col.align(TextAlign::End),
+        Some("Start") => col = col.align(TextAlign::Start),
+        _ => {}
+    }
+    if column.flag("sortable") == Some(false) {
+        col.unsortable()
+    } else if mode == SortMode::App {
+        col
+    } else {
+        col.sort_by(move |a: &RecordRow, b: &RecordRow| {
+            let text = |r: &RecordRow| r.cells.get(i).cloned().unwrap_or_default();
+            natural_cmp(&text(a), &text(b))
+        })
+    }
+}
+
+fn record_table(c: &Composite) -> View {
+    let this = c.clone();
+    let store = c.row_store(move |i, record| record_row(&this, i, record));
+    let rows = rows_props(c);
+    let mode = match c.choice("sortMode").as_str() {
+        "App" => SortMode::App,
+        _ => SortMode::Builtin,
+    };
+    let columns = c.records("columns");
+    let columns = columns.iter().enumerate();
+    let columns: Vec<TableColumn<RecordRow>> =
+        columns.map(|(i, r)| record_column(i, r, mode)).collect();
+    let ids = columns.iter().enumerate();
+    let layout = record_layout(c, ids.map(|(i, c)| (c.id.clone(), column_id(i))).collect());
+    let requested = c.emitter_with(|sort: SortOrder| NodeEventKind::SortRequested {
+        column: sort.column,
+        direction: sort.direction,
+    });
+    let sort = c.bound_reporting::<Option<SortOrder>>("sort", move |sort| {
+        if let Some(sort) = sort {
+            requested(sort);
+        }
+    });
+    let mut strings = TableStrings::default();
+    if let Some(text) = c.opt_text("sortedAscending") {
+        strings.sorted_ascending = text;
+    }
+    if let Some(text) = c.opt_text("sortedDescending") {
+        strings.sorted_descending = text;
+    }
+    let mut table = Table::from_store(&store, |r: &RecordRow| r.key.clone())
+        .disabled(|r| r.disabled)
+        .row_test_id(|r| r.test_id.clone().unwrap_or_default())
+        .build_rows(build_rows_of(c))
+        .header(c.flag("header"))
+        .sort(sort)
+        .sort_mode(mode)
+        .layout(layout)
+        .reorderable_columns(c.flag("reorderableColumns"))
+        .strings(strings)
+        .style(list_style_of(c))
+        .overscan(rows.overscan.unwrap_or_default())
+        .row_height(rows.row_height)
+        .activation(rows.activation)
+        .separators(rows.separators)
+        .after_reorder(rows.after_reorder.unwrap_or_default())
+        .insertion(rows.insertion.unwrap_or_default())
+        .type_select(rows.type_select)
+        .handle(&rows.handle)
+        .on_activate(c.emitter_with(NodeEventKind::Activated));
+    for column in columns {
+        table = table.column(column);
+    }
+    if let Some(menu) = c.row_menu() {
+        table = table.context_menu(menu);
+    }
+    if let Some(label) = c.opt_text("label") {
+        table = table.label(label);
+    }
+    let selected =
+        c.bound_reporting::<Vec<String>>("selected", c.emitter_with(NodeEventKind::Selected));
+    match c.choice("selection").as_str() {
+        "Multiple" => table = table.multi_selection(selected),
+        "Single" => table = table.selection(single_of(selected)),
+        _ => {}
+    }
+    if let Some(empty) = c.first("empty").map(Rc::new) {
+        table = table.empty(move || empty.view());
+    }
+    table.into()
+}
+
+/// The `style` prop a `List` and a `Table` share.
+pub(crate) const LIST_STYLE: PropSpec = PropSpec::choice(
+    "style",
+    &["Plain", "Sidebar", "Pane"],
+    "Plain",
+    "How it draws its rows: a content list, a sidebar's source list, or one that fills a split pane edge to edge.",
+);
+
+pub(crate) fn list_style_of(c: &Composite) -> super::list::ListStyle {
+    use super::list::ListStyle;
+    match c.choice("style").as_str() {
+        "Sidebar" => ListStyle::Sidebar,
+        "Pane" => ListStyle::Pane,
+        _ => ListStyle::Plain,
     }
 }
 
 pub(crate) static TABLE: CompositeSpec =
-    CompositeSpec::new("Table", "components::content::Table", |c| {
-        let store = c.row_store(record_row);
-        let mut table = Table::from_store(&store, |r: &RecordRow| r.key.clone())
-            .disabled(|r| r.disabled)
-            .build_rows(build_rows_of(c))
-            .header(c.flag("header"))
-            .on_activate(c.emitter_with(NodeEventKind::Activated));
-        for (i, column) in c.records("columns").iter().enumerate() {
-            let key = column.text("key").unwrap_or_else(|| i.to_string());
-            let title = column.text("title").unwrap_or_default();
-            let mut col = TableColumn::new(key, title, move |r: &RecordRow| {
-                Cell::text(r.cells.get(i).cloned().unwrap_or_default())
-            });
-            if let Some(width) = column.number("width").filter(|w| *w > 0.0) {
-                col = col.width(TableColumnWidth::Fixed(Length::Points(width as f32)));
-            }
-            match column.text("align").as_deref() {
-                Some("Center") => col = col.align(TextAlign::Center),
-                Some("End") => col = col.align(TextAlign::End),
-                Some("Start") => col = col.align(TextAlign::Start),
-                _ => {}
-            }
-            if column.flag("sortable") == Some(false) {
-                col = col.unsortable();
-            } else {
-                col = col.sort_by(move |a: &RecordRow, b: &RecordRow| {
-                    let cell = |r: &RecordRow| r.cells.get(i).cloned().unwrap_or_default();
-                    natural_cmp(&cell(a), &cell(b))
-                });
-            }
-            table = table.column(col);
-        }
-        if let Some(label) = c.opt_text("label") {
-            table = table.label(label);
-        }
-        let selected =
-            c.bound_reporting::<Vec<String>>("selected", c.emitter_with(NodeEventKind::Selected));
-        match c.choice("selection").as_str() {
-            "Multiple" => table = table.multi_selection(selected),
-            "Single" => table = table.selection(single_of(selected)),
-            _ => {}
-        }
-        if let Some(empty) = c.first("empty").map(Rc::new) {
-            table = table.empty(move || empty.view());
-        }
-        table.into()
-    })
+    CompositeSpec::new("Table", "components::content::Table", record_table)
     .doc(
         "A table of rows from data, under column headers. Reports `Selected` with \
          the selected keys when the user changes the selection, and `Activated` on \
-         a double click or Return. A header click sorts by that column.",
+         a double click or Return. A header click sorts by that column, or with \
+         `sortMode` `App` asks the client to; either reports `SortRequested`. \
+         `ColumnsChanged` tells of a column the user resized or moved. A cell's or \
+         row's `view` is a callback id: the core asks for its content with \
+         `CellsWanted` when the row is built.",
     )
     .props(&[
         PropSpec::new(
             "columns",
             PropType::Records(TABLE_COLUMN_FIELDS),
             PropDefault::Null,
-            "The columns: records with a `key`, `title`, `width` (points; fitted when unset), `align` (`Start`, `Center` or `End`) and `sortable` (yes when unset).",
+            "The columns: records with a `key`, `title`, `width` in points, or `fit` for the width of the widest cell built, or `minWidth`, `idealWidth` and `maxWidth` for one that shares the width left (what a column does when none is set); `align` (`Start`, `Center` or `End`; a column of numbers trails when unset), `sortable` and `resizable` (yes when unset).",
         ),
         PropSpec::new(
             "items",
             PropType::Records(TABLE_ROW_FIELDS),
             PropDefault::Null,
-            "The rows: records with a `key` (its index when unset), `cells` (one text per column) and `disabled`.",
+            "The rows: records with a `key` (its index when unset), `cells` (one text per column), `disabled`, a `testId` for UI tests, and `cellOptions` for the cells that are more than text: records with their `column` (its index) and `detail`, `icon`, `lines`, `detailLines`, `truncation` (`End`, `Middle` or `None`), `number` (tabular digits), `secondary`, or `view` (the callback that builds the cell's content).",
         ),
         PropSpec::new(
             "rows",
@@ -3570,9 +3973,50 @@ pub(crate) static TABLE: CompositeSpec =
             "Which rows exist as widgets: only those on screen (and a few beyond), or all.",
         ),
         PropSpec::flag("header", true, "Show the column headers."),
+        PropSpec::choice(
+            "sortMode",
+            &["Builtin", "App"],
+            "Builtin",
+            "Who sorts after a header click: the table, by the cells' texts, or the client, which sends the rows' new order.",
+        ),
+        PropSpec::new(
+            "sort",
+            PropType::Record(SORT_FIELDS),
+            PropDefault::Null,
+            "The `column` the rows are sorted by (its key) and the `direction` (`Ascending` or `Descending`); a header click writes it back.",
+        )
+        .bound(),
+        PropSpec::new(
+            "layout",
+            PropType::Records(LAYOUT_FIELDS),
+            PropDefault::Null,
+            "The columns in display order: records with a `key` and a `width` (0 for the column's own); the user's changes write it back.",
+        )
+        .bound(),
+        PropSpec::flag(
+            "reorderableColumns",
+            false,
+            "The user can move columns.",
+        ),
+        PropSpec::opt_text(
+            "sortedAscending",
+            "What a screen reader says after a sort: `{column}` is the column's title.",
+        ),
+        PropSpec::opt_text("sortedDescending", "See `sortedAscending`."),
+        LIST_STYLE,
+        OVERSCAN,
+        ROW_HEIGHT,
+        UNIFORM_ROW_HEIGHT,
+        ACTIVATION,
+        SEPARATORS,
+        AFTER_REORDER,
+        INSERTION,
+        TYPE_SELECT,
+        SCROLL_TO,
     ])
     .slots(&[SlotSpec::new(
         "empty",
         "Shown instead of the rows while there are none.",
     )])
-    .events(&["Selected", "Activated"]);
+    .events(&["Selected", "Activated", "SortRequested", "ColumnsChanged"])
+    .takes_context_menu();

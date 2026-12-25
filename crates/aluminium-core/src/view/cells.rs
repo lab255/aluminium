@@ -52,6 +52,7 @@ pub struct CellGrid {
     el: Box<Element>,
     handle: CellGridHandle,
     config: Config,
+    on_clear: Option<Rc<dyn Fn()>>,
     native: bool,
 }
 
@@ -69,6 +70,7 @@ impl CellGrid {
             el,
             handle: handle.clone(),
             config: Config::default(),
+            on_clear: None,
             native,
         }
     }
@@ -98,6 +100,16 @@ impl CellGrid {
     /// grid is first placed). Not run for a [`GridSize::Fixed`] grid.
     pub fn on_resize(mut self, f: impl Fn(GridDimensions) + 'static) -> Self {
         self.config.on_resize = Some(Rc::new(f));
+        self
+    }
+
+    /// Run `f` when the user chose Clear in the grid's own menu, once its
+    /// screen and history are empty. An app whose emulator keeps a screen
+    /// of its own empties that here and writes a whole frame: a partial one
+    /// would leave the rest of the grid empty. Clearing the grid from code
+    /// does not run it.
+    pub fn on_clear(mut self, f: impl Fn() + 'static) -> Self {
+        self.on_clear = Some(Rc::new(f));
         self
     }
 
@@ -281,7 +293,12 @@ fn warn_once(message: &'static str) {
 }
 
 /// The standard context menu.
-fn standard_menu(core: Weak<GridCore>, interactive: bool, selectable: bool) -> Menu {
+fn standard_menu(
+    core: Weak<GridCore>,
+    interactive: bool,
+    selectable: bool,
+    on_clear: Option<Rc<dyn Fn()>>,
+) -> Menu {
     let handle = move || core.upgrade().map(CellGridHandle);
     let (copy, paste, all, clear) = (handle.clone(), handle.clone(), handle.clone(), handle);
     let mut menu = Menu::new("").item(MenuItem::new("Copy", move || {
@@ -312,6 +329,9 @@ fn standard_menu(core: Weak<GridCore>, interactive: bool, selectable: bool) -> M
                 frame.clear_all();
                 frame.clear_history();
             });
+            if let Some(on_clear) = &on_clear {
+                on_clear();
+            }
         }
     }))
 }
@@ -431,6 +451,7 @@ fn build(grid: CellGrid) -> View {
         mut el,
         handle,
         config,
+        on_clear,
         native: _,
     } = grid;
     // The host it is mounted in decides, not the one it was built in.
@@ -517,10 +538,9 @@ fn build(grid: CellGrid) -> View {
     let menu = match options.menu {
         GridMenu::Standard => {
             let weak = Rc::downgrade(&core);
-            Some(
-                Rc::new(move || standard_menu(weak.clone(), interactive, selectable))
-                    as Rc<dyn Fn() -> Menu>,
-            )
+            Some(Rc::new(move || {
+                standard_menu(weak.clone(), interactive, selectable, on_clear.clone())
+            }) as Rc<dyn Fn() -> Menu>)
         }
         GridMenu::Custom(menu) => Some(menu),
         GridMenu::None => None,

@@ -128,3 +128,682 @@ fn a_lists_line_count_reaches_its_edited_rows() {
         assert_eq!(label.line_limit, 3, "{title}");
     }
 }
+
+// ---------------------------------------------------------------------------
+// Hosted views, sorting, menus
+
+use crate::protocol::{CellKey, ColumnId, Event, SortDirection, WidgetId};
+use crate::tree::{CallbackId, CommandSpec, MenuEntrySpec, OpError as Error, StandardCommandsSpec};
+
+/// The ways rows are shown: a kind, its `buildRows`, and whether the
+/// backend has tables.
+const WAYS: [(&str, &str, bool); 4] = [
+    ("List", "All", true),
+    ("List", "Visible", true),
+    ("Table", "Visible", true),
+    ("Table", "Visible", false),
+];
+
+/// A client of a backend with or without tables, whose window is node 1.
+fn client_on(tables: bool, ops: &[Op]) -> HeadlessUi {
+    let capabilities = crate::protocol::Capabilities {
+        tables,
+        ..headless_capabilities()
+    };
+    let mut ui = HeadlessUi::from_core(UiCore::new(App::new()), capabilities);
+    ui.flush();
+    apply(&mut ui, ops);
+    ui
+}
+
+fn name_column() -> Op {
+    let column = record(&[("key", text("name")), ("title", text("Name"))]);
+    prop(1, "columns", Value::List(vec![column]))
+}
+
+/// A row whose one view the callback `factory` builds.
+fn view_row(kind: &str, key: &str, factory: i64) -> Value {
+    let view = Value::Int(factory);
+    let shown = match kind {
+        "Table" => {
+            let cell = record(&[("column", Value::Int(0)), ("view", view)]);
+            ("cellOptions", Value::List(vec![cell]))
+        }
+        _ => ("accessory", view),
+    };
+    let mut row = vec![("key", text(key)), shown];
+    if kind == "List" {
+        row.push(("title", text(key)));
+    }
+    record(&row)
+}
+
+/// What the client heard since the last call, but for windows.
+fn heard(ui: &mut HeadlessUi) -> Vec<AppEvent> {
+    ui.flush();
+    let events = ui.core().take_app_events().into_iter();
+    events
+        .filter(|e| !matches!(e, AppEvent::Window { .. }))
+        .collect()
+}
+
+/// The cells asked for, the cells ended and the callbacks retired.
+fn cells(events: &[AppEvent]) -> (Vec<(CellKey, u64)>, Vec<CellKey>, Vec<u64>) {
+    let (mut wanted, mut released, mut retired) = (vec![], vec![], vec![]);
+    for event in events {
+        match event {
+            AppEvent::Node { kind, .. } => match kind {
+                NodeEventKind::CellsWanted(cells) => {
+                    wanted.extend(cells.iter().map(|c| (c.cell, c.factory.0)))
+                }
+                NodeEventKind::CellsReleased(cells) => released.extend(cells),
+                _ => {}
+            },
+            AppEvent::CallbacksRetired { callbacks } => {
+                retired.extend(callbacks.iter().map(|c| c.0))
+            }
+            _ => {}
+        }
+    }
+    (wanted, released, retired)
+}
+
+/// Build `cell` as the client does: a text input `id` reading `shown`.
+fn attach(ui: &mut HeadlessUi, cell: CellKey, id: u64, shown: &str) {
+    let ops = [
+        Op::CreateNode {
+            id: NodeId(id),
+            kind: NodeKind::TextInput,
+        },
+        Op::SetProp {
+            id: NodeId(id),
+            prop: Prop::Text(shown.into()),
+        },
+        Op::AttachCell {
+            cell,
+            content: NodeId(id),
+        },
+    ];
+    apply(ui, &ops);
+}
+
+fn listed(rows: Vec<Value>) -> Op {
+    prop(1, "items", Value::List(rows))
+}
+
+fn views_of((kind, build_rows, tables): (&str, &str, bool)) -> HeadlessUi {
+    let mut ops = vec![create(1, kind), prop(1, "buildRows", text(build_rows))];
+    if kind == "Table" {
+        ops.push(name_column());
+    }
+    let rows = vec![view_row(kind, "a", 71), view_row(kind, "b", 72)];
+    ops.extend([listed(rows), open(1)]);
+    client_on(tables, &ops)
+}
+
+#[test]
+fn a_rows_view_is_asked_for_shown_and_ended_with_its_row() {
+    for way in WAYS {
+        let mut ui = views_of(way);
+        let (wanted, released, retired) = cells(&heard(&mut ui));
+        let factories: Vec<u64> = wanted.iter().map(|(_, f)| *f).collect();
+        assert_eq!(factories, [71, 72], "{way:?}: each row's, once");
+        assert_eq!((released, retired), (vec![], vec![]), "{way:?}");
+        for (i, (cell, _)) in wanted.iter().enumerate() {
+            attach(&mut ui, *cell, 10 + i as u64, &format!("view {i}"));
+        }
+        assert!(ui.has_text("view 0") && ui.has_text("view 1"), "{way:?}");
+        // The row goes: its cell, its content, its callback.
+        apply(&mut ui, &[splice(way.0, 0, 1, &[])]);
+        let (more, released, retired) = cells(&heard(&mut ui));
+        assert_eq!(more, vec![], "{way:?}: the other is left alone");
+        assert_eq!(released, [wanted[0].0], "{way:?}");
+        assert_eq!(retired, [71], "{way:?}");
+        assert!(!ui.has_text("view 0") && ui.has_text("view 1"), "{way:?}");
+        let gone = ui.core().apply_ops(&[Op::RemoveNode { id: NodeId(10) }]);
+        assert_eq!(gone, Err(Error::UnknownNode(NodeId(10))), "{way:?}");
+        // The list goes: the rest.
+        apply(
+            &mut ui,
+            &[Op::CloseWindow {
+                window: WindowId(1),
+            }],
+        );
+        let (_, released, retired) = cells(&heard(&mut ui));
+        assert_eq!(
+            (released, retired),
+            (vec![wanted[1].0], vec![72]),
+            "{way:?}"
+        );
+    }
+}
+
+#[test]
+fn a_view_that_comes_after_its_row_left_is_disposed() {
+    for way in WAYS {
+        let mut ui = views_of(way);
+        let (wanted, ..) = cells(&heard(&mut ui));
+        apply(&mut ui, &[splice(way.0, 0, 1, &[])]);
+        let (_, released, retired) = cells(&heard(&mut ui));
+        assert_eq!(
+            (released, retired),
+            (vec![wanted[0].0], vec![71]),
+            "{way:?}"
+        );
+        attach(&mut ui, wanted[0].0, 10, "late");
+        assert!(!ui.has_text("late"), "{way:?}");
+        let gone = ui.core().apply_ops(&[Op::RemoveNode { id: NodeId(10) }]);
+        assert_eq!(gone, Err(Error::UnknownNode(NodeId(10))), "{way:?}");
+    }
+}
+
+#[test]
+fn a_replaced_row_has_its_view_built_anew() {
+    for way in WAYS {
+        let mut ui = views_of(way);
+        let (wanted, ..) = cells(&heard(&mut ui));
+        attach(&mut ui, wanted[0].0, 10, "old");
+        let set = Value::List(vec![view_row(way.0, "a", 73)]);
+        apply(&mut ui, &[edit(&[("at", Value::Int(0)), ("set", set)])]);
+        let (again, released, retired) = cells(&heard(&mut ui));
+        assert_eq!(
+            again.iter().map(|c| c.1).collect::<Vec<_>>(),
+            [73],
+            "{way:?}"
+        );
+        assert_eq!(
+            (released, retired),
+            (vec![wanted[0].0], vec![71]),
+            "{way:?}"
+        );
+        assert!(!ui.has_text("old"), "{way:?}");
+        attach(&mut ui, again[0].0, 11, "new");
+        assert!(ui.has_text("new"), "{way:?}");
+    }
+}
+
+#[test]
+fn an_editor_in_a_row_keeps_its_widget_and_the_focus_through_a_sort() {
+    for way in WAYS {
+        let mut ui = views_of(way);
+        let (wanted, ..) = cells(&heard(&mut ui));
+        attach(&mut ui, wanted[0].0, 10, "editor");
+        let editor = ui.find_by_text("editor").unwrap();
+        ui.focus(editor);
+        heard(&mut ui);
+        let order = Value::List(vec![Value::Int(1), Value::Int(0)]);
+        apply(&mut ui, &[edit(&[("order", order)])]);
+        assert_eq!(ui.find_by_text("editor"), Some(editor), "{way:?}");
+        assert_eq!(ui.focused(), Some(editor), "{way:?}");
+        assert_eq!(cells(&heard(&mut ui)), (vec![], vec![], vec![]), "{way:?}");
+    }
+}
+
+/// Without the focus a row's view may be a new widget after a sort, as in
+/// Rust; it shows what the client attached.
+#[test]
+fn a_rows_view_is_shown_after_a_sort() {
+    for way in WAYS {
+        let mut ui = views_of(way);
+        let (wanted, ..) = cells(&heard(&mut ui));
+        attach(&mut ui, wanted[0].0, 10, "editor");
+        attach(&mut ui, wanted[1].0, 11, "other");
+        for _ in 0..2 {
+            let order = Value::List(vec![Value::Int(1), Value::Int(0)]);
+            apply(&mut ui, &[edit(&[("order", order)])]);
+            for text in ["editor", "other"] {
+                assert!(ui.find_by_text(text).is_some(), "{way:?}: {text}");
+            }
+        }
+        assert_eq!(cells(&heard(&mut ui)), (vec![], vec![], vec![]), "{way:?}");
+    }
+}
+
+/// The one native table.
+fn table(ui: &HeadlessUi) -> WidgetId {
+    ui.only(WidgetKind::Table)
+}
+
+fn rows_events(ops: &mut Vec<Op>) {
+    ops.push(Op::Listen {
+        id: NodeId(1),
+        events: EventMask::ROWS,
+    });
+}
+
+#[test]
+fn a_client_that_sorts_is_asked_and_the_table_leaves_the_rows_alone() {
+    for (mode, after) in [("App", ["bea", "ada"]), ("Builtin", ["ada", "bea"])] {
+        let mut ops = vec![
+            create(1, "Table"),
+            name_column(),
+            prop(1, "sortMode", text(mode)),
+            items("Table", &["bea", "ada"]),
+        ];
+        rows_events(&mut ops);
+        ops.push(open(1));
+        let mut ui = client(&ops);
+        let id = table(&ui);
+        let column = ui.table(id).model.as_ref().unwrap().columns[0].id;
+        for direction in [SortDirection::Ascending, SortDirection::Descending] {
+            ui.click_table_header(id, column);
+            let asked = AppEvent::Node {
+                id: NodeId(1),
+                seq: 0,
+                kind: NodeEventKind::SortRequested {
+                    column: "name".into(),
+                    direction,
+                },
+            };
+            assert_eq!(heard(&mut ui), [asked], "{mode}");
+            let shown = |i| ui.table(id).row(i).unwrap().cells[0].text.clone();
+            let mut want = after;
+            if mode == "Builtin" && direction == SortDirection::Descending {
+                want.reverse();
+            }
+            assert_eq!([shown(0), shown(1)], want, "{mode}, {direction:?}");
+            assert!(
+                ui.table(id).model.as_ref().unwrap().sort.is_some(),
+                "{mode}: marked"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_users_columns_are_reported_and_can_be_given_back() {
+    let columns = ["name", "size"].map(|key| record(&[("key", text(key)), ("title", text(key))]));
+    let mut ops = vec![
+        create(1, "Table"),
+        prop(1, "columns", Value::List(columns.to_vec())),
+        prop(1, "reorderableColumns", Value::Bool(true)),
+        items("Table", &["ada"]),
+    ];
+    rows_events(&mut ops);
+    ops.push(open(1));
+    let mut ui = client(&ops);
+    let id = table(&ui);
+    let shown = |ui: &HeadlessUi| -> Vec<(String, f32)> {
+        let columns = &ui.table(id).model.as_ref().unwrap().columns;
+        columns.iter().map(|c| (c.title.clone(), c.width)).collect()
+    };
+    let size = shown(&ui)[1].1;
+    let reported = |ui: &mut HeadlessUi| match &heard(ui)[..] {
+        [AppEvent::Node {
+            kind: NodeEventKind::ColumnsChanged(columns),
+            ..
+        }] => columns
+            .iter()
+            .map(|c| (c.id.clone(), c.width))
+            .collect::<Vec<_>>(),
+        other => panic!("one report: {other:?}"),
+    };
+    let own = |name: &str, width: f32| (name.to_string(), width);
+    let column = ColumnId(1);
+    let batch = ui.core().handle_event(Event::ColumnResized {
+        id,
+        column,
+        width: 200.0,
+    });
+    ui.apply_mutations(batch);
+    assert_eq!(reported(&mut ui), [own("name", 200.0), own("size", 0.0)]);
+    assert_eq!(shown(&ui), [own("name", 200.0), own("size", size)]);
+    let batch = ui
+        .core()
+        .handle_event(Event::ColumnMoved { id, column, to: 1 });
+    ui.apply_mutations(batch);
+    assert_eq!(reported(&mut ui), [own("size", 0.0), own("name", 200.0)]);
+    // The client's own is no report.
+    let layout = [("name", 90.0), ("size", 60.0)]
+        .map(|(key, w)| record(&[("key", text(key)), ("width", Value::Number(w))]));
+    apply(&mut ui, &[prop(1, "layout", Value::List(layout.to_vec()))]);
+    assert_eq!(shown(&ui), [own("name", 90.0), own("size", 60.0)]);
+    assert_eq!(heard(&mut ui), []);
+}
+
+#[test]
+fn a_scroll_to_a_row_that_comes_with_it_finds_it() {
+    for way in [("List", "Visible"), ("Table", "Visible")] {
+        let titles: Vec<String> = (0..500).map(|i| format!("row {i}")).collect();
+        let mut ui = rows_of(way.0, way.1, &["first"]);
+        let titles: Vec<&str> = titles.iter().map(String::as_str).collect();
+        let to = record(&[("key", text("row 300")), ("align", text("Center"))]);
+        apply(
+            &mut ui,
+            &[splice(way.0, 1, 0, &titles), prop(1, "scrollTo", to)],
+        );
+        ui.flush();
+        assert_eq!(on_screen(&ui, &["first", "row 300"]), "row 300", "{way:?}");
+    }
+}
+
+// ---- row menus -----------------------------------------------------------
+
+fn command(id: &str, callback: u64) -> CommandSpec {
+    CommandSpec::new(id, id, CallbackId(callback))
+}
+
+fn commands(specs: Vec<CommandSpec>) -> Op {
+    Op::SetCommands {
+        commands: specs,
+        groups: vec![],
+        standard: StandardCommandsSpec::default(),
+    }
+}
+
+fn menu_of(id: u64, commands: &[&str]) -> Op {
+    let entries = commands
+        .iter()
+        .map(|c| MenuEntrySpec::Command(c.to_string()));
+    Op::SetContextMenu {
+        id: NodeId(id),
+        entries: entries.collect(),
+    }
+}
+
+/// The surface of the composed row showing `title`, or the native table.
+fn context_click(ui: &mut HeadlessUi, title: Option<&str>) -> bool {
+    let native = ui.widgets.iter().find(|(_, w)| w.kind == WidgetKind::Table);
+    if let Some(id) = native.map(|(id, _)| *id) {
+        return match title {
+            Some(title) => {
+                let row = (0..ui.table(id).count).find(|i| {
+                    ui.table(id)
+                        .row(*i)
+                        .is_some_and(|r| r.cells[0].text == title)
+                });
+                ui.context_click_row(id, row)
+            }
+            // The Menu key.
+            None => ui.request_context_menu(id, 4.0, 4.0),
+        };
+    }
+    let mut id = match title {
+        Some(title) => ui.find_by_text(title).unwrap(),
+        None => {
+            let mut label = ui.find_by_text("ada").unwrap();
+            for _ in 0..2 {
+                label = menu_surface(ui, label);
+            }
+            return ui.request_context_menu(label, 4.0, 4.0);
+        }
+    };
+    id = menu_surface(ui, id);
+    ui.request_context_menu(id, 4.0, 4.0)
+}
+
+/// The nearest widget round `id` with a context menu.
+fn menu_surface(ui: &HeadlessUi, mut id: WidgetId) -> WidgetId {
+    loop {
+        id = match ui.widget(id).parent {
+            NativeParent::SurfaceContent(p) | NativeParent::ScrollContent(p) => p,
+            other => panic!("no menu round it: {other:?}"),
+        };
+        if ui.widget(id).context_menu {
+            return id;
+        }
+    }
+}
+
+/// The keys each row menu was opened for.
+fn menus_for(events: &[AppEvent]) -> Vec<Vec<String>> {
+    let keys = events.iter().filter_map(|e| match e {
+        AppEvent::Node {
+            kind: NodeEventKind::RowMenuShown(keys),
+            ..
+        } => Some(keys.clone()),
+        _ => None,
+    });
+    keys.collect()
+}
+
+/// A Rust app and an ops client, the same rows, two of them selected, and
+/// the same clicks: on a selected row, outside the selection, and the Menu
+/// key. Both menus act on the same rows.
+#[test]
+fn a_row_menu_acts_on_the_rows_it_acts_on_in_rust() {
+    use crate::components::content::{BuildRows, Cell, Table, TableColumn};
+    let clicks = [Some("bea"), Some("dan"), None];
+    for (kind, build_rows, tables) in WAYS {
+        let at = format!("{kind}, {build_rows}, tables {tables}");
+        let asked: Rc<RefCell<Vec<Vec<String>>>> = Rc::default();
+        let log = asked.clone();
+        let build = match build_rows {
+            "All" => BuildRows::All,
+            _ => BuildRows::Visible,
+        };
+        let is_table = kind == "Table";
+        let app = App::new().window(
+            Window::new("Rows", move || -> View {
+                let picked = signal(vec!["ada".to_string(), "bea".to_string()]);
+                let log = log.clone();
+                let menu = move |keys: Vec<String>| {
+                    log.borrow_mut().push(keys);
+                    Menu::new("").item(MenuItem::new("stop", || {}))
+                };
+                let rows = || ROWS.map(String::from).to_vec();
+                let key = |t: &String| t.clone();
+                if is_table {
+                    return Table::new(rows, key)
+                        .column(TableColumn::new("name", "Name", |t: &String| {
+                            Cell::text(t.clone())
+                        }))
+                        .multi_selection(picked)
+                        .context_menu(menu)
+                        .into();
+                }
+                List::new(rows, key, |t: &String| ListRow::new(t.clone()))
+                    .multi_selection(picked)
+                    .build_rows(build)
+                    .context_menu(menu)
+                    .into()
+            })
+            .size(480.0, 360.0),
+        );
+        let capabilities = crate::protocol::Capabilities {
+            tables,
+            ..headless_capabilities()
+        };
+        let mut rust = HeadlessUi::with_capabilities(app, capabilities);
+        rust.flush();
+        let mut ops = vec![
+            commands(vec![command("stop", 5)]),
+            create(1, kind),
+            prop(1, "buildRows", text(build_rows)),
+            prop(1, "selection", text("Multiple")),
+            prop(1, "selected", Value::List(vec![text("ada"), text("bea")])),
+            items(kind, &ROWS),
+            menu_of(1, &["stop"]),
+        ];
+        if is_table {
+            ops.push(name_column());
+        }
+        ops.push(open(1));
+        let mut ui = client_on(tables, &ops);
+        heard(&mut ui);
+        for (i, click) in clicks.into_iter().enumerate() {
+            assert!(context_click(&mut rust, click), "{at}: {click:?}");
+            assert!(context_click(&mut ui, click), "{at}: {click:?}");
+            ui.choose_context_menu_item(&["stop"]).unwrap();
+            let events = heard(&mut ui);
+            let keys = menus_for(&events);
+            assert_eq!(keys, [asked.borrow()[i].clone()], "{at}: {click:?}");
+            // First the rows, then the command.
+            let shown = events.iter().position(|e| {
+                matches!(
+                    e,
+                    AppEvent::Node {
+                        kind: NodeEventKind::RowMenuShown(_),
+                        ..
+                    }
+                )
+            });
+            let invoked = events
+                .iter()
+                .position(|e| matches!(e, AppEvent::Command { .. }));
+            assert!(shown < invoked && invoked.is_some(), "{at}: {events:?}");
+        }
+    }
+}
+
+/// Whether a Rust app's row menu stays open when a row is inserted under
+/// it.
+fn rust_menu_outlives_an_insert((kind, build_rows, tables): (&str, &str, bool)) -> bool {
+    use crate::components::content::{BuildRows, Cell, Table, TableColumn};
+    let store = crate::rows::RowStore::new(vec!["ada".to_string(), "bea".to_string()]);
+    let (rows, is_table) = (store.clone(), kind == "Table");
+    let build = match build_rows {
+        "All" => BuildRows::All,
+        _ => BuildRows::Visible,
+    };
+    let app = App::new().window(
+        Window::new("Rows", move || -> View {
+            let menu = |_: Vec<String>| Menu::new("").item(MenuItem::new("stop", || {}));
+            let key = |t: &String| t.clone();
+            if is_table {
+                return Table::from_store(&rows, key)
+                    .column(TableColumn::new("name", "Name", |t: &String| {
+                        Cell::text(t.clone())
+                    }))
+                    .context_menu(menu)
+                    .into();
+            }
+            List::from_store(&rows, key, |t: &String| ListRow::new(t.clone()))
+                .build_rows(build)
+                .context_menu(menu)
+                .into()
+        })
+        .size(480.0, 360.0),
+    );
+    let capabilities = crate::protocol::Capabilities {
+        tables,
+        ..headless_capabilities()
+    };
+    let mut ui = HeadlessUi::with_capabilities(app, capabilities);
+    ui.flush();
+    assert!(context_click(&mut ui, Some("ada")));
+    store.splice(1..1, ["cyd".to_string()]);
+    ui.flush();
+    assert_eq!(on_screen(&ui, &["cyd"]), "cyd");
+    ui.context_menu_item(&["stop"]).is_some()
+}
+
+#[test]
+fn an_open_row_menu_keeps_what_it_was_opened_for() {
+    for way in WAYS {
+        let (kind, build_rows, tables) = way;
+        let mut ops = vec![
+            commands(vec![command("stop", 5)]),
+            create(1, kind),
+            prop(1, "buildRows", text(build_rows)),
+            items(kind, &["ada", "bea"]),
+            menu_of(1, &["stop"]),
+        ];
+        if kind == "Table" {
+            ops.push(name_column());
+        }
+        ops.push(open(1));
+        let mut ui = client_on(tables, &ops);
+        heard(&mut ui);
+        assert!(context_click(&mut ui, Some("ada")));
+        assert_eq!(menus_for(&heard(&mut ui)), [["ada"]]);
+        // The command changes under it, and then the rows.
+        apply(&mut ui, &[commands(vec![command("stop", 6)])]);
+        assert_eq!(heard(&mut ui), [], "{way:?}: 5 is on screen");
+        let cyd = Value::List(vec![row(kind, "cyd")]);
+        let insert = [("at", Value::Int(1)), ("insert", cyd)];
+        apply(&mut ui, &[edit(&insert)]);
+        // Composed rows are built again when one is inserted, and take the
+        // menu with them, in Rust too.
+        let open = ui.context_menu_item(&["stop"]).is_some();
+        assert_eq!(open, rust_menu_outlives_an_insert(way), "{way:?}");
+        assert_eq!(open, tables && build_rows == "Visible", "{way:?}");
+        if !open {
+            assert_eq!(cells(&heard(&mut ui)).2, [5], "{way:?}: it goes");
+            continue;
+        }
+        assert_eq!(heard(&mut ui), [], "{way:?}: 5 is on screen");
+        ui.choose_context_menu_item(&["stop"]).unwrap();
+        let events = heard(&mut ui);
+        let ran = events.iter().find_map(|e| match e {
+            AppEvent::Command { callback, .. } => Some(callback.0),
+            _ => None,
+        });
+        assert_eq!(ran, Some(5), "{way:?}: the one shown");
+        assert_eq!(cells(&events).2, [5], "{way:?}: and then it goes");
+    }
+}
+
+#[test]
+fn only_a_kind_that_shows_a_menu_takes_one() {
+    let ui = client(&[
+        commands(vec![command("stop", 5)]),
+        create(1, "Button"),
+        prop(1, "label", text("Go")),
+        open(1),
+    ]);
+    let refused = ui.core().apply_ops(&[menu_of(1, &["stop"])]);
+    assert!(
+        matches!(refused, Err(Error::UnknownProp { .. })),
+        "{refused:?}"
+    );
+    // None yet, then one, then none again.
+    let mut ui = rows_of("List", "All", &["ada"]);
+    let row = |ui: &HeadlessUi| {
+        let widget = ui.find_by_text("ada").unwrap();
+        let NativeParent::SurfaceContent(mut row) = ui.widget(widget).parent else {
+            panic!("in a row")
+        };
+        while let NativeParent::SurfaceContent(p) = ui.widget(row).parent {
+            if ui.widget(row).context_menu {
+                break;
+            }
+            row = p;
+        }
+        ui.widget(row).context_menu
+    };
+    assert!(!row(&ui));
+    apply(
+        &mut ui,
+        &[commands(vec![command("stop", 5)]), menu_of(1, &["stop"])],
+    );
+    assert!(row(&ui));
+    apply(&mut ui, &[menu_of(1, &[])]);
+    assert!(!row(&ui));
+}
+
+// ---- the sidebar ---------------------------------------------------------
+
+#[test]
+fn a_sidebar_has_an_action_at_its_foot_and_a_menu_for_each_item() {
+    let item = |key: &str| record(&[("key", text(key)), ("title", text(key))]);
+    let sidebar = [
+        commands(vec![command("rename", 5)]),
+        create(1, "Sidebar"),
+        prop(1, "items", Value::List(vec![item("ada"), item("bea")])),
+        prop(1, "footer", Value::List(vec![item("trash")])),
+        prop(1, "selected", text("ada")),
+        menu_of(1, &["rename"]),
+        open(1),
+    ];
+    let mut ui = client(&sidebar);
+    let widgets = |ui: &HeadlessUi| ["ada", "bea", "trash"].map(|t| ui.find_by_text(t).unwrap());
+    let before = widgets(&ui);
+    let button = [
+        create(2, "Button"),
+        prop(2, "label", text("New Folder")),
+        slot(1, "footerAction", 2),
+    ];
+    apply(&mut ui, &button);
+    assert!(ui.has_text("New Folder"));
+    assert_eq!(widgets(&ui), before, "the items stay as they are");
+    for key in ["bea", "trash"] {
+        let row = menu_surface(&ui, ui.find_by_text(key).unwrap());
+        assert!(ui.request_context_menu(row, 4.0, 4.0));
+        ui.choose_context_menu_item(&["rename"]).unwrap();
+        assert_eq!(menus_for(&heard(&mut ui)), [[key]]);
+    }
+    apply(&mut ui, &[Op::RemoveNode { id: NodeId(2) }]);
+    assert!(!ui.has_text("New Folder"));
+    assert_eq!(widgets(&ui), before);
+}

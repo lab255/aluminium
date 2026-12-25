@@ -1,12 +1,18 @@
 //! Kinds for the semantic components: forms, groups, lists and feedback.
 
 use super::{children, length, pick};
-use crate::components::content::table::{row_edit_fields, single_of};
+use crate::components::content::table::{
+    factory_in, list_style_of, row_edit_fields, rows_props, single_of, ACTIVATION, AFTER_REORDER,
+    INSERTION, LIST_STYLE, OVERSCAN, ROW_HEIGHT, SCROLL_TO, SEPARATORS, TYPE_SELECT,
+    UNIFORM_ROW_HEIGHT,
+};
 use crate::components::content::{
     Banner, BuildRows, EmptyState, Field, Form, FormRow, Group, IconColumn, LabeledContent, List,
-    ListItem, ListRow, ListRowProps, NavigableRow, ProgressView, Section, Severity,
+    ListItem, ListRow, ListRowProps, ListSizing, NavigableRow, ProgressView, Section, Severity,
 };
+use crate::protocol::ColumnId;
 use crate::theme::{FormContext, FormStyle};
+use crate::tree::composite::build::CellFactory;
 use crate::tree::composite::{
     Composite, CompositeSpec, FieldSpec, PropDefault, PropSpec, PropType, Record, SlotChild,
     SlotSpec, Value,
@@ -338,6 +344,8 @@ const ROW_FIELDS: &[FieldSpec] = &[
     FieldSpec::count("subtitleLines"),
     FieldSpec::flag("disabled"),
     FieldSpec::text("testId"),
+    FieldSpec::text("detail"),
+    FieldSpec::count("accessory"),
 ];
 
 const LIST_EDIT_FIELDS: &[FieldSpec] = &row_edit_fields(ROW_FIELDS);
@@ -357,10 +365,11 @@ struct RecordItem {
     item: ListItem<String>,
     title_lines: Option<u32>,
     subtitle_lines: Option<u32>,
+    accessory: Option<CellFactory>,
 }
 
 /// A list row from a record of `ROW_FIELDS`.
-fn list_item(i: usize, record: &Record) -> RecordItem {
+fn list_item(c: &Composite, i: usize, record: &Record) -> RecordItem {
     let title = record.text("title").unwrap_or_default();
     let key = record.text("key").unwrap_or_else(|| i.to_string());
     let mut row = ListRowProps::new(title).disabled(record.flag("disabled").unwrap_or(false));
@@ -373,10 +382,14 @@ fn list_item(i: usize, record: &Record) -> RecordItem {
     if let Some(id) = record.text("testId") {
         row = row.test_id(id);
     }
+    if let Some(detail) = record.text("detail") {
+        row = row.detail(detail);
+    }
     RecordItem {
         item: ListItem::new(key, row),
         title_lines: record.count("titleLines"),
         subtitle_lines: record.count("subtitleLines"),
+        accessory: factory_in(c, record, "accessory"),
     }
 }
 
@@ -385,7 +398,9 @@ pub(crate) static LIST: CompositeSpec = CompositeSpec::new(
     "components::content::List",
     |c| {
         let (title_lines, subtitle_lines) = (lines(c, "titleLines"), lines(c, "subtitleLines"));
-        let store = c.row_store(list_item);
+        let this = c.clone();
+        let store = c.row_store(move |i, record| list_item(&this, i, record));
+        let rows = rows_props(c);
         // Each accessory slot child is the trailing view of the row whose
         // key is at its index in `accessoryKeys`.
         let accessories: Rc<Vec<(String, Rc<SlotChild>)>> = Rc::new(
@@ -405,11 +420,39 @@ pub(crate) static LIST: CompositeSpec = CompositeSpec::new(
                 row.accessory = accessories
                     .iter()
                     .find(|(k, _)| *k == data.item.key)
-                    .map(|(_, child)| child.view());
+                    .map(|(_, child)| child.view())
+                    .or_else(|| Some(data.accessory.as_ref()?.view(ColumnId(0))));
                 row
             },
         )
+        .style(list_style_of(c))
+        .sizing(match (c.value("maxVisibleRows"), c.choice("sizing").as_str()) {
+            (Value::Int(rows), _) if rows > 0 => {
+                ListSizing::MaxVisibleRows(rows.min(u16::MAX.into()) as u16)
+            }
+            (_, "FitContent") => ListSizing::FitContent,
+            _ => ListSizing::Fill,
+        })
+        .row_height(rows.row_height)
+        .activation(rows.activation)
+        .separators(rows.separators)
+        .type_select(rows.type_select)
+        .handle(&rows.handle)
         .on_activate(c.emitter_with(NodeEventKind::Activated));
+        // These say something only of a list that builds the visible rows,
+        // which the list tells an app that sets them on another.
+        if let Some(overscan) = rows.overscan {
+            list = list.overscan(overscan);
+        }
+        if let Some(after) = rows.after_reorder {
+            list = list.after_reorder(after);
+        }
+        if let Some(insertion) = rows.insertion {
+            list = list.insertion(insertion);
+        }
+        if let Some(menu) = c.row_menu() {
+            list = list.context_menu(menu);
+        }
         if c.choice("buildRows") == "Visible" {
             list = list.build_rows(BuildRows::Visible);
         }
@@ -436,14 +479,15 @@ pub(crate) static LIST: CompositeSpec = CompositeSpec::new(
 .doc(
     "A list of rows from data. Reports `Selected` with the selected keys when \
          the user changes the selection, and `Activated` on a double click or \
-         Return.",
+         Return. A row's `accessory` is a callback id: the core asks for its view \
+         with `CellsWanted` when the row is built.",
 )
 .props(&[
     PropSpec::new(
         "items",
         PropType::Records(ROW_FIELDS),
         PropDefault::Null,
-        "The rows: records with a `key` (its index when unset), `title`, `subtitle` and `icon`, `disabled`, a `testId` for UI tests, and `titleLines` and `subtitleLines` (numbers) where a row differs from the list's.",
+        "The rows: records with a `key` (its index when unset), `title`, `subtitle` and `icon`, `disabled`, a `testId` for UI tests, a `detail` at the trailing edge, an `accessory` (the callback that builds a trailing view), and `titleLines` and `subtitleLines` (numbers) where a row differs from the list's.",
     ),
     PropSpec::new(
         "rows",
@@ -492,6 +536,28 @@ pub(crate) static LIST: CompositeSpec = CompositeSpec::new(
         PropDefault::Int(1),
         "The most lines a row's subtitle shows, the rest cut with an ellipsis (0 for every line).",
     ),
+    PropSpec::choice(
+        "sizing",
+        &["Fill", "FitContent"],
+        "Fill",
+        "How tall it is: as its container gives it, scrolling its rows, or as its rows are.",
+    ),
+    PropSpec::new(
+        "maxVisibleRows",
+        PropType::Int,
+        PropDefault::Null,
+        "As tall as this many rows at most, then it scrolls; instead of `sizing`.",
+    ),
+    LIST_STYLE,
+    OVERSCAN,
+    ROW_HEIGHT,
+    UNIFORM_ROW_HEIGHT,
+    ACTIVATION,
+    SEPARATORS,
+    AFTER_REORDER,
+    INSERTION,
+    TYPE_SELECT,
+    SCROLL_TO,
 ])
 .slots(&[
     SlotSpec::one("empty", "Shown instead of the rows while there are none."),
@@ -500,7 +566,8 @@ pub(crate) static LIST: CompositeSpec = CompositeSpec::new(
         "Trailing views for data rows, matched to rows by `accessoryKeys`.",
     ),
 ])
-.events(&["Selected", "Activated"]);
+.events(&["Selected", "Activated"])
+.takes_context_menu();
 
 // --- Feedback -----------------------------------------------------------------
 

@@ -784,6 +784,9 @@ const KNOWN_EVENTS: &[&str] = &[
     // A cell grid's (W6-D).
     "CellInput",
     "CellsResized",
+    "CellsCleared",
+    "SortRequested",
+    "ColumnsChanged",
 ];
 
 /// Builders that are tree-ops primitives already (a `NodeKind` of their
@@ -5014,6 +5017,7 @@ const PROPS_THAT_REACH_AN_INPUT: &[(&str, &str)] = &[
     ("LabeledContent.label", "none: the content starts the line"),
     ("List.buildRows", "other rows"),
     ("List.items", "the focused row leaves"),
+    ("List.sizing", "a list as tall as its rows is composed"),
     (
         "NavigationSplit.autosave",
         "a split's native state is its widget's",
@@ -5030,6 +5034,10 @@ const PROPS_THAT_REACH_AN_INPUT: &[(&str, &str)] = &[
     (
         "Section.title",
         "a row before the others, which go by position",
+    ),
+    (
+        "Sidebar.footer",
+        "the first or last pinned destination: the action goes by position",
     ),
     (
         "SplitView.autosave",
