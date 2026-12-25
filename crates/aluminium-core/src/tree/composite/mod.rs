@@ -551,6 +551,10 @@ pub struct SlotSpec {
     pub name: &'static str,
     /// It shows one child: the first.
     pub single: bool,
+    /// It holds something beside what the component is about (a sidebar's
+    /// footer action), so a binding takes it as a prop even when it is the
+    /// only slot.
+    pub aside: bool,
     pub doc: &'static str,
 }
 
@@ -559,6 +563,7 @@ impl SlotSpec {
         Self {
             name,
             single: false,
+            aside: false,
             doc,
         }
     }
@@ -568,7 +573,16 @@ impl SlotSpec {
         Self {
             name,
             single: true,
+            aside: false,
             doc,
+        }
+    }
+
+    /// Not the main content: see [`SlotSpec::aside`].
+    pub const fn aside(self) -> Self {
+        Self {
+            aside: true,
+            ..self
         }
     }
 }

@@ -234,7 +234,8 @@ pub(crate) static SIDEBAR: CompositeSpec =
     .slots(&[SlotSpec::one(
         "footerAction",
         "Shown at the foot of the sidebar, below the pinned destinations (a button, say).",
-    )])
+    )
+    .aside()])
     .events(&["Selected"])
     .takes_context_menu();
 

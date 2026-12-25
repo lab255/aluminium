@@ -59,17 +59,13 @@ any failing op (below).
 | `InsertSlotChild { parent, slot, child, before }` | Put `child` in a composite's named slot. |
 | `SetTheme { target, theme }` | Theme the app, a window or a subtree (see [Themes](#themes)). |
 
-### Wave 6 ops (version 16, not carried out yet)
+### The shell, cells and rows
 
-Protocol version 16 adds the app-level requests a binding needs to match
-the Rust shell, and the ops of the cell grid and of hosted table cells.
-They encode today; nothing carries them out yet, so `Ui::apply` and
-`UiCore::apply_ops` refuse each with `OpError::Unsupported("Op::<name>")`
-(and `CreateNode` of `NodeKind::CellGrid` with
-`Unsupported("NodeKind::CellGrid")`). W6-A2 implements them; see
+The app-level requests a binding needs to match the Rust shell, and the
+ops of the cell grid and of hosted table cells. See
 [`docs/design/WAVE6.md`](design/WAVE6.md) §2.5.
 
-| Op | Effect (once implemented) |
+| Op | Effect |
 |---|---|
 | `ShowAlert { id, window, options }` | An alert, answered by `AppEvent::Alert` with the same `id`; `window: None` shows it with no parent window. |
 | `ShowFileDialog { id, window, kind, options }` | An open or save panel, answered by `AppEvent::FileDialog`. |
@@ -78,7 +74,7 @@ They encode today; nothing carries them out yet, so `Ui::apply` and
 | `SetCommands { commands, groups, standard }` | The app's commands and menus, replaced together: what Rust's `Commands` holds. Entries name commands by id; an unknown id fails with `UnknownCommand`. |
 | `SetCommandState { command, enabled, checked }` | Enable, disable or check one command. |
 | `SetToolbar { window, items }` | A window's toolbar. |
-| `SetContextMenu { id, entries }` | A node's context menu (`Separator` is for context menus only). |
+| `SetContextMenu { id, entries }` | A node's context menu (`Separator` is for context menus only). On the composites `List`, `Table` and `Sidebar` it is the menu of their rows, and `RowMenuShown` names the rows it opens for; on `CellGrid` it replaces the standard menu. Another composite refuses it with `UnknownProp`. |
 | `SetWindowTitle`, `SetWindowAppearance`, `FocusWindow` | The same as the Rust `WindowHandle` methods. |
 | `UpdateCells { id, frame }` | Ordered edits to a `CellGrid` node's screen (`CellFrame` of `CellEdit`s). A node of another kind fails with `WrongKind`. |
 | `AttachCell { cell, content }` | Mount the detached node `content` in the hosted table cell a `CellsWanted` asked for. |
@@ -115,19 +111,32 @@ never panic, whatever their input.
 | `Timer { id }` | A binding timer fired. A one-shot timer is gone afterwards. |
 | `Rejected { error }` | A batch posted through a `UiHandle` failed (see above). |
 
-Version 16 adds app events for the wave 6 requests (sent once W6-A2
-carries the ops out): `Alert { id, button, suppressed }`, `FileDialog { id,
+The shell's: `Alert { id, button, suppressed }`, `FileDialog { id,
 paths }`, `Dialog { id, action }`, `Command { id, callback, window }`,
 `CallbacksRetired { callbacks }`, `ToolbarSearch { window, item, text }`,
 `ToolbarChoice { window, item, selected }`, `ToastAction { window, id,
-callback }` and `Undeliverable { event, error }`; and node events `Pointer`, `DateChanged`, `ColorChanged {
-color, committed }`, `SortRequested { column, direction }`,
-`ColumnsChanged`, `CellsWanted(Vec<CellRequest>)`, `CellsReleased`,
-`CellInput` and `CellsResized { columns, rows }`. Their `EventMask` bits are
-`POINTER` (13), `ROWS` (14, sort and columns) and `CELLS` (15, a grid's
-input and size); `DateChanged` and `ColorChanged` use `VALUE`, and
-`CellsWanted` and `CellsReleased` are always sent, since a hosted cell's
-lifetime is not optional.
+callback }` and `Undeliverable { event, error }`.
+
+More node events, with the `EventMask` bit that asks for each:
+
+| Node event | Bit | When |
+|---|---|---|
+| `Pointer` | `POINTER` (13) | A press, a drag or a release on a surface. |
+| `DateChanged`, `ColorChanged { color, committed }` | `VALUE` | The user picked a date or a colour. |
+| `AccessibilityAdjusted(value)` | `VALUE` | An assistive technology asked a surface with `Prop::AccessibilityRange` for this value: within the range and on a step. Set the range again if it takes it. |
+| `SortRequested { column, direction }` | `ROWS` (14) | The user chose a column's sort. |
+| `ColumnsChanged` | `ROWS` | The user resized or moved columns: every column in order, with a width of 0 for one that has its own. |
+| `CellInput`, `CellsResized { columns, rows }` | `CELLS` (15) | What the user typed or did in a cell grid, and how many whole cells fit. |
+| `CellsCleared` | `CELLS` | The user chose Clear in a cell grid's menu, and its screen and history are empty. Empty yours, and send a whole frame: a partial one that was on its way fills only the cells it names. |
+| `CellsWanted(Vec<CellRequest>)`, `CellsReleased` | always sent | Rows with views of the client's came and went. |
+| `RowMenuShown(keys)` | always sent | The menu the client gave a list, table or sidebar opened for these rows: the selection, or the one row outside it. It comes before every command of that menu. |
+
+**Views in rows.** A record of a `Table`'s cell (`view`) or of a `List`'s
+row (`accessory`) may name a cell factory, a `CallbackId`. When the row is
+built, `CellsWanted` names the cell and that factory; the client builds the
+view and answers with `AttachCell`. The cell belongs to the record: sorting
+keeps it, and a new record, also one that is equal, has a new one. The view
+is disposed with its `CellsReleased`, and at once if it comes after that.
 
 **Paths.** `FileDialog`'s paths cross as `NativePath`, never lossily: a
 path that is valid Unicode is `Utf8(string)` on every platform, and one

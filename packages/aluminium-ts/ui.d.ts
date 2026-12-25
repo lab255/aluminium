@@ -1172,6 +1172,8 @@ export interface SidebarProps extends CommonProps, LayoutProps {
   selected?: Bound<string | null>;
   /** Hide the view; it keeps no space. */
   hidden?: Dynamic<boolean>;
+  /** Shown at the foot of the sidebar, below the pinned destinations (a button, say). */
+  footerAction?: SlotChild;
   /** The user changed the selection. */
   onSelect?: (key: string | null) => void;
   /** For acting on it from outside its props. */

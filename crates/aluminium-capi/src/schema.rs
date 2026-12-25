@@ -488,7 +488,7 @@ pub fn composites() -> Value {
             let slots: Vec<Value> = spec
                 .slots
                 .iter()
-                .map(|s| json!({ "name": s.name, "single": s.single, "doc": s.doc }))
+                .map(|s| json!({ "name": s.name, "single": s.single, "aside": s.aside, "doc": s.doc }))
                 .collect();
             json!({
                 "name": spec.name,

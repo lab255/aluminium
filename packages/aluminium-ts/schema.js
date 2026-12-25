@@ -2169,6 +2169,7 @@ export const schema = {
       ],
       "slots": [
         {
+          "aside": false,
           "doc": "The stack's children, in order.",
           "name": "children",
           "single": false
@@ -2280,6 +2281,7 @@ export const schema = {
       ],
       "slots": [
         {
+          "aside": false,
           "doc": "The stack's children, in order.",
           "name": "children",
           "single": false
@@ -2420,6 +2422,7 @@ export const schema = {
       ],
       "slots": [
         {
+          "aside": false,
           "doc": "The stack's children, in order.",
           "name": "children",
           "single": false
@@ -2452,6 +2455,7 @@ export const schema = {
       ],
       "slots": [
         {
+          "aside": false,
           "doc": "The inset content.",
           "name": "content",
           "single": true
@@ -2540,6 +2544,7 @@ export const schema = {
       ],
       "slots": [
         {
+          "aside": false,
           "doc": "The stack's children, in order.",
           "name": "children",
           "single": false
@@ -2577,6 +2582,7 @@ export const schema = {
       ],
       "slots": [
         {
+          "aside": false,
           "doc": "The scoped content.",
           "name": "content",
           "single": true
@@ -2629,6 +2635,7 @@ export const schema = {
       ],
       "slots": [
         {
+          "aside": false,
           "doc": "The form's sections, in order.",
           "name": "sections",
           "single": false
@@ -2698,6 +2705,7 @@ export const schema = {
       ],
       "slots": [
         {
+          "aside": false,
           "doc": "The section's rows, in order.",
           "name": "rows",
           "single": false
@@ -2812,6 +2820,7 @@ export const schema = {
       ],
       "slots": [
         {
+          "aside": false,
           "doc": "The field's control.",
           "name": "control",
           "single": true
@@ -2890,6 +2899,7 @@ export const schema = {
       ],
       "slots": [
         {
+          "aside": false,
           "doc": "The labelled content.",
           "name": "content",
           "single": true
@@ -3044,6 +3054,7 @@ export const schema = {
       ],
       "slots": [
         {
+          "aside": false,
           "doc": "The group's content, in order.",
           "name": "children",
           "single": false
@@ -3056,7 +3067,7 @@ export const schema = {
       "clientProps": [
         "Hidden"
       ],
-      "doc": "A list of rows from data. Reports `Selected` with the selected keys when the user changes the selection, and `Activated` on a double click or Return.",
+      "doc": "A list of rows from data. Reports `Selected` with the selected keys when the user changes the selection, and `Activated` on a double click or Return. A row's `accessory` is a callback id: the core asks for its view with `CellsWanted` when the row is built.",
       "events": [
         "Selected",
         "Activated"
@@ -3067,7 +3078,7 @@ export const schema = {
         {
           "bound": false,
           "default": null,
-          "doc": "The rows: records with a `key` (its index when unset), `title`, `subtitle` and `icon`, `disabled`, a `testId` for UI tests, and `titleLines` and `subtitleLines` (numbers) where a row differs from the list's.",
+          "doc": "The rows: records with a `key` (its index when unset), `title`, `subtitle` and `icon`, `disabled`, a `testId` for UI tests, a `detail` at the trailing edge, an `accessory` (the callback that builds a trailing view), and `titleLines` and `subtitleLines` (numbers) where a row differs from the list's.",
           "fields": [
             {
               "fields": [],
@@ -3116,6 +3127,18 @@ export const schema = {
               "name": "testId",
               "required": false,
               "type": "Text"
+            },
+            {
+              "fields": [],
+              "name": "detail",
+              "required": false,
+              "type": "Text"
+            },
+            {
+              "fields": [],
+              "name": "accessory",
+              "required": false,
+              "type": "Int"
             }
           ],
           "name": "items",
@@ -3127,7 +3150,9 @@ export const schema = {
             "titleLines",
             "subtitleLines",
             "disabled",
-            "testId"
+            "testId",
+            "detail",
+            "accessory"
           ],
           "reportedBy": null,
           "required": false,
@@ -3200,6 +3225,18 @@ export const schema = {
                   "name": "testId",
                   "required": false,
                   "type": "Text"
+                },
+                {
+                  "fields": [],
+                  "name": "detail",
+                  "required": false,
+                  "type": "Text"
+                },
+                {
+                  "fields": [],
+                  "name": "accessory",
+                  "required": false,
+                  "type": "Int"
                 }
               ],
               "name": "insert",
@@ -3273,6 +3310,18 @@ export const schema = {
                   "name": "testId",
                   "required": false,
                   "type": "Text"
+                },
+                {
+                  "fields": [],
+                  "name": "detail",
+                  "required": false,
+                  "type": "Text"
+                },
+                {
+                  "fields": [],
+                  "name": "accessory",
+                  "required": false,
+                  "type": "Int"
                 }
               ],
               "name": "set",
@@ -3416,15 +3465,200 @@ export const schema = {
           "required": false,
           "stream": false,
           "type": "Int"
+        },
+        {
+          "bound": false,
+          "default": "Fill",
+          "doc": "How tall it is: as its container gives it, scrolling its rows, or as its rows are.",
+          "fields": [],
+          "name": "sizing",
+          "names": [
+            "Fill",
+            "FitContent"
+          ],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "As tall as this many rows at most, then it scrolls; instead of `sizing`.",
+          "fields": [],
+          "name": "maxVisibleRows",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Int"
+        },
+        {
+          "bound": false,
+          "default": "Plain",
+          "doc": "How it draws its rows: a content list, a sidebar's source list, or one that fills a split pane edge to edge.",
+          "fields": [],
+          "name": "style",
+          "names": [
+            "Plain",
+            "Sidebar",
+            "Pane"
+          ],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "How many rows are built beyond the ones on screen, on each side: half a screenful and at least 4 when unset.",
+          "fields": [],
+          "name": "overscan",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Int"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "Every row's height; when unset, the platform's, or the row's text if that is taller.",
+          "fields": [],
+          "name": "rowHeight",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Length"
+        },
+        {
+          "bound": false,
+          "default": false,
+          "doc": "Every row is as tall as the first.",
+          "fields": [],
+          "name": "uniformRowHeight",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Bool"
+        },
+        {
+          "bound": false,
+          "default": "Automatic",
+          "doc": "What activates a row with the pointer: a double click by default. Return always does.",
+          "fields": [],
+          "name": "activation",
+          "names": [
+            "Automatic",
+            "SingleClick",
+            "DoubleClick"
+          ],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": "Automatic",
+          "doc": "How rows are told apart: the platform's way by default.",
+          "fields": [],
+          "name": "separators",
+          "names": [
+            "Automatic",
+            "None",
+            "Lines",
+            "Alternating"
+          ],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": "KeepLead",
+          "doc": "What stays in place after a sort or a filter: the lead row, the scroll offset, or nothing (back to the first row).",
+          "fields": [],
+          "name": "afterReorder",
+          "names": [
+            "KeepLead",
+            "KeepOffset",
+            "ScrollToTop"
+          ],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": "KeepVisible",
+          "doc": "What rows added above do: the rows on screen stay, or a list scrolled to its top stays there and shows them.",
+          "fields": [],
+          "name": "insertion",
+          "names": [
+            "KeepVisible",
+            "StayAtStart"
+          ],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": true,
+          "doc": "Typing goes to the row whose text starts so.",
+          "fields": [],
+          "name": "typeSelect",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Bool"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "Each write scrolls to the row with this `key`, to `align` (`Nearest`, `Start`, `Center` or `End`).",
+          "fields": [
+            {
+              "fields": [],
+              "name": "key",
+              "required": false,
+              "type": "Text"
+            },
+            {
+              "fields": [],
+              "name": "align",
+              "required": false,
+              "type": "Text"
+            }
+          ],
+          "name": "scrollTo",
+          "names": [
+            "key",
+            "align"
+          ],
+          "reportedBy": null,
+          "required": false,
+          "stream": true,
+          "type": "Record"
         }
       ],
       "slots": [
         {
+          "aside": false,
           "doc": "Shown instead of the rows while there are none.",
           "name": "empty",
           "single": true
         },
         {
+          "aside": false,
           "doc": "Trailing views for data rows, matched to rows by `accessoryKeys`.",
           "name": "accessory",
           "single": false
@@ -3437,10 +3671,12 @@ export const schema = {
       "clientProps": [
         "Hidden"
       ],
-      "doc": "A table of rows from data, under column headers. Reports `Selected` with the selected keys when the user changes the selection, and `Activated` on a double click or Return. A header click sorts by that column.",
+      "doc": "A table of rows from data, under column headers. Reports `Selected` with the selected keys when the user changes the selection, and `Activated` on a double click or Return. A header click sorts by that column, or with `sortMode` `App` asks the client to; either reports `SortRequested`. `ColumnsChanged` tells of a column the user resized or moved. A cell's or row's `view` is a callback id: the core asks for its content with `CellsWanted` when the row is built.",
       "events": [
         "Selected",
-        "Activated"
+        "Activated",
+        "SortRequested",
+        "ColumnsChanged"
       ],
       "name": "Table",
       "outerLayout": true,
@@ -3448,7 +3684,7 @@ export const schema = {
         {
           "bound": false,
           "default": null,
-          "doc": "The columns: records with a `key`, `title`, `width` (points; fitted when unset), `align` (`Start`, `Center` or `End`) and `sortable` (yes when unset).",
+          "doc": "The columns: records with a `key`, `title`, `width` in points, or `fit` for the width of the widest cell built, or `minWidth`, `idealWidth` and `maxWidth` for one that shares the width left (what a column does when none is set); `align` (`Start`, `Center` or `End`; a column of numbers trails when unset), `sortable` and `resizable` (yes when unset).",
           "fields": [
             {
               "fields": [],
@@ -3470,6 +3706,30 @@ export const schema = {
             },
             {
               "fields": [],
+              "name": "fit",
+              "required": false,
+              "type": "Bool"
+            },
+            {
+              "fields": [],
+              "name": "minWidth",
+              "required": false,
+              "type": "Number"
+            },
+            {
+              "fields": [],
+              "name": "idealWidth",
+              "required": false,
+              "type": "Number"
+            },
+            {
+              "fields": [],
+              "name": "maxWidth",
+              "required": false,
+              "type": "Number"
+            },
+            {
+              "fields": [],
               "name": "align",
               "required": false,
               "type": "Text"
@@ -3479,6 +3739,12 @@ export const schema = {
               "name": "sortable",
               "required": false,
               "type": "Bool"
+            },
+            {
+              "fields": [],
+              "name": "resizable",
+              "required": false,
+              "type": "Bool"
             }
           ],
           "name": "columns",
@@ -3486,8 +3752,13 @@ export const schema = {
             "key",
             "title",
             "width",
+            "fit",
+            "minWidth",
+            "idealWidth",
+            "maxWidth",
             "align",
-            "sortable"
+            "sortable",
+            "resizable"
           ],
           "reportedBy": null,
           "required": false,
@@ -3497,7 +3768,7 @@ export const schema = {
         {
           "bound": false,
           "default": null,
-          "doc": "The rows: records with a `key` (its index when unset), `cells` (one text per column) and `disabled`.",
+          "doc": "The rows: records with a `key` (its index when unset), `cells` (one text per column), `disabled`, a `testId` for UI tests, and `cellOptions` for the cells that are more than text: records with their `column` (its index) and `detail`, `icon`, `lines`, `detailLines`, `truncation` (`End`, `Middle` or `None`), `number` (tabular digits), `secondary`, or `view` (the callback that builds the cell's content).",
           "fields": [
             {
               "fields": [],
@@ -3516,13 +3787,82 @@ export const schema = {
               "name": "disabled",
               "required": false,
               "type": "Bool"
+            },
+            {
+              "fields": [],
+              "name": "testId",
+              "required": false,
+              "type": "Text"
+            },
+            {
+              "fields": [
+                {
+                  "fields": [],
+                  "name": "column",
+                  "required": false,
+                  "type": "Int"
+                },
+                {
+                  "fields": [],
+                  "name": "detail",
+                  "required": false,
+                  "type": "Text"
+                },
+                {
+                  "fields": [],
+                  "name": "icon",
+                  "required": false,
+                  "type": "Text"
+                },
+                {
+                  "fields": [],
+                  "name": "lines",
+                  "required": false,
+                  "type": "Int"
+                },
+                {
+                  "fields": [],
+                  "name": "detailLines",
+                  "required": false,
+                  "type": "Int"
+                },
+                {
+                  "fields": [],
+                  "name": "truncation",
+                  "required": false,
+                  "type": "Text"
+                },
+                {
+                  "fields": [],
+                  "name": "number",
+                  "required": false,
+                  "type": "Bool"
+                },
+                {
+                  "fields": [],
+                  "name": "secondary",
+                  "required": false,
+                  "type": "Bool"
+                },
+                {
+                  "fields": [],
+                  "name": "view",
+                  "required": false,
+                  "type": "Int"
+                }
+              ],
+              "name": "cellOptions",
+              "required": false,
+              "type": "Records"
             }
           ],
           "name": "items",
           "names": [
             "key",
             "cells",
-            "disabled"
+            "disabled",
+            "testId",
+            "cellOptions"
           ],
           "reportedBy": null,
           "required": false,
@@ -3565,6 +3905,73 @@ export const schema = {
                   "name": "disabled",
                   "required": false,
                   "type": "Bool"
+                },
+                {
+                  "fields": [],
+                  "name": "testId",
+                  "required": false,
+                  "type": "Text"
+                },
+                {
+                  "fields": [
+                    {
+                      "fields": [],
+                      "name": "column",
+                      "required": false,
+                      "type": "Int"
+                    },
+                    {
+                      "fields": [],
+                      "name": "detail",
+                      "required": false,
+                      "type": "Text"
+                    },
+                    {
+                      "fields": [],
+                      "name": "icon",
+                      "required": false,
+                      "type": "Text"
+                    },
+                    {
+                      "fields": [],
+                      "name": "lines",
+                      "required": false,
+                      "type": "Int"
+                    },
+                    {
+                      "fields": [],
+                      "name": "detailLines",
+                      "required": false,
+                      "type": "Int"
+                    },
+                    {
+                      "fields": [],
+                      "name": "truncation",
+                      "required": false,
+                      "type": "Text"
+                    },
+                    {
+                      "fields": [],
+                      "name": "number",
+                      "required": false,
+                      "type": "Bool"
+                    },
+                    {
+                      "fields": [],
+                      "name": "secondary",
+                      "required": false,
+                      "type": "Bool"
+                    },
+                    {
+                      "fields": [],
+                      "name": "view",
+                      "required": false,
+                      "type": "Int"
+                    }
+                  ],
+                  "name": "cellOptions",
+                  "required": false,
+                  "type": "Records"
                 }
               ],
               "name": "insert",
@@ -3608,6 +4015,73 @@ export const schema = {
                   "name": "disabled",
                   "required": false,
                   "type": "Bool"
+                },
+                {
+                  "fields": [],
+                  "name": "testId",
+                  "required": false,
+                  "type": "Text"
+                },
+                {
+                  "fields": [
+                    {
+                      "fields": [],
+                      "name": "column",
+                      "required": false,
+                      "type": "Int"
+                    },
+                    {
+                      "fields": [],
+                      "name": "detail",
+                      "required": false,
+                      "type": "Text"
+                    },
+                    {
+                      "fields": [],
+                      "name": "icon",
+                      "required": false,
+                      "type": "Text"
+                    },
+                    {
+                      "fields": [],
+                      "name": "lines",
+                      "required": false,
+                      "type": "Int"
+                    },
+                    {
+                      "fields": [],
+                      "name": "detailLines",
+                      "required": false,
+                      "type": "Int"
+                    },
+                    {
+                      "fields": [],
+                      "name": "truncation",
+                      "required": false,
+                      "type": "Text"
+                    },
+                    {
+                      "fields": [],
+                      "name": "number",
+                      "required": false,
+                      "type": "Bool"
+                    },
+                    {
+                      "fields": [],
+                      "name": "secondary",
+                      "required": false,
+                      "type": "Bool"
+                    },
+                    {
+                      "fields": [],
+                      "name": "view",
+                      "required": false,
+                      "type": "Int"
+                    }
+                  ],
+                  "name": "cellOptions",
+                  "required": false,
+                  "type": "Records"
                 }
               ],
               "name": "set",
@@ -3703,10 +4177,274 @@ export const schema = {
           "required": false,
           "stream": false,
           "type": "Bool"
+        },
+        {
+          "bound": false,
+          "default": "Builtin",
+          "doc": "Who sorts after a header click: the table, by the cells' texts, or the client, which sends the rows' new order.",
+          "fields": [],
+          "name": "sortMode",
+          "names": [
+            "Builtin",
+            "App"
+          ],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Enum"
+        },
+        {
+          "bound": true,
+          "default": null,
+          "doc": "The `column` the rows are sorted by (its key) and the `direction` (`Ascending` or `Descending`); a header click writes it back.",
+          "fields": [
+            {
+              "fields": [],
+              "name": "column",
+              "required": false,
+              "type": "Text"
+            },
+            {
+              "fields": [],
+              "name": "direction",
+              "required": false,
+              "type": "Text"
+            }
+          ],
+          "name": "sort",
+          "names": [
+            "column",
+            "direction"
+          ],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Record"
+        },
+        {
+          "bound": true,
+          "default": null,
+          "doc": "The columns in display order: records with a `key` and a `width` (0 for the column's own); the user's changes write it back.",
+          "fields": [
+            {
+              "fields": [],
+              "name": "key",
+              "required": false,
+              "type": "Text"
+            },
+            {
+              "fields": [],
+              "name": "width",
+              "required": false,
+              "type": "Number"
+            }
+          ],
+          "name": "layout",
+          "names": [
+            "key",
+            "width"
+          ],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Records"
+        },
+        {
+          "bound": false,
+          "default": false,
+          "doc": "The user can move columns.",
+          "fields": [],
+          "name": "reorderableColumns",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Bool"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "What a screen reader says after a sort: `{column}` is the column's title.",
+          "fields": [],
+          "name": "sortedAscending",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "See `sortedAscending`.",
+          "fields": [],
+          "name": "sortedDescending",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": "Plain",
+          "doc": "How it draws its rows: a content list, a sidebar's source list, or one that fills a split pane edge to edge.",
+          "fields": [],
+          "name": "style",
+          "names": [
+            "Plain",
+            "Sidebar",
+            "Pane"
+          ],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "How many rows are built beyond the ones on screen, on each side: half a screenful and at least 4 when unset.",
+          "fields": [],
+          "name": "overscan",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Int"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "Every row's height; when unset, the platform's, or the row's text if that is taller.",
+          "fields": [],
+          "name": "rowHeight",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Length"
+        },
+        {
+          "bound": false,
+          "default": false,
+          "doc": "Every row is as tall as the first.",
+          "fields": [],
+          "name": "uniformRowHeight",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Bool"
+        },
+        {
+          "bound": false,
+          "default": "Automatic",
+          "doc": "What activates a row with the pointer: a double click by default. Return always does.",
+          "fields": [],
+          "name": "activation",
+          "names": [
+            "Automatic",
+            "SingleClick",
+            "DoubleClick"
+          ],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": "Automatic",
+          "doc": "How rows are told apart: the platform's way by default.",
+          "fields": [],
+          "name": "separators",
+          "names": [
+            "Automatic",
+            "None",
+            "Lines",
+            "Alternating"
+          ],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": "KeepLead",
+          "doc": "What stays in place after a sort or a filter: the lead row, the scroll offset, or nothing (back to the first row).",
+          "fields": [],
+          "name": "afterReorder",
+          "names": [
+            "KeepLead",
+            "KeepOffset",
+            "ScrollToTop"
+          ],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": "KeepVisible",
+          "doc": "What rows added above do: the rows on screen stay, or a list scrolled to its top stays there and shows them.",
+          "fields": [],
+          "name": "insertion",
+          "names": [
+            "KeepVisible",
+            "StayAtStart"
+          ],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": true,
+          "doc": "Typing goes to the row whose text starts so.",
+          "fields": [],
+          "name": "typeSelect",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Bool"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "Each write scrolls to the row with this `key`, to `align` (`Nearest`, `Start`, `Center` or `End`).",
+          "fields": [
+            {
+              "fields": [],
+              "name": "key",
+              "required": false,
+              "type": "Text"
+            },
+            {
+              "fields": [],
+              "name": "align",
+              "required": false,
+              "type": "Text"
+            }
+          ],
+          "name": "scrollTo",
+          "names": [
+            "key",
+            "align"
+          ],
+          "reportedBy": null,
+          "required": false,
+          "stream": true,
+          "type": "Record"
         }
       ],
       "slots": [
         {
+          "aside": false,
           "doc": "Shown instead of the rows while there are none.",
           "name": "empty",
           "single": false
@@ -4009,6 +4747,7 @@ export const schema = {
       ],
       "slots": [
         {
+          "aside": false,
           "doc": "The panes, leading to trailing.",
           "name": "panes",
           "single": false
@@ -4087,6 +4826,7 @@ export const schema = {
       ],
       "slots": [
         {
+          "aside": false,
           "doc": "The pane's content.",
           "name": "content",
           "single": true
@@ -4240,10 +4980,11 @@ export const schema = {
       "clientProps": [
         "Hidden"
       ],
-      "doc": "A terminal's grid of character cells with a history, written with `Op::UpdateCells` (the app's emulator decides what goes in each cell). Reports `CellInput` (what the user typed, pasted or did with the pointer) and `CellsResized` (how many whole cells fit).",
+      "doc": "A terminal's grid of character cells with a history, written with `Op::UpdateCells` (the app's emulator decides what goes in each cell). Reports `CellInput` (what the user typed, pasted or did with the pointer), `CellsResized` (how many whole cells fit) and `CellsCleared` (the user chose Clear: empty your own screen and send a whole frame).",
       "events": [
         "CellInput",
-        "CellsResized"
+        "CellsResized",
+        "CellsCleared"
       ],
       "name": "CellGrid",
       "outerLayout": true,
@@ -4406,6 +5147,121 @@ export const schema = {
           "doc": "Report the pointer as `CellInput` instead of selecting (Shift-drag still selects).",
           "fields": [],
           "name": "mouseReport",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Bool"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "A registered monospaced family; the platform's when unset.",
+          "fields": [],
+          "name": "fontFamily",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": 0.0,
+          "doc": "Line height as a multiple of the font's own; 0 for that, so box drawing joins.",
+          "fields": [],
+          "name": "lineHeight",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Number"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The 16 ANSI colours as `#RRGGBB`, instead of the theme's.",
+          "fields": [],
+          "name": "palette",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "TextList"
+        },
+        {
+          "bound": false,
+          "default": 0.0,
+          "doc": "The contrast each foreground is moved to on its background (4.5, say); 0 shows colours as sent.",
+          "fields": [],
+          "name": "minimumContrast",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Number"
+        },
+        {
+          "bound": false,
+          "default": "platform",
+          "doc": "Whether the cursor blinks: `platform` is steady under reduced motion.",
+          "fields": [],
+          "name": "cursorBlink",
+          "names": [
+            "platform",
+            "always",
+            "never"
+          ],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "The characters that end a word for a double click.",
+          "fields": [],
+          "name": "wordSeparators",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "OptText"
+        },
+        {
+          "bound": false,
+          "default": "ctrlCWithSelection",
+          "doc": "Who gets Ctrl-C on Windows and Linux while there is a selection.",
+          "fields": [],
+          "name": "copyKey",
+          "names": [
+            "ctrlCWithSelection",
+            "ctrlShiftOnly"
+          ],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "Enum"
+        },
+        {
+          "bound": false,
+          "default": null,
+          "doc": "Shortcuts the window keeps while the grid has focus, as `primary+shift+k`.",
+          "fields": [],
+          "name": "passThrough",
+          "names": [],
+          "reportedBy": null,
+          "required": false,
+          "stream": false,
+          "type": "TextList"
+        },
+        {
+          "bound": false,
+          "default": true,
+          "doc": "Copy, Paste, Select All and Clear on a context click. A menu of the client's own (`Op::SetContextMenu`) replaces it.",
+          "fields": [],
+          "name": "contextMenu",
           "names": [],
           "reportedBy": null,
           "required": false,
@@ -4592,6 +5448,7 @@ export const schema = {
       ],
       "slots": [
         {
+          "aside": false,
           "doc": "The surface's content.",
           "name": "children",
           "single": false
@@ -4939,21 +5796,25 @@ export const schema = {
       ],
       "slots": [
         {
+          "aside": false,
           "doc": "The sidebar (a `Sidebar`, usually).",
           "name": "sidebar",
           "single": true
         },
         {
+          "aside": false,
           "doc": "The content pane.",
           "name": "content",
           "single": true
         },
         {
+          "aside": false,
           "doc": "A third pane after the content, if any.",
           "name": "detail",
           "single": true
         },
         {
+          "aside": false,
           "doc": "The trailing inspector pane, if any.",
           "name": "inspector",
           "single": true
@@ -5110,7 +5971,14 @@ export const schema = {
           "type": "OptText"
         }
       ],
-      "slots": [],
+      "slots": [
+        {
+          "aside": true,
+          "doc": "Shown at the foot of the sidebar, below the pinned destinations (a button, say).",
+          "name": "footerAction",
+          "single": true
+        }
+      ],
       "tag": 2732971879
     },
     {
@@ -5203,6 +6071,7 @@ export const schema = {
       ],
       "slots": [
         {
+          "aside": false,
           "doc": "The tabs' contents, in the order of `tabs`.",
           "name": "content",
           "single": false
@@ -5247,11 +6116,13 @@ export const schema = {
       ],
       "slots": [
         {
+          "aside": false,
           "doc": "Leading status items.",
           "name": "leading",
           "single": false
         },
         {
+          "aside": false,
           "doc": "Trailing status items.",
           "name": "trailing",
           "single": false
@@ -5584,7 +6455,10 @@ export const schema = {
     "CellsWanted",
     "CellsReleased",
     "CellInput",
-    "CellsResized"
+    "CellsResized",
+    "CellsCleared",
+    "AccessibilityAdjusted",
+    "RowMenuShown"
   ],
   "nodeIdReserved": "9223372036854775808",
   "nodeKinds": [
@@ -5697,7 +6571,7 @@ export const schema = {
     "OptionAsMeta",
     "Figures"
   ],
-  "protocolVersion": 19,
+  "protocolVersion": 20,
   "registry": {
     "AccessibilityRange": {
       "STRUCT": [
@@ -7946,6 +8820,21 @@ export const schema = {
                 "rows": "U16"
               }
             ]
+          }
+        },
+        "27": {
+          "CellsCleared": "UNIT"
+        },
+        "28": {
+          "AccessibilityAdjusted": {
+            "NEWTYPE": "F64"
+          }
+        },
+        "29": {
+          "RowMenuShown": {
+            "NEWTYPE": {
+              "SEQ": "STR"
+            }
           }
         },
         "3": {

@@ -318,8 +318,12 @@ fn component(out: &mut String, spec: &CompositeSpec) {
             let _ = writeln!(out, "  /** {doc} */\n  {api}?: Dynamic<{ty}>;");
         }
     }
-    let many = spec.slots.len() > 1;
-    if many {
+    // A slot is a prop, unless it is the one main slot: that takes children.
+    let main = match spec.slots {
+        [s] if !s.aside => Some(s),
+        _ => None,
+    };
+    if main.is_none() {
         for s in spec.slots {
             let ty = if s.single { "SlotChild" } else { "Slot" };
             let _ = writeln!(out, "  /** {} */\n  {}?: {ty};", doc(s.doc), s.name);
@@ -368,15 +372,15 @@ fn component(out: &mut String, spec: &CompositeSpec) {
 
     let _ = writeln!(out, "\n/** {} */", doc(spec.doc));
     let props = format!("props: {name}Props");
-    match spec.slots {
-        [s] if s.single => {
+    match main {
+        Some(s) if s.single => {
             let _ = writeln!(
                 out,
                 "export function {name}({props}, {}: SlotChild): View;",
                 s.name
             );
         }
-        [s] => {
+        Some(s) => {
             let _ = writeln!(
                 out,
                 "export function {name}({props}, ...{}: SlotChild[]): View;\n\
@@ -385,10 +389,10 @@ fn component(out: &mut String, spec: &CompositeSpec) {
                 s.name
             );
         }
-        _ if !many && !spec.props.iter().any(|p| p.required) => {
+        None if spec.slots.len() < 2 && !spec.props.iter().any(|p| p.required) => {
             let _ = writeln!(out, "export function {name}(props?: {name}Props): View;");
         }
-        _ => {
+        None => {
             let _ = writeln!(out, "export function {name}({props}): View;");
         }
     }

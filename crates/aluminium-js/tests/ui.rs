@@ -202,7 +202,7 @@ fn every_component_sends_each_of_its_props_slots_and_events() {
             }
         }
         for slot in list(&kind["slots"]) {
-            if list(&kind["slots"]).len() > 1 {
+            if list(&kind["slots"]).len() > 1 || slot["aside"] == true {
                 member(name(slot));
             }
             case(
@@ -250,13 +250,13 @@ const all: any = ui;
 const build = (c: any) => {{
   const props = {{ ...c.required }};
   const make = all[c.component];
-  const slots = coverage.slotsOf(c.component);
+  const main = coverage.mainSlotOf(c.component);
   if (c.what === 'stream') {{
     props.handle = make.handle();
     props.handle[c.with](c.value);
   }} else if (c.what === 'event') props[c.with] = () => {{}};
   else if (c.what !== 'slot') props[c.with] = c.value;
-  else if (slots.length > 1) props[c.with] = 'child';
+  else if (c.with !== main) props[c.with] = 'child';
   else return make(props, 'child');
   return make(props);
 }};

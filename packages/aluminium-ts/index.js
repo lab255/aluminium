@@ -486,7 +486,7 @@ function fillWindow(view) {
   }
   // A component that holds others is a column to its parent, as in Rust,
   // except those laid out along a row.
-  if (view instanceof Component && view.spec.slots.length > 0 && !ROW_COMPONENTS.has(view.spec.name)) {
+  if (view instanceof Component && view.spec.slots.some((s) => !s.aside) && !ROW_COMPONENTS.has(view.spec.name)) {
     return filled(view);
   }
   return view;
@@ -1142,6 +1142,8 @@ function specOf(name) {
     client,
     handlers,
     slots: kind.slots,
+    /** The one slot given as children; every other is a prop. */
+    main: kind.slots.length === 1 && !kind.slots[0].aside ? kind.slots[0] : null,
     hasView: kind.clientProps.length > 0,
     hasLayout: kind.outerLayout,
     streams: kind.props.filter((p) => p.stream).map((p) => p.name),
@@ -1235,8 +1237,7 @@ class Component {
     for (const p of spec.props.values()) {
       if (p.required && props[p.name] === undefined) throw new ViewError(`ui.${spec.name}() needs a '${p.name}'`);
     }
-    const [slot] = spec.slots;
-    if (spec.slots.length === 1) this._slot(slot, children);
+    if (spec.main) this._slot(spec.main, children);
     else if (children.length > 0) {
       throw new ViewError(
         spec.slots.length === 0
@@ -1262,7 +1263,7 @@ class Component {
     } else if (spec.handlers.has(name)) {
       if (typeof value !== 'function') throw new ViewError(`${what} must be a function`);
       this.user.set(spec.handlers.get(name), value);
-    } else if (spec.slots.length > 1 && spec.slots.some((s) => s.name === name)) {
+    } else if (!spec.main && spec.slots.some((s) => s.name === name)) {
       const slot = spec.slots.find((s) => s.name === name);
       this._slot(slot, Array.isArray(value) ? value : [value]);
     } else if (spec.hasLayout && name in LAYOUT_PROPS) {
@@ -2286,8 +2287,8 @@ export const __coverage = {
   windowOptions,
   alertOptions,
   wireTheme,
-  /** The names of a component's slots. */
-  slotsOf: (name) => specOf(name).slots.map((s) => s.name),
+  /** The name of the slot a component takes as children, if it has one. */
+  mainSlotOf: (name) => (specOf(name).main ? specOf(name).main.name : null),
   /** Every prop and handler some component of `ui` takes. */
   componentNames: () =>
     Object.keys(ui)

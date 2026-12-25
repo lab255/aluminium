@@ -231,6 +231,15 @@ const EXEMPT_EVENTS: &[(&str, &str)] = &[
         "CellsResized",
         "WS-8D2 (W6-L2): the CellGrid's handlers (WAVE6.md §2.5, wire 16)",
     ),
+    (
+        "CellsCleared",
+        "WS-8D2 (W6-L2): the CellGrid's handlers (wire 20)",
+    ),
+    (
+        "AccessibilityAdjusted",
+        "WS-8D2 (W6-L2): adjustable surfaces (wire 20)",
+    ),
+    ("RowMenuShown", "WS-8D2 (W6-L2): menus of rows (wire 20)"),
 ];
 
 /// The JavaScript names each wave 6 exemption would get, by what it is:
@@ -278,6 +287,9 @@ const WAVE6_PENDING: &[(&str, &str, &[&str])] = &[
         "CellsResized",
         &["onCellsResize", "onCellsResized"],
     ),
+    ("event", "CellsCleared", &["onCellsClear", "onCellsCleared"]),
+    ("event", "AccessibilityAdjusted", &["onAdjust"]),
+    ("event", "RowMenuShown", &["onRowMenu"]),
 ];
 
 /// The core's schema without the exempt node kinds and events: what the
