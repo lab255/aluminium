@@ -2,14 +2,15 @@
 
 The `examples/` directory is a learning path: eight small apps, ordered
 roughly by how much of the library each one exercises, plus `theme-rs`, a
-tour of the theme engine. Seven of the eight exist twice — once in Rust (a
+tour of the theme engine. All eight exist twice — once in Rust (a
 workspace crate, `examples/<name>-rs/`) and once in TypeScript
-(`examples/<name>.ts`, run with the `alu` CLI) — with the same state,
-behaviour and handlers. They are no longer line-for-line ports: the Rust
-versions have moved to the design system (below) and differ in structure
-where it gives them better primitives, such as the colour swatch and
-calc's keypad. The eighth, the gallery, is Rust-only and doubles as the
-manual QA app for backends.
+(`examples/<name>.ts`, run with the `alu` CLI) — and so does the Notes
+showcase (`examples/showcase-notes`, `examples/showcase-notes.ts`). Twins
+build the same native tree, before and after the same clicks:
+`crates/alu/tests/twins.rs` compares them and lists what differs, all of it
+under "Gaps" in [TYPESCRIPT.md](TYPESCRIPT.md). The gallery doubles as the
+manual QA app for backends. `examples/primitives.ts`, in TypeScript only, is
+the layer below: every widget kind without the design system.
 
 **Layout and type come from the theme.** The Rust examples are built from
 the design system's components — `Page`, `VStack`/`HStack`, `Grid`,
@@ -23,9 +24,7 @@ example carries a comment saying why no token fits, and
 `crates/aluminium-testkit/tests/no_literals.rs` enforces that for the
 seven small apps. Menu-bar commands are declared with the shell's
 `Commands` (`App::commands`), which derives each platform's menu bar,
-and transient confirmations are `Toast`s. The
-TypeScript ports keep the earlier structure and literal values; they
-follow when the design system reaches the bindings.
+and transient confirmations are `Toast`s.
 
 The seven small apps are checked against the polish assertions
 (`crates/aluminium-testkit/tests/example_polish.rs`) headlessly under the
@@ -297,11 +296,12 @@ show_alert(
 );
 ```
 
-## 8. gallery — every component in every state (Rust only)
+## 8. gallery — every component in every state
 
 ```sh
 cargo run -p gallery-rs
 ALUMINIUM_HEADLESS=1 cargo run -p gallery-rs   # CI validation
+cargo run -p alu -- run examples/gallery.ts    # the TypeScript twin
 ```
 
 A sidebar app (`docs/design/WAVE4B.md` §3.2), and the place to see every
@@ -597,7 +597,7 @@ carries the manifest.
 
 ## Running everything in CI
 
-All nine Rust examples and the seven TypeScript ones smoke-test without a
+All nine Rust examples and the TypeScript ones smoke-test without a
 display; the whole set is a few lines of shell:
 
 ```sh
@@ -605,8 +605,8 @@ for ex in counter todo calc temperature colors tictactoe crud gallery theme; do
   ALUMINIUM_HEADLESS=1 cargo run -p "$ex-rs"
 done
 ALUMINIUM_HEADLESS=1 cargo run -p showcase-settings
-for ex in counter todo calc temperature colors tictactoe crud; do
-  cargo run -p alu -- run "examples/$ex.ts" --headless
+for ex in examples/*.ts; do
+  cargo run -p alu -- run "$ex" --headless
 done
 ```
 

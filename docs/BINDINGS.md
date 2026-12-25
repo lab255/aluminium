@@ -79,6 +79,17 @@ ops of the cell grid and of hosted table cells. See
 | `UpdateCells { id, frame }` | Ordered edits to a `CellGrid` node's screen (`CellFrame` of `CellEdit`s). A node of another kind fails with `WrongKind`. |
 | `AttachCell { cell, content }` | Mount the detached node `content` in the hosted table cell a `CellsWanted` asked for. |
 
+**Rows** are data. `List` and `Table` take them once as `items` records, and
+then edits through `rows`, a prop each write of which is carried out in order
+(`{ at, remove, insert }`, `{ from, count, to }`, `{ at, set }`, `{ order }`),
+so that one changed row of 100,000 is one small op. An edit that names a row
+that is not there refuses the whole write with `BadPropValue`, and changes
+nothing: keep your own order of the rows as the core has it. Sorting is the
+binding's: it sends an `order`. Send `items` again only to start afresh.
+
+**A `CellGrid`** made with `NodeKind::CellGrid` has its screen from then on:
+frames written before it is shown are there when it is.
+
 Spec types (`tree::*Spec`) are the shell components' props as plain data:
 `CommandSpec`, `CommandRoleSpec`, `CommandGroupSpec`, `MenuEntrySpec`,
 `StandardCommandsSpec`, `ToolbarItemSpec`, `ToolbarItemRoleSpec`,
@@ -320,6 +331,13 @@ both follow the theme, where a `Label` or a raw surface has the values the
 binding resolved. A `Surface` with no `role` sent is a `Group`; `None` is
 the plain container that `Surface::new()` makes in Rust.
 
+Two kinds are settled by what the binding listens for when the node is first
+mounted, and keep that: a `Surface` is a button if it listens for `INVOKED`,
+and a `CellGrid` whose `mode` is `auto` takes keys if it listens for `CELLS`.
+So send `Listen` before the node is attached, and make a new node to change
+it. A pressable `Surface` gets no name from the core: the platform names it by
+the text it shows, or give it an `AccessibilityLabel`.
+
 The app shell's views are composites too: `NavigationSplit` (`sidebar`,
 `content`, `detail` and `inspector` slots; `detailShown` is bound and
 reports `Toggled`), `Sidebar` (destinations as `items`
@@ -420,6 +438,13 @@ that runs on the UI thread, batched like an event handler, where it may use
 signals and every builder API. Both fail with `UiClosed` once the core has
 quit or been dropped. Closing is atomic with posting: a post either lands
 before the close (and is dropped with the queue) or is refused.
+
+**What the backend can do.** `UiCore::capabilities()` says it once the backend
+has started. A binding that builds its first frame before the run asks
+`aluminium_capi::platform::capabilities()` (`alu_backend_capabilities` in C),
+and `platform::when_started` for what the backend then declared, if that
+differs (whether a Linux desktop has a tray, say). The TypeScript hosts do both:
+`capabilities` is right from the first render on and follows a change.
 
 **Quitting is terminal.** From the moment the app asks to quit (`quit()`,
 or its last window closing under the policy), and through the teardown
@@ -535,6 +560,8 @@ Version 16 (wave 6) added the tables, pickers and cell grids of the backend
 protocol, the ops and app events above, `NodeKind::CellGrid`, three
 `EventMask` bits (13 to 15) and four `OpError`s. A version 15 message is
 refused.
+Version 20 (W6-L2) added `NodeEventKind::{CellsCleared,
+AccessibilityAdjusted, RowMenuShown}`.
 
 ## Checklist for a binding
 
