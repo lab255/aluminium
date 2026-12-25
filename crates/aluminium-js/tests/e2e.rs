@@ -3,7 +3,7 @@
 //! backend — clicks, typing, toggles, and resizes flow through the real
 //! protocol and JS closures update real widgets.
 
-use aluminium_core::{ImageFit, WidgetKind, WindowId};
+use aluminium_core::{ImageFit, Key, Modifiers, WidgetKind, WindowId};
 use aluminium_js::build_app;
 use std::fs;
 use std::path::PathBuf;
@@ -346,6 +346,43 @@ run({ title: 'Area', width: 400, height: 300 }, () => {
     ui.type_text(area, "line one\nline two");
     assert_eq!(ui.widget(area).text, "line one\nline two");
     assert!(ui.has_text("len:17 edits:1"), "texts: {:?}", ui.texts());
+}
+
+/// The headless driver has the host's keyboard: the script writes the
+/// shortcut for the host it runs on (`control` off macOS), and the same
+/// keys press it, from a focused text area too.
+#[test]
+fn a_shortcut_for_the_host_is_pressed_from_a_text_area() {
+    let modifier = if cfg!(target_os = "macos") {
+        "meta"
+    } else {
+        "control"
+    };
+    let (script, _) = load(
+        "shortcut",
+        &r#"
+import { signal, Column, Text, TextArea, Button, run } from 'aluminium';
+
+run({ title: 'Shortcut' }, () => {
+  const sent = signal(0);
+  return Column(
+    TextArea(),
+    Button('Send').keyEquivalent('Enter', { MODIFIER: true })
+      .onClick(() => sent.update((n: number) => n + 1)),
+    Text(() => `sent:${sent.get()}`),
+  );
+});
+"#
+        .replace("MODIFIER", modifier),
+    );
+    let mut ui = script.app.headless();
+    let area = ui.only(WidgetKind::TextArea);
+    ui.driver().focus(area);
+    ui.driver()
+        .press_key(WindowId(1), Key::Enter, Modifiers::PRIMARY);
+    ui.settle();
+    assert!(ui.has_text("sent:1"), "texts: {:?}", ui.texts());
+    assert!(script.errors.is_empty(), "{:?}", script.errors.messages());
 }
 
 #[test]

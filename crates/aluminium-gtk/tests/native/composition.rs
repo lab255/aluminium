@@ -9,13 +9,15 @@
 
 use crate::harness::Case;
 use aluminium_core::headless::HeadlessUi;
-use aluminium_core::inspect::BackendTestDriver;
+use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
 use aluminium_core::{AluError, Event, TextEdit, WidgetId, WidgetKind, WindowId};
 use aluminium_gtk::{GtkBackend, GtkTestDriver};
 use gtk4::gio;
 use gtk4::glib;
 use gtk4::prelude::*;
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Duration;
 
 const SETTLE: Duration = Duration::from_millis(400);
@@ -41,6 +43,10 @@ pub const CASES: &[Case] = &[
     (
         "real_keys_compose_commit_and_cancel",
         real_keys_compose_commit_and_cancel,
+    ),
+    (
+        "unicode_entry_comes_before_a_shortcut_on_the_same_keys",
+        unicode_entry_comes_before_a_shortcut_on_the_same_keys,
     ),
     (
         "a_composition_in_a_text_area_is_reported",
@@ -293,6 +299,18 @@ fn press(driver: &mut GtkTestDriver, key: Key, modifiers: Modifiers) {
     driver.pump(SETTLE);
 }
 
+/// Type U+0061 as GTK's Unicode entry: Ctrl+Shift+U, then the hex digits.
+fn unicode_entry(driver: &mut GtkTestDriver) {
+    press(
+        driver,
+        Key::Character('u'),
+        Modifiers::CONTROL | Modifiers::SHIFT,
+    );
+    for c in "0061".chars() {
+        press(driver, Key::Character(c), Modifiers::NONE);
+    }
+}
+
 /// GTK's own input method from real key events: Ctrl+Shift+U and hex
 /// digits compose ("u0061" is shown), Return commits "a", Escape cancels.
 fn real_keys_compose_commit_and_cancel() {
@@ -301,17 +319,7 @@ fn real_keys_compose_commit_and_cancel() {
     let input = only(&driver, WidgetKind::TextInput);
     assert_eq!(driver.focused(), Some(input));
     driver.clear_events();
-    let compose = |driver: &mut GtkTestDriver| {
-        press(
-            driver,
-            Key::Character('u'),
-            Modifiers::CONTROL | Modifiers::SHIFT,
-        );
-        for c in "0061".chars() {
-            press(driver, Key::Character(c), Modifiers::NONE);
-        }
-    };
-    compose(&mut driver);
+    unicode_entry(&mut driver);
     press(&mut driver, Key::Enter, Modifiers::NONE);
     let reported = edits(&driver);
     assert_eq!(reported.last(), Some(&committed("a")), "{reported:?}");
@@ -322,12 +330,66 @@ fn real_keys_compose_commit_and_cancel() {
     assert!(reported.contains(&composing("u0061")), "{reported:?}");
 
     driver.clear_events();
-    compose(&mut driver);
+    unicode_entry(&mut driver);
     press(&mut driver, Key::Escape, Modifiers::NONE);
     let reported = edits(&driver);
     assert_eq!(reported.last(), Some(&cancelled("a")), "{reported:?}");
     assert!(reported.contains(&composing("au0061")), "{reported:?}");
     assert_eq!(text_of(&driver, input), "a");
+}
+
+/// Ctrl+Shift+U in a focused text control starts Unicode entry even when a
+/// drawn button, a native one and a menu item have it as their shortcut;
+/// with the focus elsewhere it is the shortcut's.
+fn unicode_entry_comes_before_a_shortcut_on_the_same_keys() {
+    let keys = Shortcut::new(Key::Character('u'), Modifiers::CONTROL | Modifiers::SHIFT);
+    for case in ["drawn", "native", "menu"] {
+        let hits = Rc::new(Cell::new(0));
+        let hit = {
+            let hits = hits.clone();
+            move || hits.set(hits.get() + 1)
+        };
+        let button_hit = hit.clone();
+        let mut app = App::new().window(Window::new("Entry", move || {
+            let column = Column::new()
+                .child(TextInput::new())
+                .child(TextArea::new().height(60.0))
+                .child(Button::new("Other"));
+            let hit = button_hit.clone();
+            let button = Button::new("Go").shortcut(keys).on_click(hit);
+            match case {
+                "drawn" => column.child(button.control_style(ControlStyle::Themed)),
+                "native" => column.child(button.control_style(ControlStyle::Native)),
+                _ => column,
+            }
+            .into()
+        }));
+        if case == "menu" {
+            app = app.menu_bar(move || {
+                let item = MenuItem::new("Go", hit.clone()).shortcut(keys);
+                MenuBar::new().menu(Menu::new("Test").item(item))
+            });
+        }
+        let mut driver = boot(app);
+        for kind in [WidgetKind::TextInput, WidgetKind::TextArea] {
+            let control = only(&driver, kind);
+            driver.perform(control, NativeAction::Focus);
+            driver.pump(SETTLE);
+            unicode_entry(&mut driver);
+            press(&mut driver, Key::Space, Modifiers::NONE);
+            assert_eq!(text_of(&driver, control), "a", "{case}: {kind:?}");
+            assert_eq!(hits.get(), 0, "{case}: {kind:?}");
+        }
+        let (other, _) = driver
+            .widgets()
+            .into_iter()
+            .find(|(id, _)| text_of(&driver, *id) == "Other")
+            .expect("the other button");
+        driver.perform(other, NativeAction::Focus);
+        driver.pump(SETTLE);
+        press(&mut driver, Key::Character('u'), keys.modifiers);
+        assert_eq!(hits.get(), 1, "{case}: from a button");
+    }
 }
 
 /// A text area composes the same way, at its caret.
