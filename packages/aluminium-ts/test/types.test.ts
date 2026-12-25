@@ -29,6 +29,10 @@ import {
   SecureInput,
   useAppearance,
   useWindow,
+  capabilities,
+  cellStyle,
+  RowStore,
+  showDialog,
   createHandle,
   designKit,
   showAlert,
@@ -36,7 +40,7 @@ import {
   ui,
   run,
 } from 'aluminium';
-import type { Child, Theme, View } from 'aluminium';
+import type { Child, ListRow, Theme, View } from 'aluminium';
 import * as reactive from '../reactive.js';
 
 const text = signal('');
@@ -365,3 +369,77 @@ void showAlert({ message: 'x' });
 designKit({ roundness: 4 });
 // @ts-expect-error — a kit is made by designKit().
 run({ title: 'x', theme: { accent: '#336699' } }, () => 'x');
+
+// ---------------------------------------------------------------------------
+// Rows, menus, commands, pickers and cell grids (W6-L2).
+
+interface Vm {
+  id: number;
+  name: string;
+}
+const machines = new RowStore<Vm>([{ id: 1, name: 'one' }]);
+const chosen = signal<number[]>([]);
+const vmTable = ui.Table.handle<number>();
+ui.Table({
+  items: machines,
+  key: (vm) => vm.id,
+  columns: [{ id: 'name', title: 'Name', cell: (vm) => vm.name, sortBy: (a, b) => a.id - b.id }],
+  multiSelection: chosen,
+  onActivate: (ids: number[]) => ids,
+  // A row's menu gets the keys, as the app knows them.
+  contextMenu: ['a.command', { title: 'Stop', onInvoke: (ids: number[]) => ids }, { separator: true }],
+  handle: vmTable,
+});
+vmTable.scrollTo(1, 'center');
+// @ts-expect-error — a column needs its `cell`.
+ui.Table({ items: machines, key: (vm) => vm.id, columns: [{ id: 'name', title: 'Name' }] });
+// @ts-expect-error — a table needs a key.
+ui.Table({ items: machines, columns: [] });
+// @ts-expect-error — a cell gets the item.
+ui.Table({ items: machines, key: (vm) => vm.id, columns: [{ id: 'x', cell: (vm) => vm.size }] });
+// @ts-expect-error — the selection holds this table's keys.
+ui.Table({ items: machines, key: (vm) => vm.id, columns: [], multiSelection: signal(['a']) });
+// @ts-expect-error — a list says which rows it builds with a word.
+ui.List({ items: ['a'], key: (s) => s, row: (s) => s, buildRows: true });
+// @ts-expect-error — a row has no `caption`.
+ui.List({ items: ['a'], key: (s) => s, row: (s): ListRow => ({ title: s, caption: s }) });
+// @ts-expect-error — not an alignment.
+vmTable.scrollTo(1, 'middle');
+
+ui.EmptyState({ title: 'None', icon: 'checklist' }); // any of the platform's symbols
+// A menu of one view, not of rows, has no keys to give.
+ui.Surface({ contextMenu: ['a.command', { title: 'Copy', onInvoke: () => {} }] }, 'x');
+// @ts-expect-error — no keys here.
+ui.Surface({ contextMenu: [{ title: 'Copy', onInvoke: (keys: string[]) => keys }] }, 'x');
+// @ts-expect-error — nor here.
+ui.CellGrid({ contextMenu: [{ title: 'Copy', onInvoke: (keys: string[]) => keys }] });
+// @ts-expect-error — a menu item does something.
+Surface().contextMenu([{ title: 'Copy' }]);
+
+// @ts-expect-error — a command needs an id.
+run({ title: 'x', commands: { groups: [{ group: 'file', items: [{ title: 'New', onInvoke() {} }] }] } }, () => 'x');
+// @ts-expect-error — not a menu.
+run({ title: 'x', commands: { groups: [{ group: 'tools', items: [] }] } }, () => 'x');
+// @ts-expect-error — not a placement.
+run({ title: 'x', toolbar: [{ command: 'a', placement: 'left' }] }, () => 'x');
+// @ts-expect-error — a dialog needs its content.
+showDialog({ title: 'x' });
+// @ts-expect-error — not a dismissal.
+showDialog({ title: 'x', content: () => 'x', dismissal: 'never' });
+
+ui.ColorPicker({ value: name, onChange: (hex: string, final: boolean) => [hex, final] });
+// @ts-expect-error — a picker's value is text.
+ui.DatePicker({ value: signal(new Date()) });
+
+const grid = ui.CellGrid.handle();
+grid.update((f) => f.put(0, 0, 'x', cellStyle({ foreground: 'brightRed', bold: true })).cursor({ row: 0, column: 1 }));
+ui.CellGrid({ handle: grid, onInput: (input) => (input.type === 'key' ? input.key : null) });
+// @ts-expect-error — not a colour of a cell.
+cellStyle({ foreground: 'fuchsia' });
+// @ts-expect-error — a grid is written through a grid's handle.
+ui.CellGrid({ handle: vmTable });
+const canDraw: boolean = capabilities.cellGrid;
+// @ts-expect-error — not a capability.
+capabilities.teleport;
+// @ts-expect-error — the backend says what it can do.
+capabilities.cellGrid = canDraw;

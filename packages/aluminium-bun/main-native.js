@@ -20,6 +20,10 @@ import { capi as realCapi, readUtf8 } from './ffi.js';
 const BACKEND_PLATFORM = 0;
 const BACKEND_HEADLESS = 1;
 
+/** A timer of this adapter's own, whose event is the first of a run: above
+ *  the ids an app uses. */
+const STARTED_TIMER = 2 ** 41;
+
 /**
  * The adapter over `capi` (ffi.js's bindings; a test passes a stand-in,
  * for instance one that hands every app the same address).
@@ -29,14 +33,24 @@ export function createMainNative(capi) {
     workerAdapter: new URL('./worker-native.js', import.meta.url).href,
     createApp() {
       const { app, handle } = capi.newApp();
-      return { app: { pointer: app, callback: null, delivered: 0 }, handle };
+      return { app: { pointer: app, handle, callback: null, delivered: 0, known: null }, handle };
     },
+    capabilities: (headless) => capi.backendCapabilities(headless ? BACKEND_HEADLESS : BACKEND_PLATFORM),
     applyOps: (app, json) => capi.apply(app.pointer, json),
     forward(app, send) {
       const callback = new JSCallback(
         (_userData, pointer, len) => {
           try {
             app.delivered += 1;
+            if (app.known !== null) {
+              // The run has started: what the backend declared by now.
+              const now = capi.handleCapabilities(app.handle);
+              if (now !== app.known) {
+                app.delivered += 1;
+                send(`{"capabilities":${now}}`);
+              }
+              app.known = null;
+            }
             send(readUtf8(pointer, len));
           } catch (e) {
             // Never unwind into the library.
@@ -50,6 +64,10 @@ export function createMainNative(capi) {
     },
     run(app, headless) {
       try {
+        if (!headless) {
+          app.known = capi.backendCapabilities(BACKEND_PLATFORM);
+          capi.apply(app.pointer, JSON.stringify([{ StartTimer: { id: STARTED_TIMER, ms: 1, repeat: false } }]));
+        }
         capi.run(app.pointer, headless ? BACKEND_HEADLESS : BACKEND_PLATFORM);
       } finally {
         release(app);

@@ -20,11 +20,14 @@
 //   handle     the app's handle (a number), valid on any thread
 //   state      Int32Array on a SharedArrayBuffer: [0] errors reported,
 //              [1] event batches handled (for a test driver's settle)
+//   capabilities  what the backend will declare, as JSON
 //
 // Messages to the main thread: { type: 'ready', batches } once the first
 // frame's ops are built; { type: 'failed', message } if the app cannot
 // start; { type: 'stopped' } after a stop. From it: { type: 'events',
-// batch } and { type: 'stop' }.
+// batch } and { type: 'stop' }. A batch is an array of events; an object is
+// the host's own: { capabilities } when the backend, once started, declared
+// others.
 
 import { parentPort, workerData } from 'node:worker_threads';
 import { writeSync } from 'node:fs';
@@ -32,7 +35,7 @@ import { format } from 'node:util';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const { entry, aluminium, adapter, handle, state } = workerData;
+const { entry, aluminium, adapter, handle, state, capabilities } = workerData;
 const ERRORS = 0;
 const HANDLED = 1;
 
@@ -213,6 +216,7 @@ Object.defineProperty(globalThis, Symbol.for('aluminium.host'), {
     attach(r) {
       runtime = r;
     },
+    platform: { darwin: 'macos', win32: 'windows' }[process.platform] ?? 'linux',
     teardown() {
       // The last window closed: the core quits, and the runner stops this
       // worker once the backend returns.
@@ -233,6 +237,11 @@ function handled() {
 
 function dispatch(batch) {
   if (phase !== 'run') return;
+  if (batch.startsWith('{')) {
+    runtime.capabilities(JSON.stringify(JSON.parse(batch).capabilities));
+    handled();
+    return;
+  }
   try {
     runtime.dispatch(batch);
   } catch (e) {
@@ -282,6 +291,7 @@ async function main() {
   if (native.listen) native.listen(handle, dispatch);
   phase = 'start';
   try {
+    runtime.capabilities(capabilities);
     runtime.start();
   } catch (e) {
     report('error while opening the windows', e);

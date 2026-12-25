@@ -1,0 +1,43 @@
+[
+  { "name": "a date picker writes its signal, and tells the day", "do": [
+    { "check": "text", "is": "day 2026-12-25, colour #336699, level 3, page home" },
+    { "cmd": "focus", "label": "Year" },
+    { "cmd": "key", "window": 1, "key": "ArrowUp", "modifiers": 0 },
+    { "check": "text", "is": "date 2027-12-25" },
+    { "check": "text", "is": "day 2027-12-25, colour #336699, level 3, page home" }] },
+  { "name": "a colour picker tells the hex code, and whether it is final", "do": [
+    { "cmd": "type", "label": "Hex", "text": "#ff0000" },
+    { "cmd": "submit", "label": "Hex" },
+    { "check": "text", "is": "colour #FF0000 true" },
+    { "cmd": "pointer", "label": "Hue", "phase": "down" },
+    { "check": "text", "is": "colour #00FFFF false" },
+    { "cmd": "pointer", "label": "Hue", "phase": "up" },
+    { "check": "text", "is": "colour #00FFFF true" },
+    { "check": "text", "is": "day 2027-12-25, colour #00FFFF, level 3, page home" }] },
+  { "name": "the pointer over a drawn surface", "do": [
+    { "cmd": "pointer", "label": "Level", "phase": "down" },
+    { "check": "text", "is": "down 50 5 primary 1" },
+    { "cmd": "pointer", "label": "Level", "phase": "move", "dx": 3 },
+    { "check": "text", "is": "move 53 5 primary 0" },
+    { "cmd": "pointer", "label": "Level", "phase": "up", "dx": 3 },
+    { "check": "text", "is": "up 53 5 primary 1" }] },
+  { "name": "assistive technology sets its value", "do": [
+    { "cmd": "adjust", "label": "Level", "value": 7 },
+    { "check": "text", "is": "day 2027-12-25, colour #00FFFF, level 7, page home" }] },
+  { "name": "a sidebar's footer button, its rows and their menu", "do": [
+    { "cmd": "click", "label": "New page" },
+    { "check": "text", "is": "new page" },
+    { "cmd": "pointer", "label": "Mail", "phase": "down" },
+    { "cmd": "pointer", "label": "Mail", "phase": "up" },
+    { "check": "text", "is": "day 2027-12-25, colour #00FFFF, level 7, page mail" },
+    { "cmd": "contextMenu", "label": "Home", "is": { "items": [{ "title": "Rename" }] } },
+    { "cmd": "choose", "path": ["Rename"] },
+    { "check": "text", "is": "rename [\"home\"]" }] },
+  { "name": "a disabled row of a list cannot be chosen", "do": [
+    { "cmd": "pointer", "label": "Locked", "phase": "down" },
+    { "cmd": "pointer", "label": "Locked", "phase": "up" },
+    { "check": "text", "is": "rename [\"home\"]" },
+    { "cmd": "pointer", "label": "Open row", "phase": "down" },
+    { "cmd": "pointer", "label": "Open row", "phase": "up" },
+    { "check": "text", "is": "row Open row" }] }
+]

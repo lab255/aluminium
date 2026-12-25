@@ -5,8 +5,8 @@
 //! slots, what is released, and changing the theme.
 
 use aluminium_capi::ui::ADAPTERS;
-use aluminium_core::tree::EventMask;
-use aluminium_core::{Modifiers, PointerButton, WidgetId, WidgetKind, WindowId};
+use aluminium_core::tree::{wire, EventMask, Op};
+use aluminium_core::{Key, Modifiers, PointerButton, WidgetId, WidgetKind, WindowId};
 use aluminium_js::{load_app, ErrorLog, ScriptApp, ScriptRuntime, ScriptUi};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -71,13 +71,23 @@ fn list(v: &Value) -> &[Value] {
     v.as_array().map(Vec::as_slice).expect("a list")
 }
 
-/// The composite kinds the package has a component for: all but those a
-/// closure adapter takes (W6-L2), each named in [`ADAPTERS`].
-fn kinds(schema: &Value) -> Vec<&Value> {
-    list(&schema["composites"])
-        .iter()
-        .filter(|kind| !ADAPTERS.iter().any(|(adapter, _)| *adapter == name(kind)))
-        .collect()
+/// The generated declarations of a component's props, and for one written
+/// by hand ([`ADAPTERS`]) those of its module as well.
+fn declared_props(component: &str) -> String {
+    let dts = package_file("ui.d.ts");
+    let adapter = ADAPTERS.iter().find(|a| a.name == component);
+    let interface = match adapter {
+        Some(_) => format!("export interface {component}BaseProps "),
+        None => format!("export interface {component}Props "),
+    };
+    let from = dts.find(&interface).unwrap_or_else(|| {
+        panic!("ui.d.ts does not declare `{interface}`");
+    });
+    let members = &dts[from..from + dts[from..].find("\n}").expect("an end")];
+    match adapter {
+        Some(a) => members.to_string() + &package_file(&format!("{}.d.ts", a.module)),
+        None => members.to_string(),
+    }
 }
 
 fn camel(name: &str) -> String {
@@ -120,35 +130,31 @@ fn record(p: &Value) -> Value {
 }
 
 #[test]
-fn every_composite_kind_has_a_component_or_a_named_owner() {
+fn every_composite_kind_has_a_component() {
     let schema = aluminium_capi::schema::schema();
     let exported = eval("Object.keys(ui)");
-    let exported: BTreeSet<&str> = list(&exported).iter().filter_map(Value::as_str).collect();
-    let wanted: BTreeSet<&str> = kinds(&schema).into_iter().map(name).collect();
-    let known: BTreeSet<&str> = list(&schema["composites"]).iter().map(name).collect();
-    for (adapter, why) in ADAPTERS {
-        assert!(known.contains(adapter), "stale entry {adapter} in ADAPTERS");
-        assert!(why.contains("W6-L2"), "{adapter} needs an owner");
-        assert!(
-            !exported.contains(adapter),
-            "ui has {adapter}: drop it from ADAPTERS"
-        );
-    }
-    let components: BTreeSet<&str> = exported
+    let components: BTreeSet<&str> = list(&exported)
         .iter()
-        .copied()
+        .filter_map(Value::as_str)
         .filter(|n| *n != "ThemeScope")
         .collect();
+    let wanted: BTreeSet<&str> = list(&schema["composites"]).iter().map(name).collect();
     assert_eq!(components, wanted);
     let dts = package_file("ui.d.ts");
     for kind in wanted {
+        declared_props(kind);
+        let (dts, module) = match ADAPTERS.iter().find(|a| a.name == kind) {
+            Some(a) => (package_file(&format!("{}.d.ts", a.module)), a.module),
+            None => (dts.clone(), "ui"),
+        };
         assert!(
-            dts.contains(&format!("export function {kind}(")),
-            "ui.d.ts does not declare {kind}"
+            dts.contains(&format!("export function {kind}("))
+                || dts.contains(&format!("export function {kind}<")),
+            "{module}.d.ts does not declare {kind}"
         );
         assert!(
-            dts.contains(&format!("export interface {kind}Props ")),
-            "ui.d.ts does not declare {kind}Props"
+            dts.contains(&format!("export interface {kind}Props")),
+            "{module}.d.ts does not declare {kind}Props"
         );
     }
 }
@@ -161,12 +167,15 @@ fn every_component_sends_each_of_its_props_slots_and_events() {
     let schema = aluminium_capi::schema::schema();
     let dts = package_file("ui.d.ts");
     let mut cases = Vec::new();
-    for kind in kinds(&schema) {
+    for kind in list(&schema["composites"]) {
         let component = name(kind);
-        let from = dts
-            .find(&format!("export interface {component}Props "))
-            .expect("declared");
-        let members = &dts[from..from + dts[from..].find("\n}").expect("an end")];
+        let members = declared_props(component);
+        // What a component written by hand takes in its own way is tried in
+        // `components_written_by_hand_send_the_props_they_adapt`.
+        let own = ADAPTERS
+            .iter()
+            .find(|a| a.name == component)
+            .map_or(&[][..], |a| a.own);
         let member = |prop: &str| {
             assert!(
                 members.contains(&format!("\n  {prop}: "))
@@ -176,7 +185,7 @@ fn every_component_sends_each_of_its_props_slots_and_events() {
         };
         let required: serde_json::Map<String, Value> = list(&kind["props"])
             .iter()
-            .filter(|p| p["required"] == true)
+            .filter(|p| p["required"] == true && !own.contains(&name(p)))
             .map(|p| (name(p).to_string(), sample(p)))
             .collect();
         let mut case = |what: &str, with: &str, value: Value, sends: Value| {
@@ -186,6 +195,9 @@ fn every_component_sends_each_of_its_props_slots_and_events() {
             }));
         };
         for p in list(&kind["props"]) {
+            if own.contains(&name(p)) {
+                continue;
+            }
             if p["stream"] == true {
                 let handle = format!("export interface {component}Handle ");
                 let at = dts.find(&handle).expect("a handle");
@@ -202,6 +214,9 @@ fn every_component_sends_each_of_its_props_slots_and_events() {
             }
         }
         for slot in list(&kind["slots"]) {
+            if own.contains(&name(slot)) {
+                continue;
+            }
             if list(&kind["slots"]).len() > 1 || slot["aside"] == true {
                 member(name(slot));
             }
@@ -216,7 +231,11 @@ fn every_component_sends_each_of_its_props_slots_and_events() {
             let event = event.as_str().expect("an event");
             let handler = &schema["handlers"][event];
             let mask = &schema["eventMask"][handler["mask"].as_str().expect("a mask")];
-            let handler = handler["handler"].as_str().expect("a handler");
+            // An empty text is a date the user cleared: a change like others.
+            let handler = match (component, event) {
+                ("DatePicker", "TextChanged") => "onChange",
+                _ => handler["handler"].as_str().expect("a handler"),
+            };
             member(handler);
             case("event", handler, Value::Null, json!({ "mask": mask }));
         }
@@ -247,8 +266,9 @@ fn every_component_sends_each_of_its_props_slots_and_events() {
 const cases: any[] = {cases};
 const coverage = (alu as any).__coverage;
 const all: any = ui;
+{ROWS}
 const build = (c: any) => {{
-  const props = {{ ...c.required }};
+  const props = {{ ...ROWS[c.component], ...c.required }};
   const make = all[c.component];
   const main = coverage.mainSlotOf(c.component);
   if (c.what === 'stream') {{
@@ -267,6 +287,7 @@ const report = cases.map((c) => {{
 run({{ title: 'report' }}, () => alu.Text(JSON.stringify(report)));
 run({{ title: 'mounted' }}, () => ui.Page({{}}, ...cases.map(build)));
 "#,
+        ROWS = ROWS,
         cases = Value::from(cases.clone())
     );
     let (ui, errors, _) = start(&body);
@@ -317,29 +338,68 @@ run({{ title: 'mounted' }}, () => ui.Page({{}}, ...cases.map(build)));
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// Ops and app events the package has no JavaScript for yet. All W6-L2's.
-const PENDING_OPS: [&str; 10] = [
-    "ShowFileDialog",
-    "ShowDialog",
-    "CloseDialog",
-    "ShowToast",
-    "SetCommands",
-    "SetCommandState",
-    "SetToolbar",
-    "SetContextMenu",
-    "UpdateCells",
-    "AttachCell",
+/// What `ui.List` and `ui.Table` must be given.
+const ROWS: &str = "const key = (row: any) => row;
+const ROWS: Record<string, any> = {
+  List: { items: ['a', 'b'], key, row: key },
+  Table: { items: ['a', 'b'], key, columns: [{ id: 'name', title: 'Name', cell: key }] },
+};";
+
+/// The props of the core that a component written by hand has another way
+/// to: the JavaScript that gives it, and a part of what it must send. An
+/// adapter's own prop without a case here fails.
+const OWN_PROPS: [(&str, &str, &str, &str); 17] = [
+    ("List", "items", "ui.List(ROWS.List)", r#""name":"items","value":{"List":[{"Record":[["key",{"Text":"a"}]"#),
+    ("List", "rows", "", "an edit once shown: test/sessions/rows.json"),
+    ("List", "selection", "ui.List({ ...ROWS.List, selectionMode: 'multiple' })", r#""name":"selection","value":{"Text":"Multiple"}"#),
+    ("List", "selected", "ui.List({ ...ROWS.List, selection: signal('b') })", r#""name":"selected","value":{"List":[{"Text":"b"}]}"#),
+    ("List", "accessoryKeys", "", "a row's `accessory`, by its callback"),
+    ("List", "accessory", "", "a row's `accessory`: test/sessions/rows.json"),
+    ("List", "scrollTo", "(() => { const handle = ui.List.handle(); handle.scrollTo('b', 'center'); return ui.List({ ...ROWS.List, handle }); })()", r#""name":"scrollTo","value":{"Record":[["key",{"Text":"b"}],["align",{"Text":"Center"}]]}"#),
+    ("Table", "columns", "ui.Table({ ...ROWS.Table, columns: [{ id: 'n', title: 'N', cell: key, width: 'fit', align: 'end', sortable: true, resizable: false }] })", r#"["key",{"Text":"n"}]"#),
+    ("Table", "items", "ui.Table(ROWS.Table)", r#"["cells",{"List":[{"Text":"a"}]}]"#),
+    ("Table", "rows", "", "an edit once shown: test/sessions/rows.json"),
+    ("Table", "selection", "ui.Table({ ...ROWS.Table, multiSelection: signal([]) })", r#""name":"selection","value":{"Text":"Multiple"}"#),
+    ("Table", "selected", "ui.Table({ ...ROWS.Table, multiSelection: signal(['a']) })", r#""name":"selected","value":{"List":[{"Text":"a"}]}"#),
+    ("Table", "sortMode", "ui.Table(ROWS.Table)", r#""name":"sortMode","value":{"Text":"App"}"#),
+    ("Table", "sort", "ui.Table({ ...ROWS.Table, sort: signal({ column: 'name', direction: 'descending' }) })", r#""name":"sort","value":{"Record":[["column",{"Text":"name"}],["direction",{"Text":"Descending"}]]}"#),
+    ("Table", "layout", "ui.Table({ ...ROWS.Table, layout: signal([{ id: 'name', width: 80 }]) })", r#""name":"layout","value":{"List":[{"Record":[["key",{"Text":"name"}],["width",{"Number":80}]]}]}"#),
+    ("Table", "scrollTo", "(() => { const handle = ui.Table.handle(); handle.scrollTo('b'); return ui.Table({ ...ROWS.Table, handle }); })()", r#""name":"scrollTo""#),
+    ("CellGrid", "contextMenu", "ui.CellGrid({ contextMenu: [{ title: 'Reset', onInvoke: () => {} }] })", r#""SetContextMenu":{"#),
 ];
-/// `CallbacksRetired` names callbacks of what L2 shows; an alert has none.
-const PENDING_APP_EVENTS: [&str; 7] = [
-    "ToolbarChoice",
-    "ToastAction",
-    "FileDialog",
-    "Dialog",
-    "Command",
-    "CallbacksRetired",
-    "ToolbarSearch",
-];
+
+#[test]
+fn components_written_by_hand_send_the_props_they_adapt() {
+    for adapter in ADAPTERS {
+        for own in adapter.own {
+            let cases = OWN_PROPS
+                .iter()
+                .filter(|(kind, prop, ..)| *kind == adapter.name && prop == own);
+            assert_eq!(cases.count(), 1, "ui.{} {own}", adapter.name);
+        }
+    }
+    let mut failures = Vec::new();
+    for (kind, prop, code, sends) in OWN_PROPS {
+        let adapter = ADAPTERS
+            .iter()
+            .find(|a| a.name == kind)
+            .expect("an adapter");
+        assert!(adapter.own.contains(&prop), "{kind} {prop} is generated");
+        if code.is_empty() {
+            continue;
+        }
+        let ops = eval(&format!(
+            "(() => {{ {ROWS} return (alu as any).__coverage.render({code}); }})()"
+        ));
+        // Numbers of any spelling, and the fields of an op in any order.
+        let ops = ops.to_string().replace("80.0", "80");
+        if !ops.contains(sends) {
+            failures.push(format!("{kind} {prop}: no {sends} in {ops}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 /// Window events an app has no use for: the core draws at every scale.
 const UNUSED_WINDOW_EVENTS: [&str; 1] = ["ScaleChanged"];
 
@@ -354,38 +414,36 @@ fn variants(schema: &Value, container: &str) -> Vec<String> {
 }
 
 #[test]
-fn every_op_and_event_is_the_runtimes_or_has_a_named_owner() {
+fn every_op_and_event_is_the_runtimes() {
     let schema = aluminium_capi::schema::schema();
-    let source = package_file("index.js") + &package_file("reactive.js");
+    let modules = ["index.js", "reactive.js", "shell.js", "rows.js", "cells.js"];
+    let source: String = modules.into_iter().map(package_file).collect();
     let source = source + include_str!("../src/prelude.js");
     let mut wrong = Vec::new();
-    let mut check =
-        |what: &str, all: Vec<String>, pending: &[&str], used: &dyn Fn(&str) -> bool| {
-            for name in &all {
-                let pending = pending.contains(&name.as_str());
-                if used(name) == pending {
-                    wrong.push(match pending {
-                        true => format!("{what} {name} is used: drop it from the list"),
-                        false => format!("{what} {name}: the package has nothing for it"),
-                    });
-                }
+    let mut check = |what: &str, all: Vec<String>, unused: &[&str], used: &dyn Fn(&str) -> bool| {
+        for name in &all {
+            let unused = unused.contains(&name.as_str());
+            if used(name) == unused {
+                wrong.push(match unused {
+                    true => format!("{what} {name} is used: drop it from the list"),
+                    false => format!("{what} {name}: the package has nothing for it"),
+                });
             }
-            for name in pending {
-                assert!(all.iter().any(|n| n == name), "stale {what} {name}");
-            }
-        };
-    check("op", variants(&schema, "Op"), &PENDING_OPS, &|op| {
+        }
+        for name in unused {
+            assert!(all.iter().any(|n| n == name), "stale {what} {name}");
+        }
+    };
+    check("op", variants(&schema, "Op"), &[], &|op| {
         // The timers are the host's ops on QuickJS.
         source.contains(&format!("{{ {op}: "))
+            || source.contains(&format!("{{\"{op}\":"))
             || include_str!("../src/engine.rs").contains(&format!("Op::{op} "))
             || include_str!("../../../packages/aluminium-ts/host/worker.js").contains(op)
     });
-    check(
-        "app event",
-        variants(&schema, "AppEvent"),
-        &PENDING_APP_EVENTS,
-        &|event| source.contains(&format!("event.{event}")),
-    );
+    check("app event", variants(&schema, "AppEvent"), &[], &|event| {
+        source.contains(&format!("event.{event}"))
+    });
     check(
         "window event",
         variants(&schema, "WindowEventKind"),
@@ -482,6 +540,37 @@ fn ids(ui: &ScriptUi) -> BTreeSet<WidgetId> {
     ui.widgets.keys().copied().collect()
 }
 
+/// The field called `name` of the date or time picker on screen.
+fn part(ui: &ScriptUi, name: &str) -> i64 {
+    let tree = ui.a11y_tree();
+    let field = format!("{name:?} value=");
+    let at = tree
+        .find(&field)
+        .unwrap_or_else(|| panic!("no {name} in {tree}"))
+        + field.len();
+    let digits = tree[at..].split(|c: char| !c.is_ascii_digit()).next();
+    digits.and_then(|d| d.parse().ok()).expect("a number")
+}
+
+/// Presses the up arrow in the field called `name`.
+fn step_up(ui: &mut ScriptUi, name: &str) {
+    let field = labelled(ui, name);
+    ui.driver().focus(field);
+    ui.driver()
+        .press_key(WindowId(1), Key::ArrowUp, Modifiers::NONE);
+    ui.settle();
+}
+
+fn shown_day(ui: &ScriptUi) -> String {
+    let [year, month, day] = ["Year", "Month", "Day"].map(|name| part(ui, name));
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+fn shown_time(ui: &ScriptUi) -> String {
+    let (hour, minute) = (part(ui, "Hour"), part(ui, "Minute"));
+    format!("{hour:02}:{minute:02}")
+}
+
 /// Every two-way prop: a signal's write shows in the control, the user's
 /// change is written to the signal first and then reported to the handler,
 /// and the next write from the app still arrives.
@@ -528,16 +617,33 @@ fn every_two_way_prop_follows_its_signal_and_writes_the_users_change_back() {
             "tabs: [{ key: 'k0', title: 'a' }, { key: 'k1', title: 'b' }, { key: 'k2', title: 'c' }], label: 'C'",
             "onSelect", ["'k0'", "'k1'", "'k2'", "'k0'"],
             |ui, _| press(ui, "c"), |ui, id| format!("'k{}'", ui.widget(id).selected)),
+        ("DatePicker", "value", "a11yLabel: 'P'", "onChange", ["'2026-01-02'", "'2026-03-04'", "'2027-03-04'", "'2026-05-06'"],
+            |ui, _| step_up(ui, "Year"), |ui, _| format!("'{}'", shown_day(ui))),
+        ("TimePicker", "value", "a11yLabel: 'P'", "onChange", ["'01:02'", "'03:04'", "'03:05'", "'05:06'"],
+            |ui, _| step_up(ui, "Minute"), |ui, _| format!("'{}'", shown_time(ui))),
+        ("DateTimePicker", "value", "a11yLabel: 'P'", "onChange",
+            ["'2026-01-02T01:02'", "'2026-03-04T03:04'", "'2027-03-04T03:04'", "'2026-05-06T05:06'"],
+            |ui, _| step_up(ui, "Year"), |ui, _| format!("'{}T{}'", shown_day(ui), shown_time(ui))),
+        ("ColorPicker", "value", "pickerStyle: 'inline', a11yLabel: 'C'", "onChange",
+            ["'#112233'", "'#445566'", "'#FF0000'", "'#778899'"],
+            |ui, _| { let hex = labelled(ui, "Hex"); ui.type_text(hex, "ff0000"); },
+            |ui, _| format!("'#{}'", ui.widget(labelled(ui, "Hex")).text.trim_start_matches('#'))),
     ]
     .map(|(kind, prop, props, handler, values, act, shows)| Case {
         kind, prop, props, handler, values, act, shows,
     });
-    // Two that are no one control: they have tests of their own below.
-    let own = [("Sidebar", "selected"), ("NavigationSplit", "detailShown")];
+    // Those that are no one control have tests of their own: two below, and
+    // the rows' in test/sessions/rows.json.
+    let own = [
+        ("Sidebar", "selected"),
+        ("NavigationSplit", "detailShown"),
+        ("List", "selected"),
+        ("Table", "selected"),
+    ];
 
     let schema = aluminium_capi::schema::schema();
-    let two_way: BTreeSet<(&str, &str)> = kinds(&schema)
-        .into_iter()
+    let two_way: BTreeSet<(&str, &str)> = list(&schema["composites"])
+        .iter()
         .flat_map(|kind| {
             list(&kind["props"])
                 .iter()
@@ -567,7 +673,10 @@ fn every_two_way_prop_follows_its_signal_and_writes_the_users_change_back() {
                ui.Button({{ label: 'last', onInvoke: () => v.set({last}) }}),\n\
                ui.Text({{ text: () => `heard ${{heard.get()}}` }})));"
         ));
-        let control = labelled(&ui, "C");
+        let control = match props.contains("'C'") {
+            true => labelled(&ui, "C"),
+            false => WidgetId(0), // its fields have names of their own
+        };
         assert_eq!(shows(&ui, control), first, "{kind}");
         press(&mut ui, "app");
         assert_eq!(shows(&ui, control), app, "{kind}: the app's write");
@@ -763,6 +872,89 @@ fn a_window_opens_in_its_theme() {
     }
 }
 
+/// An app knows what its backend can do from the first frame on, and sees
+/// it change when the backend declares more once it has started.
+#[test]
+fn an_app_sees_what_the_backend_can_do() {
+    use aluminium_core::headless::{headless_capabilities, HeadlessUi};
+    use aluminium_core::{AluError, Backend, Capabilities, UiCore};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    /// Declares `now`, whatever was known, and keeps the texts it shows.
+    struct Declares(Capabilities, Rc<RefCell<Vec<String>>>);
+    impl Backend for Declares {
+        fn run(self, core: UiCore) -> Result<(), AluError> {
+            let mut ui = HeadlessUi::from_core(core, self.0);
+            ui.flush();
+            *self.1.borrow_mut() = ui.texts();
+            Ok(())
+        }
+    }
+    let load = || {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../packages/aluminium-ts/test/fixtures/capabilities.mjs");
+        load_app(&fixture).unwrap_or_else(|e| panic!("{e}"))
+    };
+    let mut less = headless_capabilities();
+    (less.cell_grid, less.status_items) = (false, false);
+    let ScriptApp { app, errors, .. } = load();
+    let ui = app.headless_with(less);
+    assert_eq!(ui.texts(), ["no grid, no status items", "built once"]);
+    no_errors(&errors);
+
+    // Before it has started the backend is taken to be the platform's; what
+    // it then declares is the opposite of that.
+    let before = aluminium_capi::platform::capabilities();
+    let mut now = headless_capabilities();
+    now.cell_grid = !before.cell_grid;
+    now.status_items = !before.status_items;
+    let says = |yes, what: &str, no: &str| format!("{}{what}", if yes { "" } else { no });
+    let ScriptApp { app, errors, .. } = load();
+    let texts = Rc::default();
+    app.run_with(Declares(now, Rc::clone(&texts)))
+        .expect("runs");
+    let expected = format!(
+        "{}, {}",
+        if now.cell_grid { "a grid" } else { "no grid" },
+        says(now.status_items, "status items", "no ")
+    );
+    assert_eq!(*texts.borrow(), [expected, "built once".to_string()]);
+    no_errors(&errors);
+}
+
+/// `cellWidth` gives every character the cells that the core's grid does.
+#[test]
+fn a_character_takes_the_cells_the_core_gives_it() {
+    let widths = eval(
+        "(() => {\n\
+           const runs = [];\n\
+           for (let c = 0; c <= 0x10ffff; c++) {\n\
+             if (c === 0xd800) c = 0xe000;\n\
+             const w = alu.cellWidth(c);\n\
+             if (!runs.length || runs[runs.length - 1][1] !== w) runs.push([c, w]);\n\
+           }\n\
+           return runs;\n\
+         })()",
+    );
+    let mut runs = list(&widths).iter().map(|r| {
+        let n = |i: usize| r[i].as_u64().expect("a number");
+        (n(0), n(1))
+    });
+    let mut next = runs.next();
+    let mut width = 0;
+    for c in char::MIN..=char::MAX {
+        if let Some((from, w)) = next.filter(|(from, _)| *from == u64::from(c)) {
+            assert_eq!(from, u64::from(c));
+            width = w;
+            next = runs.next();
+        }
+        let core = aluminium_core::cells::screen::grapheme_width(&c.to_string());
+        assert_eq!(width, core as u64, "U+{:04X}", u32::from(c));
+    }
+    assert_eq!(next, None);
+}
+
 /// A slot given as a closure follows it: children with keys keep their
 /// widgets through moves, and those that go are removed.
 #[test]
@@ -853,8 +1045,99 @@ fn a_component_that_goes_away_is_released() {
     ui.request_close(WindowId(1));
     assert_eq!(
         eval("JSON.stringify(__held())"),
-        r#"{"nodes":0,"alerts":0,"windows":0}"#
+        r#"{"nodes":0,"alerts":0,"windows":0,"callbacks":0,"cells":0}"#
     );
+    no_errors(&errors);
+}
+
+/// A surface is a button while it has `onInvoke`: one that gets the handler
+/// or loses it is mounted anew, so an app need not know that the core
+/// settles it once. Another handler in its place mounts nothing.
+#[test]
+fn a_surface_is_a_button_while_it_has_a_handler() {
+    let (mut ui, errors, _) = start(
+        "const mode = signal('plain');\n\
+         const heard = signal('');\n\
+         run({ title: 'T' }, () => ui.Page({},\n\
+           ui.VStack({}, () => { const m = mode.get(); return [m === 'plain' ? ui.Surface({ testId: 'card' }, 'Card')\n\
+             : ui.Surface({ testId: 'card', onInvoke: () => heard.set(m) }, 'Card')]; }),\n\
+           ui.Text({ text: heard, testId: 'heard' }),\n\
+           ...['plain', 'one', 'two'].map((m) => ui.Button({ label: m, onInvoke: () => mode.set(m) }))));",
+    );
+    // The core works out no name for it: its text is inside.
+    let button = |ui: &ScriptUi| ui.a11y_tree().contains("button id=\"card\" focusable");
+    let click = |ui: &mut ScriptUi| {
+        let id = ui.find_by_test_id("card").expect("the card");
+        ui.driver().click_id(id);
+        ui.settle();
+    };
+    assert!(!button(&ui));
+    press(&mut ui, "one");
+    assert!(button(&ui), "{}", ui.a11y_tree());
+    let mounted = ids(&ui);
+    click(&mut ui);
+    assert!(ui.texts().contains(&"one".to_string()));
+    press(&mut ui, "two");
+    assert_eq!(ids(&ui), mounted, "only the handler is new");
+    click(&mut ui);
+    assert_eq!(ui.texts().iter().filter(|t| *t == "two").count(), 2);
+    press(&mut ui, "plain");
+    assert!(!button(&ui), "{}", ui.a11y_tree());
+    no_errors(&errors);
+}
+
+/// A program may write to its grid before the grid is shown, or built: what
+/// it wrote is there when it is.
+#[test]
+fn a_cell_grid_shows_what_was_written_before_it() {
+    let (mut ui, errors, _) = start(
+        "const grid = ui.CellGrid.handle();\n\
+         grid.update((frame) => frame.put(0, 0, 'early'));\n\
+         run({ title: 'T' }, () => ui.Page({}, ui.CellGrid({ label: 'G', height: 100, handle: grid })));",
+    );
+    let command = json!({ "cmd": "cells" });
+    let cells = aluminium_capi::driver::command(ui.driver(), &command);
+    let cells = cells.expect("a grid");
+    assert_eq!(cells["rows"][0], "early", "{cells}");
+    no_errors(&errors);
+}
+
+/// One changed row of 100,000 is one op under 200 bytes, by a store and by
+/// an array with one new object in it (WAVE6 §8.3).
+#[test]
+fn one_changed_row_is_one_small_op() {
+    let (mut ui, errors, runtime) = start(
+        "const g: any = globalThis;\n\
+         g.__sent = [];\n\
+         (alu as any).__coverage.watchSent((json: string) => g.__sent.push(json));\n\
+         const text = (n: number) => String(n).padStart(12, '0');\n\
+         const row = (id: number, n = id) => ({ id, a: text(n), b: text(n + 1), c: text(n + 2) });\n\
+         type Row = ReturnType<typeof row>;\n\
+         const rows = Array.from({ length: 100_000 }, (_, i) => row(i));\n\
+         const store = new alu.RowStore<Row>(rows);\n\
+         const array = signal<Row[]>(rows);\n\
+         const table = (items: any) => ui.Table({ items, key: (r: Row) => r.id, height: 200,\n\
+           columns: (['a', 'b', 'c'] as const).map((id) => ({ id, title: id, cell: (r: Row) => r[id] })) });\n\
+         run({ title: 'T' }, () => ui.Page({}, table(store), table(array),\n\
+           ui.Button({ label: 'store', onInvoke: () => store.update(70_000, (r) => row(r.id, 555_555)) }),\n\
+           ui.Button({ label: 'array', onInvoke: () => array.update((all) => all.with(70_000, row(70_000, 777_777))) })));",
+    );
+    for button in ["store", "array"] {
+        runtime
+            .collect_and_eval("(__sent.length = 0, '')")
+            .expect("eval");
+        press(&mut ui, button);
+        let sent = runtime.collect_and_eval("JSON.stringify(__sent)");
+        let batches: Vec<String> = serde_json::from_str(&sent.expect("eval")).expect("batches");
+        let ops: Vec<Op> = batches
+            .iter()
+            .flat_map(|b| serde_json::from_str::<Vec<Op>>(b).expect("ops"))
+            .collect();
+        assert_eq!(ops.len(), 1, "{button}: {ops:?}");
+        let bytes = wire::encode(&ops).expect("encodes").len();
+        println!("one changed row by {button}: {bytes} bytes ({batches:?})");
+        assert!(bytes < 200, "{button}: {bytes} bytes: {ops:?}");
+    }
     no_errors(&errors);
 }
 

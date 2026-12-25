@@ -10,6 +10,8 @@
 //     workerAdapter: string;          // file URL of the worker-side module
 //     createApp(): { app, handle };   // app: opaque, one per launch;
 //                                     // handle: a number any thread can use
+//     capabilities(headless): string; // what the run's backend will
+//                                     // declare, as JSON
 //     applyOps(app, json): void;      // before the run; throws on failure
 //     forward?(app, send): void;      // deliver event batches by calling
 //                                     // send(json) on this thread (Bun);
@@ -61,9 +63,9 @@ function fontOf(batch) {
   }
 }
 
-function startWorker(native, entryUrl, handle, state) {
+function startWorker(native, entryUrl, handle, state, headless) {
   const worker = new Worker(new URL(WORKER), {
-    workerData: { entry: entryUrl, aluminium: ALUMINIUM, adapter: native.workerAdapter, handle, state },
+    workerData: { entry: entryUrl, aluminium: ALUMINIUM, adapter: native.workerAdapter, handle, state, capabilities: native.capabilities(headless) },
   });
   // Messages that arrive while the main thread is blocked in the native
   // loop are read when it returns.
@@ -144,13 +146,13 @@ async function stopWorker(channel) {
  * Start the app in `entry` and apply its first frame. Resolves to the
  * running parts, or throws with the reason the app cannot start.
  */
-async function prepare(native, entry) {
+async function prepare(native, entry, headless) {
   const url = entryUrl(entry);
   const state = new Int32Array(new SharedArrayBuffer(8));
   const { app, handle } = native.createApp();
   let channel;
   try {
-    channel = startWorker(native, url, handle, state);
+    channel = startWorker(native, url, handle, state, headless);
   } catch (e) {
     native.free(app);
     native.closeHandle(handle);
@@ -201,7 +203,7 @@ async function prepare(native, entry) {
 export async function runEntry(native, entry, { headless = false } = {}) {
   let parts;
   try {
-    parts = await prepare(native, entry);
+    parts = await prepare(native, entry, headless);
   } catch (e) {
     process.stderr.write(`alu: ${e.message}\n`);
     return 1;
@@ -237,7 +239,7 @@ export async function runEntry(native, entry, { headless = false } = {}) {
  * app's answers. Once `close()` is called every other method throws.
  */
 export async function openEntry(native, entry) {
-  const { app, handle, channel, state } = await prepare(native, entry);
+  const { app, handle, channel, state } = await prepare(native, entry, true);
   let driver;
   try {
     driver = native.drive(app);

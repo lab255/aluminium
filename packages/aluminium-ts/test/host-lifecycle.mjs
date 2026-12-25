@@ -12,11 +12,14 @@
 // - every app handle is released, on success and on failure, counted at
 //   the native boundary (`liveHandles`, from the host's test);
 // - a worker that dies after startup fails the session instead of hanging;
+// - an app knows what its backend can do from its first frame on, and sees
+//   it change when the backend declares more once it has started;
 // - `act({cmd:'quit'})` reports the settled quit state.
 //
 // Usage, from a host's test:
-//   await runLifecycleSuite(mainNative, host, { liveHandles })
-// where `liveHandles()` counts the handles the native side still holds.
+//   await runLifecycleSuite(mainNative, host, { liveHandles, sendTo })
+// where `liveHandles()` counts the handles the native side still holds and
+// `sendTo(app, batch)` hands the app's worker a batch, as a run does.
 // (That Bun keeps each launch's callback apart even when every app gets
 // the same address is tested deterministically in
 // packages/aluminium-bun/test/adapter.test.mjs.)
@@ -31,6 +34,7 @@ const here = fileURLToPath(new URL('.', import.meta.url));
 const examples = join(here, '..', '..', '..', 'examples');
 const COUNTER = join(examples, 'counter.ts');
 const EXIT_ON_CLICK = join(here, 'fixtures', 'exit-on-click.mjs');
+const CAPABILITIES = join(here, 'fixtures', 'capabilities.mjs');
 const THROWS = join(here, 'fixtures', 'throws-on-import.mjs');
 // The vendored Typable Sans fixtures (docs/FONTS.md), from the repository's
 // root: a release that renames the family's files changes these two lines.
@@ -81,7 +85,7 @@ function count(session) {
   return dump.widgets.find((w) => w.a11yLabel === 'Count').text;
 }
 
-export async function runLifecycleSuite(native, host, { liveHandles }) {
+export async function runLifecycleSuite(native, host, { liveHandles, sendTo }) {
   const tests = [];
   const test = (name, body) => tests.push({ name, body });
   // Every test ends with as many native handles as it started with.
@@ -208,6 +212,27 @@ export async function runLifecycleSuite(native, host, { liveHandles }) {
     const { adapter, stats } = watched(native);
     const session = await openEntry(adapter, EXIT_ON_CLICK);
     await assert.rejects(session.act({ cmd: 'click', label: 'Exit' }), /worker exited with code 7/);
+    await session.close();
+    assert.equal(stats.closed, stats.created);
+  }));
+
+  test('an app sees what the backend can do from its first frame, and when that changes', balanced(async () => {
+    const { adapter, stats } = watched(native);
+    const declared = JSON.parse(native.capabilities(true));
+    let app;
+    const session = await openEntry({
+      ...adapter,
+      capabilities: () => JSON.stringify({ ...declared, cell_grid: false, status_items: false }),
+      drive(of) {
+        app = of;
+        return adapter.drive(of);
+      },
+    }, CAPABILITIES);
+    const texts = () => session.command({ cmd: 'dump' }).widgets.map((w) => w.text);
+    assert.deepEqual(texts(), ['no grid, no status items', 'built once']);
+    sendTo(app, JSON.stringify({ capabilities: { ...declared, cell_grid: false, status_items: true } }));
+    await session.settle();
+    assert.deepEqual(texts(), ['no grid, status items', 'built once']);
     await session.close();
     assert.equal(stats.closed, stats.created);
   }));

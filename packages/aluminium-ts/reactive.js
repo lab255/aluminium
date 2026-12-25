@@ -634,3 +634,32 @@ export function untrack(fn) {
     currentObserver = prev;
   }
 }
+
+/** @type {any} */
+let spareProbe = null;
+
+/**
+ * Run `fn` and say whether it read anything that can change: `value` is its
+ * result and `read` is true when it read a signal or a computed value. It
+ * subscribes nothing, and what it creates has no owner. For lists, whose
+ * thousands of rows mostly read no signal and need no effect each.
+ * @internal
+ */
+export function probe(fn) {
+  // One that nothing was read under is as new: the next probe has it.
+  const observer = spareProbe ?? { _sources: new Set(), _disposed: false, _state: DIRTY };
+  spareProbe = null;
+  const prevOwner = currentOwner;
+  const prevObserver = currentObserver;
+  currentOwner = null;
+  currentObserver = observer;
+  try {
+    const value = fn();
+    return { value, read: observer._sources.size > 0 };
+  } finally {
+    currentOwner = prevOwner;
+    currentObserver = prevObserver;
+    if (observer._sources.size === 0) spareProbe = observer;
+    else for (const source of observer._sources) source._observers.delete(observer);
+  }
+}

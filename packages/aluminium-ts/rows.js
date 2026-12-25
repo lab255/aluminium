@@ -1,0 +1,998 @@
+// aluminium/rows — rows from data: `RowStore`, `ui.List` and `ui.Table`
+// (docs/TYPESCRIPT.md, "Lists and tables").
+//
+// Items stay the app's objects. Each has a record (its texts and flags) in
+// the core, sent whole once and by its edits from then on. What changed is
+// read off the store's own edits, or found by key and object identity: an
+// item that is the same object costs no call of `cell` or `row`. The rows
+// are sorted here, and the core is told the new order.
+//
+// A cell's view is built when its row is on screen: the core asks for it
+// (`CellsWanted`) with the callback id in the row's record, and says when it
+// is over (`CellsReleased`).
+
+import { createScope, effect as createEffect, probe, signal as createSignal, untrack } from './reactive.js';
+import { schema } from './schema.js';
+import { __internals as I } from './index.js';
+import { callbackOf, register, retire } from './shell.js';
+
+const own = (o, name) => Object.prototype.hasOwnProperty.call(o, name);
+
+// ---------------------------------------------------------------------------
+// The store.
+
+/** How many edits a store keeps for a list that has not read them yet:
+ *  past that, the list compares its rows instead. */
+const MAX_EDITS = 1024;
+
+/**
+ * Rows that know what changed in them. An edit costs what it changed, not
+ * what the store holds. Reading one in a closure or an effect follows it.
+ */
+export class RowStore {
+  constructor(items = []) {
+    this._rows = Array.from(items);
+    this._version = createSignal(0);
+    this._readers = new Set();
+  }
+  get length() {
+    this._version.get();
+    return this._rows.length;
+  }
+  get isEmpty() {
+    return this.length === 0;
+  }
+  get(index) {
+    this._version.get();
+    return this._rows[index];
+  }
+  /** The rows now, as an array of their own. */
+  toArray() {
+    this._version.get();
+    return this._rows.slice();
+  }
+  [Symbol.iterator]() {
+    return this.toArray()[Symbol.iterator]();
+  }
+  push(...items) {
+    this.splice(this._rows.length, 0, items);
+  }
+  extend(items) {
+    this.splice(this._rows.length, 0, items);
+  }
+  insert(index, item) {
+    this._within(index, this._rows.length, 'insert');
+    this.splice(index, 0, [item]);
+  }
+  /** Remove the row at `index`, and return it. */
+  remove(index) {
+    this._within(index, this._rows.length - 1, 'remove');
+    const item = this._rows[index];
+    this.splice(index, 1);
+    return item;
+  }
+  /** Replace `count` rows from `start` with `items`. */
+  splice(start, count, items = []) {
+    this._within(start, this._rows.length, 'splice');
+    this._within(start + count, this._rows.length, 'splice');
+    const added = Array.from(items);
+    if (count === 0 && added.length === 0) return;
+    this._rows = replaced(this._rows, start, count, added);
+    this._changed({ at: start, remove: count, items: added });
+  }
+  /** Replace the row at `index` with `f(row)`; what `f` changes in place
+   *  counts too, when it returns nothing. */
+  update(index, f) {
+    this._within(index, this._rows.length - 1, 'update');
+    const old = this._rows[index];
+    const next = untrack(() => f(old));
+    this._rows[index] = next === undefined ? old : next;
+    this._changed({ at: index, set: this._rows[index] });
+  }
+  /** Move `count` rows from `from` to `to`, an index among the rest. */
+  moveRow(from, count, to) {
+    const rest = this._rows.length - count;
+    this._within(from, rest, 'moveRow');
+    this._within(to, rest, 'moveRow');
+    if (from === to || count === 0) return;
+    moved(this._rows, from, count, to);
+    this._changed({ from, count, to });
+  }
+  /** Replace every row. A row whose key and object are the same is kept. */
+  setAll(items) {
+    this._rows = Array.from(items);
+    this._changed(null);
+  }
+  _within(index, last, what) {
+    if (!Number.isInteger(index) || index < 0 || index > last) {
+      throw new RangeError(`RowStore.${what}(): ${index} is out of range (0 to ${last})`);
+    }
+  }
+  _changed(edit) {
+    for (const reader of this._readers) reader.push(edit);
+    this._version.set(this._version.peek() + 1);
+  }
+}
+
+/** `rows` with `count` from `at` replaced. A big array of new ones is not
+ *  spread into a call, which has a limit. */
+function replaced(rows, at, count, added) {
+  if (added.length > 10_000) return rows.slice(0, at).concat(added, rows.slice(at + count));
+  rows.splice(at, count, ...added);
+  return rows;
+}
+
+function moved(rows, from, count, to) {
+  const block = rows.splice(from, count);
+  if (block.length > 10_000) {
+    const tail = rows.splice(to);
+    for (const list of [block, tail]) for (const row of list) rows.push(row);
+  } else rows.splice(to, 0, ...block);
+}
+
+/** What one list has not read of its store's edits. */
+class Reader {
+  constructor(store) {
+    this.store = store;
+    this.edits = [];
+    /** Items an `update` may have changed in place. */
+    this.touched = new Set();
+    store._readers.add(this);
+  }
+  push(edit) {
+    if (edit && own(edit, 'set')) this.touched.add(edit.set);
+    if (!this.edits) return;
+    if (!edit || this.edits.length >= MAX_EDITS) {
+      this.edits = null;
+      return;
+    }
+    const last = this.edits.at(-1);
+    if (edit.items && last?.items && edit.remove === 0 && edit.at === last.at + last.items.length) {
+      for (const item of edit.items) last.items.push(item);
+    } else this.edits.push(edit.items ? { ...edit, items: edit.items.slice() } : edit);
+  }
+  take() {
+    const { edits, touched } = this;
+    this.edits = [];
+    this.touched = new Set();
+    return { edits, touched };
+  }
+  close() {
+    this.store._readers.delete(this);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Records: a row as the core has it, written as JSON straight away (there
+// may be 100,000 of them).
+
+const q = JSON.stringify;
+const LINES = (n, what) => {
+  if (!Number.isInteger(n) || n < 0) throw new I.ViewError(`${what} must be a whole number, got ${q(n)}`);
+  return `{"Int":${n}}`;
+};
+const iconText = (icon, what) => {
+  if (!schema.icons.includes(icon)) {
+    throw new I.ViewError(`${what}: unknown icon ${q(icon)} (the names are ui.IconName)`);
+  }
+  return `{"Text":${q(icon)}}`;
+};
+const textValue = (v) => `{"Text":${q(String(v))}}`;
+const flagValue = (v) => `{"Bool":${!!v}}`;
+
+/** What the core asks for by its callback id when a row is on screen. */
+class Factory {
+  constructor(build) {
+    this.build = build;
+  }
+}
+
+/** Drop the factories in `views` that are neither the core's nor in `keep`:
+ *  it was never told of them, so it never retires them. */
+function dropUnsent(entry, views, keep) {
+  if (!views) return;
+  for (const [slot, { id }] of views) {
+    if (entry.core?.get(slot)?.id !== id && keep?.get(slot)?.id !== id) retire([id]);
+  }
+}
+
+/** The factory `build` of the view `slot` of `entry`: the id the core asks
+ *  for it with. The same function keeps its id. */
+function factory(entry, slot, build, what) {
+  if (typeof build !== 'function') throw new I.ViewError(`${what} must be a function returning a view`);
+  const known = entry.views?.get(slot);
+  const id = known?.build === build ? known.id : register(new Factory(build));
+  entry.next ??= new Map();
+  entry.next.set(slot, { build, id });
+  return `{"Int":${id}}`;
+}
+
+const TRUNCATION = { none: 'None', middle: 'Middle', end: 'End' };
+
+const CELL_FIELDS = {
+  detail: textValue,
+  icon: (v) => iconText(v, "a cell's icon"),
+  lines: (v) => LINES(v, "a cell's lines"),
+  detailLines: (v) => LINES(v, "a cell's detailLines"),
+  truncation: (v) => {
+    if (!TRUNCATION[v]) throw new I.ViewError(`invalid truncation ${q(v)}: expected 'none', 'middle' or 'end'`);
+    return `{"Text":"${TRUNCATION[v]}"}`;
+  },
+  secondary: flagValue,
+};
+
+/** The record of a table's row: `item` in each of `columns`. */
+function tableRecord(entry, { columns, disabled, rowTestId }) {
+  const { item } = entry;
+  let cells = '';
+  let options = '';
+  for (let i = 0; i < columns.length; i++) {
+    const cell = columns[i].cell(item);
+    let text = '';
+    let more = '';
+    if (typeof cell === 'string') text = cell;
+    else if (typeof cell === 'number') {
+      text = String(cell);
+      more = ',["number",{"Bool":true}]';
+    } else if (cell && typeof cell === 'object') {
+      if (cell.number !== undefined) {
+        text = String(cell.number);
+        more = ',["number",{"Bool":true}]';
+      } else if (cell.text !== undefined) text = String(cell.text);
+      for (const name in cell) {
+        const value = cell[name];
+        if (value === undefined || value === null || name === 'text' || name === 'number') continue;
+        if (name === 'view') more += `,["view",${factory(entry, i, value, "a cell's view")}]`;
+        else if (own(CELL_FIELDS, name)) more += `,["${name}",${CELL_FIELDS[name](value)}]`;
+        else throw new I.ViewError(`a cell has no '${name}': expected text, number, view, ${Object.keys(CELL_FIELDS).join(', ')}`);
+      }
+    } else if (cell !== null && cell !== undefined) {
+      throw new I.ViewError(`the column '${columns[i].id}' gave ${q(cell)} for a cell: expected text, a number or an object`);
+    }
+    cells += `${i ? ',' : ''}{"Text":${q(text)}}`;
+    if (more) options += `${options ? ',' : ''}{"Record":[["column",{"Int":${i}}]${more}]}`;
+  }
+  let out = `{"Record":[["key",{"Text":${q(entry.key)}}],["cells",{"List":[${cells}]}]`;
+  if (options) out += `,["cellOptions",{"List":[${options}]}]`;
+  if (disabled && disabled(item)) out += ',["disabled",{"Bool":true}]';
+  const id = rowTestId && rowTestId(item);
+  if (id !== undefined && id !== null) out += `,["testId",${textValue(id)}]`;
+  return `${out}]}`;
+}
+
+const ROW_FIELDS = {
+  title: textValue,
+  subtitle: textValue,
+  icon: (v) => iconText(v, "a row's icon"),
+  detail: textValue,
+  disabled: flagValue,
+  testId: textValue,
+  titleLines: (v) => LINES(v, "a row's titleLines"),
+  subtitleLines: (v) => LINES(v, "a row's subtitleLines"),
+};
+
+/** The record of a list's row. */
+function listRecord(entry, { row }) {
+  let shown = row(entry.item);
+  if (typeof shown === 'string') shown = { title: shown };
+  if (!shown || typeof shown !== 'object' || shown.title === undefined) {
+    throw new I.ViewError(`ui.List row() gave ${q(shown)}: expected text, or an object with a 'title'`);
+  }
+  let out = `{"Record":[["key",{"Text":${q(entry.key)}}]`;
+  for (const name in shown) {
+    const value = shown[name];
+    if (value === undefined || value === null) continue;
+    if (name === 'accessory') out += `,["accessory",${factory(entry, 0, value, "a row's accessory")}]`;
+    else if (own(ROW_FIELDS, name)) out += `,["${name}",${ROW_FIELDS[name](value)}]`;
+    else throw new I.ViewError(`a row has no '${name}': expected accessory, ${Object.keys(ROW_FIELDS).join(', ')}`);
+  }
+  return `${out}]}`;
+}
+
+// ---------------------------------------------------------------------------
+// The rows of one list or table.
+
+/** Past this many places that changed, new rows go to the end and one
+ *  `order` puts every row where it belongs. */
+const MAX_SPLICES = 64;
+
+class Rows {
+  constructor(m) {
+    this.m = m;
+    /** The rows as the core has them, in its order. */
+    this.shown = [];
+    this.byKey = new Map();
+    this.sent = false;
+    this.reader = null;
+    /** Rows whose record changed by itself: its signals did. */
+    this.dirty = new Set();
+    this.warned = false;
+    this.sortedBy = null;
+    this.selected = undefined;
+    this.sort = undefined;
+    this.layout = undefined;
+    this.own = {};
+  }
+
+  /** Follow the items of `view`, whose functions may be new. */
+  follow(view) {
+    const { props, record } = view.rows;
+    this.record = record;
+    this.view = view;
+    this.scope = createScope();
+    // The old view's functions follow nothing any more.
+    for (const entry of this.shown) {
+      if (entry.followed) entry.stale = true;
+      entry.followed = null;
+    }
+    let fresh = this.sent && !this.sameRows(props);
+    this.how = props;
+    createEffect(() => {
+      let items;
+      let compare;
+      let edits = null;
+      let touched = new Set();
+      try {
+        items = this.read(props.items);
+        if (this.reader) ({ edits, touched } = this.reader.take());
+        compare = this.comparator();
+        items = compare.by ? sorted(items, compare.by) : items;
+      } catch (e) {
+        I.report(`error in the items of ui.${view.spec.name}`, e);
+        return;
+      }
+      untrack(() => {
+        try {
+          this.settle();
+          const direct = edits && !compare.by && !this.sortedBy && this.sent && !fresh;
+          const sort = compare.id !== this.sortedBy;
+          this.sortedBy = compare.id;
+          if (direct) this.replay(edits);
+          else this.show(items, touched, { fresh, sort });
+        } catch (e) {
+          I.report(`error in the rows of ui.${view.spec.name}`, e);
+        }
+        fresh = false;
+        this.warn();
+      });
+    });
+  }
+
+  /** Whether `how` makes each row's record as the last view did. */
+  sameRows(how) {
+    const old = this.how;
+    const same = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
+    const made = (h) => [h.row, h.disabled, h.rowTestId, h.key, ...(h.columns ?? []).map((c) => c.cell)];
+    return same(made(old), made(how));
+  }
+
+  /** The items now, followed: a store's, a signal's, a closure's or an array. */
+  read(source) {
+    if (source instanceof RowStore) {
+      if (this.reader?.store !== source) {
+        this.reader?.close();
+        this.reader = new Reader(source);
+        this.reader.edits = null; // compared the first time
+      }
+      source._version.get();
+      return source._rows;
+    }
+    this.reader?.close();
+    this.reader = null;
+    const items = I.withWindow(this.m.win, () => I.read(source));
+    if (items instanceof RowStore) return this.read(items);
+    if (items === null || items === undefined || typeof items[Symbol.iterator] !== 'function') {
+      throw new I.ViewError(`items must be an array, a RowStore, or a signal or closure of one, got ${q(items)}`);
+    }
+    return Array.isArray(items) ? items : Array.from(items);
+  }
+
+  /** How the rows are sorted now: `by` compares two items. */
+  comparator() {
+    const sort = this.how.sort?.get();
+    const column = sort && this.how.columns.find((c) => c.id === sort.column);
+    if (!column?.sortBy) return { id: null, by: null };
+    const { sortBy } = column;
+    const down = sort.direction === 'descending';
+    return { id: `${sort.column} ${down}`, by: down ? (a, b) => sortBy(b, a) : sortBy };
+  }
+
+  /** The key of `item`, as text the core can have it by. */
+  keyOf(item, index, taken) {
+    const raw = this.how.key(item, index);
+    let key = String(raw);
+    if (taken(key)) {
+      if (!this.repeated) {
+        this.repeated = true;
+        I.report(`ui.${this.view.spec.name}`, new I.ViewError(`two rows have the key ${q(key)}: a key names one row`));
+      }
+      let n = 2;
+      while (taken(`${key} (${n})`)) n++;
+      key = `${key} (${n})`;
+    }
+    return { raw, key };
+  }
+
+  entry(item, { raw, key }) {
+    // `views`: its factories; `core`: those the core has.
+    return { item, raw, key, json: '', views: null, core: null, next: null, followed: null, stale: false };
+  }
+
+  /** Make the record of `entry`. Whether it is another than the core has. */
+  make(entry) {
+    entry.followed?.dispose();
+    entry.followed = null;
+    entry.stale = false;
+    const { value, read } = probe(() => this.try(entry));
+    let json = value;
+    if (read) {
+      dropUnsent(entry, entry.next, entry.views);
+      // It reads signals: made again when they change.
+      let first = true;
+      entry.followed = this.scope.run(() => createScope());
+      entry.followed.run(() =>
+        createEffect(() => {
+          const now = this.try(entry);
+          if (first) json = now;
+          else if (this.took(entry, now)) {
+            this.dirty.add(entry);
+            I.beforeFlush(this, () => this.settle());
+          }
+          first = false;
+        }),
+      );
+    }
+    return this.took(entry, json);
+  }
+
+  try(entry) {
+    entry.next = null;
+    try {
+      return this.record(entry, this.how);
+    } catch (e) {
+      I.report(`error in a row of ui.${this.view.spec.name}`, e);
+      dropUnsent(entry, entry.next, entry.views);
+      entry.next = entry.views;
+      return entry.json || this.blank(entry);
+    }
+  }
+
+  blank(entry) {
+    const shown = this.how.columns ? '["cells",{"List":[]}]' : '["title",{"Text":""}]';
+    return `{"Record":[["key",{"Text":${q(entry.key)}}],${shown}]}`;
+  }
+
+  took(entry, json) {
+    dropUnsent(entry, entry.views, entry.next);
+    entry.views = entry.next;
+    entry.next = null;
+    if (entry.json === json) return false;
+    entry.json = json;
+    return true;
+  }
+
+  // What is sent: every row once, then edits.
+
+  write(name, json) {
+    I.emitRaw(`{"SetCompositeProp":{"id":${this.m.id},"name":"${name}","value":{"List":[${json}]}}}`, this.m.id);
+  }
+
+  edits(list) {
+    if (list.length > 0) this.write('rows', list.join(','));
+  }
+
+  /** The rows whose own signals changed. */
+  settle() {
+    const { dirty } = this;
+    if (dirty.size === 0) return;
+    this.dirty = new Set();
+    this.edits(this.sets(dirty));
+  }
+
+  /** Edits that give the core the records of `changed`, by where they are. */
+  sets(changed) {
+    if (changed.size === 0) return [];
+    const at = [];
+    if (changed.size === 1) {
+      const [entry] = changed;
+      const i = this.shown.indexOf(entry);
+      if (i >= 0) at.push(i);
+    } else {
+      for (let i = 0; i < this.shown.length; i++) if (changed.has(this.shown[i])) at.push(i);
+    }
+    const out = [];
+    for (let i = 0; i < at.length; ) {
+      let n = i + 1;
+      while (n < at.length && at[n] === at[n - 1] + 1) n++;
+      out.push(`{"Record":[["at",{"Int":${at[i]}}],["set",{"List":[${records(this.shown, at[i], at[n - 1] + 1)}]}]]}`);
+      i = n;
+    }
+    return out;
+  }
+
+  /** `entry` is no row any more: nothing of it is left but its key. */
+  release(entry) {
+    entry.followed?.dispose();
+    dropUnsent(entry, entry.views, null);
+    this.dirty.delete(entry);
+  }
+
+  drop(entry) {
+    this.release(entry);
+    if (this.byKey.get(entry.key) === entry) this.byKey.delete(entry.key);
+  }
+
+  add(item, index) {
+    const entry = this.entry(item, this.keyOf(item, index, (key) => this.byKey.has(key)));
+    this.byKey.set(entry.key, entry);
+    this.make(entry);
+    return entry;
+  }
+
+  /** Make the store's own edits here and in the core. */
+  replay(edits) {
+    const out = [];
+    for (const edit of edits) {
+      if (edit.items) {
+        for (let i = edit.at; i < edit.at + edit.remove; i++) this.drop(this.shown[i]);
+        const added = edit.items.map((item, i) => this.add(item, edit.at + i));
+        this.shown = replaced(this.shown, edit.at, edit.remove, added);
+        out.push(splice(edit.at, edit.remove, added));
+      } else if (own(edit, 'set')) {
+        const entry = this.shown[edit.at];
+        const { key } = this.keyOf(edit.set, edit.at, (k) => k !== entry.key && this.byKey.has(k));
+        if (key === entry.key) {
+          entry.item = edit.set;
+          if (this.make(entry)) out.push(...this.sets(new Set([entry])));
+        } else {
+          this.drop(entry);
+          this.shown[edit.at] = this.add(edit.set, edit.at);
+          out.push(splice(edit.at, 1, [this.shown[edit.at]]));
+        }
+      } else {
+        moved(this.shown, edit.from, edit.count, edit.to);
+        out.push(move(edit.from, edit.count, edit.to));
+      }
+    }
+    this.edits(out);
+  }
+
+  /** Show `items`, whatever they were before. */
+  show(items, touched, { fresh, sort }) {
+    const old = this.shown;
+    const next = [];
+    const byKey = new Map();
+    const changed = new Set();
+    const known = this.byKey.size > 0 ? this.byKey : null;
+    const taken = (key) => byKey.has(key);
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      const name = this.keyOf(item, i, taken);
+      let entry = known?.get(name.key);
+      if (!entry) {
+        entry = this.entry(item, name);
+        this.make(entry);
+      } else if (fresh || entry.stale || entry.item !== item || touched.has(item)) {
+        entry.item = item;
+        entry.raw = name.raw;
+        if (this.make(entry)) changed.add(entry);
+      }
+      byKey.set(name.key, entry);
+      next.push(entry);
+    }
+    if (!this.sent) {
+      this.sent = true;
+      this.shown = next;
+      this.byKey = byKey;
+      this.write('items', records(next, 0, next.length));
+      return;
+    }
+    this.byKey = byKey;
+    let out;
+    if (old.length === 0 || next.length === 0) {
+      // All of them come, or all go: there is nothing to compare.
+      for (const entry of old) this.release(entry);
+      out = old.length === next.length ? [] : [splice(0, old.length, next)];
+    } else {
+      const kept = new Set(next);
+      for (const entry of old) if (!kept.has(entry)) this.release(entry);
+      out = reorder(old, next, kept, sort);
+    }
+    this.shown = next;
+    // A row is as it is now where it was inserted.
+    this.edits([...out, ...this.sets(changed)]);
+  }
+
+  warn() {
+    if (this.warned || this.view.spec.name !== 'List' || this.how.buildRows !== undefined) return;
+    const n = this.shown.length;
+    if (n <= schema.longList) return;
+    this.warned = true;
+    if (globalThis.process?.env?.NODE_ENV === 'production') return;
+    const label = I.read(this.how.label);
+    const name = label ? `the list "${label}"` : 'a list';
+    const count = String(n).replace(/\B(?=(\d{3})+$)/g, ',');
+    globalThis.console?.warn(
+      `aluminium: ${name} builds all of its ${count} rows, which is slow.\n` +
+        "Set `buildRows: 'visible'` to build only the rows on screen, or\n" +
+        "`buildRows: 'all'` to keep this and silence the warning.",
+    );
+  }
+
+  /** The app's own keys for the core's. */
+  raws(keys) {
+    return keys.map((key) => (this.byKey.has(key) ? this.byKey.get(key).raw : key));
+  }
+
+  close() {
+    this.reader?.close();
+    this.reader = null;
+    this.scope?.dispose();
+    for (const entry of this.shown) dropUnsent(entry, entry.views, null);
+    this.shown = [];
+    this.byKey = new Map();
+    this.dirty.clear();
+  }
+}
+
+/** `items` sorted by `by`, those that are equal in the order they had. */
+function sorted(items, by) {
+  return items.slice().sort(by);
+}
+
+/** The records of `entries` from `from` to `to`, for a list. */
+function records(entries, from, to) {
+  const out = new Array(to - from);
+  for (let i = from; i < to; i++) {
+    const entry = entries[i];
+    entry.core = entry.views;
+    out[i - from] = entry.json;
+  }
+  return out.join(',');
+}
+
+const int = (name, n) => `["${name}",{"Int":${n}}]`;
+const splice = (at, remove, added) =>
+  `{"Record":[${int('at', at)},${int('remove', remove)},["insert",{"List":[${records(added, 0, added.length)}]}]]}`;
+const move = (from, count, to) => `{"Record":[${int('from', from)},${int('count', count)},${int('to', to)}]}`;
+
+/**
+ * The edits that make the rows `old` the rows `next`, by identity: splices
+ * where the ones kept are in their old order, one move where a block
+ * moved, or else one `order`, which a sort (`sort`) always is.
+ */
+function reorder(old, next, kept, sort) {
+  let start = 0;
+  while (start < old.length && start < next.length && old[start] === next[start]) start++;
+  let oldEnd = old.length;
+  let end = next.length;
+  while (oldEnd > start && end > start && old[oldEnd - 1] === next[end - 1]) {
+    oldEnd--;
+    end--;
+  }
+  if (start === oldEnd && start === end) return [];
+  const was = new Map();
+  for (let i = start; i < oldEnd; i++) was.set(old[i], i);
+  let last = -1;
+  let inOrder = true;
+  let survivors = 0;
+  for (let i = start; i < end; i++) {
+    const at = was.get(next[i]);
+    if (at === undefined) continue;
+    survivors++;
+    if (at < last) inOrder = false;
+    last = at;
+  }
+  if (inOrder) {
+    const out = splices(old, next, kept, was, start, oldEnd, end);
+    if (out) return out;
+  }
+  const same = survivors === oldEnd - start && survivors === end - start;
+  if (same && !sort) {
+    // One block moved: the rest is as it was, `old` turned round.
+    const by = was.get(next[start]) - start;
+    const n = oldEnd - start;
+    let turned = true;
+    for (let i = 0; turned && i < n; i++) turned = next[start + i] === old[start + ((i + by) % n)];
+    if (turned) return [move(start, by, oldEnd - by)];
+  }
+  const out = [];
+  const added = [];
+  for (let i = start; i < end; i++) {
+    if (was.has(next[i])) continue;
+    was.set(next[i], old.length + added.length);
+    added.push(next[i]);
+  }
+  if (added.length > 0) out.push(splice(old.length, 0, added));
+  const order = [];
+  for (let i = 0; i < start; i++) order.push(i);
+  for (let i = start; i < end; i++) order.push(was.get(next[i]));
+  for (let i = oldEnd; i < old.length; i++) order.push(i);
+  let gone = 0;
+  for (let i = start; i < oldEnd; i++) {
+    if (kept.has(old[i])) continue;
+    order.push(i);
+    gone++;
+  }
+  out.push(`{"Record":[["order",{"List":[${order.map((i) => `{"Int":${i}}`).join(',')}]}]]}`);
+  if (gone > 0) out.push(splice(next.length, gone, []));
+  return out;
+}
+
+/** One splice for each place that changed, if they are few. */
+function splices(old, next, kept, was, start, oldEnd, end) {
+  const out = [];
+  let i = start;
+  let j = start;
+  while (i < oldEnd || j < end) {
+    if (i < oldEnd && j < end && old[i] === next[j]) {
+      i++;
+      j++;
+      continue;
+    }
+    if (out.length === MAX_SPLICES) return null;
+    let remove = 0;
+    while (i < oldEnd && !kept.has(old[i])) {
+      i++;
+      remove++;
+    }
+    const at = j;
+    while (j < end && !was.has(next[j])) j++;
+    out.push(splice(at, remove, next.slice(at, j)));
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// The components.
+
+const COLUMN = ['id', 'title', 'cell', 'width', 'align', 'sortBy', 'sortable', 'resizable'];
+
+/** The core's records of `columns`. */
+function columnRecords(columns, sorts) {
+  const seen = new Set();
+  return columns.map((column) => {
+    for (const name of Object.keys(column)) {
+      if (!COLUMN.includes(name)) throw new I.ViewError(`a column has no '${name}': expected ${COLUMN.join(', ')}`);
+    }
+    const { id, title, width, align, sortBy, sortable, resizable } = column;
+    if (typeof id !== 'string' || id === '') throw new I.ViewError("a column needs an 'id'");
+    if (seen.has(id)) throw new I.ViewError(`two columns have the id '${id}'`);
+    seen.add(id);
+    if (typeof column.cell !== 'function') throw new I.ViewError(`the column '${id}' needs a 'cell' function`);
+    if (sortBy !== undefined && typeof sortBy !== 'function') throw new I.ViewError(`the column '${id}': sortBy compares two items`);
+    const out = { key: id, title: String(title ?? '') };
+    if (width === 'fit') out.fit = true;
+    else if (typeof width === 'number') out.width = width;
+    else if (width && typeof width === 'object') {
+      for (const name of Object.keys(width)) {
+        if (!['min', 'ideal', 'max'].includes(name)) throw new I.ViewError(`the column '${id}': a width is points, 'fit' or { min, ideal, max }`);
+      }
+      Object.assign(out, { minWidth: width.min, idealWidth: width.ideal, maxWidth: width.max });
+    } else if (width !== undefined) throw new I.ViewError(`the column '${id}': a width is points, 'fit' or { min, ideal, max }`);
+    if (align !== undefined) out.align = I.wireEnum('TextAlign', align, `alignment of the column '${id}'`);
+    out.sortable = sortable ?? (sortBy !== undefined || sorts);
+    if (resizable !== undefined) out.resizable = !!resizable;
+    return out;
+  });
+}
+
+/** What each adds to the props its kind has. */
+const ADAPTED = {
+  List: { needs: ['items', 'key', 'row'], takes: ['selection', 'multiSelection', 'selectionMode', 'onSelect', 'onActivate', 'buildRows'] },
+  Table: {
+    needs: ['items', 'key', 'columns'],
+    takes: ['selection', 'multiSelection', 'selectionMode', 'onSelect', 'onActivate', 'buildRows', 'disabled', 'rowTestId', 'sort', 'onSort', 'layout', 'onColumnsChange'],
+  },
+};
+const defaultOf = (kind, prop) =>
+  schema.composites.find((c) => c.name === kind).props.find((p) => p.name === prop).default.toLowerCase();
+
+/** The kind's own props these stand for. */
+const HIDDEN = ['rows', 'selected', 'sortMode', 'accessoryKeys', 'accessory', 'scrollTo'];
+
+function adapted(name, record) {
+  const { needs, takes } = ADAPTED[name];
+  const make = (props = {}, ...children) => {
+    const rest = {};
+    const rows = {};
+    for (const [prop, value] of Object.entries(I.propsOf(name, props))) {
+      if (value === undefined) continue;
+      if (HIDDEN.includes(prop)) throw new I.ViewError(`ui.${name}() has no prop '${prop}'`);
+      (needs.includes(prop) || takes.includes(prop) ? rows : rest)[prop] = value;
+    }
+    for (const prop of needs) if (rows[prop] === undefined) throw new I.ViewError(`ui.${name}() needs '${prop}'`);
+    for (const prop of ['key', 'row', 'disabled', 'rowTestId', 'onSelect', 'onActivate', 'onSort', 'onColumnsChange']) {
+      if (rows[prop] !== undefined && typeof rows[prop] !== 'function') throw new I.ViewError(`ui.${name} ${prop} must be a function`);
+    }
+    if (rows.selection !== undefined && rows.multiSelection !== undefined) {
+      throw new I.ViewError(`ui.${name}(): give 'selection' or 'multiSelection', not both`);
+    }
+    for (const prop of ['selection', 'multiSelection', 'sort', 'layout']) {
+      if (rows[prop] !== undefined && typeof rows[prop].set !== 'function') throw new I.ViewError(`ui.${name} ${prop} must be a signal`);
+    }
+    const mode = rows.multiSelection ? 'multiple' : rows.selection || rows.onSelect ? 'single' : defaultOf(name, 'selection');
+    rest.selection = rows.selectionMode ?? mode;
+    rows.multiple = rest.selection === 'multiple';
+    // Said even when it is the default: the core's own warning is Rust's.
+    rest.buildRows = rows.buildRows ?? defaultOf(name, 'buildRows');
+    rows.label = rest.label;
+    if (rows.columns) {
+      if (!Array.isArray(rows.columns)) throw new I.ViewError('ui.Table columns must be an array');
+      rest.columns = columnRecords(rows.columns, rows.onSort !== undefined);
+      rest.sortMode = 'app';
+    }
+    const view = I.component(name)(rest, ...children);
+    view.rows = { props: rows, record };
+    view.adapter = adapter;
+    return view;
+  };
+  Object.defineProperty(make, 'name', { value: name });
+  make.handle = () => {
+    const handle = I.handle(name);
+    handle.scrollTo = (key, align = 'nearest') => {
+      if (!['nearest', 'start', 'center', 'end'].includes(align)) {
+        throw new TypeError(`scrollTo(): align is 'nearest', 'start', 'center' or 'end', not ${q(align)}`);
+      }
+      const to = align[0].toUpperCase() + align.slice(1);
+      handle._write('scrollTo', { Record: [['key', { Text: String(key) }], ['align', { Text: to }]] });
+    };
+    return handle;
+  };
+  return make;
+}
+
+/** What the core has for each bound prop until it is told something. */
+const UNBOUND = { sort: 'null', layout: '{"List":[]}', selected: '{"List":[]}' };
+
+/** Send the prop `name` whenever `json()` is not what the core has. */
+function followBound(rows, name, json) {
+  createEffect(() => {
+    let value;
+    try {
+      value = json();
+    } catch (e) {
+      I.report(`error in ${name} of ui.${rows.view.spec.name}`, e);
+      return;
+    }
+    const text = JSON.stringify(value);
+    if (text === (rows[name] ?? UNBOUND[name])) return;
+    rows[name] = text;
+    const op = { SetCompositeProp: { id: rows.m.id, name, value: value ?? 'Null' } };
+    if (name === 'selected') I.emitSelection(rows.m.id, op);
+    else I.emit(op);
+  });
+}
+
+const keysValue = (keys) => ({ List: keys.map((k) => ({ Text: String(k) })) });
+const direction = (d) => {
+  if (d !== 'ascending' && d !== 'descending') throw new I.ViewError(`invalid sort direction ${q(d)}: expected 'ascending' or 'descending'`);
+  return d === 'descending' ? 'Descending' : 'Ascending';
+};
+const sortValue = (s) => (s ? { Record: [['column', { Text: s.column }], ['direction', { Text: direction(s.direction) }]] } : null);
+const layoutValue = (columns) => ({
+  List: columns.map((c) => ({ Record: [['key', { Text: c.id }], ['width', { Number: c.width ?? 0 }]] })),
+});
+
+const adapter = {
+  mask({ rows: { props } }) {
+    const { SELECTION, ACTIVATED, ROWS } = schema.eventMask;
+    const selects = props.selection || props.multiSelection || props.onSelect;
+    return (selects ? SELECTION : 0) | (props.onActivate ? ACTIVATED : 0) | (props.columns ? ROWS : 0);
+  },
+
+  configure(m, view) {
+    const { props } = view.rows;
+    const rows = (m.rows ??= new Rows(m));
+    if (props.columns) {
+      // The app's signal, or one of the table's own, so a click sorts.
+      props.sort ??= rows.own.sort ??= createSignal(null);
+      followBound(rows, 'sort', () => sortValue(props.sort.get()));
+      if (props.layout) followBound(rows, 'layout', () => layoutValue(props.layout.get()));
+    }
+    rows.follow(view);
+    for (const [name, has] of [['layout', props.layout], ['selected', props.selection || props.multiSelection]]) {
+      if (has || (rows[name] ?? UNBOUND[name]) === UNBOUND[name]) continue;
+      rows[name] = undefined;
+      I.emit({ SetCompositeProp: { id: m.id, name, value: 'Null' } });
+    }
+    if (props.multiSelection) followBound(rows, 'selected', () => keysValue(props.multiSelection.get()));
+    else if (props.selection) {
+      followBound(rows, 'selected', () => {
+        const key = props.selection.get();
+        return keysValue(key === null || key === undefined ? [] : [key]);
+      });
+    }
+  },
+
+  event(m, event, payload) {
+    const { rows } = m;
+    const { props } = m.view.rows;
+    const tell = (name, value) => I.guard(`error in ${name} handler`, () => props[name]?.(value));
+    switch (event) {
+      case 'Selected': {
+        if (props.selection || props.multiSelection) rows.selected = JSON.stringify(keysValue(payload));
+        const keys = rows.raws(payload);
+        const one = keys.length ? keys[0] : null;
+        props.multiSelection?.set(keys);
+        props.selection?.set(one);
+        tell('onSelect', props.multiple ? keys : one);
+        return true;
+      }
+      case 'Activated':
+        tell('onActivate', rows.raws(payload));
+        return true;
+      case 'SortRequested': {
+        const sort = { column: payload.column, direction: payload.direction.toLowerCase() };
+        rows.sort = JSON.stringify(sortValue(sort));
+        props.sort.set(sort);
+        tell('onSort', sort);
+        return true;
+      }
+      case 'ColumnsChanged': {
+        const columns = payload.map(({ id, width }) => ({ id, width }));
+        if (props.layout) rows.layout = JSON.stringify(layoutValue(columns));
+        props.layout?.set(columns);
+        tell('onColumnsChange', columns);
+        return true;
+      }
+      case 'CellsWanted':
+        for (const { cell, factory: id } of payload) buildCell(m, cell, id);
+        return true;
+      case 'CellsReleased':
+        for (const cell of payload) endCell(m, cellName(cell));
+        return true;
+      default:
+        return false;
+    }
+  },
+
+  forget(m) {
+    m.rows?.close();
+    if (m.cells) for (const name of [...m.cells.keys()]) endCell(m, name);
+  },
+};
+
+// ---------------------------------------------------------------------------
+// Cells with a view.
+
+const cellName = (cell) => `${cell.table}/${cell.row}/${cell.column}/${cell.mount}`;
+let cells = 0;
+
+/** How many cells have a view now. */
+export const heldCells = () => cells;
+
+function buildCell(m, cell, id) {
+  const build = callbackOf(id)?.build;
+  if (!build) return; // its row went: the core has released the cell too
+  // The cell's own, under its window: it lives until the core releases it,
+  // whatever builds the list again.
+  const scope = m.win.scope.run(() => createScope());
+  let content = null;
+  I.guard(`error in a cell of ui.${m.view.spec.name}`, () => {
+    content = scope.run(() => I.withWindow(m.win, () => I.mountDetached(I.slotView(build()), m.win)));
+  });
+  m.cells ??= new Map();
+  m.cells.set(cellName(cell), { scope, content });
+  cells++;
+  if (content) I.emit({ AttachCell: { cell, content: content.id } });
+}
+
+/** The core has released the cell, and removed what was in it. */
+function endCell(m, name) {
+  const held = m.cells?.get(name);
+  if (!held) return;
+  m.cells.delete(name);
+  cells--;
+  if (held.content) I.forget(held.content);
+  I.dispose(held.scope, 'a cell');
+}
+
+/**
+ * A list of rows from data: `items` (an array, a {@link RowStore}, or a
+ * signal or closure of one), each with a `key` and shown by `row`.
+ */
+export const List = adapted('List', listRecord);
+
+/** A table of rows from data, under column headers. */
+export const Table = adapted('Table', tableRecord);

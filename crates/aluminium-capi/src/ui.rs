@@ -9,28 +9,69 @@
 //! are read from the registry too.
 
 use aluminium_core::tree::composite::{
-    registry, CompositeSpec, FieldSpec, PropDefault, PropSpec, PropType,
+    registry, CompositeSpec, FieldSpec, PropDefault, PropSpec, PropType, SlotSpec,
 };
 use serde_reflection::{ContainerFormat, Format, Named, Registry, VariantFormat};
 use std::fmt::Write as _;
 
-/// Kinds without a generated component, with why: their items are JS
-/// objects and their cells closures, which only an adapter written by hand
-/// can turn into records (WAVE6.md §8.2, ruling 3).
-pub const ADAPTERS: [(&str, &str); 7] = [
-    ("List", "a closure adapter over items (W6-L2)"),
-    ("Table", "a closure adapter over items and cells (W6-L2)"),
-    ("CellGrid", "takes frames through UpdateCells (W6-L2)"),
-    ("DatePicker", "takes JS dates (W6-L2)"),
-    ("TimePicker", "takes JS times (W6-L2)"),
-    ("DateTimePicker", "takes JS dates (W6-L2)"),
-    ("ColorPicker", "reports colours, final or not (W6-L2)"),
+/// A kind whose component is written by hand.
+pub struct Adapter {
+    pub name: &'static str,
+    /// The module it is in, without its extension.
+    pub module: &'static str,
+    /// The props, slots and events the module declares itself: the rest is
+    /// generated, as `<Name>BaseProps`.
+    pub own: &'static [&'static str],
+}
+
+/// Kinds without a generated component: their items are JS objects and
+/// their cells closures, or they take frames, which only an adapter
+/// written by hand can turn into records and ops (WAVE6.md §8.2, ruling 3).
+pub const ADAPTERS: [Adapter; 3] = [
+    Adapter {
+        name: "List",
+        module: "rows",
+        own: &[
+            "items",
+            "rows",
+            "selection",
+            "selected",
+            "accessoryKeys",
+            "accessory",
+            "scrollTo",
+        ],
+    },
+    Adapter {
+        name: "Table",
+        module: "rows",
+        own: &[
+            "columns",
+            "items",
+            "rows",
+            "selection",
+            "selected",
+            "sortMode",
+            "sort",
+            "layout",
+            "scrollTo",
+        ],
+    },
+    Adapter {
+        name: "CellGrid",
+        module: "cells",
+        own: &["contextMenu"],
+    },
 ];
+
+/// The adapter of the kind `name`, if a component written by hand has it.
+pub fn adapter(name: &str) -> Option<&'static Adapter> {
+    ADAPTERS.iter().find(|a| a.name == name)
+}
 
 /// How each composite event reaches an app: the event, the handler prop's
 /// name, the [`EventMask`](aluminium_core::tree::EventMask) bit that asks
 /// for it, the handler's parameters in TypeScript, and when it runs.
-pub const HANDLERS: [(&str, &str, &str, &str, &str); 14] = [
+pub const HANDLERS: [(&str, &str, &str, &str, &str); 21] = [
     (
         "TextChanged",
         "onInput",
@@ -123,7 +164,62 @@ pub const HANDLERS: [(&str, &str, &str, &str, &str); 14] = [
         "failure: LoadFailure",
         "The page did not load.",
     ),
+    (
+        "DateChanged",
+        "onChange",
+        "VALUE",
+        "value: string",
+        "The user chose another value, given as `value` is written.",
+    ),
+    (
+        "ColorChanged",
+        "onChange",
+        "VALUE",
+        "value: string, final: boolean",
+        "The user chose a colour, given as `value` is written. It is `final` when they have let go: a drag reports each step before that.",
+    ),
+    (
+        "SortRequested",
+        "onSort",
+        "ROWS",
+        "sort: TableSort",
+        "The user chose a column's sort.",
+    ),
+    (
+        "ColumnsChanged",
+        "onColumnsChange",
+        "ROWS",
+        "columns: ColumnWidth[]",
+        "The user resized or moved columns.",
+    ),
+    (
+        "CellInput",
+        "onInput",
+        "CELLS",
+        "input: CellInput",
+        "What the user typed, pasted or pointed at.",
+    ),
+    (
+        "CellsResized",
+        "onResize",
+        "CELLS",
+        "size: CellSize",
+        "How many whole cells fit.",
+    ),
+    (
+        "CellsCleared",
+        "onClear",
+        "CELLS",
+        "",
+        "The user chose Clear: the grid is empty.",
+    ),
 ];
+
+/// The event that says a picker was emptied: its handler is the one for a
+/// new value, which gets `null`.
+fn clears(spec: &CompositeSpec, event: &str) -> bool {
+    event == "TextChanged" && spec.events.contains(&"DateChanged")
+}
 
 /// The prop each widget prop of a composite (`Op::SetProp`) is in JS.
 pub const CLIENT_PROPS: [(&str, &str, &str, &str); 8] = [
@@ -181,13 +277,17 @@ pub fn generated() -> impl Iterator<Item = &'static CompositeSpec> {
     registry()
         .iter()
         .copied()
-        .filter(|s| !ADAPTERS.iter().any(|(name, _)| *name == s.name))
+        .filter(|s| adapter(s.name).is_none())
 }
 
 /// The two-way or one-way event of a bound prop, if the user can change it.
 pub(crate) fn reported_by(spec: &CompositeSpec, prop: &PropSpec) -> Option<&'static str> {
     let candidates: &[&'static str] = match prop.ty {
         _ if !prop.bound => &[],
+        PropType::Text | PropType::OptText if spec.events.contains(&"DateChanged") => {
+            &["DateChanged"]
+        }
+        PropType::Text if spec.events.contains(&"ColorChanged") => &["ColorChanged"],
         PropType::Bool => &["Toggled"],
         PropType::Number => &["ValueChanged"],
         PropType::Int => &["SelectionChanged"],
@@ -210,6 +310,9 @@ pub fn ui_module() -> String {
     for spec in generated() {
         let _ = writeln!(out, "export const {0} = component('{0}');", spec.name);
     }
+    for a in ADAPTERS {
+        let _ = writeln!(out, "export {{ {} }} from './{}.js';", a.name, a.module);
+    }
     out
 }
 
@@ -222,15 +325,54 @@ pub fn ui_types() -> String {
          // also writes the user's change back to a signal. Children that are `null`,\n\
          // `undefined` or `false` are left out.\n\n\
          import type {{\n  Alignment,\n  Bound,\n  Dynamic,\n  Edges,\n  Handle,\n  LengthValue,\n  \
-         LoadFailure,\n  Size,\n  Slot,\n  SlotChild,\n  SplitChange,\n  ThemeColor,\n  View,\n}} from './index.js';\n\n\
+         LoadFailure,\n  MenuEntry,\n  Size,\n  Slot,\n  SlotChild,\n  SplitChange,\n  ThemeColor,\n  View,\n}} from './index.js';\n\n\
          export {{ ThemeScope }} from './index.js';\n\n"
     );
     icons(&mut out);
     out.push_str(LAYOUT_PROPS);
-    for spec in generated() {
-        component(&mut out, spec);
+    for spec in registry() {
+        match adapter(spec.name) {
+            Some(adapter) => base_props(&mut out, spec, adapter),
+            None => component(&mut out, spec),
+        }
     }
     out
+}
+
+/// The generated part of the props of a component written by hand.
+fn base_props(out: &mut String, spec: &CompositeSpec, adapter: &Adapter) {
+    let name = spec.name;
+    let own = |n: &str| adapter.own.contains(&n);
+    let _ = writeln!(
+        out,
+        "\n/** The props of {{@link {name}}} that `{name}Props` adds the rest to. */\n\
+         export interface {name}BaseProps extends CommonProps, LayoutProps {{"
+    );
+    for p in spec.props.iter().filter(|p| !p.stream && !own(p.name)) {
+        prop(out, spec, p);
+    }
+    client_props(out, spec);
+    for s in spec.slots.iter().filter(|s| !own(s.name)) {
+        slot(out, s);
+    }
+    let _ = writeln!(
+        out,
+        "}}\n\nexport {{ {name}, type {name}Props }} from './{}.js';",
+        adapter.module
+    );
+}
+
+fn client_props(out: &mut String, spec: &CompositeSpec) {
+    for (wire, api, ty, doc) in CLIENT_PROPS {
+        if spec.client_props.contains(&wire) && spec.prop(api).is_none() {
+            let _ = writeln!(out, "  /** {doc} */\n  {api}?: Dynamic<{ty}>;");
+        }
+    }
+}
+
+fn slot(out: &mut String, s: &SlotSpec) {
+    let ty = if s.single { "SlotChild" } else { "Slot" };
+    let _ = writeln!(out, "  /** {} */\n  {}?: {ty};", doc(s.doc), s.name);
 }
 
 fn icons(out: &mut String) {
@@ -313,10 +455,18 @@ fn component(out: &mut String, spec: &CompositeSpec) {
     for p in spec.props.iter().filter(|p| !p.stream) {
         prop(out, spec, p);
     }
-    for (wire, api, ty, doc) in CLIENT_PROPS {
-        if spec.client_props.contains(&wire) && spec.prop(api).is_none() {
-            let _ = writeln!(out, "  /** {doc} */\n  {api}?: Dynamic<{ty}>;");
-        }
+    client_props(out, spec);
+    if spec.context_menu {
+        // Where something is selected, the menu is opened for it.
+        let (what, keys) = match spec.events.contains(&"Selected") {
+            true => ("of a row, whose key its handlers get", "<string[]>"),
+            false => ("a secondary click opens", ""),
+        };
+        let _ = writeln!(
+            out,
+            "  /** The menu {what}. */\n  \
+             contextMenu?: Dynamic<readonly MenuEntry{keys}[]>;"
+        );
     }
     // A slot is a prop, unless it is the one main slot: that takes children.
     let main = match spec.slots {
@@ -325,17 +475,18 @@ fn component(out: &mut String, spec: &CompositeSpec) {
     };
     if main.is_none() {
         for s in spec.slots {
-            let ty = if s.single { "SlotChild" } else { "Slot" };
-            let _ = writeln!(out, "  /** {} */\n  {}?: {ty};", doc(s.doc), s.name);
+            slot(out, s);
         }
     }
-    for event in spec.events {
+    for event in spec.events.iter().filter(|e| !clears(spec, e)) {
         let (_, handler, _, params, doc) = handler(event);
         let _ = writeln!(
             out,
             "  /** {doc} */\n  {handler}?: ({}) => void;",
             if *event == "Selected" && selects_one(spec) {
                 "key: string | null"
+            } else if spec.events.iter().any(|e| clears(spec, e)) {
+                "value: string | null"
             } else {
                 params
             }
@@ -445,7 +596,10 @@ fn prop(out: &mut String, spec: &CompositeSpec, p: &PropSpec) {
         p.name,
         if p.required { "" } else { "?" },
         if two_way { "Bound" } else { "Dynamic" },
-        ts(p.name, p.ty)
+        match p.doc.starts_with("A symbol name") {
+            true => "string | null".into(),
+            false => ts(p.name, p.ty),
+        }
     );
 }
 
@@ -572,6 +726,14 @@ pub fn kit_types() -> String {
         out.push_str("}\n");
         done.push(name);
     }
+    out.push_str(
+        "\n/** What the platform's backend supports: the core's `Capabilities`. */\n\
+         export interface Capabilities {\n",
+    );
+    for name in crate::schema::capabilities() {
+        let _ = writeln!(out, "  readonly {}: boolean;", snake_to_camel(&name));
+    }
+    out.push_str("}\n");
     out
 }
 

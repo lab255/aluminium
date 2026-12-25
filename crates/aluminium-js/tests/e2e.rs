@@ -2284,3 +2284,32 @@ run({ title: 'Fonts', width: 400, height: 200 }, () => {
         "the label stayed {before} wide after the registration ({after})"
     );
 }
+
+/// What a root builder does to its window is done once the window is there,
+/// in the order it was asked for.
+#[test]
+fn a_root_builder_sets_the_title_of_its_own_window() {
+    let dir = scratch("title-while-building");
+    fs::write(
+        dir.join("main.ts"),
+        r#"
+import { effect, signal, run, useWindow, Button } from 'aluminium';
+
+run({ title: 'First' }, () => {
+  const window = useWindow();
+  const n = signal(0);
+  window.setTitle('Second');
+  effect(() => window.setTitle(`Number ${n.get()}`));
+  return Button('More').onClick(() => n.update((n) => n + 1));
+});
+"#,
+    )
+    .expect("write main.ts");
+    let script = aluminium_js::load_app(&dir.join("main.ts")).expect("load");
+    let errors = script.errors.clone();
+    let mut ui = script.app.headless();
+    assert_eq!(ui.windows[&WindowId(1)].title, "Number 0");
+    ui.click("More");
+    assert_eq!(ui.windows[&WindowId(1)].title, "Number 1");
+    assert!(errors.is_empty(), "{:?}", errors.messages());
+}

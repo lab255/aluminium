@@ -77,219 +77,62 @@ const EXEMPT_PROPS: &[(&str, &str)] = &[
     // WS-2C2: set by `controls::field` on a themed text field's chrome, a
     // builder-layer composite, until the controls move below the seam.
     ("FieldChrome", "only the builder-layer field chrome sets it"),
-    // Wave 6 (W6-A1, wire 16): the vocabulary lands before the TypeScript
-    // builders, which W6-L2 adds; nothing carries these out until W6-A2.
-    (
-        "TableModel",
-        "WS-8D2 (W6-L2): the Table builder (WAVE6.md §2.1, wire 16)",
-    ),
-    (
-        "TableLook",
-        "WS-8D2 (W6-L2): the Table builder (WAVE6.md §2.1, wire 16)",
-    ),
+    ("TableModel", "ui.Table and ui.List have it (composites)"),
+    ("TableLook", "ui.Table and ui.List have it (composites)"),
     (
         "TableActivates",
-        "WS-8D2 (W6-L2): the Table builder (WAVE6.md §2.1, wire 16)",
+        "ui.Table and ui.List have it (composites)",
     ),
-    (
-        "DateValue",
-        "WS-8D2 (W6-L2): the date picker builder (WAVE6.md §2.2, wire 16)",
-    ),
-    (
-        "DateLimits",
-        "WS-8D2 (W6-L2): the date picker builder (WAVE6.md §2.2, wire 16)",
-    ),
-    (
-        "DateParts",
-        "WS-8D2 (W6-L2): the date picker builder (WAVE6.md §2.2, wire 16)",
-    ),
-    (
-        "DateStyle",
-        "WS-8D2 (W6-L2): the date picker builder (WAVE6.md §2.2, wire 16)",
-    ),
-    (
-        "WellColor",
-        "WS-8D2 (W6-L2): the colour well builder (WAVE6.md §2.3, wire 16)",
-    ),
-    (
-        "WellAlpha",
-        "WS-8D2 (W6-L2): the colour well builder (WAVE6.md §2.3, wire 16)",
-    ),
-    (
-        "WellUpdate",
-        "WS-8D2 (W6-L2): the colour well builder (WAVE6.md §2.3, wire 16)",
-    ),
-    (
-        "Gradient",
-        "WS-8D2 (W6-L2): a shape gradient, with the Shape builder (WAVE6.md §2.3, wire 16)",
-    ),
-    (
-        "AccessibilityRange",
-        "WS-8D2 (W6-L2): adjustable surfaces (WAVE6.md §2.3, wire 16)",
-    ),
-    (
-        "CellMetrics",
-        "WS-8D2 (W6-L2): the CellGrid builder (WAVE6.md §2.4, wire 16)",
-    ),
-    (
-        "CellInput",
-        "WS-8D2 (W6-L2): the CellGrid builder (WAVE6.md §2.4, wire 16)",
-    ),
-    (
-        "OptionAsMeta",
-        "WS-8D2 (W6-L2): the CellGrid builder (WAVE6.md §2.4, wire 16)",
-    ),
+    ("DateValue", "ui.DatePicker has it (a composite)"),
+    ("DateLimits", "ui.DatePicker has it (a composite)"),
+    ("DateParts", "ui.DatePicker has it (a composite)"),
+    ("DateStyle", "ui.DatePicker has it (a composite)"),
+    ("WellColor", "ui.ColorPicker has it (a composite)"),
+    ("WellAlpha", "ui.ColorPicker has it (a composite)"),
+    ("WellUpdate", "ui.ColorPicker has it (a composite)"),
+    ("CellMetrics", "ui.CellGrid has it (a composite)"),
+    ("CellInput", "ui.CellGrid has it (a composite)"),
+    ("OptionAsMeta", "ui.CellGrid has it (a composite)"),
 ];
 
-/// Props the package has a method for whose sample cannot be mounted,
-/// because no ops node kind takes them: each is an expected failure with
-/// an owner. The behaviour check still runs them through the core's
-/// decoder; the mount is skipped.
-const UNMOUNTABLE_PROPS: &[(&str, &str)] = &[
-    // Shapes are not an ops node kind, and headless refuses these on a
-    // Surface. Owner: WS-8 (a Shape node, or defer the methods).
-    ("Path", "WS-8: no ops node kind takes a shape path"),
-    ("Fill", "WS-8: no ops node kind takes a shape fill"),
-    ("Stroke", "WS-8: no ops node kind takes a shape stroke"),
-];
-
-/// Node kinds and node events of the core that the package has no builder
-/// or handler for yet: expected failures, each with an owner. The JS-side
-/// checks run against the schema without them ([`js_schema`]), and the
-/// coverage check fails when the package gains one (drop the entry) or the
-/// core loses one (a stale entry).
+/// Node kinds and node events of the core that are not a primitive's: the
+/// components of `ui` have them, which tests/ui.rs checks one by one. The
+/// JS-side checks here run against the schema without them ([`js_schema`]),
+/// and the coverage check fails when a primitive gains one (drop the entry)
+/// or the core loses one (a stale entry).
 const EXEMPT_KINDS: &[(&str, &str)] = &[
-    (
-        "Shape",
-        "WS-8D2 (W6-L2): a Shape() builder (also unblocks Path, Fill, Stroke)",
-    ),
-    (
-        "Composite",
-        "ui: a component for each composite kind (tests/ui.rs)",
-    ),
-    // Wave 6 (W6-A1, wire 16): the vocabulary lands before the TypeScript
-    // builders, which W6-L2 adds; nothing carries these out until W6-A2.
-    (
-        "CellGrid",
-        "WS-8D2 (W6-L2): the CellGrid builder (WAVE6.md §2.5, wire 16)",
-    ),
+    ("Composite", "a component for each composite kind"),
+    ("CellGrid", "ui.CellGrid"),
 ];
 const EXEMPT_EVENTS: &[(&str, &str)] = &[
-    ("Invoked", "ui: a handler of the components (tests/ui.rs)"),
-    ("Selected", "ui: a handler of the components (tests/ui.rs)"),
-    ("Activated", "ui: a handler of the components (tests/ui.rs)"),
-    ("Dismissed", "ui: a handler of the components (tests/ui.rs)"),
-    (
-        "SplitChanged",
-        "ui: a handler of the components (tests/ui.rs)",
-    ),
-    ("Navigated", "ui: a handler of the components (tests/ui.rs)"),
-    (
-        "TitleChanged",
-        "ui: a handler of the components (tests/ui.rs)",
-    ),
-    ("Message", "ui: a handler of the components (tests/ui.rs)"),
-    (
-        "LoadFailed",
-        "ui: a handler of the components (tests/ui.rs)",
-    ),
-    // Wave 6 (W6-A1, wire 16): the vocabulary lands before the TypeScript
-    // builders, which W6-L2 adds; nothing carries these out until W6-A2.
-    (
-        "Pointer",
-        "WS-8D2 (W6-L2): onPointer (WAVE6.md §2.5, wire 16)",
-    ),
-    (
-        "DateChanged",
-        "WS-8D2 (W6-L2): the date picker's handler (WAVE6.md §2.5, wire 16)",
-    ),
-    (
-        "ColorChanged",
-        "WS-8D2 (W6-L2): the colour well's handler (WAVE6.md §2.5, wire 16)",
-    ),
-    (
-        "SortRequested",
-        "WS-8D2 (W6-L2): the Table's handlers (WAVE6.md §2.5, wire 16)",
-    ),
-    (
-        "ColumnsChanged",
-        "WS-8D2 (W6-L2): the Table's handlers (WAVE6.md §2.5, wire 16)",
-    ),
+    ("Invoked", "onInvoke"),
+    ("Selected", "onSelect"),
+    ("Activated", "onActivate"),
+    ("Dismissed", "onDismiss"),
+    ("SplitChanged", "onSplitChange"),
+    ("Navigated", "onNavigate"),
+    ("TitleChanged", "onTitleChange"),
+    ("Message", "onMessage"),
+    ("LoadFailed", "onLoadFailed"),
+    ("DateChanged", "onChange of ui.DatePicker"),
+    ("ColorChanged", "onChange of ui.ColorPicker"),
+    ("SortRequested", "onSort of ui.Table"),
+    ("ColumnsChanged", "onColumnsChange of ui.Table"),
+    ("CellInput", "onInput of ui.CellGrid"),
+    ("CellsResized", "onResize of ui.CellGrid"),
+    ("CellsCleared", "onClear of ui.CellGrid"),
     (
         "CellsWanted",
-        "WS-8D2 (W6-L2): hosted table cells (WAVE6.md §2.5, wire 16)",
+        "no handler: ui.List and ui.Table build the view of a cell",
     ),
     (
         "CellsReleased",
-        "WS-8D2 (W6-L2): hosted table cells (WAVE6.md §2.5, wire 16)",
+        "no handler: ui.List and ui.Table drop the view of a cell",
     ),
     (
-        "CellInput",
-        "WS-8D2 (W6-L2): the CellGrid's handlers (WAVE6.md §2.5, wire 16)",
+        "RowMenuShown",
+        "no handler: the keys a row menu's handlers get",
     ),
-    (
-        "CellsResized",
-        "WS-8D2 (W6-L2): the CellGrid's handlers (WAVE6.md §2.5, wire 16)",
-    ),
-    (
-        "CellsCleared",
-        "WS-8D2 (W6-L2): the CellGrid's handlers (wire 20)",
-    ),
-    (
-        "AccessibilityAdjusted",
-        "WS-8D2 (W6-L2): adjustable surfaces (wire 20)",
-    ),
-    ("RowMenuShown", "WS-8D2 (W6-L2): menus of rows (wire 20)"),
-];
-
-/// The JavaScript names each wave 6 exemption would get, by what it is:
-/// the builder of a node kind, a view's prop method, or a view's event
-/// handler (with the names a handler is likely to take). The exemptions
-/// above expire by these, not by the package's `__coverage` table: the
-/// test below fails as soon as the package exports, implements or
-/// declares one, whether or not `__coverage` lists it.
-const WAVE6_PENDING: &[(&str, &str, &[&str])] = &[
-    ("kind", "Shape", &["Shape"]),
-    ("kind", "CellGrid", &["CellGrid"]),
-    ("prop", "TableModel", &["tableModel"]),
-    ("prop", "TableLook", &["tableLook"]),
-    ("prop", "TableActivates", &["tableActivates"]),
-    ("prop", "DateValue", &["dateValue"]),
-    ("prop", "DateLimits", &["dateLimits"]),
-    ("prop", "DateParts", &["dateParts"]),
-    ("prop", "DateStyle", &["dateStyle"]),
-    ("prop", "WellColor", &["wellColor"]),
-    ("prop", "WellAlpha", &["wellAlpha"]),
-    ("prop", "WellUpdate", &["wellUpdate"]),
-    ("prop", "Gradient", &["gradient"]),
-    ("prop", "AccessibilityRange", &["accessibilityRange"]),
-    ("prop", "CellMetrics", &["cellMetrics"]),
-    ("prop", "CellInput", &["cellInput"]),
-    ("prop", "OptionAsMeta", &["optionAsMeta"]),
-    ("event", "Pointer", &["onPointer"]),
-    ("event", "DateChanged", &["onDateChange", "onDateChanged"]),
-    (
-        "event",
-        "ColorChanged",
-        &["onColorChange", "onColorChanged"],
-    ),
-    ("event", "SortRequested", &["onSort", "onSortRequested"]),
-    (
-        "event",
-        "ColumnsChanged",
-        &["onColumnsChange", "onColumnsChanged"],
-    ),
-    ("event", "CellsWanted", &["onCellsWanted"]),
-    ("event", "CellsReleased", &["onCellsReleased"]),
-    ("event", "CellInput", &["onCellInput"]),
-    (
-        "event",
-        "CellsResized",
-        &["onCellsResize", "onCellsResized"],
-    ),
-    ("event", "CellsCleared", &["onCellsClear", "onCellsCleared"]),
-    ("event", "AccessibilityAdjusted", &["onAdjust"]),
-    ("event", "RowMenuShown", &["onRowMenu"]),
 ];
 
 /// The core's schema without the exempt node kinds and events: what the
@@ -320,17 +163,6 @@ fn exempt_vocabulary_js() -> String {
 /// The exempt prop names, as a JS array literal.
 fn exempt_js() -> String {
     serde_json::to_string(&EXEMPT_PROPS.iter().map(|(p, _)| *p).collect::<Vec<_>>()).expect("names")
-}
-
-/// The unmountable prop names, as a JS array literal.
-fn unmountable_js() -> String {
-    serde_json::to_string(
-        &UNMOUNTABLE_PROPS
-            .iter()
-            .map(|(p, _)| *p)
-            .collect::<Vec<_>>(),
-    )
-    .expect("names")
 }
 
 fn names(schema: &Value, key: &str) -> Vec<String> {
@@ -451,104 +283,27 @@ fn every_exempt_prop_is_in_the_schema_with_a_reason() {
         assert!(props.iter().any(|p| p == prop), "stale exemption {prop}");
         assert!(!reason.is_empty(), "{prop} needs a reason");
     }
-    for (prop, reason) in UNMOUNTABLE_PROPS {
-        assert!(
-            props.iter().any(|p| p == prop),
-            "stale unmountable entry {prop}"
-        );
-        assert!(reason.starts_with("WS-"), "{prop} needs an owner");
-    }
     let schema = aluminium_capi::schema::schema();
     for (key, exempt) in [("nodeKinds", EXEMPT_KINDS), ("nodeEvents", EXEMPT_EVENTS)] {
         let present = names(&schema, key);
         for (name, reason) in exempt {
             assert!(present.iter().any(|p| p == name), "stale exemption {name}");
-            assert!(
-                reason.starts_with("WS-") || reason.starts_with("ui"),
-                "{name} needs an owner"
-            );
+            assert!(!reason.is_empty(), "{name} needs a reason");
         }
     }
 }
 
-/// Every wave 6 exemption has its JavaScript names above, and none of them
-/// exists in the package yet: not exported, not a view method, not a
-/// component of `ui` or a prop or handler of one, not declared in
-/// `index.d.ts` or `ui.d.ts`. When W6-L2 adds one, this fails and names the
-/// exemption to drop, with or without a `__coverage` entry.
+/// No exemption is work left to do: each says where the package has it, or
+/// why an app has no use for it. One that waits for a phase has its name
+/// (`W6-L2`, `WS-8`) at the start.
 #[test]
-fn a_wave6_exemption_expires_when_the_package_gains_its_name() {
-    let wave6 = |reason: &str| reason.starts_with("WS-8D2 (W6-L2)");
-    for (what, table) in [
-        ("kind", EXEMPT_KINDS),
-        ("prop", EXEMPT_PROPS),
-        ("event", EXEMPT_EVENTS),
-    ] {
-        for (name, reason) in table.iter().filter(|(_, r)| wave6(r)) {
-            assert!(
-                WAVE6_PENDING.iter().any(|(w, n, _)| *w == what && n == name),
-                "{what} {name}: a wave 6 exemption needs its JavaScript names in WAVE6_PENDING ({reason})"
-            );
-        }
+fn no_exemption_waits_for_a_phase() {
+    for (name, reason) in EXEMPT_PROPS.iter().chain(EXEMPT_KINDS).chain(EXEMPT_EVENTS) {
+        assert!(
+            !reason.starts_with("WS-") && !reason.contains("W6-"),
+            "{name} is still to be done: {reason}"
+        );
     }
-    let candidates: Vec<&str> = WAVE6_PENDING
-        .iter()
-        .flat_map(|(_, _, names)| names.iter().copied())
-        .collect();
-    let dir = scratch_dir("pending");
-    let path = dir.join("pending.ts");
-    let source = format!(
-        r#"
-import * as alu from 'aluminium';
-import {{ Text, run }} from 'aluminium';
-const names: string[] = {names};
-const proto: any = (alu as any).__coverage.viewPrototype;
-const ui = (alu as any).ui;
-const props = new Set((alu as any).__coverage.componentNames());
-const present = names.filter(n =>
-  (alu as any)[n] !== undefined || proto[n] !== undefined || ui[n] !== undefined || props.has(n));
-run({{ title: 'pending' }}, () => Text(JSON.stringify(present)));
-"#,
-        names = serde_json::to_string(&candidates).expect("names")
-    );
-    std::fs::write(&path, source).expect("write pending.ts");
-    let script = aluminium_js::load_app(&path).expect("load pending.ts");
-    let aluminium_js::ScriptApp { app, errors, .. } = script;
-    let ui = app.headless();
-    assert!(errors.is_empty(), "{:?}", errors.messages());
-    let text = ui
-        .texts()
-        .into_iter()
-        .find(|t| t.starts_with('['))
-        .expect("the report");
-    let present: Vec<String> = serde_json::from_str(&text).expect("report JSON");
-    // The components' declarations too: a prop or handler there is a member.
-    let dts = package_file("index.d.ts") + &package_file("ui.d.ts");
-    let declared = |js: &str| {
-        dts.contains(&format!("  {js}?: "))
-            || dts.contains(&format!("  {js}: "))
-            || dts.contains(&format!("export function {js}("))
-            || dts.contains(&format!("export function {js}<"))
-            || dts.lines().any(|line| {
-                let line = line.trim_start();
-                line.starts_with(&format!("{js}(")) || line.starts_with(&format!("{js}<"))
-            })
-    };
-    let mut gained = Vec::new();
-    for (what, name, names) in WAVE6_PENDING {
-        for js in *names {
-            if present.iter().any(|p| p == js) {
-                gained.push(format!(
-                    "{what} {name}: the package has {js}; drop the exemption"
-                ));
-            } else if declared(js) {
-                gained.push(format!(
-                    "{what} {name}: index.d.ts declares {js}; drop the exemption"
-                ));
-            }
-        }
-    }
-    assert!(gained.is_empty(), "{}", gained.join("\n"));
 }
 
 #[test]
@@ -609,13 +364,12 @@ const A: any = alu;
 const coverage: any = A.__coverage;
 const schema: any = SCHEMA;
 const exempt: string[] = EXEMPT;
-const unmountable: string[] = UNMOUNTABLE;
 
 // Builder arguments by builder name (none when absent).
 const ARGS: Record<string, unknown[]> = {
   Text: ['a'], Button: ['b'], Checkbox: ['c'], Slider: [0, 10], Image: ['a.png'],
   Select: [['a', 'b']], RadioGroup: [['a', 'b']], NumberInput: [0, 10],
-  Scroll: [alu.Column()],
+  Scroll: [alu.Column()], Shape: [{ viewBox: [8, 8], d: 'M 0 0 L 8 8' }],
 };
 // Prop samples: [builder, method arguments]. The method is the coverage
 // table's, so a wrong table entry fails as surely as a no-op method.
@@ -668,9 +422,11 @@ const PROPS: Record<string, [string, unknown[]]> = {
   Shadow: ['Surface', [{ color: '#000000', y: 2, blur: 4 }]],
   Opacity: ['Surface', [0.5]],
   CornerRadii: ['Surface', [{ topLeft: 4 }]],
-  Path: ['Surface', [{ view_box: { width: 1, height: 1 }, commands: [{ MoveTo: { x: 0, y: 0 } }], fill_rule: 'NonZero' }]],
-  Fill: ['Surface', ['#ff0000']],
-  Stroke: ['Surface', [{ color: '#000000', width: 1 }]],
+  Path: ['Shape', [{ viewBox: [4, 4], d: 'M 0 0 H 4 V 4 Q 2 2 0 4 C 1 1 2 2 0 0 Z', fillRule: 'evenOdd' }]],
+  Fill: ['Shape', ['#ff0000']],
+  Stroke: ['Shape', [{ color: '#000000', width: 1 }]],
+  Gradient: ['Shape', [{ from: [0, 0], to: [1, 0], stops: [[0, '#000000'], [1, '#ffffff']] }]],
+  AccessibilityRange: ['Surface', [{ value: 1, min: 0, max: 2, step: 1, text: 'one' }]],
   FontWeight: ['Text', [600]],
   LineHeight: ['Text', [1.5]],
   AccessibilitySelected: ['Button', [true]],
@@ -683,7 +439,8 @@ const PROPS: Record<string, [string, unknown[]]> = {
 const EVENTS: Record<string, string> = {
   Clicked: 'Button', TextChanged: 'TextInput', Submitted: 'TextInput', Toggled: 'Checkbox',
   ValueChanged: 'Slider', SelectionChanged: 'Select', HoverChanged: 'Surface',
-  FocusChanged: 'TextInput', KeyDown: 'Surface',
+  FocusChanged: 'TextInput', KeyDown: 'Surface', Pointer: 'Surface',
+  AccessibilityAdjusted: 'Surface',
 };
 
 const build = (name: string) => A[name](...(ARGS[name] || []));
@@ -712,9 +469,7 @@ for (const prop of schema.props) {
     base: render(() => build(sample[0])),
     with: render(() => build(sample[0])[method](...sample[1])),
   };
-  if (!unmountable.includes(prop)) {
-    mounts.push([`prop ${prop}`, () => build(sample[0])[method](...sample[1])]);
-  }
+  mounts.push([`prop ${prop}`, () => build(sample[0])[method](...sample[1])]);
 }
 for (const kind of schema.nodeKinds) {
   mounts.push([`kind ${kind}`, () => build(coverage.kinds[kind])]);
@@ -747,8 +502,7 @@ fn behaviour_report() -> Value {
         &path,
         BEHAVIOUR_SCRIPT
             .replace("SCHEMA", &schema.to_string())
-            .replace("EXEMPT", &exempt_js())
-            .replace("UNMOUNTABLE", &unmountable_js()),
+            .replace("EXEMPT", &exempt_js()),
     )
     .expect("write behaviour.ts");
     let script = aluminium_js::load_app(&path).expect("load behaviour.ts");
@@ -862,6 +616,8 @@ fn each_handler_listens_for_its_own_event() {
             "HoverChanged" => EventMask::HOVER,
             "FocusChanged" => EventMask::FOCUS,
             "KeyDown" => EventMask::KEY_DOWN,
+            "Pointer" => EventMask::POINTER,
+            "AccessibilityAdjusted" => EventMask::VALUE,
             other => panic!("node event {other} has no mask here; add it"),
         };
         let Some(rendered) = report["events"].get(&event) else {

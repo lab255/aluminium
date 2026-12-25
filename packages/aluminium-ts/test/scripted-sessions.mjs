@@ -2,7 +2,8 @@
 // plays on every host: here for the worker-model ones, and in
 // crates/aluminium-js/tests/sessions.rs for QuickJS. A step is a driver
 // command (crates/aluminium-capi/src/driver.rs), `refused` when the user
-// could not do it, or a check of what they would see.
+// could not do it, or a check of what they would see. A command with `is`
+// checks its result: of an object, the fields that `is` names.
 
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -13,12 +14,27 @@ const sessions = fileURLToPath(new URL('./sessions/', import.meta.url));
 
 const texts = (session) => session.command({ cmd: 'dump' }).widgets.map((w) => w.text);
 
+/** `value`, cut down to the fields `is` names. */
+function named(value, is) {
+  if (Array.isArray(value) && Array.isArray(is)) return value.map((v, i) => (i < is.length ? named(v, is[i]) : v));
+  if (value && is && typeof value === 'object' && typeof is === 'object' && !Array.isArray(value)) {
+    return Object.fromEntries(Object.keys(is).map((name) => [name, named(value[name], is[name])]));
+  }
+  return value;
+}
+
 async function step(session, s) {
   switch (s.check) {
-    case undefined:
-      if (s.refused) await assert.rejects(session.act(s), undefined, `${JSON.stringify(s)} was not refused`);
-      else await session.act(s);
+    case undefined: {
+      if (s.refused) {
+        await assert.rejects(session.act(s), undefined, `${JSON.stringify(s)} was not refused`);
+        return;
+      }
+      // `queued`: the next command comes before the app has heard of it.
+      const result = s.queued ? session.command(s) : await session.act(s);
+      if (s.is !== undefined) assert.deepEqual(named(result, s.is), s.is, `${s.cmd}: ${JSON.stringify(result)}`);
       return;
+    }
     case 'alerts': {
       const alerts = session.command({ cmd: 'alerts' }).map(({ message, ...a }) => a);
       assert.deepEqual(alerts, s.is);
@@ -54,8 +70,10 @@ export async function playSession(open, name) {
 
 /** The scripted sessions of a host, and the alert an app quits under. */
 export async function runScriptedSessions(open, host) {
-  await playSession(open, 'alerts');
-  console.log(`ok   ${host} alerts`);
+  for (const name of ['alerts', 'commands', 'rows', 'lists', 'cells', 'inputs']) {
+    await playSession(open, name);
+    console.log(`ok   ${host} ${name}`);
+  }
 
   const session = await open(join(sessions, 'alert-quit.ts'));
   await session.act({ cmd: 'click', label: 'Ask' });
