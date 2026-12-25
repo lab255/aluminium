@@ -187,6 +187,7 @@ pub(super) fn build(p: &Rc<Picker>, popup: bool) -> View {
         popup,
     });
     follow_cursor(&month);
+    follow_rebuild(&month);
 
     let side = {
         let q = p.clone();
@@ -303,7 +304,9 @@ fn follow_cursor(month: &Rc<Month>) {
         let start = m.start.get();
         untrack(|| {
             let first = m.first.get();
-            if shown.replace(Some(first)).is_some_and(|old| old != first) {
+            let turned = shown.replace(Some(first)).is_some_and(|old| old != first);
+            let restored = m.p.restored.take() == Some(cursor);
+            if turned && !restored {
                 crate::view::chrome::announce(m.p.locale.with(|l| l.month_and_year(first)));
             }
             let index = index_of(cursor, start);
@@ -313,6 +316,28 @@ fn follow_cursor(month: &Rc<Month>) {
                 m.focus_cursor();
             }
         });
+    });
+}
+
+/// Leave what the user is doing with the day that has the focus, and take
+/// over what the calendar left that this one is built in place of. The days
+/// ask afterwards which of them has the focus.
+fn follow_rebuild(month: &Rc<Month>) {
+    let m = month.clone();
+    on_cleanup(move || {
+        let focused = untrack(|| m.focused.try_get()).flatten();
+        if let Some(handle) = focused.and_then(|i| m.cells.get(i)) {
+            m.p.leave_draft(handle);
+        }
+    });
+    let m = month.clone();
+    crate::runtime::after_batch(move || {
+        for handle in &m.cells {
+            let draft = handle.take_carried();
+            if handle.is_focused() && !m.p.is_gone() {
+                m.p.go_on(draft);
+            }
+        }
     });
 }
 
@@ -344,6 +369,7 @@ impl Month {
             _ => Date::new(YEARS.1, 12, 31).ok(),
         };
         if let Some(to) = to {
+            self.p.note_limits();
             self.p.cursor.set(to);
         }
     }
@@ -555,12 +581,15 @@ fn day(month: &Rc<Month>, side: Memo<f32>, number: Memo<f32>, index: usize) -> S
     let (kept, ring_of) = (month.clone(), machine.focused);
     when_focus_kept(&handle, move || {
         if !kept.p.is_gone() {
-            // The keyboard's place is where the user left it.
-            kept.go(date.get_untracked());
-            ring_of.set(true);
             kept.focused.set(Some(index));
             if !kept.popup {
                 kept.p.focus_moved(Spot::Calendar, true);
+            }
+            // The rebuild kept the cell, which may be another day's by now:
+            // the keyboard's place is a day.
+            match date.get_untracked() == Some(kept.p.cursor.get_untracked()) {
+                true => ring_of.set(true),
+                false => kept.focus_cursor(),
             }
         }
     });

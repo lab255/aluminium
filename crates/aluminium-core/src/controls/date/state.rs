@@ -41,6 +41,8 @@ pub(super) struct Draft {
     format: Format,
     entry: Entry,
     unsent: Option<DateTime>,
+    /// The day the calendar's keyboard focus is on.
+    cursor: Date,
 }
 
 /// Which parts a value has, and its clock.
@@ -105,6 +107,8 @@ pub(super) struct Picker {
     known: Cell<Option<DateTime>>,
     /// The limits as the user last changed something.
     limits_then: RefCell<Limits>,
+    /// The day a rebuild went back to: its month is no news.
+    pub restored: Cell<Option<Date>>,
     leaving: RefCell<Option<IntervalHandle>>,
     /// Unmounted: its signals can no longer be read. What was queued before
     /// asks this first.
@@ -199,6 +203,7 @@ pub(super) fn build(
         written: Cell::new(None),
         known: Cell::new(known),
         limits_then: RefCell::default(),
+        restored: Cell::new(None),
         leaving: RefCell::default(),
         gone: Cell::new(false),
     });
@@ -508,7 +513,8 @@ impl Picker {
     pub fn leave_draft(self: &Rc<Self>, handle: &FocusHandle) {
         // `None` once the picker's signals are gone: a calendar's parts can
         // go after them.
-        if let Some(entry) = untrack(|| self.entry.try_get()) {
+        let now = untrack(|| self.entry.try_get().zip(self.cursor.try_get()));
+        if let Some((entry, cursor)) = now {
             handle.set_carried(Rc::new(Draft {
                 of: Rc::downgrade(self),
                 known: self.known.get(),
@@ -516,6 +522,7 @@ impl Picker {
                 format: self.format(&entry),
                 entry,
                 unsent: self.unsent.get(),
+                cursor,
             }));
         }
     }
@@ -539,12 +546,21 @@ impl Picker {
         if own || draft.known != self.known.get() || !self.is_enabled() {
             return;
         }
-        let same = draft.limits == self.limits_now()
-            && draft.format == self.entry.with_untracked(|e| self.format(e));
-        if same {
-            self.entry.set(draft.entry.clone());
-            self.unsent.set(draft.unsent);
-        }
+        let limits = self.limits_now();
+        let limited = draft.limits != limits;
+        let format = self.entry.with_untracked(|e| self.format(e));
+        batch(|| {
+            if !limited && draft.format == format {
+                self.entry.set(draft.entry.clone());
+                self.unsent.set(draft.unsent);
+            }
+            // The keyboard's day, and with it the month shown, stays unless
+            // new limits rule it out: then it is the value's.
+            if !limited || limits.allows_day(draft.cursor) {
+                self.restored.set(Some(draft.cursor));
+                self.cursor.set(draft.cursor);
+            }
+        });
     }
 
     /// The focus came to `spot` or left it.

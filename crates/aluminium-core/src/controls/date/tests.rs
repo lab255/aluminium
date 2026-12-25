@@ -2964,3 +2964,125 @@ fn an_apps_change_in_a_rebuild_drops_what_the_user_was_typing() {
         assert!(r.told.borrow().is_empty(), "{what}");
     }
 }
+
+/// The calendar in the page with the focus on `from`, moved with `keys`.
+fn browsed(from: &str, commit: DateCommit, keys: &[Key]) -> Rebuilt {
+    let value = format!("{from}T10:30:00");
+    let mut r = Rebuilt::new(&value, DatePickerStyle::Calendar, commit, false);
+    r.focus(&format!("due.{from}"));
+    for key in keys {
+        r.t.press(*key);
+    }
+    r
+}
+
+/// Each day the calendar shows, and what it looks like.
+fn days(t: &T) -> Vec<(Date, Option<Rgba>, f32, Option<Rgba>)> {
+    let first = date("2026-01-01");
+    let days = (0..500).filter_map(|n| first.add_days(n));
+    days.filter(|day| t.has(&format!("due.{day}")))
+        .map(|day| {
+            let w = t.ui.widget(t.id(&format!("due.{day}")));
+            (day, w.border_color, w.border_width, w.background)
+        })
+        .collect()
+}
+
+/// The keyboard's place in a calendar is a day, and not the cell that day
+/// was in: a rebuild goes back to it, in its month, and commits nothing.
+#[test]
+fn a_rebuilt_calendar_goes_back_to_the_day_the_keyboard_was_on() {
+    use Key::{ArrowLeft, ArrowRight, PageDown};
+    for (from, keys, on) in [
+        ("2026-12-15", &[ArrowLeft][..], "2026-12-14"),
+        ("2026-11-15", &[PageDown], "2026-12-15"),
+        ("2026-12-31", &[ArrowRight; 20], "2027-01-20"),
+        ("2026-12-15", &[PageDown, PageDown], "2027-02-15"),
+    ] {
+        let mut r = browsed(from, DateCommit::OnChange, keys);
+        let cell = format!("due.{on}");
+        assert_eq!(r.t.focused(), cell);
+        let (shown, said) = (days(&r.t), r.t.announced());
+        for _ in 0..2 {
+            r.rebuild();
+            assert_eq!(r.t.focused(), cell);
+            assert_eq!(days(&r.t), shown, "{on}: its month, and one ring");
+            assert_eq!(r.t.announced(), said, "{on}: no news");
+            assert!(r.told.borrow().is_empty(), "{on}");
+        }
+        r.t.press(Key::Space);
+        let then = at(&format!("{on}T10:30:00"));
+        assert_eq!(*r.told.borrow(), [then], "{on}: once");
+        assert_eq!(r.value.get(), then);
+    }
+}
+
+/// From another part of the picker the month shown stays as well.
+#[test]
+fn a_rebuild_keeps_the_month_shown_from_the_other_parts() {
+    for part in ["next", "hour"] {
+        let mut r = browsed("2026-12-31", DateCommit::OnChange, &[]);
+        r.t.click("due.next");
+        r.focus(&format!("due.{part}"));
+        let shown = days(&r.t);
+        r.rebuild();
+        assert_eq!(r.t.focused(), format!("due.{part}"));
+        assert_eq!(days(&r.t), shown, "{part}");
+        assert!(r.told.borrow().is_empty(), "{part}");
+    }
+}
+
+/// Where that day cannot be chosen any more, or the app has another value,
+/// the keyboard goes to the chosen day.
+#[test]
+fn a_rebuilt_calendar_without_that_day_goes_to_the_chosen_one() {
+    for (what, on) in [
+        ("limits", "2026-12-31"),
+        ("value", "2026-11-05"),
+        ("wider limits", "2027-01-20"),
+    ] {
+        let mut r = browsed("2026-12-31", DateCommit::OnChange, &[Key::ArrowRight; 20]);
+        crate::reactive::batch(|| {
+            match what {
+                "limits" => r.max.set(at("2026-12-31T23:00:00")),
+                "value" => r.value.set(at("2026-11-05T10:30:00")),
+                _ => r.max.set(at("2027-12-31T23:00:00")),
+            }
+            r.n.update(|n| *n += 1);
+        });
+        r.t.settle();
+        let now = r.value.get();
+        assert_eq!(r.t.focused(), format!("due.{on}"), "{what}");
+        assert!(r.told.borrow().is_empty(), "{what}");
+        r.focus("after");
+        assert_eq!(r.value.get(), now, "{what}: nothing is committed");
+        assert!(r.told.borrow().is_empty(), "{what}");
+    }
+}
+
+/// A day chosen and not written yet is written once, as the user leaves.
+#[test]
+fn a_rebuild_keeps_the_day_chosen_in_the_calendar() {
+    let mut r = browsed("2026-12-31", DateCommit::OnEnd, &[Key::ArrowRight; 20]);
+    r.t.press(Key::Space);
+    let shown = days(&r.t);
+    r.rebuild();
+    assert_eq!(days(&r.t), shown);
+    assert!(r.told.borrow().is_empty());
+    r.focus("after");
+    assert_eq!(*r.told.borrow(), [at("2027-01-20T10:30:00")]);
+}
+
+/// A day the user went to under the limits there are stays, though it cannot
+/// be chosen: only new limits take it away.
+#[test]
+fn a_rebuild_keeps_the_keyboard_on_a_day_that_cannot_be_chosen() {
+    let mut r = browsed("2026-12-31", DateCommit::OnChange, &[]);
+    r.max.set(at("2026-12-31T23:00:00"));
+    r.t.settle();
+    r.t.press(Key::ArrowRight);
+    r.rebuild();
+    assert_eq!(r.t.focused(), "due.2027-01-01");
+    r.t.press(Key::Space);
+    assert!(r.told.borrow().is_empty());
+}
