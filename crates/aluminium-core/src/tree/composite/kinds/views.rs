@@ -285,10 +285,14 @@ pub(crate) static SURFACE: CompositeSpec = CompositeSpec::new("Surface", "view::
     if let Some(role) = role {
         surface = surface.role(role);
     }
-    // A button for a client that listens, as `Surface::on_click` makes one;
+    // A button for a client that listened as it was mounted, as
+    // `Surface::on_click` makes one;
     // disabled, it is one that cannot be pressed. A disabled section around
     // it disables it too.
-    let button = c.listens(EventMask::INVOKED);
+    let button = c.mounted_listening(
+        EventMask::INVOKED,
+        "listen before the surface is shown, and switch it off with `enabled`",
+    );
     let own = c.bound::<bool>("enabled");
     let enabled = gated(Rc::new(move || own.get()));
     let Hovered(hovered) = c.keep(|| Hovered(signal(false)));
@@ -328,8 +332,6 @@ pub(crate) static SURFACE: CompositeSpec = CompositeSpec::new("Surface", "view::
         let focusable = enabled.clone();
         el.push_dynamic(Prop::Focusable, move || focusable());
         el.push_dynamic(Prop::Enabled, move || enabled());
-    } else {
-        hovered.set(false);
     }
     if let Some(menu) = c.client_menu() {
         surface = surface.context_menu(move || menu());
@@ -343,22 +345,20 @@ pub(crate) static SURFACE: CompositeSpec = CompositeSpec::new("Surface", "view::
     if let Some(radius) = c.length("cornerRadius") {
         surface = surface.corner_radius(radius);
     }
-    match c.opt_text("a11yLabel") {
-        Some(label) => surface = surface.a11y_label(label),
-        None if button => surface = surface.a11y_label(c.content_name()),
-        None => {}
+    if let Some(label) = c.opt_text("a11yLabel") {
+        surface = surface.a11y_label(label);
     }
     c.control(surface).into()
 })
 .doc(
     "A surface in a role: the platform's own background, border and radius for \
      it, or the theme's. The colours and lengths override the role's look; with \
-     no role they are all there is. With a listener for `Invoked` it is a button: \
-     a click, Space, or Return where the platform's buttons take it, presses it.",
+     no role they are all there is. With a listener for `Invoked` when it is first \
+     shown it is a button, and stays one: a click, Space, or Return where the \
+     platform's buttons take it, presses it. `enabled` switches it off.",
 )
 .client_props(WIDGET_PROPS)
 .takes_context_menu()
-.follows_listeners(EventMask::INVOKED)
 .events(&["Invoked"])
 .props(&[
     PropSpec::choice(
@@ -407,7 +407,7 @@ pub(crate) static SURFACE: CompositeSpec = CompositeSpec::new("Surface", "view::
     ),
     PropSpec::opt_text(
         "a11yLabel",
-        "The accessible name. Unset, a button is named by the `Text`s in it.",
+        "The accessible name. Unset, the platform names a button from its visible text.",
     ),
 ])
 .slots(&[SlotSpec::new("children", "The surface's content.")]);

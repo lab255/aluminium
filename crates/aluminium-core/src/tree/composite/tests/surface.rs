@@ -1,5 +1,5 @@
 //! The `Surface` kind as a button and with a menu: against the Rust
-//! builder, and as the client's listener comes and goes.
+//! builder, and that a listener which comes or goes later changes nothing.
 
 use super::*;
 use crate::protocol::{AccessibilityRole, Key, Modifiers, WidgetId};
@@ -108,7 +108,6 @@ fn a_surface_with_a_listener_is_the_rust_builders_button() {
                         .align(Align::Center)
                         .justify(Justify::Center)
                         .padding(Space::Md)
-                        .a11y_label("Open")
                         .on_hover(|_| {})
                         .on_click(|| {})
                         .child(Text::new("Open")),
@@ -160,46 +159,6 @@ fn a_click_space_and_return_press_it_as_they_press_a_rust_surface() {
     assert_eq!(invoked(&ui), clicks.get(), "Return");
 }
 
-/// The surface keeps its widget, what is in it and the text typed there
-/// while the client starts and stops listening, with the focus on it.
-#[test]
-fn a_listener_that_comes_and_goes_keeps_the_widget() {
-    let mut ui = client(&card(false));
-    let surface = ui.only(WidgetKind::Surface);
-    let entry = ui.only(WidgetKind::TextInput);
-    ui.type_text(entry, "typed");
-    let plain = tree(&ui);
-    let state = |ui: &HeadlessUi| {
-        let w = ui.widget(surface);
-        (w.clickable, w.focusable, w.role())
-    };
-    let group = (false, false, AccessibilityRole::Group);
-    assert_eq!(state(&ui), group);
-    assert!(ui.widget(surface).a11y_label.is_none());
-
-    for round in 0..2 {
-        apply(&mut ui, listen(1, EventMask::INVOKED));
-        assert_eq!(ui.only(WidgetKind::Surface), surface, "round {round}");
-        assert_eq!(ui.only(WidgetKind::TextInput), entry, "round {round}");
-        assert_eq!(state(&ui), (true, true, AccessibilityRole::Button));
-        assert_eq!(ui.widget(surface).a11y_label.as_deref(), Some("Report"));
-        ui.focus(surface);
-        ui.hover(surface, true);
-        ui.press_key(W, Key::Space, Modifiers::NONE);
-        assert_eq!(invoked(&ui), 1, "round {round}");
-
-        // Gone while it has the focus and the pointer.
-        apply(&mut ui, listen(1, EventMask::NONE));
-        assert_eq!(ui.only(WidgetKind::Surface), surface, "round {round}");
-        assert_eq!(state(&ui), group, "round {round}");
-        assert_eq!(tree(&ui), plain, "round {round}: no hover, no name");
-        ui.press_key(W, Key::Space, Modifiers::NONE);
-        ui.click_id(surface);
-        assert_eq!(invoked(&ui), 0, "round {round}");
-        assert_eq!(ui.widget(entry).text, "typed");
-    }
-}
-
 #[test]
 fn a_disabled_one_is_a_button_that_cannot_be_pressed() {
     let mut ui = client(&card(true));
@@ -236,39 +195,6 @@ fn a_disabled_one_is_a_button_that_cannot_be_pressed() {
     assert_eq!(tree(&ui), rest);
     ui.click_id(surface);
     assert_eq!(invoked(&ui), 1);
-}
-
-/// The name follows the texts in it, however deep; an `a11yLabel` wins.
-#[test]
-fn a_button_is_named_by_the_texts_in_it() {
-    let mut ops = card(true);
-    ops.extend([
-        create(4, "HStack"),
-        create(5, "Text"),
-        prop(5, "text", text("12 pages")),
-        create(6, "Text"),
-        prop(6, "text", text("·")),
-        Op::SetProp {
-            id: NodeId(6),
-            prop: Prop::AccessibilityHidden(true),
-        },
-        slot(4, "children", 5),
-        slot(4, "children", 6),
-        slot(1, "children", 4),
-    ]);
-    let mut ui = client(&ops);
-    let surface = ui.only(WidgetKind::Surface);
-    let name = |ui: &HeadlessUi| ui.widget(surface).a11y_label.clone();
-    assert_eq!(name(&ui).as_deref(), Some("Report 12 pages"));
-    apply(&mut ui, prop(2, "text", text("Notes")));
-    assert_eq!(name(&ui).as_deref(), Some("Notes 12 pages"));
-    apply(&mut ui, prop(5, "a11yLabel", text("twelve pages")));
-    assert_eq!(name(&ui).as_deref(), Some("Notes twelve pages"));
-    apply(&mut ui, Op::RemoveNode { id: NodeId(5) });
-    assert_eq!(name(&ui).as_deref(), Some("Notes"));
-    apply(&mut ui, prop(1, "a11yLabel", text("Open the notes")));
-    assert_eq!(name(&ui).as_deref(), Some("Open the notes"));
-    assert_eq!(ui.only(WidgetKind::Surface), surface);
 }
 
 /// Its fills are the theme's: at rest, under the pointer, and a role's own
@@ -340,17 +266,89 @@ fn a_surface_has_a_menu_as_long_as_the_client_gives_it_one() {
     assert!(!ui.request_context_menu(surface, 1.0, 1.0));
 }
 
-/// A grid whose `mode` is `auto` takes keys from when the client listens.
+fn told_too_late() -> usize {
+    host::LATE_LISTENERS.with(|n| n.replace(0))
+}
+
+/// A listener that comes or goes once it is shown builds nothing again: a
+/// button stays one, which reports to whoever listens, and a plain surface
+/// stays plain.
 #[test]
-fn a_cell_grid_takes_keys_once_the_client_listens() {
-    let mut ui = client(&[
-        create(1, "CellGrid"),
-        create(100, "VStack"),
-        slot(100, "children", 1),
-        open(100),
-    ]);
-    let grid = ui.only(WidgetKind::CellGrid);
+fn it_is_a_button_or_not_from_when_it_is_first_shown() {
+    for button in [false, true] {
+        let mut ui = client(&card(button));
+        let surface = ui.only(WidgetKind::Surface);
+        let entry = ui.only(WidgetKind::TextInput);
+        ui.type_text(entry, "typed");
+        ui.focus(entry);
+        let _ = told_too_late();
+        let role = match button {
+            true => AccessibilityRole::Button,
+            false => AccessibilityRole::Group,
+        };
+        let shown = tree(&ui);
+        for round in 0..3 {
+            for (mask, listens) in [(EventMask::NONE, false), (EventMask::INVOKED, true)] {
+                let at = format!("button: {button}, round {round}, listens: {listens}");
+                let sent = apply_and_take(&mut ui, &[listen(1, mask)]);
+                assert!(sent.is_empty(), "{at}: {sent:?}");
+                // A build for another reason does not make it another thing.
+                apply(&mut ui, prop(1, "cornerRadius", Value::Number(4.0)));
+                apply(&mut ui, prop(1, "cornerRadius", Value::Null));
+                assert_eq!(ui.only(WidgetKind::Surface), surface, "{at}");
+                assert_eq!(ui.focused(), Some(entry), "{at}");
+                assert_eq!(tree(&ui), shown, "{at}");
+                let w = ui.widget(surface);
+                assert_eq!((w.clickable, w.focusable), (button, button), "{at}");
+                assert_eq!(w.role(), role, "{at}");
+                assert!(w.a11y_label.is_none(), "{at}: the platform names it");
+                ui.click_id(surface);
+                assert_eq!(invoked(&ui), usize::from(button && listens), "{at}");
+                let told = usize::from(!button && listens);
+                assert_eq!(told_too_late(), told, "{at}");
+            }
+        }
+    }
+}
+
+/// Until the batch that shows it is sent its listeners count, in any order:
+/// before it is in a window, and after, in the same batch.
+#[test]
+fn a_listener_counts_until_the_surface_is_shown() {
+    let on = || listen(1, EventMask::INVOKED);
+    let off = || listen(1, EventMask::NONE);
+    let put = || slot(100, "children", 1);
+    for (batches, button) in [
+        (vec![vec![on()], vec![put()]], true),
+        (vec![vec![on()], vec![off()], vec![put()]], false),
+        (vec![vec![put(), on()]], true),
+        (vec![vec![on(), put(), off()]], false),
+        (vec![vec![put()], vec![on()]], false),
+    ] {
+        let mut ui = client(&[create(100, "VStack"), open(100)]);
+        let _ = told_too_late();
+        apply(&mut ui, create(1, "Surface"));
+        let late = batches == [vec![put()], vec![on()]];
+        for ops in &batches {
+            ui.core().apply_ops(ops).unwrap();
+            ui.flush();
+        }
+        let role = match button {
+            true => AccessibilityRole::Button,
+            false => AccessibilityRole::Group,
+        };
+        let surface = ui.only(WidgetKind::Surface);
+        assert_eq!(ui.widget(surface).role(), role, "{batches:?}");
+        assert_eq!(told_too_late(), usize::from(late), "{batches:?}");
+    }
+}
+
+/// A grid whose `mode` is `auto` takes keys if the client listens when it is
+/// first shown; an `interactive` one reports them to whoever listens.
+#[test]
+fn a_cell_grid_takes_keys_or_not_from_when_it_is_first_shown() {
     let typed = |ui: &mut HeadlessUi| {
+        let grid = ui.only(WidgetKind::CellGrid);
         ui.focus(grid);
         ui.press_key(W, Key::Enter, Modifiers::NONE);
         let events = ui.core().take_app_events();
@@ -365,8 +363,32 @@ fn a_cell_grid_takes_keys_once_the_client_listens() {
         };
         events.iter().filter(input).count()
     };
-    assert_eq!(typed(&mut ui), 0);
-    apply(&mut ui, listen(1, EventMask::CELLS));
-    assert_eq!(ui.only(WidgetKind::CellGrid), grid);
-    assert_eq!(typed(&mut ui), 1);
+    for (mode, first, takes_keys) in [
+        ("auto", false, false),
+        ("auto", true, true),
+        ("interactive", false, true),
+        ("readOnly", true, false),
+    ] {
+        let mut ops = vec![create(1, "CellGrid"), prop(1, "mode", text(mode))];
+        if first {
+            ops.push(listen(1, EventMask::CELLS));
+        }
+        ops.extend([create(100, "VStack"), slot(100, "children", 1), open(100)]);
+        let mut ui = client(&ops);
+        let grid = ui.only(WidgetKind::CellGrid);
+        let _ = told_too_late();
+        for listens in [first, true, false, true] {
+            let mask = match listens {
+                true => EventMask::CELLS,
+                false => EventMask::NONE,
+            };
+            let at = format!("{mode}, first: {first}, listens: {listens}");
+            let sent = apply_and_take(&mut ui, &[listen(1, mask)]);
+            assert!(sent.is_empty(), "{at}: {sent:?}");
+            assert_eq!(ui.only(WidgetKind::CellGrid), grid);
+            assert_eq!(typed(&mut ui), usize::from(takes_keys && listens), "{at}");
+            let told = usize::from(mode == "auto" && !first && listens);
+            assert_eq!(told_too_late(), told, "{at}");
+        }
+    }
 }

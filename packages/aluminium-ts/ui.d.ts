@@ -1069,7 +1069,7 @@ export interface SurfaceProps extends CommonProps, LayoutProps {
   borderWidth?: Dynamic<LengthValue | null>;
   /** Every corner's radius (the role's when unset). */
   cornerRadius?: Dynamic<LengthValue | null>;
-  /** The accessible name. Unset, a button is named by the `Text`s in it. */
+  /** The accessible name. Unset, the platform names a button from its visible text. */
   a11yLabel?: Dynamic<string | null>;
   /** Hide the view; it keeps no space. */
   hidden?: Dynamic<boolean>;
@@ -1091,7 +1091,7 @@ export interface SurfaceProps extends CommonProps, LayoutProps {
   handle?: Handle;
 }
 
-/** A surface in a role: the platform's own background, border and radius for it, or the theme's. The colours and lengths override the role's look; with no role they are all there is. With a listener for `Invoked` it is a button: a click, Space, or Return where the platform's buttons take it, presses it. */
+/** A surface in a role: the platform's own background, border and radius for it, or the theme's. The colours and lengths override the role's look; with no role they are all there is. With a listener for `Invoked` when it is first shown it is a button, and stays one: a click, Space, or Return where the platform's buttons take it, presses it. `enabled` switches it off. */
 export function Surface(props: SurfaceProps, ...children: SlotChild[]): View;
 /** With children that change as a list: give each a `key`. */
 export function Surface(props: SurfaceProps, children: () => readonly SlotChild[]): View;

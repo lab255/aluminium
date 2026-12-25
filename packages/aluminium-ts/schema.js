@@ -5019,7 +5019,7 @@ export const schema = {
         {
           "bound": false,
           "default": "auto",
-          "doc": "Whether the grid takes keys: `auto` does when the client listens for `CellInput`.",
+          "doc": "Whether the grid takes keys: `auto` does if the client listens for `CellInput` when the grid is first shown, and `interactive` also for a client that listens later.",
           "fields": [],
           "name": "mode",
           "names": [
@@ -5375,7 +5375,7 @@ export const schema = {
         "AccessibilitySelected",
         "AccessibilityRequired"
       ],
-      "doc": "A surface in a role: the platform's own background, border and radius for it, or the theme's. The colours and lengths override the role's look; with no role they are all there is. With a listener for `Invoked` it is a button: a click, Space, or Return where the platform's buttons take it, presses it.",
+      "doc": "A surface in a role: the platform's own background, border and radius for it, or the theme's. The colours and lengths override the role's look; with no role they are all there is. With a listener for `Invoked` when it is first shown it is a button, and stays one: a click, Space, or Return where the platform's buttons take it, presses it. `enabled` switches it off.",
       "events": [
         "Invoked"
       ],
@@ -5527,7 +5527,7 @@ export const schema = {
         {
           "bound": false,
           "default": null,
-          "doc": "The accessible name. Unset, a button is named by the `Text`s in it.",
+          "doc": "The accessible name. Unset, the platform names a button from its visible text.",
           "fields": [],
           "name": "a11yLabel",
           "names": [],

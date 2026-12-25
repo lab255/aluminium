@@ -1402,3 +1402,39 @@ fn a_field_that_is_no_index_refuses_its_write() {
         }
     }
 }
+
+/// A listener on a surface beside a table leaves the table alone: an editor
+/// in one of its cells keeps its widget, its text and the focus.
+#[test]
+fn an_editor_stays_when_a_surface_beside_its_table_gets_a_listener() {
+    let mut ui = client_on(
+        true,
+        &[
+            create(1, "Table"),
+            name_column(),
+            listed(vec![view_row("Table", "a", 71)]),
+            create(2, "Surface"),
+            create(100, "VStack"),
+            slot(100, "children", 2),
+            slot(100, "children", 1),
+            open(100),
+        ],
+    );
+    let (wanted, ..) = cells(&heard(&mut ui));
+    attach(&mut ui, wanted[0].0, 40, "a");
+    let editor = ui.only(WidgetKind::TextInput);
+    ui.focus(editor);
+    ui.type_text(editor, "draft");
+    let _ = heard(&mut ui);
+    for events in [EventMask::INVOKED, EventMask::NONE, EventMask::INVOKED] {
+        let listen = Op::Listen {
+            id: NodeId(2),
+            events,
+        };
+        let sent = apply_and_take(&mut ui, &[listen]);
+        assert!(sent.is_empty(), "{sent:?}");
+        assert_eq!(cells(&heard(&mut ui)), (vec![], vec![], vec![]));
+        assert_eq!(ui.focused(), Some(editor));
+        assert_eq!(ui.widget(editor).text, "draft");
+    }
+}

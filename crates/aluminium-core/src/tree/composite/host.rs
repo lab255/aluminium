@@ -1,7 +1,7 @@
 //! The composite host inside the runtime: composite ops, expansion,
 //! adoption of slotted client nodes, op themes, and composite events.
 
-use super::build::{Composite, CompositeState};
+use super::build::{Composite, CompositeState, Listened};
 use super::{CompositeKind, ThemeTarget, Value};
 use crate::protocol::{Appearance, Size, WidgetId, WindowId};
 use crate::protocol::{ColorValue, Prop};
@@ -392,7 +392,7 @@ fn is_host_op(inner: &CoreInner, op: &Op) -> bool {
         }
         Op::Focus { id } | Op::SetText { id, .. } => composite(id),
         // A surface that takes clicks or keys draws its own state, and a
-        // kind may build something else for a listener.
+        // composite may be something else for a listener.
         Op::Listen { id, .. } => composite(id) || may_redim(inner, *id),
         Op::SetProp { id, .. } => {
             composite(id)
@@ -592,20 +592,30 @@ pub(crate) fn apply_op(rc: &Rc<RefCell<CoreInner>>, op: Op) -> Result<(), OpErro
             Ok(())
         }
         Op::Listen { id, events } => {
-            let follows = {
-                let inner = rc.borrow();
-                let state = inner.composite.composites.get(&id);
-                state.map_or(EventMask::NONE, |s| s.spec.listeners)
+            let mut inner = rc.borrow_mut();
+            inner.tree.apply_client_op(Op::Listen { id, events })?;
+            redim(&mut inner, id);
+            let batch = inner.presentation.chrome.batches;
+            let Some(state) = inner.composite.composites.get(&id) else {
+                return Ok(());
             };
-            let weak = Rc::downgrade(rc);
-            let before = listens(&weak, id, follows);
-            {
-                let mut inner = rc.borrow_mut();
-                inner.tree.apply_client_op(Op::Listen { id, events })?;
-                redim(&mut inner, id);
-            }
-            if listens(&weak, id, follows) != before {
-                bump(rc, id);
+            match state.listened(events, batch) {
+                Listened::Same => {}
+                Listened::Rebuild => {
+                    drop(inner);
+                    bump(rc, id);
+                }
+                Listened::TooLate(instead) => {
+                    #[cfg(test)]
+                    LATE_LISTENERS.with(|n| n.set(n.get() + 1));
+                    if cfg!(debug_assertions) {
+                        eprintln!(
+                            "aluminium: node {} ({}) got its listener after it was shown, \
+                             which does nothing: {instead}",
+                            id.0, state.spec.name
+                        );
+                    }
+                }
             }
             Ok(())
         }
@@ -1367,9 +1377,13 @@ impl CoreInner {
             return Vec::new();
         };
         missing
-            .filter_map(|p| match super::kind_sets(state.spec, p) {
-                true => crate::runtime::tree::store::prop_default(p),
-                false => super::build::without_listener(state.spec, p),
+            .filter_map(|p| match p {
+                // The client took its menu away.
+                Prop::ContextMenu(_) if state.spec.context_menu => Some(Prop::ContextMenu(false)),
+                _ if super::kind_sets(state.spec, p) => {
+                    crate::runtime::tree::store::prop_default(p)
+                }
+                _ => None,
             })
             .collect()
     }
@@ -1922,6 +1936,12 @@ fn mask_of(kind: &NodeEventKind) -> EventMask {
         // The client asked for it by giving the node a menu.
         NodeEventKind::RowMenuShown(_) => EventMask::NONE,
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How often a client was told that its listener came too late.
+    pub(crate) static LATE_LISTENERS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Whether the client listens to `id` for anything in `mask`.

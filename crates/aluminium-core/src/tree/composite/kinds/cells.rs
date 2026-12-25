@@ -89,8 +89,17 @@ pub(crate) static CELL_GRID: CompositeSpec =
         let handle = c.keep(CellGridHandle::new);
         register_cell_grid(c.id(), Rc::new(OpsGrid(handle.clone())));
         let mut grid = CellGrid::new(&handle);
+        let mode = c.choice("mode");
         // Without a listener the grid is read-only, unless `mode` says.
-        if c.listens(crate::runtime::tree::EventMask::CELLS) {
+        let takes_keys = match mode.as_str() {
+            "interactive" => true,
+            "readOnly" => false,
+            _ => c.mounted_listening(
+                crate::runtime::tree::EventMask::CELLS,
+                "listen before the grid is shown, or set `mode` to `interactive`",
+            ),
+        };
+        if takes_keys {
             grid = grid.on_input(c.emitter_with(NodeEventKind::CellInput));
         }
         let mut grid = grid
@@ -111,7 +120,7 @@ pub(crate) static CELL_GRID: CompositeSpec =
         if let Some(label) = c.opt_text("label") {
             grid = grid.label(label);
         }
-        grid = match c.choice("mode").as_str() {
+        grid = match mode.as_str() {
             "interactive" => grid.mode(GridMode::Interactive),
             "readOnly" => grid.mode(GridMode::ReadOnly),
             _ => grid,
@@ -190,8 +199,9 @@ pub(crate) static CELL_GRID: CompositeSpec =
             "mode",
             &["auto", "interactive", "readOnly"],
             "auto",
-            "Whether the grid takes keys: `auto` does when the client listens for \
-             `CellInput`.",
+            "Whether the grid takes keys: `auto` does if the client listens for \
+             `CellInput` when the grid is first shown, and `interactive` also for \
+             a client that listens later.",
         ),
         PropSpec::number(
             "columns",
@@ -278,8 +288,7 @@ pub(crate) static CELL_GRID: CompositeSpec =
         PropSpec::flag("announce", true, "Read new output to screen readers."),
     ])
     .events(&["CellInput", "CellsResized", "CellsCleared"])
-    .takes_context_menu()
-    .follows_listeners(crate::runtime::tree::EventMask::CELLS);
+    .takes_context_menu();
 
 /// Give a new `NodeKind::CellGrid` node its handle and register its
 /// writer, before it first renders.

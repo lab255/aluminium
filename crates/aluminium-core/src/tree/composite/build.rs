@@ -464,48 +464,6 @@ impl Composite {
         self.slot(name).into_iter().next()
     }
 
-    /// What the `Text`s in its slots say, in order: the name of a button that
-    /// has no other. Their `a11yLabel` counts instead of the text, and those
-    /// hidden or hidden from assistive technology do not. Tracked where it
-    /// is called.
-    pub(crate) fn content_name(&self) -> impl Fn() -> String + 'static {
-        fn texts(inner: &CoreInner, state: &CompositeState, out: &mut Vec<Rc<CompositeState>>) {
-            for id in state.slot_children() {
-                let Some(child) = inner.composite.composites.get(&id) else {
-                    continue;
-                };
-                match child.spec.name {
-                    "Text" => out.push(child.clone()),
-                    _ => texts(inner, child, out),
-                }
-            }
-        }
-        let mut found = Vec::new();
-        if let Some(rc) = self.core.upgrade() {
-            texts(&rc.borrow(), &self.state, &mut found);
-        }
-        move || {
-            let said = found.iter().filter_map(|state| {
-                state.version.get();
-                let silent =
-                    |p: &Prop| matches!(p, Prop::Hidden(true) | Prop::AccessibilityHidden(true));
-                if state.client_props.borrow().iter().any(silent) {
-                    return None;
-                }
-                let own = |name: &str| match state.bound.get(name) {
-                    Some(signal) => signal.get(),
-                    None => state.value(name),
-                };
-                match (own("a11yLabel"), own("text")) {
-                    (Value::Text(name), _) if !name.is_empty() => Some(name),
-                    (_, Value::Text(text)) if !text.is_empty() => Some(text),
-                    _ => None,
-                }
-            });
-            said.collect::<Vec<_>>().join(" ")
-        }
-    }
-
     /// Mark `builder`'s element as this composite's control: the widget the
     /// client's own props go to (`Op::SetProp` on the node), and which goes
     /// back to the default of a prop the kind stops setting. Every kind with
@@ -545,6 +503,72 @@ impl Composite {
     pub fn listens(&self, mask: crate::runtime::tree::EventMask) -> bool {
         super::host::listens(&self.core, self.state.id, mask)
     }
+
+    /// Whether the client listened for any of `mask` when the node was first
+    /// shown, for a kind that is something else for a listener (a button, a
+    /// grid that takes keys). It stays what it is from then on, as a native
+    /// role does; `instead` tells a client that listens later what to do.
+    pub(crate) fn mounted_listening(
+        &self,
+        mask: crate::runtime::tree::EventMask,
+        instead: &'static str,
+    ) -> bool {
+        let mounted = self.keep(|| MountedListening {
+            mask,
+            listening: Rc::new(self.listens(mask).into()),
+            batch: self
+                .core
+                .upgrade()
+                .map(|rc| rc.borrow().presentation.chrome.batches),
+            instead,
+        });
+        mounted.listening.get()
+    }
+}
+
+/// What [`Composite::mounted_listening`] found, kept with the node.
+#[derive(Clone)]
+struct MountedListening {
+    mask: crate::runtime::tree::EventMask,
+    listening: Rc<std::cell::Cell<bool>>,
+    /// The batch it was mounted in: until that is sent nothing is shown, and
+    /// the order of the ops in it does not matter.
+    batch: Option<u64>,
+    instead: &'static str,
+}
+
+/// What a change of a composite's listeners means for it.
+pub(crate) enum Listened {
+    /// Nothing: it is what it is.
+    Same,
+    /// It is not shown yet, and is to be built as the other thing.
+    Rebuild,
+    /// It is shown and the listener comes too late: what to do instead.
+    TooLate(&'static str),
+}
+
+impl CompositeState {
+    /// The client now listens for `events`, in `batch`.
+    pub(crate) fn listened(&self, events: crate::runtime::tree::EventMask, batch: u64) -> Listened {
+        let kept = self.kept.borrow();
+        let mounted = kept
+            .get(&std::any::TypeId::of::<MountedListening>())
+            .and_then(|kept| kept.downcast_ref::<MountedListening>());
+        let Some(mounted) = mounted else {
+            return Listened::Same;
+        };
+        let now = events.0 & mounted.mask.0 != 0;
+        if now == mounted.listening.get() {
+            Listened::Same
+        } else if mounted.batch == Some(batch) {
+            mounted.listening.set(now);
+            Listened::Rebuild
+        } else if now {
+            Listened::TooLate(mounted.instead)
+        } else {
+            Listened::Same
+        }
+    }
 }
 
 /// The name of a widget prop a client may set on some composite, as
@@ -581,21 +605,6 @@ pub(crate) fn names_its_root(spec: &super::CompositeSpec) -> bool {
     let label = spec.props.iter().find(|p| p.name == "label");
     spec.client_props == super::CONTAINER_PROPS
         && label.is_some_and(|p| p.ty == super::PropType::OptText)
-}
-
-/// `prop` as it is on a surface that takes no input: what a kind that
-/// builds a button for a listener sets when the listener or the menu goes,
-/// so the widget stays, and what is in it.
-pub(crate) fn without_listener(spec: &super::CompositeSpec, prop: &Prop) -> Option<Prop> {
-    let listeners = spec.listeners != super::super::EventMask::NONE;
-    Some(match prop {
-        Prop::Clickable(_) if listeners => Prop::Clickable(false),
-        Prop::Hoverable(_) if listeners => Prop::Hoverable(false),
-        Prop::Focusable(_) if listeners => Prop::Focusable(false),
-        Prop::Enabled(_) if listeners => Prop::Enabled(true),
-        Prop::ContextMenu(_) if spec.context_menu => Prop::ContextMenu(false),
-        _ => return None,
-    })
 }
 
 /// Whether a build of `spec`'s control may set `prop`, and the next one not:
